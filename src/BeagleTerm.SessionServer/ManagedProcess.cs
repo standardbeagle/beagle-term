@@ -340,6 +340,11 @@ internal sealed class ManagedProcess : IExitedPtyHolder
     // changed since the last poll. The clock-dependent half is cheap and runs every time.
     private readonly object _activityLock = new();
     private long _activityForTicks = -1;
+    private (long Ticks, int Times) _activityUnread;
+    /// <summary>How often one screen is tried again that could not be read in time. After that it is unknown until the program writes.</summary>
+    internal const int MaxUnreadTries = 3;
+    /// <summary>Reads a screen (<see cref="ActivityClassifier.MatchPrompt"/>). Test seam.</summary>
+    internal Func<string?, string?, string?, ActivityClassifier.Verdict> MatchPrompt { get; init; } = ActivityClassifier.MatchPrompt;
     private ActivityClassifier.Verdict _activityMatch = ActivityClassifier.Verdict.UnknownVerdict;
     private string? _activityForProgram;
     // The last verdict the screen classifier gave (never a reported one): a prompt that is still on
@@ -1147,13 +1152,21 @@ internal sealed class ManagedProcess : IExitedPtyHolder
         {
             Interlocked.Increment(ref s_screenReads);
             var (tail, cursorLine) = _pump.TryScreenTailAndCursor(ActivityClassifier.ScreenLinesRead, ActivityClassifier.ScreenCharsRead);
-            var computed = ActivityClassifier.MatchPrompt(program, tail, cursorLine);
+            var computed = MatchPrompt(program, tail, cursorLine);
             lock (_activityLock)
             {
-                _activityMatch = computed;
-                _activityForTicks = ticks;
-                _activityForProgram = program;
-                match = _activityMatch;
+                if (ReferenceEquals(computed, ActivityClassifier.Verdict.UnreadVerdict))
+                    _activityUnread = (ticks, _activityUnread.Ticks == ticks ? _activityUnread.Times + 1 : 1);
+                // Kept for this output, it would hold an agent at its prompt as unknown until it next drew, which may be never.
+                if (ReferenceEquals(computed, ActivityClassifier.Verdict.UnreadVerdict) && _activityUnread.Times < MaxUnreadTries)
+                    match = program == _activityForProgram ? _activityMatch : computed;
+                else
+                {
+                    _activityMatch = computed;
+                    _activityForTicks = ticks;
+                    _activityForProgram = program;
+                    match = _activityMatch;
+                }
             }
         }
         else
@@ -2557,6 +2570,10 @@ internal sealed class ManagedProcess : IExitedPtyHolder
                 TurnEndedAt = _work.FloorsForHandover.TurnEndedAt == DateTime.MinValue ? null : _work.FloorsForHandover.TurnEndedAt,
                 SessionEndedAt = _sessionEndedAt,
                 Announced = _work.AnnouncedForHandover() is { Count: > 0 } announced ? announced.ToList() : null,
+                Screen = _lastClassified is { } read ? new LiveUpgrade.HandedReading(read.State, read.Evidence) : null,
+                Steps = _steps is { } steps ? new LiveUpgrade.HandedSteps(steps.Done, steps.Total) : null,
+                RunningTasks = _runningTaskIds?.ToList(),
+                Draft = Draft.ForHandover(),
             };
             return activity.IsEmpty ? null : activity;
         }
@@ -2588,7 +2605,12 @@ internal sealed class ManagedProcess : IExitedPtyHolder
                     _handedWaits.Add((new UserWait(w.Thread, Clip(w.Evidence) ?? ""), now + HandedUserWaitHold));
             if (state.LapsedWait is { At: { } at } lapsed && !string.IsNullOrEmpty(lapsed.Thread))
                 _userWaitLapsed = (new UserWait(lapsed.Thread, Clip(lapsed.Evidence) ?? ""), at);
+            if (state.Screen is { } read && !string.IsNullOrEmpty(read.State))
+                _lastClassified = new ActivityClassifier.Verdict(read.State, read.Evidence);
+            if (state.RunningTasks is { } running) _runningTaskIds = running.ToHashSet(StringComparer.Ordinal);
         }
+        if (state.Steps is { } steps) ReportSteps(steps.Done, steps.Total);
+        Draft.Restore(state.Draft);
         SignalActivityChange();
 
         static string? Clip(string? s) => s is null ? null : s.Length > MaxReportedEvidenceChars ? s[..MaxReportedEvidenceChars] : s;

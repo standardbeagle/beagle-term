@@ -12,6 +12,10 @@ import {
   NOTICE_COLUMN_MAX_WIDTH,
   NOTICE_COLUMN_MIN_WIDTH,
   NOTICE_COLUMN_PREF_WIDTH,
+  NOTICE_COLUMN_MAX_HEIGHT,
+  NOTICE_COLUMN_MIN_HEIGHT,
+  NOTICE_COLUMN_PREF_HEIGHT,
+  parseNoticeColumnHeight,
   parseNoticeColumnWidth
 } from './notice-column.svelte';
 
@@ -87,11 +91,46 @@ describe('noticeColumn', () => {
       onValue(NOTICE_COLUMN_PREF_WIDTH, '612');
       return true;
     }) as never);
-    noticeColumn.loadWidth();
-    noticeColumn.loadWidth();
+    noticeColumn.loadSizes();
+    noticeColumn.loadSizes();
     await Promise.resolve();
     expect(mockLoadUiPrefs).toHaveBeenCalledTimes(1);
     expect(noticeColumn.width).toBe(612);
+  });
+
+  it('keeps its height on top apart from its width: clamped, saved when asked, and given back to its content', async () => {
+    expect(noticeColumn.height).toBeNull();
+    noticeColumn.setHeight(10, false);
+    expect(noticeColumn.height).toBe(NOTICE_COLUMN_MIN_HEIGHT);
+    expect(mockSend).not.toHaveBeenCalled();
+    noticeColumn.setHeight(5000);
+    expect(mockSend).toHaveBeenLastCalledWith('ui:pref:set', { key: NOTICE_COLUMN_PREF_HEIGHT, value: String(NOTICE_COLUMN_MAX_HEIGHT) });
+    noticeColumn.setHeight(null);
+    expect(noticeColumn.height).toBeNull();
+    const fit = mockSend.mock.lastCall![1] as { value: string };
+    expect(parseNoticeColumnHeight(fit.value)).toBeNull();
+
+    const stored = async (_keys: string[], onValue: (k: string, v: string | null) => void) => {
+      onValue(NOTICE_COLUMN_PREF_WIDTH, '612');
+      onValue(NOTICE_COLUMN_PREF_HEIGHT, '333');
+      return true;
+    };
+    noticeColumn.reset();
+    mockLoadUiPrefs.mockImplementation(stored as never);
+    noticeColumn.loadSizes();
+    expect([noticeColumn.width, noticeColumn.height]).toEqual([612, 333]);
+
+    // A drag before the stored sizes land wins, for the size it set only.
+    noticeColumn.reset();
+    noticeColumn.setHeight(200);
+    noticeColumn.loadSizes();
+    expect([noticeColumn.width, noticeColumn.height]).toEqual([612, 200]);
+  });
+
+  it('parses a stored height defensively', () => {
+    expect(parseNoticeColumnHeight(null)).toBeNull();
+    expect(parseNoticeColumnHeight('tall')).toBeNull();
+    expect(parseNoticeColumnHeight('20')).toBe(NOTICE_COLUMN_MIN_HEIGHT);
   });
 
   it('parses a stored width defensively', () => {

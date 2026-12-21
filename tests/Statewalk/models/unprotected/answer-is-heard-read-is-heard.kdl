@@ -1,0 +1,140 @@
+// UNPROTECTED VARIANT of ../answer-is-heard.kdl, for evidence only: an answer a hook showed counts as heard at once, so a turn
+// that crashes loses it. `statewalk check` on it must report the violation; testwalk does not run it.
+// The asker hears every answer (docs/features/process-messaging.md, "Answers reach the asker"). An agent asked the user a
+// question with options and went on without waiting (notice_post with no notice_wait), as agents do. The user answers.
+//
+// The act is queued for a wait and saved (unheard_answers); a wait that comes takes it. The protection is that it is also a
+// message in the agent's mailbox (AnswerMail), which the plugin's hooks show the agent at its next prompt or tool call and
+// the idle ping brings to an idle one. The message is the act's: reading it in a turn that ENDS (the Stop hook) is hearing
+// it (the row goes); reading it in a turn that is interrupted, crashes or is compacted away is not, and the next prompt or
+// session start shows it again (ProcessMailboxes.Shown / ShowAgain). A wait that takes the act takes the message back.
+//
+// Safety:
+// - `an-answer-is-not-stranded`: an act nobody heard always has a way to reach the agent: its message is unread or shown.
+//   Without the message (unprotected/answer-is-heard.kdl, today's code before this) statewalk check finds: answeredNoWait.
+// - `heard-means-acted-on`: an act is heard (its row gone) only once the agent was given it in a wait or in a turn that
+//   ended. Counting a hook's read as heard (unprotected/answer-is-heard-read-is-heard.kdl) finds: answeredNoWait, toolUse.
+//
+// Driven (tests/Statewalk/Driver/Durable/AnswerHeardDriver.cs): a daemon over files with one claude terminal that posted the
+// question. Hooks are msg.recv {render: "agent", peek, hook} then msg.ack {via: "hook"}, as `bctl msg hook` does; a crash
+// is no hook at all. Observed: the row in unheard_answers, the message's receipt and the unread count, and whether the
+// answer's words reached the agent in a wait's reply or in the context of a turn that then ended.
+model "unprotected-answer-is-heard-read-is-heard"
+fixture "agent-asked-without-waiting"
+
+actor "daemon" role="daemon"
+
+machine "Act" {
+    state "None" initial=#true terminal=#true observe="the user has not answered"
+    state "Queued" terminal=#true observe="answered: its row is in unheard_answers"
+    state "Heard" terminal=#true observe="answered, and its row is gone"
+    instance "a"
+
+    action "answeredNoWait" environment=#true description="post.answer while no wait is open: queued, saved, and mailed" {
+        move from="None" to="Queued"
+        roles "daemon"
+        requires "g in (Working, Idle)" bound=#true
+        effect instance="m" from="None" to="Unread"
+    }
+    action "answeredToWait" environment=#true description="post.answer while notice_wait is open: the wait returns it" {
+        move from="None" to="Heard"
+        roles "daemon"
+        requires "g is Waiting" bound=#true
+        effect instance="g" from="Waiting" to="Working"
+        effect instance="k" from="No" to="Yes"
+    }
+    action "waitTakesUnread" environment=#true description="notice_wait on the answered post: it returns at once; the message is taken back" {
+        move from="Queued" to="Heard"
+        roles "daemon"
+        requires "g is Working" bound=#true
+        requires "m is Unread" bound=#true
+        effect instance="m" from="Unread" to="Gone"
+        effect instance="k" from="No" to="Yes"
+    }
+    action "waitTakesShown" environment=#true description="the same after a hook showed it" {
+        move from="Queued" to="Heard"
+        roles "daemon"
+        requires "g is Working" bound=#true
+        requires "m is Shown" bound=#true
+        effect instance="m" from="Shown" to="Gone"
+        effect instance="k" from="No" to="Yes"
+    }
+}
+
+machine "Mail" {
+    state "None" initial=#true terminal=#true observe="no message about the answer"
+    state "Unread" terminal=#true observe="the message is unread in the agent's mailbox"
+    state "Shown" terminal=#true observe="a hook gave it to the agent in this turn: not unread, not read"
+    state "Gone" terminal=#true observe="read, or taken back"
+    instance "m"
+
+    action "toolUse" environment=#true description="the PostToolUse hook shows it, and its ack counts as heard at once" {
+        // unprotected: a hook's read is heard, whether or not the turn ends
+        move from="Unread" to="Gone"
+        roles "daemon"
+        requires "g is Working" bound=#true
+        effect instance="a" from="Queued" to="Heard"
+    }
+    action "stopShows" environment=#true description="the Stop hook finds it unread: it blocks the stop with it, and the turn goes on" {
+        // unprotected: as toolUse
+        move from="Unread" to="Gone"
+        roles "daemon"
+        requires "g is Working" bound=#true
+        effect instance="a" from="Queued" to="Heard"
+    }
+}
+
+machine "Agent" {
+    state "Working" initial=#true terminal=#true observe="in a turn (it posted the question in this one)"
+    state "Idle" terminal=#true observe="its turn is over: waiting for the user's next prompt"
+    state "Waiting" observe="notice_wait is open on the question"
+    instance "g"
+
+    action "waitStarts" environment=#true description="notice_wait on the question before it is answered" {
+        move from="Working" to="Waiting"
+        roles "daemon"
+        requires "a is None" bound=#true
+    }
+    action "turnEndsHearing" environment=#true description="the Stop hook (msg.recv {hook: stop}) after it was shown the answer: heard" {
+        move from="Working" to="Idle"
+        roles "daemon"
+        requires "m is Shown" bound=#true
+        effect instance="m" from="Shown" to="Gone"
+        effect instance="a" from="Queued" to="Heard"
+        effect instance="k" from="No" to="Yes"
+    }
+    action "turnEnds" environment=#true description="the Stop hook with nothing shown and nothing unread" {
+        move from="Working" to="Idle"
+        roles "daemon"
+        requires "m in (None, Gone)" bound=#true
+    }
+    action "turnCrashes" environment=#true description="the turn is interrupted, crashes or is compacted away: no Stop hook" {
+        move from="Working" to="Idle"
+        roles "daemon"
+    }
+    action "promptShows" environment=#true description="UserPromptSubmit (or SessionStart): msg.recv {hook: user-prompt-submit} shows what is unread" {
+        move from="Idle" to="Working"
+        roles "daemon"
+        requires "m is Unread" bound=#true
+        effect instance="m" from="Unread" to="Shown"
+    }
+    action "promptShowsAgain" environment=#true description="the same when a turn that did not end was shown it: shown again" {
+        move from="Idle" to="Working"
+        roles "daemon"
+        requires "m is Shown" bound=#true
+    }
+    action "prompt" environment=#true description="the same with nothing to show" {
+        move from="Idle" to="Working"
+        roles "daemon"
+        requires "m in (None, Gone)" bound=#true
+    }
+}
+
+machine "Knows" {
+    state "No" initial=#true terminal=#true observe="the answer's words have not reached the agent in a wait or an ended turn"
+    state "Yes" terminal=#true observe="they have"
+    instance "k"
+}
+
+invariant "an-answer-is-not-stranded" "not (a is Queued and m in (None, Gone))"
+invariant "heard-means-acted-on" "not (a is Heard and k is No)"

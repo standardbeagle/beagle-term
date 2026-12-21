@@ -36,6 +36,7 @@ internal sealed class RunspaceHostClient : IAsyncDisposable
     private readonly NamedPipeClientStream _pipe;
     private readonly Channel<byte[]> _outbound = Channel.CreateUnbounded<byte[]>(new UnboundedChannelOptions { SingleReader = true });
     private readonly ConcurrentDictionary<long, TaskCompletionSource<JsonObject>> _pending = new();
+    private readonly ConcurrentDictionary<long, MemoryStream> _parts = new(); // replies arriving in parts, by call id
     private readonly CancellationTokenSource _stop = new();
     private TaskCompletionSource<JsonObject>? _welcome;
     private Task? _reader;
@@ -118,10 +119,12 @@ internal sealed class RunspaceHostClient : IAsyncDisposable
     /// <summary>
     /// Connects and says hello, resuming the stream at <paramref name="from"/> (0: from now). Null when
     /// nothing answers within <paramref name="connectTimeout"/>. The welcome can take as long as the
-    /// host's runspace takes to build, so it has its own, longer, bound.
+    /// host's runspace takes to build, so it has its own, longer, bound. <paramref name="accepts"/> is what
+    /// this daemon says it can take (<see cref="RunspaceHostProtocol.Accepts"/>, all of it by default; a test
+    /// passes less to be an older daemon).
     /// </summary>
     public static async Task<RunspaceHostClient?> ConnectAsync(string pipeName, long from, TimeSpan connectTimeout,
-        TimeSpan welcomeTimeout, CancellationToken ct)
+        TimeSpan welcomeTimeout, CancellationToken ct, IReadOnlyList<string>? accepts = null)
     {
         var pipe = new NamedPipeClientStream(".", pipeName, PipeDirection.InOut, PipeOptions.Asynchronous | PipeOptions.CurrentUserOnly);
         try
@@ -152,6 +155,7 @@ internal sealed class RunspaceHostClient : IAsyncDisposable
                 ["minProtocol"] = RunspaceHostProtocol.MinVersion,
                 ["maxProtocol"] = RunspaceHostProtocol.Version,
                 ["from"] = from > 0 ? from : null,
+                ["accepts"] = new JsonArray((accepts ?? RunspaceHostProtocol.Accepts.All).Select(a => (JsonNode?)JsonValue.Create(a)).ToArray()),
             });
             JsonObject welcome;
             using (var wait = CancellationTokenSource.CreateLinkedTokenSource(ct))
@@ -217,6 +221,7 @@ internal sealed class RunspaceHostClient : IAsyncDisposable
         finally
         {
             _pending.TryRemove(id, out _);
+            if (_parts.TryRemove(id, out var parts)) parts.Dispose();
         }
     }
 
@@ -297,6 +302,9 @@ internal sealed class RunspaceHostClient : IAsyncDisposable
             case RunspaceHostProtocol.Ops.Reply:
                 if (message["id"]?.GetValue<long>() is { } id && _pending.TryRemove(id, out var tcs)) tcs.TrySetResult(message);
                 break;
+            case RunspaceHostProtocol.Ops.ReplyPart:
+                if (message["id"]?.GetValue<long>() is { } partId) OnReplyPart(partId, message);
+                break;
             case RunspaceHostProtocol.Ops.Gap:
                 if (_frozen) break;
                 var from = message["from"]?.GetValue<long>() ?? 0;
@@ -311,6 +319,40 @@ internal sealed class RunspaceHostClient : IAsyncDisposable
         }
     }
 
+    /// <summary>
+    /// One slice of a reply over a frame (<see cref="RunspaceHostProtocol.Ops.ReplyPart"/>), in order; the last
+    /// one completes the call as a whole reply would. Bounded by <see cref="RunspaceHostProtocol.MaxReplyBytes"/>,
+    /// past which the call fails as <see cref="RunspaceHostProtocol.Errors.TooLarge"/>. Parts for a call nobody
+    /// waits for any more (timed out, cancelled) are dropped.
+    /// </summary>
+    private void OnReplyPart(long id, JsonObject message)
+    {
+        if (!_pending.ContainsKey(id)) return;
+        var bytes = Convert.FromBase64String(message["data"]?.GetValue<string>() ?? "");
+        var buffer = _parts.GetOrAdd(id, _ => new MemoryStream());
+        if (!_pending.ContainsKey(id))
+        {
+            // The call ended between the two looks; its finally may already have swept the parts.
+            if (_parts.TryRemove(id, out var late)) late.Dispose();
+            return;
+        }
+        if (buffer.Length + bytes.Length > RunspaceHostProtocol.MaxReplyBytes)
+        {
+            if (_parts.TryRemove(id, out var dropped)) dropped.Dispose();
+            if (_pending.TryRemove(id, out var refused))
+                refused.TrySetException(new RunspaceHostCallException(RunspaceHostProtocol.Errors.TooLarge, "the answer is too large to send"));
+            return;
+        }
+        buffer.Write(bytes);
+        if (message["last"]?.GetValue<bool>() != true) return;
+        if (!_parts.TryRemove(id, out var whole)) return;
+        using (whole)
+        {
+            var reply = JsonNode.Parse(new ReadOnlySpan<byte>(whole.GetBuffer(), 0, (int)whole.Length))?.AsObject();
+            if (reply is not null && _pending.TryRemove(id, out var tcs)) tcs.TrySetResult(reply);
+        }
+    }
+
     private void Close()
     {
         if (Interlocked.Exchange(ref _closed, 1) == 1) return;
@@ -318,6 +360,8 @@ internal sealed class RunspaceHostClient : IAsyncDisposable
         _welcome?.TrySetException(new RunspaceHostLostException("the runspace host closed the pipe"));
         foreach (var (_, tcs) in _pending) tcs.TrySetException(new RunspaceHostLostException("the runspace host is gone"));
         _pending.Clear();
+        foreach (var (_, parts) in _parts) parts.Dispose();
+        _parts.Clear();
         try { _pipe.Dispose(); } catch { }
         try { OnClosed?.Invoke(this); }
         catch (Exception ex) { ServerLog.Log($"ps-host client: a Closed handler threw: {ex.GetType().Name}", "ps-host"); }

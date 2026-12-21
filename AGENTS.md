@@ -532,6 +532,14 @@ run. Deferred, no check is named `test` (the skipped job shows its name expressi
 `test` stays pending, and the smoke's Windows leg is absent. Read `windows-gate (dotnet)` / `windows-gate (e2e)`:
 success = ran on this head and passed (or nothing to test), skipped = deferred, failure = failed.
 Adding any other label to a `merge-ready` PR re-runs them.
+**A pull request that touches only frontend or E2E files no test reads skips the Windows .NET job.**
+`scripts/ci/dotnet-checks-needed.sh` (base commit) matches paths by prefix: under `src/BeagleTerm.Frontend/` or
+`tests/playwright/`, a file is an input of `test` only if `scripts/ci/dotnet-suite-reads.txt` has a `read` line for
+it; otherwise only the tests that scan those trees as text (`scan` lines) run, on Linux, as the job `test-scanners`
+under the name `test`. `DotnetSuiteReadsTests` fails when a test file names either tree and the list does not
+account for it: a test that starts reading a frontend or spec file needs a `read` line, or a change to that file
+merges without the test run. (The old rule's `src/*` crossed `/`, so every frontend or spec change ran the whole
+Windows suite: 9 of 60 merged PRs, 2026-12-20.)
 `test (linux integration)` runs when `test` does: the tests outside the gate, on Linux, where the Linux-only ones
 (live upgrade, job control, the PTY host) are not skipped. Neither gate check reads it; look at it before merging.
 
@@ -651,6 +659,24 @@ feature code never branches on `IsRemote`/`IsLocal`. Enforced by
 and on `IsRemote`/`IsLocal`/`ConnectionKey` used as a condition, with comments stripped first
 (a DTO *property* named `IsRemote` is allowed; branching on one is not).
 
+**An agent's build and test steps on a hub are judged by the daemon, for every agent** (`HubGuard/HubStepGuard`). Where
+the host's tman config sets a `run-ceiling` (tman's statement that runs there are held small: the fleet's agent hub),
+every terminal gets `hub-guard/` first on PATH: one two-line `sh` shim per tool (`go`, `dotnet`, `npm`, `pnpm`, `yarn`,
+`bun`, `cargo`, `pytest`, `make`), written by the daemon, that execs `bctl guard run <tool> -- args`. bctl finds the
+real tool past the shims and asks `guard.check`; the daemon walks the asker's parents from `/proc` up to itself, and a
+step with an agent process (`AgentProcessDetector.Match`) above it is the agent's: heavy → refused with the
+run-ceiling's own `advice` naming the command (exit 126), small → run under tman's cap in `hub-steps`; the user's own
+step at a prompt, one that is not a build or test, and one whose asker's environment has the override
+(the run-ceiling's `override-env`, on the hub `FLEET_HUB_OK=1`) run as they are. bctl decides nothing and a daemon that does not answer (5s) runs the
+tool — fail open, on purpose: a broken guard must never stop a terminal — and leaves one JSON line in the instance's
+state directory, `hub-guard-fail-open.jsonl` (tool and first argument only, 1 MB then one `.1` generation), so a guard
+that is not guarding is a record, not a mystery. This replaced relying on per-agent hooks: Claude Code's PreToolUse hook covered Claude only, codex runs a hook
+only after a per-user trust step, opencode and agy have none, and on 2026-12-18 codex sessions ran raw `go test` /
+`go vet` on the hub at 80-86% CPU. It is a guard against an agent's ordinary command line, not a sandbox (an absolute
+path or `python -m pytest` passes it; tman's run-ceiling still caps every run). `BEAGLE_HUB_GUARD=off` (daemon or
+session) turns it off, `on` turns it on without a run-ceiling; only the real daemon writes shims
+(`HubStepGuard.ShimRoot`), so no test reads a developer's tman config.
+
 **Transports.** `WorkspaceConnection` (SSH, Tmds.Ssh) and `WslConnection` share
 `RemoteConnectionBase` (bridge/watchdog/verify) and `RemoteConnectionManagerBase`
 (reconnect/backoff/locks). SSH deliberately keeps a richer reconnect path than WSL via
@@ -675,7 +701,11 @@ needed them, and each set of copies had drifted:
   for an unregistered id is load-bearing — the registry is in memory and the local daemon is not,
   so after a backend restart a page's local managers are unregistered here and alive there — but
   it cannot speak for a remote host, so an answer that would be read as proof (`process:attach`'s
-  `not-found`) is only given when the route `IsKnown`.
+  `not-found`) is only given when the route `IsKnown`. Nor may it RUN anything for one: `sm:exec`
+  naming an id it does not know is refused `session-manager-gone` before any bridge is asked (the
+  page reconnects the tab on its own host and sends the command again), as spawn, input and resize
+  already were — an SSH tab whose manager had been retired ran `cd /tmp; Get-Location` on this
+  computer and printed `C:\tmp` under the host's badge (`command-host` model).
 - *Connection state and the by-key controls* — `ConnectionStateChanged`, `CancelConnect`,
   `TriggerReconnect`, `CancelReconnect`, `Disconnect` are on `ISessionBridgeManager`, addressed by
   connection key; a manager that does not own a key does nothing. So `EventBridge` has one
@@ -1511,6 +1541,16 @@ Inbox's open-review act redirect there. Surfaces that ask nothing keep their pla
 posts has no post to open, so its questions keep the old placement. Every card names the agent, project
 and host, links to the owner, and answers go to that owner, never to the focused terminal.
 
+**The post column sits beside the tiles or above them, decided from the area the two share** (`NoticeFrame`,
+`notice-placement.ts`). Beside (right) when the tiles keep 560px next to a column of the default 460 and the area
+is not taller than wide; also when it is under 520 high and at least 640 wide (too short to stack); otherwise above, at
+full width. Each boundary has a 32px margin in favour of where the column is. The area is what the rail, file tree, ports
+drawer and dock leave; never feed the column's own or chosen size into the rule, it would change its own input. The
+move is the frame's `flex-direction` and nothing else: the same elements in the same order, so a half-typed answer, focus and the
+terminals stay. Never render the column in two branches. While the handle is dragged it does not move, and the drag's end
+decides again (model: `question-panel-placement`). Above, it fits its content up to 45% of the area (never capped below
+260px), or takes the height the user chose, up to 70% (`noticeColumn.height`, apart from `noticeColumn.width`).
+
 **Dropped files and folders go to the host by the transport's own means.** A drop on a directory
 listing (`ObjectTable`, the `Get-ChildItem` widget) or on the terminal sends `transfer:uploadTree`
 with the real OS paths WebView2 attaches to dropped items — folders included, as ONE path each; a
@@ -1597,7 +1637,10 @@ cases are different on purpose: a client-supplied `cwd` is applied INSIDE the co
 for the running command (30s) rather than reporting busy, because the caller is about to queue the
 next command anyway and "busy" would leave it unroutable. The PS version is read once at
 construction; `GetEnvironmentInfo` never touches the runspace again (`sm.connect`'s reattach reply
-asked for it against a busy runspace on every reload that landed mid-command). Pinned by
+asked for it against a busy runspace on every reload that landed mid-command). The working directory is read after
+every command however it ended, without a pipeline on a local runspace; a read that fails is logged and
+read again before the next answer (`_cwdUnread`), never taken for "it did not move". `ps.cancel` names
+its execution: an unnamed one that arrived late ended the NEXT command with a bare -1. Pinned by
 `RunspaceBusyTests` (Integration category, `tman test`).
 
 **A command that asks is answered in its block, by the window that ran it, and by nobody else.** The
@@ -1817,8 +1860,9 @@ needs a fleet hook, build the generic extension point instead.
 - **The GUI's debug log is per instance.** `debug-<stamp>-<pid>.log` lives in `%APPDATA%\BeagleTerm`
   for the installed app (`default`) and in `%APPDATA%\BeagleTerm\instances\<name>` for a named one —
   `instances\dev` for the dev backend, `instances\e2e` for E2E (tman's own backend log stays 0 bytes).
-  Test hosts never write either: the test assembly points `BEAGLE_DEBUG_LOG_DIR` at
-  `%TEMP%\beagle-test-debug-log` from a module initializer. The daemon's log is separate
+  Test hosts never write either: the test assembly points `BEAGLE_DEBUG_LOG_DIR` (and the daemon's
+  `BEAGLE_SERVER_LOG`) into a directory of each host's own under its run temp root (`TestTemp`) from a
+  module initializer, so hosts running side by side never prune or share each other's logs. The daemon's log is separate
   (`~/.beagle-term/server[-<instance>].log` on the host that runs it).
   Grep it for `[UiProbe]` before guessing at a "Not Responding" report or a memory complaint
   (`UiResponsivenessProbe`): a stalled UI thread is logged while it lasts and again with its length,
