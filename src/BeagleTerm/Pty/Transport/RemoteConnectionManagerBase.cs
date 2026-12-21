@@ -1,4 +1,5 @@
 using System.Collections.Concurrent;
+using System.Runtime.CompilerServices;
 using BeagleTerm.Services.Diagnostics;
 
 namespace BeagleTerm.Pty.Transport;
@@ -1261,11 +1262,24 @@ public abstract partial class RemoteConnectionManagerBase<TConn, TConfig> : ISes
     private async Task<TConn?> TryJoinReconnectAsync(string key, TConfig config, CancellationToken ct)
     {
         TaskCompletionSource<Exception?>? joined = null;
+        TaskCompletionSource<Exception?>? handedTo = null;
         while (true)
         {
-            if (!ReconnectTasks.TryGetValue(key, out var loop) || loop.IsCompleted) return null;
-            if (_finishingReconnects.ContainsKey(key)) return null;
-            if (!_nextAttempt.TryGetValue(key, out var next) || ReferenceEquals(next, joined)) return null;
+            TaskCompletionSource<Exception?>? next;
+            if (handedTo is not null)
+            {
+                // The loop this caller waited on was replaced, and handed its waiters to its successor's first attempt.
+                // Waited on whatever the registry says now: by the time this caller looks, the successor may already
+                // have ended ("Stop trying"), and finding no loop it connected by itself, out of reach of the cancel.
+                next = handedTo;
+                handedTo = null;
+            }
+            else
+            {
+                if (!ReconnectTasks.TryGetValue(key, out var loop) || loop.IsCompleted) return null;
+                if (_finishingReconnects.ContainsKey(key)) return null;
+                if (!_nextAttempt.TryGetValue(key, out next) || ReferenceEquals(next, joined)) return null;
+            }
             joined = next;
 
             Console.Error.WriteLine($"[{LogPrefix}] Connect for {key} joins the running reconnect loop");
@@ -1276,6 +1290,7 @@ public abstract partial class RemoteConnectionManagerBase<TConn, TConfig> : ISes
             // minute and report the host failed long before the backoff would have.
             if (_backoffWake.TryRemove(key, out var wake)) wake.TrySetResult();
             var failure = await next.Task.WaitAsync(ct).ConfigureAwait(false);
+            JoinerWokeForTests?.Invoke(key);
 
             if (Connections.TryGetValue(key, out var connection) && IsUsable(connection))
             {
@@ -1291,6 +1306,7 @@ public abstract partial class RemoteConnectionManagerBase<TConn, TConfig> : ISes
                 throw new IOException($"The connection to {key} is reconnecting; its latest attempt failed", failure);
             // The loop ended without a verdict. When "Reconnect now" replaced it, its successor is joined the same way:
             // a connect of this caller's own would run beside it, out of reach of "Stop trying".
+            if (_handedOver.TryGetValue(next, out var successor)) handedTo = successor;
         }
     }
 
@@ -1709,6 +1725,22 @@ public abstract partial class RemoteConnectionManagerBase<TConn, TConfig> : ISes
     /// </summary>
     private readonly ConcurrentDictionary<string, TaskCompletionSource<Exception?>> _nextAttempt = new();
 
+    /// <summary>
+    /// A superseded loop's CTS → its successor's first attempt, recorded by <see cref="StartReconnect"/> under the gate
+    /// and taken by the superseded loop as it ends, which hands its own last attempt to it (<see cref="_handedOver"/>).
+    /// </summary>
+    private readonly ConcurrentDictionary<CancellationTokenSource, TaskCompletionSource<Exception?>> _successorOf = new();
+
+    /// <summary>
+    /// A replaced loop's last attempt → the successor attempt its waiters follow (<see cref="TryJoinReconnectAsync"/>).
+    /// Recorded before that attempt is settled, so a waiter that wakes finds it however late it runs. Weak: it lives
+    /// as long as somebody holds the attempt.
+    /// </summary>
+    private readonly ConditionalWeakTable<TaskCompletionSource<Exception?>, TaskCompletionSource<Exception?>> _handedOver = new();
+
+    /// <summary>Called by a connect that waited on a reconnect attempt, as it wakes and before it looks again. Tests park it here.</summary>
+    internal Action<string>? JoinerWokeForTests { get; set; }
+
     /// <summary>Wakes a live loop's backoff so the attempt a joiner waits on runs now.</summary>
     private readonly ConcurrentDictionary<string, TaskCompletionSource> _backoffWake = new();
 
@@ -1777,6 +1809,7 @@ public abstract partial class RemoteConnectionManagerBase<TConn, TConfig> : ISes
                         cts = CreateReconnectCts(key);
                         // Joinable from the moment it is published: whoever waited on the loop it replaces comes here.
                         _nextAttempt[key] = first;
+                        if (superseded is not null) _successorOf[superseded] = first;
                     }
                     catch (ObjectDisposedException)
                     {
@@ -2064,6 +2097,10 @@ public abstract partial class RemoteConnectionManagerBase<TConn, TConfig> : ISes
             TakeFinishingMark(key, cts);
             // Release anyone still waiting on an attempt this loop will never make. By value: a
             // successor loop may already have registered its own.
+            // A replaced loop hands them to its successor first, so they follow it rather than look for it: it may be gone
+            // by the time they wake, and they must still hear how it ended.
+            if (_successorOf.TryRemove(cts, out var successor) && next is not null && !next.Task.IsCompleted)
+                _handedOver.AddOrUpdate(next, successor);
             if (next is not null)
             {
                 ((ICollection<KeyValuePair<string, TaskCompletionSource<Exception?>>>)_nextAttempt)
@@ -2099,6 +2136,7 @@ public abstract partial class RemoteConnectionManagerBase<TConn, TConfig> : ISes
         // Linked to the dispose token, so every loop has already been cancelled; each disposes its
         // own CTS on the way out. Only the registry is cleared here.
         _reconnectCts.Clear();
+        _successorOf.Clear();
 
         foreach (var (_, connection) in Connections)
         {

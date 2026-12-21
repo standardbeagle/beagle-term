@@ -20,37 +20,50 @@ public sealed class ProcessRunnerSecurityTests
     [Fact]
     public async Task RunCappedAsync_DeadlineBoundsReaderWhenOrphanHoldsStdout()
     {
-        var (command, arguments) = OrphanHoldingStdout();
-        var run = ProcessRunner.RunCappedAsync(command, arguments, CancellationToken.None,
-            new ProcessRunner.Options { Timeout = Deadline });
+        var pidFile = DeliberateOrphan.NewPidFile();
+        try
+        {
+            var (command, arguments) = OrphanHoldingStdout(pidFile);
+            var run = ProcessRunner.RunCappedAsync(command, arguments, CancellationToken.None,
+                new ProcessRunner.Options { Timeout = Deadline });
 
-        var completed = await Task.WhenAny(run, Task.Delay(TestTimeouts.Hang));
+            var completed = await Task.WhenAny(run, Task.Delay(TestTimeouts.Hang));
 
-        Assert.True(completed == run,
-            "RunCappedAsync never returned: the readers awaited EOF on a pipe an orphan still holds");
-        var outcome = await run;
-        Assert.NotNull(outcome.Stdout);
+            Assert.True(completed == run,
+                "RunCappedAsync never returned: the readers awaited EOF on a pipe an orphan still holds");
+            var outcome = await run;
+            Assert.NotNull(outcome.Stdout);
+        }
+        finally { DeliberateOrphan.End(pidFile, OrphanProgram); }
     }
 
     [Fact]
     public async Task RunAsync_DeadlineBoundsReaderWhenOrphanHoldsStdout()
     {
-        var (command, arguments) = OrphanHoldingStdout();
-        var run = ProcessRunner.RunAsync(command, arguments, CancellationToken.None,
-            timeout: Deadline);
+        var pidFile = DeliberateOrphan.NewPidFile();
+        try
+        {
+            var (command, arguments) = OrphanHoldingStdout(pidFile);
+            var run = ProcessRunner.RunAsync(command, arguments, CancellationToken.None,
+                timeout: Deadline);
 
-        var completed = await Task.WhenAny(run, Task.Delay(TestTimeouts.Hang));
+            var completed = await Task.WhenAny(run, Task.Delay(TestTimeouts.Hang));
 
-        Assert.True(completed == run,
-            "RunAsync never returned: the legacy readers awaited EOF on a pipe an orphan still holds");
-        var (stdout, _, _) = await run;
-        Assert.NotNull(stdout);
+            Assert.True(completed == run,
+                "RunAsync never returned: the legacy readers awaited EOF on a pipe an orphan still holds");
+            var (stdout, _, _) = await run;
+            Assert.NotNull(stdout);
+        }
+        finally { DeliberateOrphan.End(pidFile, OrphanProgram); }
     }
 
-    private static (string Command, IReadOnlyList<string> Arguments) OrphanHoldingStdout()
+    private static string OrphanProgram => OperatingSystem.IsWindows() ? "pwsh" : "sleep";
+
+    // The orphan writes its pid so the test can end it: it holds the pipe on purpose, and it outlived the test run.
+    private static (string Command, IReadOnlyList<string> Arguments) OrphanHoldingStdout(string pidFile)
         => OperatingSystem.IsWindows()
-            ? ("cmd.exe", new[] { "/c", "start", "/b", "pwsh", "-NoProfile", "-Command", "Start-Sleep -Seconds 30" })
-            : ("sh", new[] { "-c", "sleep 30 &" });
+            ? ("cmd.exe", new[] { "/c", "start", "/b", "pwsh", "-NoProfile", "-Command", $"Set-Content -LiteralPath '{pidFile}' -Value $PID; Start-Sleep -Seconds 30" })
+            : ("sh", new[] { "-c", $"sleep 30 & echo $! >'{pidFile}'" });
 
     [SkippableFact]
     public async Task PatchStdinRunner_CancellationKillsConsumerTreeBeforeDelayedSideEffect()
