@@ -54,6 +54,8 @@ alphabetical order with a blank line between, so that branches that add one merg
 
 - `terminal-start-call`: `CallBeforeListedTests`
 
+- `typed-in-order`, which is the window's own state: `center-focus.contract.svelte.test.ts`, `typed-in-order.spec.ts`
+
 - `windows-terminal-stop`: `WindowsTerminalStopTests`
 
 A model under `models/unprotected/` is the model it names without its protection. It is evidence that the rule needs the

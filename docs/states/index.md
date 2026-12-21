@@ -106,6 +106,8 @@ fails when a page and its model are out of step.
 
 - [terminal-start-call](terminal-start-call.md): A program calls the daemon before its terminal is listed (SessionManagerInstance.SpawnProcessAsync, ProcessTokens).
 
+- [typed-in-order](typed-in-order.md): What the user types while the program they started is on its way reaches it in the order it was typed (center-focus.svelte.ts, InlinePtyTerminal, pty-typeahead.ts).
+
 - [window-subscription](window-subscription.md): The window's subscription to a host's session server (DaemonDesktopBackend.Live, EnsureLive / DropLive, and HostLinks for what the page shows).
 
 - [windows-terminal-stop](windows-terminal-stop.md): Stopping a terminal on Windows (PtyTermination.EndJobOnWindows).
