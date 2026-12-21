@@ -7,6 +7,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"strconv"
 	"time"
 )
 
@@ -38,7 +39,12 @@ func cmdGuard(args []string) {
 	if len(rest) > 0 && rest[0] == "--" {
 		rest = rest[1:]
 	}
-	os.Exit(guardRun(tool, rest, os.Getenv, guardAsk, guardExec, func(string, error) {}, os.Stderr))
+	failOpen := func(tool string, err error) {
+		if e := guardLogFailOpen(stateDir(currentPathSettings()), tool, rest, err, time.Now(), guardFailOpenLogBytes); e != nil {
+			fmt.Fprintf(os.Stderr, "%s: BeagleTerm's hub step guard could not ask the session server (%v) nor log it (%v); running it as is\n", tool, err, e)
+		}
+	}
+	os.Exit(guardRun(tool, rest, os.Getenv, guardAsk, guardExec, failOpen, os.Stderr))
 }
 
 // guardRun is the client's whole job, its effects passed in: find the real tool past the shims, ask, then exec the
@@ -56,7 +62,13 @@ func guardRun(tool string, args []string, getenv func(string) string,
 	if t := guardFindReal("tman", getenv("PATH"), getenv(guardDirEnv)); t != "" {
 		params["tman"] = t
 	}
-	if a, err := ask(params); err == nil && a != nil {
+	a, err := ask(params)
+	if err == nil && a == nil {
+		err = errors.New("the session server gave no answer")
+	}
+	if err != nil {
+		failOpen(tool, err) // fail open: a broken guard never stops a terminal, but it leaves a trace
+	} else {
 		switch {
 		case a.Action == "refuse" || len(a.Exec) == 0:
 			msg := a.Message
@@ -131,9 +143,43 @@ func guardAsk(params map[string]any) (*guardAnswer, error) {
 	}
 }
 
-const guardFailOpenLog = "hub-guard-fail-open.jsonl"
+// Fail-open log: one JSON line per guarded step that ran without the daemon's answer, in the instance's state
+// directory. It is the evidence of a guard that is not guarding (daemon down, too slow, an older daemon without
+// guard.check). Bounded: past guardFailOpenLogBytes the file is renamed to .1 (one older generation) and a new one
+// started, so it can never fill a disk. Only the tool and its first argument are written: the rest of a command line
+// can carry a secret.
+const (
+	guardFailOpenLog      = "hub-guard-fail-open.jsonl"
+	guardFailOpenLogBytes = 1 << 20
+)
 
-// guardLogFailOpen: RED stub.
 func guardLogFailOpen(dir, tool string, args []string, cause error, at time.Time, maxBytes int64) error {
-	return errors.New("not implemented")
+	step := ""
+	if len(args) > 0 {
+		step = args[0]
+	}
+	line, err := json.Marshal(map[string]string{
+		"at": at.UTC().Format(time.RFC3339), "tool": tool, "step": step, "error": cause.Error(), "pid": strconv.Itoa(os.Getpid()),
+	})
+	if err != nil {
+		return err
+	}
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return err
+	}
+	p := filepath.Join(dir, guardFailOpenLog)
+	if fi, err := os.Stat(p); err == nil && fi.Size()+int64(len(line))+1 > maxBytes {
+		if err := os.Rename(p, p+".1"); err != nil {
+			return err
+		}
+	}
+	f, err := os.OpenFile(p, os.O_WRONLY|os.O_APPEND|os.O_CREATE, 0o600)
+	if err != nil {
+		return err
+	}
+	if _, err := f.Write(append(line, '\n')); err != nil {
+		f.Close()
+		return err
+	}
+	return f.Close()
 }
