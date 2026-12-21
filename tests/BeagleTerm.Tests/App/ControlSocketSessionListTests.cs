@@ -4,6 +4,7 @@ using BeagleTerm.App.Handlers;
 using BeagleTerm.PowerShell;
 using BeagleTerm.Pty.Transport;
 using Xunit;
+using BeagleTerm.Tests.Helpers;
 
 namespace BeagleTerm.Tests.App;
 
@@ -18,7 +19,7 @@ public sealed class ControlSocketSessionListTests
     public async Task SessionList_IsTheRegisteredSessions_AndBuildsNoGuiRunspace()
     {
         using var sm = new SessionManager();
-        using var container = new ServiceContainer(sm, TempStore.Create());
+        using var container = new ServiceContainer(sm, TempStore.Create(), paths: PrivatePaths.Scratch());
         container.LocalBridgeManager.BridgeFactory = _ =>
             Task.FromResult<ISessionBridge?>(new CreateSessionDispatchTests.ScriptedBridge());
         Assert.True(await container.LocalBridgeManager.TryInitializeAsync());

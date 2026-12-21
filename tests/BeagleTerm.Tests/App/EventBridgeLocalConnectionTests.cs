@@ -67,7 +67,7 @@ public class EventBridgeLocalConnectionTests
     public async Task LocalBridgeDeath_EmitsConnectionStateChanged_ForTheLocalKey()
     {
         using var sm = new SessionManager();
-        using var container = new ServiceContainer(sm, TempStore.Create());
+        using var container = new ServiceContainer(sm, TempStore.Create(), paths: PrivatePaths.Scratch());
         var transport = new RecordingTransport();
         var bridge = new EventBridge(
             new MessageSender(transport, new JsonSerializerOptions()), container);
@@ -116,7 +116,7 @@ public class EventBridgeLocalConnectionTests
         // the daemon respawned, processes kept dead session-manager ids until a typed command
         // recovered them through the session-manager-gone retry.
         using var sm = new SessionManager();
-        using var container = new ServiceContainer(sm, TempStore.Create());
+        using var container = new ServiceContainer(sm, TempStore.Create(), paths: PrivatePaths.Scratch());
         var transport = new RecordingTransport();
         var bridge = new EventBridge(
             new MessageSender(transport, new JsonSerializerOptions()), container);
@@ -155,7 +155,7 @@ public class EventBridgeLocalConnectionTests
     public async Task LocalBridgeReconnect_EmitsConnected_ForTheLocalKey()
     {
         using var sm = new SessionManager();
-        using var container = new ServiceContainer(sm, TempStore.Create());
+        using var container = new ServiceContainer(sm, TempStore.Create(), paths: PrivatePaths.Scratch());
         var transport = new RecordingTransport();
         var bridge = new EventBridge(
             new MessageSender(transport, new JsonSerializerOptions()), container);
@@ -188,7 +188,7 @@ public class EventBridgeLocalConnectionTests
     public void Dispose_ReleasesTheLocalBridgeSubscriptions()
     {
         using var sm = new SessionManager();
-        using var container = new ServiceContainer(sm, TempStore.Create());
+        using var container = new ServiceContainer(sm, TempStore.Create(), paths: PrivatePaths.Scratch());
         var transport = new RecordingTransport();
         var bridge = new EventBridge(
             new MessageSender(transport, new JsonSerializerOptions()), container);

@@ -1,16 +1,19 @@
+import { loadWithRetry } from './load-retry';
+
 /**
  * Memoizes a dynamic `import()` so a heavy module is fetched and parsed once, on first use,
  * instead of at app start.
  *
  * A failed load is forgotten rather than cached: a rejected promise kept forever would make one
  * transient failure (a chunk request that lost a race with a rebuild, say) permanent for the life
- * of the page. The next caller tries again.
+ * of the page. The next caller tries again. A part that did not arrive is first asked for again by
+ * itself ({@link loadWithRetry}).
  */
 export function lazyModule<T>(load: () => Promise<T>): () => Promise<T> {
   let pending: Promise<T> | null = null;
   return () => {
     if (pending) return pending;
-    const started = load().catch((error: unknown) => {
+    const started = loadWithRetry(load).catch((error: unknown) => {
       pending = null;
       throw error;
     });

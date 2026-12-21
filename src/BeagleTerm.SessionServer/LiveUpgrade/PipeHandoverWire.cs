@@ -46,7 +46,11 @@ internal sealed class PipeHandoverWire : IHandoverWire
         _reader = new StreamReader(pipe, new UTF8Encoding(false), detectEncodingFromByteOrderMarks: false, bufferSize: 64 * 1024, leaveOpen: true);
     }
 
-    internal static string NewName() => BeagleTerm.Utilities.HostPipeEndpoint.For("bt-upgrade-" + Guid.NewGuid().ToString("N")[..16]);
+    internal static string NewName() => NewName(BeagleTerm.Utilities.PathSettings.Current);
+
+    /// <summary>A fresh handover endpoint under <paramref name="settings"/>' runtime directory (tests give a private one).</summary>
+    internal static string NewName(BeagleTerm.Utilities.PathSettings settings) =>
+        BeagleTerm.Utilities.HostPipeEndpoint.For("bt-upgrade-" + Guid.NewGuid().ToString("N")[..16], settings);
 
     /// <summary>The donor's end: listens on <paramref name="name"/> until the successor connects.</summary>
     internal static NamedPipeServerStream Listen(string name) =>

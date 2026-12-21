@@ -1515,6 +1515,8 @@
     min-width: 0;
     min-height: 0;
     overflow: clip;
+    /* The rail opened over the work in a narrow window is placed against this row (DesktopSidebar .overlaid). */
+    position: relative;
     display: flex;
     flex-direction: row;
   }

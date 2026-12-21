@@ -20,7 +20,8 @@ internal sealed record ReserveSpec(
     string? AgentLabel = null,
     string? Parent = null,
     TimeSpan? Ttl = null,
-    bool Running = false);
+    bool Running = false,
+    string? Origin = null);
 
 /// <summary>A tman hold this daemon started and supervises. Mutable only under <see cref="FleetHolds"/>' lock.</summary>
 internal sealed class FleetHold
@@ -667,6 +668,8 @@ internal sealed class FleetHolds : IDisposable
         Label("kind", spec.Kind);
         Label("agent", spec.AgentLabel);
         Label("parent", spec.Parent);
+        // Where the terminal it books was started (host/processId, OriginStamp), so every view can name it while it waits.
+        Label(Provenance.OriginStamp.OriginLabel, spec.Origin);
         Label("owner", "beagleterm");
         Label("bthold", holdId);
         if (caps.HoldJson) args.Add("--json");
