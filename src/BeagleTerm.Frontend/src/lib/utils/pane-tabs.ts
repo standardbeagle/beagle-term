@@ -1,0 +1,116 @@
+/**
+ * A pane is a tab group (model `pane-tabs`, docs/states/pane-tabs.md): the pane's own view — its CLI: a
+ * terminal, the console a command's block runs in, an agent chat — and every panel its program opened that is
+ * not a process of its own (a surface posted with placement `panel`, a widget panel it spawned). The rules
+ * here are pure; pane-tabs.svelte.ts holds the record per desktop and PaneTabs.svelte draws it.
+ *
+ * A tab is named by a key that survives a reload: a surface by the daemon process that posted it and its id
+ * (the session-manager id it arrived on is minted per connect), a widget panel by its attachment id. A
+ * peeled-out panel is a `panel` view process whose row's command is the same key, so the group leaves out
+ * any key a panel process already shows, on any desktop.
+ *
+ * The rule that answers the user's report: a panel the pane has not seen before takes the pane — the CLI
+ * becomes the tab beside it — and the tab in front is the user's from then on: a re-post of the same panel
+ * never takes the front back.
+ */
+
+/** The pane's own view: its terminal, console or chat. */
+export const CLI_TAB = 'cli';
+
+/** At most this many keys are remembered as seen per pane; the oldest go first. */
+export const MAX_KNOWN = 64;
+/** At most this many panes keep a record per desktop; the oldest record goes first. */
+export const MAX_GROUPS = 64;
+
+export type PaneTabRef =
+  | { kind: 'cli' }
+  | { kind: 'surface'; owner: string; id: string }
+  | { kind: 'widget'; id: string };
+
+/** A surface's tab key: the daemon process that posted it, and its id. */
+export function surfaceTabKey(ownerProcessId: string, id: string): string {
+  return `surface:${encodeURIComponent(ownerProcessId)}:${encodeURIComponent(id)}`;
+}
+
+/** A widget panel's tab key: its id (its attachment id, stable across a reload). */
+export function widgetTabKey(id: string): string {
+  return `widget:${encodeURIComponent(id)}`;
+}
+
+/** What a key names, or null when it is not a tab key. */
+export function parseTabKey(key: string): PaneTabRef | null {
+  if (key === CLI_TAB) return { kind: 'cli' };
+  const parts = key.split(':');
+  try {
+    if (parts[0] === 'surface' && parts.length === 3 && parts[1] && parts[2])
+      return { kind: 'surface', owner: decodeURIComponent(parts[1]), id: decodeURIComponent(parts[2]) };
+    if (parts[0] === 'widget' && parts.length === 2 && parts[1]) return { kind: 'widget', id: decodeURIComponent(parts[1]) };
+  } catch {
+    return null;
+  }
+  return null;
+}
+
+/** A pane's recorded choices: the tab in front, and the panel tabs it has already seen. */
+export interface PaneTabsRecord {
+  active: string;
+  known: string[];
+}
+
+export const EMPTY_RECORD: PaneTabsRecord = { active: CLI_TAB, known: [] };
+
+/** A recorded payload as a record, or null when it is not one. */
+export function parseRecord(raw: unknown): PaneTabsRecord | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const r = raw as Record<string, unknown>;
+  const known = Array.isArray(r.known)
+    ? r.known.filter((k): k is string => typeof k === 'string' && parseTabKey(k) !== null && k !== CLI_TAB).slice(-MAX_KNOWN)
+    : [];
+  const active = typeof r.active === 'string' && parseTabKey(r.active) ? r.active : CLI_TAB;
+  return { active, known };
+}
+
+/**
+ * The record after the pane was seen holding `present` (the CLI first, then its panels, oldest first). A panel
+ * not seen before takes the front (the newest, when several arrive at once); every panel present is remembered.
+ * Keys that are not present are kept: a panel still loading after a reload is not a new one when it arrives.
+ * Returns the same record when nothing changed.
+ */
+export function seeTabs(record: PaneTabsRecord, present: readonly string[]): PaneTabsRecord {
+  const fresh = present.filter((k) => k !== CLI_TAB && !record.known.includes(k));
+  if (fresh.length === 0) return record;
+  const known = [...record.known, ...fresh].slice(-MAX_KNOWN);
+  return { active: fresh[fresh.length - 1], known };
+}
+
+/** The tab the pane shows: the recorded one while it is there, else the CLI. */
+export function activeTab(record: PaneTabsRecord, present: readonly string[]): string {
+  return present.includes(record.active) ? record.active : CLI_TAB;
+}
+
+/** The record with `key` in front. */
+export function selectTab(record: PaneTabsRecord, key: string): PaneTabsRecord {
+  if (record.active === key) return record;
+  return { active: key, known: key === CLI_TAB || record.known.includes(key) ? record.known : [...record.known, key].slice(-MAX_KNOWN) };
+}
+
+/**
+ * The record once `key` has left the group for good (its tab was closed, its panel removed): not remembered,
+ * so the same key posted again is a new panel, and not in front.
+ */
+export function forgetTab(record: PaneTabsRecord, key: string): PaneTabsRecord {
+  if (!record.known.includes(key) && record.active !== key) return record;
+  return { active: record.active === key ? CLI_TAB : record.active, known: record.known.filter((k) => k !== key) };
+}
+
+/** The next tab after the one in front, wrapping (the pane's tab key). */
+export function nextTab(present: readonly string[], active: string, step: 1 | -1 = 1): string {
+  if (present.length === 0) return CLI_TAB;
+  const i = present.indexOf(active);
+  return present[(Math.max(0, i) + step + present.length) % present.length];
+}
+
+/** Whether a record says nothing a fresh pane would not: it need not be kept. */
+export function isEmptyRecord(record: PaneTabsRecord): boolean {
+  return record.active === CLI_TAB && record.known.length === 0;
+}
