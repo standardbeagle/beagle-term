@@ -31,7 +31,7 @@ public sealed class ServerClientStalledWriteTests
         var time = new FakeTimeProvider();
         var output = new AsyncOverSyncStream();
         var client = new ServerClient(new StreamReader(new MemoryStream()),
-            new StreamWriter(output, new UTF8Encoding(false)) { AutoFlush = true }) { Time = time };
+            new StreamWriter(output, new UTF8Encoding(false)) { AutoFlush = true, NewLine = "\n" }) { Time = time };
 
         var write = client.WriteLineAsync("{\"n\":1}", CancellationToken.None);
         await output.Queued.WaitAsync(TestTimeouts.Hang);
