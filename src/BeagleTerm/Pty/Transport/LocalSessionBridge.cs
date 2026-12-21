@@ -745,6 +745,9 @@ internal sealed class LocalSessionBridge : ISessionBridge, ITreeUploader, ITreeD
         // Set PSHOME for the child process (PS SDK needs it to find assemblies)
         // — the daemon's own directory, which is the server image's rather than this install's on Windows.
         psi.Environment["PSHOME"] = Path.GetDirectoryName(Path.GetFullPath(serverPath)) ?? AppContext.BaseDirectory;
+        // On Unix the daemon's runtime endpoints go to the private runtime temp directory, not the shared $TMPDIR;
+        // the daemon gives its terminals the user's TMPDIR back at startup (RuntimeTempDirectory).
+        RuntimeTempDirectory.ApplyTo(psi.Environment, PathSettings.Current);
 
         if (serverPath.EndsWith(".dll", StringComparison.OrdinalIgnoreCase))
         {

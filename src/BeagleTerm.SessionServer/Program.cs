@@ -177,7 +177,8 @@ static void ConfigurePowerShellSdk()
 static Task<int> RunPsHostAsync(string[] args)
 {
     // The daemon gave this its own launch settings back (RunspaceHostLauncher); the session's
-    // commands must not inherit them.
+    // commands must not inherit them. The user's TMPDIR comes back first (RuntimeTempAdoption).
+    RuntimeTempAdoption.AtStartup(PathSettings.Current);
     DaemonLaunchEnvironment.RemoveFromProcess();
     ConfigurePowerShellSdk();
     return BeagleTerm.SessionServer.RunspaceHost.RunspaceHostMain.RunAsync(args);
@@ -217,7 +218,10 @@ static async Task<int> RunDaemonAsync(string[] args)
     // Also before anything can spawn a child: the remote launch turns the managed debugger
     // transport off for THIS process (its clr-debug-pipe FIFOs outlive every kill), and the runtime
     // has read it by now. A child must not inherit it — the user's own `dotnet` programs in a
-    // remote terminal would silently lose their debugger. See DaemonLaunchEnvironment.
+    // remote terminal would silently lose their debugger. See DaemonLaunchEnvironment. Likewise the
+    // launch's private TMPDIR, where the runtime has put this process's endpoints by now: the user's
+    // comes back, and PowerShell's host pipe is kept from the shared temp directory (RuntimeTempAdoption).
+    RuntimeTempAdoption.AtStartup(PathSettings.Current);
     DaemonLaunchEnvironment.RemoveFromProcess();
     if (GlobalizationFallback.IsActive)
         ServerLog.Log("no usable ICU on this host: running without language-specific sorting and formatting (invariant globalization)");

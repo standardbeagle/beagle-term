@@ -2,6 +2,7 @@ using System.Diagnostics;
 using BeagleTerm.Pty.Transport;
 using BeagleTerm.SessionServer;
 using BeagleTerm.Tests.Helpers;
+using BeagleTerm.Utilities;
 using Xunit;
 
 namespace BeagleTerm.Tests.Sessions;
@@ -96,6 +97,73 @@ public class RuntimeTempPrivateTests : IDisposable
         Assert.Contains("in=/user/tmp", output);
     }
 
+    private PathSettings RuntimeRootAt(string root) =>
+        PathSettings.Resolve(name => name == "BEAGLE_RUNTIME_DIR" ? root : null, null, null, _bd);
+
+    /// <summary>The directory swept is the path rule's own, inside the private runtime root, made 0700.</summary>
+    [SkippableFact]
+    public void TheSweptDirectory_IsThePrivateRuntimeTempDirectory()
+    {
+        Skip.If(OperatingSystem.IsWindows(), "no runtime temp endpoints on Windows");
+        var root = Path.Combine(_bd, "run");
+        var (dir, why) = RuntimeTempAdoption.Settle(RuntimeRootAt(root), RuntimeTempDirectory.Ensure);
+
+        Assert.Null(why);
+        Assert.StartsWith(root + Path.DirectorySeparatorChar, dir);
+        Assert.Equal("rt", Path.GetFileName(dir));
+        Assert.Equal((UnixFileMode)0x1C0, File.GetUnixFileMode(dir!) & (UnixFileMode)0x1FF);
+    }
+
+    /// <summary>A socket directory too deep for an endpoint name: nothing is swept, and the reason says so.</summary>
+    [SkippableFact]
+    public void ARuntimeRootTooDeep_SweepsNothing_AndSaysWhy()
+    {
+        Skip.If(OperatingSystem.IsWindows(), "no runtime temp endpoints on Windows");
+        var deep = Path.Combine(_bd, new string('d', 60));
+        var (dir, why) = RuntimeTempAdoption.Settle(RuntimeRootAt(deep), _ => throw new InvalidOperationException("nothing is made"));
+
+        Assert.Null(dir);
+        Assert.Contains("54-byte endpoint name", why);
+    }
+
+    /// <summary>A directory that cannot be made private is not swept.</summary>
+    [SkippableFact]
+    public void ADirectoryThatCannotBeMadePrivate_IsNotSwept()
+    {
+        Skip.If(OperatingSystem.IsWindows(), "no runtime temp endpoints on Windows");
+        var (dir, why) = RuntimeTempAdoption.Settle(RuntimeRootAt(Path.Combine(_bd, "run")), _ => false);
+
+        Assert.Null(dir);
+        Assert.Contains("link or another user's", why);
+    }
+
+    [SkippableFact]
+    public void ALaunch_IsPointedAtThePrivateDirectory_WithTheUsersValueCarried()
+    {
+        Skip.If(OperatingSystem.IsWindows(), "no runtime temp endpoints on Windows");
+        var env = new Dictionary<string, string?> { ["TMPDIR"] = "/user/tmp" };
+        var dir = RuntimeTempDirectory.ApplyTo(env, RuntimeRootAt(Path.Combine(_bd, "run")));
+
+        Assert.NotNull(dir);
+        Assert.Equal(dir, env["TMPDIR"]);
+        Assert.Equal("+/user/tmp", env[RuntimeTempDirectory.UserTempVariable]);
+
+        // A launch that already carries a redirect keeps it: the user's value is never overwritten with the private one.
+        Assert.Null(RuntimeTempDirectory.ApplyTo(env, RuntimeRootAt(Path.Combine(_bd, "run"))));
+        Assert.Equal("+/user/tmp", env[RuntimeTempDirectory.UserTempVariable]);
+    }
+
+    [Theory]
+    [InlineData(null, false, null)]
+    [InlineData("-", true, null)]
+    [InlineData("+/home/u/tmp", true, "/home/u/tmp")]
+    [InlineData("/no/prefix", false, null)]
+    public void TheUsersTmpdir_IsReadBackExactly(string? marker, bool carried, string? userTemp)
+    {
+        Assert.Equal(carried, RuntimeTempDirectory.ParseUserTemp(marker, out var got));
+        Assert.Equal(userTemp, got);
+    }
+
     private static string RunSh(string script)
     {
         var psi = new ProcessStartInfo("/bin/sh") { RedirectStandardOutput = true, RedirectStandardError = true, UseShellExecute = false };
@@ -106,5 +174,39 @@ public class RuntimeTempPrivateTests : IDisposable
         var stderr = p.StandardError.ReadToEndAsync();
         Assert.True(p.WaitForExit((int)TestTimeouts.Hang.TotalMilliseconds), "sh did not exit");
         return stdout.Result + stderr.Result;
+    }
+}
+
+/// <summary>PowerShell's host pipe is turned off with its own switch, and the switch is taken back for the children.</summary>
+[Collection("ProcessEnvironment")]
+public class RuntimeTempPowerShellPipeTests
+{
+    [Fact]
+    public void TheOptOut_IsTakenBack_AfterThePipeServerIsSettled()
+    {
+        var before = Environment.GetEnvironmentVariable(RuntimeTempAdoption.PowerShellOptOutVariable);
+        var keep = Environment.GetEnvironmentVariable(RuntimeTempAdoption.PowerShellHostPipeVariable);
+        try
+        {
+            Environment.SetEnvironmentVariable(RuntimeTempAdoption.PowerShellHostPipeVariable, null);
+            Assert.True(RuntimeTempAdoption.TurnOffPowerShellHostPipe());
+            Assert.Equal(before, Environment.GetEnvironmentVariable(RuntimeTempAdoption.PowerShellOptOutVariable));
+
+            Environment.SetEnvironmentVariable(RuntimeTempAdoption.PowerShellHostPipeVariable, "on");
+            Assert.False(RuntimeTempAdoption.TurnOffPowerShellHostPipe());
+        }
+        finally
+        {
+            Environment.SetEnvironmentVariable(RuntimeTempAdoption.PowerShellHostPipeVariable, keep);
+        }
+    }
+
+    /// <summary>The switch's name is the one PowerShell's pipe server reads (the field it sets is still there).</summary>
+    [Fact]
+    public void ThePipeServer_StillHasTheSwitch()
+    {
+        var field = typeof(System.Management.Automation.Remoting.RemoteSessionNamedPipeServer).GetField(
+            "IPCNamedPipeServerEnabled", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static);
+        Assert.NotNull(field);
     }
 }
