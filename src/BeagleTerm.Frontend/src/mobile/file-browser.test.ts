@@ -200,6 +200,25 @@ describe('phone file browser', () => {
     expect(h.disk.get('/w/notes.md')).toBe('one\ndraft\n');
   });
 
+  it('closing keeps unsaved changes without asking; only changes that cannot be kept are named', async () => {
+    const h = host({ '/w/notes.md': 'one\n' });
+    const drafts = memoryStore();
+    const fb = createFileBrowser(h.t, target, () => editor, { drafts });
+    await fb.openPath('/w/notes.md');
+    expect(fb.keepForClose()).toBeNull(); // nothing edited
+    fb.beginEdit();
+    fb.setDraft('two\n');
+    expect(fb.keepForClose()).toBeNull();
+    expect(findDraft('host:me@box:22', '/w/notes.md', drafts)?.content).toBe('two\n');
+
+    // Storage that refuses: the close must say which file's changes would go.
+    const full = createFileBrowser(h.t, target, () => editor, { drafts: { getItem: () => null, setItem: () => { throw new Error('QuotaExceededError'); } } });
+    await full.openPath('/w/notes.md');
+    full.beginEdit();
+    full.setDraft('three\n');
+    expect(full.keepForClose()).toBe('notes.md');
+  });
+
   it('editing needs Full terminal, and says how to get it', async () => {
     const h = host({ '/w/notes.md': 'one\n' });
     const fb = createFileBrowser(h.t, target, () => ['observe', 'respond', 'files'], { drafts: memoryStore() });

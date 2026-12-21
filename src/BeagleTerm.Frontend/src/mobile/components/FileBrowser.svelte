@@ -9,6 +9,7 @@
   import { formatBytes } from '$lib/utils/format-bytes';
   import { baseName } from '$lib/utils/path-display';
   import { lazyModule } from '$lib/utils/lazy-module';
+  import { closePanel } from '$lib/utils/panel-close';
   import { fitVisualViewport } from '../visual-viewport';
   import { isDirectory, type FileEntry } from '../file-view-model';
   import type { FileBrowserStore } from '../file-browser.svelte';
@@ -47,9 +48,21 @@
     canvas.getContext('2d')?.drawImage(f.bitmap, 0, 0);
   });
 
+  /**
+   * The X and Back close in one press (panel-close.ts). Unsaved changes are kept on this phone and offered back
+   * when the file is opened again; only when they cannot be kept (storage full) does the one question name them.
+   */
+  function loses(): string | null {
+    const name = browser.keepForClose();
+    return name ? `your unsaved changes to ${name}` : null;
+  }
+
   function back(): void {
-    if (file || browser.opening) browser.closeFile();
-    else onclose();
+    closePanel({ loses, close: () => (file || browser.opening ? browser.closeFile() : onclose()) });
+  }
+
+  function close(): void {
+    closePanel({ loses, close: onclose });
   }
 
   function entryMeta(e: FileEntry): string {
@@ -72,7 +85,7 @@
 <section class="browser" use:fitVisualViewport data-testid="mobile-file-browser" aria-label="Files">
   {#if file || browser.opening}
     <header class="bar">
-      <button type="button" class="icon" onclick={back} aria-label="Back to the folder" data-testid="file-viewer-back">‹</button>
+      <button type="button" class="icon" onclick={back} aria-label="Back to the folder" data-testid="file-viewer-back" data-panel-close>‹</button>
       <div class="title">
         <span class="name" data-testid="file-viewer-name">{file?.name ?? ''}</span>
         {#if file?.kind === 'text' && edit && browser.dirty}<span class="dirty" data-testid="file-viewer-dirty">Unsaved</span>{/if}
@@ -80,7 +93,7 @@
       {#if file?.kind === 'text'}
         {#if edit}
           {#if browser.dirty}
-            <button type="button" class="ghost" onclick={() => { if (confirm('Discard your changes to this file?')) browser.discard(); }}
+            <button type="button" class="ghost" onclick={() => { if (confirm(`Discard your changes to ${file.name}? They are not saved anywhere.`)) browser.discard(); }}
               data-testid="file-editor-discard">Discard</button>
           {:else}
             <button type="button" class="ghost" onclick={() => browser.discard()} data-testid="file-editor-done">Done</button>
@@ -139,7 +152,7 @@
     {/if}
   {:else}
     <header class="bar">
-      <button type="button" class="icon" onclick={onclose} aria-label="Close files" data-testid="file-browser-close">✕</button>
+      <button type="button" class="icon" onclick={close} aria-label="Close files" data-testid="file-browser-close" data-panel-close>✕</button>
       <div class="title path" title={browser.dir?.path ?? ''}>
         <bdi data-testid="file-browser-path">{browser.dir?.path ?? ''}</bdi>
       </div>

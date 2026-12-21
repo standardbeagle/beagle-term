@@ -111,14 +111,18 @@ export function createFileBrowser(
     if (file?.kind === 'image') file.bitmap.close();
   }
 
-  /** Writes the open edit's draft down now (a reload must find it), or forgets it when it matches the file again. */
-  function flushDraft(): void {
+  /**
+   * Writes the open edit's draft down now (a reload must find it), or forgets it when it matches the file again.
+   * False only when there were changes and they could not be kept (the phone's storage is full or refused).
+   */
+  function flushDraft(): boolean {
     if (draftTimer) clearTimeout(draftTimer);
     draftTimer = null;
     const e = edit;
-    if (!e || file?.kind !== 'text') return;
+    if (!e || file?.kind !== 'text') return true;
+    let kept = true;
     if (e.draft === file.read.content && !e.conflict) dropDraft(host(), e.path, store);
-    else keepDraft({ host: host(), path: e.path, content: e.draft, baseVersion: e.baseVersion, textEncoding: e.textEncoding, newline: e.newline, at: now() }, store);
+    else kept = keepDraft({ host: host(), path: e.path, content: e.draft, baseVersion: e.baseVersion, textEncoding: e.textEncoding, newline: e.newline, at: now() }, store);
     refreshDrafts();
     // An unsaved edit holds an automatic update off (`app-update.ts`), as a transfer does.
     if (e.draft !== file.read.content) releaseHold ??= holdUpdates();
@@ -126,6 +130,7 @@ export function createFileBrowser(
       releaseHold?.();
       releaseHold = null;
     }
+    return kept;
   }
 
   async function list(path: string): Promise<void> {
@@ -288,6 +293,16 @@ export function createFileBrowser(
     },
 
     openPath,
+
+    /**
+     * Before a close: writes an unsaved draft down so reopening offers it back, and says what could NOT be kept — the
+     * file's name when its changes would be lost by closing (the phone's storage refused them), else null. Closing
+     * never asks otherwise.
+     */
+    keepForClose(): string | null {
+      if (!edit || file?.kind !== 'text' || edit.draft === file.read.content) return null;
+      return flushDraft() ? null : file.name;
+    },
 
     /** Back from a file to its folder. Keeps an unsaved draft (written down, so it no longer holds updates off). */
     closeFile(): void {
