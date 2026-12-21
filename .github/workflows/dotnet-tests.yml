@@ -55,7 +55,7 @@ jobs:
   # loosen it for itself). A push to main, a dispatch and a fork's pull request (GitHub-hosted
   # Windows) always run it. See "CI" in AGENTS.md for the check states this produces.
   changes:
-    runs-on: ${{ (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository) && 'ubuntu-latest' || fromJSON('["self-hosted", "Linux", "X64"]') }}
+    runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
       contents: read
@@ -133,7 +133,7 @@ jobs:
     needs: changes
     name: ${{ needs.changes.outputs.relevant == 'false' && needs.changes.outputs.scan != 'true' && 'test' || 'test (nothing to test)' }}
     if: needs.changes.result == 'success' && needs.changes.outputs.relevant == 'false' && needs.changes.outputs.scan != 'true'
-    runs-on: ${{ (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository) && 'ubuntu-latest' || fromJSON('["self-hosted", "Linux", "X64"]') }}
+    runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
       - shell: bash
@@ -365,7 +365,7 @@ jobs:
     name: windows-gate (dotnet)
     needs: [changes, test, test-scanners]
     if: ${{ !cancelled() && github.event_name != 'workflow_dispatch' && !(needs.changes.result == 'success' && needs.changes.outputs.relevant == 'true' && needs.changes.outputs.windows != 'true') }}
-    runs-on: ${{ (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository) && 'ubuntu-latest' || fromJSON('["self-hosted", "Linux", "X64"]') }}
+    runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
       - shell: bash
