@@ -39,7 +39,7 @@ jobs:
   # passed. So the workflow always runs, and the job below is skipped when nothing it checks changed.
   # Fails open: any doubt (API error, 3000+ files, a push or dispatch) runs the checks.
   changes:
-    runs-on: ${{ (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository) && 'ubuntu-latest' || fromJSON('["self-hosted", "Linux", "X64"]') }}
+    runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
       contents: read
@@ -83,6 +83,9 @@ jobs:
 
     steps:
       - uses: actions/checkout@v4
+
+      # The job's own temp directory, emptied by the runner after the job (.github/actions/private-temp).
+      - uses: ./.github/actions/private-temp
 
       - uses: pnpm/action-setup@v4
         with:
@@ -131,10 +134,12 @@ jobs:
   installers:
     needs: changes
     if: needs.changes.outputs.relevant == 'true'
-    runs-on: ${{ (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository) && 'ubuntu-latest' || fromJSON('["self-hosted", "Linux", "X64"]') }}
+    runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
+      # The job's own temp directory, emptied by the runner after the job (.github/actions/private-temp).
+      - uses: ./.github/actions/private-temp
       - name: POSIX sh syntax
         run: for s in scripts/install.sh scripts/install-bctl.sh; do if command -v dash >/dev/null; then dash -n "$s"; else sh -n "$s"; fi; done
       - name: install.sh

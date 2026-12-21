@@ -32,23 +32,49 @@ public sealed class CrashRecoveryTests : IAsyncLifetime
         PtyHostRouting.Configure(_options);
     }
 
+    /// <summary>
+    /// Closes what the host still holds, and checks that closing ended it: every terminal here is a shell running a loop
+    /// under the job-control parent, and a close that ended only the parent left the shell looping on a deleted
+    /// /dev/pts for good (one per terminal, six a run).
+    /// </summary>
     public async Task DisposeAsync()
     {
+        var programs = new List<int>();
         try
         {
             using var cts = new CancellationTokenSource(TestTimeouts.Hang);
-            var c = await PtyHostClient.ConnectAsync(_options.PipeName, TimeSpan.FromMilliseconds(500), cts.Token);
+            var c = _options is null ? null : await PtyHostClient.ConnectAsync(_options.PipeName, TimeSpan.FromMilliseconds(500), cts.Token);
             if (c is not null)
                 await using (c)
                 {
                     foreach (var s in await c.ListAsync(cts.Token))
+                    {
+                        if (JobControlParent.ProgramOf(s.Pid) is { } program) programs.Add(program);
                         c.SendControl(new System.Text.Json.Nodes.JsonObject { ["op"] = "close", ["session"] = s.Session });
+                    }
                     await Task.Delay(200);
                 }
         }
         catch (Exception) { /* the host is gone */ }
         await PtyHostRouting.ResetForTestsAsync();
         try { Directory.Delete(_root, recursive: true); } catch (IOException) { } catch (UnauthorizedAccessException) { }
+
+        var sw = Stopwatch.StartNew();
+        while (programs.Any(Runs) && sw.Elapsed < TestTimeouts.Hang) await Task.Delay(100);
+        var left = programs.Where(Runs).ToList();
+        Assert.True(left.Count == 0, $"closing the host's terminals left their programs running: {string.Join(", ", left)}");
+    }
+
+    /// <summary>Whether <paramref name="pid"/> exists and is not a zombie.</summary>
+    private static bool Runs(int pid)
+    {
+        try
+        {
+            var stat = File.ReadAllText($"/proc/{pid}/stat");
+            var fields = stat[(stat.LastIndexOf(')') + 1)..].Split(' ', StringSplitOptions.RemoveEmptyEntries);
+            return fields.Length > 0 && fields[0] is not ("Z" or "X");
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { return false; }
     }
 
     private static async Task<int?> AttemptsOfAsync(string processId)
