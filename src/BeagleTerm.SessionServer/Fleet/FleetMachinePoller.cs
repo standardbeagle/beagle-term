@@ -55,7 +55,6 @@ internal sealed class FleetMachinePoller : IDisposable
     private MachinePoll _last = MachinePoll.Never;
     /// <summary>A machine's clock is called wrong past this: an answer that took ten seconds to arrive is not a wrong clock.</summary>
     internal static readonly TimeSpan ClockTolerance = TimeSpan.FromSeconds(30);
-    private TimeSpan _clockAhead;
 
     // Polls overlap (the loop, a retry, the spawn gate, a handover's explicit poll): each is numbered when it starts,
     // and one that finishes after a later-started one has landed is not taken as the machine's state.
@@ -257,6 +256,7 @@ internal sealed class FleetMachinePoller : IDisposable
                 var runs = ls.ExitCode == 0 && !ls.TooLarge ? TmanJson.ParseLs(ls.Stdout) : null;
                 var unread = runs is not null ? null : "its run list could not be read: " + (ls.TimedOut ? "did not answer in time" : ls.StartFailed ? "could not be reached"
                     : ls.TooLarge ? "it is too large" : ls.ExitCode != 0 ? ErrorText(ls.Stderr) ?? $"exit {ls.ExitCode}" : "tman answered something that is not one");
+                report = report with { Now = null };   // read; it moves on every poll, and says nothing of what the machine runs
                 if (ahead != TimeSpan.Zero)
                 {
                     report = report.Shifted(-ahead);
@@ -307,11 +307,9 @@ internal sealed class FleetMachinePoller : IDisposable
     {
         if (theirs is not { } t) return TimeSpan.Zero;
         var by = t - _time.GetUtcNow();
-        lock (_gate)
-        {
-            if (by.Duration() <= ClockTolerance) return _clockAhead = TimeSpan.Zero;
-            return (by - _clockAhead).Duration() <= ClockTolerance ? _clockAhead : _clockAhead = by;
-        }
+        var held = Last.ClockAhead;
+        if (by.Duration() <= ClockTolerance) return TimeSpan.Zero;
+        return held != TimeSpan.Zero && (by - held).Duration() <= ClockTolerance ? held : by;
     }
 
     /// <summary>

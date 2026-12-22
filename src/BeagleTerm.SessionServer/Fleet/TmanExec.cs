@@ -216,7 +216,7 @@ internal static class TmanExec
         using (process)
         {
             try { process.StandardInput.Close(); } catch (IOException) { }
-            var stdout = ReadBoundedAsync(process.StandardOutput, maxOutputChars);
+            var stdout = ReadBoundedAsync(process.StandardOutput, maxOutputChars + 1);
             var stderr = ReadBoundedAsync(process.StandardError, maxOutputChars);
             using var cts = CancellationTokenSource.CreateLinkedTokenSource(ct);
             cts.CancelAfter(timeout);
@@ -239,7 +239,7 @@ internal static class TmanExec
             }
             catch (IOException) { }
             ct.ThrowIfCancellationRequested();
-            return new TmanResult(timedOut ? -1 : process.ExitCode, o, e, timedOut, false, TooLarge: o.Length >= maxOutputChars);
+            return new TmanResult(timedOut ? -1 : process.ExitCode, o, e, timedOut, false, TooLarge: o.Length > maxOutputChars);
         }
     }
 
