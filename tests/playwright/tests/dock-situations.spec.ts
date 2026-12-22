@@ -61,7 +61,8 @@ test.describe('the dock with several terminals on it', () => {
     await installBackendSocketSeam(page);
     await page.goto('/?auto-session');
     await expect(textarea(page)).toHaveAttribute('placeholder', /Enter command/, { timeout: 30_000 });
-    bench = new DockBench(page, { alive });
+    // Only where /proc says it (elsewhere it would call every terminal ended); each one answering with its pid is checked everywhere.
+    bench = new DockBench(page, process.platform === 'linux' ? { alive } : {});
     shell = await frontOf(page);
   });
   test.afterEach(async () => {

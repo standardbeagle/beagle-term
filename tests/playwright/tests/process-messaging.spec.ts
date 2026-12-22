@@ -166,8 +166,8 @@ test.describe('process messaging', () => {
       await typeIn(page, leader, `& $bc msg send $p ('typed-' + '${token}') --typed --interrupt --no-enter; "typed=$LASTEXITCODE"`);
       await expect.poll(() => allText(page), { timeout: 30_000, message: 'typed send failed' }).toMatch(/typed=0/);
       await expect.poll(async () => (await readTerminals(page)).some((t) => !t.includes(`leader-${token}`)
-        // The header names the sender's pane, then its title when it has one: [from %3 pwsh | m2].
-        && new RegExp(`\\[from ${me}( \\S+)? \\| m\\d+\\] typed-${token}`).test(t)), {
+        // The header names the sender's pane, then its title, which can be several words: [from %3 pwsh -NoLogo | m2].
+        && new RegExp(`\\[from ${me}( [^|\\]]+)? \\| m\\d+(-\\w+)?\\]\\s+typed-${token}`).test(t)), {
         timeout: 30_000, message: 'the typed message did not appear in the teammate\'s terminal',
       }).toBe(true);
 
