@@ -40,6 +40,8 @@
   import DockSidebar from '$lib/components/DockSidebar.svelte';
   import ProcessDragGhost from '$lib/components/ProcessDragGhost.svelte';
   import { dockStore } from '$lib/stores/dock.svelte';
+  import { createEndedLeave } from '$lib/stores/ended-leave';
+  import { userPresent } from '$lib/stores/user-present.svelte';
   import { DOCK_VIEWS, DOCK_VIEW_LABEL } from '$lib/utils/dock-columns';
   import { entrySelection } from '$lib/utils/dock-nav';
   import { leaderStore } from '$lib/stores/leader.svelte';
@@ -189,6 +191,18 @@
 
   // --- Overlay manager (provides context to OverlayStack and descendants) ---
   // A chat sent to the background lands on the dock, so bring the dock out of hiding.
+  // Ended programs leave the dock and the rail by themselves; a failed one once the user has seen it (ended-leave.ts).
+  const endedLeave = createEndedLeave({
+    desktops: () => desktopStore.desktops,
+    onScreen: (desktopId, processId) => !dockStore.isDocked(desktopId, processId)
+      && (desktopStore.desktops.find((d) => d.id === desktopId)?.foregroundProcessId === processId || desktopStore.isPaneOf(desktopId, processId)),
+    watched: (desktopId) => userPresent.present && desktopStore.activeDesktopId === desktopId,
+    dismiss: (desktopId, processId) => { desktopStore.dismissProcess(desktopId, processId); }
+  });
+  $effect(() => userPresent.start());
+  $effect(() => { endedLeave.sync(); });
+  $effect(() => () => endedLeave.stop());
+
   const overlayManager = createOverlayManager(() => { dockStore.reveal(); });
   /** Every question waiting on the user, from every source: the pill and the queue read it. */
   const questions = questionsStore();

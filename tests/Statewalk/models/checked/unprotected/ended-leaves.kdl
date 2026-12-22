@@ -1,0 +1,85 @@
+// UNPROTECTED VARIANT of ../ended-leaves.kdl, for evidence only: a failure's exit code is not recorded, so it goes at once
+// `statewalk check` on it must report the invariant violation; testwalk does not run it.
+// An ended terminal leaves the dock and the rail by itself (stores/ended-leave.ts).
+//
+// The lists show what runs. A terminal known to have ended well goes at once. One that failed, or whose exit code nobody
+// reported, stays until the user has seen it: its desktop in front of them, with somebody at the window, for a few
+// seconds. The user can walk away at any moment, before it ends or while it is due; the program can end while they are
+// away.
+//
+// Safety: only an ended terminal leaves (`only-ended-leaves`), and none leaves unseen unless it ended well
+// (`failure-is-seen`). The unprotected variant (unprotected/ended-leaves.kdl) lets every ended one go at once, which is
+// what a terminal whose exit code is not recorded got: a failure while the user was away was never shown to them.
+//
+// Check and TLC only: presence and the page's lists are the page's own state, which the daemon's driver does not host.
+// ended-leave.test.ts, inline-pty-lifecycle.test.ts (the exit code on the record) and dock-list.spec.ts drive the cases.
+model "unprotected-ended-leaves"
+fixture "a-docked-terminal"
+
+actor "user" role="user"
+actor "window" role="window"
+
+machine "Program" {
+    state "Running" initial=#true observe="the program runs"
+    state "EndedWell" terminal=#true observe="it exited with code 0"
+    state "EndedBadly" terminal=#true observe="it exited with another code, or nobody said which"
+    instance "p"
+
+    action "succeeds" environment=#true description="the program exits with 0" {
+        move from="Running" to="EndedWell"
+        roles "window"
+    }
+    action "fails" environment=#true description="the program exits with another code, or an unknown one" {
+        move from="Running" to="EndedBadly"
+        roles "window"
+    }
+}
+
+machine "User" {
+    state "Away" initial=#true terminal=#true observe="another desktop is in front, or nobody is at the window"
+    state "There" terminal=#true observe="the desktop is in front and somebody is at the window"
+    instance "u"
+
+    action "come-back" environment=#true description="the user opens the desktop, or touches the window" {
+        move from="Away" to="There"
+        roles "user"
+    }
+    action "walk-away" environment=#true description="another desktop, a hidden window, or a minute without a touch" {
+        move from="There" to="Away"
+        roles "user"
+    }
+}
+
+machine "Failure" {
+    state "Unseen" initial=#true terminal=#true observe="no failed row has been in front of the user for its time"
+    state "Seen" terminal=#true observe="the failed row has been in front of the user for SEEN_MS"
+    instance "f"
+
+    action "see" description="the failed row is still listed after SEEN_MS in front of the user" {
+        move from="Unseen" to="Seen"
+        roles "window"
+        requires "p is EndedBadly" bound=#true
+        requires "u is There" bound=#true
+        requires "r is Listed" bound=#true
+    }
+}
+
+machine "Row" {
+    state "Listed" initial=#true terminal=#true observe="the dock and the rail show it"
+    state "Gone" terminal=#true observe="neither list shows it"
+    instance "r"
+
+    action "leave" description="it ended well: it goes at once" {
+        move from="Listed" to="Gone"
+        roles "window"
+        requires "p is EndedWell" bound=#true
+    }
+    action "leave-seen" description="it failed and has been seen: it goes" {
+        move from="Listed" to="Gone"
+        roles "window"
+        requires "p is EndedBadly" bound=#true
+    }
+}
+
+invariant "only-ended-leaves" "r is Gone => (p is EndedWell or p is EndedBadly)"
+invariant "failure-is-seen" "(r is Gone and p is EndedBadly) => f is Seen"
