@@ -9,6 +9,7 @@
   import { onDestroy, tick } from 'svelte';
   import { tryRequest } from '$lib/stores/rpc';
   import { consoleStore, type OtherMachine } from '$lib/stores/console.svelte';
+  import { addMachineTo } from '$lib/stores/console-add';
   import { consoleUi } from '$lib/stores/console-ui.svelte';
   import { connectionKindFromString } from '$lib/utils/connection';
   import {
@@ -133,7 +134,7 @@
     try {
       let target = hostKey;
       if (other) {
-        const added = await consoleStore.addMachine(cli, other);
+        const added = await addMachineTo(cli, other);
         if ('message' in added) { error = added.message; return; }
         target = added.hostKey;
       }

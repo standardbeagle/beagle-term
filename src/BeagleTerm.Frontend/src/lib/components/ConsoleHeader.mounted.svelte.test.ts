@@ -18,6 +18,8 @@ vi.mock('$lib/stores/process-activity.svelte', () => ({ processActivity: {
   placeOf: (id?: string) => { const p = id ? activity.get(id)?.project : undefined; return p ? { project: { name: p } } : undefined; }
 } }));
 vi.mock('$lib/stores/activity-clock.svelte', () => ({ activityClock: { now: 1_000_000, acquire: () => () => {} } }));
+const link = vi.hoisted(() => ({ bridgeStatus: 'connected' }));
+vi.mock('$lib/stores/connection.svelte', () => ({ connectionStore: link }));
 vi.mock('$lib/stores/console-moves.svelte', () => ({ consoleMoves: { undoOffer: null, undoLast: vi.fn() } }));
 
 import { flushSync, mount, tick, unmount } from 'svelte';
@@ -54,6 +56,7 @@ afterEach(() => {
   if (mounted) void unmount(mounted);
   mounted = null;
   activity.clear();
+  link.bridgeStatus = 'connected';
   document.body.innerHTML = '';
 });
 
@@ -169,6 +172,18 @@ describe('the console header', () => {
     await Promise.resolve();
     expect(chips()).toHaveLength(0);
     expect(onLeave).toHaveBeenCalledOnce();
+  });
+
+  it('says the count is old news while the link to the daemon is down, in words where they fit', async () => {
+    link.bridgeStatus = 'disconnected';
+    activity.set('s-e1', { state: 'needs-input' });
+    show([exec('e1', 'claude')]);
+    const count = document.querySelector<HTMLElement>('[data-testid="console-header-count"]')!;
+    expect(count.textContent!.trim()).toBe('1 live · 1 needs you, last known');
+    expect(document.querySelector('.console-header')!.classList).toContain('stale');
+    await resizeTo(300);
+    expect(count.textContent!.trim()).toBe('1 live');
+    expect(count.title).toMatch(/lost its link/);
   });
 
   it('leaves the keyboard alone when nothing needs you', () => {

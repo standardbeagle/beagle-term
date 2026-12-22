@@ -2849,6 +2849,7 @@ function createDesktopStore() {
     setInput: exec.setInput,
     markBackgrounded: exec.markBackgrounded,
     addSystemInfo: exec.addSystemInfo,
+    addConnectFailed: exec.addConnectFailed,
     addSystemError: exec.addSystemError,
     updateExecutionRenderState: exec.updateExecutionRenderState,
     getExecutionRenderState: exec.getExecutionRenderState,

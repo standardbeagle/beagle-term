@@ -22,7 +22,7 @@ import { stopControlFor } from '$lib/utils/execution-stop';
 import { createExecutionStops } from './execution-stops.svelte';
 import type { DesktopProcess, OutputBlock as DesktopOutputBlock } from '$lib/types/desktop';
 import type { Execution, ExecutionRenderState, TerminalClearPayload, TerminalOutput, OutputBlock, ObjectData, RepoIdentity } from '$lib/types';
-import type { TileStart } from '$lib/types/terminal';
+import type { ConnectFailed, TileStart } from '$lib/types/terminal';
 import { jumpOf, requestSmartCdJump } from './smart-cd-jumps';
 import type { DesktopContext } from './desktop-shared';
 import { createEarlyExecutionEvents } from './early-execution-events';
@@ -774,7 +774,7 @@ export function createExecutionActions(ctx: DesktopContext, deps: ExecutionActio
   }
 
   function addSystemMessage(
-    command: string, message: string, kind: 'info' | 'error', target?: ExecutionTarget
+    command: string, message: string, kind: 'info' | 'error', target?: ExecutionTarget, connectFailed?: ConnectFailed
   ) {
     // With a target the message lands in the tab the command was typed into, not the one in front.
     const foregroundProcessId = target ? target.processId : ctx.getForegroundProcessId();
@@ -788,7 +788,7 @@ export function createExecutionActions(ctx: DesktopContext, deps: ExecutionActio
       command,
       sessionId: proc?.sessionId ?? '',
       startTime: now,
-      outputs: [{ type: kind, message }]
+      outputs: [kind === 'error' && connectFailed ? { type: kind, message, connectFailed } : { type: kind, message }]
     }, { endTime: now, reason: 'complete' });
     ctx.updateProcessState(foregroundProcessId, (state) => {
       appendExecution(state, execution, holdsLiveInlinePty);
@@ -802,6 +802,12 @@ export function createExecutionActions(ctx: DesktopContext, deps: ExecutionActio
   /** Add an error-styled system message (e.g. unknown slash command). */
   function addSystemError(command: string, message: string, target?: ExecutionTarget) {
     addSystemMessage(command, message, 'error', target);
+  }
+
+  /** The console's entry for a machine it could not connect to (console-add.ts), with what to do about it. */
+  function addConnectFailed(cliId: string, command: string, message: string, failed: ConnectFailed) {
+    const desktopId = ctx.getDesktops().find((d) => d.processes.some((p) => p.id === cliId))?.id;
+    if (desktopId) addSystemMessage(command, message, 'error', { desktopId, processId: cliId }, failed);
   }
 
   function updateExecutionRenderState(
@@ -1798,6 +1804,7 @@ export function createExecutionActions(ctx: DesktopContext, deps: ExecutionActio
     markBackgrounded,
     addSystemInfo,
     addSystemError,
+    addConnectFailed,
     updateExecutionRenderState,
     getExecutionRenderState,
     createPtyExecution,

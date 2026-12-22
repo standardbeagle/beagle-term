@@ -10,6 +10,7 @@
   import ContextMenu, { type ContextMenuItem } from './ContextMenu.svelte';
   import { portal } from '$lib/actions/portal';
   import { consoleMoves } from '$lib/stores/console-moves.svelte';
+  import { connectionStore } from '$lib/stores/connection.svelte';
   import { activityClock } from '$lib/stores/activity-clock.svelte';
   import { consoleLiveItems, type ConsoleLive } from '$lib/stores/console-live-items';
   import { countText, distinctNames, headerRoom, layoutStrip } from '$lib/utils/live-strip';
@@ -38,6 +39,9 @@
     const ordered = target ? [target, ...machines.filter((m) => m.hostKey !== target.hostKey)] : machines;
     return { labels: ordered.slice(0, 3).map((m) => m.label), more: Math.max(0, ordered.length - 3) };
   });
+
+  /** The count is what the daemon last said: without a link to it, it is old news and reads as such. */
+  const linkDown = $derived(connectionStore.bridgeStatus !== 'connected');
 
   let width = $state(0);
   const running = $derived(consoleLiveItems(cli, activityClock.now));
@@ -110,7 +114,7 @@
   }
 </script>
 
-<div class="console-header" class:tiny={room.tiny} data-testid="console-header" bind:this={headerEl} bind:clientWidth={width}>
+<div class="console-header" class:tiny={room.tiny} class:stale={linkDown} data-testid="console-header" bind:this={headerEl} bind:clientWidth={width}>
   <!-- The shell's own header (its title template, #450) names the console; this row carries its machines, counts and ⋯. -->
   {#if !room.tiny || live === 0}
     {#each shown().labels as label, i (label)}{#if i > 0}<span class="sep">·</span>{/if}<span class="machine" title={label}>{label}</span>{/each}
@@ -118,10 +122,11 @@
     {#if live > 0}<span class="sep">·</span>{/if}
   {/if}
   {#if live > 0}
-    <button type="button" class="count" data-testid="console-header-count" title="Everything this console started that is running: here, docked, moved"
+    <button type="button" class="count" data-testid="console-header-count" title={linkDown ? 'What was running when BeagleTerm lost its link. It is reconnecting.'
+        : 'Everything this console started that is running: here, docked, moved'}
       onclick={onOpenLiveList}>
       <!-- In a narrow row the buttons beside it say who needs you: the count says only what runs. -->
-      {countText({ live, needsYouCount: room.short ? 0 : needs.needsYouCount })}
+      {countText({ live, needsYouCount: room.short ? 0 : needs.needsYouCount })}{linkDown && !room.short ? ', last known' : ''}
     </button>
     {#each needs.needsYou as item (item.key)}
       <button type="button" class="chip" data-chip data-testid="console-needs-you" title={`Go to ${item.name}`}
@@ -164,6 +169,10 @@
     color: var(--fg-muted, #9aa0a6);
     border-bottom: 1px solid var(--border-color, #3c4043);
     flex-shrink: 0;
+  }
+  .console-header.stale .machine,
+  .console-header.stale .count {
+    opacity: 0.6;
   }
   .console-header.tiny {
     gap: 4px;
