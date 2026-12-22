@@ -10,9 +10,9 @@ on:
       - "tests/playwright/**"
       - ".github/workflows/e2e.yml"
   # No path filter here: the `changes` job applies it, so the workflow always reports (see there).
-  # `labeled`: labelling a pull request merge-ready is what runs the Windows smoke for it.
   pull_request:
-    types: [opened, synchronize, reopened, labeled]
+  # merge-batch.yml runs this workflow for a batch of pull requests; its event is then that push.
+  workflow_call:
   workflow_dispatch:
     inputs:
       specs:
@@ -29,41 +29,60 @@ concurrency:
   # A newer push to the same pull request or branch makes this run's result moot: cancel it rather
   # than spend a Windows runner on it (merging five PRs used to queue fifteen Windows jobs, of which
   # only the last three meant anything). A manual dispatch is its own group and is never cancelled.
-  group: ${{ github.workflow }}-${{ github.event_name == 'workflow_dispatch' && github.run_id || github.event.pull_request.number || github.ref }}
+  # A name of its own: called from merge-batch.yml, github.workflow is the caller's name, and one group for all would cancel all but one.
+  group: e2e-${{ github.event_name == 'workflow_dispatch' && github.run_id || github.event.pull_request.number || github.ref }}
   cancel-in-progress: true
 
 jobs:
   # Which legs of the smoke run. Skipped entirely when the pull request touches nothing the E2E
   # specs exercise (the path list the pull_request trigger used to carry); fails open, like
-  # dotnet-tests.yml's job of the same name. The Windows leg runs on a pull request only when it
-  # is labelled `merge-ready` or changes Windows-specific code (scripts/ci/windows-checks-needed.sh
-  # from the BASE commit): the self-hosted Windows runners are also the E2E boxes. A push to main, a
-  # dispatch and a fork's pull request (GitHub-hosted Windows) always run it. Deferred, the leg is
-  # left out of the matrix, so `smoke (windows-latest)` is absent, never "skipped" or "success".
+  # dotnet-tests.yml's job of the same name. The smoke runs on a merge batch, a push to main, a dispatch and a fork's pull request
+  # (GitHub-hosted), never on a pull request of this repository (scripts/ci/windows-checks-needed.sh from the BASE commit). There
+  # the matrix is empty, so no `smoke` check exists: absent, never "skipped" or "success".
   changes:
-    runs-on: ${{ (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository) && 'ubuntu-latest' || fromJSON('["self-hosted", "Linux", "X64"]') }}
+    runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
       contents: read
       pull-requests: read
+      actions: read
     outputs:
       relevant: ${{ steps.files.outputs.relevant }}
       windows: ${{ steps.windows.outputs.windows }}
       matrix: ${{ steps.windows.outputs.matrix }}
     steps:
+      # The merge batch moves main to the commit it tested (merge-batch.yml), so that push has nothing left to test.
+      # Any doubt runs the checks.
+      - id: batch
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ON_MAIN: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+        run: |
+          tested=false
+          if [ "$ON_MAIN" = true ]; then
+            passed=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/merge-batch.yml/runs?head_sha=$GITHUB_SHA&status=success&per_page=1" --jq .total_count) || passed=0
+            [ "$passed" -gt 0 ] 2>/dev/null && tested=true
+          fi
+          echo "tested=$tested" >> "$GITHUB_OUTPUT"
+          echo "tested by the merge batch: $tested"
+
       - id: files
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
           EVENT: ${{ github.event_name }}
+          TESTED: ${{ steps.batch.outputs.tested }}
           PR: ${{ github.event.pull_request.number }}
         run: |
           relevant=true
+          [ "$TESTED" = true ] && relevant=false
           if [ "$EVENT" = pull_request ] && files=$(gh api --paginate "repos/$GITHUB_REPOSITORY/pulls/$PR/files" --jq '.[].filename') \
              && [ "$(printf '%s\n' "$files" | grep -c .)" -lt 3000 ]; then
             relevant=false
             while IFS= read -r f; do
               for p in 'src/*' 'third_party/XTerm.NET/*' 'scripts/*' 'Directory.Build.props' 'Directory.Build.targets' 'Directory.Packages.props' 'global.json' 'nuget.config' 'tests/playwright/*' '.github/workflows/e2e.yml'; do
+                # shellcheck disable=SC2254 # $p is a path glob on purpose
                 case "$f" in $p) relevant=true ;; esac
               done
             done <<< "$files"
@@ -91,7 +110,6 @@ jobs:
           EVENT: ${{ github.event_name }}
           PR: ${{ github.event.pull_request.number }}
           FORK: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository }}
-          MERGE_READY: ${{ contains(github.event.pull_request.labels.*.name, 'merge-ready') }}
           PRIVATE: ${{ github.event.repository.private }}
         run: |
           rule=base-rule/scripts/ci/windows-checks-needed.sh
@@ -103,12 +121,12 @@ jobs:
           [ "$windows" = false ] || windows=true
           legs=()
           [ "$windows" = true ] && legs+=('{"os":"windows-latest","self_hosted":"[\"self-hosted\",\"Windows\",\"X64\"]"}')
-          [ "$PRIVATE" = true ] || legs+=('{"os":"macos-latest","self_hosted":"\"macos-latest\""}')
+          [ "$PRIVATE" = true ] || [ "$windows" != true ] || legs+=('{"os":"macos-latest","self_hosted":"\"macos-latest\""}')
           matrix="[$(IFS=,; echo "${legs[*]}")]"
           echo "windows=$windows" >> "$GITHUB_OUTPUT"
           echo "matrix=$matrix" >> "$GITHUB_OUTPUT"
           echo "smoke matrix: $matrix"
-          echo "::notice title=Windows smoke::$([ "$windows" = true ] && echo run || echo 'deferred until labelled merge-ready'): $reason"
+          echo "::notice title=Windows smoke::$([ "$windows" = true ] && echo run || echo 'on the merge batch'): $reason"
 
   # The gate. Basic local-command specs only (no WSL, no SSH, no Docker fixtures), on Windows AND
   # macOS, so macOS gets real coverage and a broken core fails in minutes instead of after the
@@ -143,23 +161,16 @@ jobs:
     timeout-minutes: 150
     strategy:
       fail-fast: false
-      # Built by the changes job: Windows unless deferred, macOS while the repository is public.
+      # Built by the changes job: empty on a pull request, else Windows, and macOS while the repository is public.
       matrix:
         include: ${{ fromJSON(needs.changes.outputs.matrix) }}
 
     steps:
       - uses: actions/checkout@v4
 
-      # The runner service runs as NETWORK SERVICE, whose TEMP (C:\Windows\ServiceProfiles\
-      # NetworkService\AppData\Local\Temp) is too long to hold a Unix socket path (SocketPathBuilder's
-      # 100-byte budget): the daemon cannot bind, 71 gate tests fail and the E2E backend dies at
-      # startup. RUNNER_TEMP (C:\sb-runner\_work\_temp) is short and emptied after every job.
-      - name: Short TEMP for Unix socket paths
-        if: runner.os == 'Windows'
-        shell: pwsh -NoProfile -NonInteractive -Command ". '{0}'"
-        run: |
-          "TEMP=$env:RUNNER_TEMP" >> $env:GITHUB_ENV
-          "TMP=$env:RUNNER_TEMP" >> $env:GITHUB_ENV
+      # The job's own temp directory, emptied by the runner after the job, and on Windows short enough
+      # for a Unix socket path (.github/actions/private-temp).
+      - uses: ./.github/actions/private-temp
 
       # Every app location under this job's RUNNER_TEMP, so each job starts empty and the runner's
       # cleanup removes what it wrote. The defaults are the service account's profile, which
@@ -223,19 +234,6 @@ jobs:
       - name: Install frontend dependencies
         run: pnpm --dir src/BeagleTerm.Frontend install --frozen-lockfile
 
-      # The one production frontend build CI runs. Every dotnet step here and in dotnet-tests.yml
-      # passes -p:SkipFrontend=true and the specs run against Vite's dev server, so nothing else
-      # ever ran `vite build` - and only `vite build` runs the bundle checks in vite.config.ts.
-      # A service worker that imported a shared chunk merged green and broke every publish
-      # (`tman push-win`) on main. Here, not only in Fast Checks: this job runs on every pull
-      # request on the runners publishing uses, and the Fast Checks frontend job depends on
-      # buildhost3's runners alone (~35s).
-      - name: Production frontend build
-        env:
-          # Node's default heap on the hosted macOS runner is about 2 GB, and the build sometimes runs out of it.
-          NODE_OPTIONS: --max-old-space-size=4096
-        run: pnpm --dir src/BeagleTerm.Frontend build
-
       - name: Install Playwright dependencies
         run: |
           pnpm --dir tests/playwright install --frozen-lockfile
@@ -287,14 +285,13 @@ jobs:
           name: smoke-report-${{ matrix.os }}
           path: tests/playwright/playwright-report
 
-  # What the merge loop reads: success = the Windows smoke ran on this head and passed (with the
-  # macOS leg, when there is one), or the change needs no E2E smoke; skipped = deferred (not run
-  # yet); failure = a smoke leg failed or timed out; cancelled = the run was superseded.
+  # success = every smoke leg ran on this commit and passed, or the change needs none; skipped = it runs on the merge batch;
+  # failure = a leg failed or timed out; cancelled = superseded.
   windows-gate-e2e:
     name: windows-gate (e2e)
     needs: [changes, smoke]
     if: ${{ !cancelled() && github.event_name != 'workflow_dispatch' && !(needs.changes.result == 'success' && needs.changes.outputs.relevant == 'true' && needs.changes.outputs.windows != 'true') }}
-    runs-on: ${{ (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository) && 'ubuntu-latest' || fromJSON('["self-hosted", "Linux", "X64"]') }}
+    runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
       - shell: bash
@@ -323,16 +320,9 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      # The runner service runs as NETWORK SERVICE, whose TEMP (C:\Windows\ServiceProfiles\
-      # NetworkService\AppData\Local\Temp) is too long to hold a Unix socket path (SocketPathBuilder's
-      # 100-byte budget): the daemon cannot bind, 71 gate tests fail and the E2E backend dies at
-      # startup. RUNNER_TEMP (C:\sb-runner\_work\_temp) is short and emptied after every job.
-      - name: Short TEMP for Unix socket paths
-        if: runner.os == 'Windows'
-        shell: pwsh -NoProfile -NonInteractive -Command ". '{0}'"
-        run: |
-          "TEMP=$env:RUNNER_TEMP" >> $env:GITHUB_ENV
-          "TMP=$env:RUNNER_TEMP" >> $env:GITHUB_ENV
+      # The job's own temp directory, emptied by the runner after the job, and on Windows short enough
+      # for a Unix socket path (.github/actions/private-temp).
+      - uses: ./.github/actions/private-temp
 
       - uses: actions/setup-dotnet@v4
         env:

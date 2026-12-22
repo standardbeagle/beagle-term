@@ -161,8 +161,9 @@ Agent chats live in the session server, not in the window. Reloading the GUI or 
 link detaches a chat rather than ending it, and a running agent keeps working. When you reconnect,
 the chat reattaches with its transcript replayed. If the session server itself restarted, the
 chat reopens read-only over the recorded conversation, with a Restart button that resumes the
-provider's session where it can. Closing the chat (the close button, not a reload) is what ends
-the agent.
+provider's session where it can. The chat's close button closes the view only and docks the
+agent, still running (panel-close.ts); Shut down on its dock card, Ctrl+C twice in an idle chat,
+or shutting down its desktop is what ends it.
 
 ### Copilot chats from older versions
 

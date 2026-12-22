@@ -45,7 +45,7 @@ public sealed class LegacyCopilotTranscriptsTests : IAsyncLifetime
         ("system", "The Copilot session ended."),
     ];
 
-    private readonly string _root = Path.Combine(Path.GetTempPath(), "beagleterm-tests", "legacy-copilot-" + Guid.NewGuid().ToString("N"));
+    private readonly string _root = TestTemp.NewPath("beagleterm-tests-legacy-copilot-");
     private TranscriptStore _store = null!;
 
     public Task InitializeAsync()

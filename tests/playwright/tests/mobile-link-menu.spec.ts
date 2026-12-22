@@ -3,8 +3,8 @@
  * right-click menu offers (link-actions.ts), on a phone viewport against the same backend the desktop window uses.
  *
  * A plain program prints a web address and the absolute path of a real file, then waits. On the phone:
- *  - the Links button lists both, the newest first; choosing the path offers Download to this phone, Copy path and
- *    nothing the phone cannot do (no viewer, editor or file tree);
+ *  - the Links button lists both, the newest first; choosing the path offers Open (the phone's file viewer, with the
+ *    Transfer files scope), Download to this phone, Copy path and nothing the phone cannot do (no panel or file tree);
  *  - Download hands the path to the Files sheet and the file arrives as a browser download, byte for byte (the
  *    Transfer files scope is on for this page);
  *  - pressing and holding the address opens its sheet (Open in browser, Copy link) instead of the browser's menu.
@@ -78,7 +78,7 @@ test.describe('mobile link menu', () => {
       await items.first().tap();
       const sheet = phone.getByTestId('path-sheet');
       await expect(sheet.getByTestId('path-sheet-path')).toHaveText(file);
-      await expect(sheet.locator('.action')).toHaveText(['Download to this phone', 'Copy path']);
+      await expect(sheet.locator('.action')).toHaveText(['Open', 'Download to this phone', 'Copy path']);
       await sheet.getByTestId('path-sheet-download').tap();
       const files = phone.getByTestId('mobile-files-sheet');
       await expect(files.getByTestId('mobile-files-path')).toHaveValue(file);

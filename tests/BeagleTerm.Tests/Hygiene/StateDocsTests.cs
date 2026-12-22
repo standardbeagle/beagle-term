@@ -6,11 +6,11 @@ using Xunit;
 namespace BeagleTerm.Tests.Hygiene;
 
 /// <summary>
-/// docs/states/ is generated from the state models (scripts/state-docs.ps1, <c>tman state-docs</c>). Each page records the
-/// hash of its model, with the model's <c>unprotected/</c> variants, and of its own text, so this can tell without
+/// docs/states/ is generated from the state models in tests/Statewalk/models and models/checked (scripts/state-docs.ps1,
+/// <c>tman state-docs</c>). Each page records the hash of its model, with the variants in its directory's <c>unprotected/</c>, and of its own text, so this can tell without
 /// statewalk that a model changed and its page did not, that a page was edited by hand, and that a model has no page or
-/// a page no model. The index records nothing, so that branches with different models merge: its entries are worked out
-/// from the models here. <c>tman state-docs -Check</c>, where statewalk is installed, compares the whole text.
+/// a page no model. The index lists no model, so that branches that each add one merge. <c>tman state-docs -Check</c>,
+/// where statewalk is installed, compares the whole text.
 /// </summary>
 public partial class StateDocsTests
 {
@@ -22,45 +22,37 @@ public partial class StateDocsTests
     [GeneratedRegex(@"\A// UNPROTECTED VARIANT of (?:\.\./)?([\w-]+)\.kdl", RegexOptions.IgnoreCase)]
     private static partial Regex VariantOf();
 
-    /// <summary>A header's first sentence, as the generator takes it.</summary>
-    [GeneratedRegex(@"^(.*?[^.]\.)(?= [A-Z`]| *$).*$", RegexOptions.IgnoreCase)]
-    private static partial Regex FirstSentence();
-
-    [GeneratedRegex("(`[^`]*`)")]
-    private static partial Regex Code();
-
     private static readonly string s_root = RepoRoot();
-    private static readonly string s_models = Path.Combine(s_root, "tests", "Statewalk", "models");
+    // The model directories as the repository spells them (the page's stamp names its model this way).
+    private static readonly string[] s_modelDirs = ["tests/Statewalk/models", "tests/Statewalk/models/checked"];
     private static readonly string s_pages = Path.Combine(s_root, "docs", "states");
 
     [Fact]
     public void EveryModel_HasAPage_AndEveryPageAModel()
     {
-        var models = Names(s_models, "*.kdl");
+        var models = s_modelDirs.SelectMany(d => Names(Path.Combine(s_root, d), "*.kdl")).ToArray();
         Assert.NotEmpty(models);
+        Assert.True(models.Distinct(StringComparer.Ordinal).Count() == models.Length, "two model directories hold a model of one name, and a page is named for its model alone");
         Assert.Equal(models.Append("index").Order(StringComparer.Ordinal), Names(s_pages, "*"));
     }
 
     [Fact]
-    public void TheIndex_HasEveryModel_AsItsHeaderBegins()
+    public void TheIndex_ListsNoModel()
     {
+        // One list in one file is the conflict every two branches that each add a model had, generated or not.
         var entries = Read(Path.Combine(s_pages, "index.md")).Split('\n').Where(line => line.StartsWith("- ", StringComparison.Ordinal));
-        var expected = Names(s_models, "*.kdl").Select(m => $"- [{m}]({m}.md): {Summary(Read(Path.Combine(s_models, m + ".kdl")))}");
-        Assert.True(expected.SequenceEqual(entries), "docs/states/index.md does not list the models as they are." + Remedy);
-    }
-
-    private static string Summary(string model)
-    {
-        var header = string.Join(' ', model.Split('\n').TakeWhile(l => l.StartsWith("//", StringComparison.Ordinal)).Select(l => l[2..]));
-        var first = FirstSentence().Replace(string.Join(' ', header.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries)), "$1");
-        return string.Concat(Code().Split(first).Select((part, i) => i % 2 == 1 ? part : part.Replace("<", "&lt;").Replace("*", "\\*"))).Replace("|", "\\|");
+        Assert.True(!entries.Any(), "docs/states/index.md lists models again: the folder is the index." + Remedy);
     }
 
     [Fact]
     public void EveryPage_IsWhatItsModelGenerated()
     {
-        var variants = Directory.GetFiles(Path.Combine(s_models, "unprotected"), "*.kdl")
-            .OrderBy(Path.GetFileNameWithoutExtension, StringComparer.Ordinal)
+        var models = s_modelDirs
+            .SelectMany(d => Directory.GetFiles(Path.Combine(s_root, d), "*.kdl").Select(f => (Dir: d, Name: Path.GetFileNameWithoutExtension(f))))
+            .ToDictionary(m => m.Name, m => m.Dir, StringComparer.Ordinal);
+        var variants = s_modelDirs
+            .Select(d => Path.Combine(s_root, d, "unprotected")).Where(Directory.Exists)
+            .SelectMany(u => Directory.GetFiles(u, "*.kdl").OrderBy(Path.GetFileNameWithoutExtension, StringComparer.Ordinal))
             .Select(Read).ToLookup(text => VariantOf().Match(text).Groups[1].Value);
         Assert.All(Directory.GetFiles(s_pages), page =>
         {
@@ -70,9 +62,11 @@ public partial class StateDocsTests
             var stamp = Stamp().Match(text);
             Assert.True(stamp.Success, $"docs/states/{name}.md does not start with the generator's line." + Remedy);
             Assert.True(Hash(text[stamp.Length..]) == stamp.Groups[3].Value, $"docs/states/{name}.md was edited by hand: change its model instead." + Remedy);
-            Assert.Equal($"tests/Statewalk/models/{name}.kdl", stamp.Groups[1].Value);
-            var source = string.Join('\n', variants[name].Prepend(Read(Path.Combine(s_models, name + ".kdl"))));
-            Assert.True(Hash(source) == stamp.Groups[2].Value, $"tests/Statewalk/models/{name}.kdl changed and docs/states/{name}.md did not." + Remedy);
+            Assert.True(models.TryGetValue(name, out var dir), $"docs/states/{name}.md has no model." + Remedy);
+            var model = $"{dir}/{name}.kdl";
+            Assert.True(model == stamp.Groups[1].Value, $"docs/states/{name}.md was generated from {stamp.Groups[1].Value}, and its model is {model}." + Remedy);
+            var source = string.Join('\n', variants[name].Prepend(Read(Path.Combine(s_root, model))));
+            Assert.True(Hash(source) == stamp.Groups[2].Value, $"{model} changed and docs/states/{name}.md did not." + Remedy);
         });
     }
 

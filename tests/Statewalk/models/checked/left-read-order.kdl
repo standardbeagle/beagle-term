@@ -1,5 +1,5 @@
 // A terminal a crashed server left is taken over while a window asks about it (SessionServer.CrashRecovery,
-// ProcessRpcHandler.HandleProcessAttach, SmRpcHandler.HandleSmReconcile). The daemon holds two lists: the terminals left
+// ProcessRpcHandler.HandleProcessAttach, SmRpcHandler.HandleSmReconcile, MessageRpcHandler.ResolveRecipients). The daemon holds two lists: the terminals left
 // running that it does not hold yet, and those it holds. A take-over adds the terminal to the second, rebuilds its session,
 // and only then removes it from the first, so at every moment it is in one of them. A request reads the two one after the
 // other. One in neither is gone to a window: proof that it ended, or that a restart took it.
@@ -10,7 +10,7 @@
 // left first and what is held second.
 // The unprotected variant (unprotected/left-read-order.kdl) reads them the other way round, as before: statewalk
 // check finds readFirst, adopt, settle, readSecond.
-// Checked only: CrashRecoveryTests completes the take-over between the request's two reads.
+// Checked only: CrashRecoveryTests and MessageRpcTests complete the take-over between the request's two reads.
 model "left-read-order"
 fixture "one-terminal-left"
 
@@ -33,7 +33,7 @@ machine "Terminal" {
 }
 
 machine "Request" {
-    state "Asked" initial=#true observe="process.attach or sm.reconcile was received"
+    state "Asked" initial=#true observe="process.attach, sm.reconcile or sm.listProcesses was received, or a message for the terminal (msg.relay, msg.send)"
     state "MissedOnce" observe="the first list read does not have the terminal; the second is not read yet"
     state "Found" terminal=#true observe="answered as held, or as still running"
     state "Gone" terminal=#true observe="answered not found"
