@@ -1,8 +1,12 @@
 # The Windows .NET suite in shards that run at the same time on different machines (dotnet-tests.yml test-shard).
 #
-#   test-shards.ps1 -Shard 2 -Settings out.runsettings     the filter of one shard, as the run settings `dotnet test` takes
+#   test-shards.ps1 -Shard 2 -Part gate -Settings out.runsettings   the filter of one shard's part, as run settings
 #   test-shards.ps1 -Verify -List tests.txt -Results dir   every listed test ran in exactly one shard: fails otherwise
 #   test-shards.ps1 -Plan a.trx,b.trx [-Shards 4]          writes test-shards.txt from measured class times
+#
+# A shard runs two parts, each in a process of its own: its share of the fast gate (.tman.kdl's `gate` filter: change both
+# together), then its share of the rest. The suite has process-wide state, and the integration tests leave work running behind them:
+# in one process with them, PerfTraceGrowthTests counted three samples of theirs (2026-12-22).
 #
 # test-shards.txt gives a shard to each class or namespace that takes time, one `<shard> <prefix>` a line; the longest prefix that
 # matches a test decides, and what no line names is in shard 1. So a new test always runs, without an edit here. The filters are
@@ -13,6 +17,7 @@
 # threads. -Plan weighs them so, and gives the longest one left to the shard that then ends first.
 param(
     [int]$Shard,
+    [ValidateSet('gate', 'rest')][string]$Part,
     [string]$Settings,
     [switch]$Verify,
     [string]$List,
@@ -24,6 +29,12 @@ param(
 )
 $ErrorActionPreference = 'Stop'
 $suite = 'Category!=Live&Category!=Perf'     # what `tman test` runs
+$outside = 'Category=SshIntegration|Category=Integration|FullyQualifiedName~.Integration.|FullyQualifiedName~.SessionServer.|FullyQualifiedName~.Acp.|FullyQualifiedName~.PowerShell.Git.|FullyQualifiedName~ExecuteAsync_AddsToHistory'
+$parts = @{
+    rest = "($outside)"
+    # every term the other way round, so the two parts are the whole suite and share nothing
+    gate = '(' + (($outside -split '\|' | ForEach-Object { if ($_ -match '~') { $_ -replace '~', '!~' } else { $_ -replace '=', '!=' } }) -join '&') + ')'
+}
 
 function Read-Map {
     foreach ($line in Get-Content $Map) {
@@ -44,7 +55,8 @@ function Get-Filter([int]$n) {
         $terms = @($rest) + @($terms)
     }
     if (-not $terms) { throw "no line of $Map names shard $n" }
-    "($suite)&($($terms -join '|'))"
+    if (-not $Part) { throw '-Part gate or -Part rest' }
+    "($suite)&$($parts[$Part])&($($terms -join '|'))"
 }
 
 function Read-Trx([string]$path) {
@@ -108,11 +120,12 @@ if ($Verify) {
     foreach ($l in Get-Content $List) { if ($l -match '^\s+(BeagleTerm\.Tests\.\S.*)$') { $m = & $method $Matches[1]; [void]$want.Add($m); $rowsListed[$m]++ } }
     if ($want.Count -lt 1000) { throw "$List names $($want.Count) tests: not the suite's list" }
     $files = @(Get-ChildItem $Results -Recurse -Filter 'shard-*.trx')
-    if ($files.Count -lt $Shards -and $Ended -ne 'success') {
-        "::warning::$($files.Count) result files for $Shards shards: one ended without results, so what ran cannot be checked (that shard is red)"
+    $expect = 2 * $Shards     # a gate and a rest part of each
+    if ($files.Count -lt $expect -and $Ended -ne 'success') {
+        "::warning::$($files.Count) result files of ${expect}: a shard ended without results, so what ran cannot be checked (that shard is red)"
         return
     }
-    if ($files.Count -ne $Shards) { throw "$($files.Count) result files for $Shards shards: $($files.Name -join ', ')" }
+    if ($files.Count -ne $expect) { throw "$($files.Count) result files of ${expect}: $($files.Name -join ', ')" }
     $where = @{}; $ran = [System.Collections.Generic.HashSet[string]]::new(); $twice = @(); $total = 0; $outcomes = @{}
     foreach ($f in $files) {
         $rows = @(Read-Trx $f.FullName)
@@ -138,4 +151,4 @@ if ($Verify) {
 
 $filter = [System.Security.SecurityElement]::Escape((Get-Filter $Shard))
 Set-Content $Settings "<?xml version=`"1.0`" encoding=`"utf-8`"?>`n<RunSettings><RunConfiguration><TestCaseFilter>$filter</TestCaseFilter></RunConfiguration></RunSettings>"
-"shard $Shard : $($filter.Length) characters of filter in $Settings"
+"shard $Shard $Part : $($filter.Length) characters of filter in $Settings"

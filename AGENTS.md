@@ -555,7 +555,7 @@ merges without the test run. (The old rule's `src/*` crossed `/`, so every front
 Windows suite: 9 of 60 merged PRs, 2026-12-20.)
 **`test` is one build and four shards.** `test build` builds the Windows suite once and lists its tests; `test shard 1..4` run
 at the same time on whichever Windows runners are free, each with the filter `scripts/ci/test-shards.ps1` makes from
-`scripts/ci/test-shards.txt`; `test` is green only when every shard passed and together they ran exactly the listed tests, each
+`scripts/ci/test-shards.txt`; a shard runs its share of the gate and of the rest in two processes, as `tman gate` and the rest of the suite do; `test` is green only when every shard passed and together they ran exactly the listed tests, each
 once. A new test class needs no line there (shard 1 takes what no line names). When a shard runs long, download the runs'
 `dotnet-test-results-*` and write the map anew: `pwsh scripts/ci/test-shards.ps1 -Plan a.trx,b.trx,...`.
 `test (linux integration)` runs when `test` does: the tests outside the gate, on Linux, where the Linux-only ones

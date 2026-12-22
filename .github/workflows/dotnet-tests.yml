@@ -344,17 +344,22 @@ jobs:
           New-Item -ItemType Directory -Force test-results/runs | Out-Null
           Start-Process pwsh -ArgumentList '-NoProfile','-File','scripts/test-resources.ps1','-RunId',$id,'-RootAncestorName','Runner.Worker','-StopFile',"$env:RUNNER_TEMP/stop-sampler" -WindowStyle Hidden
 
-      # vstest on the built assembly: `dotnet test` on the project would look for obj/, which is not shared.
+      # vstest on the built assembly: `dotnet test` on the project would look for obj/, which is not shared. Two processes, the
+      # gate's tests and the rest, as the one job had: see test-shards.ps1. The second runs whatever the first did.
       - name: Run the shard
-        timeout-minutes: 25
+        timeout-minutes: 40
         run: |
-          ./scripts/ci/test-shards.ps1 -Shard ${{ matrix.shard }} -Settings "$env:RUNNER_TEMP/shard.runsettings"
-          dotnet test tests/BeagleTerm.Tests/bin/Debug/net10.0/BeagleTerm.Tests.dll `
-            --settings "$env:RUNNER_TEMP/shard.runsettings" `
-            --blame-hang-timeout 4m --blame-hang-dump-type none `
-            --logger "trx;LogFileName=shard-${{ matrix.shard }}.trx" `
-            --results-directory "$env:GITHUB_WORKSPACE/test-results"
-          exit $LASTEXITCODE
+          $failed = 0
+          foreach ($part in 'gate', 'rest') {
+            ./scripts/ci/test-shards.ps1 -Shard ${{ matrix.shard }} -Part $part -Settings "$env:RUNNER_TEMP/$part.runsettings"
+            dotnet test tests/BeagleTerm.Tests/bin/Debug/net10.0/BeagleTerm.Tests.dll `
+              --settings "$env:RUNNER_TEMP/$part.runsettings" `
+              --blame-hang-timeout 4m --blame-hang-dump-type none `
+              --logger "trx;LogFileName=shard-${{ matrix.shard }}-$part.trx" `
+              --results-directory "$env:GITHUB_WORKSPACE/test-results"
+            if ($LASTEXITCODE -ne 0) { $failed = $LASTEXITCODE }
+          }
+          exit $failed
 
       # Budgets report and never fail (tests/BeagleTerm.Tests/Helpers/PerfBudget.cs): each overrun
       # becomes a warning annotation on the run, never a red check.
