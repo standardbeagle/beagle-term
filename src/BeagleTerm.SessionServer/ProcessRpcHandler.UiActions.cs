@@ -24,8 +24,7 @@ internal sealed partial class ProcessRpcHandler
     /// <summary>Starts an action's command unheld in <paramref name="cwd"/>, with the run's variables. Returns its process id.</summary>
     internal async Task<string> SpawnActionAsync(IReadOnlyList<string> argv, string cwd, IReadOnlyDictionary<string, string> env, CancellationToken ct)
     {
-        // Named for its action: its questions and notices say "New agent here", not the command line that runs it.
-        var managed = await SpawnUnheldAsync(argv, cwd, env, env.GetValueOrDefault("BEAGLE_ACTION_TITLE"), ct).ConfigureAwait(false);
+        var managed = await SpawnUnheldAsync(argv, cwd, env, title: null, ct).ConfigureAwait(false);
         ServerLog.Log($"action: run process={managed.Id} command={managed.Model.Command}");
         return managed.Id;
     }
