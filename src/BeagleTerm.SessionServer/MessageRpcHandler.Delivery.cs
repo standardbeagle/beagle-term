@@ -346,8 +346,10 @@ internal sealed partial class MessageRpcHandler
     /// <summary>What a daemon says to a process of another host: no process of its own sends it.</summary>
     private static bool IsDaemonNote(DeliveryStore.Item item) => item.Actor is { Address: "beagleterm", ProcessId: null };
     private static bool NoRoom(DeliveryStore.Item item) => item is { State: DeliveryStore.Refused, Outcome.Reason: "mailbox-full" or "store-full" };
-    /// <summary>A sender with no room in its mailbox is tried again at each sweep, about hourly, this often.</summary>
+    /// <summary>A sender with no room in its mailbox is tried again after an hour, then two, four and so on up to a day: more often than this never,
+    /// in the 90 days a message is held.</summary>
     private const int MaxNoteTries = 200;
+    private static TimeSpan RoomAfter(int tries) => TimeSpan.FromHours(Math.Min(24, 1 << Math.Min(tries, 5)));
 
     /// <summary>
     /// Tells a sender on another host that <paramref name="process"/> ended with its message unread: a message of BeagleTerm's in the
@@ -367,7 +369,12 @@ internal sealed partial class MessageRpcHandler
             if (store.Get(id) is { } earlier)
             {
                 if (!earlier.IsSettled) return "waiting";
-                if (NoRoom(earlier)) continue;
+                if (NoRoom(earlier))
+                {
+                    // Sweeps come as often as other notes end, which says nothing about this mailbox.
+                    if (store.Now - earlier.CreatedAt < RoomAfter(n)) return earlier.Outcome!.Reason;
+                    continue;
+                }
                 return null;
             }
             var (item, refused) = store.Accept(host.HostId, new(sender, UnreadNote(m, process), m.Thread, null),

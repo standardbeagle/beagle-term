@@ -249,8 +249,8 @@ public partial class MessageRpcTests
         {
             Part(courier, Far, b);
             far.Restart(); // over its files, with the terminal: the message is that one's again, and unread again when it ends
-            await Eventually(() => far.Rig.Handler.Mailboxes.Prune(_ => true) == 0 && far.Rig.Handler.Mailboxes.HeldCount == 1, "the message was kept");
             await CallAsync(far.Rig, "msg.directory", new { });
+            await Eventually(() => far.Rig.Handler.Mailboxes.Count(far.Rig.MatePane) == 1, "the message was kept");
             await EndMateAsync(far);
             await far.Rig.Handler.SweepNeverTakenOverAsync();
             Join(courier, Far, new Link(far));
@@ -278,6 +278,9 @@ public partial class MessageRpcTests
         await Eventually(() => far.Store.Pending(near.Id).Items.Count == 0, "the note is refused");
         Assert.Equal(1, far.Rig.Handler.Mailboxes.HeldCount); // so the message is kept
         near.Rig.Handler.Mailboxes.Ack(near.Rig.LeadPane, null);
+        await far.Rig.Handler.SweepNeverTakenOverAsync();
+        Assert.Empty(far.Store.Pending(near.Id).Items); // not at every sweep
+        far.Time.Advance(TimeSpan.FromHours(2));
         await far.Rig.Handler.SweepNeverTakenOverAsync();
         await Eventually(() => near.Rig.Handler.Mailboxes.Count(near.Rig.LeadPane) == 1, "the sender is told");
         Assert.Contains($"{id}: your message to p-mate was not read", Assert.Single(await LeadReadsAsync(near)));
