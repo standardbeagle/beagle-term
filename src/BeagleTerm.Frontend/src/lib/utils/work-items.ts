@@ -129,9 +129,9 @@ export function itemOrb(item: WorkItem): OrbState {
   return 'running';
 }
 
-/** What failed first, then what needs the user, then the rest in the order they started. */
+/** What needs the user first, then what failed, then the rest in the order they started. */
 export function orderItems(items: readonly WorkItem[]): WorkItem[] {
-  const rank = (i: WorkItem) => (i.failed ? 0 : i.needsUser ? 1 : 2);
+  const rank = (i: WorkItem) => (i.needsUser ? 0 : i.failed ? 1 : 2);
   return [...items].sort((a, b) => rank(a) - rank(b) || (a.startedAt ?? 0) - (b.startedAt ?? 0) || (a.id < b.id ? -1 : 1));
 }
 

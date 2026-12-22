@@ -202,11 +202,18 @@
     .map((d) => {
       const stored = live(dockStore.dockedInDrawn(desktop.id, d));
       // What needs the user is drawn first; the rest keep the user's own order, and a drag writes that order back.
+      const work = workNow.filter((e) => workColumn(e) === d.column.id);
       return {
-        column: d.column, stored: stored.map((p) => p.id), processes: needsFirst(stored, needsUser),
-        work: workNow.filter((e) => workColumn(e) === d.column.id)
+        column: d.column, stored: stored.map((p) => p.id), processes: needsFirst(stored, needsUser), work,
+        // Background work that waits for the user comes right after the terminals that do: `needing` of them.
+        needing: stored.filter(needsUser).length, waiting: work.filter(waitsForUser), rest: work.filter((e) => !waitsForUser(e))
       };
     }));
+
+  /** It asks for the user, or it ended badly and they have not seen it. */
+  function waitsForUser(e: WorkEntry): boolean {
+    return e.item.needsUser || e.item.failed;
+  }
 
   /** The drawn column a piece of background work is in; null while it is put away. */
   function workColumn(e: WorkEntry): string | null {
@@ -494,9 +501,10 @@
   /** The card the keyboard is on. Per view: a desktop switch starts again from the entry card. */
   let selectedId = $state<string | null>(null);
   /** Every card, column by column: the keyboard walks them in this order. */
-  const cardIds = $derived(byColumn.flatMap((c) => [
-    ...c.work.filter((e) => e.item.failed).map((e) => e.item.id), ...c.processes.map((p) => p.id), ...c.work.filter((e) => !e.item.failed).map((e) => e.item.id)
-  ]));
+  const cardIds = $derived(byColumn.flatMap((c) => {
+    const [docked, waiting, rest] = [c.processes, c.waiting.map((e) => e.item), c.rest.map((e) => e.item)];
+    return [...docked.slice(0, c.needing), ...waiting, ...docked.slice(c.needing), ...rest].map((x) => x.id);
+  }));
   /** The one card Tab lands on (roving tabindex). */
   const tabStop = $derived(
     selectedId && cardIds.includes(selectedId) ? selectedId : entrySelection(cardIds, dockStore.lastDockedFor(desktop.id))
@@ -722,7 +730,7 @@
       <span class="sr-only" id="dock-keys-{desktop.id}">Arrow keys move between docked processes, Enter brings one back,
         Delete shuts it down, Escape goes back. The menu key opens a card's menu, which moves it to another column.</span>
     {/if}
-    {#each byColumn as { column, processes, stored, work }, ci (column.id)}
+    {#each byColumn as { column, processes, stored, work, needing, waiting, rest }, ci (column.id)}
       {@const collapsedCol = columnCollapsed(column)}
       {@const ids = processes.map((p) => p.id)}
       <section
@@ -772,8 +780,6 @@
         </div>
         {/if}
         <div class="dock-column-body">
-          <!-- What ended badly is first, above the terminals, until it is seen. -->
-          {@render workList(work.filter((w) => w.item.failed), 'Failed in the background', column, collapsedCol)}
           <SortableList
             items={processes}
             key={(p) => p.id}
@@ -789,7 +795,12 @@
             onDropOutside={dropTileOutside}
             onDragMove={(at) => { dragOverColumn = at ? (columnBodyAt(at.x, at.y)?.dataset.columnId ?? null) : null; }}
             insertAt={insertAtIn(column.id, ids)}
+            fixed={waiting.length > 0 ? waitingWork : undefined}
+            fixedAt={needing}
           >
+            {#snippet waitingWork()}
+              {@render workList(waiting, 'Waiting for you in the background', column, collapsedCol)}
+            {/snippet}
             {#snippet item(proc, meta)}
               {#if column.type === 'compact' && !collapsedCol}
                 <DockIcon
@@ -830,7 +841,7 @@
               {/if}
             {/snippet}
           </SortableList>
-          {@render workList(work.filter((w) => !w.item.failed), 'In the background', column, collapsedCol)}
+          {@render workList(rest, 'In the background', column, collapsedCol)}
           {#if processes.length === 0 && (work.length === 0 || drop) && !isWorkColumn(column.id) && !collapsedCol}
             <div class="drop-hint" data-testid="dock-drop-hint" class:active={!!drop}>
               {drop ? 'Release to dock it here' : 'Drag a terminal here, or use a card\'s ⋯ menu'}

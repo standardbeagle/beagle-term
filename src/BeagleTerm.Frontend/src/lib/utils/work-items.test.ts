@@ -75,7 +75,7 @@ describe('what an item says', () => {
   });
 });
 
-it('puts a failed run first, then what needs the user, then the oldest', () => {
+it('puts what needs the user first, then a failed run, then the oldest', () => {
   const ids = orderItems([
     item({ id: 'new', startedAt: 9 }), item({ id: 'old', startedAt: 1 }), item({ id: 'asks', startedAt: 8, needsUser: true }),
     item({ id: 'failed', startedAt: 7, failed: true })

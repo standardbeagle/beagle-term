@@ -20,7 +20,7 @@ Dock cards never show `stalled`, because they have no per-output timestamp.
 
 A command you move to the background, a PowerShell job and a terminal no desktop shows sit in the same list, each with a drawing of what it is: server, tests, linter, build, script, monitor or job. Monitors, linters, tests and scripts are miniatures with the end of their output; servers and jobs are icons. **Always show as** in the item's menu changes that for the command, and a project can set it in its own config.
 
-Press an item to open its output, with Stop beside it. Only running work is listed. A run that failed stays, first, until you have seen it, and says what it found: `2 failed`. The dock's menu lists what finished.
+Press an item to open its output, with Stop beside it. Only running work is listed. A run that failed stays near the top, right after anything that needs you, until you have seen it, and says what it found: `2 failed`. The dock's menu lists what finished.
 
 ## Attention
 

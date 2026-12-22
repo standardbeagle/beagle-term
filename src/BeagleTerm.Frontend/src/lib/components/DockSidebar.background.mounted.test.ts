@@ -156,7 +156,7 @@ describe('DockSidebar — background work among the docked terminals', () => {
     expect(layout().columns).toEqual([main]);
   });
 
-  it('a failed command stays, first, and says how it ended', async () => {
+  it('a failed command stays, before what runs, and says how it ended', async () => {
     render();
     await work(running('bg1'), running('bg2'));
     await pass(WORK_SETTLE_MS);
