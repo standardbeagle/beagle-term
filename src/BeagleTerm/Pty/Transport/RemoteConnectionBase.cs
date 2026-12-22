@@ -1346,19 +1346,23 @@ public abstract class RemoteConnectionBase : ISessionBridge
     /// Before the launch: points the daemon's <c>TMPDIR</c> at <c>$_BD/rt</c>, the private runtime temp directory
     /// (<see cref="RuntimeTempDirectory"/>), so the runtime's endpoints of the daemon are made there and not in the
     /// shared temp directory. The user's own value goes in <see cref="RuntimeTempDirectory.UserTempVariable"/> for
-    /// the daemon to put back. It is done only when <c>$_BD/rt</c> leaves room for an endpoint name and both
-    /// directories are this user's, not links, and <c>$_RT</c> is 0700. Otherwise nothing changes. This shell's
+    /// the daemon to put back. It is done only when <c>$_BD/rt</c> leaves room for an endpoint name, both
+    /// directories are this user's and not links, and nobody else may write in either. Otherwise nothing changes. This shell's
     /// own <c>TMPDIR</c> is restored after the launch (<see cref="RuntimeTempRestoreScript"/>).
     /// </summary>
     internal static string RuntimeTempLaunchScript =>
         "_RTX=; _OTS=${TMPDIR+x}; _OT=${TMPDIR-}; " +
-        $"_RT=\"$_BD/{RuntimeTempDirectory.DirName}\"; " +
-        $"if [ \"$(printf '%s' \"$_RT\" | wc -c)\" -le {RuntimeTempDirectory.MaxSunPathBytes - 1 - RuntimeTempDirectory.MaxEndpointNameBytes} ] && " +
-        "{ [ -d \"$_BD\" ] || mkdir -m 700 \"$_BD\" 2>/dev/null; } && { [ -d \"$_RT\" ] || mkdir -m 700 \"$_RT\" 2>/dev/null; } && " +
-        "[ ! -L \"$_BD\" ] && [ ! -L \"$_RT\" ] && [ -O \"$_BD\" ] && [ -O \"$_RT\" ] && chmod 700 \"$_RT\" 2>/dev/null; then " +
+        $"_RTD=\"$_BD/{RuntimeTempDirectory.DirName}\"; " +
+        $"if [ \"$(printf '%s' \"$_RTD\" | wc -c)\" -le {RuntimeTempDirectory.MaxSunPathBytes - 1 - RuntimeTempDirectory.MaxEndpointNameBytes} ] && " +
+        "{ [ -d \"$_BD\" ] || mkdir -m 700 \"$_BD\" 2>/dev/null; } && " +
+        // The parent first, before anything is made in it: this user's, no link, and nobody else may write there, so
+        // what is checked below cannot be swapped afterwards.
+        "[ ! -L \"$_BD\" ] && [ -O \"$_BD\" ] && case \"$(ls -ld \"$_BD\")\" in d????-??-*) : ;; *) false ;; esac && " +
+        "{ [ -d \"$_RTD\" ] || mkdir -m 700 \"$_RTD\" 2>/dev/null; } && " +
+        "[ ! -L \"$_RTD\" ] && [ -O \"$_RTD\" ] && chmod 700 \"$_RTD\" 2>/dev/null; then " +
         "_RTX=1; " +
         $"if [ \"$_OTS\" = x ]; then {RuntimeTempDirectory.UserTempVariable}=\"+$_OT\"; else {RuntimeTempDirectory.UserTempVariable}={RuntimeTempDirectory.UnsetMarker}; fi; " +
-        $"export {RuntimeTempDirectory.UserTempVariable}; TMPDIR=\"$_RT\"; export TMPDIR; " +
+        $"export {RuntimeTempDirectory.UserTempVariable}; TMPDIR=\"$_RTD\"; export TMPDIR; " +
         "fi; ";
 
     /// <summary>After the launch: this shell's <c>TMPDIR</c> as it was (<see cref="RuntimeTempLaunchScript"/>).</summary>

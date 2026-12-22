@@ -49,7 +49,7 @@ public class RuntimeTempPrivateTests : IDisposable
         var script = RemoteConnectionBase.DaemonStartScript("~/.beagle-term/workspace-server", "workspace-server", 10);
 
         var launch = script.IndexOf("--daemon </dev/null", StringComparison.Ordinal);
-        var redirect = script.IndexOf("TMPDIR=\"$_RT\"; export TMPDIR", StringComparison.Ordinal);
+        var redirect = script.IndexOf("TMPDIR=\"$_RTD\"; export TMPDIR", StringComparison.Ordinal);
         var restore = script.IndexOf("unset BEAGLE_USER_TMPDIR", StringComparison.Ordinal);
         Assert.True(redirect >= 0 && redirect < launch, "TMPDIR is pointed at $_BD/rt before the launch");
         Assert.True(restore > launch, "the start script's own TMPDIR is restored after the launch");

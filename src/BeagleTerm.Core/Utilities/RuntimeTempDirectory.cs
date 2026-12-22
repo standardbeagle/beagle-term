@@ -111,6 +111,26 @@ public static class RuntimeTempDirectory
     }
 
     /// <summary>
+    /// Whether the build <paramref name="command"/> starts gives the user's <c>TMPDIR</c> back: its core library names
+    /// <see cref="UserTempVariable"/>. Asked of the files because the caller is another build, and nothing the successor
+    /// could say would come before the runtime has made its endpoints. Any doubt is a no.
+    /// </summary>
+    public static bool IsKnownTo(IReadOnlyList<string> command)
+    {
+        foreach (var word in command.Take(2)) // the server itself, or dotnet and the server's dll
+        {
+            if (!Path.IsPathRooted(word)) continue;
+            var core = Path.Combine(Path.GetDirectoryName(word)!, "BeagleTerm.Core.dll");
+            try
+            {
+                if (File.Exists(core) && File.ReadAllBytes(core).AsSpan().IndexOf(Encoding.Unicode.GetBytes(UserTempVariable)) >= 0) return true;
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { /* a no */ }
+        }
+        return false;
+    }
+
+    /// <summary>
     /// Reads <see cref="UserTempVariable"/>. <paramref name="carried"/> is false when the launch carried none.
     /// <paramref name="userTemp"/> is the user's <c>TMPDIR</c>: null when it was unset, or when the value is not
     /// one this app writes.
@@ -120,7 +140,7 @@ public static class RuntimeTempDirectory
         userTemp = null;
         if (marker is null) return false;
         if (marker == UnsetMarker) return true;
-        if (marker.Length > 1 && marker[0] == '+') { userTemp = marker[1..]; return true; }
+        if (marker.Length > 0 && marker[0] == '+') { userTemp = marker[1..]; return true; }
         return false;
     }
 

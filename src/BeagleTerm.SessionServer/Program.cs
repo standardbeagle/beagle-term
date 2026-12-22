@@ -429,6 +429,9 @@ static async Task DisposeDaemonAsync(BeagleTerm.SessionServer.SessionServer serv
 static async Task<int> RunLocalAsync(string[] args)
 {
     ConfigurePowerShellSdk();
+    // Before anything reads the temp directory or starts a child: the socket directory is named after the user's
+    // TMPDIR where there is no XDG_RUNTIME_DIR, and the terminals inherit it. See RunDaemonAsync.
+    RuntimeTempAdoption.AtStartup(PathSettings.Current);
     LaunchDirectory.EnterDaemonDirectory(); // as RunDaemonAsync
     ProcessTitle.Set(ProcessTitle.Daemon); // before the first await, on the main thread: see RunDaemonAsync
     if (ProcessTitle.OomStanding() is { } standing) ServerLog.Log(standing);
@@ -561,6 +564,8 @@ static async Task<int> RunLocalAsync(string[] args)
     // probe and the first real session both still work, they are just cold again.
     WarmPowerShellInBackground(runspaceHosts);
 
+    // The endpoints killed processes of this app left in the private runtime temp directory (Linux only).
+    RuntimeTempSweeper.ScheduleAfterStartup();
     // A local daemon on Linux is as good a caretaker of this home's stale named-instance
     // directories as a remote one (Linux only; returns at once elsewhere).
     InstanceDirSweeper.ScheduleAfterStartup();

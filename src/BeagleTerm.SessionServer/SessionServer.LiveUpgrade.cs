@@ -279,6 +279,9 @@ public sealed partial class SessionServer
         }
         // This server started again: on a host without ICU it needs the same fallback to start at all.
         GlobalizationFallback.ApplyTo(psi.Environment);
+        // Its runtime endpoints go where every launch's do. Not for a build that would keep the redirect: its terminals
+        // would get the private TMPDIR, and without XDG_RUNTIME_DIR it would bind its socket inside it.
+        if (BeagleTerm.Utilities.RuntimeTempDirectory.IsKnownTo(command)) BeagleTerm.Utilities.RuntimeTempDirectory.ApplyTo(psi.Environment, settings);
         return psi;
     }
 
