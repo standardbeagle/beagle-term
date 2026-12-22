@@ -142,6 +142,9 @@ public static class Program
         // running the same PowerShell. The SDK next to this binary is the only correct answer.
         Environment.SetEnvironmentVariable("PSHOME", AppContext.BaseDirectory);
 
+        // Core's failure notes (CoreLog) go to this process's log; they were Debug.WriteLine, gone in Release.
+        BeagleTerm.Core.Utilities.CoreLog.Sink = (category, message) => DiagnosticLog.Log($"[{category}] {message}");
+
         // What the SDK writes to syslog, decided before the SDK reads its config (PowerShellLogging says the rule).
         DiagnosticLog.Log($"[PowerShellLogging] {BeagleTerm.Core.PowerShell.PowerShellLogging.ApplyForThisProcess()}");
 

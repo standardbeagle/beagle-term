@@ -232,6 +232,7 @@ static async Task<int> RunDaemonAsync(string[] args)
     // First line: forces ServerLog file creation so a crash during StartAsync leaves a
     // breadcrumb instead of LOG_MISSING (the live WSL/workspace failure mode).
     ServerLog.Log($"RunDaemonAsync boot pid={Environment.ProcessId} pshome={AppContext.BaseDirectory}");
+    BeagleTerm.Core.Utilities.CoreLog.Sink = (category, message) => ServerLog.Log(message, category);
     if (ProcessTitle.OomStanding() is { } standing) ServerLog.Log(standing);
     // Before anything is written to them: a successor's standard streams are its donor's.
     if (BeagleTerm.SessionServer.LiveUpgrade.LiveUpgradeLaunch.IsAdopting(args))
@@ -478,6 +479,7 @@ static async Task<int> RunLocalAsync(string[] args)
     // TMPDIR where there is no XDG_RUNTIME_DIR, and the terminals inherit it. See RunDaemonAsync.
     RuntimeTempAdoption.AtStartup(PathSettings.Current);
     LaunchDirectory.EnterDaemonDirectory(); // as RunDaemonAsync
+    BeagleTerm.Core.Utilities.CoreLog.Sink = (category, message) => ServerLog.Log(message, category); // as RunDaemonAsync
     ProcessTitle.Set(ProcessTitle.Daemon); // before the first await, on the main thread: see RunDaemonAsync
     if (ProcessTitle.OomStanding() is { } standing) ServerLog.Log(standing);
     ConfigureEmulatorTrace();
