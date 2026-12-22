@@ -121,14 +121,18 @@ describe('a desktop row carries one badge on its monogram (spec §2.4, §7.5)', 
   });
 
   it('in a narrow list cuts a name that says the project after it, and still counts the others', async () => {
+    const named = (name: string) => ({ id: 'd1', name, processes: [{ id: 'p1' }] });
     const project = { text: 'standardbeagle-tools +2', title: 'standardbeagle-tools, agnt, track', kind: 'project', name: 'standardbeagle-tools', more: 2 };
-    const row = await rowFor({ room: 'tall', project, desktop: { ...desktop, name: 'standardbeagle-tools releases' } });
+    const row = await rowFor({ room: 'tall', project, desktop: named('standardbeagle-tools releases') });
     expect(row.querySelector('[data-testid="desktop-project"]')!.textContent).toBe('standardbeagle-tools +2');
     expect(row.querySelector('.tab-name')!.textContent).toBe('releases');
     expect(row.classList).toContain('two-names');
     expect(row.getAttribute('aria-label')).toBe('standardbeagle-tools +2, releases, idle, Enter to open, Delete to close');
+    unmount(mounted!);
+    mounted = null;
+    host?.remove();
     // Named exactly for it: one name, and the count.
-    const same = await rowFor({ room: 'tall', project, desktop: { ...desktop, name: 'standardbeagle-tools' } });
+    const same = await rowFor({ room: 'tall', project, desktop: named('standardbeagle-tools') });
     expect(same.querySelector('[data-testid="desktop-project"]')).toBeNull();
     expect(same.querySelector('.tab-name')!.textContent).toBe('standardbeagle-tools +2');
     expect(same.classList).not.toContain('two-names');
