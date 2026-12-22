@@ -405,7 +405,8 @@ func (h *agentHere) open(f agentForm, cwd, name, toast, mail string) int {
 		fmt.Fprintf(h.errOut, "bctl: %s\n", err)
 		return 1
 	}
-	fmt.Fprintln(h.out, toast)
+	// stdout gets the whole account (the full path), as the calling agent's mail does; the toast is the short receipt.
+	fmt.Fprintln(h.out, mail)
 	if pid != "" {
 		mail += " (terminal " + pid + ")"
 	}
