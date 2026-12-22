@@ -226,7 +226,7 @@ public sealed class TranscriptRecoveryTests : IAsyncLifetime
         await cleared.Persisted;
 
         Assert.Equal(40, cleared.ExecutionIds.Count);
-        Assert.Equal(["run"], cleared.Running);
+        Assert.Equal("run", Assert.Single(cleared.Running));
         var all = (await store.LoadAsync("console", "k", includeArchive: true))!.Lines;
         Assert.DoesNotContain(all, l => l.Contains("finished-output"));
         Assert.Contains(all, l => l.Contains("running-early"));
@@ -271,8 +271,8 @@ public sealed class TranscriptRecoveryTests : IAsyncLifetime
         var cleared = console.ClearOutput(only: ["a", "r"], clearing: null, isRunning: _ => false);
         await cleared.Persisted;
 
-        Assert.Equal(["a"], cleared.ExecutionIds);
-        Assert.Equal(["b", "r"], console.GetHistory().Where(e => e.Kind == HistoryEntryKind.Command).Select(e => e.ExecutionId));
+        Assert.Equal("a", Assert.Single(cleared.ExecutionIds));
+        Assert.Equal(new[] { "b", "r" }, console.GetHistory().Where(e => e.Kind == HistoryEntryKind.Command).Select(e => e.ExecutionId!).ToArray());
     }
 
     /**

@@ -1,4 +1,5 @@
 using System.Text.Json;
+using BeagleTerm.Terminal;
 
 namespace BeagleTerm.App.Handlers;
 
