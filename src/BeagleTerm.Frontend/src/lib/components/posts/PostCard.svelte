@@ -48,11 +48,16 @@
     onError?: (message: string | null) => void;
     /** Called after a dismissal went through. */
     onDismissed?: () => void;
-    /** False where the holder's own control dismisses (the notice column's × on a notice only to read). */
+    /** False where the holder draws its own Dismiss. */
     showDismiss?: boolean;
+    /**
+     * The holder's "mark read and move on" (the notice column's): Mark read is then always drawn on a notice and
+     * does this, as the holder's own header button does. Without it Mark read only marks read, and only while unread.
+     */
+    onMarkRead?: () => void;
   }
 
-  let { post, live = true, overlays, onError = () => {}, onDismissed = () => {}, showDismiss = true }: Props = $props();
+  let { post, live = true, overlays, onError = () => {}, onDismissed = () => {}, showDismiss = true, onMarkRead }: Props = $props();
 
   const open = $derived(live && inQueue(post));
   /** The live surface this post is, when its emitter still shows it: drawn here, answered here. */
@@ -258,8 +263,11 @@
         {/each}
       {/if}
       <span class="grow"></span>
-      {#if open && !post.readAt}
-        <button type="button" class="link" onclick={() => void posts.markRead([post]).then(onError)}>Mark read</button>
+      {#if open && onMarkRead && !post.answerable}
+        <button type="button" class="link" data-testid="post-mark-read" title="Mark read and go to the next message"
+          onclick={() => onMarkRead()}>Mark read</button>
+      {:else if open && !post.readAt}
+        <button type="button" class="link" data-testid="post-mark-read" onclick={() => void posts.markRead([post]).then(onError)}>Mark read</button>
       {/if}
       {#if open && showDismiss}
         <button type="button" class="link" onclick={() => void dismiss()}>Dismiss</button>

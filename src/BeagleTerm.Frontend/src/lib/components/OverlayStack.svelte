@@ -9,15 +9,17 @@
   import { liveViewerHosts } from '$lib/stores/viewer-host-lookup';
   import ViewerPanelBody from '$lib/components/viewers/ViewerPanelBody.svelte';
   import PaneControls from './PaneControls.svelte';
+  import { paneTabs } from '$lib/stores/pane-tabs.svelte';
   import DatabaseBrowser from '$lib/components/database/DatabaseBrowser.svelte';
   import ClaudeChat from '$lib/components/ClaudeChat.svelte';
   import LegacyCopilotChat from '$lib/components/LegacyCopilotChat.svelte';
   import AcpChat from '$lib/components/AcpChat.svelte';
   import IframeView from '$lib/components/IframeView.svelte';
   import ConnectionAutocomplete from '$lib/components/ConnectionAutocomplete.svelte';
-  import WidgetPanel from '$lib/components/widgets/WidgetPanel.svelte';
+  import WidgetPanelView from '$lib/components/widgets/WidgetPanelView.svelte';
+  import { peeledKeys } from '$lib/stores/panel-views.svelte';
+  import { widgetTabKey } from '$lib/utils/pane-tabs';
   import { widgetPanelStore } from '$lib/stores/widget-panels.svelte';
-  import { projectPath } from '$lib/stores/code-intel.svelte';
   import BrowserPanel from '$lib/components/BrowserPanel.svelte';
   import { browserPanelStore, type BrowserPanel as BrowserPanelState } from '$lib/stores/browser-panels.svelte';
   import { centerFocus } from '$lib/stores/center-focus.svelte';
@@ -37,7 +39,7 @@
   import { databaseSessionResolver, getOverlayManager } from '$lib/stores/overlay-manager.svelte';
   import type { DesktopOverlayState } from '$lib/stores/desktop-overlay.svelte';
   import { on } from '$lib/stores/messages';
-  import { remoteConnectionKey, connectionStore, formatFailureReason, processConnectionKey } from '$lib/stores/connection.svelte';
+  import { remoteConnectionKey, connectionStore, formatFailureReason } from '$lib/stores/connection.svelte';
   import { uploadPercent } from '$lib/utils/connection-stages';
   import { hostLabelOf, hostPhrases, hostReconnect } from '$lib/utils/connection-summary';
   import ConnectionMark from './ConnectionMark.svelte';
@@ -45,15 +47,6 @@
   import { servedHtml } from '$lib/stores/served-html-live';
 
 
-  /** The host a widget panel's owner terminal is on (its row's), for the panel's `Waiting for <host>…`. */
-  function panelOwnerHostKey(ownerProcessId: string | null | undefined): string | null {
-    if (!ownerProcessId) return null;
-    for (const d of desktopStore.desktops) {
-      const p = d.processes.find((x) => x.id === ownerProcessId);
-      if (p) return processConnectionKey(p);
-    }
-    return null;
-  }
   const activeSessionManagerId = $derived(desktopStore.activeForegroundProcess?.sessionManagerId);
   // NOTE: agents are deliberately passed NO cwd. The backend resolves it from the session named
   // by sessionManagerId, by asking the session server (sm.get-env) for that session manager's
@@ -98,22 +91,16 @@
 
   const overlayManager = getOverlayManager();
 
-  /**
-   * A panel opening a file: through the panel's OWNER process, so the editor reads it on the host
-   * the panel is bound to, not on whichever tab is in front. A provider path relative to the
-   * project is resolved against the panel's root.
-   */
-  function openFromPanel(panelId: string, path: string, line?: number): void {
-    const panel = widgetPanels.find((p) => p.id === panelId);
-    if (!panel) return;
-    overlayManager.openEditor(overlay, projectPath(panel.target.repoPath, path), {
-      ownerProcessId: panel.ownerProcessId ?? undefined,
-      line
-    });
-  }
 
   // Panels are per desktop, so a panel spawned on one desktop does not follow the user to another.
   const widgetPanels = $derived(widgetPanelStore.panelsFor(desktopId ?? null));
+  // A panel whose process is on any desktop is a tab of that process's pane (PaneTabs, model `pane-tabs`), or a
+  // panel of its own once peeled out (PanelHost). Only one no pane here owns is drawn in the desktop's strip.
+  const strayWidgetPanels = $derived.by(() => {
+    const here = new Set(desktopStore.desktops.flatMap((d) => d.processes.map((p) => p.id)));
+    const peeled = peeledKeys(desktopStore.desktops);
+    return widgetPanels.filter((p) => !(p.ownerProcessId && here.has(p.ownerProcessId)) && !peeled.has(widgetTabKey(p.id)));
+  });
   const browserPanels = $derived(browserPanelStore.panelsFor(desktopId ?? null));
   // Viewer panels: `viewer` desktop processes of this desktop, each mounted in the park below.
   const viewerProcesses = $derived(desktopStore.desktops.find((d) => d.id === desktopId)
@@ -413,6 +400,21 @@
   }
 
   /** The controls a terminal process has, for a chat: split, dock, step aside. */
+  /** The last segment of a folder path, for a Back button. */
+  function folderName(path: string): string {
+    const trimmed = path.replace(/[\\/]+$/, '');
+    return trimmed.split(/[\\/]/).pop() || trimmed || path;
+  }
+
+  /**
+   * A chat's ✕: the view closes and the agent keeps running, docked (panel-close.ts — closing a view onto
+   * running work detaches it). A chat with no process of its own has no dock card to go to; it closes.
+   */
+  function closeChatView(kind: 'claude' | 'acp', slot: AgentChatSlot) {
+    if (desktopId && slot.processId) controlsFor(slot).dock();
+    else overlay.closeChat(kind, slot.id);
+  }
+
   function controlsFor(slot: AgentChatSlot): ChatPaneControls {
     return {
       get split() { return splitOther(slot) !== null; },
@@ -654,24 +656,10 @@
       execution that spawned them: a panel keeps reporting on its repository while further commands
       run. Keyed by id so Svelte never reuses one panel's DOM for another repository.
     -->
-    {#if desktopId && widgetPanels.length > 0}
+    {#if desktopId && strayWidgetPanels.length > 0}
       <div class="widget-panels">
-        {#each widgetPanels as panel (panel.id)}
-          <WidgetPanel
-            {panel}
-            ownerHostKey={panelOwnerHostKey(panel.ownerProcessId)}
-            ownerHostFailed={connectionStore.getConnectionState(panelOwnerHostKey(panel.ownerProcessId) ?? 'local')?.state === 'failed'}
-            onRetryHost={(key) => void hostReconnect().reconnectHost(key)}
-            onDisconnect={(id) => widgetPanelStore.disconnect(desktopId!, id)}
-            onReconnect={(id) => widgetPanelStore.reconnect(desktopId!, id)}
-            onClose={(id) => { widgetPanelStore.close(desktopId!, id); centerFocus.request(desktopId); }}
-            onData={(id, data) => widgetPanelStore.applyData(desktopId!, id, data)}
-            onOpen={(id, path, line) => openFromPanel(id, path, line)}
-            onSpawn={(id, kind, args) => {
-              const from = widgetPanels.find((p) => p.id === id);
-              if (from) widgetPanelStore.open(desktopId!, kind, from.target, args, from.ownerProcessId);
-            }}
-          />
+        {#each strayWidgetPanels as panel (panel.id)}
+          <WidgetPanelView {desktopId} {panel} />
         {/each}
       </div>
     {/if}
@@ -708,7 +696,7 @@
         {@attach placedOver(vp.id)}>
         <div class="viewer-panel-bar">
           <span class="viewer-panel-name" title={vp.command}>{vp.name}</span>
-          <PaneControls desktopId={desktopId} processId={vp.id} />
+          {#if !(desktopId && paneTabs.isFolded(desktopId, vp.id))}<PaneControls desktopId={desktopId} processId={vp.id} />{/if}
         </div>
         <ViewerPanelBody
           process={vp}
@@ -744,6 +732,11 @@
 <!-- File Editor overlay (for /edit command) -->
 {#if overlay.editingFilePath}
   <div class="overlay-layer editor-layer" tabindex="-1">
+    {#if overlayManager.editorBackTo(overlay)}
+      <!-- Back is its own control: the editor's Close closes it outright (panel-close.ts). -->
+      <button type="button" class="layer-back" data-testid="editor-back" title={`Back to ${overlayManager.editorBackTo(overlay)}`}
+        onclick={() => overlayManager.closeEditor(overlay, { back: true })}>&#x2039; {folderName(overlayManager.editorBackTo(overlay) ?? '')}</button>
+    {/if}
     <!-- The draft lives on the overlay (editorContent/editorDirty), not in the component, so the
          editor mounting a moment later on its first open loses nothing. Once loaded the module
          is cached and the await resolves before a pending state is ever shown. -->
@@ -771,7 +764,7 @@
     {:catch error}
       <div class="lazy-state lazy-error" role="alert">
         <span>Could not load the editor: {describeLoadError(error)}</span>
-        <button type="button" class="reconnect-btn cancel" onclick={() => overlayManager.closeEditor(overlay)}>Close</button>
+        <button data-panel-close type="button" class="reconnect-btn cancel" onclick={() => overlayManager.closeEditor(overlay)}>Close</button>
       </div>
     {/await}
   </div>
@@ -780,6 +773,11 @@
 <!-- File Viewer overlay (for /view command) -->
 {#if overlay.viewerFilePath}
   <div class="overlay-layer viewer-layer" tabindex="-1">
+    {#if overlayManager.viewerBackTo(overlay)}
+      <!-- Back is its own control: the viewer's Close closes it outright (panel-close.ts). -->
+      <button type="button" class="layer-back" data-testid="viewer-back" title={`Back to ${overlayManager.viewerBackTo(overlay)}`}
+        onclick={() => overlayManager.closeViewer(overlay, { back: true })}>&#x2039; {folderName(overlayManager.viewerBackTo(overlay) ?? '')}</button>
+    {/if}
     <!-- Drawn through ViewerPanelBody, as a panel is: keyed by its DURABLE binding (owner, path) and
          by the session that binding resolves to NOW, so a new file or owner is a new request (the
          old instance's destroy aborts its in-flight load), and so is the same file once its owner's
@@ -859,7 +857,8 @@
               ...init,
               sessionManagerId: slot.session.init?.sessionManagerId
             })}
-            onClose={() => overlay.closeChat('claude', slot.id)}
+            onClose={() => closeChatView('claude', slot)}
+            onEnd={() => overlay.closeChat('claude', slot.id)}
             onBackground={() => controlsFor(slot).dock()}
             onInsertCommand={(command) => insertCommand(slot, command)}
             onOpenTerminal={(terminalProcessId, info) => {
@@ -940,7 +939,8 @@
               sessionManagerId: slot.session.init?.sessionManagerId as string | undefined,
               ownerProcessId: slot.ownerProcessId
             })}
-            onClose={() => overlay.closeChat('acp', slot.id)}
+            onClose={() => closeChatView('acp', slot)}
+            onEnd={() => overlay.closeChat('acp', slot.id)}
             onBackground={() => controlsFor(slot).dock()}
             onInsertCommand={(command) => insertCommand(slot, command)}
           />
@@ -1044,6 +1044,22 @@
   }
 
   /* Stand-in while a lazily loaded overlay's module arrives, or the reason it did not. */
+  /* Back to the folder a file was opened from: above the overlay's own header, at its left. */
+  .layer-back {
+    position: absolute;
+    top: 6px;
+    left: 50%;
+    transform: translateX(-50%);
+    z-index: 2;
+    border: 1px solid var(--border-color, var(--border));
+    border-radius: 4px;
+    background: var(--bg-secondary);
+    color: var(--fg-primary, var(--text-primary));
+    font: inherit;
+    font-size: var(--fs-meta, 12px);
+    padding: 1px 8px;
+    cursor: pointer;
+  }
   .lazy-state {
     flex: 1;
     display: flex;

@@ -218,6 +218,13 @@ export function dockIdentity(input: DockIdentityInput): DockIdentity {
       lead: input.displayName || input.command || 'Viewer', leadKind: 'name', branch: null, task: null
     };
   }
+  // A panel peeled out of its pane's tabs (model pane-tabs): its lead is the panel's title; its command is a tab key.
+  if (input.type === 'panel') {
+    return {
+      agent: null, who: 'Panel', mark: 'Pn', color: null,
+      lead: input.displayName || 'Panel', leadKind: 'name', branch: null, task: null
+    };
+  }
   const program = input.type === 'powershell' ? 'powershell' : programOf(input.command);
   const agent = input.type === 'agent'
     ? (input.agentKind ? CHAT_AGENT[input.agentKind] : 'acp')

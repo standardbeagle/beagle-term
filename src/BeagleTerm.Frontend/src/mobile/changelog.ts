@@ -122,6 +122,29 @@ export function grouped(entries: readonly ChangelogEntry[]): Record<Group, Chang
   return out;
 }
 
+/** A run of a change's text: plain words, or `code` as the title wrote it in backticks. */
+export interface TextRun {
+  text: string;
+  code: boolean;
+}
+
+/**
+ * A title's text split on its backticks, so `bctl msg send` reads as code instead of literal backticks. An unpaired
+ * backtick is kept as written.
+ */
+export function textRuns(text: string): TextRun[] {
+  const runs: TextRun[] = [];
+  const re = /`([^`]+)`/g;
+  let at = 0;
+  for (let m = re.exec(text); m; m = re.exec(text)) {
+    if (m.index > at) runs.push({ text: text.slice(at, m.index), code: false });
+    runs.push({ text: m[1], code: true });
+    at = m.index + m[0].length;
+  }
+  if (at < text.length) runs.push({ text: text.slice(at), code: false });
+  return runs;
+}
+
 type KV = Pick<Storage, 'getItem' | 'setItem' | 'removeItem'>;
 
 /**
