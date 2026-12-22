@@ -468,7 +468,7 @@ public sealed class CrashRecoveryTests : IAsyncLifetime
                 try
                 {
                     using var p = System.Diagnostics.Process.GetProcessById(pid);
-                    p.Kill();
+                    p.Kill(entireProcessTree: true); // its ticking loop is a process of its own, which a killed shell leaves
                     p.WaitForExit(TestTimeouts.Hang);
                 }
                 catch (ArgumentException) { /* a pass before this one ended it */ }
