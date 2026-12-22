@@ -20,7 +20,7 @@ import { AxeBuilder } from '@axe-core/playwright';
 import { execFileSync } from 'node:child_process';
 import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
-import { addDesktop, closeAllSessions, isWindows, openConnectionPicker, tabs, textarea, waitForSession } from '../fixtures';
+import { addDesktop, closeAllSessions, isWindows, openConnectionPicker, statusMenu, tabs, textarea, waitForSession } from '../fixtures';
 import { installBackendSocketSeam, waitForRestoreSettled } from '../fixtures/layout-signals';
 import { runLeader } from '../fixtures/leader';
 import { e2eTmpdir } from '../fixtures/temp';
@@ -142,9 +142,15 @@ const SCREENS: readonly Screen[] = [
   dialog('feedback', 'system', 'app:feedback'),
   dialog('questions', 'agents', 'questions:open', true),
   dialog('shutdown-desktop', 'desktop', 'desktop:shutdown', true),
-  { id: 'new-session', in: ['tight', 'all'], open: async (p) => { await p.getByTestId('status-more').click({ force: true }); await p.getByTestId('status-menu-new').click({ force: true }); } },
+  { id: 'new-session', in: ['tight', 'all'], open: (p) => statusMenu(p, 'new') },
   { id: 'connections', in: ['tight', 'all'], open: async (p) => { await openConnectionPicker(p); await p.getByRole('button', { name: 'Manage Connections' }).click(); } },
-  toggled('file-tree', 'files', 'files:tree', true),
+  {
+    ...toggled('file-tree', 'files', 'files:tree', true),
+    open: async (p) => {
+      await runLeader(p, 'files', 'files:tree');
+      await expect(p.locator('.desktop-content:not(.hidden) .filetree .node').first()).toBeVisible({ timeout: 10_000 });
+    },
+  },
   toggled('ports', 'files', 'files:ports'),
   toggled('environment', 'files', 'files:env', true),
   toggled('modules', 'files', 'files:modules'),
@@ -359,19 +365,13 @@ test.describe('ui configurations', () => {
       }
       await page.waitForTimeout(500);
     }
-    await page.evaluate(async ([d, k, list]) => {
+    // On the dock from the start, so the console stays in front, as a user has it.
+    await page.evaluate(async ([d, list]) => {
       const { desktopStore } = await import(d as string);
-      const { dockStore } = await import(k as string);
-      const id = desktopStore.activeDesktopId;
       for (const t of list as { command: string; name: string }[]) {
-        const pid = desktopStore.createPtyProcess(id, t.command, [], undefined, { name: t.name });
-        const made = typeof pid === 'string' ? pid : desktopStore.activeDesktop.processes.at(-1).id;
-        dockStore.dock(id, made);
+        desktopStore.createPtyProcess(desktopStore.activeDesktopId, t.command, [], undefined, { name: t.name, docked: true });
       }
-      // The console in front, as a user has it: the terminals above are on the dock.
-      const shell = desktopStore.activeDesktop.processes.find((p: { type: string }) => p.type === 'powershell');
-      if (shell) desktopStore.foregroundProcess(id, shell.id);
-    }, [DESKTOP, DOCK, docked] as const);
+    }, [DESKTOP, docked] as const);
   }
 
   test('every screen, a dozen agents, long names', async ({ browser, baseURL }) => {
