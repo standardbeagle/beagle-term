@@ -298,11 +298,6 @@ export interface Execution {
    */
   recovered?: boolean;
   /**
-   * A clear (`clear`, `cls`, Ctrl+L) folded this block away: it is not drawn, and the fold above the
-   * list brings it back. Nothing about it ended — a clear clears the view (utils/console-clear.ts).
-   */
-  clearedFromView?: boolean;
-  /**
    * The user pressed Stop on this block and it has not settled yet. The cancel went to the
    * block's OWN session manager; nothing about it depends on a reply (see execution-actions
    * `stopExecution`).

@@ -31,6 +31,7 @@ internal sealed class SmQueryRelay : IMessageHandler
     public void Register(Action<string, Func<JsonElement, Task>> register)
     {
         register("sm:get-history", HandleSmGetHistoryAsync);
+        register("sm:clear-output", RelayClearOutputAsync);
         register("sm:mark-cleared", p => RelayMarkClearedAsync(p, "sm:mark-cleared", "sm.markCleared"));
         // Single outputs: the same mark, naming executions instead of drawing a line.
         register("sm:mark-executions-cleared",
@@ -107,7 +108,12 @@ internal sealed class SmQueryRelay : IMessageHandler
                 && recoveredEl.ValueKind == JsonValueKind.Object
                 ? recoveredEl.Clone()
                 : null,
-            // The user's last clear (sm.markCleared): executions before it open folded. 0 = none,
+            // The commands whose output was cleared (sm.clearOutput), for recall; an older daemon sends none.
+            ["clearedCommands"] = result.TryGetProperty("clearedCommands", out var commandsEl)
+                && commandsEl.ValueKind == JsonValueKind.Array
+                ? commandsEl.Clone()
+                : Array.Empty<string>(),
+            // An older window's last clear (sm.markCleared): executions before it are left out. 0 = none,
             // and an older daemon that does not send it is read as none.
             ["clearedThroughSeq"] = result.TryGetProperty("clearedThroughSeq", out var clearedEl)
                 && clearedEl.ValueKind == JsonValueKind.Number && clearedEl.TryGetInt64(out var cleared)
@@ -118,6 +124,48 @@ internal sealed class SmQueryRelay : IMessageHandler
                 && clearedIdsEl.ValueKind == JsonValueKind.Array
                 ? clearedIdsEl.Clone()
                 : Array.Empty<string>(),
+        });
+    }
+
+    /// <summary>
+    /// The user cleared finished output: its host deletes it (<c>sm.clearOutput</c>), so nothing brings it back. Answers
+    /// <c>sm:clear-output:result { removed }</c>. A daemon that predates the clear cannot delete; it is asked for the mark
+    /// it does know, which this window's restore leaves out, and the answer says <c>removed: false</c>.
+    /// </summary>
+    private async Task RelayClearOutputAsync(JsonElement payload)
+    {
+        var ids = RequestIds.From(payload);
+        var sessionManagerId = ResolveSessionManagerId(ids);
+        var scope = MethodScope("sm:clear-output", ids, sessionManagerId);
+        var rpcParams = SessionParams(sessionManagerId);
+        if (await _nameEnding(payload).ConfigureAwait(false) is { Count: > 0 } named) rpcParams["processIds"] = named;
+        var one = payload.TryGetProperty("executionIds", out var executionIds) && executionIds.ValueKind == JsonValueKind.Array;
+        if (one) rpcParams["executionIds"] = executionIds.Clone();
+        if (payload.TryGetProperty("clearing", out var clearing) && clearing.ValueKind == JsonValueKind.String) rpcParams["clearing"] = clearing.GetString();
+
+        var removed = true;
+        var reply = await _pipeline.SendAsync(sessionManagerId, "sm.clearOutput", rpcParams, scope);
+        if (reply.IsRefused && reply.Refusal!.Code == JsonRpcProtocol.MethodNotFound)
+        {
+            removed = false;
+            rpcParams.Remove("clearing");
+            reply = await _pipeline.SendAsync(sessionManagerId, one ? "sm.markExecutionsCleared" : "sm.markCleared", rpcParams, scope);
+        }
+        if (reply.Answered) return;
+        if (reply.IsRefused)
+        {
+            scope.Error(reply.Refusal!.Message ?? "sm.clearOutput failed");
+            return;
+        }
+        if (!reply.TryGetResult(out _))
+        {
+            scope.Error(BridgeRefusals.NoResult("sm.clearOutput"));
+            return;
+        }
+        scope.Result(new Dictionary<string, object?>(StringComparer.Ordinal)
+        {
+            ["sessionManagerId"] = sessionManagerId,
+            ["removed"] = removed,
         });
     }
 
