@@ -156,7 +156,7 @@ internal static class HandoverPolicy
     /// Families served here throughout: <c>sm.*</c> and <c>ps.*</c> (a PowerShell session is rebuilt by the successor, which
     /// makes such requests wait until the old daemon has gone), and the capabilities that act on the host alone.
     /// </summary>
-    private static readonly string[] ServedFamilies = ["sm.", "ps.", "db.", "git.", "code.", "paste.", "procinfo.", "agentcmd.", "serve.", "capabilities."];
+    private static readonly string[] ServedFamilies = ["sm.", "ps.", "db.", "git.", "code.", "paste.", "procinfo.", "agentcmd.", "serve.", "claudeacct.", "capabilities."];
 
     /// <summary>
     /// The rule for <paramref name="request"/>. <paramref name="declared"/>: what the handler that serves it says

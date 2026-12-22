@@ -40,6 +40,9 @@ public static class CapabilityIds
 
     /// <summary>What a file or folder on the host can be served with: a static server, or its web-app config's commands.</summary>
     public const string Serve = "serve";
+
+    /// <summary>Which Claude account each config folder on the host is signed in to, and Claude Code's own sign-in run there.</summary>
+    public const string ClaudeAccounts = "claudeacct";
 }
 
 /// <summary>

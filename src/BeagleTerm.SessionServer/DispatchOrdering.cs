@@ -459,6 +459,14 @@ internal static class DispatchOrdering
             BeagleTerm.Capabilities.ServeCapabilityMethods.Detect,
             BeagleTerm.Capabilities.ServeCapabilityMethods.WaitListening);
 
+        // Claude accounts: one login per folder is ClaudeLogins' own rule, under its lock; a wait lasts as long as the user
+        // takes, so nothing may queue behind it.
+        Add(Unordered,
+            BeagleTerm.Capabilities.ClaudeAccountMethods.State, BeagleTerm.Capabilities.ClaudeAccountMethods.Usage,
+            BeagleTerm.Capabilities.ClaudeAccountMethods.Login, BeagleTerm.Capabilities.ClaudeAccountMethods.LoginWait,
+            BeagleTerm.Capabilities.ClaudeAccountMethods.LoginCancel, BeagleTerm.Capabilities.ClaudeAccountMethods.Resume,
+            BeagleTerm.Capabilities.ClaudeAccountMethods.Announce);
+
         // Code intelligence: reads of a provider's index. Which index server serves a root is the
         // provider's state, shared by every client and safe for concurrent use, so none of these
         // owns a stream. Chaining them would put a slow summary of one project ahead of a search in

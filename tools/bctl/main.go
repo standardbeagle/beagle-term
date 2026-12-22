@@ -34,6 +34,12 @@ func main() {
 
 	// $BROWSER calls `bctl <url>`: an address in the command position is an open.
 	if looksLikeURL(cmd) {
+		if file := os.Getenv(openURLFileVar); file != "" {
+			if err := handURLToFile(cmd, file); err != nil {
+				fatal(err.Error())
+			}
+			return
+		}
 		cmdOpen(os.Args[1:])
 		return
 	}

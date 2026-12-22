@@ -244,6 +244,38 @@ internal sealed class HostNotices
             [new PostAction(ActReapLeftovers, "Clean up", "event"), new PostAction(ActKeepLeftovers, "Keep", "event")]);
     }
 
+    internal const string ClaudeAccountKey = "beagleterm.server.claude-account";
+    internal const string ActSwitchClaude = "switch-claude";
+
+    /// <summary>Asks the user's window to switch; false when none is attached.</summary>
+    public Func<bool>? ClaudeSwitch { get; set; }
+    private (string Title, string Body, string Button)? _claudeLow;
+
+    /// <summary>
+    /// A Claude account is running out (docs/features/claude-accounts.md). The window backend words it; posted here so the
+    /// Inbox and a paired phone have it. Its button opens the sign-in page on the computer: the notice says so.
+    /// </summary>
+    public void ClaudeAccountLow((string Title, string Body, string Button)? notice)
+    {
+        lock (_lock)
+        {
+            if (notice is not null && _claudeLow == notice) return;
+            _claudeLow = notice;
+        }
+        if (notice is not { } n) { Withdraw(ClaudeAccountKey); return; }
+        Write(ClaudeAccountKey, "warning", "decide", n.Title, n.Body, [new PostAction(ActSwitchClaude, n.Button, "event")]);
+    }
+
+    private void ClaudePressed()
+    {
+        (string Title, string Body, string Button)? low;
+        lock (_lock) low = _claudeLow;
+        if (ClaudeSwitch?.Invoke() == true || low is not { } n) return;
+        Write(ClaudeAccountKey, "warning", "decide", n.Title,
+            "BeagleTerm is not open on your computer, so the sign-in page could not be opened there. Open it, then press the button again.\n\n" + n.Body,
+            [new PostAction(ActSwitchClaude, n.Button, "event")]);
+    }
+
     private readonly List<string> _givenUp = [];
 
     /// <summary>
@@ -298,6 +330,7 @@ internal sealed class HostNotices
     /// <summary>A button on one of these notices was pressed. True when it was this daemon's own notice.</summary>
     public bool OnPressed(Post post)
     {
+        if (IsOurs(post) && post.Key == ClaudeAccountKey && post.Pressed is not null) { ClaudePressed(); return true; }
         if (IsOurs(post) && post.Key == SameIdKey && post.Pressed is { } idPress)
         {
             if (idPress.ActionId == ActNewId && NewId?.Invoke() == false)
