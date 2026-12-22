@@ -205,8 +205,6 @@ test('background output ends an unanswered load in an error, and Refresh recover
   await expect(output).not.toContainText('Reading the output', { timeout: 15_000 });
   await output.getByTestId('work-output-close').click();
 });
-  await expect(card).not.toContainText('Loading output', { timeout: 15_000 });
-});
 
 test('a file tree whose listing gets no answer says so, and Retry lists it', async ({ localPage: page }) => {
   test.setTimeout(90_000);
