@@ -355,6 +355,14 @@ describe('a host whose session server is upgraded live shows it on its tag, and 
     liveUpgradeStore.reset();
   });
 
+  it('offers Upgrade now once in a narrow list, with the buttons', async () => {
+    const upgrade = { phase: 'pending', connectionKey: 'me@devbox:22', since: Date.now() };
+    for (const props of [{ host: { ...remote, state: 'connected', upgrade } }, { localUpgrade: upgrade }]) {
+      const row = await rowFor({ room: 'tall', ...props });
+      expect([...row.querySelectorAll('[data-testid="upgrade-now"]')].map((el) => !!el.closest('.acts'))).toEqual([true]);
+    }
+  });
+
   it('offers no Upgrade now on an upgrade that is already running', async () => {
     await rowFor({ host: { ...remote, upgrade: { phase: 'upgrading', since: Date.now() } } });
     expect(host!.querySelector('[data-testid="upgrade-now"]')).toBeNull();

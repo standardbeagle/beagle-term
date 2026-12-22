@@ -55,14 +55,17 @@ export function railRoom(listWidth: number, textPx: number): RailRoom {
   return text >= 14 * NAME_CH * textPx ? 'name' : 'tall';
 }
 
+/** A word of this many letters has room in the narrowest list at the largest text. */
+const WORD_FITS = 7;
+
 /** A character two columns wide. */
 const WIDE = /[\u1100-\u115f\u2e80-\ua4cf\uac00-\ud7a3\uf900-\ufaff\ufe30-\ufe6f\uff00-\uff60\uffe0-\uffe6]|\p{Extended_Pictographic}/u;
 
 /**
  * A project's name in the two parts it may be broken or cut between: `standardbeagle-` and `tools`. The first loses its
  * end and the second its start, so names that begin alike are still told apart. A name of a few letters, which fits the
- * narrowest list at the largest text, is one part. Words are kept whole: `Desktop 1` breaks at its space, though that is
- * far from the middle.
+ * narrowest list at the largest text, is one part. Words that fit there are kept whole: `Desktop 1` breaks at its space,
+ * though that is far from the middle.
  */
 export function nameParts(name: string): [string, string] {
   const chars = Array.from(name);
@@ -75,8 +78,8 @@ export function nameParts(name: string): [string, string] {
     if (breaks && Math.abs(i - middle) <= best) { best = Math.abs(i - middle); at = i; }
   }
   if (best === chars.length / 4) {
-    const spaces = chars.flatMap((c, i) => (i > 0 && i < chars.length - 1 && c === ' ' ? [i + 1] : []));
-    at = spaces.sort((a, b) => Math.abs(a - middle) - Math.abs(b - middle))[0] ?? at;
+    const space = chars.indexOf(' ');
+    if (space > 0 && space <= WORD_FITS && chars.length - space - 1 <= WORD_FITS && space < chars.length - 1) at = space + 1;
   }
   return [chars.slice(0, at).join(''), chars.slice(at).join('')];
 }

@@ -420,7 +420,7 @@
 
 {#snippet hostTail()}
   {#if host}
-    <HostTag label={host.label} title={host.title} state={host.state} color={host.color} upgrade={host.upgrade} quiet={host.quiet} />
+    <HostTag label={host.label} title={host.title} state={host.state} color={host.color} upgrade={host.upgrade} quiet={host.quiet} offered={narrow} />
   {:else if home}
     <span class="home-host" title={home.title} data-testid="desktop-home-host">{home.label}</span>
   {/if}
@@ -431,7 +431,7 @@
     <!-- This computer's own server upgraded live: the same status, on a local desktop that has no host tag. -->
     <span class="local-upgrade" data-upgrade={localUpgrade.phase} title={upgradeTooltip(localUpgrade)} data-testid="local-upgrade">
       {upgradeLabel(localUpgrade)}
-      {#if localUpgrade.phase === 'pending'}<UpgradeNow connectionKey={localUpgrade.connectionKey} />{/if}
+      {#if localUpgrade.phase === 'pending' && !narrow}<UpgradeNow connectionKey={localUpgrade.connectionKey} />{/if}
     </span>
   {/if}
 {/snippet}

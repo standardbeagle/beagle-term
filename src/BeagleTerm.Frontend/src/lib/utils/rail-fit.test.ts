@@ -61,6 +61,8 @@ describe('nameParts', () => {
   it('keeps the words of a short name whole, far from its middle too', () => {
     expect(nameParts('Desktop 1')).toEqual(['Desktop ', '1']);
     expect(nameParts('Client work')).toEqual(['Client ', 'work']);
+    // A word too long for a line of its own is broken instead, so that all of it can be read.
+    expect(nameParts('production 1')).toEqual(['produc', 'tion 1']);
   });
 
   it('breaks at the middle when it is not divided there, and leaves a short name whole', () => {
