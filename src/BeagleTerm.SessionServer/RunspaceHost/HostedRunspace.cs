@@ -189,16 +189,16 @@ internal sealed class HostedRunspace : IAsyncDisposable
         };
     }
 
-    private static Exception MapCallError(RunspaceHostCallException ex) => ex.Code switch
+    internal static Exception MapCallError(RunspaceHostCallException ex) => ex.Code switch
     {
         RunspaceHostProtocol.Errors.Busy => new RunspaceBusyException(),
         RunspaceHostProtocol.Errors.Stopping => new InvalidOperationException(SessionManagerInstance.StoppingMessage),
         RunspaceHostProtocol.Errors.Abandoned => new InvalidOperationException(SessionManagerInstance.RunspaceAbandonedMessage),
         RunspaceHostProtocol.Errors.Cancelled => new OperationCanceledException(),
-        RunspaceHostProtocol.Errors.TooLarge => new InvalidOperationException("the answer is too large to send"),
         // A host older than this daemon that lacks a read answers like a busy runspace: every caller
         // of a read already handles that, and says to try again.
         RunspaceHostProtocol.Errors.UnknownMethod => new RunspaceBusyException(),
+        RunspaceHostProtocol.Errors.TooLarge => new RunspaceAnswerTooLargeException(),
         _ => new InvalidOperationException("the runspace host failed the request"),
     };
 
@@ -551,4 +551,17 @@ internal sealed class HostedRunspace : IAsyncDisposable
         if (Volatile.Read(ref _detached) == 1) return;
         await StopAsync().ConfigureAwait(false);
     }
+}
+
+/// <summary>
+/// A read whose answer is larger than the runspace link carries (<see cref="RunspaceHostProtocol.Errors.TooLarge"/>:
+/// over <see cref="RunspaceHostProtocol.MaxReplyBytes"/>, which this daemon takes in parts). Its message is safe to
+/// show a client and names the limit: callers answer with it rather than letting the dispatcher scrub it to
+/// "Internal error", which said nothing about why a folder did not open.
+/// </summary>
+internal sealed class RunspaceAnswerTooLargeException : InvalidOperationException
+{
+    public static readonly string UserMessage =
+        $"The answer is too large to send from the session's runspace host: {RunspaceHostProtocol.MaxReplyBytes / (1024 * 1024)} MB is the most one answer can carry";
+    public RunspaceAnswerTooLargeException() : base(UserMessage) { }
 }
