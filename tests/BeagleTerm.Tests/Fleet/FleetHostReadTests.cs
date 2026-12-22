@@ -534,6 +534,29 @@ public sealed class FleetHostReadTests : IDisposable
         await poll.WaitAsync(Bound);
     }
 
+    /// <summary>A slow read begun for a run that has since ended lands after the run that got its pid was read: it says nothing of that one.</summary>
+    [Fact]
+    public async Task ASlowReadOfAnEndedRun_DoesNotReplaceTheChainOfTheRunThatGotItsPid()
+    {
+        var slow = new TaskCompletionSource<string?>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var quick = _poller.RunShell;
+        _poller.RunShell = (_, _, _, _) => { started.TrySetResult(); return slow.Task; };
+        _runs = RunsWithPids(("r1", 101, 100));
+        var first = _poller.PollOnceAsync(CancellationToken.None);
+        await started.Task.WaitAsync(Bound);
+
+        _poller.RunShell = quick;
+        _runs = RunsWithPids(("r2", 101, 150));
+        _time.Advance(TimeSpan.FromSeconds(15));
+        await _poller.PollOnceAsync(CancellationToken.None);
+        slow.SetResult("B 101\nP 101 1 bash\nE BEAGLE_PROCESS_ID=ended\nB 100\nP 100 1 bash\n");
+        await first.WaitAsync(Bound);
+
+        var chains = await new FleetProvenanceSource(_alloc).ReadChainAsync("buildhost3", [101], CancellationToken.None);
+        Assert.Equal("p101", chains!.Single()[0].Get("BEAGLE_PROCESS_ID"));
+    }
+
     [Fact]
     public async Task ARunNoLongerListed_IsForgotten_SoItsPidIsReadAgainIfAskedFor()
     {
