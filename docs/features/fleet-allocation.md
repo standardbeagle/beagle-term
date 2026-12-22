@@ -117,7 +117,7 @@ subscriber that does not say `steps` (an older window) is pushed `{rev, snapshot
 The rules: [fleet-snapshot-steps](../states/fleet-snapshot-steps.md).
 
 Timestamps are epoch ms. Fields: `hosts [{name, cores, memMb, userReserve, surfaces, runs}]`; `machines [{name, role, reach,
-state, error, polledAt, host, os, surface, kind, fit, capacity {cores, memMb}, userReserve, queues,
+state, error, polledAt, downSince, answeredAt, host, os, surface, kind, fit, capacity {cores, memMb}, userReserve, queues,
 leases, volumes, alerts}]`; `allocations [{id, machine, queue, kind, state, name, program, labels, agentSession,
 agentLabel, parent, owner, cores, memMb, slots, currentCores, overuse, queuedAt, admittedAt, position, source, tmanId,
 reason, actions, group, attention, repo}]`; `agents`. `host` is the physical host's name: a Windows box and its WSL distro

@@ -12,7 +12,11 @@ internal sealed record MachinePoll(
     IReadOnlyList<TmanEntry>? Runs,
     TmanCaps Caps,
     // The free space of its home filesystem, read every FleetMachinePoller.DiskEvery; null when not known.
-    FleetDiskReading? Disk = null)
+    FleetDiskReading? Disk = null,
+    // While it does not answer (stale, unreachable): the first poll in a row that got no report, and the last that got one (null
+    // when this daemon never had one). PolledAt is the last time it was ASKED, which says nothing about how long it has been gone.
+    DateTimeOffset? DownSince = null,
+    DateTimeOffset? AnsweredAt = null)
 {
     /// <summary>
     /// Whether tman lists a run there that has not ended, running or waiting. A hold is not one: a standing hold (a container's)
@@ -194,7 +198,9 @@ internal sealed class FleetMachinePoller : IDisposable
         Volatile.Write(ref _watchPending, 0);
         var queue = await ReadAsync(["queue", "--json"], ct).ConfigureAwait(false);
         var verdict = queue.Verdict(_transport.ViaSsh);
-        MachinePoll next;
+        // A poll that got a report is one; what one that got none makes of the machine is decided against its last state, under the gate.
+        MachinePoll? got = null;
+        (string State, string? Error) none = default;
         if (verdict != "ok" || queue.ExitCode != 0)
         {
             var state = verdict == "ok" ? "unreachable" : verdict;
@@ -205,7 +211,8 @@ internal sealed class FleetMachinePoller : IDisposable
                 _ when queue.StartFailed => "could not be reached",
                 _ => ErrorText(queue.Stderr) ?? $"exit {queue.ExitCode}",
             };
-            next = state == "no-tman" ? new MachinePoll(state, error, now, null, null, TmanCaps.NoTman) : NoReport(state, error, now);
+            if (state == "no-tman") got = new MachinePoll(state, error, now, null, null, TmanCaps.NoTman);
+            else none = (state, error);
         }
         else
         {
@@ -213,7 +220,7 @@ internal sealed class FleetMachinePoller : IDisposable
             if (report is null)
             {
                 // Cut off or garbled (an ssh line dropped mid-answer): as good as no answer, and treated as one.
-                next = NoReport("unreachable", "tman answered something that is not its queue report", now);
+                none = ("unreachable", "tman answered something that is not its queue report");
             }
             else
             {
@@ -241,12 +248,14 @@ internal sealed class FleetMachinePoller : IDisposable
                 var ls = await ReadAsync(["ls", "--json"], ct).ConfigureAwait(false);
                 var runs = ls.ExitCode == 0 ? TmanJson.ParseLs(ls.Stdout) : null;
                 var disk = await DiskAsync(now, ct).ConfigureAwait(false);
-                next = new MachinePoll("ok", null, now, report, runs, TmanCaps.From(report, _holdJson, _watch, _holdWait, _holdRunning, _holdTransfer, _runService, _runSize), disk);
+                got = new MachinePoll("ok", null, now, report, runs, TmanCaps.From(report, _holdJson, _watch, _holdWait, _holdRunning, _holdTransfer, _runService, _runSize), disk);
             }
         }
         bool changed;
+        MachinePoll next;
         lock (_gate)
         {
+            next = got ?? NoReport(none.State, none.Error, now);
             // A poll that started before the one already applied says less than it: dropped.
             if (seq < _lastSeq) return next;
             _lastSeq = seq;
@@ -261,15 +270,18 @@ internal sealed class FleetMachinePoller : IDisposable
     /// <summary>
     /// A poll that brought no report. The first one in a row keeps the machine's last report, marked <c>stale</c>: one lost or
     /// garbled answer must not blank what it runs. A second one keeps it only within three plain intervals of the report; past
-    /// that the machine is what the poll says, however long the wait between the two was.
+    /// that the machine is what the poll says, however long the wait between the two was. Under the gate. Model:
+    /// tests/Statewalk/models/checked/fleet-machine-contact.kdl.
     /// </summary>
     private MachinePoll NoReport(string state, string? error, DateTimeOffset now)
     {
-        var prev = Last;
+        var prev = _last;
+        var since = prev.DownSince ?? now;
+        var answered = prev.State == "ok" ? prev.PolledAt : prev.AnsweredAt;
         var keep = prev.State == "ok" ? Math.Max(_interval.Ticks, Interlocked.Read(ref _reportedWaitTicks)) : _interval.Ticks;
         return state == "unreachable" && prev.State is "ok" or "stale" && prev.PolledAt is { } at && now - at < TimeSpan.FromTicks(keep) * 3
-            ? prev with { State = "stale", Error = error }
-            : new MachinePoll(state, error, now, null, null, prev.Caps with { State = state });
+            ? prev with { State = "stale", Error = error, DownSince = since, AnsweredAt = answered }
+            : new MachinePoll(state, error, now, null, null, prev.Caps with { State = state }, DownSince: since, AnsweredAt: answered);
     }
 
     /// <summary>
