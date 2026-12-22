@@ -73,6 +73,7 @@ func init() {
 	commands = []command{
 		{name: "open", run: cmdOpen},
 		{name: "port", run: cmdPort},
+		{name: "claude", run: cmdClaude},
 		{name: "exec", run: cmdExec},
 		{name: "var", run: cmdVar},
 		{name: "list", run: cmdList},
@@ -219,6 +220,8 @@ Usage:
                                 --system always the system browser. A localhost port of this host is forwarded
                                 first. Terminals get BROWSER=bctl on Linux hosts, so "bctl <url>" does
                                 the same (bctl open --help)
+  bctl claude accounts|profile|card   Your Claude accounts, the browser profile of each, and the card that offers to
+                                switch (bctl claude --help)
   bctl port forward <port> [--json]   This host's localhost port at the same number on the window's computer, for as
                                 long as this runs; needs no sshd forwarding (bctl port --help)
   bctl browser <verb> [value]  Drive a browser panel in the running window: open, snapshot, click, type, eval, console, network …
