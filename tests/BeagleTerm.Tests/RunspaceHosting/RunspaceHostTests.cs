@@ -280,7 +280,13 @@ public sealed class RunspaceHostTests(ITestOutputHelper output) : IAsyncLifetime
             for (var i = 0; i < count; i++) File.Create(Path.Combine(dir.FullName, $"{stem}-{i:D5}")).Dispose();
             var sm = await ManagerAsync();
 
-            var children = Assert.IsAssignableFrom<IReadOnlyCollection<ObjectData>>(sm.GetChildren(dir.FullName));
+            // What is under test is that an answer past one frame arrives whole, not how fast a loaded runner lists
+            // 3000 files through the host: on a busy Windows runner the listing alone took 26s and the 7s product
+            // budget reported a lost host for a reason that has nothing to do with framing.
+            IReadOnlyCollection<ObjectData> children;
+            HostedRunspace.ReadDeadline = TimeSpan.FromMinutes(2);
+            try { children = Assert.IsAssignableFrom<IReadOnlyCollection<ObjectData>>(sm.GetChildren(dir.FullName)); }
+            finally { HostedRunspace.ReadDeadline = HostedRunspace.DefaultReadDeadline; }
 
             Assert.Equal(count, children.Count);
             Assert.Equal(count, children.Select(c => c.Path).Distinct().Count());

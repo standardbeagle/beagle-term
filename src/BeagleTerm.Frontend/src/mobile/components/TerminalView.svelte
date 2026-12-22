@@ -25,7 +25,9 @@
   import CountMark from '$lib/components/marks/CountMark.svelte';
   import { unreadWords } from '$lib/utils/unread-messages';
   import FilesSheet from './FilesSheet.svelte';
+  import FileBrowser from './FileBrowser.svelte';
   import { createFileTransfer } from '../file-transfer.svelte';
+  import { createFileBrowser } from '../file-browser.svelte';
   import { commandText, filterCommands, type AgentCommand } from '../commands-model';
   import { pastedFiles } from '$lib/utils/terminal-image-paste';
   import { droppedFiles } from '$lib/utils/host-file-transfer';
@@ -50,7 +52,10 @@
 
   onMount(() => {
     view.start();
-    return () => view.stop();
+    return () => {
+      view.stop();
+      browser.stop();
+    };
   });
 
   $effect(() => view.setScopes(scopes));
@@ -66,6 +71,18 @@
     filesOpen = true;
   }
   let filesPath = $state('');
+
+  // Browse the terminal's host, view a file, edit one (Transfer files; saving needs Full terminal too). One browser per
+  // view, so a folder and an open file are where the user left them when the browser is opened again.
+  const browser = createFileBrowser(transport, () => view.target, () => scopes);
+  let browseOpen = $state(false);
+  let browsePath = $state('');
+  /** Opens the file browser where the terminal stands, or at `path` as the terminal printed it. */
+  function openBrowser(path = ''): void {
+    filesOpen = false;
+    browsePath = path;
+    browseOpen = true;
+  }
 
   /** A file pasted into the compose box, or dropped on the view, is attached like one chosen in the sheet. */
   function attachFrom(list: File[], e: Event): void {
@@ -269,7 +286,7 @@
         <div class="ctrl-head">
           <input class="filter" type="search" bind:value={commandFilter} placeholder="Filter commands" aria-label="Filter commands"
             autocomplete="off" autocapitalize="off" spellcheck="false" enterkeyhint="search" data-testid="terminal-commands-filter" />
-          <button type="button" class="link" onclick={() => (commandsOpen = false)} aria-label="Close" data-testid="terminal-commands-close">✕</button>
+          <button data-panel-close type="button" class="link" onclick={() => (commandsOpen = false)} aria-label="Close" data-testid="terminal-commands-close">✕</button>
         </div>
         {#if view.commandsError}
           <p class="muted" role="status" data-testid="terminal-commands-error">{view.commandsError}</p>
@@ -302,7 +319,7 @@
         onkeydown={onCtrlMenuKey}>
         <div class="ctrl-head">
           <span>Ctrl +</span>
-          <button type="button" class="link" onclick={() => (ctrlOpen = false)} aria-label="Close" data-testid="terminal-ctrl-close">✕</button>
+          <button data-panel-close type="button" class="link" onclick={() => (ctrlOpen = false)} aria-label="Close" data-testid="terminal-ctrl-close">✕</button>
         </div>
         <div class="ctrl-common" role="group" aria-label="Common">
           {#each menu.common as c (c.ch)}
@@ -356,7 +373,8 @@
   {/if}
   {#if path || links}
     <PathSheet link={path} links={links ?? []} oninsert={view.canType && !view.screen?.exited ? insert : undefined}
-      ondownload={(p) => { closeLinks(); openFiles(p); }} onclose={closeLinks} />
+      ondownload={(p) => { closeLinks(); openFiles(p); }} onview={files.allowed ? (p) => { closeLinks(); openBrowser(p); } : undefined}
+      onclose={closeLinks} />
   {/if}
 
   {#if files.status && !filesOpen}
@@ -368,7 +386,11 @@
 </section>
 
 {#if filesOpen}
-  <FilesSheet {files} canType={view.canType} initialPath={filesPath} onclose={() => (filesOpen = false)} />
+  <FilesSheet {files} canType={view.canType} initialPath={filesPath} onclose={() => (filesOpen = false)} onbrowse={() => openBrowser()} />
+{/if}
+
+{#if browseOpen}
+  <FileBrowser {browser} initialPath={browsePath} onclose={() => (browseOpen = false)} />
 {/if}
 
 <style>

@@ -845,10 +845,12 @@ export function createDesktopRestore(deps: RestoreDeps) {
           const identity = a.kind === 'editor' ? identityFromPayload(a.payload) : undefined;
           const round = a.kind === 'editor' && a.payload?.round && typeof a.payload.round === 'object'
             ? a.payload.round : undefined;
+          const kept = a.kind === 'editor' && a.payload?.kept === true && draft !== undefined;
           return [{
             kind: a.kind, path, draft, ownerProcessId: a.ownerProcessId,
             ...(identity ? { identity } : {}),
-            ...(round ? { round } : {})
+            ...(round ? { round } : {}),
+            ...(kept ? { kept: true } : {})
           } satisfies PendingOverlayRestore];
         });
       if (overlayRestores.length > 0) deps.queueOverlayRestores(d.id, overlayRestores);
