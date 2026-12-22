@@ -365,10 +365,12 @@ public sealed class FleetHostReadTests : IDisposable
     /// </summary>
     [Theory]
     [InlineData(0, "windows\n", "asleep")]
-    [InlineData(1, "", "asleep")]          // no marker: the host was never switched, and that is windows
+    [InlineData(1, "", "asleep", "cat: .config/fleet/host-mode: No such file or directory")]   // never switched, and that is windows
     [InlineData(0, "linux\n", "unreachable")]   // it should be up, and is not
     [InlineData(255, "", "unreachable")]  // nobody could say
-    public async Task ARunnerWhoseHostIsInItsOtherMode_IsAsleep_NotUnreachable(int exit, string marker, string state)
+    [InlineData(127, "", "unreachable", "sh: cat: not found")]
+    [InlineData(1, "", "unreachable", "cat: .config/fleet/host-mode: Permission denied")]
+    public async Task ARunnerWhoseHostIsInItsOtherMode_IsAsleep_NotUnreachable(int exit, string marker, string state, string stderr = "")
     {
         var path = Path.Combine(_dir.FullName, "modes.kdl");
         File.WriteAllText(path, TwoModes);
@@ -376,7 +378,7 @@ public sealed class FleetHostReadTests : IDisposable
             transportOf: s => s.Reach == "local" ? new FleetAllocationRpcTests.FakeTransport(s.Name) : new SshTransport(s.Name),
             time: _time, startPolling: false, localName: "testbox", isMe: _ => false);
         var asked = new List<string>();
-        alloc.RunProgram = (t, program, args, _, _) => { asked.Add($"{t.Machine}: {program} {string.Join(' ', args)}"); return Task.FromResult(new TmanResult(exit, marker, "", false, false)); };
+        alloc.RunProgram = (t, program, args, _, _) => { asked.Add($"{t.Machine}: {program} {string.Join(' ', args)}"); return Task.FromResult(new TmanResult(exit, marker, stderr, false, false)); };
         var poller = alloc.Poller("box-linux")!;
         var tman = 0;
         poller.Run = (_, _, _, _) => { tman++; return Task.FromResult(new TmanResult(255, "", "ssh: Could not resolve hostname box-linux", false, false)); };
