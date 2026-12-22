@@ -69,3 +69,12 @@ deploy_cache_store() {
     find "$dir" -maxdepth 1 -name '.tmp.*' -mmin +1440 -exec rm -rf {} + 2>/dev/null || true
     return 0
 }
+
+# deploy_stamp_content_times <dir>: give every file a modification time made from its content. A rebuild
+# rewrites times on files whose bytes did not change; with these, rsync's size-and-time check skips exactly
+# the unchanged files without reading a single one on the target (checksumming 460 MB over drvfs took 16 s).
+deploy_stamp_content_times() {
+    (cd "$1" && find . -type f -print0 | xargs -0 -r sha256sum -z |
+        perl -0 -ne 'chomp; my ($h, $f) = /^([0-9a-f]{64}) [ *](.*)$/s or die "unreadable sum: $_\n";
+            my $t = 1000000000 + hex(substr($h, 0, 8)) % 700000000; utime($t, $t, $f) == 1 or die "cannot set the time of $f: $!\n"')
+}

@@ -33,6 +33,12 @@ REPO_ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 . "$REPO_ROOT/scripts/push-windows-lock.sh"
 # shellcheck source=deploy-steps.sh
 . "$REPO_ROOT/scripts/deploy-steps.sh"
+# shellcheck source=deploy-cache.sh
+. "$REPO_ROOT/scripts/deploy-cache.sh"
+# A push reuses the frontend bundle and the session server payloads when nothing that goes into them changed
+# (deploy-cache.sh). BEAGLE_BUILD_CACHE=off builds everything.
+export BEAGLE_BUILD_CACHE="${BEAGLE_BUILD_CACHE:-$HOME/.cache/beagle-build}"
+if [ "$BEAGLE_BUILD_CACHE" = off ]; then unset BEAGLE_BUILD_CACHE; fi
 build=1
 push=1
 host="${BEAGLE_PUSH_HOST:-}"
@@ -87,11 +93,12 @@ trap 'exit 143' TERM
 push_lock_acquire "$host" "${BEAGLE_PUSH_LOCK_WAIT:-1200}" || exit 1
 
 step "Syncing $pkg -> $host:$incoming"
-# By checksum, not time: build.sh republishes from clean, so every file has a new mtime and a time
-# compare resends all ~400 MB (38s); checksums send only what changed (~11s). drvfs has no Unix
-# owners or modes, so none are copied.
+# Only what changed is sent. The build gives every file a time made from its content, so rsync's size-and-time
+# check finds the changed files without reading the 460 MB already there (by checksum: 16s on a tablet), and
+# -z compresses what does go. drvfs has no Unix owners or modes, so none are copied.
+deploy_stamp_content_times "$pkg"
 ssh -o BatchMode=yes "$host" "mkdir -p '$incoming' '$tools'"
-rsync -rlc --delete --no-perms --no-owner --no-group --exclude '*.pdb' --info=stats1 \
+rsync -rltz --delete --no-perms --no-owner --no-group --exclude '*.pdb' --info=stats1 \
     "$pkg/" "$host:$incoming/"
 rsync -rt --no-perms --no-owner --no-group \
     "$REPO_ROOT/scripts/install-windows.ps1" "$REPO_ROOT/scripts/verify-package.ps1" \
