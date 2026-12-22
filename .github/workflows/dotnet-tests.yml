@@ -276,7 +276,7 @@ jobs:
             test-build.tgz
             test-list.txt
           compression-level: 0
-          retention-days: 2
+          retention-days: 7     # "Re-run failed jobs" needs it, and does not build again
           overwrite: true
 
   test-shard:

@@ -101,10 +101,10 @@ if ($Plan) {
 
 if ($Verify) {
     # The build's list and the results name a test alike up to its arguments: a theory's data may print differently, or be made
-    # when it runs, so tests are compared by method, and the shards against each other by full name.
+    # when it runs, so tests are compared by method and by how many of each there are.
     $method = { param($n) ($n -replace '\(.*$', '').Trim() }
-    $want = [System.Collections.Generic.HashSet[string]]::new()
-    foreach ($l in Get-Content $List) { if ($l -match '^\s+(BeagleTerm\.Tests\.\S.*)$') { [void]$want.Add((& $method $Matches[1])) } }
+    $want = [System.Collections.Generic.HashSet[string]]::new(); $rowsListed = @{}; $rowsRan = @{}
+    foreach ($l in Get-Content $List) { if ($l -match '^\s+(BeagleTerm\.Tests\.\S.*)$') { $m = & $method $Matches[1]; [void]$want.Add($m); $rowsListed[$m]++ } }
     if ($want.Count -lt 1000) { throw "$List names $($want.Count) tests: not the suite's list" }
     $files = @(Get-ChildItem $Results -Recurse -Filter 'shard-*.trx')
     if ($files.Count -ne $Shards) { throw "$($files.Count) result files for $Shards shards: $($files.Name -join ', ')" }
@@ -115,12 +115,13 @@ if ($Verify) {
         $total += $rows.Count
         foreach ($r in $rows) {
             $m = & $method $r.Name
-            [void]$ran.Add($m); $outcomes[$r.Outcome]++
+            [void]$ran.Add($m); $rowsRan[$m]++; $outcomes[$r.Outcome]++
             if ($where.ContainsKey($m) -and $where[$m] -ne $f.BaseName) { $twice += $m }
             $where[$m] = $f.BaseName
         }
     }
-    $lost = @($want | Where-Object { -not $ran.Contains($_) })
+    # fewer rows than listed: a theory lost some of its data
+    $lost = @($want | Where-Object { [int]$rowsRan[$_] -lt $rowsListed[$_] } | ForEach-Object { "$_ ($([int]$rowsRan[$_]) of $($rowsListed[$_]))" })
     $extra = @($ran | Where-Object { -not $want.Contains($_) })
     "$total tests in $($files.Count) shards, $($ran.Count) methods of $($want.Count) listed; $(($outcomes.GetEnumerator() | Sort-Object Name | ForEach-Object { "$($_.Name) $($_.Value)" }) -join ', ')"
     foreach ($l in $lost | Select-Object -First 20) { "::error::no shard ran $l" }
