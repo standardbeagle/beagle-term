@@ -1,14 +1,16 @@
 <script lang="ts">
-  import { processTitle } from '$lib/stores/process-title';
-  import type { Desktop, ProcessState } from '$lib/types/desktop';
-  import { getConnectionKind, getHostname } from '$lib/utils/source';
+  import type { Desktop } from '$lib/types/desktop';
+  import type { ActivateRef } from '$lib/utils/rail-nodes';
+  import { GOTO_STATE_LABEL, desktopEntries, gotoWhere, type GotoEntry } from '$lib/utils/goto-entries';
+  import { gotoLookups } from '$lib/utils/goto-lookups';
   import { sessionManagerStore } from '$lib/stores/session-manager.svelte';
 
   interface Props {
     desktops: Desktop[];
     activeDesktopId: string | null;
     onSelectDesktop: (desktopId: string) => void;
-    onSelectProcess: (desktopId: string, processId: string) => void;
+    /** Opens a row: a shell, a terminal, or an agent running in one. */
+    onOpen: (activate: ActivateRef) => void;
     onNewDesktop: () => void;
     onCloseDesktop: (desktopId: string) => void;
     onKillProcess: (desktopId: string, processId: string) => void;
@@ -19,7 +21,7 @@
     desktops,
     activeDesktopId,
     onSelectDesktop,
-    onSelectProcess,
+    onOpen,
     onNewDesktop,
     onCloseDesktop,
     onKillProcess,
@@ -27,22 +29,15 @@
   }: Props = $props();
 
   let selectedDesktopIndex = $state(0);
-  let selectedProcessIndex = $state(-1);
+  let selectedRowIndex = $state(-1);
   let cardRef: HTMLDivElement;
 
   $effect(() => { cardRef?.focus(); });
 
-  const stateIcons: Record<ProcessState, string> = {
-    running: '\u25CF',
-    backgrounded: '\u25CB',
-    suspended: '\u2016',
-    detached: '\u25CC',
-    exited: '\u00D7',
-  };
-
-  function stateIcon(state: ProcessState): string {
-    return stateIcons[state] ?? '?';
-  }
+  // Every terminal and agent of a desktop, as Go to lists them; a list of its processes named only the shells.
+  const lookups = gotoLookups();
+  const rowsOf = $derived(new Map(desktops.map((d) => [d.id, desktopEntries(d, activeDesktopId, lookups)])));
+  const rows = (desktop: Desktop): GotoEntry[] => rowsOf.get(desktop.id) ?? [];
 
   function handleKeydown(event: KeyboardEvent) {
     event.stopPropagation();
@@ -52,28 +47,28 @@
       case 'ArrowLeft':
         event.preventDefault();
         selectedDesktopIndex = (selectedDesktopIndex - 1 + allCards) % allCards;
-        selectedProcessIndex = -1;
+        selectedRowIndex = -1;
         break;
       case 'ArrowRight':
         event.preventDefault();
         selectedDesktopIndex = (selectedDesktopIndex + 1) % allCards;
-        selectedProcessIndex = -1;
+        selectedRowIndex = -1;
         break;
       case 'ArrowUp':
         event.preventDefault();
         if (selectedDesktopIndex < desktops.length) {
-          const procs = desktops[selectedDesktopIndex].processes;
-          if (procs.length > 0) {
-            selectedProcessIndex = Math.max(-1, selectedProcessIndex - 1);
+          const count = rows(desktops[selectedDesktopIndex]).length;
+          if (count > 0) {
+            selectedRowIndex = Math.max(-1, selectedRowIndex - 1);
           }
         }
         break;
       case 'ArrowDown':
         event.preventDefault();
         if (selectedDesktopIndex < desktops.length) {
-          const procs = desktops[selectedDesktopIndex].processes;
-          if (procs.length > 0) {
-            selectedProcessIndex = Math.min(procs.length - 1, selectedProcessIndex + 1);
+          const count = rows(desktops[selectedDesktopIndex]).length;
+          if (count > 0) {
+            selectedRowIndex = Math.min(count - 1, selectedRowIndex + 1);
           }
         }
         break;
@@ -84,8 +79,9 @@
           onClose();
         } else {
           const desktop = desktops[selectedDesktopIndex];
-          if (selectedProcessIndex >= 0 && desktop.processes[selectedProcessIndex]) {
-            onSelectProcess(desktop.id, desktop.processes[selectedProcessIndex].id);
+          const row = rows(desktop)[selectedRowIndex];
+          if (row) {
+            onOpen(row.activate);
           } else {
             onSelectDesktop(desktop.id);
           }
@@ -96,9 +92,9 @@
         event.preventDefault();
         if (selectedDesktopIndex < desktops.length) {
           const desktop = desktops[selectedDesktopIndex];
-          if (selectedProcessIndex >= 0 && desktop.processes[selectedProcessIndex]) {
-            onKillProcess(desktop.id, desktop.processes[selectedProcessIndex].id);
-          }
+          // Only a row that is a process of the desktop: an agent inside a shell is not ended from here.
+          const processId = rows(desktop)[selectedRowIndex]?.processId;
+          if (processId) onKillProcess(desktop.id, processId);
         }
         break;
       case 'Escape':
@@ -149,24 +145,26 @@
         >
           <div class="card-header">{desktop.name}</div>
           <div class="card-processes">
-            {#each desktop.processes as process, j (process.id)}
+            {#each rows(desktop) as row, j (row.key)}
+              {@const where = gotoWhere(row)}
               <div
                 class="card-process"
-                class:selected={i === selectedDesktopIndex && j === selectedProcessIndex}
-                onclick={(e) => { e.stopPropagation(); onSelectProcess(desktop.id, process.id); onClose(); }}
+                class:selected={i === selectedDesktopIndex && j === selectedRowIndex}
+                onclick={(e) => { e.stopPropagation(); onOpen(row.activate); onClose(); }}
                 onkeydown={handleKeydown}
                 role="button"
                 tabindex="-1"
               >
-                <span class="card-process-fg">{process.id === desktop.foregroundProcessId ? '*' : ' '}</span>
-                <span class="card-process-state">{stateIcon(process.state)}</span>
-                <span class="card-process-name">{processTitle(process)}</span>
-                {#if getConnectionKind(process.sessionManagerId) !== 'local' && getHostname(process.sessionManagerId)}
-                  <span class="card-process-source">{getHostname(process.sessionManagerId)}</span>
-                {/if}
+                <span class="card-process-fg">{row.isForeground ? '*' : ' '}</span>
+                <span class="card-process-state {row.state}" title={GOTO_STATE_LABEL[row.state]}></span>
+                <span class="card-process-text">
+                  <span class="card-process-name">{row.name}</span>
+                  {#if where}<span class="card-process-source" title={where}>{where}</span>{/if}
+                </span>
+                {#if row.state === 'needs-input'}<span class="card-process-needs">{GOTO_STATE_LABEL[row.state]}</span>{/if}
               </div>
             {/each}
-            {#if desktop.processes.length === 0}
+            {#if rows(desktop).length === 0}
               <div class="card-empty">No processes</div>
             {/if}
           </div>
@@ -189,7 +187,7 @@
       </div>
     </div>
     <div class="overview-footer">
-      Left/Right select desktop &middot; Up/Down select process &middot;
+      Left/Right select desktop &middot; Up/Down select terminal &middot;
       Enter activate &middot; Ctrl+T new &middot; Ctrl+W close &middot; Esc dismiss
     </div>
   </div>
@@ -308,17 +306,40 @@
   }
 
   .card-process-state {
-    font-size: 7px;
-    width: 10px;
-    text-align: center;
+    flex: none;
+    width: 8px;
+    height: 8px;
+    border-radius: 50%;
+    background: var(--text-subtle);
+  }
+  .card-process-state.needs-input { background: var(--intent-warning, #d4a017); }
+  .card-process-state.working { background: var(--intent-success, #2e9e5b); }
+  .card-process-state.disconnected { background: var(--intent-error, #d14343); }
+  .card-process-state.unverified { background: transparent; box-shadow: inset 0 0 0 1px var(--text-muted, #888); }
+  .card-process-state.exited { opacity: 0.4; }
+
+  .card-process-text {
+    flex: 1;
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
   }
 
-  .card-process-name {
-    flex: 1;
+  .card-process-name,
+  .card-process-source {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
   }
 
   .card-process-source {
+    font-size: 11px;
     color: var(--text-subtle);
+  }
+
+  .card-process-needs {
+    flex: none;
+    color: var(--intent-warning, #d4a017);
   }
 
   .card-empty {

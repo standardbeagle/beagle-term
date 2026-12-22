@@ -87,6 +87,7 @@
     "focus.spec.ts": "windows: branches on win32",
     "folders.spec.ts": "windows: drives WSL",
     "git-capability.spec.ts": "windows: drives WSL",
+    "goto-agents.spec.ts": "linux",
     "held-elsewhere.spec.ts": "windows: local shell or ConPTY terminal",
     "history.spec.ts": "linux",
     "host-desktops.spec.ts": "windows: drives WSL",

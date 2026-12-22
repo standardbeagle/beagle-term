@@ -17,6 +17,7 @@
     type SearchActivate, type SearchHit, type SearchProject, type SearchSection
   } from '$lib/utils/search-sources';
   import type { Desktop } from '$lib/types/desktop';
+  import type { ActivateRef } from '$lib/utils/rail-nodes';
   import { gotoLookups } from '$lib/utils/goto-lookups';
   import {
     GOTO_STATE_LABEL,
@@ -24,13 +25,14 @@
     buildGotoEntries,
     countByState,
     filterGotoEntries,
+    gotoWhere,
     type GotoState
   } from '$lib/utils/goto-entries';
 
   interface Props {
     desktops: Desktop[];
     activeDesktopId: string | null;
-    onGoto: (desktopId: string, processId: string) => void;
+    onGoto: (activate: ActivateRef) => void;
     onClose: () => void;
     /** States to start filtered to; empty or absent shows every terminal. */
     initialStates?: GotoState[];
@@ -56,9 +58,8 @@
   let inputRef: HTMLInputElement;
   let listRef: HTMLDivElement;
 
-  const entries = $derived(
-    buildGotoEntries(desktops, activeDesktopId, gotoLookups)
-  );
+  const lookups = gotoLookups();
+  const entries = $derived(buildGotoEntries(desktops, activeDesktopId, lookups));
   const counts = $derived(countByState(entries));
   const visible = $derived(filterGotoEntries(entries, query, states));
 
@@ -118,7 +119,7 @@
   function go(index: number) {
     if (index < visible.length) {
       const e = visible[index];
-      if (e) onGoto(e.desktopId, e.processId);
+      if (e) onGoto(e.activate);
       return;
     }
     const hit = hitRows[index - visible.length];
@@ -196,7 +197,7 @@
       {/each}
     </div>
     <div class="list" bind:this={listRef} role="listbox" aria-label="Terminals">
-      {#each visible as e, i (e.processId)}
+      {#each visible as e, i (e.key)}
         <button
           type="button"
           class="row"
@@ -208,7 +209,7 @@
         >
           <span class="dot {e.state}" title={GOTO_STATE_LABEL[e.state]}></span>
           <span class="name">{e.name}</span>
-          <span class="where">{e.desktopName}{e.host ? ` · ${e.host}` : ''}{e.branch ? ` · ${e.branch}` : ''}</span>
+          <span class="where">{[gotoWhere(e), e.desktopName].filter(Boolean).join(' · ')}</span>
           {#if e.detail}<span class="detail">{e.detail}</span>{/if}
         </button>
       {:else}

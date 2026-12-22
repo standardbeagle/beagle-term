@@ -1,92 +1,113 @@
 import { describe, expect, it } from 'vitest';
 import type { Desktop, DesktopProcess } from '$lib/types/desktop';
+import type { LeafStatus, RailNode } from './rail-nodes';
 import {
+  branchForCwd,
   buildGotoEntries,
   countByState,
+  desktopEntries,
   filterGotoEntries,
-  branchForCwd,
-  gotoStateOf,
+  gotoWhere,
+  type GotoFacts,
   type GotoLookups
 } from './goto-entries';
 
-function proc(id: string, over: Partial<DesktopProcess> = {}): DesktopProcess {
-  return { id, type: 'pty', name: id, command: id, state: 'running', startedAt: '2026-01-01T00:00:00Z', ...over };
+function proc(id: string): DesktopProcess {
+  return { id, type: 'powershell', name: id, command: 'pwsh', state: 'running', startedAt: '2026-01-01T00:00:00Z' };
 }
 
-function desktop(id: string, processes: DesktopProcess[], fg: string | null = null): Desktop {
+function desktop(id: string, processes: DesktopProcess[] = [], fg: string | null = null): Desktop {
   return { id, name: `desk-${id}`, processes, foregroundProcessId: fg, outputStream: [], createdAt: '' };
 }
 
-describe('gotoStateOf', () => {
-  it('reads an exited process as exited whatever else is known', () => {
-    expect(gotoStateOf(proc('a', { state: 'exited' }), { state: 'working' }, 'daemon-restarted')).toBe('exited');
+const base = (desktopId: string, key: string, title: string, status: LeafStatus) => ({
+  key, desktopId, hostKey: 'local', hostLabel: null, title, status, facts: {}, project: { repoPath: null }
+});
+
+function shell(desktopId: string, id: string, status: LeafStatus = 'quiet', detail = 'pwsh'): RailNode {
+  return {
+    ...base(desktopId, `proc:${id}`, id, status), detail, kind: 'process', processId: id, tile: false, activityId: id,
+    activate: { to: 'process', desktopId, processId: id }
+  } as RailNode;
+}
+
+/** A program started at a shell's prompt: a terminal inside that shell's console, and no process of the desktop. */
+function inline(desktopId: string, owner: string, executionId: string, title: string, status: LeafStatus, pty = true): RailNode {
+  return {
+    ...base(desktopId, `run:${executionId}`, title, status), detail: 'claude', kind: 'terminal', executionId,
+    ownerProcessId: owner, pty, activityId: pty ? `dm-${executionId}` : null,
+    activate: { to: 'process', desktopId, processId: owner, executionId }
+  } as RailNode;
+}
+
+function lookups(nodes: Record<string, RailNode[]>, facts: Record<string, GotoFacts> = {}): GotoLookups {
+  return { nodesOf: (id) => nodes[id] ?? [], factsOf: (n) => facts[n.key] ?? {} };
+}
+
+describe('an agent started at a shell prompt', () => {
+  const desktops = [desktop('d1', [proc('PowerShell')], 'PowerShell')];
+  const all = lookups(
+    { d1: [shell('d1', 'PowerShell'), inline('d1', 'PowerShell', 'e1', 'Refund rounding', 'needs')] },
+    { 'run:e1': { agent: 'Claude Code', project: 'shop-api', host: 'devbox', detail: 'Delete the old branch?' } }
+  );
+  const rows = buildGotoEntries(desktops, 'd1', all);
+
+  it('has a row of its own, and comes first when it needs you', () => {
+    expect(rows.map((r) => [r.name, r.state])).toEqual([['Refund rounding', 'needs-input'], ['PowerShell', 'idle']]);
   });
 
-  it('reads a restarted daemon as disconnected, a held session as needing input, and an unverified one as unverifiable', () => {
-    expect(gotoStateOf(proc('a'), undefined, 'daemon-restarted')).toBe('disconnected');
-    expect(gotoStateOf(proc('a'), undefined, 'held-elsewhere')).toBe('needs-input');
-    // Spec v11 §2.3: unverified is not blocked; it may still be running and the act is Retry.
-    expect(gotoStateOf(proc('a'), undefined, 'unverified')).toBe('unverified');
+  it('is found by title, agent, project, host and question', () => {
+    for (const q of ['refund', 'claude code', 'shop-api', 'devbox', 'old branch', 'rounding devbox']) {
+      expect(filterGotoEntries(rows, q).map((r) => r.key), q).toEqual(['run:e1']);
+    }
   });
 
-  it('takes working and needs-input from the daemon, and calls silence idle, never unknown', () => {
-    expect(gotoStateOf(proc('a'), { state: 'needs-input' }, undefined)).toBe('needs-input');
-    expect(gotoStateOf(proc('a'), { state: 'working' }, undefined)).toBe('working');
-    expect(gotoStateOf(proc('a'), { state: 'unknown', status: 'hi' }, undefined)).toBe('idle');
-    expect(gotoStateOf(proc('a'), undefined, undefined)).toBe('idle');
+  it('opens its own terminal, not only the console around it', () => {
+    expect(rows[0].activate).toEqual({ to: 'process', desktopId: 'd1', processId: 'PowerShell', executionId: 'e1' });
+    expect(rows[0].processId).toBeUndefined();
+  });
+
+  it('says who and where', () => {
+    expect(gotoWhere(rows[0])).toBe('Claude Code · shop-api · devbox');
   });
 });
 
 describe('buildGotoEntries', () => {
-  const desktops = [
-    desktop('d1', [proc('p1'), proc('p2', { daemonProcessId: 'dm2' })], 'p1'),
-    desktop('d2', [proc('p3'), proc('p4', { state: 'exited' })])
-  ];
-  const lookups: GotoLookups = {
-    activity: (key) =>
-      key === 'dm2' ? { state: 'needs-input', evidence: 'Allow this edit?' }
-      : key === 'p3' ? { state: 'working', status: 'Running tests' }
-      : undefined,
-    interruption: () => undefined,
-    host: (p) => (p.id === 'p3' ? 'build-box' : undefined)
-  };
+  const desktops = [desktop('d1', [proc('p1'), proc('p2')], 'p1'), desktop('d2', [proc('p3'), proc('p4')])];
+  const all = lookups({
+    d1: [shell('d1', 'p1'), shell('d1', 'p2', 'needs')],
+    d2: [shell('d2', 'p3', 'working'), shell('d2', 'p4', 'exited')]
+  });
 
-  it('lists every terminal on every desktop, needing input first and exited last', () => {
-    const rows = buildGotoEntries(desktops, 'd1', lookups);
-    expect(rows.map((r) => [r.processId, r.state])).toEqual([
-      ['p2', 'needs-input'],
-      ['p3', 'working'],
-      ['p1', 'idle'],
-      ['p4', 'exited']
+  it('lists every desktop, needing input first and exited last', () => {
+    expect(buildGotoEntries(desktops, 'd1', all).map((r) => [r.processId, r.state])).toEqual([
+      ['p2', 'needs-input'], ['p3', 'working'], ['p1', 'idle'], ['p4', 'exited']
     ]);
   });
 
-  it('keeps desktop order inside a state, and carries host, detail and focus', () => {
-    const rows = buildGotoEntries(desktops, 'd1', lookups);
-    const p3 = rows.find((r) => r.processId === 'p3')!;
-    expect(p3).toMatchObject({ host: 'build-box', detail: 'Running tests', desktopName: 'desk-d2', isActiveDesktop: false });
-    expect(rows.find((r) => r.processId === 'p1')).toMatchObject({ isForeground: true, isActiveDesktop: true });
-    expect(rows.find((r) => r.processId === 'p2')!.detail).toBe('Allow this edit?');
+  it('keeps one desktop in its own order, and marks what is in front', () => {
+    const rows = desktopEntries(desktops[0], 'd1', all);
+    expect(rows.map((r) => [r.processId, r.isForeground, r.isActiveDesktop])).toEqual([['p1', true, true], ['p2', false, true]]);
   });
 
-  it('does not leak its sort key into the rows', () => {
-    expect(Object.keys(buildGotoEntries(desktops, null, lookups)[0])).not.toContain('order');
+  it('leaves out a shell\'s running command and a repository panel, which are not places to go', () => {
+    const panel = { ...base('d1', 'panel:x', 'Git status', 'quiet'), kind: 'panel', panelId: 'x', repoPath: '/r' } as unknown as RailNode;
+    const rows = buildGotoEntries([desktops[0]], null, lookups({ d1: [shell('d1', 'p1'), inline('d1', 'p1', 'e2', 'npm test', 'working', false), panel] }));
+    expect(rows.map((r) => r.key)).toEqual(['proc:p1']);
+  });
+
+  it('reads the rail\'s status: a lost terminal is disconnected, one not verified says so, a finished one is idle', () => {
+    const state = (s: LeafStatus) => desktopEntries(desktops[0], null, lookups({ d1: [shell('d1', 'p1', s)] }))[0].state;
+    expect([state('lost'), state('disconnected'), state('unverified'), state('done'), state('failed')])
+      .toEqual(['disconnected', 'disconnected', 'unverified', 'idle', 'idle']);
   });
 });
 
 describe('filterGotoEntries and countByState', () => {
-  const rows = buildGotoEntries(
-    [
-      desktop('d1', [proc('api', { command: 'claude' }), proc('web', { command: 'pnpm dev' })]),
-      desktop('d2', [proc('db', { command: 'psql' })])
-    ],
-    null,
-    {
-      activity: (k) => (k === 'api' ? { state: 'needs-input', evidence: 'Proceed (y/n)?' } : undefined),
-      interruption: () => undefined,
-      host: (p) => (p.id === 'db' ? 'prod-1' : undefined)
-    }
-  );
+  const rows = buildGotoEntries([desktop('d1'), desktop('d2')], null, lookups(
+    { d1: [shell('d1', 'api', 'needs', 'claude'), shell('d1', 'web', 'quiet', 'pnpm dev')], d2: [shell('d2', 'db', 'quiet', 'psql')] },
+    { 'proc:api': { detail: 'Proceed (y/n)?' }, 'proc:db': { host: 'prod-1' } }
+  ));
 
   it('counts every state, zeros included', () => {
     expect(countByState(rows)).toEqual({ 'needs-input': 1, working: 0, idle: 2, disconnected: 0, unverified: 0, exited: 0 });

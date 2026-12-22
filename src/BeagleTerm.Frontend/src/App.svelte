@@ -14,6 +14,8 @@
   import type { ExecutionTarget } from '$lib/stores/execution-actions.svelte';
   import { setFocusTrapFallback } from '$lib/utils/focus-trap';
   import { centerFocus } from '$lib/stores/center-focus.svelte';
+  import { openNode } from '$lib/utils/rail-open';
+  import { workFocusOf, type ActivateRef } from '$lib/utils/rail-nodes';
   import { paneTabs } from '$lib/stores/pane-tabs.svelte';
   import { isTerminalEscapeChord, isTerminalFocused, shouldYieldToTerminal } from '$lib/utils/terminal-focus';
   import { attentionStore } from '$lib/stores/attention.svelte';
@@ -305,6 +307,11 @@
     return true;
   }
 
+  /** Go to and the desktop overview: the terminal or chat a row names, with the keyboard in it. */
+  function openPlace(activate: ActivateRef) {
+    openNode(activate, overlayManager);
+    centerFocus.request(activate.desktopId, workFocusOf(activate));
+  }
   function openGoto(states: GotoState[], query = '') { gotoStates = states; gotoQuery = query; showGoto = true; }
   /**
    * Ctrl+Alt+J: the next item that needs you, in Inbox order (spec v11 §3.8) — the same walk the
@@ -1450,7 +1457,7 @@
       activeDesktopId={desktopStore.activeDesktopId}
       initialStates={gotoStates}
       initialQuery={gotoQuery}
-      onGoto={(did, pid) => { desktopStore.setActiveDesktop(did); desktopStore.foregroundProcess(did, pid); centerFocus.request(did); showGoto = false; }}
+      onGoto={(activate) => { openPlace(activate); showGoto = false; }}
       onClose={() => { showGoto = false; }}
       resolveProject={() => { ensureBuiltinSearchSources(); return currentCodeProject(); }}
       onActivate={(activate, project) => activateSearchHit(activate, project, overlayManager)}
@@ -1461,7 +1468,7 @@
       desktops={desktopStore.desktops}
       activeDesktopId={desktopStore.activeDesktopId}
       onSelectDesktop={(did) => { desktopStore.setActiveDesktop(did); centerFocus.request(did); showDesktopOverview = false; }}
-      onSelectProcess={(did, pid) => { desktopStore.setActiveDesktop(did); desktopStore.foregroundProcess(did, pid); centerFocus.request(did); showDesktopOverview = false; }}
+      onOpen={(activate) => { openPlace(activate); showDesktopOverview = false; }}
       onNewDesktop={() => desktopStore.createDesktop()}
       onCloseDesktop={(did) => desktopStore.closeDesktop(did)}
       onKillProcess={(did, pid) => desktopStore.killProcess(did, pid)}
