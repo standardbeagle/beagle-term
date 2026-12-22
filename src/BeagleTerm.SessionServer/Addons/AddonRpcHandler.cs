@@ -130,16 +130,20 @@ internal sealed class AddonRpcHandler : RpcHandlerBase
         list.AddRange(items.Where(i => i.Source == StatusItems.StatusItemSources.Pushed && i.OwnerProcessId is { } o && !addonPids.Contains(o))
             .Select(i => HookedItems.Live(i, _sources.NameOf(i.OwnerProcessId!), _sources.OperationOf(i.OwnerProcessId!), raw)));
         list.AddRange(_sources.Actions().Select(a => HookedItems.Action(a.Action, a.Off)));
+        var agentsReady = true;
         if (_sources.Agents is { } agents)
         {
             var switchedOff = _sources.AgentPluginSwitchedOff();
             var off = _addons.Off;
-            list.AddRange((await agents.ListAsync(ct).ConfigureAwait(false)).Where(a => a.Installed)
+            var (known, ready) = await agents.ListForPageAsync(ct).ConfigureAwait(false);
+            agentsReady = ready;
+            list.AddRange(known.Where(a => a.Installed)
                 .Select(a => HookedItems.Agent(a, a.Agent == ClaudeAgent, off.Contains(HookedItems.AgentPrefix + a.Agent), switchedOff)));
         }
         await client.ReplyAsync(request, new
         {
             items = list.Select(i => i.Wire()).ToArray(),
+            agentsReady,
             problems,
             path = _addons.ConfigPath,
             host = Posts.PostRpcHandler.HostName(),

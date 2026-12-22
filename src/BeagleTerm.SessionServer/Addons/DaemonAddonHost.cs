@@ -77,8 +77,8 @@ internal sealed class DaemonAddonHost(
             var spawned = await call("process.spawn", request).ConfigureAwait(false);
             var processId = spawned.TryGetProperty("processId", out var pid) ? pid.GetString() : null;
             if (string.IsNullOrEmpty(processId)) throw new InvalidOperationException("no process id");
-            try { await call("process.rename", new { processId, name = "add-on " + name }).ConfigureAwait(false); }
-            catch (Exception ex) { ServerLog.Log($"addons: {name}: not named ({ex.GetType().Name})"); }
+            // The daemon's own word for its own terminal: process.rename is for windows and terminals, and refuses it.
+            if (processes.TryGetLiveProcess(processId, out var managed)) managed.GivenName = "add-on " + name;
             return processId;
         }).ConfigureAwait(false);
     }

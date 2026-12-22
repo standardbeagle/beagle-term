@@ -62,6 +62,29 @@ public sealed class AddonCatalogTests
     }
 
     [Fact]
+    public async Task A_page_is_never_kept_waiting_by_a_slow_bctl()
+    {
+        var time = new FakeTimeProvider();
+        var answer = new TaskCompletionSource<(int, string, string)>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var runs = 0;
+        var agents = new AgentIntegrations("bctl", time, (_, _, _) => { Interlocked.Increment(ref runs); return answer.Task; });
+
+        var page = agents.ListForPageAsync(default);
+        Assert.False(page.IsCompleted);
+        time.Advance(AgentIntegrations.PageWait);
+        Assert.False((await page.WaitAsync(TestTimeouts.Hang)).Ready);
+
+        // The reading went on, shared by everyone who asks meanwhile, and the next look has it.
+        var everyone = agents.ListAsync(default);
+        answer.SetResult((0, """[{"agent":"codex","title":"Codex","installed":true,"setUp":true}]""", ""));
+        Assert.Single(await everyone.WaitAsync(TestTimeouts.Hang));
+        var (list, ready) = await agents.ListForPageAsync(default);
+        Assert.True(ready);
+        Assert.Equal("codex", Assert.Single(list).Agent);
+        Assert.Equal(1, runs);
+    }
+
+    [Fact]
     public void An_action_switched_off_leaves_the_menus_and_stays_on_the_page()
     {
         var bundled = new UiAction("ours", "Ours", null, [UiActionRules.TargetPalette], UiActionRules.WhenAny, ["bctl", "x"], UiActionRules.SourceBundled);
