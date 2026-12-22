@@ -22,6 +22,22 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  hygiene:
+    uses: ./.github/workflows/hygiene.yml
+
+  # Minutes in, not after the slow jobs: the rules are the same on every run, so there is nothing to wait for. The script reads which
+  # rule failed, and splits the batch without running it a second time.
+  stop:
+    needs: hygiene
+    if: ${{ failure() }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions: { actions: write }
+    steps:
+      - env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh run cancel "$GITHUB_RUN_ID" -R "$GITHUB_REPOSITORY"
+
   dotnet:
     permissions: { contents: read, pull-requests: read, actions: read }
     uses: ./.github/workflows/dotnet-tests.yml
@@ -42,7 +58,7 @@ jobs:
     uses: ./.github/workflows/workflow-lint.yml
 
   batch-gate:
-    needs: [dotnet, e2e, fast, events, models, names, workflows]
+    needs: [hygiene, dotnet, e2e, fast, events, models, names, workflows]
     if: ${{ always() }}
     runs-on: ubuntu-latest
     timeout-minutes: 5

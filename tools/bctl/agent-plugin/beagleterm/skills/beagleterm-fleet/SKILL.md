@@ -196,7 +196,8 @@ A booking is a limit, not a ticket: `fleet-run --cores N`, a reservation (`fleet
 `bctl fleet reserve`) and a lease all promise the machine's other users that you will stay
 inside them. Most tools take every core they see unless told otherwise. `fleet-run` exports
 `FLEET_RUN_CORES`; cap the tool to it: `dotnet build -m:$FLEET_RUN_CORES` (and
-`DOTNET_PROCESSOR_COUNT`), xunit `maxParallelThreads`, `vitest --maxWorkers=$FLEET_RUN_CORES`,
+`DOTNET_PROCESSOR_COUNT`; each C# compiler still runs past that, so give it a share through
+`CscEnvironment` as BeagleTerm's `scripts/fleet-cores.props` does), xunit `maxParallelThreads`, `vitest --maxWorkers=$FLEET_RUN_CORES`,
 `jest -w $FLEET_RUN_CORES` (a `maxWorkers` in the project's jest or vitest config, such as `'100%'`,
 overrides the environment: change it there or pass the flag),
 `cargo -j`, `go -p`, `make -j`. `fleet-caps <checkout>` lists every setting in a project that
