@@ -54,11 +54,14 @@ public sealed class PromptAnswerTests : IDisposable
     /// <summary>From here on time passes only in <see cref="RunUntilAsync"/> and while a press is answered.</summary>
     private void OnTestClock() => _processes.ActivityClock = _term.StatusClock = _clock = new FakeTimeProvider(DateTimeOffset.UtcNow);
 
-    /// <summary>Lets the test clock run in small steps until <paramref name="done"/>; it stands still again once that holds.</summary>
+    /// <summary>
+    /// Lets the test clock run in small steps until <paramref name="done"/>; it stands still again once that holds. A question is
+    /// only read when its terminal has been quiet for a moment, so waiting for one takes time too.
+    /// </summary>
     private Task RunUntilAsync(Func<bool> done) => UntilAsync(() =>
     {
         if (done()) return true;
-        _clock!.Advance(TimeSpan.FromMilliseconds(20));
+        _clock?.Advance(TimeSpan.FromMilliseconds(20));
         return false;
     });
 
@@ -70,7 +73,7 @@ public sealed class PromptAnswerTests : IDisposable
     {
         _program.Ask(subject, choices ?? ["Yes", "Yes, and don't ask again", "No"], highlighted);
         PromptView? seen = null;
-        await UntilAsync(() => (seen = Shown()) is not null && (seen.Detail.Contains(subject) || seen.Detail.Contains("  " + subject)));
+        await RunUntilAsync(() => (seen = Shown()) is not null && (seen.Detail.Contains(subject) || seen.Detail.Contains("  " + subject)));
         return seen!;
     }
 

@@ -46,7 +46,7 @@ sealed class PromptAskedAgainDriver : IScenarioDriver
     public async Task<Reply?> StartAsync()
     {
         _program.Ask(File);
-        if (!await Waits.UntilAsync(() => (_first = _program.Shown) is not null)) return Reply.Fault("the daemon never read the question");
+        if (!await RunUntilAsync(() => (_first = _program.Shown) is not null)) return Reply.Fault("the daemon never read the question");
         if (await PressAsync(_first!) is not "") return Reply.Fault("the first answer was refused");
         return (_answer = _program.Terminal.AnsweredPrompt) is not null ? null : Reply.Fault("the daemon kept no record of the answer");
     }
