@@ -1,7 +1,7 @@
 #!/bin/bash
 # The review run of tests/ui-configs.spec.ts: every screen in every configuration, pictured, with the faults it
 # measured, in $OUT (default ./ui-configs-out at the repo root). Its own app instance and stack, on ports no dev stack
-# uses, as ux-gallery.sh. Without BEAGLE_E2E_UI_SWEEP_OUT the spec writes nothing and fails on a fault.
+# uses, as ux-gallery.sh. SPECS names other specs to run in the same stack. Without BEAGLE_E2E_UI_SWEEP_OUT the spec writes nothing and fails on a fault.
 #
 #   fleet-run --name ui-configs -- tests/playwright/scripts/ui-configs.sh
 set -uo pipefail
@@ -26,6 +26,6 @@ export CI=true BEAGLE_E2E_INSTANCE=${BEAGLE_E2E_INSTANCE:-uiconfigs}
 export BACKEND_PORT=${BACKEND_PORT:-5494} BASE_URL=${BASE_URL:-http://127.0.0.1:5497}
 export BEAGLE_E2E_UI_SWEEP_OUT=$OUT
 command -v pwsh >/dev/null && export PSHOME=$(dirname "$(readlink -f "$(command -v pwsh)")")
-pnpm --dir tests/playwright exec playwright test tests/ui-configs.spec.ts --retries=0 --reporter=list "$@"
+pnpm --dir tests/playwright exec playwright test ${SPECS:-tests/ui-configs.spec.ts} --retries=0 --reporter=list "$@"
 status=$?
 exit $status
