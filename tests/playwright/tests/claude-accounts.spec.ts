@@ -66,10 +66,13 @@ test.describe('Claude accounts', () => {
     await rowOf(page, NEXT).getByLabel('Browser profile').selectOption({ label: 'Chrome: ai' });
     await rowOf(page, NEXT).getByRole('button', { name: 'Open claude.ai there' }).click();
     await expect.poll(opened).toEqual(['Profile 1 https://claude.ai/']);
+    await expect(rowOf(page, NEXT)).toContainText('At 99% used');
+    await expect(page.getByRole('dialog', { name: 'Settings' })).not.toContainText(/undefined|NaN/);
+    await expect(page.getByRole('switch', { name: 'Open the sign-in page by itself' })).toHaveAttribute('aria-checked', 'false');
     await shot(page, 'settings');
     await page.getByRole('button', { name: 'Close settings' }).click();
 
-    await expect(card(page)).toContainText(`${OLD} has reached its limit`);
+    await expect(card(page)).toContainText(`${OLD} has reached a limit`);
     await expect(card(page)).toContainText(/“.+” has stopped\./);
     await shot(page, 'card');
     // Nobody has pressed Authorize yet: the page is open in the right profile, and the card waits.
@@ -104,7 +107,7 @@ test.describe('Claude accounts', () => {
     await openSettings(page);
     await rowOf(page, NEXT).getByLabel('Browser profile').selectOption({ label: 'Chrome: side' });
     await page.getByRole('button', { name: 'Close settings' }).click();
-    await expect(card(page)).toContainText(`${OLD} has reached its limit`);
+    await expect(card(page)).toContainText(`${OLD} has reached a limit`);
     await page.getByTestId('claude-account-main').click();
     await expect(card(page)).toContainText(`Now on ${THIRD}, not ${NEXT}`, { timeout: 60_000 });
     await expect(page.getByRole('button', { name: /^Resume/ })).toHaveCount(0);
