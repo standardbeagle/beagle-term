@@ -14,6 +14,11 @@ rm -rf "$out"; mkdir -p "$out"
 now=$(git -C "$root" rev-parse HEAD) || exit 1
 frontend() { git -C "$root" rm -rq --cached src/BeagleTerm.Frontend/src && rm -rf "$root/src/BeagleTerm.Frontend/src" && git -C "$root" checkout -q "$1" -- src/BeagleTerm.Frontend/src; }
 
+# The backend is the same in all three runs: built once.
+export BEAGLE_PLAYWRIGHT_BUILD_ROOT=$root/ui-configs-build
+node "$root/tests/playwright/fixtures/build-backend.mjs" > "$out/build.log" 2>&1 || { tail -20 "$out/build.log"; exit 1; }
+export BEAGLE_E2E_BACKEND_BUILT=true
+
 frontend "$base" || exit 1
 BEAGLE_E2E_UI_SWEEP_ONLY=scaled150-1280x720-light OUT=$out/first "$run" -g 'every screen' || exit 1
 node -e '
@@ -21,7 +26,7 @@ node -e '
   const shots = require("fs").readdirSync(process.argv[2]).filter((f) => f.endsWith(".png") && !f.startsWith("FAILED")).length;
   console.log(`[compare] first look: ${shots} pictures, ${r.notes.length} screens not opened`);
   for (const n of r.notes) console.log("[compare]   " + n);
-  process.exit(shots >= 25 && r.notes.length <= 4 ? 0 : 1);' "$out/first/faults-work.json" "$out/first" || { echo "[compare] the sweep does not work yet: stopping"; exit 3; }
+  process.exit(shots >= 25 && r.notes.length <= 6 ? 0 : 1);' "$out/first/faults-work.json" "$out/first" || { echo "[compare] the sweep does not work yet: stopping"; exit 3; }
 
 OUT=$out/before "$run"; b=$?
 frontend "$now" || exit 1

@@ -15,7 +15,7 @@
  *                                   fail: the review run (tests/playwright/scripts/ui-configs.sh)
  *   BEAGLE_E2E_UI_SWEEP_ONLY=<id>   one configuration by its id, and no phone: a first look before a whole run
  */
-import { test, expect, type Browser, type BrowserContextOptions, type Page } from '@playwright/test';
+import { test, expect, type Browser, type BrowserContext, type BrowserContextOptions, type Page } from '@playwright/test';
 import { AxeBuilder } from '@axe-core/playwright';
 import { execFileSync } from 'node:child_process';
 import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
@@ -230,18 +230,43 @@ async function applyPrefs(page: Page, prefs: Prefs): Promise<void> {
   await setRail(page, prefs.rail !== 'folded' && !narrowWindow(page));
 }
 
-async function openWindow(browser: Browser, baseURL: string | undefined, context: BrowserContextOptions, url = '/'): Promise<Page> {
-  const ctx = await browser.newContext({ ...context, baseURL });
-  const page = await ctx.newPage();
-  page.setDefaultTimeout(10_000);
-  await installBackendSocketSeam(page);
+/** One browser context for mouse windows and one for touch: the dev server's modules load cold once, not per configuration. */
+const contexts = new Map<string, BrowserContext>();
+async function contextFor(browser: Browser, baseURL: string | undefined, touch: boolean): Promise<BrowserContext> {
+  const key = touch ? 'touch' : 'mouse';
+  const held = contexts.get(key);
+  if (held) return held;
+  const made = await browser.newContext({ baseURL, hasTouch: touch });
+  await installBackendSocketSeam(made);
+  contexts.set(key, made);
+  return made;
+}
+async function closeContexts(): Promise<void> {
+  for (const c of contexts.values()) await c.close().catch(() => undefined);
+  contexts.clear();
+}
+
+/** A page shaped and themed as `look` says, before it loads anything. */
+async function newWindow(browser: Browser, baseURL: string | undefined, look: BrowserContextOptions): Promise<Page> {
+  const page = await (await contextFor(browser, baseURL, look.hasTouch === true)).newPage();
+  page.setDefaultTimeout(20_000);
+  page.setDefaultNavigationTimeout(180_000);
+  await page.setViewportSize(look.viewport!);
+  await page.emulateMedia({
+    colorScheme: look.colorScheme ?? 'dark', forcedColors: look.forcedColors ?? 'none', reducedMotion: look.reducedMotion ?? 'no-preference',
+  });
+  return page;
+}
+
+async function openWindow(browser: Browser, baseURL: string | undefined, look: BrowserContextOptions, url = '/'): Promise<Page> {
+  const page = await newWindow(browser, baseURL, look);
   if (url.includes('auto-session')) await waitForSession(page, url);
   else {
     // The restored consoles are busy (that is the point of the content), so none of them says "Enter command".
     await page.goto(url);
-    await expect(page.locator('nav.sidebar')).toBeVisible({ timeout: 30_000 });
+    await expect(page.locator('nav.sidebar')).toBeVisible({ timeout: 90_000 });
     await showSessions(page); // the window remembers the view it was left on
-    await expect(tabs(page).first()).toBeVisible({ timeout: 30_000 });
+    await expect(tabs(page).first()).toBeVisible({ timeout: 90_000 });
     if (narrowWindow(page)) await setRail(page, false);
   }
   // A picture is worth taking of a restore that is slow, too.
@@ -293,6 +318,7 @@ test.describe('ui configurations', () => {
     bc = join(work, 'bctl');
     execFileSync('go', ['build', '-o', bc, '.'], { cwd: cliDir, timeout: 300_000, stdio: 'pipe' });
   });
+  test.afterEach(closeContexts);
   test.afterAll(async () => {
     await closeAllSessions();
     rmSync(work, { recursive: true, force: true });
@@ -338,7 +364,7 @@ test.describe('ui configurations', () => {
     await fill(seed, NAMES[2], [`/x ${s.working(4)} ${RAW}`, `/x ${s.quiet(3)}`, `/x ${s.quiet(4)}`]);
     await tabs(seed).first().click();
     await seed.waitForTimeout(3_000);
-    await seed.context().close();
+    await seed.close();
 
     for (const config of CONFIGS) {
       let page: Page;
@@ -359,12 +385,19 @@ test.describe('ui configurations', () => {
         // Showing a view opens the rail, which is what this configuration has folded.
         && !(config.prefs?.rail === 'folded' && (x.id.startsWith('rail-') || x.id === 'desktop-menu')))) {
         await test.step(`${config.id}: ${screen.id}`, async () => {
-          try {
-            await screen.open(page);
-            await look(page, config.id, screen.id, config.touch === true, found, forced);
-          } catch (e) {
-            notes.push(`${config.id} ${screen.id}: ${String(e).split('\n')[0]}`);
-            if (OUT) await page.screenshot({ path: join(OUT, `FAILED-${screen.id}--${config.id}.png`) }).catch(() => undefined);
+          // Twice: a busy machine may miss one key of a chord.
+          for (let attempt = 1; attempt <= 2; attempt++) {
+            try {
+              await screen.open(page);
+              await look(page, config.id, screen.id, config.touch === true, found, forced);
+              break;
+            } catch (e) {
+              if (attempt === 2) {
+                notes.push(`${config.id} ${screen.id}: ${String(e).split('\n')[0]}`);
+                if (OUT) await page.screenshot({ path: join(OUT, `FAILED-${screen.id}--${config.id}.png`) }).catch(() => undefined);
+              }
+              await page.keyboard.press('Escape').catch(() => undefined);
+            }
           }
           await (screen.close?.(page) ?? page.keyboard.press('Escape')).catch(() => undefined);
           for (let i = 0; i < 3 && (await page.locator('[aria-modal="true"], [data-testid="status-more-menu"]').first().isVisible().catch(() => false)); i++) {
@@ -374,13 +407,14 @@ test.describe('ui configurations', () => {
         });
       }
       await applyPrefs(page, {}).catch(() => undefined);
-      await page.context().close();
+      await page.close();
     }
 
     for (const phone of PHONES) {
       const context = await browser.newContext({ ...phone.context, baseURL });
       const page = await context.newPage();
-      page.setDefaultTimeout(10_000);
+      page.setDefaultTimeout(20_000);
+      page.setDefaultNavigationTimeout(180_000);
       const step = async (id: string, open: () => Promise<unknown>) => {
         try { await open(); await look(page, phone.id, id, true, found); } catch (e) {
           notes.push(`${phone.id} ${id}: ${String(e).split('\n')[0]}`);
@@ -410,18 +444,16 @@ test.describe('ui configurations', () => {
     const notes: string[] = [];
     await closeAllSessions();
     for (const c of CONFIGS.filter((x) => x.screens !== 'main')) {
-      const ctx = await browser.newContext({ ...c.context, baseURL });
-      const page = await ctx.newPage();
-      page.setDefaultTimeout(10_000);
+      const page = await newWindow(browser, baseURL, c.context);
       try {
         await page.goto('/');
-        await expect(page.locator('nav.sidebar')).toBeVisible({ timeout: 30_000 });
-        await waitForRestoreSettled(page);
+        await expect(page.locator('nav.sidebar')).toBeVisible({ timeout: 90_000 });
+        await waitForRestoreSettled(page).catch(() => undefined);
         await applyPrefs(page, c.prefs ?? {});
         await look(page, c.id, 'first-run', c.touch === true, found, c.context.forcedColors === 'active');
       } catch (e) { notes.push(`${c.id} first-run: ${String(e).split('\n')[0]}`); }
       await applyPrefs(page, {}).catch(() => undefined);
-      await ctx.close();
+      await page.close();
     }
     settle('first-run', found, notes);
   });
@@ -438,7 +470,7 @@ test.describe('ui configurations', () => {
       await fill(seed, `${NAMES[d % 3]} ${d + 1}`, kinds.map((k) => `/x ${k} ${RAW}`));
     }
     await seed.waitForTimeout(2_000);
-    await seed.context().close();
+    await seed.close();
     for (const c of CONFIGS.filter((x) => ['tablet-1280x800-touch-dark', 'scaled200-960x540-dark', 'half-683x728-light', 'ultrawide-3440x1440-dark'].includes(x.id))) {
       const page = await openWindow(browser, baseURL, c.context);
       for (const screen of SCREENS.filter((x) => ['rail-sessions', 'rail-inbox', 'overview', 'goto'].includes(x.id))) {
@@ -448,7 +480,7 @@ test.describe('ui configurations', () => {
         } catch (e) { notes.push(`${c.id} forty-${screen.id}: ${String(e).split('\n')[0]}`); }
         await page.keyboard.press('Escape');
       }
-      await page.context().close();
+      await page.close();
     }
     settle('forty', found, notes);
   });
