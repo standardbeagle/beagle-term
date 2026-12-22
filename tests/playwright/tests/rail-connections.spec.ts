@@ -30,7 +30,7 @@ import {
   checkSshFixture,
   checkWorkspaceServer,
 } from '../fixtures';
-import { installBackendSocketSeam, waitForRestoreSettled } from '../fixtures/layout-signals';
+import { installBackendSocketSeam, waitForLayoutPersisted, waitForRestoreSettled } from '../fixtures/layout-signals';
 
 const isWindows = process.platform === 'win32';
 const SSH_URI = 'workspace://testuser@beagle-test-ssh';
@@ -348,7 +348,7 @@ test.describe('Hosts on the rail: disconnect and reconnect', () => {
     let a: Page | undefined;
     let made: string | null = null;
     try {
-      // Page A makes a desktop on the host (it opens there, so A does not list it).
+      // Page A makes a desktop on the host and closes it: one that is a tab anywhere is a tab in B too (#489).
       a = await ctxA.newPage();
       await installBackendSocketSeam(a);
       await waitForSession(a, `/?auto-session=${encodeURIComponent(SSH_URI)}`);
@@ -361,6 +361,12 @@ test.describe('Hosts on the rail: disconnect and reconnect', () => {
         const ds = (await import('/src/lib/stores/desktop.svelte.ts' as string)) as { desktopStore: { activeDesktopId: string } };
         return ds.desktopStore.activeDesktopId;
       });
+      await waitForLayoutPersisted(a, (ds) => ds.some((d) => d.id === made));
+      await a.evaluate(async (id) => {
+        const ds = (await import('/src/lib/stores/desktop.svelte.ts' as string)) as { desktopStore: { closeDesktop(id: string): void } };
+        ds.desktopStore.closeDesktop(id);
+      }, made);
+      await waitForLayoutPersisted(a, (ds) => ds.some((d) => d.id === made && !!d.detachedAt));
 
       // Page B, another window, lists it under "On <host>".
       const b = await ctxB.newPage();
