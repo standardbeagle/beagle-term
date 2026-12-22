@@ -283,6 +283,8 @@
   const tileFlow = $derived(
     tileMode && activityFlow.heard && processActivity.get(ptyProcessId)?.state === 'working' ? activityFlow.has(ptyProcessId) : undefined
   );
+  /** The pane's tab row this header is lent to, when its pane has tabs (pane-header-slots). */
+  const headerSlot = $derived(tileMode && headerHost ? paneHeaderSlots.slotOf(headerHost) : null);
   const tileFacts = $derived.by(() => {
     if (!tileMode) return null;
     const activity = processActivity.get(ptyProcessId);
@@ -316,7 +318,11 @@
       tileName
     ].filter((x): x is string => !!x))].join('\n');
     // The terminal's own identity, from the terminal header's template (Settings → Tile titles).
-    const title = formatTileTitle(settingsStore.tileTitleTerminal, {
+    // As its pane's CLI tab the header names the command first, as the sidebar and the dock do, so the command is
+    // called one thing beside its panels (pane-tabs); the template's own pieces follow.
+    const template = headerSlot && !/\{(name|process)\}/.test(settingsStore.tileTitleTerminal)
+      ? `{process} ${settingsStore.tileTitleTerminal}` : settingsStore.tileTitleTerminal;
+    const title = formatTileTitle(template, {
       name: tileName, project: place?.project, branch: place?.branch, host: machine, place,
       process: programOf(pty?.command ?? execution.command), state
     });
@@ -557,7 +563,7 @@
     aria-label={tileFacts ? tileFacts.label : `Command: ${execution.command}`}
     data-block-header
     data-live={!execution.endTime ? '' : undefined}
-    use:moveInto={tileMode && headerHost ? paneHeaderSlots.slotOf(headerHost) : null}
+    use:moveInto={headerSlot}
   >
     {#if tileMode && tileFacts}
       <TileHeader bind:this={tileHeader}

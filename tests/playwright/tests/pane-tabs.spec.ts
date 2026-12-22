@@ -65,6 +65,8 @@ const panelHost = (page: Page) => page.locator(`${active} [data-testid="panel-ho
 
 test.describe('a command\'s panel takes its pane; its CLI is a tab', () => {
   test.setTimeout(300_000);
+  // An action that cannot happen fails where it is, not as the whole test's timeout.
+  test.use({ actionTimeout: 20_000 });
   test.afterEach(async () => {
     await closeAllSessions().catch(() => {});
   });
@@ -109,6 +111,7 @@ test.describe('a command\'s panel takes its pane; its CLI is a tab', () => {
       await expect(tabOf(page, 'surface')).toContainText('AI usage');
       await expect(tabOf(page, 'cli')).toHaveAttribute('aria-selected', 'false');
       // One header per command: the tile's own header IS its CLI tab, and none is left over the terminal.
+      await expect(tabOf(page, 'cli'), 'the CLI tab does not name its command').toContainText('usage-fake');
       await expect(tabOf(page, 'cli').locator('[data-block-header]'), 'the tile header is not the CLI tab').toHaveCount(1);
       await expect(page.locator(`${active} [data-testid="pane-cli-view"] [data-block-header]`),
         'a second header sits under the tabs').toHaveCount(0);
