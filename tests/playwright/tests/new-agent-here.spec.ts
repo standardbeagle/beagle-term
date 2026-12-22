@@ -1,4 +1,5 @@
 import { test, expect, type Page } from '@playwright/test';
+import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -43,15 +44,17 @@ async function openFileTree(page: Page): Promise<string> {
  * The remote is named for the repository, as a real one is: the window names a project after its remote.
  */
 async function makeRepo(page: Page, root: string, name: string): Promise<string> {
-  // One git step per command: each runCommand waits at most 30s for the prompt, and git on a busy Windows box
-  // (antivirus scanning every new object) has taken longer than that for all four together.
-  const b = `(Join-Path '${root}' '${name}')`;
-  await runCommand(page,
-    `New-Item -ItemType Directory -Path ${b} | Out-Null; git init --bare -q (Join-Path (Join-Path ${b} 'remote') 'repo.git')`);
-  await runCommand(page, `git clone -q (Join-Path (Join-Path ${b} 'remote') 'repo.git') (Join-Path ${b} 'repo') 2>$null`);
-  await runCommand(page,
-    `git -C (Join-Path ${b} 'repo') -c user.email=e2e@example.invalid -c user.name=e2e commit --allow-empty -qm init`);
-  await runCommand(page, `git -C (Join-Path ${b} 'repo') push -q origin HEAD 2>$null`);
+  // Made by the test process itself, which runs on the app's machine: the fixture is not what is under test, and
+  // typed into the console it raced the prompt's 30s on a busy box.
+  const b = path.join(root, name);
+  const remote = path.join(b, 'remote', 'repo.git');
+  const repo = path.join(b, 'repo');
+  const git = (...args: string[]) => execFileSync('git', args, { stdio: 'ignore', timeout: 60_000 });
+  fs.mkdirSync(path.dirname(remote), { recursive: true });
+  git('init', '--bare', '-q', remote);
+  git('clone', '-q', remote, repo);
+  git('-C', repo, '-c', 'user.email=e2e@example.invalid', '-c', 'user.name=e2e', 'commit', '--allow-empty', '-qm', 'init');
+  git('-C', repo, 'push', '-q', 'origin', 'HEAD');
   return path.join(root, name);
 }
 
