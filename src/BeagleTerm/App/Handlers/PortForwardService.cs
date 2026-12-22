@@ -268,11 +268,25 @@ internal sealed class PortForwardService : IDisposable
     /// failed bind still records: the user's intent does not depend on the attempt landing.
     /// </summary>
     /// <returns>The local port the forward listens on, or null when none could be started.</returns>
-    public async Task<int?> StartForwardAsync(int remotePort, bool userInitiated = false)
+    public Task<int?> StartForwardAsync(int remotePort, bool userInitiated = false)
+    {
+        if (Volatile.Read(ref _disposed) == 1) return Task.FromResult<int?>(null);
+        if (!userInitiated) return Task.FromResult(Start(remotePort)?.LocalPort);
+        lock (_whose)
+        {
+            MarkUserStarted(remotePort, true);
+            return Task.FromResult(Start(remotePort)?.LocalPort);
+        }
+    }
+
+    /// <summary>
+    /// The forward of a port: found, or started and then <c>Own</c> names it, for <see cref="StopOwn"/>. Which of the two it was is decided by the one
+    /// add that wins, so a forward somebody else starts in the same moment is never taken for one's own.
+    /// </summary>
+    public (int LocalPort, object? Own)? Start(int remotePort)
     {
         if (Volatile.Read(ref _disposed) == 1) return null;
-        if (userInitiated) MarkUserStarted(remotePort, true);
-        if (_active.TryGetValue(remotePort, out var existing)) return existing.LocalPort;
+        if (_active.TryGetValue(remotePort, out var existing)) return (existing.LocalPort, null);
 
         TcpListener listener;
         int localPort;
@@ -306,7 +320,7 @@ internal sealed class PortForwardService : IDisposable
             cts.Cancel();
             listener.Stop();
             cts.Dispose();
-            return _active.TryGetValue(remotePort, out var winner) ? winner.LocalPort : null;
+            return _active.TryGetValue(remotePort, out var winner) ? (winner.LocalPort, null) : null;
         }
 
         _ = AcceptLoopAsync(forward, cts.Token);
@@ -321,9 +335,18 @@ internal sealed class PortForwardService : IDisposable
             serviceName = forward.ServiceName,
         });
 
-        await Task.CompletedTask;
-        return localPort;
+        return (localPort, forward);
     }
+
+    /// <summary>Stops the forward <see cref="Start"/> named, and no other on that port: not one started since, nor one the user has asked for since.</summary>
+    public void StopOwn(int remotePort, object own)
+    {
+        lock (_whose)
+            if (own is ActiveForward f && !IsUserStarted(remotePort) && _active.TryRemove(new KeyValuePair<int, ActiveForward>(remotePort, f))) End(remotePort, f);
+    }
+
+    /// <summary>The user taking a forward over and a lease letting it go are one or the other, never both.</summary>
+    private readonly object _whose = new();
 
     /// <summary>
     /// Stops a local forward (idempotent). Only a USER stop clears the started record: the
@@ -334,7 +357,11 @@ internal sealed class PortForwardService : IDisposable
     public void StopForward(int remotePort, bool userInitiated = false)
     {
         if (userInitiated) MarkUserStarted(remotePort, false);
-        if (!_active.TryRemove(remotePort, out var forward)) return;
+        if (_active.TryRemove(remotePort, out var forward)) End(remotePort, forward);
+    }
+
+    private void End(int remotePort, ActiveForward forward)
+    {
         try { forward.Cts.Cancel(); } catch { /* disposed */ }
         try { forward.Listener.Stop(); } catch { /* already stopped */ }
         forward.Cts.Dispose();

@@ -12,7 +12,8 @@ namespace BeagleTerm.Tests.Capabilities;
 /// </summary>
 public sealed class GitStageHunkTests : IDisposable
 {
-    private readonly string _repo = Directory.CreateTempSubdirectory("bt-hunk-").FullName;
+    private readonly TestTempDir _repoTmp = TestTempDir.Create("hunk");
+    private string _repo => _repoTmp.Path;
 
     public GitStageHunkTests()
     {
@@ -32,7 +33,7 @@ public sealed class GitStageHunkTests : IDisposable
         {
             foreach (var f in Directory.EnumerateFiles(_repo, "*", SearchOption.AllDirectories))
                 File.SetAttributes(f, FileAttributes.Normal);
-            Directory.Delete(_repo, true);
+            _repoTmp.Dispose();
         }
         catch { /* temp */ }
     }

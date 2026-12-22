@@ -18,60 +18,55 @@ public class SshAliasRouteTests
     [Fact]
     public void AliasesThatResolveToTheSameAddressKeepDistinctConnectionKeys()
     {
-        var dir = Directory.CreateTempSubdirectory("beagle-alias-key-").FullName;
-        try
-        {
-            var cfg = Path.Combine(dir, "config");
-            File.WriteAllText(cfg,
-                "Host alpha beta\n  HostName 127.0.0.1\n  User audit\n" +
-                "Match originalhost alpha\n  Port 2201\nMatch originalhost beta\n  Port 2202\n");
+        using var dirTmp = TestTempDir.Create("alias-key");
+        var dir = dirTmp.Path;
+        var cfg = Path.Combine(dir, "config");
+        File.WriteAllText(cfg,
+            "Host alpha beta\n  HostName 127.0.0.1\n  User audit\n" +
+            "Match originalhost alpha\n  Port 2201\nMatch originalhost beta\n  Port 2202\n");
 
-            var alpha = Assert.IsType<WorkspaceTransportConfig>(TransportConfig.Parse("workspace://alpha", cfg));
-            var beta = Assert.IsType<WorkspaceTransportConfig>(TransportConfig.Parse("workspace://beta", cfg));
+        var alpha = Assert.IsType<WorkspaceTransportConfig>(TransportConfig.Parse("workspace://alpha", cfg));
+        var beta = Assert.IsType<WorkspaceTransportConfig>(TransportConfig.Parse("workspace://beta", cfg));
 
-            Assert.NotEqual(alpha.ConnectionKey, beta.ConnectionKey);
-            Assert.Equal("audit@alpha:22", alpha.ConnectionKey);
+        Assert.NotEqual(alpha.ConnectionKey, beta.ConnectionKey);
+        Assert.Equal("audit@alpha:22", alpha.ConnectionKey);
 
-            // The URI names the alias, so a restore reparses to the same identity and route.
-            var again = Assert.IsType<WorkspaceTransportConfig>(TransportConfig.Parse(alpha.Uri, cfg));
-            Assert.Equal(alpha.ConnectionKey, again.ConnectionKey);
-            Assert.Equal("alpha", again.HostAlias);
-        }
-        finally { Directory.Delete(dir, true); }
+        // The URI names the alias, so a restore reparses to the same identity and route.
+        var again = Assert.IsType<WorkspaceTransportConfig>(TransportConfig.Parse(alpha.Uri, cfg));
+        Assert.Equal(alpha.ConnectionKey, again.ConnectionKey);
+        Assert.Equal("alpha", again.HostAlias);
     }
 
     [Fact]
     public void ProxyJumpHopsAreResolvedThroughTheConfigAndNoneMeansNoJump()
     {
-        var dir = Directory.CreateTempSubdirectory("beagle-jump-resolve-").FullName;
-        try
-        {
-            var cfg = Path.Combine(dir, "config");
-            File.WriteAllText(cfg,
-                "Host bastion\n  HostName 10.0.0.9\n  Port 2222\n  User jumper\nHost other\n  HostName 10.0.0.10\n");
+        using var dirTmp = TestTempDir.Create("jump-resolve");
+        var dir = dirTmp.Path;
+        var cfg = Path.Combine(dir, "config");
+        File.WriteAllText(cfg,
+            "Host bastion\n  HostName 10.0.0.9\n  Port 2222\n  User jumper\nHost other\n  HostName 10.0.0.10\n");
 
-            Assert.Equal("jumper@10.0.0.9:2222", SshSettingsBuilder.ResolveProxyJump("bastion", cfg));
-            Assert.Equal("me@10.0.0.9:2200", SshSettingsBuilder.ResolveProxyJump("me@bastion:2200", cfg));
-            Assert.Equal("jumper@10.0.0.9:2222,10.0.0.10", SshSettingsBuilder.ResolveProxyJump("bastion, other", cfg));
-            Assert.Equal("unknown.example.com", SshSettingsBuilder.ResolveProxyJump("unknown.example.com", cfg));
-            Assert.Null(SshSettingsBuilder.ResolveProxyJump("none", cfg));
-            Assert.Null(SshSettingsBuilder.ResolveProxyJump(null, cfg));
-        }
-        finally { Directory.Delete(dir, true); }
+        Assert.Equal("jumper@10.0.0.9:2222", SshSettingsBuilder.ResolveProxyJump("bastion", cfg));
+        Assert.Equal("me@10.0.0.9:2200", SshSettingsBuilder.ResolveProxyJump("me@bastion:2200", cfg));
+        Assert.Equal("jumper@10.0.0.9:2222,10.0.0.10", SshSettingsBuilder.ResolveProxyJump("bastion, other", cfg));
+        Assert.Equal("unknown.example.com", SshSettingsBuilder.ResolveProxyJump("unknown.example.com", cfg));
+        Assert.Null(SshSettingsBuilder.ResolveProxyJump("none", cfg));
+        Assert.Null(SshSettingsBuilder.ResolveProxyJump(null, cfg));
     }
 
     [Fact]
     public void AHostGivenDirectlyKeepsItsHostKey()
     {
         var config = Assert.IsType<WorkspaceTransportConfig>(
-            TransportConfig.Parse("workspace://me@box.example.com:2200", Path.Combine(Path.GetTempPath(), "no-such-ssh-config")));
+            TransportConfig.Parse("workspace://me@box.example.com:2200", Path.Combine(Path.GetFullPath("/nonexistent"), "no-such-ssh-config")));
         Assert.Equal("me@box.example.com:2200", config.ConnectionKey);
     }
 
     [Fact]
     public async Task AnAliasScopedProxyJumpIsHonouredAndTheTargetIsNotContactedDirectly()
     {
-        var dir = Directory.CreateTempSubdirectory("beagle-alias-jump-").FullName;
+        using var dirTmp = TestTempDir.Create("alias-jump");
+        var dir = dirTmp.Path;
         var prior = Environment.GetEnvironmentVariable(SshSettingsBuilder.TestConfigEnvironmentVariable);
         using var target = new TcpListener(IPAddress.Loopback, 0);
         using var jump = new TcpListener(IPAddress.Loopback, 0);
@@ -105,7 +100,6 @@ public class SshAliasRouteTests
         finally
         {
             Environment.SetEnvironmentVariable(SshSettingsBuilder.TestConfigEnvironmentVariable, prior);
-            Directory.Delete(dir, true);
         }
     }
 }

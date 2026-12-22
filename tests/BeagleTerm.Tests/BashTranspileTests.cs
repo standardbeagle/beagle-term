@@ -58,6 +58,49 @@ public class BashTranspileStaticTests
     }
 
     /// <summary>
+    /// To bash `{` is a plain word here, so ps-bash (from 0.15 on) transpiles the line and the cmdlet gets a "{".
+    /// </summary>
+    [Theory]
+    [InlineData("ls *.txt | Where-Object { $true }")]
+    [InlineData("ls | Where-Object {$_.Length -gt 5}")]
+    [InlineData("ls | where-object { $_.Name -like 'a*' }")]
+    [InlineData("ls | ForEach-Object { $_.Name }")]
+    [InlineData("ls | ForEach-Object -Process { $_.Name }")]
+    [InlineData("ls | Microsoft.PowerShell.Core\\Where-Object { $true }")]
+    [InlineData("ls | % { $_.Name }")]
+    [InlineData("ls | ? {$_.Name}")]
+    [InlineData("ls | where { $_.Name }")]
+    [InlineData("ls | foreach { $_.Name }")]
+    [InlineData("ls | sort { $_.Name }")]
+    [InlineData("ls | Sort-Object {$_.Name} | head -n 1")]
+    [InlineData("ls | Sort-Object { $_.Length }, { $_.Name }")]
+    [InlineData("ls | Select-Object Name, @{n='kb';e={$_.Length/1kb}}")]
+    [InlineData("ls | Rename-Item -NewName { $_.Name + '.bak' }")]
+    [InlineData("grep x f | ForEach-Object { $_ }")]
+    public void APipeIntoACmdletWithAScriptBlock_IsPowerShell(string command) =>
+        Assert.Null(PowerShellHost.TranspileBashStatic(command));
+
+    [Theory]
+    [InlineData("ls | sort {a,b}.txt")]
+    [InlineData("ls | apt-get {a,b}")]
+    [InlineData("echo ls \\| Where-Object { true }")]
+    [InlineData("ls | awk '{print $1}'")]
+    [InlineData("ls | awk '{ print $1 }' | sort")]
+    [InlineData("ls | xargs -I{} echo {}")]
+    [InlineData("find . -name '*.txt' -exec echo {} \\; | cat")]
+    [InlineData("{ echo a; echo b; } | cat")]
+    [InlineData("x=1; echo ${x} | cat")]
+    [InlineData("ls | Where-Object Name -like '*.txt'")]
+    [InlineData("echo 'ls | Where-Object { $true }' | cat")]
+    [InlineData("cat <<EOF | cat\nls | Where-Object { $true }\nEOF")]
+    public void BracesThatAreBash_AreTranspiledAsBefore(string command)
+    {
+        var transpiled = PowerShellHost.KeepObjectsForObjectCmdlets(PsBash.Core.Transpiler.BashTranspiler.Transpile(command));
+        Assert.True(PowerShellHost.IsGenuineBashTranspilation(transpiled), transpiled);
+        Assert.Equal(transpiled, PowerShellHost.TranspileBashStatic(command));
+    }
+
+    /// <summary>
     /// PsBash 0.15 appends a signal poll (<c>Invoke-BashPendingSignals</c>) after every statement, and
     /// counting it as a translation sent PowerShell lines through the transpiler: on every host
     /// <c>$PSVersionTable.OS</c> failed with "The term '.OS' is not recognized", and a
@@ -192,7 +235,7 @@ public class BashTranspileStaticTests
     [Theory]
     [InlineData("export X=1", "$env:X = \"1\"")]
     [InlineData("VAR=x", "$env:VAR = \"x\"")]
-    [InlineData("export PATH=/tmp/btbin:$PATH", "$env:PATH = \"/tmp/btbin:$env:PATH\"")]
+    [InlineData("export PATH=/work/btbin:$PATH", "$env:PATH = \"/work/btbin:$env:PATH\"")]
     [InlineData("export A=\"a b\" B='c \"d\"'", "$env:A = \"a b\"")]
     [InlineData("A=\"a b\" B='c d'", "$env:B = 'c d'")]
     [InlineData("readonly R=1", "MarkReadonly('R')")]
@@ -300,7 +343,9 @@ public class BashTranspileTests : IClassFixture<SharedPowerShellHostFixture>
         // the Unix temp environment before a transpiled command can run.
         Skip.IfNot(OperatingSystem.IsLinux(), "TEMP is absent only on Unix hosts");
 
-        var path = $"/tmp/beagle-cat-tmp-regression-{Guid.NewGuid():N}.txt";
+        // The case is a literal /tmp path, so the file is in /tmp itself: a random name, removed
+        // when the test ends, passed or failed.
+        var path = $"/tmp/beagle-cat-tmp-{Guid.NewGuid():N}.txt";
         const string expected = "hello-from-beagle-tmp";
         await File.WriteAllTextAsync(path, expected);
         try

@@ -481,7 +481,8 @@
   .var-name {
     min-width: 120px;
     max-width: 200px;
-    color: var(--accent-cyan);
+    /* The accent alone is 3:1 on the light panel, too faint for text. */
+    color: color-mix(in srgb, var(--accent-cyan) 60%, var(--text-primary));
     font-weight: 500;
     overflow: hidden;
     text-overflow: ellipsis;

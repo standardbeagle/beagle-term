@@ -192,6 +192,9 @@ export function createCenterFocus(deps: CenterFocusDeps = defaultDeps) {
   const sinks = new Map<Element, TypeSink>();
   /** Dialogs that appeared while the user was typing and so did not take focus. */
   const deferredDialogs = new Map<Element, HTMLElement>();
+  /** The execution whose terminal the user asked for by name, while it is on its way ({@link request}). */
+  const namedTerminal = (req: CenterFocusRequest | null): string | null =>
+    req && !req.auto && req.spec?.kind === 'xterm' ? req.spec.executionId : null;
   let spawnIntent: SpawnIntent | null = null;
   /**
    * The last submit, kept (unlike the intent, which a claim spends) until its typed-ahead text has
@@ -286,11 +289,28 @@ export function createCenterFocus(deps: CenterFocusDeps = defaultDeps) {
     return req;
   }
 
-  /** The user asked: take the keyboard there, from wherever it is. */
-  function request(desktopId: string | null | undefined, opts: { restore?: boolean } = {}): CenterFocusRequest | null {
+  /**
+   * The user asked: take the keyboard there, from wherever it is. `executionId` names one terminal of a console that
+   * shows several (the agent that asks): the keyboard goes there or nowhere. Until it is on screen what had the
+   * keyboard gives it up, so the answer is held for the asking terminal instead of typed into another one.
+   */
+  function request(
+    desktopId: string | null | undefined,
+    opts: { restore?: boolean; executionId?: string } = {}
+  ): CenterFocusRequest | null {
     if (!desktopId) return null;
     userAsked++;
-    return makeRequest(desktopId, opts.restore === true, false);
+    const spec = opts.executionId ? ({ kind: 'xterm', executionId: opts.executionId } as const) : null;
+    const req = makeRequest(desktopId, opts.restore === true, false, spec);
+    const active = deps.doc()?.activeElement;
+    if (spec && current === req && active instanceof HTMLElement && !modalOf(active)) active.blur();
+    return req;
+  }
+
+  /** The switch, or the window coming back, was part of the user's own ask for a terminal there: that ask stands. */
+  function askedFor(desktopId: string): boolean {
+    return namedTerminal(current) !== null && current?.desktopId === desktopId
+      && deps.now() - current.at <= CENTER_FOCUS_WAIT_MS;
   }
 
   /**
@@ -567,11 +587,25 @@ export function createCenterFocus(deps: CenterFocusDeps = defaultDeps) {
     // remembered becomes this element.
     const newProgram = inNewProgram(target, desktopId);
     const awaited = current?.desktopId === desktopId && targetOf(current) === target;
+    // The user is on the way to one named terminal: anything else that focuses itself meanwhile (a block that
+    // re-attached, the field a dialog hands back to) would get the answer meant for it. A click ends the wait first.
+    if (!awaited && namedTerminal(current) !== null && isTypingTarget(target) && !modalOf(target)) {
+      target.blur();
+      return;
+    }
     // In the order it was typed: the command input's text, then what was held once that was gone.
     passSubmittedText(target, desktopId);
     if (current?.desktopId === desktopId || heldFor === desktopId) landHeld(target, newProgram, awaited);
     if (modalOf(target) || !canTakeFocus(target)) return;
     memory.set(desktopId, describeFocusTarget(target));
+  }
+
+  /** Window pointerdown: the user clicked something else on a desktop while a named terminal was on its way. */
+  function onPointerDown(event: Event): void {
+    const executionId = namedTerminal(current);
+    const target = event.target;
+    if (!current || executionId === null || !(target instanceof Element) || !desktopOf(target)) return;
+    if (target.closest('[data-execution-id]')?.getAttribute('data-execution-id') !== executionId) settle(current);
   }
 
   return {
@@ -609,6 +643,7 @@ export function createCenterFocus(deps: CenterFocusDeps = defaultDeps) {
         if (prev && (lost(active, doc) || centerRootOf(active) || desktopOf(active))) makeRequest(prev, true, false);
         return;
       }
+      if (askedFor(desktopId)) return;
       if (lost(active, doc) || centerRootOf(active) || desktopOf(active)) request(desktopId, { restore: true });
     },
 
@@ -618,7 +653,7 @@ export function createCenterFocus(deps: CenterFocusDeps = defaultDeps) {
      */
     noteWindowFocus(desktopId: string | null): void {
       const doc = deps.doc();
-      if (!doc || !desktopId) return;
+      if (!doc || !desktopId || askedFor(desktopId)) return;
       if (lost(doc.activeElement, doc)) request(desktopId, { restore: true });
     },
 
@@ -828,10 +863,12 @@ export function createCenterFocus(deps: CenterFocusDeps = defaultDeps) {
       target.addEventListener('focusin', onFocusIn as EventListener, true);
       target.addEventListener('keydown', onKeyDown as EventListener, true);
       target.addEventListener('paste', onPaste as EventListener, true);
+      target.addEventListener('pointerdown', onPointerDown, true);
       return () => {
         target.removeEventListener('focusin', onFocusIn as EventListener, true);
         target.removeEventListener('keydown', onKeyDown as EventListener, true);
         target.removeEventListener('paste', onPaste as EventListener, true);
+        target.removeEventListener('pointerdown', onPointerDown, true);
       };
     },
 

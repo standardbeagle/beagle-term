@@ -29,6 +29,11 @@ export interface UnplacedProcess {
   programTitle?: string | null;
   /** The project it was started in, as its daemon names it. */
   project?: { key?: string; name?: string } | null;
+  /** What kind of work it is, whether it is best watched as a miniature, and what a choice of view is kept under
+   *  (the daemon's `WorkKindRule`); absent from an older daemon. */
+  kind?: string | null;
+  view?: string | null;
+  commandKey?: string | null;
   /** Where `name` came from when the daemon resolved it (`TerminalNaming`); absent from an older daemon (a spawn name). */
   nameSource?: string | null;
 }

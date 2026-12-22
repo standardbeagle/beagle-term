@@ -64,10 +64,14 @@ function Get-GitLog {
 
 function Get-GitStatus {
     [CmdletBinding()]
-    param()
+    param(
+        # Where to look, when it is not the current folder (`git -C`).
+        [Parameter()]
+        [string]$Directory
+    )
 
     $svc = $global:__BeagleGitService
-    $dir = $PWD.Path
+    $dir = if ($Directory) { $Directory } else { $PWD.Path }
     $ct = [System.Threading.CancellationToken]::None
 
     $status = $svc.GetStatus($dir, $ct).GetAwaiter().GetResult()
@@ -484,11 +488,15 @@ function Show-GitDag {
         [int]$Count = 50,
 
         [Parameter()]
-        [switch]$All
+        [switch]$All,
+
+        # Where to look, when it is not the current folder (`git -C`).
+        [Parameter()]
+        [string]$Directory
     )
 
     $svc = $global:__BeagleGitService
-    $dir = $PWD.Path
+    $dir = if ($Directory) { $Directory } else { $PWD.Path }
     $ct = [System.Threading.CancellationToken]::None
 
     $dag = $svc.GetDag($dir, $Count, $All.IsPresent, $ct).GetAwaiter().GetResult()
@@ -537,11 +545,15 @@ function Get-GitBlame {
         [int]$StartLine,
 
         [Parameter()]
-        [int]$EndLine
+        [int]$EndLine,
+
+        # Where to look, when it is not the current folder (`git -C`).
+        [Parameter()]
+        [string]$Directory
     )
 
     $svc = $global:__BeagleGitService
-    $dir = $PWD.Path
+    $dir = if ($Directory) { $Directory } else { $PWD.Path }
     $ct = [System.Threading.CancellationToken]::None
 
     $startArg = if ($PSBoundParameters.ContainsKey('StartLine')) { [System.Nullable[int]]$StartLine } else { [System.Nullable[int]]$null }
@@ -950,10 +962,14 @@ function Get-GitBisectStatus {
 
 function Get-GitMergeState {
     [CmdletBinding()]
-    param()
+    param(
+        # Where to look, when it is not the current folder (`git -C`).
+        [Parameter()]
+        [string]$Directory
+    )
 
     $svc = $global:__BeagleGitService
-    $dir = $PWD.Path
+    $dir = if ($Directory) { $Directory } else { $PWD.Path }
     $ct = [System.Threading.CancellationToken]::None
 
     $state = $svc.GetMergeState($dir, $ct).GetAwaiter().GetResult()

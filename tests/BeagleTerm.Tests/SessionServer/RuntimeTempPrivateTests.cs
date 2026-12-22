@@ -16,21 +16,13 @@ namespace BeagleTerm.Tests.Sessions;
 /// </summary>
 public class RuntimeTempPrivateTests : IDisposable
 {
-    // Short on purpose: <dir>/rt must leave room for an endpoint name in a 107-byte socket path, and a runner's
-    // $TMPDIR can be deep enough that nothing under it does. So on Unix this is a 0700 directory directly in /tmp.
-    private readonly string _bd = ShortPrivateDirectory();
-
-    private static string ShortPrivateDirectory()
-    {
-        if (OperatingSystem.IsWindows()) return Directory.CreateTempSubdirectory("btrt").FullName;
-        var dir = Path.Combine("/tmp", "btrt-" + Guid.NewGuid().ToString("N")[..8]);
-        Directory.CreateDirectory(dir, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
-        return dir;
-    }
+    // Short on purpose: <dir>/rt must leave room for an endpoint name in a 107-byte socket path.
+    private readonly ShortSocketDir _temp = ShortSocketDir.Create("rt");
+    private string _bd => _temp.Path;
 
     public void Dispose()
     {
-        try { Directory.Delete(_bd, recursive: true); } catch (IOException) { } catch (UnauthorizedAccessException) { }
+        _temp.Dispose();
     }
 
     [SkippableFact]

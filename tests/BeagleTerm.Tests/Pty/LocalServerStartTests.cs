@@ -29,7 +29,8 @@ public sealed class LocalServerStartTests
     [Fact]
     public async Task OneThatIsSlow_IsLeftRunning_AndTheNextAttemptWaitsForTheSameOne()
     {
-        var go = Path.Combine(Path.GetTempPath(), $"bt-slow-{Guid.NewGuid():N}");
+        using var dir = TestTempDir.Create("slow");
+        var go = dir.File("go");
         var started = 0;
         var starts = new LocalServerStart(() => { started++; return SlowServer(go); });
         var server = starts.GetOrStart();
@@ -60,14 +61,14 @@ public sealed class LocalServerStartTests
         {
             server.Process.Kill();
             server.Process.Dispose();
-            File.Delete(go);
         }
     }
 
     [Fact]
     public async Task TheUsersRestart_EndsThatOne_AndTheNextAttemptStartsAnother()
     {
-        var never = Path.Combine(Path.GetTempPath(), $"bt-never-{Guid.NewGuid():N}");
+        using var dir = TestTempDir.Create("never");
+        var never = dir.File("never");
         var starts = new LocalServerStart(() => SlowServer(never));
         var changes = 0;
         starts.Changed += (_, _) => changes++;

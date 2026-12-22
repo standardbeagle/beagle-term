@@ -45,14 +45,16 @@ async function reply(key: string, value: string | null) {
 }
 
 /** Reply to every pref get, which is what flips the store into "loaded". */
-async function completeLoad(docked: Record<string, string[]> | null = null, hidden: string | null = null, backgroundColumn: string | null = null) {
+async function completeLoad(docked: Record<string, string[]> | null = null, hidden: string | null = null, tasksColumn: string | null = null, work: string | null = null, views: string | null = null) {
   await reply('dock.docked', docked ? JSON.stringify(docked) : null);
   await reply('dock.width', null);
   await reply('dock.collapsed', null);
   await reply('dock.hidden', hidden);
   await reply('dock.columnWidths', null);
   await reply('dock.collapsedColumns', null);
-  await reply('dock.backgroundColumn', backgroundColumn);
+  await reply('dock.backgroundColumn', tasksColumn);
+  await reply('dock.backgroundWork', work);
+  await reply('dock.itemViews', views);
   await reply('dock.view', null);
   await reply('dock.hiddenColumns', null);
 }
@@ -239,6 +241,8 @@ describe('dockStore', () => {
     await reply('dock.columnWidths', null);
     await reply('dock.collapsedColumns', null);
     await reply('dock.backgroundColumn', null);
+    await reply('dock.backgroundWork', null);
+    await reply('dock.itemViews', null);
     await reply('dock.view', null);
     await reply('dock.hiddenColumns', null);
 
@@ -273,8 +277,8 @@ describe('dockStore visibility', () => {
   });
 
   it('background work coming and going never shows or hides the rail: it is counted, not drawn', () => {
-    // "When a process goes back to the cli flow the Background column drops back in": the rail and
-    // its Background column followed every count change. Only the user's own acts move the layout.
+    // "When a process goes back to the cli flow the Background column drops back in": the rail
+    // followed every count change. Only the user's own acts bring it out or put it away.
     for (const n of [1, 0, 3, 0, 2]) {
       dockStore.setContentCount(n, 'd1', 0, n);
       expect(dockStore.visible).toBe(false);
@@ -286,7 +290,6 @@ describe('dockStore visibility', () => {
     for (const n of [1, 0, 4, 0]) {
       dockStore.setContentCount(1 + n, 'd1', 1, n);
       expect(dockStore.visible).toBe(true);
-      expect(dockStore.backgroundColumn).toBe('collapsed');
     }
   });
 
@@ -620,29 +623,63 @@ describe('dock column widths and collapse (window preferences)', () => {
   });
 });
 
-/** The Background column is drawn as the user set it: shown, a strip, or not at all — persisted per window. */
-describe('dockStore Background column', () => {
+/** The tasks have a column of their own, as the user set it: shown, a strip, or not at all. Persisted per window. */
+describe('dockStore Tasks column', () => {
   it('starts as a strip, is changed only by the user, and comes back as they left it', async () => {
     dockStore.initialize();
     await completeLoad();
-    expect(dockStore.backgroundColumn).toBe('collapsed');
-    dockStore.setBackgroundColumn('shown');
-    expect(dockStore.backgroundColumn).toBe('shown');
+    expect(dockStore.tasksColumn).toBe('collapsed');
+    dockStore.setTasksColumn('shown');
+    expect(dockStore.tasksColumn).toBe('shown');
     expect(setCalls('dock.backgroundColumn').at(-1)?.[1]).toMatchObject({ value: 'shown' });
-    dockStore.setContentCount(0, 'd1', 1, 0);
-    dockStore.setContentCount(3, 'd1', 1, 2);
-    expect(dockStore.backgroundColumn).toBe('shown');
 
     dockStore.cleanup();
     dockStore.initialize();
     await completeLoad(null, null, 'hidden');
-    expect(dockStore.backgroundColumn).toBe('hidden');
+    expect(dockStore.tasksColumn).toBe('hidden');
   });
 
   it('a corrupt stored value keeps the strip', async () => {
     dockStore.initialize();
     await completeLoad(null, null, 'sideways');
-    expect(dockStore.backgroundColumn).toBe('collapsed');
+    expect(dockStore.tasksColumn).toBe('collapsed');
+  });
+});
+
+/** Background work is among the docked terminals: shown or not, and each command as the user chose. */
+describe('dockStore background work', () => {
+  it.each([['hidden', true], ['shown', false], ['collapsed', false], [null, false]])(
+    'an old Background column left %s: its work is hidden %s', async (old, hidden) => {
+      dockStore.initialize();
+      await completeLoad(null, null, old);
+      expect(dockStore.workHidden).toBe(hidden);
+    });
+
+  it('its own choice outranks what the old column said, and is stored', async () => {
+    dockStore.initialize();
+    await completeLoad(null, null, 'hidden', 'shown');
+    expect(dockStore.workHidden).toBe(false);
+    dockStore.setWorkHidden(true);
+    expect(setCalls('dock.backgroundWork').at(-1)?.[1]).toMatchObject({ value: 'hidden' });
+  });
+
+  it('the way back from hidden brings the work and the tasks', async () => {
+    dockStore.initialize();
+    await completeLoad(null, null, 'hidden');
+    dockStore.showHidden('d1');
+    expect(dockStore.workHidden).toBe(false);
+    expect(dockStore.tasksColumn).toBe('collapsed');
+  });
+
+  it('draws a command as the host says until the user chooses, and remembers the choice per command', async () => {
+    dockStore.initialize();
+    await completeLoad(null, null, null, null, JSON.stringify({ htop: 'icon', bad: 'huge' }));
+    expect(dockStore.itemView({ commandKey: 'htop', view: 'mini' })).toBe('icon');
+    expect(dockStore.itemView({ commandKey: 'bad', view: 'mini' })).toBe('mini');
+    expect(dockStore.itemView({ commandKey: null, view: 'icon' })).toBe('icon');
+    dockStore.setItemView('pnpm dev', 'mini');
+    expect(dockStore.itemView({ commandKey: 'pnpm dev', view: 'icon' })).toBe('mini');
+    expect(JSON.parse((setCalls('dock.itemViews').at(-1)?.[1] as { value: string }).value)).toEqual({ htop: 'icon', 'pnpm dev': 'mini' });
   });
 });
 

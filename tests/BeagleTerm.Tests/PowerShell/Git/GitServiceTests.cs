@@ -8,15 +8,13 @@ namespace BeagleTerm.Tests.PowerShell.Git;
 [Trait("Category", "Git")]
 public class GitServiceTests : IDisposable
 {
+    private readonly TestTempDir _repoTmp = TestTempDir.Create("git-test");
     private readonly string _repoDir;
     private readonly GitService _sut = new();
 
     public GitServiceTests()
     {
-        _repoDir = Path.Combine(
-            Path.GetTempPath(),
-            $"beagle-git-test-{Guid.NewGuid():N}");
-        Directory.CreateDirectory(_repoDir);
+        _repoDir = _repoTmp.Path;
 
         RunGit("init");
         // Write identity straight into .git/config instead of spawning two `git config`
@@ -40,12 +38,12 @@ public class GitServiceTests : IDisposable
             {
                 File.SetAttributes(file, FileAttributes.Normal);
             }
-            Directory.Delete(_repoDir, recursive: true);
         }
         catch
         {
-            // Best-effort cleanup
+            // Best effort: the directory's own removal below still runs
         }
+        _repoTmp.Dispose();
     }
 
     private string RunGit(params string[] args)
@@ -90,18 +88,11 @@ public class GitServiceTests : IDisposable
     [Fact]
     public async Task IsGitRepository_WithNonGitDir_ReturnsFalse()
     {
-        var tempDir = Path.Combine(Path.GetTempPath(), $"beagle-nogit-{Guid.NewGuid():N}");
-        Directory.CreateDirectory(tempDir);
-        try
-        {
-            var result = await _sut.IsGitRepository(tempDir, CancellationToken.None);
+        using var tmp = TestTempDir.Create("nogit");
+        string tempDir = tmp;
+        var result = await _sut.IsGitRepository(tempDir, CancellationToken.None);
 
-            Assert.False(result);
-        }
-        finally
-        {
-            Directory.Delete(tempDir, recursive: true);
-        }
+        Assert.False(result);
     }
 
     // ---- GetRepositoryRoot ----

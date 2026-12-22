@@ -281,8 +281,8 @@ internal sealed class HostedRunspace : IAsyncDisposable
     public TabCompletionResult? GetCompletions(string input, int cursor, CancellationToken ct) =>
         As<TabCompletionResult>(Call("completions", new JsonObject { ["input"] = input, ["cursor"] = cursor }, ct: ct));
 
-    public List<ObjectData> GetChildren(string path) =>
-        PlainJson.Normalize(As<List<ObjectData>>(Call("children", new JsonObject { ["path"] = path })) ?? []);
+    public List<ObjectData> GetChildren(string path, string? rows = null) =>
+        PlainJson.Normalize(As<List<ObjectData>>(Call("children", new JsonObject { ["path"] = path, ["rows"] = rows })) ?? []);
 
     public CommandHelpAtCursor GetCommandHelp(string input, int cursor, CancellationToken ct) =>
         As<CommandHelpAtCursor>(Call("help", new JsonObject { ["input"] = input, ["cursor"] = cursor }, ct: ct)) ?? new CommandHelpAtCursor();
@@ -331,6 +331,13 @@ internal sealed class HostedRunspace : IAsyncDisposable
 
     public IReadOnlyList<string>? ResolveLaunch(string command, string? cwd, CancellationToken ct) =>
         As<List<string>>(Call("launch.resolve", new JsonObject { ["command"] = command, ["cwd"] = cwd }, ct: ct));
+
+    /// <summary>The session's aliases. A host started by an older server has no such call, and answers as a busy one does.</summary>
+    public SessionCommandAliases CommandAliases(CancellationToken ct) =>
+        As<SessionCommandAliases>(Call("aliases", null, ct: ct)) is { } read
+            // The wire does not carry how names compare.
+            ? new SessionCommandAliases(read.Bash, new Dictionary<string, string>(read.PowerShell, StringComparer.OrdinalIgnoreCase))
+            : SessionCommandAliases.None;
 
     public string? TranspileBash(string command) =>
         Call("transpile", new JsonObject { ["command"] = command })?.GetValue<string>();
@@ -394,6 +401,8 @@ internal sealed class HostedRunspace : IAsyncDisposable
     }
 
     public (string InstanceId, bool Success)? StopJob(Guid? instanceId, int? id) => JobAction("jobs.stop", JobRef(instanceId, id));
+
+    public (string InstanceId, bool Success)? MarkJobSeen(Guid? instanceId, int? id) => JobAction("jobs.seen", JobRef(instanceId, id));
 
     public (string InstanceId, bool Success)? RemoveJob(Guid? instanceId, int? id, bool force)
     {

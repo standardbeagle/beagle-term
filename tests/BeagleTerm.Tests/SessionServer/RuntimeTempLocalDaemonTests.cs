@@ -16,11 +16,12 @@ public sealed class RuntimeTempLocalDaemonTests : IDisposable
 {
     private static readonly string ServerDll = Path.Combine(AppContext.BaseDirectory, "BeagleTerm.SessionServer.dll");
     // Short: socket paths under it must fit sun_path.
-    private readonly string _root = Path.Combine("/tmp", "btrl-" + Guid.NewGuid().ToString("N")[..8]);
+    private readonly ShortSocketDir _temp = ShortSocketDir.Create("rl");
+    private string _root => _temp.Path;
 
     public void Dispose()
     {
-        try { Directory.Delete(_root, recursive: true); } catch (IOException) { } catch (UnauthorizedAccessException) { }
+        _temp.Dispose();
     }
 
     [SkippableFact]
@@ -31,9 +32,12 @@ public sealed class RuntimeTempLocalDaemonTests : IDisposable
         if (OperatingSystem.IsWindows()) return;
         var home = Directory.CreateDirectory(Path.Combine(_root, "h"), PrivateDirectory.OwnerOnly).FullName;
         var tmp = Directory.CreateDirectory(Path.Combine(_root, "t"), PrivateDirectory.OwnerOnly).FullName;
-        var looked = Path.GetDirectoryName(SocketPathBuilder.Build("local-server",
-            new SocketPathBuilder.SocketInputs(null, null, tmp, Environment.UserName, "default")))!;
-        var rt = Path.Combine(looked, RuntimeTempDirectory.DirName);
+        var expected = SocketPathBuilder.Build("local-server",
+            new SocketPathBuilder.SocketInputs(null, null, tmp, Environment.UserName, "default"));
+        var looked = Path.GetDirectoryName(expected)!;
+        // Directly in the short directory: beside the socket it would be as long as this user's name makes it.
+        var rt = _temp.File(RuntimeTempDirectory.DirName);
+        Assert.True(RuntimeTempDirectory.Fits(rt), $"{rt} is too long for a diagnostics socket");
         Assert.True(RuntimeTempDirectory.Ensure(rt));
 
         var psi = new ProcessStartInfo("dotnet")
@@ -56,8 +60,11 @@ public sealed class RuntimeTempLocalDaemonTests : IDisposable
             var socket = await server.StandardOutput.ReadLineAsync().WaitAsync(TestTimeouts.Hang);
             Assert.True(socket is not null, server.HasExited ? await errors : "it said nothing");
 
-            Assert.Equal(looked, Path.GetDirectoryName(socket));
-            Assert.True(File.Exists(Path.Combine(looked, "local-server.info")), "nothing to find it by");
+            Assert.Equal(expected, socket);
+            // Beside the socket and named after it, as a client derives it (LocalServerDiscovery.FilePath): under a long
+            // temp directory both have a digest for a name, never "local-server".
+            var info = Path.ChangeExtension(expected, ".info");
+            Assert.True(File.Exists(info), $"nothing to find it by: no {info}, only {string.Join(", ", Directory.EnumerateFileSystemEntries(looked).Select(Path.GetFileName))}");
             // Its own diagnostics socket is in the private directory, and PowerShell made no host pipe at all.
             Assert.Contains(Directory.EnumerateFileSystemEntries(rt), f => Path.GetFileName(f).StartsWith($"dotnet-diagnostic-{server.Id}-"));
             Assert.DoesNotContain(Directory.EnumerateFileSystemEntries(tmp), f => Path.GetFileName(f) is { } n && (n.StartsWith("dotnet-diagnostic-") || n.StartsWith("CoreFxPipe_")));

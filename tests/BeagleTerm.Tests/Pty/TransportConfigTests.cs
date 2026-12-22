@@ -4,8 +4,12 @@ using BeagleTerm.Store;
 
 namespace BeagleTerm.Tests.Pty;
 
-public class TransportConfigTests
+public class TransportConfigTests : IDisposable
 {
+    private readonly TestTempDir _dir = TestTempDir.Create("transport-config");
+
+    public void Dispose() => _dir.Dispose();
+
     [Theory]
     [InlineData(null)]
     [InlineData("")]
@@ -199,9 +203,9 @@ public class TransportConfigTests
 
     #region SSH Config Integration
 
-    private static string WriteTempConfig(string content)
+    private string WriteTempConfig(string content)
     {
-        var path = Path.GetTempFileName();
+        var path = _dir.File("config-" + Guid.NewGuid().ToString("N")[..8]);
         File.WriteAllText(path, content);
         return path;
     }
@@ -215,24 +219,17 @@ public class TransportConfigTests
               User alice
               Port 2222
             """);
-        try
-        {
-            var result = TransportConfig.Parse("devbox", config) as SshTransportConfig;
-            Assert.NotNull(result);
-            Assert.Equal("10.0.0.5", result!.Hostname);
-            Assert.Equal("alice", result.Username);
-            Assert.Equal(2222, result.Port);
-        }
-        finally
-        {
-            File.Delete(config);
-        }
+        var result = TransportConfig.Parse("devbox", config) as SshTransportConfig;
+        Assert.NotNull(result);
+        Assert.Equal("10.0.0.5", result!.Hostname);
+        Assert.Equal("alice", result.Username);
+        Assert.Equal(2222, result.Port);
     }
 
     [Fact]
     public void Parse_BareAlias_NoConfig_Throws()
     {
-        var bogusPath = "/tmp/nonexistent-ssh-config-" + Guid.NewGuid();
+        var bogusPath = "/nonexistent/ssh-config-" + Guid.NewGuid();
         Assert.Throws<ArgumentException>(() => TransportConfig.Parse("devbox", bogusPath));
     }
 
@@ -246,20 +243,13 @@ public class TransportConfigTests
               Port 3022
               IdentityFile ~/.ssh/id_deploy
             """);
-        try
-        {
-            var result = TransportConfig.Parse("ssh://myserver", config) as SshTransportConfig;
-            Assert.NotNull(result);
-            Assert.Equal("real.server.com", result!.Hostname);
-            Assert.Equal("deploy", result.Username);
-            Assert.Equal(3022, result.Port);
-            Assert.NotNull(result.IdentityFiles);
-            Assert.Single(result.IdentityFiles!);
-        }
-        finally
-        {
-            File.Delete(config);
-        }
+        var result = TransportConfig.Parse("ssh://myserver", config) as SshTransportConfig;
+        Assert.NotNull(result);
+        Assert.Equal("real.server.com", result!.Hostname);
+        Assert.Equal("deploy", result.Username);
+        Assert.Equal(3022, result.Port);
+        Assert.NotNull(result.IdentityFiles);
+        Assert.Single(result.IdentityFiles!);
     }
 
     [Fact]
@@ -271,18 +261,11 @@ public class TransportConfigTests
               User alice
               Port 2222
             """);
-        try
-        {
-            var result = TransportConfig.Parse("workspace://devbox", config) as WorkspaceTransportConfig;
-            Assert.NotNull(result);
-            Assert.Equal("10.0.0.5", result!.Hostname);
-            Assert.Equal("alice", result.Username);
-            Assert.Equal(2222, result.Port);
-        }
-        finally
-        {
-            File.Delete(config);
-        }
+        var result = TransportConfig.Parse("workspace://devbox", config) as WorkspaceTransportConfig;
+        Assert.NotNull(result);
+        Assert.Equal("10.0.0.5", result!.Hostname);
+        Assert.Equal("alice", result.Username);
+        Assert.Equal(2222, result.Port);
     }
 
     [Fact]
@@ -293,17 +276,10 @@ public class TransportConfigTests
               HostName real.server.com
               Port 3022
             """);
-        try
-        {
-            var result = TransportConfig.Parse("ssh://user@myserver:4444", config) as SshTransportConfig;
-            Assert.NotNull(result);
-            Assert.Equal("real.server.com", result!.Hostname);
-            Assert.Equal(4444, result.Port); // explicit wins
-        }
-        finally
-        {
-            File.Delete(config);
-        }
+        var result = TransportConfig.Parse("ssh://user@myserver:4444", config) as SshTransportConfig;
+        Assert.NotNull(result);
+        Assert.Equal("real.server.com", result!.Hostname);
+        Assert.Equal(4444, result.Port); // explicit wins
     }
 
     [Fact]
@@ -314,16 +290,9 @@ public class TransportConfigTests
               HostName real.server.com
               User configuser
             """);
-        try
-        {
-            var result = TransportConfig.Parse("ssh://explicituser@myserver", config) as SshTransportConfig;
-            Assert.NotNull(result);
-            Assert.Equal("explicituser", result!.Username); // explicit wins
-        }
-        finally
-        {
-            File.Delete(config);
-        }
+        var result = TransportConfig.Parse("ssh://explicituser@myserver", config) as SshTransportConfig;
+        Assert.NotNull(result);
+        Assert.Equal("explicituser", result!.Username); // explicit wins
     }
 
     [Fact]
@@ -335,17 +304,10 @@ public class TransportConfigTests
               IdentityFile ~/.ssh/id_ed25519
               IdentityFile ~/.ssh/id_rsa
             """);
-        try
-        {
-            var result = TransportConfig.Parse("ssh://myserver", config) as SshTransportConfig;
-            Assert.NotNull(result);
-            Assert.NotNull(result!.IdentityFiles);
-            Assert.Equal(2, result.IdentityFiles!.Count);
-        }
-        finally
-        {
-            File.Delete(config);
-        }
+        var result = TransportConfig.Parse("ssh://myserver", config) as SshTransportConfig;
+        Assert.NotNull(result);
+        Assert.NotNull(result!.IdentityFiles);
+        Assert.Equal(2, result.IdentityFiles!.Count);
     }
 
     #endregion
@@ -466,9 +428,9 @@ public class TransportConfigTests
 
     // ---- Scheme / port strictness (isolated: explicit SSH config path, never the user's) ----
 
-    private static string WriteSshConfig(string text)
+    private string WriteSshConfig(string text)
     {
-        var path = Path.GetTempFileName();
+        var path = _dir.File("config-" + Guid.NewGuid().ToString("N")[..8]);
         File.WriteAllText(path, text);
         return path;
     }
@@ -480,11 +442,7 @@ public class TransportConfigTests
     public void Parse_UnknownScheme_IsNotResolvedAsAliasEvenWithCatchAllHostBlock(string uri)
     {
         var cfg = WriteSshConfig("Host *\n  User anyone\n");
-        try
-        {
-            Assert.Throws<ArgumentException>(() => TransportConfig.Parse(uri, cfg));
-        }
-        finally { File.Delete(cfg); }
+        Assert.Throws<ArgumentException>(() => TransportConfig.Parse(uri, cfg));
     }
 
     [Theory]
@@ -497,7 +455,7 @@ public class TransportConfigTests
     [InlineData("ssh://[::1]:xyz")]
     public void Parse_MalformedPort_Throws(string uri)
     {
-        var cfg = Path.Combine(Path.GetTempPath(), "beagle-no-such-ssh-config-" + Guid.NewGuid());
+        var cfg = _dir.File("no-such-ssh-config");
         Assert.Throws<ArgumentException>(() => TransportConfig.Parse(uri, cfg));
     }
 
@@ -505,15 +463,11 @@ public class TransportConfigTests
     public void Parse_ExplicitPort22_IsNotOverriddenBySshConfig()
     {
         var cfg = WriteSshConfig("Host box\n  HostName 10.0.0.5\n  Port 2222\n");
-        try
-        {
-            var explicit22 = Assert.IsType<SshTransportConfig>(TransportConfig.Parse("ssh://box:22", cfg));
-            Assert.Equal(22, explicit22.Port);
+        var explicit22 = Assert.IsType<SshTransportConfig>(TransportConfig.Parse("ssh://box:22", cfg));
+        Assert.Equal(22, explicit22.Port);
 
-            var unspecified = Assert.IsType<SshTransportConfig>(TransportConfig.Parse("ssh://box", cfg));
-            Assert.Equal(2222, unspecified.Port);
-        }
-        finally { File.Delete(cfg); }
+        var unspecified = Assert.IsType<SshTransportConfig>(TransportConfig.Parse("ssh://box", cfg));
+        Assert.Equal(2222, unspecified.Port);
     }
 
     // ---- Who decides the port: the URI, then ~/.ssh/config, then 22 ----
@@ -533,46 +487,34 @@ public class TransportConfigTests
         string uri, string sshConfig, int port, bool defaulted, string destination)
     {
         var cfg = WriteSshConfig(sshConfig);
-        try
-        {
-            var config = Assert.IsType<WorkspaceTransportConfig>(TransportConfig.Parse(uri, cfg));
+        var config = Assert.IsType<WorkspaceTransportConfig>(TransportConfig.Parse(uri, cfg));
 
-            Assert.Equal(port, config.Port);
-            Assert.Equal(defaulted, config.PortIsDefaulted);
-            Assert.Equal(destination, SshDestinationBuilder.Build(config));
-            // Identity always carries a port (the parse-time one), so one named destination is
-            // one connection key whether or not the connect leaves the port to the config.
-            Assert.EndsWith($":{port}", config.ConnectionKey);
-        }
-        finally { File.Delete(cfg); }
+        Assert.Equal(port, config.Port);
+        Assert.Equal(defaulted, config.PortIsDefaulted);
+        Assert.Equal(destination, SshDestinationBuilder.Build(config));
+        // Identity always carries a port (the parse-time one), so one named destination is
+        // one connection key whether or not the connect leaves the port to the config.
+        Assert.EndsWith($":{port}", config.ConnectionKey);
     }
 
     [Fact]
     public void Uri_OfAPlaceholderPort_LeavesItOut_SoParsingItBackStillLeavesItToTheConfig()
     {
         var cfg = WriteSshConfig("Include conf.d/*\n");
-        try
-        {
-            var config = Assert.IsType<WorkspaceTransportConfig>(TransportConfig.Parse("workspace://me@box", cfg));
-            Assert.Equal("workspace://me@box", config.Uri);
+        var config = Assert.IsType<WorkspaceTransportConfig>(TransportConfig.Parse("workspace://me@box", cfg));
+        Assert.Equal("workspace://me@box", config.Uri);
 
-            var reparsed = Assert.IsType<WorkspaceTransportConfig>(TransportConfig.Parse(config.Uri!, cfg));
-            Assert.Equal(config, reparsed);
-        }
-        finally { File.Delete(cfg); }
+        var reparsed = Assert.IsType<WorkspaceTransportConfig>(TransportConfig.Parse(config.Uri!, cfg));
+        Assert.Equal(config, reparsed);
     }
 
     [Fact]
     public void BareAlias_WithNoPortInItsHostBlock_LeavesThePortToTheConfig()
     {
         var cfg = WriteSshConfig("Host box\n  HostName 10.0.0.5\n");
-        try
-        {
-            var config = Assert.IsType<SshTransportConfig>(TransportConfig.Parse("box", cfg));
-            Assert.True(config.PortIsDefaulted);
-            Assert.Equal($"{Environment.UserName}@10.0.0.5", SshDestinationBuilder.Build(config));
-        }
-        finally { File.Delete(cfg); }
+        var config = Assert.IsType<SshTransportConfig>(TransportConfig.Parse("box", cfg));
+        Assert.True(config.PortIsDefaulted);
+        Assert.Equal($"{Environment.UserName}@10.0.0.5", SshDestinationBuilder.Build(config));
     }
 
     [Fact]
@@ -630,7 +572,7 @@ public class TransportConfigTests
     [InlineData("workspace://[fe80::1]", "[fe80::1]")]
     public void ARecentRowNamesTheLogin_NeverTheUri(string uri, string expected)
     {
-        var missing = Path.Combine(Path.GetTempPath(), "beagle-no-ssh-config-" + Guid.NewGuid().ToString("N"));
+        var missing = _dir.File("no-ssh-config");
         var label = BeagleTerm.App.Handlers.ProfileMessageHandler.RecentLabel(uri, missing);
         Assert.Equal(expected, label);
         Assert.DoesNotContain("://", label);
@@ -639,12 +581,8 @@ public class TransportConfigTests
     [Fact]
     public void ARecentRowNamesAnSshConfigHostByItsAlias()
     {
-        var config = Path.Combine(Path.GetTempPath(), "beagle-ssh-config-" + Guid.NewGuid().ToString("N"));
+        var config = _dir.File("ssh-config");
         File.WriteAllText(config, "Host buildbox\n  HostName 10.0.0.9\n  User beagle\n");
-        try
-        {
-            Assert.Equal("buildbox", BeagleTerm.App.Handlers.ProfileMessageHandler.RecentLabel("workspace://buildbox", config));
-        }
-        finally { File.Delete(config); }
+        Assert.Equal("buildbox", BeagleTerm.App.Handlers.ProfileMessageHandler.RecentLabel("workspace://buildbox", config));
     }
 }

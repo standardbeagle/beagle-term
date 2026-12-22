@@ -19,6 +19,8 @@ const sources = import.meta.glob<string>('/src/**/*.{ts,svelte}', {
 
 const isTest = (file: string) => /\.test\.ts$/.test(file);
 const SHARED = '/src/lib/stores/desktop-shared.ts';
+/** Their `endTime` is a field of the host's own record of a background command or a PowerShell job, not an execution's. */
+const HOST_RECORDS = ['/src/lib/stores/background-commands.svelte.ts', '/src/lib/stores/background-jobs.svelte.ts'];
 
 /** Replaces comments (and, with `strings`, string and template contents) by spaces, keeping offsets and newlines. */
 function blank(source: string, strings: boolean): string {
@@ -155,7 +157,8 @@ describe('execution end writer', () => {
   });
 
   it('nothing in stores/ or utils/ writes endTime except desktop-shared', () => {
-    expect(scanned.flatMap((f) => endTimeWrites(f, sources[f]))).toEqual([]);
+    const executions = scanned.filter((f) => !HOST_RECORDS.includes(f));
+    expect(executions.flatMap((f) => endTimeWrites(f, sources[f]))).toEqual([]);
   });
 
   it('turnIndex.finished* is called only by desktop-shared and the completion handlers', () => {

@@ -107,12 +107,12 @@
   .fl-thumb-grid { width: 1.4em; height: 1.4em; border-radius: 2px; background-size: 6px 6px; }
   .fl-thumb-grid img, .fl-thumb-grid video { object-fit: cover; }
   .fl-thumb-play {
-    position: absolute; right: 4px; bottom: 4px; font-size: 10px; line-height: 1;
+    position: absolute; right: 4px; bottom: 4px; font-size: calc(10 * var(--px)); line-height: 1;
     padding: 2px 4px; border-radius: 3px; color: #fff; background: rgb(0 0 0 / 0.55);
   }
   .fl-thumb-grid .fl-thumb-play { display: none; }
   .fl-thumb-dims {
-    position: absolute; left: 4px; bottom: 4px; font-size: 10px; padding: 1px 4px; border-radius: 3px;
+    position: absolute; left: 4px; bottom: 4px; font-size: calc(10 * var(--px)); padding: 1px 4px; border-radius: 3px;
     color: #fff; background: rgb(0 0 0 / 0.55); font-family: var(--font-mono);
   }
 </style>
