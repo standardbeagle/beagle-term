@@ -92,12 +92,12 @@
     font-variant-numeric: tabular-nums;
   }
   .rec {
-    font-size: 10px;
+    font-size: calc(10 * var(--px));
     color: var(--accent);
   }
   .hint {
     color: var(--fg-muted);
-    font-size: 11px;
+    font-size: calc(11 * var(--px));
   }
   .row {
     display: flex;

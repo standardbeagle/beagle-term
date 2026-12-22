@@ -57,7 +57,7 @@ one kind of allocation in the snapshot, not a parallel system.
 Each call is bounded (connect 5s + 10s) and its output capped at 4 MB. The run listing the history is
 filled from (`tman ls --all --json`, tens of MB on a busy runner) is the exception: it is read a run at a time as it
 arrives (`TmanListingReader`), whatever its size, and ends only on 60 s of silence or 8 minutes in all. Exit 255 or a timeout reads
-**unreachable** (stale for three intervals first, keeping the last report); exit 127/9009 or a shell
+**unreachable** (the first such answer after a report reads **stale** and keeps that report); exit 127/9009 or a shell
 saying the command is not found reads **no-tman**.
 
 **"Is this entry me" is decided by address**, as dev-setup's `resolve_target`: the entry is local
@@ -67,9 +67,41 @@ decides — the hub's hostname is not its label. `FLEET_LOCAL_MACHINE=<name>` fo
 the background after start-up; until it lands, the daemon polls itself under its machine name.
 
 Polling: the local machine every 5s (60s on a daemon that does not aggregate), with `tman watch
---json` as the wake-up where tman has it; remote machines every 15s while someone is looking (a
-subscriber, or a snapshot read in the last two minutes) and every 5 minutes otherwise. Capabilities
-(`hold --json`, `hold --wait`, `watch`, slot budgets) are re-probed every 5 minutes.
+--json` as the wake-up where tman has it; other machines as often as someone looks, or their work needs
+(`FleetAllocations.RemoteWait`, [states](../states/fleet-poll-cadence.md)):
+
+| who looks | over a connection the window holds | over ssh |
+|---|---|---|
+| the Fleet panel or lens is open | 15 s | 15 s |
+| a visible window shows the fleet's lines | 15 s | 60 s |
+| nobody, and the machine has work (its last poll listed a run, running or waiting, or this daemon has a hold there) | 60 s | 60 s |
+| nobody, and it has none | 60 s | 2 min |
+| its last poll got no report (unreachable, timed out, no tman), and the fleet is open | — | 30 s, then 1 min |
+| the same, and the fleet is not open | — | 30 s, doubling to 5 min |
+
+A standing hold tman lists (a container's) is not work: it would keep the machine on the 60 s wait for as long as it stands.
+A machine that does not answer backs off because each failing read is an ssh start that often waits out its connect timeout.
+While the fleet is open the back-off stops at a minute, so a machine that comes back is seen to within one.
+An answered poll ends the back-off, and a wake (opening the fleet, a booking here) still asks at once.
+
+What a poll costs over ssh: the queue and the runs (2 ssh starts), plus one `tman help hold` when the capabilities are due
+(every 5 minutes), and 1 when the queue read gets no answer. Pinned by `FleetHostReadTests`.
+
+A look is a `fleet:allocation` read in the last two minutes, and `watching: false` in it says that the fleet is shown only
+in passing. A subscription is not a look: a window holds one for as long as it runs. A look that asks for more than the last
+one wakes the pollers.
+
+The daemon reads the polls with no window open: the over-use check, the holds, the wait and stalled notices. So work is never left on
+the long wait once it is known. A hold taken or ended here asks the machine at once, and a run that looks over its booking is read every 15 s, whoever
+looks. A run started elsewhere on an idle machine is seen after at most 2 minutes: a memory spike is an incident at that first sight, cores
+over the booking a minute later. 2 minutes is under every grace a check gives a silent machine (the shortest is 3).
+
+Each ssh read is a new ssh client and a new connection (OpenSSH on Windows cannot share one), so a machine the window is
+already connected to is read there instead: the daemon asks the window (`fleet.forwardRequested {plane: "host"}`) and the
+window asks that host's own daemon (`fleet.hostRead {what: queue | runs | hold-help | disk}`, read-only, fixed
+commands). The window connects to nothing for this. No connection, an older window or daemon, or no answer in 10 seconds means ssh, as
+before, and a window that did not answer is not asked again for two minutes ([states](../states/fleet-host-read.md)).
+Capabilities (`hold --json`, `hold --wait`, `watch`, slot budgets) are re-probed every 5 minutes, with one `tman help hold`.
 
 ## The snapshot
 
@@ -124,7 +156,7 @@ it did not start (`unattributed`; the two of any one queue summed, the fullest t
 the bookings alone and the series says `bookedOnly`. No extra call is made: it is the `tman queue --json`
 the poll already runs. The wire carries 30 one-minute buckets per series, `cpu` and `mem` as whole
 percents of capacity (above 100 over it), each the PEAK of its minute's polls, null where no poll answered
-— remote machines are polled every 5 minutes while nobody looks, so those minutes are gaps, shown as gaps.
+— machines reached over ssh are polled every 2 minutes while idle and nobody looks, so those minutes are gaps, shown as gaps.
 A host's value is Windows' own counters for the whole machine where a surface read them (`physical.peer.measured`, fresh;
 `FleetUsageSample.WholeOf`), else its largest measured surface (a measured Windows surface would see its WSL VM inside
 its own load) plus the bookings of the surfaces tman cannot measure. Such a host's series says `partial`, and the dock
@@ -239,6 +271,12 @@ is the fleet's faults only: `infraFailures` + `cancelledBySystem`. An hour recor
 fact. The hour also sums booked × wall and peak × wall memory for runs that report both, so a day can say
 how far memory bookings overstate use.
 
+**A booking is compared with a use only where there is one.** A Windows CI job is booked by a hold on the WSL queue
+(`on=peer`), whose tman sees the process that waits, not the job; a hold with no owner process shows nothing at all
+(`TmanRunRecord.Measured`). Their booked core-hours are counted, and also apart (`unmeasuredCoreHours`, `unmeasuredRuns`),
+and are left out of the cpu, the utilisation and both `bookedOver…` ratios: with them in, a Windows CI box's bookings read
+as 62 times its use. An hour saved before this was split is put right by the next listing that still has its runs.
+
 **Cancelled is not failed.** A run that ended while still queued, before anything started for it —
 fleet-run moving or withdrawing it with `tman kill`, its caller gone, "runner died while queued" — ran
 nothing. tman 0.23 reports it as `endReason: cancelled`; an older tman said `killed`, which with no
@@ -276,7 +314,8 @@ days [...], total}]` and the same for the whole `fleet`, each day `{date, runs, 
 wallHours, bookedCoreHours, waited, waitP50Seconds, waitP90Seconds, waitMaxSeconds, capacityCores,
 usedCores, utilisation, passed, verdicts, infraFailures, infraCauses, cancelledByOwner, cancelledBySystem,
 relocated, unknown, fleetFaults, infraFailureRate, unclassifiedRuns, unclassifiedFailures,
-bookedOverUsedCores, bookedOverPeakMem}` (fleet health is `fleetFaults` and `infraFailureRate` — over the
+bookedOverUsedCores, bookedOverPeakMem,
+unmeasuredCoreHours, unmeasuredRuns}` (fleet health is `fleetFaults` and `infraFailureRate` — over the
 classified runs, cancelled ones included; `verdicts` are the work's result; `failures` = `fleetFaults` +
 `unclassifiedFailures`, for older readers; the two `bookedOver…` ratios are booked over used, 1 = exact) (`usedCores` = cpu-hours over the hours of the day so far; `utilisation` = that
 over the host's cores, the largest any of its machines reported); `trend {verdict, windowDays,
@@ -625,8 +664,9 @@ tman 0.24 measures the room a machine really has. The snapshot carries what it s
 - `actions` gains `start-now` and `prio` on a waiter whose tman reports a priority, while its machine answers.
 
 **When a machine does not answer, or answers badly.** A poll that fails, times out or brings something that is not a
-queue report (cut off mid-answer, no `queues`) keeps the machine's last report as `stale` for three poll intervals,
-then it is `unreachable` with no queue. A stale machine's waiters are drawn dimmed under a line saying since when it
+queue report (cut off mid-answer, no `queues`) keeps the machine's last report as `stale` once; a second one in a row,
+30 s or more after the report, makes it `unreachable` with no queue: within 90 s while the fleet is open, 3 minutes
+otherwise. The back-off's own waits never lengthen that. A stale machine's waiters are drawn dimmed under a line saying since when it
 has not answered, and offer no start-now or priority; asked anyway, the daemon answers `unreachable`. A project's
 priority goes to the machines that answer. A field of the wrong type reads as absent, and an older tman's waiters
 simply have no badge and no controls. The view draws 20 waiters a project (false bottlenecks first) and the rest on

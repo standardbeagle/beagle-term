@@ -14,10 +14,11 @@ import { isViewProcess } from '$lib/types/desktop';
 import type { AgentChatSlot } from './desktop-overlay.svelte';
 import { processInBackground, terminalPlace, type PlaceView } from './process-identity';
 import { processConnectionKey } from './connection.svelte';
+import { processActivity } from './process-activity.svelte';
 import { sessionManagerStore } from './session-manager.svelte';
 import { hostLabelOf, hostTitleOf } from '$lib/utils/host-name';
 import { machineLabel, paneTileState, type MachineLabel, type TileState } from '$lib/utils/tile-header';
-import { formatTileTitle, programFirst, programOf, tileTitleLabel, type TileTitle } from '$lib/utils/tile-title';
+import { agentTitleFacts, formatTileTitle, programFirst, programOf, tileTitleLabel, type TileTitle } from '$lib/utils/tile-title';
 import { settingsStore } from './settings.svelte';
 import type { ActivityState } from '$lib/utils/activity-state';
 
@@ -67,8 +68,12 @@ export function paneHeaderFacts(f: {
   const known = place.source ? place : null;
   const configured = f.template ?? (shell ? settingsStore.tileTitleShell : settingsStore.tileTitleTerminal);
   const template = f.besidePanels && !shell ? programFirst(configured) : configured;
+  // A chat's label is what it was asked; a terminal's is the daemon's. A console pane never borrows what runs in it.
+  const daemonId = p.daemonProcessId ?? p.id;
+  const said = p.type === 'agent' ? { title: name }
+    : shell ? {} : agentTitleFacts(processActivity.get(daemonId)?.agent, processActivity.nameOf(daemonId));
   const title = formatTileTitle(template, {
-    name, project: place.project, branch: place.branch, host: machine, place: known, process: programOf(p.command), state
+    name, ...said, project: place.project, branch: place.branch, host: machine, place: known, process: programOf(p.command), state
   });
   const label = tileTitleLabel(title, { name, state: state.label, cwd: shell ? null : known?.cwd });
   return { name, state, place: title.placeKey ? known : null, machine, title, label };

@@ -1,21 +1,20 @@
 <script lang="ts">
-  import { neverSent } from '$lib/stores/late-delivery';
-  import { hostLabelOf, hostTitleOf } from '$lib/utils/host-name';
   /**
    * The dock: everything running out of the way, as COLUMNS beside the desktop's tiles. Each column
    * has a type (dock-columns.ts) — a preview column shows each docked terminal's live screen, a
    * compact column a phone-sized icon with badges — so terminals sort by how closely they are
    * watched. The columns are the desktop's, held by its daemon (`desktop.setDockColumns`), and a
-   * terminal's column is its placement's; widths and collapse are this window's. After the
-   * columns, the Background column: the desktop's tasks, unplaced terminals,
-   * background commands and PowerShell jobs.
+   * terminal's column is its placement's; widths and collapse are this window's.
+   * What runs in the background without a tile (terminals no desktop shows, commands, PowerShell
+   * jobs) is drawn after the docked terminals in the same columns, each with a drawing of what kind
+   * of work it is: a mini or an icon as the session server says, or as the user chose for that
+   * command (work-columns.ts, dock-work.svelte.ts). The desktop's tasks have a column of their own.
    * An agent chat is a process, so a docked one is a card like any other. It replaced a second
    * right-hand panel ("Background Tasks") that listed the same kind of thing under another name —
    * see dock.svelte.ts.
    *
-   * The background sections stay MOUNTED while the rail is hidden or collapsed: the job and
-   * background-command lists hold their own subscriptions, and unmounting them would lose a job
-   * that started while the rail was put away. Hidden is CSS, never `{#if}`.
+   * The stores behind background work listen for as long as the dock is mounted, drawn or not: a
+   * job that starts while the dock is put away is there when it comes out.
    *
    * Mirrors {@link DesktopSidebar} on purpose — same card shape, same collapse behaviour, same
    * drag-to-resize with double-click to reset — because the two rails answer the same question
@@ -51,22 +50,31 @@
   } from '$lib/utils/dock-columns';
   import SortableList from './SortableList.svelte';
   import TaskPanel from './TaskPanel.svelte';
-  import BackgroundProcessList from './BackgroundProcessList.svelte';
-  import BackgroundJobList from './BackgroundJobList.svelte';
+  import DockWorkItem from './DockWorkItem.svelte';
+  import WorkOutputPanel from './WorkOutputPanel.svelte';
   import { taskStore } from '$lib/stores/tasks.svelte';
   import { clearActionFor } from '$lib/stores/process-clear';
   import { endProcess } from '$lib/stores/process-close';
   import { getOverlayManager } from '$lib/stores/overlay-manager.svelte';
-  import StateRing from './StateRing.svelte';
-  import { canReachUnplaced, placeTerminal } from '$lib/stores/show-terminal';
-  import { unplacedStore, unplacedLabel, type UnplacedHost, type UnplacedProcess } from '$lib/stores/unplaced.svelte';
+  import { unplacedStore } from '$lib/stores/unplaced.svelte';
+  import { backgroundCommands } from '$lib/stores/background-commands.svelte';
+  import { backgroundJobs } from '$lib/stores/background-jobs.svelte';
+  import { gatherWork, type WorkEntry } from '$lib/stores/work-items.svelte';
+  import { workKinds } from '$lib/stores/work-kinds.svelte';
+  import { workFindings } from '$lib/stores/work-findings.svelte';
+  import { dockWork } from '$lib/stores/dock-work.svelte';
+  import { canReach, canShow, removeWork, showTerminal, stopWork } from '$lib/stores/work-actions';
+  import { itemLines, itemState, orderItems, type WorkView } from '$lib/utils/work-items';
+  import { isWorkColumn, placeWork } from '$lib/utils/work-columns';
+  import { userPresent } from '$lib/stores/user-present.svelte';
+  import { sessionManagerStore } from '$lib/stores/session-manager.svelte';
   import { projectSummaryStore } from '$lib/stores/project-summary.svelte';
-  import { send } from '$lib/stores/messages';
-  import { processActivityState } from '$lib/utils/process-activity-state';
-  import { processRingState } from '$lib/stores/process-identity';
+  import { processLineOf, processRingState } from '$lib/stores/process-identity';
+  import { tellApart } from '$lib/utils/process-line';
+  import { needsFirst, storedOrder } from '$lib/utils/list-order';
   import { askingPostsOf } from '$lib/utils/post-placement';
   import { posts } from '$lib/stores/posts.svelte';
-  import { processActivity, type DaemonActivity } from '$lib/stores/process-activity.svelte';
+  import { processActivity } from '$lib/stores/process-activity.svelte';
   import { openTerminalAsChat } from '$lib/stores/claude-handover';
   import { notificationStore } from '$lib/stores/notifications.svelte';
   import { keybindingsStore } from '$lib/stores/keybindings.svelte';
@@ -121,16 +129,6 @@
   let resizing = $state(false);
   let stopDrag: (() => void) | null = null;
 
-  let processListRef: ReturnType<typeof BackgroundProcessList> | undefined;
-  let jobListRef: ReturnType<typeof BackgroundJobList> | undefined;
-
-  /** Which background card is expanded; the lists share it so one opens at a time. */
-  let expandedSection = $state<string | null>(null);
-  let processRunning = $state(0);
-  let processTotal = $state(0);
-  let jobRunning = $state(0);
-  let jobTotal = $state(0);
-
   /** A docked card's × (process-clear.ts): a docked pane is never on screen, so its tombstones'
    * own Dismiss was unreachable and a "session lost" card could not be got rid of at all. */
   function clearFor(processId: string): { onClear?: () => void; clearLabel?: string } {
@@ -156,28 +154,25 @@
     endProcess(desktop.id, proc.id);
   }
 
-  // Terminals running on a connected host that no desktop shows (unplaced.svelte.ts). Listed under
-  // the ACTIVE desktop's dock, because they belong to none: "never fully leaves the UI".
+  // Work in the background, whichever session it runs in: it belongs to no desktop, so the active one's dock draws it.
   $effect(() => unplacedStore.start());
-  const unplacedHosts = $derived(unplacedStore.hosts);
-  const unplacedCount = $derived(unplacedStore.count);
+  $effect(() => backgroundCommands.start());
+  $effect(() => backgroundJobs.start());
+  const work = $derived(gatherWork(desktop, desktopStore.desktops));
+  $effect(() => {
+    const asks = work.asks;
+    untrack(() => workKinds.ask(asks));
+  });
+  $effect(() => workFindings.note(work.failedChecks));
+  $effect(() => dockWork.note(work.entries));
+  /** What the dock has to draw, in its order; what the user put away stays counted. */
+  const workNow = $derived.by(() => {
+    const now = new Map(dockWork.drawn(work.entries).map((e) => [e.item.id, e]));
+    return orderItems([...now.values()].map((e) => e.item)).map((i) => now.get(i.id)!);
+  });
 
   // Each host's project.summary: the compact icons' CPU and memory badges read it (DockIcon).
   $effect(() => projectSummaryStore.start());
-
-  function unplacedRing(p: UnplacedProcess) {
-    const daemon = (['needs-input', 'working', 'idle'].includes(p.state) ? p.state : 'unknown') as DaemonActivity;
-    return processActivityState({ isAgent: false, exited: false, daemon, suspended: false, executing: false });
-  }
-
-  function endUnplaced(p: UnplacedProcess, host: UnplacedHost) {
-    if (!canReachUnplaced(p, host)) return;
-    const where = host.label ?? (host.uri ? host.key : 'this computer');
-    if (!confirm(`End "${unplacedLabel(p)}" on ${where}? This stops what it is running.`)) return;
-    // Not sent (the page's link is down): it still runs, so it stays listed.
-    if (neverSent(send('process:kill', { processId: p.processId, sessionManagerId: p.sessionManagerId }))) return;
-    unplacedStore.forget(p.processId);
-  }
 
   const taskCount = $derived(taskStore.tasksFor(desktop.id).length);
   const columns = $derived(dockStore.columnsFor(desktop.id));
@@ -198,33 +193,135 @@
   const drop = $derived(processDrag.current?.desktopId === desktop.id ? processDrag.current : null);
 
   /** Each drawn column's docked processes, in the user's order (dock-columns.ts drawnColumns: the view, less what is closed). */
-  const drawnList = $derived(dockStore.drawnFor(desktop.id));
+  const placed = $derived(placeWork(dockStore.drawnFor(desktop.id), columns, dockStore.view,
+    (id) => dockStore.isColumnHidden(desktop.id, id), new Set(dockStore.workHidden ? [] : workNow.map((e) => dockStore.itemView(e.item)))));
+  const drawnList = $derived(placed.drawn);
   /** Every column is closed: while a process is in hand, one still comes out to take it. */
   const noneDrawn = $derived(drawnList.length === 0);
   const byColumn = $derived((noneDrawn && drop ? drawnColumns(columns, dockStore.view, []).slice(0, 1) : drawnList)
-    .map((d) => ({ column: d.column, processes: live(dockStore.dockedInDrawn(desktop.id, d)) })));
+    .map((d) => {
+      const stored = live(dockStore.dockedInDrawn(desktop.id, d));
+      // What needs the user is drawn first; the rest keep the user's own order, and a drag writes that order back.
+      const work = workNow.filter((e) => workColumn(e) === d.column.id);
+      return {
+        column: d.column, stored: stored.map((p) => p.id), processes: needsFirst(stored, needsUser), work,
+        // Background work that waits for the user comes right after the terminals that do: `needing` of them.
+        needing: stored.filter(needsUser).length, waiting: work.filter(waitsForUser), rest: work.filter((e) => !waitsForUser(e))
+      };
+    }));
+
+  /** It asks for the user, or it ended badly and they have not seen it. */
+  function waitsForUser(e: WorkEntry): boolean {
+    return e.item.needsUser || e.item.failed;
+  }
+
+  /** The drawn column a piece of background work is in; null while it is put away. */
+  function workColumn(e: WorkEntry): string | null {
+    return dockStore.workHidden ? null : placed.at[dockStore.itemView(e.item)];
+  }
+  const workUndrawn = $derived(workNow.filter((e) => workColumn(e) === null));
+
+  function chatOf(p: DesktopProcess) {
+    return p.type === 'agent' ? overlayManager?.overlayStates.get(desktop.id)?.chatForProcess(p.id) : undefined;
+  }
+
+  function needsUser(p: DesktopProcess): boolean {
+    return askingPostsOf(posts.all, [p.daemonProcessId]).length > 0 || processRingState(p, { chat: chatOf(p), executing: false }) === 'needs-input';
+  }
 
   /** Docked, and in no drawn column: counted in the status bar, which brings them back, and says when one needs the user. */
   const undrawn = $derived.by(() => {
     const shown = new Set(drawnList.flatMap((d) => dockStore.dockedInDrawn(desktop.id, d)));
     return live(dockStore.dockedFor(desktop.id)).filter((p) => !shown.has(p.id));
   });
-  const undrawnNeeding = $derived(undrawn.filter((p) => askingPostsOf(posts.all, [p.daemonProcessId]).length > 0
-    || processRingState(p, {
-      chat: p.type === 'agent' ? overlayManager?.overlayStates.get(desktop.id)?.chatForProcess(p.id) : undefined,
-      executing: false
-    }) === 'needs-input').length);
+  const undrawnNeeding = $derived(undrawn.filter(needsUser).length);
 
-  /** Every docked process, column by column: the keyboard walks them in this order. */
+  /** The commands a peeled-out panel names as its pane (pane-tabs): their cards go by the program's name. */
+  const besidePanels = $derived(new Set(desktopStore.desktops.flatMap((d) => d.processes)
+    .flatMap((p) => (p.type === 'panel' && p.panelHostProcessId ? [p.panelHostProcessId] : []))));
+
+  /** What tells cards that read the same apart, over the whole dock: two columns show one desktop. */
+  const twins = $derived(tellApart(byColumn.flatMap((c) => c.processes).map((p) => ({ key: p.id, line: processLineOf(p, chatOf(p), { besidePanels: besidePanels.has(p.id) }) }))));
+
   const dockedProcesses = $derived(byColumn.flatMap((c) => c.processes));
+
+  // --- Background work: open, stop, how it is drawn -----------------------------------------------
+
+  /** The work whose output is open beside the dock. */
+  let openWorkId = $state<string | null>(null);
+  const openWork = $derived.by(() => {
+    const e = work.entries.find((x) => x.item.id === openWorkId);
+    return e && e.source !== 'terminal' ? e : null;
+  });
+
+  function open(e: WorkEntry) {
+    if (e.source === 'terminal') showTerminal(desktop.id, e);
+    else openWorkId = openWorkId === e.item.id ? null : e.item.id;
+  }
+
+  /** Closing the output is having seen how it ended. */
+  function closeWork() {
+    const e = openWork;
+    openWorkId = null;
+    if (e?.item.failed) dockWork.markSeen(e.item);
+    if (e) void tick().then(() => cardEl(e.item.id)?.focus());
+  }
+
+  function workMenu(e: WorkEntry): ContextMenuItem[] {
+    const { commandKey, running } = e.item;
+    const unreachable = e.source === 'terminal' && !canReach(e);
+    const why = unreachable ? { disabled: true, title: 'Open a terminal on its host first' } : {};
+    const now = dockStore.itemView(e.item);
+    const other: WorkView = now === 'mini' ? 'icon' : 'mini';
+    return [
+      ...(e.source !== 'terminal' ? [{ label: 'Open its output', testId: 'dock-work-open', action: () => { openWorkId = e.item.id; } }]
+        : e.process.usePty ? [{ label: 'Show on this desktop', testId: 'dock-work-show', action: () => showTerminal(desktop.id, e), ...why }] : []),
+      ...(commandKey ? [{ label: `Always show ${commandKey} as ${other === 'mini' ? 'a mini' : 'an icon'}`, testId: 'dock-work-view',
+        action: () => dockStore.setItemView(commandKey, other) }] : []),
+      running ? { label: e.source === 'terminal' ? 'End…' : 'Stop', testId: 'dock-work-stop', action: () => stopWork(e), ...why }
+        : { label: 'Remove', testId: 'dock-work-remove', action: () => removeWork(e) }
+    ];
+  }
+
+  const finishedWork = $derived(dockWork.finished(work.entries));
+  /** Finished work the dock's menu lists; the rest is cleared with it. */
+  const FINISHED_LISTED = 8;
+
+  function backgroundMenu(): ContextMenuItem[] {
+    const running = work.entries.filter((e) => e.source !== 'terminal' && e.item.running);
+    const items: ContextMenuItem[] = [
+      ...(workNow.length > 0 || dockStore.workHidden ? [{
+        label: dockStore.workHidden ? 'Show background work' : 'Hide background work', testId: 'dock-menu-work',
+        action: () => dockStore.setWorkHidden(!dockStore.workHidden)
+      }] : []),
+      ...(taskCount > 0 ? [{ label: tasksDrawn ? 'Hide the Tasks column' : 'Show the Tasks column', testId: 'dock-menu-tasks',
+        action: () => dockStore.setTasksColumn(tasksDrawn ? 'hidden' : 'shown') }] : []),
+      ...(running.length > 1 ? [{ label: `Stop all ${running.length} background commands and jobs`, testId: 'dock-menu-stop-all',
+        action: () => running.forEach(stopWork) }] : []),
+      ...finishedWork.slice(0, FINISHED_LISTED).map((e) => {
+        const line = itemLines(e.item, 'mini');
+        return { label: `${line.about ? `${line.lead}: ${line.about}` : line.lead} (${itemState(e.item, 0)})`, title: e.item.commandLine,
+          testId: 'dock-menu-finished', action: () => { openWorkId = e.item.id; } };
+      }),
+      ...(finishedWork.length > 0 ? [{ label: `Clear finished (${finishedWork.length})`, testId: 'dock-menu-clear-finished',
+        action: () => finishedWork.forEach(removeWork) }] : [])
+    ];
+    return items.map((item, i) => (i === 0 ? { ...item, separatorBefore: true } : item));
+  }
 
   // --- Columns: menus, resize, collapse, moves (dockStore; the daemon keeps the columns) ---------
 
   function columnName(c: DockColumn, i: number): string {
-    if (isViewColumn(c.id)) return c.type === 'compact' ? 'Icons' : 'Minis';
+    if (isViewColumn(c.id)) return isWorkColumn(c.id) ? 'Background' : c.type === 'compact' ? 'Icons' : 'Minis';
     // Its place among the desktop's columns, the same while another is closed.
     const at = columns.findIndex((x) => x.id === c.id);
     return columns.length > 1 ? `${DOCK_COLUMN_LABEL[c.type]} ${(at < 0 ? i : at) + 1}` : DOCK_COLUMN_LABEL[c.type];
+  }
+
+  /** `3 docked, 2 in the background`. */
+  function countWords(c: { processes: readonly unknown[]; work: readonly unknown[] }): string {
+    return c.work.length === 0 ? `${c.processes.length} docked`
+      : c.processes.length === 0 ? `${c.work.length} in the background` : `${c.processes.length} docked, ${c.work.length} in the background`;
   }
 
   /** A tile's menu: move it to another column (the keyboard and touch way), bring it back, end it. */
@@ -308,8 +405,7 @@
         action: () => dockStore.setView(v)
       })),
       ...(hiddenCount > 0 ? [{ label: `Show the ${hiddenCount} hidden`, testId: 'dock-show-hidden', action: () => dockStore.showHidden(desktop.id) }] : []),
-      { label: backgroundDrawn ? 'Hide the Background column' : 'Show the Background column', testId: 'dock-menu-background',
-        action: () => dockStore.setBackgroundColumn(backgroundDrawn ? 'hidden' : 'shown') }
+      ...backgroundMenu()
     ];
   }
 
@@ -364,7 +460,7 @@
   let dragOverColumn = $state<string | null>(null);
 
   function columnBodyAt(x: number, y: number): HTMLElement | null {
-    const bodies = asideEl?.querySelectorAll<HTMLElement>('.dock-column[data-column-id]') ?? [];
+    const bodies = asideEl?.querySelectorAll<HTMLElement>('.dock-column[data-column-id]:not([data-work-column])') ?? [];
     for (const el of bodies) if (within(el.getBoundingClientRect(), x, y)) return el;
     return null;
   }
@@ -404,7 +500,11 @@
   let asideEl = $state<HTMLElement | null>(null);
   /** The card the keyboard is on. Per view: a desktop switch starts again from the entry card. */
   let selectedId = $state<string | null>(null);
-  const cardIds = $derived(dockedProcesses.map((p) => p.id));
+  /** Every card, column by column: the keyboard walks them in this order. */
+  const cardIds = $derived(byColumn.flatMap((c) => {
+    const [docked, waiting, rest] = [c.processes, c.waiting.map((e) => e.item), c.rest.map((e) => e.item)];
+    return [...docked.slice(0, c.needing), ...waiting, ...docked.slice(c.needing), ...rest].map((x) => x.id);
+  }));
   /** The one card Tab lands on (roving tabindex). */
   const tabStop = $derived(
     selectedId && cardIds.includes(selectedId) ? selectedId : entrySelection(cardIds, dockStore.lastDockedFor(desktop.id))
@@ -445,22 +545,35 @@
     }
   }
 
+  /** Delete on background work: stop it, or take a finished one off the list. The keyboard stays in the dock. */
+  async function removeWorkFromKeyboard(entry: WorkEntry) {
+    const after = selectionAfterRemoval(cardIds, entry.item.id);
+    if (entry.item.running) stopWork(entry);
+    else removeWork(entry);
+    await tick();
+    if (cardIds.includes(entry.item.id)) focusCard(entry.item.id);
+    else if (after) focusCard(after);
+    else onLeave?.();
+  }
+
   function onDockKey(e: KeyboardEvent) {
     // The card's own Enter/Space (undock) and its Esc-closes-details come first.
     if (e.defaultPrevented) return;
     const target = e.target as HTMLElement | null;
     if (!target?.classList?.contains('dock-card')) return; // a button inside a card keeps its keys
     const action = keybindingsStore.matchDockAction(e);
-    const proc = dockedProcesses.find((p) => p.id === target.dataset.processId);
-    if (!action || !proc) return;
+    const id = target.dataset.processId ?? '';
+    const proc = dockedProcesses.find((p) => p.id === id);
+    const entry = proc ? undefined : workNow.find((w) => w.item.id === id);
+    if (!action || !(proc || entry)) return;
     e.preventDefault();
     e.stopPropagation();
     switch (action) {
-      case 'dock:undock': undockToFront(proc); break;
-      case 'dock:shutdown': void removeFromKeyboard(proc); break;
+      case 'dock:undock': if (proc) undockToFront(proc); else open(entry!); break;
+      case 'dock:shutdown': void (proc ? removeFromKeyboard(proc) : removeWorkFromKeyboard(entry!)); break;
       case 'dock:leave': onLeave?.(); break;
       default: {
-        const next = moveSelection(cardIds, proc.id, action);
+        const next = moveSelection(cardIds, id, action);
         if (next) focusCard(next);
       }
     }
@@ -479,40 +592,27 @@
     dockStore.reconcile(desktop.id, live);
   });
 
-  /** Background work that is not a docked process: commands and jobs. A docked agent chat is a
-   *  docked process, so it is a card above, not a background item. */
-  const backgroundCount = $derived(processTotal + jobTotal);
   /** What is docked, drawn or not: closing every column must not read as an empty dock, which puts itself away. */
   const dockedHere = $derived(dockedProcesses.length + undrawn.length);
   /** Notifications are not counted: they have the bell, and they are not running work. */
-  const contentCount = $derived(dockedHere + taskCount + backgroundCount + unplacedCount);
-  /** What the Background column holds: its strip's badge. */
-  const backgroundItems = $derived(taskCount + backgroundCount + unplacedCount);
-  /** How the user wants the Background column; whether it takes any room is `backgroundDrawn`. */
-  const backgroundMode = $derived(dockStore.backgroundColumn);
-  const backgroundDrawn = $derived(dockStore.backgroundDrawn);
-  /** Everything hidden here: docked terminals in closed columns, and what a hidden Background column holds. */
-  const hiddenCount = $derived(undrawn.length + dockStore.backgroundHiddenItems);
-  const unplacedNeeding = $derived(unplacedHosts.flatMap((h) => h.processes).filter((p) => p.state === 'needs-input').length);
-  $effect(() => dockStore.setHiddenDocked(hiddenCount, undrawnNeeding + (dockStore.backgroundHiddenItems > 0 ? unplacedNeeding : 0)));
+  const contentCount = $derived(dockedHere + taskCount + workNow.length);
+  /** How the user wants the Tasks column; with no tasks it takes no room. */
+  const tasksMode = $derived(dockStore.tasksColumn);
+  const tasksDrawn = $derived(taskCount > 0 && tasksMode !== 'hidden');
+  /** Everything hidden here: docked terminals and background work in closed columns, and tasks put away. */
+  const hiddenCount = $derived(undrawn.length + workUndrawn.length + (tasksMode === 'hidden' ? taskCount : 0));
+  $effect(() => dockStore.setHiddenDocked(hiddenCount, undrawnNeeding + workUndrawn.filter((e) => e.item.needsUser).length));
+  $effect(() => dockWork.look({
+    drawn: new Set(away || narrow ? [] : byColumn.filter((c) => !columnCollapsed(c.column)).flatMap((c) => c.work.map((e) => e.item.id))),
+    open: openWork?.item.id ?? null,
+    watched: userPresent.present
+  }));
 
   // The status bar reads the count for its indicator; the store shows the rail only for what the
   // user put there (docked processes, tasks) — never for work that comes and goes with process state.
   $effect(() => {
-    dockStore.setContentCount(contentCount, desktop.id, dockedHere + taskCount, backgroundItems);
+    dockStore.setContentCount(contentCount, desktop.id, dockedHere + taskCount, workNow.length);
   });
-
-  function stopAll() {
-    processListRef?.killAll();
-    jobListRef?.stopAll();
-  }
-
-  /** Clears finished background commands and jobs. Docked processes — agent chats included —
-   *  are left alone: ending one stays its own deliberate act. */
-  function clearAll() {
-    processListRef?.clearAll();
-    jobListRef?.clearAll();
-  }
 
   // --- Dropping a full-size process here (process-drag.svelte.ts) ---------------------------
   // A pane's title, a panel's grip or a rail row carries a process over the dock; a release here
@@ -522,8 +622,8 @@
   const dropOnly = $derived(!!drop && (!dockStore.visible || noneDrawn));
   /** Drawn as the strip: collapsed by choice, put away with docked processes, or out only for a drop. */
   const narrow = $derived(dockStore.collapsed || dropOnly);
-  /** Nothing of the dock is drawn: put away, or every column closed with no background work to show. */
-  const away = $derived((!dockStore.visible || (noneDrawn && (dockStore.collapsed || !backgroundDrawn))) && !drop);
+  /** Nothing of the dock is drawn: put away, or every column closed with no tasks to show. */
+  const away = $derived((!dockStore.visible || (noneDrawn && (dockStore.collapsed || !tasksDrawn))) && !drop);
   /**
    * One column on screen: its head and the dock's bar would say the same thing twice, one above the other. The bar then
    * speaks for both — the column's name and count, one menu with both sets of lines — and the head is not drawn.
@@ -575,9 +675,6 @@
   // A drag still in flight when this unmounts would strand two window listeners.
   $effect(() => () => stopDrag?.());
 
-  /** The commands a peeled-out panel names as its pane (pane-tabs): their cards go by the program's name. */
-  const besidePanels = $derived(new Set(desktopStore.desktops.flatMap((d) => d.processes)
-    .flatMap((p) => (p.type === 'panel' && p.panelHostProcessId ? [p.panelHostProcessId] : []))));
 </script>
 
 <aside
@@ -600,10 +697,10 @@
       {#if !narrow}
         {#if sole?.column.type === 'compact'}
           <!-- An icon wide: the count alone; what it is, is in the tooltip and the menu. -->
-          <span class="dock-count bar-fill" title="{columnName(sole.column, 0)}: {sole.processes.length} docked">{sole.processes.length}</span>
+          <span class="dock-count bar-fill" title="{columnName(sole.column, 0)}: {countWords(sole)}">{sole.processes.length + sole.work.length}</span>
         {:else if sole}
           <span class="dock-title">{columnName(sole.column, 0)}</span>
-          <span class="dock-count" title="{sole.processes.length} docked here">{sole.processes.length}</span>
+          <span class="dock-count" title={countWords(sole)}>{sole.processes.length + sole.work.length}</span>
         {:else}
           <span class="dock-title">Dock</span>
         {/if}
@@ -629,11 +726,11 @@
        are the dock's key context (onDockKey). -->
   <!-- svelte-ignore a11y_no_static_element_interactions -->
   <div class="dock-columns" data-testid="dock-columns" onkeydown={onDockKey} onfocusin={onDockFocusIn}>
-    {#if dockedProcesses.length > 0}
+    {#if cardIds.length > 0}
       <span class="sr-only" id="dock-keys-{desktop.id}">Arrow keys move between docked processes, Enter brings one back,
         Delete shuts it down, Escape goes back. The menu key opens a card's menu, which moves it to another column.</span>
     {/if}
-    {#each byColumn as { column, processes }, ci (column.id)}
+    {#each byColumn as { column, processes, stored, work, needing, waiting, rest }, ci (column.id)}
       {@const collapsedCol = columnCollapsed(column)}
       {@const ids = processes.map((p) => p.id)}
       <section
@@ -641,9 +738,10 @@
         data-testid="dock-column"
         data-column-id={column.id}
         data-column-type={column.type}
+        data-work-column={isWorkColumn(column.id) ? '' : undefined}
         class:collapsed={collapsedCol}
         class:drag-over={dragOverColumn === column.id || (drop?.overDock && drop.column?.column === column.id)}
-        aria-label="{columnName(column, ci)} column, {processes.length} docked"
+        aria-label="{columnName(column, ci)} column, {countWords({ processes, work })}"
         style:width="{collapsedCol ? DOCK_COLUMN_COLLAPSED_WIDTH : dockStore.columnWidth(column)}px"
       >
         {#if !collapsedCol}
@@ -661,7 +759,7 @@
           {#if !collapsedCol}
             <!-- A compact column is an icon wide: its name is in the tooltip and the menu, not the head. -->
             <span class="dock-title" title="{columnName(column, ci)} column">{column.type === 'compact' ? '' : columnName(column, ci)}</span>
-            <span class="dock-count" title="{processes.length} docked here">{processes.length}</span>
+            <span class="dock-count" title={countWords({ processes, work })}>{processes.length + work.length}</span>
             <button type="button" class="dock-icon-btn" data-testid="dock-column-menu"
               aria-label="{columnName(column, ci)} column menu" aria-haspopup="menu"
               title="Column type, add or remove a column"
@@ -682,23 +780,32 @@
         </div>
         {/if}
         <div class="dock-column-body">
+          {#snippet waitingWork()}
+            {@render workList(waiting, 'Waiting for you in the background', column, collapsedCol)}
+          {/snippet}
           <SortableList
             items={processes}
             key={(p) => p.id}
-            onReorder={(order) => dockStore.reorder(desktop.id, [...order, ...dockStore.dockedFor(desktop.id).filter((id) => !order.includes(id))])}
+            onReorder={(moved) => {
+              const order = storedOrder(stored, ids, moved);
+              dockStore.reorder(desktop.id, [...order, ...dockStore.dockedFor(desktop.id).filter((id) => !order.includes(id))]);
+            }}
             showHandle={!collapsedCol && column.type === 'preview'}
             handleTestId="dock-drag-handle"
             label="{columnName(column, ci)} column"
-            gap={column.type === 'compact' ? '2px' : '6px'}
+            gap="6px"
             outside={outsideColumn(column.id)}
             onDropOutside={dropTileOutside}
             onDragMove={(at) => { dragOverColumn = at ? (columnBodyAt(at.x, at.y)?.dataset.columnId ?? null) : null; }}
             insertAt={insertAtIn(column.id, ids)}
+            fixed={waiting.length > 0 ? waitingWork : undefined}
+            fixedAt={needing}
           >
             {#snippet item(proc, meta)}
               {#if column.type === 'compact' && !collapsedCol}
                 <DockIcon
                   process={proc}
+                  twin={twins.get(proc.id)}
                   besidePanels={besidePanels.has(proc.id)}
                   desktopName={desktop.name}
                   dragging={meta.dragging}
@@ -709,11 +816,12 @@
                   describedBy="dock-keys-{desktop.id}"
                   onUndock={() => undockToFront(proc)}
                   menuItems={() => tileMenu(proc)}
-                  chat={proc.type === 'agent' ? overlayManager?.overlayStates.get(desktop.id)?.chatForProcess(proc.id) : undefined}
+                  chat={chatOf(proc)}
                 />
               {:else}
                 <DockCard
                   process={proc}
+                  twin={twins.get(proc.id)}
                   besidePanels={besidePanels.has(proc.id)}
                   desktopName={desktop.name}
                   dragging={meta.dragging}
@@ -728,12 +836,13 @@
                   onShutdown={() => shutDown(proc)}
                   screen="scaled"
                   menuItems={() => tileMenu(proc)}
-                  chat={proc.type === 'agent' ? overlayManager?.overlayStates.get(desktop.id)?.chatForProcess(proc.id) : undefined}
+                  chat={chatOf(proc)}
                 />
               {/if}
             {/snippet}
           </SortableList>
-          {#if processes.length === 0 && !collapsedCol}
+          {@render workList(rest, 'In the background', column, collapsedCol)}
+          {#if processes.length === 0 && (work.length === 0 || drop) && !isWorkColumn(column.id) && !collapsedCol}
             <div class="drop-hint" data-testid="dock-drop-hint" class:active={!!drop}>
               {drop ? 'Release to dock it here' : 'Drag a terminal here, or use a card\'s ⋯ menu'}
             </div>
@@ -742,104 +851,74 @@
       </section>
     {/each}
 
-    <!-- The Background column: work out of the way that is not a docked terminal. Mounted always
-         (the lists subscribe in onMount). Empty, it takes no room. Holding something, it is as the user left it: in full,
-         a strip with a count, or hidden and counted in the status bar. It comes and goes only once that has settled
-         (BACKGROUND_SETTLE_MS): a terminal going back into the CLI flow is an Unplaced row for a moment, and following
-         that dropped the column in and out and reflowed the desktop. -->
-    <section
-      class="dock-column dock-background"
-      data-testid="dock-background"
-      data-mode={backgroundMode}
-      data-drawn={backgroundDrawn && !narrow ? '' : undefined}
-      class:hidden-section={narrow || !backgroundDrawn}
-      class:collapsed={backgroundMode === 'collapsed'}
-      aria-label="Background work, {backgroundItems} {backgroundItems === 1 ? 'item' : 'items'}"
-      style:width="{backgroundMode === 'collapsed' ? DOCK_COLUMN_COLLAPSED_WIDTH : dockStore.width}px"
-    >
-      <div class="dock-column-head">
-        {#if backgroundMode === 'collapsed'}
-          <button type="button" class="dock-icon-btn" data-testid="dock-background-expand"
-            aria-label="Expand the Background column, {backgroundItems} {backgroundItems === 1 ? 'item' : 'items'}"
-            onclick={() => dockStore.setBackgroundColumn('shown')}>‹</button>
-          {#if backgroundItems > 0}
-            <span class="dock-background-badge" data-testid="dock-background-badge" aria-hidden="true">{backgroundItems}</span>
+    {#if taskCount > 0}
+      <!-- The desktop's tasks, as the user left them: in full, or a strip with a count. Hidden, the status bar counts them.
+           Hidden with CSS: the panel finds each task's terminal again after a reload, and holds a finish that asks. -->
+      <section
+        class="dock-column dock-tasks"
+        class:away={!tasksDrawn || narrow}
+        data-testid="dock-tasks"
+        data-mode={tasksMode}
+        class:collapsed={tasksMode === 'collapsed'}
+        aria-label="Tasks, {taskCount} {taskCount === 1 ? 'task' : 'tasks'}"
+        style:width="{tasksMode === 'collapsed' ? DOCK_COLUMN_COLLAPSED_WIDTH : dockStore.width}px"
+      >
+        <div class="dock-column-head">
+          {#if tasksMode === 'collapsed'}
+            <button type="button" class="dock-icon-btn" data-testid="dock-tasks-expand" title="Show the tasks"
+              aria-label="Expand the Tasks column, {taskCount} {taskCount === 1 ? 'task' : 'tasks'}"
+              onclick={() => dockStore.setTasksColumn('shown')}>‹</button>
+            <span class="dock-tasks-badge" data-testid="dock-tasks-badge" aria-hidden="true">{taskCount}</span>
+          {:else}
+            <span class="dock-title">Tasks</span>
+            <button type="button" class="dock-icon-btn" data-testid="dock-tasks-collapse"
+              aria-label="Collapse the Tasks column to a strip"
+              onclick={() => dockStore.setTasksColumn('collapsed')}>›</button>
           {/if}
-          <button type="button" class="dock-icon-btn" data-testid="dock-background-hide"
-            aria-label="Hide the Background column (the status bar brings it back)"
-            title="Hide: what runs here keeps running, and the status bar brings it back"
-            onclick={() => dockStore.setBackgroundColumn('hidden')}>{@render cross()}</button>
-        {:else}
-        <span class="dock-title">Background</span>
-        {#if backgroundCount > 0}
-          <button type="button" class="dock-action" onclick={clearAll}
-            title="Clear finished background commands and jobs">Clear</button>
-          {#if processRunning > 0 || jobRunning > 0}
-            <button type="button" class="dock-action" onclick={stopAll}
-              title="Stop running background commands and jobs">Stop</button>
-          {/if}
-        {/if}
-        <button type="button" class="dock-icon-btn" data-testid="dock-background-collapse"
-          aria-label="Collapse the Background column to a strip"
-          onclick={() => dockStore.setBackgroundColumn('collapsed')}>›</button>
-        <button type="button" class="dock-icon-btn" data-testid="dock-background-hide"
-          aria-label="Hide the Background column (the status bar's ⋯ menu brings it back)"
-          onclick={() => dockStore.setBackgroundColumn('hidden')}>×</button>
-        {/if}
-      </div>
-      <div class="dock-column-body">
-        <TaskPanel desktopId={desktop.id} />
-
-        {#if unplacedCount > 0}
-          <!-- Terminals running on a connected host that no desktop shows. Show puts one on this
-               desktop; from there it docks into any column like any other terminal. -->
-          <section class="dock-unplaced" aria-label="Unplaced terminals" data-testid="dock-unplaced">
-            <div class="unplaced-title" title="Running, but no desktop shows them">Unplaced</div>
-            {#each unplacedHosts as host (host.key)}
-              {#each host.processes as p (p.processId)}
-                {@const reachable = canReachUnplaced(p, host)}
-                <div class="unplaced-row" data-testid="unplaced-row" data-process-id={p.processId}>
-                  <StateRing state={unplacedRing(p)} announce={false} />
-                  <div class="unplaced-text">
-                    <span class="unplaced-name" title={[p.command, ...(p.args ?? [])].join(' ')}>{unplacedLabel(p)}</span>
-                    {#if host.uri}<span class="unplaced-host" title={hostTitleOf(host.key, host.label)}>{hostLabelOf(host.key, host.label)}</span>{/if}
-                  </div>
-                  {#if p.usePty}
-                    <button type="button" class="dock-action" disabled={!reachable} onclick={() => placeTerminal(desktop.id, p, host)}
-                      title={reachable ? 'Show it as a pane on this desktop' : 'Open a terminal on its host first'}>Show</button>
-                  {/if}
-                  <button type="button" class="dock-action" disabled={!reachable} onclick={() => endUnplaced(p, host)}
-                    title={reachable ? 'End it' : 'Open a terminal on its host first'}>End</button>
-                </div>
-              {/each}
-            {/each}
-          </section>
-        {/if}
-
-        <div class="dock-section">
-          <BackgroundProcessList
-            bind:this={processListRef}
-            {expandedSection}
-            onExpandSection={(sec) => { expandedSection = sec; }}
-            onCountChange={(r, t) => { processRunning = r; processTotal = t; }}
-          />
-          <BackgroundJobList
-            bind:this={jobListRef}
-            {expandedSection}
-            onExpandSection={(sec) => { expandedSection = sec; }}
-            onCountChange={(r, t) => { jobRunning = r; jobTotal = t; }}
-          />
+          <button type="button" class="dock-icon-btn" data-testid="dock-tasks-hide"
+            aria-label="Hide the Tasks column (the status bar brings it back)"
+            onclick={() => dockStore.setTasksColumn('hidden')}>{@render cross()}</button>
         </div>
-      </div>
-    </section>
+        <div class="dock-column-body"><TaskPanel desktopId={desktop.id} /></div>
+      </section>
+    {/if}
   </div>
 </aside>
+
+{#snippet workList(entries: WorkEntry[], label: string, column: DockColumn, collapsedCol: boolean)}
+  {#if entries.length > 0}
+    <div class="dock-work-items" class:in-line={!collapsedCol && column.type === 'preview'} role="group" aria-label={label}>
+      {#each entries as entry (entry.item.id)}
+        <DockWorkItem
+          {entry}
+          view={column.type === 'compact' ? 'icon' : 'mini'}
+          collapsed={collapsedCol}
+          sessionManagerId={entry.source === 'terminal' && entry.host.uri !== null
+            ? sessionManagerStore.getSessionManager(entry.process.sessionManagerId)?.id : undefined}
+          tabIndex={entry.item.id === tabStop ? 0 : -1}
+          describedBy="dock-keys-{desktop.id}"
+          onOpen={entry.source !== 'terminal' || canShow(entry) ? () => open(entry) : undefined}
+          menuItems={() => workMenu(entry)}
+        />
+      {/each}
+    </div>
+  {/if}
+{/snippet}
 
 {#snippet cross()}
   <svg viewBox="0 0 16 16" width="12" height="12" aria-hidden="true" focusable="false">
     <path d="M4 4l8 8M12 4l-8 8" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" />
   </svg>
 {/snippet}
+
+{#if openWork}
+  {#key openWork.item.id}
+    <WorkOutputPanel entry={openWork} dock={() => asideEl?.getBoundingClientRect()}
+      onStop={() => { if (openWork) stopWork(openWork); }}
+      onRemove={() => { const e = openWork; openWorkId = null; if (e) removeWork(e); }}
+      onClose={closeWork} />
+  {/key}
+{/if}
 
 {#if columnMenuAt}
   <ContextMenu items={columnMenuAt.items} x={columnMenuAt.x} y={columnMenuAt.y} label={columnMenuAt.label}
@@ -864,9 +943,6 @@
   }
 
   .dock-sidebar.hidden { display: none; }
-
-  /* Out only for a drop: the Background column has nothing to take. */
-  .dock-sidebar.drop-only .dock-background { display: none; }
 
   /* A process carried over the dock: a static accent edge says a release docks it. */
   .dock-sidebar.drop-target {
@@ -918,11 +994,18 @@
 
   .dock-sidebar.resizing .dock-column { transition: none; }
 
-  .dock-background.hidden-section { display: none; }
-  /* A strip: its head only. The body stays mounted (its lists report the count), just not drawn. */
-  .dock-background.collapsed .dock-column-body { display: none; }
+  .dock-work-items {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+  }
 
-  .dock-background-badge {
+  /* As far in as the cards above, which have their drag handle there. */
+  .dock-work-items.in-line { padding-left: 14px; }
+
+  .dock-tasks.away, .dock-tasks.collapsed .dock-column-body { display: none; }
+
+  .dock-tasks-badge {
     font-size: 10px;
     min-width: 16px;
     padding: 0 4px;
@@ -1016,6 +1099,13 @@
     border-color: var(--border-color);
   }
 
+  /* The grip is for a hand that is about to move a card: there while the pointer or the keyboard is on the card. */
+  @media (hover: hover) {
+    .dock-column-body :global(.sortable-handle) { opacity: 0; }
+    .dock-column-body :global(.sortable-item:hover .sortable-handle),
+    .dock-column-body :global(.sortable-item:focus-within .sortable-handle) { opacity: 1; }
+  }
+
   .dock-column-body {
     display: flex;
     flex-direction: column;
@@ -1028,68 +1118,6 @@
   }
 
   .dock-column.collapsed .dock-column-body { padding: 4px 2px; }
-
-  .dock-action {
-    background: none;
-    border: 1px solid var(--border-color);
-    border-radius: 3px;
-    color: inherit;
-    cursor: pointer;
-    font-size: 10px;
-    padding: 1px 6px;
-    opacity: 0.8;
-  }
-
-  .dock-action:disabled {
-    opacity: 0.4;
-    cursor: default;
-  }
-
-  .dock-action:hover {
-    opacity: 1;
-    background-color: var(--bg-hover, rgba(255, 255, 255, 0.06));
-  }
-
-  .dock-unplaced {
-    border-top: 1px solid var(--border-color);
-    padding: 6px 4px;
-  }
-
-  .unplaced-title {
-    font-size: 10px;
-    text-transform: uppercase;
-    letter-spacing: 0.05em;
-    color: var(--fg-muted);
-    padding: 0 4px 4px;
-  }
-
-  .unplaced-row {
-    position: relative; /* the row's StateRing is drawn around the row, never the whole dock */
-    display: flex;
-    align-items: center;
-    gap: 6px;
-    padding: 3px 4px;
-    border-radius: 4px;
-  }
-
-  .unplaced-text {
-    flex: 1;
-    min-width: 0;
-    display: flex;
-    flex-direction: column;
-  }
-
-  .unplaced-name {
-    font-size: 12px;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-  }
-
-  .unplaced-host {
-    font-size: 10px;
-    color: var(--fg-muted);
-  }
 
   .sr-only {
     position: absolute;

@@ -18,7 +18,7 @@ herdr has two product lines: the native **Herdr app**, built on the **herdr-core
 - You want remote hosts other than Linux x64: `herdr-core` also runs on macOS and Windows.
 :::
 
-**As of 2026-12-12.** Checked from herdr.dev and the `herdrdev` GitHub repositories: Herdr app 0.1.21 (2026-12-08), herdr-core 0.1.23 (2026-12-01), Herdr TUI v0.9.5 (2026-10-14). BeagleTerm v1.2.0-beta.1 (2026-12-11).
+**As of 2026-12-22.** Checked from herdr.dev and the `herdrdev` GitHub repositories: Herdr app 0.1.21 (2026-12-08), herdr-core 0.1.23 (2026-12-01), Herdr TUI v0.9.5 (2026-10-14). BeagleTerm v1.2.0-beta.1 (2026-12-11).
 
 ## How BeagleTerm compares as a herdr alternative
 
@@ -33,11 +33,11 @@ BeagleTerm's limits sit in the same table. "Not documented in the sources checke
 | Closing the window | Processes, layout, history, and screen keep running. | Terminals keep running in `herdr-core`. |
 | Live server upgrade | Linux hosts only, since December 2026; terminals keep running. | Opt-in TUI handoff since May 2026; `hc update` keeps terminals running by default. |
 | Reboot or server stop | Processes end; history and transcripts stay on disk. | Processes end; programs that report a resume command restart. |
-| Agent status | Detects 13 agent CLIs with no setup; also reads OSC 7501. | Reads OSC 7501; TUI marks panes working, blocked, or idle. |
+| Agent status | Recognizes 13 agent CLIs by process name, with no setup, and shows them working or quiet. Reads "needs you" from the screen for Claude Code, Codex CLI, and Gemini CLI; other agents report it over OSC 7501. | Reads OSC 7501, with no list of known agents; TUI marks panes working, blocked, or idle. |
 | Agent questions | One Inbox with question cards, plus the dock. | App Priority view: waiting, just finished, working. |
-| Agent automation | `bctl`, MCP server, 15-skill plugin, tmux shim. | `hc` CLI, OpenRPC schema, installable agent skill. |
+| Agent automation | `bctl`, MCP server, agent plugin, tmux shim. | `hc` CLI, OpenRPC schema, installable agent skill. |
 | Phone | Phone browser over your tailnet, through an optional web host. | Native iPhone, iPad, and Android apps. |
-| Ports and files | Automatic SSH port forwarding; drag-and-drop upload. | Not documented in the sources checked. |
+| Ports and files | Automatic SSH port forwarding; drag-and-drop upload. | Files and Changes panels in the app, on remote machines too; pasted files are sent to the remote machine. Built-in port forwarding is not documented in the sources checked. |
 | Install | Windows installer (self-updating, not yet Authenticode-signed) or portable zip; Linux archive. | curl, PowerShell, `brew`, `mise`, Nix, or `cargo`; the app self-updates. |
 
 ## What survives a close, an upgrade, and a reboot
@@ -65,9 +65,7 @@ Live processes end in both tools when the machine reboots or the server stops.
 Both tools read **OSC 7501**, the Program Status Protocol Mitchell Hashimoto published, so an agent can report whether it is working, waiting on you, or finished.
 
 - **herdr** focuses on agents driving other agents. The `hc` CLI runs, lists, attaches to, waits on, reads, and sends to terminals, and `hc schema` prints the client API as OpenRPC. The Herdr app adds a Priority view and pinned agents.
-- **BeagleTerm** follows agents without OSC 7501 or hooks. The session server recognizes 13 agent CLIs by process name, including `claude`, `codex`, `gemini`, `agy`, and `opencode`, and reads the approval prompts of Claude Code, Codex CLI, and Gemini CLI on screen. Their questions land in one Inbox, and the dock shows each agent's screen as a live miniature. Agents drive BeagleTerm through `bctl`, its MCP server (`bctl mcp`), the 15-skill agent plugin, or the built-in tmux shim, which opens Claude Code agent teams as real tiles.
-
-<!-- SCREENSHOT: beagleterm-inbox-dock.png | BeagleTerm desktop showing local, WSL, and SSH agent sessions in the right-hand dock with live screen miniatures and an approval card in the Inbox -->
+- **BeagleTerm** also follows agents that do not use OSC 7501. The session server recognizes 13 agent CLIs by process name, including `claude`, `codex`, `gemini`, `agy`, and `opencode`, and shows whether each is working or quiet. It reads the approval prompts of Claude Code, Codex CLI, and Gemini CLI on screen; the other agents count as needing you only when they say so themselves, over OSC 7501 or through BeagleTerm's tools. Questions land in one Inbox, and the dock shows each agent's screen as a live miniature. Agents drive BeagleTerm through `bctl`, its MCP server (`bctl mcp`), the agent plugin, or the built-in tmux shim, which opens Claude Code agent teams as real tiles.
 
 See [how BeagleTerm runs and tracks coding agents](../../guide/features/coding-agents/).
 
@@ -82,7 +80,7 @@ See [how BeagleTerm deploys to WSL and SSH hosts](../../guide/features/remoting/
 
 ## Sources
 
-Checked on 2026-12-12:
+Checked on 2026-12-22:
 
 - [herdr.dev](https://herdr.dev), [herdr-core](https://herdr.dev/core/) and [Herdr mobile](https://herdr.dev/mobile/)
 - [Herdr app changelog](https://github.com/herdrdev/herdr-app/blob/master/CHANGELOG.md) and [herdr-core changelog](https://github.com/herdrdev/herdr-core/blob/master/CHANGELOG.md)

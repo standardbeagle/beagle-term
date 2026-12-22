@@ -26,7 +26,9 @@ namespace BeagleTerm.Motion;
 /// the gap is the hysteresis that stops it flapping.</item>
 /// <item>Thermal serious or critical → static, held <see cref="ThermalHold"/> after it clears.</item>
 /// <item>A remote desktop session → calm.</item>
-/// <item>The tier changes at most once per <see cref="MinChangeInterval"/>, except toward static, which is at once.</item>
+/// <item>The tier changes at most once per <see cref="MinChangeInterval"/>, except toward static, which is at once, and
+/// except for the user's own choice: Always or Never, or going back to Auto, applies at once. The interval is for
+/// machine facts near a line, never for a setting the user just changed.</item>
 /// </list>
 /// </summary>
 internal sealed class MotionTierDecider
@@ -44,6 +46,7 @@ internal sealed class MotionTierDecider
 
     private MotionTier _tier = MotionTier.Full;
     private DateTime? _lastChangeAt;
+    private MotionPreference? _lastPreference;
     private DateTime? _lastOnBatteryAt;
     private DateTime? _thermalHotUntil;
 
@@ -60,7 +63,11 @@ internal sealed class MotionTierDecider
     {
         var reasons = new List<string>();
         var want = Wanted(machine, page, now, reasons);
+        var userChose = _lastPreference is { } before && before != page.Preference;
+        _lastPreference = page.Preference;
         var changeAllowed = want == MotionTier.Static
+            || userChose
+            || page.Preference != MotionPreference.Auto
             || _lastChangeAt is not { } last
             || now - last >= MinChangeInterval;
         if (want != _tier && changeAllowed)

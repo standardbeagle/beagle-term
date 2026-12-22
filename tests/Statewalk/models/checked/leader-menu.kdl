@@ -54,7 +54,7 @@ machine "Leader" {
         move from="Open" to="InsideOpen"
         roles "user"
     }
-    action "picksCommand" description="a command's key, or a fixed key (an arrow, a digit): it runs, the leader is idle" {
+    action "picksCommand" description="a command's key, or a fixed key (an arrow, a digit, Space for the app menu): it runs, the leader is idle" {
         move from="Armed" to="Idle"
         move from="Open" to="Idle"
         move from="Inside" to="Idle"

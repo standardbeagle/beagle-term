@@ -7,14 +7,13 @@
  * Projects view's line and the panel. The panel leads with the question, says it once, and its one button puts the
  * terminal on the desktop in front, with the question on screen and nothing typed into it.
  */
-import { mkdirSync, mkdtempSync, writeFileSync, chmodSync } from 'node:fs';
+import { mkdirSync, writeFileSync, chmodSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
 import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import type { Page, TestInfo } from '@playwright/test';
 import { test, expect } from '../fixtures/shared';
 import { resetAppState, closeDockedProcesses, addDesktop, tabs, isWindows } from '../fixtures/index';
-import { e2eTmpdir } from '../fixtures/temp';
 
 const ACTIVE = '.desktop-content:not(.hidden)';
 const ASK = 'Trust this folder?';
@@ -88,11 +87,11 @@ async function shoot(page: Page, info: TestInfo, name: string): Promise<void> {
   await info.attach(name, { path, contentType: 'image/png' });
 }
 
-test('the project panel leads with the question and opens the terminal that asks it, though no desktop shows it', async ({ localPage: page }, info) => {
+test('the project panel leads with the question and opens the terminal that asks it, though no desktop shows it', async ({ localPage: page, tempDir }, info) => {
   test.setTimeout(180_000);
   await resetAppState(page);
   const token = randomUUID().slice(0, 8);
-  const repo = mkdtempSync(join(e2eTmpdir(), `bt-asks-${token}-`));
+  const repo = tempDir.file(`bt-asks-${token}`);
   execFileSync('git', ['init', '-q', repo]);
   const name = repo.split(/[\\/]/).pop()!;
 
@@ -103,7 +102,7 @@ test('the project panel leads with the question and opens the terminal that asks
   await expect(tabs(page).nth(home)).toHaveClass(/active/, { timeout: 10_000 });
   await expect(page.locator(`${ACTIVE} .command-input textarea`).first()).toHaveAttribute('placeholder', /Enter command/, { timeout: 30_000 });
 
-  const pid = await spawnUnplaced(page, makeFake(join(e2eTmpdir(), `beagle-asks-${token}`)), repo);
+  const pid = await spawnUnplaced(page, makeFake(tempDir.file('bin')), repo);
 
   // ---- the project's line says what is asked, not only that something is -------------------------------
   await page.getByRole('tab', { name: /^Projects/ }).click();

@@ -4,6 +4,7 @@
   import SettingRow from './kit/SettingRow.svelte';
   import RadioList from './kit/RadioList.svelte';
   import Switch from './kit/Switch.svelte';
+  import EnhancedCommands from './EnhancedCommands.svelte';
   import ReviewRules from './ReviewRules.svelte';
   import { ACP_PERMISSION_LEVELS, ACP_PERMISSION_WORDS, type AcpPermissionLevel } from '$lib/stores/acp-permission.svelte';
 
@@ -107,6 +108,8 @@
     {/snippet}
   </SettingRow>
 </SettingGroup>
+
+<EnhancedCommands />
 
 {#snippet claudeDesc()}
   Which renderer Claude Code starts on in a terminal. Fullscreen draws on the alternate screen with its own

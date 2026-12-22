@@ -30,6 +30,7 @@ internal sealed class BackgroundExecutionHandler : IMessageHandler
         register("listBackgroundProcesses", _ => { HandleListBackgroundProcesses(); return Task.CompletedTask; });
         register("getBackgroundOutput", p => { HandleGetBackgroundOutput(p); return Task.CompletedTask; });
         register("killBackgroundProcess", p => { HandleKillBackgroundProcess(p); return Task.CompletedTask; });
+        register("background:markSeen", p => { HandleMarkSeen(p); return Task.CompletedTask; });
         register("removeBackgroundProcess", p => { HandleRemoveBackgroundProcess(p); return Task.CompletedTask; });
     }
 
@@ -134,6 +135,7 @@ internal sealed class BackgroundExecutionHandler : IMessageHandler
             isRunning = p.IsRunning,
             wasCancelled = p.WasCancelled,
             outcome = p.Outcome?.Wire(),
+            seen = p.Seen,
             outputCount = p.OutputCount,
             droppedOutputCount = p.DroppedOutputCount
         });
@@ -188,6 +190,19 @@ internal sealed class BackgroundExecutionHandler : IMessageHandler
         }
 
         _sender.Send("background:killed", new { processId });
+    }
+
+    private void HandleMarkSeen(JsonElement payload)
+    {
+        var processId = payload.GetProperty("processId").GetString()!;
+        if (_backgroundManager.Get(processId) is not { } process)
+        {
+            _sender.ReplyError("background:markSeen", RequestIds.From(payload), $"Background process not found: {processId}");
+            return;
+        }
+
+        process.MarkSeen();
+        if (process.Seen) _sender.Send("background:seen", new { processId });
     }
 
     private void HandleRemoveBackgroundProcess(JsonElement payload)

@@ -10,9 +10,10 @@ namespace BeagleTerm.Tests.Capabilities;
 /// </summary>
 public sealed class ServeDetectorTests : IDisposable
 {
-    private readonly string _root = Directory.CreateTempSubdirectory("beagle-serve-").FullName;
+    private readonly TestTempDir _rootTmp = TestTempDir.Create("serve");
+    private string _root => _rootTmp.Path;
 
-    public void Dispose() => Directory.Delete(_root, recursive: true);
+    public void Dispose() => _rootTmp.Dispose();
 
     private static ServeHost Host(params string[] programs) => new(false, p => programs.Contains(p), () => 8123);
 

@@ -53,6 +53,55 @@ describe('fleetAllocationStore', () => {
     expect(handlers.has('fleet:allocationChanged')).toBe(false);
   });
 
+  it('says whether the fleet is open, and says so at once when it opens beside a viewer that shows its lines', async () => {
+    const reads = () => asked.filter((a) => a.type === 'fleet:allocation').map((a) => a.payload.watching);
+    const stopLines = fleetAllocationStore.start();
+    await tick();
+    expect(reads()).toEqual([false]);
+    const stopPanel = fleetAllocationStore.start({ watching: true });
+    await tick();
+    expect(reads().at(-1)).toBe(true);
+    stopPanel();
+    stopPanel();
+    await fleetAllocationStore.refresh();
+    expect(reads().at(-1)).toBe(false);
+    stopLines();
+  });
+
+  it('says since when it could not be asked, until it can', async () => {
+    answers['fleet:allocation'] = async () => ({ ok: true, value: fixtureSnapshot({ rev: 3 }) });
+    const stop = fleetAllocationStore.start();
+    await tick();
+    expect(fleetAllocationStore.unanswered).toBeNull();
+    answers['fleet:allocation'] = async () => ({ ok: false, error: new Error('the session server did not answer') });
+    const before = Date.now();
+    await fleetAllocationStore.refresh();
+    const first = fleetAllocationStore.unanswered!;
+    expect(first.error).toBe('the session server did not answer');
+    expect(first.since).toBeGreaterThanOrEqual(before);
+    vi.setSystemTime(before + 60_000);
+    await fleetAllocationStore.refresh();
+    expect(fleetAllocationStore.unanswered!.since).toBe(first.since);   // since the first, not the last
+    expect(fleetAllocationStore.snapshot).not.toBeNull();               // what it had stays on show
+    answers['fleet:allocation'] = async () => ({ ok: true, value: fleetAllocationStore.snapshot });
+    await fleetAllocationStore.refresh();
+    expect(fleetAllocationStore.unanswered).toBeNull();
+    vi.useRealTimers();
+    stop();
+  });
+
+  it('takes a push as an answer', async () => {
+    answers['fleet:allocation'] = async () => ({ ok: true, value: fixtureSnapshot({ rev: 3 }) });
+    const stop = fleetAllocationStore.start();
+    await tick();
+    answers['fleet:allocation'] = async () => ({ ok: false, error: new Error('gone') });
+    await fleetAllocationStore.refresh();
+    const next = fixtureSnapshot({ rev: fleetAllocationStore.snapshot!.rev + 1 });
+    handlers.get('fleet:allocationChanged')!({ rev: next.rev, snapshot: next });
+    expect(fleetAllocationStore.unanswered).toBeNull();
+    stop();
+  });
+
   it('drops a push or reply that is not newer than what it holds', async () => {
     fleetAllocationStore.apply(fixtureSnapshot({ rev: 10 }));
     expect(fleetAllocationStore.apply(fixtureSnapshot({ rev: 9 }))).toBe(false);
@@ -152,7 +201,7 @@ describe('fleetAllocationStore', () => {
     answers['fleet:allocation'] = async () => ({ ok: true, value: steps(4, 6) });
     handlers.get('fleet:allocationChanged')!(steps(5, 6));
     expect(cores()).toBe(before);
-    expect(reads().at(-1)!.payload).toEqual({ since: 4, instanceId: 'inst-a' });
+    expect(reads().at(-1)!.payload).toEqual({ watching: false, since: 4, instanceId: 'inst-a' });
     await tick();
     expect(fleetAllocationStore.snapshot!.rev).toBe(6);
     expect(cores()).toBe(6);

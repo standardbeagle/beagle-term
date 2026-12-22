@@ -66,9 +66,15 @@ export interface ProjectRef {
 
 /** Where opening a node goes. Data only: the rail performs it. */
 export type ActivateRef =
-  | { to: 'process'; desktopId: string; processId: string }
+  /** `executionId`: the block of that console whose terminal is meant; a console can hold several. */
+  | { to: 'process'; desktopId: string; processId: string; executionId?: string }
   | { to: 'chat'; desktopId: string; provider: AgentProvider; slotId: string; ownerProcessId: string | null }
   | { to: 'task'; desktopId: string; taskId: string; ownerProcessId: string };
+
+/** What the keyboard goes to after `ref` was opened: the terminal it names, else what is in front. */
+export function workFocusOf(ref: ActivateRef | null | undefined): { executionId?: string } {
+  return ref?.to === 'process' && ref.executionId ? { executionId: ref.executionId } : {};
+}
 
 export type AgentProvider = 'claude' | 'acp' | 'copilot';
 
@@ -282,7 +288,7 @@ export function buildDesktopNodes(
       ...(status === 'working' && activity?.quiet ? { quiet: activity.quiet } : {}),
       startedAt: t.startedAt,
       project: { repoPath: null },
-      activate: { to: 'process', desktopId, processId: t.processId },
+      activate: { to: 'process', desktopId, processId: t.processId, ...(t.pty && t.executionId ? { executionId: t.executionId } : {}) },
       executionId: t.executionId ?? '',
       ownerProcessId: t.processId,
       pty: t.pty,
@@ -711,6 +717,15 @@ export function nodeAccessibleName(n: RailNode, age: string | null): string {
     age && age !== 'now' ? age : null
   ].filter(Boolean);
   return `${parts.join(', ')}. Enter to open.`;
+}
+
+/**
+ * A program row's accessible name: the words it shows, in the order it shows them, so someone who says what they see
+ * reaches it; then what only a badge or a colour says — a failure, the agent, else the kind of row.
+ */
+export function programAccessibleName(n: RailNode, shown: ReadonlyArray<string | null | undefined>, who?: string | null): string {
+  const words = shown.filter((w): w is string => !!w);
+  return [...words, ...lastFailurePhrases(n).filter((w) => !words.includes(w)), who ?? KIND_WORD[n.kind]].filter(Boolean).join(', ');
 }
 
 /** A desktop's children, counted for its accessible name: "1 needs you", "2 working". */

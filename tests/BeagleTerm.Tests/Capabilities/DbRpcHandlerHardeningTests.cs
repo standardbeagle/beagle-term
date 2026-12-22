@@ -19,7 +19,8 @@ namespace BeagleTerm.Tests.Capabilities;
 /// </summary>
 public sealed class DbRpcHandlerHardeningTests : IDisposable
 {
-    private readonly string _directory = Directory.CreateTempSubdirectory("beagle-db-hard-").FullName;
+    private readonly TestTempDir _directoryTmp = TestTempDir.Create("db-hard");
+    private string _directory => _directoryTmp.Path;
 
     // ── (a) total result budget ─────────────────────────────────────────────────────────────
 
@@ -391,7 +392,7 @@ public sealed class DbRpcHandlerHardeningTests : IDisposable
 
     public void Dispose()
     {
-        try { Directory.Delete(_directory, recursive: true); } catch (IOException) { }
+        _directoryTmp.Dispose();
     }
 
     private static void Exec(SqliteConnection connection, string sql)

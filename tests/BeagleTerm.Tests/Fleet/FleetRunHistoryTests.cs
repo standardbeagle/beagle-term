@@ -82,6 +82,66 @@ public sealed class FleetRunHistoryTests
         Assert.Empty(TmanRunRecords.Parse("{\"schema\":1,\"runs\":[]}")!);
     }
 
+    // ---- bookings whose work nobody measured ------------------------------------------------------------
+
+    /// <summary>A hold as tman lists it: no wall of its own, and what its owner's process used (or nothing, when tman could not see the work).</summary>
+    private static string Hold(string id, double cores, double hours, double cpu, long peakMb = 0, bool onPeer = false, bool reported = false) =>
+        Run(id, T0.AddMinutes(-10), kind: "ci", wall: hours * 3600, cpu: cpu, cores: cores, extraLabels: onPeer ? "\"on\":\"peer\"" : null)
+            .Replace("\"hold\":false", FormattableString.Invariant($"\"hold\":true,\"usageReported\":{(reported ? "true" : "false")},\"admittedMemMb\":4096,\"peakMemMb\":{peakMb}"));
+
+    /// <summary>
+    /// A Windows CI job is booked by a hold on the WSL queue, whose tman sees only the few seconds of the process that waits for it.
+    /// Counted as use, that made a build box's bookings 62 times its CPU: a figure about what tman can see, read as waste.
+    /// </summary>
+    [Fact]
+    public void WorkTmanCouldNotMeasure_IsBooked_ButNotHeldAgainstWhatWasUsed()
+    {
+        var h = new FleetRunHistory();
+        h.Ingest("box", "box", 8, Records(
+            Hold("win-ci", cores: 4, hours: 2, cpu: 12, peakMb: 10, onPeer: true),   // the process that waits: 10 MB
+            Hold("unseen", cores: 1, hours: 1, cpu: 0),
+            Hold("memory-only", cores: 1, hours: 1, cpu: 0, peakMb: 500, onPeer: true, reported: true),
+            Hold("reported", cores: 2, hours: 1, cpu: 3600, peakMb: 2048, onPeer: true, reported: true),   // its caller said what the work used
+            Run("t1", T0.AddMinutes(-5), kind: "test", wall: 3600, cpu: 7200, cores: 4)), T0);
+        var day = FleetRunStats.Build(h.Rows(), 1, T0, TimeZoneInfo.Utc).Fleet.Total;
+        Assert.Equal((5, 16.0, 10.0), (day.Runs, day.BookedCoreHours, day.UnmeasuredCoreHours));
+        Assert.Equal(3, day.CpuHours);
+        Assert.Equal(2, day.BookedOverUsedCores);     // (2 + 4) booked over (1 + 2) used, not 16 over 3
+        Assert.Equal(2, day.BookedOverPeakMem);       // the reported hold's 4096 over 2048
+        Assert.Equal(3, day.UnmeasuredRuns);
+    }
+
+    [Fact]
+    public void AHostWhereNothingWasMeasured_HasNoRatio()
+    {
+        var h = new FleetRunHistory();
+        h.Ingest("box", "box", 8, Records(Hold("win-ci", cores: 4, hours: 2, cpu: 12, onPeer: true)), T0);
+        var day = FleetRunStats.Build(h.Rows(), 1, T0, TimeZoneInfo.Utc).Fleet.Total;
+        Assert.Null(day.BookedOverUsedCores);
+        Assert.Null(day.BookedOverPeakMem);
+    }
+
+    /// <summary>Hours counted before the split are put right by the next listing that still holds their runs, once.</summary>
+    [Fact]
+    public void HoursCountedBeforeTheSplit_AreSplitByTheNextReading_Once()
+    {
+        var h = new FleetRunHistory();
+        var records = Records(Hold("win-ci", cores: 4, hours: 2, cpu: 12, onPeer: true), Run("t1", T0.AddMinutes(-5), kind: "test", wall: 3600, cpu: 7200, cores: 4));
+        h.Ingest("box", "box", 8, records, T0);
+        var old = h.Rows();
+        foreach (var row in old) { row.CpuSeconds += 12; row.UnmeasuredCoreSeconds = 0; row.UnmeasuredRuns = 0; row.Open = row.Open!.Select(o => new FleetRunSeen(o.Id, o.Wait)).ToList(); }
+        var restarted = new FleetRunHistory();
+        restarted.Load(old, T0);
+        for (var i = 0; i < 2; i++)
+        {
+            var r = restarted.Ingest("box", "box", 8, records, T0);
+            Assert.Equal((0, i == 0), (r.Added, r.Changed));
+            var day = FleetRunStats.Build(restarted.Rows(), 1, T0, TimeZoneInfo.Utc).Fleet.Total;
+            Assert.Equal((2, 8.0, 2.0), (day.Runs, day.UnmeasuredCoreHours, day.CpuHours));
+            Assert.Equal(2, day.BookedOverUsedCores);
+        }
+    }
+
     // ---- percentiles ------------------------------------------------------------------------------------
 
     [Fact]
@@ -575,6 +635,21 @@ public sealed class FleetRunCollectorTests : IDisposable
         time.Advance(FleetRunCollector.BehindAfter + TimeSpan.FromSeconds(1));   // no poll of it answered, so nothing was read, and no read failed
         var late = c.Collection()[0];
         Assert.Equal((true, (string?)null), (late.Behind, late.Error));
+    }
+
+    /// <summary>A run that ends hours from now is a wrong clock's. It is not counted, and the machine says so: its day was empty without a word.</summary>
+    [Fact]
+    public async Task RunsThatEndInTheFuture_AreSaid()
+    {
+        using var c = new FleetRunCollector(null, new FakeTimeProvider(FleetRunHistoryTests.T0));
+        Answers(c, new TmanResult(0, FleetRunHistoryTests.Listing(
+            FleetRunHistoryTests.Run("ok", FleetRunHistoryTests.T0.AddMinutes(-5)),
+            FleetRunHistoryTests.Run("f1", FleetRunHistoryTests.T0.AddHours(3)),
+            FleetRunHistoryTests.Run("f2", FleetRunHistoryTests.T0.AddHours(3))), "", false, false));
+        Assert.Equal(1, await c.CollectAsync("buildhost3", "buildhost3", new Transport("buildhost3"), 32, CancellationToken.None));
+        var col = Assert.Single(c.Collection());
+        Assert.Equal("its clock is ahead: 2 runs that end in the future are not counted", col.Error);
+        Assert.NotNull(col.CollectedAt);
     }
 
     /// <summary>A stream that gives a few bytes at a time, so a run, a name and a character each fall across two reads.</summary>

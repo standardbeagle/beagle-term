@@ -99,5 +99,8 @@ tests/playwright/e2e-durations.json
 # statewalk runs (tests/Statewalk/fleet/run.sh)
 .statewalk/
 
+# State of the fake claude sign-in (claude-accounts.spec.ts)
+tests/playwright/.fake-claude/
+
 # The dev server's per-launch token (scripts/start-backend.*): a secret, never committed.
 /.beagle-dev/

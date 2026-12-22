@@ -1,6 +1,8 @@
 <script lang="ts">
   /**
-   * One docked process on the right rail — the process-level counterpart to
+   * One docked process as a live preview: its project first (a tile in the project's own colour, the agent a small tag
+   * on it), what it is about, what it is doing and for how long, then its screen. The words are the ones every list uses
+   * (process-line.ts). The process-level counterpart to
    * {@link DesktopRow} on the left: a title, a source badge, and a state mark from the same
    * vocabulary, so "what is this thing doing" reads identically whether you are looking at a
    * desktop or at a process inside one.
@@ -18,16 +20,20 @@
   import { checksStore } from '$lib/stores/checks.svelte';
   import { processSuspension } from '$lib/stores/process-suspension.svelte';
   import { processPreview } from '$lib/stores/process-preview.svelte';
-  import { previewColor, runStyle, usableRuns } from '$lib/utils/preview-style';
+  import { miniatureOf, runStyle } from '$lib/utils/preview-style';
   import StateRing from './StateRing.svelte';
   import type { AgentChatSlot } from '$lib/stores/desktop-overlay.svelte';
   import { chatNeedsClock } from '$lib/stores/ai-chat.svelte';
   import { activityClock } from '$lib/stores/activity-clock.svelte';
   import AgentStatsStrip from './AgentStatsStrip.svelte';
+  import ScreenMiniature from './ScreenMiniature.svelte';
   import DockHoverCard from './DockHoverCard.svelte';
-  import ActivityAge from './ActivityAge.svelte';
+  import { humanClock } from '$lib/stores/human-clock.svelte';
+  import { branchWorthSaying, stateText } from '$lib/utils/process-line';
+  import { exitWords } from '$lib/utils/run-outcome';
+  import { projectFace } from '$lib/utils/project-face';
   import { createHoverCard } from '$lib/utils/hover-card.svelte';
-  import { INTERRUPTION_LABEL, processHoverRows, processIdentity, processInBackground, processRingFlow, processRingState } from '$lib/stores/process-identity';
+  import { INTERRUPTION_LABEL, processHoverRows, processIdentity, processInBackground, processLineOf, processRingFlow, processRingState, processStateLine } from '$lib/stores/process-identity';
   import { surfaces } from '$lib/stores/surfaces.svelte';
   import { interviewIsLive } from '$lib/stores/interview-popup.svelte';
   import CountMark from './marks/CountMark.svelte';
@@ -41,7 +47,7 @@
   import { posts } from '$lib/stores/posts.svelte';
   import ActivityBadges from './ActivityBadges.svelte';
   import ContextMenu, { type ContextMenuItem } from './ContextMenu.svelte';
-  import { markHoverRows, previewScale } from '$lib/utils/dock-tile';
+  import { markHoverRows } from '$lib/utils/dock-tile';
   import { recordLine, rootRecord, showsProgress, stateLabel, taskLines, type ProgramStatusState } from '$lib/terminal/program-status';
   import ChatPlaceChip from './ChatPlaceChip.svelte';
   import { chatPlaces } from '$lib/stores/chat-places.svelte';
@@ -51,6 +57,8 @@
 
   interface Props {
     process: DesktopProcess;
+    /** What tells it from another card that reads the same (process-line.ts `tellApart`). */
+    twin?: string;
     /** A panel of this command is a tile of its own: the card goes by the program's name (pane-tabs). */
     besidePanels?: boolean;
     /** This process is the desktop's foreground one. */
@@ -108,6 +116,7 @@
 
   let {
     process,
+    twin,
     besidePanels = false,
     isForeground,
     executing,
@@ -127,12 +136,6 @@
     menuItems
   }: Props = $props();
 
-  // The scaled screen (a preview column): measured, never guessed from a font metric.
-  let viewWidth = $state(0);
-  let screenWidth = $state(0);
-  let screenHeight = $state(0);
-  const scale = $derived(previewScale(viewWidth, screenWidth));
-
   let menu = $state<{ x: number; y: number; items: ContextMenuItem[] } | null>(null);
   function openMenu(x: number, y: number) {
     if (!menuItems) return;
@@ -141,7 +144,6 @@
   }
 
   /** The one process-name rule: a shell named only after its host shows the host's name now. */
-  const displayName = $derived(processTitle(process));
 
   // A chat's ring can turn stalled with time, so hold the clock while it is mid-turn.
   $effect(() => {
@@ -231,21 +233,7 @@
   // tail. It is NEVER scaled to the terminal's width: a 200-column terminal shrunk into a ~250px card
   // is ~1px text. The text stays at the card's readable size and the card clips the columns that do
   // not fit (the left-hand edge, where lines start), so nothing is wider than the card.
-  const miniature = $derived.by(() => {
-    const s = preview?.screen;
-    if (!s || !(s.cols > 0) || !(s.rows > 0) || s.lines.length !== s.rows) return null;
-    // Styled runs only when they describe every row; otherwise the plain lines are drawn, as for a
-    // daemon that predates colour. The program's own default fg/bg (OSC 10/11) win over the theme's.
-    const fg = previewColor(s.fg);
-    const bg = previewColor(s.bg);
-    return {
-      ...s,
-      runs: usableRuns(s.runs, s.rows),
-      fg,
-      bg,
-      defaults: { fg: fg ?? 'currentColor', bg: bg ?? 'var(--term-bg, #000)' }
-    };
-  });
+  const miniature = $derived(miniatureOf(preview?.screen));
   $effect(() => {
     // A chat and a page have no daemon screen to poll.
     if (!showPreview || isViewProcess(process)) return;
@@ -261,6 +249,12 @@
 
   // ── Who it is and what it is on: the one derivation the rail row also reads (process-identity.ts).
   const identity = $derived(processIdentity(process, chat, { besidePanels }));
+  const line = $derived(processLineOf(process, chat, { besidePanels }));
+  const displayName = $derived(process.type === 'agent' ? line.about ?? line.lead : processTitle(process));
+  const face = $derived(line.leadIsProject ? projectFace(line.lead) : null);
+  const branch = $derived(twin ?? branchWorthSaying(line.branch));
+  $effect(() => humanClock.acquire());
+  const stateSaid = $derived(processStateLine(process, ringState, humanClock.now));
   const chatPlace = $derived(chat ? chatPlaces.get(chat.session.sessionId) : null);
 
   // ── The hover card (hover-card.svelte.ts, shared with the rail row) ──────────────────────────
@@ -284,7 +278,7 @@
   );
 
   const accessibleName = $derived(
-    `${identity.who}: ${identity.lead}${identity.branch ? `, ${identity.branch}` : ''} — ${ACTIVITY_STATE_LABEL[ringState]}${unread ? `, ${unreadWords(unread)}` : ''}`
+    `${identity.who}: ${line.lead}${branch ? `, ${branch}` : ''} — ${ACTIVITY_STATE_LABEL[ringState]}${line.about ? `; ${line.about}` : ''}${unread ? `, ${unreadWords(unread)}` : ''}`
   );
 
   /**
@@ -322,6 +316,7 @@
   data-agent={identity.agent}
   data-lead-kind={identity.leadKind}
   style:--agent-color={identity.color}
+  style:--project-color={face?.color ?? null}
   role="button"
   tabindex={tabIndex}
   aria-label={accessibleName}
@@ -357,43 +352,48 @@
   onfocusin={onFocusIn}
   onfocusout={() => hover.leave('focus')}
 >
-  <StateRing state={ringState} still={ringState === 'working' && processInBackground(process)} flow={ringFlow} body announce={false} tooltip={false} />
+  <StateRing state={ringState} background={ringState === 'working' && processInBackground(process)} flow={ringFlow} body announce={false} tooltip={false} />
   {#if collapsed}
     <span class="corner"><CountMark kind="message" size="small" count={unread} label={unreadWords(unread)}
       onopen={(el) => { hover.cancel(); openMessages(mailIds, displayName, el); }} /></span>
   {/if}
 
-  <!-- Who runs: the agent's mark in its colour, or a plain program's monogram (dock-identity.ts). -->
-  <span
-    class="dock-mark"
-    data-testid="dock-mark"
-    data-agent={identity.agent}
-    data-mark={identity.mark}
-    data-kind={process.type === 'agent' ? 'agent' : process.type === 'browser' ? 'browser' : process.type === 'viewer' ? 'viewer' : sourceKind}
-    aria-hidden="true"
-  ></span>
+  <!-- Whose work it is: the project's letters in its colour; who does it is the tag on the corner (dock-identity.ts). -->
+  <span class="dock-tile" class:project={!!face} data-testid="dock-project" data-mark={face?.mark ?? identity.mark} aria-hidden="true">
+    <span
+      class="dock-mark"
+      class:only={!face}
+      data-testid="dock-mark"
+      data-agent={identity.agent}
+      data-mark={identity.mark}
+      data-kind={process.type === 'agent' ? 'agent' : process.type === 'browser' ? 'browser' : process.type === 'viewer' ? 'viewer' : sourceKind}
+    ></span>
+  </span>
 
   {#if !collapsed}
     <span class="dock-body">
       <span class="dock-head">
-        <span class="dock-name" data-testid="dock-lead">{identity.lead}</span>
+        <span class="dock-name" data-testid="dock-lead">{line.lead}</span>
         {#if sourceKind !== 'local'}
           <span class="dock-host" data-testid="dock-host" data-kind={sourceKind}>{sourceKind === 'workspace' ? 'ssh' : sourceKind}</span>
         {/if}
         <CountMark kind="message" size="small" count={unread} label={unreadWords(unread)}
           onopen={(el) => { hover.cancel(); openMessages(mailIds, displayName, el); }} />
-        {#if process.state !== 'exited'}<ActivityAge {why} />{/if}
+        {#if process.state !== 'exited' && !isViewProcess(process)}
+          <span class="dock-state" data-testid="dock-state" data-tone={stateSaid.tone}>{stateText(stateSaid)}</span>
+        {/if}
       </span>
       {#if chatPlace}
         <!-- An agent chat's place, as its daemon reads it (§6.3): branch and git state in one line. -->
         <span class="dock-sub" data-testid="dock-sub">
+          {#if line.about}<span class="dock-task">{line.about}</span>{/if}
           <ChatPlaceChip place={chatPlace} compact />
-          {#if identity.task}<span class="dock-task">{identity.task}</span>{/if}
         </span>
-      {:else if identity.branch || identity.task}
+      {:else if line.about || branch || stateSaid.estimate}
         <span class="dock-sub" data-testid="dock-sub">
-          {#if identity.branch}<span class="dock-branch" data-testid="dock-branch">{identity.branch}</span>{/if}
-          {#if identity.task}<span class="dock-task">{identity.task}</span>{/if}
+          {#if line.about && !(line.untitled && branch)}<span class="dock-task">{line.about}</span>{/if}
+          {#if branch}<span class="dock-branch" data-testid="dock-branch">{branch}</span>{/if}
+          {#if stateSaid.estimate}<span class="dock-eta" data-testid="dock-estimate" title={why?.estimate?.basis}>{stateSaid.estimate}</span>{/if}
         </span>
       {/if}
       {#if process.type === 'browser'}
@@ -404,7 +404,7 @@
         <span class="dock-detail browser-url" data-testid="dock-viewer-path" title={process.command}>{process.command}</span>
       {:else if process.type === 'agent'}
         {#if !chat}
-          <span class="dock-detail interrupted">chat not attached</span>
+          <span class="dock-detail">chat not attached</span>
         {:else if chat.session.status}
           <span class="dock-detail status" title={chat.session.status}>{chat.session.status}</span>
         {/if}
@@ -418,7 +418,7 @@
       {:else if suspended}
         <span class="dock-detail suspended" data-testid="dock-suspended">suspended — restore to resume</span>
       {:else if process.state === 'exited'}
-        <span class="dock-detail">exited{process.exitCode !== undefined ? ` (${process.exitCode})` : ''}</span>
+        <span class="dock-detail">{exitWords(process.exitCode, process.exitOutcome)}</span>
       {:else if status}
         <span class="dock-detail status" title={status}>{status}</span>
       {:else if daemonActivity?.inferred}
@@ -443,6 +443,7 @@
       without undocking": that showed a docked process in front behind its own card, and a stale
       one of those outlived the reconnect that replaced its session.
     -->
+    <span class="dock-acts" class:suspended>
     <button
       type="button"
       class="dock-restore"
@@ -495,6 +496,7 @@
         }}
       >&#215;</button>
     {/if}
+    </span>
   {/if}
 
   {#if !collapsed && (interviews.length > 0 || asksPosts)}
@@ -549,22 +551,7 @@
     <pre class="dock-preview" aria-hidden="true" data-testid="dock-preview">{chatLines.join('\n')}</pre>
   {:else if showPreview && !isViewProcess(process) && preview && preview.lines.some((l) => l.trim() !== '')}
     {#if miniature && screenMode === 'scaled'}
-      <!-- The whole screen at the terminal's own geometry, scaled as one to the card's width. -->
-      <div class="dock-view" aria-hidden="true" data-testid="dock-view" bind:clientWidth={viewWidth}
-        style:height={screenHeight ? `${Math.ceil(screenHeight * scale)}px` : null}
-        style:background-color={miniature.bg}>
-        <div
-          class="dock-screen"
-          data-testid="dock-mini"
-          data-cols={miniature.cols}
-          data-rows={miniature.rows}
-          bind:offsetWidth={screenWidth}
-          bind:offsetHeight={screenHeight}
-          style:color={miniature.fg}
-          style:width="{miniature.cols}ch"
-          style:transform="scale({scale})"
-        ><pre class="dock-screen-rows" data-testid="dock-preview">{#if miniature.runs}{#each miniature.runs as row, i}{#each row as run}<span style={runStyle(run, miniature.defaults)}>{run.t}</span>{/each}{#if i < miniature.runs.length - 1}{'\n'}{/if}{/each}{:else}{miniature.lines.join('\n')}{/if}</pre></div>
-      </div>
+      <ScreenMiniature screen={miniature} />
     {:else if miniature}
       <!--
         The panel's rows at a fixed, readable size, clipped to the card's width: the card never
@@ -589,7 +576,7 @@
     {/if}
   {/if}
 
-  <span class="sr-only" role="status">{identity.who}, {identity.lead}: {ACTIVITY_STATE_LABEL[ringState]}</span>
+  <span class="sr-only" role="status">{identity.who}, {line.lead}: {ACTIVITY_STATE_LABEL[ringState]}</span>
 </div>
 
 {#if menu}
@@ -678,8 +665,8 @@
   }
 
   .dock-detail.waiting {
-    opacity: 0.9;
-    color: var(--accent-yellow, inherit);
+    opacity: 1;
+    color: var(--tx-needs);
   }
 
   .dock-detail.interrupted {
@@ -822,54 +809,50 @@
     padding: 6px 0;
   }
 
-  .dock-card.agent:not(.collapsed) {
-    padding-left: 10px; /* room for the stripe */
-  }
-
-  /*
-   * The agent's colour as a stripe down the card's left edge: the one cue that reads from across the
-   * screen, so a column of cards sorts itself by agent before any letter is read. Drawn as a
-   * pseudo-element so it costs no layout and leaves the interrupted card's dashed border alone.
-   */
-  .dock-card.agent::before {
-    content: '';
-    position: absolute;
-    left: 0;
-    top: 0;
-    bottom: 0;
-    width: 3px;
-    background: var(--agent-color);
-    pointer-events: none;
-  }
-
-  /* The mark: a 22px tile like the rail's monogram, washed in the agent's colour. The letters are
-     CSS content (as Monogram does) — the accessible name carries the words. */
-  .dock-mark {
+  /* Whose work it is, in the project's colour: the first thing to find a card by. */
+  .dock-tile {
+    position: relative;
     flex-shrink: 0;
-    width: 22px;
-    height: 22px;
-    border-radius: 5px;
+    align-self: flex-start;
+    width: 30px;
+    height: 30px;
+    border-radius: 7px;
+    display: grid;
+    place-items: center;
+    background: color-mix(in srgb, var(--project-color, var(--text-muted)) 26%, var(--bg-primary));
+    box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--project-color, var(--text-muted)) 60%, transparent);
+    color: var(--text-primary);
+    font-size: 12px;
+    font-weight: 700;
+    line-height: 1;
+  }
+
+  .dock-tile::before { content: attr(data-mark); }
+
+  /* Who does it: small, and neutral, so the project's colour is the only one on the card. */
+  .dock-mark {
+    position: absolute;
+    right: -5px;
+    bottom: -5px;
+    min-width: 15px;
+    height: 13px;
+    padding: 0 2px;
+    border-radius: 4px;
     display: grid;
     place-items: center;
     box-sizing: border-box;
     border: 1px solid var(--border-strong, var(--border-color));
-    background: var(--surface-overlay, var(--bg-secondary));
-    color: var(--text-primary, inherit);
-    font-family: var(--font-ui, inherit);
-    font-size: 10px;
+    background: var(--ring-body);
+    color: var(--text-muted);
+    font-size: 8px;
     font-weight: 700;
-    letter-spacing: 0.02em;
     line-height: 1;
   }
 
-  .dock-mark::before {
-    content: attr(data-mark);
-  }
+  .dock-mark::before { content: attr(data-mark); }
 
-  .dock-card.agent .dock-mark {
-    border-color: color-mix(in srgb, var(--agent-color) 70%, transparent);
-    background: color-mix(in srgb, var(--agent-color) 24%, var(--bg-primary));
-  }
+  /* Without a project the tile is the program's own mark, said once. */
+  .dock-mark.only { visibility: hidden; }
 
   .dock-body {
     display: flex;
@@ -888,12 +871,32 @@
   .dock-head :global(.count-mark) { margin: -1px 0 -1px auto; }
 
   .dock-name {
-    font-size: 12px;
-    font-weight: 600;
+    font-size: var(--fs-title);
+    font-weight: 650;
     white-space: nowrap;
     overflow: hidden;
     text-overflow: ellipsis;
     min-width: 0;
+  }
+
+  /* What it is doing, at the line's end. Only what needs the user is coloured. */
+  .dock-state {
+    flex: none;
+    margin-left: auto;
+    font-size: var(--fs-label);
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+    color: var(--text-muted);
+  }
+
+  .dock-state[data-tone='needs'] { color: var(--tx-needs); font-weight: 600; }
+  .dock-head :global(.count-mark + .dock-state) { margin-left: 0; }
+
+  .dock-eta {
+    flex: none;
+    margin-left: auto;
+    color: var(--text-muted);
+    font-variant-numeric: tabular-nums;
   }
 
   .dock-host {
@@ -909,15 +912,16 @@
 
   .dock-sub {
     display: flex;
-    gap: 5px;
+    gap: 6px;
     min-width: 0;
-    font-size: 10px;
+    font-size: var(--fs-meta);
     white-space: nowrap;
     overflow: hidden;
   }
 
   .dock-branch {
-    flex: 0 1 auto;
+    /* Gives way before the title does. */
+    flex: 0 1000 auto;
     min-width: 0;
     overflow: hidden;
     text-overflow: ellipsis;
@@ -931,16 +935,11 @@
   }
 
   .dock-task {
-    flex: 1 1 0;
+    flex: 0 1 auto;
     min-width: 0;
     overflow: hidden;
     text-overflow: ellipsis;
-    opacity: 0.75;
-  }
-
-  .dock-branch + .dock-task::before {
-    content: '· ';
-    opacity: 0.6;
+    color: var(--text-muted);
   }
 
   .dock-detail {
@@ -959,13 +958,35 @@
     min-width: 0;
   }
 
+  /* The card's acts, over its top right corner: there while the pointer or the keyboard is on it (a touch screen has
+     neither, so there they stay). At rest the corner says what it is doing. */
+  .dock-acts {
+    position: absolute;
+    top: 4px;
+    right: 4px;
+    z-index: 5;
+    display: flex;
+    border-radius: 5px;
+    background: var(--ring-body);
+    opacity: 0;
+  }
+
+  .dock-card:hover .dock-acts,
+  .dock-card:focus-visible .dock-acts,
+  .dock-acts:focus-within,
+  .dock-acts.suspended { opacity: 1; }
+
+  @media (hover: none) {
+    .dock-acts { position: static; order: 1; opacity: 1; }
+  }
+
   .dock-restore {
     flex-shrink: 0;
     background: none;
     border: none;
     color: inherit;
     cursor: pointer;
-    opacity: 0;
+    opacity: 0.8;
     padding: 0 2px;
     font-size: 12px;
   }
@@ -1000,40 +1021,6 @@
 
   .dock-menu:hover,
   .dock-menu:focus-visible { opacity: 1; }
-
-  /* A preview column's screen: a frame exactly the card's width, the screen scaled into it. */
-  .dock-view {
-    flex: 1 1 100%;
-    position: relative;
-    min-width: 0;
-    min-height: 24px;
-    overflow: hidden;
-    border-radius: 3px;
-    background-color: var(--term-bg, rgba(0, 0, 0, 0.35));
-    pointer-events: none;
-  }
-
-  .dock-screen {
-    position: absolute;
-    top: 0;
-    left: 0;
-    transform-origin: top left;
-    font-family: var(--font-mono, monospace);
-    font-size: 12px;
-    line-height: 1.2;
-  }
-
-  .dock-screen-rows {
-    margin: 0;
-    font: inherit;
-    white-space: pre;
-  }
-
-  .dock-card:hover .dock-restore,
-  .dock-restore:focus-visible,
-  .dock-restore.suspended {
-    opacity: 0.8;
-  }
 
   .dock-detail.suspended {
     opacity: 0.9;

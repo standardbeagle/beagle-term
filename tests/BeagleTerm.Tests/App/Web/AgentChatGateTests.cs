@@ -92,7 +92,7 @@ public sealed class AgentChatGateTests
     [InlineData("""{"project":"repo:/w/web"}""")]
     [InlineData("""{"project":"repo:/w/web","agent":"claude"}""")]
     [InlineData("""{"project":"repo:/w/web","agent":"node evil.js"}""")]
-    [InlineData("""{"project":"repo:/w/web","agent":"codex","cwd":"/tmp"}""")]
+    [InlineData("""{"project":"repo:/w/web","agent":"codex","cwd":"/work"}""")]
     [InlineData("""{"project":"repo:/w/web","agent":"codex","command":"bash"}""")]
     [InlineData("""{"project":"repo:/w/web","agent":"codex","desktop":"Desktop 1"}""")]
     [InlineData("""{"project":"repo:/w/web","agent":"codex","permission":"allow-all"}""")]
