@@ -241,6 +241,48 @@ public sealed class FleetHostReadTests : IDisposable
         Assert.Equal("stale", (await _poller.PollOnceAsync(CancellationToken.None)).State);
     }
 
+    /// <summary>
+    /// The machine goes down just after a poll: how long until the fleet says it does not answer, at the pace the loop itself
+    /// chooses. The back-off made this 17 minutes, in which a machine that was gone still listed its runs as "stale".
+    /// </summary>
+    [Theory]
+    [InlineData(true, 90)]
+    [InlineData(false, 180)]
+    public async Task AMachineThatGoesDown_IsSaidToBeUnreachable_WithinMinutes(bool watching, int seconds)
+    {
+        _runs = Fits;
+        _alloc.SnapshotSince(null, null, watching);
+        var wait = _poller.WaitAfter((await _poller.PollOnceAsync(CancellationToken.None)).State == "ok");
+        _sshAnswers = false;
+        var down = _time.GetUtcNow();
+        var state = "ok";
+        for (var i = 0; i < 20 && state != "unreachable"; i++)
+        {
+            _time.Advance(wait);
+            _alloc.SnapshotSince(null, null, watching);
+            state = (await _poller.PollOnceAsync(CancellationToken.None)).State;
+            wait = _poller.WaitAfter(state == "ok");
+        }
+        Assert.Equal("unreachable", state);
+        Assert.InRange(_time.GetUtcNow() - down, TimeSpan.Zero, TimeSpan.FromSeconds(seconds));
+    }
+
+    [Fact]
+    public async Task WhileTheFleetIsOpen_AMachineThatStaysDown_IsAskedEveryMinute_SoItsReturnIsSeen()
+    {
+        _sshAnswers = false;
+        for (var i = 0; i < 10; i++)
+        {
+            _alloc.SnapshotSince(null, null);
+            await _poller.PollOnceAsync(CancellationToken.None);
+            _time.Advance(_poller.WaitAfter(false));
+        }
+        _alloc.SnapshotSince(null, null);
+        Assert.Equal(TimeSpan.FromMinutes(1), _poller.WaitAfter(false));
+        _time.Advance(FleetAllocations.InterestWindow);
+        Assert.Equal(FleetMachinePoller.FailingMaxWait, _poller.WaitAfter(false));   // nobody looks: the long back-off
+    }
+
     // ---- the daemon reads the polls too, with no window open --------------------------------------------
 
     private const string Run = """{"id":"r1","state":"running","command":"dotnet","queue":"default","admittedCores":2,"admittedMemMb":2048,""";
