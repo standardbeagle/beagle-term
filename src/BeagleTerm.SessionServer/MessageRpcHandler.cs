@@ -693,9 +693,9 @@ internal sealed partial class MessageRpcHandler : RpcHandlerBase
         {
             var from = new ProcessMailboxes.Sender("beagleterm", null, null, "BeagleTerm", DaemonClientId, Verified: true);
             Mailboxes.Remember(id, id, from);
-            return DeliveryOf(sender, sender, Mailboxes.Enqueue(new(id, id, m.Id, from, sender, sender, text, "mailbox", DateTime.UtcNow)));
+            return DeliveryOf(sender, sender, Mailboxes.Enqueue(new(id, id, m.Id, from, sender, sender, text, "mailbox", DateTime.UtcNow) { MakesRoom = true }));
         }
-        return await SendFromDaemonAsync(sender, "BeagleTerm", text, typed: false, CancellationToken.None, id, StillRunning().Contains(sender)).ConfigureAwait(false);
+        return await SendFromDaemonAsync(sender, "BeagleTerm", text, typed: false, CancellationToken.None, id, StillRunning().Contains(sender), makesRoom: true).ConfigureAwait(false);
     }
 
     private Delivery DeliverMailbox(string address, string processId, ProcessMailboxes.Message message) =>
@@ -706,12 +706,14 @@ internal sealed partial class MessageRpcHandler : RpcHandlerBase
         {
             ProcessMailboxes.EnqueueResult.Ok => new(address, processId, true, "mailbox"),
             ProcessMailboxes.EnqueueResult.Duplicate => new(address, processId, true, "mailbox", Duplicate: true),
-            ProcessMailboxes.EnqueueResult.MailboxFull => new(address, processId, false, "mailbox", "mailbox-full"),
+            ProcessMailboxes.EnqueueResult.MailboxFull => new(address, processId, false, "mailbox", "mailbox-full",
+                Note: $"not delivered: their mailbox is full ({ProcessMailboxes.MaxMessagesPerMailbox} unread messages). Send it again once they have read some"),
             ProcessMailboxes.EnqueueResult.NotSaved => new(address, processId, false, "mailbox", "not-saved",
                 Note: "not delivered: this host's session server could not save the message (its disk is full or cannot be written; server.log says which). Send it again once that is fixed"),
             ProcessMailboxes.EnqueueResult.Upgrading => new(address, processId, false, "mailbox", "upgrading",
                 Note: "not delivered: this host's session server is handing over to a newer one. Send it again in a few seconds"),
-            _ => new(address, processId, false, "mailbox", "store-full"),
+            _ => new(address, processId, false, "mailbox", "store-full",
+                Note: "not delivered: this host holds as many unread messages as it can. Send it again once some have been read"),
         };
 
     private static string ReasonSuffix(Delivery d) => d.Delivered || d.Reason is null ? "" : " reason=" + d.Reason;
@@ -1046,7 +1048,7 @@ internal sealed partial class MessageRpcHandler : RpcHandlerBase
     /// <paramref name="stillRunning"/>: one not here runs and is yet to be taken over, so mail for it is saved.
     /// </summary>
     internal async Task<Delivery> SendFromDaemonAsync(string processId, string senderName, string text, bool typed, CancellationToken ct, string? messageId = null,
-        bool stillRunning = false)
+        bool stillRunning = false, bool makesRoom = false)
     {
         var mode = typed ? "typed" : "mailbox";
         if (Resolve(processId) is not { } peer || peer.Id != processId)
@@ -1057,11 +1059,11 @@ internal sealed partial class MessageRpcHandler : RpcHandlerBase
             var keptId = messageId ?? Mailboxes.NextId();
             Mailboxes.Remember(keptId, keptId, keptFrom);
             var kept = Mailboxes.EnqueueKept(new(keptId, keptId, null, keptFrom, processId, processId,
-                text.Length > ProcessMailboxes.MaxTextChars ? text[..ProcessMailboxes.MaxTextChars] : text, "mailbox", DateTime.UtcNow), stillRunning: stillRunning);
+                text.Length > ProcessMailboxes.MaxTextChars ? text[..ProcessMailboxes.MaxTextChars] : text, "mailbox", DateTime.UtcNow) { MakesRoom = makesRoom }, stillRunning: stillRunning);
             // null: nothing keeps it, so nobody is left to tell ("exited"); a refusal says why it could not be saved now
             return kept is { } result ? DeliveryOf(processId, processId, result) with { Mode = mode } : new(processId, processId, false, mode, "exited");
         }
-        if (!typed) return MailFromDaemon(peer, senderName, text, messageId);
+        if (!typed) return MailFromDaemon(peer, senderName, text, messageId, makesRoom);
         var sender = new ProcessMailboxes.Sender("beagleterm", null, null, senderName, DaemonClientId, Verified: true);
         var id = Mailboxes.NextId();
         Mailboxes.Remember(id, id, sender);
@@ -1074,13 +1076,13 @@ internal sealed partial class MessageRpcHandler : RpcHandlerBase
     }
 
     /// <summary>A note from BeagleTerm itself into <paramref name="peer"/>'s mailbox, signed <paramref name="senderName"/>, announced as mail is.</summary>
-    private Delivery MailFromDaemon(Peer peer, string senderName, string text, string? messageId = null)
+    private Delivery MailFromDaemon(Peer peer, string senderName, string text, string? messageId = null, bool makesRoom = false)
     {
         var sender = new ProcessMailboxes.Sender("beagleterm", null, null, senderName, DaemonClientId, Verified: true);
         var id = messageId ?? Mailboxes.NextId();
         Mailboxes.Remember(id, id, sender);
         var body = text.Length > ProcessMailboxes.MaxTextChars ? text[..ProcessMailboxes.MaxTextChars] : text;
-        var message = new ProcessMailboxes.Message(id, id, null, sender, peer.Address, peer.Id, body, "mailbox", DateTime.UtcNow);
+        var message = new ProcessMailboxes.Message(id, id, null, sender, peer.Address, peer.Id, body, "mailbox", DateTime.UtcNow) { MakesRoom = makesRoom };
         var delivery = DeliverMailbox(peer, message);
         if (delivery.Delivered && delivery.Duplicate != true)
         {

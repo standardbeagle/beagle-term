@@ -845,7 +845,7 @@ internal sealed partial class MessageRpcHandler
         var found = Resolve(process) ?? Resolve(store.SuccessorOf(process));
         var delivered = new DeliveryStore.Outcome(DeliveryStore.Delivered, Address: found?.Address ?? process, ProcessId: found?.Id ?? process, MessageId: id);
         var taken = DeliveryStore.TakenAs(origin, id, seq, delivered);
-        switch (MailProcess(store, process, Mail, taken, out _))
+        switch (MailProcess(store, process, at => Mail(at) with { MakesRoom = note }, taken, out _))
         {
             case ProcessMailboxes.EnqueueResult.Ok: return delivered;
             case ProcessMailboxes.EnqueueResult.Duplicate: return store.Remember(taken) ? delivered : null;
