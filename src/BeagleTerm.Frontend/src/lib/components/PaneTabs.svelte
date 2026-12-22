@@ -81,11 +81,11 @@
     const d = desktopId, h = hostId;
     if (d && h && enabled) untrack(() => paneTabs.see(d, h, k));
   });
-  // The tab row going away takes what it held with it: a page opened beside this pane later is not folded into
-  // tabs nobody sees.
+  // The pane going away (or drawn for another process) takes what its row held with it: a page opened beside it
+  // later is not folded into tabs nobody sees. A pane drawn small for a while still holds them.
   $effect(() => {
     const d = desktopId, h = hostId;
-    if (d && h && enabled) return () => paneTabs.gone(d, h);
+    if (d && h) return () => paneTabs.gone(d, h);
   });
 
   /** A tab's mark: a page, a file view, a chat, a widget, a posted panel. */
