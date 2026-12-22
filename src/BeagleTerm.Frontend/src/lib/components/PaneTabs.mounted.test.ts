@@ -21,7 +21,8 @@ const h = vi.hoisted(() => ({
   toast: vi.fn(),
   closeCliTab: vi.fn(),
   peelTab: vi.fn(() => 'panel-1'),
-  peelCli: vi.fn()
+  peelCli: vi.fn(),
+  closeAct: vi.fn()
 }));
 
 vi.mock('$lib/stores/messages', () => ({ send: () => {}, on: () => () => {} }));
@@ -48,12 +49,17 @@ vi.mock('$lib/stores/process-drag-live', () => ({
   processDrag: { current: null, press: vi.fn(), registerZone: () => () => {} }
 }));
 vi.mock('./surfaces/SurfaceCard.svelte', () => ({ default: () => {} }));
+vi.mock('$lib/stores/process-close', () => ({ closeActFor: () => ({ label: 'Close', title: 'Close', run: h.closeAct }) }));
+vi.mock('./BrowserHost.svelte', () => ({ default: () => {} }));
+vi.mock('./ViewerHost.svelte', () => ({ default: () => {} }));
+vi.mock('./AgentHost.svelte', () => ({ default: () => {} }));
 vi.mock('./widgets/WidgetPanelView.svelte', () => ({ default: () => {} }));
 
 import { createRawSnippet, mount, unmount, flushSync } from 'svelte';
 import PaneTabs from './PaneTabs.svelte';
 import { paneTabs } from '$lib/stores/pane-tabs.svelte';
-import { surfaceTabKey } from '$lib/utils/pane-tabs';
+import { processTabKey, surfaceTabKey } from '$lib/utils/pane-tabs';
+import { moveInto, paneHeaderSlots } from '$lib/stores/pane-header-slots.svelte';
 
 const usageKey = surfaceTabKey('proc-1', 'usage');
 const usage = { kind: 'surface', key: usageKey, title: 'AI usage', surface: { id: 'usage', state: 'live' } };
@@ -170,4 +176,41 @@ describe('PaneTabs', () => {
     flushSync();
     expect(h.peelTab).toHaveBeenCalledWith('d1', 'tile-1', usageKey, 'dock');
   });
+
+  it("a tile's own header IS its CLI tab: one row, one name, the tile's own ⋯ and ×", () => {
+    h.panels = [usage];
+    const el = render();
+    const slot = paneHeaderSlots.slotOf('tile-1');
+    expect(slot, 'the tab row offers the tile its header slot').not.toBeNull();
+    const header = document.createElement('div');
+    header.dataset.testid = 'the-tile-header';
+    header.textContent = 'beagle build3';
+    const home = document.createElement('div');
+    home.append(header);
+    document.body.append(home);
+    const lent = moveInto(header, slot);
+    flushSync();
+    const cliTab = tabs(el)[0];
+    expect(cliTab.querySelector('[data-testid="the-tile-header"]')).not.toBeNull();
+    expect(cliTab.querySelector('[data-testid="pane-tab-close"]'), 'one × — the header\'s').toBeNull();
+    expect(el.querySelector('[data-testid="pane-cli-view"] [data-testid="the-tile-header"]')).toBeNull();
+    lent.destroy();
+    home.remove();
+  });
+
+  it('a page folded in is a tab: drawn by its own host, closed by its own Close in one press', () => {
+    const key = processTabKey('browser-1');
+    h.panels = [usage, { kind: 'process', key, title: 'app', processId: 'browser-1', type: 'browser' }];
+    const el = render();
+    const page = tabs(el)[2];
+    expect(page.dataset.tabKind).toBe('process');
+    expect(page.textContent).toContain('app');
+    page.click();
+    flushSync();
+    expect(el.querySelector('[data-testid="pane-panel-view"]')!.getAttribute('data-tab-key')).toBe(key);
+    page.querySelector<HTMLElement>('[data-testid="pane-tab-close"]')!.click();
+    expect(h.closeAct).toHaveBeenCalledTimes(1);
+    expect(h.closePanelView).not.toHaveBeenCalled();
+  });
 });
+
