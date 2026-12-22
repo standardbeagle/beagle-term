@@ -186,8 +186,9 @@ test.describe('Settings Add-ons', () => {
       await expect(question, 'the window did not ask').toBeVisible({ timeout: 30_000 });
       await expect(question).toContainText('Start-Sleep 3600');
       // Drawn, not shown as its source: the command stands in a code block of its own.
-      await expect(question.locator('pre code, pre').filter({ hasText: 'Start-Sleep 3600' }).first()).toBeVisible({ timeout: 15_000 });
-      await expect(question).not.toContainText('**');
+      // The renderer is loaded on first use, which a cold dev server takes its time over; the question stays up 60 s.
+      await expect(question).not.toContainText('**', { timeout: 40_000 });
+      await expect(question.locator('pre code').filter({ hasText: 'Start-Sleep 3600' }).first()).toBeVisible();
       await shot('9-asked');
       await question.getByRole('button', { name: 'Deny' }).click();
       await expect.poll(() => screens(page), { timeout: 30_000 }).toMatch(/first=1/);
