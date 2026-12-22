@@ -7,8 +7,8 @@
  * (DesktopTree.svelte), so nothing moves while the list is being read.
  */
 
-/** What a second line adds to a row (`.d2` in NodeRow.svelte). */
-export const SECOND_LINE_PX = 17;
+/** What a second line adds to a row (`.d2` in NodeRow.svelte and its gap), at an interface text size. */
+export const secondLinePx = (textPx: number) => (16 * textPx) / 14 + 1;
 
 export interface FitRow {
   key: string;
@@ -18,10 +18,56 @@ export interface FitRow {
 }
 
 /** The keys of the rows that get one line. `fullHeight` is the list's with a second line on every one of `rows`. */
-export function oneLineRows(rows: readonly FitRow[], fullHeight: number, available: number): Set<string> {
+export function oneLineRows(rows: readonly FitRow[], fullHeight: number, available: number, secondLine: number): Set<string> {
   const over = fullHeight - available;
   if (over <= 0 || available <= 0) return new Set();
   const order = rows.map((r, i) => ({ ...r, i })).filter((r) => !r.needs)
     .sort((a, b) => (a.idleSince ?? Infinity) - (b.idleSince ?? Infinity) || b.i - a.i);
-  return new Set(order.slice(0, Math.ceil(over / SECOND_LINE_PX)).map((r) => r.key));
+  return new Set(order.slice(0, Math.ceil(over / secondLine)).map((r) => r.key));
+}
+
+/**
+ * How much of a program's row its width has room for. The project's name is the last thing to give way:
+ *
+ * - `all`: the name and its state on the first line, what it is about on the second.
+ * - `name`: the name has the first line to itself, and the second when it needs it; the state, then what it is about, are
+ *   on what the name leaves.
+ * - `tall`: the same with a smaller indent and tile, and no row goes down to one line: the list scrolls instead.
+ *
+ * It comes from the width and the text size alone. A state, which changes by itself, must not change a row's height.
+ */
+export type RailRoom = 'all' | 'name' | 'tall';
+
+/**
+ * A row's indent, margin, padding and gap, and the list's scrollbar, counted also when it is not there: a list that gains
+ * one must not change its rows. The tile grows with the text and is counted apart.
+ */
+const ROW_CHROME_PX = 73;
+const TILE_PX = 22;
+/** One character of the name and of the state, as a part of the interface text size (`--fs-title`, `--fs-label`, in a fixed-width font). */
+const NAME_CH = 0.9 * 0.6;
+const STATE_CH = 0.72 * 0.6;
+
+export function railRoom(listWidth: number, textPx: number): RailRoom {
+  const text = listWidth - ROW_CHROME_PX - (TILE_PX * textPx) / 14;
+  // "beagle-term" beside "needs you 4m".
+  if (text >= (11 * NAME_CH + 12 * STATE_CH) * textPx + 6) return 'all';
+  return text >= 14 * NAME_CH * textPx ? 'name' : 'tall';
+}
+
+/**
+ * A project's name in the two parts it may be broken or cut between: `standardbeagle-` and `tools`. The first loses its
+ * end and the second its start, so names that begin alike are still told apart. A name of a few letters is one part.
+ */
+export function nameParts(name: string): [string, string] {
+  const chars = Array.from(name);
+  if (chars.length < 8) return [name, ''];
+  const middle = chars.length / 2;
+  let at = Math.ceil(middle);
+  let best = chars.length / 4;
+  for (let i = 1; i < chars.length; i++) {
+    const breaks = /[-_./\\: ]/.test(chars[i - 1]) || (/\p{Ll}/u.test(chars[i - 1]) && /\p{Lu}/u.test(chars[i]));
+    if (breaks && Math.abs(i - middle) <= best) { best = Math.abs(i - middle); at = i; }
+  }
+  return [chars.slice(0, at).join(''), chars.slice(at).join('')];
 }

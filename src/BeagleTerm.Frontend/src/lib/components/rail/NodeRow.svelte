@@ -41,6 +41,7 @@
   import { badgeText, type OwnedBadge } from '$lib/terminal/activity-badges';
   import { branchWorthSaying, lineDetail, stateText, type ProcessLine, type StateLine } from '$lib/utils/process-line';
   import { projectFace } from '$lib/utils/project-face';
+  import { nameParts, type RailRoom } from '$lib/utils/rail-fit';
   import HostTag from './HostTag.svelte';
   import RailIcon, { type RailIconName } from './rail-icons.svelte';
   import type { DesktopProcess } from '$lib/types/desktop';
@@ -133,13 +134,15 @@
     twin?: string;
     /** Buttons at the row's end — an ended process's Resume and Dismiss (EndedTileActions). */
     actions?: Snippet;
+    /** What the list's width has room for in a `line` row (rail-fit.ts). */
+    room?: RailRoom;
   }
 
   let {
     node, now, tabStop, posinset, setsize, onActivate, level = 2, crumb,
     processId, processType, foreground = false, onContextMenu, onClose, renaming = false, onRename, onRenameDone,
     onPressDrag, dragOffset = null, settling = false, process, chat, executing = false, desktopName, badges = [], actions,
-    line = null, stateSaid = null, oneLine = false, twin, sayAgent = false
+    line = null, stateSaid = null, oneLine = false, twin, sayAgent = false, room = 'all'
   }: Props = $props();
 
   // ── Who it is (the dock card's derivation, process-identity.ts) ────────────────────────────
@@ -308,14 +311,21 @@
   /** A title that is cut is whole in its tooltip; the command is in the details card. */
   const wholeDetail = $derived([detail?.text, detail?.beside ?? sideBranch].filter(Boolean).join(' · '));
   const hasDetail = $derived(!!(detail?.text || detail?.beside));
-  /** The second line of a `line` row: only what the first does not say. */
-  const more = $derived(phrases.filter((p) => p.key === 'why' || p.key === 'cwd' || p.key.startsWith('fail')));
+  /** The name has the row to itself, and the rest what it leaves. The row's height comes from `room` and `oneLine`, never from a state. */
+  const narrow = $derived(!!line && room !== 'all');
+  const folded = $derived(oneLine && room !== 'tall');
+  /** The last line of a `line` row: only what the others do not say. */
+  const extra = $derived(phrases.filter((p) => p.key === 'why' || p.key === 'cwd' || p.key.startsWith('fail')));
+  const more = $derived(narrow ? [] : extra);
+  /** The state in full, with what a narrow row leaves out. */
+  const wholeState = $derived([stateSaid ? stateText(stateSaid) : null, stateSaid?.estimate,
+    ...(narrow ? [...extra.map((p) => p.text), ...badges.map(badgeText)] : [])].filter(Boolean).join(' · '));
   /** The words of a `line` row as drawn: the state is beside the project, and the title under both unless it has no line of its own. */
   const shownWords = $derived.by(() => {
     if (!line) return [];
     const state = stateSaid ? stateText(stateSaid) : null;
     const title = [detail?.text, detail?.beside];
-    return [line.lead, ...(oneLine ? [...title, state] : [state, ...title, sideBranch]), node.hostLabel, ...more.map((p) => p.text)];
+    return [line.lead, ...(folded && !narrow ? [...title, state] : [state, ...title, sideBranch]), node.hostLabel, ...extra.map((p) => p.text)];
   });
   // An ended row always says so: "ended" is the whole difference from a quiet one.
   const isEnded = $derived(node.status === 'exited' || node.status === 'lost');
@@ -325,8 +335,11 @@
 <!-- svelte-ignore a11y_click_events_have_key_events (the tree owns the keys) -->
 <div
   class="node"
-  class:two={line ? (hasDetail && !oneLine) || more.length > 0 || !!node.hostLabel : twoLines}
+  class:two={line ? (hasDetail && !folded) || more.length > 0 || !!node.hostLabel : twoLines}
   class:line={!!line}
+  class:narrow
+  class:folded={narrow && folded}
+  class:tall={narrow && room === 'tall'}
   class:needs-you={!!line && needsYou}
   class:ended={isEnded}
   role="treeitem"
@@ -368,7 +381,7 @@
   oncontextmenu={onContextMenu ? (e) => { e.preventDefault(); hover.cancel(); onContextMenu(e); } : undefined}
   onauxclick={onClose ? (e) => { if (e.button === 1) { e.preventDefault(); onClose(); } } : undefined}
 >
-  <span class="lead" class:marked={!!who || !!line}>
+  <span class="lead" class:marked={!!who || !!line} title={narrow ? wholeState || undefined : undefined}>
     {#if line}
       <!-- Whose work it is: the project's letters in its colour; its state a badge on it. The agent is in the details card. -->
       <span class="mark tile" class:plain={!face} data-testid="rail-mark" data-mark={face?.mark ?? identity?.mark ?? '›_'} aria-hidden="true"></span>
@@ -387,6 +400,7 @@
        (settle-height.ts), instead of stepping the rows below it once per detail. -->
   <span class="tx" use:settleHeight>
     <span class="txi">
+    <span class="pair">
     <span class="l1">
       {#if renaming}
         <!-- The one focusable descendant, and only while editing: the tree's keys stand aside for
@@ -406,9 +420,10 @@
           onblur={() => endRename(true)}
         />
       {:else if line}
-        <span class="p" data-testid="rail-lead" title={line.lead}>{line.lead}</span>
-        {#if who && sayAgent && !(hasDetail && oneLine)}<span class="ag" data-testid="rail-agent" data-mark={who.mark} title={who.who} aria-hidden="true"></span>{/if}
-        {#if detail && hasDetail && oneLine}
+        {@const [head, tail] = nameParts(line.lead)}
+        <span class="p" data-testid="rail-lead" title={narrow && wholeState ? `${line.lead} — ${wholeState}` : line.lead}><span class="ph">{head}</span>{#if tail}<span class="pt"><bdi>{tail}</bdi></span>{/if}</span>
+        {#if who && sayAgent && !narrow && !(hasDetail && folded)}<span class="ag" data-testid="rail-agent" data-mark={who.mark} title={who.who} aria-hidden="true"></span>{/if}
+        {#if detail && hasDetail && folded && !narrow}
           <span class="a" class:branch={detail.isBranch} data-testid="rail-about" title={wholeDetail}>{detail.text ?? ''}{#if detail.beside}<span class="tw">{detail.text ? ' · ' : ''}{detail.beside}</span>{/if}</span>
         {/if}
       {:else}
@@ -420,23 +435,22 @@
           onopen={(el) => { hover.cancel(); openMessages([id], title, el); }} />
       {/if}
       {#if line}
-        {#if stateSaid}
-          <span class="s" data-testid="rail-state" data-tone={stateSaid.tone}
-            title={[stateText(stateSaid), stateSaid.estimate].filter(Boolean).join(' · ')}
-          >{stateText(stateSaid)}</span>
-        {/if}
+        {#if !narrow}{@render stateWords()}{/if}
       {:else if (why?.ageFrom !== undefined || why?.ageStyle === 'active') && !notRunning}
         <!-- Since its last sign of life (the daemon's), amber past its "may be stuck" threshold. -->
         <ActivityAge {why} />
       {:else if age}<span class="age">{age}</span>{/if}
     </span>
     {#if line}
-      {#if detail && hasDetail && !oneLine}<span class="d2"><span class="d2t" class:branch={detail.isBranch} data-testid="rail-about" title={wholeDetail}>{detail.text ?? ''}{#if detail.beside}<span class="tw">{detail.text ? ' · ' : ''}{detail.beside}</span>{/if}</span>{#if sideBranch}<span class="d2b branch">{sideBranch}</span>{/if}</span>{/if}
+      {#if (narrow && stateSaid) || (detail && hasDetail)}{#if !folded}<span class="d2">{#if narrow}{@render stateWords()}{/if}{#if detail && hasDetail}<span class="d2t" class:branch={detail.isBranch} data-testid="rail-about" title={wholeDetail}>{detail.text ?? ''}{#if detail.beside}<span class="tw">{detail.text ? ' · ' : ''}{detail.beside}</span>{/if}</span>{#if sideBranch}<span class="d2b branch">{sideBranch}</span>{/if}{/if}</span>{/if}{/if}
+    {/if}
+    </span>
+    {#if line}
       {#if more.length > 0 || node.hostLabel}<MetaLine phrases={more} lead={node.hostLabel ? hostLead : undefined} />{/if}
     {:else if twoLines}
       <MetaLine phrases={orb === null && !isEnded ? phrases.filter((p) => p.key !== 'state') : phrases} lead={node.hostLabel ? hostLead : undefined} />
     {/if}
-    {#if badges.length > 0}
+    {#if badges.length > 0 && !narrow}
       <ActivityBadges {badges} inert />
     {/if}
     </span>
@@ -459,6 +473,10 @@
     onLeave={() => hover.leave('card')}
   />
 {/if}
+
+{#snippet stateWords()}
+  {#if stateSaid}<span class="s" data-testid="rail-state" data-tone={stateSaid.tone} title={wholeState}>{stateText(stateSaid)}</span>{/if}
+{/snippet}
 
 {#snippet hostLead()}
   {#if node.hostLabel}
@@ -595,6 +613,7 @@
   .node.line .lead.marked { width: calc(22 * var(--px)); height: calc(22 * var(--px)); margin-top: -1px; }
   /* Clear of the letters: it sits on the tile's corner, not on it. */
   .node.line .badge { right: -6px; bottom: -6px; }
+  .node.line .badge :global(.orb) { width: calc(10 * var(--px)); height: calc(10 * var(--px)); }
   .mark.tile {
     width: calc(22 * var(--px));
     height: calc(22 * var(--px));
@@ -606,15 +625,18 @@
   .mark.tile::before { font-size: calc(9.5 * var(--px)); }
   .mark.tile.plain { color: var(--text-muted); }
   .node.line.two .txi { min-height: 0; }
+  /* The name gives way last: what is beside it is cut first. */
   .p {
-    flex: 0 1 auto; /* cut before the state on its right leaves the row (the tooltip has it whole) */
-    min-width: 3ch;
-    max-width: 62%;
-    overflow: hidden;
-    text-overflow: ellipsis;
+    display: flex;
+    flex: 0 1 auto;
+    min-width: 0;
     white-space: nowrap;
     font-weight: 650;
   }
+  /* Cut in the middle (nameParts): the first part loses its end, the second its start. */
+  .ph, .pt { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+  .ph { flex: 0 1 auto; }
+  .pt { flex: none; max-width: 60%; direction: rtl; text-align: left; }
   .a {
     flex: 1 1 0;
     min-width: 0;
@@ -626,7 +648,10 @@
   }
   .tw { color: var(--text-subtle); }
   .s {
-    flex: none;
+    flex: 0 100 auto;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
     margin-left: auto;
     font-size: var(--fs-label);
     font-variant-numeric: tabular-nums;
@@ -634,10 +659,11 @@
     color: var(--text-muted);
   }
   .s[data-tone='needs'] { color: var(--tx-needs); font-weight: 600; }
-  /* The whole title, on its own line. With its gap it is SECOND_LINE_PX tall (rail-fit.ts). */
+  /* The whole title, on its own line. With its gap it is `secondLinePx` tall (rail-fit.ts). */
   .d2 {
-    height: 16px;
-    line-height: 16px;
+    flex: none;
+    height: calc(16 * var(--px));
+    line-height: calc(16 * var(--px));
     font-size: var(--fs-meta);
     color: var(--text-muted);
     display: flex;
@@ -671,6 +697,39 @@
     box-shadow: inset 3px 0 0 var(--st-needs);
   }
 
+  /* ── A narrow list (rail-fit.ts): always two lines, one when the list is out of height ─────── */
+  .node.narrow:not(.folded) .pair {
+    display: flex;
+    flex-direction: column;
+    gap: 1px;
+    height: calc(2.7 * var(--fs-title)); /* two lines of the name */
+    overflow: hidden;
+  }
+  /* A name too long for one line takes the second, and what was there is out of the box. */
+  .node.narrow:not(.folded) .l1 { flex: none; }
+  .node.narrow:not(.folded) .p { flex-wrap: wrap; }
+  .node.narrow:not(.folded) .ph, .node.narrow:not(.folded) .pt { flex: 0 1 auto; max-width: 100%; }
+  .node.narrow .s { flex: 0 1 auto; margin-left: 0; }
+  /* Beside the state when there is room for some words of it, else not at all. */
+  .node.narrow .d2t { flex: 1 1 10ch; }
+  .node.narrow .d2b { display: none; }
+  /* An ended row's buttons take no room from its name. */
+  .node.narrow .row-actions {
+    position: absolute;
+    right: 4px;
+    bottom: 4px;
+    border-radius: 4px;
+    background: var(--rail-bg);
+    opacity: 0;
+    pointer-events: none;
+  }
+  .node.narrow:hover .row-actions, .node.narrow:focus-visible .row-actions, .node.narrow .row-actions:focus-within { opacity: 1; pointer-events: auto; }
+  .node.tall { gap: 7px; margin-right: 0; padding: 4px 3px 4px 4px; }
+  .node.tall .lead.marked, .node.tall .mark.tile { width: max(22px, calc(13 * var(--px))); height: max(22px, calc(13 * var(--px))); }
+  .node.tall .mark.tile::before { font-size: min(calc(9.5 * var(--px)), 14px); }
+  .node.tall .badge :global(.orb) { width: min(calc(10 * var(--px)), 16px); height: min(calc(10 * var(--px)), 16px); }
+  .node.tall .l1 :global(.count-mark) { position: absolute; left: 2px; bottom: 2px; gap: 1px; padding: 0 2px; font-size: min(calc(11 * var(--px)), 14px); }
+
   .badge {
     position: absolute;
     right: -4px;
@@ -698,6 +757,8 @@
     flex-direction: column;
     gap: 1px;
   }
+
+  .pair { display: contents; }
 
   .l1 {
     display: flex;

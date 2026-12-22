@@ -19,13 +19,22 @@ interface Opened { page: Page; host: FixedHost; close: () => Promise<void> }
 
 async function open(browser: Browser, baseURL: string | undefined, opts: {
   count: number; colorScheme?: 'dark' | 'light'; rail?: number; width?: number; height?: number;
+  /** Settings › Appearance › Interface size. */
+  text?: number;
+  /** Other project names, by terminal. */
+  projects?: Record<string, string>;
 }): Promise<Opened> {
   mkdirSync(SHOTS, { recursive: true });
   const context = await browser.newContext({ baseURL, colorScheme: opts.colorScheme ?? 'dark', deviceScaleFactor: 2,
     viewport: { width: opts.width ?? 1500, height: opts.height ?? 1000 } });
   const page = await context.newPage();
-  const host: FixedHost = { terminals: fixedTerminals(Date.now()).slice(0, opts.count), seen: [],
-    prefs: { 'sidebar.width': String(opts.rail ?? 264), 'sidebar.introSeen': 'true' } };
+  const terminals = fixedTerminals(Date.now()).slice(0, opts.count);
+  for (const [id, name] of Object.entries(opts.projects ?? {})) {
+    terminals.find((t) => t.id === id)!.activity!.project = { key: `origin:github.com/acme/${name}`, name, branch: 'main' };
+  }
+  const host: FixedHost = { terminals, seen: [],
+    prefs: { 'sidebar.width': String(opts.rail ?? 264), 'sidebar.introSeen': 'true',
+      ...(opts.text ? { 'settings.font.uiSize': String(opts.text) } : {}) } };
   await routeFixedHost(page, host);
   await page.goto('/');
   await expect(cards(page)).toHaveCount(opts.count, { timeout: 30_000 });
@@ -177,6 +186,86 @@ test('out of height, the longest idle go to one line, and only a resize or a new
     await close();
   }
 });
+
+/** Each program's project as it can be read without the mouse: the letters inside the two parts of its name. */
+const readable = (page: Page) => rows(page).evaluateAll((els) => Object.fromEntries(els.slice(1).map((e) => {
+  const pair = e.querySelector('.pair')!.getBoundingClientRect();
+  const parts = [...e.querySelectorAll<HTMLElement>('.ph, .pt')].map((part) => {
+    const text = document.createTreeWalker(part, NodeFilter.SHOW_TEXT).nextNode();
+    const box = part.getBoundingClientRect();
+    if (!text) return '';
+    const inside = Array.from(text.textContent!, (_, i) => {
+      const range = document.createRange();
+      range.setStart(text, i);
+      range.setEnd(text, i + 1);
+      const r = range.getBoundingClientRect();
+      return r.left >= box.left - 1 && r.right <= box.right + 1 && r.bottom <= pair.bottom + 2 ? text.textContent![i] : '';
+    });
+    // A cut part spends its last letter's room on the ellipsis.
+    if (part.scrollWidth > part.clientWidth + 1) inside.splice(part.matches('.pt') ? inside.findIndex(Boolean) : inside.findLastIndex(Boolean), 1);
+    return inside.join('');
+  });
+  return [(e as HTMLElement).dataset.processId!, parts];
+}))) as Promise<Record<string, string[]>>;
+
+const heights = (page: Page) => rows(page).evaluateAll((els) => Object.fromEntries(els.slice(1).map((e) =>
+  [(e as HTMLElement).dataset.processId!, Math.round(e.getBoundingClientRect().height)])));
+
+const ALIKE = { 't-work': 'standardbeagle-tools', 't-idle': 'standardbeagle-tasks' };
+
+for (const [rail, text] of [[180, 32], [180, 20], [180, 14], [230, 14], [264, 20]]) {
+  test(`rail ${rail}, text ${text}: two projects that begin alike are told apart, and a state changes no row's height`, async ({ browser, baseURL }) => {
+    const { page, host, close } = await open(browser, baseURL, { count: 5, rail, text, projects: ALIKE });
+    try {
+      await expect.poll(() => page.evaluate(() => getComputedStyle(document.documentElement).getPropertyValue('--font-size').trim())).toBe(`${text}px`);
+      const names = await readable(page);
+      for (const [id, whole] of Object.entries(ALIKE)) {
+        const said = names[id].join('');
+        expect(said.length, `${whole} reads "${names[id].join('…')}"`).toBeGreaterThanOrEqual(10);
+        expect(whole.endsWith(names[id][1]), `${whole} keeps its end: "${names[id][1]}"`).toBe(true);
+        expect(names[id][1].length).toBeGreaterThanOrEqual(4);
+      }
+      expect(names['t-work'].join('…')).not.toBe(names['t-idle'].join('…'));
+      expect(await rows(page).evaluateAll((els) => els.map((e) => (e as HTMLElement)).filter((e) => e.scrollWidth > e.clientWidth + 6).length)).toBe(0);
+
+      const before = await heights(page);
+      expect(new Set(Object.values(before)).size, JSON.stringify(before)).toBe(1);
+      const work = host.terminals.find((t) => t.id === 't-work')!.activity!;
+      const orbOf = page.locator('nav.sidebar [data-process-id="t-work"] .badge .orb');
+      const push = (change: Record<string, unknown>) => host.push!('process:activity', { ...work, processId: 't-work', flowing: false, why: undefined, ...change });
+      await push({ state: 'needs-input', why: { level: 'needs-you', rank: 0, headline: 'Needs you', detail: 'permission to run a command', ageStyle: 'headline', ageFrom: Date.now() - 240_000 } });
+      await expect(orbOf).toHaveAttribute('data-s', 'needs');
+      // What the row has no room for is in the hover.
+      await expect(page.locator('nav.sidebar [data-process-id="t-work"] [data-testid="rail-lead"]')).toHaveAttribute('title', /standardbeagle-tools.*needs you/i);
+      await page.waitForTimeout(400);
+      expect(await heights(page)).toEqual(before);
+      await push({ state: 'idle' });
+      await expect(orbOf).not.toHaveAttribute('data-s', 'needs');
+      await page.waitForTimeout(400);
+      expect(await heights(page)).toEqual(before);
+      await host.push!('process:exited', { processId: 't-work', exitCode: 2, outcome: { outcome: 'failed-verdict', cause: 'tests-failed', alerts: false } });
+      await expect(page.locator('nav.sidebar [data-process-id="t-work"]')).toHaveAttribute('data-status', 'exited');
+      await page.waitForTimeout(400);
+      expect(await heights(page)).toEqual(before);
+    } finally {
+      await close();
+    }
+  });
+}
+
+for (const colorScheme of ['dark', 'light'] as const) {
+  for (const [rail, text] of [[180, 32], [180, 14], [230, 14]]) {
+    test(`screenshots: ${colorScheme}, rail ${rail}, text ${text}`, async ({ browser, baseURL }) => {
+      const { page, close } = await open(browser, baseURL, { count: 5, colorScheme, rail, text, projects: ALIKE });
+      try {
+        await page.waitForTimeout(800);
+        await page.locator('nav.sidebar').screenshot({ path: join(SHOTS, `narrow-${colorScheme}-${rail}-${text}.png`) });
+      } finally {
+        await close();
+      }
+    });
+  }
+}
 
 for (const colorScheme of ['dark', 'light'] as const) {
   for (const rail of [264, 420]) {
