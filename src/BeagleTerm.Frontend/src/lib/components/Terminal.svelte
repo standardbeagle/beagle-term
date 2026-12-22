@@ -39,6 +39,8 @@
   import { getDesktopLifecycle } from '$lib/utils/desktop-lifecycle';
   import CommandInput from './CommandInput.svelte';
   import ExecutionBlock from './ExecutionBlock.svelte';
+  import TileMoveButton from './TileMoveButton.svelte';
+  import { paneTabs } from '$lib/stores/pane-tabs.svelte';
   import { composeBlockCopy, copySourcesIn } from '$lib/utils/block-copy';
   import PaneInterruptionMarker from './PaneInterruptionMarker.svelte';
   import PaneControls from './PaneControls.svelte';
@@ -2867,6 +2869,8 @@ import type { Execution } from '$lib/types';
       {/snippet}
       {#snippet tileClose()}
         <!-- The tile's ×: the rail's Close, the same act (process-close.ts). -->
+        <!-- Beside its peeled panel the command moves as the panel does: Move, then ×. -->
+        {#if besidePanels.has(tile!)}<TileMoveButton processId={tile!} />{/if}
         <PaneCloseButton desktopId={desktopId!} processId={tile!} close={tileCloseAct(tile!)} />
       {/snippet}
       {#snippet inlineClose()}
@@ -2971,7 +2975,9 @@ import type { Execution } from '$lib/types';
       {#if listAtTop}{@render waiting()}{@render stubsList()}{/if}
       {#if cliPlan && cliPlan.earlier.length > 0 && !listAtTop}{@render earlierFold(cliPlan.earlier.length)}{/if}
       {#if !listAtTop}{@render clearedFold(foregroundId)}{/if}
-      {#each cliRowsShown as { execution, parked, processId } (execution.id)}{@render execSlot(execution, parked, false, processId)}{/each}
+      <!-- A terminal tile with panels beside it has the pane, as in a split: its tab is not a card in a transcript. -->
+      {#each cliRowsShown as { execution, parked, processId } (execution.id)}{@render execSlot(execution, parked,
+        !parked && cliRowsShown.length === 1 && !!desktopId && paneTabs.hasTabs(desktopId, processId) && fillsPane(processId, execution), processId)}{/each}
       {#if cliPlan && cliPlan.earlier.length > 0 && listAtTop}{@render earlierFold(cliPlan.earlier.length)}{/if}
       {#if listAtTop}{@render clearedFold(foregroundId)}{/if}
       {#if !listAtTop}{@render stubsList()}{@render waiting()}{/if}

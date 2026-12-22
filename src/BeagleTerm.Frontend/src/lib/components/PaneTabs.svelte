@@ -271,7 +271,7 @@
               title="Move to its own panel: a pane, the dock or a desktop (or drag the tab)"
               aria-label={`Move ${view?.title ?? cliLabel} to its own panel`}
               onclick={(e) => { e.stopPropagation(); openMenu(key, e.currentTarget.closest('.tab') as HTMLElement); }}
-              >⇱<span class="act-label">Move</span></button>
+              >⇱<span class="act-label">Move ▾</span></button>
           {/if}
           {#if view || cliLeaves}
             <button type="button" class="act close" data-panel-close data-testid="pane-tab-close" tabindex="-1"
@@ -388,7 +388,8 @@
     min-width: 0;
     max-width: 260px;
     padding: 3px 4px 3px 10px;
-    border: 1px solid transparent;
+    /* Every tab has its edge, so one behind reads as a tab and not as a label floating on the strip. */
+    border: 1px solid var(--border-color);
     border-bottom: none;
     border-radius: 6px 6px 0 0;
     font-size: 12px;
@@ -406,7 +407,7 @@
   .tab.lent {
     flex: 0 1 auto;
     width: fit-content;
-    min-width: 280px;
+    min-width: 220px;
     max-width: min(46%, 460px);
     padding: 0 2px 0 4px;
     font-weight: 400;
@@ -431,6 +432,7 @@
   .header-slot :global(.th-where),
   .header-slot :global([data-testid='pane-drag-handle']),
   .header-slot :global([data-testid='pane-close']),
+  .header-slot :global([data-testid='panel-move']),
   .header-slot :global(.pane-controls button:not(.more)) {
     display: none;
   }

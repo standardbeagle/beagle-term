@@ -11,9 +11,8 @@
    */
   import { desktopStore } from '$lib/stores/desktop.svelte';
   import { resolvePanelView } from '$lib/stores/panel-views.svelte';
-  import { movePanel, panelMoveTargets, putBack, putBackRefusal } from '$lib/stores/pane-tab-peel';
-  import { portal } from '$lib/actions/portal';
-  import ContextMenu, { type ContextMenuItem } from './ContextMenu.svelte';
+  import { putBack, putBackRefusal } from '$lib/stores/pane-tab-peel';
+  import TileMoveButton from './TileMoveButton.svelte';
   import { closeActFor } from '$lib/stores/process-close';
   import { dockStore } from '$lib/stores/dock.svelte';
   import { closePanel } from '$lib/utils/panel-close';
@@ -36,10 +35,6 @@
     const d = desktopId;
     if (d) closePanel({ close: () => closeActFor(d, processId)?.run() });
   }
-  let menu = $state<{ x: number; y: number } | null>(null);
-  const moves = $derived<ContextMenuItem[]>(menu
-    ? panelMoveTargets(processId).map((t) => ({ label: t.label, testId: `panel-move-${t.id.split(':')[0]}`, action: () => movePanel(processId, t.id) }))
-    : []);
   const hostDocked = $derived.by(() => {
     const host = proc?.panelHostProcessId;
     const d = host ? desktopStore.desktops.find((x) => x.processes.some((p) => p.id === host)) : undefined;
@@ -62,13 +57,12 @@
     <span class="glyph" aria-hidden="true">{view?.kind === 'widget' ? '◫' : '▦'}</span>
     <span class="title">{view?.title ?? proc?.name ?? 'Panel'}</span>
     <span class="from" data-testid="panel-host-from">{hostName
-      ? (hostDocked ? `· from ${hostName}, now on the dock` : `· from ${hostName}`)
+      ? (hostDocked ? `· from ${hostName} (on the dock)` : `· from ${hostName}`)
       : ''}</span>
     <button type="button" data-testid="panel-put-back" disabled={!!refusal}
       title={refusal ?? `Make it a tab of ${hostName} again, beside its command line${hostDocked ? ` (brings ${hostName} back from the dock)` : ''}`}
-      onclick={() => putBack(processId)}>⇲ {hostDocked ? `Rejoin ${hostName} from the dock` : `Back into ${hostName ?? 'its command'}`}</button>
-    <button type="button" data-testid="panel-move" title="Move this panel to the dock or another desktop"
-      onclick={(e) => { const r = e.currentTarget.getBoundingClientRect(); menu = { x: r.left, y: r.bottom + 2 }; }}>⇱ Move</button>
+      onclick={() => putBack(processId)}>⇲ {hostDocked ? `Bring back ${hostName}` : `Back into ${hostName ?? 'its command'}`}</button>
+    <TileMoveButton {processId} />
     <button type="button" class="x" data-panel-close data-testid="panel-host-close" title="Close this panel"
       aria-label="Close this panel" onclick={close}>×</button>
   </div>
@@ -84,12 +78,6 @@
     {/if}
   </div>
 </div>
-
-{#if menu}
-  <div use:portal data-testid="panel-move-menu">
-    <ContextMenu items={moves} x={menu.x} y={menu.y} label="Move this panel" onClose={() => (menu = null)} />
-  </div>
-{/if}
 
 <style>
   .panel-host {
@@ -139,6 +127,7 @@
     border: 1px solid var(--border-color);
     border-radius: 3px;
     padding: 1px 8px;
+    font: inherit;
     font-size: 11px;
     cursor: pointer;
   }

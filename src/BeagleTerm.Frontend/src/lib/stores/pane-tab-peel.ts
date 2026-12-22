@@ -60,24 +60,24 @@ export function peelTab(desktopId: string, hostProcessId: string, key: string, t
   return pid;
 }
 
-/** Where a peeled-out panel (already a tile of its own) can go: the dock, another desktop, a new one. */
-export function panelMoveTargets(panelProcessId: string): { id: string; label: string }[] {
-  const found = findProcess(panelProcessId);
+/** Where a tile (a peeled-out panel, the command beside it) can go: the dock, another desktop, a new one. */
+export function moveTargets(processId: string): { id: string; label: string }[] {
+  const found = findProcess(processId);
   if (!found) return [];
   return [
-    ...(dockStore.isDocked(found.desktopId, panelProcessId) ? [] : [{ id: 'dock', label: 'Dock' }]),
+    ...(dockStore.isDocked(found.desktopId, processId) ? [] : [{ id: 'dock', label: 'Dock' }]),
     ...desktopStore.desktops.filter((d) => d.id !== found.desktopId).map((d) => ({ id: `desktop:${d.id}`, label: d.name })),
     { id: 'new-desktop', label: 'New desktop' }
   ];
 }
 
-/** Moves a peeled-out panel to one of `panelMoveTargets`. It stays its program's: Back into still works from there. */
-export function movePanel(panelProcessId: string, target: string): void {
-  const found = findProcess(panelProcessId);
+/** Moves a tile to one of `moveTargets`. A panel stays its program's: Back into still works from there. */
+export function moveTo(processId: string, target: string): void {
+  const found = findProcess(processId);
   if (!found) return;
-  if (target === 'dock') desktopStore.dockProcess(found.desktopId, panelProcessId);
-  else if (target === 'new-desktop') desktopStore.moveProcess(panelProcessId, desktopStore.createDesktop());
-  else if (target.startsWith('desktop:')) desktopStore.moveProcess(panelProcessId, target.slice('desktop:'.length));
+  if (target === 'dock') desktopStore.dockProcess(found.desktopId, processId);
+  else if (target === 'new-desktop') desktopStore.moveProcess(processId, desktopStore.createDesktop());
+  else if (target.startsWith('desktop:')) desktopStore.moveProcess(processId, target.slice('desktop:'.length));
 }
 
 /** Why a peeled-out panel cannot go back, or null when it can. */
