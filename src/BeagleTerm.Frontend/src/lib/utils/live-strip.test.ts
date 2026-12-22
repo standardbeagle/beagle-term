@@ -7,11 +7,12 @@ const item = (key: string, state: StripItem['state'], machineNumber = 1, started
 
 describe('headerRoom', () => {
   it('gives fewer needs-you buttons and the short texts as the row narrows', () => {
-    expect([1200, 900, 899, 760, 759, 640, 639, 400].map(headerRoom)).toEqual([
-      { needsYou: 3, short: false }, { needsYou: 3, short: false },
-      { needsYou: 2, short: false }, { needsYou: 2, short: false },
-      { needsYou: 2, short: true }, { needsYou: 2, short: true },
-      { needsYou: 1, short: true }, { needsYou: 1, short: true }
+    expect([1200, 900, 899, 760, 759, 640, 639, 340, 339, 212].map(headerRoom)).toEqual([
+      { needsYou: 3, short: false, tiny: false }, { needsYou: 3, short: false, tiny: false },
+      { needsYou: 2, short: false, tiny: false }, { needsYou: 2, short: false, tiny: false },
+      { needsYou: 2, short: true, tiny: false }, { needsYou: 2, short: true, tiny: false },
+      { needsYou: 1, short: true, tiny: false }, { needsYou: 1, short: true, tiny: false },
+      { needsYou: 1, short: true, tiny: true }, { needsYou: 1, short: true, tiny: true }
     ]);
   });
 });

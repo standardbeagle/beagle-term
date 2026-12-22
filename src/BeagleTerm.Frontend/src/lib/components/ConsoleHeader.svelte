@@ -232,12 +232,13 @@
   }
   .chip .orb {
     flex-shrink: 0;
-    width: 12px;
-    height: 12px;
+    box-sizing: border-box;
+    width: 1.35em;
+    height: 1.35em;
     border: 1px solid currentColor;
     border-radius: 50%;
-    font-size: 9px;
-    line-height: 10px;
+    font-size: 0.75em;
+    line-height: 1.13;
     text-align: center;
   }
 </style>
