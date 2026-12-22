@@ -18,6 +18,8 @@ public sealed class PowerShellHost : IDisposable
     private readonly Prompts.BeagleHost _beagleHost = new();
     // The session's secrets inside the shell (SPEC §5.4); null without a ps-bash that has ShellSecrets.
     private SessionSecrets? _secrets;
+    // Where this session is, for ps-bash; null for a remote runspace, which has no ps-bash.
+    private readonly SessionFolder? _folder;
     private readonly PowerShellExecutionEngine _executionEngine;
     private readonly PowerShellCompletionEngine _completionEngine;
     private bool _disposed;
@@ -319,6 +321,9 @@ public sealed class PowerShellHost : IDisposable
             sessionEnvironment.WriteThrough = false;
         }
 
+        // From here on, where this session is: PWD, OLDPWD and pwd are its own, whatever other sessions do.
+        _folder = SessionFolder.Follow(_runspace, sessionEnvironment);
+
         // After the binder, which it wraps: a program that would write straight to the screen runs on the host's
         // terminal when the session gave the runspace one (PsBash.Core.HostTerminal; the daemon's SessionHostTerminal).
         // Inert until a terminal is registered, so a GUI-side or test host is unchanged.
@@ -437,6 +442,16 @@ public sealed class PowerShellHost : IDisposable
         // A remote runspace's prompts go to ITS host on the other machine, not to this one.
         return _executionEngine.ExecuteAsync(command, onOutput, onObject, onError, cancellationToken, onXray: onXray,
             beginTurn: _remoteRunspace ? null : token => _beagleHost.Prompts.Begin(prompts, token));
+    }
+
+    /// <summary>
+    /// Puts ps-bash's idea of the current folder where this session is, right before <paramref name="command"/> runs
+    /// (<see cref="SessionFolder"/>). Null, or why the command must not run. Only while no pipeline runs.
+    /// </summary>
+    internal string? EnterOwnFolder(string command, bool bashMode)
+    {
+        ObjectDisposedException.ThrowIf(_disposed, this);
+        return _folder?.BeforeCommand(command, bashMode);
     }
 
     /// <summary>This runspace's host user interface: what answers a running command's prompts.</summary>
@@ -731,7 +746,7 @@ public sealed class PowerShellHost : IDisposable
             // command named "NAME=value"), so its transpilation is taken whatever it contains:
             // `VAR=x` becomes `$env:VAR = "x"`, which names no ps-bash helper.
             if (result != null && (IsGenuineBashTranspilation(result) || CommandAliasResolver.StartsWithAssignment(command)))
-                return KeepObjectsForObjectCmdlets(result);
+                return SessionFolder.Rebase(KeepObjectsForObjectCmdlets(result));
 
             return null;
         }
@@ -1202,7 +1217,7 @@ public sealed class PowerShellHost : IDisposable
         {
             // The rc is stable across sessions: ps-bash's on-disk cache (keyed by content hash and
             // the transpiler build) skips parse+emit on every later session, as its own shell does.
-            pwshScript = TranspileCache.GetOrTranspileFile(filtered.ToString());
+            pwshScript = SessionFolder.Rebase(TranspileCache.GetOrTranspileFile(filtered.ToString()));
         }
         catch (BashParseException ex)
         {

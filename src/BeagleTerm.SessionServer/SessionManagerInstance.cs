@@ -777,6 +777,8 @@ internal sealed class SessionManagerInstance : IDisposable
                 // Bash status is read from $LASTEXITCODE, which ps-bash sets and PowerShell's $? does not
                 // see (BashExitStatus). Only a local runspace: a remote one has no ps-bash and no transpile.
                 var bashMark = bashMode && _remote is null ? BashExitStatus.Mark(_host) : null;
+                // Last, so as little as possible comes between it and the line: another session can move the process.
+                if (_host.EnterOwnFolder(command, bashMode) is { } why) throw new CwdSyncException(Cwd, why);
                 await _host.ExecuteAsync(command + ExitCaptureSuffix, onOutput, onObject, onError, cancellationToken, onXray, prompts);
                 var snapshot = _host.GetVariable(ExitCaptureVar) as System.Management.Automation.PSObject;
                 LastExitCode = bashMark is not null
