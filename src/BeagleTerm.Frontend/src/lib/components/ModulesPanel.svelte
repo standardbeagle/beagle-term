@@ -246,7 +246,7 @@
 <div class="modules-panel">
   <div class="panel-header">
     <h2>PowerShell Modules</h2>
-    <button type="button" class="close-btn" onclick={onClose} title="Close (Esc)">×</button>
+    <button data-panel-close type="button" class="close-btn" onclick={onClose} title="Close (Esc)">×</button>
   </div>
 
   {#if operationStatus}

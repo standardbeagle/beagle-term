@@ -98,7 +98,7 @@ public class AcpAgentChoiceTests
 /// <summary>The daemon's record of each project's last agent: persisted, bounded, and never fatal.</summary>
 public sealed class AcpLastAgentStoreTests : IDisposable
 {
-    private readonly string _root = Path.Combine(Path.GetTempPath(), "beagleterm-tests", "acp-last-" + Guid.NewGuid().ToString("N"));
+    private readonly string _root = TestTemp.NewPath("beagleterm-tests-acp-last-");
 
     public void Dispose()
     {
@@ -178,7 +178,7 @@ public sealed class AcpLastAgentStoreTests : IDisposable
 [Collection("ProcessEnvironment")]
 public sealed class AcpAgentPickerRpcTests : IAsyncLifetime
 {
-    private readonly string _root = Path.Combine(Path.GetTempPath(), "beagleterm-tests", "acp-picker-" + Guid.NewGuid().ToString("N"));
+    private readonly string _root = TestTemp.NewPath("beagleterm-tests-acp-picker-");
     private readonly ConcurrentDictionary<string, ServerClient> _clients = new();
     private readonly string? _priorEnv = Environment.GetEnvironmentVariable(AcpAgentChoice.EnvVar);
     private TranscriptStore _transcripts = null!;
