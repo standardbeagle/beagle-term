@@ -24,6 +24,30 @@ describe('importThemeText', () => {
 });
 
 describe('stored custom themes', () => {
+  /** What the registry holds after a start with these themes stored. */
+  async function loadedWith(themes: unknown[]) {
+    const { vi } = await import('vitest');
+    vi.stubGlobal('localStorage', { getItem: () => JSON.stringify(themes), setItem: () => {}, removeItem: () => {} });
+    try {
+      vi.resetModules();
+      const registry = await import('./registry');
+      await import('./custom-themes');
+      return registry.THEMES;
+    } finally {
+      vi.unstubAllGlobals();
+      vi.resetModules();
+    }
+  }
+
+  it("an unreadable selection made of the scheme's background and the base's ink is repaired, a scheme's own ink is not", async () => {
+    const { darkTheme } = await import('./themes/dark');
+    const theme = (id: string, tokens: Record<string, string>) =>
+      ({ id, label: id, appearance: 'dark', tokens: { ...darkTheme.tokens, 'term-bg': '#282c34', 'term-fg': '#abb2bf', 'term-selection-bg': '#3e4451', ...tokens } });
+    const loaded = await loadedWith([theme('custom-derived', {}), theme('custom-chosen', { 'term-selection-fg': '#555555' })]);
+    const ink = (id: string) => loaded.find((t) => t.id === id)?.tokens['term-selection-fg'];
+    expect(ink('custom-derived')).toBe('#abb2bf');
+    expect(ink('custom-chosen')).toBe('#555555');
+  });
   it('a theme saved before a slot existed still loads, with that slot from its base theme', async () => {
     const { vi } = await import('vitest');
     const { darkTheme } = await import('./themes/dark');
