@@ -298,6 +298,9 @@ internal sealed partial class FleetAllocations : IDisposable
             // Free disk is read by a real daemon only: a test that drives its own polls sets its own reader.
             ReadDisk = readDisk is null || held is null ? readDisk : async ct => await held.DiskAsync(ct).ConfigureAwait(false) ?? await readDisk(ct).ConfigureAwait(false),
             Held = held,
+            HostMode = spec.WakesIn is null ? null : ct => HostModeAsync(spec, ct),
+            WakesIn = spec.WakesIn,
+            HostName = spec.Host,
             WaitNow = spec.Reach == "local" ? null : () => RemoteWait(Attention, held?.Held == true, HasWork(spec.Name)),
             Watched = () => Attention == FleetAttention.Watching,
             Polled = p =>
@@ -313,6 +316,23 @@ internal sealed partial class FleetAllocations : IDisposable
             },
         };
         return poller;
+    }
+
+    /// <summary>Test seam: how another program is run on a machine.</summary>
+    internal Func<ITmanTransport, string, IReadOnlyList<string>, TimeSpan, CancellationToken, Task<TmanResult>> RunProgram { get; set; } = TmanExec.RunProgramAsync;
+
+    /// <summary>
+    /// The mode a two-mode host is in, as its always-on WSL surface says (<c>~/.config/fleet/host-mode</c>, which the mode switch
+    /// writes and fleet-run reads by the same rule: anything but <c>linux</c> is <c>windows</c>). Null when nobody could say.
+    /// </summary>
+    private async Task<string?> HostModeAsync(FleetMachineSpec spec, CancellationToken ct)
+    {
+        var keeper = _specs.FirstOrDefault(s => s.WakesIn is null && s.Os == "linux" && s.Surface == "wsl"
+            && string.Equals(s.Host, spec.Host, StringComparison.OrdinalIgnoreCase));
+        if (keeper is null || Poller(keeper.Name) is not { } poller) return null;
+        var r = await RunProgram(poller.Transport, "cat", [".config/fleet/host-mode"], FleetMachinePoller.CallTimeout, ct).ConfigureAwait(false);
+        if (r.TimedOut || r.StartFailed || r.ExitCode == 255) return null;
+        return r.ExitCode == 0 && r.Stdout.Trim() == "linux" ? "linux" : "windows";
     }
 
     /// <summary>The URI a window would be connected to this machine by; null for this computer and a Windows surface, which runs no session server to ask.</summary>

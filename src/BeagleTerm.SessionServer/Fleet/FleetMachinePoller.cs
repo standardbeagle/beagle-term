@@ -5,7 +5,7 @@ namespace BeagleTerm.SessionServer.Fleet;
 
 /// <summary>What one machine looked like at its last poll.</summary>
 internal sealed record MachinePoll(
-    string State,                          // ok | stale | unreachable | no-tman | unknown
+    string State,                          // ok | stale | unreachable | asleep | no-tman | unknown
     string? Error,
     DateTimeOffset? PolledAt,
     TmanQueueReport? Queue,
@@ -97,6 +97,11 @@ internal sealed class FleetMachinePoller : IDisposable
 
     /// <summary>How long to leave the machine alone after this poll (<see cref="FleetAllocations.RemoteWait"/>); null for its own interval.</summary>
     public Func<TimeSpan>? WaitNow { get; set; }
+
+    /// <summary>The mode of its host this machine runs in, and what reads the mode the host is in; null for one that is always there.</summary>
+    public string? WakesIn { get; init; }
+    public string? HostName { get; init; }
+    public Func<CancellationToken, Task<string?>>? HostMode { get; init; }
 
     /// <summary>This machine's reads over a connection a window holds to it; null where none can.</summary>
     public FleetHostReader? Held { get; set; }
@@ -202,6 +207,8 @@ internal sealed class FleetMachinePoller : IDisposable
         // Whatever a watch line announced before this poll started, this poll reads.
         Interlocked.Exchange(ref _lastPollStartTicks, now.UtcTicks);
         Volatile.Write(ref _watchPending, 0);
+        // One that was not answering is first looked up: off with its host in the other mode, it is not dialled.
+        if (Last.State != "ok" && await AsleepAsync(now, ct).ConfigureAwait(false) is { } off) return Land(seq, off, default, now);
         var queue = await ReadAsync(["queue", "--json"], ct).ConfigureAwait(false);
         var verdict = queue.Verdict(_transport.ViaSsh);
         // A poll that got a report is one; what one that got none makes of the machine is decided against its last state, under the gate.
@@ -218,6 +225,7 @@ internal sealed class FleetMachinePoller : IDisposable
                 _ => ErrorText(queue.Stderr) ?? $"exit {queue.ExitCode}",
             };
             if (state == "no-tman") got = new MachinePoll(state, error, now, null, null, TmanCaps.NoTman);
+            else if (Last.State == "ok" && await AsleepAsync(now, ct).ConfigureAwait(false) is { } gone) got = gone;
             else none = (state, error);
         }
         else
@@ -265,6 +273,12 @@ internal sealed class FleetMachinePoller : IDisposable
                 got = new MachinePoll("ok", unread, now, report, runs, TmanCaps.From(report, _holdJson, _watch, _holdWait, _holdRunning, _holdTransfer, _runService, _runSize), disk, ClockAhead: ahead);
             }
         }
+        return Land(seq, got, none, now);
+    }
+
+    /// <summary>Takes a poll's outcome as the machine's state, unless one that started later already is: a report (or a state of its own), else what no report makes of it.</summary>
+    private MachinePoll Land(long seq, MachinePoll? got, (string State, string? Error) none, DateTimeOffset now)
+    {
         bool changed;
         MachinePoll next;
         lock (_gate)
@@ -280,6 +294,12 @@ internal sealed class FleetMachinePoller : IDisposable
         if (changed) Changed?.Invoke();
         return next;
     }
+
+    /// <summary>The machine as off because its host is in its other mode; null when it is not that, or nobody could say.</summary>
+    private async Task<MachinePoll?> AsleepAsync(DateTimeOffset now, CancellationToken ct) =>
+        HostMode is { } read && await read(ct).ConfigureAwait(false) is { } mode && mode != WakesIn
+            ? new MachinePoll("asleep", $"{HostName} is in {mode} mode; it runs in {WakesIn} mode", now, null, null, TmanCaps.Unknown with { State = "unreachable" })
+            : null;
 
     /// <summary>
     /// A poll that brought no report. The first one in a row keeps the machine's last report, marked <c>stale</c>: one lost or

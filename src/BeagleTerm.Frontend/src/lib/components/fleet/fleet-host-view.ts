@@ -38,7 +38,8 @@ export function fleetGroupView(group: HostGroup, snapshot: Pick<FleetSnapshot, '
       tag: surfaceTag(m),
       state: String(m.state),
       stateText: offlineShort(m, now) ?? undefined,
-      error: m.error ?? undefined,
+      // Off by design is no error; its card says which mode it waits for.
+      error: m.state === 'asleep' ? undefined : (m.error ?? undefined),
       measured: side ? { ...side.measured } : aloneMeasure(m, usage.get(m.name)),
       capCores: cap?.cores,
       capMemMb: cap?.memMb,

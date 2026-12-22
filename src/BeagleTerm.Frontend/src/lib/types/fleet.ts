@@ -15,7 +15,7 @@ export const FLEET_KINDS: readonly FleetKind[] = ['agent', 'subagent', 'build', 
 
 /** `dev`: a working machine of the inventory that is neither hub, runner nor E2E box. */
 export type FleetMachineRole = 'hub' | 'runner' | 'e2e' | 'dev' | 'wsl' | 'ssh' | 'local';
-export type FleetMachineState = 'ok' | 'stale' | 'unreachable' | 'no-tman';
+export type FleetMachineState = 'ok' | 'stale' | 'unreachable' | 'asleep' | 'no-tman';
 export type FleetAllocationState = 'waiting' | 'admitted' | 'running' | 'exited' | 'held' | 'queued';
 
 /** Timestamps arrive as epoch milliseconds; an ISO string is accepted too (see `toMs`). */

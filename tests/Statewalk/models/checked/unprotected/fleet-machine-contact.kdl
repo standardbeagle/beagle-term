@@ -20,17 +20,35 @@ machine "Truth" {
     }
 }
 
+machine "Mode" {
+    state "Own" initial=#true terminal=#true observe="host-mode names the mode it runs in (or it runs in every mode)" description="Its host is in the mode this machine runs in."
+    state "Other" terminal=#true observe="host-mode names the other" description="Its host is in the other mode, and the machine is off."
+    instance "m"
+
+    action "switchedAway" environment=#true description="the host leaves its mode, and it goes off" {
+        move from="Own" to="Other"
+        roles "machine"
+        effect instance="t" from="Up" to="Down"
+    }
+    action "switchedBack" environment=#true description="the host enters its mode again" {
+        move from="Other" to="Own"
+        roles "machine"
+    }
+}
+
 machine "Said" {
     state "Unknown" initial=#true terminal=#true observe="state: unknown" description="Not polled yet."
     state "Ok" terminal=#true observe="state: ok" description="The last poll got a report."
     state "Stale" terminal=#true observe="state: stale, with the last report" description="One poll failed; the last report is still shown, marked."
     state "Offline" terminal=#true observe="state: unreachable, no report" description="It does not answer, and nothing it reported is shown."
+    state "Asleep" terminal=#true observe="state: asleep, naming the host's mode" description="It is off because its host is in its other mode: nothing is wrong."
     instance "s"
 
     action "answered" environment=#true description="a poll gets a report" {
         move from="Unknown" to="Ok"
         move from="Stale" to="Ok"
         move from="Offline" to="Ok"
+        move from="Asleep" to="Ok"
         roles "daemon"
         requires "t is Up" bound=#true
         effect instance="d" from="First" to="Unset"
@@ -39,15 +57,26 @@ machine "Said" {
     action "firstFailure" environment=#true description="the first poll that gets no report" {
         move from="Ok" to="Stale"
         move from="Unknown" to="Offline"
+        move from="Asleep" to="Offline"
         roles "daemon"
-        requires "t is Down" bound=#true
+        requires "t is Down and m is Own" bound=#true
         effect instance="d" from="Unset" to="First"
     }
     action "secondFailure" environment=#true description="another poll in a row gets no report" {
         move from="Stale" to="Offline"
         roles "daemon"
-        requires "t is Down" bound=#true
+        requires "t is Down and m is Own" bound=#true
         effect instance="d" from="First" to="Moved"
+    }
+    action "foundAsleep" environment=#true description="it does not answer, and its host is in its other mode" {
+        move from="Unknown" to="Asleep"
+        move from="Ok" to="Asleep"
+        move from="Stale" to="Asleep"
+        move from="Offline" to="Asleep"
+        roles "daemon"
+        requires "t is Down and m is Other" bound=#true
+        effect instance="d" from="First" to="Unset"
+        effect instance="d" from="Moved" to="Unset"
     }
 }
 
@@ -59,5 +88,6 @@ machine "DownSince" {
 }
 
 invariant "a-machine-said-to-be-down-says-since-when" "(s is Stale or s is Offline) => not (d is Unset)"
+invariant "a-machine-that-is-asleep-is-not-said-to-be-down" "s is Asleep => d is Unset"
 invariant "down-since-is-when-it-went-down" "not (d is Moved)"
 invariant "a-machine-that-answers-is-not-said-to-be-down" "s is Ok => d is Unset"

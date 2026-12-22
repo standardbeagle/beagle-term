@@ -59,6 +59,12 @@ Each call is bounded (connect 5s + 10s) and its output capped at 32 MB; an answe
 and says how many it left out (`allocationsOmitted`). A run list that could not be read beside a queue that could is an `error`
 on a machine that is `ok`.
 
+**Asleep is not unreachable.** An inventory entry with `wakes-in "<mode>"` (a runner's distro that exists only in its host's
+Linux mode) is off in the other mode. When it does not answer, the host's always-on WSL surface is asked which mode the host is in
+(`~/.config/fleet/host-mode`, by fleet-run's rule: anything but `linux` is `windows`); in the other one the machine is `asleep`,
+is not dialled, counts as using nothing, and its host's line stays what its other surfaces make it. Nobody able to say leaves it
+`unreachable`. Rules: [fleet-machine-contact](../states/fleet-machine-contact.md).
+
 **A machine's times are read by its own clock.** Its queue report says what time it is there (`now`). When that is more than
 30 seconds from ours, every time in the report is moved by the difference and the machine carries `clockAheadSeconds`: a
 runner three hours ahead used to show its oldest waiter as just queued, and never as stalled. Exit 255 or a timeout reads

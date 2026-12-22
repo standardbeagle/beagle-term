@@ -76,7 +76,7 @@
   }
 
   function asDockState(s: string | undefined): DockHostState {
-    return s === 'ok' || s === 'stale' || s === 'unreachable' || s === 'no-tman' ? s : 'unknown';
+    return s === 'ok' || s === 'stale' || s === 'unreachable' || s === 'asleep' || s === 'no-tman' ? s : 'unknown';
   }
 
   /** A machine's work targets: the merged view's rows (BeagleTerm's and the fleet's), else the snapshot's surfaces. */
@@ -169,9 +169,9 @@
   }
 
   /** A shape per state, so a state never rests on its colour alone. */
-  const MARK: Record<DockHostState, string> = { ok: '●', stale: '◐', unreachable: '✕', 'no-tman': '–', unknown: '○' };
+  const MARK: Record<DockHostState, string> = { ok: '●', stale: '◐', unreachable: '✕', asleep: '☾', 'no-tman': '–', unknown: '○' };
   const STATE_WORD: Record<DockHostState, string> = {
-    ok: 'ok', stale: 'stale', unreachable: 'unreachable', 'no-tman': 'no tman', unknown: 'not polled yet'
+    ok: 'ok', stale: 'stale', unreachable: 'unreachable', asleep: 'asleep', 'no-tman': 'no tman', unknown: 'not polled yet'
   };
 </script>
 
