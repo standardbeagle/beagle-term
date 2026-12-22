@@ -28,7 +28,8 @@ for (const [scheme, background, ink] of [
       await cmContent(page).click();
       await page.keyboard.press('Control+f');
       const field = fileEditor(page).locator('.cm-search input[name="search"]');
-      await field.fill('needle');
+      // Typed, not filled: the panel takes the text on a key.
+      await field.pressSequentially('needle');
       // The found word in front is selected while the search field has the keyboard: it is painted as the selection,
       // over the fill of a found word.
       await field.press('Enter');
