@@ -282,6 +282,17 @@ export function createDesktopSync(deps: DesktopSyncDeps) {
     }
   }
 
+  /** The panel tiles of the tabs listed: one peeled out of its pane's tabs, or put back, while this window was not told. */
+  function matchPanels(rows: readonly Row[]) {
+    const listed = new Set(rows.flatMap((r) => (r.processes ?? []).map((p) => p.id)));
+    for (const row of rows) {
+      const tab = deps.desktops().find((d) => d.id === row.id);
+      if (!tab) continue;
+      for (const p of tab.processes) if (p.type === 'panel' && !listed.has(p.id)) deps.remote.removePanel?.(p.id);
+      for (const p of row.processes ?? []) if (p.type === 'panel') deps.remote.addPanel?.(row.id, p);
+    }
+  }
+
   /** Reconciles one host's desktops with a fresh listing: the answer to a gap or a new daemon. */
   function relist(host: string | null): Promise<void> {
     const key = hostKey(host);
@@ -305,6 +316,7 @@ export function createDesktopSync(deps: DesktopSyncDeps) {
         }
       }
       moveToWhereTheyAre(rows);
+      matchPanels(rows);
       applyPlacements(rows);
       for (const row of rows) if (isTab(row.id) && row.attachments) deps.paneTabs?.restore(row.id, row.attachments);
       for (const id of open) {
@@ -360,6 +372,8 @@ export function createDesktopSync(deps: DesktopSyncDeps) {
     if (early) {
       // Nothing is on screen for it to change, and what is being restored may be from before it.
       early.add(hostKey(host));
+      // But these carry their own order: noted now, an older restore does not replace them.
+      if (c.op === 'paneTabs' && c.desktopId && c.paneTabs) deps.paneTabs?.announced(c.desktopId, c.paneTabs);
       return;
     }
     if (!next) {

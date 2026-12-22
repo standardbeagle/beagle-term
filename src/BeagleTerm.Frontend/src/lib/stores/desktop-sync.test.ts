@@ -485,6 +485,29 @@ describe('a listing older than a change', () => {
     expect(calls.drop).toEqual(['ended']);
   });
 
+  it('a panel peeled out, one put back and the tabs chosen while this window was restoring are not lost', async () => {
+    const { deps, show } = slow([], { awaitsRestore: true });
+    const added: string[] = [], removed: string[] = [], said: string[] = [], asked: Array<(rows: any[]) => void> = [];
+    const sync = createDesktopSync({
+      ...deps, awaitsRestore: true, list: () => new Promise((r) => { asked.push(r); }),
+      remote: { ...deps.remote, addPanel: (d: string, p: { id: string }) => { added.push(`${d}/${p.id}`); }, removePanel: (p: string) => { removed.push(p); } } as any,
+      paneTabs: { announced: (d: string) => { said.push(d); }, restore: () => {} } as any
+    });
+    resetGoneDesktops();
+    void sync.onChanged(change(7, { op: 'addProcess', desktops: [row('main', 'main', { processes: [{ id: 'out', type: 'panel', command: 'c' }] })] }));
+    void sync.onChanged(change(8, { op: 'paneTabs', desktopId: 'main', paneTabs: {} as any }));
+    expect(said).toEqual(['main']);
+    const main = desktop('main', 'main', ['shell', 'back']);
+    main.processes[1].type = 'panel' as any;
+    show(main);
+    noteDesktopsRestored([{ id: 'main', host: null }]);
+    await settle();
+    asked[0]([row('main', 'main', { processes: [{ id: 'shell' }, { id: 'out', type: 'panel', command: 'c' }] })]);
+    await settle();
+    expect(added).toEqual(['main/out']);
+    expect(removed).toEqual(['back']);
+  });
+
   it('a terminal for a desktop made while this window was restoring is placed once that desktop is a tab', async () => {
     const { sync, asked, calls, show } = slow([], { awaitsRestore: true });
     void sync.onChanged(change(7, { op: 'create', desktopId: 'agent', desktops: [row('agent')] }));
