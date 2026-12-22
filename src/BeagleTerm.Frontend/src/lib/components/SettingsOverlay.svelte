@@ -96,19 +96,22 @@
     }
   });
 
-  // Up/Down (and Home/End) move between categories, as in a native settings list.
+  // Up/Down (and Home/End) move between categories, as in a native settings list; Left/Right as well, for the narrow
+  // layout, where the list is a row along the top.
   function onNavKey(event: KeyboardEvent) {
-    if (!['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(event.key)) return;
+    if (!['ArrowDown', 'ArrowUp', 'ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) return;
     event.preventDefault();
     const ids = categories.map((c) => c.id);
     const at = ids.indexOf(active);
     const next =
-      event.key === 'ArrowDown' ? Math.min(at + 1, ids.length - 1)
-      : event.key === 'ArrowUp' ? Math.max(at - 1, 0)
+      event.key === 'ArrowDown' || event.key === 'ArrowRight' ? Math.min(at + 1, ids.length - 1)
+      : event.key === 'ArrowUp' || event.key === 'ArrowLeft' ? Math.max(at - 1, 0)
       : event.key === 'Home' ? 0
       : ids.length - 1;
     if (next === at) return;
     select(ids[next]);
+    // Unsaved changes: the question has the focus, not the category that was not opened.
+    if (pendingLeave) return;
     void tick().then(() => navEl?.querySelectorAll<HTMLButtonElement>('.nav-item')[ids.indexOf(active)]?.focus());
   }
 
@@ -299,5 +302,28 @@
     overflow-y: auto;
     padding: 16px 20px 24px;
     container: settings-body / inline-size;
+  }
+
+  /* A half-width window or a phone: the categories are a row along the top. Beside the page, their 200 px left a
+     setting's text two words a line. */
+  @media (max-width: 760px) {
+    .settings-card { flex-direction: column; width: 96vw; }
+    .nav {
+      flex: none;
+      flex-direction: row;
+      padding: 8px;
+      border-right: none;
+      border-bottom: 1px solid var(--border);
+      overflow: auto hidden;
+    }
+    .nav-title { display: none; }
+    .nav-item { flex: none; white-space: nowrap; }
+    .content { min-height: 0; }
+    .content-header { padding: 8px 14px; }
+    .content-body { padding: 10px 14px 20px; }
+  }
+  /* A short window (a laptop at 200 %, a phone on its side) gives the page what height there is. */
+  @media (max-height: 600px) {
+    .settings-card { height: 96vh; }
   }
 </style>

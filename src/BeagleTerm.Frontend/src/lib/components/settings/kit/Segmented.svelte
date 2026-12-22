@@ -72,10 +72,11 @@ export interface SegmentOption<V> {
 <style>
   .segmented {
     display: inline-flex;
+    flex-wrap: wrap;
+    max-width: 100%;
     border: 1px solid var(--border);
     border-radius: 6px;
     overflow: hidden;
-    flex-shrink: 0;
   }
   .segmented:focus { outline: none; }
   button {
