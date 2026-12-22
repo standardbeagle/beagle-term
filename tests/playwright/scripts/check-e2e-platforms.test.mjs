@@ -1,17 +1,19 @@
 // node --test tests/playwright/scripts/check-e2e-platforms.test.mjs     (Fast Checks; no install needed)
 import { spawnSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { fileURLToPath } from 'node:url';
 
-const script = join(dirname(fileURLToPath(import.meta.url)), 'check-e2e-platforms.mjs');
+const here = dirname(fileURLToPath(import.meta.url));
+const script = join(here, 'check-e2e-platforms.mjs');
+const scratch = join(here, '../../../test-results'); // ignored by git; never the shared temp directory (test-hygiene R9)
 
 // Runs the check on a tests directory holding these specs, with e2e-platforms.json beside it when `list` is given.
 function check(t, specs, { list, github = false } = {}) {
-  const root = mkdtempSync(join(tmpdir(), 'e2e-platforms-'));
+  mkdirSync(scratch, { recursive: true });
+  const root = mkdtempSync(join(scratch, 'e2e-platforms-'));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   mkdirSync(join(root, 'tests'));
   for (const [name, text] of Object.entries(specs)) writeFileSync(join(root, 'tests', name), text);
