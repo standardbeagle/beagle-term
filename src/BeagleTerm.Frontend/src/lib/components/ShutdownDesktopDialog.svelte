@@ -24,7 +24,15 @@
   $effect(() => {
     const asked = question.forgets ? keepRef : goRef;
     if (!asked) return;
-    untrack(() => centerFocus.claimDialog(asked));
+    // The user asked for it, and it comes a moment later, once the host has said what would end: by then a terminal may
+    // have the keys. They are taken from it, or Escape and every key after it would go to the program behind the dialog,
+    // but Keep has them, so an Enter meant for that program shuts nothing down.
+    // The failed claim is dropped too: left waiting, "go to what waits for me" would put the focus on Shut down.
+    untrack(() => {
+      if (centerFocus.claimDialog(asked)) return;
+      centerFocus.releaseDialog(asked);
+      keepRef?.focus();
+    });
     return () => centerFocus.releaseDialog(asked);
   });
 
@@ -58,6 +66,13 @@
     {#each question.lines as line, i (i)}
       <p>{line}</p>
     {/each}
+    {#if question.work}
+      <ul class="desktops work" aria-label="What ends">
+        {#each question.work as w (w.id)}
+          <li data-testid="shutdown-work-row"><span class="name">{w.name}</span><span class="detail">{w.detail}</span></li>
+        {/each}
+      </ul>
+    {/if}
     <div class="actions">
       <button bind:this={keepRef} type="button" class="keep-btn" data-testid="shutdown-desktop-keep" onclick={() => onAnswer(false)}>
         Keep
@@ -134,6 +149,16 @@
   .detail {
     flex: none;
     color: var(--text-muted);
+  }
+
+  /* What an agent is doing can be a sentence: under its name, and it wraps. */
+  .work li {
+    flex-direction: column;
+    gap: 2px;
+  }
+
+  .work .detail {
+    overflow-wrap: anywhere;
   }
 
   .actions {

@@ -242,6 +242,116 @@ public class AgentLifecycleTests
         Assert.NotEqual(ActivityClassifier.NeedsInput, rig.Proc.CurrentActivity(Later(30))!.State);
     }
 
+    private const string Down = "\u001b[B";
+
+    private static void Type(Rig rig, string keys, bool fromUser = true) =>
+        rig.Proc.WriteInput(Convert.ToBase64String(Encoding.UTF8.GetBytes(keys)), fromUser);
+
+    /// <summary>Output the program prints now, waited for (it is stamped as it is read).</summary>
+    private static async Task PrintAsync(Rig rig, string text)
+    {
+        var before = rig.Proc.LastOutputAt;
+        rig.Pty.Feed(text);
+        for (var until = DateTime.UtcNow + TestTimeouts.Hang; rig.Proc.LastOutputAt == before; await Task.Delay(5))
+            Assert.True(DateTime.UtcNow < until, "the output was never read");
+    }
+
+    /// <summary>Keys and bytes that leave a question where it was: they move about it, or no hand pressed them.</summary>
+    public static TheoryData<string> NotAnAnswer => new()
+    {
+        Down, "\u001bOA", "\t", "\u001b[Z", " ", "\u007f", "\u001b[5~",   // arrows, Tab, Shift+Tab, Space, Backspace, Page Up
+        "\u001b[I", "\u001b[O", "\u001b[<0;10;5M",                         // focus in and out, a click
+        "\u001b[12;40R", "\u001b[?62;c", "\u001b]11;rgb:1e1e/1e1e/1e1e\u001b\\", // what the terminal answers by itself
+        "\u001b[200~yes\u001b[201~",                                      // a paste nobody has submitted
+    };
+
+    /// <summary>
+    /// The user moves the choice with an arrow while the agent's question is on the screen: it is still asked, so the
+    /// terminal still needs them. All three ways a program says it: a hook, <c>bctl activity report</c>, BeagleState.
+    /// </summary>
+    [Theory]
+    [MemberData(nameof(NotAnAnswer))]
+    public async Task AKeyThatAnswersNothing_LeavesTheQuestionAsked(string keys)
+    {
+        foreach (var fromUser in new[] { true, false })
+        {
+            var hook = Make();
+            await HookAsync(hook, "Notification", "needs-input", "Claude needs your permission to use Bash");
+            Type(hook, keys, fromUser);
+            Assert.Equal(ActivityClassifier.NeedsInput, hook.Proc.CurrentActivity(DateTime.UtcNow)!.State);
+
+            var report = Make("bash");
+            await CallAsync(report, new { processId = report.Id, state = "needs-input", evidence = "Which host?" });
+            Type(report, keys, fromUser);
+            Assert.Equal(ActivityClassifier.NeedsInput, report.Proc.CurrentActivity(DateTime.UtcNow)!.State);
+
+            var alias = Make("bash");
+            await PrintAsync(alias, "\u001b]1337;BeagleState=needs-input;Which host?\u0007");
+            Type(alias, keys, fromUser);
+            Assert.Equal(ActivityClassifier.NeedsInput, alias.Proc.CurrentActivity(DateTime.UtcNow)!.State);
+        }
+    }
+
+    [Theory]
+    [InlineData("\r")]
+    [InlineData("y")]
+    [InlineData("2")]
+    [InlineData("\u001b")]        // Esc
+    [InlineData("\u0003")]        // Ctrl-C
+    [InlineData("\u001b[13u")]    // kitty Enter
+    [InlineData("\u001b[27u")]    // kitty Esc
+    [InlineData("\u001b[B\r")]    // the arrow and the Enter in one write
+    public async Task AnAnswer_EndsTheQuestion_WhoeverGivesIt(string keys)
+    {
+        foreach (var fromUser in new[] { true, false })
+        {
+            var hook = Make();
+            await HookAsync(hook, "Notification", "needs-input", "Claude needs your permission to use Bash");
+            Type(hook, keys, fromUser);
+            Assert.NotEqual(ActivityClassifier.NeedsInput, hook.Proc.CurrentActivity(DateTime.UtcNow)!.State);
+
+            var report = Make("bash");
+            await CallAsync(report, new { processId = report.Id, state = "needs-input", evidence = "Which host?" });
+            Type(report, keys, fromUser);
+            Assert.NotEqual(ActivityClassifier.NeedsInput, report.Proc.CurrentActivity(DateTime.UtcNow)!.State);
+
+            var alias = Make("bash");
+            await PrintAsync(alias, "\u001b]1337;BeagleState=needs-input;Which host?\u0007");
+            Type(alias, keys, fromUser);
+            Assert.NotEqual(ActivityClassifier.NeedsInput, alias.Proc.CurrentActivity(DateTime.UtcNow)!.State);
+        }
+    }
+
+    [Fact]
+    public async Task TheRedrawAfterAnArrow_IsNotTheProgramMovingOn()
+    {
+        var rig = Make("bash");
+        var asked = DateTime.UtcNow.AddMinutes(-1);
+        rig.Proc.ReportActivity(ActivityClassifier.NeedsInput, "Which host?", asked);
+        Type(rig, Down);
+        await PrintAsync(rig, "  staging\r\n> production\r\n");
+        Assert.Equal(ActivityClassifier.NeedsInput, rig.Proc.CurrentActivity(DateTime.UtcNow)!.State);
+
+        // Without an arrow before it, the same output is the program going on.
+        var other = Make("bash");
+        other.Proc.ReportActivity(ActivityClassifier.NeedsInput, "Which host?", asked);
+        await PrintAsync(other, "  staging\r\n> production\r\n");
+        Assert.NotEqual(ActivityClassifier.NeedsInput, other.Proc.CurrentActivity(DateTime.UtcNow)!.State);
+    }
+
+    [Theory]
+    [InlineData(Down, true)]
+    [InlineData("y", false)]
+    public async Task ALiveUpgrade_CarriesWhetherTheQuestionWasAnswered(string keys, bool stillAsked)
+    {
+        var donor = Make();
+        await HookAsync(donor, "Notification", "needs-input", "Claude needs your permission to use Bash");
+        Type(donor, keys);
+        var adopter = Make();
+        adopter.Proc.RestoreActivity(donor.Proc.DescribeActivity(), DateTime.UtcNow);
+        Assert.Equal(stillAsked, adopter.Proc.CurrentActivity(DateTime.UtcNow)!.State == ActivityClassifier.NeedsInput);
+    }
+
     [Fact]
     public async Task InputAfterAnIdleReport_WithTheBusyMarkerUp_IsATurnTheHookDidNotReport()
     {
@@ -296,17 +406,17 @@ public class AgentLifecycleTests
     public void ASpecificQuestionOnScreen_IsNeedsInput_WhateverWasReported()
     {
         var trust = new ActivityClassifier.Verdict(ActivityClassifier.NeedsInput, "Do you trust this folder?");
-        var (v, src) = AgentLifecycle.Decide(Said(ActivityClassifier.Idle), trust, TimeSpan.Zero, false, T0);
+        var (v, src) = AgentLifecycle.Decide(Said(ActivityClassifier.Idle), trust, TimeSpan.Zero, false, false, T0);
         Assert.Equal((ActivityClassifier.NeedsInput, "screen:prompt"), (v.State, src));
         // A generic "waiting" guess is not a question: the hook still decides.
         var generic = trust with { Generic = true };
-        Assert.Equal(ActivityClassifier.Idle, AgentLifecycle.Decide(Said(ActivityClassifier.Idle), generic, TimeSpan.Zero, false, T0).Verdict.State);
+        Assert.Equal(ActivityClassifier.Idle, AgentLifecycle.Decide(Said(ActivityClassifier.Idle), generic, TimeSpan.Zero, false, false, T0).Verdict.State);
     }
 
     [Fact]
     public void AnIdleReport_IsNeverOverriddenByTheBusyMarkerAlone()
     {
-        var (v, src) = AgentLifecycle.Decide(Said(ActivityClassifier.Idle, "hook:SessionStart"), ScreenBusy, TimeSpan.Zero, false, T0.AddHours(1));
+        var (v, src) = AgentLifecycle.Decide(Said(ActivityClassifier.Idle, "hook:SessionStart"), ScreenBusy, TimeSpan.Zero, false, false, T0.AddHours(1));
         Assert.Equal((ActivityClassifier.Idle, "hook:SessionStart", T0), (v.State, src, v.ReportedAt));
     }
 
@@ -314,12 +424,12 @@ public class AgentLifecycleTests
     public void AWorkingReport_HoldsAgainstAnIdleScreen_UntilStaleAfter()
     {
         var quiet = ActivityClassifier.QuietBeforeIdle + TimeSpan.FromSeconds(1);
-        var early = AgentLifecycle.Decide(Said(ActivityClassifier.Working, "hook:PreToolUse"), ScreenIdle, quiet, false, T0 + AgentLifecycle.StaleAfter - TimeSpan.FromSeconds(1));
+        var early = AgentLifecycle.Decide(Said(ActivityClassifier.Working, "hook:PreToolUse"), ScreenIdle, quiet, false, false, T0 + AgentLifecycle.StaleAfter - TimeSpan.FromSeconds(1));
         Assert.Equal(ActivityClassifier.Working, early.Verdict.State);
-        var late = AgentLifecycle.Decide(Said(ActivityClassifier.Working, "hook:PreToolUse"), ScreenIdle, quiet, false, T0 + AgentLifecycle.StaleAfter);
+        var late = AgentLifecycle.Decide(Said(ActivityClassifier.Working, "hook:PreToolUse"), ScreenIdle, quiet, false, false, T0 + AgentLifecycle.StaleAfter);
         Assert.Equal((ActivityClassifier.Idle, AgentLifecycle.HeuristicPrefix + "busy-marker-gone"), (late.Verdict.State, late.Source));
         // Still repainting (not quiet): the report holds however old it is.
-        var noisy = AgentLifecycle.Decide(Said(ActivityClassifier.Working), ScreenIdle, TimeSpan.FromMilliseconds(200), false, T0.AddHours(1));
+        var noisy = AgentLifecycle.Decide(Said(ActivityClassifier.Working), ScreenIdle, TimeSpan.FromMilliseconds(200), false, false, T0.AddHours(1));
         Assert.Equal(ActivityClassifier.Working, noisy.Verdict.State);
     }
 

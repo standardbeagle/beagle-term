@@ -8,6 +8,9 @@ menu appears.
 |---|---|
 | a group's key | down one level (`+pane`, `+view`, …) |
 | a command's key | runs it |
+| an arrow, a digit (top level) | the pane that way, the desktop with that number |
+| `Space` (top level) | the app menu, from inside a program too: arrows move, `Enter` runs, `Esc` goes back to where you were |
+| `?` | every key on one sheet |
 | `Backspace` | up one level; at the top, cancels |
 | `Esc`, `Ctrl+'` while the menu shows, ×, a click outside | cancels |
 | `Ctrl+'` twice, before the menu shows | sends it to the program (a terminal receives `'`) |
@@ -20,6 +23,21 @@ The physical key is matched first (the key right of `;` on a US board), so `Ctrl
 that key types on your layout; a layout with its apostrophe elsewhere also gets it where its own `'`
 is. Keys after the leader are physical positions, labelled with your layout's characters.
 
+## The inbox, the backlog and projects
+
+Three groups reach these views without the mouse. A command opens its view when it is not showing, acts on
+the selected item, and leaves the selection on it, so commands can follow one another. In the view itself
+the arrows, `Home` and `End` move, `Enter` opens, and `Esc` puts the keyboard back where it was.
+
+| Group (first key) | Commands |
+|---|---|
+| `+inbox` (`,`) | open, next, previous, next that needs an answer, answer (the item's own button), go to its terminal, dismiss |
+| `+backlog` (`C`) | open, next, previous, go to its terminal, move up, move down, retry, add, pause or resume its project, pause or resume the whole backlog, remove (asks first) |
+| `+projects` (`T`) | open the active terminal's project, next, previous, next section, previous section, go to its terminal, the list of projects |
+
+The same commands are in **Go to**, by name. An action that does not apply (retry on a running item, any of
+them on an empty list) says so and changes nothing.
+
 ## Settings
 
 **Settings › Terminal › Leader key** moves the leader: `Ctrl+B` restores the old prefix, `Ctrl+A`,
@@ -31,6 +49,9 @@ Each command has a weight: a reasoned default ranking, plus how often you have u
 commands of all get a single key; the rest sit in their group. On each level the assignment minimises
 the sum of weight times effort of the key (home row first, strong fingers first), and between commands
 used about as often the mnemonic letter decides (`assign.ts`).
+
+The first keys are the defaults on a new layout: easier free keys than these would have moved a key in use, so
+these groups took what was left. The fixed keys (arrows, digits, `Space`, `?`) are never given to a command and never move.
 
 Once chosen, your keys stay. **Re-optimize my keys** (in `+system`) computes them again from your use,
 shows every key that would move, and changes nothing until you apply (with fewer than 50 counted runs it
@@ -72,4 +93,6 @@ A feature that is not the core's adds its commands this way, from `components/<f
 | State machine | `leader/machine.ts`; model `tests/Statewalk/models/checked/leader-menu.kdl` |
 | Timer, counts, learned keys | `stores/leader.svelte.ts` |
 | Menu, key sheet, re-optimize | `components/leader/` |
+| Inbox, backlog and project commands | `components/rail/leader-entry.ts`; the open view answers through `stores/view-nav.ts` |
+| App menu | `components/AppMenu.svelte` (`openFromKeyboard`) |
 | `keys.kdl` | `src/BeagleTerm/App/Handlers/KeyConfigHandler.cs` |

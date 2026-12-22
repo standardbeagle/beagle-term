@@ -7,7 +7,7 @@ import { telemetryStore } from './telemetry.svelte';
  */
 
 /** The categories of the Settings screen that can be opened directly. */
-export type SettingsCategory = 'general' | 'appearance' | 'privacy' | 'secrets' | 'remote' | 'shell' | 'objects' | 'addons' | 'commands';
+export type SettingsCategory = 'general' | 'appearance' | 'privacy' | 'secrets' | 'claude' | 'remote' | 'shell' | 'objects' | 'addons' | 'commands';
 
 export interface SettingsOpenRequest {
   category?: SettingsCategory;

@@ -63,7 +63,7 @@
           class:selected={selectedFile?.path === file.path && selectedFile?.zone === 'staged'}
         >
           <button type="button" class="file-name" onclick={() => onSelectFile(file.path, 'staged')}>
-            <span class="file-state">{file.state}</span>
+            <span class="file-state" title={file.state}>{file.state.charAt(0)}</span>
             <span class="file-path">{file.path}</span>
           </button>
           <button type="button" class="file-action unstage-btn" {disabled} onclick={() => onUnstageFile(file.path)} title="Unstage" aria-label="Unstage {file.path}">
@@ -97,7 +97,7 @@
           class:selected={selectedFile?.path === file.path && selectedFile?.zone === 'unstaged'}
         >
           <button type="button" class="file-name" onclick={() => onSelectFile(file.path, 'unstaged')}>
-            <span class="file-state">{file.state}</span>
+            <span class="file-state" title={file.state}>{file.state.charAt(0)}</span>
             <span class="file-path">{file.path}</span>
           </button>
           <button type="button" class="file-action stage-btn" {disabled} onclick={() => onStageFile(file.path)} title="Stage" aria-label="Stage {file.path}">

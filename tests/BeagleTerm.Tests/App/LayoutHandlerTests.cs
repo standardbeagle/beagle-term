@@ -17,7 +17,8 @@ namespace BeagleTerm.Tests.App;
 /// </summary>
 public class LayoutHandlerTests : IDisposable
 {
-    private readonly string _tempDir;
+    private readonly TestTempDir _tmp = TestTempDir.Create("layouth");
+    private string _tempDir => _tmp.Path;
     private readonly SessionStore _store;
     private readonly LayoutService _layout;
     private readonly RecordingTransport _transport;
@@ -26,8 +27,6 @@ public class LayoutHandlerTests : IDisposable
 
     public LayoutHandlerTests()
     {
-        _tempDir = Path.Combine(Path.GetTempPath(), $"beagleterm-layouth-{Guid.NewGuid():N}");
-        Directory.CreateDirectory(_tempDir);
         _store = new SessionStore(TempStore.Migrated(Path.Combine(_tempDir, "sessions.db")));
         _layout = new LayoutService(_store);
 
@@ -40,8 +39,7 @@ public class LayoutHandlerTests : IDisposable
     public void Dispose()
     {
         _store.Dispose();
-        if (Directory.Exists(_tempDir))
-            Directory.Delete(_tempDir, recursive: true);
+        _tmp.Dispose();
     }
 
     /// <summary>The GUI's outbound serializer settings, shared by every handler built here.</summary>

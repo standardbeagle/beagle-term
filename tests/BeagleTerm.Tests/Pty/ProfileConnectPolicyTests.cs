@@ -20,7 +20,8 @@ namespace BeagleTerm.Tests.Pty;
 public sealed class ProfileConnectPolicyTests : IDisposable
 {
     private readonly string? _oldConfig = Environment.GetEnvironmentVariable(SshSettingsBuilder.TestConfigEnvironmentVariable);
-    private readonly string _dir = Directory.CreateTempSubdirectory("beagle-profile-policy-").FullName;
+    private readonly TestTempDir _dirTmp = TestTempDir.Create("profile-policy");
+    private string _dir => _dirTmp.Path;
     private readonly List<RejectingLoopbackPort> _ports = [];
 
     public ProfileConnectPolicyTests()
@@ -33,7 +34,7 @@ public sealed class ProfileConnectPolicyTests : IDisposable
     {
         Environment.SetEnvironmentVariable(SshSettingsBuilder.TestConfigEnvironmentVariable, _oldConfig);
         foreach (var port in _ports) port.Dispose();
-        try { Directory.Delete(_dir, recursive: true); } catch { /* best effort */ }
+        _dirTmp.Dispose();
     }
 
     private void UseConfig(string text)

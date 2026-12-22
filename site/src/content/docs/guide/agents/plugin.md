@@ -6,7 +6,7 @@ head:
     content: BeagleTerm MCP server and agent plugin for coding agents
 ---
 
-The `beagleterm` agent plugin gives a coding agent the BeagleTerm MCP server (`bctl mcp`) and 16 skills, so it can read terminals, split panes, post questions to your Inbox, open files and browsers, and run background operations. Inside a BeagleTerm terminal, Claude Code loads it without writing any config file. For Codex, opencode, Gemini CLI or Copilot CLI, run [the setup command below](#codex-opencode-gemini-cli-and-copilot-cli).
+The `beagleterm` agent plugin gives a coding agent the BeagleTerm MCP server (`bctl mcp`) and 17 skills, so it can read terminals, split panes, post questions to your Inbox, open files and browsers, and run background operations. Inside a BeagleTerm terminal, Claude Code loads it without writing any config file. For Codex, opencode, Gemini CLI or Copilot CLI, run [the setup command below](#codex-opencode-gemini-cli-and-copilot-cli).
 
 ## Inside a BeagleTerm terminal
 
@@ -40,7 +40,7 @@ Other `plugin` subcommands inspect or export without registering: `bctl plugin p
 
 ## Codex, opencode, Gemini CLI, and Copilot CLI
 
-`bctl agents setup` registers `bctl mcp` in each CLI's config file. When you name any agent other than `claude`, it also copies all 16 skills into `~/.agents/skills/<name>/SKILL.md` (or `./.agents/skills/` with `--scope project`), which Codex, opencode, Gemini CLI, and Copilot CLI all read.
+`bctl agents setup` registers `bctl mcp` in each CLI's config file. When you name any agent other than `claude`, it also copies all 17 skills into `~/.agents/skills/<name>/SKILL.md` (or `./.agents/skills/` with `--scope project`), which Codex, opencode, Gemini CLI, and Copilot CLI all read.
 
 ```bash
 bctl agents setup --agent codex
@@ -114,7 +114,7 @@ Most session-server tools accept an optional `host` (`wsl://...` or `ssh://...`)
 
 To check the connection, ask the agent to call `beagleterm_capabilities`, then `terminal_list`. MCP calls require a reachable BeagleTerm session server and `bctl` on `PATH`. See [bctl on its own](../../install/#bctl-on-its-own) and [Background tasks and the dock](../../features/background-and-dock/).
 
-## The 16 skills
+## The 17 skills
 
 Each skill teaches an agent to use one part of BeagleTerm instead of printing text into the terminal. See [Agents in BeagleTerm](../../features/agents-in-beagleterm/) for what these show you.
 

@@ -40,4 +40,10 @@ describe('the count\'s press (Decision 6)', () => {
     expect(needsYouTarget({ kind: 'thread', key: 'k', since: 0, entry: { act: { act: 'go-terminal', ref } } }, locate)).toEqual(ref);
     expect(needsYouTarget({ kind: 'thread', key: 'k', since: 0, entry: { act: { act: 'reconnect', hostKey: 'h' } } }, locate)).toBeNull();
   });
+
+  it('names the block in a console that holds more than one terminal', () => {
+    const locate = () => ({ desktopId: 'd', processId: 'p', executionId: 'e1' });
+    expect(needsYouTarget({ kind: 'surface', key: 'k', since: 0, surface: { ownerProcessId: 'dp1' } }, locate))
+      .toEqual({ to: 'process', desktopId: 'd', processId: 'p', executionId: 'e1' });
+  });
 });
