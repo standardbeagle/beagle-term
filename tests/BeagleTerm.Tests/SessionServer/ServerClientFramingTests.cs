@@ -1,5 +1,7 @@
+using System.IO.Pipes;
 using System.Text;
 using BeagleTerm.SessionServer;
+using BeagleTerm.Tests.Helpers;
 using Xunit;
 
 namespace BeagleTerm.Tests.Sessions;
@@ -80,6 +82,46 @@ public sealed class ServerClientFramingTests
     public async Task ReadLine_EmptyStream_ReportsEof()
     {
         Assert.Null(await ClientOver("").ReadLineAsync());
+    }
+
+    /// <summary>
+    /// A frame that fills the reader's byte buffer exactly, arriving in one write on a stream that then stays open
+    /// (the client is waiting for the answer). StreamReader takes a full buffer to mean more is on its way and reads
+    /// again, so the frame sat unread until the client gave up: bctl's "New agent here" form was 1023 bytes + LF.
+    /// </summary>
+    [Theory]
+    [InlineData(1024)]
+    [InlineData(2048)]
+    [InlineData(4096)]
+    public async Task ReadLine_AFrameThatFillsTheBufferExactly_IsReadWithoutWaitingForMore(int bytesWithNewline)
+    {
+        using var server = new AnonymousPipeServerStream(PipeDirection.In);
+        using var write = new AnonymousPipeClientStream(PipeDirection.Out, server.ClientSafePipeHandle);
+        var client = new ServerClient(new StreamReader(server), StreamWriter.Null);
+        var frame = new string('x', bytesWithNewline - 1);
+
+        await write.WriteAsync(Encoding.UTF8.GetBytes(frame + "\n"));
+        await write.FlushAsync();
+
+        Assert.Equal(frame, await client.ReadLineAsync().WaitAsync(TestTimeouts.Hang));
+    }
+
+    [Fact]
+    public async Task ReadLine_ACharacterSplitAcrossTwoWrites_IsDecodedWhole()
+    {
+        using var server = new AnonymousPipeServerStream(PipeDirection.In);
+        using var write = new AnonymousPipeClientStream(PipeDirection.Out, server.ClientSafePipeHandle);
+        var client = new ServerClient(new StreamReader(server), StreamWriter.Null);
+        var bytes = Encoding.UTF8.GetBytes("caf\u00e9 \u2026\n");
+
+        var read = client.ReadLineAsync();
+        await write.WriteAsync(bytes.AsMemory(0, 4)); // "caf" and the first byte of the é
+        await write.FlushAsync();
+        await Task.Delay(50);
+        await write.WriteAsync(bytes.AsMemory(4));
+        await write.FlushAsync();
+
+        Assert.Equal("caf\u00e9 \u2026", await read.WaitAsync(TestTimeouts.Hang));
     }
 
     private static ServerClient ClientOver(string content)
