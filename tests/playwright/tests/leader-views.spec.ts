@@ -17,7 +17,7 @@ import { LEADER, leaderMenu, runLeader, typeLeader } from '../fixtures/leader';
 const cliDir = resolve(__dirname, '../../../tools/bctl');
 const psQuote = (s: string) => `'${s.replace(/'/g, "''")}'`;
 const encoded = (script: string) => Buffer.from(script, 'utf16le').toString('base64');
-const shot = (page: Page, name: string) => page.screenshot({ path: `test-results/pr-shots/keynav-${name}.png` });
+const shot = (page: Page, name: string) => page.screenshot({ path: `test-results/pr-shots/keynav-${name}.png`, animations: 'disabled' });
 const lens = (page: Page, id: string) => desktopSidebar(page).getByTestId(`${id}-lens`);
 const focusedIn = (of: Locator) => of.evaluate((el) => el.contains(document.activeElement));
 const appMenu = (page: Page) => page.getByTestId('app-menu-list');
