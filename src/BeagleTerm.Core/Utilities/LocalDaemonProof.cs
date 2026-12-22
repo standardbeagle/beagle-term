@@ -254,7 +254,9 @@ public static class LocalDaemonProof
         try
         {
             var outBuf = new byte[4];
-            if (socket.IOControl(unchecked((int)0x58000100), null, outBuf) < 4) return null;
+            // Windows writes the id and reports 0 bytes returned (seen on 10.0.26300): the count says nothing. Taken as "no
+            // answer", it left every peer unknown and both ends' check without effect.
+            socket.IOControl(unchecked((int)0x58000100), null, outBuf);
             var pid = BinaryPrimitives.ReadInt32LittleEndian(outBuf);
             return pid > 0 ? pid : null;
         }
