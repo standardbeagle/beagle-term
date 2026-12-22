@@ -1,5 +1,5 @@
-import { EditorView } from '@codemirror/view';
-import type { Extension } from '@codemirror/state';
+import { Decoration, EditorView } from '@codemirror/view';
+import { Prec, type EditorState, type Extension } from '@codemirror/state';
 import { color as oneDarkColor, oneDark } from '@codemirror/theme-one-dark';
 import type { Theme } from './registry';
 
@@ -38,8 +38,20 @@ function lightEditorTheme(t: Theme): Extension {
   );
 }
 
+/**
+ * The selections beside the main one (Alt-drag, several cursors). The browser knows only the main one, so `::selection`
+ * never reaches these: CodeMirror paints their background itself and their text kept its syntax colours, 2.7:1 for a comment.
+ */
+export function otherSelections(state: EditorState): { from: number; to: number }[] {
+  return state.selection.ranges.filter((r) => r !== state.selection.main && !r.empty).map(({ from, to }) => ({ from, to }));
+}
+const selectedInk = Decoration.mark({ class: 'cm-selectedInk' });
+const otherSelectionInk = Prec.highest(EditorView.decorations.compute(['selection', 'doc'], (state) =>
+  Decoration.set(otherSelections(state).map((r) => selectedInk.range(r.from, r.to)))));
+
 /** Pick the editor theme extension for the active app theme. */
 export function editorThemeFor(theme: Theme): Extension {
-  const ink = EditorView.theme({ '::selection': { color: editorSelection(theme).ink } });
-  return [ink, theme.appearance === 'dark' ? oneDark : lightEditorTheme(theme)];
+  const color = editorSelection(theme).ink;
+  const ink = EditorView.theme({ '::selection': { color }, '.cm-selectedInk, .cm-selectedInk *': { color: `${color} !important` } });
+  return [ink, otherSelectionInk, theme.appearance === 'dark' ? oneDark : lightEditorTheme(theme)];
 }
