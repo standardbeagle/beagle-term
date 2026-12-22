@@ -23,7 +23,7 @@ public sealed class SmEnhancedExecTests : IAsyncLifetime
     private readonly ServerClient _client;
     private readonly SmRpcHandler _handler;
     private readonly LockedStream _output = new();
-    private readonly string _root = Directory.CreateTempSubdirectory("bt-enhanced-").FullName;
+    private readonly string _root = TestTemp.CreateSubdirectory("bt-enhanced-").FullName;
     private string Repo => Path.Combine(_root, "my repo");
     private string Plain => Path.Combine(_root, "plain");
     private string _session = "";
