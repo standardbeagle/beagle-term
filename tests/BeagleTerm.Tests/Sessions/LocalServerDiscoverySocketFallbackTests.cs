@@ -25,28 +25,18 @@ namespace BeagleTerm.Tests.Sessions;
 [Collection("LocalServerDiscoveryNamespace")]
 public class LocalServerDiscoverySocketFallbackTests : IDisposable
 {
-    private readonly string? _priorUid = Environment.GetEnvironmentVariable("UID");
-    private readonly string? _priorXdg = Environment.GetEnvironmentVariable("XDG_RUNTIME_DIR");
-    private readonly List<string> _createdDirs = [];
+    private readonly PrivateTempNamespace _ns = new();
 
     public LocalServerDiscoverySocketFallbackTests()
     {
-        Environment.SetEnvironmentVariable("XDG_RUNTIME_DIR", null);
-        Environment.SetEnvironmentVariable("UID", $"test-{Guid.NewGuid():N}"[..16]);
         var dir = Path.GetDirectoryName(LocalServerDiscovery.FilePath)!;
         // Private, as the daemon makes it: discovery reads nothing from a directory others could have planted.
         Assert.True(PrivateDirectory.TryEnsure(dir));
-        _createdDirs.Add(dir);
     }
 
     public void Dispose()
     {
-        Environment.SetEnvironmentVariable("UID", _priorUid);
-        Environment.SetEnvironmentVariable("XDG_RUNTIME_DIR", _priorXdg);
-        foreach (var dir in _createdDirs)
-        {
-            try { Directory.Delete(dir, recursive: true); } catch { }
-        }
+        _ns.Dispose();
     }
 
     /// <summary>An entry naming a daemon that is gone (an exited process): what the upgrade left behind.</summary>

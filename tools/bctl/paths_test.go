@@ -55,6 +55,14 @@ type pathVectors struct {
 		ServerDirName     string `json:"serverDirName"`
 		InstanceDirectory string `json:"instanceDirectory"`
 	} `json:"instances"`
+	UserTags []struct {
+		Name     string            `json:"name"`
+		OS       string            `json:"os"`
+		UID      *int              `json:"uid"`
+		Env      map[string]string `json:"env"`
+		Account  *string           `json:"account"`
+		Expected string            `json:"expected"`
+	} `json:"userTags"`
 }
 
 // The vectors BeagleTerm.Core's PathSettingsTests are held to: the two implementations agree or
@@ -143,16 +151,17 @@ func TestDiscoverDaemonFindsAShortenedDiscoveryFile(t *testing.T) {
 		t.Skip("os.TempDir reads TMP/TEMP there; the rule itself is covered by the shared vectors")
 	}
 	base := shortTempDir(t)
-	// 65 bytes: <tmp>/beagle-term-beagle/local-server.sock no longer fits, <tmp>/bt-xxxxxxxx/<digest>.sock does.
-	tmp := filepath.Join(base, strings.Repeat("t", 65-len(base)-1))
-	if len(tmp) != 65 {
+	// 66 bytes and a named instance: neither <tmp>/beagle-term-<account>-<instance> nor its compact form leaves room
+	// for a socket, however short the account's name; <tmp>/bt-xxxxxxxx/<digest>.sock is exactly 100.
+	const tmpLen = 66
+	tmp := filepath.Join(base, strings.Repeat("t", max(1, tmpLen-len(base)-1)))
+	if len(tmp) != tmpLen {
 		t.Skipf("system temp dir too long (%s)", base)
 	}
 	t.Setenv("BEAGLE_DAEMON_SOCKET", "")
-	t.Setenv("BEAGLETERM_INSTANCE", "")
+	t.Setenv("BEAGLETERM_INSTANCE", "longer-name")
 	t.Setenv("XDG_RUNTIME_DIR", "")
 	t.Setenv("TMPDIR", tmp)
-	t.Setenv("UID", "beagle")
 
 	sock, err := buildSocketPath("local-server", currentSocketInputs(currentPathSettings()))
 	if err != nil {
@@ -234,5 +243,68 @@ func TestStateDirectoryIsPerInstance(t *testing.T) {
 	t.Setenv("BEAGLE_STATE_DIR", "")
 	if got := slashes(getInfoPath()); got != "/xdg/beagle-term/instances/e2e/control.json" {
 		t.Fatalf("control.json for a named instance: %q", got)
+	}
+}
+
+func TestUserTagsMatchTheSharedVectors(t *testing.T) {
+	v := loadPathVectors(t)
+	if len(v.UserTags) == 0 {
+		t.Fatal("no user tag vectors")
+	}
+	for _, c := range v.UserTags {
+		t.Run(c.Name, func(t *testing.T) {
+			account, uid := "", -1
+			if c.Account != nil {
+				account = *c.Account
+			}
+			if c.UID != nil {
+				uid = *c.UID
+			}
+			if got := userTagFrom(func(k string) string { return c.Env[k] }, account, uid); got != c.Expected {
+				t.Errorf("userTagFrom: %q, want %q", got, c.Expected)
+			}
+		})
+	}
+}
+
+// The daemon of an earlier build is under beagle-term-<UID> when UID is exported and there is no
+// XDG_RUNTIME_DIR. It is still found there after bctl alone was upgraded, after this build's own place.
+func TestDiscoverDaemonFindsAnEarlierBuildsDaemonUnderItsUid(t *testing.T) {
+	tmp := shortTempDir(t)
+	t.Setenv("BEAGLE_DAEMON_SOCKET", "")
+	t.Setenv("BEAGLETERM_INSTANCE", "")
+	t.Setenv("XDG_RUNTIME_DIR", "")
+	t.Setenv("TMPDIR", tmp)
+	t.Setenv("TMP", tmp)
+	t.Setenv("UID", "4242")
+	write := func(dir, socket string) {
+		t.Helper()
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, "local-server.info"), []byte(socket+"\n123\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	legacy := filepath.Join(tmp, "beagle-term-4242")
+	if legacy == daemonRuntimeDir() {
+		t.Fatal("the exported UID still names the directory")
+	}
+	write(legacy, "/old.sock")
+
+	if ep, err := DiscoverDaemon(); err != nil || ep.SocketPath != "/old.sock" {
+		t.Fatalf("got %+v, %v", ep, err)
+	}
+	write(daemonRuntimeDir(), "/new.sock")
+	if ep, err := DiscoverDaemon(); err != nil || ep.SocketPath != "/new.sock" {
+		t.Fatalf("this build's own daemon comes first: got %+v, %v", ep, err)
+	}
+}
+
+func TestAUidThatIsNotANameIsIgnored(t *testing.T) {
+	for _, uid := range []string{"", "..", "x/../../elsewhere", `x\y`} {
+		if got := legacyUIDDirs(socketInputs{TempDir: "/tmp", UserTag: "u"}, uid); len(got) != 0 {
+			t.Errorf("%q: %v", uid, got)
+		}
 	}
 }

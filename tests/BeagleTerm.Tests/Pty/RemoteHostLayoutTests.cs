@@ -67,7 +67,7 @@ public class RemoteHostLayoutTests
         Assert.Contains("$_X/beagle-term-dev}", layout.SocketPathPrologue);
         Assert.Contains("$_T/beagle-term-$(id -un)-dev}", layout.SocketPathPrologue);
         Assert.Contains("_BD=\"$_RT/dev\"", layout.SocketPathPrologue);
-        Assert.Contains("-dev.log", layout.DaemonLogPath);
+        Assert.Equal("$HOME/.beagle-term-dev/daemon-start.log", layout.DaemonLogPath);
         // The daemon's own log is inside its own directory, not the default instance's.
         Assert.Equal("$HOME/.beagle-term-dev/server.log", layout.ServerLogPath);
         Assert.Equal("$HOME/.beagle-term/server.log", RemoteHostLayout.For(null).ServerLogPath);

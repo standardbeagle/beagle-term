@@ -106,6 +106,31 @@ public sealed class PtyHostTests : IAsyncLifetime
         }
     }
 
+    /// <summary>
+    /// The upgrade: a host an earlier build started is still running, with its terminals, at the plain pipe name
+    /// (<c>$TMPDIR/CoreFxPipe_&lt;name&gt;</c>), and this build's endpoint is a socket in the private runtime directory. The
+    /// daemon uses the host that runs. Starting another failed on the lock the first one holds, 20 seconds per try, and a
+    /// recovery after a crash never found the terminals.
+    /// </summary>
+    [SkippableFact]
+    public async Task AHostOfAnEarlierBuild_AtItsPlainName_IsFoundAndUsed()
+    {
+        Skip.If(OperatingSystem.IsWindows(), "a Windows pipe name did not change");
+        var (old, first) = await StartHostAsync();
+        var pid = first.HostPid;
+        await first.SpawnAsync(Ticker(), CancellationToken.None); // left running, as the host leaves it
+        var now = old with { PipeName = Path.Combine(_root, "h.sock"), PlainName = old.PipeName };
+        Assert.Equal(old.LockPath, now.LockPath);
+        await first.DisposeAsync(); // the old daemon has ended
+
+        PtyHostRouting.Configure(now);
+        using var cts = new CancellationTokenSource(TestTimeouts.Hang);
+        var recovered = await PtyHostRouting.ExistingAsync(cts.Token);
+        Assert.Equal(pid, recovered?.HostPid);
+        Assert.NotEmpty(await recovered!.ListAsync(cts.Token));
+        Assert.Same(recovered, await PtyHostRouting.GetAsync(cts.Token)); // and new terminals go to it
+    }
+
     private static PtyOptions Shell(string script) => OperatingSystem.IsWindows()
         ? new PtyOptions
         {

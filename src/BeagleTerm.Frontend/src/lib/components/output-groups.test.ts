@@ -2,6 +2,7 @@ import { describe, it, expect } from 'vitest';
 import type { TerminalOutput } from '$lib/types';
 import { groupOutputs } from './output-groups';
 import { appendCappedOutputs } from '$lib/stores/execution-output-cap';
+import { produce } from '$lib/utils/copy-on-write';
 
 const text = (n: number) => ({ type: 'text', block: { content: `line ${n}` } }) as unknown as TerminalOutput;
 const row = (n: number, kind = 'file') =>
@@ -56,5 +57,34 @@ describe('groupOutputs keys', () => {
       ({ type: 'object', data: { kind, displayName: `item${n}`, properties: { Id: n } } }) as unknown as TerminalOutput;
     const groups = groupOutputs([plain(1), plain(2), plain(3), row(4), plain(5, 'hashtable'), plain(6)]);
     expect(groups.map((g) => (g.type === 'objects' ? g.objects.length : 0))).toEqual([3, 1, 1, 1]);
+  });
+
+  // The store writes copy-on-write, so a write to a record makes a new object. The key follows the
+  // record, not the object: a new key here destroys the mounted terminal and builds another.
+  it('a terminal keeps its key when the spawn answer stamps its process and directory on it', () => {
+    const block = { outputs: [{ type: 'pty', command: 'pwsh', args: [], sessionManagerId: 'sm' } as TerminalOutput] };
+    const [before] = groupOutputs(block.outputs);
+
+    const stamped = produce(block, (b) => {
+      const pty = b.outputs[0];
+      if (pty.type === 'pty') { pty.attachSessionId = 'proc-1'; pty.cwd = '/work'; }
+    });
+    const [after] = groupOutputs(stamped.outputs);
+
+    expect(stamped.outputs[0]).not.toBe(block.outputs[0]);
+    expect(after).toMatchObject({ type: 'pty', attachSessionId: 'proc-1', cwd: '/work' });
+    expect(after.key).toBe(before.key);
+
+    const again = produce(stamped, (b) => { if (b.outputs[0].type === 'pty') b.outputs[0].sessionManagerId = 'sm-2'; });
+    expect(groupOutputs(again.outputs)[0].key).toBe(before.key);
+  });
+
+  it('two terminals stamped in one write keep their own keys', () => {
+    const pty = (command: string) => ({ type: 'pty', command, args: [] }) as TerminalOutput;
+    const block = { outputs: [pty('a'), pty('b')] };
+    const keys = groupOutputs(block.outputs).map((g) => g.key);
+    const stamped = produce(block, (b) => { for (const o of b.outputs) if (o.type === 'pty') o.cwd = '/work'; });
+    expect(groupOutputs(stamped.outputs).map((g) => g.key)).toEqual(keys);
+    expect(new Set(keys).size).toBe(2);
   });
 });

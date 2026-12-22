@@ -72,7 +72,6 @@ R8::tests/BeagleTerm.Tests/Integration/SshPasswordAuthTests.cs::using var cts = 
 R8::tests/BeagleTerm.Tests/PowerShell/Api/ApiServiceBoundsTests.cs::using var cts = new CancellationTokenSource(TimeSpan.FromMilliseconds(100))  # debt: the timeout is the input under test (a caller token the test expects to cancel)
 R8::tests/BeagleTerm.Tests/PowerShell/Data/DbServiceBoundsTests.cs::using var cts = new CancellationTokenSource(TimeSpan.FromMilliseconds(200))  # debt: the timeout is the input under test (a caller token the test expects to cancel)
 R8::tests/BeagleTerm.Tests/Pty/DaemonStartScriptShellTests.cs::other.WaitForExit(5_000)  # debt: best-effort wait in cleanup or after ReadToEnd; its result decides nothing
-R8::tests/BeagleTerm.Tests/Pty/DaemonStartScriptShellTests.cs::p.WaitForExit(5_000)  # debt: best-effort wait in cleanup or after ReadToEnd; its result decides nothing
 R8::tests/BeagleTerm.Tests/Pty/SshSettingsBuilderCancellationTests.cs::using var caller = new CancellationTokenSource(TimeSpan.FromMilliseconds(100))  # debt: the timeout is the input under test (a caller token the test expects to cancel)
 R8::tests/BeagleTerm.Tests/Pty/SshSettingsBuilderCancellationTests.cs::using var caller = new CancellationTokenSource(TimeSpan.FromMilliseconds(50))  # debt: the timeout is the input under test (a caller token the test expects to cancel)
 R8::tests/BeagleTerm.Tests/Pty/SshSettingsBuilderCancellationTests.cs::using var deadline = new CancellationTokenSource(TimeSpan.FromMilliseconds(100))  # debt: the timeout is the input under test (a caller token the test expects to cancel)
@@ -353,6 +352,7 @@ R9::tests/BeagleTerm.Tests/SessionServer/PaneRpcTests.cs::class PaneRpcTests  # 
 R9::tests/BeagleTerm.Tests/SessionServer/PipesTranscriptRedactionTests.cs::class PipesTranscriptRedactionTests  # debt: R9 migration — move to TestTempDir (written before the rule)
 R9::tests/BeagleTerm.Tests/SessionServer/PortaPtySpawnTests.cs::class PortaPtySpawnTests  # debt: R9 migration — move to TestTempDir (written before the rule)
 R9::tests/BeagleTerm.Tests/SessionServer/PrintedPathResolverTests.cs::class PrintedPathResolverTests  # debt: R9 migration — move to TestTempDir (written before the rule)
+R9::tests/BeagleTerm.Tests/SessionServer/RuntimeTempPrivateTests.cs::class RuntimeTempPrivateTests  # not debt: names the shared temp directory only to assert the sweep never lists it; reads and writes nothing there
 R9::tests/BeagleTerm.Tests/SessionServer/ProcTableReaderTests.cs::class ProcTableReaderTests  # debt: R9 migration — move to TestTempDir (written before the rule)
 R9::tests/BeagleTerm.Tests/SessionServer/ProcessCwdTests.cs::class ProcessCwdTests  # debt: R9 migration — move to TestTempDir (written before the rule)
 R9::tests/BeagleTerm.Tests/SessionServer/ProcessSpawnTests.cs::class ProcessSpawnTests  # debt: R9 migration — move to TestTempDir (written before the rule)
@@ -412,7 +412,6 @@ R9::tests/BeagleTerm.Tests/Terminal/ControlSocketTests.cs::class ControlSocketTe
 R9::tests/BeagleTerm.Tests/Terminal/TerminalEventHubTests.cs::class TerminalEventHubTests  # debt: R9 migration — move to TestTempDir (written before the rule)
 R9::tests/BeagleTerm.Tests/Updates/ReleaseListUpdateEngineTests.cs::class ReleaseListUpdateEngineTests  # debt: R9 migration — move to TestTempDir (written before the rule)
 R9::tests/BeagleTerm.Tests/Utilities/AtomicFileTests.cs::class AtomicFileTests  # debt: R9 migration — move to TestTempDir (written before the rule)
-R9::tests/BeagleTerm.Tests/Utilities/InstallWindowsScriptTests.cs::class InstallWindowsScriptTests  # debt: R9 migration — move to TestTempDir (written before the rule)
 R9::tests/BeagleTerm.Tests/Utilities/LaunchDirectoryTests.cs::class LaunchDirectoryTests  # debt: R9 migration — move to TestTempDir (written before the rule)
 R9::tests/BeagleTerm.Tests/Utilities/ModulePackageInstallerTests.cs::class ModulePackageInstallerTests  # debt: R9 migration — move to TestTempDir (written before the rule)
 R9::tests/BeagleTerm.Tests/Utilities/OwnerOnlyFileTests.cs::class OwnerOnlyFileTests  # debt: R9 migration — move to TestTempDir (written before the rule)
@@ -426,6 +425,7 @@ R9::tests/BeagleTerm.Tests/Utilities/SocketPathClientCandidatesTests.cs::class S
 R9::tests/BeagleTerm.Tests/Wsl/WslCliTests.cs::class WslCliTests  # debt: R9 migration — move to TestTempDir (written before the rule)
 R9::tests/BeagleTerm.Tests/Helpers/PrivatePaths.cs::class PrivatePaths  # debt: R9 migration — arrived from main after the rule was written; a short socket root, move to ShortSocketDir
 R9::tests/BeagleTerm.Tests/HubGuard/HubStepGuardTests.cs::class HubStepGuardTests  # debt: R9 migration — arrived from main after the rule was written; move to TestTempDir
+R9::tests/BeagleTerm.Tests/Pty/DaemonStartScriptShellTests.cs::class PrivateLog  # the product's own old location: the start script removes exactly /tmp/beagle-term-daemon-<uid>-<instance>.log, and the instance is random per test
 R9::tests/BeagleTerm.Tests/SessionServer/CwdAfterCommandTests.cs::class CwdAfterCommandTests  # debt: R9 migration — arrived from main after the rule was written; move to TestTempDir
 R9::tests/BeagleTerm.Tests/SessionServer/CwdAfterCommandTests.cs::class PsCancelNamesItsCommandTests  # debt: R9 migration — arrived from main after the rule was written; move to TestTempDir
 R9::tests/BeagleTerm.Tests/Sessions/ClientSocketProofTests.cs::class ClientSocketProofTests  # debt: R9 migration — arrived from main after the rule was written; a short socket root, move to ShortSocketDir
