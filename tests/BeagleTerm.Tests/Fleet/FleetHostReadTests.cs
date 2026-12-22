@@ -27,7 +27,7 @@ public sealed class FleetHostReadTests : IDisposable
         public (string File, IReadOnlyList<string> Args) CommandFor(IReadOnlyList<string> tmanArgs) => ("ssh", [machine, "tman", .. tmanArgs]);
     }
 
-    private readonly DirectoryInfo _dir = Directory.CreateTempSubdirectory("bt-fleet-host-read-");
+    private readonly TestTempDir _dir = TestTempDir.Create("fleet-host-read");
     private static readonly DateTimeOffset Epoch = DateTimeOffset.Parse("2026-12-20T00:00:00Z");
     private readonly NapClock _time = new(Epoch);
     private readonly FleetAllocations _alloc;
@@ -40,7 +40,7 @@ public sealed class FleetHostReadTests : IDisposable
 
     public FleetHostReadTests()
     {
-        var inventory = Path.Combine(_dir.FullName, "machines.kdl");
+        var inventory = _dir.File("machines.kdl");
         File.WriteAllText(inventory, "machine \"buildhost3\" { ssh \"me@buildhost3\"; role \"runner\"; host-cores 16 }\nmachine \"buildhost3-win\" { ssh \"me@buildhost3-win\"; os \"windows\"; role \"e2e\" }\n");
         _alloc = new FleetAllocations(aggregates: true, inventoryPath: inventory, new FleetAllocationRpcTests.FakeLauncher(),
             transportOf: s => s.Reach == "local" ? new FleetAllocationRpcTests.FakeTransport(s.Name) : new SshTransport(s.Name),
@@ -61,7 +61,7 @@ public sealed class FleetHostReadTests : IDisposable
     public void Dispose()
     {
         _alloc.Dispose();
-        try { _dir.Delete(recursive: true); } catch (IOException) { }
+        _dir.Dispose();
     }
 
     private static TmanResult Tman(IReadOnlyList<string> args) => new(0, args[0] switch
