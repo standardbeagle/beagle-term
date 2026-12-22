@@ -402,8 +402,10 @@ import type { Execution } from '$lib/types';
         // `workspace://`, not `ssh://`: only the workspace scheme has a session server behind it
         // (ssh:// is raw-PTY-only), so the ssh:// this used to send was refused by sm:connect
         // every time — and with no failure handler, silently. See the /wsl case above.
-        if (addMachineToCli(command, { kind: 'ssh', uri: `workspace://${rest}`, label: rest, detail: 'SSH' })) return true;
-        desktopStore.createAndConnectProcess(desktopId, 'ssh', `workspace://${rest}`, rest, { byUser: true });
+        // The address may be typed with its scheme.
+        const address = rest.replace(/^(?:workspace|ssh):\/\//, '');
+        if (addMachineToCli(command, { kind: 'ssh', uri: `workspace://${address}`, label: address, detail: 'SSH' })) return true;
+        desktopStore.createAndConnectProcess(desktopId, 'ssh', `workspace://${address}`, address, { byUser: true });
         return true;
       }
 
@@ -1940,7 +1942,7 @@ import type { Execution } from '$lib/types';
     if (!added) return false;
     void added.then((r) => {
       if ('message' in r) desktopStore.addSystemError(command, r.message);
-      else desktopStore.addSystemInfo(command, `Next command runs on ${other.label}. It connects in the background.`);
+      else desktopStore.addSystemInfo(command, `Connecting to ${other.label} in the background. A command you run now waits for it.`);
     });
     return true;
   }

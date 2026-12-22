@@ -36,6 +36,7 @@
   import type { DesktopProcess } from '$lib/types/desktop';
   import { connectionStore } from '$lib/stores/connection.svelte';
   import { tellNotSent } from '$lib/stores/send-refusals';
+  import { addMachineTo } from '$lib/stores/console-add';
   import { consoleUi } from '$lib/stores/console-ui.svelte';
   import { completeMachine, matchMachine, parseOneShot, type ConsoleMachine } from '$lib/utils/console-target';
   import { targetHistory } from '$lib/utils/console-history';
@@ -407,7 +408,7 @@
     const outcome = await retargetForJump(cliRow, jump, {
       machinesOf: (c) => consoleStore.machinesOf(c),
       setTarget: (c, hostKey) => consoleStore.setTarget(c, hostKey, null),
-      addMachine: (c, other) => consoleStore.addMachine(c, other),
+      addMachine: (c, other) => addMachineTo(c, other),
       profileIdFor: (hostKey) => sessionStore.profiles.find((p) => p.connectionKey === hostKey)?.id
     });
     if ('message' in outcome) { desktopStore.addSystemError(line, outcome.message); return; }

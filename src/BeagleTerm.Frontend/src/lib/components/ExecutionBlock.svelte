@@ -9,6 +9,7 @@
   import InlinePtyTerminal from './InlinePtyTerminal.svelte';
   import ConsolePrompt from './ConsolePrompt.svelte';
   import PaneInterruptionMarker from './PaneInterruptionMarker.svelte';
+  import ConnectFailedActs from './ConnectFailedActs.svelte';
   import SlotStartAgain from './SlotStartAgain.svelte';
   import type { SpawnedLaunch } from '$lib/stores/launch';
   import type { Execution } from '$lib/types';
@@ -789,6 +790,7 @@
           <ObjectResult objects={group.objects} sessionManagerId={execution.sessionManagerId} viewKey={`${execution.id}:${group.key}`} {gridRequest} />
         {:else if group.type === 'error'}
           <div class="error-message">{group.message}</div>
+          {#if group.connectFailed}<ConnectFailedActs failed={group.connectFailed} />{/if}
         {:else if group.type === 'info'}
           <div class="info-message">{group.message}{#if group.startAgain}<SlotStartAgain executionId={execution.id} />{/if}</div>
         {:else if group.type === 'ai-response'}
