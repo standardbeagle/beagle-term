@@ -1,3 +1,4 @@
+// e2e: linux
 /**
  * The window and the phone in the configurations people really have: tablets, laptops at 125–200 % display scaling, a
  * half-width window, an ultrawide, light / dark / forced colours, larger text, touch, reduced motion, the command bar
