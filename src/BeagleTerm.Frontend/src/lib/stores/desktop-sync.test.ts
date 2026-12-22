@@ -73,7 +73,7 @@ function make(initial: Desktop[], opts: { focused?: boolean; listing?: any[] } =
       return d ? { desktopId: d.id, processId: `tile-${daemonProcessId}` } : undefined;
     }
   };
-  return { sync: createDesktopSync(deps), calls, tabs: () => tabs };
+  return { sync: createDesktopSync(deps), deps, calls, tabs: () => tabs };
 }
 
 const change = (rev: number, extra: Partial<DesktopChanged>): DesktopChanged => ({
@@ -276,6 +276,31 @@ describe('desktop-sync', () => {
     expect(calls.list).toBe(0);
     sync.onSubscribed({ host: null, daemonInstanceId: 'd1', rev: 9 });
     expect(calls.list).toBe(1);
+  });
+
+  it('pane tabs announced by the owner reach the tab record, this window\'s own change included', async () => {
+    const said: [string, unknown][] = [];
+    const h = make([desktop('a')]);
+    const sync = createDesktopSync({ ...h.deps, paneTabs: { announced: (d, s) => said.push([d, s]), restore: () => {} } });
+    const paneTabs = { seq: 3, groups: {} };
+    await sync.onChanged(change(1, { op: 'paneTabs', desktopId: 'a', paneTabs, self: true }));
+    expect(said).toEqual([['a', paneTabs]]);
+    expect(h.calls.placement).toEqual([]);
+  });
+
+  it('a panel another window peeled or put back is peeled or put back here', async () => {
+    const h = make([desktop('a')]);
+    const panels: string[] = [];
+    Object.assign(h.deps.remote, {
+      addPanel: (d: string, p: { id: string }) => panels.push(`+${d}/${p.id}`),
+      removePanel: (id: string) => panels.push(`-${id}`)
+    });
+    await h.sync.onChanged(change(1, {
+      op: 'addProcess', processId: 'x',
+      desktops: [{ id: 'a', name: 'a', processes: [{ id: 'x', type: 'panel', command: 'widget:w' }, { id: 'y', type: 'pty' }] }]
+    }));
+    await h.sync.onChanged(change(2, { op: 'removeProcess', processId: 'x', desktops: [] }));
+    expect(panels).toEqual(['+a/x', '-x']);
   });
 
   it('an action\'s terminal placed with focus comes to the front of its desktop, and the desktop with it while the window has focus', () => {

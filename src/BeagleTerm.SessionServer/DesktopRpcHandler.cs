@@ -93,6 +93,8 @@ internal sealed partial class DesktopRpcHandler : RpcHandlerBase
         Register("desktop.updateProcess", RpcWork.Plumbing, Mutate("updateProcess", HandleUpdateProcess));
         Register("desktop.recordAttachment", RpcWork.Plumbing, Mutate("recordAttachment", HandleRecordAttachment));
         Register("desktop.forgetAttachment", RpcWork.Plumbing, Mutate("forgetAttachment", HandleForgetAttachment));
+        // The pane tab groups (model pane-tabs): a change, applied here, never a window's whole copy.
+        Register("desktop.changePaneTabs", RpcWork.Plumbing, Mutate("paneTabs", HandleChangePaneTabs));
         Register("desktop.moveProcess", RpcWork.Plumbing, Mutate("moveProcess", HandleMoveProcess));
         Register("desktop.setPlacement", RpcWork.Plumbing, Mutate("setPlacement", HandleSetPlacement));
         Register("desktop.setDockColumns", RpcWork.Plumbing, Mutate("setDockColumns", HandleSetDockColumns));
@@ -966,6 +968,21 @@ internal sealed partial class DesktopRpcHandler : RpcHandlerBase
             .FirstOrDefault(d => d.Attachments?.Any(a => a.Id == id) == true)?.Id;
         _layout.ForgetAttachment(id);
         return Done(ForDesktop(desktopId, new Dictionary<string, object?> { ["attachmentId"] = id }));
+    }
+
+    /// <summary>
+    /// One window's change to a desktop's pane tabs. Announced with the resulting groups (attachment payloads are
+    /// not in the rows), so every window shows the same tabs; the reply carries the same.
+    /// </summary>
+    private Outcome HandleChangePaneTabs(JsonRpcRequest r)
+    {
+        var desktopId = Id(r, "desktopId");
+        if (r.GetParam("change") is not { ValueKind: JsonValueKind.Object } change) throw new Invalid("Missing 'change'");
+        if (change.GetRawText().Length > MaxPayloadBytes) throw new Invalid("'change' is too large");
+        var state = _layout.ChangePaneTabs(desktopId, change);
+        var paneTabs = new { seq = state.Seq, groups = state.Groups };
+        return Done(new Change([], null, new Dictionary<string, object?> { ["desktopId"] = desktopId, ["paneTabs"] = paneTabs }),
+            new { result = paneTabs });
     }
 
     // -- JSON helpers ---------------------------------------------------------
