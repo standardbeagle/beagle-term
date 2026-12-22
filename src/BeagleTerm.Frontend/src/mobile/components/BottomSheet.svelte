@@ -62,7 +62,7 @@
   </div>
   <header class="head">
     <h2>{title}</h2>
-    <button type="button" class="close" onclick={onclose} aria-label="Close" data-testid="{testid}-close">✕</button>
+    <button data-panel-close type="button" class="close" onclick={onclose} aria-label="Close" data-testid="{testid}-close">✕</button>
   </header>
   <div class="body">
     {@render children()}

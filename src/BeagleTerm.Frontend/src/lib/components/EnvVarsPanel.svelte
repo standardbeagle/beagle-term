@@ -203,7 +203,7 @@
       <button type="button" class="btn-icon" onclick={() => void loadVariables()} title="Refresh">
         ↻
       </button>
-      <button type="button" class="btn-icon close-btn" onclick={onClose} title="Close">
+      <button data-panel-close type="button" class="btn-icon close-btn" onclick={onClose} title="Close">
         ×
       </button>
     </div>

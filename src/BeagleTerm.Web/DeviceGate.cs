@@ -35,14 +35,17 @@ namespace BeagleTerm.Web;
 /// terminal's host and save one from it (<c>files:*</c>). An upload lands where the host puts attached files and the host
 /// says its path; putting that path at a terminal's prompt is TYPING, judged as every other key the device sends
 /// (<c>screen:input</c> for an agent, <c>screen:inputAny</c> with Full terminal). A download is one capped file the
-/// daemon reads as the user. The replies carry file bytes and paths, so the hub sends them to the asking socket alone.</item>
+/// daemon reads as the user. Browsing a terminal's host and viewing a file there (<c>files:locate</c>, <c>files:list</c>,
+/// <c>files:read</c>) are reads of the same kind; SAVING an opened file (<c>files:write</c>, always against the version it
+/// read) needs <see cref="Terminal"/> as well. The replies carry file bytes and paths, so the hub sends them to the
+/// asking socket alone.</item>
 /// <item><b>chats</b> ("Agent chats"; off unless the user turns it on for the device in Settings): the <c>/acp</c> chats of
 /// the user's hosts — list them, watch one (its conversation so far, then live; never an attach, so the window keeps
 /// the chat), and take part as the user: a prompt, Stop, an answer to the agent's permission request or question, a
 /// model or mode, its permission level (Allow all and reviews need <see cref="Terminal"/> too). A chat's transcript carries what the agent read and ran, which is more than the inbox shows, so
 /// it is a grant of its own. STARTING a chat (<c>chat:start</c>, <c>chat:resume</c>) runs a program as the user, so it
 /// needs <see cref="Agents"/> as well (<see cref="Refuse"/>), and names a project key and a registered agent only.</item>
-/// <item><b>never</b>: secrets, SSH credentials, any other <c>file.*</c>, settings, plugins, any other spawning, desktop shutdown and
+/// <item><b>never</b>: secrets, SSH credentials, the window's <c>file:*</c> / <c>filetree:*</c>, settings, plugins, any other spawning, desktop shutdown and
 /// every other layout write, server replace — none of it is on any list.</item>
 /// </list>
 /// </summary>
@@ -140,11 +143,24 @@ internal static partial class DeviceGate
 
     /// <summary>
     /// Transfer files (the <see cref="Files"/> scope): attach a file to a terminal's host in chunks, and save a file from
-    /// it in slices. Addressed like every other request with the host's route id. Writing anywhere but the host's own
-    /// attached-files folder, listing directories, and every other <c>file:*</c> stay on no list.
+    /// it in slices. Addressed like every other request with the host's route id. The window's own <c>file:*</c>,
+    /// <c>filetree:*</c> and <c>transfer:*</c> stay on no list.
     /// </summary>
     internal static readonly string[] FileTransfer =
         ["files:uploadBegin", "files:uploadChunk", "files:uploadEnd", "files:uploadAbort", "files:download"];
+
+    /// <summary>
+    /// The phone's file browser and viewer (the <see cref="Files"/> scope): where a terminal stands, one directory's
+    /// entries, and a file's text (capped, its cut said). No more than <c>files:download</c> already reads.
+    /// </summary>
+    internal static readonly string[] FileBrowse = ["files:locate", "files:list", "files:read"];
+
+    /// <summary>
+    /// A phone's save of a file it opened (<c>files:write</c>, always against the version it read). Writing any file the
+    /// user can write is as much power as typing into a shell, so it needs <see cref="Terminal"/> as well as
+    /// <see cref="Files"/> (<see cref="Refuse"/>).
+    /// </summary>
+    internal static readonly string[] FileEdit = ["files:write"];
 
     // --- Agent chats (the chats scope) --------------------------------------------------------------------------------
 
@@ -222,7 +238,7 @@ internal static partial class DeviceGate
         [Approve] = FrozenSet<string>.Empty,
         [Terminal] = AnyTerminalInput.Concat(NewTerminal).ToFrozenSet(StringComparer.Ordinal),
         [Agents] = AgentStart.ToFrozenSet(StringComparer.Ordinal),
-        [Files] = FileTransfer.ToFrozenSet(StringComparer.Ordinal),
+        [Files] = FileTransfer.Concat(FileBrowse).Concat(FileEdit).ToFrozenSet(StringComparer.Ordinal),
         [Chats] = ChatTypes.ToFrozenSet(StringComparer.Ordinal),
     }.ToFrozenDictionary(StringComparer.Ordinal);
 
@@ -244,6 +260,7 @@ internal static partial class DeviceGate
         }
         if (type == "backlog:add") return RefuseAgentStart(payload);
         if (type == "acp:setPermission" && IsUserOnly(payload) && !scopes.Contains(Terminal)) return "scope";
+        if (FileEdit.Contains(type) && !scopes.Contains(Terminal)) return "scope";
         if (type is "chat:start" or "chat:resume") return RefuseChatStart(scopes, type, payload);
         return null;
     }

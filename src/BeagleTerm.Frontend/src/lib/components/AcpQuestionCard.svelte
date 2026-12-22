@@ -135,7 +135,7 @@
       <button type="button" class="acp-q-btn quiet" data-testid="acp-question-decline" onclick={() => onAnswer('decline')}>Decline</button>
       <button type="button" class="acp-q-btn quiet" onclick={onCancel}>Cancel</button>
       {#if failure && onDismiss}
-        <button type="button" class="acp-q-btn quiet" title="Close this question without answering" onclick={onDismiss}>Dismiss</button>
+        <button data-panel-close type="button" class="acp-q-btn quiet" title="Close this question without answering" onclick={onDismiss}>Dismiss</button>
       {/if}
     </div>
   {/if}
