@@ -67,6 +67,7 @@ test.describe('typed keys stay on screen', () => {
   // straight after one that is over at once (`mkfifo x`, `touch x`).
   for (const program of ['sleep 2', 'true']) {
     test(`a line typed after \`${program}\`, which never reads it, is not lost`, async ({ page }) => {
+      test.skip(process.platform === 'win32', 'Windows does not say what a program left unread');
       let ended = false;
       page.on('websocket', (ws) => ws.on('framereceived', ({ payload }) => {
         if (payload.toString().includes('"process:exited"')) ended = true;

@@ -219,6 +219,7 @@
     "touch-scroll-desktop.spec.ts": "windows: local shell or ConPTY terminal",
     "typed-in-order-wsl.spec.ts": "windows: drives WSL",
     "typed-in-order.spec.ts": "linux",
+    "unread-typing.spec.ts": "linux",
     "viewer.spec.ts": "linux",
     "web-pairing.spec.ts": "linux",
     "window-commands.spec.ts": "windows: branches on win32",
