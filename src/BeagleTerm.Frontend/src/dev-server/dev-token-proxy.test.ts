@@ -8,7 +8,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { createServer, type ViteDevServer } from 'vite';
-import { DEV_TOKEN_HEADER, devTokenProxy } from './dev-token';
+import { DEV_TOKEN_HEADER, devPagePorts, devPagePortsPlugin, devTokenProxy } from './dev-token';
 
 const TOKEN = 'per-launch-token';
 
@@ -31,13 +31,14 @@ beforeAll(async () => {
   const backendPort = (backend.address() as AddressInfo).port;
 
   root = mkdtempSync(join(tmpdir(), 'dev-token-proxy-'));
-  // The page port is whatever port Vite is given, known only after it listens; the rule reads the set per request.
-  const pagePorts = new Set<number>();
+  // Vite is given a port nobody named to it in the environment, as each E2E lane's and CI's is (--port).
+  const pagePorts = devPagePorts({});
   const configure = devTokenProxy(() => TOKEN, pagePorts);
   vite = await createServer({
     configFile: false,
     root,
     logLevel: 'silent',
+    plugins: [devPagePortsPlugin(pagePorts)],
     server: {
       host: '127.0.0.1',
       port: 0,
@@ -51,7 +52,6 @@ beforeAll(async () => {
   });
   await vite.listen();
   vitePort = (vite.httpServer!.address() as AddressInfo).port;
-  pagePorts.add(vitePort);
 });
 
 afterAll(async () => {

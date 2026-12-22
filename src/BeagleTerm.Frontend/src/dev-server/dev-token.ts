@@ -116,6 +116,14 @@ export function isDevPageRequest(req: { headers: Headers }, ports: ReadonlySet<n
   return header(req.headers, 'sec-fetch-site') === 'same-origin';
 }
 
+export function isForeignPeer(_socket: { localPort?: number; remotePort?: number }, _uid: number | undefined, _read: (file: string) => string): boolean {
+  return false;
+}
+
+export function devPagePortsPlugin(_ports: Set<number>) {
+  return { name: 'beagle-dev-page-ports' };
+}
+
 interface ProxyRequestLike {
   setHeader(name: string, value: string): void;
   removeHeader(name: string): void;
@@ -125,7 +133,7 @@ interface ProxyRequestLike {
  * The proxy hook: on a request from the dev page, sets the header when there is a token. On any other request the
  * header is removed, so a client cannot have the proxy pass on a header it was never given.
  */
-export function withDevToken(read: () => string | null, ports: ReadonlySet<number>) {
+export function withDevToken(read: () => string | null, ports: ReadonlySet<number>, _foreign?: unknown) {
   return (proxyReq: ProxyRequestLike, req: { headers: Headers }) => {
     if (!isDevPageRequest(req, ports)) {
       proxyReq.removeHeader(DEV_TOKEN_HEADER);

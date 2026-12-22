@@ -54,13 +54,16 @@ internal sealed class DevServerToken : IDisposable
         return null;
     }
 
-    /// <summary>A fresh token, written owner-only to <paramref name="filePath"/> (its directory made 0700).</summary>
-    internal static DevServerToken Create(string filePath)
+    internal static DevServerToken New(string filePath, bool chosen = false)
     {
         var value = Convert.ToBase64String(RandomNumberGenerator.GetBytes(32)).TrimEnd('=').Replace('+', '-').Replace('/', '_');
-        PrivateDirectory.Ensure(Path.GetDirectoryName(filePath)!);
-        OwnerOnlyFile.WriteAllText(filePath, value);
         return new DevServerToken(value, filePath);
+    }
+
+    internal void Publish()
+    {
+        PrivateDirectory.Ensure(Path.GetDirectoryName(FilePath)!);
+        OwnerOnlyFile.WriteAllText(FilePath, Value);
     }
 
     /// <summary>Whether <paramref name="presented"/> is the token, compared in constant time.</summary>

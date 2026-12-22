@@ -21,7 +21,7 @@ public sealed class DevServer : IDisposable, IAsyncDisposable
     {
         _sessionManager = new SessionManager();
         _transport = new WebSocketTransport(port);
-        _token = DevServerToken.Create(DevServerToken.FileFor(port, Environment.GetEnvironmentVariable, BeagleTerm.Utilities.PathSettings.Current));
+        _token = DevServerToken.New(DevServerToken.FileFor(port, Environment.GetEnvironmentVariable, BeagleTerm.Utilities.PathSettings.Current));
         _transport.RequiredToken = _token;
         // The path, never the token.
         Console.WriteLine($"[DevServer] clients need {DevServerToken.HeaderName}: the token is in {_token.FilePath}");
@@ -162,9 +162,15 @@ public sealed class DevServer : IDisposable, IAsyncDisposable
         return true;
     }
 
+    internal static async Task ListenAsync(WebSocketTransport transport, DevServerToken token, CancellationToken cancellationToken)
+    {
+        token.Publish();
+        await transport.StartAsync(cancellationToken);
+    }
+
     public async Task RunAsync(CancellationToken cancellationToken = default)
     {
-        await _transport.StartAsync(cancellationToken);
+        await ListenAsync(_transport, _token, cancellationToken);
 
         Console.WriteLine();
         Console.WriteLine("Dev server running. Usage:");

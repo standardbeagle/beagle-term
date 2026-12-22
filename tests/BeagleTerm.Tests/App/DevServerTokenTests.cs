@@ -26,7 +26,8 @@ public sealed class DevServerTokenTests : IDisposable
     public void TheToken_IsWrittenOwnerOnly_AndMatchedExactly()
     {
         var file = Path.Combine(_dir, "dev", "devserver-1.token");
-        using var token = DevServerToken.Create(file);
+        using var token = DevServerToken.New(file);
+        token.Publish();
 
         Assert.Equal(token.Value, File.ReadAllText(file));
         Assert.True(token.Value.Length >= 40);
@@ -46,10 +47,52 @@ public sealed class DevServerTokenTests : IDisposable
     public void Dispose_LeavesANewerBackendsToken()
     {
         var file = Path.Combine(_dir, "devserver-2.token");
-        var token = DevServerToken.Create(file);
+        var token = DevServerToken.New(file);
+        token.Publish();
         File.WriteAllText(file, "a newer backend's");
         token.Dispose();
         Assert.True(File.Exists(file));
+    }
+
+    /// <summary>
+    /// A second backend on a port that is taken (a restart too soon, a forgotten one) must not cost the first its clients:
+    /// it used to write its token before it tried to listen, fail, and remove the file, and every reconnect to the one
+    /// still serving was then refused.
+    /// </summary>
+    [Fact]
+    public async Task ABackendThatCannotListen_LeavesTheServingOnesToken()
+    {
+        var file = Path.Combine(_dir, "devserver-4.token");
+        using var serving = DevServerToken.New(file);
+        var (transport, port) = await StartOnFreePortAsync(serving);
+        using var _ = transport;
+        serving.Publish();
+
+        using (var second = DevServerToken.New(file))
+        using (var late = new WebSocketTransport(port) { RequiredToken = second })
+            await Assert.ThrowsAnyAsync<HttpListenerException>(() => DevServer.ListenAsync(late, second, CancellationToken.None));
+
+        Assert.Equal(serving.Value, File.ReadAllText(file));
+    }
+
+    /// <summary>The variable may name a file in a folder that is used for other things: that folder is not ours to close.</summary>
+    [SkippableFact]
+    public void AnExistingDirectoryTheVariableNames_KeepsItsMode_AndOneOthersCanWriteInIsRefused()
+    {
+        Skip.If(OperatingSystem.IsWindows(), "Unix modes");
+        var shared = Directory.CreateDirectory(Path.Combine(_dir, "shared")).FullName;
+        const UnixFileMode Readable = (UnixFileMode)0x1ED; // 0755
+        File.SetUnixFileMode(shared, Readable);
+        using (var token = DevServerToken.New(Path.Combine(shared, "t.token"), chosen: true))
+        {
+            token.Publish();
+            Assert.Equal(Readable, File.GetUnixFileMode(shared));
+            Assert.Equal(UnixFileMode.UserRead | UnixFileMode.UserWrite, File.GetUnixFileMode(token.FilePath));
+        }
+
+        File.SetUnixFileMode(shared, (UnixFileMode)0x1FF); // 0777: anyone could put their own file there
+        using var refused = DevServerToken.New(Path.Combine(shared, "t.token"), chosen: true);
+        Assert.Throws<UnauthorizedAccessException>(refused.Publish);
     }
 
     [Fact]
@@ -85,7 +128,7 @@ public sealed class DevServerTokenTests : IDisposable
     [Fact]
     public async Task AClientWithoutTheToken_IsRefused_AtTheUpgradeAndOnTheFileServer()
     {
-        using var token = DevServerToken.Create(Path.Combine(_dir, "devserver-3.token"));
+        using var token = DevServerToken.New(Path.Combine(_dir, "devserver-3.token"));
         var (transport, port) = await StartOnFreePortAsync(token);
         using var _ = transport;
 
