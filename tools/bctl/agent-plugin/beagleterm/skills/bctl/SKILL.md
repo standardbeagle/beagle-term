@@ -17,6 +17,7 @@ the Inbox or the user's phone.
 | say you finished, are blocked, or need the user | `notice_post` (kind `update` or `action`) | beagleterm-notices |
 | summarize results, report back, show a plan or diff summary | `notice_post` body or `html`; `surface_ask` to get it approved | beagleterm-notices, beagleterm-surfaces |
 | keep a short value in view (spend, quota, a watched build) | `status_set` / `bctl status set <key> <text>` | beagleterm-notices |
+| give the user a one-click command in a folder's menu or the palette | `action_register` / `bctl action register <id> --title T --target folder -- <argv>` | beagleterm-actions |
 | show a table, chart, test results or progress over time | `surface_post` / `surface_update`, `note_pin`, `widget_publish` | beagleterm-surfaces |
 | show a dev server, a web page, a preview or an OAuth sign-in | `bctl open`, `ui {domain:"browser"}` | beagleterm-browser |
 | start a project's dev server or a static server for a page | `serve_list` / `serve_run`, `bctl serve run dev` | beagleterm-browser |
