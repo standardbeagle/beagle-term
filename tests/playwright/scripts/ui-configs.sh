@@ -26,6 +26,6 @@ export CI=true BEAGLE_E2E_INSTANCE=${BEAGLE_E2E_INSTANCE:-uiconfigs}
 export BACKEND_PORT=${BACKEND_PORT:-5494} BASE_URL=${BASE_URL:-http://127.0.0.1:5497}
 export BEAGLE_E2E_UI_SWEEP_OUT=$OUT
 command -v pwsh >/dev/null && export PSHOME=$(dirname "$(readlink -f "$(command -v pwsh)")")
-pnpm --dir tests/playwright exec playwright test tests/ui-configs.spec.ts --retries=0 --reporter=list
+pnpm --dir tests/playwright exec playwright test tests/ui-configs.spec.ts --retries=0 --reporter=list "$@"
 status=$?
 exit $status

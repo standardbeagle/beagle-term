@@ -13,6 +13,7 @@
  *
  *   BEAGLE_E2E_UI_SWEEP_OUT=<dir>   also write a screenshot per screen and configuration, and faults.json, and do not
  *                                   fail: the review run (tests/playwright/scripts/ui-configs.sh)
+ *   BEAGLE_E2E_UI_SWEEP_ONLY=<id>   one configuration by its id, and no phone: a first look before a whole run
  */
 import { test, expect, type Browser, type BrowserContextOptions, type Page } from '@playwright/test';
 import { AxeBuilder } from '@axe-core/playwright';
@@ -37,7 +38,8 @@ interface Prefs { input?: 'top'; uiSize?: number; rail?: 'folded'; dock?: 'hidde
 interface Config { id: string; context: BrowserContextOptions; prefs?: Prefs; touch?: boolean; screens: 'all' | 'main' | 'tight' }
 
 const size = (width: number, height: number) => ({ width, height });
-const CONFIGS: readonly Config[] = [
+const ONLY = process.env.BEAGLE_E2E_UI_SWEEP_ONLY;
+const ALL_CONFIGS: readonly Config[] = [
   { id: 'tablet-1280x800-touch-dark', context: { viewport: size(1280, 800), colorScheme: 'dark', hasTouch: true }, touch: true, prefs: { dock: 'preview' }, screens: 'all' },
   { id: 'scaled150-1280x720-light', context: { viewport: size(1280, 720), colorScheme: 'light' }, screens: 'all' },
   { id: 'scaled200-960x540-dark', context: { viewport: size(960, 540), colorScheme: 'dark' }, screens: 'all' },
@@ -50,11 +52,15 @@ const CONFIGS: readonly Config[] = [
   { id: 'ultrawide-3440x1440-dark', context: { viewport: size(3440, 1440), colorScheme: 'dark' }, prefs: { dock: 'preview' }, screens: 'main' },
 ];
 
-const PHONES: readonly { id: string; context: BrowserContextOptions }[] = [
+const CONFIGS = ALL_CONFIGS.filter((c) => !ONLY || c.id === ONLY);
+
+const ALL_PHONES: readonly { id: string; context: BrowserContextOptions }[] = [
   { id: 'phone-390x844-dark', context: { viewport: size(390, 844), colorScheme: 'dark', hasTouch: true, isMobile: true, deviceScaleFactor: 2 } },
   { id: 'phone-360x640-light', context: { viewport: size(360, 640), colorScheme: 'light', hasTouch: true, isMobile: true, deviceScaleFactor: 2 } },
   { id: 'phone-844x390-dark', context: { viewport: size(844, 390), colorScheme: 'dark', hasTouch: true, isMobile: true, deviceScaleFactor: 2 } },
 ];
+
+const PHONES = ALL_PHONES.filter((p) => !ONLY || p.id === ONLY);
 
 // ---- reaching the app's own stores ----------------------------------------------------------------------------------
 
