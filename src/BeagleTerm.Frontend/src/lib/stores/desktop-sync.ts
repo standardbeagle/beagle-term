@@ -7,7 +7,7 @@
  * fleet` typed on an SSH host puts a tab in this window, a `desktop dock` from a script moves the
  * card, and a second window sees this one's edits.
  *
- * Three rules, each the reason a piece of this exists:
+ * Four rules, each the reason a piece of this exists:
  *
  * - **Never apply your own edit twice.** Every edit this window makes is already on screen
  *   (optimistic), and carries an `originRequestId` the daemon echoes (layout-commands.ts). An echo
@@ -17,6 +17,10 @@
  * - **A gap means re-list, never guess.** Revisions are per daemon (`daemonInstanceId`) and
  *   consecutive. A skipped revision (a slow window's queue overflowed) or a restarted daemon is
  *   answered by asking that host for its desktops again (`desktop:list`) and reconciling.
+ * - **An answer is as old as its question.** A host's listing and its announcements reach the page by two
+ *   ways nothing orders, and a listing can take seconds. One asked for before the last thing heard from
+ *   that host is asked for again (`listNow`), never applied as if it were newer (model
+ *   `listing-older-than-a-change`). The window's own restore is a listing too.
  * - **Do not take the window over.** A desktop another client made opens as a tab without being
  *   activated. A focus request (`bctl desktop focus`) switches tab only when the window already
  *   has focus; otherwise the tab is lit (attention), so a script never steals the keyboard.
@@ -28,7 +32,7 @@
 import { flushSync } from 'svelte';
 import { on } from './messages';
 import { tryRequest } from './rpc';
-import { isOwnEdit } from './layout-commands';
+import { isOwnEdit, ownWrites } from './layout-commands';
 import { desktopStore } from './desktop.svelte';
 import { paneTabs } from './pane-tabs.svelte';
 import type { PaneTabsState } from './pane-tabs.svelte';
@@ -40,7 +44,7 @@ import { sessionManagerStore } from './session-manager.svelte';
 import { readonlyTerminals } from './readonly-terminals.svelte';
 import { unplacedStore } from './unplaced.svelte';
 import { hostDesktopsStore } from './host-desktops.svelte';
-import { isGone, noteDesktopEdit } from './desktop-edits';
+import { isGone, noteDesktopEdit, onDesktopsRestored } from './desktop-edits';
 import type { Desktop, DesktopProcess } from '$lib/types/desktop';
 
 interface Row {
@@ -149,9 +153,16 @@ export interface DesktopSyncDeps {
   paneTabs?: Pick<typeof paneTabs, 'announced' | 'restore'>;
   /** Shows a terminal no desktop shows on `desktopId`; a reason when it could not. */
   place(desktopId: string, req: PlaceRequested): string | undefined;
+  /** This window's own writes: a listing from before one would undo it on screen. */
+  ownWrites?: typeof ownWrites;
+  /** The window's restore is still to be drawn: what is heard until then is listed after it. */
+  awaitsRestore?: boolean;
   /** The tile showing a daemon process, once placed: what a `focus` placement brings forward. */
   locate?(daemonProcessId: string): { desktopId: string; processId: string } | undefined;
 }
+
+/** How often one listing is asked for again at most, for a host whose desktops never stop changing. */
+const MAX_ASKS = 8;
 
 const hostKey = (host: string | null | undefined) => host ?? '';
 
@@ -161,8 +172,55 @@ export function createDesktopSync(deps: DesktopSyncDeps) {
   /** Hosts with a re-list in flight; a second gap waits for it rather than racing it. */
   const relisting = new Map<string, Promise<void>>();
 
-  /** The change being applied, if one is: a desktop it creates is not a tab until it settles. */
-  let applying: Promise<void> | null = null;
+  /** How much has been heard from each host. */
+  const heard = new Map<string, number>();
+  const hear = (host: string | null) => heard.set(hostKey(host), (heard.get(hostKey(host)) ?? 0) + 1);
+  const listings = new Map<string, Promise<Row[] | null>>();
+  /** Listings taken although more was heard since: the host never stopped changing. */
+  const outrun = new WeakSet<Row[]>();
+
+  /**
+   * A host's desktops, from after everything heard of it and everything done here so far. Asked again while there is more of either
+   * than when it was asked, an answer that never came included: the host may be back since. Whoever asks meanwhile shares it, as
+   * what they heard counts.
+   */
+  function listNow(host: string | null): Promise<Row[] | null> {
+    const key = hostKey(host);
+    const out = listings.get(key);
+    if (out) return out;
+    const run = (async () => {
+      try {
+        for (let ask = 1; ; ask++) {
+          const writes = deps.ownWrites?.answered();
+          if (writes) await writes;
+          const [hearing, writing] = [heard.get(key) ?? 0, deps.ownWrites?.begun()];
+          const rows = await deps.list(host);
+          const older = hearing !== (heard.get(key) ?? 0) || writing !== deps.ownWrites?.begun();
+          if (older && ask < MAX_ASKS) continue;
+          if (older && rows) outrun.add(rows);
+          return rows;
+        }
+      } finally {
+        // In the same step as the last look at what was heard, so nobody joins an answer that is already too old for them.
+        listings.delete(key);
+      }
+    })();
+    listings.set(key, run);
+    return run;
+  }
+
+  /** Hosts heard before the restore was drawn. */
+  let early: Set<string> | null = deps.awaitsRestore ? new Set() : null;
+  /** The pane tabs announced until then, by desktop. */
+  const earlyTabs = new Map<string, PaneTabsState>();
+
+  /** The changes being applied: a desktop one of them creates is not a tab until it settles. */
+  const applying = new Set<Promise<void>>();
+
+  /** Until the restore is drawn and what was heard before it is listed: a desktop made meanwhile is not a tab before that. */
+  let restoring: Promise<void> | null = null;
+  let endRestoring = () => {};
+  if (early) restoring = new Promise((done) => { endRestoring = () => { restoring = null; done(); }; });
 
   /** Which host each desktop was last heard of on: what a fresh listing of that host can prove gone. */
   const heardOn = new Map<string, string>();
@@ -204,7 +262,7 @@ export function createDesktopSync(deps: DesktopSyncDeps) {
   async function openNew(host: string | null, ids: string[]) {
     if (ids.length === 0) return;
     // The change carries rows without attachments; the listing is the full record restore needs.
-    const rows = await deps.list(host);
+    const rows = await listNow(host);
     if (!rows) return;
     for (const id of ids) {
       if (isTab(id) || isGone(id)) continue;
@@ -212,6 +270,32 @@ export function createDesktopSync(deps: DesktopSyncDeps) {
       if (!row || row.detachedAt) continue;
       deps.remote.open(id, rows);
       if (isTab(id)) deps.light(id, 'Opened from another terminal', row.name);
+    }
+  }
+
+  /**
+   * Each process shown on a tab goes where its host has it. Only a process the listing names on another desktop: one it does not name
+   * at all may be this window's own and not written yet.
+   */
+  function moveToWhereTheyAre(rows: readonly Row[]) {
+    for (const row of rows) {
+      for (const p of row.processes ?? []) {
+        const on = deps.desktops().find((d) => d.processes.some((x) => x.id === p.id));
+        if (!on || on.id === row.id) continue;
+        if (isTab(row.id)) deps.remote.relocateProcess(p.id, row.id);
+        else deps.remote.leaveProcess(p.id);
+      }
+    }
+  }
+
+  /** The panel tiles of the tabs listed: one peeled out of its pane's tabs, or put back, while this window was not told. */
+  function matchPanels(rows: readonly Row[]) {
+    const listed = new Set(rows.flatMap((r) => (r.processes ?? []).map((p) => p.id)));
+    for (const row of rows) {
+      const tab = deps.desktops().find((d) => d.id === row.id);
+      if (!tab) continue;
+      for (const p of tab.processes) if (p.type === 'panel' && !listed.has(p.id)) deps.remote.removePanel?.(p.id);
+      for (const p of row.processes ?? []) if (p.type === 'panel') deps.remote.addPanel?.(row.id, p);
     }
   }
 
@@ -224,8 +308,9 @@ export function createDesktopSync(deps: DesktopSyncDeps) {
     const run = (async () => {
       const known = knownOn(host);
       // Asked before a shutdown, it can answer after it: what is gone is not opened again.
-      const rows = (await deps.list(host))?.filter((r) => !isGone(r.id));
-      if (!rows) return;
+      const listed = await listNow(host);
+      const rows = listed?.filter((r) => !isGone(r.id));
+      if (!listed || !rows) return;
       dropVanished(host, known, rows);
       const open: string[] = [];
       for (const row of rows) {
@@ -237,6 +322,9 @@ export function createDesktopSync(deps: DesktopSyncDeps) {
           open.push(row.id);
         }
       }
+      moveToWhereTheyAre(rows);
+      // A panel heard of since would be taken for one that is gone, or the other way round.
+      if (!outrun.has(listed)) matchPanels(rows);
       applyPlacements(rows);
       for (const row of rows) if (isTab(row.id) && row.attachments) deps.paneTabs?.restore(row.id, row.attachments);
       for (const id of open) {
@@ -276,17 +364,30 @@ export function createDesktopSync(deps: DesktopSyncDeps) {
 
   function onChanged(c: DesktopChanged): Promise<void> {
     const run = applyChange(c);
-    const tracked = run.finally(() => { if (applying === tracked) applying = null; });
-    applying = tracked;
+    const tracked = run.finally(() => applying.delete(tracked));
+    applying.add(tracked);
     return tracked;
   }
 
   async function applyChange(c: DesktopChanged): Promise<void> {
     const host = c.host ?? null;
+    hear(host);
+    const asOf = heard.get(hostKey(host));
     deps.listing?.applyChange(c);
     for (const r of c.desktops ?? []) heardOn.set(r.id, hostKey(host));
     for (const id of c.removed ?? []) heardOn.delete(id);
-    if (!inSequence(c)) {
+    const next = inSequence(c);
+    if (early) {
+      // Nothing is on screen for it to change, and what is being restored may be from before it.
+      early.add(hostKey(host));
+      // But these carry their own order: noted now, and again once drawn, as a restore from before the first of them says there are none.
+      if (c.op === 'paneTabs' && c.desktopId && c.paneTabs) {
+        earlyTabs.set(c.desktopId, c.paneTabs);
+        deps.paneTabs?.announced(c.desktopId, c.paneTabs);
+      }
+      return;
+    }
+    if (!next) {
       await relist(host);
       return;
     }
@@ -340,7 +441,8 @@ export function createDesktopSync(deps: DesktopSyncDeps) {
         }
         break;
     }
-    applyPlacements(rows);
+    // Heard since (a listing was waited for): what came later has said where things are.
+    if (heard.get(hostKey(host)) === asOf) applyPlacements(rows);
     flushSync();
   }
 
@@ -388,9 +490,8 @@ export function createDesktopSync(deps: DesktopSyncDeps) {
     if (r.processId) return;
     // A desktop the daemon made for this terminal arrives as a change just before it; still being opened, it is waited
     // for once, rather than the terminal being dropped as "not open in this window".
-    if (!waited && applying && r.desktopId && !deps.desktops().some((d) => d.id === r.desktopId)) {
-      const again = () => onPlaceRequested(r, true);
-      void applying.then(again, again);
+    if (!waited && (applying.size || restoring) && r.desktopId && !deps.desktops().some((d) => d.id === r.desktopId)) {
+      void Promise.allSettled([...applying, restoring]).then(() => onPlaceRequested(r, true));
       return;
     }
     const why = !r.process
@@ -424,10 +525,26 @@ export function createDesktopSync(deps: DesktopSyncDeps) {
     seen.set(key, { instance, rev });
     // A (re)subscription after changes this window may not have seen: re-list that host. The very
     // first one needs nothing — the restore already rendered what the daemon held.
-    if (prev && (prev.instance !== instance || prev.rev !== rev)) void relist(s.host ?? null);
+    if (!prev || (prev.instance === instance && prev.rev === rev)) return;
+    hear(s.host ?? null);
+    if (early) early.add(key);
+    else void relist(s.host ?? null);
   }
 
-  return { onChanged, onFocusRequested, onSplitRequested, onPlaceRequested, onSubscribed, relist };
+  // Last: it is called at once when the restore is on screen already.
+  const stopRestored = onDesktopsRestored((desktops) => {
+    for (const d of desktops) if (!heardOn.has(d.id)) heardOn.set(d.id, hostKey(d.host));
+    const again = early ?? [];
+    early = null;
+    for (const [id, tabs] of earlyTabs) deps.paneTabs?.announced(id, tabs);
+    earlyTabs.clear();
+    void Promise.allSettled([...again].map((key) => relist(key || null))).then(endRestoring);
+  });
+
+  return {
+    onChanged, onFocusRequested, onSplitRequested, onPlaceRequested, onSubscribed, relist,
+    stop: stopRestored
+  };
 }
 
 /** Wires desktop-sync to the bus and the real stores. Returns the unsubscribe. */
@@ -450,6 +567,8 @@ export function startDesktopSync(): () => void {
     applyDockColumns: (d, c) => dockStore.applyDockColumns(d, c),
     light: (desktopId, reason, desktopName) =>
       attentionStore.request(desktopId, 'desktop-sync', reason, { durable: false, desktopName }),
+    awaitsRestore: true,
+    ownWrites,
     list: async (host) => {
       const outcome = await tryRequest<{ status?: string; desktops?: Row[] }>('desktop:list', { host }, {
         resultTypes: ['desktop:listed']
@@ -496,5 +615,5 @@ export function startDesktopSync(): () => void {
     on<PlaceRequested>('desktop:placeRequested', (r) => sync.onPlaceRequested(r)),
     on<{ host?: string | null; daemonInstanceId?: string | null; rev?: number }>('desktop:subscribed', (s) => sync.onSubscribed(s))
   ];
-  return () => unsubs.forEach((u) => u());
+  return () => { sync.stop(); unsubs.forEach((u) => u()); };
 }

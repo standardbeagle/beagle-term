@@ -1,0 +1,73 @@
+// UNPROTECTED VARIANT of ../feed-overflow.kdl, for evidence only: a change that did not fit is kept nowhere.
+// `statewalk check` on it must report the invariant violation; testwalk does not run it.
+// A change feed and a subscriber too slow for it (FeedQueue: desktop.changed, post.changed). Every change has the next revision
+// and goes into a bounded queue per subscriber, which one task writes to the client. A change that finds the queue full is
+// dropped, so a stuck client never holds up the write itself. A client that sees a revision skipped lists again.
+//
+// The skip only shows on a change that comes AFTER the dropped one, and the last writes of a burst have none after them. So the
+// newest change that did not fit is kept (`missed`) and written once the queue is empty: it is the change itself, or it shows the
+// gap. A later change that fits takes its place.
+//
+// Safety: once nobody writes any more and the queue is empty, a client that missed a change has been told, or is about to be
+// (`never-left-behind`). Unprotected, the dropped change is only counted, and statewalk check finds: the queue fills, a change is
+// dropped, the last write was that one, the queue empties, and the window goes on showing what is no longer so.
+//
+// Check and TLC only: DesktopChangeFeedTests holds a subscriber still and fills its queue.
+model "unprotected-feed-overflow"
+
+actor "daemon" role="daemon"
+
+machine "Writer" {
+    state "Writing" initial=#true observe="desktops or posts are being changed"
+    state "Quiet" terminal=#true observe="nobody writes any more"
+    instance "writer"
+
+    action "publish" description="a change is queued; to a client that missed one, its revision shows the gap" {
+        move from="Writing" to="Writing"
+        roles "daemon"
+        requires "queue is Room" bound=#true
+        effect instance="client" from="Behind" to="Told"
+    }
+    action "publishDropped" description="a change finds the queue full: it is not queued" {
+        move from="Writing" to="Writing"
+        roles "daemon"
+        requires "queue is Full" bound=#true
+        effect instance="client" from="Even" to="Behind"
+        effect instance="client" from="Told" to="Behind"
+    }
+
+    action "stop" environment=#true description="that was the last change" {
+        move from="Writing" to="Quiet"
+        roles "daemon"
+    }
+}
+
+machine "Queue" {
+    state "Room" initial=#true terminal=#true observe="the subscriber's queue has been written out"
+    state "Full" observe="the subscriber takes nothing and its queue is full"
+    instance "queue"
+
+    action "fill" environment=#true description="the client stops reading while changes come" {
+        move from="Room" to="Full"
+        roles "daemon"
+        requires "writer is Writing" bound=#true
+    }
+    action "drain" environment=#true description="the client reads again, and everything queued is written" {
+        move from="Full" to="Room"
+        roles "daemon"
+    }
+}
+
+machine "Missed" {
+    state "None" initial=#true terminal=#true observe="a dropped change is kept nowhere"
+    instance "missed"
+}
+
+machine "Client" {
+    state "Even" initial=#true terminal=#true observe="it has every change"
+    state "Behind" observe="a change was dropped and nothing it was sent says so"
+    state "Told" terminal=#true observe="it saw a revision skipped and lists again"
+    instance "client"
+}
+
+invariant "never-left-behind" "not (writer is Quiet and queue is Room and client is Behind)"

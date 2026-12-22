@@ -21,12 +21,20 @@ internal sealed class PrivateTempNamespace : IDisposable
 
     public PrivateTempNamespace()
     {
-        if (!PrivateDirectory.TryEnsure(Temp)) throw new IOException($"{Temp} cannot be made private");
-        foreach (var v in Variables) Environment.SetEnvironmentVariable(v, null);
-        Environment.SetEnvironmentVariable("TMPDIR", Temp);
-        Environment.SetEnvironmentVariable("TMP", Temp); // what Windows reads
-        if (!SocketPathBuilder.Build("local-server").StartsWith(Temp, StringComparison.OrdinalIgnoreCase))
-            throw new InvalidOperationException("the socket namespace is not the test's own");
+        try
+        {
+            if (!PrivateDirectory.TryEnsure(Temp)) throw new IOException($"{Temp} cannot be made private");
+            foreach (var v in Variables) Environment.SetEnvironmentVariable(v, null);
+            Environment.SetEnvironmentVariable("TMPDIR", Temp);
+            Environment.SetEnvironmentVariable("TMP", Temp); // what Windows reads
+            if (!SocketPathBuilder.Build("local-server").StartsWith(Temp, StringComparison.OrdinalIgnoreCase))
+                throw new InvalidOperationException("the socket namespace is not the test's own");
+        }
+        catch
+        {
+            Dispose(); // no one else can: every later test of the process would run in this namespace
+            throw;
+        }
     }
 
     public void Dispose()
