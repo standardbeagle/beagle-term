@@ -83,7 +83,7 @@ public static class SocketPathBuilder
     }
 
     private static string UserTag() => Volatile.Read(ref _donorsUserTag) ?? UserTagFrom(Environment.GetEnvironmentVariable, Environment.UserName,
-        OperatingSystem.IsWindows() ? null : LocalDaemonProof.EffectiveUid);
+        OperatingSystem.IsWindows() ? null : UnixStat.EffectiveUid);
 
     /// <summary>
     /// The user part of a fallback socket directory: what the host prologue gets from <c>id -un</c>. The account name the
