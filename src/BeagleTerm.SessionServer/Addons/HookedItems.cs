@@ -1,4 +1,6 @@
 using System.Text.RegularExpressions;
+using BeagleTerm.Capabilities;
+using BeagleTerm.SessionServer.Capabilities.UiActions;
 using BeagleTerm.SessionServer.StatusItems;
 
 namespace BeagleTerm.SessionServer.Addons;
@@ -12,6 +14,8 @@ internal static class HookedKinds
     public const string Status = "status";
     /// <summary>A status-bar item a terminal put there: gone with the terminal.</summary>
     public const string Live = "live";
+    /// <summary>A command a script or an agent added to the window's menus and palette (docs/features/ui-actions.md).</summary>
+    public const string Action = "action";
     /// <summary>An agent CLI that is given BeagleTerm's tools and skills.</summary>
     public const string Agent = "agent";
 }
@@ -46,12 +50,12 @@ internal sealed record HookedItem(
 /// </summary>
 internal static partial class HookedItems
 {
-    internal const string AgentPrefix = "agent:", StatusPrefix = "status:", ProgramPrefix = "program:";
+    internal const string AgentPrefix = "agent:", StatusPrefix = "status:", ActionPrefix = "action:", ProgramPrefix = "program:";
 
     /// <summary>Where a thing shows up, in the words the page uses.</summary>
     internal const string OnStatusBar = "Status bar", InAgents = "Agents' tools";
 
-    [GeneratedRegex(@"\A(agent|status):[A-Za-z0-9][A-Za-z0-9._\-]{0,79}\z")]
+    [GeneratedRegex(@"\A(agent|status|action):[A-Za-z0-9][A-Za-z0-9._\-]{0,79}\z")]
     private static partial Regex SwitchId();
 
     /// <summary>Whether an id names something that is switched on and off through the <c>off</c> line of addons.kdl.</summary>
@@ -106,6 +110,27 @@ internal static partial class HookedItems
             ownerName is null ? null : "terminal " + AddonEntry.ShownText(ownerName, 60), [],
             new HookedActions(Keep: raw && owner is not null),
             raw && owner is { } k ? new HookedCommand(k.Command, k.Args, [], null, true, null, null) : null);
+
+    private static string PlaceOf(string target) => target switch
+    {
+        UiActionRules.TargetPalette => "Palette",
+        UiActionRules.TargetFolder => "Folder menus",
+        UiActionRules.TargetProject => "Project menus",
+        UiActionRules.TargetWorktree => "Worktree rows",
+        UiActionRules.TargetHost => "Host menu",
+        _ => target,
+    };
+
+    public static HookedItem Action(UiAction a, bool off)
+    {
+        var bundled = a.Source == UiActionRules.SourceBundled;
+        var terminal = a.Source == UiActionRules.SourceTerminal;
+        return new HookedItem(ActionPrefix + a.Id, HookedKinds.Action, a.Title, a.Description, a.Targets.Select(PlaceOf).ToArray(),
+            string.Join(' ', AddonRules.ShownArgs(a.Command)), !off, off ? "disabled" : "ready", false,
+            terminal ? "It goes when the terminal that added it ends" : null, null, null, a.OwnerProcessId, null, null,
+            bundled ? "BeagleTerm" : AddonEntry.ShownText(terminal ? "terminal " + (a.OwnerName ?? "(unnamed)") : a.InstalledBy is { } by ? by + ", allowed by you" : null, 80), [],
+            new HookedActions(Switch: true, Remove: a.Source == UiActionRules.SourceInstalled));
+    }
 
     /// <param name="sessionOnly">Claude Code: BeagleTerm gives it the plugin in every session, with nothing to set up.</param>
     /// <param name="switchedOff">Off by the host's environment (<c>BEAGLE_AGENT_PLUGIN=off</c>): said, not switchable here.</param>

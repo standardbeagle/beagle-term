@@ -1,4 +1,6 @@
+using BeagleTerm.Capabilities;
 using BeagleTerm.SessionServer.Addons;
+using BeagleTerm.SessionServer.Capabilities.UiActions;
 using BeagleTerm.SessionServer.StatusItems;
 using BeagleTerm.Tests.Helpers;
 using Microsoft.Extensions.Time.Testing;
@@ -57,6 +59,34 @@ public sealed class AddonCatalogTests
         Assert.True((await agents.ListAsync(default))[0].SetUp);
         Assert.Equal("No such agent on this host", await agents.SetAsync("codex --x", true, default));
         Assert.Equal(["agents status --json", "agents setup --agent codex", "agents status --json"], ran);
+    }
+
+    [Fact]
+    public void An_action_switched_off_leaves_the_menus_and_stays_on_the_page()
+    {
+        var bundled = new UiAction("ours", "Ours", null, [UiActionRules.TargetPalette], UiActionRules.WhenAny, ["bctl", "x"], UiActionRules.SourceBundled);
+        var store = new UiActionStore(new UiActionFiles(TestTemp.CreateSubdirectory("bt-actions-").FullName), [bundled]);
+        var spec = new UiActionSpec("lint", "Lint", "Checks a folder", [UiActionRules.TargetFolder], UiActionRules.WhenAny, ["lint"]);
+        Assert.Null(store.Register(spec, "t1", "shell", install: true, out _));
+        var changed = 0;
+        store.Changed = () => changed++;
+
+        store.SetOff(new HashSet<string> { "lint" });
+        store.SetOff(new HashSet<string> { "lint" });
+        Assert.Equal(1, changed);
+        Assert.Equal(["ours"], store.List().Select(a => a.Id));
+        Assert.Null(store.Remove("ours", null, userApproved: true, out var hidden));
+        Assert.True(hidden);
+        Assert.Equal([("Lint", true), ("Ours", true)], store.All().Select(a => (a.Action.Title, a.Off)));
+
+        Assert.True(store.Show("ours"));
+        store.SetOff(new HashSet<string>());
+        Assert.Equal(["ours", "lint"], store.List().Select(a => a.Id));
+        var item = HookedItems.Action(store.All()[0].Action, off: false);
+        Assert.Equal(("action:lint", "Folder menus", "shell, allowed by you"), (item.Id, item.Shows[0], item.AddedBy));
+        Assert.True(item.Can.Remove);
+        Assert.False(HookedItems.Action(bundled, off: false).Can.Remove);
+        Assert.True(HookedItems.IsSwitchId(item.Id));
     }
 
     [Fact]

@@ -115,6 +115,7 @@ the store that owns it (`Addons/HookedItems.cs` for the host's, `stores/hooked.s
 | Program kept running | `addons.kdl` | yes | yes | yes |
 | Status-bar command | the window's settings; run by the host | yes, kept by the host | Run again | yes |
 | Status-bar item of a terminal | `bctl status set` | no: it goes with its terminal | no | no |
+| Action in the menus and palette | [`bctl action register`](ui-actions.md); BeagleTerm's own | yes | no | an installed one: yes |
 | Agent given BeagleTerm's tools | Claude Code: each session's environment. Codex, opencode, Gemini CLI, Copilot CLI: their own settings, through `bctl agents setup` / `agents remove` | yes | no | no |
 | MCP server for agent chats | the window's settings | yes | no | yours: yes |
 | Window plugin | the plugins folder | yes | no | no |

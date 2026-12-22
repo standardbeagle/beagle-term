@@ -1155,6 +1155,8 @@ public sealed partial class SessionServer : IAsyncDisposable
         {
             _statusHandler.Runner.SetOff(off.Where(id => id.StartsWith(Addons.HookedItems.StatusPrefix, StringComparison.Ordinal))
                 .Select(id => id[Addons.HookedItems.StatusPrefix.Length..]).ToHashSet(StringComparer.Ordinal));
+            _uiActionHandler.Store.SetOff(off.Where(id => id.StartsWith(Addons.HookedItems.ActionPrefix, StringComparison.Ordinal))
+                .Select(id => id[Addons.HookedItems.ActionPrefix.Length..]).ToHashSet(StringComparer.Ordinal));
             // The environment of every terminal this process starts is built in one static place; a test daemon leaves it be.
             if (_isolatedStateRoot is null)
                 AgentPluginEnvironment.OffHere = off.Contains(Addons.HookedItems.AgentPrefix + Addons.AddonRpcHandler.ClaudeAgent);
@@ -1167,6 +1169,8 @@ public sealed partial class SessionServer : IAsyncDisposable
         {
             StatusItems = _statusHandler.Store.List,
             StatusCommands = () => _statusHandler.Runner.Specs,
+            Actions = _uiActionHandler.Store.All,
+            ShowAction = _uiActionHandler.Store.Show,
             RunStatusCommand = _statusHandler.Runner.RunNow,
             NameOf = _processHandler.NameOf,
             OperationOf = _processHandler.OperationCommandOf,

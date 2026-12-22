@@ -10,6 +10,10 @@ internal sealed class HookedSources
     public Func<IReadOnlyList<(StatusItems.StatusCommandSpec Spec, bool Off)>> StatusCommands { get; init; } = () => [];
     /// <summary>Runs a configured status command again now (<c>started</c>, <c>running</c>, <c>not-found</c>).</summary>
     public Func<string, string> RunStatusCommand { get; init; } = _ => "not-found";
+    /// <summary>The actions in the window's menus, those switched off included.</summary>
+    public Func<IReadOnlyList<(Capabilities.UiActions.UiAction Action, bool Off)>> Actions { get; init; } = () => [];
+    /// <summary>Puts a bundled action the user hid back in the menus; false when it could not be.</summary>
+    public Func<string, bool> ShowAction { get; init; } = _ => true;
     /// <summary>A terminal's name.</summary>
     public Func<string, string?> NameOf { get; init; } = _ => null;
     /// <summary>The program a terminal was started to run (<c>bctl op start</c>), or null for a shell or an agent.</summary>
@@ -125,6 +129,7 @@ internal sealed class AddonRpcHandler : RpcHandlerBase
         var addonPids = addons.Select(a => a.ProcessId).OfType<string>().ToHashSet(StringComparer.Ordinal);
         list.AddRange(items.Where(i => i.Source == StatusItems.StatusItemSources.Pushed && i.OwnerProcessId is { } o && !addonPids.Contains(o))
             .Select(i => HookedItems.Live(i, _sources.NameOf(i.OwnerProcessId!), _sources.OperationOf(i.OwnerProcessId!), raw)));
+        list.AddRange(_sources.Actions().Select(a => HookedItems.Action(a.Action, a.Off)));
         if (_sources.Agents is { } agents)
         {
             var switchedOff = _sources.AgentPluginSwitchedOff();
@@ -205,6 +210,8 @@ internal sealed class AddonRpcHandler : RpcHandlerBase
                     if (await MayChangeAsync(client, request, remote: !here, on ? "Turn this on?" : "Turn this off?",
                             who => $"{who} wants to turn {(on ? "on" : "off")} {what}", ct).ConfigureAwait(false) is { } no)
                     { await RefuseAsync(client, request, no.Reason, no.Message, ct); return; }
+                    if (on && id!.StartsWith(HookedItems.ActionPrefix, StringComparison.Ordinal) && !_sources.ShowAction(id[HookedItems.ActionPrefix.Length..]))
+                        throw new AddonRefusal("failed", "It could not be put back on this host");
                     var agent = id!.StartsWith(HookedItems.AgentPrefix, StringComparison.Ordinal) ? id[HookedItems.AgentPrefix.Length..] : null;
                     if (agent is not null && agent != ClaudeAgent)
                     {
@@ -236,6 +243,8 @@ internal sealed class AddonRpcHandler : RpcHandlerBase
             return agent.Agent == ClaudeAgent
                 ? ($"BeagleTerm's skills and tools for {UserConsent.Clean(agent.Title)} sessions started on this host.", false)
                 : ($"BeagleTerm's tools for {UserConsent.Clean(agent.Title)}. This edits its settings file{(agent.File is { } f ? ":\n\n" + CommandBlock([f]) : ".")}", true);
+        if (_sources.Actions().Where(a => HookedItems.ActionPrefix + a.Action.Id == id).Select(a => a.Action).FirstOrDefault() is { } action)
+            return ($"the action **{UserConsent.Clean(action.Title)}** in your menus." + (on ? " Choosing it runs:\n\n" + CommandBlock(AddonRules.ShownArgs(action.Command)) : ""), false);
         throw new AddonRefusal("not-found", "No such thing on this host");
     }
 

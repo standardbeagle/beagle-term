@@ -120,6 +120,7 @@
   const removeWarning = (item: PlacedItem) =>
     item.kind === 'program' ? 'It is ended now and no longer starts with this host. The program itself stays installed.'
     : item.kind === 'status' ? 'Its item leaves the status bar.'
+    : item.kind === 'action' ? 'It leaves the menus and the palette on this host.'
     : 'Agent chats started after this no longer get it.';
 
   onMount(() => {

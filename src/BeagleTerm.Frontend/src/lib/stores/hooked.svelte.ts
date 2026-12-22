@@ -152,6 +152,7 @@ function createHooked() {
     addProgram: (host: string, request: Record<string, unknown>) => ask(host, 'addon:add', request),
     async remove(item: PlacedItem): Promise<string | null> {
       if (item.kind === 'program') return ask(item.host!, 'addon:remove', { name: item.name });
+      if (item.kind === 'action') return ask(item.host!, 'action:remove', { id: item.id.slice('action:'.length) });
       if (item.kind === 'mcp') return acpMcpServers.save(acpMcpServers.list.filter((s) => `mcp:user:${s.name}` !== item.id)) ? null : 'Could not save the list.';
       if (item.kind === 'status') {
         if (!statusCommands.save(statusCommands.list.filter((c) => c.host !== item.host || `status:${c.id}` !== item.id))) return 'Could not save the list.';
