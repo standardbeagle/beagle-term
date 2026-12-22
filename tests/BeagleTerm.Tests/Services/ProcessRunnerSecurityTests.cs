@@ -12,10 +12,15 @@ namespace BeagleTerm.Tests.Services;
 [Collection("TimingSensitive")]
 public sealed class ProcessRunnerSecurityTests
 {
-    // The deadline under test, not a production budget: what is proven is that the readers end AT
-    // the deadline although an orphan still holds the pipe, so its length is immaterial. It was 2s,
-    // paid twice in the serial tail.
-    private static readonly TimeSpan Deadline = TimeSpan.FromMilliseconds(500);
+    // What is proven is that a run returns although an orphan still holds the pipe: the program itself
+    // exits at once, and the readers get ReaderGrace after that. This is only how long the program may
+    // take to start and exit, and costs nothing. At 500ms a loaded machine overran it, and RunAsync
+    // rightly threw TimeoutException for the program.
+    private static readonly TimeSpan Deadline = TestTimeouts.Hang;
+
+    // Longer than the test waits: at 30s the orphan ended first, its pipe closed, and a run that did
+    // wait for EOF returned in time to pass. The test ends it in its finally.
+    private static readonly int OrphanSeconds = (int)(TestTimeouts.Hang * 2).TotalSeconds;
 
     [Fact]
     public async Task RunCappedAsync_DeadlineBoundsReaderWhenOrphanHoldsStdout()
@@ -32,6 +37,7 @@ public sealed class ProcessRunnerSecurityTests
             Assert.True(completed == run,
                 "RunCappedAsync never returned: the readers awaited EOF on a pipe an orphan still holds");
             var outcome = await run;
+            Assert.False(outcome.TimedOut, "the program was killed at the deadline, so no orphan was left to prove anything");
             Assert.NotNull(outcome.Stdout);
         }
         finally { DeliberateOrphan.End(pidFile, OrphanProgram); }
@@ -62,8 +68,8 @@ public sealed class ProcessRunnerSecurityTests
     // The orphan writes its pid so the test can end it: it holds the pipe on purpose, and it outlived the test run.
     private static (string Command, IReadOnlyList<string> Arguments) OrphanHoldingStdout(string pidFile)
         => OperatingSystem.IsWindows()
-            ? ("cmd.exe", new[] { "/c", "start", "/b", "pwsh", "-NoProfile", "-Command", $"Set-Content -LiteralPath '{pidFile}' -Value $PID; Start-Sleep -Seconds 30" })
-            : ("sh", new[] { "-c", $"sleep 30 & echo $! >'{pidFile}'" });
+            ? ("cmd.exe", new[] { "/c", "start", "/b", "pwsh", "-NoProfile", "-Command", $"Set-Content -LiteralPath '{pidFile}' -Value $PID; Start-Sleep -Seconds {OrphanSeconds}" })
+            : ("sh", new[] { "-c", $"sleep {OrphanSeconds} & echo $! >'{pidFile}'" });
 
     [SkippableFact]
     public async Task PatchStdinRunner_CancellationKillsConsumerTreeBeforeDelayedSideEffect()
