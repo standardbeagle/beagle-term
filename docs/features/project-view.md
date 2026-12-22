@@ -96,6 +96,11 @@ that it stands there, and presses Enter. When the question changed, another devi
 nothing is sent and the reason stands beside the choices. A reply that never comes says to look at the terminal, never
 that nothing was sent. States and races: `docs/states/prompt-answer-race.md`.
 
+An answered question has no buttons while it stays on the screen, also when the screen is empty for a moment as the program
+draws it anew. The daemon watches it from the answer on, whether or not a window looks. Once it has been away for a second,
+the same words are a new question with buttons of its own; asked again sooner, it is answered in its terminal
+(`docs/states/prompt-asked-again.md`).
+
 While something waits, the tests, prompts and figures are behind one "Details" line, which still says when a check failed;
 with nothing waiting they are shown. Once they were on screen, a question that arrives does not fold them away.
 

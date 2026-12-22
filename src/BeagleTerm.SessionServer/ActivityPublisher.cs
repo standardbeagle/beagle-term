@@ -357,7 +357,6 @@ internal sealed class ActivityPublisher : IDisposable
                             new { title = Events.EventTypes.Bound(title, 256), body = Events.EventTypes.Bound(body) });
 
                 if (process.CurrentActivity(now) is not { } verdict) continue;
-                ProcessRpcHandler.ObserveAnsweredPrompt(process);
 
                 if (process.FlowingAt(verdict, now)) flowingNow.Add(id);
                 var surface = process.CurrentSurface();

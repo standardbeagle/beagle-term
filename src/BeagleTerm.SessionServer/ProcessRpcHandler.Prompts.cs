@@ -6,8 +6,19 @@ using BeagleTerm.Terminal;
 
 namespace BeagleTerm.SessionServer;
 
-/// <summary>A question a press has answered. <paramref name="Fingerprint"/> is null once it was seen to leave the screen.</summary>
-internal sealed record AnsweredPrompt(string PromptId, string? Fingerprint);
+/// <summary>A question a press has answered, watched until it has left the screen. Only its watch writes to it.</summary>
+internal sealed class AnsweredPrompt(string promptId, string fingerprint)
+{
+    private volatile bool _left;
+    private long _awaySince;
+
+    public string PromptId => promptId;
+    public string Fingerprint => fingerprint;
+    /// <summary>It is gone for good: the same words on the screen from now on are a new question.</summary>
+    public bool Left { get => _left; set => _left = value; }
+    /// <summary>Since when (UTC ticks) no look has found it on the screen; 0 while it is there.</summary>
+    public long AwaySince { get => Volatile.Read(ref _awaySince); set => Volatile.Write(ref _awaySince, value); }
+}
 
 /// <summary>One choice for a button: the program's exact words, and for a question BeagleTerm knows, what it does.</summary>
 internal sealed record PromptChoiceView(
@@ -35,6 +46,10 @@ internal sealed record PromptView(
 /// typed input and right before each key. Anything but that same question ends the press; nothing is chosen.</item>
 /// <item>The highlight is moved one arrow at a time and read back; Enter is pressed once, on the choice that was pressed.</item>
 /// <item>Only the user's window may press (the phone goes through one). An agent or <c>bctl</c> is refused.</item>
+/// <item>An answered question is not offered again while it stays up, not even when the screen is blank for a moment as the
+/// program redraws. Once it has been away for <see cref="PromptAwayFor"/>, the same words are a new question. The daemon
+/// watches for that itself; it does not depend on a window looking. A program that asks the same again sooner than that is
+/// answered in its terminal.</item>
 /// </list>
 ///
 /// The model is <c>tests/Statewalk/models/prompt-answer-race.kdl</c>. One gap stays: the program could change its question in
@@ -47,6 +62,10 @@ internal sealed partial class ProcessRpcHandler
     /// <summary>How long an answered question is watched for leaving the screen.</summary>
     private static readonly TimeSpan PromptLeaveBudget = TimeSpan.FromSeconds(2);
     private static readonly TimeSpan PromptPoll = TimeSpan.FromMilliseconds(20);
+    /// <summary>How often an answered question that is still up is looked at.</summary>
+    private static readonly TimeSpan PromptStillUpPoll = TimeSpan.FromMilliseconds(250);
+    /// <summary>How long an answered question must be off the screen, without a break, to count as gone.</summary>
+    internal static readonly TimeSpan PromptAwayFor = TimeSpan.FromSeconds(1);
 
     private void RegisterPromptMethods()
     {
@@ -55,21 +74,41 @@ internal sealed partial class ProcessRpcHandler
     }
 
     /// <summary>The question a waiting terminal asks, when it can be answered from a button; null otherwise.</summary>
-    internal PromptView? PromptOf(ManagedProcess process, ActivityClassifier.Verdict? verdict)
-    {
-        ObserveAnsweredPrompt(process);
-        return verdict?.State == ActivityClassifier.NeedsInput && LookAtPrompt(process) is { } seen ? ViewOf(seen) : null;
-    }
+    internal PromptView? PromptOf(ManagedProcess process, ActivityClassifier.Verdict? verdict) =>
+        verdict?.State == ActivityClassifier.NeedsInput && LookAtPrompt(process) is { } seen ? ViewOf(seen) : null;
 
     /// <summary>
-    /// Forgets an answered question once it has left the screen, whatever state the terminal is in: a program that goes on
-    /// working has left it too, and the same question asked again later is a new one. The activity tick calls it, so it does
-    /// not depend on a window looking. Costs nothing while no answered question stands.
+    /// Looks at the screen until an answered question has been away for <see cref="PromptAwayFor"/>, or its terminal ended. The
+    /// only place that forgets one. A single look without it proves nothing: the program may be between two frames.
     /// </summary>
-    internal static void ObserveAnsweredPrompt(ManagedProcess process)
+    private async Task WatchAnsweredPromptAsync(ManagedProcess process, AnsweredPrompt answered)
     {
-        if (process.AnsweredPrompt?.Fingerprint is not null) LookAtPrompt(process);
+        try
+        {
+            while (TryGetLiveProcess(process.Id, out var live) && ReferenceEquals(live, process))
+            {
+                var up = IsUp(process, answered);
+                var now = ActivityClock.GetUtcNow().UtcTicks;
+                if (up) answered.AwaySince = 0;
+                else if (answered.AwaySince == 0) answered.AwaySince = now;
+                else if (now - answered.AwaySince >= PromptAwayFor.Ticks)
+                {
+                    answered.Left = true;
+                    return;
+                }
+                await Task.Delay(up ? PromptStillUpPoll : PromptPoll, ActivityClock);
+            }
+        }
+        catch (Exception ex)
+        {
+            // Not forgotten, so it stays without buttons: the user answers in the terminal.
+            ServerLog.Log($"process.answerPrompt: {process.Id} watching the answered question failed: {ex}");
+        }
     }
+
+    private static bool IsUp(ManagedProcess process, AnsweredPrompt answered) =>
+        process.WatchFrame(styles: false) is { } screen
+        && PromptReader.Read(process.DetectedAgent, screen.Frame)?.Fingerprint == answered.Fingerprint;
 
     /// <param name="Users">How often the user had typed when it was read.</param>
     /// <param name="Others">How often anything else had.</param>
@@ -81,13 +120,9 @@ internal sealed partial class ProcessRpcHandler
         var (users, others) = (process.Draft.UserInputSeq, process.Draft.OtherInputSeq);
         if (process.WatchFrame(styles: false) is not { } screen) return null;
         var read = PromptReader.Read(process.DetectedAgent, screen.Frame);
-        if (process.AnsweredPrompt is { Fingerprint: { } answered } last)
-        {
-            // Answered, and still up: the program is slow to take the answer down, or never took it. Its terminal says which.
-            if (read?.Fingerprint == answered) return null;
-            process.AnsweredPrompt = last with { Fingerprint = null };
-        }
         if (read is null) return null;
+        // Answered, and still up: the program is slow to take the answer down, or never took it. Its terminal says which.
+        if (process.AnsweredPrompt is { Left: false } answered && read.Fingerprint == answered.Fingerprint) return null;
         var id = Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes($"{process.Id}\n{read.Fingerprint}\n{users}\n{others}")));
         return new SeenPrompt(id[..32], read, screen.Frame.Input?.AppCursor == true, users, others);
     }
@@ -211,17 +246,19 @@ internal sealed partial class ProcessRpcHandler
 
             var enter = InputPayload.Raw(Convert.ToBase64String("\r"u8));
             var before = process.AnsweredPrompt;
+            var answered = new AnsweredPrompt(promptId, asked.Read.Fingerprint);
             var sent = await Input.WriteAsync(process, () =>
             {
                 if (!StillAsked(choice)) return null;
                 // Before the key, not after: no read in between may offer this question again.
-                process.AnsweredPrompt = new AnsweredPrompt(promptId, asked.Read.Fingerprint);
+                process.AnsweredPrompt = answered;
                 return enter;
             }, InputPolicy.PromptAnswer, caller, CancellationToken.None);
-            if (sent.Written) return null;
             // A key that may have arrived counts as an answer: it is never pressed again.
-            if (sent.Reason is not (InputOutcome.DeliveryUncertain or InputOutcome.Failed)) process.AnsweredPrompt = before;
-            return ReasonOf(sent);
+            if (sent.Written || sent.Reason is InputOutcome.DeliveryUncertain or InputOutcome.Failed)
+                _ = Task.Run(() => WatchAnsweredPromptAsync(process, answered), CancellationToken.None);
+            else process.AnsweredPrompt = before;
+            return sent.Written ? null : ReasonOf(sent);
         }
         finally
         {
@@ -237,8 +274,7 @@ internal sealed partial class ProcessRpcHandler
         var deadline = ActivityClock.GetUtcNow() + PromptLeaveBudget;
         while (true)
         {
-            ObserveAnsweredPrompt(process);
-            if (process.AnsweredPrompt?.Fingerprint is null) return true;
+            if (process.AnsweredPrompt is not { Left: false } answered || !IsUp(process, answered)) return true;
             if (ActivityClock.GetUtcNow() >= deadline) return false;
             await Task.Delay(PromptPoll, ActivityClock, ct);
         }

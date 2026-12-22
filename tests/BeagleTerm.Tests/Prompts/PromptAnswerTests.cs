@@ -5,6 +5,7 @@ using BeagleTerm.SessionServer;
 using BeagleTerm.Sessions;
 using BeagleTerm.Terminal;
 using BeagleTerm.Tests.Helpers;
+using Microsoft.Extensions.Time.Testing;
 using Porta.Pty;
 using Xunit;
 
@@ -25,6 +26,7 @@ public sealed class PromptAnswerTests : IDisposable
     private readonly ManagedProcess _term;
     private readonly (ServerClient Client, WireCapture Wire) _window;
     private long _id;
+    private FakeTimeProvider? _clock;
 
     public PromptAnswerTests()
     {
@@ -48,6 +50,19 @@ public sealed class PromptAnswerTests : IDisposable
         if (window) Assert.True(made.Client.TryDeclareWindow());
         return made;
     }
+
+    /// <summary>From here on time passes only in <see cref="RunUntilAsync"/> and while a press is answered.</summary>
+    private void OnTestClock() => _processes.ActivityClock = _term.StatusClock = _clock = new FakeTimeProvider(DateTimeOffset.UtcNow);
+
+    /// <summary>Lets the test clock run in small steps until <paramref name="done"/>; it stands still again once that holds.</summary>
+    private Task RunUntilAsync(Func<bool> done) => UntilAsync(() =>
+    {
+        if (done()) return true;
+        _clock!.Advance(TimeSpan.FromMilliseconds(20));
+        return false;
+    });
+
+    private bool OnScreen() => _term.WatchFrame(styles: false) is { } f && PromptReader.Read("claude", f.Frame) is not null;
 
     private PromptView? Shown() => _processes.ProjectTerminalOf(_term).Prompt;
 
@@ -79,8 +94,10 @@ public sealed class PromptAnswerTests : IDisposable
     private async Task<JsonElement> SendAsync(object args, ServerClient? by = null, WireCapture? wire = null)
     {
         var id = Interlocked.Increment(ref _id);
-        await _processes.HandleAsync("process.answerPrompt", by ?? _window.Client,
-            new JsonRpcRequest((int)id, "process.answerPrompt", JsonSerializer.SerializeToElement(args)), CancellationToken.None).WaitAsync(Bound);
+        var handled = _processes.HandleAsync("process.answerPrompt", by ?? _window.Client,
+            new JsonRpcRequest((int)id, "process.answerPrompt", JsonSerializer.SerializeToElement(args)), CancellationToken.None);
+        if (_clock is not null) await RunUntilAsync(() => handled.IsCompleted);
+        await handled.WaitAsync(Bound);
         return await (wire ?? _window.Wire).ReplyAsync(id, Bound);
     }
 
@@ -145,9 +162,11 @@ public sealed class PromptAnswerTests : IDisposable
     [Fact]
     public async Task TheSameWordsAskedAgain_AreANewQuestion()
     {
+        OnTestClock();
         var first = await AskAsync();
         Assert.Null(await PressAsync(first, "Yes"));
-        var second = await AskAsync();
+        await RunUntilAsync(() => _term.AnsweredPrompt!.Left);
+        var second = await AskAsync(highlighted: 2);
         Assert.NotEqual(first.Id, second.Id);
         Assert.Equal("answered", await PressAsync(first, "Yes"));
         Assert.Single(_program.Heard);
@@ -209,8 +228,9 @@ public sealed class PromptAnswerTests : IDisposable
     }
 
     [Fact]
-    public async Task AQuestionThatStaysUpAfterItsAnswer_IsNotOfferedAgain_UntilItLeft()
+    public async Task AQuestionThatStaysUpAfterItsAnswer_IsNotOfferedAgain()
     {
+        OnTestClock();
         _program.StaysUp = true;
         var prompt = await AskAsync();
         var reply = await SendAsync(new { processId = _term.Id, promptId = prompt.Id, choice = 0, label = "Yes" });
@@ -218,34 +238,56 @@ public sealed class PromptAnswerTests : IDisposable
         Assert.Null(Shown());
         Assert.Equal("answered", await PressAsync(prompt, "Yes"));
         Assert.Single(_program.Heard);
-
-        _program.StaysUp = false;
-        _program.Rest();
-        await UntilAsync(() => { Shown(); return _term.AnsweredPrompt?.Fingerprint is null; });
-        Assert.NotNull(await AskAsync());
     }
 
     /// <summary>
-    /// The program took its answer late and went on working, and no window looked meanwhile. The activity tick saw the question
-    /// leave, so the same question asked again is a new one and can be answered.
+    /// The program draws its screen anew: for a moment the question is not there, or half of it, or the terminal reads as working.
+    /// It is still the answered question, so it gets no buttons and hears no second answer, however long it stands.
     /// </summary>
-    [Fact]
-    public async Task TheSameQuestionAskedAgain_IsOffered_ThoughNoWindowSawTheFirstLeave()
+    [Theory]
+    [InlineData("")]
+    [InlineData("● Working\r\n")]
+    [InlineData(Rule + "\r\n Bash command\r\n   make release\r\n\r\n Do you want to proceed?\r\n ❯ 1. Yes\r\n")]
+    public async Task AnAnsweredQuestion_IsNotOfferedAgain_WhenItsScreenFlickers(string frame)
     {
-        using var publisher = new ActivityPublisher(_processes, TimeSpan.FromHours(1));
+        OnTestClock();
         _program.StaysUp = true;
-        var first = await AskAsync();
-        await SendAsync(new { processId = _term.Id, promptId = first.Id, choice = 0, label = "Yes" });
-        publisher.Poll(DateTime.UtcNow);
+        var prompt = await AskAsync();
+        Assert.Null(await PressAsync(prompt, "Yes"));
+        var answered = _term.AnsweredPrompt!;
+
+        _program.Flash(frame);
+        await UntilAsync(() => !OnScreen());
+        await RunUntilAsync(() => answered.AwaySince != 0);
         Assert.Null(Shown());
 
-        _program.StaysUp = false;
-        _program.Rest();
-        await UntilAsync(() => _term.WatchFrame(styles: false) is { } f && PromptReader.Read("claude", f.Frame) is null);
-        publisher.Poll(DateTime.UtcNow);
-        Assert.Null(_term.AnsweredPrompt?.Fingerprint);
+        _program.DrawAgain();
+        await UntilAsync(OnScreen);
+        await RunUntilAsync(() => answered.AwaySince == 0);
+        var later = _clock!.GetUtcNow() + 3 * ProcessRpcHandler.PromptAwayFor;
+        await RunUntilAsync(() => _clock.GetUtcNow() >= later);
+        Assert.False(answered.Left);
+        await RunUntilAsync(() => _term.CurrentActivity(_clock.GetUtcNow().UtcDateTime)?.State == ActivityClassifier.NeedsInput);
+        Assert.Null(Shown());
+        Assert.Equal("answered", await PressAsync(prompt, "Yes"));
+        Assert.Equal([("make release", "Yes")], _program.Heard);
+    }
 
-        var again = await AskAsync();
+    /// <summary>
+    /// The program took its answer late and went on working, and nothing read the terminal meanwhile. The daemon saw the question
+    /// leave by itself, so the same question asked again is a new one and can be answered.
+    /// </summary>
+    [Fact]
+    public async Task TheSameQuestionAskedAgain_IsOffered_ThoughNobodyLookedMeanwhile()
+    {
+        OnTestClock();
+        _program.StaysUp = true;
+        var first = await AskAsync();
+        Assert.Null(await PressAsync(first, "Yes"));
+        _program.Rest();
+        await RunUntilAsync(() => _term.AnsweredPrompt!.Left);
+
+        var again = await AskAsync(highlighted: 2);
         Assert.NotEqual(first.Id, again.Id);
         Assert.Null(await PressAsync(again, "No"));
         Assert.Equal([("make release", "Yes"), ("make release", "No")], _program.Heard);
@@ -284,6 +326,10 @@ public sealed class PromptAnswerTests : IDisposable
         }
 
         public void Rest() { lock (_lock) { _subject = null; Draw(); } }
+
+        /// <summary>One frame that is not the whole question, which the program still asks.</summary>
+        public void Flash(string frame) => Print("\u001b[2J\u001b[H" + frame);
+        public void DrawAgain() { lock (_lock) Draw(); }
 
         private void Draw()
         {
