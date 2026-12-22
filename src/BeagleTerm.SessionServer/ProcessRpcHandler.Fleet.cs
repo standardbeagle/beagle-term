@@ -24,6 +24,8 @@ internal sealed partial class ProcessRpcHandler
 
     internal static readonly IReadOnlySet<string> Launchers = new HashSet<string>(StringComparer.Ordinal) { "operation", "template", "rerun", "addon" };
 
+    private const string SlotCancelled = "Cancelled while waiting for an agent slot";
+
     /// <summary>What the fleet decided for one spawn.</summary>
     internal sealed class FleetAdmission
     {
@@ -32,6 +34,8 @@ internal sealed partial class ProcessRpcHandler
         public required string Command { get; init; }
         public string[]? Args { get; init; }
         public bool Refused { get; init; }
+        /// <summary>What a request that waited for this one is told (<see cref="TileStarts"/>).</summary>
+        public (string Reason, string? Why, string Message)? Refusal { get; init; }
         public bool Wrapped { get; init; }
         public object? Wire { get; init; }
         internal FleetHold? Slot { get; init; }
@@ -96,13 +100,13 @@ internal sealed partial class ProcessRpcHandler
                 // What it asked for is kept, so the window can start it again exactly (respawnOf).
                 if (!ct.IsCancellationRequested)
                     await client.ReplyErrorAsync(request, JsonRpcProtocol.InvalidParams,
-                        "Cancelled while waiting for an agent slot", new
+                        SlotCancelled, new
                         {
                             reason = "slot-cancelled",
                             why = outcome.Why,
                             respawnId = RefusedSpawns.Remember(client.Id, request.Params),
                         }, CancellationToken.None);
-                return new FleetAdmission { Command = command, Args = args, Refused = true };
+                return new FleetAdmission { Command = command, Args = args, Refused = true, Refusal = ("slot-cancelled", outcome.Why, SlotCancelled) };
             }
             return new FleetAdmission
             {

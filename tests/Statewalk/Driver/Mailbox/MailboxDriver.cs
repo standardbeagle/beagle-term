@@ -4,6 +4,7 @@ using System.Text.Json.Nodes;
 using System.Text.RegularExpressions;
 using BeagleTerm.Sessions;
 using BeagleTerm.SessionServer;
+using BeagleTerm.Tests.Helpers;
 
 namespace BeagleTerm.Statewalk;
 
@@ -48,6 +49,8 @@ sealed class MailboxDriver : IScenarioDriver
     public MailboxDriver()
     {
         _processes = new ProcessRpcHandler(new(), _clients);
+        // Typing a ping waits over a second for the box to settle around Enter; every wait here is made one at a time.
+        _processes.Input.Time = new JumpingTimeProvider();
         _handler = new MessageRpcHandler(_processes, () => new Dictionary<string, (string Id, string Name)>());
         _handler.Ping.Enabled = true;
         _publisher = new ActivityPublisher(_processes);

@@ -124,6 +124,7 @@ The handover moves **terminals**: `process.*` PTY processes (`ManagedProcess` wi
 | A linked child's needs-input note | `HandedAttention`: whether this wait was told to its parent, so it is told once |
 | Questions waiting on the user | each open `BeginUserWait` (a `surface.waitEvent` long-poll, a notice's answer thread) and the last lapsed one with its time. The long-poll itself was a connection to the donor and dies with it, so the adopter holds each handed question (`HandedUserWaitHold`, 3 min — `bctl`'s reconnect window) until it is settled, its caller polls again (the poll's own wait takes over), or the hold runs out. An unanswered question therefore reads `needs-input` across the upgrade (#134), never `working` |
 | Surfaces | every surface a moving process has up, its review state, and the user's acts queued on it (`HandedSurfaceOwner`): a caller that polls again finds its question, and an answer given during the upgrade is waiting for it. The acts are also on disk (`unheard_answers`), and `answersOnDisk` in the manifest tells the adopter to trust the disk for which are still unheard |
+| What each tile was started as | which process, the digest of its command line and how it ended (`Starts`, `HandedStart`): a window that asks the successor for a tile that was started before it is given that start, not a second one. From a donor without the list: the first terminal of the session a tile has to itself. To an adopter without it: the desktop row, which the window writes when its start is answered |
 
 The environment, the cwd and the open files of a child are the child's own and never move.
 
@@ -844,6 +845,21 @@ entries is one) goes as `replyPart` slices, up to the daemon's own client frame 
 daemon that listed `reply-parts` in `hello {accepts}`; past that bound, or to a daemon that takes no
 parts, the call is answered with the error `too-large`. A reply that could not be framed used to be
 dropped, and the daemon waited out its deadline and reported the host as lost.
+
+**A file tree asks for trimmed rows.** A listing row is about 2 KB, and more than half of that is
+members that repeat another or that no listing view reads: every timestamp's UTC twin, the path four
+more times (ResolvedTarget, Parent, Directory, DirectoryName) and stat bookkeeping (UnixStat,
+UnixFileMode, VersionInfo). `children {path, rows: "listing"}`, which `sm.getChildren` passes on for
+the viewer's file tree, drops them from FileInfo / DirectoryInfo rows (`ListingRows`), keeping every
+member the listing views read and any member a row action names. The host trims, and
+`SessionManagerInstance.GetChildren` trims again (idempotent), so an older host's answer is the same.
+A `Get-ChildItem` block's rows and their expansions stay whole: their info panel shows every member.
+
+*Not done yet: the metadata a listing repeats.* About 700 bytes of each row are the same on every row
+of a kind: its `columns` (~240) and its `actions` (~450-500). Sending them once per answer, or once
+per kind on the stream, would cut a listing by another third. That is an `ObjectData` wire change the
+frontend reads, so it has to be compatible: rows keep their own copies until every reader takes the
+shared one.
 
 **One client at a time.** A `hello` from a second connection takes the session: the first gets
 `taken` and its pipe is closed. This is how an adopter takes over from a donor, and how a donor

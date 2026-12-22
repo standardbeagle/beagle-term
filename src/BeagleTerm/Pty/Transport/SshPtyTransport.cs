@@ -184,14 +184,13 @@ public sealed class SshPtyTransport : IPtyTransport
         {
             AllocateTerminal = true,
             TerminalType = "xterm-256color",
-            TerminalWidth = options.Cols,
-            TerminalHeight = options.Rows
+            TerminalSize = new TerminalSize(options.Cols, options.Rows)
         };
 
         _process = await _client.ExecuteShellAsync(execOptions, ct);
         // Detect exit via stdout EOF rather than a concurrent MonitorExitAsync: calling
         // GetExitStatusAsync *while a read is in flight* sets _skippingStdout and breaks
-        // SshProcessStream reads (Tmds.Ssh 0.19). The OnStdoutEof callback fires only after
+        // SshProcessStream reads (Tmds.Ssh). The OnStdoutEof callback fires only after
         // the final read returns 0, when getting the exit code is safe — so we can raise
         // ProcessExited promptly with the real code (previously it never fired, and exit
         // surfaced as null only at Dispose).
@@ -238,7 +237,7 @@ public sealed class SshPtyTransport : IPtyTransport
         await _resizeLock.WaitAsync().ConfigureAwait(false);
         try
         {
-            _process?.SetTerminalSize(cols, rows);
+            _process?.SetTerminalSize(new TerminalSize(cols, rows));
         }
         catch
         {
@@ -836,6 +835,12 @@ internal static class SshSettingsBuilder
         // OpenSSH accept-new: record first-seen host keys, refuse changed keys. (Was "no",
         // which silently accepted ANY key — including an attacker's — on every connect.)
         options[SshConfigOption.StrictHostKeyChecking] = "accept-new";
+        // Tmds.Ssh 0.19 ignored both directives; since 0.25 a `Host *` block with ForwardAgent or
+        // ForwardX11 turns them on for every command run here, the session daemon's launch included.
+        // The daemon outlives the connection, so its terminals would inherit an SSH_AUTH_SOCK (or
+        // DISPLAY) that dies with it, and the host would hold the user's agent unasked. Stay off.
+        options[SshConfigOption.ForwardAgent] = "no";
+        options[SshConfigOption.ForwardX11] = "no";
 
         var knownHosts = Environment.GetEnvironmentVariable(TestKnownHostsEnvironmentVariable);
         if (!string.IsNullOrWhiteSpace(knownHosts))
@@ -939,7 +944,7 @@ internal static class SshSettingsBuilder
 /// The host stays <see cref="WorkspaceTransportConfig.Hostname"/> — the alias already resolved
 /// through its HostName — so the client does not apply the alias's own <c>Host</c> block itself.
 /// That is deliberate: Tmds.Ssh throws on directives it does not implement (<c>HostKeyAlias</c>,
-/// <c>ForwardAgent</c>, <c>LocalForward</c> …), and handing it the alias would make every such
+/// <c>ProxyCommand</c>, <c>SetEnv</c>, <c>AddressFamily</c> …), and handing it the alias would make every such
 /// block, the E2E fixture's included, fail to connect. What it needs from that block, the parse
 /// already supplies (HostName, Port, User, IdentityFile).
 /// </para>

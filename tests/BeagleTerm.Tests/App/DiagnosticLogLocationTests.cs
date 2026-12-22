@@ -1,3 +1,4 @@
+using BeagleTerm.Utilities;
 using BeagleTerm.App;
 using Xunit;
 
@@ -15,19 +16,25 @@ public class DiagnosticLogLocationTests
     [Fact]
     public void DefaultInstance_KeepsTheHistoricalDirectory()
     {
-        // The installed app is the default instance: an upgrade must not move its logs.
-        Assert.Equal(Root, DiagnosticLog.DirectoryFor(null, null));
-        Assert.Equal(Root, DiagnosticLog.DirectoryFor("default", null));
-        Assert.Equal(Root, DiagnosticLog.DirectoryFor("  ", null));
+        // The installed app is the default instance: an upgrade must not move its logs. Asked of a
+        // machine that configures nothing: this test host points BEAGLE_LOG_DIR at its own root.
+        var unconfigured = TestPathSettingsIsolation.Unconfigured();
+        Assert.Equal(Root, BeagleTermPaths.LogDirectoryFor(null, unconfigured));
+        Assert.Equal(Root, BeagleTermPaths.LogDirectoryFor("default", unconfigured));
+        Assert.Equal(Root, BeagleTermPaths.LogDirectoryFor("  ", unconfigured));
+        // And the logger asks exactly that rule of the process's own settings.
+        Assert.Equal(BeagleTermPaths.LogDirectoryFor(null, PathSettings.Current), DiagnosticLog.DirectoryFor(null, null));
     }
 
     [Fact]
     public void NamedInstance_LogsUnderItsOwnDirectory()
     {
-        Assert.Equal(Path.Combine(Root, "instances", "dev"), DiagnosticLog.DirectoryFor("dev", null));
-        Assert.Equal(Path.Combine(Root, "instances", "e2e"), DiagnosticLog.DirectoryFor("E2E", null));
+        var unconfigured = TestPathSettingsIsolation.Unconfigured();
+        Assert.Equal(Path.Combine(Root, "instances", "dev"), BeagleTermPaths.LogDirectoryFor("dev", unconfigured));
+        Assert.Equal(Path.Combine(Root, "instances", "e2e"), BeagleTermPaths.LogDirectoryFor("E2E", unconfigured));
         // Normalised like every other path component the instance name becomes.
-        Assert.Equal(Path.Combine(Root, "instances", "etc"), DiagnosticLog.DirectoryFor("../../etc", null));
+        Assert.Equal(Path.Combine(Root, "instances", "etc"), BeagleTermPaths.LogDirectoryFor("../../etc", unconfigured));
+        Assert.Equal(BeagleTermPaths.LogDirectoryFor("dev", PathSettings.Current), DiagnosticLog.DirectoryFor("dev", null));
     }
 
     [Fact]

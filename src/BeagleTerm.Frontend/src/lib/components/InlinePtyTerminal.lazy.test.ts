@@ -258,6 +258,29 @@ describe('InlinePtyTerminal with a lazily loaded emulator', () => {
     await vi.waitFor(() => expect(FakeTerminal.instances[0].written.join('')).toBe('screen'));
   });
 
+  // The daemon starts a tile's command once: a second window's spawn is answered with the first one's process.
+  it('attaches to the process its spawn is answered with when another window started it', async () => {
+    mountBlock({ executionId: 'exec-second' });
+    await vi.waitFor(() => expect(sent('process:spawn')).toHaveLength(1));
+    const { correlationId } = sent('process:spawn')[0];
+    deliver('process:spawned', { correlationId, processId: 'proc-theirs', pid: 7, sessionManagerId: 'sm-1', existing: true });
+
+    expect(sent('process:attach')).toEqual([expect.objectContaining({ processId: 'proc-theirs', sessionManagerId: 'sm-1', cols: 99, rows: 18 })]);
+    deliver('process:output', { processId: 'proc-theirs', data: btoa('screen') });
+    await vi.waitFor(() => expect(FakeTerminal.instances[0].written.join('')).toBe('screen'));
+  });
+
+  it('attaches to nothing when the process another window started has ended', async () => {
+    const onSessionExited = vi.fn();
+    mountBlock({ executionId: 'exec-over', onSessionExited });
+    await vi.waitFor(() => expect(sent('process:spawn')).toHaveLength(1));
+    const { correlationId } = sent('process:spawn')[0];
+    deliver('process:spawned', { correlationId, processId: 'proc-over', pid: 0, sessionManagerId: 'sm-1', existing: true, ended: { exitCode: 2 } });
+
+    expect(sent('process:attach')).toEqual([]);
+    expect(onSessionExited).toHaveBeenCalledWith('proc-over', 2);
+  });
+
   /**
    * Escape reached no program: the key handler this block gives xterm returned false for it and
    * blurred the terminal, so Claude Code could not be interrupted and vim never left insert mode

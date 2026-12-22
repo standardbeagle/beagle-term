@@ -56,6 +56,9 @@ internal sealed record HandoverManifest
     /// <summary>The surfaces (and the user's acts queued on them) of every terminal and pipes process handed over.</summary>
     public List<HandedSurfaceOwner>? Surfaces { get; init; }
 
+    /// <summary>What each tile was started as (<see cref="TileStarts"/>), so that a window which asks the successor does not start it again.</summary>
+    public List<HandedStart>? Starts { get; init; }
+
     /// <summary>
     /// The donor keeps unheard answers on disk (<see cref="Posts.UnheardAnswers"/>), so the disk says what is still
     /// unheard. False from an older donor: what it hands over is then all there is.
@@ -307,6 +310,10 @@ internal sealed record HandedProgramState
 /// from an older donor, and for a booking a <c>tman hold</c> process keeps.
 /// </summary>
 internal sealed record HandedAgentSlot(string Program, string? AgentLabel, string? Parent, string? TmanId = null, string? HoldLabel = null);
+
+/// <summary>One of <see cref="TileStarts"/>: what was started, as which process, the digest of its command line, and how it ended.</summary>
+internal sealed record HandedStart(string Name, string ProcessId, string Argv, string? Replaced = null, bool Ended = false,
+    int? ExitCode = null, string? Instance = null);
 
 /// <summary>A <c>session.*</c> PTY session.</summary>
 internal sealed record HandedSession

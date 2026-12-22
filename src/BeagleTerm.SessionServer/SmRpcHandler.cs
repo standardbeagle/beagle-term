@@ -2,7 +2,9 @@ using System.Collections.Concurrent;
 using System.Text.Json;
 using BeagleTerm.Capabilities;
 using BeagleTerm.PowerShell;
+using BeagleTerm.PowerShell.Types;
 using BeagleTerm.SessionServer.Capabilities;
+using BeagleTerm.SessionServer.RunspaceHost;
 using BeagleTerm.Sessions;
 using BeagleTerm.Terminal;
 using BeagleTerm.Utilities;
@@ -2445,6 +2447,12 @@ internal sealed partial class SmRpcHandler : RpcHandlerBase
         await client.WriteResponseAsync(request.Id, help, cancellationToken);
     }
 
+    /// <summary>
+    /// How <c>sm.getChildren</c> reads a folder: the session's own read. Tests replace it to make the read fail as a
+    /// runspace host can (busy, an answer too large to send) without building a runspace and a folder of that size.
+    /// </summary>
+    internal Func<SessionManagerInstance, string, string?, object> ReadChildren { get; set; } = static (sm, path, rows) => sm.GetChildren(path, rows);
+
     private async Task HandleSmGetChildren(ServerClient client, JsonRpcRequest request,
         CancellationToken cancellationToken)
     {
@@ -2452,6 +2460,8 @@ internal sealed partial class SmRpcHandler : RpcHandlerBase
 
         var sessionManagerId = request.GetStringParam("sessionManagerId") ?? client.Id;
         var path = request.GetStringParam("path");
+        // A file tree's expansion asks for trimmed rows (ListingRows); any other value is a full row.
+        var rows = request.GetStringParam("rows") == ListingRows.Listing ? ListingRows.Listing : null;
 
         if (string.IsNullOrEmpty(path))
         {
@@ -2470,7 +2480,7 @@ internal sealed partial class SmRpcHandler : RpcHandlerBase
         object children;
         try
         {
-            children = await Task.Run(() => sm.GetChildren(path), cancellationToken);
+            children = await Task.Run(() => ReadChildren(sm, path, rows), cancellationToken);
         }
         catch (RunspaceBusyException)
         {
@@ -2478,6 +2488,13 @@ internal sealed partial class SmRpcHandler : RpcHandlerBase
             // retryable state rather than a broken session.
             await client.WriteErrorAsync(request.Id, JsonRpcProtocol.InternalError,
                 RunspaceBusyException.UserMessage, cancellationToken);
+            return;
+        }
+        catch (RunspaceAnswerTooLargeException)
+        {
+            // Named, never scrubbed: the user sees why the folder did not open and what the limit is.
+            await client.WriteErrorAsync(request.Id, JsonRpcProtocol.InternalError,
+                RunspaceAnswerTooLargeException.UserMessage, new { code = RunspaceHostProtocol.Errors.TooLarge }, cancellationToken);
             return;
         }
 

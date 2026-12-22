@@ -12,7 +12,7 @@ namespace BeagleTerm.Tests.Helpers;
 internal static class DeliberateOrphan
 {
     /// <summary>A fresh path for the script to write the orphan's pid to.</summary>
-    public static string NewPidFile() => Path.Combine(Path.GetTempPath(), $"bt-orphan-{Guid.NewGuid():N}.pid");
+    public static string NewPidFile() => TestTemp.NewPath("orphan-", ".pid");
 
     /// <summary>
     /// Ends the process whose pid <paramref name="pidFile"/> holds, if it is still <paramref name="program"/> (a pid can

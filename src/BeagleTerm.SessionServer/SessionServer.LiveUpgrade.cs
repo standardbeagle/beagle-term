@@ -541,6 +541,7 @@ public sealed partial class SessionServer
                 Pipes = handedPipes.Count > 0 ? handedPipes : null,
                 Surfaces = surfaces.Count > 0 ? surfaces : null,
                 AnswersOnDisk = true,
+                Starts = _processHandler.TileStarts.Export() is { Count: > 0 } starts ? starts : null,
             };
 
             await channel.SendAsync("manifest", manifest, step.Token).ConfigureAwait(false);
@@ -820,6 +821,12 @@ public sealed partial class SessionServer
         if (!manifest.AnswersOnDisk)
             _surfaceHandler.Store.ForgetSaved(manifest.Processes.Concat(manifest.Pipes ?? []).Select(p => p.Id));
         foreach (var owner in manifest.Surfaces ?? []) _surfaceHandler.Store.ImportOwner(owner);
+        _processHandler.TileStarts.Import(manifest.Starts);
+        _processHandler.TileStarts.Load();
+        // From a donor that kept no such record: the first terminal of each session, which for a tile's own session is the tile.
+        foreach (var p in manifest.Processes.OrderBy(p => p.StartedAt))
+            _processHandler.TileStarts.Unnamed(SessionManagerRegistry.SessionKeyOf(manifest.Managers.Find(m => m.Id == p.SessionManagerId)?.IndexKey),
+                p.Id, TileStarts.DigestOf(p.Command, p.Args));
         _messageHandler.OnProcessesAdopted();
         _hasHandedTerminals = true;
         _follow.OnProcessesAdopted();

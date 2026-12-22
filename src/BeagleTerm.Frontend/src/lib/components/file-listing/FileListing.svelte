@@ -55,7 +55,8 @@
   const ls = new FileListingState(
     () => objects,
     () => sessionManagerId ?? rowActions.producingSessionManagerId(),
-    () => ({ ids: markedIds, label: markedLabel })
+    () => ({ ids: markedIds, label: markedLabel }),
+    () => (inViewer ? 'listing' : undefined)
   );
 
   const pop = new FilePopovers();

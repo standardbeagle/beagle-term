@@ -38,8 +38,11 @@ public sealed class FleetRunOutcomeTests
         var v = Vectors().EnumerateArray().Single(e => e.GetProperty("name").GetString() == name);
         var i = v.GetProperty("input");
         int? exit = i.TryGetProperty("exitCode", out var x) && x.ValueKind == JsonValueKind.Number ? x.GetInt32() : null;
+        var labels = i.TryGetProperty("labels", out var l) && l.ValueKind == JsonValueKind.Object
+            ? l.EnumerateObject().ToDictionary(p => p.Name, p => p.Value.GetString()!)
+            : null;
         var o = FleetRunOutcome.Classify(S(i, "endReason"), i.GetProperty("started").GetBoolean(), exit, S(i, "killReason"),
-            i.GetProperty("hold").GetBoolean(), i.GetProperty("testwalk").GetBoolean());
+            i.GetProperty("hold").GetBoolean(), i.GetProperty("testwalk").GetBoolean(), labels, S(i, "exitHint"));
         Assert.Equal(S(v, "outcome"), o.Outcome);
         Assert.Equal(S(v, "cause"), o.Cause);
         Assert.Equal(S(v, "cancelledBy"), o.CancelledBy);
@@ -86,6 +89,22 @@ public sealed class FleetRunOutcomeTests
         Assert.Equal(new RunOutcome(RunOutcome.InfraFailed, "lost", null), recs.Single(r => r.Id == "told").Outcome);
         Assert.Equal(RunOutcome.Passed, recs.Single(r => r.Id == "odd").Outcome.Outcome);
         Assert.Equal(new RunOutcome(RunOutcome.Cancelled, "moved", RunOutcome.ByRelocated), recs.Single(r => r.Id == "can").Outcome);
+    }
+
+    [Fact]
+    public void WhatTheCallerDeclared_IsReadFromAnOlderTmansRecord()
+    {
+        // a record with no outcome of its own (an older tman): the label and the exit hint still decide these two ends
+        var retried = Run("retry", T0.AddMinutes(-5), kind: "ci", exit: null, endReason: "queue-timeout", neverStarted: true,
+            extraLabels: "\"queue-timeout\":\"retry\"");
+        var last = Run("last", T0.AddMinutes(-5), kind: "ci", exit: null, endReason: "queue-timeout", neverStarted: true);
+        var busy = Run("busy", T0.AddMinutes(-5), exit: 75).Replace("\"endReason\"", "\"exitHint\":\"busy\",\"endReason\"");
+        var plain = Run("plain", T0.AddMinutes(-5), exit: 75);
+        var recs = Records(retried, last, busy, plain);
+        Assert.Equal(new RunOutcome(RunOutcome.Cancelled, "retrying", RunOutcome.ByRelocated), recs.Single(r => r.Id == "retry").Outcome);
+        Assert.Equal(new RunOutcome(RunOutcome.InfraFailed, "queue-timeout", null), recs.Single(r => r.Id == "last").Outcome);
+        Assert.Equal(new RunOutcome(RunOutcome.Cancelled, "busy", RunOutcome.ByOwner), recs.Single(r => r.Id == "busy").Outcome);
+        Assert.Equal(new RunOutcome(RunOutcome.InfraFailed, "tempfail", null), recs.Single(r => r.Id == "plain").Outcome);
     }
 
     [Fact]
