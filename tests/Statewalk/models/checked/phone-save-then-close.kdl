@@ -1,0 +1,60 @@
+// A file saved on the phone and closed before the answer is there (mobile/file-browser.svelte.ts). Closing keeps what is not known to be
+// saved as a draft, with the version of the file it was based on, so that opening it again checks it against the disk. The save may
+// still land after that: the version on disk is then the save's own, and a draft based on the one before it reads as a conflict
+// with somebody else's change, which the user can only end by throwing their text away.
+//
+// Safety: once the save is answered, no draft is based on the version from before it (`no-conflict-with-its-own-save`). The answer of a
+// save whose editor is gone still settles its draft. Unprotected it is ignored, and statewalk check finds: close, the save lands, it is
+// answered.
+//
+// Not here: a save whose answer never comes. The draft is then what is on disk, and opening the file drops it.
+//
+// Check and TLC only: this is the page's own state. file-browser.test.ts holds the save, before it lands and after.
+model "phone-save-then-close"
+
+actor "user" role="user"
+actor "host" role="host"
+
+machine "Save" {
+    state "OnItsWay" initial=#true observe="the user tapped Save; the host has not written the file"
+    state "OnDisk" observe="the file is written, at a new version; the answer is on its way"
+    state "Answered" terminal=#true observe="the phone knows the new version"
+    instance "save"
+
+    action "land" environment=#true description="the host writes the file" {
+        move from="OnItsWay" to="OnDisk"
+        roles "host"
+    }
+    action "answerEditor" environment=#true description="the editor that saved is open: it goes on from the new version" {
+        move from="OnDisk" to="Answered"
+        roles "host"
+        requires "editor is Open" bound=#true
+    }
+    action "answerClosed" environment=#true description="the editor that saved is gone" {
+        move from="OnDisk" to="Answered"
+        roles "host"
+        requires "editor is Closed" bound=#true
+        effect instance="draft" from="BasedBefore" to="None"
+    }
+}
+
+machine "Editor" {
+    state "Open" initial=#true terminal=#true observe="the file is in the editor, saving"
+    state "Closed" terminal=#true observe="the user went back to the folder"
+    instance "editor"
+
+    action "close" description="the user goes back: what is not known to be saved is kept as a draft" {
+        move from="Open" to="Closed"
+        roles "user"
+        requires "save in (OnItsWay, OnDisk)" bound=#true
+        effect instance="draft" from="None" to="BasedBefore"
+    }
+}
+
+machine "Draft" {
+    state "None" initial=#true terminal=#true observe="nothing is unsaved"
+    state "BasedBefore" observe="a draft based on the version from before the save"
+    instance "draft"
+}
+
+invariant "no-conflict-with-its-own-save" "not (save is Answered and draft is BasedBefore)"
