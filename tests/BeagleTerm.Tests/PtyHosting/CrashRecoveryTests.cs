@@ -506,7 +506,8 @@ public sealed class CrashRecoveryTests : IAsyncLifetime
                     Assert.True(DateTime.UtcNow < until, "the sender was never told that the terminal ended");
                     await Task.Delay(50);
                 }
-                Assert.Contains($"your message to {to} was not read: that terminal ended", Assert.Single(told));
+                // "Ended first" is said of one this server had: it was taken over, and ended here.
+                Assert.Contains($"your message to {to} was not read: that terminal " + (program == "ended before" ? "ended before" : "ended first"), Assert.Single(told));
             }
             else
             {

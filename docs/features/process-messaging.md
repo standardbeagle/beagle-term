@@ -498,7 +498,7 @@ Limits:
 | messages per mailbox | 256 (`mailbox-full`) |
 | mailboxes | 1 024 |
 | total text held | 4 Mi chars (`store-full`) |
-| mail held for processes this daemon has not got | 5 000 messages, 4 Mi chars, 90 days; the oldest is dropped, logged |
+| mail held for processes this daemon has not got, or whose sender is still to be told | 5 000 messages, 4 Mi chars, 90 days; the oldest is dropped, logged, mail an agent will resume last |
 | recipients named in one array | 64 |
 | `recv` max | 100 per call |
 | `recv` / `waitFor` / `lock` wait | 600 s |

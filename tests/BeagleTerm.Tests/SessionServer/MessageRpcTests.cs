@@ -235,6 +235,40 @@ public partial class MessageRpcTests
         Assert.Contains("run the tests", note.GetProperty("text").GetString());
     }
 
+    /// <summary>It ends while its program is being handed the message: read if the reply was written, and told of only if it was not.</summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task ATerminalThatEndsWhileItIsHandedItsMail_ItsSenderIsToldOnlyIfItWasNotRead(bool written)
+    {
+        var rig = NewRig();
+        Result(await CallAsync(rig, "msg.send", new { from = rig.LeadPane, to = rig.MatePane, text = "run the tests" }));
+        var handed = await rig.Handler.Mailboxes.OfferAsync(rig.MatePane, 10, new("reader", () => true), willAck: false, TimeSpan.Zero, CancellationToken.None);
+        Assert.Single(handed);
+
+        rig.MatePty.Kill();
+        var until = DateTime.UtcNow + TestTimeouts.Hang;
+        while (rig.Handler.Mailboxes.HeldCount == 0)
+        {
+            Assert.True(DateTime.UtcNow < until, "the terminal never ended");
+            await CallAsync(rig, "msg.directory", new { }); // any act looks who is gone
+            await Task.Delay(10);
+        }
+        await rig.Handler.SweepNeverTakenOverAsync();
+        async Task<int> ToldAsync() => Result(await CallAsync(rig, "msg.recv", new { @as = rig.LeadPane, peek = true })).GetProperty("messages").GetArrayLength();
+        Assert.Equal(0, await ToldAsync()); // nobody can say yet
+
+        if (written) rig.Handler.Mailboxes.Taken("reader", handed);
+        else rig.Handler.Mailboxes.Release("reader");
+        await rig.Handler.SweepNeverTakenOverAsync();
+        while (rig.Handler.Mailboxes.HeldCount > 0)
+        {
+            Assert.True(DateTime.UtcNow < until, "the message is still held");
+            await Task.Delay(10);
+        }
+        Assert.Equal(written ? 0 : 1, await ToldAsync());
+    }
+
     [Fact]
     public async Task ExitReport_ToAParentThatIsGone_IsDropped()
     {
