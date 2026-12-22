@@ -543,8 +543,25 @@ public sealed partial class SessionServer : IAsyncDisposable
 
     /// <param name="hub">As the daemon of the machine that keeps the turns others take.</param>
     internal static SessionServer CreateIsolatedForTests(bool hub = false) =>
-        new(Path.Combine(Path.GetTempPath(), "beagleterm-test-daemon",
-            $"remote-{Environment.ProcessId}-{Guid.NewGuid().ToString("N")[..8]}"), hub);
+        new(NewTestStateRoot("bt-daemon-remote-"), hub);
+
+    /// <summary>
+    /// Where test daemons' state roots go: the test run's own temp root, which the test assembly sets
+    /// at load (its <c>TestTemp.Root</c>, removed when the run ends); the temp directory otherwise.
+    /// </summary>
+    internal static string? TestStateRootParent { get; set; }
+
+    /// <summary>
+    /// A test daemon's private state root: a new, randomly named directory in the run's temp root, as
+    /// <c>mktemp -d</c> makes one, removed on dispose — and with the run's root if a dispose never ran.
+    /// Never a fixed shared parent: every root used to sit under <c>$TMPDIR/beagleterm-test-daemon/</c>,
+    /// which every run on a machine shared, so each daemon a test failed to dispose stayed there for good.
+    /// </summary>
+    private static string NewTestStateRoot(string prefix)
+    {
+        var parent = TestStateRootParent ?? Path.GetTempPath();
+        return Directory.CreateDirectory(Path.Combine(parent, prefix + Guid.NewGuid().ToString("N")[..12])).FullName;
+    }
 
     /// <summary>
     /// A second test daemon over the SAME isolated root as <paramref name="donor"/>: the same socket
@@ -722,8 +739,7 @@ public sealed partial class SessionServer : IAsyncDisposable
             // Unique per INSTANCE, not per seed: two daemons seeded alike in one process (the
             // live-socket refusal tests do exactly this) must not share a directory that the
             // first one to dispose deletes.
-            _isolatedStateRoot = Path.Combine(Path.GetTempPath(), "beagleterm-test-daemon",
-                $"local-{port}-{Environment.ProcessId}-{Guid.NewGuid().ToString("N")[..8]}");
+            _isolatedStateRoot = NewTestStateRoot($"bt-daemon-local-{port}-");
 #pragma warning disable CS0618
             _registry = new SessionRegistry(Path.Combine(_isolatedStateRoot, "sessions.kdl"));
 #pragma warning restore CS0618
