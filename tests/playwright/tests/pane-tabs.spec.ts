@@ -165,8 +165,15 @@ test.describe('a command\'s panel takes its pane; its CLI is a tab', () => {
       writeFileSync(join(dir, 'go'), '');
       await expect(tabOf(page, 'process'), 'the page did not join the pane\'s tabs').toHaveCount(1, { timeout: 30_000 });
       await expect(tabOf(page, 'process')).toHaveAttribute('aria-selected', 'true');
-      await expect(panelView(page).locator('.browser-panel'), 'the page is not drawn in the pane').toBeVisible({ timeout: 15_000 });
-      await expect(page.locator(`${active} .browser-panel`), 'the page is drawn twice (a pane of its own as well)').toHaveCount(1);
+      // A page is never reparented: it is laid over the host its pane offers (OverlayStack browserPlaced).
+      await expect(panelView(page).getByTestId('browser-host'), 'the pane offers the page no host').toBeVisible({ timeout: 15_000 });
+      await expect(page.locator(`${active} [data-testid="browser-host"]`), 'the page has a pane of its own as well').toHaveCount(1);
+      const pagePanel = page.locator('[data-testid="browser-panel"]').first();
+      await expect(pagePanel, 'the page is not drawn').toBeVisible({ timeout: 15_000 });
+      await expect.poll(async () => {
+        const [p, v] = [await pagePanel.boundingBox(), await panelView(page).boundingBox()];
+        return !!p && !!v && Math.abs(p.x - v.x) < 4 && Math.abs(p.y - v.y) < 4 && p.width > v.width * 0.9;
+      }, { message: 'the page is not laid over the pane\'s tab view', timeout: 10_000 }).toBe(true);
       await shoot('3b-page-joins-tabs');
       await tabOf(page, 'process').hover();
       await tabOf(page, 'process').getByTestId('pane-tab-close').click();
