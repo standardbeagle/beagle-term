@@ -64,7 +64,10 @@
 
   async function listThenWatch() {
     loading = true;
-    const result = await fileTreeStore.list(sessionManagerId, entry.path, 1);
+    let result;
+    // Cancelled by someone else's leaving, not by this row's own collapse: ask again.
+    do result = await fileTreeStore.list(sessionManagerId, entry.path, 1);
+    while (result.error === 'cancelled' && !destroyed && expanded && !watched);
     loading = false;
     // The node may have been torn down OR collapsed during the await above. In either case the
     // teardown path already released/abandoned this node's interest in the directory, so starting

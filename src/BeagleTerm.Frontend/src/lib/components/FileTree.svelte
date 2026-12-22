@@ -45,7 +45,10 @@
     if (!available || destroyed) return;
     loading = true;
     failed = false;
-    const result = await fileTreeStore.list(sessionManagerId, rootPath, 1);
+    let result;
+    // Cancelled by someone else's leaving (a Git panel on the same folder closes): this tree is still here, so it asks again.
+    do result = await fileTreeStore.list(sessionManagerId, rootPath, 1);
+    while (result.error === 'cancelled' && !destroyed);
     // Unmounted during the await (e.g. desktop switch)? The onMount cleanup already unwatched, so
     // starting a watch now would leak a server-side watch the store's reconnect handler resurrects
     // forever. Bail before watching.
