@@ -108,7 +108,7 @@
   <footer>
     {#if inGroup}<span><kbd>Backspace</kbd> back</span>{/if}
     <span><kbd>Esc</kbd> cancel</span>
-    {#each others as fixed (fixed.key)}<span><kbd>{fixed.glyph}</kbd> key sheet</span>{/each}
+    {#each others as fixed (fixed.key)}<span><kbd>{fixed.glyph}</kbd> {fixed.label.toLowerCase()}</span>{/each}
     {#if arrows.length}<span><kbd>← ↓ ↑ →</kbd> focus a pane</span>{/if}
     {#if digits.length}<span><kbd>1</kbd>–<kbd>9</kbd> desktop by number</span>{/if}
   </footer>

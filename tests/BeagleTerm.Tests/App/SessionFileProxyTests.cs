@@ -139,23 +139,17 @@ public class SessionFileProxyTests : IAsyncLifetime, IDisposable
     [Fact]
     public async Task UnknownSession_FailsClosed_AndNeverReadsLocalFile()
     {
-        var tmpFile = Path.GetTempFileName();
-        try
-        {
-            File.WriteAllText(tmpFile, "local secret");
+        using var dir = TestTempDir.Create("sfp");
+        var tmpFile = dir.File("secret.txt");
+        File.WriteAllText(tmpFile, "local secret");
 
-            var response = await _client.GetAsync(
-                $"/session-file?path={Uri.EscapeDataString(tmpFile)}&session=never-registered");
+        var response = await _client.GetAsync(
+            $"/session-file?path={Uri.EscapeDataString(tmpFile)}&session=never-registered");
 
-            Assert.Equal(HttpStatusCode.NotFound, response.StatusCode);
-            var body = await response.Content.ReadAsStringAsync();
-            Assert.DoesNotContain("local secret", body);
-            Assert.Empty(_bridgeManager.Bridge.SentRequests);
-        }
-        finally
-        {
-            File.Delete(tmpFile);
-        }
+        Assert.Equal(HttpStatusCode.NotFound, response.StatusCode);
+        var body = await response.Content.ReadAsStringAsync();
+        Assert.DoesNotContain("local secret", body);
+        Assert.Empty(_bridgeManager.Bridge.SentRequests);
     }
 
     [Fact]
@@ -395,7 +389,7 @@ public class BridgeSessionServeFileTests : IDisposable
         _manager.Bridge.ResponseQueue.Enqueue(
             new JsonRpcResponse(1L, JsonDocument.Parse(resultJson).RootElement, null));
 
-        var (bytes, mimeType, error) = await _context.Files.ServeFileAsync("/tmp/doc.pdf");
+        var (bytes, mimeType, error) = await _context.Files.ServeFileAsync("/work/doc.pdf");
 
         Assert.Null(error);
         Assert.Equal(content, bytes);

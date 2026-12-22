@@ -34,6 +34,7 @@
   import { ptyStore } from '$lib/stores/pty.svelte';
   import { settingsStore } from '$lib/stores/settings.svelte';
   import { environmentStore } from '$lib/stores/environment.svelte';
+  import { missingFileLine } from '$lib/stores/view-command';
   import { sessionManagerStore } from '$lib/stores/session-manager.svelte';
   import { getHostname } from '$lib/utils/source';
   import { getDesktopLifecycle } from '$lib/utils/desktop-lifecycle';
@@ -99,7 +100,7 @@
   import { taskStore } from '$lib/stores/tasks.svelte';
   import { resolveTileTarget, ptyTiles, type TileRef } from '$lib/utils/tile-target';
 import type { Execution } from '$lib/types';
-  import type { ExecutionTarget, PtyRouteHandler } from '$lib/stores/execution-actions.svelte';
+  import type { EnhanceKey, ExecutionTarget, PtyRouteHandler } from '$lib/stores/execution-actions.svelte';
   import { queueStopControl } from '$lib/utils/execution-stop';
   import { reportDialog } from '$lib/stores/report-dialog.svelte';
   import { feedbackDialog } from '$lib/stores/feedback-dialog.svelte';
@@ -455,9 +456,13 @@ import type { Execution } from '$lib/types';
           desktopStore.addSystemInfo(command, arg.error);
           return true;
         }
-        if (onViewRequest) {
-          onViewRequest(arg.path);
-        }
+        // The console the command was typed in, held across the wait for the host's answer.
+        const target = desktopStore.captureExecutionTarget();
+        void missingFileLine(arg.path, getActiveContext().sessionManagerId).then((missing) => {
+          if (missing) desktopStore.addSystemError(command, missing, target ?? undefined);
+          else onViewRequest?.(arg.path, target?.processId);
+          flushSync();
+        });
         return true;
       }
 
@@ -1004,8 +1009,8 @@ import type { Execution } from '$lib/types';
     desktopId?: string;
     /** Callback when a PTY command (/x, /claude, /edit) requests PTY mode */
     onPtyRequest?: (event: PtyRequestEvent) => void;
-    /** Callback when /view command requests file viewer */
-    onViewRequest?: (filePath: string) => void;
+    /** Opens the file viewer for /view. `ownerProcessId`: the process it was typed in; absent, the one in front. */
+    onViewRequest?: (filePath: string, ownerProcessId?: string) => void;
     /**
      * Callback when /db opens the database browser: an absolute host path, its session, and the
      * desktop process holding that session (the binding that survives a reconnect).
@@ -1723,19 +1728,20 @@ import type { Execution } from '$lib/types';
   setContext('terminal-pty-route', ptyRouteFor);
 
   let outputContainer: HTMLDivElement;
-  let commandInputRef: { focus: () => void; runLine: (line: string) => void } | undefined;
+  let commandInputRef: { focus: () => void; runLine: (line: string, enhance: EnhanceKey | null) => void } | undefined;
 
   /**
    * A finished block's Rerun: its line goes through the command bar as if typed and submitted, so it is routed,
    * recorded in history and run exactly as Enter would. A CLI row from another machine names that machine (`@host`).
+   * It runs what the block ran: its enhanced view again, or the standard command, whatever Enter does by now.
    */
-  function rerunBlock(execution: Execution) {
+  function rerunBlock(execution: Execution, enhance: EnhanceKey | null = execution.enhanced ? 'enhanced' : null) {
     const home = cliMachinesShown.find((m) => m.home)?.hostKey;
     const other = cliPlan && execution.hostKey && execution.hostKey !== home
       ? cliMachinesShown.find((m) => m.hostKey === execution.hostKey)?.label ?? null
       : null;
     const machine = other ? (/\s/.test(other) ? `"${other}"` : other) : null;
-    commandInputRef?.runLine(machine ? `@${machine} ${execution.command}` : execution.command);
+    commandInputRef?.runLine(machine ? `@${machine} ${execution.command}` : execution.command, enhance);
   }
 
   /**
@@ -2291,12 +2297,12 @@ import type { Execution } from '$lib/types';
   // settled, and only for that click (reveal-latest.ts). It resumes following there.
   $effect(() => {
     let cancel: (() => void) | null = null;
-    const off = onRevealLatest(({ desktopId: target, processId }) => {
+    const off = onRevealLatest(({ desktopId: target, processId, executionId }) => {
       if (target !== (desktopId ?? desktopStore.activeDesktopId)) return;
       cancel?.();
       cancel = revealLatestAfterLayout(
         () => (splitActive ? paneEls[processId] : null) ?? outputContainer,
-        (el) => sticks.get(el)?.jumpToEnd());
+        (el) => sticks.get(el)?.jumpToEnd(), undefined, undefined, executionId);
     });
     return () => { off(); cancel?.(); };
   });
@@ -2665,7 +2671,7 @@ import type { Execution } from '$lib/types';
         onpointerdown={(e) => { if (desktopId) processDrag.press(e, desktopId, processId, { el: e.currentTarget as HTMLElement }); }}
         >{#if h}<TileHeader title={h.title} nameTitle={`${h.name} · drag to a pane, the dock or another desktop`} headerState={h.state}
           glyph={h.glyph} place={h.place} machine={h.machine} {desktopId} ownerProcessId={processId}
-          cwdTestId="pane-cwd" mail={paneMail} hover={paneHover} trailing={paneTrailing}
+          cwdTestId="pane-cwd" mail={paneMail} hover={paneHover} trailing={paneTrailing} keepButtons
           flow={paneProcess ? processRingFlow(paneProcess, h.state.orb === 'working' ? 'working' : 'ready') : undefined} />{/if}</div>
       {#snippet paneMail()}{@render mailMark(processId)}{/snippet}
       {#snippet paneHover()}
@@ -2824,6 +2830,7 @@ import type { Execution } from '$lib/types';
         liveSessionId={desktopStore.getLiveInlinePtySession(execution.id)}
         onStop={() => desktopStore.stopExecution(execution.id)}
         onRerun={!tile && execution.endTime && execution.command.trim() && !execution.id.startsWith('system-') ? () => rerunBlock(execution) : undefined}
+        onRunStandard={!tile && execution.enhanced && execution.endTime ? () => rerunBlock(execution, null) : undefined}
         onClear={!tile && ownerId && execution.endTime ? () => desktopStore.clearFinishedOutput(ownerId, execution.id) : undefined}
         onDock={() => dockBlock(execution.id)}
         placementControls={tile ? tileControls : inline ? inlineControls : undefined}

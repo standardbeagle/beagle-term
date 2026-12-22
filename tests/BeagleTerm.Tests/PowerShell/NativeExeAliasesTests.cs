@@ -68,26 +68,20 @@ public class NativeExeAliasesTests : IClassFixture<SharedPowerShellHostFixture>
 
         var output = new List<string>();
         var errors = new List<string>();
-        var dir = Directory.CreateTempSubdirectory("bt-exe-alias-").FullName;
-        try
-        {
-            var file = Path.Combine(dir, "body.txt");
-            await File.WriteAllTextAsync(file, "payload");
-            // -o NUL discards the body (no file named NUL appears); -w prints what curl reports.
-            await _host.ExecuteAsync(
-                $"Set-Location -LiteralPath '{dir}'; curl.exe -s -o NUL -w \"%{{size_download}}`n\" \"file://{file}\"; \"exit=$LASTEXITCODE\"",
-                o => output.Add(o.Content), o => output.Add(o.DisplayName), errors.Add).WaitAsync(TestTimeouts.Hang);
+        using var dirTmp = TestTempDir.Create("bt-exe-alias");
+        var dir = dirTmp.Path;
+        var file = Path.Combine(dir, "body.txt");
+        await File.WriteAllTextAsync(file, "payload");
+        // -o NUL discards the body (no file named NUL appears); -w prints what curl reports.
+        await _host.ExecuteAsync(
+            $"Set-Location -LiteralPath '{dir}'; curl.exe -s -o NUL -w \"%{{size_download}}`n\" \"file://{file}\"; \"exit=$LASTEXITCODE\"",
+            o => output.Add(o.Content), o => output.Add(o.DisplayName), errors.Add).WaitAsync(TestTimeouts.Hang);
 
-            Assert.Empty(errors);
-            var text = string.Join("\n", output);
-            Assert.Contains("7", text);
-            Assert.Contains("exit=0", text);
-            Assert.False(File.Exists(Path.Combine(dir, "NUL")), "-o NUL wrote a file named NUL");
-        }
-        finally
-        {
-            Directory.Delete(dir, recursive: true);
-        }
+        Assert.Empty(errors);
+        var text = string.Join("\n", output);
+        Assert.Contains("7", text);
+        Assert.Contains("exit=0", text);
+        Assert.False(File.Exists(Path.Combine(dir, "NUL")), "-o NUL wrote a file named NUL");
     }
 
     /// <summary>

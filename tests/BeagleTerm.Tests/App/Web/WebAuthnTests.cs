@@ -321,7 +321,8 @@ public sealed class WebAuthnVectorTests
 /// </summary>
 public sealed class WebApprovalsApiTests : IAsyncLifetime
 {
-    private readonly string _dir = Path.Combine(Path.GetTempPath(), "bt-webauthn-" + Guid.NewGuid().ToString("N"));
+    private readonly TestTempDir _dirTmp = TestTempDir.Create("webauthn");
+    private string _dir => _dirTmp.Path;
     private readonly SessionStore _store = TempStore.Create();
     private readonly FakeTimeProvider _time = new(DateTimeOffset.UtcNow);
     private readonly FakeRelay _relay = new();
@@ -366,7 +367,7 @@ public sealed class WebApprovalsApiTests : IAsyncLifetime
         _http.Dispose();
         if (_host is not null) await _host.DisposeAsync();
         _store.Dispose();
-        try { Directory.Delete(_dir, recursive: true); } catch (IOException) { }
+        _dirTmp.Dispose();
     }
 
     private async Task<(HttpStatusCode Status, JsonElement Body)> SendAsync(HttpMethod method, string path, object? body = null, string? cookie = null)

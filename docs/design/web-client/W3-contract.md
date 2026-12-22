@@ -233,6 +233,7 @@ refused whatever the device's scopes.
 | `config:trace:subscribe` | `messages.ts` sends it on every connect |
 | `desktop:list` | desktop names and their processes, per host (a read: no row is written) |
 | `process:unplaced` | terminals no desktop shows (the dock's list; a read) |
+| `process:describe-work` | what kind of work each dock item is and how it is drawn (a read) |
 | `connections:list` | host state |
 | `process:preview` | the redacted prompt lines of a terminal |
 | `prompt:get` `{ promptId, sessionManagerId? }` | what a PowerShell console prompt asks (message, fields, choices, `sensitive`), for the card its host notice is drawn as; never an answer, never a masked field's default |

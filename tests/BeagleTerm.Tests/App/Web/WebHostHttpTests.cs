@@ -17,7 +17,8 @@ namespace BeagleTerm.Tests.App.Web;
 public sealed class WebHostHttpTests : IAsyncLifetime
 {
     private const string Name = "mybox.tail1234.ts.net:8443";
-    private readonly string _dir = Path.Combine(Path.GetTempPath(), "bt-webhost-" + Guid.NewGuid().ToString("N"));
+    private readonly TestTempDir _dirTmp = TestTempDir.Create("webhost");
+    private string _dir => _dirTmp.Path;
     private readonly SessionStore _store = TempStore.Create();
     private WebHost? _host;
 
@@ -36,7 +37,7 @@ public sealed class WebHostHttpTests : IAsyncLifetime
     {
         if (_host is not null) await _host.DisposeAsync();
         _store.Dispose();
-        try { Directory.Delete(_dir, recursive: true); } catch (IOException) { }
+        _dirTmp.Dispose();
     }
 
     /// <summary>One raw HTTP/1.1 exchange, the connection closed by the server; bounded.</summary>

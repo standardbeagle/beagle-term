@@ -1,0 +1,182 @@
+// UNPROTECTED VARIANT of ../fleet-poll-cadence.kdl, for evidence only: a machine that stays down is left five minutes even while the fleet is open.
+// `statewalk check` on it must report the invariant violation; testwalk does not run it.
+model "unprotected-fleet-poll-cadence-long-back-off"
+
+actor "window" role="window"
+actor "daemon" role="daemon"
+actor "agent" role="agent"
+
+machine "Look" {
+    state "Nobody" initial=#true terminal=#true observe="no window has read the fleet for two minutes" description="No window is visible."
+    state "Passing" terminal=#true observe="fleet.allocation {watching: false}" description="A visible window shows the fleet's lines among other things."
+    state "Watching" terminal=#true observe="fleet.allocation {watching: true}" description="The Fleet panel or lens is open."
+    instance "l"
+
+    action "appears" environment=#true description="a window becomes visible" {
+        move from="Nobody" to="Passing"
+        roles "window"
+        effect instance="w" from="None" to="Set"
+    }
+    action "opens" environment=#true description="the user opens the fleet" {
+        move from="Nobody" to="Watching"
+        move from="Passing" to="Watching"
+        roles "window"
+        effect instance="w" from="None" to="Set"
+    }
+    action "closes" environment=#true description="the user closes it, and the window still shows the lines" {
+        move from="Watching" to="Passing"
+        roles "window"
+    }
+    action "leaves" environment=#true description="two minutes without a visible window" {
+        move from="Watching" to="Nobody"
+        move from="Passing" to="Nobody"
+        roles "window"
+    }
+}
+
+machine "Work" {
+    state "None" initial=#true terminal=#true observe="tman lists nothing there" description="Nothing runs, waits or is held on the machine."
+    state "Unseen" observe="(the last report does not show it)" description="Something runs or waits there that was started without this daemon, since the last poll."
+    state "Known" terminal=#true observe="a run, a waiter or a hold in the snapshot" description="The daemon knows of work there, and its checks read it."
+    instance "j"
+
+    action "booked" environment=#true description="this daemon takes a hold there" {
+        move from="None" to="Known"
+        move from="Unseen" to="Known"
+        roles "agent"
+        effect instance="w" from="None" to="Set"
+    }
+    action "startedElsewhere" environment=#true description="a run starts there without this daemon" {
+        move from="None" to="Unseen"
+        roles "agent"
+    }
+    action "found" environment=#true description="the poll's report shows it" {
+        move from="Unseen" to="Known"
+        roles "daemon"
+        requires "p is Polls and r is Answers" bound=#true
+    }
+    action "ends" environment=#true description="the work ends" {
+        move from="Known" to="None"
+        move from="Unseen" to="None"
+        roles "agent"
+    }
+}
+
+machine "Reach" {
+    state "Answers" initial=#true terminal=#true observe="its tman answers" description="The machine answers its reads."
+    state "Fails" terminal=#true observe="unreachable, timed out or no tman" description="Its reads get no report."
+    instance "r"
+
+    action "goesDown" environment=#true description="the machine stops answering" {
+        move from="Answers" to="Fails"
+        roles "agent"
+    }
+    action "comesBack" environment=#true description="the machine answers again" {
+        move from="Fails" to="Answers"
+        roles "agent"
+    }
+}
+
+machine "LastPoll" {
+    state "Answered" initial=#true terminal=#true observe="the last poll got a report" description="The last poll was answered."
+    state "Failed" terminal=#true observe="the last poll got none" description="The last poll got no report."
+    instance "q"
+}
+
+machine "Wake" {
+    state "None" initial=#true terminal=#true observe="(no wake is kept)" description="Nothing has asked for a poll now."
+    state "Set" observe="(a wake is kept)" description="A poll was asked for, and the loop has not taken it."
+    instance "w"
+}
+
+machine "Loop" {
+    state "Polls" initial=#true observe="tman queue, tman ls" description="The machine is being asked."
+    state "Took2m" observe="(it has chosen two minutes)" description="The loop has seen nobody looking and no work, and is about to wait two minutes."
+    state "Took1m" observe="(it has chosen a minute)" description="The loop has seen a window in passing, or work, and is about to wait a minute."
+    state "Took15s" observe="(it has chosen 15 seconds)" description="The loop has seen the fleet open and is about to wait 15 seconds."
+    state "TookShortBackOff" observe="(it has chosen to back off, a minute at most)" description="The poll got no report while the fleet is open, and the loop is about to wait 30 s, then a minute."
+    state "TookBackOff" observe="(it has chosen to back off)" description="The poll got no report, and the loop is about to wait 30 s doubling to five minutes."
+    state "Waits2m" terminal=#true observe="no call for two minutes" description="The machine is asked in two minutes."
+    state "Waits1m" terminal=#true observe="no call for a minute" description="The machine is asked in a minute."
+    state "Waits15s" terminal=#true observe="no call for 15 seconds" description="The machine is asked in 15 seconds."
+    state "WaitsShortBackOff" terminal=#true observe="no call for a minute at most" description="The machine that did not answer is asked within a minute: someone is looking."
+    state "WaitsBackOff" terminal=#true observe="no call for the back-off" description="The machine that did not answer is asked after its back-off."
+    instance "p"
+
+    action "seesNothing" environment=#true description="the poll is done, nobody looks and nothing is there" {
+        move from="Polls" to="Took2m"
+        roles "daemon"
+        requires "l is Nobody and j is None and r is Answers" bound=#true
+        effect instance="q" from="Failed" to="Answered"
+    }
+    action "seesWork" environment=#true description="the poll is done, nobody looks and there is work" {
+        move from="Polls" to="Took1m"
+        roles "daemon"
+        requires "l is Nobody and j is Known and r is Answers" bound=#true
+        effect instance="q" from="Failed" to="Answered"
+    }
+    action "seesPassing" environment=#true description="the poll is done and a window shows the lines" {
+        move from="Polls" to="Took1m"
+        roles "daemon"
+        requires "l is Passing and r is Answers" bound=#true
+        effect instance="q" from="Failed" to="Answered"
+    }
+    action "seesWatching" environment=#true description="the poll is done and the fleet is open" {
+        move from="Polls" to="Took15s"
+        roles "daemon"
+        requires "l is Watching and r is Answers" bound=#true
+        effect instance="q" from="Failed" to="Answered"
+    }
+    action "seesFailure" environment=#true description="the poll is done and got no report" {
+        move from="Polls" to="TookBackOff"
+        roles "daemon"
+        requires "r is Fails and (l is Nobody or l is Passing)" bound=#true
+        effect instance="q" from="Answered" to="Failed"
+    }
+    action "seesFailureWatched" environment=#true description="the poll got no report and the fleet is open" {
+        move from="Polls" to="TookBackOff"
+        roles "daemon"
+        requires "r is Fails and l is Watching" bound=#true
+        effect instance="q" from="Answered" to="Failed"
+    }
+    action "sleeps" environment=#true description="no wake is kept: the loop waits as long as it chose" {
+        move from="Took2m" to="Waits2m"
+        move from="Took1m" to="Waits1m"
+        move from="Took15s" to="Waits15s"
+        move from="TookShortBackOff" to="WaitsShortBackOff"
+        move from="TookBackOff" to="WaitsBackOff"
+        roles "daemon"
+        requires "w is None" bound=#true
+    }
+    action "woken" environment=#true description="a wake is kept: the machine is asked at once" {
+        move from="Took2m" to="Polls"
+        move from="Took1m" to="Polls"
+        move from="Took15s" to="Polls"
+        move from="TookShortBackOff" to="Polls"
+        move from="TookBackOff" to="Polls"
+        move from="Waits2m" to="Polls"
+        move from="Waits1m" to="Polls"
+        move from="Waits15s" to="Polls"
+        move from="WaitsShortBackOff" to="Polls"
+        move from="WaitsBackOff" to="Polls"
+        roles "daemon"
+        requires "w is Set" bound=#true
+        effect instance="w" from="Set" to="None"
+    }
+    action "time" environment=#true description="the wait is over" {
+        move from="Waits2m" to="Polls"
+        move from="Waits1m" to="Polls"
+        move from="Waits15s" to="Polls"
+        move from="WaitsShortBackOff" to="Polls"
+        move from="WaitsBackOff" to="Polls"
+        roles "daemon"
+        requires "w is None" bound=#true
+    }
+}
+
+invariant "an-open-fleet-is-not-left-two-minutes" "l is Watching and p is Waits2m => w is Set"
+invariant "an-open-fleet-is-not-left-a-minute" "l is Watching and p is Waits1m => w is Set"
+invariant "a-visible-window-is-not-left-two-minutes" "l is Passing and p is Waits2m => w is Set"
+invariant "known-work-is-not-left-two-minutes" "j is Known and p is Waits2m => w is Set"
+invariant "a-machine-that-does-not-answer-backs-off" "q is Failed => not (p is Waits15s or p is Waits1m or p is Waits2m)"
+invariant "an-open-fleet-is-not-left-the-long-back-off" "l is Watching and p is WaitsBackOff => w is Set"

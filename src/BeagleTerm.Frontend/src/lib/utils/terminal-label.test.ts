@@ -26,6 +26,12 @@ describe('terminalLabel', () => {
     expect(shortCommand('npm run dev')).toBe('npm run dev');
     expect(shortCommand('/usr/bin/cargo build --release -p x')).toBe('cargo build');
     expect(shortCommand('python3 -m http.server 8000')).toBe('python3');
+    expect(shortCommand('bash ./deploy.sh staging')).toBe('bash ./deploy.sh staging');
+    expect(shortCommand('C:\\Program Files\\Tools\\worker.exe sync --watch')).toBe('worker sync');
+    expect(shortCommand('C:/Program Files/Tools/worker.exe sync --watch')).toBe('worker sync');
+    expect(shortCommand('/mnt/c/Program Files/Tools/worker.exe --watch')).toBe('worker');
+    expect(shortCommand('/usr/bin/python3 /srv/app/run.sh')).toBe('python3 /srv/app/run.sh');
+    expect(shortCommand('"C:\\a b\\worker.exe" --watch')).toBe('worker');
   });
 
   it('does not repeat a project that is the title, and always says something', () => {

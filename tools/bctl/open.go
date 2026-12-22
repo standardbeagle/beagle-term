@@ -19,6 +19,22 @@ import (
 // maxOpenURL mirrors ProcessRpcHandler.MaxOpenUrlChars.
 const maxOpenURL = 8192
 
+// openURLFileVar names a file the address goes into instead of a window: the daemon sets it for a sign-in it runs
+// itself (claudeacct.login), so it can have the page opened in that account's own browser profile.
+const openURLFileVar = "BEAGLE_OPEN_URL_FILE"
+
+// handURLToFile writes raw where openURLFileVar says, whole or not at all: the daemon reads the file once it exists.
+func handURLToFile(raw, path string) error {
+	if err := validOpenURL(raw); err != nil {
+		return err
+	}
+	tmp := path + ".new"
+	if err := os.WriteFile(tmp, []byte(raw), 0o600); err != nil {
+		return err
+	}
+	return os.Rename(tmp, path)
+}
+
 // looksLikeURL is how a bare `bctl <url>` ($BROWSER's calling convention) is told from a command.
 func looksLikeURL(arg string) bool { return strings.Contains(arg, "://") }
 

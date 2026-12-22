@@ -34,6 +34,12 @@ func main() {
 
 	// $BROWSER calls `bctl <url>`: an address in the command position is an open.
 	if looksLikeURL(cmd) {
+		if file := os.Getenv(openURLFileVar); file != "" {
+			if err := handURLToFile(cmd, file); err != nil {
+				fatal(err.Error())
+			}
+			return
+		}
 		cmdOpen(os.Args[1:])
 		return
 	}
@@ -66,6 +72,8 @@ func init() {
 	window := func(domain string) func([]string) { return func(a []string) { cmdWindow(domain, a) } }
 	commands = []command{
 		{name: "open", run: cmdOpen},
+		{name: "port", run: cmdPort},
+		{name: "claude", run: cmdClaude},
 		{name: "exec", run: cmdExec},
 		{name: "var", run: cmdVar},
 		{name: "list", run: cmdList},
@@ -213,6 +221,10 @@ Usage:
                                 --system always the system browser. A localhost port of this host is forwarded
                                 first. Terminals get BROWSER=bctl on Linux hosts, so "bctl <url>" does
                                 the same (bctl open --help)
+  bctl claude accounts|profile|card   Your Claude accounts, the browser profile of each, and the card that offers to
+                                switch (bctl claude --help)
+  bctl port forward <port> [--json]   This host's localhost port at the same number on the window's computer, for as
+                                long as this runs; needs no sshd forwarding (bctl port --help)
   bctl browser <verb> [value]  Drive a browser panel in the running window: open, snapshot, click, type, eval, console, network …
                                 (bctl browser help lists the verbs; add --panel <id> to pick one). Goes
                                 through this host's daemon, so it works from WSL/SSH terminals too

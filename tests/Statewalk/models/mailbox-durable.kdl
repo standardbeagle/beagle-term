@@ -3,15 +3,18 @@
 // it will acknowledge (msg.recv {willAck: true}, today's bctl) is offered it, and it leaves when it is acknowledged; for a
 // reader that does not, when the reply was written. mailbox.kdl models the same mailbox's unread count and the idle ping.
 //
-// The daemon here does not know which conversation the mate runs, so its unread mail ends with it. When it does know, the mail
-// outlives the process and goes to the agent that resumes the conversation: follow-resumed-agent.kdl.
+// The daemon here does not know which conversation the mate runs, so its unread mail ends with it, once the lead has been told
+// (left-message.kdl). When it does know, the mail outlives the process and goes to the agent that resumes the conversation:
+// follow-resumed-agent.kdl. What a reader was handed before the mate ended is still that reader's: it may say it read it, and
+// only when its connection ends is it dropped as unread.
 //
 // What must hold:
 //   - a message its sender was told is queued is never lost: not by a reply that was not written, a reader whose
 //     connection ended, a daemon that died, or a live upgrade (Queued and Offered are only observed with its row in the
 //     file);
 //   - an acknowledged message is never handed over again, and a message on offer to one reader is not handed to another;
-//   - a retry of a send under the same id is answered delivered, and stored once.
+//   - a retry of a send under the same id is answered delivered, and stored once;
+//   - what a reader was handed is not dropped under it because its terminal ended.
 //
 // `daemonCrash` and `liveUpgrade` start a second store over the same file, which then has the mate's process again; the
 // upgrade freezes the first daemon's mailboxes before that, as the hand-over does. The disk is refused by the file
@@ -23,7 +26,8 @@
 //
 // Observed over the wire: msg.status {ids} as the lead; msg.recv {peek: true} as the mate, which lists what nobody has
 // been offered; msg.directory for the mate; and the row in the file. Not modelled: the bounds, mail for a
-// process that never comes back (held by its process id, then dropped by age), broadcast, relay from another host.
+// process that never comes back (held by its process id, then dropped by age), broadcast, relay from another host, and a daemon
+// that ends while a reader still has mail of a mate that has ended.
 model "mailbox-durable"
 fixture "lead-and-mate-over-a-file"
 
@@ -55,14 +59,22 @@ machine "Daemon" {
     action "daemonCrash" environment=#true description="the daemon dies and starts again over its files, and takes the mate back: what was on offer is anyone's again" {
         move from="Serving" to="Serving"
         roles "host"
+        requires "mate is Running or count(Message, Offered) == 0" bound=#true
         effect machine="Message" from="Offered" to="Queued"
         effect machine="Message" from="ReadUnsaved" to="Queued"
     }
     action "liveUpgrade" environment=#true description="a newer daemon takes over: the old one freezes its mailboxes, the new one reads the file" {
         move from="Serving" to="Serving"
         roles "host"
+        requires "mate is Running or count(Message, Offered) == 0" bound=#true
         effect machine="Message" from="Offered" to="Queued"
         effect machine="Message" from="ReadUnsaved" to="Queued"
+    }
+    action "lateReaderGoes" environment=#true description="the mate has ended, and now the connection that was offered its messages ends too: what it did not acknowledge is dropped" {
+        move from="Serving" to="Serving"
+        roles "host"
+        requires "mate is Exited and count(Message, Offered) >= 1" bound=#true
+        effect machine="Message" from="Offered" to="Dropped"
     }
 }
 
@@ -109,13 +121,12 @@ machine "Mate" {
         roles "host"
         effect machine="Message" from="Offered" to="Queued"
     }
-    action "exits" environment=#true description="the mate ends, and no conversation is known for it: its unread mail is dropped, and recorded so" {
+    action "exits" environment=#true description="the mate ends, and no conversation is known for it: its unread mail is dropped, and recorded so. What a reader was handed stays that reader's" {
         move from="Running" to="Exited"
         roles "host"
         requires "disk is Writable and count(Message, ReadUnsaved) == 0" bound=#true
         effect machine="Message" from="Absent" to="Unsendable"
         effect machine="Message" from="Queued" to="Dropped"
-        effect machine="Message" from="Offered" to="Dropped"
     }
 }
 
@@ -162,6 +173,12 @@ machine "Message" {
         refusal "not-you" reason="role" role="stranger"
         no-route "sender" "host"
     }
+    action "acknowledgeAfterTheEnd" description="msg.ack from the connection it was handed to, whose terminal has ended since: read, on that connection's word" {
+        move from="Offered" to="Read"
+        roles "reader"
+        requires "mate is Exited" bound=#true
+        no-route "sender" "stranger" "host"
+    }
     action "acknowledgeWhileFull" description="the same while the file cannot be written: read here, and recorded later" {
         move from="Offered" to="ReadUnsaved"
         move from="Queued" to="ReadUnsaved"
@@ -173,4 +190,4 @@ machine "Message" {
     }
 }
 
-invariant "no-mail-for-a-gone-mate" "mate is Exited => count(Message, Queued, Offered) == 0"
+invariant "no-mail-for-a-gone-mate" "mate is Exited => count(Message, Queued) == 0"

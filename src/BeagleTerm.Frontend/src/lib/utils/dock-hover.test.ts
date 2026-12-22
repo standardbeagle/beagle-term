@@ -33,6 +33,11 @@ describe('dockHoverRows', () => {
     expect(rows.reviews).toBeUndefined();
   });
 
+  it('has the whole title first, for a list that had to cut it', () => {
+    expect(dockHoverRows(input({ title: 'Summit transparent feature rendering' }))[0]).toEqual({ key: 'title', label: 'Title', value: 'Summit transparent feature rendering' });
+    expect(byKey(dockHoverRows(input())).title).toBeUndefined();
+  });
+
   it('shows what it is waiting on, as attention, when it needs input', () => {
     const rows = dockHoverRows(input({ state: 'needs-input', stateSince: NOW - 2 * 60_000, waitingOn: 'Do you want to proceed?', lastLine: 'Do you want to proceed?' }));
     const k = byKey(rows);
@@ -108,5 +113,19 @@ describe('helpers', () => {
     expect(lastNonBlank(['a', '  b  ', '', '   '])).toBe('b');
     expect(lastNonBlank([])).toBeUndefined();
     expect(lastNonBlank(undefined)).toBeUndefined();
+  });
+});
+
+describe('dockHoverRows motion', () => {
+  it('says why its ring is still, after the state row', () => {
+    const rows = dockHoverRows(input({ motion: 'Still: on battery' }));
+    const keys = rows.map((r) => r.key);
+    expect(keys.indexOf('motion')).toBe(keys.indexOf('state') + 1);
+    expect(byKey(rows).motion.value).toBe('Still: on battery');
+  });
+
+  it('has no motion row when there is nothing to explain, or it has exited', () => {
+    expect(byKey(dockHoverRows(input())).motion).toBeUndefined();
+    expect(byKey(dockHoverRows(input({ motion: 'Still: on battery', exited: true, exitCode: 0 }))).motion).toBeUndefined();
   });
 });

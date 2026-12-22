@@ -273,6 +273,8 @@ public static class UserShellEnvironment
     private static void ApplyToProcess(Snapshot snapshot, Action<string>? log)
     {
         var applied = ApplyTo(snapshot, Environment.GetEnvironmentVariable, Environment.SetEnvironmentVariable);
+        // E2E only: the shell's entries go first, and with them the installed agent CLIs.
+        AgentStandIns.Current.ApplyToProcessPath();
         log?.Invoke(applied.Count == 0
             ? "user shell environment: nothing to add to the process environment"
             : $"user shell environment applied to the process: {string.Join(", ", applied)}");

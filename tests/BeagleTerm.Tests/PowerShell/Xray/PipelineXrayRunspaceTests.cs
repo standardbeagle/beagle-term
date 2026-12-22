@@ -16,11 +16,12 @@ public class PipelineXrayRunspaceTests : IClassFixture<SharedPowerShellHostFixtu
 {
     private readonly PowerShellHost _host;
     private readonly string _dir;
+    private readonly TestTempDir _dirTmp = TestTempDir.Create("xray");
 
     public PipelineXrayRunspaceTests(SharedPowerShellHostFixture fixture)
     {
         _host = fixture.Host;
-        _dir = Directory.CreateTempSubdirectory("beagle-xray-").FullName;
+        _dir = _dirTmp.Path;
         File.WriteAllText(Path.Combine(_dir, "a.txt"), "1234567890");
         File.WriteAllText(Path.Combine(_dir, "b.txt"), "12");
         File.WriteAllText(Path.Combine(_dir, "c.txt"), "1234567890123");
@@ -28,7 +29,7 @@ public class PipelineXrayRunspaceTests : IClassFixture<SharedPowerShellHostFixtu
 
     public void Dispose()
     {
-        try { Directory.Delete(_dir, true); } catch { }
+        _dirTmp.Dispose();
     }
 
     private async Task<(List<ObjectData> Objects, List<OutputBlock> Text, List<string> Errors, XrayReport? Report)> Run(string command, bool xray = true)

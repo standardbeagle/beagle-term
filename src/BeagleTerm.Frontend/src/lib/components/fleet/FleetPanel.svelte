@@ -80,7 +80,7 @@
   let copiedTimer: ReturnType<typeof setTimeout> | null = null;
 
   onMount(() => {
-    const stopAlloc = fleetAllocationStore.start();
+    const stopAlloc = fleetAllocationStore.start({ watching: true });
     const stopLeases = fleetLeaseStore.start();
     const stopHosts = hostResourcesStore.start();
     const stopClock = humanClock.acquire();
@@ -185,6 +185,13 @@
       <button data-panel-close type="button" class="icon-btn" bind:this={closeBtn} onclick={onClose}
         title="Close (Esc)" aria-label="Close fleet panel">✕</button>
     </header>
+
+    {#if fleetAllocationStore.unanswered}
+      <div class="notice" role="status" data-testid="fleet-not-current">
+        Not current: the session server has not answered for {ageText(fleetAllocationStore.unanswered.since, Math.max(now, fleetAllocationStore.unanswered.since))}
+        ({fleetAllocationStore.unanswered.error}). Below is what it said last.
+      </div>
+    {/if}
 
     {#if notice}
       <div class="notice" role="alert" data-testid="fleet-notice">
