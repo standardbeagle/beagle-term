@@ -173,7 +173,8 @@ export function createLeaderStore(preferred: () => LeaderChord = () => leaderKey
 
   /** One use of a command of the tree. Anything that is not one is not counted. */
   function record(id: string): void {
-    if (!leaderLeafIds().has(id)) return;
+    // Opening the re-optimize question is not use of the keys it asks about.
+    if (id === 'leader:reoptimize' || !leaderLeafIds().has(id)) return;
     if (!loaded) { early.push(id); return; }
     usage = { ...usage, [id]: (usage[id] ?? 0) + 1 };
     write(USAGE_KEY, usage);

@@ -3,7 +3,11 @@
   import { onMount } from 'svelte';
   import { leaderStore } from '$lib/stores/leader.svelte';
 
+  /** Fewer counted runs than this is too little to be worth relearning keys for. */
+  const ENOUGH_RUNS = 50;
   const moves = $derived(leaderStore.proposal?.moves ?? []);
+  const total = $derived(leaderStore.proposal?.total ?? 0);
+  const little = $derived(total < ENOUGH_RUNS);
 
   let dialog: HTMLElement | undefined = $state();
 
@@ -37,9 +41,13 @@
     {#if moves.length === 0}
       <p>Your keys already fit how you use them. Nothing would move.</p>
     {:else}
-      <p>{moves.length} {moves.length === 1 ? 'key' : 'keys'} would change, so that what you run most is easiest to press
-        (counted from {leaderStore.proposal?.total ?? 0} commands on this computer). Nothing moves until you apply, and you
-        can restore the old keys here. Bindings in keys.kdl stay.</p>
+      <p>{moves.length} {moves.length === 1 ? 'key' : 'keys'} would change, so that what you run most is easiest to press.
+        Some rarely used commands move to make room. Nothing moves until you apply; keys set in keys.kdl never move.</p>
+      <p>To undo later, open Re-optimize my keys again and choose Restore previous keys.</p>
+      {#if little}
+        <p class="little" data-testid="leader-little">Only {total} command {total === 1 ? 'run' : 'runs'} counted so far. You may want
+          to keep your keys until there is more to go on.</p>
+      {/if}
       <table>
         <thead><tr><th scope="col">Command</th><th scope="col" class="uses">Used</th><th scope="col">Now</th><th scope="col">New</th></tr></thead>
         <tbody>
@@ -60,7 +68,7 @@
       {/if}
       <button type="button" onclick={() => leaderStore.closeReoptimize()}>Keep my keys</button>
       {#if moves.length > 0}
-        <button type="button" class="apply" data-testid="leader-apply" onclick={() => leaderStore.applyReoptimize()}>Apply {moves.length} {moves.length === 1 ? 'change' : 'changes'}</button>
+        <button type="button" class:apply={!little} data-testid="leader-apply" onclick={() => leaderStore.applyReoptimize()}>Apply {moves.length} {moves.length === 1 ? 'change' : 'changes'}</button>
       {/if}
     </footer>
   </div>
@@ -129,6 +137,15 @@
   .uses {
     text-align: right;
     padding-right: 16px;
+  }
+
+  .little {
+    color: var(--intent-warning);
+    font-weight: 600;
+  }
+
+  p {
+    margin: 8px 0;
   }
 
   .restore {

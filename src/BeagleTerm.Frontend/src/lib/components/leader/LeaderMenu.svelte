@@ -31,9 +31,11 @@
   const shortcuts = $derived(new Map(leaderStore.layout.root.entries.flatMap((e) =>
     e.kind === 'leaf' ? [[e.leaf.id, leaderStore.keyLabel(e.code)] as const] : [])));
   /** A few of the commands only that group has, so it need not be opened to know what is in it. */
-  const preview = (group: typeof leaderStore.level) =>
-    group.entries.flatMap((e) => (e.kind === 'leaf' && !shortcuts.has(e.leaf.id) ? [e.leaf.label.toLowerCase()] : []))
-      .slice(0, 3).join(', ');
+  const preview = (group: typeof leaderStore.level) => {
+    const own = group.entries.flatMap((e) =>
+      (e.kind === 'leaf' && !shortcuts.has(e.leaf.id) ? [e.leaf.label.replace('…', '').toLowerCase()] : []));
+    return own.slice(0, 3).join(' · ') + (own.length > 3 ? ` +${own.length - 3}` : '');
+  };
   const arrows = $derived(level.fixed.filter((f) => f.key.startsWith('Arrow')));
   const digits = $derived(level.fixed.filter((f) => /^[1-9]$/.test(f.key)));
   const others = $derived(level.fixed.filter((f) => !f.key.startsWith('Arrow') && !/^[1-9]$/.test(f.key)));
@@ -72,7 +74,7 @@
       {/if}
     </span>
     <span class="missed" role="status" data-testid="leader-missed">
-      {#if leaderStore.state.missed}Nothing on {leaderStore.state.missed}{:else if !inGroup}<span class="how">Press a key; + opens a group</span>{/if}
+      {#if leaderStore.state.missed}Nothing on {leaderStore.state.missed}{:else if !inGroup}<span class="how">Press a key to run a command or open a +group</span>{/if}
     </span>
     <button type="button" class="close" data-panel-close aria-label="Close the command menu" title="Close (Esc)"
       onclick={() => leaderStore.close()}>×</button>
@@ -95,7 +97,7 @@
               {entry.kind === 'group' ? `+${entry.group.label}` : entry.leaf.label}
               {#if entry.kind === 'group'}<small>{preview(entry.group)}</small>{/if}
               {#if entry.kind === 'leaf' && entry.leaf.confirm}<small>asks first</small>
-              {:else if entry.kind === 'leaf' && inGroup && shortcuts.has(entry.leaf.id)}<small>also {shortcuts.get(entry.leaf.id)}</small>{/if}
+              {:else if entry.kind === 'leaf' && inGroup && shortcuts.has(entry.leaf.id)}<small>or {leaderStore.label} {shortcuts.get(entry.leaf.id)}</small>{/if}
             </span>
           </button>
         </li>
@@ -203,7 +205,7 @@
 
   li button {
     display: flex;
-    align-items: center;
+    align-items: flex-start;
     gap: 8px;
     width: 100%;
     padding: 5px 6px;
@@ -230,7 +232,7 @@
   small {
     display: block;
     color: var(--text-muted);
-    font-size: 11px;
+    font-size: 12px;
     font-weight: 400;
     white-space: normal;
     display: -webkit-box;

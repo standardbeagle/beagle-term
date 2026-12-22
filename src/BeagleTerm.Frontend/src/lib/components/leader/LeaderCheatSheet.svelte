@@ -63,7 +63,7 @@
             {#each section.rows as row (row.keys)}
               <div>
                 <dt>{#each row.keys.split(' ') as k, i (i)}<kbd>{k}</kbd>{/each}</dt>
-                <dd class:asks={row.asks}>{row.label}{#if row.asks}<span class="also">asks first</span>{/if}{#if row.also}<span class="also">also <kbd>{row.also}</kbd></span>{/if}</dd>
+                <dd class:asks={row.asks}>{row.label}{#if row.asks}<span class="also warn">asks first</span>{/if}{#if row.also}<span class="also">or {leaderStore.label} <kbd>{row.also}</kbd></span>{/if}</dd>
               </div>
             {/each}
           </dl>
@@ -190,6 +190,13 @@
     font-size: 11px;
   }
 
+  .warn {
+    border: 1px solid currentColor;
+    border-radius: 3px;
+    padding: 0 4px;
+    font-weight: 600;
+  }
+
   .leader-sheet:focus {
     outline: none;
   }
@@ -210,6 +217,11 @@
     border: 1px solid var(--text-subtle);
     border-radius: 4px;
     white-space: nowrap;
+  }
+
+  @page {
+    size: landscape;
+    margin: 12mm;
   }
 
   @media print {
@@ -250,7 +262,7 @@
     }
 
     .columns {
-      columns: 3;
+      columns: 4;
     }
 
     .leader-sheet p,

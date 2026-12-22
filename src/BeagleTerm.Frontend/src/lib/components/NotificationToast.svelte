@@ -102,6 +102,13 @@
     pointer-events: none;
   }
 
+  /* The leader's menu sits at the bottom while it is read: toasts stack at the top so neither covers the other. */
+  :global(body:has(.leader-menu)) .toast-container {
+    top: 48px;
+    bottom: auto;
+    flex-direction: column;
+  }
+
   .toast {
     display: flex;
     background-color: var(--surface-raised);

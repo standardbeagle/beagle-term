@@ -29,7 +29,7 @@ export function sheetSections(layout: LeaderLayout, keyLabel: (code: string) => 
   const arrows = root.fixed.filter((f) => f.key.startsWith('Arrow'));
   const digits = root.fixed.filter((f) => /^[1-9]$/.test(f.key));
   const fixed: SheetRow[] = [
-    ...(arrows.length ? [{ keys: arrows.map((f) => f.glyph).join(' '), id: 'pane:focus', label: 'Focus a pane' }] : []),
+    ...(arrows.length ? [{ keys: arrows.map((f) => f.glyph).join(''), id: 'pane:focus', label: 'Focus a pane' }] : []),
     ...(digits.length ? [{ keys: `${digits[0].glyph}–${digits[digits.length - 1].glyph}`, id: 'desktop:switch', label: 'Desktop by number' }] : []),
     ...root.fixed.filter((f) => !arrows.includes(f) && !digits.includes(f)).map((f) => ({ keys: f.glyph, id: f.id, label: f.label })),
   ];
