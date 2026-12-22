@@ -439,13 +439,39 @@ public class ProgramStatusActivityTests
     public void Blocked_IsNeedsInput_NamingTheKind()
     {
         var v = ProgramStatusActivity.Decide(Set("state=blocked:kind=permission:app=terraform:msg=" + M("Apply?")).Snapshot, null, Grace)!.Value.Verdict;
-        Assert.Equal(("needs-input", "Permission: Apply?"), (v.State, v.Evidence));
+        Assert.Equal(("needs-input", "Apply?"), (v.State, v.Evidence));
         Assert.Equal("claude has a question",
             ProgramStatusActivity.Decide(Set("state=blocked:kind=question:app=claude").Snapshot, null, Grace)!.Value.Verdict.Evidence);
         Assert.Equal("Sign-in: Password required",
             ProgramStatusActivity.Decide(Set("state=blocked:kind=auth:msg=" + M("Password required")).Snapshot, null, Grace)!.Value.Verdict.Evidence);
         Assert.Equal("claude needs your input",
             ProgramStatusActivity.Decide(Set("state=blocked:app=claude").Snapshot, null, Grace)!.Value.Verdict.Evidence);
+    }
+
+    [Theory]
+    [InlineData("permission", "trust this folder", "Trust this folder?")]
+    [InlineData("permission", "run npm test", "Run npm test?")]
+    [InlineData("permission", "Apply 3 to add?", "Apply 3 to add?")]
+    [InlineData("question", "which database?", "Which database?")]
+    // Not an act and not a question: the kind says what is wanted, and the program's words stay as they are.
+    [InlineData("permission", "npm test", "Permission: npm test")]
+    [InlineData("permission", "make install", "Permission: make install")]
+    [InlineData("permission", "Claude needs your permission to use Bash", "Permission: Claude needs your permission to use Bash")]
+    [InlineData("permission", "Use of the network was requested.", "Permission: Use of the network was requested.")]
+    [InlineData("permission", "trust", "Permission: trust")]
+    [InlineData("permission", "?", "Permission: ?")]
+    [InlineData("question", "use the first one", "Question: use the first one")]
+    [InlineData("auth", "password?", "Sign-in: password?")]
+    public void Blocked_SaysTheQuestionItself_WhereTheRecordHoldsOne(string kind, string msg, string evidence) =>
+        Assert.Equal(evidence, ProgramStatusActivity.Decide(Set($"state=blocked:kind={kind}:app=claude:msg={M(msg)}").Snapshot, null, Grace)!.Value.Verdict.Evidence);
+
+    [Fact]
+    public void ALongQuestion_IsCutToTheBound_AndStillReadsAsACutQuestion()
+    {
+        var said = ProgramStatusActivity.Decide(Set("state=blocked:kind=permission:msg=" + M("run " + new string('x', 200))).Snapshot, null, Grace)!.Value.Verdict.Evidence!;
+        Assert.Equal(ManagedProcess.MaxReportedEvidenceChars, said.Length);
+        Assert.StartsWith("Run xxx", said);
+        Assert.EndsWith("x…?", said);
     }
 
     [Fact]

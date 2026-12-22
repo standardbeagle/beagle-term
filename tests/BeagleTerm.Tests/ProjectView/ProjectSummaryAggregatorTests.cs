@@ -41,7 +41,7 @@ public sealed class ProjectSummaryAggregatorTests
     [Fact]
     public void ATerminalCarriesTheDaemonsWhyLine_AndOneWithNothingToSayCarriesNone()
     {
-        var why = new ActivityWhy.Why(ActivityWhy.NeedsYou, "Waiting on you", "Permission: trust this folder", null, T0.AddMinutes(-2), null);
+        var why = new ActivityWhy.Why(ActivityWhy.NeedsYou, "Waiting on you", "Trust this folder?", null, T0.AddMinutes(-2), null);
         var summary = Assert.Single(ProjectSummaryAggregator.Build(Facts(terminals:
         [
             Term("a1", Web, ActivityClassifier.NeedsInput, agent: "claude") with { Why = why },
@@ -49,7 +49,7 @@ public sealed class ProjectSummaryAggregatorTests
         ])));
 
         var wire = JsonSerializer.SerializeToElement(summary.Terminals).EnumerateArray().ToDictionary(t => t.GetProperty("processId").GetString()!);
-        Assert.Equal("Permission: trust this folder", wire["a1"].GetProperty("why").GetProperty("detail").GetString());
+        Assert.Equal("Trust this folder?", wire["a1"].GetProperty("why").GetProperty("detail").GetString());
         Assert.Equal(JsonSerializer.Serialize(why.Wire(T0)), wire["a1"].GetProperty("why").GetRawText());
         Assert.Equal(JsonValueKind.Null, wire["sh"].GetProperty("why").ValueKind);
     }

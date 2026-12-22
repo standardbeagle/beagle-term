@@ -70,7 +70,7 @@ export function fixtureReply(o: { prompts?: boolean } = {}) {
               timing: timing({ activeSinceMs: NOW - 7_200_000, needsInputMs: 240_000, lastNeedsInputAtMs: NOW - 240_000, needsInputSinceMs: NOW - 240_000 }),
               counts: counts({ terminals: 1, agents: 1, agentsNeedsInput: 1, unreadNotices: 2, checksRunning: 1 }),
               resources: { measured: true, cpuPercent: 5, rssBytes: 50 * 1024 * 1024, ports: [3000, 5173] },
-              terminals: [terminal('codex-1', 'needs-input', 'codex', { why: { level: 'needs-you', rank: 0, headline: 'Waiting on you', detail: 'Permission: trust this folder', ageStyle: 'headline', ageFrom: NOW - 60_000 }, branch: 'feat/login', root: '/home/u/web-wt' })],
+              terminals: [terminal('codex-1', 'needs-input', 'codex', { why: { level: 'needs-you', rank: 0, headline: 'Waiting on you', detail: 'Trust this folder?', ageStyle: 'headline', ageFrom: NOW - 60_000 }, branch: 'feat/login', root: '/home/u/web-wt' })],
               checks: { recent: [run('w1', 'running', 30_000, null)], trends: [], flaky: [] },
               features: [{ root: '/home/u/web-wt', branch: 'feat/login', isLinkedWorktree: true, agents: 1, terminals: 1, lastCommit: null }],
               turns: []

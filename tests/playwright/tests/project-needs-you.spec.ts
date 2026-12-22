@@ -17,7 +17,7 @@ import { resetAppState, closeDockedProcesses, addDesktop, tabs, isWindows } from
 import { e2eTmpdir } from '../fixtures/temp';
 
 const ACTIVE = '.desktop-content:not(.hidden)';
-const ASK = 'Permission: trust this folder';
+const ASK = 'Trust this folder?';
 
 test.afterEach(async ({ localPage }) => {
   // The fake waits for ten minutes: end it, or a later spec counts it as an agent.
@@ -110,7 +110,7 @@ test('the project panel leads with the question and opens the terminal that asks
   const line = page.locator('[data-testid="dock-project-line"]').filter({ hasText: name }).first();
   await expect(line).toBeVisible({ timeout: 60_000 });
   await expect(line).toHaveAttribute('data-state', 'needs-input', { timeout: 60_000 });
-  await expect(line).toHaveAttribute('aria-label', new RegExp(ASK), { timeout: 30_000 });
+  await expect(line).toHaveAttribute('aria-label', /Trust this folder\?/, { timeout: 30_000 });
   await line.click();
 
   // ---- the panel: the question first, once, with one filled button --------------------------------------
@@ -122,10 +122,22 @@ test('the project panel leads with the question and opens the terminal that asks
   // The daemon lists a terminal as unplaced after a grace period; the panel then says where a press puts it.
   await expect(row).toContainText(/Opens on /, { timeout: 45_000 });
   await expect(panel.locator('.act.primary')).toHaveCount(1);
+  // The figures are one line while it waits; one press shows them.
+  const line = panel.getByTestId('project-details-line');
+  await expect(line).toHaveAttribute('aria-expanded', 'false');
+  await expect(panel.locator('#pp-prompts')).toBeHidden();
+  await line.click();
+  await expect(panel.locator('#pp-prompts')).toBeVisible();
+  await shoot(page, info, 'panel-light-details-open');
+  await line.click();
+  await expect(panel.locator('#pp-prompts')).toBeHidden();
+  await shoot(page, info, 'panel-light-wide');
+  await page.emulateMedia({ colorScheme: 'dark' });
   await shoot(page, info, 'panel-dark-wide');
+  await page.emulateMedia({ colorScheme: 'light' });
   const size = page.viewportSize() ?? { width: 1280, height: 720 };
   await page.setViewportSize({ width: 620, height: 800 });
-  await shoot(page, info, 'panel-dark-narrow');
+  await shoot(page, info, 'panel-light-narrow');
   const box = (await row.boundingBox())!;
   const button = (await row.getByTestId('show-terminal').boundingBox())!;
   expect(button.x + button.width, 'the button runs out of its row').toBeLessThanOrEqual(box.x + box.width + 1);
@@ -136,6 +148,7 @@ test('the project panel leads with the question and opens the terminal that asks
   await expect(panel).toHaveCount(0, { timeout: 15_000 });
   await expect.poll(() => screens(page), { timeout: 30_000, message: 'the question never came on screen' }).toContain('Yes, I trust this folder');
   expect(await screens(page), 'the window typed into the agent').not.toContain('KEY-RECEIVED');
+  await page.getByRole('tab', { name: /^Sessions/ }).click();
   await expect(tabs(page).nth(home)).toHaveClass(/active/);
   await shoot(page, info, 'terminal-at-the-question');
 });
