@@ -189,8 +189,7 @@ test('out of height, the longest idle go to one line, and only a resize or a new
 
 /** Each program's project as it can be read without the mouse: the letters inside the two parts of its name. */
 const readable = (page: Page) => rows(page).evaluateAll((els) => Object.fromEntries(els.slice(1).map((e) => {
-  // `.pair` is a box only in a narrow list.
-  const pair = [e.querySelector('.pair')!, e.querySelector('.l1')!].find((el) => el.getClientRects().length > 0)!.getBoundingClientRect();
+  const pair = e.querySelector('.pair')!.getBoundingClientRect();
   const parts = [...e.querySelectorAll<HTMLElement>('.ph, .pt')].map((part) => {
     const text = document.createTreeWalker(part, NodeFilter.SHOW_TEXT).nextNode();
     const box = part.getBoundingClientRect();
@@ -208,6 +207,18 @@ const readable = (page: Page) => rows(page).evaluateAll((els) => Object.fromEntr
   });
   return [(e as HTMLElement).dataset.processId!, parts];
 }))) as Promise<Record<string, string[]>>;
+
+/** The desktop's own row: what of its name can be read, the letters its tile cuts, and its height. */
+const card = (page: Page) => page.locator(`[data-row-key="desktop:${DESKTOP_ID}"]`).evaluate((el) => {
+  const pair = el.querySelector('.pair')!.getBoundingClientRect();
+  const parts = [...el.querySelectorAll<HTMLElement>('.tab-name .ph, .tab-name .pt')];
+  const tile = el.querySelector<HTMLElement>('.card-initials')!;
+  return {
+    whole: parts.length > 0 && parts.every((p) => p.scrollWidth <= p.clientWidth + 1 && p.getBoundingClientRect().bottom <= pair.bottom + 2),
+    tileCut: parseFloat(getComputedStyle(tile, '::before').width) > tile.clientWidth + 1,
+    height: Math.round(el.getBoundingClientRect().height)
+  };
+});
 
 const heights = (page: Page) => rows(page).evaluateAll((els) => Object.fromEntries(els.slice(1).map((e) =>
   [(e as HTMLElement).dataset.processId!, Math.round(e.getBoundingClientRect().height)])));
@@ -238,6 +249,9 @@ for (const [rail, text] of [[180, 32], [180, 20], [180, 14], [230, 14], [264, 20
       expect(names['t-work'].join('…')).not.toBe(names['t-idle'].join('…'));
       expect(await rows(page).evaluateAll((els) => els.map((e) => (e as HTMLElement)).filter((e) => e.scrollWidth > e.clientWidth + 6).length)).toBe(0);
 
+      const desktop = await card(page);
+      expect(desktop, 'the desktop is named in full').toMatchObject({ whole: true, tileCut: false });
+
       const before = await heights(page);
       expect(new Set(Object.values(before)).size, JSON.stringify(before)).toBe(1);
       const work = host.terminals.find((t) => t.id === 't-work')!.activity!;
@@ -257,6 +271,7 @@ for (const [rail, text] of [[180, 32], [180, 20], [180, 14], [230, 14], [264, 20
       await expect(page.locator('nav.sidebar [data-process-id="t-work"]')).toHaveAttribute('data-status', 'exited');
       await page.waitForTimeout(400);
       expect(await heights(page)).toEqual(before);
+      expect((await card(page)).height, 'the desktop\'s row keeps its height too').toBe(desktop.height);
     } finally {
       await close();
     }

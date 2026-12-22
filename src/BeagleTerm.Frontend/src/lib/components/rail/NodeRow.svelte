@@ -41,7 +41,8 @@
   import { badgeText, type OwnedBadge } from '$lib/terminal/activity-badges';
   import { branchWorthSaying, lineDetail, stateText, type ProcessLine, type StateLine } from '$lib/utils/process-line';
   import { projectFace } from '$lib/utils/project-face';
-  import { nameParts, type RailRoom } from '$lib/utils/rail-fit';
+  import RailName from './RailName.svelte';
+  import type { RailRoom } from '$lib/utils/rail-fit';
   import HostTag from './HostTag.svelte';
   import RailIcon, { type RailIconName } from './rail-icons.svelte';
   import type { DesktopProcess } from '$lib/types/desktop';
@@ -419,8 +420,7 @@
           onblur={() => endRename(true)}
         />
       {:else if line}
-        {@const [head, tail] = nameParts(line.lead)}
-        <span class="p" data-testid="rail-lead" title={narrow && wholeState ? `${line.lead} — ${wholeState}` : line.lead}><span class="ph">{head}</span>{#if tail}<span class="pt"><bdi>{tail}</bdi></span>{/if}</span>
+        <span class="p" data-testid="rail-lead" title={narrow && wholeState ? `${line.lead} — ${wholeState}` : line.lead}><RailName name={line.lead} wrap={narrow} /></span>
         {#if who && sayAgent && !narrow && !(hasDetail && folded)}<span class="ag" data-testid="rail-agent" data-mark={who.mark} title={who.who} aria-hidden="true"></span>{/if}
         {#if detail && hasDetail && folded}
           <span class="a" class:branch={detail.isBranch} data-testid="rail-about" title={wholeDetail}>{detail.text ?? ''}{#if detail.beside}<span class="tw">{detail.text ? ' · ' : ''}{detail.beside}</span>{/if}</span>
@@ -626,17 +626,10 @@
   .node.line.two .txi { min-height: 0; }
   /* The name gives way last: what is beside it is cut first. */
   .p {
-    display: flex;
     flex: 0 1 auto;
     min-width: 0;
-    white-space: nowrap;
     font-weight: 650;
   }
-  /* Cut in the middle (nameParts): the first part loses its end, the second its start. Each gets its share of the room,
-     and what the other leaves of its own. */
-  .ph, .pt { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
-  .ph { flex: 1 1 40%; max-width: max-content; }
-  .pt { flex: 1 1 60%; max-width: max-content; direction: rtl; text-align: left; }
   .a {
     flex: 1 1 0;
     min-width: 0;
@@ -699,16 +692,11 @@
 
   /* ── A narrow list (rail-fit.ts): every row has two lines, whatever its state ───────────────── */
   .node.narrow .pair {
-    display: flex;
-    flex-direction: column;
-    gap: 1px;
     height: calc(2.7 * var(--fs-title)); /* two lines of the name */
     overflow: hidden;
   }
   /* A name too long for one line takes the second, and what was there is out of the box. */
   .node.narrow .l1 { flex: none; }
-  .node.narrow .p { flex-wrap: wrap; }
-  .node.narrow .ph, .node.narrow .pt { flex: 0 1 auto; max-width: 100%; }
   .node.narrow .s { flex: 0 1 auto; margin-left: 0; }
   /* Beside the state when there is room for some words of it, else not at all. */
   .node.narrow .d2t { flex: 1 1 10ch; }
@@ -751,14 +739,12 @@
     display: block;
   }
 
-  .txi {
+  .txi, .pair {
     min-width: 0;
     display: flex;
     flex-direction: column;
     gap: 1px;
   }
-
-  .pair { display: contents; }
 
   .l1 {
     display: flex;

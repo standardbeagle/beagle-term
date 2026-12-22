@@ -48,6 +48,8 @@
   import { upgradeLabel, upgradeTooltip } from '$lib/utils/live-upgrade';
   import MetaLine, { type MetaPhrase } from './MetaLine.svelte';
   import RailIcon from './rail-icons.svelte';
+  import RailName from './RailName.svelte';
+  import type { RailRoom } from '$lib/utils/rail-fit';
   import ActivityBadges from '../ActivityBadges.svelte';
   import { badgeText, type OwnedBadge } from '$lib/terminal/activity-badges';
   import CountMark from '../marks/CountMark.svelte';
@@ -60,6 +62,8 @@
     isActive: boolean;
     canClose: boolean;
     collapsed: boolean;
+    /** What the list's width has room for: in a narrow one the name comes before the line below it (rail-fit.ts). */
+    room?: RailRoom;
     /** `desktopStore.isDesktopExecuting` — the one definition of a desktop executing (§2.4). */
     executing: boolean;
     hasError?: boolean;
@@ -122,6 +126,7 @@
     isActive,
     canClose,
     collapsed,
+    room = 'all',
     executing,
     hasError = false,
     needsInput = false,
@@ -209,6 +214,17 @@
     return out;
   });
 
+  /** Two lines, whatever they say: the name takes the second when it needs it, and the hover says what that leaves out. */
+  const narrow = $derived(!collapsed && room !== 'all');
+  const upgrade = $derived(host ? host.upgrade : localUpgrade);
+  const wholeLine = $derived([
+    ...phrases.slice(0, leadCount).map((p) => p.title ?? p.text),
+    host?.title ?? home?.title,
+    upgrade ? upgradeTooltip(upgrade) : null,
+    ...phrases.slice(leadCount).map((p) => p.title ?? p.text),
+    ...badges.map(badgeText)
+  ].filter(Boolean).join(' · '));
+
   /**
    * What the row would show a sighted user, then what Enter does (§5.3). The children's counts
    * say "needs you" / "working" themselves, so the badge's own word is not repeated beside them.
@@ -280,6 +296,8 @@
   class:needs-input={needsInput}
   class:has-news={hasNews && !needsInput}
   class:collapsed
+  class:narrow
+  class:tall={narrow && room === 'tall'}
   class:dragging
   class:drop-target={dropTarget}
   role="treeitem"
@@ -335,6 +353,7 @@
 
   {#if !collapsed}
     <span class="tx">
+      <span class="pair">
       <span class="l1">
         {#if renaming}
           <input
@@ -350,13 +369,15 @@
             aria-label="Desktop name"
           />
         {:else}
-          <span class="t tab-name">{desktop.name}</span>
+          <span class="t tab-name" title={narrow ? [desktop.name, wholeLine].filter(Boolean).join(' — ') : undefined}
+          >{#if narrow}<RailName name={desktop.name} wrap />{:else}{desktop.name}{/if}</span>
         {/if}
         {@render mailMark()}
       </span>
       <MetaLine {phrases} lead={!host && localUpgrade ? hostLead : undefined}
         tail={host || home ? hostTail : undefined} tailAt={leadCount} />
-      {#if badges.length > 0}
+      </span>
+      {#if badges.length > 0 && !narrow}
         <ActivityBadges {badges} inert />
       {/if}
     </span>
@@ -368,6 +389,8 @@
       Hidden with opacity, not display, so a forced click (resetAppState) still has a box to hit.
     -->
     <span class="acts">
+      <!-- The line that offers it may be the one a long name took. -->
+      {#if narrow && upgrade?.phase === 'pending'}<UpgradeNow connectionKey={upgrade.connectionKey} />{/if}
       {#if onContextMenu}
         <!-- svelte-ignore a11y_no_static_element_interactions -->
         <span class="ib row-more" aria-hidden="true" title="More" onmousedown={openMenuFrom} onclick={(e) => e.stopPropagation()}>
@@ -518,8 +541,9 @@
     height: 32px;
   }
 
-  .tx {
-    flex: 1;
+  .tx { flex: 1; }
+
+  .tx, .pair {
     min-width: 0;
     display: flex;
     flex-direction: column;
@@ -549,6 +573,29 @@
   .card.active .t {
     font-weight: 700;
   }
+
+  /* ── A narrow list (rail-fit.ts), as in NodeRow.svelte ── */
+  .card.narrow .pair {
+    height: calc(2.7 * var(--fs-title) + 1px); /* two lines of the name */
+    overflow: hidden;
+  }
+  .card.narrow .l1 { flex: none; }
+  /* The buttons take no room from the name. */
+  .card.narrow .acts {
+    position: absolute;
+    right: 4px;
+    bottom: 4px;
+    align-items: center;
+    padding-left: 4px;
+    border-radius: 4px;
+    background: var(--bdg-bg, var(--rail-bg));
+    font-size: var(--fs-meta);
+    pointer-events: none;
+  }
+  .card.narrow:hover .acts, .card.narrow:focus-within .acts { pointer-events: auto; }
+  .card.tall { gap: 4px; margin: 1px 2px; padding: 4px 3px; }
+  .card.tall .chev { margin-right: -5px; }
+  .card.tall .l1 :global(.count-mark) { position: absolute; left: 2px; bottom: 2px; gap: 1px; padding: 0 2px; font-size: min(calc(11 * var(--px)), 14px); }
 
   .card-rename-input {
     flex: 1;

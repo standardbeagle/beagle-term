@@ -38,8 +38,9 @@ const railRowTexts = (page: Page) =>
   desktopSidebar(page).locator('[role="treeitem"]').evaluateAll((els) =>
     els.map((e) => {
       const text = (sel: string) => (e.querySelector(sel)?.textContent ?? '').replace(/\s+/g, ' ').trim();
-      // Title and meta line, never the age: two windows read the clock a moment apart.
-      return `${e.getAttribute('aria-level')}|${(e as HTMLElement).dataset.kind ?? ''}|${text('.t')}|${text('.m')}`;
+      // What leads the row and what it is about, never the age: two windows read the clock a moment apart.
+      return [e.getAttribute('aria-level'), (e as HTMLElement).dataset.kind ?? '', text('[data-testid="rail-lead"], .t'),
+        text('[data-testid="rail-about"], .m')].join('|');
     }));
 
 async function expandAll(page: Page): Promise<void> {
@@ -186,10 +187,10 @@ test('rail rows do not move while their place, project and activity load', async
     // The final content: no slot left loading, and each row says what the first window's row says.
     const finalTexts = await railRowTexts(page);
     console.log(`[rail-stability] second window: ${JSON.stringify(finalTexts)}`);
-    // Every terminal row ends up saying where it works: the project the shells were started in, on its branch.
+    // Every terminal row ends up leading with where it works: the project the shells were started in.
     const terminalTexts = finalTexts.filter((x) => x.includes('|terminal|'));
     expect(terminalTexts.length).toBeGreaterThanOrEqual(SHELLS);
-    for (const t of terminalTexts) expect(t, `a terminal row without its place: ${t}`).toContain(`${project} ⎇ main`);
+    for (const t of terminalTexts) expect(t, `a terminal row without its place: ${t}`).toContain(`|terminal|${project}|`);
 
     // No row moved after first paint.
     const first = new Map(samples[0].rows.map((r) => [r.key, r]));

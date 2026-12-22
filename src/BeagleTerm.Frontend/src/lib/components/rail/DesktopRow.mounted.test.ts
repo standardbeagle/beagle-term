@@ -95,6 +95,19 @@ describe('a desktop row carries one badge on its monogram (spec §2.4, §7.5)', 
     expect(row.querySelector('.card-initials')?.getAttribute('data-initials')).toBe('D1');
   });
 
+  it('in a narrow list keeps its whole name, and the hover says what is under it', async () => {
+    const badges = [{ key: 'mode', value: 'split', processId: 'd2' }];
+    for (const room of ['name', 'tall']) {
+      const row = await rowFor({ room, badges, host: { label: 'devbox', title: 'ssh devbox', state: 'connected' } });
+      const name = row.querySelector<HTMLElement>('.tab-name')!;
+      expect(name.textContent).toBe('Desktop 1');
+      expect(name.title).toBe('Desktop 1 — ssh devbox · mode=split');
+      expect(row.querySelector('[data-testid="activity-badges"]')).toBeNull();
+      expect(row.getAttribute('aria-label')).toContain('mode=split');
+    }
+    expect((await rowFor({})).querySelector<HTMLElement>('.tab-name')!.hasAttribute('title')).toBe(false);
+  });
+
   it('marks unseen activity on a background desktop, never on the open one', async () => {
     const away = await rowFor({ unreadCount: 3 });
     expect(orb(away)).toBe('unseen');

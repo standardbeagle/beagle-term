@@ -61,7 +61,8 @@ const WIDE = /[\u1100-\u115f\u2e80-\ua4cf\uac00-\ud7a3\uf900-\ufaff\ufe30-\ufe6f
 /**
  * A project's name in the two parts it may be broken or cut between: `standardbeagle-` and `tools`. The first loses its
  * end and the second its start, so names that begin alike are still told apart. A name of a few letters, which fits the
- * narrowest list at the largest text, is one part.
+ * narrowest list at the largest text, is one part. Words are kept whole: `Desktop 1` breaks at its space, though that is
+ * far from the middle.
  */
 export function nameParts(name: string): [string, string] {
   const chars = Array.from(name);
@@ -72,6 +73,10 @@ export function nameParts(name: string): [string, string] {
   for (let i = 1; i < chars.length; i++) {
     const breaks = /[-_./\\: ]/.test(chars[i - 1]) || (/\p{Ll}/u.test(chars[i - 1]) && /\p{Lu}/u.test(chars[i]));
     if (breaks && Math.abs(i - middle) <= best) { best = Math.abs(i - middle); at = i; }
+  }
+  if (best === chars.length / 4) {
+    const spaces = chars.flatMap((c, i) => (i > 0 && i < chars.length - 1 && c === ' ' ? [i + 1] : []));
+    at = spaces.sort((a, b) => Math.abs(a - middle) - Math.abs(b - middle))[0] ?? at;
   }
   return [chars.slice(0, at).join(''), chars.slice(at).join('')];
 }

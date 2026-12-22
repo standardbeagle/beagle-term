@@ -58,6 +58,11 @@ describe('nameParts', () => {
     expect(nameParts('checkoutService')).toEqual(['checkout', 'Service']);
   });
 
+  it('keeps the words of a short name whole, far from its middle too', () => {
+    expect(nameParts('Desktop 1')).toEqual(['Desktop ', '1']);
+    expect(nameParts('Client work')).toEqual(['Client ', 'work']);
+  });
+
   it('breaks at the middle when it is not divided there, and leaves a short name whole', () => {
     expect(nameParts('documentation')).toEqual(['documen', 'tation']);
     expect(nameParts('a-documentation')).toEqual(['a-docume', 'ntation']);

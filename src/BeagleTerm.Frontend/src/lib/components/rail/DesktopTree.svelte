@@ -908,6 +908,7 @@
       hasNews={urgency === 'news'}
       unreadCount={desktopStore.getDesktopUnreadCount(desktop.id)}
       canClose={desktopStore.desktops.length > 1}
+      {room}
       connectionIndicator={connection}
       host={hasRemote && connInfo.host
         ? { ...connInfo.host, title: withFailure(connInfo.host.title, connInfo.key), state: connection, upgrade: liveUpgradeStore.statusOf(connInfo.key) }

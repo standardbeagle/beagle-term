@@ -89,6 +89,8 @@ export function fixedTerminals(now: number): FixedTerminal[] {
 
 export interface FixedHost {
   terminals: FixedTerminal[];
+  /** The desktop's name. */
+  desktop?: string;
   /** `ui:pref:get` answers. */
   prefs?: Record<string, string>;
   /** Every message type the page sent (what the fake did not answer is found here). */
@@ -102,7 +104,7 @@ function answer(host: FixedHost, type: string, payload: Record<string, unknown>)
   switch (type) {
     case 'desktop:restore':
       return [{ type: 'desktop:restored', payload: { desktops: [{
-        id: DESKTOP_ID, name: 'Client work', sortOrder: 0, isActive: true, createdAt: new Date().toISOString(), homeHostKey: 'local',
+        id: DESKTOP_ID, name: host.desktop ?? 'Client work', sortOrder: 0, isActive: true, createdAt: new Date().toISOString(), homeHostKey: 'local',
         dockColumns: [{ id: 'main', type: 'preview' }, { id: 'icons', type: 'compact' }],
         attachments: [],
         processes: [
