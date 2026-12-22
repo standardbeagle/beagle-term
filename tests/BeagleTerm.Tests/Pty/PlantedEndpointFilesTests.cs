@@ -16,13 +16,9 @@ namespace BeagleTerm.Tests.Pty;
 /// </summary>
 public sealed class PlantedEndpointFilesTests : IDisposable
 {
-    private readonly string _dir = Path.Combine("/tmp", "btpe-" + Guid.NewGuid().ToString("N")[..8]);
+    private readonly ShortSocketDir _temp = ShortSocketDir.Create("pe");
+    private string _dir => _temp.Path;
     private readonly List<Process> _started = [];
-
-    public PlantedEndpointFilesTests()
-    {
-        if (!OperatingSystem.IsWindows()) Directory.CreateDirectory(_dir, (UnixFileMode)0x1C0);
-    }
 
     public void Dispose()
     {
@@ -31,7 +27,7 @@ public sealed class PlantedEndpointFilesTests : IDisposable
             try { if (!p.HasExited) p.Kill(entireProcessTree: true); } catch (InvalidOperationException) { }
             p.Dispose();
         }
-        try { Directory.Delete(_dir, recursive: true); } catch (IOException) { } catch (UnauthorizedAccessException) { }
+        _temp.Dispose();
     }
 
     private Process Sh(string script)
