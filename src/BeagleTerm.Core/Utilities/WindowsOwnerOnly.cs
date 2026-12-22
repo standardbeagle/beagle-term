@@ -110,7 +110,7 @@ internal static class WindowsOwnerOnly
     private static bool IsLink(DirectoryInfo info) =>
         info.Exists && (info.LinkTarget is not null || info.Attributes.HasFlag(FileAttributes.ReparsePoint));
 
-    private static string Name(SecurityIdentifier sid)
+    internal static string Name(SecurityIdentifier sid)
     {
         try { return sid.Translate(typeof(NTAccount)).Value; }
         catch (IdentityNotMappedException) { return sid.Value; }
@@ -127,7 +127,7 @@ internal readonly record struct UserChosenCheck(string? Refusal, string? Warning
 internal static class RuntimeRootAcl
 {
     /// <summary>One access rule: who, allow or deny, which rights, and whether it applies only to what is made inside.</summary>
-    internal readonly record struct Ace(string Sid, bool Allow, FileSystemRights Rights, bool InheritOnly);
+    internal readonly record struct Ace(string Sid, bool Allow, FileSystemRights Rights, bool InheritOnly, bool ToFiles = false);
 
     internal const string LocalSystemSid = "S-1-5-18";
     internal const string AdministratorsSid = "S-1-5-32-544";
@@ -151,4 +151,6 @@ internal static class RuntimeRootAcl
         }
         return null;
     }
+
+    internal static string? OtherOnTheSocket(IEnumerable<Ace> aces, string mySid) => OtherWriter(aces, mySid);
 }

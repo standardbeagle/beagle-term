@@ -1923,7 +1923,7 @@ public sealed partial class SessionServer : IAsyncDisposable
                 // The socket's directory keeps other users out; this checks the connection itself (Windows: the
                 // peer's process token). Only a peer PROVEN to be another user is closed; one whose user cannot be
                 // read (elevation in either direction, an older Windows) is let through, as the client side does.
-                if (_listener.AddressFamily == AddressFamily.Unix && LocalDaemonProof.WhyRefuseClient(clientSocket) is { } notUs)
+                if (_listener.AddressFamily == AddressFamily.Unix && LocalDaemonProof.WhyRefuseClient(clientSocket, openToOthers: () => false) is { } notUs)
                 {
                     ServerLog.Log($"Refusing a client: {notUs}");
                     try { clientSocket.Dispose(); } catch (ObjectDisposedException) { }

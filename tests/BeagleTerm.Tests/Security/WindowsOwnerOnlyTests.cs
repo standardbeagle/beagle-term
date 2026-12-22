@@ -46,6 +46,53 @@ public class WindowsOwnerOnlyTests : IDisposable
         AssertOwnerOnly(dir);
     }
 
+    /// <summary>
+    /// "Only this user is named" is not the promise. A grant for this folder only gives the socket made inside none of it,
+    /// and a denial names this user too: both are put right.
+    /// </summary>
+    [SkippableTheory]
+    [InlineData(false, AccessControlType.Allow)]
+    [InlineData(true, AccessControlType.Deny)]
+    public void AnAclThatNamesOnlyThisUser_ButIsNotTheGrant_IsPutRight(bool inherited, AccessControlType type)
+    {
+        Skip.IfNot(OperatingSystem.IsWindows(), "Windows ACLs");
+        var dir = Path.Combine(_root, "mine");
+        Directory.CreateDirectory(dir);
+        OnlyRule(dir, new FileSystemAccessRule(WindowsIdentity.GetCurrent().User!,
+            type == AccessControlType.Deny ? FileSystemRights.Write : FileSystemRights.FullControl,
+            inherited ? InheritanceFlags.ContainerInherit | InheritanceFlags.ObjectInherit : InheritanceFlags.None,
+            PropagationFlags.None, type));
+
+        Assert.True(PrivateDirectory.TryEnsure(dir));
+
+        AssertOwnerOnly(dir);
+    }
+
+    /// <summary>
+    /// An elevated run's directory belongs to Administrators by default, and the same user's ordinary window then read it
+    /// as another user's: BeagleTerm started once "as administrator" shut the ordinary one out. It is made this user's.
+    /// </summary>
+    [SkippableFact]
+    public void TheDirectory_IsOwnedByThisUser_HoweverElevatedTheRunThatMadeIt()
+    {
+        Skip.IfNot(OperatingSystem.IsWindows(), "Windows ACLs");
+        var dir = Path.Combine(_root, "sock");
+
+        Assert.True(PrivateDirectory.TryEnsure(dir));
+
+        Assert.Equal(WindowsIdentity.GetCurrent().User, new DirectoryInfo(dir).GetAccessControl().GetOwner(typeof(SecurityIdentifier)));
+    }
+
+    [SkippableTheory]
+    [InlineData(WellKnownSidType.BuiltinAdministratorsSid, true)]
+    [InlineData(WellKnownSidType.LocalSystemSid, true)]
+    [InlineData(WellKnownSidType.BuiltinUsersSid, false)]
+    public void AdministratorsAndSystem_AreTrustedOwners_AndNobodyElseIs(WellKnownSidType owner, bool trusted)
+    {
+        Skip.IfNot(OperatingSystem.IsWindows(), "Windows ACLs");
+        Assert.Equal(trusted, WindowsOwnerOnly.IsTrustedOwner(new SecurityIdentifier(owner, null), WindowsIdentity.GetCurrent().User!));
+    }
+
     [SkippableFact]
     public void ADirectoryLink_IsRefused_NotFollowed()
     {
@@ -65,7 +112,7 @@ public class WindowsOwnerOnlyTests : IDisposable
     [Fact]
     public void APeerProvenToBeAnotherUser_IsRefused()
     {
-        var why = LocalDaemonProof.WhyRefuseClient(new LocalDaemonProof.Peer(4242, SameUser: false));
+        var why = LocalDaemonProof.WhyRefuseClient(new LocalDaemonProof.Peer(4242, SameUser: false), 4242, openToOthers: false);
 
         Assert.NotNull(why);
         Assert.Contains("4242", why);
@@ -80,13 +127,31 @@ public class WindowsOwnerOnlyTests : IDisposable
     [Fact]
     public void APeerWhoseUserIsUnknown_IsAllowed()
     {
-        Assert.Null(LocalDaemonProof.WhyRefuseClient((LocalDaemonProof.Peer?)null));
+        Assert.Null(LocalDaemonProof.WhyRefuseClient(null, null, openToOthers: false));
+    }
+
+    /// <summary>
+    /// Another ordinary user's process is one this daemon may not open, so "unknown" is what an attacker looks like too.
+    /// That is safe while the socket's own ACL keeps them out. In a runtime root the user chose, where others may write,
+    /// nothing does: there a peer that has a process id and hides its user is refused. A Windows that cannot give the id
+    /// at all says that of everybody, and is no reason to refuse.
+    /// </summary>
+    [Theory]
+    [InlineData(4242, true, true)]
+    [InlineData(4242, false, false)]
+    [InlineData(null, true, false)]
+    public void APeerThatHidesItsUser_IsRefusedOnlyWhereOthersCanReachTheSocket(int? pid, bool openToOthers, bool refused)
+    {
+        var why = LocalDaemonProof.WhyRefuseClient(null, pid, openToOthers);
+
+        Assert.Equal(refused, why is not null);
+        if (refused) Assert.Contains("runtime directory", why);
     }
 
     [Fact]
     public void APeerOfThisUser_IsAllowed()
     {
-        Assert.Null(LocalDaemonProof.WhyRefuseClient(new LocalDaemonProof.Peer(4242, SameUser: true)));
+        Assert.Null(LocalDaemonProof.WhyRefuseClient(new LocalDaemonProof.Peer(4242, SameUser: true), 4242, openToOthers: true));
     }
 
     /// <summary>A real connection from this process is this user's on every platform, by the same PeerOf the client uses.</summary>
@@ -104,8 +169,9 @@ public class WindowsOwnerOnlyTests : IDisposable
         await client.ConnectAsync(new UnixDomainSocketEndPoint(path));
         using var peer = await accept.WaitAsync(TestTimeouts.Hang);
 
-        Assert.Null(LocalDaemonProof.WhyRefuseClient(peer));
-        if (LocalDaemonProof.PeerOf(peer) is { } p) Assert.True(p.SameUser, $"pid {p.Pid}");
+        Assert.Null(LocalDaemonProof.WhyRefuseClient(peer, openToOthers: () => true));
+        // Asked and answered: a query that always failed would let everyone through and pass a softer test.
+        Assert.Equal(new LocalDaemonProof.Peer(Environment.ProcessId, SameUser: true), LocalDaemonProof.PeerOf(peer));
     }
 
     // ---- a user-chosen runtime root: which grants count ----
@@ -146,6 +212,37 @@ public class WindowsOwnerOnlyTests : IDisposable
         };
 
         Assert.Equal(sid, RuntimeRootAcl.OtherWriter(aces, Me));
+        Assert.Equal(sid, RuntimeRootAcl.OtherOnTheSocket(aces, Me));
+    }
+
+    /// <summary>A grant for what is made inside is a grant on the socket, though it is none on the folder. CREATOR OWNER is the creator.</summary>
+    [Theory]
+    [InlineData(Users, FileSystemRights.Modify, true, Users)]
+    [InlineData(Users, FileSystemRights.Modify, false, null)] // subfolders only
+    [InlineData(Users, FileSystemRights.ReadAndExecute, true, null)]
+    [InlineData(CreatorOwner, FileSystemRights.FullControl, true, null)]
+    public void AnInheritOnlyGrant_CountsForTheSocketMadeInside(string sid, FileSystemRights rights, bool toFiles, string? expected)
+    {
+        var aces = new[] { new RuntimeRootAcl.Ace(sid, true, rights, InheritOnly: true, ToFiles: toFiles) };
+
+        Assert.Null(RuntimeRootAcl.OtherWriter(aces, Me));
+        Assert.Equal(expected, RuntimeRootAcl.OtherOnTheSocket(aces, Me));
+    }
+
+    /// <summary>
+    /// A name is asked of the network for a domain account, and a laptop away from it waits: the daemon's start is no place
+    /// for that. Those are said by their SID.
+    /// </summary>
+    [SkippableTheory]
+    [InlineData("S-1-5-21-1-2-3-1106", "S-1-5-21-1-2-3-1106")]
+    [InlineData("S-1-5-11", null)]
+    public void AWarning_NeverAsksADomainForAName(string sid, string? expected)
+    {
+        Skip.IfNot(OperatingSystem.IsWindows(), "Windows accounts");
+        var name = WindowsOwnerOnly.Name(new SecurityIdentifier(sid));
+
+        if (expected is not null) Assert.Equal(expected, name);
+        else Assert.Contains('\\', name); // NT AUTHORITY\Authenticated Users, in this Windows' language
     }
 
     /// <summary>
@@ -200,6 +297,25 @@ public class WindowsOwnerOnlyTests : IDisposable
         var rules = acl.GetAccessRules(true, true, typeof(SecurityIdentifier)).Cast<FileSystemAccessRule>().ToList();
         Assert.NotEmpty(rules);
         Assert.All(rules, r => Assert.Equal(me, r.IdentityReference));
+        // What the grant is, and what a socket made inside gets: the promise is about the socket, not the folder alone.
+        Assert.Contains(rules, r => r.AccessControlType == AccessControlType.Allow && r.FileSystemRights == FileSystemRights.FullControl
+            && r.InheritanceFlags == (InheritanceFlags.ContainerInherit | InheritanceFlags.ObjectInherit) && r.PropagationFlags == PropagationFlags.None);
+        var file = Path.Combine(dir, "made-inside");
+        File.WriteAllText(file, "");
+        var inside = new FileInfo(file).GetAccessControl().GetAccessRules(true, true, typeof(SecurityIdentifier)).Cast<FileSystemAccessRule>().ToList();
+        Assert.NotEmpty(inside);
+        Assert.All(inside, r => Assert.Equal(me, r.IdentityReference));
+        File.Delete(file);
+    }
+
+    [SupportedOSPlatform("windows")]
+    private static void OnlyRule(string dir, FileSystemAccessRule rule)
+    {
+        var info = new DirectoryInfo(dir);
+        var acl = new DirectorySecurity();
+        acl.SetAccessRuleProtection(isProtected: true, preserveInheritance: false);
+        acl.AddAccessRule(rule);
+        info.SetAccessControl(acl);
     }
 
     [SupportedOSPlatform("windows")]

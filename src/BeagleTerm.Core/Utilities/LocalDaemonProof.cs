@@ -111,11 +111,11 @@ public static class LocalDaemonProof
     /// is the second check. On Linux and macOS the 0600 socket in a 0700 directory is the check and nothing here
     /// changes what connects (root, which passes any mode, is not turned away by a peer check either).
     /// </summary>
-    public static string? WhyRefuseClient(Socket accepted) =>
-        OperatingSystem.IsWindows() ? WhyRefuseClient(PeerOf(accepted)) : null;
+    public static string? WhyRefuseClient(Socket accepted, Func<bool> openToOthers) =>
+        OperatingSystem.IsWindows() ? WhyRefuseClient(PeerOf(accepted), null, openToOthers()) : null;
 
-    /// <summary>The rule of <see cref="WhyRefuseClient(Socket)"/> over what the kernel said (null = it could not say).</summary>
-    internal static string? WhyRefuseClient(Peer? peer) =>
+    /// <summary>The rule of <see cref="WhyRefuseClient(Socket, bool)"/> over what the kernel said (null = it could not say).</summary>
+    internal static string? WhyRefuseClient(Peer? peer, int? pid, bool openToOthers) =>
         peer is { SameUser: false } p ? $"process {p.Pid} runs as another user" : null;
 
     /// <summary>Whether the live process <paramref name="pid"/> has the recorded start time (a fresh read).</summary>
