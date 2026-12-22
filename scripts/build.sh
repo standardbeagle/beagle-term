@@ -101,7 +101,7 @@ payload_hash() {
     # On a Linux x64 machine the framework-dependent linux-x64 payload just published is that
     # implementation, so no second build of the server is needed to ask it.
     local fd_dll="$PUBLISH_DIR/session-server/linux-x64-fd/BeagleTerm.SessionServer.dll"
-    if [ "$(uname -sm)" = "Linux x86_64" ] && [ -f "$fd_dll" ]; then
+    if [ "$(uname -sm)" = "Linux x86_64" ] && [[ " ${SERVER_RIDS[*]} " == *" linux-x64 "* ]] && [ -f "$fd_dll" ]; then
         dotnet "$fd_dll" --hash-dir "$dir"
         return
     fi
@@ -189,6 +189,7 @@ lane_join() { # <name>: wait for it, print what it said, fail the build if it fa
     for i in "${!LANE_NAMES[@]}"; do
         if [ "${LANE_NAMES[$i]}" = "$1" ]; then
             wait "${LANE_PIDS[$i]}" || status=$?
+            LANE_NAMES[$i]=""  # joined once; a second RID asks again
             cat "$LANE_LOGS/$1.log"
             if [ "$status" != 0 ]; then echo "ERROR: the $1 step failed (exit $status)" >&2; exit 1; fi
             return 0
