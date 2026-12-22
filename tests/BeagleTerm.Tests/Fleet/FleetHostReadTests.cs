@@ -283,6 +283,49 @@ public sealed class FleetHostReadTests : IDisposable
         Assert.Equal(FleetMachinePoller.FailingMaxWait, _poller.WaitAfter(false));   // nobody looks: the long back-off
     }
 
+    /// <summary>
+    /// What the wire says of a machine that is down, poll after poll: since when, and when it last answered. The time of the last
+    /// poll moved with every failed one, so an outage of an hour read "unreachable, 5s ago" all through it.
+    /// </summary>
+    [Fact]
+    public async Task AMachineThatIsDown_SaysSinceWhen_AndWhenItLastAnswered_UntilItAnswersAgain()
+    {
+        string Said(string field) => JsonSerializer.SerializeToElement(((FleetSnapshotWire)_alloc.SnapshotSince(null, null)).Machines.Single(m => m.Name == "buildhost3"),
+            JsonRpcProtocol.SerializerOptions).TryGetProperty(field, out var v) ? DateTimeOffset.FromUnixTimeMilliseconds(v.GetInt64()).ToString("HH:mm:ss") : "";
+
+        await _poller.PollOnceAsync(CancellationToken.None);
+        Assert.Equal(("", ""), (Said("downSince"), Said("answeredAt")));
+        _sshAnswers = false;
+        for (var i = 1; i <= 5; i++)
+        {
+            _time.Advance(TimeSpan.FromMinutes(1));
+            await _poller.PollOnceAsync(CancellationToken.None);
+            Assert.Equal(("00:01:00", "00:00:00"), (Said("downSince"), Said("answeredAt")));
+        }
+        Assert.Equal("unreachable", _poller.Last.State);
+        // Nothing else about it changes, so an outage is not a new revision a poll.
+        var rev = ((FleetSnapshotWire)_alloc.SnapshotSince(null, null)).Rev;
+        await _poller.PollOnceAsync(CancellationToken.None);
+        Assert.Equal(rev, ((FleetSnapshotWire)_alloc.SnapshotSince(null, null)).Rev);
+
+        _sshAnswers = true;
+        await _poller.PollOnceAsync(CancellationToken.None);
+        Assert.Equal(("", ""), (Said("downSince"), Said("answeredAt")));
+    }
+
+    [Fact]
+    public async Task AMachineThatNeverAnswered_SaysSinceWhenItWasAsked_AndNoLastAnswer()
+    {
+        _sshAnswers = false;
+        await _poller.PollOnceAsync(CancellationToken.None);
+        _time.Advance(TimeSpan.FromMinutes(10));
+        await _poller.PollOnceAsync(CancellationToken.None);
+        var m = JsonSerializer.SerializeToElement(((FleetSnapshotWire)_alloc.SnapshotSince(null, null)).Machines.Single(x => x.Name == "buildhost3"), JsonRpcProtocol.SerializerOptions);
+        Assert.True(m.TryGetProperty("downSince", out var since));
+        Assert.Equal(Epoch.ToUnixTimeMilliseconds(), since.GetInt64());
+        Assert.False(m.TryGetProperty("answeredAt", out _));
+    }
+
     // ---- the daemon reads the polls too, with no window open --------------------------------------------
 
     private const string Run = """{"id":"r1","state":"running","command":"dotnet","queue":"default","admittedCores":2,"admittedMemMb":2048,""";
