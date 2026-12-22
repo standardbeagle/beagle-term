@@ -271,8 +271,12 @@ internal sealed class PortForwardService : IDisposable
     public Task<int?> StartForwardAsync(int remotePort, bool userInitiated = false)
     {
         if (Volatile.Read(ref _disposed) == 1) return Task.FromResult<int?>(null);
-        if (userInitiated) MarkUserStarted(remotePort, true);
-        return Task.FromResult(Start(remotePort)?.LocalPort);
+        if (!userInitiated) return Task.FromResult(Start(remotePort)?.LocalPort);
+        lock (_whose)
+        {
+            MarkUserStarted(remotePort, true);
+            return Task.FromResult(Start(remotePort)?.LocalPort);
+        }
     }
 
     /// <summary>
@@ -337,8 +341,12 @@ internal sealed class PortForwardService : IDisposable
     /// <summary>Stops the forward <see cref="Start"/> named, and no other on that port: not one started since, nor one the user has asked for since.</summary>
     public void StopOwn(int remotePort, object own)
     {
-        if (own is ActiveForward f && !IsUserStarted(remotePort) && _active.TryRemove(new KeyValuePair<int, ActiveForward>(remotePort, f))) End(remotePort, f);
+        lock (_whose)
+            if (own is ActiveForward f && !IsUserStarted(remotePort) && _active.TryRemove(new KeyValuePair<int, ActiveForward>(remotePort, f))) End(remotePort, f);
     }
+
+    /// <summary>The user taking a forward over and a lease letting it go are one or the other, never both.</summary>
+    private readonly object _whose = new();
 
     /// <summary>
     /// Stops a local forward (idempotent). Only a USER stop clears the started record: the

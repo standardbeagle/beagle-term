@@ -96,4 +96,13 @@ public sealed class PortLeasesTests
         Assert.Equal("Too many ports are held", (await Ask("forwardPort", new { port = 4000, holder = "one more" })).Detail);
         Assert.True((await Ask("forwardPort", new { port = 4000, holder = "h0" })).Ok);
     }
+
+    [Fact]
+    public async Task APortTheUserClosed_IsNotOpenedAgainByARenewal()
+    {
+        await Ask("forwardPort", new { port = 4000 });
+        _forwards.Active.Remove(4000);
+        Assert.Equal("Port 4000 was closed on the window's computer", (await Ask("forwardPort", new { port = 4000 })).Detail);
+        Assert.Empty(_forwards.Active);
+    }
 }

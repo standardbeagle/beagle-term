@@ -65,10 +65,18 @@ internal sealed class PortLeases(IPortForwards forwards, TimeProvider? time = nu
                 }
                 _ports[key] = held = new Port(reached.Own);
             }
+            else if (forwards.Ensure(host, port) is var now && (now is not { Own: null } || now.Value.LocalPort != port))
+            {
+                // It was there and is not any more: the user stopped it, or its connection went. A renewal does not undo that.
+                if (now?.Own is { } anew) forwards.Stop(host, port, anew);
+                foreach (var lease in held.Holders.Values) lease.Timer?.Dispose();
+                _ports.Remove(key);
+                return $"Port {port} was closed on the window's computer";
+            }
             if (held.Holders.Remove(holder, out var before)) before.Timer?.Dispose();
-            var lease = new Lease();
-            held.Holders[holder] = lease;
-            lease.Timer = _time.CreateTimer(_ => Release(host, port, holder, lease), null, Term, Timeout.InfiniteTimeSpan);
+            var taken = new Lease();
+            held.Holders[holder] = taken;
+            taken.Timer = _time.CreateTimer(_ => Release(host, port, holder, taken), null, Term, Timeout.InfiniteTimeSpan);
             return null;
         }
     }
