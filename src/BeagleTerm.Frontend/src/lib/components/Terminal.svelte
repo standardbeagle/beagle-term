@@ -105,7 +105,7 @@ import type { Execution } from '$lib/types';
   import { feedbackDialog } from '$lib/stores/feedback-dialog.svelte';
   import LiveShelf from './LiveShelf.svelte';
   import PaneCorner from './PaneCorner.svelte';
-  import type { ConsoleLive, MovedItem } from '$lib/stores/console-live-items';
+  import { wayTo, type ConsoleLive, type MovedItem } from '$lib/stores/console-live-items';
   import HostSetupCard from './HostSetupCard.svelte';
   import ConsoleHeader from './ConsoleHeader.svelte';
   import { cleanLine } from '$lib/utils/live-shelf';
@@ -1973,6 +1973,15 @@ import type { Execution } from '$lib/types';
     if (outcome.ok) consoleMoves.forget(stub.daemonProcessId);
     else desktopStore.addSystemError('bring back', outcome.reason);
   }
+  // Its desktop was closed and is opening again: the terminal comes to the front once it is there, unless the user has
+  // gone to another desktop by then.
+  let showWhenOpen = $state<string | null>(null);
+  $effect(() => {
+    const at = showWhenOpen ? desktopStore.locateDaemonProcessPane(showWhenOpen) : undefined;
+    if (!at) return;
+    showWhenOpen = null;
+    if (untrack(() => desktopStore.activeDesktopId) === at.desktopId) desktopStore.foregroundProcess(at.desktopId, at.processId);
+  });
   function showMoved(target: { daemonProcessId?: string; executionId?: string }): void {
     if (target.executionId) {
       // As the shelf's jump did: the block comes into view and its header takes the keyboard (block keys, then on).
@@ -1981,10 +1990,19 @@ import type { Execution } from '$lib/types';
       block?.querySelector<HTMLElement>('[data-block-header]')?.focus({ preventScroll: true });
       return;
     }
-    const at = target.daemonProcessId ? desktopStore.locateDaemonProcessPane(target.daemonProcessId) : undefined;
-    if (!at) return;
-    desktopStore.setActiveDesktop(at.desktopId);
-    desktopStore.foregroundProcess(at.desktopId, at.processId);
+    const id = target.daemonProcessId;
+    if (!id) return;
+    const way = wayTo(desktopStore.locateDaemonProcessPane(id), cliMoved.find((m) => m.stub.daemonProcessId === id)?.place, desktopStore.detachedDesktops);
+    showWhenOpen = null;
+    if (way.to === 'pane') {
+      desktopStore.setActiveDesktop(way.desktopId);
+      desktopStore.foregroundProcess(way.desktopId, way.processId);
+    } else if (way.to === 'reopen') {
+      showWhenOpen = id;
+      desktopStore.reattachDesktop(way.desktopId);
+    } else {
+      desktopStore.addSystemError('go to', `It is on ${way.name}, which is not open in this window.`);
+    }
   }
   /** Docks a console's block and records the move: by Dock and by its × alike, it stays in the console's live list. */
   function dockRecorded(executionId: string) {

@@ -345,6 +345,31 @@ test.describe('the output meets the command bar', () => {
     });
   }
 
+  test('going to a terminal that moved to a desktop closed since opens that desktop again', async ({ page }) => {
+    await open(page);
+    await startLongPty(page);
+    await moveLastToNewDesktop(page);
+    const moved = await page.evaluate(async () => {
+      const { desktopStore } = (await import('/src/lib/stores/desktop.svelte.ts' as string)) as { desktopStore: {
+        activeDesktopId: string; desktops: { id: string }[]; closeDesktop(id: string): void;
+      } };
+      const id = desktopStore.desktops.find((d) => d.id !== desktopStore.activeDesktopId)!.id;
+      desktopStore.closeDesktop(id);
+      return id;
+    });
+    const at = () => page.evaluate(async () => {
+      const { desktopStore } = (await import('/src/lib/stores/desktop.svelte.ts' as string)) as { desktopStore: {
+        activeDesktopId: string; desktops: { id: string }[]; detachedDesktops: { id: string }[];
+      } };
+      return { active: desktopStore.activeDesktopId, open: desktopStore.desktops.length, closed: desktopStore.detachedDesktops.map((d) => d.id) };
+    });
+    await expect.poll(at).toMatchObject({ open: 1, closed: [moved] });
+    await page.locator(`${active} [data-testid="console-header-count"]`).click();
+    await page.locator(`${active} [data-testid="live-list"] [data-group="moved"] [data-testid="live-go"]`).click();
+    await expect.poll(at, { timeout: 20_000 }).toEqual({ active: moved, open: 2, closed: [] });
+    await expect(page.locator(`${active} .xterm`).filter({ visible: true }).first()).toContainText(/pty-(row-5|tick)/, { timeout: 20_000 });
+  });
+
   test('a failed folder change tints the bar instead of adding a row', async ({ page }) => {
     await open(page);
     await runCommand(page, 'cd /no/such/folder-for-cmdbar-spec');

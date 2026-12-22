@@ -21,6 +21,25 @@ export interface MovedItem {
 /** Where an item is, for bringing it into view. */
 export interface LiveTarget { executionId?: string; daemonProcessId?: string }
 
+/**
+ * The way to an item that moved out: `pane` when an open desktop shows it, `reopen` when its desktop was closed in this
+ * window, `elsewhere` when this window has neither (another window's desktop).
+ */
+export type WayTo =
+  | { to: 'pane'; desktopId: string; processId: string }
+  | { to: 'reopen'; desktopId: string }
+  | { to: 'elsewhere'; name: string };
+
+export function wayTo(
+  pane: { desktopId: string; processId: string } | undefined,
+  place: MoveStub['place'] | undefined,
+  closed: readonly { id: string }[]
+): WayTo {
+  if (pane) return { to: 'pane', desktopId: pane.desktopId, processId: pane.processId };
+  const desktop = closed.find((d) => d.id === place?.desktopId);
+  return desktop ? { to: 'reopen', desktopId: desktop.id } : { to: 'elsewhere', name: place?.desktopName ?? 'another desktop' };
+}
+
 /** The console's part: only while the CLI is in front (its live items, moves and live list). */
 export interface ConsoleLive {
   live: Execution[];
