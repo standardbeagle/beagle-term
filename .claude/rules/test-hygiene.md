@@ -55,7 +55,8 @@ Every rule below is a flake this suite has actually had: `SocketPathBuilderTests
   machine makes those pass, never fail.
 
 - **R9** No fixed name under the system temp directory: `Path.Combine(Path.GetTempPath(), "name"…)`
-  with a bare literal is the same path in every run on the machine. A run's temp state goes in the
+  with a bare literal is the same path in every run on the machine, and so is a literal `"/tmp/name"` the
+  test writes or creates (directly, or through the variable that holds it). A run's temp state goes in the
   run's own root under a random name — `TestTemp.CreateSubdirectory("bt-x-")` / `TestTemp.NewPath("bt-x-")`
   (the root goes when the run ends) — never a random child of a fixed shared parent, and it is removed
   when the test is done. Test daemons' state roots follow `TestTemp.Root` too
