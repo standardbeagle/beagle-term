@@ -198,8 +198,20 @@ public sealed class WorkspaceConnection : RemoteConnectionBase, ITreeUploader, I
         }
     }
 
+    /// <summary>
+    /// Reads both streams to the end of a process that may be DISPOSED meanwhile (a deadline or a
+    /// failed write closes the channel). Not <c>ReadToEndAsStringAsync</c>: its buffers come from the
+    /// shared pool and <c>Dispose</c> returns them under the read (Tmds.Ssh 0.90.2), so the next
+    /// renter would share them. This overload owns its buffer for the length of the read.
+    /// </summary>
     private static async Task<(string Stdout, string Stderr)> DrainAsync(RemoteProcess process, CancellationToken ct)
-        => await process.ReadToEndAsStringAsync(readStdout: true, readStderr: true, ct);
+    {
+        using var stdout = new MemoryStream();
+        using var stderr = new MemoryStream();
+        await process.ReadToEndAsync(stdout, stderr, ct);
+        return (Encoding.UTF8.GetString(stdout.GetBuffer(), 0, (int)stdout.Length),
+            Encoding.UTF8.GetString(stderr.GetBuffer(), 0, (int)stderr.Length));
+    }
 
     /// <summary>
     /// How long the tree upload may go without the host accepting a byte. Generous because the
@@ -1077,7 +1089,7 @@ public sealed class WorkspaceConnection : RemoteConnectionBase, ITreeUploader, I
             var answer = await RunWithStageTimeoutAsync(ct, ProbeTimeoutMs, "bootstrap:probe", async c =>
             {
                 using var process = await _client!.ExecuteAsync(HostPreflight.WindowsQuestion, c).ConfigureAwait(false);
-                return (await process.ReadToEndAsStringAsync(readStdout: true, readStderr: false, c).ConfigureAwait(false)).stdout;
+                return (await process.ReadToEndAsStringAsync(readStdout: true, readStderr: false, c).ConfigureAwait(false)).StandardOutput;
             }).ConfigureAwait(false);
             var windows = HostPreflight.AnswersWindows(answer);
             Log($"{Host}: asked which system it runs: {(windows ? "Windows" : "not Windows")} ({answer.Length} characters)");

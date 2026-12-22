@@ -801,7 +801,9 @@ needed them, and each set of copies had drifted:
   Port the one-file parse cannot see was overridden by 22. `ConnectionKey` still carries the
   parse-time port (it is needed before any connect); the host stays the resolved HostName, because
   handing Tmds.Ssh the alias makes it parse the alias's block and it throws on `HostKeyAlias`,
-  `ForwardAgent` and other directives it does not implement.
+  `ProxyCommand` and other directives it does not implement. (Directives it accepts at one value only,
+  such as `CheckHostIP`, are left out by `SshConfigPreprocessor`; `ForwardAgent` / `ForwardX11` are
+  switched off in `SshSettingsBuilder`.)
 - *The frontend's connection key* — sent by the backend (`connectionKey` / `hostLabel` on
   `sm:connected` and `sm:active-list`, read through `remoteConnectionKey`). The page derived it by
   stripping the URI's scheme, which cannot know what the backend fills in: a default-distro
