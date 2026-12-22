@@ -333,7 +333,7 @@
   }
 
   .card-process-source {
-    font-size: 11px;
+    font-size: calc(11 * var(--px, 1px));
     color: var(--text-subtle);
   }
 
