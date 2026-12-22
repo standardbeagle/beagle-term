@@ -240,18 +240,28 @@ jobs:
         run: |
           "PSHOME=$((Split-Path (Get-Command pwsh).Source))" >> $env:GITHUB_ENV
 
-      # LocalSessionBridge + integration tests spawn the real session-server; build it into the
-      # GUI output dir so those tests can find BeagleTerm.SessionServer.dll (else createSession fails).
-      - name: Build session server
-        timeout-minutes: 15
-        run: dotnet build src/BeagleTerm.SessionServer/BeagleTerm.SessionServer.csproj -c Debug -o src/BeagleTerm/bin/Debug/net10.0/
-
       # -p:SkipSessionServer=true: no linux-x64 SC/FD payload publish here (two `dotnet publish` runs, 4m, measured 2026-12-20).
       # Only EmbeddedLinuxLayout_ContainsManagedProviderAndNativeSqliteAsset reads those payloads; it skips here and runs, named,
       # in test-linux-integration, which builds them natively.
       - name: Build the tests
         timeout-minutes: 20
         run: dotnet build tests/BeagleTerm.Tests/BeagleTerm.Tests.csproj -c Debug -p:SkipFrontend=true -p:SkipSessionServer=true
+
+      # LocalSessionBridge and the integration tests start the real session server from the GUI's output directory, else no session
+      # opens. That build has made it, so its files are copied there. It was a build of its own, which compiled its projects twice
+      # (1.6m). Only what is missing is copied: the files both have are the GUI's.
+      - name: Put the session server beside the GUI
+        run: |
+          $from = (Resolve-Path src/BeagleTerm.SessionServer/bin/Debug/net10.0).Path; $to = (Resolve-Path src/BeagleTerm/bin/Debug/net10.0).Path
+          $copied = 0
+          foreach ($f in Get-ChildItem $from -Recurse -File) {
+              $dest = Join-Path $to $f.FullName.Substring($from.Length + 1)
+              if (Test-Path $dest) { continue }
+              New-Item -ItemType Directory -Force (Split-Path $dest) | Out-Null
+              Copy-Item $f.FullName $dest; $copied++
+          }
+          if (-not (Test-Path (Join-Path $to 'BeagleTerm.SessionServer.dll'))) { throw "no BeagleTerm.SessionServer.dll in $to" }
+          "$copied files copied"
 
       # What `test` holds the shards to: the whole suite's tests, listed by this build.
       - name: List the tests
