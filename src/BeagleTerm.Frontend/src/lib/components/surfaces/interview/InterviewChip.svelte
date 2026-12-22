@@ -80,7 +80,7 @@
     background: var(--bg-primary);
     color: var(--fg-primary);
     font: inherit;
-    font-size: 12px;
+    font-size: calc(12 * var(--px));
     cursor: pointer;
     touch-action: manipulation;
   }
@@ -130,7 +130,7 @@
     font-weight: 600;
   }
   .compact {
-    font-size: 11px;
+    font-size: calc(11 * var(--px));
     padding: 1px 6px;
   }
 </style>

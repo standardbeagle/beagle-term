@@ -31,7 +31,9 @@ tier "models" {
     statewalk "check" "tests/Statewalk/models/checked/*.kdl"
     // No --refusals: refusals.feature already tries every forbidden attempt once per reachable world, and probing
     // after every step lets one refusal that disagrees end every scenario that reaches its state.
-    statewalk "run" "tests/Statewalk/models/*.kdl" "{reports}/features/{model}" "--driver" "dotnet tests/Statewalk/Driver/bin/Statewalk/net10.0/BeagleTerm.Statewalk.Driver.dll" "--adapter" "rpc" "--deadline" "60"
+    // --jobs: four drivers share a model's scenarios (each its own process, temp directory and clock); the report and the
+    // coverage are the ones of a single driver. testwalk itself runs the models one after another.
+    statewalk "run" "tests/Statewalk/models/*.kdl" "{reports}/features/{model}" "--driver" "dotnet tests/Statewalk/Driver/bin/Statewalk/net10.0/BeagleTerm.Statewalk.Driver.dll" "--adapter" "rpc" "--deadline" "60" "--jobs" "4"
 }
 
 // TLC in a container (statewalk tlc: --rm, --network none, labelled with the tman run testwalk puts it under).

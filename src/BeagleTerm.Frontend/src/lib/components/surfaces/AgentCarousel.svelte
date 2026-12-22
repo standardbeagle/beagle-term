@@ -334,7 +334,7 @@
     background: transparent;
     color: inherit;
     font: inherit;
-    font-size: 14px;
+    font-size: calc(14 * var(--px));
     line-height: 1;
     cursor: pointer;
   }
