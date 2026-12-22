@@ -2131,7 +2131,7 @@ import type { Execution } from '$lib/types';
    * remount ExecutionBlock gets the recorded id back as `attachSessionId`, so InlinePtyTerminal
    * re-attaches instead of spawning a second process. An unmount never kills. Killing happens
    * where executions are REMOVED (execution-actions.removeExecutions: closing a block, retention —
-   * never a clear, which folds the view and ends nothing),
+   * never a clear, which takes finished output and ends nothing),
    * which is why the registry cannot live here: those paths run in the store and used to wipe
    * blocks this component had no chance to end first.
    */
@@ -2483,9 +2483,8 @@ import type { Execution } from '$lib/types';
     // Not with Alt: Ctrl+Alt+L is the live shelf's jump, which must never clear the history.
     if (event.ctrlKey && !event.altKey && event.key === 'l') {
       event.preventDefault();
-      // clear() folds the view, as a shell's clear does: a running command or a live inline
-      // terminal stays, nothing is ended, and the history is kept (utils/console-clear.ts). The
-      // same path `cls` takes.
+      // clear() removes finished output for good and ends nothing: a running command stays, a live inline terminal
+      // goes to the dock, and the commands stay in the history (utils/console-clear.ts). The same path `cls` takes.
       desktopStore.clear();
     }
 
@@ -2787,17 +2786,6 @@ import type { Execution } from '$lib/types';
       {/if}
     {/snippet}
     {#if !listAtTop}{@render paneNotices()}{/if}
-    {#snippet clearedFold(processId: string | null)}
-      {@const count = processId ? desktopStore.clearedCountOf(processId) : 0}
-      {#if processId && count > 0}
-        <!-- A clear folds the view, never the work (utils/console-clear.ts): what it took away is here. -->
-        <button type="button" class="earlier-fold" data-testid="cleared-fold"
-          title="Cleared from view; nothing was ended or deleted"
-          onclick={() => desktopStore.showCleared(processId)}>
-          ▸ {count} cleared block{count === 1 ? '' : 's'}
-        </button>
-      {/if}
-    {/snippet}
     {#snippet earlierFold(count: number)}
       <button type="button" class="earlier-fold" data-testid="earlier-fold" onclick={() => (earlierOpen = true)}>
         ▸ {count} earlier command{count === 1 ? '' : 's'}
@@ -2957,7 +2945,6 @@ import type { Execution } from '$lib/types';
               {#if isBrowser(processId)}<BrowserHost {processId} {desktopId} />{/if}
               {#if isViewer(processId)}<ViewerHost {processId} />{/if}
               {#if isPanel(processId)}<PanelHost {processId} />{/if}
-              {@render clearedFold(processId)}
               {#each list as execution (execution.id)}{@render execSlot(execution, false, fills, processId)}{/each}
             </div>
             </PaneTabs>
@@ -2984,14 +2971,12 @@ import type { Execution } from '$lib/types';
       {#if viewerInFront}<ViewerHost processId={foregroundId!} />{/if}
       {#if panelInFront}<PanelHost processId={foregroundId!} />{/if}
       {#if cliPlan && cliPlan.earlier.length > 0 && !listAtTop}{@render earlierFold(cliPlan.earlier.length)}{/if}
-      {#if !listAtTop}{@render clearedFold(foregroundId)}{/if}
       <!-- A terminal tile with panels beside it has the pane, as in a split: its tab is not a card in a transcript. -->
       {#each cliRowsShown as { execution, parked, processId } (execution.id)}{@render execSlot(execution, parked,
         !parked && cliRowsShown.length === 1 && !!desktopId && paneTabs.hasTabs(desktopId, processId) && fillsPane(processId, execution), processId)}{/each}
       {#if cliPlan && cliPlan.earlier.length > 0 && listAtTop}{@render earlierFold(cliPlan.earlier.length)}{/if}
-      {#if listAtTop}{@render clearedFold(foregroundId)}{/if}
       {#if listAtTop}{@render paneNotices()}{/if}
-      {#if !agentInFront && !browserInFront && !viewerInFront && !panelInFront && renderedExecutions.length === 0 && !(foregroundId && desktopStore.clearedCountOf(foregroundId) > 0) && assistOn(assistTips)}<EmptyStateTip />{/if}
+      {#if !agentInFront && !browserInFront && !viewerInFront && !panelInFront && renderedExecutions.length === 0 && assistOn(assistTips)}<EmptyStateTip />{/if}
     {/if}
 
 

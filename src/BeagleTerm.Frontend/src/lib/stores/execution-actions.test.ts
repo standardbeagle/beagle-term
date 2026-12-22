@@ -1387,9 +1387,9 @@ describe('removing executions ends the inline PTYs they hold', () => {
     return mockSend.mock.calls.filter(([t]) => t === 'desktop:forgetAttachment').map(([, p]) => p as { id: string });
   }
 
-  /** The blocks still drawn: a clear folds, it never removes (utils/console-clear.ts). */
+  /** The blocks still there: a clear removes finished ones (utils/console-clear.ts). */
   function shown(pid = processId) {
-    return ctx.processStates.get(pid)!.executions.filter((e) => !e.clearedFromView).map((e) => e.id);
+    return ctx.processStates.get(pid)!.executions.map((e) => e.id);
   }
 
   it('clear() (Ctrl+L) leaves a running inline terminal running and on screen — no kill, no forget', () => {
@@ -1407,23 +1407,19 @@ describe('removing executions ends the inline PTYs they hold', () => {
     expect(ctx.liveInlinePtys.get('pty-b')).toBe('process:b');
   });
 
-  it('clear() folds ended blocks away without removing them, and showCleared brings them back', () => {
+  it('clear() removes ended blocks, keeps the running terminal, and keeps the commands for recall', () => {
     wireStaticExecution();
     liveInlinePty('pty-a', 'process:a');
     mockSend.mockClear();
 
     actions.clear();
 
-    const ids = ctx.processStates.get(processId)!.executions.map((e) => e.id);
-    expect(ids).toContain('exec-static');
     expect(shown()).toEqual(['pty-a']);
     expect(killsSent()).toEqual([]);
-
-    actions.showCleared(processId);
-    expect(shown().sort()).toEqual(['exec-static', 'pty-a']);
+    expect(ctx.processStates.get(processId)!.clearedCommands).toHaveLength(1);
   });
 
-  it('terminal:clear (cls / Clear-Host) takes the same path as Ctrl+L, and folds the cls block itself', () => {
+  it('terminal:clear (cls / Clear-Host) takes the same path as Ctrl+L, and takes the cls block itself', () => {
     wireStaticExecution();
     liveInlinePty('pty-a', 'process:a');
     // The `clear` block is still running when the daemon's terminal:clear names it.
@@ -1456,7 +1452,7 @@ describe('removing executions ends the inline PTYs they hold', () => {
     expect(killsSent()).toEqual([]);
   });
 
-  it('a block without a live PTY is folded without any kill', () => {
+  it('a block without a live PTY is removed without any kill', () => {
     wireStaticExecution();
     mockSend.mockClear();
 
@@ -1717,10 +1713,9 @@ describe('explicit execution targets', () => {
 
 /**
  * A clear has to hold across a reload: the daemon's console timeline is what `sm:get-history`
- * refills the transcript from, so the daemon is told where the line is (`sm:mark-cleared`). It
- * deletes nothing — the clear folds the view (utils/console-clear.ts).
+ * refills the transcript from, so the daemon deletes the output there (`sm:clear-output`).
  */
-describe('clearing a transcript marks the daemon history of that process, deleting nothing', () => {
+describe('clearing a transcript deletes the daemon history of that process', () => {
   function proc(id: string, sessionManagerId?: string) {
     return {
       id,
@@ -1764,27 +1759,26 @@ describe('clearing a transcript marks the daemon history of that process, deleti
 
   /** The blocks still drawn. */
   function shown(ctx: ReturnType<typeof setup>['ctx'], pid: string) {
-    return ctx.processStates.get(pid)!.executions.filter((e) => !e.clearedFromView);
+    return ctx.processStates.get(pid)!.executions;
   }
 
   function clearRequests() {
     return mockSend.mock.calls
-      .filter(([t]) => t === 'sm:mark-cleared')
+      .filter(([t]) => t === 'sm:clear-output')
       .map(([, p]) => p as { sessionManagerId: string; correlationId: string });
   }
 
   /** Answer every outstanding request, so none is left holding its silence timer. */
   afterEach(() => {
-    for (const { correlationId } of clearRequests()) emit('sm:mark-cleared:result', { correlationId });
+    for (const { correlationId } of clearRequests()) emit('sm:clear-output:result', { correlationId });
   });
 
-  it('clear() (Ctrl+L) asks the foreground process session manager to mark the line', () => {
+  it('clear() (Ctrl+L) asks the foreground process session manager to delete its finished output', () => {
     const { ctx, actions, unsubs } = setup();
 
     actions.clear();
 
     expect(shown(ctx, 'p-front')).toEqual([]);
-    expect(ctx.processStates.get('p-front')!.executions.length).toBeGreaterThan(0);
     expect(clearRequests()).toHaveLength(1);
     expect(clearRequests()[0].sessionManagerId).toBe('sm-front');
     expect(clearRequests()[0].correlationId).toBeTruthy();
@@ -1798,7 +1792,6 @@ describe('clearing a transcript marks the daemon history of that process, deleti
     emit('terminal:clear', { sessionId: 'sm-back' });
 
     expect(shown(ctx, 'p-back')).toEqual([]);
-    expect(ctx.processStates.get('p-back')!.executions.length).toBeGreaterThan(0);
     expect(ctx.processStates.get('p-front')!.executions).toHaveLength(1);
     expect(clearRequests().map((r) => r.sessionManagerId)).toEqual(['sm-back']);
     unsubs.forEach((u) => u());
@@ -1834,7 +1827,6 @@ describe('clearing a transcript marks the daemon history of that process, deleti
 
     // Every block folds, the cls block included, and the tile is untouched.
     expect(shown(ctx, 'p-front')).toEqual([]);
-    expect(ctx.processStates.get('p-front')!.executions.length).toBeGreaterThan(0);
     expect(ctx.processStates.get('p-tile')!.executions).toHaveLength(1);
     const sent = clearRequests()[0] as unknown as { sessionManagerId: string; ending?: { processId: string } };
     expect(sent.sessionManagerId).toBe('sm-front');
@@ -1849,7 +1841,6 @@ describe('clearing a transcript marks the daemon history of that process, deleti
     emit('terminal:clear', { sessionId: 'sm-front' });
 
     expect(shown(ctx, 'p-front')).toEqual([]);
-    expect(ctx.processStates.get('p-front')!.executions.length).toBeGreaterThan(0);
     expect(ctx.processStates.get('p-tile')!.executions).toHaveLength(1);
     unsubs.forEach((u) => u());
   });
@@ -1866,12 +1857,11 @@ describe('clearing a transcript marks the daemon history of that process, deleti
     emit('terminal:clear', { sessionId: 'sm-back' });
 
     expect(shown(ctx, 'p-back')).toEqual([]);
-    expect(ctx.processStates.get('p-back')!.executions.length).toBeGreaterThan(0);
     expect(ctx.processStates.get('p-tile')!.executions).toHaveLength(1);
     unsubs.forEach((u) => u());
   });
 
-  it('folds recovered and ended blocks too — a clear hides everything that has ended', () => {
+  it('takes recovered and ended blocks too — everything that has ended', () => {
     const { ctx, unsubs } = setup();
     const execs = ctx.processStates.get('p-front')!.executions;
     execs.push({ id: 'exec-recovered', command: 'cd proj', sessionId: 'sess-p-front', startTime: new Date(), endTime: new Date(), outputs: [], recovered: true } as never);
@@ -1881,7 +1871,6 @@ describe('clearing a transcript marks the daemon history of that process, deleti
     emit('terminal:clear', { sessionId: 'sm-front' });
 
     expect(shown(ctx, 'p-front')).toEqual([]);
-    expect(ctx.processStates.get('p-front')!.executions.length).toBeGreaterThan(0);
     unsubs.forEach((u) => u());
   });
 
@@ -1891,8 +1880,7 @@ describe('clearing a transcript marks the daemon history of that process, deleti
     state.executions.push(
       endedExecution({ id: 'two', command: 'ls', sessionId: '', startTime: new Date(), outputs: [] }, { endTime: new Date(), reason: 'complete' }),
       { id: 'running', command: 'sleep 9', sessionId: '', startTime: new Date(), outputs: [] });
-    const marks = () => mockSend.mock.calls.filter(([t]) => t === 'sm:mark-executions-cleared')
-      .map(([, p]) => p as { sessionManagerId: string; correlationId: string; executionIds: string[] });
+    const marks = () => clearRequests() as unknown as { sessionManagerId: string; correlationId: string; executionIds: string[] }[];
 
     expect(actions.clearFinishedOutput('p-front', 'two')).toBe(true);
     expect(shown(ctx, 'p-front').map((e) => e.id)).toEqual(['exec-p-front', 'running']);
@@ -1904,13 +1892,44 @@ describe('clearing a transcript marks the daemon history of that process, deleti
     expect(actions.clearFinishedOutput('p-back', 'two')).toBe(false);
     expect(marks()).toHaveLength(1);
 
-    // All finished output: the running command stays, and no line is drawn under it.
+    // All finished output: the running command stays, and only what went is named.
     expect(actions.clearFinishedOutput('p-front', null)).toBe(true);
     expect(shown(ctx, 'p-front').map((e) => e.id)).toEqual(['running']);
     expect(marks()[1].executionIds).toEqual(['exec-p-front']);
-    expect(clearRequests()).toEqual([]);
+    unsubs.forEach((u) => u());
+  });
 
-    for (const { correlationId } of marks()) emit('sm:mark-executions-cleared:result', { correlationId });
+  it("the console's clear reaches every machine whose rows it shows, each block on the host that ran it", () => {
+    const { ctx, unsubs } = setup();
+    const actions = createExecutionActions(ctx, { machineShells: (id) =>
+      (id === 'p-front' ? [{ processId: 'shell-b', sessionManagerId: 'sm-b', hostKey: 'host-b' }] : []) });
+    const add = () => ctx.processStates.get('p-front')!.executions.push({
+      id: 'on-b', command: 'make', sessionId: '', startTime: new Date(), endTime: new Date(), outputs: [], hostKey: 'host-b' });
+    add();
+
+    actions.clearFinishedOutput('p-front', null);
+    expect(clearRequests().map((r) => [r.sessionManagerId, (r as unknown as { executionIds: string[] }).executionIds]))
+      .toEqual([['sm-front', ['exec-p-front']], ['sm-b', ['on-b']]]);
+    // What was typed there is still recalled (↑ with that machine as the target).
+    expect(ctx.processStates.get('p-front')!.clearedCommands).toContainEqual({ command: 'make', hostKey: 'host-b' });
+
+    add();
+    actions.clear();
+    expect(clearRequests().slice(2).map((r) => r.sessionManagerId)).toEqual(['sm-front', 'sm-b']);
+    unsubs.forEach((u) => u());
+  });
+
+  it("another window's clear takes the same output from here, and nothing running", () => {
+    const { ctx, unsubs } = setup();
+    const execs = ctx.processStates.get('p-front')!.executions;
+    execs.push({ id: 'later', command: 'ls', sessionId: '', startTime: new Date(), endTime: new Date(), outputs: [] });
+    execs.push({ id: 'going', command: 'sleep 9', sessionId: '', startTime: new Date(), outputs: [] });
+
+    emit('sm:output-cleared', { sessionId: 'sm-front', executionIds: ['exec-p-front', 'going'], all: true, running: ['going'] });
+
+    expect(shown(ctx, 'p-front').map((e) => e.id)).toEqual(['later', 'going']);
+    expect(shown(ctx, 'p-back')).toHaveLength(1);
+    expect(clearRequests(), 'hearing of a clear is not one').toEqual([]);
     unsubs.forEach((u) => u());
   });
 
@@ -1931,23 +1950,21 @@ describe('clearing a transcript marks the daemon history of that process, deleti
     actions.clear();
 
     expect(shown(ctx, 'p-front')).toEqual([]);
-    expect(ctx.processStates.get('p-front')!.executions.length).toBeGreaterThan(0);
     expect(clearRequests()).toEqual([]);
     unsubs.forEach((u) => u());
   });
 
-  it('a refused mark-cleared leaves the visible clear in place', async () => {
+  it('a refused clear leaves the page cleared, and says the output may come back', async () => {
     const { ctx, actions, unsubs } = setup();
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
 
     actions.clear();
     const { correlationId } = clearRequests()[0];
-    emit('sm:mark-cleared:error', { correlationId, error: 'Session manager not found' });
+    emit('sm:clear-output:error', { correlationId, error: 'Session manager not found' });
     await Promise.resolve();
     await Promise.resolve();
 
     expect(shown(ctx, 'p-front')).toEqual([]);
-    expect(ctx.processStates.get('p-front')!.executions.length).toBeGreaterThan(0);
     expect(warn).toHaveBeenCalledTimes(1);
     warn.mockRestore();
     unsubs.forEach((u) => u());
@@ -1955,7 +1972,7 @@ describe('clearing a transcript marks the daemon history of that process, deleti
 });
 
 /**
- * A clear folds the view; it never ends or forgets work. A command running or queued when the clear
+ * A clear takes finished output; it never ends or forgets work. A command running or queued when the clear
  * lands stays on screen with its ids intact, so Stop still reaches it and its start and completion
  * still land on its block. It used to remove the blocks and retire their ids, which is how a queued
  * command came back as a blank block and Stop-all cancelled ids the daemon never heard of.
@@ -1984,11 +2001,11 @@ describe('clearing keeps running and queued commands where they are', () => {
 
   afterEach(() => {
     for (const [type, p] of mockSend.mock.calls) {
-      if (type === 'sm:mark-cleared') emit('sm:mark-cleared:result', { correlationId: (p as { correlationId: string }).correlationId });
+      if (type === 'sm:clear-output') emit('sm:clear-output:result', { correlationId: (p as { correlationId: string }).correlationId });
     }
   });
 
-  it('`cls` folds its own block and leaves a queued command queued and on screen', () => {
+  it('`cls` takes its own block and leaves a queued command queued and on screen', () => {
     const { ctx, actions, unsubs, execIds } = setup();
     actions.execute('sleep 5');
     actions.execute('cls');
@@ -1999,7 +2016,7 @@ describe('clearing keeps running and queued commands where they are', () => {
     emit('sm:exec:complete', { sessionId: 'sm-1', executionId: cls, exitCode: 0 });
 
     const state = ctx.processStates.get('p1')!;
-    expect(state.executions.filter((e) => !e.clearedFromView).map((e) => e.id)).toEqual([queued]);
+    expect(state.executions.map((e) => e.id)).toEqual([queued]);
     expect(state.pendingCommandQueue).toContain(queued);
     expect(ctx.executionProcessMap.get(queued)).toBe('p1');
     unsubs.forEach((u) => u());
@@ -2014,7 +2031,7 @@ describe('clearing keeps running and queued commands where they are', () => {
     emit('sm:exec:started', { sessionId: 'sm-1', executionId: 'x-1', clientExecutionId: pending });
 
     const state = ctx.processStates.get('p1')!;
-    expect(state.executions.filter((e) => !e.clearedFromView).map((e) => [e.id, e.command])).toEqual([['x-1', 'Get-Date']]);
+    expect(state.executions.map((e) => [e.id, e.command])).toEqual([['x-1', 'Get-Date']]);
     expect(state.activeExecutionIds).toEqual(['x-1']);
     unsubs.forEach((u) => u());
   });

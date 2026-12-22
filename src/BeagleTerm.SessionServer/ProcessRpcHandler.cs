@@ -539,7 +539,7 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
         var jobControl = request.GetParam("jobControl") is not { ValueKind: JsonValueKind.False };
 
         // Labels for the tag: selector (op start --tag), set before process.started so that event carries them.
-        var (tags, tagsError) = ReadTags(request, "tags");
+        var (tags, tagsError) = ReadTags(request, "tags", daemonSelf: client.IsDaemonSelf);
         if (tags is null)
         {
             await client.ReplyErrorAsync(request, JsonRpcProtocol.InvalidParams, tagsError!, new { reason = "bad-tags" }, cancellationToken);

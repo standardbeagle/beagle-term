@@ -475,6 +475,20 @@ expensive part of a slow test: put only what needs to run alone there (`PsRunspa
 plain collection, serial with itself only; the latency-bound runspace tests live in
 `TimingSensitive`).
 
+**The dev backend needs its per-launch token** (`DevServerToken`). Every WebSocket upgrade and every HTTP route
+but `/` and `/health*` on :5280 must carry `X-Beagle-Dev-Token`, or get 401: the Origin check holds off a browser
+page, but any local process of any user sends no Origin. `scripts/start-backend.*` name the file
+(`BEAGLE_DEV_TOKEN_FILE`, default `<repo>/.beagle-dev/devserver-<port>.token`, directory 0700, file 0600); the
+backend writes a fresh token there **once it has the port**, and removes it before it lets the port go, so a second
+backend that cannot listen never costs the first its clients. A backend run from the source tree without the variable
+uses the same file, so a bare `dotnet run --dev-server` works with `pnpm dev`; one outside a source tree writes it under
+its state directory and logs the path. A folder the variable names that already exists is checked, never changed.
+Vite's proxy adds the header (`src/dev-server/dev-token.ts`) only to the dev page's own requests: loopback Host and
+Origin on the port Vite listens on, and, on Linux, a connection the kernel says is this user's process. A script that
+wants the backend reads the token file and connects to it, as the E2E suite does (`fixtures/dev-token.ts`); it gets
+nothing through :5273. The page and the agnt proxy never see the token. Only `/health*` is reached directly by
+`run-e2e.ps1`, tman and agnt.
+
 **The frontend must bind IPv4.** Bare `pnpm dev` binds `::1`, and `BASE_URL=http://127.0.0.1:5273`
 then cannot reach it — every test fails at `waitForSession` as if the app were dead. The
 `frontend` alias passes `--host 127.0.0.1`.
@@ -549,7 +563,7 @@ its job name in the service's list of jobs a batch must have run.
 (`ready_for_review`), so keep a stack in draft until it is meant to merge. A job a draft skips has an expression for a name: a
 skipped required check counts as passed under a fixed one (`WorkflowDraftInvariantTests`).
 **A pull request that touches only frontend or E2E files no test reads skips the Windows .NET job.**
-`scripts/ci/dotnet-checks-needed.sh` (base commit) matches paths by prefix: under `src/BeagleTerm.Frontend/` or
+`scripts/ci/dotnet-checks-needed.sh` (base branch) matches paths by prefix: under `src/BeagleTerm.Frontend/` or
 `tests/playwright/`, a file is an input of `test` only if `scripts/ci/dotnet-suite-reads.txt` has a `read` line for
 it; otherwise only the tests that scan those trees as text (`scan` lines) run, on Linux, as the job `test-scanners`
 under the name `test`. `DotnetSuiteReadsTests` fails when a test file names either tree and the list does not
@@ -1024,8 +1038,13 @@ exactly as after a restart without one (the sweep used to delete the file ten mi
 agent exited, so a chat that finished while the GUI was away lost its conversation). It goes when the
 user closes it (`acp.close` / `process.transcript {forget}` delete the file; nothing deletes a
 legacy `copilot` file). The
-user's own end of a session is the only other delete: `sm.disconnect` (close process / shut down
-desktop) and `process.kill`. **Nothing deletes a transcript by age or size** — it is core data, and
+user's own end of a session deletes its transcript (`sm.disconnect`: close process / shut down
+desktop; `process.kill`), and **the user's own clear deletes the finished output it covers**
+(`clear`, `cls`, Ctrl+L, one block's Clear → `sm.clearOutput`): from the history, the live transcript
+and its archive, so no reload, reattach, restart or other window (`sm.outputCleared`) brings it back.
+Only output goes: the commands stay for recall, and nothing that runs is touched. A daemon too old to
+delete is asked for its mark instead, and the window leaves out what a mark covers. Those are the only
+deletes. **Nothing deletes a transcript by age or size** — it is core data, and
 limits are for incidental data: there is no retention window (the start-up sweep removes only
 leftover `*.jsonl.tmp` rewrite files), and the abandonment sweep never deletes a transcript.
 

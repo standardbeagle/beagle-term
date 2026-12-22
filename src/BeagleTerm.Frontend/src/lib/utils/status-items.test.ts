@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import {
-  configureItemsFor, itemDisplay, itemsThatFit, newStatusCommandId, parseStatusCommands, parseStatusItem,
+  configureItemsFor, itemDisplay, itemsThatFit, meterFraction, segmentClick, newStatusCommandId, parseStatusCommands, parseStatusItem,
   parseStatusItems, validateStatusCommand, type HostedStatusItem, type StatusCommandSetting
 } from './status-items';
 
@@ -85,5 +85,69 @@ describe('status items: configured commands', () => {
   it('makes a fresh id that is not taken', () => {
     const ids = ['a1', 'a1', 'b2'];
     expect(newStatusCommandId([{ ...ok, id: 'cmd-a1' }], () => ids.shift()!)).toBe('cmd-b2');
+  });
+});
+
+describe('status items: rich parts', () => {
+  const wire = {
+    id: 'p:x:usage', source: 'pushed', text: '✻ 0% ◎ 86%', clickAction: 'focus',
+    icon: '✻', short: '0%', long: 'Claude 0% left · Codex 86% left', meter: { value: 3, max: 4 },
+    segments: [
+      { text: '✻ 0%', tone: 'bad', title: 'alice: out', click: 'ai-usage --open alice', meter: { value: 100, max: 100 } },
+      { text: '◎ 86%', tone: 'purple', icon: '◎' },
+      { tone: 'ok' }
+    ],
+    tooltip: [
+      { heading: '10 accounts on 7 hosts', note: 'click for the full table' },
+      { heading: '✻ Claude · alice', rows: [{ label: 'week', value: '0% left', tone: 'bad', meter: { value: 100, max: 100 } }, { value: 'no label' }] },
+      { rows: [] }
+    ]
+  };
+
+  it('reads every rich part, dropping what is malformed rather than the item', () => {
+    const item = parseStatusItem(wire)!;
+    expect(item.rich).toMatchObject({ icon: '✻', short: '0%', long: 'Claude 0% left · Codex 86% left', meter: { value: 3, max: 4 } });
+    expect(item.rich?.segments).toHaveLength(2);
+    expect(item.rich?.segments[0]).toMatchObject({ text: '✻ 0%', tone: 'bad', title: 'alice: out', click: 'ai-usage --open alice' });
+    expect(item.rich?.segments[1]).toMatchObject({ text: '◎ 86%', tone: null, icon: '◎' });
+    expect(item.rich?.tooltip).toHaveLength(2);
+    expect(item.rich?.tooltip[1].rows).toEqual([{ label: 'week', value: '0% left', tone: 'bad', meter: { value: 100, max: 100 } }]);
+  });
+
+  it('reads a plain item as having no rich parts', () => {
+    expect(parseStatusItem({ id: 'p:x:k', source: 'pushed', text: 't', segments: null, tooltip: null })!.rich).toBeUndefined();
+  });
+
+  it('a meter is a fraction in 0..1, whatever the daemon sent', () => {
+    expect(meterFraction({ value: 3, max: 4 })).toBe(0.75);
+    expect(meterFraction({ value: 9, max: 4 })).toBe(1);
+    expect(meterFraction({ value: -1, max: 4 })).toBe(0);
+    expect(meterFraction({ value: 1, max: 0 })).toBe(0);
+  });
+
+  it('chooses long when there is room, the normal text when that fits, short when tight', () => {
+    const item = hosted({ text: 'Claude 0% · Codex 86%', rich: { short: '0%', long: 'Claude 0% left · Codex 86% left · agy 99% left', segments: [], tooltip: [] } });
+    expect(itemDisplay(item, false, 1000).text).toBe('Claude 0% left · Codex 86% left · agy 99% left');
+    expect(itemDisplay(item, false, 180).text).toBe('Claude 0% · Codex 86%');
+    expect(itemDisplay(item, false, 60).text).toBe('0%');
+    // With no room measured, the normal text: the bar clips, it never guesses.
+    expect(itemDisplay(item, false).text).toBe('Claude 0% · Codex 86%');
+    // A variant the item does not have falls back to the normal text.
+    expect(itemDisplay(hosted({ text: 'only normal' }), false, 10).text).toBe('only normal');
+  });
+
+  it('with a structured tooltip, the native title is not used: the card carries it', () => {
+    const item = hosted({ title: 'plain', rich: { segments: [], tooltip: [{ heading: 'h', rows: [], note: null }] } });
+    const d = itemDisplay(item, false);
+    expect(d.card?.sections[0].heading).toBe('h');
+    expect(d.card?.click).toBe('Click to show the terminal that set it');
+    expect(d.title).toBe('');
+    expect(d.label).toContain('$3.20');
+  });
+
+  it('a segment\'s click runs its own command; without one it does what the item does', () => {
+    const item = hosted({ clickAction: 'focus', rich: { segments: [{ text: 'a', tone: null, title: null, click: 'htop', icon: null, meter: null }, { text: 'b', tone: null, title: null, click: null, icon: null, meter: null }], tooltip: [] } });
+    expect(segmentClick(item, item.rich!.segments[0])).toMatchObject({ clickAction: 'run', click: 'htop' });
+    expect(segmentClick(item, item.rich!.segments[1])).toBe(item);
   });
 });

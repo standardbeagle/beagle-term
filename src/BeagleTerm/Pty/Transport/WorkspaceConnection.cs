@@ -2003,7 +2003,7 @@ public sealed class WorkspaceConnection : RemoteConnectionBase, ITreeUploader, I
                 $"if [ -S \"$SOCK\" ]; then echo {RemoteHostLayout.OrphansMarker}; exit 0; fi; " +
                 // A pid file naming a live process is a daemon that lost its socket (ORPHANED):
                 // replacing that one is the user's call (ServerDeployment), never this sweep's.
-                "_P=$(cat \"${SOCK%.sock}.pid\" 2>/dev/null); " +
+                "_P=" + ReadPidFile + "; " +
                 $"if [ -n \"$_P\" ] && kill -0 \"$_P\" 2>/dev/null; then echo {RemoteHostLayout.OrphansMarker}; exit 0; fi; " +
                 RemoteHostLayout.Current.ReportAndKillOrphanDaemonsScript, ct);
             var stopped = RemoteHostLayout.ReportedOrphans(output);
