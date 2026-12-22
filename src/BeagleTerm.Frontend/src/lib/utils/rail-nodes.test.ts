@@ -174,6 +174,19 @@ describe('buildDesktopNodes', () => {
     expect(nodes[1]).toMatchObject({ kind: 'task', worker: 'live', status: 'working', startedAt: 1 });
   });
 
+  it('a live terminal opens at its own block; a command has none to type into', () => {
+    const { nodes } = buildDesktopNodes(input({
+      structure: structure(proc('sh')),
+      turns: [
+        { workKey: 'pty:w1', executionId: 'x', processId: 'sh', command: 'claude', startedAt: 1, pty: true },
+        { workKey: 'cmd:sh:e1', executionId: 'e1', processId: 'sh', command: 'make', startedAt: 2, pty: false }
+      ]
+    }));
+    const at = (id: string) => nodes.find((n) => n.kind === 'terminal' && n.executionId === id)?.activate;
+    expect(at('x')).toEqual({ to: 'process', desktopId: 'd1', processId: 'sh', executionId: 'x' });
+    expect(at('e1')).not.toHaveProperty('executionId');
+  });
+
   it('tells a task whose worker ended from one whose worker was never seen', () => {
     const { nodes } = buildDesktopNodes(input({
       tasks: { tasks: [task('a', { workerKey: 'pty:gone', workerSeen: true }), task('b', { workerKey: 'pty:x' }), task('c', { changed: 4 })] }

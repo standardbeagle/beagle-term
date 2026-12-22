@@ -289,7 +289,7 @@
     if (!pane) return false;
     desktopStore.setActiveDesktop(pane.desktopId);
     desktopStore.foregroundProcess(pane.desktopId, pane.processId);
-    centerFocus.request(pane.desktopId);
+    centerFocus.request(pane.desktopId, { executionId: pane.executionId });
     fleetPanel.close();
     return true;
   }
@@ -300,7 +300,7 @@
     if (!pane) return false;
     desktopStore.setActiveDesktop(pane.desktopId);
     desktopStore.foregroundProcess(pane.desktopId, pane.processId);
-    centerFocus.request(pane.desktopId);
+    centerFocus.request(pane.desktopId, { executionId: pane.executionId });
     projectPanel.close();
     return true;
   }
@@ -705,12 +705,13 @@
    * next. A desktop with no command input yet (the connection picker) still takes focus OUT of
    * the rail, so the global keys (Ctrl+Up/Down, Ctrl+W) mean what they did before a click.
    */
-  function focusWork(opts: { restore?: boolean } = {}) {
+  function focusWork(opts: { restore?: boolean; executionId?: string } = {}) {
     railStore.rememberReturn(null);
     // The center takes it once the opened desktop's front is mounted (a chat moved into its pane,
     // a docked terminal's block re-attached) — whatever kind of process is in front. A desktop
-    // row (rather than one of its processes) goes back to where focus last was on it.
-    centerFocus.request(desktopStore.activeDesktopId, { restore: opts.restore === true });
+    // row (rather than one of its processes) goes back to where focus last was on it. A terminal
+    // named by its block gets it itself, not the newest one beside it.
+    centerFocus.request(desktopStore.activeDesktopId, { restore: opts.restore === true, executionId: opts.executionId });
     void tick().then(() => {
       if (sidebarRef?.hasRailFocus()) (document.activeElement as HTMLElement | null)?.blur();
     });

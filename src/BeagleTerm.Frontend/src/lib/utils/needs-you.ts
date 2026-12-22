@@ -15,6 +15,14 @@ export function needsYouLine(q: { title: string; asker: string | null; where: st
 /** Where a question's tile is, as the rail opens it; the subset of `ActivateRef` a question can name. */
 export type NeedsYouRef = import('./rail-nodes').ActivateRef;
 
+/** The pane a daemon process shows in, as the rail opens it: its block too, where the pane is a console of several. */
+export function processRef(pane: { desktopId: string; processId: string; executionId?: string }): NeedsYouRef {
+  return {
+    to: 'process', desktopId: pane.desktopId, processId: pane.processId,
+    ...(pane.executionId ? { executionId: pane.executionId } : {})
+  };
+}
+
 /** The question facts {@link needsYouTarget} reads; `QuestionItem` satisfies it. */
 export type NeedsYouItem =
   | { kind: 'post'; key: string; since: number; post: { from: { processId?: string | null } } }
@@ -28,11 +36,11 @@ export type NeedsYouItem =
  */
 export function needsYouTarget(
   q: NeedsYouItem,
-  locate: (daemonProcessId: string) => { desktopId: string; processId: string } | undefined
+  locate: (daemonProcessId: string) => { desktopId: string; processId: string; executionId?: string } | undefined
 ): NeedsYouRef | null {
   const at = (id: string | null | undefined): NeedsYouRef | null => {
     const pane = id ? locate(id) : undefined;
-    return pane ? { to: 'process', desktopId: pane.desktopId, processId: pane.processId } : null;
+    return pane ? processRef(pane) : null;
   };
   if (q.kind === 'post') return at(q.post.from.processId);
   if (q.kind === 'surface') return at(q.surface.ownerProcessId);

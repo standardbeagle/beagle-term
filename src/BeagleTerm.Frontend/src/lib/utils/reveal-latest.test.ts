@@ -124,6 +124,22 @@ describe('revealLatestAfterLayout', () => {
     expect(el.scrollTop).toBe(100);
   });
 
+  it('a named block: its end comes into view, not the end of the console under it', () => {
+    const el = scroller();
+    const block = document.createElement('div');
+    block.setAttribute('data-execution-id', 'asking');
+    const into = vi.fn();
+    block.scrollIntoView = into;
+    el.prepend(block);
+    const { deps, frame } = manualDeps();
+    const followed = vi.fn();
+    revealLatestAfterLayout(() => el, followed, 800, deps, 'asking');
+    frame(); frame();
+    expect(into).toHaveBeenCalledWith({ block: 'end' });
+    expect(el.scrollTop).toBe(0);
+    expect(followed).not.toHaveBeenCalled();
+  });
+
   it('a cancel before layout scrolls nothing', () => {
     const el = scroller();
     const { deps, frame } = manualDeps();

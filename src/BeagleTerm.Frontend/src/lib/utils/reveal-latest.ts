@@ -41,15 +41,33 @@ export function scrollToLatest(scroller: HTMLElement): void {
   }
 }
 
+/**
+ * One block's latest output: its own xterm to the bottom and the block's end into view, so a question asked by a
+ * terminal higher up is on screen, not the end of the console under it. False when the block is not in the scroller.
+ */
+export function scrollToBlock(scroller: HTMLElement, executionId: string): boolean {
+  const block = Array.from(scroller.querySelectorAll<HTMLElement>('[data-execution-id]'))
+    .find((el) => el.getAttribute('data-execution-id') === executionId);
+  if (!block) return false;
+  for (const [el, bottom] of xtermBottoms) {
+    if (block.contains(el)) {
+      try { bottom(); } catch { /* a terminal mid-dispose: nothing to scroll */ }
+    }
+  }
+  block.scrollIntoView({ block: 'end' });
+  return true;
+}
+
 // --- The request -----------------------------------------------------------------------------------
 
-export interface RevealRequest { desktopId: string; processId: string }
+/** `executionId`: the block to show the end of, where the console holds more than one terminal. */
+export interface RevealRequest { desktopId: string; processId: string; executionId?: string }
 
 const listeners = new Set<(r: RevealRequest) => void>();
 
 /** Ask the Terminal showing `processId` on `desktopId` to reveal its latest output. */
-export function requestRevealLatest(desktopId: string, processId: string): void {
-  const r = { desktopId, processId };
+export function requestRevealLatest(desktopId: string, processId: string, executionId?: string): void {
+  const r: RevealRequest = { desktopId, processId, ...(executionId ? { executionId } : {}) };
   for (const fn of listeners) fn(r);
 }
 
@@ -83,13 +101,15 @@ const USER_INTENT = ['wheel', 'pointerdown', 'keydown', 'touchstart'] as const;
  * Scroll the scroller `getScroller` names to its latest output once layout has settled: after the
  * next two frames, and again on each size change of the scroller or its blocks within
  * `settleMs`. Stops early on user intent in the scroller. `onRevealed` is told each scroller it
- * pinned (the caller resumes following there). Returns a cancel.
+ * pinned (the caller resumes following there). With `executionId`, that block's end is brought into
+ * view instead, and `onRevealed` is told only if the block is not there. Returns a cancel.
  */
 export function revealLatestAfterLayout(
   getScroller: () => HTMLElement | null | undefined,
   onRevealed: (scroller: HTMLElement) => void = () => {},
   settleMs = REVEAL_SETTLE_MS,
-  deps: RevealDeps = browserDeps()
+  deps: RevealDeps = browserDeps(),
+  executionId?: string
 ): () => void {
   let done = false;
   let observer: { disconnect(): void } | null = null;
@@ -108,6 +128,7 @@ export function revealLatestAfterLayout(
     if (done) return;
     const scroller = getScroller();
     if (!scroller) return;
+    if (executionId && scrollToBlock(scroller, executionId)) return;
     scrollToLatest(scroller);
     onRevealed(scroller);
   };

@@ -88,6 +88,7 @@
   import { sessionManagerStore } from '$lib/stores/session-manager.svelte';
   import { getOverlayManager } from '$lib/stores/overlay-manager.svelte';
   import { openNode } from '$lib/utils/rail-open';
+  import { workFocusOf } from '$lib/utils/rail-nodes';
   import { hostUriOf } from '$lib/utils/connection-summary';
   import { isEmptyPinned, pinOf, type ProjectPin } from '$lib/utils/rail-projects';
   import { projectRegistry, type RegistryProject } from '$lib/stores/project-registry.svelte';
@@ -106,7 +107,7 @@
   import { actionRoute, actionsWhenAsked } from '$lib/stores/ui-actions-wiring';
 
   interface Props {
-    onFocusWork?: () => void;
+    onFocusWork?: (opts?: { executionId?: string }) => void;
     onLeave?: () => void;
     onMenu?: (x: number, y: number, items: ContextMenuItem[]) => void;
   }
@@ -236,7 +237,7 @@
     }
     if (row.kind === 'leaf') {
       openNode(row.member.node.activate, overlayManager);
-      if (!stay) onFocusWork?.();
+      if (!stay) onFocusWork?.(workFocusOf(row.member.node.activate));
       return;
     }
     if (row.kind === 'project' && isEmptyPinned(row.group)) {

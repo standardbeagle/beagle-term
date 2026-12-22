@@ -17,7 +17,7 @@ vi.mock('svelte', async () => {
 });
 
 import { flushSync } from 'svelte';
-import { createCenterFocus, serveCenterFocus, type CenterFocus } from './center-focus.svelte';
+import { CENTER_FOCUS_WAIT_MS, createCenterFocus, serveCenterFocus, type CenterFocus } from './center-focus.svelte';
 import { focusIsLost, isTypingTarget, type CenterFocusSpec } from '$lib/utils/center-focus';
 import { HANG_MS } from '../../test-setup/test-timeouts';
 
@@ -672,5 +672,93 @@ describe('rule h: what was typed first reaches the program first', () => {
     const b = t.mount();
     b.header.focus();
     expect(t.got).toEqual([]);
+  });
+});
+
+describe('rule i: going to one terminal among several', () => {
+  /** One console with two live terminals: the front's own spec is the newer one. */
+  function twoAgents() {
+    const store = createCenterFocus();
+    install(store);
+    const d = desktop('d1');
+    const typed: Record<string, string> = { asking: '', other: '' };
+    const add = (id: string) => {
+      const b = block(d.out, id);
+      disposers.push(store.registerTypeSink(b.container, (data) => { typed[id] += data; }));
+      b.helper.addEventListener('keydown', (e) => { typed[id] += (e as KeyboardEvent).key; });
+      return b;
+    };
+    serve(store, 'd1', () => ({ kind: 'xterm', executionId: 'other' }), () => true);
+    return { store, d, typed, add };
+  }
+
+  it('the asking terminal takes the keyboard, not the newest one', () => {
+    const { store, typed, add } = twoAgents();
+    const asking = add('asking');
+    const other = add('other');
+    other.helper.focus();
+    store.request('d1', { executionId: 'asking' });
+    expect(document.activeElement).toBe(asking.helper);
+    key('y');
+    expect(typed).toEqual({ asking: 'y', other: '' });
+  });
+
+  it('until it is on screen no terminal is typed into; what was typed is its input', async () => {
+    const { store, typed, add } = twoAgents();
+    const other = add('other');
+    other.helper.focus();
+    store.request('d1', { executionId: 'asking' });
+    key('y');
+    expect(typed.other).toBe('');
+    // Another terminal coming up meanwhile takes focus, not the keys.
+    other.helper.focus();
+    key('e');
+    expect(typed.other).toBe('');
+    const asking = add('asking');
+    await until(() => document.activeElement === asking.helper);
+    expect(typed).toEqual({ asking: 'ye', other: '' });
+  });
+
+  it('if it never comes, what was typed goes nowhere', () => {
+    let now = 1_000;
+    const store = createCenterFocus({ now: () => now, doc: () => document });
+    install(store);
+    const d = desktop('d1');
+    const other = block(d.out, 'other');
+    let typed = '';
+    disposers.push(store.registerTypeSink(other.container, (data) => { typed += data; }));
+    other.helper.focus();
+    const req = store.request('d1', { executionId: 'asking' })!;
+    key('y');
+    now += CENTER_FOCUS_WAIT_MS + 1;
+    expect(store.attempt(req, d.root, { kind: 'xterm', executionId: 'other' })).toBe('dropped');
+    other.helper.focus();
+    expect(typed).toBe('');
+  });
+
+  it('the desktop switch it caused does not take the keyboard back to where it last was there', () => {
+    const { store, d, add } = twoAgents();
+    const other = add('other');
+    other.helper.focus();
+    const from = desktop('d0');
+    store.noteActiveDesktop('d0');
+    from.input.focus();
+    hide(from.content, true);
+    store.request('d1', { executionId: 'asking' });
+    store.noteActiveDesktop('d1');
+    expect(document.activeElement).not.toBe(other.helper);
+    expect(store.current?.spec).toEqual({ kind: 'xterm', executionId: 'asking' });
+    expect(d.root.contains(document.activeElement)).toBe(false);
+  });
+
+  it('a click into another terminal is the user going there instead', () => {
+    const { store, typed, add } = twoAgents();
+    const other = add('other');
+    store.request('d1', { executionId: 'asking' });
+    other.helper.dispatchEvent(new Event('pointerdown', { bubbles: true }));
+    other.helper.focus();
+    expect(store.current).toBeNull();
+    key('l');
+    expect(typed.other).toBe('l');
   });
 });

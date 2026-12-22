@@ -71,7 +71,7 @@
   import { given } from '$lib/stores/given.svelte';
 
   interface Props {
-    onFocusWork?: () => void;
+    onFocusWork?: (opts?: { executionId?: string }) => void;
     onLeave?: () => void;
   }
 
