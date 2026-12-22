@@ -1737,6 +1737,26 @@ silently drops messages (classically `ps.complete`).
 **PowerShell.** `PSHOME` must be set to `AppContext.BaseDirectory` before any SDK call. No
 `PublishSingleFile` (`PSSnapInReader` needs `Assembly.Location`).
 
+**What the hosted SDK writes to syslog has one owner: `PowerShellLogging`** (`BeagleTerm.Core/PowerShell`), applied
+right after PSHOME by every process that hosts PowerShell (GUI, daemon, `--ps-host`). PowerShell reads its logging
+settings only from `powershell.config.json` in the directory System.Management.Automation.dll was loaded from —
+the app directory in a published build, `runtimes/<os>/lib/<tfm>/` in a portable one (dev backend, test host), never
+the machine pwsh's — and on Linux/macOS, with no setting, it logs every script block it judges suspicious (Add-Type,
+Marshal, reflection) to syslog at Warning, the block's text included: the user's commands in the system journal, and
+2.4 GB a day on a CI runner from the test host alone. The rule: **Windows** writes nothing (those settings are Unix-only,
+and Group Policy's ScriptBlockLogging outranks the file anyway, so an admin's policy is honoured as it always was);
+**Linux/macOS** copies `LogLevel` and `PowerShellPolicies.ScriptBlockLogging` from the system `powershell.config.json`
+of an installed pwsh (the one on PATH, then `/opt/microsoft/powershell/*`, `/usr/local/microsoft/powershell/*`) when an
+admin set either, and otherwise writes `LogLevel: Error`. Script-block logging is a security-audit channel: the rule
+replaces PowerShell's default, never a choice someone made, so a file beside the app that sets logging without the
+`BeagleTerm.Logging` marker is left alone. **The quiet file is shipped, not only written:** every package carries it
+beside the SDK (`BeagleTerm.Core/PowerShell/PowerShellLogging.props`, imported by the GUI and the session server, so every
+publish path and both remote payloads have it; `verify-package.ps1` fails one without it), with exactly the text the rule
+decides, so a normal start writes nothing. The startup write is left for a machine whose admin configured logging, never
+inside a signed macOS `.app` bundle (a file written there breaks the seal), and a read-only install keeps the shipped
+file. The test project ships its own `powershell.config.json` (always Error).
+Diagnose with `journalctl -t powershell`, and the `PowerShellLogging` line in the daemon or GUI log.
+
 **A bash-mode command line is transpiled whenever it parses as bash, and the transpiler flattens
 to text in front of anything it does not implement.** `ls /tmp | Select-Object -First 3` came back
 from `BashTranspiler` as `Invoke-BashLs /tmp | ForEach-Object { Get-BashText $_ } | Select-Object

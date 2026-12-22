@@ -315,4 +315,6 @@
     <Touch Files="$(_SSDest)/payload.stamp" AlwaysCreate="true" />
   </Target>
 
+  <Import Project="..\BeagleTerm.Core\PowerShell\PowerShellLogging.props" />
+
 </Project>
