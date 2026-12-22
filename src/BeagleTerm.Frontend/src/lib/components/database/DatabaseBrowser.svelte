@@ -84,7 +84,7 @@
   <header class="db-header">
     <span class="db-title" title={path}>🗄 {path}</span>
     {#if model.connectionId}<span class="db-status" role="status">read-only</span>{/if}
-    <button type="button" class="db-close" onclick={() => onClose?.()} aria-label="Close database browser">✕</button>
+    <button data-panel-close type="button" class="db-close" onclick={() => onClose?.()} aria-label="Close database browser">✕</button>
   </header>
 
   <div class="db-body">

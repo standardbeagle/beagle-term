@@ -220,7 +220,7 @@
               {/if}
             </div>
           {/each}
-          <button type="button" class="close-list" onclick={() => (listOpen = false)}>Close</button>
+          <button data-panel-close type="button" class="close-list" onclick={() => (listOpen = false)}>Close</button>
         </div>
       {/if}
     </div>

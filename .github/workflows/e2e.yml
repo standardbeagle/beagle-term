@@ -41,7 +41,7 @@ jobs:
   # dispatch and a fork's pull request (GitHub-hosted Windows) always run it. Deferred, the leg is
   # left out of the matrix, so `smoke (windows-latest)` is absent, never "skipped" or "success".
   changes:
-    runs-on: ${{ (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository) && 'ubuntu-latest' || fromJSON('["self-hosted", "Linux", "X64"]') }}
+    runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
       contents: read
@@ -150,16 +150,9 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      # The runner service runs as NETWORK SERVICE, whose TEMP (C:\Windows\ServiceProfiles\
-      # NetworkService\AppData\Local\Temp) is too long to hold a Unix socket path (SocketPathBuilder's
-      # 100-byte budget): the daemon cannot bind, 71 gate tests fail and the E2E backend dies at
-      # startup. RUNNER_TEMP (C:\sb-runner\_work\_temp) is short and emptied after every job.
-      - name: Short TEMP for Unix socket paths
-        if: runner.os == 'Windows'
-        shell: pwsh -NoProfile -NonInteractive -Command ". '{0}'"
-        run: |
-          "TEMP=$env:RUNNER_TEMP" >> $env:GITHUB_ENV
-          "TMP=$env:RUNNER_TEMP" >> $env:GITHUB_ENV
+      # The job's own temp directory, emptied by the runner after the job, and on Windows short enough
+      # for a Unix socket path (.github/actions/private-temp).
+      - uses: ./.github/actions/private-temp
 
       # Every app location under this job's RUNNER_TEMP, so each job starts empty and the runner's
       # cleanup removes what it wrote. The defaults are the service account's profile, which
@@ -197,7 +190,11 @@ jobs:
         with:
           dotnet-version: "10.0.x"
 
+      # Not on a self-hosted Windows runner: actions/cache cannot save there (no gzip for its tar), so every
+      # restore missed. Those runners keep NUGET_PACKAGES and the pnpm store in persistent folders instead
+      # (the fleet's runner setup), and the hosted and Linux legs keep this cache.
       - name: Cache NuGet packages
+        if: runner.environment == 'github-hosted' || runner.os != 'Windows'
         uses: actions/cache@v4
         with:
           path: ~/.nuget/packages
@@ -211,26 +208,13 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: "22"
-          cache: pnpm
+          cache: ${{ (runner.environment == 'github-hosted' || runner.os != 'Windows') && 'pnpm' || '' }}
           cache-dependency-path: |
             src/BeagleTerm.Frontend/pnpm-lock.yaml
             tests/playwright/pnpm-lock.yaml
 
       - name: Install frontend dependencies
         run: pnpm --dir src/BeagleTerm.Frontend install --frozen-lockfile
-
-      # The one production frontend build CI runs. Every dotnet step here and in dotnet-tests.yml
-      # passes -p:SkipFrontend=true and the specs run against Vite's dev server, so nothing else
-      # ever ran `vite build` - and only `vite build` runs the bundle checks in vite.config.ts.
-      # A service worker that imported a shared chunk merged green and broke every publish
-      # (`tman push-win`) on main. Here, not only in Fast Checks: this job runs on every pull
-      # request on the runners publishing uses, and the Fast Checks frontend job depends on
-      # buildhost3's runners alone (~35s).
-      - name: Production frontend build
-        env:
-          # Node's default heap on the hosted macOS runner is about 2 GB, and the build sometimes runs out of it.
-          NODE_OPTIONS: --max-old-space-size=4096
-        run: pnpm --dir src/BeagleTerm.Frontend build
 
       - name: Install Playwright dependencies
         run: |
@@ -290,7 +274,7 @@ jobs:
     name: windows-gate (e2e)
     needs: [changes, smoke]
     if: ${{ !cancelled() && github.event_name != 'workflow_dispatch' && !(needs.changes.result == 'success' && needs.changes.outputs.relevant == 'true' && needs.changes.outputs.windows != 'true') }}
-    runs-on: ${{ (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository) && 'ubuntu-latest' || fromJSON('["self-hosted", "Linux", "X64"]') }}
+    runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
       - shell: bash
@@ -319,16 +303,9 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      # The runner service runs as NETWORK SERVICE, whose TEMP (C:\Windows\ServiceProfiles\
-      # NetworkService\AppData\Local\Temp) is too long to hold a Unix socket path (SocketPathBuilder's
-      # 100-byte budget): the daemon cannot bind, 71 gate tests fail and the E2E backend dies at
-      # startup. RUNNER_TEMP (C:\sb-runner\_work\_temp) is short and emptied after every job.
-      - name: Short TEMP for Unix socket paths
-        if: runner.os == 'Windows'
-        shell: pwsh -NoProfile -NonInteractive -Command ". '{0}'"
-        run: |
-          "TEMP=$env:RUNNER_TEMP" >> $env:GITHUB_ENV
-          "TMP=$env:RUNNER_TEMP" >> $env:GITHUB_ENV
+      # The job's own temp directory, emptied by the runner after the job, and on Windows short enough
+      # for a Unix socket path (.github/actions/private-temp).
+      - uses: ./.github/actions/private-temp
 
       - uses: actions/setup-dotnet@v4
         env:
@@ -338,7 +315,11 @@ jobs:
         with:
           dotnet-version: "10.0.x"
 
+      # Not on a self-hosted Windows runner: actions/cache cannot save there (no gzip for its tar), so every
+      # restore missed. Those runners keep NUGET_PACKAGES and the pnpm store in persistent folders instead
+      # (the fleet's runner setup), and the hosted and Linux legs keep this cache.
       - name: Cache NuGet packages
+        if: runner.environment == 'github-hosted' || runner.os != 'Windows'
         uses: actions/cache@v4
         with:
           path: ~/.nuget/packages
@@ -352,7 +333,7 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: "22"
-          cache: pnpm
+          cache: ${{ (runner.environment == 'github-hosted' || runner.os != 'Windows') && 'pnpm' || '' }}
           cache-dependency-path: |
             src/BeagleTerm.Frontend/pnpm-lock.yaml
             tests/playwright/pnpm-lock.yaml

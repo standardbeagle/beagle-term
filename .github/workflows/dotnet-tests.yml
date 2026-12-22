@@ -55,7 +55,7 @@ jobs:
   # loosen it for itself). A push to main, a dispatch and a fork's pull request (GitHub-hosted
   # Windows) always run it. See "CI" in AGENTS.md for the check states this produces.
   changes:
-    runs-on: ${{ (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository) && 'ubuntu-latest' || fromJSON('["self-hosted", "Linux", "X64"]') }}
+    runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
       contents: read
@@ -133,7 +133,7 @@ jobs:
     needs: changes
     name: ${{ needs.changes.outputs.relevant == 'false' && needs.changes.outputs.scan != 'true' && 'test' || 'test (nothing to test)' }}
     if: needs.changes.result == 'success' && needs.changes.outputs.relevant == 'false' && needs.changes.outputs.scan != 'true'
-    runs-on: ${{ (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository) && 'ubuntu-latest' || fromJSON('["self-hosted", "Linux", "X64"]') }}
+    runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
       - shell: bash
@@ -196,16 +196,9 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      # The runner service runs as NETWORK SERVICE, whose TEMP (C:\Windows\ServiceProfiles\
-      # NetworkService\AppData\Local\Temp) is too long to hold a Unix socket path (SocketPathBuilder's
-      # 100-byte budget): the daemon cannot bind, 71 gate tests fail and the E2E backend dies at
-      # startup. RUNNER_TEMP (C:\sb-runner\_work\_temp) is short and emptied after every job.
-      - name: Short TEMP for Unix socket paths
-        if: runner.os == 'Windows'
-        shell: pwsh -NoProfile -NonInteractive -Command ". '{0}'"
-        run: |
-          "TEMP=$env:RUNNER_TEMP" >> $env:GITHUB_ENV
-          "TMP=$env:RUNNER_TEMP" >> $env:GITHUB_ENV
+      # The job's own temp directory, emptied by the runner after the job, and on Windows short enough
+      # for a Unix socket path (.github/actions/private-temp).
+      - uses: ./.github/actions/private-temp
 
       - uses: actions/setup-dotnet@v4
         env:
@@ -215,7 +208,11 @@ jobs:
         with:
           dotnet-version: "10.0.x"
 
+      # Not on a self-hosted Windows runner: actions/cache cannot save there (no gzip for its tar), so every
+      # restore missed. Those runners keep NUGET_PACKAGES and the pnpm store in persistent folders instead
+      # (the fleet's runner setup), and the hosted and Linux legs keep this cache.
       - name: Cache NuGet packages
+        if: runner.environment == 'github-hosted' || runner.os != 'Windows'
         uses: actions/cache@v4
         with:
           path: ~/.nuget/packages
@@ -324,7 +321,11 @@ jobs:
         with:
           dotnet-version: "10.0.x"
 
+      # Not on a self-hosted Windows runner: actions/cache cannot save there (no gzip for its tar), so every
+      # restore missed. Those runners keep NUGET_PACKAGES and the pnpm store in persistent folders instead
+      # (the fleet's runner setup), and the hosted and Linux legs keep this cache.
       - name: Cache NuGet packages
+        if: runner.environment == 'github-hosted' || runner.os != 'Windows'
         uses: actions/cache@v4
         with:
           path: ~/.nuget/packages
@@ -363,7 +364,7 @@ jobs:
     name: windows-gate (dotnet)
     needs: [changes, test, test-scanners]
     if: ${{ !cancelled() && github.event_name != 'workflow_dispatch' && !(needs.changes.result == 'success' && needs.changes.outputs.relevant == 'true' && needs.changes.outputs.windows != 'true') }}
-    runs-on: ${{ (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository) && 'ubuntu-latest' || fromJSON('["self-hosted", "Linux", "X64"]') }}
+    runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
       - shell: bash
@@ -407,7 +408,11 @@ jobs:
         with:
           dotnet-version: "10.0.x"
 
+      # Not on a self-hosted Windows runner: actions/cache cannot save there (no gzip for its tar), so every
+      # restore missed. Those runners keep NUGET_PACKAGES and the pnpm store in persistent folders instead
+      # (the fleet's runner setup), and the hosted and Linux legs keep this cache.
       - name: Cache NuGet packages
+        if: runner.environment == 'github-hosted' || runner.os != 'Windows'
         uses: actions/cache@v4
         with:
           path: ~/.nuget/packages
