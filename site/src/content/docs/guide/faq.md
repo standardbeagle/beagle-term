@@ -8,7 +8,7 @@ head:
     content: BeagleTerm FAQ - platforms, license, agents, privacy
 ---
 
-BeagleTerm is a free, Apache-2.0 beta terminal for Windows 11 and Linux x64 (macOS preview) that keeps local, WSL, and Linux x64 SSH sessions running after you close the window. It brings no AI model of its own and includes no analytics in its own code.
+BeagleTerm is a free, Apache-2.0 beta terminal for Windows 11 and Linux x64 (macOS preview) that keeps local, WSL, and Linux x64 SSH sessions running after you close the window. It brings no AI model of its own and sends no usage statistics unless you allow it.
 
 ## Which platforms does BeagleTerm support?
 
@@ -51,7 +51,9 @@ The Windows installers are not signed with an Authenticode certificate yet, so W
 
 ## Does BeagleTerm send telemetry?
 
-BeagleTerm's own code contains no analytics or telemetry SDK calls. On Windows installs, BeagleTerm checks for updates by listing releases of `github.com/standardbeagle/beagle-term-releases` 45 seconds after launch and then every 6 hours. Disable it with `BEAGLE_UPDATE=off`. Problem reports are saved locally and never uploaded.
+Not unless you allow it, and today not even then. v1.2.0-beta.1 has no usage statistics. Later releases ask once whether they may send a daily summary: which features you used, how long startup and connections took, and which errors occurred, under a random ID. It never includes commands, output, prompts, paths, or names. The service that would receive it is not running yet, so nothing is sent for now. `BEAGLE_TELEMETRY=off` or `DO_NOT_TRACK=1` rules it out completely.
+
+On Windows installs, BeagleTerm checks for updates by listing releases of `github.com/standardbeagle/beagle-term-releases` 45 seconds after launch and then every 6 hours. Disable it with `BEAGLE_UPDATE=off`. Problem reports are saved locally and never uploaded.
 
 Whether the hosted PowerShell SDK sends telemetry has not been verified. BeagleTerm hosts `Microsoft.PowerShell.SDK`, which pulls in `Microsoft.ApplicationInsights` transitively, and BeagleTerm does not set `POWERSHELL_TELEMETRY_OPTOUT`. See [Privacy and telemetry](../../privacy/) for the full breakdown.
 
