@@ -14,6 +14,9 @@
  *   is recognised and skipped — by that id, or, for a write sent without one, by `self` (made
  *   through this backend) with no id at all. A forwarded edit (a CLI's, performed by this backend)
  *   carries an id of its own, so it is applied.
+ * - **Your own edit wins over anything older.** Every change carries full rows, so one made just before this window's
+ *   edit still holds the old value and arrives after it. What this window edited is taken only from newer rows
+ *   (own-edits.ts), by revision.
  * - **A gap means re-list, never guess.** Revisions are per daemon (`daemonInstanceId`) and
  *   consecutive. A skipped revision (a slow window's queue overflowed) or a restarted daemon is
  *   answered by asking that host for its desktops again (`desktop:list`) and reconciling.
@@ -33,6 +36,7 @@ import { flushSync } from 'svelte';
 import { on } from './messages';
 import { tryRequest } from './rpc';
 import { isOwnEdit, ownWrites } from './layout-commands';
+import { ownLayoutEdits, type RowsAt } from './own-edits';
 import { desktopStore } from './desktop.svelte';
 import { paneTabs } from './pane-tabs.svelte';
 import type { PaneTabsState } from './pane-tabs.svelte';
@@ -178,6 +182,11 @@ export function createDesktopSync(deps: DesktopSyncDeps) {
   const listings = new Map<string, Promise<Row[] | null>>();
   /** Listings taken although more was heard since: the host never stopped changing. */
   const outrun = new WeakSet<Row[]>();
+  /** What each listing is at least as new as. */
+  const askedAt = new WeakMap<Row[], RowsAt>();
+  const NEVER: RowsAt = { instance: '', rev: -1 };
+  /** What rows asked for now are at least as new as. */
+  const heardUpTo = (host: string | null): RowsAt => seen.get(hostKey(host)) ?? NEVER;
 
   /**
    * A host's desktops, from after everything heard of it and everything done here so far. Asked again while there is more of either
@@ -194,7 +203,9 @@ export function createDesktopSync(deps: DesktopSyncDeps) {
           const writes = deps.ownWrites?.answered();
           if (writes) await writes;
           const [hearing, writing] = [heard.get(key) ?? 0, deps.ownWrites?.begun()];
+          const at = heardUpTo(host);
           const rows = await deps.list(host);
+          if (rows) askedAt.set(rows, at);
           const older = hearing !== (heard.get(key) ?? 0) || writing !== deps.ownWrites?.begun();
           if (older && ask < MAX_ASKS) continue;
           if (older && rows) outrun.add(rows);
@@ -248,11 +259,13 @@ export function createDesktopSync(deps: DesktopSyncDeps) {
 
   const isTab = (id: string) => deps.desktops().some((d) => d.id === id);
 
-  function applyPlacements(rows: readonly Row[]) {
+
+  function applyPlacements(rows: readonly Row[], at: RowsAt) {
     for (const row of rows) {
       // Columns first: a placement names one of them.
-      deps.applyDockColumns(row.id, row.dockColumns);
+      if (ownLayoutEdits.mayApply(`columns:${row.id}`, at)) deps.applyDockColumns(row.id, row.dockColumns);
       const undocked = (row.processes ?? [])
+        .filter((p) => ownLayoutEdits.mayApply(`process:${p.id}`, at))
         .filter((p) => deps.applyPlacement(row.id, p.id, p.placement?.kind, p.placement?.column ?? null));
       deps.remote.settlePlacements(row.id, undocked.map((p) => p.id));
     }
@@ -264,8 +277,9 @@ export function createDesktopSync(deps: DesktopSyncDeps) {
     // The change carries rows without attachments; the listing is the full record restore needs.
     const rows = await listNow(host);
     if (!rows) return;
+    const at = askedAt.get(rows) ?? NEVER;
     for (const id of ids) {
-      if (isTab(id) || isGone(id)) continue;
+      if (isTab(id) || isGone(id) || !ownLayoutEdits.mayApply(`tab:${id}`, at)) continue;
       const row = rows.find((r) => r.id === id);
       if (!row || row.detachedAt) continue;
       deps.remote.open(id, rows);
@@ -277,11 +291,11 @@ export function createDesktopSync(deps: DesktopSyncDeps) {
    * Each process shown on a tab goes where its host has it. Only a process the listing names on another desktop: one it does not name
    * at all may be this window's own and not written yet.
    */
-  function moveToWhereTheyAre(rows: readonly Row[]) {
+  function moveToWhereTheyAre(rows: readonly Row[], at: RowsAt) {
     for (const row of rows) {
       for (const p of row.processes ?? []) {
         const on = deps.desktops().find((d) => d.processes.some((x) => x.id === p.id));
-        if (!on || on.id === row.id) continue;
+        if (!on || on.id === row.id || !ownLayoutEdits.mayApply(`process:${p.id}`, at)) continue;
         if (isTab(row.id)) deps.remote.relocateProcess(p.id, row.id);
         else deps.remote.leaveProcess(p.id);
       }
@@ -311,21 +325,22 @@ export function createDesktopSync(deps: DesktopSyncDeps) {
       const listed = await listNow(host);
       const rows = listed?.filter((r) => !isGone(r.id));
       if (!listed || !rows) return;
+      const at = askedAt.get(listed) ?? NEVER;
       dropVanished(host, known, rows);
       const open: string[] = [];
       for (const row of rows) {
         if (row.detachedAt) {
           if (isTab(row.id)) deps.remote.dropTab(row.id, detachedEntry(row));
         } else if (isTab(row.id)) {
-          deps.remote.rename(row.id, row.name);
-        } else {
+          if (ownLayoutEdits.mayApply(`name:${row.id}`, at)) deps.remote.rename(row.id, row.name);
+        } else if (ownLayoutEdits.mayApply(`tab:${row.id}`, at)) {
           open.push(row.id);
         }
       }
-      moveToWhereTheyAre(rows);
+      moveToWhereTheyAre(rows, at);
       // A panel heard of since would be taken for one that is gone, or the other way round.
       if (!outrun.has(listed)) matchPanels(rows);
-      applyPlacements(rows);
+      applyPlacements(rows, at);
       for (const row of rows) if (isTab(row.id) && row.attachments) deps.paneTabs?.restore(row.id, row.attachments);
       for (const id of open) {
         if (!isTab(id)) deps.remote.open(id, rows);
@@ -371,6 +386,8 @@ export function createDesktopSync(deps: DesktopSyncDeps) {
 
   async function applyChange(c: DesktopChanged): Promise<void> {
     const host = c.host ?? null;
+    const at: RowsAt = { instance: c.daemonInstanceId ?? '', rev: c.rev ?? -1 };
+    if (c.origin?.requestId) ownLayoutEdits.echoed(c.origin.requestId, at);
     hear(host);
     const asOf = heard.get(hostKey(host));
     deps.listing?.applyChange(c);
@@ -409,7 +426,7 @@ export function createDesktopSync(deps: DesktopSyncDeps) {
         await openNew(host, rows.filter((r) => !r.detachedAt).map((r) => r.id));
         break;
       case 'rename':
-        for (const r of rows) if (isTab(r.id)) deps.remote.rename(r.id, r.name);
+        for (const r of rows) if (isTab(r.id) && ownLayoutEdits.mayApply(`name:${r.id}`, at)) deps.remote.rename(r.id, r.name);
         break;
       case 'detach': {
         const replacements: string[] = [];
@@ -436,13 +453,14 @@ export function createDesktopSync(deps: DesktopSyncDeps) {
       case 'moveProcess':
         // Both desktops are tabs here: the same process, shown on the other tab. Otherwise the
         // tab that lost or gained it is reconciled from its host's listing.
+        if (c.processId && !ownLayoutEdits.mayApply(`process:${c.processId}`, at)) break;
         if (!(c.processId && c.desktopId && deps.remote.relocateProcess(c.processId, c.desktopId))) {
           await relist(host);
         }
         break;
     }
     // Heard since (a listing was waited for): what came later has said where things are.
-    if (heard.get(hostKey(host)) === asOf) applyPlacements(rows);
+    if (heard.get(hostKey(host)) === asOf) applyPlacements(rows, at);
     flushSync();
   }
 
@@ -531,6 +549,14 @@ export function createDesktopSync(deps: DesktopSyncDeps) {
     else void relist(s.host ?? null);
   }
 
+  /** Asks every host heard from again: an edit that rows were held back for never came. */
+  function relistAll(): void {
+    for (const key of [...seen.keys()]) {
+      if (early) early.add(key);
+      else void relist(key || null);
+    }
+  }
+
   // Last: it is called at once when the restore is on screen already.
   const stopRestored = onDesktopsRestored((desktops) => {
     for (const d of desktops) if (!heardOn.has(d.id)) heardOn.set(d.id, hostKey(d.host));
@@ -542,7 +568,7 @@ export function createDesktopSync(deps: DesktopSyncDeps) {
   });
 
   return {
-    onChanged, onFocusRequested, onSplitRequested, onPlaceRequested, onSubscribed, relist,
+    onChanged, onFocusRequested, onSplitRequested, onPlaceRequested, onSubscribed, relist, relistAll,
     stop: stopRestored
   };
 }
@@ -609,6 +635,9 @@ export function startDesktopSync(): () => void {
     locate: (daemonProcessId) => desktopStore.locateDaemonProcessPane(daemonProcessId)
   });
   const unsubs = [
+    ownLayoutEdits.whenHeldBack(() => sync.relistAll()),
+    // Nothing is heard any more, so nothing would ever be confirmed.
+    () => ownLayoutEdits.reset(),
     on<DesktopChanged>('desktop:changed', (c) => void sync.onChanged(c)),
     on<FocusRequested>('desktop:focusRequested', (r) => sync.onFocusRequested(r)),
     on<SplitRequested>('desktop:splitRequested', (r) => sync.onSplitRequested(r)),
