@@ -47,7 +47,7 @@ export default class AgentRefusalsReporter implements Reporter {
     if (result.status === 'passed' || result.status === 'skipped') result.status = 'failed';
   }
 
-  onEnd(): { status?: FullResult['status'] } | undefined {
+  async onEnd(): Promise<{ status?: FullResult['status'] } | undefined> {
     for (const log of this.logs()) {
       for (const { message } of this.unread(log)) {
         this.failed = true;
