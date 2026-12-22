@@ -1,0 +1,224 @@
+<script lang="ts">
+  /**
+   * The leader's menu, which-key style: one level of the command tree, easiest key first
+   * (docs/features/leader-key.md). It takes no focus: the keys are read at the window, and a click
+   * on an entry is the same act as its key.
+   */
+  import { flushSync, onMount } from 'svelte';
+  import { leaderStore } from '$lib/stores/leader.svelte';
+  import type { LeaderOutcome } from '$lib/leader/machine';
+
+  interface Props {
+    /** Runs what a clicked entry chose. */
+    onRun: (id: string) => void;
+  }
+
+  let { onRun }: Props = $props();
+
+  let panel: HTMLElement | undefined = $state();
+
+  const level = $derived(leaderStore.level);
+  const crumbs = $derived(leaderStore.state.path.length > 0 ? [level.label] : []);
+  const arrows = $derived(level.fixed.filter((f) => f.key.startsWith('Arrow')));
+  const digits = $derived(level.fixed.filter((f) => /^[1-9]$/.test(f.key)));
+  const others = $derived(level.fixed.filter((f) => !f.key.startsWith('Arrow') && !/^[1-9]$/.test(f.key)));
+
+  function pick(code: string): void {
+    const outcome: LeaderOutcome = leaderStore.pick(code);
+    flushSync();
+    if (outcome.kind === 'run') onRun(outcome.id);
+  }
+
+  onMount(() => {
+    const outside = (event: PointerEvent) => {
+      if (panel && !panel.contains(event.target as Node)) leaderStore.close();
+    };
+    window.addEventListener('pointerdown', outside, { capture: true });
+    return () => window.removeEventListener('pointerdown', outside, { capture: true });
+  });
+</script>
+
+<!-- A click must not move the keyboard off what the user was typing into. -->
+<!-- svelte-ignore a11y_no_static_element_interactions -->
+<div
+  class="leader-menu"
+  role="dialog"
+  aria-label="Commands"
+  tabindex="-1"
+  data-testid="leader-menu"
+  bind:this={panel}
+  onmousedown={(e) => e.preventDefault()}
+>
+  <header>
+    <span class="crumbs" data-testid="leader-crumbs">
+      <kbd>{leaderStore.label}</kbd>
+      {#each crumbs as crumb (crumb)}<span aria-hidden="true">›</span><span class="crumb">{crumb}</span>{/each}
+    </span>
+    <span class="missed" role="status" data-testid="leader-missed">
+      {#if leaderStore.state.missed}Nothing on {leaderStore.state.missed}{/if}
+    </span>
+    <span class="hints">
+      {#if leaderStore.state.path.length > 0}<kbd>Backspace</kbd> up{/if}
+      <kbd>Esc</kbd> cancel
+    </span>
+    <button type="button" class="close" data-panel-close aria-label="Close the command menu" title="Close (Esc)"
+      onclick={() => leaderStore.close()}>×</button>
+  </header>
+
+  <ul>
+    {#each level.entries as entry (entry.code)}
+      <li>
+        <button type="button" class:group={entry.kind === 'group'}
+          data-testid="leader-entry" data-id={entry.kind === 'group' ? `+${entry.group.id}` : entry.leaf.id}
+          data-key={entry.code}
+          title={entry.kind === 'leaf' ? entry.leaf.detail : `${entry.group.entries.length} commands`}
+          onclick={() => pick(entry.code)}>
+          <kbd>{leaderStore.keyLabel(entry.code)}</kbd>
+          <span class="label">{entry.kind === 'group' ? `+${entry.group.label}` : entry.leaf.label}</span>
+          {#if entry.kind === 'leaf' && entry.leaf.confirm}<span class="asks">asks</span>{/if}
+        </button>
+      </li>
+    {/each}
+  </ul>
+
+  {#if level.fixed.length > 0}
+    <footer>
+      {#if arrows.length}<span><kbd>←↓↑→</kbd> focus a pane</span>{/if}
+      {#if digits.length}<span><kbd>1</kbd>–<kbd>9</kbd> desktop by number</span>{/if}
+      {#each others as fixed (fixed.key)}<span><kbd>{fixed.glyph}</kbd> {fixed.label.toLowerCase()}</span>{/each}
+    </footer>
+  {/if}
+</div>
+
+<style>
+  .leader-menu {
+    position: fixed;
+    left: 50%;
+    bottom: 40px;
+    transform: translateX(-50%);
+    z-index: 1100;
+    width: min(760px, calc(100vw - 24px));
+    max-height: min(60vh, calc(100vh - 60px));
+    overflow-y: auto;
+    box-sizing: border-box;
+    border: 1px solid var(--border-strong);
+    border-radius: 8px;
+    background: var(--surface-overlay);
+    color: var(--text-primary);
+    box-shadow: 0 8px 32px var(--scrim-overlay);
+    font-family: var(--font-ui);
+    font-size: 13px;
+  }
+
+  header {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    padding: 8px 8px 8px 14px;
+    border-bottom: 1px solid var(--border);
+  }
+
+  .crumbs {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+  }
+
+  .crumb {
+    font-weight: 600;
+  }
+
+  .missed {
+    flex: 1;
+    color: var(--intent-warning);
+  }
+
+  .hints {
+    color: var(--text-subtle);
+    font-size: 12px;
+  }
+
+  .close {
+    border: none;
+    background: none;
+    color: var(--text-muted);
+    font-size: 18px;
+    line-height: 1;
+    padding: 2px 8px;
+    cursor: pointer;
+    border-radius: 4px;
+  }
+
+  .close:hover {
+    background: var(--surface-hover);
+    color: var(--text-primary);
+  }
+
+  ul {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(176px, 1fr));
+    gap: 2px 8px;
+    list-style: none;
+    margin: 0;
+    padding: 8px;
+  }
+
+  li button {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    width: 100%;
+    padding: 5px 6px;
+    border: none;
+    border-radius: 4px;
+    background: none;
+    color: inherit;
+    font: inherit;
+    text-align: left;
+    cursor: pointer;
+  }
+
+  li button:hover {
+    background: var(--surface-hover);
+  }
+
+  .label {
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .group .label {
+    font-weight: 600;
+    color: var(--accent);
+  }
+
+  .asks {
+    margin-left: auto;
+    color: var(--text-subtle);
+    font-size: 11px;
+  }
+
+  kbd {
+    display: inline-block;
+    min-width: 20px;
+    box-sizing: border-box;
+    padding: 1px 5px;
+    border: 1px solid var(--border-strong);
+    border-radius: 4px;
+    background: var(--surface-base);
+    font-family: var(--font-mono);
+    font-size: 12px;
+    text-align: center;
+  }
+
+  footer {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 4px 16px;
+    padding: 8px 14px;
+    border-top: 1px solid var(--border);
+    color: var(--text-muted);
+    font-size: 12px;
+  }
+</style>
