@@ -25,6 +25,7 @@ public sealed class MessageRouter : IDisposable, IAsyncDisposable
     private readonly ServiceContainer _services;
     private UpdateHandler? _updateHandler;
     private MotionMessageHandler? _motionHandler;
+    private PortLeases? _portLeases;
     private Telemetry.TelemetryMessageHandler? _telemetryHandler;
     private readonly PtyEventCoordinator _ptyCoordinator;
     private readonly EventBridge _eventBridge;
@@ -560,6 +561,8 @@ public sealed class MessageRouter : IDisposable, IAsyncDisposable
         foreach (var handler in domainHandlers)
             handler?.Register(_dispatcher.RegisterHandler);
         _remoteHosts?.Start();
+        // A remote window (the web host) is never handed a window.call, so it holds no ports for one.
+        if (!_options.RemoteWindow) desktopBackend.Ports = _portLeases = new PortLeases(_portForwardHandler);
 
         _dispatcher.SetFallbackHandler(async (type, payload) =>
         {
@@ -713,6 +716,7 @@ public sealed class MessageRouter : IDisposable, IAsyncDisposable
         _eventBridge?.Dispose();
         _updateHandler?.Dispose();
         _motionHandler?.Dispose();
+        _portLeases?.Dispose();
         _telemetryHandler?.Dispose();
         _dispatcher?.Dispose();
         _ptyCoordinator?.Dispose();

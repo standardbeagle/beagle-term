@@ -13,7 +13,7 @@ namespace BeagleTerm.App.Handlers;
 /// SSH-only by design: WSL already mirrors localhost to Windows, so only
 /// <see cref="WorkspaceTransportConfig"/> connections are wired.
 /// </summary>
-internal sealed class PortForwardMessageHandler : IMessageHandler, IDisposable
+internal sealed class PortForwardMessageHandler : IMessageHandler, IPortForwards, IDisposable
 {
     private readonly MessageSender _sender;
     private readonly SessionTransportRegistry _registry;
@@ -181,7 +181,7 @@ internal sealed class PortForwardMessageHandler : IMessageHandler, IDisposable
         register("forward:stop", p => { HandleStop(p); return Task.CompletedTask; });
         register("forward:list", p => { HandleList(p); return Task.CompletedTask; });
         register("forward:policy:set", p => { HandlePolicySet(p); return Task.CompletedTask; });
-        register("forward:ensure", HandleEnsure);
+        register("forward:ensure", p => { HandleEnsure(p); return Task.CompletedTask; });
     }
 
     /// <summary>
@@ -200,7 +200,7 @@ internal sealed class PortForwardMessageHandler : IMessageHandler, IDisposable
     /// for it, and without the forward the page it opens cannot load.
     /// </para>
     /// </summary>
-    private async Task HandleEnsure(JsonElement p)
+    private void HandleEnsure(JsonElement p)
     {
         var ids = RequestIds.From(p);
         var sessionManagerId = JsonPayload.String(p, "sessionManagerId");
@@ -220,27 +220,39 @@ internal sealed class PortForwardMessageHandler : IMessageHandler, IDisposable
             return;
         }
 
-        if (string.IsNullOrEmpty(sessionManagerId) || !NeedsTunnel(sessionManagerId))
-        {
-            _sender.Reply("forward:ensure", ids, new Dictionary<string, object?>
-            {
-                ["remotePort"] = port.Value, ["localPort"] = port.Value, ["forwarded"] = false,
-            });
-            return;
-        }
-
-        var svc = GetOrCreateService(sessionManagerId);
-        var local = svc is null ? null : await svc.StartForwardAsync(port.Value);
-        if (local is null)
+        if (Reach(sessionManagerId, port.Value) is not { } reached)
         {
             _sender.ReplyError("forward:ensure", ids, $"Could not forward port {port.Value} from the host");
             return;
         }
         _sender.Reply("forward:ensure", ids, new Dictionary<string, object?>
         {
-            ["remotePort"] = port.Value, ["localPort"] = local.Value, ["forwarded"] = true,
+            ["remotePort"] = port.Value, ["localPort"] = reached.LocalPort, ["forwarded"] = reached.Forwarded,
         });
     }
+
+    private ReachedPort? Reach(string? sessionManagerId, int remotePort)
+    {
+        if (string.IsNullOrEmpty(sessionManagerId) || !NeedsTunnel(sessionManagerId)) return new ReachedPort(remotePort, false, null);
+        return GetOrCreateService(sessionManagerId)?.Start(remotePort) is { } f ? new ReachedPort(f.LocalPort, true, f.Own) : null;
+    }
+
+    /// <summary>
+    /// <see cref="IPortForwards"/>: a host by its connection key. Null and <c>local</c> are this computer. A forward belongs to a
+    /// terminal session on the host, so an SSH host this window has none on cannot be reached.
+    /// </summary>
+    ReachedPort? IPortForwards.Ensure(string? host, int remotePort)
+    {
+        if (string.IsNullOrEmpty(host) || host == TransportConfig.LocalConnectionKey) return new ReachedPort(remotePort, false, null);
+        return SessionOn(host) is { } id ? Reach(id, remotePort) : null;
+    }
+
+    void IPortForwards.Stop(string? host, int remotePort, object own)
+    {
+        if (host is not null && SessionOn(host) is { } id && NeedsTunnel(id)) GetOrCreateService(id)?.StopOwn(remotePort, own);
+    }
+
+    private string? SessionOn(string host) => _registry.GetSessionManagerIdsForConnectionKey(host).FirstOrDefault();
 
     /// <summary>
     /// Whether a session manager's host is reached through a tunnel. Only SSH: WSL mirrors

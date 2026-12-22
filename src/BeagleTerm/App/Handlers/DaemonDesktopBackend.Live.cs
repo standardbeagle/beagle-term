@@ -546,6 +546,9 @@ internal sealed partial class DaemonDesktopBackend : IDisposable, IAsyncDisposab
     /// <summary>Browser panel telemetry leases (<c>browser watch</c>); set by the router, null in tests that do not watch.</summary>
     internal Browser.BrowserTelemetryRelay? TelemetryRelay { get; set; }
 
+    /// <summary>Answers <c>window.call window forwardPort|releasePort</c>; set by the router.</summary>
+    internal PortLeases? Ports { get; set; }
+
     /// <summary>
     /// A daemon's <c>window.call</c>: performed in the page (<see cref="WindowHub.CallAsync"/>, which
     /// sends <c>window:call</c> with <c>host</c> = the host whose bridge asked, so a path names a file
@@ -589,6 +592,9 @@ internal sealed partial class DaemonDesktopBackend : IDisposable, IAsyncDisposab
                     answer = cmd == "watch"
                         ? await relay.WatchAsync(from, args, timeout, CancellationToken.None).ConfigureAwait(false)
                         : await relay.UnwatchAsync(from, args, timeout, CancellationToken.None).ConfigureAwait(false);
+                // The host is the one whose daemon asked: a program brings its own host's port here and no other's.
+                else if (domain == "window" && cmd is "forwardPort" or "releasePort" && Ports is { } ports)
+                    answer = ports.Answer(cmd, WindowHostKey(host), args);
                 else
                     answer = await _windows.CallAsync(domain, cmd!, args, Str(p, "callerProcessId"), WindowHostKey(host), timeout, CancellationToken.None)
                         .ConfigureAwait(false);
