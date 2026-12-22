@@ -34,7 +34,7 @@ public sealed class McpStdioClientTests
         {
             _clientWrites = new AnonymousPipeClientStream(PipeDirection.Out, _toServer.ClientSafePipeHandle);
             _clientReads = new AnonymousPipeClientStream(PipeDirection.In, _toClient.ClientSafePipeHandle);
-            _out = new StreamWriter(_toClient, new UTF8Encoding(false)) { AutoFlush = true, NewLine = "\n" };
+            _out = new StreamWriter(new LateCompletion(_toClient), new UTF8Encoding(false)) { AutoFlush = true, NewLine = "\n" };
             _loop = Task.Run(LoopAsync);
         }
 
@@ -73,14 +73,66 @@ public sealed class McpStdioClientTests
             catch (Exception) { /* the test ended the pipes */ }
         }
 
+        /// <summary>
+        /// Ends the loop BEFORE disposing what it writes with. The loop's last answer can still be in flight when the
+        /// test is done with it: the client reads the bytes as soon as they are in the pipe, while the write that put
+        /// them there completes later (on Windows, when the pipe I/O completion is delivered). Disposing the
+        /// <see cref="StreamWriter"/> under that write throws "The stream is currently in use by a previous operation
+        /// on the stream" — which CI saw fail a test whose every assertion had passed. Closing the client's ends
+        /// first gives the loop end of input (and a broken pipe to any write still blocked), and once the loop has
+        /// returned, nothing is writing.
+        /// </summary>
         public async ValueTask DisposeAsync()
         {
-            // A hung-up server's writer has nothing left to flush into.
-            foreach (var d in new IDisposable[] { _out, _toClient, _toServer, _clientWrites, _clientReads })
+            foreach (var d in new IDisposable[] { _clientWrites, _clientReads })
             {
                 try { d.Dispose(); } catch (ObjectDisposedException) { } catch (IOException) { }
             }
             await _loop.WaitAsync(Bound);
+            // A hung-up server's writer has nothing left to flush into.
+            foreach (var d in new IDisposable[] { _out, _toClient, _toServer })
+            {
+                try { d.Dispose(); } catch (ObjectDisposedException) { } catch (IOException) { }
+            }
+        }
+    }
+
+    /// <summary>
+    /// The fake's output pipe, whose writes complete a moment AFTER their bytes are readable — always, rather than
+    /// only when a Windows runner's I/O completion happens to arrive late. It makes "the reply was read" never imply
+    /// "the write that sent it has finished", so a fake that disposes under its own last write fails every run, not
+    /// one in a few hundred.
+    /// </summary>
+    private sealed class LateCompletion(Stream inner) : Stream
+    {
+        private static readonly TimeSpan Lag = TimeSpan.FromMilliseconds(50);
+
+        public override async ValueTask WriteAsync(ReadOnlyMemory<byte> buffer, CancellationToken ct = default)
+        {
+            await inner.WriteAsync(buffer, ct).ConfigureAwait(false);
+            await inner.FlushAsync(ct).ConfigureAwait(false);
+            await Task.Delay(Lag, CancellationToken.None).ConfigureAwait(false);
+        }
+
+        public override Task WriteAsync(byte[] buffer, int offset, int count, CancellationToken ct) =>
+            WriteAsync(buffer.AsMemory(offset, count), ct).AsTask();
+
+        public override void Write(byte[] buffer, int offset, int count) => inner.Write(buffer, offset, count);
+        public override void Flush() => inner.Flush();
+        public override Task FlushAsync(CancellationToken ct) => inner.FlushAsync(ct);
+        public override bool CanRead => false;
+        public override bool CanSeek => false;
+        public override bool CanWrite => inner.CanWrite;
+        public override long Length => throw new NotSupportedException();
+        public override long Position { get => throw new NotSupportedException(); set => throw new NotSupportedException(); }
+        public override int Read(byte[] buffer, int offset, int count) => throw new NotSupportedException();
+        public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
+        public override void SetLength(long value) => throw new NotSupportedException();
+
+        protected override void Dispose(bool disposing)
+        {
+            if (disposing) inner.Dispose();
+            base.Dispose(disposing);
         }
     }
 

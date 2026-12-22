@@ -365,17 +365,22 @@ describe('overlay lifetime across detach and shutdown', () => {
 
   // --- A file opened from the viewer's folder view goes back to the folder ------------------
 
-  it('closing a file opened from the viewer\'s folder view shows the folder again', () => {
+  // panel-close.ts: Close closes the viewer in one press, wherever the file was opened from. Going back to the
+  // folder is its own control (Back), never what Close does.
+  it('Close closes a file opened from the viewer\'s folder view outright; Back shows the folder again', () => {
     const manager = createOverlayManager(() => {});
     const overlay = manager.getOrCreateOverlay('d1');
     manager.openViewer(overlay, '/home/u/docs', { ownerProcessId: 'proc-1' });
     manager.openViewer(overlay, '/home/u/docs/a.md', { ownerProcessId: 'proc-1', fromViewer: true });
     expect(overlay.viewerFilePath).toBe('/home/u/docs/a.md');
+    expect(manager.viewerBackTo(overlay)).toBe('/home/u/docs');
 
-    manager.closeViewer(overlay);
+    manager.closeViewer(overlay, { back: true });
     expect(overlay.viewerFilePath).toBe('/home/u/docs');
     expect(overlay.viewerOwnerProcessId).toBe('proc-1');
+    expect(manager.viewerBackTo(overlay)).toBeNull();
 
+    manager.openViewer(overlay, '/home/u/docs/a.md', { ownerProcessId: 'proc-1', fromViewer: true });
     manager.closeViewer(overlay);
     expect(overlay.viewerFilePath).toBeNull();
   });
@@ -395,7 +400,7 @@ describe('overlay lifetime across detach and shutdown', () => {
     expect(overlay.viewerOwnerProcessId).toBe('agent-term');
     expect(overlay.viewerHost).toEqual(hub);
 
-    manager.closeViewer(overlay);
+    manager.closeViewer(overlay, { back: true });
     expect(overlay.viewerFilePath).toBe('/home/me/mockups');
     expect(overlay.viewerHost).toEqual(hub);
     manager.closeViewer(overlay);
@@ -418,9 +423,9 @@ describe('overlay lifetime across detach and shutdown', () => {
     manager.openViewer(overlay, '/r', { ownerProcessId: 'p' });
     manager.openViewer(overlay, '/r/sub', { ownerProcessId: 'p', fromViewer: true });
     manager.openViewer(overlay, '/r/sub/f.txt', { ownerProcessId: 'p', fromViewer: true });
-    manager.closeViewer(overlay);
+    manager.closeViewer(overlay, { back: true });
     expect(overlay.viewerFilePath).toBe('/r/sub');
-    manager.closeViewer(overlay);
+    manager.closeViewer(overlay, { back: true });
     expect(overlay.viewerFilePath).toBe('/r');
 
     manager.openViewer(overlay, '/r/sub', { ownerProcessId: 'p', fromViewer: true });
@@ -441,30 +446,87 @@ describe('overlay lifetime across detach and shutdown', () => {
     expect(overlay.viewerFilePath).toBeNull();
   });
 
-  it('closing an editor opened from the viewer\'s folder view shows the folder again', () => {
+  it('Close closes an editor opened from the viewer\'s folder view outright; Back shows the folder again', () => {
     const manager = createOverlayManager(() => {});
     const overlay = manager.getOrCreateOverlay('d1');
     manager.openViewer(overlay, '/home/u/docs', { ownerProcessId: 'proc-1' });
     manager.openEditor(overlay, '/home/u/docs/a.md', { ownerProcessId: 'proc-1', fromViewer: true });
     expect(overlay.editingFilePath).toBe('/home/u/docs/a.md');
     expect(overlay.viewerFilePath).toBeNull();
+    expect(manager.editorBackTo(overlay)).toBe('/home/u/docs');
 
     manager.closeEditor(overlay);
     expect(overlay.editingFilePath).toBeNull();
-    expect(overlay.viewerFilePath).toBe('/home/u/docs');
-    manager.closeViewer(overlay);
     expect(overlay.viewerFilePath).toBeNull();
+
+    manager.openViewer(overlay, '/home/u/docs', { ownerProcessId: 'proc-1' });
+    manager.openEditor(overlay, '/home/u/docs/a.md', { ownerProcessId: 'proc-1', fromViewer: true });
+    manager.closeEditor(overlay, { back: true });
+    expect(overlay.editingFilePath).toBeNull();
+    expect(overlay.viewerFilePath).toBe('/home/u/docs');
   });
 
-  it('the viewer\'s Edit on a file opened from a folder returns to the folder when the editor closes', () => {
+  it('the viewer\'s Edit on a file opened from a folder offers Back to the folder; Close closes', () => {
     const manager = createOverlayManager(() => {});
     const overlay = manager.getOrCreateOverlay('d1');
     manager.openViewer(overlay, '/r', { ownerProcessId: 'p' });
     manager.openViewer(overlay, '/r/f.txt', { ownerProcessId: 'p', fromViewer: true });
     manager.switchViewerToEditor(overlay, '/r/f.txt');
     expect(overlay.viewerFilePath).toBeNull();
-    manager.closeEditor(overlay);
+    manager.closeEditor(overlay, { back: true });
     expect(overlay.viewerFilePath).toBe('/r');
+  });
+
+  // --- Closing the editor keeps its unsaved draft for the next open (panel-close.ts) ------------
+
+  it('closing a dirty editor keeps its draft: recorded on the desktop, and handed back when the file is reopened', () => {
+    const manager = createOverlayManager(() => {});
+    const overlay = manager.getOrCreateOverlay('d1');
+    manager.openEditor(overlay, '/notes.md', { ownerProcessId: 'p' });
+    manager.updateEditorBuffer(overlay, 'half-written', true);
+    mockSend.mockClear();
+
+    manager.closeEditor(overlay);
+    expect(overlay.editingFilePath).toBeNull();
+    const kept = mockSend.mock.calls.find(([t, p]) => t === 'desktop:recordAttachment'
+      && (p as { payload: { kept?: boolean } }).payload.kept);
+    expect(kept, 'the draft was dropped on close').toBeDefined();
+    expect((kept![1] as { kind: string; payload: { path: string; draft: string } })).toMatchObject({
+      desktopId: 'd1', kind: 'editor', payload: { path: '/notes.md', draft: 'half-written', kept: true }
+    });
+    const keptId = (kept![1] as { id: string }).id;
+    expect(keptId).not.toBe('editor:d1');
+
+    // Another file opens clean; the kept draft waits for its own.
+    manager.openEditor(overlay, '/other.md', { ownerProcessId: 'p' });
+    expect(overlay.editorDirty).toBe(false);
+    manager.closeEditor(overlay);
+
+    mockSend.mockClear();
+    manager.openEditor(overlay, '/notes.md', { ownerProcessId: 'p' });
+    expect(overlay.editorContent).toBe('half-written');
+    expect(overlay.editorDirty).toBe(true);
+    expect(mockSend).toHaveBeenCalledWith('desktop:forgetAttachment', { id: keptId });
+  });
+
+  it('a clean editor keeps nothing when it closes', () => {
+    const manager = createOverlayManager(() => {});
+    const overlay = manager.getOrCreateOverlay('d1');
+    manager.openEditor(overlay, '/clean.md', { ownerProcessId: 'p' });
+    mockSend.mockClear();
+    manager.closeEditor(overlay);
+    expect(mockSend.mock.calls.some(([t, p]) => t === 'desktop:recordAttachment'
+      && (p as { payload: { kept?: boolean } }).payload.kept)).toBe(false);
+  });
+
+  it('a kept draft restored after a reload is not opened, and comes back when its file is', () => {
+    const manager = createOverlayManager(() => {});
+    const overlay = manager.getOrCreateOverlay('d1');
+    manager.restoreKeptDraft('d1', { kind: 'editor', path: '/notes.md', draft: 'from before the reload', ownerProcessId: 'p', kept: true });
+    expect(overlay.editingFilePath).toBeNull();
+    manager.openEditor(overlay, '/notes.md', { ownerProcessId: 'p' });
+    expect(overlay.editorContent).toBe('from before the reload');
+    expect(overlay.editorDirty).toBe(true);
   });
 
   it('an editor not opened from the viewer closes as before', () => {

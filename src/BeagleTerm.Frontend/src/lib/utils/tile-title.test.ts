@@ -1,7 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import {
   DEFAULT_SHELL_TITLE, DEFAULT_TERMINAL_TITLE, MAX_TILE_TITLE_CHARS, formatTileTitle, normalizeTileTitleTemplate,
-  programOf, tileTitleLabel, tileTitleSegments, type TileTitleFacts
+  programFirst, programOf, tileTitleLabel, tileTitleSegments, type TileTitleFacts
 } from './tile-title';
 import type { PlaceView } from '$lib/stores/process-identity';
 
@@ -211,3 +211,14 @@ describe('tileTitleSegments — what holds its room and what drops first', () =>
     expect([...lead, ...rest].map((s) => s.at)).toEqual(t.pieces.flatMap((p, i) => (p.key === 'literal' ? [] : [i])));
   });
 });
+
+describe('a command beside its panels names its program first', () => {
+  it('leads with the program, then the template, unless the template names it already', () => {
+    expect(programFirst(DEFAULT_TERMINAL_TITLE)).toBe(`{*process} · ${DEFAULT_TERMINAL_TITLE}`);
+    expect(programFirst('{name} {host}')).toBe('{name} {host}');
+    expect(programFirst('{*process} {host}')).toBe('{*process} {host}');
+    const t = formatTileTitle(programFirst(DEFAULT_TERMINAL_TITLE), { process: 'ai-usage', project: 'beagle' } as TileTitleFacts);
+    expect(t.pieces.find((p) => p.primary)?.text).toBe('ai-usage');
+  });
+});
+

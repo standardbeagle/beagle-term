@@ -6,6 +6,7 @@ import (
 	"errors"
 	"strings"
 	"testing"
+	"time"
 )
 
 // msgFake answers msg.* the way MessageRpcHandler does, and hands pane.* / process.* to the tmux
@@ -285,6 +286,35 @@ func TestSendMessageDoesNotRetryWhatIsNotHeld(t *testing.T) {
 	}
 	if _, err := sendMessage(f, map[string]any{"to": "%2", "text": "x"}); err != nil || len(f.sends) != 1 {
 		t.Fatalf("err %v sends %d", err, len(f.sends))
+	}
+}
+
+func TestSendMessageAsksAgainWhileTheDaemonTakesOverItsTerminals(t *testing.T) {
+	wait, every := startingWait, startingEvery
+	defer func() { startingWait, startingEvery = wait, every }()
+	startingEvery = time.Millisecond
+	refusal := func(reason string) error {
+		return &RPCError{Code: -32602, Message: "No", Data: json.RawMessage(`{"reason":"` + reason + `"}`)}
+	}
+	// The last refusal is the answer once the time is over; any other is final at once.
+	for _, c := range []struct {
+		reason   string
+		refusals int
+		wait     time.Duration
+		ok       bool
+		sends    int
+	}{{"starting", 2, time.Minute, true, 3}, {"starting", 1 << 30, 0, false, 1}, {"no-recipient", 1, time.Minute, false, 1}} {
+		startingWait = c.wait
+		f := newMsgFake()
+		f.send = func(n int, _ map[string]any) (any, error) {
+			if n < c.refusals {
+				return nil, refusal(c.reason)
+			}
+			return msgSendReply{MessageID: "m1", Results: []msgDelivery{{Address: "%2", Delivered: true}}}, nil
+		}
+		if _, err := sendMessage(f, map[string]any{"to": "builder", "text": "x"}); (err == nil) != c.ok || len(f.sends) != c.sends {
+			t.Errorf("%+v: err %v after %d sends", c, err, len(f.sends))
+		}
 	}
 }
 

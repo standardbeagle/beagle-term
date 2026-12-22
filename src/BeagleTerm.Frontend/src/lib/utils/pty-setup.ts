@@ -17,6 +17,7 @@ import { settingsStore } from '$lib/stores/settings.svelte';
 import { clipboardPrompt } from '$lib/stores/clipboard-prompt.svelte';
 import { osc133ExitCode, osc133Kind, pickPromptLine } from './shell-marks';
 import { typographyStore } from '$lib/theme/typography.svelte';
+import { isLeaderChord } from '$lib/leader/keys';
 import { isTerminalCopyChord, isTerminalPasteChord, unclaimedTerminalKey } from './terminal-focus';
 import { parseOsc7Cwd, parseOsc9Cwd } from './terminal-context';
 import { addPromptMark } from './prompt-marks';
@@ -368,6 +369,13 @@ export function createPtyInstance(
       return false;
     }
     if (isShiftEnterCompanion(event, mode)) return false;
+    // Ctrl+' only gets here when the app let it through (the leader pressed twice, or another
+    // leader chosen). xterm has no byte for it; a terminal sends the apostrophe.
+    if (event.type === 'keydown' && isLeaderChord(event, "ctrl+'")) {
+      event.preventDefault();
+      terminal.input("'", true);
+      return false;
+    }
     // Prompt jump scrolls the shell's own scrollback. A full-screen program (alternate screen) has
     // none to jump through and may bind the chord itself, so there it is the program's key.
     if (event.type === 'keydown' && event.ctrlKey && event.shiftKey && !event.altKey && !event.metaKey &&

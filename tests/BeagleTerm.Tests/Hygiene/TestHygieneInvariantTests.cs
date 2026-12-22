@@ -516,13 +516,46 @@ public class TestHygieneInvariantTests
         @"\bPath\s*\.\s*(?:Combine|Join)\s*\(\s*TestTemp\s*\.\s*Root\s*,");
     private static readonly Regex PlainLiteral = new(@"^\s*@?""[^""]*""\s*$");
 
+    // The same under the shared temp directory, statement by statement: R9 keys a class, so without this an
+    // allowlisted class could gain a fixed name unseen.
+    // `Path.Combine(Path.GetTempPath(), "name"` with the name a bare literal: the same path in every run.
+    private static readonly Regex FixedTempName = new(
+        @"\bPath\s*\.\s*(?:Combine|Join)\s*\(\s*Path\s*\.\s*GetTempPath\s*\(\s*\)\s*,\s*@?""[^""]*""\s*(?=[,)])");
+
+    // A literal "/tmp/..." with no interpolation hole, written straight to disk or kept in a variable
+    // the test then writes or creates: the same shared path in every run, spelled out instead of
+    // asked for. A "/tmp/..." that is only data (a URI, an expected string) is never written and is not flagged.
+    private const string TmpLiteral = @"\$?@?""/tmp/[^""{]*""";
+    private static readonly Regex WritesFixedTmpLiteral = new(
+        @"\b(?:File\s*\.\s*(?:Write|Append|Create|Copy|Move|Open)\w*|Directory\s*\.\s*CreateDirectory)\s*\(\s*(?:[^,()]+,\s*)?" + TmpLiteral);
+    private static readonly Regex AssignsFixedTmpLiteral = new(
+        @"\b(?<v>[A-Za-z_]\w*)\s*=\s*" + TmpLiteral + @"\s*;");
+
     [Fact]
-    public void R9_FixedNameUnderTheRunRoot()
+    public void R9_FixedNames_UnderTheRunRootOrTheSharedTemp()
     {
         var corpus = Corpus.Instance;
         var violations = new List<Violation>();
         foreach (var file in corpus.Files)
         {
+            var seen = new HashSet<string>(StringComparer.Ordinal);
+            foreach (Match m in FixedTempName.Matches(file.Code))
+            {
+                var st = file.Statements.FirstOrDefault(s => s.Start <= m.Index && m.Index < s.End);
+                var key = st.End > st.Start ? file.KeyText(st) : Collapse(m.Value);
+                AddOnce(seen, violations, "R9-fixed", file, m.Index, key,
+                    "a fixed name under the system temp directory — every run shares it");
+            }
+            foreach (Match m in WritesFixedTmpLiteral.Matches(file.Code))
+                AddFixedTmp(file, seen, violations, m.Index, m.Value);
+            foreach (Match m in AssignsFixedTmpLiteral.Matches(file.Code))
+            {
+                var v = Regex.Escape(m.Groups["v"].Value);
+                var written = new Regex(
+                    $@"\b(?:File\s*\.\s*(?:Write|Append|Create|Copy|Move|Open)\w*|Directory\s*\.\s*CreateDirectory)\s*\(\s*(?:[^,()]+,\s*)?{v}\s*[,)]");
+                if (written.IsMatch(file.Skeleton[(m.Index + m.Length)..]))
+                    AddFixedTmp(file, seen, violations, m.Index, m.Value);
+            }
             foreach (var st in file.Statements)
             {
                 var code = file.Code.Substring(st.Start, st.End - st.Start);
@@ -536,6 +569,14 @@ public class TestHygieneInvariantTests
                     break;
                 }
             }
+        }
+
+        static void AddFixedTmp(SourceFile file, HashSet<string> seen, List<Violation> violations, int index, string text)
+        {
+            var st = file.Statements.FirstOrDefault(s => s.Start <= index && index < s.End);
+            var key = st.End > st.Start ? file.KeyText(st) : Collapse(text);
+            AddOnce(seen, violations, "R9-fixed", file, index, key,
+                "a fixed /tmp path the test writes — every run shares it");
         }
 
         AssertClean("R9-fixed", violations,
@@ -566,6 +607,40 @@ public class TestHygieneInvariantTests
         }
         Assert.True(scanned > 0, $"{rule}: no test files found under {treeRel}; the scan no longer matches the tree");
         AssertClean(rule, violations, R9Remedy);
+    }
+
+    // `x = new SessionServer(...)`, `x = SessionServer.CreateIsolatedForTests()`, `x = IsolatedDaemon.Create()`.
+    private static readonly Regex TestDaemonCreated = new(
+        @"(?<!\busing\s+(?:var\s+)?)\b(?:var\s+)?(?<v>[A-Za-z_]\w*)\s*=\s*(?:new\s+(?:[\w.]+\.)?SessionServer\s*\(" +
+        @"|(?:[\w.]+\.)?SessionServer\s*\.\s*Create(?:IsolatedForTests|SuccessorForTests)\s*\(|IsolatedDaemon\s*\.\s*Create\s*\()");
+
+    // A test daemon's private state root goes only with its DisposeAsync. SessionEnvironmentContractTests
+    // built one per test and its DisposeAsync tore down the client, the managers and its own temp dir —
+    // never the daemon — so every run left twelve roots (~560 KB each) in the temp directory.
+    [Fact]
+    public void R10_TestDaemons_AreDisposed()
+    {
+        var corpus = Corpus.Instance;
+        var violations = new List<Violation>();
+        foreach (var file in corpus.Files)
+        {
+            var sk = file.Skeleton;
+            var seen = new HashSet<string>(StringComparer.Ordinal);
+            foreach (Match m in TestDaemonCreated.Matches(sk))
+            {
+                var v = Regex.Escape(m.Groups["v"].Value);
+                // Disposed here, or handed on (an argument, a return, an assignment) to whatever owns it from then on.
+                if (Regex.IsMatch(sk, $@"\b{v}\s*!?\??\s*\.\s*DisposeAsync\b")) continue;
+                if (Regex.IsMatch(sk[(m.Index + m.Length)..], $@"(?:[(,]\s*{v}\s*[,)]|\breturn\s+{v}\b|=>\s*{v}\b|(?<![=!<>])=\s*{v}\s*[,;}}\r\n])")) continue;
+                var owner = corpus.OwnerOf(file, m.Index);
+                AddOnce(seen, violations, "R10", file, m.Index, $"class {owner?.Name ?? "<top-level>"}::{m.Groups["v"].Value}",
+                    $"a test daemon in `{m.Groups["v"].Value}` is never disposed — its state root stays in the temp directory");
+            }
+        }
+
+        AssertClean("R10", violations,
+            "Dispose every in-process daemon a test makes: `await using var server = ...`, or `await _server.DisposeAsync()` " +
+            "in the class's DisposeAsync. Its state root (desktops.db, transcripts, ...) is removed only there.");
     }
 
     // ------------------------------------------------------------------ reporting

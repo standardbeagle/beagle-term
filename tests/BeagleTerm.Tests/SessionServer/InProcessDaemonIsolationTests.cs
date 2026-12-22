@@ -35,7 +35,7 @@ public class InProcessDaemonIsolationTests
                 Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".config", "beagleterm");
             Assert.False(registry.StartsWith(realConfig, StringComparison.OrdinalIgnoreCase),
                 $"a test daemon saves into the user's real config: {registry}");
-            Assert.StartsWith(Path.GetTempPath(), registry, StringComparison.OrdinalIgnoreCase);
+            Assert.StartsWith(TestTemp.Root, registry, StringComparison.OrdinalIgnoreCase);
 
             server.SaveState();
             Assert.True(File.Exists(registry));
@@ -63,7 +63,7 @@ public class InProcessDaemonIsolationTests
         var stateRoot = Path.GetDirectoryName(registry)!;
         try
         {
-            Assert.StartsWith(Path.GetTempPath(), registry, StringComparison.OrdinalIgnoreCase);
+            Assert.StartsWith(TestTemp.Root, registry, StringComparison.OrdinalIgnoreCase);
             Assert.True(File.Exists(Path.Combine(stateRoot, "desktops.db")),
                 "the test daemon's desktops.db is not in its private state directory");
             Assert.False(string.IsNullOrEmpty(server.AuthKey), "remote mode must still require auth");
@@ -75,6 +75,39 @@ public class InProcessDaemonIsolationTests
         }
 
         Assert.False(Directory.Exists(stateRoot), "the test daemon's state directory outlived it");
+    }
+
+    /// <summary>
+    /// A test daemon's state root is its own randomly named directory directly in the temp root, as
+    /// <c>mktemp -d</c> makes one — never a child of a fixed, shared parent. Every root used to sit
+    /// under <c>$TMPDIR/beagleterm-test-daemon/</c>, one directory shared by every run on the machine,
+    /// so each daemon a test forgot to dispose added ~560 KB there forever: a CI runner's RAM-backed
+    /// <c>/tmp</c> held 2430 of them (1.3 GB) after two days, and no run could tell its own apart.
+    /// </summary>
+    [Fact]
+    public async Task EachTestDaemonsStateRootIsItsOwnDirectoryInTheRunsTempRoot()
+    {
+        var seeded = new BeagleTerm.SessionServer.SessionServer(Seed());
+        var remote = BeagleTerm.SessionServer.SessionServer.CreateIsolatedForTests();
+        var runRoot = Path.GetFullPath(TestTemp.Root).TrimEnd(Path.DirectorySeparatorChar);
+        var roots = new[] { seeded.IsolatedStateRootForTests!, remote.IsolatedStateRootForTests! };
+        try
+        {
+            foreach (var root in roots)
+            {
+                Assert.Equal(runRoot, Path.GetDirectoryName(Path.GetFullPath(root)));
+                Assert.True(Directory.Exists(root), $"the state root is made with the daemon (mktemp -d): {root}");
+            }
+            Assert.NotEqual(roots[0], roots[1]);
+        }
+        finally
+        {
+            await seeded.DisposeAsync();
+            await remote.DisposeAsync();
+        }
+
+        foreach (var root in roots)
+            Assert.False(Directory.Exists(root), $"the test daemon's state root outlived it: {root}");
     }
 
     [Fact]
