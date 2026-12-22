@@ -164,7 +164,7 @@ export interface Bar {
   /** True when the host's capacity is known; else the bar is the sum of what the queues report. */
   capacityKnown: boolean;
   segments: BarSegment[];
-  /** Booked + reserve + unattributed beyond it exceeds the capacity. */
+  /** The bookings and the user reserve exceed the capacity. Load nobody booked is drawn, and makes nothing overbooked. */
   over: boolean;
 }
 
@@ -172,9 +172,13 @@ function sum(values: Array<number | undefined>): number {
   return values.reduce<number>((a, v) => a + (typeof v === 'number' && Number.isFinite(v) ? v : 0), 0);
 }
 
-/** What a surface's queues have booked of one resource. */
+/**
+ * What is booked of one resource for work on this surface: its queues' bookings, less what they hold for work on the machine's
+ * other surface, plus what that one's queues hold for work here (a WSL queue books a Windows CI job).
+ */
 export function surfaceBooked(m: FleetMachine, r: BarResource): number {
-  return sum((m.queues ?? []).map((q) => q.booked?.[r]));
+  const own = sum((m.queues ?? []).map((q) => q.booked?.[r]));
+  return r === 'slots' ? own : own - sum((m.queues ?? []).map((q) => q.forPeer?.[r])) + (m.fromPeer?.[r] ?? 0);
 }
 
 /** The surface's budget of one resource, summed over its queues. */
@@ -241,7 +245,7 @@ export function hostBar(group: HostGroup, r: BarResource): Bar | null {
     resource: r,
     total,
     capacityKnown,
-    over: used > total + 1e-9,
+    over: sum(booked) + reserve > total + 1e-9,
     segments: segments
       .filter((s) => s.value > 0)
       .map((s) => ({ ...s, percent: scale > 0 ? (s.value / scale) * 100 : 0 }))
@@ -259,6 +263,11 @@ const RESOURCE_NAME: Record<BarResource, string> = { cores: 'Cores', memMb: 'Mem
 
 export function amountText(r: BarResource, v: number): string {
   return r === 'memMb' ? memText(v) : coresText(v);
+}
+
+/** What the bar's surfaces have booked, without the reserve and the load beside it. */
+export function barBooked(bar: Bar): number {
+  return sum(bar.segments.filter((s) => s.kind === 'surface').map((s) => s.value));
 }
 
 /** The bar in words, for its accessible name and tooltip. */

@@ -4,10 +4,18 @@ import { svelte } from '@sveltejs/vite-plugin-svelte';
 import { resolve } from 'path';
 import { TEST_TIMEOUT_MS } from './src/test-setup/test-timeouts';
 import { readChangelog } from './src/changelog-build/changelog-gen';
+import { createDevTokenReader, devPagePorts, devPagePortsPlugin, devTokenFile, devTokenProxy, DEV_PAGE_PORT } from './src/dev-server/dev-token';
 
 const backendPort = process.env.BACKEND_PORT ?? '5280';
 const backendHttpTarget = `http://127.0.0.1:${backendPort}`;
 const backendWsTarget = `ws://127.0.0.1:${backendPort}`;
+// The backend's per-launch token, added to what the proxy forwards FROM THE DEV PAGE only (isDevPageRequest in
+// src/dev-server/dev-token.ts): a request with no Origin or a foreign one is forwarded without it. Never logged.
+const pagePorts = devPagePorts(process.env, DEV_PAGE_PORT);
+const forwardWithToken = devTokenProxy(
+  createDevTokenReader(devTokenFile(backendPort, process.env, resolve(__dirname, '../..'))),
+  pagePorts
+);
 
 /**
  * What the production bundle is minified for. The page only ever runs in WebView2 (evergreen
@@ -99,7 +107,7 @@ function mobileRoutePlugin(): Plugin {
 }
 
 export default defineConfig({
-  plugins: [svelte(), mobileRoutePlugin(), serviceWorkerChunkPlugin(), changelogPlugin()],
+  plugins: [svelte(), devPagePortsPlugin(pagePorts), mobileRoutePlugin(), serviceWorkerChunkPlugin(), changelogPlugin()],
   // The commit this bundle was built from: the phone's "What's new" starts from the one it last ran.
   define: { __BEAGLE_COMMIT__: JSON.stringify(changelog.head ?? '') },
   base: './',
@@ -139,22 +147,25 @@ export default defineConfig({
     }
   },
   server: {
-    port: 5273,
+    port: DEV_PAGE_PORT,
     strictPort: true,
     proxy: {
       '/ws': {
         target: backendWsTarget,
         ws: true,
         changeOrigin: true,
-        rewrite: (path) => path.replace(/^\/ws/, '')
+        rewrite: (path) => path.replace(/^\/ws/, ''),
+        configure: forwardWithToken
       },
       '/session-file': {
         target: backendHttpTarget,
-        changeOrigin: true
+        changeOrigin: true,
+        configure: forwardWithToken
       },
       '/plugins': {
         target: backendHttpTarget,
-        changeOrigin: true
+        changeOrigin: true,
+        configure: forwardWithToken
       }
     }
   },

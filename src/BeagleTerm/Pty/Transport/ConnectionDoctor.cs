@@ -81,7 +81,7 @@ internal sealed class ConnectionDoctor
     /// </summary>
     internal static string DaemonStatusScript =>
         RemoteConnectionBase.RemoteSocketPathPrologue + "; " +
-        "_PID=$(cat \"${SOCK%.sock}.pid\" 2>/dev/null); " +
+        "_PID=" + RemoteConnectionBase.ReadPidFile + "; " +
         "if [ ! -S \"$SOCK\" ]; then echo STOPPED; " +
         "elif [ -z \"$_PID\" ]; then echo UNVERIFIED; " +
         "elif kill -0 \"$_PID\" 2>/dev/null; then echo \"RUNNING:$_PID\"; " +
