@@ -53,7 +53,7 @@ test.beforeAll(() => {
 function postLine(token: string, name: string, question: boolean): string {
   const common = ['notice', 'post', '--kind', 'action', '--key', `${token}-${name}`, '--title', `${name} ${token}`, '--summary', `${name} ${token}`];
   const shape = question
-    ? ['--option', 'a=Alpha', '--option', 'b=Bravo', '--recommend', 'b']
+    ? ['--option', 'a=Alpha', '--option', 'b=Bravo', '--recommend', 'b', '--body', 'A paragraph of the reasons behind it. '.repeat(40)]
     : ['--action', 'ok=Okay:event']; // a call to act with a button: a notice, not a question (InboxRule.IsQuestion)
   return `& ${psQuote(bc)} ${[...common, ...shape].map(psQuote).join(' ')} | Out-Null; Start-Sleep -Milliseconds 300`;
 }
@@ -110,6 +110,15 @@ test.describe('question panels: the next one opens, and Skip', () => {
     await page.getByTestId('questions-pill').click();
     await expect(queue(page)).toBeVisible();
     await showQuestion(page, `Q1 ${t}`);
+    // The dialog says the question once, and in a short window its Answer row is whole, above the footer.
+    await expect(queue(page).getByText(`Q1 ${t}`, { exact: true })).toHaveCount(1);
+    const size = page.viewportSize()!;
+    await page.setViewportSize({ width: 1280, height: 420 });
+    const send = (await queue(page).getByTestId('post-send').boundingBox())!;
+    const skip = (await queue(page).getByTestId('question-queue-skip').boundingBox())!;
+    expect(send.y + send.height, 'the Answer row runs under the footer').toBeLessThanOrEqual(skip.y);
+    await expect(queue(page).getByRole('heading', { name: `Q1 ${t}` }), 'the question scrolled away').toBeInViewport();
+    await page.setViewportSize(size);
     const answer = async (label = 'Alpha') => {
       const card = queue(page).locator('[data-testid="post-card"]');
       await card.getByRole('button', { name: new RegExp(label) }).first().click();
