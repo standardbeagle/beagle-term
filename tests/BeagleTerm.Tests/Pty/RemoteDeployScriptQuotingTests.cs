@@ -130,24 +130,23 @@ public class RemoteDeployScriptQuotingTests
         Assert.Contains("then START; else echo 'FAILED: no session server is installed'; fi", script);
     }
 
+    /// <summary>
+    /// The daemon's startup log lives in the instance's own install directory under the user's home. It was
+    /// <c>/tmp/beagle-term-daemon-&lt;uid&gt;-&lt;instance&gt;.log</c>: a predictable name in a directory every user can write,
+    /// so another user could make it first (readable by them, or a link to a file of ours the start then appended to).
+    /// </summary>
     [Fact]
-    public void DaemonLog_IsScopedByUserAndInstance()
+    public void DaemonLog_IsInTheInstancesOwnDirectory_NeverSharedTemp()
     {
-        var dev = WslConnection.DaemonLogPathFor("default");
-        var e2e = WslConnection.DaemonLogPathFor("e2e");
-
-        Assert.NotEqual(dev, e2e);
-        Assert.Contains("$(id -u)", dev);
-        Assert.EndsWith("-e2e.log", e2e);
+        Assert.Equal("$HOME/.beagle-term/daemon-start.log", WslConnection.DaemonLogPathFor("default"));
+        Assert.Equal("$HOME/.beagle-term-e2e/daemon-start.log", WslConnection.DaemonLogPathFor("e2e"));
         // Normalised, so it is safe inside the double quotes every use site wraps it in.
-        // The `$(id -u)` substitution legitimately contains a space; the instance-derived tail
-        // after it must not.
         var hostile = WslConnection.DaemonLogPathFor("a\"b; rm -rf /");
-        var instanceTail = hostile[(hostile.IndexOf("$(id -u)", StringComparison.Ordinal) + "$(id -u)".Length)..];
+        Assert.StartsWith("$HOME/.beagle-term-", hostile);
         Assert.DoesNotContain("\"", hostile);
-        Assert.DoesNotContain(" ", instanceTail);
-        Assert.DoesNotContain(";", instanceTail);
-        Assert.DoesNotContain("/", instanceTail);
+        Assert.DoesNotContain(" ", hostile);
+        Assert.DoesNotContain(";", hostile);
+        Assert.Equal(2, hostile.Count(c => c == '/'));
     }
 
     /// <summary>

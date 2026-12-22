@@ -163,10 +163,25 @@ static void ConfigurePowerShellSdk()
     // the embedded PS assemblies live) before any PS SDK code is loaded.
     Environment.SetEnvironmentVariable("PSHOME", AppContext.BaseDirectory);
 
+    // What the SDK writes to syslog, decided before the SDK reads its config (PowerShellLogging says the rule).
+    ServerLog.Log(BeagleTerm.Core.PowerShell.PowerShellLogging.ApplyForThisProcess(), "PowerShellLogging");
+
     // Route PowerShellHost's construction timings into the daemon log. Session construction is the
     // slowest operation this process performs and almost all of it happens inside that constructor,
     // so the breakdown has to be visible in the log a user can actually send us.
     PowerShellHost.StageLogger = m => ServerLog.Log(m, "PowerShellHost");
+    BeagleTerm.Utilities.PrivateDirectory.Warn = m => ServerLog.Log(m);
+}
+
+/// <summary>
+/// The emulator's notes on sequences it does not handle (<see cref="XTerm.XTermTrace"/>) go to the daemon log when
+/// <c>BEAGLE_XTERM_TRACE=1</c>, and nowhere otherwise. They were <c>Debug.WriteLine</c>, which a Debug build on Unix
+/// sends to syslog.
+/// </summary>
+static void ConfigureEmulatorTrace()
+{
+    if (Environment.GetEnvironmentVariable("BEAGLE_XTERM_TRACE") == "1")
+        XTerm.XTermTrace.Sink = m => ServerLog.Log(m, "XTerm");
 }
 
 /// <summary>
@@ -176,10 +191,13 @@ static void ConfigurePowerShellSdk()
 /// </summary>
 static Task<int> RunPsHostAsync(string[] args)
 {
-    // The daemon gave this its own launch settings back (RunspaceHostLauncher); the session's
-    // commands must not inherit them.
-    DaemonLaunchEnvironment.RemoveFromProcess();
+    // PSHOME first, as in every mode that hosts PowerShell: RuntimeTempAdoption runs the SDK's
+    // pipe-server static constructor (TurnOffPowerShellHostPipe), which loads the SDK.
     ConfigurePowerShellSdk();
+    // The daemon gave this its own launch settings back (RunspaceHostLauncher); the session's
+    // commands must not inherit them. The user's TMPDIR comes back (RuntimeTempAdoption).
+    RuntimeTempAdoption.AtStartup(PathSettings.Current);
+    DaemonLaunchEnvironment.RemoveFromProcess();
     return BeagleTerm.SessionServer.RunspaceHost.RunspaceHostMain.RunAsync(args);
 }
 
@@ -187,6 +205,18 @@ static Task<int> RunPsHostAsync(string[] args)
 // crashed predecessor left there is taken over once this daemon has its socket (SessionServer.RecoverFromCrashAsync).
 static void ConfigurePtyHost() =>
     BeagleTerm.SessionServer.PtyHost.PtyHostRouting.Configure(BeagleTerm.SessionServer.PtyHost.PtyHostRouting.FromEnvironment());
+
+// What stopped a session server from starting: its data folder, its database, its socket path. Said in the log and on
+// stderr, where whoever started it reads why, and as an exit code of its own. Left to the runtime it was an abort (134):
+// a core dump and a crash report for a setting to change, once for every try of a window that keeps trying. A session
+// server that fails once it serves still crashes, with its dump.
+const int StartFailedExitCode = 5;
+static int StartFailed(Exception ex)
+{
+    ServerLog.Log($"daemon start failed: {ex}");
+    Console.Error.WriteLine($"The session server could not start: {ex.GetType().FullName}: {ex.Message}");
+    return StartFailedExitCode;
+}
 
 static async Task<int> RunDaemonAsync(string[] args)
 {
@@ -202,7 +232,12 @@ static async Task<int> RunDaemonAsync(string[] args)
     // First line: forces ServerLog file creation so a crash during StartAsync leaves a
     // breadcrumb instead of LOG_MISSING (the live WSL/workspace failure mode).
     ServerLog.Log($"RunDaemonAsync boot pid={Environment.ProcessId} pshome={AppContext.BaseDirectory}");
+    BeagleTerm.Core.Utilities.CoreLog.Sink = (category, message) => ServerLog.Log(message, category);
     if (ProcessTitle.OomStanding() is { } standing) ServerLog.Log(standing);
+    // Before anything is written to them: a successor's standard streams are its donor's.
+    if (BeagleTerm.SessionServer.LiveUpgrade.LiveUpgradeLaunch.IsAdopting(args))
+        BeagleTerm.SessionServer.LiveUpgrade.InheritedStartupLog.NarrowStandardStreams();
+    ConfigureEmulatorTrace();
     Console.Error.WriteLine($"daemon starting pid={Environment.ProcessId} pshome={AppContext.BaseDirectory}");
     Console.Error.Flush();
 
@@ -217,7 +252,10 @@ static async Task<int> RunDaemonAsync(string[] args)
     // Also before anything can spawn a child: the remote launch turns the managed debugger
     // transport off for THIS process (its clr-debug-pipe FIFOs outlive every kill), and the runtime
     // has read it by now. A child must not inherit it — the user's own `dotnet` programs in a
-    // remote terminal would silently lose their debugger. See DaemonLaunchEnvironment.
+    // remote terminal would silently lose their debugger. See DaemonLaunchEnvironment. Likewise the
+    // launch's private TMPDIR, where the runtime has put this process's endpoints by now: the user's
+    // comes back, and PowerShell's host pipe is kept from the shared temp directory (RuntimeTempAdoption).
+    RuntimeTempAdoption.AtStartup(PathSettings.Current);
     DaemonLaunchEnvironment.RemoveFromProcess();
     if (GlobalizationFallback.IsActive)
         ServerLog.Log("no usable ICU on this host: running without language-specific sorting and formatting (invariant globalization)");
@@ -244,7 +282,14 @@ static async Task<int> RunDaemonAsync(string[] args)
 
     // The real daemon writes the hub step guard's shims; a test daemon never does (HubGuard/HubStepGuard.ShimRoot).
     BeagleTerm.SessionServer.HubGuard.HubStepGuard.ShimRoot = BeagleTermPaths.DataDirectory;
-    var server = new SessionServer { CrashRecovery = true, TakesCrashLeftovers = handover is null, AdoptsFromDonor = handover is not null };
+    SessionServer server;
+    try { server = new SessionServer { CrashRecovery = true, TakesCrashLeftovers = handover is null, AdoptsFromDonor = handover is not null }; }
+    catch (Exception ex)
+    {
+        if (handover is not null) await handover.AbortAsync(ex.GetType().Name); // the donor keeps its terminals now, not when it stops waiting
+        handover?.Dispose();
+        return StartFailed(ex);
+    }
     var runspaceHosts = ConfigureRunspaceHosts();
     if (!runspaceHosts && SpareHostPool.CreateForDaemon() is { } spareHosts) server.EnableSpareHosts(spareHosts);
     server.EnableIdleMemoryTrim();
@@ -273,6 +318,10 @@ static async Task<int> RunDaemonAsync(string[] args)
         Console.Error.WriteLine(ex.Message);
         return 3;
     }
+    catch (Exception ex)
+    {
+        return StartFailed(ex);
+    }
 
     Console.Error.WriteLine(
         $"{SocketPathBuilder.DaemonListeningPrefix}{server.SocketPath} (pid {Environment.ProcessId})");
@@ -293,6 +342,9 @@ static async Task<int> RunDaemonAsync(string[] args)
     // Leftover processes its terminals' agents leave behind (a Monitor's `tail -F` whose agent ended): noticed every
     // minute from the shared process table, the provable ones ended. Linux only. See Leftovers/LeftoverWatch.
     server.StartLeftoverWatch();
+    // The add-ons this host's addons.kdl declares (docs/features/addons.md): after a live upgrade's terminals are taken,
+    // so one still running is taken back rather than started a second time.
+    server.StartAddons();
 
     using var shutdownCts = new CancellationTokenSource();
 
@@ -423,9 +475,14 @@ static async Task DisposeDaemonAsync(BeagleTerm.SessionServer.SessionServer serv
 static async Task<int> RunLocalAsync(string[] args)
 {
     ConfigurePowerShellSdk();
+    // Before anything reads the temp directory or starts a child: the socket directory is named after the user's
+    // TMPDIR where there is no XDG_RUNTIME_DIR, and the terminals inherit it. See RunDaemonAsync.
+    RuntimeTempAdoption.AtStartup(PathSettings.Current);
     LaunchDirectory.EnterDaemonDirectory(); // as RunDaemonAsync
+    BeagleTerm.Core.Utilities.CoreLog.Sink = (category, message) => ServerLog.Log(message, category); // as RunDaemonAsync
     ProcessTitle.Set(ProcessTitle.Daemon); // before the first await, on the main thread: see RunDaemonAsync
     if (ProcessTitle.OomStanding() is { } standing) ServerLog.Log(standing);
+    ConfigureEmulatorTrace();
     SessionServer.LaunchArgs = args;
 
     var port = 0;
@@ -477,10 +534,20 @@ static async Task<int> RunLocalAsync(string[] args)
 
     // The real daemon writes the hub step guard's shims; a test daemon (a nonzero seed) never does.
     if (port == 0) BeagleTerm.SessionServer.HubGuard.HubStepGuard.ShimRoot = BeagleTermPaths.DataDirectory;
-    var server = new SessionServer(port)
+    SessionServer server;
+    try
     {
-        CrashRecovery = port == 0, TakesCrashLeftovers = port == 0 && handover is null, AdoptsFromDonor = handover is not null,
-    };
+        server = new SessionServer(port)
+        {
+            CrashRecovery = port == 0, TakesCrashLeftovers = port == 0 && handover is null, AdoptsFromDonor = handover is not null,
+        };
+    }
+    catch (Exception ex)
+    {
+        if (handover is not null) await handover.AbortAsync(ex.GetType().Name); // as RunDaemonAsync
+        handover?.Dispose();
+        return StartFailed(ex);
+    }
     // Production only: a nonzero seed is an isolated test daemon (see SessionServer(int)), which
     // should not hold a runspace nobody asked for.
     var runspaceHosts = port == 0 && ConfigureRunspaceHosts();
@@ -509,6 +576,10 @@ static async Task<int> RunLocalAsync(string[] args)
         ServerLog.Log($"local daemon start refused: {ex.Message}");
         Console.Error.WriteLine(ex.Message);
         return 3;
+    }
+    catch (Exception ex)
+    {
+        return StartFailed(ex);
     }
 
     // Record socket path+pid to the well-known discovery file so a restarted GUI can RECONNECT to
@@ -555,11 +626,16 @@ static async Task<int> RunLocalAsync(string[] args)
     // probe and the first real session both still work, they are just cold again.
     WarmPowerShellInBackground(runspaceHosts);
 
+    // The endpoints killed processes of this app left in the private runtime temp directory (Linux only).
+    RuntimeTempSweeper.ScheduleAfterStartup();
     // A local daemon on Linux is as good a caretaker of this home's stale named-instance
     // directories as a remote one (Linux only; returns at once elsewhere).
     InstanceDirSweeper.ScheduleAfterStartup();
     // And of the leftover processes its terminals' agents leave (Linux only). See Leftovers/LeftoverWatch.
     server.StartLeftoverWatch();
+    // The add-ons this host's addons.kdl declares (docs/features/addons.md): after a live upgrade's terminals are taken,
+    // so one still running is taken back rather than started a second time.
+    server.StartAddons();
 
     Console.Error.WriteLine(
         $"beagle-session-server (local) listening on {server.LocalSocketPath} (pid {Environment.ProcessId})");

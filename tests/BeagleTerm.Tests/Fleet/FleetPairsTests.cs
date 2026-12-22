@@ -1,4 +1,5 @@
 using BeagleTerm.SessionServer.Fleet;
+using BeagleTerm.Terminal;
 using Xunit;
 
 namespace BeagleTerm.Tests.Fleet;
@@ -224,6 +225,123 @@ public sealed class FleetPairsTests
         var total = Snapshot(s => s.Name is "box" or "box-win" ? down : PollFor(s, FreshWindowsPeer)).Hosts.Single(h => h.Name == "box").Split!.Total!;
         Assert.Equal(("unknown", (double?)null, (long?)null), (total.State, total.Cores, total.MemMb));
         Assert.Equal(["box", "box-win"], total.Missing!);
+    }
+
+    // ---- what tman 0.26+ measures (a WSL runner and the Windows beside it, 2026-12-22) ------------------------------------
+
+    /// <summary>
+    /// A WSL runner whose bookings are far over its use: 12 cores booked — 6 of them for a Windows CI job that runs on the other
+    /// side (<c>on=peer</c>) — while the distro uses 5.87 and the whole machine, by Windows' own counters, 7.92 of 8.
+    /// </summary>
+    private const string BookedOverUse = """
+        {"schema":1,"host":{"cores":6,"memMb":15996,"userReserve":{"cores":2,"memMb":6144},
+          "physical":{"name":"box","cores":8,"memMb":32768,"share":0.5,"measured":{"cores":5.87,"memMb":7451},
+            "peer":{"reachable":true,"booked":{"cores":0,"memMb":0},"vmMemMb":null,"outside":{"cores":0,"memMb":0},"loadAt":"2026-12-05T21:59:20Z","reading":"fresh",
+              "measured":{"os":"windows","hostCores":7.92,"hostMemMb":21968,"bookedCores":0,"bookedMemMb":0,"at":"2026-12-05T21:59:20Z","ageSeconds":20},"error":null}}},
+         "queues":[{"name":"default","budget":{"cores":6,"memMb":14396},"booked":{"cores":12,"memMb":16896},"free":{"cores":-6,"memMb":-2500},
+           "unattributed":{"cores":2.2,"memMb":0},"measured":{"mode":"observe","busyCores":4.87,"reserveCores":1,"inUseMb":3092,"reserveMb":0},
+           "admitted":[
+            {"id":"t1","name":"suite","cores":6,"memMb":3840,"labels":{"kind":"test"}},
+            {"id":"c1","name":"hold","cores":6,"memMb":13056,"hold":true,"labels":{"kind":"ci","on":"peer"}}],"waiting":[]}]}
+        """;
+
+    private const string UnmeasuredWindows = """
+        {"schema":1,"host":{"cores":8,"memMb":32506,"physical":{"name":"box","cores":8,"memMb":32768,"share":0.5,"measured":null,
+            "peer":{"reachable":true,"booked":{"cores":12,"memMb":16896},"vmMemMb":9173,"reading":"fresh"}}},
+         "queues":[{"name":"default","budget":{"cores":0,"memMb":4395},"booked":{"cores":0,"memMb":0},"free":{"cores":0,"memMb":4395},"unattributed":null,
+           "measured":{"mode":"observe","busyCores":0,"reserveCores":0,"inUseMb":0,"reserveMb":0,"closed":"this host's use is not measured here"}}]}
+        """;
+
+    private static FleetHostWire MeasuredBox() =>
+        Snapshot(s => s.Name switch { "box" => Ok(BookedOverUse), "box-win" => Ok(UnmeasuredWindows), _ => PollFor(s, FreshWindowsPeer) }).Hosts.Single(h => h.Name == "box");
+
+    [Fact]
+    public void ASideIsMeasuredByWhatTmanMeasured_NotByItsBookings()
+    {
+        var sides = MeasuredBox().Split!.Sides;
+        var wsl = sides.Single(x => x.Machine == "box").Measured;
+        Assert.Equal(("measured", (double?)5.87, (long?)3092), (wsl.State, wsl.Cores, wsl.MemMb));   // not 12 + 2.2 cores and 16.5 GB
+        var win = sides.Single(x => x.Machine == "box-win").Measured;
+        // Windows' counters hold the VM: 7.92 less the distro's 5.87, and its memory less the VM's 9173 MB. Not 0.
+        Assert.Equal(("measured", 2.05, (long?)12795), (win.State, Math.Round(win.Cores!.Value, 2), win.MemMb));
+    }
+
+    [Fact]
+    public void TheMachinesTotal_IsWindowsOwnCounters_WhenItsSiblingReadThem()
+    {
+        var total = MeasuredBox().Split!.Total!;
+        Assert.Equal(("measured", (double?)7.92, (long?)21968), (total.State, total.Cores, total.MemMb));
+    }
+
+    /// <summary>Windows' counters read an hour ago are an hour old, whatever the poll that carried them says.</summary>
+    [Fact]
+    public void AnOldReadingOfTheWholeMachine_IsStale()
+    {
+        var old = BookedOverUse.Replace("\"loadAt\":\"2026-12-05T21:59:20Z\"", "\"loadAt\":\"2026-12-05T20:58:00Z\"");
+        var split = Snapshot(s => s.Name switch { "box" => Ok(old), "box-win" => Ok(UnmeasuredWindows), _ => PollFor(s, FreshWindowsPeer) }).Hosts.Single(h => h.Name == "box").Split!;
+        Assert.Equal(("stale", "stale"), (split.Total!.State, split.Sides.Single(x => x.Machine == "box-win").Measured.State));
+    }
+
+    [Fact]
+    public void WorkBookedHereThatRunsOnTheOtherSide_IsBookedToTheOtherSide()
+    {
+        var snap = Snapshot(s => s.Name switch { "box" => Ok(BookedOverUse), "box-win" => Ok(UnmeasuredWindows), _ => PollFor(s, FreshWindowsPeer) });
+        var sides = snap.Hosts.Single(h => h.Name == "box").Split!.Sides;
+        Assert.Equal((6, 3840), (sides.Single(x => x.Machine == "box").Booked.Cores, sides.Single(x => x.Machine == "box").Booked.MemMb));
+        Assert.Equal((6, 13056), (sides.Single(x => x.Machine == "box-win").Booked.Cores, sides.Single(x => x.Machine == "box-win").Booked.MemMb));
+        // Said on the wire too, for whoever draws the queue: its 12 booked are 6 here and 6 for the sibling.
+        var wire = System.Text.Json.JsonSerializer.SerializeToElement(snap, JsonRpcProtocol.SerializerOptions).GetProperty("machines").EnumerateArray().ToList();
+        Assert.Equal(6, wire.Single(m => m.GetProperty("name").GetString() == "box").GetProperty("queues")[0].GetProperty("forPeer").GetProperty("cores").GetDouble());
+        Assert.Equal(6, wire.Single(m => m.GetProperty("name").GetString() == "box-win").GetProperty("fromPeer").GetProperty("cores").GetDouble());
+    }
+
+    [Fact]
+    public void TheHostsLine_IsThatMeasureToo()
+    {
+        var machines = Specs().Select(s => (s, s.Name switch { "box" => Ok(BookedOverUse), "box-win" => Ok(UnmeasuredWindows), _ => PollFor(s, FreshWindowsPeer) })).ToList();
+        var usage = new FleetUsageHistory();
+        foreach (var (s, p) in machines) usage.Record(s.Name, p);
+        var snap = FleetAggregator.Build(new FleetFacts("inst", Now, "elsewhere", machines, [], [], [], [], new Dictionary<string, string>(), Usage: usage), 1);
+        var box = snap.Usage!.Hosts.Single(u => u.Name == "box");
+        Assert.Equal((99, 68, null, null), (box.CpuNow, box.MemNow, box.BookedOnly, box.Partial));   // 7.92 of 8 cores, 21968 of 32506 MB: it was 178%
+        Assert.Equal(98, snap.Usage.Machines.Single(u => u.Name == "box").CpuNow);                    // 5.87 of the distro's 6
+    }
+
+    /// <summary>A minute in which only some polls had Windows' reading: its peak is the largest of them all, and "now" is as old as what it says.</summary>
+    [Fact]
+    public void AMinuteWithAndWithoutTheWholeReading_KeepsItsPeak_AndNowIsAsOldAsItsReading()
+    {
+        FleetMachineSpec Spec(string n) => Specs().Single(s => s.Name == n);
+        MachinePoll At(string json, int second) => Ok(json) with { PolledAt = Now.AddSeconds(second - 60) };
+        var usage = new FleetUsageHistory();
+        usage.Record("box", At(BookedOverUse.Replace("\"hostCores\":7.92", "\"hostCores\":2").Replace("\"busyCores\":4.87", "\"busyCores\":0.5"), 1));
+        usage.Record("box", At(BookedOverUse.Replace("\"reading\":\"fresh\"", "\"reading\":\"stale\"").Replace("\"busyCores\":4.87", "\"busyCores\":5"), 10));
+        usage.Record("box", At(BookedOverUse, 20));
+        usage.Record("box-win", At(UnmeasuredWindows, 40));
+        var machines = new[] { (Spec("box"), At(BookedOverUse, 20)), (Spec("box-win"), At(UnmeasuredWindows, 40)) };
+        var box = FleetAggregator.Build(new FleetFacts("inst", Now, "elsewhere", machines, [], [], [], [], new Dictionary<string, string>(), Usage: usage), 1).Usage!.Hosts.Single();
+        Assert.Equal(99, box.Cpu.Max());
+        Assert.Equal((99, Now.AddSeconds(-40).ToUnixTimeMilliseconds()), (box.CpuNow, box.NowAt!.Value));
+
+        var lone = new FleetUsageHistory();
+        lone.Record("box", At(BookedOverUse.Replace("\"hostCores\":7.92", "\"hostCores\":2").Replace("\"busyCores\":4.87", "\"busyCores\":0.5"), 1));
+        lone.Record("box", At(BookedOverUse.Replace("\"reading\":\"fresh\"", "\"reading\":\"stale\"").Replace("\"busyCores\":4.87", "\"busyCores\":5"), 10));
+        Assert.Equal(75, FleetAggregator.Build(new FleetFacts("inst", Now, "elsewhere", machines, [], [], [], [], new Dictionary<string, string>(), Usage: lone), 1).Usage!.Hosts.Single().Cpu.Max());   // 6 of 8, not the 2 the first poll read
+    }
+
+    [Fact]
+    public void AQueueWithNoSiblingInTheInventory_KeepsItsWholeBooking()
+    {
+        var spec = Specs().Single(s => s.Name == "box");
+        var q = FleetAggregator.Build(new FleetFacts("inst", Now, "elsewhere", [(spec, Ok(BookedOverUse))], [], [], [], [], new Dictionary<string, string>()), 1).Machines.Single().Queues.Single();
+        Assert.Equal((12.0, null), (q.Booked.Cores, q.ForPeer));
+    }
+
+    [Fact]
+    public void AnOlderTman_WithoutTheMeasure_IsStillReadByItsBookingsAndTheLoadBesideThem()
+    {
+        var old = TmanJson.ParseQueue(WslQueue(FreshWindowsPeer))!;
+        Assert.Equal((5.0, 12144L), (FleetUsageSample.From(Now, old)!.Value.Cores, FleetUsageSample.From(Now, old)!.Value.MemMb));
     }
 
     [Fact]

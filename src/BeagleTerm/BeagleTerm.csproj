@@ -48,7 +48,7 @@
     <PackageReference Include="Photino.NET" Version="4.*" />
     <PackageReference Include="Velopack" Version="1.2.161" />
     <PackageReference Include="Porta.Pty" Version="2.2.4" />
-    <PackageReference Include="Tmds.Ssh" Version="0.19.*" />
+    <PackageReference Include="Tmds.Ssh" Version="0.90.2" />
     <PackageReference Include="Docker.DotNet" Version="3.*" />
   </ItemGroup>
 
@@ -314,5 +314,7 @@
     <WriteLinesToFile File="$(_SSDest)/linux-x64-fd.hash" Lines="$(_SSHashFd.Trim())" Overwrite="true" />
     <Touch Files="$(_SSDest)/payload.stamp" AlwaysCreate="true" />
   </Target>
+
+  <Import Project="..\BeagleTerm.Core\PowerShell\PowerShellLogging.props" />
 
 </Project>

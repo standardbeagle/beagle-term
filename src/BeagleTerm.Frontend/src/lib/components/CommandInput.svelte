@@ -93,7 +93,8 @@
   const machineGhost = $derived(isCli && oneShotToken.kind === 'pending' ? completeMachine(oneShotToken.partial, cliMachines) : null);
   // ↑/↓ recall the effective target's shell: for another machine, the commands the CLI ran there.
   const targetCommands = $derived(isCli && effectiveMachine && !effectiveMachine.home && cli
-    ? targetHistory(desktopStore.executionsForDesktop(desktopId ?? ''), effectiveMachine.hostKey) : null);
+    ? targetHistory(desktopStore.executionsForDesktop(desktopId ?? ''), effectiveMachine.hostKey,
+      desktopStore.clearedCommandsForDesktop(desktopId ?? '')) : null);
   let targetHistoryIndex = $state(-1);
 
   // Shell-style history keys (command-history-keys.ts): ↑/↓ with text typed, Ctrl+R, Ctrl+C / Esc on a typed line.
@@ -1205,7 +1206,7 @@
     const ahead = typingAhead;
     const front = desktopStore.activeForegroundProcess?.id;
     const verdict = typingAheadVerdict(ahead, {
-      front, frontInput: front ? desktopStore.inputOf(front) : '', desktopId, now: Date.now(), asked: centerFocus.userAskedSeq
+      front, frontType: desktopStore.activeForegroundProcess?.type, frontInput: front ? desktopStore.inputOf(front) : '', desktopId, now: Date.now(), asked: centerFocus.userAskedSeq
     });
     if (verdict === 'spent') typingAhead = null;
     if (verdict !== 'submitter' || !ahead) return false;
@@ -1732,7 +1733,7 @@
     gap: 8px;
     align-items: center;
     padding: 4px 8px;
-    font-size: 12px;
+    font-size: calc(12 * var(--px));
     background: var(--bg-elevated, #202124);
     border: 1px solid var(--border, #3c4043);
     border-radius: 4px;
@@ -1901,7 +1902,7 @@
     border-radius: 6px;
     background: var(--bg-elevated, var(--bg-primary));
     box-shadow: 0 4px 16px rgba(0, 0, 0, 0.35);
-    font-size: 12px;
+    font-size: calc(12 * var(--px));
     white-space: nowrap;
   }
   .shell-card .row { display: flex; gap: 6px; min-width: 0; }
@@ -2275,7 +2276,7 @@
   }
   .param-hints { display: flex; gap: 4px; pointer-events: auto; }
   .param-hint { background: none; border: 1px solid var(--border-color, #444); border-radius: 3px; color: inherit; opacity: 0.75;
-    font-family: var(--font-mono, monospace); font-size: 11px; padding: 0 5px; cursor: pointer; }
+    font-family: var(--font-mono, monospace); font-size: calc(11 * var(--px)); padding: 0 5px; cursor: pointer; }
   .param-hint.needed { border-color: var(--ansi-yellow, #dd8); opacity: 1; }
   .param-type { opacity: 0.55; }
 </style>

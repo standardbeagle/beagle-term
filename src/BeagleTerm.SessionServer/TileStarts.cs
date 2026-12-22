@@ -1,0 +1,365 @@
+using System.Security.Cryptography;
+using System.Text;
+using System.Text.Json;
+using BeagleTerm.Terminal;
+using Microsoft.Data.Sqlite;
+
+namespace BeagleTerm.SessionServer;
+
+/// <summary>
+/// Which process each terminal tile was started as, so that its command runs once however many windows ask for it
+/// (<c>process.spawn {startOf, replaces}</c>; tests/Statewalk/models/tile-start-race.kdl).
+///
+/// <para>
+/// A tile is on its desktop before its command is started, so a window that opens in between finds one that nobody seems to
+/// have started, and asks for it as well. Only the daemon sees both requests. A request names the tile and the process the
+/// tile had when the request was made (none, for a first start; the one that went, for a restart). It starts the command only
+/// while that is still the tile's process. Otherwise another window was first, and the request is given what that one started,
+/// also when it has ended since: a command that took a second must not run again for a window that took two.
+/// </para>
+///
+/// <para>
+/// A restart of a terminal that a stop or replace cut off also counts for the terminal it continues
+/// (<c>continueOf</c>): every open window restarts those by itself, and an inline terminal has no tile to name.
+/// </para>
+///
+/// <para>
+/// A start is on disk before its process exists (the additive table <c>tile_starts</c> in <c>posts.db</c>), under the id the
+/// process will have, and is taken back when nothing could be started. So a daemon that started since answers from it too: the
+/// tile's command ran, or may have, and <see cref="Started.Instance"/> says under which daemon. A start that cannot be
+/// written is refused. A spawn that names no tile (an older window) is recorded by the session it is started in, which a tile has to
+/// itself (<see cref="Unnamed"/>). Both hold when the daemon before this one was a version that kept no such record.
+/// </para>
+/// </summary>
+internal sealed class TileStarts
+{
+    /// <summary>How many tiles are remembered whose process has ended; the oldest go first. One that runs is never forgotten.</summary>
+    internal const int MaxEnded = 2048;
+
+    /// <summary>What a request starts, and the process it takes the place of.</summary>
+    internal sealed record Key(string Name, string? Replaces);
+
+    /// <summary>What a tile was started as. <see cref="Argv"/> is a digest: a command line can hold a secret.</summary>
+    internal sealed record Started(string ProcessId, string Argv, string? Replaced = null, bool Ended = false, int? ExitCode = null,
+        long Seq = 0, string? Instance = null)
+    {
+        /// <summary>In an answer: it is not there, and no daemon saw it end. It went with the one that ran it.</summary>
+        public bool Lost { get; init; }
+    }
+
+    /// <summary>One request's hold on its tiles, from before anything is started until it is known how that went.</summary>
+    internal sealed class Start(TileStarts owner, IReadOnlyList<Key> keys, string argv)
+    {
+        private readonly TaskCompletionSource<Outcome> _done = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        internal IReadOnlyList<Key> Keys => keys;
+        internal string Argv => argv;
+        internal Task<Outcome> Done => _done.Task;
+        internal string? ProcessId { get; private set; }
+
+        /// <summary>What each tile was started as before this, for <see cref="Begin"/> to be taken back.</summary>
+        internal List<(string Name, Started? Before)>? Begun { get; set; }
+
+        /// <summary>Why it was refused, for a request that waited, when there is more to say than that it did not start.</summary>
+        internal (string Reason, string? Why, string Message)? Refusal { get; set; }
+
+        /// <summary>
+        /// The command is about to be started as this process. From here it may have run: a window that goes away no longer
+        /// leaves the tile unstarted for another, and nor does a daemon. False when that could not be written; nothing may be
+        /// started then.
+        /// </summary>
+        internal bool Begin(string processId) => owner.Record(this, processId);
+
+        /// <summary>The process is there.</summary>
+        internal void StartedAs(string processId) => ProcessId = processId;
+
+        /// <summary>It is known how the start went. Requests that waited go on.</summary>
+        internal void Finish(bool abandoned)
+        {
+            var outcome = ProcessId is not null ? Outcome.Started : abandoned && Begun is null ? Outcome.Abandoned : Outcome.Failed;
+            if (ProcessId is null) owner.TakeBack(this);
+            owner.Release(this);
+            _done.TrySetResult(outcome);
+        }
+    }
+
+    internal enum Outcome
+    {
+        Started,
+        /// <summary>It did not start. Who waited is told: trying again is the user's decision, who may have cancelled it.</summary>
+        Failed,
+        /// <summary>Whoever asked went away before anything ran: who waited starts it.</summary>
+        Abandoned,
+    }
+
+    /// <summary>What a request may do: start (<see cref="Mine"/>), wait for another (<see cref="Other"/>), or take what there is (<see cref="Current"/>).</summary>
+    internal readonly record struct Claim(Start? Mine, Start? Other, Started? Current);
+
+    private readonly object _gate = new();
+    private readonly object _file = new(); // taken before _gate, never under it
+    private readonly HashSet<string> _owed = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, Start> _underWay = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, Started> _started = new(StringComparer.Ordinal);
+    private long _seq;
+    private int _waiting;
+
+    /// <summary>
+    /// The process a tile's desktop row names, for a tile this daemon has no start on record for: an older window names no
+    /// tile when it starts one, and a restarted daemon has forgotten. Null when the desktop is kept elsewhere.
+    /// </summary>
+    internal Func<string, (string ProcessId, string? Instance)?>? RowProcess { get; set; }
+
+    /// <summary>This daemon, on what it starts.</summary>
+    internal string Instance { get; set; } = SessionServer.InstanceId;
+
+    /// <summary>Opens the file the record is kept in; null keeps it in memory.</summary>
+    internal Func<SqliteConnection>? OpenFile { get; set; }
+
+    /// <summary>Whether a process is there.</summary>
+    internal Func<string, bool> IsLive { get; set; } = _ => false;
+
+    /// <summary>Requests waiting for another's start (tests).</summary>
+    internal int Waiting => Volatile.Read(ref _waiting);
+
+    private const string TilePrefix = "tile:";
+    private const string ContinuePrefix = "continues:";
+
+    /// <summary>What a request starts; empty for one that says neither, which always starts.</summary>
+    internal static IReadOnlyList<Key> KeysOf(JsonRpcRequest request, string? continueOf, bool usePty)
+    {
+        // A pipes chat's restart is the user's press on that chat, and may be pressed again after one that failed.
+        if (!usePty) return [];
+        var keys = new List<Key>(2);
+        if (request.GetStringParam("startOf") is { Length: > 0 and <= 128 } tile)
+            keys.Add(new Key(TilePrefix + tile, request.GetStringParam("replaces") is { Length: > 0 } replaces ? replaces : null));
+        if (continueOf is { Length: > 0 and <= 128 }) keys.Add(new Key(ContinuePrefix + continueOf, null));
+        return keys;
+    }
+
+    internal static string DigestOf(string? command, IEnumerable<string>? args) =>
+        Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(JsonSerializer.Serialize(new[] { command ?? "" }.Concat(args ?? [])))));
+
+    internal Claim Take(IReadOnlyList<Key> keys, string argv)
+    {
+        // Read before the lock: the row is another store's.
+        var rows = keys.Select(k => k.Name.StartsWith(TilePrefix, StringComparison.Ordinal) ? RowProcess?.Invoke(k.Name[TilePrefix.Length..]) : null).ToArray();
+        lock (_gate)
+        {
+            foreach (var key in keys)
+                if (_underWay.TryGetValue(key.Name, out var other)) return new Claim(null, other, null);
+            for (var i = 0; i < keys.Count; i++)
+            {
+                var current = CurrentOf(_started.GetValueOrDefault(keys[i].Name), rows[i], argv);
+                if (current is null) continue;
+                var live = IsLive(current.ProcessId);
+                if (!live && current.ProcessId == keys[i].Replaces) continue;
+                // What a restart does next when its program refused to run (`claude attach`, after a refused `--continue`)
+                // continues the same terminal with another command: that is not the same start again.
+                if (!live && keys[i].Name.StartsWith(ContinuePrefix, StringComparison.Ordinal) && current.Argv != argv) continue;
+                return new Claim(null, null, live ? current : current with { Ended = true, Lost = !current.Ended });
+            }
+            var mine = new Start(this, keys, argv);
+            foreach (var key in keys) _underWay[key.Name] = mine;
+            return new Claim(mine, null, null);
+        }
+    }
+
+    /// <summary>
+    /// The row is written by the window, so it can be behind a start made here. It is ahead when it names neither this
+    /// daemon's start nor what that took the place of: the tile was given another process since (a pane started again).
+    /// </summary>
+    private static Started? CurrentOf(Started? here, (string ProcessId, string? Instance)? row, string argv) =>
+        row is null || (here is not null && (row.Value.ProcessId == here.ProcessId || row.Value.ProcessId == here.Replaced))
+            ? here : new Started(row.Value.ProcessId, argv, Instance: row.Value.Instance);
+
+    internal async Task<Outcome> WaitAsync(Start other, CancellationToken ct)
+    {
+        Interlocked.Increment(ref _waiting);
+        try { return await other.Done.WaitAsync(ct).ConfigureAwait(false); }
+        finally { Interlocked.Decrement(ref _waiting); }
+    }
+
+    private bool Record(Start start, string processId)
+    {
+        lock (_gate)
+        {
+            start.Begun = [.. start.Keys.Select(k => (k.Name, _started.GetValueOrDefault(k.Name)))];
+            foreach (var key in start.Keys) Set(key.Name, new Started(processId, start.Argv, key.Replaces, Seq: ++_seq, Instance: Instance));
+        }
+        if (Save()) return true;
+        TakeBack(start);
+        return false;
+    }
+
+    /// <summary>Nothing was started. If the file does not take that, the next daemon says it may have been: the safe side.</summary>
+    private void TakeBack(Start start)
+    {
+        lock (_gate)
+        {
+            if (start.Begun is not { } begun) return;
+            start.Begun = null;
+            foreach (var (name, before) in begun)
+            {
+                if (before is null) _started.Remove(name);
+                else _started[name] = before;
+                _owed.Add(name);
+            }
+        }
+        Save();
+    }
+
+    /// <summary>
+    /// A process whose start named no tile: an older window's, or one handed over by a daemon that kept no record. A tile has
+    /// its session to itself, under its own id, so the first process of a session is what the tile of that id was started as.
+    /// </summary>
+    internal void Unnamed(string? sessionKey, string processId, string argv)
+    {
+        if (sessionKey is not { Length: > 0 and <= 128 }) return;
+        lock (_gate)
+        {
+            if (_started.ContainsKey(TilePrefix + sessionKey)) return;
+            Set(TilePrefix + sessionKey, new Started(processId, argv, Seq: ++_seq, Instance: Instance));
+        }
+        Save();
+    }
+
+    private void Set(string name, Started started)
+    {
+        _started[name] = started;
+        _owed.Add(name);
+    }
+
+    private void Release(Start start)
+    {
+        lock (_gate)
+            foreach (var key in start.Keys)
+                if (_underWay.TryGetValue(key.Name, out var held) && ReferenceEquals(held, start)) _underWay.Remove(key.Name);
+    }
+
+    /// <summary>The process is over. What it was the start of stays started.</summary>
+    internal void Ended(string processId, int? exitCode)
+    {
+        lock (_gate)
+        {
+            var any = false;
+            foreach (var name in _started.Where(s => s.Value.ProcessId == processId).Select(s => s.Key).ToList())
+            {
+                Set(name, _started[name] with { Ended = true, ExitCode = exitCode, Seq = ++_seq });
+                any = true;
+            }
+            if (!any) return;
+            // One read from the file can have gone with its daemon, which never saw it end.
+            var ended = _started.Where(s => s.Value.Ended || !IsLive(s.Value.ProcessId)).ToList();
+            foreach (var (name, _) in ended.OrderBy(s => s.Value.Seq).Take(ended.Count - MaxEnded))
+            {
+                _started.Remove(name);
+                _owed.Add(name);
+            }
+        }
+        Save();
+    }
+
+    /// <summary>What the daemon before this one recorded. What this one knows by itself stands.</summary>
+    internal void Load()
+    {
+        if (OpenFile is null) return;
+        try
+        {
+            var read = new List<(string Name, Started Started)>();
+            lock (_file)
+            {
+                using var db = OpenFile();
+                CreateTable(db);
+                using var cmd = db.CreateCommand();
+                cmd.CommandText = "SELECT name, process, argv, replaced, ended, exit_code, instance FROM tile_starts ORDER BY seq";
+                using var r = cmd.ExecuteReader();
+                while (r.Read())
+                    read.Add((r.GetString(0), new Started(r.GetString(1), r.GetString(2), r.IsDBNull(3) ? null : r.GetString(3),
+                        r.GetInt64(4) != 0, r.IsDBNull(5) ? null : r.GetInt32(5), Instance: r.IsDBNull(6) ? null : r.GetString(6))));
+            }
+            lock (_gate)
+                foreach (var (name, started) in read) _started.TryAdd(name, started with { Seq = ++_seq });
+        }
+        catch (Exception ex) when (ex is not OutOfMemoryException)
+        {
+            ServerLog.Log($"tile starts: could not be read ({ex.GetType().Name}); a tile started before this server started is known by its desktop row only");
+        }
+    }
+
+    /// <summary>Writes what is owed. False: the file did not take it. It stays owed, and memory is what this daemon goes by.</summary>
+    private bool Save()
+    {
+        if (OpenFile is null) return true;
+        lock (_file)
+        {
+            List<(string Name, Started? Started)> owed;
+            lock (_gate)
+            {
+                owed = [.. _owed.Select(n => (n, _started.GetValueOrDefault(n)))];
+                _owed.Clear();
+            }
+            if (owed.Count == 0) return true;
+            try
+            {
+                using var db = OpenFile();
+                CreateTable(db);
+                using (var sync = db.CreateCommand()) { sync.CommandText = "PRAGMA synchronous = FULL"; sync.ExecuteNonQuery(); }
+                using var tx = db.BeginTransaction();
+                foreach (var (name, started) in owed)
+                {
+                    using var cmd = db.CreateCommand();
+                    cmd.Transaction = tx;
+                    cmd.Parameters.AddWithValue("$n", name);
+                    cmd.CommandText = "DELETE FROM tile_starts WHERE name = $n";
+                    if (started is not null)
+                    {
+                        cmd.CommandText = """
+                            INSERT OR REPLACE INTO tile_starts(name, process, argv, replaced, ended, exit_code, instance, seq)
+                            VALUES ($n, $p, $a, $r, $e, $x, $i, (SELECT COALESCE(MAX(seq), 0) + 1 FROM tile_starts))
+                            """;
+                        cmd.Parameters.AddWithValue("$p", started.ProcessId);
+                        cmd.Parameters.AddWithValue("$a", started.Argv);
+                        cmd.Parameters.AddWithValue("$r", (object?)started.Replaced ?? DBNull.Value);
+                        cmd.Parameters.AddWithValue("$e", started.Ended ? 1 : 0);
+                        cmd.Parameters.AddWithValue("$x", (object?)started.ExitCode ?? DBNull.Value);
+                        cmd.Parameters.AddWithValue("$i", (object?)started.Instance ?? DBNull.Value);
+                    }
+                    cmd.ExecuteNonQuery();
+                }
+                tx.Commit();
+                return true;
+            }
+            catch (Exception ex) when (ex is not OutOfMemoryException)
+            {
+                lock (_gate) foreach (var (name, _) in owed) _owed.Add(name);
+                ServerLog.Log($"tile starts: {owed.Count} not saved ({ex.GetType().Name}); tried again with the next one");
+                return false;
+            }
+        }
+    }
+
+    private static void CreateTable(SqliteConnection db)
+    {
+        using var cmd = db.CreateCommand();
+        cmd.CommandText = """
+            CREATE TABLE IF NOT EXISTS tile_starts(name TEXT PRIMARY KEY, process TEXT NOT NULL, argv TEXT NOT NULL,
+              replaced TEXT, ended INTEGER NOT NULL DEFAULT 0, exit_code INTEGER, instance TEXT, seq INTEGER NOT NULL);
+            """;
+        cmd.ExecuteNonQuery();
+    }
+
+    /// <summary>For the successor of a live upgrade, oldest first.</summary>
+    internal List<LiveUpgrade.HandedStart> Export()
+    {
+        lock (_gate)
+            return _started.OrderBy(s => s.Value.Seq)
+                .Select(s => new LiveUpgrade.HandedStart(s.Key, s.Value.ProcessId, s.Value.Argv, s.Value.Replaced, s.Value.Ended, s.Value.ExitCode, s.Value.Instance)).ToList();
+    }
+
+    internal void Import(IEnumerable<LiveUpgrade.HandedStart>? handed)
+    {
+        lock (_gate)
+            foreach (var h in handed ?? [])
+                Set(h.Name, new Started(h.ProcessId, h.Argv, h.Replaced, h.Ended, h.ExitCode, ++_seq, h.Instance));
+    }
+}

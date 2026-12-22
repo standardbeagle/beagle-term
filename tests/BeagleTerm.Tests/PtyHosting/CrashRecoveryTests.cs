@@ -478,7 +478,18 @@ public sealed class CrashRecoveryTests : IAsyncLifetime
                 Assert.True(DateTime.UtcNow < until, "it was never taken over");
                 await next.RetryLeftAsync(CancellationToken.None);
             }
-            if (ends) Assert.Contains("ended before this host's session server could take it over", Assert.Single(await PeekAsync(from)));
+            if (ends)
+            {
+                // The pass that finds it ended names it gone (StillRunning empties) BEFORE it tells the sender, and that pass may be
+                // the daemon's own timer's, or outlast RetryLeftAsync's wait: the note lands shortly after, never in the same instant.
+                string[] told;
+                while ((told = await PeekAsync(from)).Length == 0)
+                {
+                    Assert.True(DateTime.UtcNow < until, "the sender was never told that the terminal ended");
+                    await Task.Delay(50);
+                }
+                Assert.Contains("ended before this host's session server could take it over", Assert.Single(told));
+            }
             else
             {
                 Assert.Equal(["for later"], await PeekAsync(to));

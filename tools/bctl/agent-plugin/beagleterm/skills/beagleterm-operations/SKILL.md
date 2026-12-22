@@ -46,7 +46,9 @@ parent is already gone. `op get` then shows `endedWithParent: "%3"`.
 Where the host runs work under tman, an operation is a queued run booked at what tman measures for it. One that
 never ends - a watcher, a status feed, a local server - takes `--service` (MCP `long_lived: true`): it is booked
 as a service at a floor of nearly nothing instead of holding a core of the queue for as long as it lives. `bctl
-serve run` does this for you, and a static server is recognised without it. Never put it on a build or a test.
+serve run` does this for you, and a static server is recognised without it. Never put it on a build or a test:
+BeagleTerm holds a service to 0.5 core / 512 MB, and one over that for 2 minutes, or one that exits on its own within minutes
+having done a build's work, is reported to you and goes on the fleet's review list.
 
 ## Start a specialist from a template
 
@@ -319,6 +321,18 @@ live work, never yours to clean up. The user is asked once per job, as one entry
 `bctl procs leftover` (MCP: `leftover_list`) shows what is left on this host and why;
 `bctl procs leftover --reap` (MCP: `leftover_reap`) ends the clear ones now. Anything you want to outlive you
 belongs in `bctl op start` or a tman run, which own their processes.
+
+## Add-ons: something that starts with the session server
+
+A program that should run whenever this host's session server runs - a status-bar feed (`bctl status set` in a loop),
+a watcher - is an add-on, not an op you start by hand after every restart: `bctl addon add <name> -- <command> [args]`.
+The server starts it once (a copy still running after a restart or live upgrade is kept, never doubled), as a tman
+service booking where tman runs work, restarts it after a crash (5 s up to 5 min), and stops it after three crashes in
+ten minutes with an Inbox notice. `bctl addon list` shows state and last error; `enable`, `disable`, `restart`,
+`remove` do the rest; every one takes `--host`. What runs with the server is the user's to choose, so add, remove, enable
+and disable ask them on a card (60 s) and fail with "The user did not allow this change" on anything but Allow: say why in
+your terminal first, add `--about "what it does"`, and do not ask again after a no. Never put a key on the command line;
+name a stored one with `--secret NAME`. `bctl addon list --all` lists everything hooked up on the host.
 
 ## Shutdown alerts: the session server is about to stop or be replaced
 

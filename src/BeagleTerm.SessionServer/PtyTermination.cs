@@ -37,12 +37,16 @@ internal static class PtyTermination
     private static readonly TimeSpan ForegroundAfter = TimeSpan.FromMilliseconds(250);
 
     /// <param name="hardKill">Test seam; defaults to <see cref="HardKillOwnChild"/>.</param>
+    /// <param name="softGraceExpired">
+    /// Test seam: called once when the polite kill was not enough, before anything is killed hard, so a test can record
+    /// what was still running and why (a close that should have been polite, but was forced, is otherwise undiagnosable).
+    /// </param>
     /// <param name="rethrowRefusedKill">
     /// A strict stop (<c>sm.stop</c>) reports a refused polite kill to its caller rather than
     /// pressing on; best-effort teardown (dispose, <c>process.kill</c>) escalates instead.
     /// </param>
     public static Outcome Terminate(IPtyConnection connection, TimeSpan softGrace, TimeSpan hardWait,
-        Func<int, bool>? hardKill = null, bool rethrowRefusedKill = false)
+        Func<int, bool>? hardKill = null, bool rethrowRefusedKill = false, Action? softGraceExpired = null)
     {
         // Windows: the provider's Kill ends the shell and nothing under it — measured, a `ping -t`
         // started from the shell outlived it — so closing a terminal orphaned whatever ran in it.
@@ -50,12 +54,12 @@ internal static class PtyTermination
         if (OperatingSystem.IsWindows()) EndJobOnWindows(connection, softGrace);
 
         var session = TerminalSession.Of(connection);
-        try { session?.Freeze(); return Terminate(connection, session, softGrace, hardWait, hardKill, rethrowRefusedKill); }
+        try { session?.Freeze(); return Terminate(connection, session, softGrace, hardWait, hardKill, rethrowRefusedKill, softGraceExpired); }
         finally { session?.Thaw(); }
     }
 
     private static Outcome Terminate(IPtyConnection connection, TerminalSession? session, TimeSpan softGrace, TimeSpan hardWait,
-        Func<int, bool>? hardKill, bool rethrowRefusedKill)
+        Func<int, bool>? hardKill, bool rethrowRefusedKill, Action? softGraceExpired)
     {
         // Everything in the foreground is told while it is stopped; a job-control parent is left to wait for its job,
         // the terminal's own program, and gets the kill below when that has ended.
@@ -64,7 +68,7 @@ internal static class PtyTermination
         {
             session.Thaw();
             if (!WaitForSoftExit(() => session.OwnProgramEnded, session, softGrace))
-                return KillHard(connection, session, softGrace, hardWait, hardKill);
+                return KillHard(connection, session, softGrace, hardWait, hardKill, softGraceExpired);
         }
 
         // Kill first even if it may have exited: a provider whose exit is not yet observed still
@@ -82,12 +86,13 @@ internal static class PtyTermination
             session?.HangUpLateChildren();
             return Outcome.Exited;
         }
-        return KillHard(connection, session, softGrace, hardWait, hardKill);
+        return KillHard(connection, session, softGrace, hardWait, hardKill, softGraceExpired);
     }
 
     private static Outcome KillHard(IPtyConnection connection, TerminalSession? session, TimeSpan softGrace, TimeSpan hardWait,
-        Func<int, bool>? hardKill)
+        Func<int, bool>? hardKill, Action? softGraceExpired)
     {
+        softGraceExpired?.Invoke();
         int pid;
         try { pid = connection.Pid; }
         catch (Exception) { pid = 0; }

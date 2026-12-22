@@ -22,7 +22,7 @@ namespace BeagleTerm.Tests.Sessions;
 public sealed class LocalServerStopProofTests : IDisposable
 {
     private static readonly string[] Vars =
-        ["TMPDIR", "UID", "XDG_RUNTIME_DIR", "BEAGLE_RUNTIME_DIR", "BEAGLE_DATA_DIR", BeagleTermPaths.InstanceVariable];
+        ["TMPDIR", "TMP", "UID", "XDG_RUNTIME_DIR", "BEAGLE_RUNTIME_DIR", "BEAGLE_DATA_DIR", BeagleTermPaths.InstanceVariable];
 
     private readonly Dictionary<string, string?> _prior = [];
     private readonly List<Process> _victims = [];
@@ -38,10 +38,12 @@ public sealed class LocalServerStopProofTests : IDisposable
         Environment.SetEnvironmentVariable("XDG_RUNTIME_DIR", null);
         Environment.SetEnvironmentVariable("BEAGLE_RUNTIME_DIR", null);
         Environment.SetEnvironmentVariable(BeagleTermPaths.InstanceVariable, null);
-        Environment.SetEnvironmentVariable("UID", "t" + Guid.NewGuid().ToString("N")[..8]);
+        Environment.SetEnvironmentVariable("UID", null);
         Environment.SetEnvironmentVariable("BEAGLE_DATA_DIR", Private("d"));
         // The "shared temp" of these tests: private to the test, so planting in it harms nobody.
-        Environment.SetEnvironmentVariable("TMPDIR", Directory.CreateDirectory(Path.Combine(_root, "t")).FullName);
+        var temp = Directory.CreateDirectory(Path.Combine(_root, "t")).FullName;
+        Environment.SetEnvironmentVariable("TMPDIR", temp);
+        Environment.SetEnvironmentVariable("TMP", temp); // what Windows reads
     }
 
     public void Dispose()

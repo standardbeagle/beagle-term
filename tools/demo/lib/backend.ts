@@ -1,5 +1,6 @@
 import { WebSocket } from 'ws';
 import { backendPort } from './env';
+import { backendWsOptions } from '../../../tests/playwright/fixtures/dev-token';
 
 /**
  * One correlated request to the GUI backend over its own WebSocket, from Node — for scenario
@@ -20,7 +21,8 @@ export function backendRequest<T = Record<string, unknown>>(
   return new Promise<T>((resolve, reject) => {
     // 127.0.0.1, not localhost: Node resolves localhost to ::1 and the backend binds IPv4
     // (same reason as closeAllSessions in tests/playwright/fixtures/index.ts).
-    const socket = new WebSocket(`ws://127.0.0.1:${backendPort()}`);
+    // A direct client: it carries the backend's per-launch token itself (Vite signs only the page's requests).
+    const socket = new WebSocket(`ws://127.0.0.1:${backendPort()}`, backendWsOptions(String(backendPort())));
     const finish = (fn: () => void) => {
       clearTimeout(timer);
       socket.close();

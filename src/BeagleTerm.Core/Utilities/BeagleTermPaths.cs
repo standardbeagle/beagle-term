@@ -372,6 +372,30 @@ public static class BeagleTermPaths
     public const string TemplatesDirectoryName = "templates";
 
     /// <summary>
+    /// The add-ons that start with this instance's session server (docs/features/addons.md): <c>addons.kdl</c> in the
+    /// instance's data directory — <c>~/.config/beagleterm/addons.kdl</c> for the installed app, and
+    /// <c>instances/&lt;name&gt;/addons.kdl</c> for a named one, so a dev build or an E2E run never starts the user's
+    /// add-ons a second time beside the installed app's daemon. Read and written by the daemon of the host it is on.
+    /// </summary>
+    public static string AddonsConfigPathFor(string? instance, PathSettings settings)
+        => Path.Combine(DataDirectoryFor(instance, settings), AddonsFileName);
+
+    /// <summary>This instance's <see cref="AddonsConfigPathFor"/>.</summary>
+    public static string AddonsConfigPath => AddonsConfigPathFor(InstanceName, PathSettings.Current);
+
+    /// <summary>
+    /// What the daemon last saw of each add-on (its last state, last error, and which problems it has already told the
+    /// user about), beside <see cref="AddonsConfigPath"/>: a restart keeps the history Settings shows and does not say
+    /// the same thing twice.
+    /// </summary>
+    public static string AddonsStatePathFor(string? instance, PathSettings settings)
+        => Path.Combine(DataDirectoryFor(instance, settings), AddonsStateFileName);
+
+    /// <summary>The file names <see cref="AddonsConfigPathFor"/> and <see cref="AddonsStatePathFor"/> use.</summary>
+    public const string AddonsFileName = "addons.kdl";
+    public const string AddonsStateFileName = "addons-state.json";
+
+    /// <summary>
     /// <c>plugins.kdl</c>: inside a configured plugins directory, else beside the default one
     /// (<c>~/.beagleterm/plugins.kdl</c>, where it has always been).
     /// </summary>
@@ -405,6 +429,7 @@ public static class BeagleTermPaths
             ("plugins", PluginsDirectory(settings), Src(PathSetting.Plugins)),
             ("templates", TemplatesDirectory(settings), Src(PathSetting.Data)),
             ("tool config", UserToolConfigDirectory(), "default"),
+            ("add-ons", AddonsConfigPathFor(instance, settings), Src(PathSetting.Data)),
             ("webview", WebViewDataDirectory(settings), IsDefaultInstance ? "default (Photino's)" : Src(PathSetting.Data)),
             ("temp", Path.GetTempPath(), "TEMP/TMPDIR"),
         ];

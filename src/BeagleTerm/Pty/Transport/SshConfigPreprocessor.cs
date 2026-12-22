@@ -35,7 +35,14 @@ namespace BeagleTerm.Pty.Transport;
 /// whatever it says, which can only run a command ssh would have skipped, never skip one it ran.
 /// </para>
 /// <para>
-/// A config with no <c>exec</c> anywhere is not touched at all: the original paths are used.
+/// It also leaves out the few directives Tmds.Ssh knows but refuses at some values
+/// (<see cref="RefusedUnless"/>: <c>CheckHostIP yes</c>, <c>KbdInteractiveAuthentication no</c> …). Up to
+/// 0.19 an inverted check let them through unread; since 0.20 one in a <c>Host *</c> block fails
+/// every connect. None of them says how to reach the host, so a connect without them is the one
+/// BeagleTerm always made.
+/// </para>
+/// <para>
+/// A config with none of these anywhere is not touched at all: the original paths are used.
 /// The user's files are only ever READ (security requirement 4); the copies live in a private
 /// directory of this process's own and go with it.
 /// </para>
@@ -75,7 +82,10 @@ internal static class SshConfigPreprocessor
         Func<string, bool> needsDeciding = context.DecideOriginalHost
             ? t => IsExecCriterion(t) || IsOriginalHostCriterion(t)
             : IsExecCriterion;
-        if (!tops.Any(top => TreeUses(top, Path.GetDirectoryName(top)!, needsDeciding, 0, new HashSet<string>(PathComparer))))
+        bool NeedsRewriting(string keyword, string args) =>
+            (keyword.Equals("match", StringComparison.OrdinalIgnoreCase) && Tokenize(args).Any(needsDeciding))
+            || IsRefusedByTmdsSsh(keyword, args);
+        if (!tops.Any(top => TreeUses(top, Path.GetDirectoryName(top)!, NeedsRewriting, 0, new HashSet<string>(PathComparer))))
             return configPaths;
 
         var rewriter = new Rewriter(context, runExec ?? RunExec, outputDir ?? PrivateOutputDir.Value);
@@ -118,22 +128,34 @@ internal static class SshConfigPreprocessor
         return null;
     }
 
-    private static bool TreeUses(string file, string includeBase, Func<string, bool> criterion, int depth, HashSet<string> seen)
+    private static bool TreeUses(string file, string includeBase, Func<string, string, bool> uses, int depth, HashSet<string> seen)
     {
         if (depth > MaxIncludeDepth || !seen.Add(file)) return false;
         foreach (var line in ReadLines(file))
         {
             var (keyword, args) = SplitDirective(line);
             if (keyword is null) continue;
-            if (keyword.Equals("match", StringComparison.OrdinalIgnoreCase)
-                && Tokenize(args).Any(criterion))
-                return true;
+            if (uses(keyword, args)) return true;
             if (keyword.Equals("include", StringComparison.OrdinalIgnoreCase)
-                && ResolveIncludes(args, includeBase).Any(f => TreeUses(f, includeBase, criterion, depth + 1, seen)))
+                && ResolveIncludes(args, includeBase).Any(f => TreeUses(f, includeBase, uses, depth + 1, seen)))
                 return true;
         }
         return false;
     }
+
+    /// <summary>Directives Tmds.Ssh does not implement and accepts only at this one value, throwing at any other.</summary>
+    private static readonly Dictionary<string, string> RefusedUnless = new(StringComparer.OrdinalIgnoreCase)
+    {
+        ["PermitLocalCommand"] = "no",
+        ["CheckHostIP"] = "no",
+        ["CanonicalizeHostname"] = "no",
+        ["ClearAllForwardings"] = "no",
+        ["KbdInteractiveAuthentication"] = "yes",
+    };
+
+    private static bool IsRefusedByTmdsSsh(string keyword, string args) =>
+        RefusedUnless.TryGetValue(keyword, out var accepted)
+        && !string.Equals(Tokenize(args).FirstOrDefault(), accepted, StringComparison.OrdinalIgnoreCase);
 
     private static bool IsExecCriterion(string token) =>
         token.TrimStart('!').Equals("exec", StringComparison.OrdinalIgnoreCase);
@@ -171,7 +193,7 @@ internal static class SshConfigPreprocessor
                     if (copies.Count > 0)
                         output.Append("Include ").Append(string.Join(' ', copies.Select(Quote))).Append('\n');
                 }
-                else
+                else if (keyword is null || !IsRefusedByTmdsSsh(keyword, args))
                 {
                     output.Append(line).Append('\n');
                 }

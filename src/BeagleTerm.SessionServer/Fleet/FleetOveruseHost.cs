@@ -83,6 +83,21 @@ internal sealed class FleetOveruseHost(
         return t.HostKey is { } hk ? new OveruseTrace(false, t.ProcessId, hk, name, how) : null;
     }
 
+    public async Task<TmanRunRecord?> EndOfAsync(string machine, string runId, CancellationToken ct)
+    {
+        if (allocations.Poller(machine) is not { } poller || !TmanExec.IsPlainWord(runId)) return null;
+        var result = await TmanExec.RunAsync(poller.Transport, ["status", runId, "--json"], FleetMachinePoller.CallTimeout, ct).ConfigureAwait(false);
+        if (result.Verdict(poller.Transport.ViaSsh) != "ok" || result.ExitCode != 0) return null;
+        try
+        {
+            using var doc = JsonDocument.Parse(result.Stdout, new JsonDocumentOptions { MaxDepth = 32 });
+            // The run's record (tman's own record file, PascalCase); a live run is no end, and Record says so with null.
+            var end = TmanRunRecords.Record(doc.RootElement);
+            return end is not null && end.Id == runId ? end : null;
+        }
+        catch (JsonException) { return null; }
+    }
+
     public Task<bool> SendRemoteAsync(string hostKey, string processId, string text, CancellationToken ct) =>
         messages.SendFromDaemonToHostAsync(hostKey, processId, FleetOveruse.SenderName, text, ct);
 

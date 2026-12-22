@@ -1,5 +1,5 @@
 # What the .NET suite reads under src/BeagleTerm.Frontend/ and tests/playwright/, which the suite otherwise
-# does not build or test. scripts/ci/dotnet-checks-needed.sh reads this file (from the BASE commit) to decide
+# does not build or test. scripts/ci/dotnet-checks-needed.sh reads this file (from the BASE branch) to decide
 # whether a pull request that touches only those trees needs the Windows .NET job; DotnetSuiteReadsTests
 # (tests/BeagleTerm.Tests/Hygiene) fails when a test file mentions either tree and is not accounted for here.
 #

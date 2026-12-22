@@ -46,6 +46,8 @@ internal sealed class StatusCommandRunner : IDisposable
         public HashSet<string> Holders { get; } = new(StringComparer.Ordinal);
         public CancellationTokenSource Cts { get; } = new();
         public int Running;
+        /// <summary>Switched off on this host (<see cref="SetOff"/>): configured, never run, no item on the bar.</summary>
+        public bool Off { get; init; }
     }
 
     private readonly object _gate = new();
@@ -54,6 +56,7 @@ internal sealed class StatusCommandRunner : IDisposable
     private readonly TimeProvider _time;
     private readonly Func<StatusCommandSpec, CancellationToken, Task<StatusCommandResult>> _run;
     private bool _disposed;
+    private IReadOnlySet<string> _off = new HashSet<string>();
 
     public StatusCommandRunner(StatusItemStore store, TimeProvider? time = null,
         Func<StatusCommandSpec, CancellationToken, Task<StatusCommandResult>>? run = null)
@@ -67,6 +70,34 @@ internal sealed class StatusCommandRunner : IDisposable
     internal IReadOnlyList<string> ConfiguredIds
     {
         get { lock (_gate) return _entries.Keys.ToList(); }
+    }
+
+    /// <summary>Every configured command, in the bar's order, and whether it is switched off here.</summary>
+    internal IReadOnlyList<(StatusCommandSpec Spec, bool Off)> Specs
+    {
+        get { lock (_gate) return _entries.Values.OrderBy(e => e.Order).Select(e => (e.Spec, e.Off)).ToList(); }
+    }
+
+    /// <summary>The ids switched off on this host (Settings > Add-ons): one that is stops now, one that no longer is starts.</summary>
+    internal void SetOff(IReadOnlySet<string> ids)
+    {
+        var stop = new List<Entry>();
+        var start = new List<Entry>();
+        lock (_gate)
+        {
+            _off = ids;
+            if (_disposed) return;
+            foreach (var (id, entry) in _entries.ToList())
+            {
+                if (entry.Off == ids.Contains(id)) continue;
+                var next = new Entry(entry.Spec, entry.Order) { Off = !entry.Off };
+                foreach (var h in entry.Holders) next.Holders.Add(h);
+                _entries[id] = next;
+                if (next.Off) stop.Add(entry); else start.Add(next);
+            }
+        }
+        foreach (var e in stop) Stop(e, removeItem: true);
+        foreach (var e in start) Start(e);
     }
 
     /// <summary>
@@ -104,7 +135,7 @@ internal sealed class StatusCommandRunner : IDisposable
                     continue;
                 }
                 // New, or edited: an edit replaces it for every window holding it (one user's settings), at its index.
-                var entry = new Entry(spec, place);
+                var entry = new Entry(spec, place) { Off = _off.Contains(spec.Id) };
                 if (existing is not null)
                 {
                     foreach (var h in existing.Holders) entry.Holders.Add(h);
@@ -141,7 +172,7 @@ internal sealed class StatusCommandRunner : IDisposable
     {
         Entry? entry;
         lock (_gate) _entries.TryGetValue(configId, out entry);
-        if (entry is null) return "not-found";
+        if (entry is null || entry.Off) return "not-found";
         if (Volatile.Read(ref entry.Running) == 1) return "running";
         _ = RunOnceAsync(entry, manual: true);
         return "started";
@@ -149,6 +180,7 @@ internal sealed class StatusCommandRunner : IDisposable
 
     private void Start(Entry entry)
     {
+        if (entry.Off) return;
         var spec = entry.Spec;
         _store.PutConfigured(Item(entry, text: "", title: spec.IntervalSeconds is null ? $"Click to run: {spec.Command}" : null,
             tone: null, running: spec.IntervalSeconds is not null));

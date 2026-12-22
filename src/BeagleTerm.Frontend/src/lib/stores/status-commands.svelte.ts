@@ -1,5 +1,5 @@
 /**
- * The status-bar commands the user configures in Settings → Status bar (docs/features/status-items.md). Kept in the
+ * The status-bar commands the user configures in Settings → Add-ons (docs/features/status-items.md). Kept in the
  * settings the app already persists — the backend `ui:pref` channel, one key holding the JSON list — so they survive a
  * reload. The window only KEEPS them: each host's daemon runs its own (`status:configure`, sent by the status-items
  * store once the stored list has answered, so a reload never tells a host "none" for a moment).

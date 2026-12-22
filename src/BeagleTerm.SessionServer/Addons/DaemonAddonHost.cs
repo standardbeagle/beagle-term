@@ -1,0 +1,157 @@
+using System.Text.Json;
+
+namespace BeagleTerm.SessionServer.Addons;
+
+/// <summary>
+/// The daemon side of <see cref="IAddonHost"/>. An add-on is started the way the daemon re-runs a cut-off operation
+/// (<see cref="Shutdown.OperationRelaunch"/>): as the daemon itself, through its own <c>sm.connect</c> and
+/// <c>process.spawn</c>, so every rule a spawn gets applies (its terminal token, its operation record, the drain), and
+/// then let go of, the way <c>bctl op start</c> lets go when it exits — released, never ended.
+/// </summary>
+internal sealed class DaemonAddonHost(
+    ProcessRpcHandler processes,
+    OperationStore operations,
+    Func<Func<Func<string, object, Task<JsonElement>>, Task<string>>, Task<string>> withSelfClient,
+    Func<bool> stopping,
+    Func<bool> draining,
+    Posts.HostNotices notices,
+    Shutdown.ShutdownLedger? ledger,
+    StatusItems.StatusItemStore statusItems) : IAddonHost
+{
+    /// <summary>The session manager the daemon's add-ons are spawned on.</summary>
+    internal const string SessionKey = "beagleterm-addons";
+
+    /// <summary>A start holds the supervisor's gate, so it is given up on; one that came up after all is found by its tag.</summary>
+    private static readonly TimeSpan StartWait = TimeSpan.FromSeconds(90);
+    private static readonly TimeSpan StopWait = TimeSpan.FromSeconds(10);
+    private static readonly TimeSpan LostRecordPoll = TimeSpan.FromSeconds(15);
+
+    public string MachineName => Posts.PostRpcHandler.HostName();
+    public string Home => Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+    public bool Stopping => stopping();
+
+    public IReadOnlyList<AddonProcess> Tagged(string tag) =>
+        processes.LiveProcesses()
+            .Where(p => processes.TagsOf(p.Id).Contains(tag, StringComparer.Ordinal))
+            .Select(p => new AddonProcess(p.Id, p.Model.StartedAt))
+            .OrderBy(p => p.StartedAt).ThenBy(p => p.ProcessId, StringComparer.Ordinal)
+            .ToList();
+
+    public IReadOnlyList<(string ProcessId, string Tag)> AllTagged() =>
+        processes.LiveProcesses()
+            .SelectMany(p => processes.TagsOf(p.Id).Where(ProcessRpcHandler.IsAddonTag).Select(t => (p.Id, t)))
+            .ToList();
+
+    /// <summary>
+    /// The PATH an add-on's command is looked for on. On Windows a process keeps the one it was started with, so the user's and
+    /// the machine's are read as they are now too: a program installed since is found by "Check again", not after a restart.
+    /// </summary>
+    private static string? SearchPath()
+    {
+        var own = Environment.GetEnvironmentVariable("PATH");
+        if (!OperatingSystem.IsWindows()) return own;
+        try
+        {
+            return string.Join(';', own, Environment.GetEnvironmentVariable("PATH", EnvironmentVariableTarget.User),
+                Environment.GetEnvironmentVariable("PATH", EnvironmentVariableTarget.Machine));
+        }
+        catch (Exception ex) when (ex is System.Security.SecurityException or IOException or UnauthorizedAccessException) { return own; }
+    }
+
+    public string? Resolve(string command) =>
+        AddonRules.Resolve(command, SearchPath(), File.Exists, OperatingSystem.IsWindows(), Home,
+            Environment.GetEnvironmentVariable("PATHEXT"));
+
+    public async Task<string> SpawnAsync(string name, string program, string[] args, string tag, AddonBooking? booking,
+        IReadOnlyList<string> secrets, CancellationToken ct)
+    {
+        if (draining()) throw new AddonStartDeferred("the session server is draining for a replace");
+        // One daemon client for the connect and the spawn, let go of afterwards (released, not ended).
+        var start = withSelfClient(async call =>
+        {
+            var connected = await call("sm.connect", new { connectionKind = "local", sessionKey = SessionKey }).ConfigureAwait(false);
+            var sessionManagerId = connected.TryGetProperty("sessionManagerId", out var sm) ? sm.GetString() : null;
+            if (string.IsNullOrEmpty(sessionManagerId)) throw new InvalidOperationException("no session manager");
+            var request = new Dictionary<string, object?>
+            {
+                ["sessionManagerId"] = sessionManagerId,
+                ["command"] = program,
+                ["args"] = args,
+                ["cwd"] = Home,
+                ["tags"] = new[] { tag },
+                ["cols"] = 120,
+                ["rows"] = 40,
+                // Not under a job-control parent: a stop nobody resumes would freeze it (as for bctl op start).
+                ["jobControl"] = false,
+            };
+            if (secrets.Count > 0) request["secrets"] = secrets;
+            if (booking is not null)
+            {
+                // The daemon's one booking decision (LaunchBooking): an add-on launch is long-lived, booked as a tman
+                // service at this floor under one stable run name, so a copy an earlier server left under tman is replaced.
+                request["launch"] = "addon";
+                request["service"] = new { name = "addon-" + AddonRules.Key(name), cores = booking.Cores, mem = booking.MemoryMb };
+            }
+            var spawned = await call("process.spawn", request).ConfigureAwait(false);
+            var processId = spawned.TryGetProperty("processId", out var pid) ? pid.GetString() : null;
+            if (string.IsNullOrEmpty(processId)) throw new InvalidOperationException("no process id");
+            // The daemon's own word for its own terminal: process.rename is for windows and terminals, and refuses it.
+            if (processes.TryGetLiveProcess(processId, out var managed)) managed.GivenName = "add-on " + name;
+            return processId;
+        });
+        try { return await start.WaitAsync(StartWait, ct).ConfigureAwait(false); }
+        catch (TimeoutException)
+        {
+            _ = start.ContinueWith(static t => _ = t.Exception, TaskContinuationOptions.OnlyOnFaulted | TaskContinuationOptions.ExecuteSynchronously);
+            throw new AddonStartDeferred($"no answer in {StartWait.TotalSeconds:0} s");
+        }
+    }
+
+    public async Task<AddonExit> WaitForExitAsync(string processId, CancellationToken ct)
+    {
+        while (!ct.IsCancellationRequested)
+        {
+            var op = operations.Get(OperationStore.IdForProcess(processId));
+            if (op is not null && op.State != OperationStore.States.Lost)
+            {
+                await operations.WaitAsync(op, Timeout.InfiniteTimeSpan, ct).ConfigureAwait(false);
+                if (op.State != OperationStore.States.Lost) return new AddonExit(op.ExitCode, op.Tail);
+            }
+            // No record (or one evicted while it runs): the process itself is the answer.
+            if (!processes.TryGetLiveProcess(processId, out _)) return new AddonExit(null, null);
+            await Task.Delay(LostRecordPoll, ct).ConfigureAwait(false);
+        }
+        ct.ThrowIfCancellationRequested();
+        return new AddonExit(null, null);
+    }
+
+    public async Task<bool> StopAsync(string processId)
+    {
+        if (!processes.TryGetLiveProcess(processId, out var managed)) return true;
+        operations.RequestCancel(OperationStore.IdForProcess(processId));
+        var deadline = DateTime.UtcNow + StopWait;
+        try { await managed.TerminateAsync().WaitAsync(StopWait).ConfigureAwait(false); }
+        catch (TimeoutException) { return false; }
+        while (processes.TryGetLiveProcess(processId, out _) && DateTime.UtcNow < deadline)
+            await Task.Delay(100).ConfigureAwait(false);
+        return !processes.TryGetLiveProcess(processId, out _);
+    }
+
+    public void Notice(string name, string? title, string body) => notices.Addon(name, title, body);
+
+    public IReadOnlyList<string> MissingSecrets(IReadOnlyList<string> names) =>
+        Secrets.SecretLeaseCache.Process.Resolve(names).Missing;
+
+    public void Mark(string name, string? text, string? title, string? tone) => statusItems.PutAddon(name, text, title, tone);
+
+    public void AddedOutside(string name, string commandLine) => notices.Addon(name,
+        $"The add-on {name} was added or changed in addons.kdl",
+        $"With this session server it now runs:\n\n{AddonRpcHandler.CommandBlock([commandLine])}\n\nIf you did not do this, turn it off or remove it in Settings > Add-ons.",
+        Posts.HostNotices.AddonAdded);
+
+    public void ForgetCut(string processId)
+    {
+        try { ledger?.Take(processId); }
+        catch (Exception ex) { ServerLog.Log($"addons: the stop record of {processId} was not taken ({ex.GetType().Name})"); }
+    }
+}

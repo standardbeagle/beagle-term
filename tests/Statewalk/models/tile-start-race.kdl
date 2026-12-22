@@ -1,0 +1,159 @@
+// One command, asked for by two windows (ProcessRpcHandler.HandleProcessSpawn, TileStarts). A terminal tile is added to its desktop
+// first and started after, so a second window that opens in between sees a tile that nobody seems to have started, and asks
+// the daemon to start it too. The command may be a deploy, a push or a paid agent.
+//
+// The protection: a start names its tile, and the daemon keeps which process each tile was started as. The first request
+// starts it. One that arrives meanwhile waits for that start and is given the same process; one that arrives later is given
+// it too, also when the command has ended by then.
+//
+// A start that failed leaves nothing behind: the next request starts the tile. Who waited is told that it did not start,
+// and does not try by itself, since the user may have cancelled it. When the window that asked first goes away before
+// anything has run, the one that waits starts it.
+//
+// Safety: the command runs at most once for one tile (`runs-once`). Without it, statewalk check finds: first, meanwhile.
+//
+// The start is on disk before the process exists. One that cannot be written is refused. A daemon killed in between leaves
+// word that the command may have run, which a window shows as cut off, with Restart.
+//
+// Driven with two pause points: `process.spawn.claimed`, after the tile is taken and before anything is started, and
+// `process.spawn.recorded`, once the start is on disk and before its process exists.
+// A live upgrade waits for a start that is under way (HandoverGate), and hands over what was started. From a version that keeps
+// no record of it, the running terminals say it: a tile has its session to itself. A restarted daemon reads it from its
+// file: a command that ran is never taken for one that did not, and a window that asks is told that it went with the server.
+model "tile-start-race"
+fixture "one-tile-in-two-windows"
+
+actor "daemon" role="daemon"
+
+machine "Command" {
+    state "Unstarted" initial=#true terminal=#true observe="it has not run"
+    state "Starting" observe="one request has the tile; it has not run"
+    state "Running" terminal=#true observe="it ran once, and its process is there"
+    state "Ended" terminal=#true observe="it ran once, and its process has gone"
+    state "Lost" terminal=#true observe="it ran once, or may have, and went with the server"
+    state "RanTwice" terminal=#true observe="it was run a second time"
+    instance "command"
+
+    action "ends" environment=#true description="the command ends" {
+        move from="Running" to="Ended"
+        roles "daemon"
+    }
+}
+
+machine "Window" {
+    state "Open" initial=#true terminal=#true observe="it has not asked, or went away before it was answered"
+    state "Starting" observe="its request has the tile and stands before the start"
+    state "Waiting" observe="its request waits for the other window's start"
+    state "Shows" terminal=#true observe="it was given the command's process"
+    state "Refused" terminal=#true observe="it was told that the command did not start"
+    state "ShowsLost" terminal=#true observe="it was told that the command ran and went with the server: it offers a restart"
+    instance "one"
+    instance "two"
+
+    action "first" environment=#true description="it asks for the tile's start, and nobody has" {
+        move from="Open" to="Starting"
+        roles "daemon"
+        requires "command is Unstarted" bound=#true
+        effect instance="command" from="Unstarted" to="Starting"
+    }
+    action "meanwhile" environment=#true description="it asks while the other's start is under way" {
+        move from="Open" to="Waiting"
+        roles "daemon"
+        requires "command is Starting" bound=#true
+    }
+    action "later" environment=#true description="it asks after the command was started" {
+        move from="Open" to="Shows"
+        roles "daemon"
+        requires "command is Running or command is Ended" bound=#true
+    }
+    action "laterLost" environment=#true description="it asks for a tile whose command went with the server" {
+        move from="Open" to="ShowsLost"
+        roles "daemon"
+        requires "command is Lost" bound=#true
+    }
+    action "started" environment=#true description="the command runs; whoever waited is given the same process" {
+        move from="Starting" to="Shows"
+        roles "daemon"
+        effect instance="command" from="Starting" to="Running"
+        effect machine="Window" from="Waiting" to="Shows"
+    }
+    action "fails" environment=#true description="it cannot be started; whoever waited is told so" {
+        move from="Starting" to="Refused"
+        roles "daemon"
+        effect instance="command" from="Starting" to="Unstarted"
+        effect machine="Window" from="Waiting" to="Refused"
+    }
+    action "notSaved" environment=#true description="the start cannot be written to disk, so nothing is started; whoever waited is told so" {
+        move from="Starting" to="Refused"
+        roles "daemon"
+        effect instance="command" from="Starting" to="Unstarted"
+        effect machine="Window" from="Waiting" to="Refused"
+    }
+    action "leaves" environment=#true description="the window goes away before anything ran, and nobody waits" {
+        move from="Starting" to="Open"
+        roles "daemon"
+        requires "count(Window, Waiting) == 0" bound=#true
+        effect instance="command" from="Starting" to="Unstarted"
+    }
+    action "leavesToTheOther" environment=#true description="the window goes away before anything ran, and the one that waits starts it" {
+        move from="Starting" to="Open"
+        roles "daemon"
+        requires "count(Window, Waiting) == 1" bound=#true
+        effect machine="Window" from="Waiting" to="Starting"
+    }
+    action "retry" environment=#true description="the user presses Retry" {
+        move from="Refused" to="Starting"
+        roles "daemon"
+        requires "command is Unstarted" bound=#true
+        effect instance="command" from="Unstarted" to="Starting"
+    }
+    action "retryLate" environment=#true description="the user presses Retry after the other window's Retry started it" {
+        move from="Refused" to="Shows"
+        roles "daemon"
+        requires "command is Running or command is Ended" bound=#true
+    }
+    action "retryLost" environment=#true description="the user presses Retry after the other window's Retry started it and the server went" {
+        move from="Refused" to="ShowsLost"
+        roles "daemon"
+        requires "command is Lost" bound=#true
+    }
+}
+
+machine "Server" {
+    state "First" initial=#true terminal=#true observe="the daemon the tile was made on"
+    state "Upgraded" terminal=#true observe="its successor after a live upgrade"
+    state "Restarted" terminal=#true observe="a new daemon, with nothing of the first one's memory"
+    instance "server"
+
+    action "upgrade" environment=#true description="a live upgrade; it waits for a start that is under way" {
+        move from="First" to="Upgraded"
+        roles "daemon"
+        requires "count(Window, Starting) == 0" bound=#true
+    }
+    action "upgradeFromOlder" environment=#true description="a live upgrade from a version that hands over no record of starts" {
+        move from="First" to="Upgraded"
+        roles "daemon"
+        requires "command is Unstarted or command is Running" bound=#true
+    }
+    action "restart" environment=#true description="the daemon is restarted while the command does not run" {
+        move from="First" to="Restarted"
+        roles "daemon"
+        requires "command is Unstarted or command is Ended" bound=#true
+    }
+    action "restartCutsOff" environment=#true description="the daemon is restarted, and the running command goes with it" {
+        move from="First" to="Restarted"
+        roles "daemon"
+        requires "command is Running" bound=#true
+        effect instance="command" from="Running" to="Lost"
+    }
+    action "killedWhileStarting" environment=#true description="the daemon is killed after it wrote that it starts the command, and before it knows that it did" {
+        move from="First" to="Restarted"
+        roles "daemon"
+        requires "command is Starting" bound=#true
+        effect instance="command" from="Starting" to="Lost"
+        effect machine="Window" from="Starting" to="Open"
+        effect machine="Window" from="Waiting" to="Open"
+    }
+}
+
+invariant "runs-once" "count(Command, RanTwice) == 0"

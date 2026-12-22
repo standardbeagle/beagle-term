@@ -299,6 +299,24 @@ public sealed class FleetAllocationRpcTests : IDisposable
         Assert.DoesNotContain("--cores", test.Args);
     }
 
+    /// <summary>An add-on (launch "addon") goes through the same decision, with its floor and one stable, replacing run name.</summary>
+    [Fact]
+    public async Task AnAddon_IsBookedAsAServiceAtItsFloor_UnderOneReplacingName()
+    {
+        using var alloc = await NewAllocations(new FakeLauncher(),
+            help: "tman run ... --service  a run that never ends\n  --cores N  floor\n  --mem M  floor");
+        var service = LaunchBooking.Service.From(System.Text.Json.JsonSerializer.SerializeToElement(new { name = "addon-ai-usage", cores = 0.1, mem = 256 }));
+        var w = alloc.WrapForQueue("/bin/ai-usage", ["--status"], null, null, "tok1", longLived: true, service)!.Value;
+        var flags = w.Args.TakeWhile(a => a != "--").ToArray();
+        Assert.Equal(["--service", "--cores", "0.1", "--mem", "256", "--name",
+            $"beagleterm-{BeagleTerm.Utilities.BeagleTermPaths.InstanceName}-addon-ai-usage", "--replace"], flags.SkipWhile(f => f != "--service"));
+
+        // A name that could reach outside its own runs, or a floor out of bounds, is not taken.
+        Assert.Null(LaunchBooking.Service.From(System.Text.Json.JsonSerializer.SerializeToElement(new { name = "../x" })));
+        var unbounded = LaunchBooking.Service.From(System.Text.Json.JsonSerializer.SerializeToElement(new { name = "a", cores = 64, mem = 1 }))!;
+        Assert.Equal((null, null), (unbounded.Cores, unbounded.MemoryMb));
+    }
+
     [Fact]
     public async Task ATmanWithoutTheFlags_RunsTheServerUnsized()
     {

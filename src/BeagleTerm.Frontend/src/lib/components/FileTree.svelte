@@ -149,7 +149,7 @@
     overflow: auto;
     background: var(--surface-base);
     color: var(--text-primary);
-    font-size: 13px;
+    font-size: calc(13 * var(--px));
   }
 
   .filetree.unavailable {
@@ -179,7 +179,7 @@
 
   .badge {
     flex-shrink: 0;
-    font-size: 10px;
+    font-size: calc(10 * var(--px));
     text-transform: uppercase;
     color: var(--text-muted);
     border: 1px solid var(--border);
@@ -194,7 +194,7 @@
   .status {
     padding: 6px 10px;
     color: var(--text-muted);
-    font-size: 12px;
+    font-size: calc(12 * var(--px));
   }
 
   .status.truncated {

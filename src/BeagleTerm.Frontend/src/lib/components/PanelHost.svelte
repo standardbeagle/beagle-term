@@ -12,6 +12,7 @@
   import { desktopStore } from '$lib/stores/desktop.svelte';
   import { resolvePanelView } from '$lib/stores/panel-views.svelte';
   import { putBack, putBackRefusal } from '$lib/stores/pane-tab-peel';
+  import TileMoveButton from './TileMoveButton.svelte';
   import { closeActFor } from '$lib/stores/process-close';
   import { dockStore } from '$lib/stores/dock.svelte';
   import { closePanel } from '$lib/utils/panel-close';
@@ -56,11 +57,12 @@
     <span class="glyph" aria-hidden="true">{view?.kind === 'widget' ? '◫' : '▦'}</span>
     <span class="title">{view?.title ?? proc?.name ?? 'Panel'}</span>
     <span class="from" data-testid="panel-host-from">{hostName
-      ? (hostDocked ? `· from ${hostName}, now on the dock` : `· from ${hostName}`)
+      ? (hostDocked ? `· from ${hostName} (on the dock)` : `· from ${hostName}`)
       : ''}</span>
     <button type="button" data-testid="panel-put-back" disabled={!!refusal}
       title={refusal ?? `Make it a tab of ${hostName} again, beside its command line${hostDocked ? ` (brings ${hostName} back from the dock)` : ''}`}
-      onclick={() => putBack(processId)}>⇲ Back into {hostName ?? 'its command'}</button>
+      onclick={() => putBack(processId)}>⇲ {hostDocked ? `Bring back ${hostName}` : `Back into ${hostName ?? 'its command'}`}</button>
+    <TileMoveButton {processId} />
     <button type="button" class="x" data-panel-close data-testid="panel-host-close" title="Close this panel"
       aria-label="Close this panel" onclick={close}>×</button>
   </div>
@@ -125,6 +127,7 @@
     border: 1px solid var(--border-color);
     border-radius: 3px;
     padding: 1px 8px;
+    font: inherit;
     font-size: 11px;
     cursor: pointer;
   }

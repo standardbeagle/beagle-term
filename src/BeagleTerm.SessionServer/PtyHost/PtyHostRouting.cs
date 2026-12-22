@@ -22,7 +22,12 @@ internal static class PtyHostRouting
 
     internal sealed record Options(string PipeName, string SourceDir, string InstallRoot, string? LogPath, string[] ExtraArgs)
     {
-        public string LockPath => Path.Combine(InstallRoot, PipeName + ".lock");
+        /// <summary>The plain pipe name the endpoint was made from, where a host of an earlier build listens; null when there is none.</summary>
+        public string? PlainName { get; init; }
+
+        // The plain name, not the endpoint: on Unix the endpoint is a socket path (HostPipeEndpoint), and its file name a
+        // digest where the runtime directory is long. The lock keeps one name, for this build and the ones before it.
+        public string LockPath => Path.Combine(InstallRoot, HostPipeEndpoint.Label(PlainName ?? PipeName) + ".lock");
     }
 
     private static readonly SemaphoreSlim Gate = new(1, 1);
@@ -45,11 +50,13 @@ internal static class PtyHostRouting
         };
         if (!on) return null;
         var installRoot = Path.Combine(BeagleTermPaths.DataDirectory, HostDirName);
-        var pipe = Environment.GetEnvironmentVariable(PipeEnvVar) is { Length: > 0 } p
+        var name = Environment.GetEnvironmentVariable(PipeEnvVar) is { Length: > 0 } p
             ? p
             : PtyHostProtocol.PipeName(BeagleTermPaths.InstanceName, Environment.UserName);
+        // A given name too: a plain one is resolved here, once, and not by each side under its own TMPDIR.
+        var pipe = HostPipeEndpoint.For(name);
         return new Options(pipe, Path.Combine(AppContext.BaseDirectory, HostDirName), installRoot,
-            Path.Combine(installRoot, "ptyhost.log"), []);
+            Path.Combine(installRoot, "ptyhost.log"), []) { PlainName = pipe == name ? null : name };
     }
 
     /// <summary>Turns routing on (or off, with null). Drops a connection to a different host.</summary>
@@ -78,7 +85,7 @@ internal static class PtyHostRouting
             if (_client is { IsClosed: false } again) return again;
             try
             {
-                var client = await PtyHostClient.ConnectAsync(options.PipeName, TimeSpan.FromMilliseconds(500), ct).ConfigureAwait(false);
+                var client = await ConnectToRunningAsync(options, ct).ConfigureAwait(false);
                 if (client is null)
                 {
                     Start(options);
@@ -123,7 +130,7 @@ internal static class PtyHostRouting
             if (_client is { IsClosed: false } live && live.PipeName == pipeName) return live;
             var client = await ConnectWithRetryAsync(pipeName, TimeSpan.FromSeconds(10), ct).ConfigureAwait(false)
                 ?? throw new IOException("the PTY host holding the handed-over terminals did not answer");
-            if (Current?.PipeName == pipeName) _client = client;
+            if (Current is { } options && (options.PipeName == pipeName || options.PlainName == pipeName)) _client = client;
             return client;
         }
         finally
@@ -145,7 +152,7 @@ internal static class PtyHostRouting
         {
             if (SilentForTests?.Invoke() == true) return null;
             if (_client is { IsClosed: false } live) return live;
-            try { return _client = await PtyHostClient.ConnectAsync(options.PipeName, TimeSpan.FromMilliseconds(500), ct).ConfigureAwait(false); }
+            try { return _client = await ConnectToRunningAsync(options, ct).ConfigureAwait(false); }
             catch (PtyHostIncompatibleException) { _retryAfter = DateTime.MaxValue; return null; }
         }
         finally { Gate.Release(); }
@@ -171,6 +178,21 @@ internal static class PtyHostRouting
     /// <summary>Test seam: a host that runs and does not answer.</summary>
     internal static Func<bool>? SilentForTests { get; set; }
 
+    /// <summary>
+    /// The host that runs, or null. At this build's endpoint; else, when the lock says a host runs, at the plain name where
+    /// a host started by an earlier build listens: it holds the lock, so no other can start, and it holds the terminals.
+    /// Used until it ends by itself; the next one listens at the endpoint.
+    /// </summary>
+    private static async Task<PtyHostClient?> ConnectToRunningAsync(Options options, CancellationToken ct)
+    {
+        var timeout = TimeSpan.FromMilliseconds(500);
+        if (await PtyHostClient.ConnectAsync(options.PipeName, timeout, ct).ConfigureAwait(false) is { } client) return client;
+        if (options.PlainName is not { } plain || !HostRuns()) return null;
+        var earlier = await PtyHostClient.ConnectAsync(plain, timeout, ct).ConfigureAwait(false);
+        if (earlier is not null) ServerLog.Log($"ptyhost: using the host an earlier build started (pid {earlier.HostPid})");
+        return earlier;
+    }
+
     private static async Task<PtyHostClient?> ConnectWithRetryAsync(string pipe, TimeSpan budget, CancellationToken ct)
     {
         var sw = Stopwatch.StartNew();
@@ -191,6 +213,21 @@ internal static class PtyHostRouting
     internal static void Start(Options options)
     {
         var dir = Install(options);
+        var psi = StartInfo(options, dir, PathSettings.Current);
+        using var process = Process.Start(psi) ?? throw new InvalidOperationException("the PTY host did not start");
+        // The host writes to no console; closing our ends keeps it from holding the daemon's.
+        try { process.StandardInput.Close(); process.StandardOutput.Close(); process.StandardError.Close(); } catch { }
+        ServerLog.Log($"ptyhost: started pid {process.Id} from {dir}");
+    }
+
+    /// <summary>
+    /// How a host from <paramref name="dir"/> is started. On Unix its runtime endpoints go to the private runtime temp
+    /// directory (<see cref="RuntimeTempDirectory"/>), where the daemon sweeps a killed host's leftovers, and not to the
+    /// shared <c>$TMPDIR</c>. The host's terminals never see that <c>TMPDIR</c>: the daemon sends every spawn its own
+    /// environment whole (<c>inheritEnv: false</c>, <see cref="PtyHostClient"/>).
+    /// </summary>
+    internal static ProcessStartInfo StartInfo(Options options, string dir, PathSettings settings)
+    {
         var dll = Path.Combine(dir, HostDll);
         var exe = Path.Combine(dir, "BeagleTerm.PtyHost.exe");
         var psi = new ProcessStartInfo
@@ -222,10 +259,9 @@ internal static class PtyHostRouting
             psi.ArgumentList.Add(dll);
         }
         foreach (var a in argv) psi.ArgumentList.Add(a);
-        using var process = Process.Start(psi) ?? throw new InvalidOperationException("the PTY host did not start");
-        // The host writes to no console; closing our ends keeps it from holding the daemon's.
-        try { process.StandardInput.Close(); process.StandardOutput.Close(); process.StandardError.Close(); } catch { }
-        ServerLog.Log($"ptyhost: started pid {process.Id} from {dir}");
+        // A plain pipe name means a socket under the process's own TMPDIR: redirected, the host would listen where nobody asks.
+        if (Path.IsPathRooted(options.PipeName)) RuntimeTempDirectory.ApplyTo(psi.Environment, settings);
+        return psi;
     }
 
     /// <summary>Copies the host binaries to their content-addressed directory (once per distinct build of the host).</summary>

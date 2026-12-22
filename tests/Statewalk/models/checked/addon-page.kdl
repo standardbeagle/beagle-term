@@ -1,0 +1,108 @@
+// Two windows and one add-on (Settings > Add-ons and the phone; stores/hooked.svelte.ts, AddonRpcHandler): each asks the host
+// for its own change while the other's may land first, and the host's connection may go while a change is on its way.
+//
+// Fixture: one running add-on, a window that turns it off, a second window that removes it, and the link to its host. A window
+// sends only while the host is connected (a host that is away lists what was last seen, with no controls). The daemon
+// applies one change at a time (AddonSupervisor's gate) and answers each: done, or not-found when the other window removed it
+// first. A link that goes ends the request in the window ("not connected"), and the list is read again either way.
+//
+// Progress: every press ends - answered, or said to have failed - whichever window was first and whenever the link went
+// (`statewalk check` reports a deadlock otherwise), and a window is never told "off" by a host that did not do it.
+// The unprotected variant (unprotected/addon-page.kdl) does not end a request when the link goes: the row says "Working"
+// for good, and statewalk check finds the deadlock.
+// Checked only: AddonSupervisorTests drives the daemon's half, hooked.svelte.test.ts the window's.
+model "addon-page"
+fixture "one-running-addon-two-windows"
+
+actor "daemon" role="daemon"
+actor "user" role="user"
+actor "os" role="os"
+
+machine "Link" {
+    state "Up" initial=#true terminal=#true observe="the window lists the host's add-ons with their controls"
+    state "Down" terminal=#true observe="the host is named as not connected; its rows have no controls"
+    instance "link"
+
+    action "linkGoes" environment=#true description="the host's connection drops" {
+        move from="Up" to="Down"
+        roles "os"
+    }
+}
+
+machine "Addon" {
+    state "On" initial=#true terminal=#true observe="addon.hooked says on"
+    state "Off" terminal=#true observe="addon.hooked says off"
+    state "Gone" terminal=#true observe="addon.hooked does not name it"
+    instance "addon"
+
+    action "turnedOff" description="SetEnabledAsync, for the first window" {
+        move from="On" to="Off"
+        roles "daemon"
+        requires "first is Sent and link is Up"
+    }
+    action "removedOn" description="RemoveAsync, for the second window" {
+        move from="On" to="Gone"
+        roles "daemon"
+        requires "second is Sent and link is Up"
+    }
+    action "removedOff" description="RemoveAsync, for the second window" {
+        move from="Off" to="Gone"
+        roles "daemon"
+        requires "second is Sent and link is Up"
+    }
+}
+
+machine "First" {
+    state "Idle" initial=#true terminal=#true observe="the switch can be pressed"
+    state "Sent" observe="the row says Working"
+    state "Done" terminal=#true observe="the switch is off"
+    state "Told" terminal=#true observe="the row says why it was not done"
+    instance "first"
+
+    action "pressOff" description="the switch in one window" {
+        move from="Idle" to="Sent"
+        roles "user"
+        requires "link is Up and not (addon is Gone)"
+    }
+    action "offAnswered" description="the daemon's answer" {
+        move from="Sent" to="Done"
+        roles "daemon"
+        requires "addon is Off"
+    }
+    action "offNotFound" description="not-found: the other window removed it first" {
+        move from="Sent" to="Told"
+        roles "daemon"
+        requires "addon is Gone"
+    }
+    action "offLinkGone" description="the link went with the request on it" {
+        move from="Sent" to="Told"
+        roles "daemon"
+        requires "link is Down"
+    }
+}
+
+machine "Second" {
+    state "Idle" initial=#true terminal=#true observe="Remove can be pressed"
+    state "Sent" observe="the confirmation says Removing"
+    state "Done" terminal=#true observe="the row is gone"
+    state "Told" terminal=#true observe="the confirmation says why it was not done"
+    instance "second"
+
+    action "pressRemove" description="Remove, confirmed, in the other window" {
+        move from="Idle" to="Sent"
+        roles "user"
+        requires "link is Up and not (addon is Gone)"
+    }
+    action "removeAnswered" description="the daemon's answer" {
+        move from="Sent" to="Done"
+        roles "daemon"
+        requires "addon is Gone"
+    }
+    action "removeLinkGone" description="the link went with the request on it" {
+        move from="Sent" to="Told"
+        roles "daemon"
+        requires "link is Down"
+    }
+}
+
+invariant "told-off-is-off" "not (first is Done and addon is On)"

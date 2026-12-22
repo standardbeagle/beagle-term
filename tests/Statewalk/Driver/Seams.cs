@@ -121,7 +121,7 @@ sealed class SeamControl : IDisposable
             if (ParkedAt(actor) is { } at) return at;
             if (work.IsCompleted) return null;
             if (DateTime.UtcNow > until) return null;
-            await Task.Delay(5).ConfigureAwait(false);
+            await Task.Delay(1).ConfigureAwait(false);
         }
     }
 
@@ -132,7 +132,7 @@ sealed class SeamControl : IDisposable
         while (DateTime.UtcNow < until)
         {
             if (ParkedAt(actor) == point) return true;
-            await Task.Delay(5).ConfigureAwait(false);
+            await Task.Delay(1).ConfigureAwait(false);
         }
         return false;
     }
@@ -161,6 +161,10 @@ sealed class Flight
         Actor = actor,
         Reply = RunAs(actor, () => Rpc.CallAsync(handler, peer, method, args)),
     };
+
+    /// <summary>The same on a connection that can go away while it is served (<paramref name="gone"/>).</summary>
+    public static Flight Send(string actor, Func<Peer, CancellationToken, Task<JsonElement>> call, Peer peer, CancellationToken gone) =>
+        new() { Actor = actor, Reply = RunAs(actor, () => call(peer, gone)) };
 
     private static Task<JsonElement> RunAs(string actor, Func<Task<JsonElement>> work) => Task.Run(async () =>
     {
