@@ -520,7 +520,7 @@ func (h *agentHere) formProblem(repo, root string, f agentForm) string {
 // newWithoutRepo: no repository, so no worktree; asks once whether to start in the folder itself.
 func (h *agentHere) newWithoutRepo(path string) int {
 	choice, err := h.ask(path, noticePost{Scope: "host", Title: "No git repository here: start the agent in this folder?",
-		Body: fmt.Sprintf("`%s` is not in a git repository, so there is no worktree to make: the agent works directly on the files in this folder.", path),
+		Body: fmt.Sprintf("%s is not in a git repository, so there is no worktree to make: the agent works directly on the files in this folder.", path),
 		Question: &noticeQuestion{Options: []noticeOption{
 			{ID: "here", Label: "Start here without a worktree"},
 			{ID: "cancel", Label: "Cancel"},
