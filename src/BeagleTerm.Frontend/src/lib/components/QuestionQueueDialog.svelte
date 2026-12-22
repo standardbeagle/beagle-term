@@ -78,7 +78,7 @@
   }
 
   // A new question on screen (the next one after an answer, a dismissal or a skip): focus goes to its
-  // first option, so the keyboard carries on. The first one is placed by claimDialog below.
+  // first option, so the keyboard carries on. The first one is placed as the dialog opens, below.
   let shownKey: string | null | undefined;
   $effect(() => {
     const key = caughtUp ? '\u0000caught-up' : current?.key ?? null;
@@ -213,9 +213,10 @@
       }
     }
     window.addEventListener('keydown', onKey, { capture: true });
-    void tick().then(() => {
-      if (dialogEl) centerFocus.claimDialog(FIRST_CONTROL.map((sel) => dialogEl!.querySelector<HTMLElement>(sel)).find((el) => !!el) ?? dialogEl);
-    });
+    // Only the user opens it (the pill, its shortcut, the leader), so it takes the keyboard at once. It used to wait for
+    // the user to stop typing, as a dialog nobody asked for does: opened from a focused terminal it never got the keys,
+    // and an answer was typed into the program behind it.
+    void tick().then(focusFirst);
     return () => {
       window.removeEventListener('keydown', onKey, { capture: true });
       if (dialogEl) centerFocus.releaseDialog(dialogEl);

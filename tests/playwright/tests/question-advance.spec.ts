@@ -23,6 +23,7 @@ import { randomUUID } from 'node:crypto';
 import { closeAllSessions, textarea, isWindows } from '../fixtures';
 import { e2eTmpdir } from '../fixtures/temp';
 import { clearQuestions, questionQueue as queue } from '../fixtures/questions';
+import { runLeader } from '../fixtures/leader';
 
 const active = '.desktop-content:not(.hidden)';
 const cliDir = resolve(__dirname, '../../../tools/bctl');
@@ -141,6 +142,32 @@ test.describe('question panels: the next one opens, and Skip', () => {
     await onScreen(page, `D2 ${d}`);
     await queue(page).locator('[data-testid="post-card"]').getByRole('button', { name: 'Dismiss' }).click();
     await expect(queue(page).getByTestId('question-queue-caught-up')).toBeVisible();
+  });
+
+  test('opened from inside a focused terminal it has the keyboard: nothing typed at it reaches the program', async ({ page }) => {
+    const t = randomUUID().slice(0, 6);
+    await openWindow(page);
+    await clearQuestions(page);
+    await post(page, t, ['T1']);
+    await expect(page.getByTestId('questions-pill')).toBeVisible({ timeout: 30_000 });
+
+    // The tile that asked is a pwsh at its prompt, which echoes every key it gets.
+    const program = terminals(page).last();
+    await program.click({ position: { x: 20, y: 6 } });
+    await expect.poll(() => program.evaluate((el) => el.contains(document.activeElement))).toBe(true);
+    await runLeader(page, 'agents', 'questions:open');
+    await onScreen(page, `T1 ${t}`);
+    await page.keyboard.type('xqx');
+    await page.keyboard.press('1');
+    await expect(page.locator(':focus')).toHaveAttribute('aria-pressed', 'true');
+    await page.keyboard.press('Escape');
+    await expect(queue(page)).toBeHidden();
+
+    // Typed after them, in the terminal itself: once its echo shows, theirs would have shown too.
+    await program.click({ position: { x: 20, y: 6 } });
+    await page.keyboard.type(`after-${t}`);
+    await expect.poll(() => screens(page), { timeout: 15_000 }).toContain(`after-${t}`);
+    expect(await screens(page), 'keys meant for the question were typed into the terminal').not.toContain('xqx');
   });
 
   test('by keyboard only: Ctrl+Alt+Q, a number key and Enter, S, J/K, and Esc never answers', async ({ page }) => {
