@@ -15,11 +15,12 @@ namespace BeagleTerm.Tests.Security;
 /// </summary>
 public class WindowsOwnerOnlyTests : IDisposable
 {
-    private readonly string _root = Path.Combine(Path.GetTempPath(), "btoo-" + Guid.NewGuid().ToString("N")[..8]);
+    private readonly ShortSocketDir _temp = ShortSocketDir.Create("o");
+    private string _root => _temp.Path;
 
     public void Dispose()
     {
-        try { Directory.Delete(_root, recursive: true); } catch (IOException) { } catch (UnauthorizedAccessException) { }
+        _temp.Dispose();
     }
 
     [SkippableFact]
