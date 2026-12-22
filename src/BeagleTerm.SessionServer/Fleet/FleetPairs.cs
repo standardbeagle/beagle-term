@@ -120,7 +120,7 @@ internal static class FleetPairs
             sides.Add(new FleetSideWire(s.Name, s.Os, s.Surface, poll.State, shares[i], shareCap, booked, measured,
                 ci, s.CiRunners.Count > 0 ? s.CiRunners.Count : null, over, peerError, peerNote));
         }
-        return new FleetSplitWire(cores, mem, source, userReserve, sides, sides.Any(x => x.Over is not null), Total(members, sides));
+        return new FleetSplitWire(cores, mem, source, userReserve, sides, sides.Any(x => x.Over is not null), Total(members, sides, now));
     }
 
     /// <summary>
@@ -154,7 +154,7 @@ internal static class FleetPairs
     }
 
     /// <summary>The machine's total: a system-wide Windows reading when there is one, else the sides summed (<see cref="FleetTotalWire"/>).</summary>
-    internal static FleetTotalWire Total(IReadOnlyList<(FleetMachineSpec Spec, MachinePoll Poll)> members, IReadOnlyList<FleetSideWire> sides)
+    internal static FleetTotalWire Total(IReadOnlyList<(FleetMachineSpec Spec, MachinePoll Poll)> members, IReadOnlyList<FleetSideWire> sides, DateTimeOffset now)
     {
         foreach (var (spec, poll) in members)
         {
@@ -167,8 +167,9 @@ internal static class FleetPairs
         {
             if (poll.State is not ("ok" or "stale") || poll.Queue is not { } q || FleetUsageSample.WholeOf(q) is not { } whole) continue;
             var windows = members.FirstOrDefault(m => m.Spec.Os == "windows").Spec?.Name ?? "Windows";
-            return new FleetTotalWire(poll.State == "stale" ? "stale" : "measured", Math.Round(whole.Cores, 2), whole.MemMb,
-                (q.Physical!.Peer!.LoadAt ?? poll.PolledAt)?.ToUnixTimeMilliseconds(), $"{windows}'s system-wide counters (WSL VM included), read by {spec.Name}");
+            var readAt = q.Physical!.Peer!.LoadAt ?? poll.PolledAt;
+            return new FleetTotalWire(poll.State == "stale" || now - readAt > StaleAfter ? "stale" : "measured", Math.Round(whole.Cores, 2), whole.MemMb,
+                readAt?.ToUnixTimeMilliseconds(), $"{windows}'s system-wide counters (WSL VM included), read by {spec.Name}");
         }
         var known = sides.Where(x => x.Measured.State != "unknown").ToList();
         var missing = sides.Where(x => x.Measured.State == "unknown").Select(x => x.Machine).ToList();

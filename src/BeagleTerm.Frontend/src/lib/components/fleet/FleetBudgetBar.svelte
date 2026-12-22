@@ -6,7 +6,7 @@
    * an image to assistive tech with the same facts in words, and a legend under it says them too,
    * because a hatch and a colour carry nothing to someone who cannot see them.
    */
-  import { amountText, barDescription, resourceName, surfaceColor, type Bar } from '$lib/utils/fleet-view';
+  import { amountText, barBooked, barDescription, resourceName, surfaceColor, type Bar } from '$lib/utils/fleet-view';
 
   interface Props {
     bar: Bar;
@@ -15,7 +15,7 @@
   let { bar }: Props = $props();
 
   const description = $derived(barDescription(bar));
-  const used = $derived(bar.segments.filter((s) => s.kind !== 'free').reduce((a, s) => a + s.value, 0));
+  const booked = $derived(barBooked(bar));
 </script>
 
 <div class="fleet-bar" data-testid="fleet-bar" data-resource={bar.resource}>
@@ -23,7 +23,7 @@
     <!-- Bookings, not use: 12 of 8 cores booked says nothing of how busy the machine is (the line above it does). -->
     <span class="bar-name">{resourceName(bar.resource)} booked</span>
     <span class="bar-total" class:over={bar.over}>
-      {amountText(bar.resource, used)} / {amountText(bar.resource, bar.total)}{bar.capacityKnown ? '' : ' budgeted'}
+      {amountText(bar.resource, booked)} / {amountText(bar.resource, bar.total)}{bar.capacityKnown ? '' : ' budgeted'}
       {#if bar.over}<span class="over-word">over</span>{/if}
     </span>
   </div>

@@ -289,6 +289,15 @@ public sealed class FleetPairsTests
         Assert.Equal(("measured", (double?)7.92, (long?)21968), (total.State, total.Cores, total.MemMb));
     }
 
+    /// <summary>Windows' counters read an hour ago are an hour old, whatever the poll that carried them says.</summary>
+    [Fact]
+    public void AnOldReadingOfTheWholeMachine_IsStale()
+    {
+        var old = BookedOverUse.Replace("\"loadAt\":\"2026-12-05T21:59:20Z\"", "\"loadAt\":\"2026-12-05T20:58:00Z\"");
+        var split = Snapshot(s => s.Name switch { "box" => Ok(old), "box-win" => Ok(UnmeasuredWindows), _ => PollFor(s, FreshWindowsPeer) }).Hosts.Single(h => h.Name == "box").Split!;
+        Assert.Equal(("stale", "stale"), (split.Total!.State, split.Sides.Single(x => x.Machine == "box-win").Measured.State));
+    }
+
     [Fact]
     public void WorkBookedHereThatRunsOnTheOtherSide_IsBookedToTheOtherSide()
     {
