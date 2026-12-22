@@ -1620,6 +1620,12 @@ import type { Execution } from '$lib/types';
     centerFocus.request(desktopId ?? desktopStore.activeDesktopId);
   }
 
+  /** The keyboard goes back from the header or the corner: to the entry, or to what covers it (a full-screen terminal). */
+  function leaveToWork() {
+    if (inputHiddenNow) focusForeground();
+    else focusInput();
+  }
+
   // --- Keyboard navigation through the history blocks ---------------------------------------
   // Focus is the cursor (a DOM fact that is meaningless across a desktop switch, so it is not
   // kept in a store); each block's header is the focus target. See KEYMAP.blocks.
@@ -2744,7 +2750,7 @@ import type { Execution } from '$lib/types';
     {/if}
   {/if}
   {#if consoleLive && cliRow}
-    <ConsoleHeader bind:this={consoleHeader} machines={cliMachinesShown} target={consoleStore.targetOf(cliRow)} cli={consoleLive} onLeave={focusInput}
+    <ConsoleHeader bind:this={consoleHeader} machines={cliMachinesShown} target={consoleStore.targetOf(cliRow)} cli={consoleLive} onLeave={leaveToWork}
       {liveOnly} finishedHidden={renderedExecutions.filter((r) => !r.parked && r.execution.endTime).length}
       olderDaemon={consoleStore.isUnsupported(cliRow.id)}
       onToggleFilter={() => (liveOnly = !liveOnly)} onOpenLiveList={() => paneCorner?.openLiveList()}
@@ -2786,7 +2792,7 @@ import type { Execution } from '$lib/types';
   >
     <!-- Floating, never a row: the output's last line sits directly on the command bar (PaneCorner). -->
     <PaneCorner bind:this={paneCorner} entryAtTop={settingsStore.inputPosition === 'top'} viewHeight={listViewHeight}
-      scroller={() => outputContainer} onLeave={focusInput}
+      scroller={() => outputContainer} onLeave={leaveToWork}
       cli={consoleLive} />
     <!-- What stands in for the pane's content, at the list's far end from the entry: never between the output and the bar. -->
     {#snippet paneNotices()}

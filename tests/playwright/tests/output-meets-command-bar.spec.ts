@@ -465,6 +465,29 @@ test.describe('the output meets the command bar', () => {
     }
   });
 
+  test('a needs-you button that goes away over a full-screen terminal gives the keyboard to that terminal', async ({ page }) => {
+    await open(page);
+    await startLongPty(page);
+    const block = page.locator(`${active} .exec-slot:not(.parked) .execution-block`).filter({ has: page.locator('.xterm') }).last();
+    await block.locator('[data-action="fullscreen"]').click();
+    await expect(block).toHaveClass(/fullscreen/);
+    const executionId = (await block.getAttribute('data-execution-id'))!;
+    const ask = (asking: boolean) => page.evaluate(async ([id, on]) => {
+      const { desktopStore } = (await import('/src/lib/stores/desktop.svelte.ts' as string)) as { desktopStore: { getLiveInlinePtySession(id: string): string } };
+      const { processActivity } = (await import('/src/lib/stores/process-activity.svelte.ts' as string)) as { processActivity: { hold(id: string, evidence: string): void; release(id: string): void } };
+      const session = desktopStore.getLiveInlinePtySession(id);
+      if (on) processActivity.hold(session, 'Allow it?');
+      else processActivity.release(session);
+    }, [executionId, asking] as const);
+    await ask(true);
+    const chip = page.locator(`${active} [data-testid="console-header"] [data-testid="console-needs-you"]`);
+    await chip.focus();
+    await expect(chip).toBeFocused();
+    await ask(false);
+    await expect(chip).toHaveCount(0);
+    await expect.poll(() => page.evaluate(() => !!document.activeElement?.closest('.xterm'))).toBe(true);
+  });
+
   test('entry at the top: nothing between the entry and the list either', async ({ page }) => {
     await open(page);
     await setEntryAtTop(page, true);
