@@ -7,8 +7,6 @@ import { test, expect, type Page } from '@playwright/test';
 import { checkSshFixture, gotoApp, gotoAppWithConnection, openSettings, sshFixtureSkipReason, textarea } from '../fixtures';
 import { cleanupGitRepository, seedGitRepository } from '../fixtures/git-capability';
 
-test.describe.configure({ mode: 'serial' });
-
 const SSH_URI = 'workspace://testuser@beagle-test-ssh';
 const active = '.desktop-content:not(.hidden)';
 const blocks = (page: Page) => page.locator(`${active} .execution-block`);
@@ -25,10 +23,15 @@ async function run(page: Page, line: string, key: 'Enter' | 'Control+Enter', exp
   await expect(textarea(page)).toHaveAttribute('placeholder', /Enter command/, { timeout: 30_000 });
   const block = blocks(page).last();
   await expect(block).toContainText(line);
+  // git runs in a terminal, and a terminal that starts takes what is typed after the line that started it.
+  await expect(block.locator('.badge.success')).toHaveCount(1, { timeout: 30_000 });
   return block;
 }
 
 const view = (block: ReturnType<typeof blocks>) => block.getByTestId('execution-enhanced');
+
+/** The interactive status panel the view opens, in front of the pane's shell. */
+const panel = (page: Page) => page.locator(active).getByRole('region', { name: 'Git status', exact: true });
 
 async function typedGitStatus(page: Page, shot: string) {
   await textarea(page).fill('git status');
@@ -38,13 +41,18 @@ async function typedGitStatus(page: Page, shot: string) {
 
   const enhanced = await run(page, 'git status', 'Enter');
   await expect(view(enhanced)).toHaveText(VIEW);
-  await expect(enhanced).toContainText('untracked.txt');
+  await expect(panel(page).getByRole('button', { name: 'Stage untracked.txt' })).toBeVisible({ timeout: 15_000 });
   await page.screenshot({ path: test.info().outputPath(`${shot}-view.png`) });
 
   const standard = await run(page, 'git status', 'Control+Enter');
   await expect(view(standard)).toHaveCount(0);
   await expect(standard).toContainText('On branch main');
+  await expect(standard, 'the panel hides what git printed').toBeVisible();
+  await expect(panel(page)).toBeHidden();
   await page.screenshot({ path: test.info().outputPath(`${shot}-standard.png`) });
+
+  await run(page, 'git status', 'Enter');
+  await expect(panel(page), 'the view opened again stayed behind').toBeVisible();
 }
 
 test.describe('enhanced commands', () => {
@@ -73,6 +81,8 @@ test.describe('enhanced commands', () => {
     const enhanced = await run(page, 'git status', 'Enter');
     await expect(view(enhanced)).toHaveText(VIEW);
     const before = await blocks(page).count();
+    // The panel is in front: the block that opened it is on the shell's tab.
+    await page.locator(active).getByRole('tab', { name: /^PowerShell/ }).click();
     await enhanced.hover();
     await enhanced.getByTestId('execution-run-standard').click();
     await expect(blocks(page)).toHaveCount(before + 1, { timeout: 15_000 });
