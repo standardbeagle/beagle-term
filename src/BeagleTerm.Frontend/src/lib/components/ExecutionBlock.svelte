@@ -1287,6 +1287,9 @@
 
   .info-message {
     color: var(--info);
+    /* Several lines are several lines (/help prints a list), as in an error. */
+    white-space: pre-wrap;
+    word-break: break-word;
     font-size: 0.9em;
     font-style: italic;
     padding: var(--spacing-xs) var(--spacing-sm);

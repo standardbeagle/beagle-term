@@ -200,3 +200,14 @@ test('a terminal carried by its grip offers the drop bar; Pane below splits the 
   await page.keyboard.press('Enter');
   await expect(card).toHaveCount(0, { timeout: 30_000 });
 });
+
+test('/help lists one command per line', async ({ localPage: page }) => {
+  await textarea(page).fill('/help');
+  await textarea(page).press('Enter');
+  const said = page.locator('.desktop-content:not(.hidden) .execution-block .info-message').last();
+  await expect(said).toContainText('Show this help', { timeout: 10_000 });
+  // innerText is the text as drawn: line breaks the page collapses are gone from it.
+  const lines = (await said.innerText()).split('\n').map((l) => l.trim());
+  expect(lines[0]).toBe('Commands:');
+  expect(lines.filter((l) => /^\/(help|view|edit)\b/.test(l))).toHaveLength(3);
+});
