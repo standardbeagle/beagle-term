@@ -10,7 +10,9 @@
 // what a terminal whose exit code is not recorded got: a failure while the user was away was never shown to them.
 //
 // Background work in the dock (a command, a job) follows the same rule through the same code (stores/dock-work.svelte.ts):
-// opening its output is seeing it, and its record stays, listed in the dock's menu.
+// opening its output is seeing it, and its record stays, listed in the dock's menu. That it was seen is kept with the
+// record, by whoever holds it, and comes back in the same answer: a page that reloads draws nothing that ended before that
+// answer, and never a failure the user has already seen (`seen-is-not-redrawn`). `Page` and `Redrawn` are that part.
 //
 // Check and TLC only: presence and the page's lists are the page's own state, which the daemon's driver does not host.
 // ended-leave.test.ts, inline-pty-lifecycle.test.ts (the exit code on the record), dock-list.spec.ts,
@@ -83,5 +85,36 @@ machine "Row" {
     }
 }
 
+machine "Page" {
+    state "Told" initial=#true terminal=#true observe="the window has the list of work, with what was seen"
+    state "Asking" observe="the window reloaded: it has asked for the list and draws no ended work"
+    instance "g"
+
+    action "reload" environment=#true description="the user reloads the window: what the page itself knew is gone" {
+        move from="Told" to="Asking"
+        roles "user"
+    }
+    action "hear" description="the list arrives, each record with whether its end was seen" {
+        move from="Asking" to="Told"
+        roles "window"
+    }
+}
+
+machine "Redrawn" {
+    state "No" initial=#true terminal=#true observe="no failure the user had seen came back"
+    state "Yes" observe="a failure the user had already seen was drawn again"
+    instance "d"
+
+    action "draw-again" description="an ended failure that left the dock is drawn again after a reload" {
+        move from="No" to="Yes"
+        roles "window"
+        requires "r is Gone" bound=#true
+        requires "p is EndedBadly" bound=#true
+        requires "g is Told" bound=#true
+        requires "f is Unseen" bound=#true
+    }
+}
+
 invariant "only-ended-leaves" "r is Gone => (p is EndedWell or p is EndedBadly)"
 invariant "failure-is-seen" "(r is Gone and p is EndedBadly) => f is Seen"
+invariant "seen-is-not-redrawn" "not (d is Yes)"
