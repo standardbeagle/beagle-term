@@ -51,6 +51,8 @@ async function openList(page: Page) {
   await expect(listOf(page)).toBeVisible();
 }
 const rowsOf = (page: Page) => listOf(page).getByRole('listitem');
+/** The program's row, by what runs (`pwsh`, or `PowerShell` once the daemon has named it), never by the line typed. */
+const programRow = (page: Page) => rowsOf(page).filter({ hasText: /pwsh|PowerShell/ });
 
 test('a running block has a row in the live list that brings it back into view, and goes when it ends', async ({ localPage: page }) => {
   test.setTimeout(120_000);
@@ -63,7 +65,7 @@ test('a running block has a row in the live list that brings it back into view, 
   await page.locator(HISTORY).evaluate((el) => { el.scrollTop = el.scrollHeight; });
   await expect(block).not.toBeInViewport({ timeout: 10_000 });
   await openList(page);
-  const row = rowsOf(page).filter({ hasText: '/x pwsh' });
+  const row = programRow(page);
   await expect(row).toHaveCount(1);
 
   // Its Go brings the block back.
@@ -92,5 +94,5 @@ test('another desktop\'s live list never shows this desktop\'s running block', a
   // Back on desktop 1, its own row is there.
   await tabs(page).nth(0).click();
   await openList(page);
-  await expect(rowsOf(page).filter({ hasText: '/x pwsh' })).toHaveCount(1, { timeout: 10_000 });
+  await expect(programRow(page)).toHaveCount(1, { timeout: 10_000 });
 });

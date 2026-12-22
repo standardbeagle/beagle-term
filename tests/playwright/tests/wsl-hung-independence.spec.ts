@@ -13,6 +13,7 @@ import {
   tabs,
   checkSshFixture,
 } from '../fixtures';
+import { backendWsOptions } from '../fixtures/dev-token';
 
 /**
  * BeagleTerm on Windows must not depend on WSL. During a WSL service outage (wsl.exe hangs on every call) the
@@ -47,7 +48,7 @@ async function openBackendWs(): Promise<WsType> {
   const wsModule = await import('ws');
   const WS = wsModule.WebSocket || wsModule.default;
   return await new Promise<WsType>((resolve, reject) => {
-    const ws = new WS(BACKEND_WS) as unknown as WsType;
+    const ws = new WS(BACKEND_WS, backendWsOptions()) as unknown as WsType;
     const timer = setTimeout(() => reject(new Error(`backend WebSocket ${BACKEND_WS} did not open`)), 5_000);
     ws.on('open', () => { clearTimeout(timer); resolve(ws); });
     ws.on('error', (e) => { clearTimeout(timer); reject(e); });

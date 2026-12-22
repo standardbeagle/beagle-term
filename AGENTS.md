@@ -238,6 +238,20 @@ bridge is not available"* while the window still opens. `scripts/build.sh` and
 `session-server/<rid>{,-fd}` directories are a different thing — payloads pushed to
 WSL/SSH hosts, not the local daemon.
 
+**`tman push-win` is built to be quick, and stays honest about freshness.** `scripts/build.sh` runs
+the frontend, both session-server payloads and the app side by side, and `push-windows.sh` turns on a
+build cache (`scripts/deploy-cache.sh`, `~/.cache/beagle-build`, `BEAGLE_BUILD_CACHE=off` to build
+everything): the frontend bundle and the Linux payloads are reused only when the content of every
+input, tracked or not, is unchanged, and each restored file is checked against the entry's manifest.
+Releases never use it. A project the session server starts to reference, or a file it links from
+outside those projects, goes into `DEPLOY_PAYLOAD_INPUTS`; `scripts/tests/deploy-cache.test.sh` fails
+when one is missing. A reused payload is stamped with the last commit that changed its inputs, so a
+change to the window alone leaves the payload hash, and every remote daemon, as it was. The push
+compares files by size and a time made from their content, so it sends only what changed. Run it on
+a fleet runner under one `--name` (`tablet-deploy`), whose worktree keeps bin/obj warm.
+`push-windows.sh --build-only` builds and verifies without touching a machine, and every `==>` line
+carries the seconds since the start.
+
 **`dotnet publish` does not clean its output**, so a stale package ships silently. Both
 publish paths `rm -rf` the output dir first; this is how six-month-old session servers got
 into a "fresh" build.
@@ -461,6 +475,20 @@ expensive part of a slow test: put only what needs to run alone there (`PsRunspa
 plain collection, serial with itself only; the latency-bound runspace tests live in
 `TimingSensitive`).
 
+**The dev backend needs its per-launch token** (`DevServerToken`). Every WebSocket upgrade and every HTTP route
+but `/` and `/health*` on :5280 must carry `X-Beagle-Dev-Token`, or get 401: the Origin check holds off a browser
+page, but any local process of any user sends no Origin. `scripts/start-backend.*` name the file
+(`BEAGLE_DEV_TOKEN_FILE`, default `<repo>/.beagle-dev/devserver-<port>.token`, directory 0700, file 0600); the
+backend writes a fresh token there **once it has the port**, and removes it before it lets the port go, so a second
+backend that cannot listen never costs the first its clients. A backend run from the source tree without the variable
+uses the same file, so a bare `dotnet run --dev-server` works with `pnpm dev`; one outside a source tree writes it under
+its state directory and logs the path. A folder the variable names that already exists is checked, never changed.
+Vite's proxy adds the header (`src/dev-server/dev-token.ts`) only to the dev page's own requests: loopback Host and
+Origin on the port Vite listens on, and, on Linux, a connection the kernel says is this user's process. A script that
+wants the backend reads the token file and connects to it, as the E2E suite does (`fixtures/dev-token.ts`); it gets
+nothing through :5273. The page and the agnt proxy never see the token. Only `/health*` is reached directly by
+`run-e2e.ps1`, tman and agnt.
+
 **The frontend must bind IPv4.** Bare `pnpm dev` binds `::1`, and `BASE_URL=http://127.0.0.1:5273`
 then cannot reach it — every test fails at `waitForSession` as if the app were dead. The
 `frontend` alias passes `--host 127.0.0.1`.
@@ -520,28 +548,38 @@ history is Claude's own (wheel, PgUp/PgDn, Ctrl+O transcript; `[` there writes i
 
 ## CI
 
-**The Windows jobs run on a pull request only when it is about to merge.** The self-hosted Windows
-runners are also the E2E boxes, and running `test` (dotnet-tests.yml) and `smoke (windows-latest)`
-(e2e.yml) on every push queued them for hours. On a pull request they run when it is labelled
-**`merge-ready`** (the merge loop adds it; a later push to a labelled PR runs them again) or when it
-changes Windows-specific code — `scripts/ci/windows-checks-needed.sh` holds the rule (paths such as
-`*Windows*`, `*ConPty*`, `*.ps1`, `LocalSessionBridge`, Photino/WebView2, the workflows; diff hunks
-naming `OperatingSystem.IsWindows` and the like), read from the BASE commit, erring toward running.
-Pushes to main, dispatches and fork PRs (GitHub-hosted Windows) always run them; Linux checks always
-run. Deferred, no check is named `test` (the skipped job shows its name expression), so the required
-`test` stays pending, and the smoke's Windows leg is absent. Read `windows-gate (dotnet)` / `windows-gate (e2e)`:
-success = ran on this head and passed (or nothing to test), skipped = deferred, failure = failed.
-Adding any other label to a `merge-ready` PR re-runs them.
+**Pull requests merge in batches, and the slow jobs run on the batch only.** `test`, `test (linux integration)` and the smoke do
+not run on a pull request of this repository. Label it **`merge-ready`** once its own checks (frontend, lints, models, installers)
+are green and it is reviewed: the fleet's merge-batch service merges up to five labelled pull requests onto main's tip as one
+commit, pushes it as `merge-batch/<id>`, and `merge-batch.yml` runs every check on it once. Green: main moves to exactly that
+commit and the pull requests show as merged. Red: the batch is split until the one that breaks it is alone; it gets a comment and
+loses the label. **Never merge by hand**: `main` moving under a batch makes it start again. A labelled pull request that cannot
+join gets a comment or a notice with the reason. To run the slow jobs on a branch before that, for Windows code say:
+`gh workflow run dotnet-tests.yml --ref <branch>`. Forks' pull requests run everything themselves on GitHub-hosted machines and are
+merged by a maintainer. `scripts/ci/windows-checks-needed.sh` holds the rule. On a pull request no check is then named `test`, so the
+required `test` stays pending: that is how a merge past the batch shows. A new check goes in a workflow `merge-batch.yml` calls, and
+its job name in the service's list of jobs a batch must have run.
+**The rules run first.** `hygiene` (hygiene.yml, hosted, about 3 minutes) runs every test under `Hygiene/` and the tree scans on each
+ready pull request merged with main, and in each merge batch, where a failure stops the whole run. Before you label a pull request, check
+that this is green on its latest commit; if main has moved a lot since, update the branch first.
+**A draft runs the GitHub-hosted lints only.** `frontend`, `models` and the tree scans start when it is marked ready
+(`ready_for_review`), so keep a stack in draft until it is meant to merge. A job a draft skips has an expression for a name: a
+skipped required check counts as passed under a fixed one (`WorkflowDraftInvariantTests`).
 **A pull request that touches only frontend or E2E files no test reads skips the Windows .NET job.**
-`scripts/ci/dotnet-checks-needed.sh` (base commit) matches paths by prefix: under `src/BeagleTerm.Frontend/` or
+`scripts/ci/dotnet-checks-needed.sh` (base branch) matches paths by prefix: under `src/BeagleTerm.Frontend/` or
 `tests/playwright/`, a file is an input of `test` only if `scripts/ci/dotnet-suite-reads.txt` has a `read` line for
 it; otherwise only the tests that scan those trees as text (`scan` lines) run, on Linux, as the job `test-scanners`
 under the name `test`. `DotnetSuiteReadsTests` fails when a test file names either tree and the list does not
 account for it: a test that starts reading a frontend or spec file needs a `read` line, or a change to that file
 merges without the test run. (The old rule's `src/*` crossed `/`, so every frontend or spec change ran the whole
 Windows suite: 9 of 60 merged PRs, 2026-12-20.)
+**`test` is one build and four shards.** `test build` builds the Windows suite once and lists its tests; `test shard 1..4` run
+at the same time on whichever Windows runners are free, each with the filter `scripts/ci/test-shards.ps1` makes from
+`scripts/ci/test-shards.txt`; a shard runs its share of the gate and of the rest in two processes, as `tman gate` and the rest of the suite do; `test` is green only when every shard passed and together they ran exactly the listed tests, each
+once. A new test class needs no line there (shard 1 takes what no line names). When a shard runs long, download the runs'
+`dotnet-test-results-*` and write the map anew: `pwsh scripts/ci/test-shards.ps1 -Plan a.trx,b.trx,...`.
 `test (linux integration)` runs when `test` does: the tests outside the gate, on Linux, where the Linux-only ones
-(live upgrade, job control, the PTY host) are not skipped. Neither gate check reads it; look at it before merging.
+(live upgrade, job control, the PTY host) are not skipped. `batch-gate` reads it.
 
 **A Windows job's `timeout-minutes` must cover the queue as well as the work.** On a self-hosted runner the
 wait for room on the machine (up to 95m) is the job's first step, "Set up runner". A job that ended `cancelled`
@@ -763,7 +801,9 @@ needed them, and each set of copies had drifted:
   Port the one-file parse cannot see was overridden by 22. `ConnectionKey` still carries the
   parse-time port (it is needed before any connect); the host stays the resolved HostName, because
   handing Tmds.Ssh the alias makes it parse the alias's block and it throws on `HostKeyAlias`,
-  `ForwardAgent` and other directives it does not implement.
+  `ProxyCommand` and other directives it does not implement. (Directives it accepts at one value only,
+  such as `CheckHostIP`, are left out by `SshConfigPreprocessor`; `ForwardAgent` / `ForwardX11` are
+  switched off in `SshSettingsBuilder`.)
 - *The frontend's connection key* — sent by the backend (`connectionKey` / `hostLabel` on
   `sm:connected` and `sm:active-list`, read through `remoteConnectionKey`). The page derived it by
   stripping the URI's scheme, which cannot know what the backend fills in: a default-distro
@@ -1008,8 +1048,13 @@ exactly as after a restart without one (the sweep used to delete the file ten mi
 agent exited, so a chat that finished while the GUI was away lost its conversation). It goes when the
 user closes it (`acp.close` / `process.transcript {forget}` delete the file; nothing deletes a
 legacy `copilot` file). The
-user's own end of a session is the only other delete: `sm.disconnect` (close process / shut down
-desktop) and `process.kill`. **Nothing deletes a transcript by age or size** — it is core data, and
+user's own end of a session deletes its transcript (`sm.disconnect`: close process / shut down
+desktop; `process.kill`), and **the user's own clear deletes the finished output it covers**
+(`clear`, `cls`, Ctrl+L, one block's Clear → `sm.clearOutput`): from the history, the live transcript
+and its archive, so no reload, reattach, restart or other window (`sm.outputCleared`) brings it back.
+Only output goes: the commands stay for recall, and nothing that runs is touched. A daemon too old to
+delete is asked for its mark instead, and the window leaves out what a mark covers. Those are the only
+deletes. **Nothing deletes a transcript by age or size** — it is core data, and
 limits are for incidental data: there is no retention window (the start-up sweep removes only
 leftover `*.jsonl.tmp` rewrite files), and the abandonment sweep never deletes a transcript.
 
@@ -1067,6 +1112,19 @@ the user's close/kill and `desktop.shutdown` discard it. A daemon running elevat
 `BEAGLE_RESUME_ALLOW_ELEVATED=1`. Every resume still falls through to a fresh session when the provider
 refuses (`--resume` refused → fresh CLI; `session/load` unsupported → `session/new`) — the replayed
 transcript is the fallback continuity, and refusing the chat would take even that.
+
+**A tile's command is started once, and the daemon decides it** (`TileStarts`). A tile is on its desktop before its command
+starts, so a window opened in between finds it unstarted and asks too; every open window also restarts what a server update
+cut off. So a spawn names what it starts: `startOf` (the tile) with `replaces` (the process the tile had when the window
+decided), or `continueOf` (the terminal cut off). The daemon starts it only while that is still the tile's process; a second
+request waits for the first and is given its process (`existing`; the window attaches), or how it ended (`ended`), and never
+a second run. A start that failed leaves the tile unstarted, so Retry works, but a request that waited is refused rather than
+tried again by itself. Never decide "nobody started this" in a window. The start is written to
+`posts.db` (`tile_starts`, additive) before its process exists, under the id the process will have, and refused (`not-saved`)
+when it cannot be; it is taken back when nothing started. It goes along on a live upgrade (`HandoverManifest.Starts`),
+so a restarted daemon never takes a command that ran, or may have, for one that did not: it answers `ended.lostWith`, and the window brings
+the tile back as any restart casualty (Restart is the user's). A spawn that names no tile (an older window) and a terminal
+handed over without the list are known by the session a tile has to itself (`TileStarts.Unnamed`). Model: `tests/Statewalk/models/tile-start-race.kdl`.
 
 **Deadlines are on silence, not duration.** A request that is slow must never be reported as a
 request that is dead. The daemon heartbeats `$/progress` for every in-flight request
@@ -1678,6 +1736,26 @@ silently drops messages (classically `ps.complete`).
 
 **PowerShell.** `PSHOME` must be set to `AppContext.BaseDirectory` before any SDK call. No
 `PublishSingleFile` (`PSSnapInReader` needs `Assembly.Location`).
+
+**What the hosted SDK writes to syslog has one owner: `PowerShellLogging`** (`BeagleTerm.Core/PowerShell`), applied
+right after PSHOME by every process that hosts PowerShell (GUI, daemon, `--ps-host`). PowerShell reads its logging
+settings only from `powershell.config.json` in the directory System.Management.Automation.dll was loaded from —
+the app directory in a published build, `runtimes/<os>/lib/<tfm>/` in a portable one (dev backend, test host), never
+the machine pwsh's — and on Linux/macOS, with no setting, it logs every script block it judges suspicious (Add-Type,
+Marshal, reflection) to syslog at Warning, the block's text included: the user's commands in the system journal, and
+2.4 GB a day on a CI runner from the test host alone. The rule: **Windows** writes nothing (those settings are Unix-only,
+and Group Policy's ScriptBlockLogging outranks the file anyway, so an admin's policy is honoured as it always was);
+**Linux/macOS** copies `LogLevel` and `PowerShellPolicies.ScriptBlockLogging` from the system `powershell.config.json`
+of an installed pwsh (the one on PATH, then `/opt/microsoft/powershell/*`, `/usr/local/microsoft/powershell/*`) when an
+admin set either, and otherwise writes `LogLevel: Error`. Script-block logging is a security-audit channel: the rule
+replaces PowerShell's default, never a choice someone made, so a file beside the app that sets logging without the
+`BeagleTerm.Logging` marker is left alone. **The quiet file is shipped, not only written:** every package carries it
+beside the SDK (`BeagleTerm.Core/PowerShell/PowerShellLogging.props`, imported by the GUI and the session server, so every
+publish path and both remote payloads have it; `verify-package.ps1` fails one without it), with exactly the text the rule
+decides, so a normal start writes nothing. The startup write is left for a machine whose admin configured logging, never
+inside a signed macOS `.app` bundle (a file written there breaks the seal), and a read-only install keeps the shipped
+file. The test project ships its own `powershell.config.json` (always Error).
+Diagnose with `journalctl -t powershell`, and the `PowerShellLogging` line in the daemon or GUI log.
 
 **A bash-mode command line is transpiled whenever it parses as bash, and the transpiler flattens
 to text in front of anything it does not implement.** `ls /tmp | Select-Object -First 3` came back

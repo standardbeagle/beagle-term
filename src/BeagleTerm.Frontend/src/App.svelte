@@ -517,6 +517,9 @@
           notificationStore.showToast('Nothing out of view', 'Nothing running in this pane has scrolled out of sight.', 'info');
         }
         break;
+      case 'console:running':
+        if (!terminalRef?.openLiveList?.()) notificationStore.showToast('Nothing running', 'Nothing this console started is running, or the console is not in front.', 'info');
+        break;
       case 'console:move':
         if (!terminalRef?.openMoveMenu?.()) notificationStore.showToast('Nothing to move', 'Focus a running terminal in the console, then press Ctrl+Alt+M.', 'info');
         break;

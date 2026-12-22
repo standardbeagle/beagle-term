@@ -25,6 +25,7 @@ import { flushSync } from 'svelte';
 import { send, on, onConnectionChange } from '$lib/stores/messages';
 import { correlationOf, tryRequest } from '$lib/stores/rpc';
 import { restoreSettled } from '$lib/stores/restore-settled';
+import { withClearedCommands } from '$lib/utils/console-clear';
 import { processConnectionKey } from '$lib/stores/connection.svelte';
 import { connectionKindFromString } from '$lib/utils/connection';
 import { sessionManagerStore } from '$lib/stores/session-manager.svelte';
@@ -74,6 +75,7 @@ import {
   rebuildExecutionsFromHistory,
   rerunsOf,
   isStillRunning,
+  clearedCommandsOf,
   clearedExecutionsOf,
   clearedThroughOf,
   type HistoryEntryWire,
@@ -549,6 +551,12 @@ export function createDesktopRestore(deps: RestoreDeps) {
     // — their blocks, panels and overlays never went away.
     const warm = only ? takeWarmBindings(only) : undefined;
 
+    // Each pane's tab group (which tab is in front, which panels it has seen, which pages are folded into it) is
+    // read back first: the front is picked below and a folded page is never it, and a pane drawn before its record
+    // would take a panel it has seen for a new one.
+    for (const d of only ? uniqueDesktops.filter((x: any) => x.id === only) : uniqueDesktops)
+      paneTabs.restore(d.id, Array.isArray(d.attachments) ? d.attachments : []);
+
     let renderedOnly = false;
     // flushSync: renderRestoredLayout runs inside the `desktop:restored` WS handler, so the
     // restored layout + active-desktop selection must paint now rather than on next interaction.
@@ -692,8 +700,18 @@ export function createDesktopRestore(deps: RestoreDeps) {
         // The rows' own placement: the dock store hears of it after this render.
         const placedAs = new Map<string, string | undefined>((d.processes ?? []).map((p: any) => [p.id, p.placement?.kind]));
         const isDocked = (id: string) => (placedAs.get(id) ? placedAs.get(id) === 'drawer' : dockStore.isDocked(d.id, id));
+        // A page folded into a pane is that pane's tab, not a process in front of anything: its pane takes the front.
+        const paneOf = (id: string | null) => {
+          const host = id ? paneTabs.foldedHostOf(d.id, id) : null;
+          return host && processIds.has(host) ? host : null;
+        };
+        const hostOfFront = paneOf(agentFront) ?? paneOf(foregroundId);
+        if (hostOfFront) {
+          agentFront = null;
+          foregroundId = hostOfFront;
+        }
         if (!foregroundId || isDocked(foregroundId)) {
-          const undocked = live.filter((p: any) => !isDocked(p.id));
+          const undocked = live.filter((p: any) => !isDocked(p.id) && !paneOf(p.id));
           const next = fallbackForegroundProcessId(undocked.filter((p: any) => !isViewProcess(p)), isDocked);
           if (!next && !agentFront) agentFront = undocked[0]?.id ?? null;
           foregroundId = next ?? foregroundId ?? fallbackForegroundProcessId(live, isDocked);
@@ -803,11 +821,6 @@ export function createDesktopRestore(deps: RestoreDeps) {
       // started in, not the default one.
       const agents = agentRecordsOf(attachments);
       if (agents.length > 0) recordedAgents.set(d.id, agents);
-
-      // Each pane's tab group (which tab is in front, which panels it has seen): a binding too. Read back before
-      // anything that can draw a pane's panels (the widget panels below), so a pane never meets a panel it has
-      // seen as a new one and writes over the desktop's record.
-      paneTabs.restore(d.id, attachments);
 
       // Widget panels need no liveness check — a binding cannot be "gone", only unresolvable —
       // so they are restored immediately. Panels whose owning process has not reconnected yet
@@ -1961,9 +1974,11 @@ export function createDesktopRestore(deps: RestoreDeps) {
     const info = consoleStore.shellInfo(shellId);
     if (!info?.sessionManagerId) return;
     const sessionManagerId = info.sessionManagerId;
-    listRequest<{ entries: HistoryEntryWire[] | null; recovered?: HistoryRecoveryWire | null; clearedThroughSeq?: number | null; clearedExecutionIds?: string[] | null }>(
+    listRequest<{ entries: HistoryEntryWire[] | null; recovered?: HistoryRecoveryWire | null; clearedThroughSeq?: number | null; clearedExecutionIds?: string[] | null; clearedCommands?: string[] | null }>(
       'sm:get-history', 'sm:history', ['sm:error'], { sessionManagerId }, sessionManagerId, (outcome) => {
-        if (!outcome.ok || !Array.isArray(outcome.value.entries) || outcome.value.entries.length === 0) return;
+        if (!outcome.ok) return;
+        recallCleared(info.cliId, clearedCommandsOf(outcome.value), info.hostKey);
+        if (!Array.isArray(outcome.value.entries) || outcome.value.entries.length === 0) return;
         const rebuilt = rebuildExecutionsFromHistory(outcome.value.entries, sessionManagerId, sessionManagerId,
           outcome.value.recovered, clearedThroughOf(outcome.value), clearedExecutionsOf(outcome.value));
         ctx.updateProcessState(info.cliId, (state) => {
@@ -1975,6 +1990,17 @@ export function createDesktopRestore(deps: RestoreDeps) {
         });
       });
   });
+
+  /** Commands whose output was cleared come back for recall only, ahead of what the page has cleared since. */
+  function recallCleared(processId: string, commands: string[], hostKey?: string) {
+    if (commands.length === 0) return;
+    ctx.updateProcessState(processId, (state) => {
+      const here = state.clearedCommands ?? [];
+      const mine = here.filter((c) => c.hostKey === hostKey);
+      const known = new Set(mine.map((c) => c.command));
+      state.clearedCommands = withClearedCommands(commands.filter((c) => !known.has(c)).map((command) => ({ command, ...(hostKey ? { hostKey } : {}) })), here);
+    });
+  }
 
   function restoreTranscript(processId: string, sessionManagerId: string) {
     // A command still running when the history was read comes back open (see `isStillRunning`).
@@ -2026,8 +2052,8 @@ export function createDesktopRestore(deps: RestoreDeps) {
       }
 
       // `recovered` names the entries a previous daemon persisted; the executions rebuilt from
-      // those are marked so the transcript shows where the restart fell. `clearedThroughSeq` is the
-      // user's last clear: what ran before it opens folded, as it was left (console-clear.ts).
+      // those are marked so the transcript shows where the restart fell. What an older window or
+      // daemon only marked as cleared is left out here (console-clear.ts).
       const rebuilt = rebuildExecutionsFromHistory(
         payload.entries, sessionManagerId, sessionManagerId, payload.recovered, clearedThroughOf(payload),
         clearedExecutionsOf(payload));
@@ -2920,6 +2946,7 @@ export function createDesktopRestore(deps: RestoreDeps) {
 
   return {
     renderRestoredLayout,
+    bringBackDesktopPty,
     rememberDetached,
     forgetDetached,
     forgetDesktop,

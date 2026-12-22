@@ -271,6 +271,15 @@ function createConsoleStore() {
       return shells.get(machine.processId)?.sessionManagerId;
     },
 
+    /** The connected shells of a CLI's other machines: whose commands its list shows beside its own. */
+    machineShellsOf(cliId: string): Array<{ processId: string; sessionManagerId: string; hostKey: string }> {
+      const s = settings.get(cliId);
+      return (s ? openHosts(s) : []).flatMap((h) => {
+        const sm = h.processId ? shells.get(h.processId)?.sessionManagerId : undefined;
+        return h.processId && sm ? [{ processId: h.processId, sessionManagerId: sm, hostKey: h.hostKey }] : [];
+      });
+    },
+
     /** A machine shell's CLI, machine and session manager, by its row id. */
     shellInfo(processId: string): { cliId: string; hostKey: string; sessionManagerId?: string } | undefined {
       const shell = shells.get(processId);

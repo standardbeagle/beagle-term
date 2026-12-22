@@ -93,7 +93,8 @@
   const machineGhost = $derived(isCli && oneShotToken.kind === 'pending' ? completeMachine(oneShotToken.partial, cliMachines) : null);
   // ↑/↓ recall the effective target's shell: for another machine, the commands the CLI ran there.
   const targetCommands = $derived(isCli && effectiveMachine && !effectiveMachine.home && cli
-    ? targetHistory(desktopStore.executionsForDesktop(desktopId ?? ''), effectiveMachine.hostKey) : null);
+    ? targetHistory(desktopStore.executionsForDesktop(desktopId ?? ''), effectiveMachine.hostKey,
+      desktopStore.clearedCommandsForDesktop(desktopId ?? '')) : null);
   let targetHistoryIndex = $state(-1);
 
   // Shell-style history keys (command-history-keys.ts): ↑/↓ with text typed, Ctrl+R, Ctrl+C / Esc on a typed line.
@@ -1205,7 +1206,7 @@
     const ahead = typingAhead;
     const front = desktopStore.activeForegroundProcess?.id;
     const verdict = typingAheadVerdict(ahead, {
-      front, frontInput: front ? desktopStore.inputOf(front) : '', desktopId, now: Date.now(), asked: centerFocus.userAskedSeq
+      front, frontType: desktopStore.activeForegroundProcess?.type, frontInput: front ? desktopStore.inputOf(front) : '', desktopId, now: Date.now(), asked: centerFocus.userAskedSeq
     });
     if (verdict === 'spent') typingAhead = null;
     if (verdict !== 'submitter' || !ahead) return false;

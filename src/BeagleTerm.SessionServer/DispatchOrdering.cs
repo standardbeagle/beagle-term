@@ -205,6 +205,10 @@ internal static class DispatchOrdering
         // Leftover processes: a list reads the process table; ending them and the setting keep the order they were sent in.
         Add(Unordered, Leftovers.LeftoverRpcHandler.ListMethod);
         Add((_, _) => "leftover", Leftovers.LeftoverRpcHandler.ReapMethod, Leftovers.LeftoverRpcHandler.ModeMethod);
+        // Add-ons: a list reads; a change rewrites addons.kdl, so one client's changes apply in the order it sent them
+        // (the supervisor's own gate orders them across clients).
+        Add(Unordered, "addon.list", "addon.hooked", "addon.offers");
+        Add((_, _) => "addon", "addon.add", "addon.switch", "addon.remove", "addon.enable", "addon.disable", "addon.restart");
         // A pending shutdown is one state: starting, joining and ending it keep the order they were sent in.
         Add((_, _) => "server:shutdown", Shutdown.ShutdownRpcHandler.Announce, Shutdown.ShutdownRpcHandler.Cancel, SessionServer.UpgradeMethod);
         Add(Unordered, Shutdown.ShutdownRpcHandler.Status, Shutdown.ShutdownRpcHandler.PreviewMethod);
@@ -213,7 +217,7 @@ internal static class DispatchOrdering
         Add(Connect, "sm.connect");
         Add(Stop, "sm.stop");
         Add(Manager,
-            "sm.attach", "sm.reconcile", "sm.exec", "sm.execRouted", "sm.cancel", "sm.getHistory", "sm.markCleared", "sm.markExecutionsCleared",
+            "sm.attach", "sm.reconcile", "sm.exec", "sm.execRouted", "sm.cancel", "sm.getHistory", "sm.clearOutput", "sm.markCleared", "sm.markExecutionsCleared",
             "sm.listProcesses", "sm.get-env", "sm.disconnect", "sm.getCompletions", "sm.getChildren", "sm.commandHelp", "sm.historySearch", SmRpcHandler.LaunchCheckMethod,
             "sm.jobs.list", "sm.jobs.output", "sm.jobs.stop", "sm.jobs.remove", "sm.variable.get",
             "sm.widget.get", "sm.status", "sm.modules.list", "sm.modules.installed",
@@ -305,7 +309,7 @@ internal static class DispatchOrdering
         Add((_, _) => "desktop:layout",
             "desktop.create", "desktop.detach", "desktop.reattach", "desktop.shutdown", "desktop.rename", "desktop.setHomeHost", "desktop.reorder",
             "desktop.addProcess", "desktop.removeProcess", "desktop.setForeground", "desktop.updateProcess",
-            "desktop.recordAttachment", "desktop.forgetAttachment", "desktop.moveProcess", "desktop.setPlacement",
+            "desktop.recordAttachment", "desktop.forgetAttachment", "desktop.changePaneTabs", "desktop.moveProcess", "desktop.setPlacement",
             "desktop.setDockColumns");
         // The CLI's ops (ConsoleOps): the same layout chain, so two windows' accepts share one order and an
         // accept is ordered after the add that made its machine (docs/features/cli.md).

@@ -24,6 +24,9 @@ internal sealed class HostNotices
     internal const string MailGivenUpKey = "beagleterm.server.mail.given-up";
     internal const string GivenKeyPrefix = "beagleterm.server.given.";
     internal const string SameIdKey = "beagleterm.server.mail.same-id";
+    internal const string AddonKeyPrefix = "beagleterm.server.addon.";
+    /// <summary>What an add-on's notice is about, before its name in the key: a name can never be read as another kind.</summary>
+    internal const string AddonState = "state.", AddonAdded = "added.";
 
     internal const string ActNewId = "new-id";
     internal const string ActKeepId = "keep-id";
@@ -373,6 +376,18 @@ internal sealed class HostNotices
         if (title is not null) return Write(GivenKeyPrefix + id, "warning", "outcome", title, body, []);
         Withdraw(GivenKeyPrefix + id);
         return true;
+    }
+
+    /// <summary>
+    /// An add-on cannot run (<see cref="Addons.AddonSupervisor"/>: its command is missing, or it crashed three times in ten
+    /// minutes): one notice per add-on, updated in place; a null <paramref name="title"/> takes it back (it runs again, it
+    /// was removed, the user started it over). A problem the user must act on, never silent.
+    /// </summary>
+    public void Addon(string name, string? title, string body, string about = AddonState)
+    {
+        var key = AddonKeyPrefix + about + Addons.AddonRules.Key(name);
+        if (title is null) { Withdraw(key); return; }
+        Write(key, "error", "outcome", title, body, []);
     }
 
     private bool Write(string key, string severity, string demand, string title, string body, IReadOnlyList<PostAction> actions)

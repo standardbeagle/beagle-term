@@ -1,0 +1,4 @@
+{
+  "LogLevel": "Error",
+  "BeagleTerm.Logging": "the test host: always quiet (PowerShellLogging is the shipped rule; this file is test noise control)"
+}

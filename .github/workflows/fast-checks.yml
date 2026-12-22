@@ -20,7 +20,9 @@ on:
       - "nuget.config"
       - ".tman.kdl"
       - ".github/workflows/fast-checks.yml"
+  # A draft runs the GitHub-hosted lints only; the rest starts when it is marked ready.
   pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
   # merge-batch.yml runs this workflow for a batch of pull requests; its event is then that push.
   workflow_call:
   workflow_dispatch:
@@ -71,20 +73,27 @@ jobs:
           echo "relevant=$relevant" >> "$GITHUB_OUTPUT"
           echo "checks needed: $relevant"
 
+  # `frontend` is a required check, and GitHub counts a SKIPPED one as passed under its fixed name. A skipped job with an
+  # expression for a name shows the expression's text, so on a draft no check is named `frontend`: a pull request marked ready has
+  # none until the job has run. A change it has nothing to check in gets it from the no-op below.
+  frontend-not-needed:
+    needs: changes
+    name: ${{ needs.changes.outputs.relevant == 'false' && 'frontend' || 'frontend (nothing to check)' }}
+    if: needs.changes.result == 'success' && needs.changes.outputs.relevant == 'false'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - run: echo "This pull request touches nothing the frontend checks read."
+
   frontend:
     needs: changes
-    if: needs.changes.outputs.relevant == 'true'
-    # A fork PR runs on GitHub-hosted Linux; everything else on the self-hosted Linux runners. See "Runners" in CONTRIBUTING.md.
-    # linux-build: buildhost3's two runners and the general pool's three (declared in the fleet's runner setup),
-    # never the WSL runner that shares its share with another project's database build, where svelte-check
-    # alone took 15 minutes and 13 of 74 jobs hit the ceiling. Pinned to 2 cores, the general pool's share,
-    # the three steps measured 23s / 61s / 59s against ~20s / 37s / 39s on buildhost3, peaking at 2.7 GB.
-    # The job is a required check: with no runner free it queues, and the pull request waits for it.
-    runs-on: ${{ (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository) && 'ubuntu-latest' || fromJSON('["self-hosted", "Linux", "X64", "linux-build"]') }}
-    # The work, and up to 95m of waiting for it: a self-hosted runner's job-started hook ("Set up runner") waits for room on the
-    # machine inside the job. At 30 for both, a job that waited 28 was cancelled two minutes into its work (2026-12-22). The
-    # steps bound the work: svelte-check and vitest take a few minutes, and a stalled runner cancelled an old limit of 10.
-    timeout-minutes: 140
+    name: ${{ github.event.pull_request.draft && 'frontend (when ready for review)' || 'frontend' }}
+    if: needs.changes.outputs.relevant == 'true' && !github.event.pull_request.draft
+    # GitHub's machines for every event, like the lints: it needs nothing of ours, a public repository's minutes are free, and
+    # it starts in seconds. On our eight Linux runners about twenty pull requests and a merge batch waited for it at once
+    # (2026-12-22). See "CI runners" in CONTRIBUTING.md.
+    runs-on: ubuntu-latest
+    timeout-minutes: 30     # a few minutes of work; each step has its own limit
 
     steps:
       - uses: actions/checkout@v4
@@ -159,6 +168,8 @@ jobs:
         run: bash scripts/tests/install-bctl.test.sh
       - name: push-windows.sh target lock
         run: bash scripts/tests/push-windows-lock.test.sh
+      - name: deploy build cache
+        run: bash scripts/tests/deploy-cache.test.sh
       - name: Install links in the docs
         run: bash scripts/check-install-links.sh
       # Every Playwright spec says where it runs (linux, or windows: <why>), and no linux one drives WSL:

@@ -18,7 +18,7 @@ param(
 
     # Put the local SessionServer daemon in its own INSTANCE: socket namespace AND database.
     #
-    # SocketPathBuilder falls back to {Temp}/beagle-term-{UID|UserName}, so by default every
+    # Without an instance name of its own the socket namespace is the user's one, so by default every
     # BeagleTerm on the machine — dev backend, an INSTALLED app, another checkout — shares one
     # discovery file and therefore one daemon. During E2E that means the tests can silently be
     # driving a daemon spawned by the installed Release build instead of the dev tree, which
@@ -112,6 +112,14 @@ if ($IsolatedRuntime) {
 if (-not $env:BEAGLETERM_INSTANCE) {
     $env:BEAGLETERM_INSTANCE = 'dev'
     Write-Host "Instance: dev (own daemon, database, logs; ~/.beagle-term-dev on remote hosts). Set BEAGLETERM_INSTANCE=default to share the installed app's." -ForegroundColor Gray
+}
+
+# The dev server's per-launch token (DevServerToken): every WebSocket and every HTTP route but /health needs it.
+# The backend writes it here (directory 0700, file 0600); Vite's proxy and the E2E suite's direct clients read it
+# from the same place (src/BeagleTerm.Frontend/src/dev-server/dev-token.ts, tests/playwright/fixtures/dev-token.ts).
+# One file per port, so the parallel E2E lanes do not share one.
+if (-not $env:BEAGLE_DEV_TOKEN_FILE) {
+    $env:BEAGLE_DEV_TOKEN_FILE = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot "../.beagle-dev/devserver-$Port.token"))
 }
 
 # One-time migration of the developer's desktops and profiles into the dev instance: the first

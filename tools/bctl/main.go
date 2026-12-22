@@ -120,6 +120,7 @@ func init() {
 		{name: "events", run: cmdEvents},
 		{name: "shutdown", run: cmdShutdown},
 		{name: "procs", run: cmdProcs},
+		{name: "addon", aliases: []string{"addons"}, run: cmdAddon},
 		{name: "tag", run: cmdTag},
 		{name: "secret", run: cmdSecret},
 		{name: "fleet", run: cmdFleet},
@@ -293,6 +294,9 @@ Usage:
                                 operator's (bctl shutdown --help)
   bctl procs leftover [--reap [--pid N]...] | mode [off|report|auto]   Processes this host's terminals'
                                 agents left running after they ended, and their clean-up (bctl procs --help)
+  bctl addon list|add|remove|enable|disable|restart   Programs that start with this host's session server and
+                                keep running (a status-bar feed, a watcher): started once, restarted after a crash,
+                                stopped and reported after three crashes in ten minutes (bctl addon --help)
   bctl events watch|query|emit   What happens on this host's daemon as it happens: terminals starting, changing
                                 state, exiting; messages, operations, desktops, panes; custom events (bctl events --help)
   bctl fleet lease|renew|release|status|resources   Take turns on shared machines (E2E boxes): wait for one,
