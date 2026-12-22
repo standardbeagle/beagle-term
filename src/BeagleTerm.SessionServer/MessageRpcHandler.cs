@@ -605,6 +605,9 @@ internal sealed partial class MessageRpcHandler : RpcHandlerBase
     /// </summary>
     private readonly System.Collections.Concurrent.ConcurrentDictionary<string, byte> _neverTakenOver = new(StringComparer.Ordinal);
 
+    /// <summary>Processes this daemon had, that ended with mail whose sender is still to be told.</summary>
+    private readonly System.Collections.Concurrent.ConcurrentDictionary<string, byte> _endedHere = new(StringComparer.Ordinal);
+
     /// <summary>
     /// Terminals this daemon meant to take over and that ended first. What was sent to them is dropped, as an exited process's mail
     /// is, and its senders are told: they were answered that it was saved. Told first, under an id of its own, so once. A message
@@ -638,6 +641,7 @@ internal sealed partial class MessageRpcHandler : RpcHandlerBase
                 else untold ??= told.Reason;
             }
             if (settled.Count > 0) Mailboxes.DropHeld(process, settled);
+            if (untold is null) _endedHere.TryRemove(process, out _);
             ServerLog.Log($"Mailboxes: dropped {settled.Count} unread message(s) for {process}, which ended" +
                           (untold is null ? "" : $"; kept {messages.Count - settled.Count} whose sender could not be told yet ({untold})"));
         }
@@ -659,7 +663,7 @@ internal sealed partial class MessageRpcHandler : RpcHandlerBase
     private async Task<Delivery> TellNeverTakenOverAsync(string sender, string process, ProcessMailboxes.Message m)
     {
         var id = $"n{m.Id}.{process}";
-        var how = _neverTakenOver.ContainsKey(process) ? "ended before this host's session server could take it over" : "ended first";
+        var how = _endedHere.ContainsKey(process) ? "ended first" : "ended before this host's session server could take it over";
         var text = $"{m.Id}: your message to {process} was not read: that terminal {how}.\nIt began: {Shorten(m.Text, 200)}";
         if (Resolve(sender) is null && AgentChatCallers.IsLive(sender))
         {
@@ -1195,6 +1199,7 @@ internal sealed partial class MessageRpcHandler : RpcHandlerBase
     /// <summary>A process here ended with unread mail from others here: they are told, on a thread of their own, as any act may prune.</summary>
     private void OnEndedUnread(IReadOnlyList<string> processes) => _ = Task.Run(async () =>
     {
+        foreach (var process in processes) _endedHere[process] = 0;
         try { await TellSendersAndDropAsync(processes).ConfigureAwait(false); }
         catch (Exception ex) { ServerLog.Log($"Mailboxes: telling the senders of unread mail failed, and is tried again: {ex.GetType().Name}: {ex.Message}"); }
     });
