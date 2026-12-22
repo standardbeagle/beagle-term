@@ -34,6 +34,7 @@
   import { ptyStore } from '$lib/stores/pty.svelte';
   import { settingsStore } from '$lib/stores/settings.svelte';
   import { environmentStore } from '$lib/stores/environment.svelte';
+  import { missingFileLine } from '$lib/stores/view-command';
   import { sessionManagerStore } from '$lib/stores/session-manager.svelte';
   import { getHostname } from '$lib/utils/source';
   import { getDesktopLifecycle } from '$lib/utils/desktop-lifecycle';
@@ -455,9 +456,13 @@ import type { Execution } from '$lib/types';
           desktopStore.addSystemInfo(command, arg.error);
           return true;
         }
-        if (onViewRequest) {
-          onViewRequest(arg.path);
-        }
+        // The console the command was typed in, held across the wait for the host's answer.
+        const target = desktopStore.captureExecutionTarget();
+        void missingFileLine(arg.path, getActiveContext().sessionManagerId).then((missing) => {
+          if (missing) desktopStore.addSystemError(command, missing, target);
+          else onViewRequest?.(arg.path, target?.processId);
+          flushSync();
+        });
         return true;
       }
 
@@ -1005,7 +1010,8 @@ import type { Execution } from '$lib/types';
     /** Callback when a PTY command (/x, /claude, /edit) requests PTY mode */
     onPtyRequest?: (event: PtyRequestEvent) => void;
     /** Callback when /view command requests file viewer */
-    onViewRequest?: (filePath: string) => void;
+    /** `ownerProcessId`: the process the command was typed in; absent, the one in front. */
+    onViewRequest?: (filePath: string, ownerProcessId?: string) => void;
     /**
      * Callback when /db opens the database browser: an absolute host path, its session, and the
      * desktop process holding that session (the binding that survives a reconnect).

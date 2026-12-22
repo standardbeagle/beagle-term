@@ -96,13 +96,18 @@ test.beforeEach(async ({ page }) => {
   await gotoApp(page);
 });
 
-test('a missing file reports not-found instead of opening an empty viewer', async ({ page }) => {
-  await openViewer(page, fixturePath('never-created.json'));
+/** `/view` of a file that is not there: said under the command, naming `named`, with the console still in front. */
+async function expectMissing(page: Page, path: string, named: string): Promise<void> {
+  await textarea(page).fill(`/view ${path}`);
+  await textarea(page).press('Enter');
+  const said = page.locator(`${active} .execution-block .error-message`).last();
+  await expect(said).toContainText(/^Not found on /, { timeout: 15_000 });
+  await expect(said).toContainText(named);
+  await expect(viewerLayer(page)).toHaveCount(0);
+}
 
-  // The regression rendered a viewer pane here (exists: true, size: 0) with no error at all.
-  await expect(viewerError(page)).toBeVisible({ timeout: 10_000 });
-  await expect(viewerError(page)).toHaveText(/not found/i);
-  await expect(treeViewer(page)).toHaveCount(0);
+test('a missing file is named in the console, and no viewer opens', async ({ page }) => {
+  await expectMissing(page, fixturePath('never-created.json'), fixturePath('never-created.json'));
 });
 
 test('an existing JSON file renders in the tree viewer', async ({ page }) => {
@@ -289,8 +294,8 @@ test.describe('relative paths, Markdown and text encoding', () => {
     expect(page.url()).toBe(appUrl);
 
     // A file the viewer opened from a document's link is a step inside the viewer (its back stack,
-    // cd21819c): closing it goes back to the document that linked it, and closing that closes the viewer.
-    await page.keyboard.press('Escape');
+    // cd21819c): Back returns to the document that linked it. Close and Escape end the viewer in one press.
+    await viewerLayer(page).getByTestId('viewer-back').click();
     await expect(markdownBody(page).locator('h1')).toHaveText('Bifrost 🚀', { timeout: 15_000 });
     await expect(markdownViewer(page).locator('.file-name')).toHaveAttribute('title', join(docsDir, 'README.md'));
 
@@ -314,11 +319,7 @@ test.describe('relative paths, Markdown and text encoding', () => {
 
   test('a relative path that does not exist still says not found', async ({ page }) => {
     await cdIntoDocs(page);
-    await openViewer(page, 'no-such-file.md');
-
-    await expect(viewerError(page)).toBeVisible({ timeout: 10_000 });
-    await expect(viewerError(page)).toHaveText(/not found/i);
-    await expect(markdownViewer(page)).toHaveCount(0);
+    await expectMissing(page, 'no-such-file.md', join('docs', 'no-such-file.md'));
   });
 });
 
