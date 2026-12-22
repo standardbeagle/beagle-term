@@ -1792,7 +1792,6 @@ describe('clearing a transcript deletes the daemon history of that process', () 
     emit('terminal:clear', { sessionId: 'sm-back' });
 
     expect(shown(ctx, 'p-back')).toEqual([]);
-    expect(ctx.processStates.get('p-back')!.executions.length).toBeGreaterThan(0);
     expect(ctx.processStates.get('p-front')!.executions).toHaveLength(1);
     expect(clearRequests().map((r) => r.sessionManagerId)).toEqual(['sm-back']);
     unsubs.forEach((u) => u());
@@ -1858,7 +1857,6 @@ describe('clearing a transcript deletes the daemon history of that process', () 
     emit('terminal:clear', { sessionId: 'sm-back' });
 
     expect(shown(ctx, 'p-back')).toEqual([]);
-    expect(ctx.processStates.get('p-back')!.executions.length).toBeGreaterThan(0);
     expect(ctx.processStates.get('p-tile')!.executions).toHaveLength(1);
     unsubs.forEach((u) => u());
   });
@@ -2033,7 +2031,7 @@ describe('clearing keeps running and queued commands where they are', () => {
     emit('sm:exec:started', { sessionId: 'sm-1', executionId: 'x-1', clientExecutionId: pending });
 
     const state = ctx.processStates.get('p1')!;
-    expect(state.executions.filter((e) => !e.clearedFromView).map((e) => [e.id, e.command])).toEqual([['x-1', 'Get-Date']]);
+    expect(state.executions.map((e) => [e.id, e.command])).toEqual([['x-1', 'Get-Date']]);
     expect(state.activeExecutionIds).toEqual(['x-1']);
     unsubs.forEach((u) => u());
   });

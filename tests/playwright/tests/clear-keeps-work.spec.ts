@@ -143,4 +143,36 @@ test.describe('clear removes finished output, and keeps running work and the com
       await context.close();
     }
   });
+
+  test('a second window loses the cleared output too, and neither gets it back', async ({ browser }) => {
+    const context = await browser.newContext();
+    const page = await context.newPage();
+    try {
+      await page.goto('/?auto-session');
+      await expect(textarea(page)).toHaveAttribute('placeholder', /Enter command/, { timeout: 60_000 });
+      const stamp = Date.now().toString(36);
+      await runCommand(page, `Write-Output ("shared-" + "${stamp}")`);
+      const shared = (p: Page) => blocks(p).filter({ hasText: `shared-${stamp}` });
+      await expect(shared(page)).toHaveCount(1, { timeout: 30_000 });
+
+      const other = await context.newPage();
+      await other.goto('/');
+      await expect(shared(other), 'the second window never showed the output').toHaveCount(1, { timeout: 60_000 });
+
+      await page.bringToFront();
+      await textarea(page).click();
+      await page.keyboard.press('Control+l');
+      await expect(shared(page)).toHaveCount(0, { timeout: 10_000 });
+      await expect(shared(other), 'the second window still shows cleared output').toHaveCount(0, { timeout: 10_000 });
+
+      await other.reload();
+      await expect(textarea(other)).toHaveAttribute('placeholder', /Enter command/, { timeout: 60_000 });
+      const later = `Write-Output ("after-" + "${stamp}")`;
+      await runCommand(other, later);
+      await expect(blocks(other).filter({ hasText: `after-${stamp}` })).toHaveCount(1, { timeout: 30_000 });
+      await expect(shared(other)).toHaveCount(0);
+    } finally {
+      await context.close();
+    }
+  });
 });

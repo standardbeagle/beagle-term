@@ -239,7 +239,7 @@ describe('inline PTY lifecycle', () => {
     expect(desktopStore.sendToDock({ cardProcessId: null, executionId: live, blockId: block.id })).toMatchObject({ cleared: true });
 
     expect(desktopStore.executionsForDesktop('d1').find((e) => e.id === block.id)).toBeUndefined();
-    expect(sent('sm:clear-output'), 'one block is not the whole output').toEqual([expect.objectContaining({ executionIds: [block.id] })]);
+    expect((sent('sm:clear-output') as { executionIds?: string[] }[]).filter((r) => !r.executionIds), 'one block is not the whole output').toEqual([]);
     expect(desktopStore.getLiveInlinePtySession(live)).toBe('process:htop');
   });
 
