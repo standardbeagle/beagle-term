@@ -30,10 +30,10 @@
   /** The single key at the top level that also runs a command. */
   const shortcuts = $derived(new Map(leaderStore.layout.root.entries.flatMap((e) =>
     e.kind === 'leaf' ? [[e.leaf.id, leaderStore.keyLabel(e.code)] as const] : [])));
-  /** A few of a group's commands, so it need not be opened to know what is in it. */
+  /** A few of the commands only that group has, so it need not be opened to know what is in it. */
   const preview = (group: typeof leaderStore.level) =>
-    group.entries.filter((e) => e.kind === 'leaf').slice(0, 3)
-      .map((e) => (e.kind === 'leaf' ? e.leaf.label.toLowerCase() : '')).join(', ');
+    group.entries.flatMap((e) => (e.kind === 'leaf' && !shortcuts.has(e.leaf.id) ? [e.leaf.label.toLowerCase()] : []))
+      .slice(0, 3).join(', ');
   const arrows = $derived(level.fixed.filter((f) => f.key.startsWith('Arrow')));
   const digits = $derived(level.fixed.filter((f) => /^[1-9]$/.test(f.key)));
   const others = $derived(level.fixed.filter((f) => !f.key.startsWith('Arrow') && !/^[1-9]$/.test(f.key)));
@@ -232,8 +232,12 @@
     color: var(--text-muted);
     font-size: 11px;
     font-weight: 400;
+    white-space: normal;
+    display: -webkit-box;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 2;
+    line-clamp: 2;
     overflow: hidden;
-    text-overflow: ellipsis;
   }
 
   .asks .label {

@@ -148,7 +148,7 @@ export const LEADER_GROUPS: readonly LeaderGroupSpec[] = [
     id: 'system', label: 'system', mnemonic: 's',
     items: [
       { id: 'app:settings', label: 'Settings', mnemonic: 's,', seed: 18 },
-      { id: 'leader:cheatsheet', label: 'All keys', detail: 'This tree as a printable cheat sheet', mnemonic: 'k?', seed: 10 },
+      { id: 'leader:cheatsheet', label: 'Key sheet', detail: 'This tree as a printable cheat sheet', mnemonic: 'k?', seed: 10 },
       { id: 'help:toggle', label: 'Keyboard help', mnemonic: 'h', seed: 10 },
       { id: 'leader:reoptimize', label: 'Re-optimize my keys', detail: 'Proposes keys from what you use most, and shows the changes first', mnemonic: 'o', seed: 3 },
       { id: 'plugins:open', label: 'Plugins', mnemonic: 'p', seed: 4 },
