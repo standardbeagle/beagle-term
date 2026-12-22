@@ -173,7 +173,7 @@ internal static class BashAliasExpansion
     internal static bool IsInert(char c) => char.IsAsciiLetterOrDigit(c) || "-_./=:@%+,".Contains(c);
 
     /// <summary>A word's text when it is fixed at parse time (no expansion of any kind), else null.</summary>
-    private static string? Literal(CompoundWord word)
+    internal static string? Literal(CompoundWord word)
     {
         var sb = new System.Text.StringBuilder();
         foreach (var part in word.Parts)
@@ -197,7 +197,7 @@ internal static class BashAliasExpansion
         return sb.ToString();
     }
 
-    private static Dictionary<string, string>? ReadAliases(Runspace runspace)
+    internal static Dictionary<string, string>? ReadAliases(Runspace runspace)
     {
         try
         {

@@ -569,6 +569,8 @@ internal sealed class RunspaceHostServer
             }
             case "launch.resolve":
                 return N(sm.ResolveLaunch(S(a, "command"), O(a, "cwd"), ct));
+            case "aliases":
+                return N(sm.CommandAliases(ct));
             case "transpile":
                 return N(sm.TranspileBash(S(a, "command")));
             case "cwd.sync":

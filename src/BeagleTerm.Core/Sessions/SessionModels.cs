@@ -187,6 +187,9 @@ public sealed class HistoryEntryModel
     /// </summary>
     public long? ConsoleSeq { get; init; }
     public string? AcceptId { get; init; }
+
+    /// <summary>On a Command entry whose line opened a view or ran another command instead (docs/features/enhanced-commands.md): its title.</summary>
+    public string? Enhanced { get; init; }
 }
 
 /// <summary>

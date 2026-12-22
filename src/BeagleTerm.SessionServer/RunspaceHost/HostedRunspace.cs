@@ -332,6 +332,13 @@ internal sealed class HostedRunspace : IAsyncDisposable
     public IReadOnlyList<string>? ResolveLaunch(string command, string? cwd, CancellationToken ct) =>
         As<List<string>>(Call("launch.resolve", new JsonObject { ["command"] = command, ["cwd"] = cwd }, ct: ct));
 
+    /// <summary>The session's aliases. A host started by an older server has no such call, and answers as a busy one does.</summary>
+    public SessionCommandAliases CommandAliases(CancellationToken ct) =>
+        As<SessionCommandAliases>(Call("aliases", null, ct: ct)) is { } read
+            // The wire does not carry how names compare.
+            ? new SessionCommandAliases(read.Bash, new Dictionary<string, string>(read.PowerShell, StringComparer.OrdinalIgnoreCase))
+            : SessionCommandAliases.None;
+
     public string? TranspileBash(string command) =>
         Call("transpile", new JsonObject { ["command"] = command })?.GetValue<string>();
 

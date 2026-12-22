@@ -225,6 +225,8 @@ internal static class DispatchOrdering
             "sm.modules.import", "sm.modules.remove", "sm.modules.addPath", "sm.modules.install",
             "ps.execute", "ps.cancel", "ps.getCompletions", "ps.getChildren", "ps.resolveCommand", "ps.resolveLaunch",
             "ps.getEnvironment", "ps.getEnvVars", "ps.setEnvVar", "ps.deleteEnvVar");
+        // Read a typed line and the session's alias table (without waiting for its runspace); they change nothing.
+        Add(Unordered, SmRpcHandler.EnhancePreviewMethod, SmRpcHandler.EnhanceRulesMethod);
         // Read an environment (the named session's SessionEnvironment store, else the daemon's) or
         // the PSReadLine history file; never a session's runspace or per-client state.
         Add(Unordered, "ps.resolveEditor", "ps.getHistory");
@@ -571,7 +573,7 @@ internal static class DispatchOrdering
     /// Never add a method that mutates state: a cancel can land at any point in its handler.
     /// </summary>
     public static bool IsCancellable(string method) =>
-        method is "sm.getCompletions" or "ps.getCompletions" or "sm.commandHelp"
+        method is "sm.getCompletions" or "ps.getCompletions" or "sm.commandHelp" or SmRpcHandler.EnhancePreviewMethod
             // A search the user has typed past: stopping it frees the index server for the next.
             or BeagleTerm.Capabilities.CodeIntelCapabilityMethods.Search
             // The panel's Cancel. Its only effects are the exchange itself and a history entry; a
