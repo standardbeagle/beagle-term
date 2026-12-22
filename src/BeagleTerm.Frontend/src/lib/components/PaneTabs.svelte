@@ -325,6 +325,14 @@
     flex-direction: column;
     container-type: inline-size;
   }
+  /* No tabs, no group: the wrappers step out of the layout, so the CLI's own parts are the terminal's flex items as
+     they were before tabs existed — its order rules (Settings → Command input position: top orders the output last)
+     still reach the output, and a plain terminal is laid out exactly as without this component. */
+  .pane-tabs:not(.tabbed),
+  .pane-tabs:not(.tabbed) > .stage,
+  .pane-tabs:not(.tabbed) > .stage > .cli-view {
+    display: contents;
+  }
   .stage {
     position: relative;
     flex: 1 1 auto;

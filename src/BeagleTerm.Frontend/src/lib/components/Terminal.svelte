@@ -3191,6 +3191,10 @@ import type { Execution } from '$lib/types';
   .terminal.input-top .output-container {
     order: 1;
   }
+  /* A pane that is a tab group keeps its output inside the group, so the group is what goes last. */
+  .terminal.input-top > :global(.pane-tabs.tabbed) {
+    order: 1;
+  }
 
   .exec-slot.lifting { opacity: 0.45; }
   .lift-label {
