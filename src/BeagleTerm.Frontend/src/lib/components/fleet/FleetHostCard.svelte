@@ -37,7 +37,7 @@
   const bars = $derived(RESOURCES.map((r) => hostBar(group, r)).filter((b) => b !== null));
 
   const STATE_TEXT: Record<string, string> = {
-    ok: 'ok', stale: 'stale', unreachable: 'unreachable', 'no-tman': 'no tman'
+    ok: 'ok', stale: 'stale', unreachable: 'unreachable', asleep: 'asleep', 'no-tman': 'no tman'
   };
 
   function surfaceTag(m: FleetMachine): string {
@@ -138,7 +138,7 @@
           <FleetSurfaceConnection machine={m} />
         </div>
         {#if m.error}
-          <p class="surface-error" data-testid="fleet-surface-error">{m.error}</p>
+          <p class="surface-error" class:calm={m.state === 'asleep'} data-testid="fleet-surface-error">{m.error}</p>
         {/if}
         {#if m.clockAheadSeconds}
           <p class="surface-clock" data-testid="fleet-surface-clock">its clock is {ageText(0, Math.abs(m.clockAheadSeconds) * 1000)} {m.clockAheadSeconds > 0 ? 'ahead' : 'behind'}; the times here are corrected</p>
@@ -293,7 +293,9 @@
   .state-ok { color: var(--tx-done); }
   .state-stale { color: var(--tx-warn); }
   .state-unreachable { color: var(--tx-error); }
-  .state-no-tman { color: var(--text-muted); }
+  .state-no-tman,
+  .state-asleep,
+  .surface-error.calm { color: var(--text-muted); }
 
   .polled {
     color: var(--text-subtle);

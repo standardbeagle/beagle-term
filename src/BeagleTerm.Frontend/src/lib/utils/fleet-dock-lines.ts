@@ -9,9 +9,9 @@ import { FLEET_RUN_GROUPS } from '$lib/types/fleet';
 import { ageText, groupHosts, offlineShort, machineRunCounts, surfaceBooked, surfaceBudget, toMs } from './fleet-view';
 
 /** A host's state: its worst surface's, so one surface down is never hidden behind one that is fine. */
-export type DockHostState = 'ok' | 'stale' | 'unreachable' | 'no-tman' | 'unknown';
+export type DockHostState = 'ok' | 'stale' | 'unreachable' | 'asleep' | 'no-tman' | 'unknown';
 
-const STATE_RANK: Record<DockHostState, number> = { unreachable: 0, stale: 1, 'no-tman': 2, unknown: 3, ok: 4 };
+const STATE_RANK: Record<DockHostState, number> = { unreachable: 0, stale: 1, 'no-tman': 2, unknown: 3, ok: 4, asleep: 5 };
 
 export interface DockHostLine {
   name: string;
@@ -169,7 +169,7 @@ function capWords(cores: number | undefined, memMb: number | undefined): string 
 }
 
 function asState(s: string | undefined): DockHostState {
-  return s === 'ok' || s === 'stale' || s === 'unreachable' || s === 'no-tman' ? s : 'unknown';
+  return s === 'ok' || s === 'stale' || s === 'unreachable' || s === 'asleep' || s === 'no-tman' ? s : 'unknown';
 }
 
 function downLongest(surfaces: readonly FleetMachine[]): number | null {
@@ -218,7 +218,8 @@ export function dockHostLines(snapshot: FleetSnapshot | null): DockHostLine[] {
         over: side?.over ?? []
       };
     });
-    let state: DockHostState = 'ok';
+    // A surface that is off by design says nothing of its host, unless it is all there is.
+    let state: DockHostState = g.surfaces.every((m) => m.state === 'asleep') ? 'asleep' : 'ok';
     const problems: string[] = [];
     let used = 0;
     let budget = 0;
@@ -227,7 +228,7 @@ export function dockHostLines(snapshot: FleetSnapshot | null): DockHostLine[] {
     for (const m of g.surfaces) {
       const s = asState(m.state);
       if (STATE_RANK[s] < STATE_RANK[state]) state = s;
-      if (s !== 'ok') problems.push(`${m.name}: ${m.error || (s === 'no-tman' ? 'tman is not installed there' : s)}`);
+      if (s !== 'ok' && s !== 'asleep') problems.push(`${m.name}: ${m.error || (s === 'no-tman' ? 'tman is not installed there' : s)}`);
       // Slots are budgeted only by the `agents` queue (the spawn gate's), so a surface's slots are its agents.
       used += surfaceBooked(m, 'slots');
       budget += surfaceBudget(m, 'slots');

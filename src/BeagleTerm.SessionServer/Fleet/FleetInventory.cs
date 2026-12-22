@@ -33,6 +33,9 @@ internal sealed record FleetMachineSpec(
     /// <summary>The physical machine's memory (<c>host-mem</c>), in MB.</summary>
     public long? HostMemMb { get; init; }
 
+    /// <summary>The one mode of its host this surface runs in (<c>wakes-in "linux"</c>); null for one that is always there.</summary>
+    public string? WakesIn { get; init; }
+
     /// <summary>This surface's part of the machine (<c>share "50%"</c>), 0..1; null when the file sets none.</summary>
     public double? Share { get; init; }
 
@@ -158,6 +161,7 @@ internal static class FleetInventory
             {
                 HostCores = node.Value("host-cores") is double hc and > 0 and <= 4096 ? hc : null,
                 HostMemMb = MemOf(node.Value("host-mem")),
+                WakesIn = node.Value("wakes-in") is string wakes && IsName(wakes) ? wakes : null,
                 Share = node.Value("share") switch
                 {
                     string sh when TryPercent(sh, out var pct) => pct / 100,

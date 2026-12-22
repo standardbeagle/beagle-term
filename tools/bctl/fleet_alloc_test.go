@@ -355,6 +355,14 @@ func TestFleetTop_SaysWhatItLeavesOut_AndWhoseClockIsWrong(t *testing.T) {
 	}
 }
 
+func TestFleetTop_AnAsleepMachineIsNotAFault(t *testing.T) {
+	snap := `{"rev":1,"at":1764590400000,"machines":[{"name":"box-linux","role":"runner","state":"asleep","error":"box is in windows mode; it runs in linux mode","host":"box","os":"linux","queues":[]}],"allocations":[]}`
+	cli, out, _ := newFleetCLI(&fakeFleet{replies: map[string][]string{"fleet.allocation": {snap}}})
+	if code := cli.run([]string{"top"}); code != 0 || !strings.Contains(out.String(), "box-linux asleep: box is in windows mode; it runs in linux mode") {
+		t.Fatalf("exit %d:\n%s", code, out)
+	}
+}
+
 func TestFleetTop_SaysWhatAQueueBooksForTheMachinesOtherSide(t *testing.T) {
 	snap := `{"rev":1,"at":1764590400000,"machines":[
 	 {"name":"box","role":"runner","state":"ok","host":"box","os":"linux","queues":[{"name":"default","budget":{"cores":6,"memMb":1},"booked":{"cores":12,"memMb":1},"free":{"cores":-6,"memMb":1},"forPeer":{"cores":6,"memMb":1}}]},
