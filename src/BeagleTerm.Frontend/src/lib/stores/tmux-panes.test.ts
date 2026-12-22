@@ -463,7 +463,8 @@ describe('tmux panes: adopt (the dock\'s Unplaced section)', () => {
       source: { kind: 'workspace', uri: 'workspace://beagle@buildhost3' }
     });
     expect(find('d1').foregroundProcessId).toBe('tile-1');
-    expect(describeLayout(find('d1').paneLayout!.root)).toBe('[lead,tile-1]');
+    // Beside, not underneath: `{}` is side by side, `[]` a stack.
+    expect(describeLayout(find('d1').paneLayout!.root)).toBe('{lead,tile-1}');
     expect(deps.createDesktopPtyTerminal).toHaveBeenCalledWith('tile-1', { command: 'ssh', args: ['buildhost3', 'top'] },
       { sessionManagerId: 'sm-1', attachSessionId: 'd-stats', cwd: '/repo' });
     expect(find('d2').processes.map((p) => p.id)).toEqual(['other']);

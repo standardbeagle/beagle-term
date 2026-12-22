@@ -304,7 +304,7 @@ question you cannot answer from a green run.
 it in a `finally`, pass or fail; each run first sweeps roots whose owner is provably gone, skipping
 anything still open (nothing is force-closed). Test code reaches it through `TestTemp.Root`
 (`BEAGLE_TEST_TEMP_ROOT`; a host started outside the wrapper makes its own
-`beagle-run-testhost-<pid>`) and specs through `e2eTmpdir()` (`BEAGLE_E2E_TEMP_ROOT`). **TEMP itself
+`beagle-run-th-<random>`) and specs through `e2eTmpdir()` (`BEAGLE_E2E_TEMP_ROOT`). **TEMP itself
 is never redirected**: socket paths, daemon discovery and bctl are derived from it, so a
 redirected TEMP sends a spec's bctl looking for the daemon inside the run root. A new temp
 file or directory in a test goes through those two, never `Path.GetTempPath()` / `tmpdir()`.
