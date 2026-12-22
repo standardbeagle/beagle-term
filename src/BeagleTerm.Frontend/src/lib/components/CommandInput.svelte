@@ -278,8 +278,8 @@
   let heldLine = $state<string | null>(null);
   const heldShown = $derived(heldLine !== null && heldLine === desktopStore.inputBuffer);
   /**
-   * The bar says something about the link: that, and its Run button, take the bar's end from every hint. While the link
-   * is down it stays, line or no line: coming with the first key, it made a narrow bar a line higher under the typing.
+   * The bar says something about the link, on a line of its own, and no hint shows beside it. While the link is down it
+   * stays, line or no line: coming with the first key, it made the bar higher under the typing.
    */
   const linkNoteShown = $derived(heldShown || (linkDown && desktopStore.isSessionReady));
 
@@ -1516,7 +1516,7 @@
   const placeholder = $derived(connecting
     ? withConnectElapsed(desktopStore.connectionStatus ?? '', connectElapsedMs)
     : getPlaceholder(desktopStore.isSessionReady, desktopStore.connectionStatus, desktopStore.activeExecutionIds.length, desktopStore.foregroundKind, linkDown));
-  /** In a narrow bar only the first of its words fit: "Running...", not "Running... (ty…". A lost link is said whole beside it. */
+  /** In a narrow bar only the first of its words fit: "Running...", not "Running... (ty…". A lost link is said whole above it. */
   const drawnPlaceholder = $derived(placeholder === LINK_DOWN_PLACEHOLDER ? 'Reconnecting...' : stackedTwice ? placeholder.replace(/ \(.*\)$/, '') : placeholder);
 </script>
 
@@ -1545,6 +1545,18 @@
       <button type="button" class="launch-confirm-cancel" data-testid="launch-confirm-cancel"
         title="Do not start it (Esc)" onclick={cancelLaunch}
         onkeydown={(e) => { if (e.key === 'Escape') { e.preventDefault(); cancelLaunch(); } }}>Cancel</button>
+    </div>
+  {/if}
+  {#if linkNoteShown}
+    <!-- In the bar itself: nothing goes between the output and the command bar. -->
+    <div class="link-line">
+      <span class="link-note" role="status" data-testid="link-note">{!linkDown
+        ? 'BeagleTerm is back. This has not run.'
+        : heldShown ? 'Not run. Kept here while BeagleTerm reconnects.' : 'Reconnecting. Commands will not run yet.'}</span>
+      {#if !linkDown}
+        <button type="button" class="connect-retry" data-testid="link-run-again" onmousedown={(e) => e.preventDefault()}
+          onclick={() => { const line = heldLine; if (line) void handleExecute(line); }}>Run</button>
+      {/if}
     </div>
   {/if}
   <div class="bar-context">
@@ -1670,15 +1682,6 @@
     ></textarea>
   </div>
   </div>
-
-  <!-- In the bar itself: nothing goes between the output and the command bar. -->
-  {#if linkDown && linkNoteShown}
-    <span class="link-note" role="status" data-testid="link-note">{heldShown ? 'Not run. Kept here while BeagleTerm reconnects.' : 'Reconnecting. Commands will not run yet.'}</span>
-  {:else if heldShown && heldLine !== null}
-    <span class="link-note" role="status" data-testid="link-note">BeagleTerm is back. This has not run.</span>
-    <button type="button" class="connect-retry" data-testid="link-run-again" onmousedown={(e) => e.preventDefault()}
-      onclick={() => { const line = heldLine; if (line) void handleExecute(line); }}>Run</button>
-  {/if}
 
   <!--
     A restore whose `sm:connect` failed used to be nothing but this text in a disabled textarea's
@@ -1928,9 +1931,16 @@
     z-index: 40;
   }
 
-  /* Beside the entry where it fits; in a narrower bar on lines of its own, wrapped inside the bar. */
+  /* A line of its own at every width: beside the entry, it went to another line and back as the machine button's text
+     changed with what was typed. */
+  .link-line {
+    flex: 1 0 100%;
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    min-width: 0;
+  }
   .link-note {
-    align-self: center;
     min-width: 0;
     font-size: calc(12 * var(--px, 1px));
     color: var(--fg-secondary);

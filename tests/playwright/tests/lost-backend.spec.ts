@@ -46,8 +46,11 @@ async function noteFitsNarrowPanes(page: Page, at: string, line: string) {
       const height = async () => Math.round((await bar.boundingBox())!.height);
       if (!line) {
         const empty = await height();
-        await entryBox.fill('x');
-        expect(await height(), `the bar moved at the first key: ${at}, a pane of ${width} px`).toBe(empty);
+        // `@1 ` names this machine: the button beside the entry says `once`.
+        for (const typed of ['x', '@1', '@1 ']) {
+          await entryBox.fill(typed);
+          expect(await height(), `the bar moved at "${typed}": ${at}, a pane of ${width} px`).toBe(empty);
+        }
         await entryBox.fill('');
         expect(await height(), `the bar moved as the line was cleared: ${at}, a pane of ${width} px`).toBe(empty);
       }
