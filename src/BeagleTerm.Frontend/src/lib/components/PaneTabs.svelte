@@ -387,7 +387,7 @@
   .tab.lent {
     flex: 0 1 auto;
     width: fit-content;
-    min-width: 180px;
+    min-width: 240px;
     max-width: min(46%, 460px);
     padding: 0 2px 0 4px;
     font-weight: 400;
@@ -411,6 +411,10 @@
   .header-slot :global(.hover-row),
   .header-slot :global(.th-where) {
     display: none;
+  }
+  /* The name takes the tab's room, so its ⋯ and × sit at the far edge, away from the middle a click lands on. */
+  .header-slot :global(.th-left) {
+    flex: 1 1 auto;
   }
   .header-slot :global(.th-left),
   .header-slot :global(.th-rest) {
