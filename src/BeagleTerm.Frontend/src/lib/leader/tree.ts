@@ -83,8 +83,8 @@ export const LEADER_GROUPS: readonly LeaderGroupSpec[] = [
       { id: 'dock:focus', label: 'Go to the dock', detail: 'Select the most recently docked process', mnemonic: 'ei', seed: 30 },
       { id: 'console:move', label: 'Move out of console', detail: 'Move the focused terminal out of the console (or back)', mnemonic: 'mo', seed: 10 },
       { id: 'console:undo-move', label: 'Undo move', detail: 'Undo the last move out of the console (for 10 s)', mnemonic: 'uz', seed: 6 },
-      { id: 'console:running', label: 'Running from console', detail: 'What this console started: here, docked, moved', mnemonic: 'rg', seed: 14 },
-      { id: 'shelf:jump', label: 'Pane corner', detail: 'What needs you, the undo offer, the live list', mnemonic: 'lj', seed: 8 },
+      { id: 'console:running', label: 'Running from console', detail: 'What this console started: here, docked, moved', mnemonic: 'rg', seed: 6 },
+      { id: 'shelf:jump', label: 'Pane corner', detail: 'What needs you, the undo offer, the live list', mnemonic: 'lj', seed: 2 },
     ],
   },
   {
