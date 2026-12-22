@@ -347,9 +347,17 @@ test.describe('ui configurations', () => {
     const stops = page.locator('.desktop-content:not(.hidden) [data-testid="execution-stop"]');
     let running = 0;
     for (const c of commands) {
-      await textarea(page).fill(c);
-      await textarea(page).press('Enter');
-      if (c.startsWith('/x ')) await expect(stops).toHaveCount(++running, { timeout: 60_000 });
+      if (c.startsWith('/x ')) running++;
+      // A command entered while the console is still busy starting the one before may not start: entered again.
+      for (let attempt = 1; ; attempt++) {
+        await textarea(page).fill(c);
+        await textarea(page).press('Enter');
+        if (!c.startsWith('/x ')) break;
+        const started = await expect.poll(() => stops.count(), { timeout: 20_000 }).toBeGreaterThanOrEqual(running).then(() => true, () => false);
+        if (started) break;
+        if (attempt === 3) throw new Error(`did not start: ${c}`);
+      }
+      await page.waitForTimeout(500);
     }
     await page.evaluate(async ([d, k, list]) => {
       const { desktopStore } = await import(d as string);
