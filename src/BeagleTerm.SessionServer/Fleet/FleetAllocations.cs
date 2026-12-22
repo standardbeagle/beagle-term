@@ -334,7 +334,7 @@ internal sealed partial class FleetAllocations : IDisposable
         var keeper = _specs.FirstOrDefault(s => s.WakesIn is null && s.Os == "linux" && s.Surface == "wsl"
             && string.Equals(s.Host, spec.Host, StringComparison.OrdinalIgnoreCase));
         if (keeper is null || Poller(keeper.Name) is not { } poller) return null;
-        var r = await RunProgram(poller.Transport, "cat", [".config/fleet/host-mode"], FleetMachinePoller.CallTimeout, ct).ConfigureAwait(false);
+        var r = await RunProgram(poller.Transport, "cat", [BeagleTerm.Utilities.BeagleTermPaths.FleetHostModeFile], FleetMachinePoller.CallTimeout, ct).ConfigureAwait(false);
         if (r.TimedOut || r.StartFailed) return null;
         if (r.ExitCode == 0) return r.Stdout.Trim() == "linux" ? "linux" : "windows";
         // No marker is a host never switched. Any other failure says nothing of the mode, and a runner is not called asleep on it.

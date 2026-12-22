@@ -208,7 +208,8 @@ internal static class FleetPairs
     private static FleetMeasureWire Measure(FleetMachineSpec side, MachinePoll poll,
         IReadOnlyList<(FleetMachineSpec Spec, MachinePoll Poll)> members, DateTimeOffset now)
     {
-        var at = poll.PolledAt?.ToUnixTimeMilliseconds();
+        // When there was last a reading: a poll that got none is no reading, and its time would say "read 5s ago" of a machine that is gone.
+        var at = (poll.State is "ok" or "stale" ? poll.PolledAt : poll.AnsweredAt)?.ToUnixTimeMilliseconds();
         // Off with its host in the other mode: it uses nothing, which is known.
         if (poll.State == "asleep") return new FleetMeasureWire("measured", 0, 0, at, "off: " + poll.Error);
         var answered = poll.State is "ok" or "stale" && poll.Queue is not null;
