@@ -45,6 +45,8 @@ internal sealed class UiActionRunner
     private readonly object _gate = new();
     private readonly Dictionary<string, Run> _runs = new(StringComparer.Ordinal);
     private readonly Dictionary<string, string> _runOfProcess = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, int> _earlyExits = new(StringComparer.Ordinal);
+    private int _spawning;
 
     internal sealed class Run
     {
@@ -198,25 +200,39 @@ internal sealed class UiActionRunner
         lock (_gate)
         {
             Prune();
+            // Every run kept is still running: refuse, rather than forget one whose waiters would then never hear.
+            if (_runs.Count >= UiActionRules.MaxKeptRuns)
+                return (null, new("Too many actions are running on this host; wait for one to finish", "too-many-runs"));
             _runs[run.RunId] = run;
+            _spawning++;
         }
         string processId;
         try
         {
             processId = await SpawnHeadless(action.Command, ctx.Path ?? Home, EnvironmentOf(action, run.RunId, ctx), ct).ConfigureAwait(false);
         }
-        catch (Exception ex) when (ex is not OperationCanceledException)
+        catch (Exception ex)
         {
-            lock (_gate) _runs.Remove(run.RunId);
+            lock (_gate)
+            {
+                _runs.Remove(run.RunId);
+                EndSpawnLocked();
+            }
+            if (ex is OperationCanceledException) throw;
             return (null, ex is ExecutableNotFoundException
                 ? new($"{Path.GetFileName(action.Command[0])} is not installed on this host", "not-installed", "command")
                 : new($"{action.Title} could not be started", "spawn-failed"));
         }
+        int? exitedEarly;
         lock (_gate)
         {
             run.ProcessId = processId;
             _runOfProcess[processId] = run.RunId;
+            exitedEarly = _earlyExits.Remove(processId, out var code) ? code : null;
+            EndSpawnLocked();
         }
+        // Its PTY reported the exit before the spawn returned the id: end the run now, as OnExited would have.
+        if (exitedEarly is { } exit) OnExited(processId, exit);
         return (run, null);
     }
 
@@ -305,7 +321,7 @@ internal sealed class UiActionRunner
             }
         }
 
-        UiActionOpenedWire? opened = run.Result?.Opened;
+        UiActionOpenedWire? opened = null;
         if (open is not null)
         {
             try
@@ -331,7 +347,8 @@ internal sealed class UiActionRunner
         UiActionRunWire wire;
         lock (_gate)
         {
-            run.Result = new UiActionResultWire(toast ?? run.Result?.Toast, tone ?? run.Result?.Tone, opened);
+            // Read the terminal already opened inside the lock: a toast-only result racing an open must not erase it.
+            run.Result = new UiActionResultWire(toast ?? run.Result?.Toast, tone ?? run.Result?.Tone, opened ?? run.Result?.Opened);
             wire = run.Wire();
         }
         Notify?.Invoke(run, wire);
@@ -344,8 +361,14 @@ internal sealed class UiActionRunner
         Run? run;
         lock (_gate)
         {
-            if (!_runOfProcess.TryGetValue(processId, out var id) || !_runs.TryGetValue(id, out run) || run.State != RunningState)
+            if (!_runOfProcess.TryGetValue(processId, out var id))
+            {
+                // A spawn in flight may be this process's: keep the exit for it to claim. Only while one is in flight,
+                // so the exits of every other terminal on the host are not collected.
+                if (_spawning > 0) _earlyExits[processId] = exitCode;
                 return;
+            }
+            if (!_runs.TryGetValue(id, out run) || run.State != RunningState) return;
         }
         // Read before the lock: the screen belongs to the process, and its tail is only wanted for a failure nobody explained.
         string? tail = null;
@@ -379,7 +402,13 @@ internal sealed class UiActionRunner
         return null;
     }
 
-    /// <summary>Ended runs over the keep window, and the oldest past the cap, go. Called under the lock.</summary>
+    /// <summary>A spawn finished either way; with none left in flight, no early exit can be claimed. Called under the lock.</summary>
+    private void EndSpawnLocked()
+    {
+        if (--_spawning == 0) _earlyExits.Clear();
+    }
+
+    /// <summary>Ended runs over the keep window, and the oldest ended ones past the cap, go. A running one never does. Called under the lock.</summary>
     private void Prune()
     {
         var now = Time.GetUtcNow().UtcDateTime;
@@ -387,8 +416,7 @@ internal sealed class UiActionRunner
             _runs.Remove(id);
         while (_runs.Count >= UiActionRules.MaxKeptRuns)
         {
-            var oldest = _runs.Values.Where(r => r.State != RunningState).OrderBy(r => r.StartedAt).FirstOrDefault()
-                ?? _runs.Values.OrderBy(r => r.StartedAt).First();
+            if (_runs.Values.Where(r => r.State != RunningState).OrderBy(r => r.StartedAt).FirstOrDefault() is not { } oldest) return;
             _runs.Remove(oldest.RunId);
             if (oldest.ProcessId is { } pid) _runOfProcess.Remove(pid);
         }
