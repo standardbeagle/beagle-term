@@ -723,6 +723,7 @@ public sealed class PowerShellHost : IDisposable
     /// </summary>
     public static string? TranspileBashStatic(string command)
     {
+        if (PowerShellStage.In(command)) return null;
         try
         {
             var result = BashTranspiler.Transpile(command);
@@ -807,7 +808,7 @@ public sealed class PowerShellHost : IDisposable
             BashNativeStdinBeforeObjectCmdlet.Replace(transpiled, "| "), "| ");
 
     /// <summary>The cmdlets whose whole job is to shape objects (a whole name, never a prefix).</summary>
-    private const string ObjectCmdletNames =
+    internal const string ObjectCmdletNames =
         @"(?:[A-Za-z]+-Object|Format-[A-Za-z]+|ConvertTo-[A-Za-z]+|Export-[A-Za-z]+|Get-Member|Out-GridView)";
 
     private const System.Text.RegularExpressions.RegexOptions FlatteningOptions =
