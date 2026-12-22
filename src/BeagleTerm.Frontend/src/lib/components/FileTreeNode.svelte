@@ -5,6 +5,7 @@
   import Self from './FileTreeNode.svelte';
   import ContextMenu, { type ContextMenuItem } from './ContextMenu.svelte';
   import { transferStore } from '$lib/stores/transfer.svelte';
+  import { portal } from '$lib/actions/portal';
   import ServeMenu from './ServeMenu.svelte';
   import { hasServeEntries, serveStore } from '$lib/stores/serve.svelte';
   import { uiActionsStore } from '$lib/stores/ui-actions.svelte';
@@ -182,7 +183,7 @@
       <span class="twisty placeholder"></span>
     {/if}
     <span class="icon">{isDir ? '📁' : '📄'}</span>
-    <span class="name" class:broken={entry.broken}>{entry.name}</span>
+    <span class="name" class:broken={entry.broken} title={entry.name}>{entry.name}</span>
     {#if entry.link}<span class="link-mark" data-testid="filetree-link"
         title={entry.broken ? `Broken link → ${entry.linkTarget ?? ''}` : `Link → ${entry.linkTarget ?? ''}`}>↪</span>{/if}
     {#if loading}<span class="hint">…</span>{/if}
@@ -190,11 +191,16 @@
 </div>
 
 {#if menu}
-  <ContextMenu items={menuItems} x={menu.x} y={menu.y} label={isDir ? 'Folder actions' : 'File actions'} onClose={() => (menu = null)} />
+  <!-- Out of the tree: over the work, the tree is a layer of its own that a panel in front would cover. -->
+  <div use:portal>
+    <ContextMenu items={menuItems} x={menu.x} y={menu.y} label={isDir ? 'Folder actions' : 'File actions'} onClose={() => (menu = null)} />
+  </div>
 {/if}
 {#if serveAt}
   <!-- The tree is the window's, not a desktop's: the terminal goes on the active desktop, beside what is in front. -->
-  <ServeMenu {sessionManagerId} path={entry.path} x={serveAt.x} y={serveAt.y} onClose={() => (serveAt = null)} />
+  <div use:portal>
+    <ServeMenu {sessionManagerId} path={entry.path} x={serveAt.x} y={serveAt.y} onClose={() => (serveAt = null)} />
+  </div>
 {/if}
 
 {#if isDir && expanded}

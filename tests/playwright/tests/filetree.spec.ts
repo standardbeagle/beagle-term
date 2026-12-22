@@ -83,6 +83,25 @@ test('beside the work in a wide window, over it in a narrow one: the console kee
   await expect.poll(async () => (await left()) >= (await treeRight()) - 1).toBe(true);
 });
 
+test("a row's menu is over a panel in front of the tree, not under it", async ({ page }) => {
+  await page.setViewportSize({ width: 960, height: 900 });
+  await openFileTree(page);
+  await statusMenu(page, 'modules');
+  const panel = page.locator('.modules-panel-container');
+  await expect(panel).toBeVisible();
+  const row = (await nodes(page).first().boundingBox())!;
+  const edge = Math.min((await panel.boundingBox())!.x, row.x + row.width);
+  await page.mouse.click(edge - 12, row.y + row.height / 2, { button: 'right' });
+  const items = page.locator('.context-menu .context-menu-item');
+  await expect(items.first()).toBeVisible();
+  expect(await items.evaluateAll((all) => all.filter((el) => {
+    const r = el.getBoundingClientRect();
+    return [r.left + 4, r.left + r.width / 2, r.right - 4].some((x) => !el.contains(document.elementFromPoint(x, r.top + r.height / 2)));
+  }).map((el) => el.textContent?.trim()))).toEqual([]);
+  await page.keyboard.press('Escape');
+  await expect(items).toHaveCount(0);
+});
+
 /** Absolute root path shown in the tree header. */
 async function treeRootPath(page: Page): Promise<string> {
   const rootPath = (await fileTree(page).locator('.header .root-label').getAttribute('title'))?.trim();
