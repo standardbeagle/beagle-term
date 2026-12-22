@@ -121,7 +121,11 @@ describe('two-way grid', () => {
     expect(setInputOf).toHaveBeenCalledWith('p1', '$sel | ');
   });
 
-  it('edits a cell only through the confirmed exact command', async () => {
+  // Run sends through `runOnProducer`, which reaches the desktop store by a dynamic import: how many ticks that takes
+  // is not the test's to count. On a one-worker run the close landed after settle()'s six, with the command already
+  // sent. The 50 ms case is a slow producer, so the wait is for the outcome, never for a number of ticks.
+  it.each([0, 50])('edits a cell only through the confirmed exact command (producer answers after %i ms)', async (replyMs) => {
+    if (replyMs) executeOn.mockImplementationOnce(() => new Promise(r => setTimeout(() => r(true), replyMs)) as unknown as boolean);
     tryRequest.mockImplementation(async (type: string) => {
       if (type === 'sm:grid-editable') return { ok: true, value: { cells: { r1: [{ property: 'StartType', kind: 'enum', values: ['Automatic', 'Manual', 'Disabled'] }] } } };
       if (type === 'sm:grid-edit-plan') return { ok: true, value: { editable: true, command: "Set-Service -Name 'Spooler' -StartupType Disabled" } };
@@ -151,9 +155,8 @@ describe('two-way grid', () => {
 
     const run = [...host!.querySelectorAll('[data-testid="edit-confirm"] button')].find(b => b.textContent === 'Run') as HTMLButtonElement;
     run.click();
-    await settle();
+    await vi.waitFor(() => expect(host!.querySelector('[data-testid="edit-confirm"]')).toBeNull(), { timeout: 5_000, interval: 10 });
     expect(executeOn).toHaveBeenCalledWith({ desktopId: 'd1', processId: 'p1' }, "Set-Service -Name 'Spooler' -StartupType Disabled", false);
-    expect(host!.querySelector('[data-testid="edit-confirm"]')).toBeNull();
   });
 
   it('says why a refused edit was refused', async () => {

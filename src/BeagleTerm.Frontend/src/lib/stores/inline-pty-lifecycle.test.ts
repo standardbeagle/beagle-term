@@ -223,7 +223,7 @@ describe('inline PTY lifecycle', () => {
     const chord = () => desktopStore.sendToDock({ cardProcessId: null, executionId: null });
 
     expect(chord()).toMatchObject({ cleared: true });
-    expect(desktopStore.executionsForDesktop('d1').every((e) => e.clearedFromView)).toBe(true);
+    expect(desktopStore.executionsForDesktop('d1')).toEqual([]);
     expect(dockStore.isDocked('d1', 'd1-p0')).toBe(false);
 
     expect(chord()).toMatchObject({ docked: true });
@@ -238,8 +238,8 @@ describe('inline PTY lifecycle', () => {
 
     expect(desktopStore.sendToDock({ cardProcessId: null, executionId: live, blockId: block.id })).toMatchObject({ cleared: true });
 
-    expect(desktopStore.executionsForDesktop('d1').find((e) => e.id === block.id)!.clearedFromView).toBe(true);
-    expect(sent('sm:mark-cleared'), 'one block is not a line across the history').toEqual([]);
+    expect(desktopStore.executionsForDesktop('d1').find((e) => e.id === block.id)).toBeUndefined();
+    expect((sent('sm:clear-output') as { executionIds?: string[] }[]).filter((r) => !r.executionIds), 'one block is not the whole output').toEqual([]);
     expect(desktopStore.getLiveInlinePtySession(live)).toBe('process:htop');
   });
 
@@ -967,6 +967,85 @@ describe('a spawn that lands while its desktop is detached', () => {
     expect(sent('desktop:updateProcess')).toEqual([
       expect.objectContaining({ processId: 'tile-1', daemonProcessId: 'process:tile', sessionKey: 'tile-1' })
     ]);
+  });
+});
+
+/**
+ * A tile's command is started once, whichever window asks: each names the tile it starts and the process the tile had,
+ * and the daemon gives a second one what the first started (`existing`), or how that ended (`ended`).
+ */
+describe('a terminal tile that another window may start too', () => {
+  function tileBlock(): string {
+    emit('desktop:restored', { desktops: [desktop('d1', true), desktop('d2', false)] });
+    desktopStore.createPtyProcess('d1', 'htop', [], 'sm-tile', undefined, 'tile-1', 'tile-1');
+    return desktopStore.executionsForDesktop('d1').find((e) => e.outputs.some((o) => o.type === 'pty'))!.id;
+  }
+
+  it('names the tile with its spawn; a program typed in a shell names none', () => {
+    const tile = tileBlock();
+    expect(desktopStore.tileStartOf(tile)).toEqual({ startOf: 'tile-1' });
+    expect(desktopStore.tileStartOf(desktopStore.createPtyExecution('htop', { args: [] })!)).toBeUndefined();
+
+    processStore.spawnProcess('sm-tile', 'htop', 80, 24, [], true, undefined, undefined, undefined, undefined, undefined, undefined, undefined,
+      desktopStore.tileStartOf(tile));
+    expect(sent('process:spawn')).toEqual([expect.objectContaining({ startOf: 'tile-1' })]);
+  });
+
+  // The other window may show it by now, and this one's tile is its tile.
+  it('is shown, not killed, when its answer comes after this window gave up', () => {
+    const tile = tileBlock();
+    desktopStore.registerInlineSpawn(tile, 'corr-1');
+    for (const [listener] of vi.mocked(onConnectionChange).mock.calls as unknown as Array<[(c: unknown) => void]>) {
+      listener({ status: 'disconnected' });
+    }
+    mockSend.mockClear();
+    emit('process:spawned', { correlationId: 'corr-1', processId: 'process:late', pid: 1, sessionManagerId: 'sm-tile' });
+
+    expect(sent('process:kill')).toEqual([]);
+    const blocks = desktopStore.executionsForDesktop('d1');
+    expect(blocks.map((e) => e.id)).not.toContain(tile);
+    expect(blocks).toEqual([expect.objectContaining({ outputs: [expect.objectContaining({ type: 'pty', attachSessionId: 'process:late' })] })]);
+    expect(sent('desktop:updateProcess')).toContainEqual(expect.objectContaining({ processId: 'tile-1', daemonProcessId: 'process:late' }));
+  });
+
+  it('that did not start offers Start again, which names the tile again', () => {
+    const tile = tileBlock();
+    desktopStore.registerInlineSpawn(tile, 'corr-1');
+    emit('process:error', { correlationId: 'corr-1', error: 'Not started: this host could not save a record of it.' });
+    const ended = desktopStore.executionsForDesktop('d1').find((e) => e.id === tile)!;
+    expect(ended.outputs).toContainEqual({ type: 'error', message: 'Not started: this host could not save a record of it.' });
+    expect(ended.outputs).toContainEqual(expect.objectContaining({ type: 'info', startAgain: {} }));
+
+    expect(desktopStore.startAgainAfterSlotWait(tile)).toEqual({ ok: true });
+    const [again] = desktopStore.executionsForDesktop('d1');
+    expect(again.id).not.toBe(tile);
+    expect(again.outputs[0]).toMatchObject({ type: 'pty', command: 'htop', tileStart: { startOf: 'tile-1' } });
+  });
+
+  // The daemon restarted before any window had recorded the tile's process: it ran, so it is not started by itself.
+  it('that went with a stopped server is brought back as a restart casualty, not started and not called finished', async () => {
+    const tile = tileBlock();
+    desktopStore.registerInlineSpawn(tile, 'corr-1');
+    mockSend.mockClear();
+    emit('process:spawned', { correlationId: 'corr-1', processId: 'process:cut', pid: 0, sessionManagerId: 'sm-tile', existing: true,
+      ended: { exitCode: null, lostWith: 'daemon-old' } });
+    expect(sent('desktop:updateProcess')).toContainEqual(expect.objectContaining({ processId: 'tile-1', daemonProcessId: 'process:cut', daemonInstanceId: 'daemon-old' }));
+    await vi.waitFor(() => expect(sent('sm:list-processes')).toContainEqual(
+      expect.objectContaining({ verify: [{ id: 'process:cut', daemonInstanceId: 'daemon-old' }] })));
+    expect(sent('process:spawn')).toEqual([]);
+    expect(desktopStore.executionsForDesktop('d1').map((e) => e.id)).not.toContain(tile);
+  });
+
+  it('that has ended already ends this block too, and says that another window started it', () => {
+    const tile = tileBlock();
+    desktopStore.registerInlineSpawn(tile, 'corr-1');
+    emit('process:spawned', { correlationId: 'corr-1', processId: 'process:theirs', pid: 0, sessionManagerId: 'sm-tile', existing: true, ended: { exitCode: 3 } });
+    // The tile hands the front to the shell, as on any exit.
+    desktopStore.foregroundProcess('d1', 'tile-1');
+    const block = desktopStore.executionsForDesktop('d1').find((e) => e.id === tile)!;
+    expect(block.endTime).toBeTruthy();
+    expect(block.exitCode).toBe(3);
+    expect(block.outputs).toContainEqual({ type: 'info', message: 'Another window started this, and it has ended.' });
   });
 });
 

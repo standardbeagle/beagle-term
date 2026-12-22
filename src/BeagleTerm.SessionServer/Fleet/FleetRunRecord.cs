@@ -32,6 +32,7 @@ internal sealed record TmanRunRecord(
     RunOutcome? RecordedOutcome = null,
     double? AdmittedMemMb = null,
     double? PeakMemMb = null,
+    string? ExitHint = null,
     bool UsageReported = false)
 {
     /// <summary>
@@ -112,6 +113,7 @@ internal static class TmanRunRecords
             FleetRunOutcome.Recorded(Word(Str(e, "outcome")), Word(Str(e, "outcomeCause")), Word(Str(e, "cancelledBy"))),
             Num(e, "admittedMemMb") is { } am and > 0 ? am : null,
             Num(e, "peakMemMb") is { } pm and > 0 ? pm : null,
+            Word(Str(e, "exitHint")),
             Bool(e, "usageReported"));
     }
 

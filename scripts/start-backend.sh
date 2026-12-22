@@ -14,5 +14,8 @@ export TMP="${TMP:-${LOCALAPPDATA:-$HOME/.local}/Temp}"
 # which also copies the default instance's database in on first start.
 export BEAGLETERM_INSTANCE="${BEAGLETERM_INSTANCE:-dev}"
 
+# The dev server's per-launch token, one file per port (see start-backend.ps1).
+export BEAGLE_DEV_TOKEN_FILE="${BEAGLE_DEV_TOKEN_FILE:-$(cd "$(dirname "$0")/.." && pwd)/.beagle-dev/devserver-$PORT.token}"
+
 exec dotnet run --project src/BeagleTerm/BeagleTerm.csproj \
   -p:SkipFrontend=true -- --dev-server --port "$PORT"

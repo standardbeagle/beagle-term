@@ -8,11 +8,16 @@
 // then looks for what to wait on next. Waking is a thread-pool continuation, so the terminal may look at once or only
 // after the new loop has already ended. The pause point is the terminal's own wake (`JoinerWokeForTests`).
 //
+// The away probe may instead find the host: its loop publishes the connection and ends, and Reconnect now can land
+// while it is inside its end, after it took what a replacement had recorded for it (`restartLate`).
+//
 // Safety: whatever order the threads run in, a terminal never connects by itself beside a loop that spoke for the host
-// (`never-alone`): Stop trying reaches it as a failure (`stopped-is-told`), and it reads connected only when the new
-// loop connected (`connected-means-up`). The unprotected variant (unprotected/host-join-replaced.kdl) looks in the
+// (`never-alone`): Stop trying reaches it as a failure (`stopped-is-told`), and it reads connected only when a loop
+// connected (`connected-means-up`). An ended loop leaves no hand-over behind for a waiter nobody will ever bring
+// (`nothing-left-behind`): ending takes the loop out of reach of a replacement and takes its hand-over in one step. The unprotected variant (unprotected/host-join-replaced.kdl) looks in the
 // registry when it wakes, as before the fix: statewalk check finds ask, stop, lookStopped, a terminal that connected
-// alone after the user pressed Stop trying.
+// alone after the user pressed Stop trying. unprotected/host-join-replaced-left.kdl does the two in two steps: found,
+// restartLate, ends, a hand-over kept until the manager is disposed.
 model "unprotected-host-join-replaced"
 fixture "host-away-joined"
 
@@ -42,19 +47,57 @@ machine "Terminal" {
         roles "window"
         requires "s is Up" bound=#true
     }
+    action "lookFound" environment=#true description="the terminal looks after the probe found the host, and takes its connection" {
+        move from="Woken" to="Connected"
+        roles "window"
+        requires "o in (Ending, Ended)" bound=#true
+    }
+}
+
+machine "Probe" {
+    state "Probing" initial=#true terminal=#true observe="(the away loop is probing)" description="The away loop is probing the host."
+    state "Replaced" terminal=#true observe="(a loop with full attempts replaced the away loop)" description="Somebody asked for the host first."
+    state "Ending" observe="(the away loop found the host and is inside its end, its hand-over taken)" description="The probe found the host; its loop is ending."
+    state "Ended" terminal=#true observe="(the away loop that found the host has ended)" description="The probe brought the host back."
+    instance "o"
+
+    action "found" environment=#true description="the away probe finds the host: its loop publishes the connection and wakes the terminal" {
+        move from="Probing" to="Ending"
+        roles "window"
+        requires "u is Idle" bound=#true
+        effect instance="j" from="Waiting" to="Woken"
+    }
+    action "ends" environment=#true description="the away loop's end runs out" {
+        move from="Ending" to="Ended"
+        roles "window"
+    }
+}
+
+machine "HandOver" {
+    state "None" initial=#true terminal=#true observe="no hand-over is recorded and untaken" description="Nothing is waiting to be taken."
+    state "Left" terminal=#true observe="a hand-over is recorded that no ending loop has taken" description="A hand-over is left behind."
+    instance "h"
 }
 
 machine "Press" {
     state "Idle" initial=#true terminal=#true observe="(the user has pressed nothing)" description="Nobody has asked for the host yet."
     state "Asked" terminal=#true observe="(the host was asked for)" description="Somebody asked for the host."
     state "Stopped" terminal=#true observe="(Stop trying has returned)" description="The user stopped the reconnect."
+    state "Restarted" terminal=#true observe="(Reconnect now has returned, and its loop has ended)" description="The user pressed Reconnect now as the probe's loop ended."
     instance "u"
 
     action "ask" environment=#true description="somebody asks for the host: a loop with full attempts replaces the away loop" {
         move from="Idle" to="Asked"
         roles "window"
+        requires "o is Probing" bound=#true
+        effect instance="o" from="Probing" to="Replaced"
         effect instance="s" from="None" to="Trying"
         effect instance="j" from="Waiting" to="Woken"
+    }
+    action "restartLate" environment=#true description="Reconnect now lands inside the ending away loop; the loop it starts adopts the connection" {
+        move from="Idle" to="Restarted"
+        roles "window"
+        requires "o is Ending" bound=#true
     }
     action "stop" environment=#true description="Stop trying" {
         move from="Asked" to="Stopped"
@@ -81,4 +124,5 @@ machine "Successor" {
 
 invariant "never-alone" "not (j is Alone)"
 invariant "stopped-is-told" "(s is Stopped and not (j in (Waiting, Woken))) => j is Told"
-invariant "connected-means-up" "j is Connected => s is Up"
+invariant "connected-means-up" "j is Connected => (s is Up or o in (Ending, Ended))"
+invariant "nothing-left-behind" "o is Ended => h is None"
