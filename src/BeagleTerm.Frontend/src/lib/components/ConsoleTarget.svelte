@@ -408,7 +408,14 @@
     font-size: 12px;
     white-space: nowrap;
     cursor: pointer;
-    flex-shrink: 0;
+    /* In a pane narrower than the button the machine's name is cut (the tooltip has it whole): the shell and the arrow
+       stay inside the bar. */
+    min-width: 0;
+  }
+  .target-button .machine {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
   }
   .target-button:hover,
   .target-button:focus-visible,

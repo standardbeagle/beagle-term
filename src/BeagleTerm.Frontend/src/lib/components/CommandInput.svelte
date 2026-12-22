@@ -1453,7 +1453,7 @@
       <span class="prompt-cwd" data-testid="prompt-cwd" title={promptRawCwd}>{promptCwd}</span>
     {/if}
     {#if promptGitBranch}
-      <span class="prompt-git" title="git branch">&#x2387; {promptGitBranch}</span>
+      <span class="prompt-git" title={`git branch ${promptGitBranch}`}>&#x2387; {promptGitBranch}</span>
     {/if}
     <span class="prompt" aria-hidden="true">❯</span>
   {/if}
@@ -1752,6 +1752,9 @@
      — so it reads as part of the shell container, never as a full-bleed strip of the window or of a terminal above. */
   .command-input {
     display: flex;
+    /* In a narrow pane what does not fit goes to a line of its own, so the entry always has room to type in and nothing
+       runs past the bar's edge. */
+    flex-wrap: wrap;
     align-items: flex-start;
     gap: var(--spacing-sm);
     padding: var(--spacing-xs) var(--spacing-sm);
@@ -1767,16 +1770,12 @@
      the shell). The text stays in --text-primary on --intent-warning-bg, which every theme pairs for contrast; the icon
      and border carry the hue. */
   .command-input.command-failed {
-    flex-wrap: wrap;
     background-color: var(--intent-warning-bg);
     border-color: var(--intent-warning);
   }
   .command-input.command-failed:focus-within { border-color: var(--intent-warning); }
   /* A connect that failed (the setup card or Retry is the way on): the same warning tint, no row of its own. */
   /* The busy tab's queue controls, at the bar's end (Terminal passes them while commands run). */
-  /* Narrow (a phone): the controls wrap to a line of their own inside the bar, never past its edge. */
-  .command-input.busy { flex-wrap: wrap; }
-  .command-input.busy .input-wrapper { min-width: 12ch; }
   .bar-busy {
     margin-left: auto;
     display: inline-flex;
@@ -1824,7 +1823,6 @@
   .failed-line:hover .failed-text { text-decoration: underline; }
   .failed-line:focus-visible { outline: 1px solid var(--intent-warning); outline-offset: 2px; }
   .failed-icon { flex-shrink: 0; color: var(--intent-warning); }
-  .command-input.launch-asking { flex-wrap: wrap; }
   /* The launch question sits on its own line above the prompt, like the failed line, with Start as the default. */
   .launch-confirm {
     flex-basis: 100%;
@@ -1928,7 +1926,7 @@
     white-space: nowrap;
     overflow: hidden;
     text-overflow: ellipsis;
-    max-width: 32ch;
+    max-width: min(32ch, 100%);
     font-size: 0.9em;
     padding-top: var(--spacing-xs);
     line-height: 1.4;
@@ -1938,6 +1936,9 @@
   .prompt-git {
     color: var(--accent-orange);
     white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    max-width: 100%;
     font-size: 0.9em;
     padding-top: var(--spacing-xs);
     line-height: 1.4;
@@ -1949,9 +1950,12 @@
     position: absolute;
     /* Above the textarea (z-index 1, full width): beneath it, a click on a hint was the textarea's. */
     z-index: 2;
-    top: 50%;
+    /* On the entry's line, the bar's last: with a line above it (a failed command, a launch question, a narrow pane's
+       machine button) the bar's middle is that line and its buttons, and the hint took their clicks. */
+    bottom: var(--spacing-xs);
     right: var(--spacing-md);
-    transform: translateY(-50%);
+    max-width: calc(100% - 2 * var(--spacing-md));
+    overflow: hidden;
     display: inline-flex;
     align-items: center;
     gap: 6px;
@@ -1965,15 +1969,6 @@
     cursor: pointer;
     opacity: 0.7;
     transition: opacity 0.15s ease, color 0.15s ease;
-  }
-
-  /* With a line of its own above the prompt (the failed line, the launch question), the bar's middle is that line and
-     its buttons: the hint stays on the prompt's line, or it takes their clicks. */
-  .command-input.command-failed .focus-hint,
-  .command-input.launch-asking .focus-hint {
-    top: auto;
-    bottom: var(--spacing-xs);
-    transform: none;
   }
 
   .focus-hint:hover {
@@ -2027,6 +2022,7 @@
 
   .input-wrapper {
     flex: 1;
+    min-width: 12ch;
     position: relative;
     display: flex;
     align-items: flex-start;

@@ -34,6 +34,39 @@ test('the entry shows one target button, and its dialog sets the shell for the n
   await expect(page.locator('.execution-block').last()).toContainText('cli-pwsh-ok', { timeout: 15_000 });
 });
 
+test('in a very narrow pane the machine button, its arrow and the entry all stay inside the command bar', async ({ localPage: page }) => {
+  const active = '.desktop-content:not(.hidden)';
+  await expect(page.getByTestId('console-target')).toBeVisible({ timeout: 15_000 });
+  await runCommand(page, 'New-Item -ItemType Directory -Force (Join-Path ([IO.Path]::GetTempPath()) "a-folder-with-quite-a-long-name-for-a-narrow-pane") | Set-Location');
+  await textarea(page).focus();
+  await textarea(page).fill('');
+  // The widths a pane is left with between the rail and an open dock, down to the narrowest seen (about 150 px).
+  for (const width of [520, 300, 150]) {
+    const style = await page.addStyleTag({ content: `${active} { max-width: ${width}px !important; }` });
+    const bar = page.locator(`${active} .command-input`);
+    await expect.poll(async () => (await bar.boundingBox())!.width).toBeLessThanOrEqual(width);
+    const seen = await bar.evaluate((el) => {
+      const box = el.getBoundingClientRect();
+      const button = el.querySelector<HTMLElement>('[data-testid="console-target"]')!;
+      const caret = button.querySelector('.caret')!.getBoundingClientRect();
+      const past = [...el.children, ...button.children].filter((c) => !c.classList.contains('sr-only')).filter((c) => {
+        const r = c.getBoundingClientRect();
+        return r.width > 0 && (r.right > box.right || r.left < box.left);
+      });
+      return {
+        pastTheEdge: past.map((c) => c.className),
+        caretInButton: caret.right <= button.getBoundingClientRect().right,
+        caretTakesTheClick: button.contains(document.elementFromPoint((caret.left + caret.right) / 2, (caret.top + caret.bottom) / 2)),
+        entryWidth: el.querySelector('textarea')!.getBoundingClientRect().width
+      };
+    });
+    expect(seen, `a pane of ${width} px`).toMatchObject({ pastTheEdge: [], caretInButton: true, caretTakesTheClick: true });
+    expect(seen.entryWidth, `no room to type in a pane of ${width} px`).toBeGreaterThan(60);
+    await style.evaluate((el) => (el as HTMLElement).remove());
+  }
+  await runCommand(page, '$long = $PWD.Path; Set-Location ~; Remove-Item -Recurse -LiteralPath $long');
+});
+
 test('Esc closes the dialog without changing anything', async ({ localPage: page }) => {
   const button = page.getByTestId('console-target');
   await expect(button).toBeVisible({ timeout: 15_000 });
