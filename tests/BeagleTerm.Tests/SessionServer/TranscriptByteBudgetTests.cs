@@ -7,7 +7,7 @@ namespace BeagleTerm.Tests.Sessions;
 /// <summary>F015 / F048: admission is bounded in bytes, and size limits apply to the serialized UTF-8.</summary>
 public sealed class TranscriptByteBudgetTests : IAsyncLifetime
 {
-    private readonly string _root = Path.Combine(Path.GetTempPath(), "beagleterm-tests", "transcripts-bytes-" + Guid.NewGuid().ToString("N"));
+    private readonly string _root = TestTemp.NewPath("beagleterm-tests-transcripts-bytes-");
 
     public Task InitializeAsync() => Task.CompletedTask;
 

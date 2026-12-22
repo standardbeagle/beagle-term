@@ -57,6 +57,11 @@ function hashHue(name: string): number {
   return h % 360;
 }
 
+/** Whether a program is an agent this table has a face for: its name then says who runs, before the daemon has. */
+export function isKnownAgent(name: string): boolean {
+  return Object.hasOwn(FACES, name.trim().toLowerCase());
+}
+
 /** The face for an agent name: a known one, else one made from the name itself. */
 export function agentFace(agent: string): AgentFace {
   const key = agent.trim().toLowerCase();
@@ -216,6 +221,13 @@ export function dockIdentity(input: DockIdentityInput): DockIdentity {
     return {
       agent: null, who: 'Viewer', mark: 'Vw', color: null,
       lead: input.displayName || input.command || 'Viewer', leadKind: 'name', branch: null, task: null
+    };
+  }
+  // A panel peeled out of its pane's tabs (model pane-tabs): its lead is the panel's title; its command is a tab key.
+  if (input.type === 'panel') {
+    return {
+      agent: null, who: 'Panel', mark: 'Pn', color: null,
+      lead: input.displayName || 'Panel', leadKind: 'name', branch: null, task: null
     };
   }
   const program = input.type === 'powershell' ? 'powershell' : programOf(input.command);

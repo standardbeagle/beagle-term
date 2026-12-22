@@ -23,10 +23,10 @@ public static class DesktopHomeHost
 
     /// <summary>
     /// Whether a row is a terminal that can name a home: anything that runs on a host. A page or a
-    /// file view is the view of something else and runs nowhere of its own.
+    /// file view or a peeled-out panel is the view of something else and runs nowhere of its own.
     /// </summary>
     public static bool CountsFor(DesktopProcess p) =>
-        p.Type is not ("browser" or "viewer");
+        p.Type is not ("browser" or "viewer" or "panel");
 
     /// <summary>The host a row runs on, as a home key; null for a row that is not a terminal.</summary>
     public static string? KeyOf(DesktopProcess p)

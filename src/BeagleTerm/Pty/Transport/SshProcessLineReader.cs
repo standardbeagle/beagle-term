@@ -26,7 +26,7 @@ internal sealed class SshProcessLineReader : IDisposable
         _pipe = new AnonymousPipeServerStream(PipeDirection.Out);
         var pipeClient = new AnonymousPipeClientStream(PipeDirection.In, _pipe.ClientSafePipeHandle);
 
-        _reader = new StreamReader(pipeClient, bufferSize: 65536);
+        _reader = FrameStream.Reader(pipeClient);
         // Bounded framing, as the daemon reads its clients: an SSH relay that never sends a
         // newline must end the bridge, not grow one string until the GUI runs out of memory.
         _lines = new BoundedLineReader(_reader);

@@ -7,6 +7,8 @@
   import type { ProjectView } from '$lib/types/project-summary';
   import { hostLabelOf } from '$lib/utils/host-name';
   import { agoText } from '$lib/utils/project-summary';
+  import UiActionButtons from '../UiActionButtons.svelte';
+  import { actionRoute } from '$lib/stores/ui-actions-wiring';
 
   interface Props {
     project: Pick<ProjectView, 'features'>;
@@ -28,6 +30,13 @@
           <span class="muted">{f.agents} agent{f.agents === 1 ? '' : 's'}, {f.terminals} terminal{f.terminals === 1 ? '' : 's'}</span>
           {#if f.hostKey !== 'local'}<span class="muted">{hostLabelOf(f.hostKey, f.hostLabel)}</span>{/if}
           <span class="root mono muted" title={f.root}>{f.root}</span>
+          {#if f.isLinkedWorktree && actionRoute(f.hostKey)}
+            <!-- A linked worktree's actions (docs/features/ui-actions.md), e.g. Remove this worktree. -->
+            <span class="actions">
+              <UiActionButtons place={{ sessionManagerId: actionRoute(f.hostKey), target: 'worktree', path: f.root }}
+                label={`Actions for ${f.branch ?? f.root}`} />
+            </span>
+          {/if}
           {#if f.lastCommit}
             <span class="commit">
               <span class="mono">{f.lastCommit.sha.slice(0, 7)}</span> {f.lastCommit.subject}
@@ -73,6 +82,10 @@
     background: var(--surface-raised);
     color: var(--text-muted);
     font-size: var(--fs-label);
+  }
+
+  .actions:not(:has(button)) {
+    display: none;
   }
 
   .root,
