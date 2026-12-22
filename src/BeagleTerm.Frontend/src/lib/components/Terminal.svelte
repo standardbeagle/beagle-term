@@ -1285,7 +1285,8 @@ import type { Execution } from '$lib/types';
       chat: p.type === 'agent' ? overlay?.chatForProcess(processId) : undefined,
       fronted: !!live && !!liveSessionOf(live.id),
       state: paneStateOf(processId),
-      homeHost
+      homeHost,
+      besidePanels: desktopStore.desktops.some((d) => d.processes.some((x) => x.type === 'panel' && x.panelHostProcessId === processId))
     });
   }
 

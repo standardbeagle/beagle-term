@@ -17,7 +17,7 @@ import { processConnectionKey } from './connection.svelte';
 import { sessionManagerStore } from './session-manager.svelte';
 import { hostLabelOf, hostTitleOf } from '$lib/utils/host-name';
 import { machineLabel, paneTileState, type MachineLabel, type TileState } from '$lib/utils/tile-header';
-import { formatTileTitle, programOf, tileTitleLabel, type TileTitle } from '$lib/utils/tile-title';
+import { formatTileTitle, programFirst, programOf, tileTitleLabel, type TileTitle } from '$lib/utils/tile-title';
 import { settingsStore } from './settings.svelte';
 import type { ActivityState } from '$lib/utils/activity-state';
 
@@ -45,6 +45,8 @@ export function paneHeaderFacts(f: {
   homeHost: string | null;
   /** The template, for a preview or a test; otherwise the setting for this kind of header. */
   template?: string;
+  /** A panel of this command is shown elsewhere: the title names the program first (`programFirst`). */
+  besidePanels?: boolean;
 }): PaneHeaderFacts {
   const p = f.process;
   const name = p.name ?? '';
@@ -63,7 +65,8 @@ export function paneHeaderFacts(f: {
   const host = hostLabelOf(hostKey, sm?.hostLabel ?? p.source?.hostname ?? null);
   const machine = machineLabel({ host, hostTitle: hostTitleOf(hostKey, sm?.hostLabel), home: f.homeHost, remote: place.remoteHost });
   const known = place.source ? place : null;
-  const template = f.template ?? (shell ? settingsStore.tileTitleShell : settingsStore.tileTitleTerminal);
+  const configured = f.template ?? (shell ? settingsStore.tileTitleShell : settingsStore.tileTitleTerminal);
+  const template = f.besidePanels && !shell ? programFirst(configured) : configured;
   const title = formatTileTitle(template, {
     name, project: place.project, branch: place.branch, host: machine, place: known, process: programOf(p.command), state
   });

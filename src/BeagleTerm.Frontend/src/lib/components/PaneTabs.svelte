@@ -386,9 +386,9 @@
   /* The CLI tab of a tile IS the tile's header (pane-header-slots): it takes the room its title needs. */
   .tab.lent {
     flex: 0 1 auto;
-    width: min(46%, 460px);
+    width: fit-content;
     min-width: 180px;
-    max-width: none;
+    max-width: min(46%, 460px);
     padding: 0 2px 0 4px;
     font-weight: 400;
   }
@@ -400,8 +400,12 @@
   .header-slot:empty {
     display: none;
   }
-  .tab.lent > .own {
+  .tab.lent > .label.own {
     display: none;
+  }
+  /* Like every tab: its controls (the header's ⋯ and ×, its split icons) only when it is in front or pointed at. */
+  .tab.lent:not(.on):not(:hover):not(:focus-within) .header-slot :global(.th-controls) {
+    visibility: hidden;
   }
   /* One line, as a tab is: the hover row (Stop, Fullscreen, Dock) stays in its ⋯ menu here. */
   .header-slot :global(.hover-row),
@@ -545,7 +549,7 @@
     .tab.lent > .header-slot {
       display: none;
     }
-    .tab.lent > .own {
+    .tab.lent > .label.own {
       display: inline;
     }
   }

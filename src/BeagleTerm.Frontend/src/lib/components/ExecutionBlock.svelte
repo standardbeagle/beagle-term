@@ -36,7 +36,7 @@
   import { activityClock } from '$lib/stores/activity-clock.svelte';
   import { copyText } from '$lib/utils/terminal-copy';
   import { machineLabel, tileState } from '$lib/utils/tile-header';
-  import { formatTileTitle, programOf, tileTitleLabel } from '$lib/utils/tile-title';
+  import { formatTileTitle, programFirst, programOf, tileTitleLabel } from '$lib/utils/tile-title';
   import { settingsStore } from '$lib/stores/settings.svelte';
   import { processActivity } from '$lib/stores/process-activity.svelte';
   import { activityFlow } from '$lib/stores/activity-flow.svelte';
@@ -320,8 +320,7 @@
     // The terminal's own identity, from the terminal header's template (Settings → Tile titles).
     // As its pane's CLI tab the header names the command first, as the sidebar and the dock do, so the command is
     // called one thing beside its panels (pane-tabs); the template's own pieces follow.
-    const template = headerSlot && !/\{(name|process)\}/.test(settingsStore.tileTitleTerminal)
-      ? `{process} ${settingsStore.tileTitleTerminal}` : settingsStore.tileTitleTerminal;
+    const template = headerSlot ? programFirst(settingsStore.tileTitleTerminal) : settingsStore.tileTitleTerminal;
     const title = formatTileTitle(template, {
       name: tileName, project: place?.project, branch: place?.branch, host: machine, place,
       process: programOf(pty?.command ?? execution.command), state

@@ -9,6 +9,7 @@
   import { liveViewerHosts } from '$lib/stores/viewer-host-lookup';
   import ViewerPanelBody from '$lib/components/viewers/ViewerPanelBody.svelte';
   import PaneControls from './PaneControls.svelte';
+  import { paneTabs } from '$lib/stores/pane-tabs.svelte';
   import DatabaseBrowser from '$lib/components/database/DatabaseBrowser.svelte';
   import ClaudeChat from '$lib/components/ClaudeChat.svelte';
   import LegacyCopilotChat from '$lib/components/LegacyCopilotChat.svelte';
@@ -695,7 +696,7 @@
         {@attach placedOver(vp.id)}>
         <div class="viewer-panel-bar">
           <span class="viewer-panel-name" title={vp.command}>{vp.name}</span>
-          <PaneControls desktopId={desktopId} processId={vp.id} />
+          {#if !(desktopId && paneTabs.isFolded(desktopId, vp.id))}<PaneControls desktopId={desktopId} processId={vp.id} />{/if}
         </div>
         <ViewerPanelBody
           process={vp}

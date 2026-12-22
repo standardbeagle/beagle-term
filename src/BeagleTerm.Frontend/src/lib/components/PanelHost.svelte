@@ -56,11 +56,11 @@
     <span class="glyph" aria-hidden="true">{view?.kind === 'widget' ? '◫' : '▦'}</span>
     <span class="title">{view?.title ?? proc?.name ?? 'Panel'}</span>
     <span class="from" data-testid="panel-host-from">{hostName
-      ? (hostDocked ? `${hostName} is on the dock` : `from ${hostName}`)
+      ? (hostDocked ? `· from ${hostName}, now on the dock` : `· from ${hostName}`)
       : ''}</span>
     <button type="button" data-testid="panel-put-back" disabled={!!refusal}
       title={refusal ?? `Make it a tab of ${hostName} again, beside its command line${hostDocked ? ` (brings ${hostName} back from the dock)` : ''}`}
-      onclick={() => putBack(processId)}>⇲ Back as a tab</button>
+      onclick={() => putBack(processId)}>⇲ {hostDocked ? `Rejoin ${hostName}` : `Back into ${hostName}`}</button>
     <button type="button" class="x" data-panel-close data-testid="panel-host-close" title="Close this panel"
       aria-label="Close this panel" onclick={close}>×</button>
   </div>

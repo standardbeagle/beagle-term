@@ -207,7 +207,7 @@ test.describe('a command\'s panel takes its pane; its CLI is a tab', () => {
         'the program was not left running on the dock').toHaveCount(1, { timeout: 10_000 });
       await expect(panelHost(page).getByTestId('panel-host-from'), 'the panel does not say where its command went')
         .toContainText('on the dock');
-      await expect(panelHost(page).getByTestId('panel-put-back')).toContainText('Back as a tab');
+      await expect(panelHost(page).getByTestId('panel-put-back')).toContainText('Rejoin usage-fake');
       await shoot('5-cli-detached');
       await expect(panelHost(page).getByTestId('panel-host-close')).toHaveAttribute('data-panel-close', '');
       await panelHost(page).getByTestId('panel-host-close').click();
