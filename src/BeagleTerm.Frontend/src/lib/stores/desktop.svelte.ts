@@ -2584,6 +2584,18 @@ function createDesktopStore() {
           detachedDesktops = detached ? [...others, { id, ...detached, closeSummary: null }] : others;
         });
       },
+      /** A process moved to a desktop that is no tab here: off its tab. Nothing it runs is touched, and nothing is sent. */
+      leaveProcess(processId: string) {
+        const from = desktops.find((d) => d.processes.some((p) => p.id === processId));
+        if (!from) return;
+        panes.forgetProcess(from.id, processId);
+        paneTabs.processLeft(from.id, processId);
+        flushSync(() => updateDesktop(from.id, (d) => {
+          const processes = d.processes.filter((p) => p.id !== processId);
+          const fg = d.foregroundProcessId === processId ? fallbackForegroundProcessId(processes, dockedOn(d.id)) : d.foregroundProcessId;
+          return { ...d, processes, foregroundProcessId: fg };
+        }));
+      },
       /** A process moved to another desktop: the same process (same session), another tab. */
       relocateProcess(processId: string, toDesktopId: string): boolean {
         const from = desktops.find((d) => d.processes.some((p) => p.id === processId));

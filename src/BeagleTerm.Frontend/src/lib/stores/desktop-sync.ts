@@ -238,6 +238,21 @@ export function createDesktopSync(deps: DesktopSyncDeps) {
     }
   }
 
+  /**
+   * Each process shown on a tab goes where its host has it. Only a process the listing names on another desktop: one it does not name
+   * at all may be this window's own and not written yet.
+   */
+  function moveToWhereTheyAre(rows: readonly Row[]) {
+    for (const row of rows) {
+      for (const p of row.processes ?? []) {
+        const on = deps.desktops().find((d) => d.processes.some((x) => x.id === p.id));
+        if (!on || on.id === row.id) continue;
+        if (isTab(row.id)) deps.remote.relocateProcess(p.id, row.id);
+        else deps.remote.leaveProcess(p.id);
+      }
+    }
+  }
+
   /** Reconciles one host's desktops with a fresh listing: the answer to a gap or a new daemon. */
   function relist(host: string | null): Promise<void> {
     const key = hostKey(host);
@@ -260,6 +275,7 @@ export function createDesktopSync(deps: DesktopSyncDeps) {
           open.push(row.id);
         }
       }
+      moveToWhereTheyAre(rows);
       applyPlacements(rows);
       for (const id of open) {
         if (!isTab(id)) deps.remote.open(id, rows);
