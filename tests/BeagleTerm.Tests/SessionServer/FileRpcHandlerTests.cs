@@ -147,6 +147,24 @@ public sealed class FileRpcHandlerTests : IDisposable
     }
 
     [Fact]
+    public async Task FileRead_ATruncatedPreviewOfABinaryFile_SaysSo_AndOfTextDoesNot()
+    {
+        // A viewer that asked for a prefix still learns the file is not text: the daemon judges it, not the viewer.
+        var binary = Path.Combine(_root, "blob.bin");
+        await File.WriteAllBytesAsync(binary, [.. Enumerable.Range(0, 4096).Select(i => (byte)(i % 7))]);
+        var text = Path.Combine(_root, "long2.txt");
+        await File.WriteAllTextAsync(text, new string('x', 4096));
+
+        var b = await ResultAsync("file.read", new { path = binary, maxBytes = 100 });
+        var t = await ResultAsync("file.read", new { path = text, maxBytes = 100 });
+
+        Assert.True(b.GetProperty("truncated").GetBoolean());
+        Assert.Equal(FileTextCodec.BinaryReason, b.GetProperty("unsupportedReason").GetString());
+        Assert.True(t.GetProperty("truncated").GetBoolean());
+        Assert.False(t.TryGetProperty("unsupportedReason", out var reason) && reason.ValueKind != JsonValueKind.Null);
+    }
+
+    [Fact]
     public async Task FileRead_MaxBytes_NeverWidensTheHandlerCap()
     {
         var path = Path.Combine(_root, "small2.txt");

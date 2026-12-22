@@ -121,6 +121,7 @@ Each skill teaches an agent to use one part of BeagleTerm instead of printing te
 | Skill | What it teaches the agent |
 | --- | --- |
 | `bctl` | Map from situation to window surface, plus basic terminal and operation commands. |
+| `beagleterm-actions` | Add commands to the window's folder, project, worktree and host menus and the palette, run on the host when chosen, and report a toast or open a terminal. |
 | `beagleterm-agent-teams` | Built-in `tmux` support (`TMUX`, `TMUX_PANE`) opening panes as tiles and windows as desktops. |
 | `beagleterm-backlog` | Queue agent sessions (`claude` or `agy`) per project and import tracker tasks. |
 | `beagleterm-catch-up` | Get back into an old branch, PR or worktree in fifteen seconds, or clear it out: drop what is superseded, rebase what is still needed, and ask the next step as one question. |

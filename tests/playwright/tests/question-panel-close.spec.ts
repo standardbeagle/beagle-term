@@ -7,10 +7,10 @@
  * desktop size and at a phone size (the terminal is started at a desktop size either way):
  *
  *   1. The question is answered while the notice waits: the panel moves to the notice instead of closing.
- *   2. The notice has one control: × (at the phone size, one tap) or Esc dismisses it AND closes the panel. Its card
- *      draws no Dismiss of its own.
+ *   2. × (at the phone size, one tap) or Esc closes the panel in one act, whatever waits, and dismisses nothing: the
+ *      notice stays in the queue (panel-close.ts). Its card keeps its own Dismiss.
  *   3. A second question, alone, is answered: "All caught up", and the panel closes by itself.
- *   4. The terminal is told the notice is gone: it is dismissed, not only hidden.
+ *   4. The notice the × closed over is still posted on its host: closing lost nothing.
  *
  * bctl is built from source (question-advance.spec.ts).
  */
@@ -52,7 +52,7 @@ test.describe('the question panel goes with one act', () => {
   });
 
   for (const size of SIZES) {
-    test(`at a ${size.name} size: answer moves on, × or Esc dismisses and closes, the last answer closes it`, async ({ page }, testInfo) => {
+    test(`at a ${size.name} size: answer moves on, × or Esc closes and keeps the notice, the last answer closes it`, async ({ page }, testInfo) => {
       const token = randomUUID().slice(0, 6);
       tmp = testTempDir('qclose');
       const dir = tmp.path;
@@ -107,9 +107,9 @@ test.describe('the question panel goes with one act', () => {
         await expect(panel).toBeVisible();
         await shoot('moved-to-the-notice');
 
-        // ---- 2. one control: × or Esc dismisses the notice and closes the panel --------------------------------------
-        await expect(card.getByRole('button', { name: 'Dismiss', exact: true }), 'a second Dismiss beside the ×').toHaveCount(0);
-        await expect(closeButton).toHaveAttribute('aria-label', 'Dismiss and close');
+        // ---- 2. × or Esc closes the panel in one act and dismisses nothing --------------------------------------------
+        await expect(card.getByRole('button', { name: 'Dismiss', exact: true }), 'the card lost its own Dismiss').toHaveCount(1);
+        await expect(closeButton).toHaveAttribute('data-panel-close', '');
         if (size.closeBy === 'escape') {
           await panel.focus();
           await page.keyboard.press('Escape');
@@ -128,10 +128,10 @@ test.describe('the question panel goes with one act', () => {
         await expect(panel.getByTestId('notice-column-caught-up')).toBeVisible({ timeout: 15_000 });
         await expect(panel, 'the panel stayed open after the last answer').toHaveCount(0, { timeout: 10_000 });
 
-        // ---- 4. the notice was dismissed on its host, not only hidden ----------------------------------------------
+        // ---- 4. the notice the × closed over is still posted: closing lost nothing ---------------------------------
         await expect.poll(() => terminalText(page), { timeout: 30_000 }).toMatch(new RegExp(`left-${token}=\\[[^\\]]*\\]`));
         const left = /left-[0-9a-f]+=\[([^\]]*)\]/.exec(await terminalText(page))?.[1] ?? '';
-        expect(left, 'the notice is still posted').not.toContain(`Read me ${token}`);
+        expect(left, 'closing the panel dismissed the notice').toContain(`Read me ${token}`);
       } catch (error) {
         await shoot('failure').catch(() => {});
         console.log(`[question-panel-close] terminal:\n${(await terminalText(page).catch(() => '')).slice(-2000)}`);

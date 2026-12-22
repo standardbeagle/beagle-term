@@ -3,7 +3,7 @@
    * A link on a terminal's screen (`WatchScreen.svelte`) — a file path tapped, an address pressed and held, or one
    * chosen from the screen's Links list — and what the phone can do with it. What is offered comes from the model the
    * desktop's link menu shares (`link-actions.ts`), so the two never disagree on what a link offers; this sheet only
-   * performs it. The phone has no viewer of a host's files, so a path offers itself — copied, put into the compose
+   * performs it. A path opens in the phone's file viewer (`FileBrowser.svelte`), offers itself — copied, put into the compose
    * box for the agent — and Download, which hands it to the Files sheet (`FilesSheet.svelte`): the host resolves the
    * path as the terminal printed it, the same rule as a desktop click, and the Files sheet says what the `files`
    * scope allows. An address opens in the phone's browser, or is copied.
@@ -22,16 +22,18 @@
     oninsert?: (text: string) => void;
     /** Save the file to this phone (the path without its line); absent where the view offers no Files sheet. */
     ondownload?: (path: string) => void;
+    /** Open the file in the phone's viewer (the path without its line); absent where there is none. */
+    onview?: (path: string) => void;
     onclose: () => void;
   }
 
-  let { link = null, links = [], oninsert, ondownload, onclose }: Props = $props();
+  let { link = null, links = [], oninsert, ondownload, onview, onclose }: Props = $props();
 
   let picked = $state<MenuLink | null>(null);
   const shown = $derived(picked ?? link);
   const label = $derived(shown ? linkText(shown) : '');
   const actions = $derived(shown
-    ? linkActions(shown, { surface: 'phone', canType: !!oninsert, canSave: !!ondownload })
+    ? linkActions(shown, { surface: 'phone', canType: !!oninsert, canSave: !!ondownload, hasOverlays: !!onview })
         .filter((a) => a.id !== 'save-local' || !!ondownload)
     : []);
   let copied = $state<'yes' | 'no' | null>(null);
@@ -40,6 +42,7 @@
   const TEST_IDS: Partial<Record<LinkActionId, string>> = {
     'copy-path': 'path-sheet-copy',
     'save-local': 'path-sheet-download',
+    'open-viewer': 'path-sheet-open',
     'insert-path': 'path-sheet-insert',
     open: 'link-sheet-open',
     'copy-link': 'link-sheet-copy'
@@ -64,6 +67,7 @@
     }
     if (id === 'copy-path') void copy(label);
     else if (id === 'save-local') ondownload?.(l.path);
+    else if (id === 'open-viewer') onview?.(l.path);
     else if (id === 'insert-path') { oninsert?.(label); onclose(); }
   }
 </script>

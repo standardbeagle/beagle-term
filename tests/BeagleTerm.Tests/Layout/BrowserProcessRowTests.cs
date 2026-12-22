@@ -132,6 +132,34 @@ public sealed class BrowserProcessRowTests : IDisposable
         Assert.Empty(DesktopStopNames.NamedForProcess("viewer-1", "viewer", "term-1", null, now.Attachments));
     }
 
+    /// <summary>
+    /// A panel tile (a panel peeled out of its pane's tabs — model pane-tabs) is a view too: its command is
+    /// the tab key of what it shows and its session key the pane it came from. It runs nothing anywhere, so
+    /// it names nothing for a stop and a shutdown never reads it as work it cannot place.
+    /// </summary>
+    [Fact]
+    public void APanelTile_IsAWindowView_NamesNothing_AndIsNotNewWork()
+    {
+        var svc = new LayoutService(_store);
+        var a = svc.CreateDesktop("A", "desk-a");
+        var seen = svc.ListDesktops().Desktops.Single(d => d.Id == a);
+        svc.AddProcess(a, new DesktopProcess
+        {
+            Id = "panel-1", DesktopId = a, Name = "ai-usage", Type = DesktopStopNames.PanelProcessType,
+            Command = "surface:p1:usage", SessionKey = "term-1",
+        });
+        var now = new LayoutService(_store).ListDesktops().Desktops.Single(d => d.Id == a);
+        var row = now.Processes.Single(p => p.Id == "panel-1");
+
+        Assert.Equal("panel", DesktopStopNames.PanelProcessType);
+        Assert.True(DesktopStopNames.IsWindowView(row));
+        Assert.Equal("term-1", row.SessionKey);
+        Assert.Empty(DesktopStopNames.Named(now));
+        Assert.Empty(DesktopStopNames.NamedForProcess("panel-1", "panel", "term-1", null, now.Attachments));
+        var withPanel = new LayoutService(_store).ListDesktops().Desktops.Single(d => d.Id == a);
+        Assert.False(DesktopStopNames.GainedWork(withPanel, withPanel));
+    }
+
     [Fact]
     public void GainedWork_AnotherProcessWhoseCommandChanged_IsStillNewWork()
     {

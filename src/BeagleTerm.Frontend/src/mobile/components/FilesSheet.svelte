@@ -1,6 +1,6 @@
 <script lang="ts">
   /**
-   * A terminal's files on the phone (DESIGN.md "Files"): attach a file (it goes to the terminal's computer and its path
+   * A terminal's files on the phone (DESIGN.md "Files"): browse them (`FileBrowser.svelte`), attach a file (it goes to the terminal's computer and its path
    * is typed at the prompt), send one without typing, or save a file from the computer to the phone by its path — as
    * the terminal printed it; the computer works out which file that is. Needs the Transfer files scope; without it the
    * sheet says how to turn it on.
@@ -15,9 +15,11 @@
     /** A path to offer for saving (a path tapped in the terminal), if any. */
     initialPath?: string;
     onclose: () => void;
+    /** Opens the file browser on the terminal's computer (view and edit its files). */
+    onbrowse?: () => void;
   }
 
-  let { files, canType, initialPath = '', onclose }: Props = $props();
+  let { files, canType, initialPath = '', onclose, onbrowse }: Props = $props();
 
   // svelte-ignore state_referenced_locally
   let path = $state(initialPath);
@@ -44,6 +46,12 @@
       computer.
     </p>
   {:else}
+    {#if onbrowse}
+      <section class="part">
+        <button type="button" class="primary" onclick={onbrowse} data-testid="mobile-files-browse">Browse files</button>
+        <p class="hint">See the files where this terminal is working, open one, and make a small edit.</p>
+      </section>
+    {/if}
     <section class="part">
       <input bind:this={picker} type="file" multiple class="hidden" onchange={picked} data-testid="mobile-files-input" />
       <button type="button" class="primary" disabled={busy} onclick={() => picker?.click()} data-testid="mobile-files-attach">

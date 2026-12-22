@@ -226,13 +226,129 @@ public sealed class FileTransferHandlerTests : IDisposable
     public void ASavedName_IsOnlyAFileName(string raw, string expected) =>
         Assert.Equal(expected, FileTransferHandler.SafeFileName(raw));
 
+    // -- The phone's browser, viewer and editor ---------------------------------
+
+    [Fact]
+    public async Task Locate_IsWhereTheTerminalStands_ElseItsUsersHome()
+    {
+        var rig = new Rig(_root);
+        rig.Bridge.On("process.resolvePath", """{"path":"/w/proj","exists":true}""");
+        var (type, payload) = await rig.SendAsync("files:locate", new { correlationId = "c1", sessionManagerId = "sm-1", processId = "p1" });
+        Assert.Equal("files:locate:result", type);
+        Assert.Equal("/w/proj", payload.GetProperty("path").GetString());
+        Assert.Equal("c1", payload.GetProperty("correlationId").GetString());
+        var asked = Assert.Single(rig.Bridge.Requests).Params;
+        Assert.Contains("\"path\":\".\"", asked);
+        Assert.Contains("\"processId\":\"p1\"", asked);
+
+        // A terminal the host cannot place (no /proc, or gone) opens at home rather than nowhere.
+        var lost = new Rig(_root);
+        lost.Bridge.On("process.resolvePath", """{"path":".","exists":false}""");
+        var (_, fallback) = await lost.SendAsync("files:locate", new { correlationId = "c2", processId = "p1" });
+        Assert.Equal(2, lost.Bridge.Requests.Count);
+        Assert.Contains("\"path\":\"~\"", lost.Bridge.Requests[1].Params);
+        Assert.Equal(".", fallback.GetProperty("path").GetString());
+    }
+
+    [Fact]
+    public async Task List_IsTheHostsFileTree_OneLevel()
+    {
+        var rig = new Rig(_root);
+        rig.Bridge.On("filetree.list", """{"entries":[{"name":"a.txt","path":"/w/a.txt","kind":"file","size":3,"mtime":"2026-01-01T00:00:00Z"}],"truncated":false}""");
+        var (type, payload) = await rig.SendAsync("files:list", new { correlationId = "c1", path = "/w" });
+        Assert.Equal("files:list:result", type);
+        Assert.Equal("a.txt", payload.GetProperty("entries")[0].GetProperty("name").GetString());
+        Assert.Contains("\"depth\":1", Assert.Single(rig.Bridge.Requests).Params);
+    }
+
+    [Fact]
+    public async Task Read_OfALargeFile_IsCutOnTheHost_AndSaysSoWithTheRealSize()
+    {
+        var rig = new Rig(_root);
+        var path = Path.Combine(_root, "big.log");
+        await File.WriteAllTextAsync(path, new string('x', 10_000));
+        var (type, payload) = await rig.SendAsync("files:read", new { correlationId = "c1", path, maxBytes = 100 });
+        Assert.Equal("files:read:result", type);
+        Assert.Equal(100, payload.GetProperty("content").GetString()!.Length);
+        Assert.True(payload.GetProperty("truncated").GetBoolean());
+        Assert.Equal(10_000, payload.GetProperty("size").GetInt64());
+        // A prefix is never something to save back.
+        Assert.False(payload.GetProperty("editable").GetBoolean());
+        Assert.Equal(JsonValueKind.Null, payload.GetProperty("version").ValueKind);
+    }
+
+    [Fact]
+    public async Task Read_OfAMissingFile_IsNotFound_NotANewEmptyOne()
+    {
+        var rig = new Rig(_root);
+        var (type, payload) = await rig.SendAsync("files:read", new { correlationId = "c1", path = Path.Combine(_root, "nope.txt") });
+        Assert.Equal("files:read:error", type);
+        Assert.Equal("not-found", payload.GetProperty("code").GetString());
+    }
+
+    [Fact]
+    public async Task Save_OfTheVersionThatWasRead_Lands()
+    {
+        var rig = new Rig(_root);
+        var path = Path.Combine(_root, "notes.md");
+        await File.WriteAllTextAsync(path, "one\n");
+        var (_, read) = await rig.SendAsync("files:read", new { correlationId = "r", path });
+        var version = read.GetProperty("version").GetString()!;
+        Assert.True(read.GetProperty("editable").GetBoolean());
+
+        var (type, saved) = await rig.SendAsync("files:write", new
+        {
+            correlationId = "w", path, content = "one\ntwo\n", expectedVersion = version,
+            textEncoding = read.GetProperty("textEncoding").GetString(), newline = read.GetProperty("newline").GetString(),
+        });
+        Assert.Equal("files:write:result", type);
+        Assert.True(saved.GetProperty("success").GetBoolean());
+        Assert.NotEqual(version, saved.GetProperty("version").GetString());
+        Assert.Equal("one\ntwo\n", await File.ReadAllTextAsync(path));
+    }
+
+    [Fact]
+    public async Task Save_OfAFileThatChangedOnDiskSinceItWasRead_IsRefusedAsAConflict_AndWritesNothing()
+    {
+        var rig = new Rig(_root);
+        var path = Path.Combine(_root, "notes.md");
+        await File.WriteAllTextAsync(path, "one\n");
+        var (_, read) = await rig.SendAsync("files:read", new { correlationId = "r", path });
+        var version = read.GetProperty("version").GetString()!;
+        await File.WriteAllTextAsync(path, "someone else\n");
+
+        var (type, reply) = await rig.SendAsync("files:write", new { correlationId = "w", path, content = "mine\n", expectedVersion = version });
+
+        Assert.Equal("files:write:result", type);
+        Assert.Equal("modified", reply.GetProperty("conflict").GetProperty("reason").GetString());
+        Assert.False(reply.TryGetProperty("success", out _));
+        Assert.Equal("someone else\n", await File.ReadAllTextAsync(path));
+    }
+
+    [Fact]
+    public async Task Save_WithoutTheVersionItWasBasedOn_IsRefused_BeforeTheHostIsAsked()
+    {
+        var rig = new Rig(_root);
+        var path = Path.Combine(_root, "notes.md");
+        await File.WriteAllTextAsync(path, "one\n");
+        var (type, reply) = await rig.SendAsync("files:write", new { correlationId = "w", path, content = "blind\n" });
+        Assert.Equal("files:write:error", type);
+        Assert.Equal("bad-request", reply.GetProperty("code").GetString());
+        Assert.Empty(rig.Bridge.Requests);
+        Assert.Equal("one\n", await File.ReadAllTextAsync(path));
+    }
+
     // -- Stubs ----------------------------------------------------------------
 
-    /// <summary>A bridge whose <c>paste.*</c> is a real <see cref="PasteRpcHandler"/>, and everything else scripted.</summary>
+    /// <summary>
+    /// A bridge whose <c>paste.*</c> is a real <see cref="PasteRpcHandler"/>, whose <c>file.*</c> is a real
+    /// <see cref="FileRpcHandler"/> unless scripted, and everything else scripted.
+    /// </summary>
     private sealed class DaemonBridge(PasteRpcHandler paste) : ISessionBridge
     {
         private readonly ConcurrentDictionary<string, JsonRpcResponse> _answers = new();
         private readonly ConcurrentQueue<(string, string)> _log = new();
+        private readonly FileRpcHandler _file = new();
         public IReadOnlyList<(string Method, string Params)> Requests => _log.ToArray();
 
         public void On(string method, string resultJson)
@@ -246,22 +362,24 @@ public sealed class FileTransferHandlerTests : IDisposable
         {
             var json = JsonSerializer.Serialize(@params);
             _log.Enqueue((method, json));
-            if (method.StartsWith("paste.", StringComparison.Ordinal))
+            if (_answers.TryGetValue(method, out var scripted)) return scripted;
+            // The daemon's real handlers for what the phone's browser reaches; anything else unscripted is an older host.
+            RpcHandlerBase? real = method.StartsWith("paste.", StringComparison.Ordinal) ? paste
+                : method is "file.read" or "file.write" ? _file : null;
+            if (real is not null)
             {
                 using var output = new MemoryStream();
                 var client = new ServerClient(new StreamReader(new MemoryStream()),
                     new StreamWriter(output, new UTF8Encoding(false), leaveOpen: true) { AutoFlush = true });
                 var request = JsonRpcProtocol.TryParseRequest($"{{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"{method}\",\"params\":{json}}}")!;
-                await paste.HandleAsync(method, client, request, ct);
+                await real.HandleAsync(method, client, request, ct);
                 var reply = JsonDocument.Parse(Encoding.UTF8.GetString(output.ToArray())).RootElement.Clone();
                 if (reply.TryGetProperty("error", out var e))
                     return new JsonRpcResponse(1L, null, new JsonRpcError(e.GetProperty("code").GetInt32(), e.GetProperty("message").GetString()!,
                         e.TryGetProperty("data", out var d) ? (JsonElement?)d.Clone() : null));
                 return new JsonRpcResponse(1L, reply.GetProperty("result").Clone(), null);
             }
-            return _answers.TryGetValue(method, out var r)
-                ? r
-                : new JsonRpcResponse(1L, null, new JsonRpcError(-32601, "Method not found"));
+            return new JsonRpcResponse(1L, null, new JsonRpcError(-32601, "Method not found"));
         }
 
         public Task SendNotificationAsync(string method, object? @params = null, CancellationToken ct = default)

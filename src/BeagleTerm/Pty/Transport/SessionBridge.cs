@@ -104,7 +104,8 @@ internal sealed class SessionBridge : ISessionBridge
         _time = time ?? TimeProvider.System;
         LastActivityUtc = _time.GetUtcNow().UtcDateTime;
         // Bounded: a peer that never sends a newline must end this bridge, not exhaust the GUI.
-        var lines = new BoundedLineReader(reader, maxFrameChars);
+        // From the stream under the reader, which nothing has read from yet: see FrameStream for the stall this avoids.
+        var lines = new BoundedLineReader(FrameStream.Reader(reader.BaseStream), maxFrameChars);
         _readLine = lines.ReadLineAsync;
         _fastPath = fastPath ?? BridgeFastPath.Enabled;
         if (_fastPath) _readUtf8 = lines.ReadLineUtf8Async;

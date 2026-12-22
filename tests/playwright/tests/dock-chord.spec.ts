@@ -1,5 +1,5 @@
 /**
- * Ctrl+Shift+D and the prefix then D send ONE thing to the dock: the terminal that has the keyboard, or the one in
+ * Ctrl+Shift+D and the leader's Send to dock send ONE thing to the dock: the terminal that has the keyboard, or the one in
  * front. Reported as "ctrl shift D highlighted a docked item and ctrl B then d undocked some random terminals", with
  * several terminals docked and an agent's terminal in front: the chords docked the shell around the agent, and handed
  * the front to a process that was itself docked.
@@ -13,6 +13,7 @@ import { chmodSync, mkdtempSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { closeAllSessions, isWindows, runCommand, statusMenu, textarea, waitForSession } from '../fixtures';
 import { e2eTmpdir } from '../fixtures/temp';
+import { runLeader } from '../fixtures/leader';
 
 const active = '.desktop-content:not(.hidden)';
 
@@ -103,11 +104,7 @@ const toast = (page: Page, text: RegExp) => page.locator('.toast', { hasText: te
 
 const CHORDS = {
   'Ctrl+Shift+D': async (page: Page) => { await page.keyboard.press('Control+Shift+D'); },
-  'Ctrl+B then D': async (page: Page) => {
-    await page.keyboard.press('Control+b');
-    await expect(page.getByTestId('prefix-indicator')).toBeVisible({ timeout: 2_000 });
-    await page.keyboard.press('d');
-  }
+  "the leader's Send to dock": async (page: Page) => { await runLeader(page, 'pane', 'dock:send'); }
 };
 
 test.describe('the dock chords', () => {
