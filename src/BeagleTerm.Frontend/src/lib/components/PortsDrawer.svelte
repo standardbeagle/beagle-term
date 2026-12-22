@@ -70,7 +70,7 @@
     <span class="count" class:has-active={activeCount > 0} data-testid="ports-count">
       {activeCount}/{forwards.length}
     </span>
-    <button class="x" onclick={onClose} title="Close ports drawer" aria-label="Close ports drawer">×</button>
+    <button data-panel-close class="x" onclick={onClose} title="Close ports drawer" aria-label="Close ports drawer">×</button>
   </div>
 
   <div class="body">

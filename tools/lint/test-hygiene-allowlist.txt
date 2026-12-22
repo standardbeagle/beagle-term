@@ -96,3 +96,27 @@ R8::tests/BeagleTerm.Tests/Sessions/DesktopChangeFeedTests.cs::await slowDrained
 R8::tests/BeagleTerm.Tests/Sessions/DesktopChangeFeedTests.cs::await slowGotLast.Task.WaitAsync(TimeSpan.FromSeconds(30))  # owned-by-parallel-fix: another open branch edits this file; convert after it merges
 R8::tests/BeagleTerm.Tests/Sessions/DesktopChangeFeedTests.cs::var answer = await pending.WaitAsync(TimeSpan.FromSeconds(10))  # owned-by-parallel-fix: another open branch edits this file; convert after it merges
 R8::tests/BeagleTerm.Tests/Utilities/InstallWindowsScriptTests.cs::p.WaitForExit(5000)  # debt: best-effort wait in cleanup or after ReadToEnd; its result decides nothing
+
+# R9: fixed names under the temp directory that are only strings — never created, read or written.
+R9::tests/BeagleTerm.Tests/Acp/AcpPermissionLevelLifecycleTests.cs::var outside = svc.SendMessageAsync("perm-edits", "/edit " + Path.Combine(Path.GetTempPath(), "bt-outside.txt"))  # never created: a path string the code under test only computes with
+R9::tests/BeagleTerm.Tests/AcpCommand/AcpServiceTests.cs::var cwd = Path.Combine(Path.GetTempPath(), "acp-cwd-test")  # never created: a path string the code under test only computes with
+R9::tests/BeagleTerm.Tests/AcpCommand/AcpServiceTests.cs::var cwd = Path.Combine(Path.GetTempPath(), "acp-cwd-test", "nested")  # never created: a path string the code under test only computes with
+R9::tests/BeagleTerm.Tests/App/DiagnosticLogLocationTests.cs::var dir = Path.Combine(Path.GetTempPath(), "somewhere-else")  # never created: a path string the code under test only computes with
+R9::tests/BeagleTerm.Tests/App/Web/WebHostLauncherTests.cs::private static readonly string Base = Path.Combine(Path.GetTempPath(), "pkg", "src", "BeagleTerm", "bin", "Debug", "net10.0")  # never created: a path string the code under test only computes with
+R9::tests/BeagleTerm.Tests/Backlog/BacklogSourceRpcTests.cs::var projects = new ProjectRegistry(null, _time, home: Path.Combine(Path.GetTempPath(), "bt-src-rpc-home"))  # never created: a path string the code under test only computes with
+R9::tests/BeagleTerm.Tests/Chat/ClaudeTerminalToChatTests.cs::var root = Path.GetFullPath(Path.Combine(Path.GetTempPath(), "bt-claude-cfg-paths"))  # never created: a path string the code under test only computes with
+R9::tests/BeagleTerm.Tests/PowerShell/Xray/ObjectEditMapTests.cs::Assert.Equal($"Rename-Item -LiteralPath '{Path.Combine(Path.GetTempPath(), "report.txt")}' -NewName 'final.txt'", plan.Command)  # never created: a path string the code under test only computes with
+R9::tests/BeagleTerm.Tests/PowerShell/Xray/ObjectEditMapTests.cs::var file = new PSObject(new FileInfo(Path.Combine(Path.GetTempPath(), "a.txt")))  # never created: a path string the code under test only computes with
+R9::tests/BeagleTerm.Tests/PowerShell/Xray/ObjectEditMapTests.cs::var file = new PSObject(new FileInfo(Path.Combine(Path.GetTempPath(), "report.txt")))  # never created: a path string the code under test only computes with
+R9::tests/BeagleTerm.Tests/Pty/RemoteHostLayoutShellTests.cs::Path.Combine(Path.GetTempPath(), "bt-shell-home-none"  # never created: a path string the code under test only computes with
+R9::tests/BeagleTerm.Tests/Pty/RemoteHostLayoutShellTests.cs::var home = Path.Combine(Path.GetTempPath(), "bt-shell-home-none")  # never created: a path string the code under test only computes with
+R9::tests/BeagleTerm.Tests/Pty/SshAliasRouteTests.cs::var config = Assert.IsType<WorkspaceTransportConfig>( TransportConfig.Parse("workspace://me@box.example.com:2200", Path.Combine(Path.GetTempPath(), "no-such-ssh  # never created: a path string the code under test only computes with
+R9::tests/BeagleTerm.Tests/Pty/TransportIdentityTests.cs::var config = TransportConfig.Parse(uri, sshConfigPath: Path.Combine(Path.GetTempPath(), "no-such-ssh-config"))  # never created: a path string the code under test only computes with
+R9::tests/BeagleTerm.Tests/SessionServer/ServerLogTests.cs::private static readonly string Home = Path.Combine(Path.GetTempPath(), "beagle-home")  # never created: a path string the code under test only computes with
+R9::tests/BeagleTerm.Tests/SessionServer/ServerLogTests.cs::var home = Path.Combine(Path.GetTempPath(), "beagle-home")  # never created: a path string the code under test only computes with
+R9::tests/BeagleTerm.Tests/SessionServer/ServerLogTests.cs::var overridePath = Path.Combine(Path.GetTempPath(), "elsewhere", "daemon.log")  # never created: a path string the code under test only computes with
+R9::tests/BeagleTerm.Tests/Utilities/LaunchDirectoryTests.cs::var root = Path.Combine(Path.GetTempPath(), "bt-app")  # never created: a path string the code under test only computes with
+# R9: opt-in probes (Perf, not in any gate) whose report is read by whoever ran them, at a known path.
+R9::tests/BeagleTerm.Tests/Perf/CreateSessionCostProbe.cs::File.AppendAllLines(Path.Combine(Path.GetTempPath(), "beagle-createSession-probe.txt"), [$"--- {DateTime.Now:O}", .. lines])  # debt: opt-in probe report, one file a probe run, read at a known path
+R9::tests/BeagleTerm.Tests/Perf/PtyScreenMemoryProbe.cs::File.WriteAllText(Path.Combine(Path.GetTempPath(), "xterm-memory-probe.txt"), report.ToString())  # debt: opt-in probe report, one file a probe run, read at a known path
+R9::tests/BeagleTerm.Tests/Perf/SpareHostProbe.cs::File.AppendAllLines(Path.Combine(Path.GetTempPath(), "beagle-spare-host-probe.txt"), [text])  # debt: opt-in probe report, one file a probe run, read at a known path

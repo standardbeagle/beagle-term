@@ -1,0 +1,95 @@
+// The bundled "New agent here" and "Remove this worktree" actions (docs/features/ui-actions.md "Bundled actions",
+// `bctl agent-here new|remove`). From a folder: with no git repository the user is offered the folder itself and no
+// worktree is made; in a repository a branch agent/<slug>-<stamp> is made off origin's default branch, fetched first,
+// in <repo-parent>/<repo>-wt/<slug>, and the agent's terminal opens there. A name that is taken (branch or directory)
+// is refused before anything is made — the form is shown again with the error, never a suffix guessed for the user. The
+// base checkout's own uncommitted changes are not the new worktree's and do not block it: the worktree starts from the
+// fetched base, and the form says the changes stay where they are.
+//
+// Remove: a worktree with uncommitted or unpushed work is never removed silently (`no-silent-loss`): the action names
+// what would be lost and asks once; Remove anyway is the user's choice. A clean one goes at once — the panel-close rule:
+// one confirm, and only when work would be lost.
+// The unprotected variant (unprotected/new-agent-worktree.kdl) removes on the request whatever the worktree holds, as
+// `git worktree remove --force` would: statewalk check finds edit, remove.
+// Checked only: the Go tests of `bctl agent-here` (tools/bctl/agent_here_test.go) drive it against real repositories.
+model "new-agent-worktree"
+fixture "repo-with-origin"
+
+actor "user" role="user"
+
+machine "Folder" {
+    state "Repo" initial=#true terminal=#true observe="the folder is inside a git work tree with an origin"
+    state "Plain" terminal=#true observe="the folder is in no git repository"
+    instance "f"
+
+    action "outsideRepo" environment=#true description="the action is run on a folder outside any repository" {
+        move from="Repo" to="Plain"
+        roles "user"
+        requires "w is Absent" bound=#true
+    }
+}
+
+machine "Base" {
+    state "Clean" initial=#true terminal=#true observe="git status in the base checkout is empty"
+    state "Dirty" terminal=#true observe="the base checkout has uncommitted changes"
+    instance "b"
+
+    action "dirty" environment=#true description="the user has uncommitted changes in the base checkout" {
+        move from="Clean" to="Dirty"
+        roles "user"
+    }
+}
+
+machine "Name" {
+    state "Free" initial=#true terminal=#true observe="no branch and no directory of the proposed name"
+    state "Taken" terminal=#true observe="a branch or directory of that name exists"
+    instance "n"
+
+    action "collide" environment=#true description="the proposed name is already a branch or a directory" {
+        move from="Free" to="Taken"
+        roles "user"
+        requires "w is Absent" bound=#true
+    }
+    action "rename" description="the user edits the name in the form" {
+        move from="Taken" to="Free"
+        roles "user"
+    }
+}
+
+machine "Worktree" {
+    state "Absent" initial=#true observe="git worktree list has no entry for it"
+    state "Clean" observe="it exists, nothing uncommitted, its branch pushed"
+    state "Unsaved" observe="it exists with uncommitted changes or commits its upstream lacks"
+    state "InFolder" terminal=#true observe="no worktree; the agent runs in the plain folder"
+    state "Removed" terminal=#true observe="it is gone and its branch deleted"
+    state "LostWork" terminal=#true observe="it is gone and the changes it held are not anywhere"
+    instance "w"
+
+    action "create" description="New agent here: the form is accepted with a free name in a repository" {
+        move from="Absent" to="Clean"
+        roles "user"
+        requires "f is Repo and n is Free" bound=#true
+        refusal "name-taken" from="Absent" reason="guard" text="the form returns: that branch or folder exists"
+    }
+    action "startInFolder" description="no repository: the user accepts starting the agent in the folder itself" {
+        move from="Absent" to="InFolder"
+        roles "user"
+        requires "f is Plain" bound=#true
+    }
+    action "edit" environment=#true description="the agent changes files or commits without pushing" {
+        move from="Clean" to="Unsaved"
+        roles "user"
+    }
+    action "remove" description="Remove this worktree, with nothing to lose: removed at once, no question" {
+        move from="Clean" to="Removed"
+        roles "user"
+        refusal "would-lose-work" from="Unsaved" reason="guard" text="the action names the uncommitted files and unpushed commits and asks"
+    }
+    action "removeAnyway" description="the user answers Remove anyway to the one question naming what is lost" {
+        move from="Unsaved" to="Removed"
+        roles "user"
+    }
+}
+
+invariant "no-silent-loss" "not (w is LostWork)"
+invariant "a-plain-folder-gets-no-worktree" "not (f is Plain and w in (Clean, Unsaved, Removed))"

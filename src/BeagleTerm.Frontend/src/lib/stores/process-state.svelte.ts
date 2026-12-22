@@ -4,6 +4,7 @@
  * This is a sub-store of the desktop facade. It receives shared state accessors
  * via the context object and must not own any $state signals directly.
  */
+import { panelTileId } from '$lib/utils/pane-tabs';
 import { refusedWhileLinkDown } from '$lib/stores/send-refusals';
 import { connectFailedStatus, setupOf } from '$lib/utils/host-setup';
 import { connectOptions } from './user-open';
@@ -66,6 +67,15 @@ export interface ProcessStateDeps {
   isDocked?(desktopId: string, processId: string): boolean;
   /** Off the dock, to the end of its desktop's list (dock.svelte `undock`). */
   undock?(desktopId: string, processId: string): void;
+  /** The pane a process is folded into as a tab (pane-tabs), or null. Absent: nothing is ever folded. */
+  foldedHostOf?(desktopId: string, processId: string): string | null;
+  /** Brings a folded process's tab to the front of its pane. */
+  showFolded?(desktopId: string, host: string, processId: string): void;
+  /**
+   * A page or viewer opened beside `beside`: true when that pane is a tab group and took it in as a tab (in front),
+   * so it gets no pane of its own. A plain pane answers false and the tile is a pane beside it, as always.
+   */
+  joinTabs?(desktopId: string, beside: string, processId: string): boolean;
 }
 
 export function createProcessState(ctx: DesktopContext, deps: ProcessStateDeps) {
@@ -440,6 +450,13 @@ export function createProcessState(ctx: DesktopContext, deps: ProcessStateDeps) 
     if (!desktop) return;
     const proc = desktop.processes.find((p) => p.id === processId);
     if (!proc) return;
+    // A process folded into a pane is that pane's tab: in front means its pane in front, its tab selected.
+    const host = deps.foldedHostOf?.(desktopId, processId);
+    if (host && host !== processId && desktop.processes.some((p) => p.id === host)) {
+      deps.showFolded?.(desktopId, host, processId);
+      foregroundProcess(desktopId, host);
+      return;
+    }
 
     if (desktop.foregroundProcessId && desktop.foregroundProcessId !== processId) {
       const currentFg = desktop.processes.find((p) => p.id === desktop.foregroundProcessId);
@@ -525,6 +542,19 @@ export function createProcessState(ctx: DesktopContext, deps: ProcessStateDeps) 
       browserPanelStore.forget(processId);
       // A served HTML page's static server, when this panel started it, goes with it.
       servedPageLinks.panelClosed(processId);
+    } else if (proc.type === 'panel') {
+      // A peeled-out panel: closing it closes its panel (the surface is dismissed, the widget panel closed),
+      // or the panel would come straight back as a tab of the pane it came from. Its program keeps running.
+      // A host that refuses or does not answer leaves the panel up: it shows as its pane's tab again (already seen,
+      // so it does not take the front), and the user is told why.
+      // Loaded at the close, not with this module: it brings the surfaces store, which subscribes as it loads.
+      const key = proc.command ?? '';
+      const desktopIds = ctx.getDesktops().map((d) => d.id);
+      void import('./panel-views.svelte')
+        .then((m) => m.closePanelView(key, desktopIds))
+        .then((why) => {
+          if (why) notificationStore.showToast('The panel is still open', why, 'warning');
+        });
     } else if (proc.type === 'powershell') {
       // Names its own shell (and the inline terminals it shows); sm:disconnect routes through the
       // bridge registry keyed by sessionManagerId, not the process .sessionId.
@@ -755,6 +785,21 @@ export function createProcessState(ctx: DesktopContext, deps: ProcessStateDeps) 
     }, opts);
   }
 
+  /**
+   * Adds the `panel` process a panel peeled out of its pane's tab group is shown in (pane-tab-peel.ts): a
+   * tile beside the pane it came from (`beside`), else beside what is in front; `show: false` docks it.
+   * `key` is the tab key of what it shows, `host` the pane it came from.
+   */
+  function addPanelProcess(
+    desktopId: string,
+    panel: { id?: string; key: string; name: string; host: string },
+    opts: { show?: boolean; beside?: string } = {}
+  ): string | null {
+    return addTileProcess(desktopId, {
+      id: panel.id ?? panelTileId(panel.key), type: 'panel', name: panel.name, command: panel.key, panelHostProcessId: panel.host
+    }, opts);
+  }
+
   /** Points a viewer process at another file or folder (a folder panel navigating, a pin to the resolved path). */
   function updateViewerProcess(processId: string, change: { path: string; name?: string }): void {
     const owner = ctx.getDesktops().find((d) => d.processes.some((p) => p.id === processId && p.type === 'viewer'));
@@ -773,7 +818,7 @@ export function createProcessState(ctx: DesktopContext, deps: ProcessStateDeps) 
    */
   function addTileProcess(
     desktopId: string,
-    row: Pick<DesktopProcess, 'id' | 'type' | 'name' | 'command' | 'viewerOwnerProcessId' | 'viewerHost'>,
+    row: Pick<DesktopProcess, 'id' | 'type' | 'name' | 'command' | 'viewerOwnerProcessId' | 'viewerHost' | 'panelHostProcessId'>,
     opts: { show?: boolean; beside?: string } = {}
   ): string | null {
     const desktop = ctx.getDesktops().find((d) => d.id === desktopId);
@@ -798,6 +843,10 @@ export function createProcessState(ctx: DesktopContext, deps: ProcessStateDeps) 
       // without the foreground, which shows nothing new, so the tile then goes beside the foreground.
       const beside = opts.beside && opts.beside !== row.id
         && (opts.beside === previous || deps.isPane?.(desktopId, opts.beside)) ? opts.beside : previous;
+      if (opts.beside && deps.joinTabs?.(desktopId, beside, row.id)) {
+        foregroundProcess(desktopId, beside);
+        return row.id;
+      }
       if (!deps.addPane?.(desktopId, row.id, beside)) foregroundProcess(desktopId, row.id);
     }
     return row.id;
@@ -836,6 +885,7 @@ export function createProcessState(ctx: DesktopContext, deps: ProcessStateDeps) 
     addBrowserProcess,
     updateBrowserProcess,
     addViewerProcess,
+    addPanelProcess,
     updateViewerProcess,
     bindAgentChat,
     createPowerShellProcess,

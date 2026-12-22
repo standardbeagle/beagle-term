@@ -7,6 +7,8 @@
   import { transferStore } from '$lib/stores/transfer.svelte';
   import ServeMenu from './ServeMenu.svelte';
   import { hasServeEntries, serveStore } from '$lib/stores/serve.svelte';
+  import { uiActionsStore } from '$lib/stores/ui-actions.svelte';
+  import { actionContextItems } from '$lib/stores/ui-actions-wiring';
 
   interface Props {
     sessionManagerId: string;
@@ -109,6 +111,7 @@
   let menu = $state<{ x: number; y: number } | null>(null);
   let serveAt = $state<{ x: number; y: number } | null>(null);
   const serveState = $derived(serveStore.get(sessionManagerId, entry.path));
+  const actionPlace = $derived({ sessionManagerId, target: 'folder' as const, path: entry.path });
   const menuItems = $derived<ContextMenuItem[]>([
     ...(hasServeEntries(serveState)
       ? [{ label: 'Serve ▸', title: 'Start a server for this in a new terminal', testId: 'filetree-serve', keepOpen: true,
@@ -118,13 +121,16 @@
       ? { label: 'Download folder', title: `Download ${entry.path} to this computer`, testId: 'filetree-download-folder',
           action: downloadFolder }
       : { label: 'Download file', title: `Download ${entry.path} to this computer`, testId: 'filetree-download-file',
-          action: downloadFile }
+          action: downloadFile },
+    // A folder's actions, the ones scripts added (docs/features/ui-actions.md), once its host says which apply here.
+    ...(isDir ? actionContextItems(actionPlace) : [])
   ]);
 
   function openMenu(e: MouseEvent) {
     e.preventDefault();
     // Asked as the menu opens; "Serve ▸" joins it once the host answers that the row can be served.
     void serveStore.ensure(sessionManagerId, entry.path);
+    if (isDir) void uiActionsStore.ensure(actionPlace);
     const rect = rowEl?.getBoundingClientRect();
     // A keyboard-raised contextmenu has no pointer position: open it at the row.
     menu = e.clientX || e.clientY ? { x: e.clientX, y: e.clientY } : { x: rect?.left ?? 0, y: rect?.bottom ?? 0 };
