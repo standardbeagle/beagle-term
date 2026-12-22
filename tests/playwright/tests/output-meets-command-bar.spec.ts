@@ -487,9 +487,13 @@ test.describe('the output meets the command bar', () => {
     await expect(chip).toHaveCount(0);
     await expect.poll(() => page.evaluate(() => !!document.activeElement?.closest('.xterm'))).toBe(true);
 
-    // The shortcut leaves full screen: the button, and the block it goes to, lie under it.
+    // The shortcut leaves full screen: the button, and the block it goes to, lie under it. A terminal that has the
+    // keyboard keeps the key, so the way out of the terminal comes first.
     await ask(true);
     await expect(chip).toHaveCount(1);
+    await page.keyboard.press('Control+Shift+Tab');
+    await expect.poll(() => page.evaluate(() => !!document.activeElement?.closest('.xterm'))).toBe(false);
+    await expect(block).toHaveClass(/fullscreen/);
     await page.keyboard.press('Control+Alt+l');
     await expect(block).not.toHaveClass(/fullscreen/);
     await expect(chip).toBeFocused();

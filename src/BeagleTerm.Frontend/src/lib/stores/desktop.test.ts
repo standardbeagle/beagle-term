@@ -830,6 +830,17 @@ describe('desktop:restored focus selection', () => {
     desktopStore.focusSplitPane('d1', front);
     await arrives('d3', clicked);
     expect(desktopStore.activeDesktopId).toBe('d1');
+
+    // And another tab of the pane in front, picked or opened there.
+    emit('desktop:restored', { desktops: [rd('d1', true, 1), { ...rd('d3', false, 1), ...away }] });
+    const viewer = processTabKey('viewer-1');
+    paneTabs.see('d1', 'd1-p0', [CLI_TAB, viewer]);
+    paneTabs.select('d1', 'd1-p0', CLI_TAB);
+    const tabbed = reopen('d3');
+    paneTabs.select('d1', 'd1-p0', viewer);
+    await arrives('d3', tabbed);
+    expect(desktopStore.activeDesktopId).toBe('d1');
+    paneTabs.reset();
   });
 
   it('a reopened desktop stays behind when the one in front was closed meanwhile', async () => {

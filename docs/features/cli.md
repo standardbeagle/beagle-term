@@ -157,7 +157,7 @@ about a moved, waiting or ended command does not. `output-meets-command-bar.spec
   while the pointer or the keyboard is on it, nor while a command in it asks before it runs). It carries the undo offer
   for the last move, the commands waiting for a machine, and the full live list. What needs you is not there: those
   buttons stand for as long as the question does, and over a list too short to scroll they covered the first blocks'
-  own buttons. They are in the console's header. `Ctrl+Alt+L` focuses the first of them, or the corner when nothing
+  own buttons. They are in the console's header. `Ctrl+Alt+L` (a focused terminal keeps that key) focuses the first of them, or the corner when nothing
   needs you (the live list opens when nothing else is showing); `←` / `→` move, `Esc` goes back to the entry.
 - An error that needs attention tints the bar itself: a failed command or folder change (its line inside the bar), a
   connect that failed. A host that needs setup shows its setup card at the top of the output area.
