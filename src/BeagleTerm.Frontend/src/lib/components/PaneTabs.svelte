@@ -387,7 +387,7 @@
   .tab.lent {
     flex: 0 1 auto;
     width: fit-content;
-    min-width: 240px;
+    min-width: 280px;
     max-width: min(46%, 460px);
     padding: 0 2px 0 4px;
     font-weight: 400;
@@ -409,7 +409,9 @@
   }
   /* One line, as a tab is: the hover row (Stop, Fullscreen, Dock) stays in its ⋯ menu here. */
   .header-slot :global(.hover-row),
-  .header-slot :global(.th-where) {
+  .header-slot :global(.th-where),
+  .header-slot :global([data-testid='pane-drag-handle']),
+  .header-slot :global(.pane-controls button:not(.more)) {
     display: none;
   }
   /* The name takes the tab's room, so its ⋯ and × sit at the far edge, away from the middle a click lands on. */
