@@ -119,6 +119,7 @@ internal sealed class RunspaceHostLauncher
             catch
             {
                 try { if (!process.HasExited) process.Kill(entireProcessTree: true); } catch { }
+                HostPipeEndpoint.Remove(pipe);
                 throw;
             }
             var hosted = new HostedRunspace(client, process) { OnEnded = Forget };
