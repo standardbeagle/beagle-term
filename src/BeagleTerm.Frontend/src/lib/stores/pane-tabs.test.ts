@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import vectors from '../../../../../../tests/fixtures/pane-tabs-vectors.json';
+import vectors from '../../../../../tests/fixtures/pane-tabs-vectors.json';
 
 /**
  * Each pane's tab choices are the desktop's layout, kept by its daemon: a window sends each change and the daemon
