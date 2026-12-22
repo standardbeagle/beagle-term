@@ -666,6 +666,13 @@ internal sealed record InputPolicy(
         LogName: "input.autoContinue", EnterRetries: TerminalInputWriter.DefaultEnterRetries);
 
     /// <summary>
+    /// The user pressed Resume for a Claude session that stopped on a limit (<c>claudeacct.resume</c>): any state, since
+    /// the limit message can read as a question, but an agent at its prompt and never over the user's unsent text.
+    /// </summary>
+    public static readonly InputPolicy UserResume = new(true, ActivityGate.Any, true, false, DraftRule.WaitThenSkip,
+        LogName: "input.userResume", EnterRetries: TerminalInputWriter.DefaultEnterRetries);
+
+    /// <summary>
     /// A <c>/claude</c> chat's prompt queue (<see cref="ClaudeChatQueueAgent"/>): the daemon writes a queued prompt
     /// (or the interrupt of Interrupt &amp; send) into the chat's stdin on the user's behalf. A pipes process has no
     /// screen, no activity verdict to gate on and no draft; the queue decided the moment (a turn's end), and the

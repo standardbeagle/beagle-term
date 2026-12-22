@@ -127,6 +127,48 @@ public sealed class SmExecRoutingTests : IDisposable
         Assert.Equal(BridgeRefusals.SessionManagerGoneCode, payload.GetProperty("code").GetString());
     }
 
+    /// <summary>
+    /// A typed line carries its key and the stored rules to the session's host, which decides; the page's own fast
+    /// path is skipped, or a rule could never take a cmdlet. The answer goes back on both replies.
+    /// </summary>
+    [Theory]
+    [InlineData("ps", "sm:exec:started")]
+    [InlineData("pty", "sm:exec:routed")]
+    public async Task ATypedLine_CarriesItsKeyAndTheRules_AndTheReplySaysWhatRanInstead(string route, string message)
+    {
+        using var store = TempStore.Create();
+        const string rules = """{"version":1,"enter":"standard"}""";
+        store.SetUiPreference("settings.console.enhancedCommands", rules);
+        using var handler = new SmHandler(new MessageSender(_transport, new JsonSerializerOptions { PropertyNamingPolicy = JsonNamingPolicy.CamelCase }),
+            new StubBridgeManager(_bridge), new StubResolver(), _registry, store);
+        handler.Register((type, h) => _routes[type] = h);
+        _bridge.Script["sm.execRouted"] = () => Result(JsonSerializer.Serialize(new
+        {
+            sessionId = "sm-1", route, executionId = route == "ps" ? "ex-1" : null,
+            enhanced = new { ruleId = "my-1", title = "lazygit", view = false },
+        }));
+
+        await _routes["sm:exec"](JsonDocument.Parse("""
+            { "sessionManagerId": "sm-1", "command": "Write-Output 1", "executionId": "pending-1", "correlationId": "c1", "routePty": true, "enhance": "other" }
+            """).RootElement);
+
+        var sent = JsonSerializer.SerializeToElement(Assert.Single(_bridge.SentParams)).GetProperty("enhance");
+        Assert.Equal(("other", rules), (sent.GetProperty("key").GetString(), sent.GetProperty("rules").GetString()));
+        var (type, payload) = SingleMessage();
+        Assert.Equal(message, type);
+        Assert.Equal("lazygit", payload.GetProperty("enhanced").GetProperty("title").GetString());
+    }
+
+    [Fact]
+    public async Task ALineNobodyTyped_IsNeverSentWithAKey()
+    {
+        _bridge.Script["sm.execRouted"] = () => Result("""{ "sessionId": "sm-1", "executionId": "ex-2", "route": "ps" }""");
+
+        await Exec("git status");
+
+        Assert.False(JsonSerializer.SerializeToElement(Assert.Single(_bridge.SentParams)).TryGetProperty("enhance", out var e) && e.ValueKind != JsonValueKind.Null);
+    }
+
     [Fact]
     public async Task StaticallyPowerShell_IsOneExec_WithNoResolve()
     {

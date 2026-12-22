@@ -143,7 +143,7 @@ describe('keybindings — KEYMAP integrity', () => {
       return `${m.c ? 'c' : ''}${m.s ? 's' : ''}${m.a ? 'a' : ''}${m.mm ? 'm' : ''}:${key}`;
     };
 
-    for (const context of ['global', 'tree', 'rail', 'git'] as const) {
+    for (const context of ['global', 'tree', 'rail', 'git', 'command'] as const) {
       const seen = new Map<string, string>();
       for (const b of KEYMAP[context]) {
         const s = sig(b.keys);

@@ -22,6 +22,8 @@ export interface PowerShellJob {
   command?: string;
   startTime?: string;
   endTime?: string;
+  /** The user has seen how it ended; kept with the record by who holds it. Absent from an older host: not seen. */
+  seen?: boolean;
   /** The session manager that owns this job; controls are addressed to it. */
   sessionManagerId?: string;
 }

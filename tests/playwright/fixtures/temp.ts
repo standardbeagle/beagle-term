@@ -19,6 +19,15 @@ export function e2eTmpdir(): string {
 }
 
 /**
+ * The directories a spec's own files may be in: the run's root, and the shared temp directory it falls back
+ * to. The agent guard (AgentStandIns) lets a stand-in run from under these, because {@link testTempDir} puts
+ * a spec's fake CLIs there. A list of allowed parents, not a place to write.
+ */
+export function tempRoots(): string[] {
+  return [process.env.BEAGLE_E2E_TEMP_ROOT, tmpdir()].filter((root): root is string => !!root);
+}
+
+/**
  * The parent's name. Outside the runner it sits in the shared temp directory, so it is the user's own
  * (`beagle-e2e-tmp-<uid>`) and checked before use (see {@link ensureOwnedPrivateDir}).
  */

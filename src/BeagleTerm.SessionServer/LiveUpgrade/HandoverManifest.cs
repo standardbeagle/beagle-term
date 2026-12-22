@@ -248,10 +248,15 @@ internal sealed record HandedAttention(bool Waiting, bool Noted, DateTime? LastN
 /// <summary>One tool call or subagent the agent's hooks said is running: its id, what it is, and since when.</summary>
 internal sealed record HandedWork(string Id, string What, DateTime Since);
 
-/// <summary>A lifecycle report; <see cref="InputSinceMark"/> is how many writes reached the terminal after it.</summary>
-internal sealed record HandedLifecycle(string State, string Source, string? Evidence, DateTime At, long InputSinceMark, DateTime? Fired = null);
+/// <summary>
+/// A lifecycle report; <see cref="InputSinceMark"/> is how many writes reached the terminal after it, and
+/// <see cref="AnswersSinceMark"/> how many keys that can answer a question (null from a donor that did not count them:
+/// any write then counts as an answer, as it did there).
+/// </summary>
+internal sealed record HandedLifecycle(string State, string Source, string? Evidence, DateTime At, long InputSinceMark, DateTime? Fired = null, long? AnswersSinceMark = null);
 
-internal sealed record HandedReport(string State, string? Evidence, DateTime At);
+/// <summary>An RPC report; <see cref="MovedAt"/> is the last key that moved about its question without answering it.</summary>
+internal sealed record HandedReport(string State, string? Evidence, DateTime At, DateTime? MovedAt = null);
 
 internal sealed record HandedUserWait(string Thread, string Evidence, DateTime? At = null);
 

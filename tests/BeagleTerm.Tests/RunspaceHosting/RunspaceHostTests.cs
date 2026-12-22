@@ -570,6 +570,24 @@ public sealed class RunspaceHostDaemonTests : IAsyncLifetime
         var history = await _bridge.SendRequestAsync("sm.getHistory", new { sessionManagerId = smId, sessionId = smId });
         Assert.False(history.IsError, history.Error?.Message);
         Assert.Contains("from the host", history.Result!.Value.GetRawText());
+
+        // That a job's end was seen is kept in the host with the job, so it outlives this daemon.
+        var start = await _bridge.SendRequestAsync("sm.exec",
+            new { sessionManagerId = smId, sessionId = smId, command = "Start-Job { 'done' } | Out-Null", bashMode = false });
+        Assert.False(start.IsError, start.Error?.Message);
+        JsonElement job = default;
+        for (var i = 0; i < 100 && (job.ValueKind == JsonValueKind.Undefined || job.GetProperty("state").GetString() == "Running"); i++)
+        {
+            await Task.Delay(100);
+            var jobs = (await _bridge.SendRequestAsync("sm.jobs.list", new { sessionManagerId = smId })).Result!.Value.GetProperty("jobs");
+            if (jobs.GetArrayLength() > 0) job = jobs[0].Clone();
+        }
+        Assert.False(job.GetProperty("seen").GetBoolean());
+        var seen = await _bridge.SendRequestAsync("sm.jobs.seen",
+            new { sessionManagerId = smId, instanceId = job.GetProperty("instanceId").GetString() });
+        Assert.True(seen.Result!.Value.GetProperty("success").GetBoolean());
+        var listed = await _bridge.SendRequestAsync("sm.jobs.list", new { sessionManagerId = smId });
+        Assert.True(listed.Result!.Value.GetProperty("jobs")[0].GetProperty("seen").GetBoolean());
     }
 }
 
