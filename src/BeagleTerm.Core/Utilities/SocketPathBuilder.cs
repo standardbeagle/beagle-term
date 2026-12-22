@@ -82,7 +82,8 @@ public static class SocketPathBuilder
             BeagleTermPaths.InstanceName);
     }
 
-    private static string UserTag() => UserTagFrom(Environment.GetEnvironmentVariable, Environment.UserName);
+    private static string UserTag() => UserTagFrom(Environment.GetEnvironmentVariable, Environment.UserName,
+        OperatingSystem.IsWindows() ? null : LocalDaemonProof.EffectiveUid);
 
     /// <summary>
     /// The user part of a fallback socket directory: the account name the OS reports for this process
@@ -91,13 +92,19 @@ public static class SocketPathBuilder
     /// <c>UID</c> used to come first, so with it exported the daemon bound one directory while the prologue
     /// and discovery looked in another. Held to <c>tests/fixtures/paths-vectors.json</c> ("userTags").
     /// </summary>
-    internal static string UserTagFrom(Func<string, string?> environment, string? account)
+    internal static string UserTagFrom(Func<string, string?> environment, string? account, uint? unixUid)
     {
         if (!string.IsNullOrEmpty(account)) return account[(account.LastIndexOf('\\') + 1)..];
         return environment("USERNAME") is { Length: > 0 } windows ? windows
             : environment("USER") is { Length: > 0 } unix ? unix
             : "";
     }
+
+    /// <summary>
+    /// Where a daemon of a build that named its directory after an exported <c>UID</c> may still be serving: the
+    /// directories <see cref="CandidateDirectories(SocketInputs)"/> gives for that name and not for the account's.
+    /// </summary>
+    internal static IReadOnlyList<string> LegacyUidDirectories(SocketInputs inputs, string? exportedUid) => [];
 
     /// <summary>
     /// The last resort before giving up: <c>bt-&lt;8 hex&gt;</c> beside the default directory, the

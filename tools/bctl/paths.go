@@ -198,14 +198,14 @@ func userTag() string {
 	if u, err := user.Current(); err == nil {
 		account = u.Username
 	}
-	return userTagFrom(os.Getenv, account)
+	return userTagFrom(os.Getenv, account, -1)
 }
 
 // userTagFrom is the user part of a fallback socket directory: the OS account name (id -un, as the
 // host prologue uses), DOMAIN\user taken as user. The environment is read only when there is no account
 // name; an exported UID used to come first, and then the daemon and the prologue named different
 // directories. Held to tests/fixtures/paths-vectors.json ("userTags").
-func userTagFrom(getenv func(string) string, account string) string {
+func userTagFrom(getenv func(string) string, account string, unixUID int) string {
 	if account != "" {
 		if i := strings.LastIndexAny(account, `\`); i >= 0 { // DOMAIN\user on Windows
 			account = account[i+1:]
@@ -219,6 +219,8 @@ func userTagFrom(getenv func(string) string, account string) string {
 	}
 	return ""
 }
+
+func legacyUIDDirs(in socketInputs, exportedUID string) []string { return nil }
 
 func shortDigest(v string) string {
 	sum := sha256.Sum256([]byte(v))

@@ -118,7 +118,8 @@ public sealed class PathSettingsTests
         var env = c.GetProperty("env").EnumerateObject().ToDictionary(p => p.Name, p => p.Value.GetString());
         var account = c.GetProperty("account").ValueKind == JsonValueKind.Null ? null : c.GetProperty("account").GetString();
 
-        Assert.Equal(c.GetProperty("expected").GetString(), SocketPathBuilder.UserTagFrom(k => env.GetValueOrDefault(k), account));
+        Assert.Equal(c.GetProperty("expected").GetString(), SocketPathBuilder.UserTagFrom(k => env.GetValueOrDefault(k), account,
+            c.GetProperty("os").GetString() == "windows" ? null : c.GetProperty("uid").GetUInt32()));
     }
 
     /// <summary>
