@@ -63,6 +63,72 @@ public sealed class CrashRecoveryTests : IAsyncLifetime
         while (programs.Any(Runs) && sw.Elapsed < TestTimeouts.Hang) await Task.Delay(100);
         var left = programs.Where(Runs).ToList();
         Assert.True(left.Count == 0, $"closing the host's terminals left their programs running: {string.Join(", ", left)}");
+
+        // What the host no longer lists is checked too: a host the test killed lists nothing, and what it ran is then
+        // left with nobody to end it, past the end of the run.
+        List<StartedProcess> stray;
+        lock (_started) stray = _started.Where(p => p.Runs()).ToList();
+        foreach (var p in stray) p.Kill();
+        Assert.True(stray.Count == 0, $"the test left its terminals' processes running: {string.Join(", ", stray)}");
+    }
+
+    /// <summary>Every process each terminal of this test ran once its loop was going, known by pid and start time.</summary>
+    private readonly List<StartedProcess> _started = [];
+
+    /// <summary>
+    /// <see cref="LiveUpgradeTests.StartTickingTerminalAsync"/>, noting every process of the terminal's session (the
+    /// job-control parent, the shell, its loop's command) so <see cref="DisposeAsync"/> can tell that none outlived the test.
+    /// </summary>
+    private async Task<(string ProcessId, int Pid, string SessionManagerId)> StartTickingTerminalAsync(Daemon server)
+    {
+        var started = await LiveUpgradeTests.StartTickingTerminalAsync(server);
+        var members = StartedProcess.InSession(started.Pid);
+        lock (_started) _started.AddRange(members);
+        return started;
+    }
+
+    /// <summary>
+    /// A process a test started, by pid and start time (field 22 of <c>/proc/&lt;pid&gt;/stat</c>), so a reused pid is
+    /// never taken for it. Linux only; elsewhere none are noted.
+    /// </summary>
+    private sealed record StartedProcess(int Pid, ulong Start, string Command)
+    {
+        /// <summary>The live members of session <paramref name="sid"/>: a terminal's program leads its own session.</summary>
+        public static List<StartedProcess> InSession(int sid)
+        {
+            var members = new List<StartedProcess>();
+            if (!OperatingSystem.IsLinux()) return members;
+            foreach (var dir in Directory.EnumerateDirectories("/proc"))
+                if (int.TryParse(Path.GetFileName(dir), out var pid) && Read(pid) is { } s && s.Session == sid)
+                    members.Add(new(pid, s.Start, s.Command));
+            return members;
+        }
+
+        public bool Runs() => Read(Pid) is { } s && s.Start == Start;
+
+        public void Kill()
+        {
+            try { if (Runs()) using (var p = Process.GetProcessById(Pid)) p.Kill(); }
+            catch (Exception ex) when (ex is ArgumentException or InvalidOperationException or System.ComponentModel.Win32Exception) { }
+        }
+
+        public override string ToString() => $"{Pid} ({Command})";
+
+        /// <summary>Session, start time and name of a live (not zombie) process, or null.</summary>
+        private static (int Session, ulong Start, string Command)? Read(int pid)
+        {
+            try
+            {
+                var stat = File.ReadAllText($"/proc/{pid}/stat");
+                var close = stat.LastIndexOf(')');
+                var open = stat.IndexOf('(');
+                var f = stat[(close + 1)..].Split(' ', StringSplitOptions.RemoveEmptyEntries);
+                // f[0] is field 3 (state): session is field 6, start time field 22.
+                if (f.Length < 20 || f[0] is "Z" or "X") return null;
+                return (int.Parse(f[3]), ulong.Parse(f[19]), stat[(open + 1)..close]);
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or FormatException) { return null; }
+        }
     }
 
     /// <summary>Whether <paramref name="pid"/> exists and is not a zombie.</summary>
@@ -122,7 +188,7 @@ public sealed class CrashRecoveryTests : IAsyncLifetime
         Daemon? next = null;
         try
         {
-            var (processId, pid, smId) = await LiveUpgradeTests.StartTickingTerminalAsync(first);
+            var (processId, pid, smId) = await StartTickingTerminalAsync(first);
             var token = ProcessTokens.TokenOf(processId);
             await first.WriteCrashNotesAsync();
 
@@ -168,7 +234,7 @@ public sealed class CrashRecoveryTests : IAsyncLifetime
         Daemon? next = null;
         try
         {
-            var (senderId, senderPid, smId) = await LiveUpgradeTests.StartTickingTerminalAsync(first);
+            var (senderId, senderPid, smId) = await StartTickingTerminalAsync(first);
             string old;
             await using (var client = await DaemonWireClient.ConnectAsync(first))
             {
@@ -211,7 +277,7 @@ public sealed class CrashRecoveryTests : IAsyncLifetime
         var server = await StartAsync(Daemon.CreateIsolatedForTests());
         try
         {
-            var (processId, pid, _) = await LiveUpgradeTests.StartTickingTerminalAsync(server);
+            var (processId, pid, _) = await StartTickingTerminalAsync(server);
             async Task<bool> HeldAsync()
             {
                 await using var client = await DaemonWireClient.ConnectAsync(server);
@@ -232,7 +298,7 @@ public sealed class CrashRecoveryTests : IAsyncLifetime
             }
 
             // One started on this server has been through nothing: the old one's count is not its own.
-            var (newer, _, _) = await LiveUpgradeTests.StartTickingTerminalAsync(server);
+            var (newer, _, _) = await StartTickingTerminalAsync(server);
             await server.WriteCrashNotesAsync();
             Assert.Equal(0, await AttemptsOfAsync(newer));
             Assert.Equal(CrashNote.MaxAttempts, await AttemptsOfAsync(processId));
@@ -258,7 +324,7 @@ public sealed class CrashRecoveryTests : IAsyncLifetime
         Daemon? next = null;
         try
         {
-            var (processId, pid, managerId) = await LiveUpgradeTests.StartTickingTerminalAsync(first);
+            var (processId, pid, managerId) = await StartTickingTerminalAsync(first);
             await first.WriteCrashNotesAsync();
             await CrashAsync(first);
 
@@ -377,7 +443,7 @@ public sealed class CrashRecoveryTests : IAsyncLifetime
         Daemon? next = null;
         try
         {
-            var (processId, pid, managerId) = await LiveUpgradeTests.StartTickingTerminalAsync(first);
+            var (processId, pid, managerId) = await StartTickingTerminalAsync(first);
             await first.WriteCrashNotesAsync();
             Assert.True(PtyHostRouting.HostRuns());
             await CrashAsync(first);
@@ -423,7 +489,7 @@ public sealed class CrashRecoveryTests : IAsyncLifetime
         Daemon? next = null;
         try
         {
-            var (processId, _, _) = await LiveUpgradeTests.StartTickingTerminalAsync(first);
+            var (processId, _, _) = await StartTickingTerminalAsync(first);
             await first.WriteCrashNotesAsync();
             await CrashAsync(first);
 
@@ -457,7 +523,7 @@ public sealed class CrashRecoveryTests : IAsyncLifetime
         await server.StartAsync(); // without its timer: the only passes are the two below
         try
         {
-            var (processId, _, _) = await LiveUpgradeTests.StartTickingTerminalAsync(server);
+            var (processId, _, _) = await StartTickingTerminalAsync(server);
             // The first is waiting for the host's answer by the time it gives the task back.
             var running = server.WriteCrashNotesAsync();
             var asked = server.WriteCrashNotesAsync();
@@ -494,7 +560,7 @@ public sealed class CrashRecoveryTests : IAsyncLifetime
         PtyHostClient? holder = null;
         try
         {
-            var (processId, _, _) = await LiveUpgradeTests.StartTickingTerminalAsync(first);
+            var (processId, _, _) = await StartTickingTerminalAsync(first);
             await first.WriteCrashNotesAsync();
             await CrashAsync(first);
             holder = await HoldElsewhereAsync();
@@ -528,7 +594,7 @@ public sealed class CrashRecoveryTests : IAsyncLifetime
         PtyHostClient? holder = null;
         try
         {
-            var (_, pid, _) = await LiveUpgradeTests.StartTickingTerminalAsync(first);
+            var (_, pid, _) = await StartTickingTerminalAsync(first);
             await first.WriteCrashNotesAsync();
             await CrashAsync(first);
             holder = await HoldElsewhereAsync();
@@ -565,7 +631,7 @@ public sealed class CrashRecoveryTests : IAsyncLifetime
         PtyHostClient? holder = null;
         try
         {
-            var (processId, pid, smId) = await LiveUpgradeTests.StartTickingTerminalAsync(first);
+            var (processId, pid, smId) = await StartTickingTerminalAsync(first);
             await first.WriteCrashNotesAsync();
             await CrashAsync(first);
             holder = await HoldElsewhereAsync();
@@ -622,7 +688,7 @@ public sealed class CrashRecoveryTests : IAsyncLifetime
         Thread? builder = null;
         try
         {
-            var (processId, _, _) = await LiveUpgradeTests.StartTickingTerminalAsync(first);
+            var (processId, _, _) = await StartTickingTerminalAsync(first);
             await first.WriteCrashNotesAsync();
             await CrashAsync(first);
             builder = new Thread(() => PowerShellWarmup.Serialize("test", () => { entered.SetResult(); never.Task.Wait(); return 0; })) { IsBackground = true };
@@ -653,7 +719,7 @@ public sealed class CrashRecoveryTests : IAsyncLifetime
         Daemon? next = null;
         try
         {
-            var (_, pid, _) = await LiveUpgradeTests.StartTickingTerminalAsync(first);
+            var (_, pid, _) = await StartTickingTerminalAsync(first);
             await first.WriteCrashNotesAsync();
             await CrashAsync(first);
             Assert.True(LiveUpgradeTests.IsAlive(pid));
@@ -673,7 +739,7 @@ public sealed class CrashRecoveryTests : IAsyncLifetime
         SkipUnlessShell();
         UseHost();
         var first = await StartAsync(Daemon.CreateIsolatedForTests());
-        var (_, pid, _) = await LiveUpgradeTests.StartTickingTerminalAsync(first);
+        var (_, pid, _) = await StartTickingTerminalAsync(first);
         await first.WriteCrashNotesAsync();
         await first.DisposeAsync();
         await AssertEndsAsync(pid, "a stop is not a crash");
@@ -687,7 +753,7 @@ public sealed class CrashRecoveryTests : IAsyncLifetime
         var server = await StartAsync(Daemon.CreateIsolatedForTests());
         try
         {
-            var (processId, _, smId) = await LiveUpgradeTests.StartTickingTerminalAsync(server);
+            var (processId, _, smId) = await StartTickingTerminalAsync(server);
             await using var client = await DaemonWireClient.ConnectAsync(server);
             var host = await PtyHostRouting.ClientForAsync(_options.PipeName, CancellationToken.None);
             using (var process = Process.GetProcessById(host.HostPid)) process.Kill();
@@ -703,6 +769,22 @@ public sealed class CrashRecoveryTests : IAsyncLifetime
             }
             Assert.Fail($"the list never said the terminal was lost: {list.GetRawText()}");
         }
-        finally { await server.DisposeAsync(); }
+        finally
+        {
+            await server.DisposeAsync();
+            // A killed host ends nothing: the kernel's hangup reaches the session's leader and the group holding the
+            // terminal, never the shell whose loop command held it. The server reports that shell as a leftover of an
+            // ended terminal for a person to reap (LeftoverRules); this test killed the host, so it is that person.
+            EndLeftovers();
+        }
+    }
+
+    /// <summary>Ends what this test's terminals left running, as reaping a leftover does.</summary>
+    private void EndLeftovers()
+    {
+        List<StartedProcess> left;
+        lock (_started) left = _started.Where(p => p.Runs()).ToList();
+        foreach (var p in left) p.Kill();
+        lock (_started) _started.RemoveAll(p => left.Contains(p));
     }
 }

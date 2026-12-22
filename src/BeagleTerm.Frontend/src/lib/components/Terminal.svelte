@@ -2828,7 +2828,7 @@ import type { Execution } from '$lib/types';
         <PaneCloseButton desktopId={desktopId!} processId={tile!} />
       {/snippet}
       {#snippet inlineClose()}
-        <!-- A running block's ×: ends its terminal and removes the block (process-close.ts). -->
+        <!-- A running block's ×: docks its terminal, still running (process-close.ts). -->
         <PaneCloseButton desktopId={desktopId!} processId={closeable!}
           close={closeTerminalBlockAct(execution.id, execution.command)} />
       {/snippet}
