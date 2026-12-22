@@ -1,0 +1,54 @@
+name: Hygiene
+
+# The rules this repository holds its own files to: every test under tests/BeagleTerm.Tests/Hygiene, and the tests that scan the
+# frontend and spec trees (the `scan` lines of scripts/ci/dotnet-suite-reads.txt). Two pull requests that are green apart can break one of
+# them together, and it used to show only in the Windows suite, 25 minutes into a merge batch (2026-12-22: a new job in one, a new rule
+# for jobs in the other). A pull request's run is of its merge with main, so most of that shows here before it is in a batch; in a
+# batch (merge-batch.yml) this runs beside the slow jobs, and a failure ends them all at once.
+#
+# GitHub's machines: text scans and one build, nothing of ours.
+on:
+  # A draft runs the lints only; this starts when it is marked ready.
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
+  # merge-batch.yml runs this workflow for a batch of pull requests; its event is then that push.
+  workflow_call:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  # A name of its own: called from merge-batch.yml, github.workflow is the caller's name.
+  group: hygiene-${{ github.event_name == 'workflow_dispatch' && github.run_id || github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  hygiene:
+    # An expression, so a draft's skipped job does not carry the required check's name, which would count as passed.
+    name: ${{ github.event.pull_request.draft && 'hygiene (when ready for review)' || 'hygiene' }}
+    if: ${{ !github.event.pull_request.draft }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/private-temp
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: "10.0.x"
+      - name: Cache NuGet packages
+        uses: actions/cache@v4
+        with:
+          path: ~/.nuget/packages
+          key: nuget-${{ runner.os }}-${{ hashFiles('**/packages.lock.json') }}
+          restore-keys: nuget-${{ runner.os }}-
+      - name: Run the rules
+        timeout-minutes: 15
+        run: |
+          scans=$(awk '$1 == "scan" { printf "|FullyQualifiedName~.%s", $3 }' scripts/ci/dotnet-suite-reads.txt)
+          [ -n "$scans" ] || { echo "no scan lines in scripts/ci/dotnet-suite-reads.txt"; exit 1; }
+          dotnet test tests/BeagleTerm.Tests/BeagleTerm.Tests.csproj -c Debug -p:SkipFrontend=true -p:SkipSessionServer=true \
+            --filter "(Category!=Live&Category!=Perf)&(FullyQualifiedName~BeagleTerm.Tests.Hygiene.$scans)" \
+            --blame-hang-timeout 4m --blame-hang-dump-type none | tee rules.log
+          # a filter that matches nothing passes: it must not pass here
+          grep -qE 'Passed! .*Total: +[1-9][0-9]+,' rules.log
