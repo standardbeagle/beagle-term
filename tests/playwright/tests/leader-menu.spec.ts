@@ -7,7 +7,7 @@ import path from 'node:path';
 import type { Page } from '@playwright/test';
 import { test, expect } from '../fixtures/shared';
 import { closeAllSessions, focusXterm, textarea, waitForSession, xtermContainer } from '../fixtures';
-import { e2eTmpdir } from '../fixtures/temp';
+import { testTempDir, type TestTempDir } from '../fixtures/temp';
 import { LEADER, leaderKeys, leaderMenu, runLeader, typeLeader } from '../fixtures/leader';
 
 const sidebar = (page: Page) => page.locator('.sidebar').first();
@@ -22,7 +22,14 @@ test.describe('the leader menu', () => {
     await waitForSession(page, '/?auto-session');
     await textarea(page).focus();
   });
-  test.afterAll(async () => { await closeAllSessions().catch(() => {}); });
+  const temps: TestTempDir[] = [];
+  test.afterEach(async () => {
+    await closeAllSessions().catch(() => {});
+    // After the sessions: the program a terminal ran lives in it, or writes there.
+    for (const d of temps.splice(0)) {
+      try { d.dispose(); } catch { /* a program still exiting holds it on Windows; the run's root goes with the run */ }
+    }
+  });
 
   test('the leader shows the menu after a pause, and a nested key runs its command', async ({ page }) => {
     await page.keyboard.press(LEADER);
@@ -87,7 +94,9 @@ test.describe('the leader menu', () => {
   test('in a terminal, Ctrl+B and a doubled leader reach the program, and the menu keys never do', async ({ page }) => {
     test.setTimeout(90_000);
     const script = path.resolve(process.cwd(), 'fixtures/mock-key-recorder.cjs').replace(/\\/g, '/');
-    const log = path.join(e2eTmpdir(), `leader-keys-${Date.now()}.log`).replace(/\\/g, '/');
+    const tmp = testTempDir('leader');
+    temps.push(tmp);
+    const log = tmp.file('keys.log').replace(/\\/g, '/');
     const keys = await leaderKeys(page, 'view', 'sidebar:toggle-collapse');
     await textarea(page).fill(`/x node "${script}" "${log}"`);
     await textarea(page).press('Enter');
