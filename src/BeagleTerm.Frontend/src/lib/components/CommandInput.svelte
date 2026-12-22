@@ -2009,7 +2009,7 @@
   }
   /* A known folder: what leads to it is cut before its own name, which is the project's. */
   .prompt-cwd:has(.cwd-name) { display: flex; }
-  .cwd-lead, .cwd-name { white-space: pre; overflow: hidden; text-overflow: ellipsis; }
+  .cwd-lead, .cwd-name { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .cwd-lead { flex: 0 1000 auto; min-width: 1em; }
   .cwd-lead.short { flex-shrink: 0; min-width: 0; }
   .cwd-name { flex: 0 1 auto; min-width: 0; }

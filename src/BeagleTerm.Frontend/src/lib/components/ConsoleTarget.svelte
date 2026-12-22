@@ -404,14 +404,15 @@
   .target-button {
     display: inline-flex;
     align-items: center;
-    gap: 4px;
-    height: 24px;
-    padding: 0 6px;
+    /* All of it by the text size: the bar decides by its characters what the button leaves out (leaveOut). */
+    gap: calc(4 * var(--px));
+    height: calc(24 * var(--px));
+    padding: 0 calc(6 * var(--px));
     border: 1px solid transparent;
     border-radius: 4px;
     background: transparent;
     color: var(--fg-muted, #9aa0a6);
-    font-size: 12px;
+    font-size: calc(12 * var(--px));
     white-space: nowrap;
     cursor: pointer;
     /* In a pane narrower than the button the machine's name is cut (the tooltip has it whole): the shell and the arrow
@@ -435,7 +436,7 @@
   }
   .target-button.touch {
     min-height: 44px;
-    margin: -10px 0;
+    margin: min(0px, calc((24 * var(--px) - 44px) / 2)) 0;
   }
   .target-button.other {
     border-color: var(--border-focus, #5f6368);
