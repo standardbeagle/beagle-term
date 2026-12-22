@@ -63,6 +63,9 @@ describe('nameParts', () => {
     expect(nameParts('a-documentation')).toEqual(['a-docume', 'ntation']);
     expect(nameParts('opera')).toEqual(['opera', '']);
     expect(nameParts('')).toEqual(['', '']);
+    // Wide letters take twice the room, so fewer of them fit a line.
+    expect(nameParts('東京開発環境甲')).toEqual(['東京開発', '環境甲']);
+    expect(nameParts('東京')).toEqual(['東京', '']);
   });
 
   it('loses nothing of a name, whatever its letters', () => {

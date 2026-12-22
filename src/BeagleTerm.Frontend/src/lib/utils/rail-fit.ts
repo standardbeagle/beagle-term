@@ -55,13 +55,17 @@ export function railRoom(listWidth: number, textPx: number): RailRoom {
   return text >= 14 * NAME_CH * textPx ? 'name' : 'tall';
 }
 
+/** A character two columns wide. */
+const WIDE = /[\u1100-\u115f\u2e80-\ua4cf\uac00-\ud7a3\uf900-\ufaff\ufe30-\ufe6f\uff00-\uff60\uffe0-\uffe6]|\p{Extended_Pictographic}/u;
+
 /**
  * A project's name in the two parts it may be broken or cut between: `standardbeagle-` and `tools`. The first loses its
- * end and the second its start, so names that begin alike are still told apart. A name of a few letters is one part.
+ * end and the second its start, so names that begin alike are still told apart. A name of a few letters, which fits the
+ * narrowest list at the largest text, is one part.
  */
 export function nameParts(name: string): [string, string] {
   const chars = Array.from(name);
-  if (chars.length < 8) return [name, ''];
+  if (chars.reduce((sum, c) => sum + (WIDE.test(c) ? 2 : 1), 0) < 6) return [name, ''];
   const middle = chars.length / 2;
   let at = Math.ceil(middle);
   let best = chars.length / 4;

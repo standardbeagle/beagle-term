@@ -189,7 +189,8 @@ test('out of height, the longest idle go to one line, and only a resize or a new
 
 /** Each program's project as it can be read without the mouse: the letters inside the two parts of its name. */
 const readable = (page: Page) => rows(page).evaluateAll((els) => Object.fromEntries(els.slice(1).map((e) => {
-  const pair = e.querySelector('.pair')!.getBoundingClientRect();
+  // `.pair` is a box only in a narrow list.
+  const pair = [e.querySelector('.pair')!, e.querySelector('.l1')!].find((el) => el.getClientRects().length > 0)!.getBoundingClientRect();
   const parts = [...e.querySelectorAll<HTMLElement>('.ph, .pt')].map((part) => {
     const text = document.createTreeWalker(part, NodeFilter.SHOW_TEXT).nextNode();
     const box = part.getBoundingClientRect();
