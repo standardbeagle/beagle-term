@@ -66,7 +66,7 @@
   }
 
   const TEST_IDS: Partial<Record<TileTitlePiece['key'], string>> = {
-    name: 'pane-name', project: 'pane-project', branch: 'pane-branch', dir: 'pane-dir', process: 'pane-process', host: 'pty-host'
+    name: 'pane-name', title: 'pane-title', agent: 'pane-agent', project: 'pane-project', branch: 'pane-branch', dir: 'pane-dir', process: 'pane-process', host: 'pty-host'
   };
   const testIdOf = (p: TileTitlePiece) => (p.key === 'cwd' ? cwdTestId : TEST_IDS[p.key]);
   /**
