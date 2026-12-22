@@ -1,8 +1,7 @@
 <script lang="ts">
   /**
-   * The × on a desktop process's own header: the one Close (process-close.ts) — the same act and
-   * the same name as the rail's menu, its ⋯ menu and a docked card's ×. Asks first when closing
-   * ends running work.
+   * The × on a desktop process's own header: the one Close (process-close.ts), as its ⋯ menu's.
+   * Running work is never ended by it: the view closes and the work keeps running on the dock.
    */
   import { closeActFor, type CloseAct } from '$lib/stores/process-close';
   import { cliOf } from '$lib/stores/console.svelte';
@@ -30,6 +29,7 @@
 {#if act}
   <button
     type="button"
+    data-panel-close
     class="pane-close"
     data-testid="pane-close"
     title={act.title}

@@ -95,13 +95,15 @@
      */
     onContinueInClaude?: (init: AiChatInit) => void;
     onClose?: () => void;
+    /** Ends the agent (Ctrl+C twice); the ✕ (onClose) only closes the view. */
+    onEnd?: () => void;
     onBackground?: () => void;
     onInsertCommand?: (command: string) => void;
   }
 
   let { session, command, initialPrompt, cwd, sessionManagerId, desktopId, ownerProcessId,
         attachSessionId, resumeAgentSessionId, permission, openedByCaller,
-        onRestart, onContinueInClaude, onClose, onBackground, onInsertCommand }: Props = $props();
+        onRestart, onContinueInClaude, onClose, onEnd, onBackground, onInsertCommand }: Props = $props();
 
   const agentLabel = $derived(command?.trim().split(/\s+/)[0] ?? '');
 
@@ -1275,6 +1277,7 @@
   onAbortRequest={abortResponse}
   {onStopSettled}
   {onClose}
+  {onEnd}
   {onBackground}
   {onInsertCommand}
 >

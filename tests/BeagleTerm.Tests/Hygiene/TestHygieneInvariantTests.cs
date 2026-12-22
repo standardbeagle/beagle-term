@@ -417,6 +417,73 @@ public class TestHygieneInvariantTests
             "write it as Assert.False(...), Assert.Null(...), Assert.ThrowsAsync<TimeoutException>, or Task.WhenAny.");
     }
 
+    // `Path.Combine(Path.GetTempPath(), "name"` with the name a bare literal: the same path in every run.
+    private static readonly Regex FixedTempName = new(
+        @"\bPath\s*\.\s*(?:Combine|Join)\s*\(\s*Path\s*\.\s*GetTempPath\s*\(\s*\)\s*,\s*@?""[^""]*""\s*(?=[,)])");
+
+    // Every in-process daemon put its state under $TMPDIR/beagleterm-test-daemon/, one directory shared
+    // by every run on the machine, so whatever a run failed to remove stayed there for good and no run
+    // could tell its own apart: a CI runner's RAM-backed /tmp held 2430 leaked roots (1.3 GB) after
+    // two days. A run's temp state goes under the run's own root (TestTemp) with a random name, removed
+    // when the test is done — never a fixed name, and never a random child of a fixed shared parent.
+    [Fact]
+    public void R9_TempPaths_AreRandomPerRun_NeverAFixedName()
+    {
+        var corpus = Corpus.Instance;
+        var violations = new List<Violation>();
+        foreach (var file in corpus.Files)
+        {
+            var seen = new HashSet<string>(StringComparer.Ordinal);
+            foreach (Match m in FixedTempName.Matches(file.Code))
+            {
+                var st = file.Statements.FirstOrDefault(s => s.Start <= m.Index && m.Index < s.End);
+                var key = st.End > st.Start ? file.KeyText(st) : Collapse(m.Value);
+                AddOnce(seen, violations, "R9", file, m.Index, key,
+                    "a fixed name under the system temp directory — every run shares it");
+            }
+        }
+
+        AssertClean("R9", violations,
+            "Put it in the run's own temp root, under a random name: TestTemp.CreateSubdirectory(\"bt-<what>-\") or " +
+            "TestTemp.NewPath(\"bt-<what>-\") (the root goes when the run ends), and delete it when the test is done. " +
+            "Never a fixed name, and never a random child of a fixed parent. A path that is only a string and is never " +
+            "created may be allowlisted as that.");
+    }
+
+    // `x = new SessionServer(...)`, `x = SessionServer.CreateIsolatedForTests()`, `x = IsolatedDaemon.Create()`.
+    private static readonly Regex TestDaemonCreated = new(
+        @"(?<!\busing\s+(?:var\s+)?)\b(?:var\s+)?(?<v>[A-Za-z_]\w*)\s*=\s*(?:new\s+(?:[\w.]+\.)?SessionServer\s*\(" +
+        @"|(?:[\w.]+\.)?SessionServer\s*\.\s*Create(?:IsolatedForTests|SuccessorForTests)\s*\(|IsolatedDaemon\s*\.\s*Create\s*\()");
+
+    // A test daemon's private state root goes only with its DisposeAsync. SessionEnvironmentContractTests
+    // built one per test and its DisposeAsync tore down the client, the managers and its own temp dir —
+    // never the daemon — so every run left twelve roots (~560 KB each) in the temp directory.
+    [Fact]
+    public void R10_TestDaemons_AreDisposed()
+    {
+        var corpus = Corpus.Instance;
+        var violations = new List<Violation>();
+        foreach (var file in corpus.Files)
+        {
+            var sk = file.Skeleton;
+            var seen = new HashSet<string>(StringComparer.Ordinal);
+            foreach (Match m in TestDaemonCreated.Matches(sk))
+            {
+                var v = Regex.Escape(m.Groups["v"].Value);
+                // Disposed here, or handed on (an argument, a return, an assignment) to whatever owns it from then on.
+                if (Regex.IsMatch(sk, $@"\b{v}\s*!?\??\s*\.\s*DisposeAsync\b")) continue;
+                if (Regex.IsMatch(sk[(m.Index + m.Length)..], $@"(?:[(,]\s*{v}\s*[,)]|\breturn\s+{v}\b|=>\s*{v}\b|(?<![=!<>])=\s*{v}\s*[,;}}\r\n])")) continue;
+                var owner = corpus.OwnerOf(file, m.Index);
+                AddOnce(seen, violations, "R10", file, m.Index, $"class {owner?.Name ?? "<top-level>"}::{m.Groups["v"].Value}",
+                    $"a test daemon in `{m.Groups["v"].Value}` is never disposed — its state root stays in the temp directory");
+            }
+        }
+
+        AssertClean("R10", violations,
+            "Dispose every in-process daemon a test makes: `await using var server = ...`, or `await _server.DisposeAsync()` " +
+            "in the class's DisposeAsync. Its state root (desktops.db, transcripts, ...) is removed only there.");
+    }
+
     // ------------------------------------------------------------------ reporting
 
     private sealed record Violation(string Rule, SourceFile File, int Offset, string KeyText, string Message)
