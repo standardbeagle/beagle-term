@@ -1,0 +1,52 @@
+// UNPROTECTED VARIANT of ../reset-keeps-session-desktop.kdl, for evidence only: the reset keeps the first tab, so the
+// remote session's desktop, the second, is closed and shut down. `statewalk check` on it must report the invariant
+// violation; testwalk does not run it.
+model "unprotected-reset-keeps-session-desktop"
+fixture "one-remote-auto-session-page"
+
+actor "test" role="test"
+actor "daemon" role="daemon"
+
+machine "SessionDesktop" {
+    state "Open" initial=#true terminal=#true observe="the desktop holding the remote tab is a tab, in front" description="The remote session's desktop is open."
+    state "Detached" terminal=#true observe="the desktop is in the Detached list" description="The reset closed its tab."
+    state "ShutDown" terminal=#true observe="desktop.shutdown ended its work; sm.reconcile says known:false for the tab's manager" description="Its session manager is gone and the backend retires the id."
+    instance "d"
+
+    action "shutDownDetached" description="the reset shuts down the desktops earlier tests left detached" {
+        move from="Detached" to="ShutDown"
+        roles "test"
+    }
+}
+
+machine "Reset" {
+    state "Pending" initial=#true observe="beforeEach has not run" description="The page is as the auto-session left it."
+    state "Done" terminal=#true observe="one tab remains, in front" description="The reset closed every other tab."
+    instance "r"
+
+    action "closeOtherTabs" description="every tab but the FIRST is closed, the remote session's desktop with them" {
+        move from="Pending" to="Done"
+        roles "test"
+        effect instance="d" from="Open" to="Detached"
+    }
+}
+
+machine "Command" {
+    state "Typed" initial=#true observe="the test typed a command into the tab in front" description="Waiting for the reset."
+    state "RanInSession" terminal=#true observe="the command ran on the remote host" description="It ran in the session the page was opened for."
+    state "RanLocally" terminal=#true observe="the command ran in the first desktop's local console" description="It ran on this computer."
+    instance "c"
+
+    action "runInFront" description="after the reset, the command runs in the desktop in front, which is the session's" {
+        move from="Typed" to="RanInSession"
+        roles "daemon"
+        requires "r is Done and d is Open" bound=#true
+    }
+    action "runInFirst" description="after the reset, the session's desktop is gone: the command runs in the first desktop" {
+        move from="Typed" to="RanLocally"
+        roles "daemon"
+        requires "r is Done and not (d is Open)" bound=#true
+    }
+}
+
+invariant "runs-in-the-pages-session" "not (c is RanLocally)"
