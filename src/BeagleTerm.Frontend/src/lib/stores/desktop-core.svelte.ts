@@ -152,10 +152,10 @@ export function createDesktopCore(ctx: DesktopContext) {
 
   /** The reopening desktop the user asked for last, and what was in front then. Going anywhere else ends the wish. */
   let wanted: { id: string; from: string | null; front: string | null } | null = null;
-  /** The process in front of a desktop, and the tab its pane shows. */
+  /** The process in front of a desktop, the tab its pane shows, and how often a tab was picked (away and back counts). */
   const frontOf = (id: string | null) => {
     const front = ctx.getDesktops().find((d) => d.id === id)?.foregroundProcessId;
-    return id && front ? `${front}\n${paneTabs.active(id, front, paneTabs.tabsOf(id, front))}` : null;
+    return id && front ? `${front}\n${paneTabs.active(id, front, paneTabs.tabsOf(id, front))}\n${paneTabs.picks()}` : null;
   };
   /** The user went to something on the desktop in front: one still reopening does not come forward. */
   const stay = () => { wanted = null; };

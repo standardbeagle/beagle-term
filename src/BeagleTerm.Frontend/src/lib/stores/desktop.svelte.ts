@@ -73,6 +73,7 @@ import { settingsStore } from './settings.svelte';
 import { dockStore } from './dock.svelte';
 import { consoleStore } from '$lib/stores/console.svelte';
 import { paneTabs } from './pane-tabs.svelte';
+import { agentProcesses } from './agent-processes.svelte';
 import { CLI_TAB, processTabKey } from '$lib/utils/pane-tabs';
 import { taskOrderStore } from './task-order.svelte';
 import { taskStore } from './tasks.svelte';
@@ -812,6 +813,7 @@ function createDesktopStore() {
   /** The user goes to a process. A pane behind another one's zoom shows again, as in tmux, or they would see nothing. */
   function goToProcess(desktopId: string, processId: string): void {
     if (desktopId === activeDesktopId) core.stay();
+    agentProcesses.dropRestoredFront(desktopId);
     // The stored layout, also while a process outside it is in front: its zoom comes back with it.
     const desktop = desktops.find((d) => d.id === desktopId);
     const layout = desktop ? panes.layoutOf(desktop) : null;

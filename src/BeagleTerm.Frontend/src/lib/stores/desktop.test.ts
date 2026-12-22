@@ -91,6 +91,7 @@ function setupSessionManagers(managers: Array<{ id: string; connectionKind: stri
 
 import { desktopStore } from './desktop.svelte';
 import { paneTabs } from './pane-tabs.svelte';
+import { browserPanelStore } from './browser-panels.svelte';
 import { notificationStore } from '$lib/stores/notifications.svelte';
 import { interruptions, QUIET_RETRY_DELAYS_MS } from '$lib/stores/interruptions.svelte';
 import { restoreStatus } from '$lib/stores/restore-status.svelte';
@@ -840,7 +841,43 @@ describe('desktop:restored focus selection', () => {
     paneTabs.select('d1', 'd1-p0', viewer);
     await arrives('d3', tabbed);
     expect(desktopStore.activeDesktopId).toBe('d1');
+
+    // Also when they are back on the same tab by the time it is open.
+    emit('desktop:restored', { desktops: [rd('d1', true, 1), { ...rd('d3', false, 1), ...away }] });
+    paneTabs.see('d1', 'd1-p0', [CLI_TAB, viewer]);
+    paneTabs.select('d1', 'd1-p0', CLI_TAB);
+    const tabbedBack = reopen('d3');
+    paneTabs.select('d1', 'd1-p0', viewer);
+    paneTabs.select('d1', 'd1-p0', CLI_TAB);
+    await arrives('d3', tabbedBack);
+    expect(desktopStore.activeDesktopId).toBe('d1');
     paneTabs.reset();
+  });
+
+  it('going to a terminal keeps it in front of the page its desktop was left on', async () => {
+    let loaded!: (page: unknown) => void;
+    const restore = vi.spyOn(browserPanelStore, 'restore').mockReturnValue(new Promise((r) => { loaded = r; }) as never);
+    const desktop = {
+      id: 'd1', name: 'd1', sortOrder: 0, isActive: true,
+      processes: [
+        { id: 'page', type: 'browser', name: 'report', command: 'http://127.0.0.1:1/', isForeground: true },
+        { id: 'shell', type: 'powershell', name: 'PowerShell' }
+      ]
+    };
+    const pageUp = async () => { loaded({}); await Promise.resolve(); await Promise.resolve(); };
+
+    // Left alone, the page it was left on comes back to the front.
+    emit('desktop:restored', { desktops: [desktop] });
+    expect(desktopStore.desktops[0].foregroundProcessId).toBe('shell');
+    await pageUp();
+    expect(desktopStore.desktops[0].foregroundProcessId).toBe('page');
+
+    restore.mockReturnValue(new Promise((r) => { loaded = r; }) as never);
+    emit('desktop:restored', { desktops: [desktop] });
+    desktopStore.goToTerminal('d1', 'shell');
+    await pageUp();
+    expect(desktopStore.desktops[0].foregroundProcessId).toBe('shell');
+    restore.mockRestore();
   });
 
   it('a reopened desktop stays behind when the one in front was closed meanwhile', async () => {
