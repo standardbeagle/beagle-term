@@ -5,10 +5,13 @@
  *
  * What it is called and which act it performs is `closeItem` (process-menu.ts), from the same
  * facts the rail's menu reads (`processMenuFacts`). A process already gone is cleared
- * (process-clear.ts — never a kill). Anything else is ended through `endProcess`, which asks first
- * when the process still holds running work (`desktopStore.processHoldsRunningWork`): an agent, a
- * live terminal, a shell with a command or terminal still going. A browser page, a connect still in
- * flight and an idle shell close without asking — closing them stops nothing that is running.
+ * (process-clear.ts — never a kill). A process that still holds running work
+ * (`desktopStore.processHoldsRunningWork`: an agent, a live terminal, a shell with a command or
+ * terminal still going) is NOT ended by Close: its view closes and the work keeps running on the dock,
+ * with nothing asked (panel-close.ts — closing a view detaches, ownership is not lifetime). A browser
+ * page, a connect still in flight and an idle shell close without asking — closing them stops
+ * nothing that is running. Ending running work is `endProcess`, the named act of the rail menu's
+ * "Close (ends the agent)" and the dock card's Shut down, which asks once and names what ends.
  */
 import { desktopStore } from '$lib/stores/desktop.svelte';
 import { dockStore } from '$lib/stores/dock.svelte';
@@ -67,15 +70,18 @@ export interface CloseAct {
 }
 
 /**
- * Close for a running terminal block in a shell's transcript (a `claude` typed at a prompt): it is
- * not a desktop process, so its × ends its terminal and takes the block out of the transcript —
- * asking first, since a live terminal is running work.
+ * Close for a running terminal block in a shell's transcript (a `claude` typed at a prompt). Its ×
+ * closes the VIEW, never the work (panel-close.ts): the terminal is promoted to a tile and docked,
+ * still running, as a tile's × docks a running process. Only a block that cannot be docked falls
+ * back to ending it, behind the one question that names it.
  */
-export function closeTerminalBlockAct(executionId: string, title: string, confirm: Confirm = browserConfirm): CloseAct {
+export function closeTerminalBlockAct(executionId: string, title: string, confirm: Confirm = browserConfirm,
+  dock: (executionId: string) => { ok: boolean } = desktopStore.dockTerminal): CloseAct {
   return {
-    label: 'Close (ends the terminal)',
-    title: 'Close: end this terminal and remove its block',
+    label: 'Close (keeps running on the dock)',
+    title: 'Close this view: the terminal keeps running, as a card on the dock. Shut it down from the card.',
     run: () => {
+      if (dock(executionId).ok) return;
       if (!confirm(closeQuestion(title, 'pty'))) return;
       desktopStore.closeTerminalBlock(executionId);
     }
@@ -87,6 +93,14 @@ export function closeActFor(desktopId: string, processId: string, confirm: Confi
   const facts = processMenuFacts(desktopId, processId);
   if (!facts) return null;
   const clear = clearActionFor(desktopId, processId);
+  // Already on the dock, the view is already closed: its Close is the dock card's Shut down (one named question).
+  if (!facts.docked && !facts.clear?.removesProcess && !facts.connecting && desktopStore.processHoldsRunningWork(desktopId, processId)) {
+    return {
+      label: 'Close (keeps running on the dock)',
+      title: 'Close this view: what it runs keeps running, as a card on the dock. Shut it down from the card or the rail menu.',
+      run: () => desktopStore.dockProcess(desktopId, processId)
+    };
+  }
   const item = closeItem(facts, {
     clear: () => clear?.run(),
     close: () => { endProcess(desktopId, processId, confirm); }

@@ -27,6 +27,10 @@ param(
     [int]$GuiCloseAttempts = 5,
     # The GUI's instance (BEAGLETERM_INSTANCE), which names the exit event a polite close sets.
     [string]$Instance = 'default',
+    # Stage -Source as hard links instead of copies (push-windows-apply.ps1, for the .incoming folder rsync
+    # fills: rsync replaces a changed file rather than writing into it). Never for a build output, which a
+    # later build may write in place, into the installed app too. Falls back to copying.
+    [switch]$LinkSource,
     # Installer tests only: a script run immediately before each attempt to retire the current
     # install, so a test can start a GUI exactly where a relaunch would land (a relaunch timed by the
     # test itself raced the swap and lost on a fast box).
@@ -207,6 +211,23 @@ function Get-FilesInUse([string]$Root) {
     , $busy.ToArray()
 }
 
+# Every file under $From as a hard link of the same name under $To (the same volume). New-Item -ItemType
+# HardLink is a cmdlet per file; CreateHardLinkW links the package's 1,500 in under 2s.
+function New-HardLinkTree([string]$From, [string]$To) {
+    if (-not ('BeagleTerm.HardLink' -as [type])) {
+        Add-Type -Namespace BeagleTerm -Name HardLink -MemberDefinition '[DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)] public static extern bool CreateHardLinkW(string name, string existing, System.IntPtr security);'
+    }
+    $root = (Resolve-Path -LiteralPath $From).Path.TrimEnd('\')
+    foreach ($d in [System.IO.Directory]::EnumerateDirectories($root, '*', 'AllDirectories')) {
+        [void][System.IO.Directory]::CreateDirectory($To + $d.Substring($root.Length))
+    }
+    foreach ($f in [System.IO.Directory]::EnumerateFiles($root, '*', 'AllDirectories')) {
+        if (-not [BeagleTerm.HardLink]::CreateHardLinkW($To + $f.Substring($root.Length), $f, [System.IntPtr]::Zero)) {
+            throw [System.ComponentModel.Win32Exception]::new([System.Runtime.InteropServices.Marshal]::GetLastWin32Error(), "hard link of $f")
+        }
+    }
+}
+
 # The in-place fallback's rollback directory: a sibling of the install directory (same volume, so every save is a
 # rename), holding the files it replaced or removed under files\, a journal of every step taken BEFORE the step, and an
 # in-progress marker removed only once the new version is verified. At most one exists: a finished one is deleted, and
@@ -366,7 +387,18 @@ Write-Host "Staging $Source -> $stageDir" -ForegroundColor Cyan
 Remove-Quietly $stageDir
 try {
     New-Item -ItemType Directory -Force -Path $stageDir | Out-Null
-    Copy-Item -Path (Join-Path $Source '*') -Destination $stageDir -Recurse -Force
+    $linked = $false
+    if ($LinkSource) {
+        try {
+            New-HardLinkTree -From $Source -To $stageDir
+            $linked = $true
+        } catch {
+            Write-Host "Could not hard link the package ($(Format-Exception $_.Exception)); copying it" -ForegroundColor Yellow
+            Remove-Quietly $stageDir
+            New-Item -ItemType Directory -Force -Path $stageDir | Out-Null
+        }
+    }
+    if (-not $linked) { Copy-Item -Path (Join-Path $Source '*') -Destination $stageDir -Recurse -Force }
     Get-ChildItem -Path $stageDir -Filter '*.pdb' -Recurse | Remove-Item -Force -ErrorAction SilentlyContinue
 
     # A copy that returned without throwing is not proof it is complete: compare every source file

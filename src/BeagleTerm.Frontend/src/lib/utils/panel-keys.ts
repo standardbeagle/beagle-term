@@ -16,11 +16,14 @@
  *   Home / End   the first / last panel
  *   S, Alt+S     skip the question (Alt+S also from inside an answer box)
  *   R            mark a notice read
- *   Esc          a notice: dismiss it. A question: close the view; nothing is answered
+ *   D, Delete    dismiss a notice (its own act: never the Esc, never the ×)
+ *   Esc          close the view, as its × does (panel-close.ts): nothing is answered, dismissed or
+ *                skipped. In a LIST that is not a panel (the phone's Needs you) Esc on a notice row
+ *                dismisses it (`escDismisses`)
  *   ?            this list
  *
  * The agent detail view's carousel (`AgentCarousel`) is a panel that pages too: its cards are the panels,
- * and Esc on a question there collapses it to its strip (closing the view; nothing is answered).
+ * and Esc there collapses it to its strip (closing the view; nothing is answered or dismissed).
  */
 
 export type PanelKind = 'question' | 'update';
@@ -50,8 +53,10 @@ export interface PanelKeyContext {
   multiline?: boolean;
   /** Focus is on one of the question's options. */
   onOption?: boolean;
-  /** An Esc on this notice dismisses it (an update that can be dismissed). */
+  /** This notice can be dismissed (D / Delete). */
   dismissible?: boolean;
+  /** A list, not a panel: Esc on a dismissible notice row dismisses it rather than closing. */
+  escDismisses?: boolean;
 }
 
 export interface KeyLike {
@@ -77,7 +82,7 @@ export function matchPanelKey(e: KeyLike, ctx: PanelKeyContext): PanelKeyAction 
 
   if (e.key === 'Escape') {
     if (question) return { type: 'close' };
-    return ctx.dismissible ? { type: 'dismiss' } : { type: 'close' };
+    return ctx.dismissible && ctx.escDismisses ? { type: 'dismiss' } : { type: 'close' };
   }
 
   if (ctx.inText) {
@@ -99,6 +104,8 @@ export function matchPanelKey(e: KeyLike, ctx: PanelKeyContext): PanelKeyAction 
     case 'ArrowUp':
     case 'ArrowLeft':
       return ctx.onOption ? { type: 'option-prev' } : { type: 'prev' };
+    case 'Delete':
+      return !question && ctx.dismissible ? { type: 'dismiss' } : null;
     case 'Home':
       return { type: 'first' };
     case 'End':
@@ -116,6 +123,8 @@ export function matchPanelKey(e: KeyLike, ctx: PanelKeyContext): PanelKeyAction 
       return question ? { type: 'skip' } : null;
     case 'r':
       return question ? null : { type: 'mark-read' };
+    case 'd':
+      return !question && ctx.dismissible ? { type: 'dismiss' } : null;
   }
   return null;
 }
@@ -131,7 +140,8 @@ export const PANEL_BINDINGS: readonly { keys: string; description: string }[] = 
   { keys: 'Home / End', description: 'First / last panel' },
   { keys: 'S', description: 'Skip: come back to this question after the others (Alt+S in a text box)' },
   { keys: 'R', description: 'Mark a notice read' },
-  { keys: 'Esc', description: 'Dismiss a notice; on a question, close the view (never answers)' },
+  { keys: 'D', description: 'Dismiss a notice' },
+  { keys: 'Esc', description: 'Close the view, as × does (never answers or dismisses)' },
   { keys: '?', description: 'Show these keys' }
 ];
 

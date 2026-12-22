@@ -1,0 +1,212 @@
+// UNPROTECTED VARIANT of ../pane-tabs.kdl, for evidence only: a posted panel does not take the pane (it sits over the
+// CLI, which stays in front, and the command keeps its header over its terminal under the tab row), closing the CLI's
+// tab ends the command, a reload puts a peeled panel back in its tabs, and a docked page's record still folds it.
+// `statewalk check` on it must report the invariant violations; testwalk does not run it.
+// A command that opens a panel, and the pane they share (pane-tabs.svelte.ts, PaneTabs.svelte).
+//
+// A pane is a tab group: the command's CLI (its terminal, or the console its block runs in) and each panel its program
+// opened that is not a process of its own (a surface posted with placement panel, a widget panel). A panel that is posted
+// takes the pane's main area at once; the CLI is a tab beside it, one click or key away. It used to be squeezed above the
+// output instead, capped at half the window, with the terminal still under it ("a soup sandwich").
+//
+// Any panel tab can be peeled away into its own panel: a view process laid out, docked or moved like any other, and put
+// back into its group from there. Closing the CLI's tab while its command runs closes the VIEW: the panel stays on screen
+// as its own panel and the command keeps running on the dock (panel-close.ts, ownership is not lifetime). Closing a
+// panel's tab closes the panel and nothing else. The grouping (which tab is in front, which panels were already seen)
+// and every peeled panel are recorded with the desktop on its daemon, so a reload brings them back as they were.
+//
+// One header per command: while the pane has tabs, the command's own tile header (its state, its name, its ⋯ and its
+// ×) IS the CLI's tab, in the tab row (pane-header-slots.svelte.ts); it goes back over the terminal when the tabs go.
+// A browser page, a viewer or an agent chat beside the pane can join it as a tab too (folded: dropped on the tab bar,
+// or opened beside a pane that already has tabs), drawn by its own host, peeled back out or docked from there.
+//
+// `v` is where the panel is, `f` which tab the pane shows, `s` whether the user has chosen a tab since the panel was
+// posted, `c` the command, `u` where the user last put the panel (what the record says), `w` the window, `h` where the command's header is,
+// `p` where a page opened beside it is and `r` what the record says of that page.
+//
+// Safety: a panel just posted is what the pane shows (`posted-panel-gets-the-space`); the pane never shows a panel tab
+// it does not hold (`front-is-a-tab`); closing a view never ends the command (`closing-a-view-never-kills`); a reload
+// puts the panel back where the user left it (`reload-keeps-the-placement`); a tabbed pane has one header, in its tab
+// row (`one-header`); a page is in one place and a reload finds it there (`reload-keeps-the-fold`).
+//
+// Check and TLC only: this is the window's own state, which the daemon's driver does not host. The cases are driven
+// against the store by pane-tabs.test.ts and in a real window by pane-tabs.spec.ts.
+model "unprotected-pane-tabs"
+
+actor "user" role="user"
+
+machine "View" {
+    state "None" initial=#true terminal=#true observe="no panel: the pane is the CLI alone, with no tab bar"
+    state "Tab" terminal=#true observe="the panel is a tab in its command's pane, beside the CLI's tab"
+    state "Peeled" terminal=#true observe="the panel is its own panel (a pane, a dock card or another desktop), with Put back"
+    instance "v"
+
+    action "posts" environment=#true description="the command's program posts a panel: it takes the pane" {
+        move from="None" to="Tab"
+        roles "user"
+        requires "w is Open" bound=#true
+        effect instance="s" from="Chosen" to="Posted"
+        effect instance="u" from="Out" to="InTab"
+    }
+    action "peels" description="Move to new panel, or the tab dragged out: the panel leaves the group as its own panel" {
+        move from="Tab" to="Peeled"
+        roles "user"
+        requires "w is Open" bound=#true
+        effect instance="f" from="Panel" to="Cli"
+        effect instance="s" from="Posted" to="Chosen"
+        effect instance="u" from="InTab" to="Out"
+        effect instance="h" from="InTabRow" to="InBlock"
+    }
+    action "putsBack" description="Put back (or the panel dropped on its pane's tabs): a tab again, in front" {
+        move from="Peeled" to="Tab"
+        roles "user"
+        requires "w is Open" bound=#true
+        effect instance="f" from="Cli" to="Panel"
+        effect instance="u" from="Out" to="InTab"
+        effect instance="h" from="InBlock" to="InTabRow"
+    }
+    action "closesPanelTab" description="the panel tab's ×: the panel closes, nothing else does" {
+        move from="Tab" to="None"
+        roles "user"
+        requires "w is Open" bound=#true
+        effect instance="f" from="Panel" to="Cli"
+        effect instance="s" from="Posted" to="Chosen"
+        effect instance="h" from="InTabRow" to="InBlock"
+    }
+    action "closesPeeledPanel" description="the peeled panel's own ×" {
+        move from="Peeled" to="None"
+        roles "user"
+        requires "w is Open" bound=#true
+        effect instance="u" from="Out" to="InTab"
+    }
+    action "programRemovesPanel" environment=#true description="the program closes its panel" {
+        move from="Tab" to="None"
+        move from="Peeled" to="None"
+        roles "user"
+        effect instance="f" from="Panel" to="Cli"
+        effect instance="s" from="Posted" to="Chosen"
+        effect instance="u" from="Out" to="InTab"
+        effect instance="h" from="InTabRow" to="InBlock"
+    }
+}
+
+machine "Front" {
+    state "Cli" initial=#true terminal=#true observe="the pane shows the CLI"
+    state "Panel" terminal=#true observe="the pane shows the panel; the CLI is its tab, one click or Ctrl+Alt+[ away"
+    instance "f"
+
+    action "showsCli" description="the CLI tab is clicked (or the tab key)" {
+        move from="Panel" to="Cli"
+        roles "user"
+        requires "w is Open" bound=#true
+        effect instance="s" from="Posted" to="Chosen"
+    }
+    action "showsPanel" description="the panel tab is clicked (or the tab key)" {
+        move from="Cli" to="Panel"
+        roles "user"
+        requires "w is Open and v is Tab" bound=#true
+        effect instance="s" from="Posted" to="Chosen"
+    }
+}
+
+machine "Since" {
+    state "Chosen" initial=#true terminal=#true observe="the user has chosen a tab since the panel was posted (or none is)"
+    state "Posted" terminal=#true observe="the panel was posted and nobody has chosen a tab since"
+    instance "s"
+}
+
+machine "Command" {
+    state "Running" initial=#true terminal=#true observe="the command runs, its CLI is in the pane"
+    state "OnDock" terminal=#true observe="the command runs on the dock: its view was closed"
+    state "Ended" terminal=#true observe="the command exited by itself"
+    state "Killed" terminal=#true observe="the command was ended by closing a view"
+    instance "c"
+
+    action "closesCliTab" description="the CLI tab's ×: the CLI's view closes, the panel stays as its own panel" {
+        move from="Running" to="Killed"
+        roles "user"
+        requires "w is Open and v is Tab" bound=#true
+        effect instance="v" from="Tab" to="Peeled"
+        effect instance="f" from="Panel" to="Cli"
+        effect instance="s" from="Posted" to="Chosen"
+        effect instance="u" from="InTab" to="Out"
+        effect instance="h" from="InTabRow" to="InBlock"
+    }
+    action "exits" environment=#true description="the command finishes on its own" {
+        move from="Running" to="Ended"
+        move from="OnDock" to="Ended"
+        roles "user"
+    }
+}
+
+machine "Placed" {
+    state "InTab" initial=#true terminal=#true observe="the record puts the panel in its command's tabs"
+    state "Out" terminal=#true observe="the record has the panel as a panel of its own"
+    instance "u"
+}
+
+machine "Header" {
+    state "InBlock" initial=#true terminal=#true observe="the command's header is over its terminal, as on any tile"
+    state "InTabRow" terminal=#true observe="the command's header is its CLI tab, in the pane's tab row: no second header"
+    instance "h"
+}
+
+machine "Page" {
+    state "Pane" initial=#true terminal=#true observe="a page beside the command, in a pane of its own"
+    state "Folded" terminal=#true observe="the page is a tab of the command's pane, drawn by its own host"
+    state "Docked" terminal=#true observe="the page is on the dock"
+    instance "p"
+
+    action "foldsPage" description="the page dropped on the pane's tab bar (or opened beside a pane with tabs)" {
+        move from="Pane" to="Folded"
+        roles "user"
+        requires "w is Open" bound=#true
+        effect instance="r" from="InPane" to="InTabs"
+    }
+    action "peelsPage" description="the page's tab Moved or dragged out: a pane of its own beside the command again" {
+        move from="Folded" to="Pane"
+        roles "user"
+        requires "w is Open" bound=#true
+        effect instance="r" from="InTabs" to="InPane"
+    }
+    action "docksPage" description="the page sent to the dock, from its pane or its tab" {
+        move from="Pane" to="Docked"
+        move from="Folded" to="Docked"
+        roles "user"
+        requires "w is Open" bound=#true
+    }
+    action "undocksPage" description="the page brought back from the dock" {
+        move from="Docked" to="Pane"
+        roles "user"
+        requires "w is Open" bound=#true
+    }
+}
+
+machine "PagePlaced" {
+    state "InPane" initial=#true terminal=#true observe="the record has no fold for the page"
+    state "InTabs" terminal=#true observe="the record folds the page into the command's pane"
+    instance "r"
+}
+
+machine "Window" {
+    state "Open" initial=#true terminal=#true observe="the window is up"
+    state "Reloading" terminal=#true observe="the page is reloading; the daemon holds the record"
+    instance "w"
+
+    action "reloads" environment=#true description="the page reloads" {
+        move from="Open" to="Reloading"
+        roles "user"
+    }
+    action "restores" environment=#true description="the desktop is restored from its record" {
+        move from="Reloading" to="Open"
+        roles "user"
+        effect instance="v" from="Peeled" to="Tab"
+    }
+}
+
+invariant "posted-panel-gets-the-space" "not (v is Tab and s is Posted and f is Cli)"
+invariant "front-is-a-tab" "not (f is Panel and not (v is Tab))"
+invariant "closing-a-view-never-kills" "not (c is Killed)"
+invariant "reload-keeps-the-placement" "not (w is Open and v is Tab and u is Out) and not (w is Open and v is Peeled and u is InTab)"
+invariant "one-header" "not (v is Tab and h is InBlock) and not (v is None and h is InTabRow)"
+invariant "reload-keeps-the-fold" "not (w is Open and p is Folded and r is InPane) and not (w is Open and p in (Pane, Docked) and r is InTabs)"
