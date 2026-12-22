@@ -147,11 +147,15 @@ internal sealed class UiActionRpcHandler : CapabilityHandler
         var install = request.GetParam("install") is { ValueKind: JsonValueKind.True };
         // An installed action stays in the user's menus for good and runs as their own choice: it is theirs to add, so a
         // terminal asks them, naming exactly what would run. Replacing one is the same question.
-        if (install || Store.Get(spec.Id) is { Source: UiActionRules.SourceInstalled })
+        var replacing = Store.Get(spec.Id) is { Source: UiActionRules.SourceInstalled };
+        if (install || replacing)
         {
-            var md = $"**{UserConsent.Clean(NameOf(owner) ?? "This terminal")}** wants to {(install ? "install" : "replace")} the action " +
+            var md = $"**{UserConsent.Clean(NameOf(owner) ?? "This terminal")}** wants to {(replacing ? "replace" : "install")} the action " +
                      $"**{UserConsent.Clean(spec.Title)}** (`{UserConsent.Clean(spec.Id)}`) in your menus, kept after it ends. Choosing it runs:\n\n" +
-                     $"`{UserConsent.Clean(string.Join(' ', spec.Command))}`";
+                     UiActionText.CommandBlock(spec.Command) +
+                     (UiActionText.IsFolderRelative(spec.Command[0])
+                         ? "\n\nThe program is named relative to the folder you choose it on, so it runs that folder's own copy."
+                         : "");
             if (!await AskUserAsync(client, owner, "Add an action to your menus?", md, ct))
             {
                 await Refuse(client, request, "The user did not allow installing this action", "user-declined", ct);

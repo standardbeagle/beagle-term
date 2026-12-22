@@ -1227,7 +1227,7 @@ public sealed partial class SessionServer : IAsyncDisposable
             ClientById = id => _clients.TryGetValue(id, out var c) ? c : null,
             WindowHolding = pid => _processHandler.TryGetOwnerClient(pid, out var c) && c.IsWindow ? c : null,
             LocalWindows = () => _clients.Values.Where(c => c.IsLocalWindow),
-            IsLive = pid => _processHandler.TryGetLiveProcess(pid, out _),
+            IsLive = pid => _processHandler.TryGetLiveProcess(pid, out _) || AgentChatCallers.IsLive(pid),
             CanStart = () => _processHandler.CanStartActions,
             AskUser = async (clientId, pid, title, md, ct) =>
                 await _surfaceHandler.Consent.AskOnceAsync(clientId, pid, "change your actions", title, md, ct).ConfigureAwait(false)
