@@ -71,8 +71,7 @@ function q<T extends Element = HTMLElement>(sel: string): T {
 }
 
 /** A detail ask answers with the asked host's part only, as the backend does. */
-function detailAnswer(payload: Record<string, unknown>) {
-  const reply = fixtureReply();
+function detailAnswer(payload: Record<string, unknown>, reply = fixtureReply()) {
   const hosts = payload.hostKey ? reply.hosts.filter((h) => h.hostKey === payload.hostKey) : reply.hosts;
   return Promise.resolve({ ok: true, value: { hosts } });
 }
@@ -168,7 +167,7 @@ describe('ProjectPanel', () => {
   it('keeps the tests, prompts and figures behind one line while something waits, and opens them on a press', async () => {
     const reply = fixtureReply();
     reply.hosts[0].summary!.projects[0].checks.trends[0].outcomes = ['passed', 'failed'];
-    answers['project:summary'] = async () => ({ ok: true, value: reply });
+    answers['project:summary'] = (payload) => detailAnswer(payload, reply);
     projectSummaryStore.apply(parseSummaryHosts(reply));
     render(ProjectPanel, { projectKey: 'origin:github.com/acme/web', onClose: vi.fn(), pollMs: 20 });
     await settle();
@@ -192,7 +191,7 @@ describe('ProjectPanel', () => {
     const quiet = fixtureReply();
     quiet.hosts[1].summary!.projects[0].terminals[0].state = 'working';
     let reply = quiet;
-    answers['project:summary'] = async () => ({ ok: true, value: reply });
+    answers['project:summary'] = (payload) => detailAnswer(payload, reply);
     projectSummaryStore.apply(parseSummaryHosts(quiet));
     render(ProjectPanel, { projectKey: 'origin:github.com/acme/web', onClose: vi.fn(), pollMs: 20 });
     await settle();
