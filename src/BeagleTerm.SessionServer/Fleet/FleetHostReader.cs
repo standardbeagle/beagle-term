@@ -85,8 +85,12 @@ internal sealed class FleetHostReader(string uri, Func<string, string, Cancellat
     /// <summary>Whether the last read was answered over a held connection.</summary>
     public bool Held { get; private set; }
 
-    public async Task<TmanResult?> TmanAsync(IReadOnlyList<string> args, CancellationToken ct) =>
-        FleetHostRead.WhatOf(args) is { } what && await ReadAsync(what, ct).ConfigureAwait(false) is { } r ? FleetHostRead.TmanResultOf(r) : null;
+    public async Task<TmanResult?> TmanAsync(IReadOnlyList<string> args, CancellationToken ct)
+    {
+        var read = FleetHostRead.WhatOf(args) is { } what && await ReadAsync(what, ct).ConfigureAwait(false) is { } r ? FleetHostRead.TmanResultOf(r) : null;
+        if (read is null) Held = false;   // an answer that is not one goes the other way, as none does
+        return read;
+    }
 
     public async Task<FleetDiskReading?> DiskAsync(CancellationToken ct) =>
         await ReadAsync(FleetHostRead.Disk, ct).ConfigureAwait(false) is { } r ? FleetHostRead.DiskOf(r) : null;
