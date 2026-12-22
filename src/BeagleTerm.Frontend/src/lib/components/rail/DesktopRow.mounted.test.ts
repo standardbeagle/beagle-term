@@ -101,7 +101,7 @@ describe('a desktop row carries one badge on its monogram (spec §2.4, §7.5)', 
       const row = await rowFor({ room, badges, host: { label: 'devbox', title: 'ssh devbox', state: 'connected' } });
       const name = row.querySelector<HTMLElement>('.tab-name')!;
       expect(name.textContent).toBe('Desktop 1');
-      expect(name.title).toBe('Desktop 1 — ssh devbox · mode=split');
+      expect(name.title).toBe('Desktop 1 — idle · ssh devbox · mode=split');
       expect(row.querySelector('[data-testid="activity-badges"]')).toBeNull();
       expect(row.getAttribute('aria-label')).toContain('mode=split');
     }

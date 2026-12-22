@@ -68,7 +68,7 @@
     background: color-mix(in srgb, var(--tint, transparent) 14%, var(--surface-overlay));
     color: var(--text-primary);
     font-family: var(--font-ui);
-    font-size: min(var(--fs-label), 14px); /* two letters fit the tile at every text size */
+    font-size: min(var(--fs-label), 12px); /* two letters fit the tile at every text size */
     font-weight: 700;
     letter-spacing: 0.02em;
     line-height: 1;
