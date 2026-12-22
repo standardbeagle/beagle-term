@@ -33,12 +33,11 @@ describe('consoleMoves', () => {
     expect(consoleMoves.undoLast()).toBe(false);
   });
 
-  it('keeps an ended stub until it is dismissed', () => {
+  it('drops an item when it ends: the record goes here and on the daemon, and its undo with it', () => {
     consoleMoves.record(stub('a'), () => {});
     consoleMoves.ended('a');
-    expect(consoleMoves.of('cli')[0].endedAt).toBeTypeOf('number');
-    consoleMoves.forget('a');
     expect(consoleMoves.of('cli')).toEqual([]);
+    expect(consoleMoves.undoOffer).toBeNull();
     expect(tryRequest).toHaveBeenCalledWith('desktop:forgetConsoleMove', expect.objectContaining({ daemonProcessId: 'a' }));
   });
 });
