@@ -298,6 +298,7 @@ jobs:
   test-shard:
     needs: [changes, test-build]
     name: test shard ${{ matrix.shard }}
+    if: needs.changes.outputs.windows == 'true'     # never on a pull request of this repository, a draft or not (WorkflowDraftInvariantTests)
     strategy:
       fail-fast: false     # what fails is read from every shard
       matrix:
