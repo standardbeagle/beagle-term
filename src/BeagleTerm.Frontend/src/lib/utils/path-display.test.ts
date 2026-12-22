@@ -43,6 +43,7 @@ describe('collapseHome', () => {
     // /home/jdoe2 is a different user. The previous prompt logic used a bare startsWith and
     // rendered this as "~2".
     expect(collapseHome('/home/jdoe2', '/home/jdoe')).toBe('/home/jdoe2');
+    expect(collapseHome('/home/jdoe\\old/src', '/home/jdoe')).toBe('/home/jdoe\\old/src');
   });
 
   it('respects the session platform for case, not the browser', () => {

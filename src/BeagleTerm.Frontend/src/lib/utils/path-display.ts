@@ -57,9 +57,10 @@ export function collapseHome(
 
   if (a === b) return '~';
 
-  // Only on a segment boundary: /home/jdoe2 is a different user, not a child of /home/jdoe.
+  // Only on a segment boundary: /home/jdoe2 is a different user, not a child of /home/jdoe. A backslash is one only
+  // on Windows: beside /home/jdoe, `/home/jdoe\old` is another folder.
   const next = path[trimmedHome.length];
-  if (a.startsWith(b) && (next === '/' || next === '\\')) {
+  if (a.startsWith(b) && (next === '/' || (next === '\\' && !home.startsWith('/')))) {
     // The path's own separator: a Linux home may hold a backslash (`/home/CORP\jdoe`).
     return '~' + path.slice(trimmedHome.length);
   }
