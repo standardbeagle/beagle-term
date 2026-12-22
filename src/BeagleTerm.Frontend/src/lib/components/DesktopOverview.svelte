@@ -31,6 +31,12 @@
   let cardRef: HTMLDivElement;
 
   $effect(() => { cardRef?.focus(); });
+  // The arrow keys may choose a card outside the part of the list on screen: Enter and Delete act on it, so it is shown.
+  $effect(() => {
+    void selectedDesktopIndex;
+    const chosen = selectedProcessIndex >= 0 ? '.card-process.selected' : '.desktop-card.selected';
+    cardRef?.querySelector(chosen)?.scrollIntoView?.({ block: 'nearest' });
+  });
 
   const stateIcons: Record<ProcessState, string> = {
     running: '\u25CF',
@@ -228,7 +234,7 @@
   }
 
   .overview-title {
-    font-size: 16px;
+    font-size: calc(16 * var(--px));
     font-weight: 600;
     color: var(--text-primary);
   }
@@ -238,14 +244,19 @@
     border: 1px solid var(--border-color);
     border-radius: 4px;
     padding: 2px 8px;
-    font-size: 11px;
+    font-size: calc(11 * var(--px));
     color: var(--text-subtle);
     cursor: pointer;
   }
 
   .overview-grid {
     display: grid;
-    grid-template-columns: repeat(auto-fill, minmax(280px, 1fr));
+    grid-template-columns: repeat(auto-fill, minmax(min(280px, 100%), 1fr));
+    /* As high as its card. The cards clip, so an automatic row may shrink to nothing: ten desktops in a half-width
+       window were ten empty bars, with the list still not scrolling. */
+    grid-auto-rows: max-content;
+    min-height: 0;
+    overflow-wrap: anywhere;
     gap: 16px;
     padding: 20px;
     overflow-y: auto;
@@ -276,7 +287,7 @@
 
   .card-header {
     padding: 10px 12px;
-    font-size: 13px;
+    font-size: calc(13 * var(--px));
     font-weight: 600;
     color: var(--text-primary);
     border-bottom: 1px solid var(--border-color);
@@ -292,7 +303,7 @@
     align-items: center;
     gap: 6px;
     padding: 3px 12px;
-    font-size: 12px;
+    font-size: calc(12 * var(--px));
     color: var(--text-muted);
   }
 
@@ -308,7 +319,7 @@
   }
 
   .card-process-state {
-    font-size: 7px;
+    font-size: calc(7 * var(--px));
     width: 10px;
     text-align: center;
   }
@@ -323,14 +334,14 @@
 
   .card-empty {
     padding: 8px 12px;
-    font-size: 12px;
+    font-size: calc(12 * var(--px));
     color: var(--text-subtle);
     font-style: italic;
   }
 
   .card-cwd {
     padding: 6px 12px;
-    font-size: 11px;
+    font-size: calc(11 * var(--px));
     color: var(--text-subtle);
     border-top: 1px solid var(--border-color);
     white-space: nowrap;
@@ -348,19 +359,19 @@
   }
 
   .new-card-content {
-    font-size: 32px;
+    font-size: calc(32 * var(--px));
     color: var(--text-subtle);
   }
 
   .new-card-label {
-    font-size: 13px;
+    font-size: calc(13 * var(--px));
     color: var(--text-subtle);
     margin-top: 4px;
   }
 
   .overview-footer {
     padding: 12px 20px;
-    font-size: 11px;
+    font-size: calc(11 * var(--px));
     color: var(--text-subtle);
     border-top: 1px solid var(--border-color);
     text-align: center;

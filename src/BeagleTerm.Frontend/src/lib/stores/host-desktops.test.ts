@@ -106,6 +106,101 @@ describe('connectedHosts (a host that is down)', () => {
   });
 });
 
+describe('a host that was down when this window asked it (model host-back-is-listed)', () => {
+  const manager = { connectionKind: 'wsl', connectionUri: 'wsl://box', connectionKey: 'box', state: 'connected' };
+  /** Listings answered one by one. */
+  function slow() {
+    const asked: { host: string; answer: (value: object) => void }[] = [];
+    tryRequest.mockImplementation((_t: string, p: { host: string }) => new Promise((resolve) => {
+      asked.push({ host: p.host, answer: (value) => resolve({ ok: true, value }) });
+    }));
+    return asked;
+  }
+
+  it('its late refusal does not put it back on the rail under an address nothing answers to', async () => {
+    // A page that loads while the host is disconnected adopts a manager that reads connected, asks, and hears of the state then.
+    const asked = slow();
+    sessionManagers.set('a', manager);
+    const first = hostDesktopsStore.refreshConnected();
+    hostStates.set('box', { state: 'disconnected' });
+    await hostDesktopsStore.refreshConnected();
+    asked[0].answer({ status: 'unreachable' });
+    await first;
+    expect(hostDesktopsStore.listings).toEqual({});
+    // Its connection is up before any session here is: it was then asked as `box`, which is no address.
+    hostStates.set('box', { state: 'connected' });
+    sessionManagers.clear();
+    expect(hostDesktopsStore.liveHosts()).toEqual([]);
+  });
+
+  it('is asked again when it is back, though the first question is still out, and only that answer counts', async () => {
+    const asked = slow();
+    sessionManagers.set('a', manager);
+    const first = hostDesktopsStore.refreshConnected();
+    hostStates.set('box', { state: 'disconnected' });
+    await hostDesktopsStore.refreshConnected();
+    hostStates.set('box', { state: 'connected' });
+    const second = hostDesktopsStore.refreshConnected();
+    expect(asked.map((a) => a.host)).toEqual(['wsl://box', 'wsl://box']);
+    asked[1].answer({ status: 'ok', desktops: [rec('d1')] });
+    await second;
+    asked[0].answer({ status: 'unreachable' });
+    await first;
+    expect(hostDesktopsStore.listings['box']).toMatchObject({ uri: 'wsl://box', status: 'ok', stale: false });
+    expect(hostDesktopsStore.listings['box'].desktops.map((d) => d.id)).toEqual(['d1']);
+  });
+
+  it('the user\'s own Connect is answered, though the host is down while it runs', async () => {
+    const asked = slow();
+    const connect = hostDesktopsStore.refresh('box', { uri: 'wsl://box', label: 'Box' }, true);
+    hostStates.set('box', { state: 'connecting' });
+    await hostDesktopsStore.refreshConnected();
+    asked[0].answer({ status: 'ok', desktops: [rec('d1')] });
+    await connect;
+    expect(hostDesktopsStore.listings['box']).toMatchObject({ uri: 'wsl://box', label: 'Box', status: 'ok', stale: false });
+  });
+});
+
+describe('a host that goes away again', () => {
+  const manager = { connectionKind: 'wsl', connectionUri: 'wsl://box', connectionKey: 'box', state: 'connected' };
+
+  it.each([false, true])('ends the user\'s own question once that has brought it up (another host changed meanwhile: %s)', async (other) => {
+    const asked: ((value: object) => void)[] = [];
+    tryRequest.mockImplementation(() => new Promise((resolve) => { asked.push((value) => resolve({ ok: true, value })); }));
+    const connect = hostDesktopsStore.refresh('box', { uri: 'wsl://box', label: 'Box' }, true);
+    if (other) await hostDesktopsStore.refreshConnected(); // a host never listed and not up yet leaves the rail
+    sessionManagers.set('a', manager);
+    hostStates.set('box', { state: 'connected' });
+    void hostDesktopsStore.refreshConnected();
+    hostStates.set('box', { state: 'disconnected' });
+    await hostDesktopsStore.refreshConnected();
+    hostStates.set('box', { state: 'connected' });
+    const back = hostDesktopsStore.refreshConnected();
+    expect(asked).toHaveLength(2);
+    asked[1]({ status: 'ok', desktops: [rec('d1')] });
+    await back;
+    asked[0]({ status: 'unreachable' });
+    await connect;
+    expect(hostDesktopsStore.listings['box']).toMatchObject({ status: 'ok', stale: false });
+  });
+
+  it('is not asked again by a reattach that ends after it left', async () => {
+    sessionManagers.set('a', manager);
+    tryRequest.mockResolvedValue({ ok: true, value: { status: 'ok', desktops: [rec('d1', '2026-01-01')] } });
+    await hostDesktopsStore.refreshConnected();
+    let answer!: (v: object) => void;
+    tryRequest.mockImplementation(() => new Promise((resolve) => { answer = resolve; }));
+    const attaching = hostDesktopsStore.attach('box', 'd1');
+    hostStates.set('box', { state: 'disconnected' });
+    await hostDesktopsStore.refreshConnected();
+    tryRequest.mockClear();
+    answer({ ok: false, error: { message: 'gone' } });
+    await attaching;
+    expect(tryRequest).not.toHaveBeenCalled();
+    expect(hostDesktopsStore.listings['box'].stale).toBe(true);
+  });
+});
+
 describe('knownConnections', () => {
   it('names every SSH host by the key it is reported under, with or without a reported state', () => {
     const sm = (key: string, state: string) => ({ connectionKind: 'ssh', connectionUri: `workspace://${key.split(':')[0]}`, connectionKey: key, state });
