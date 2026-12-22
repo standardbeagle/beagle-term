@@ -26,6 +26,8 @@ public static class HostPipeEndpoint
         return path;
     }
 
+    public static void Remove(string endpoint) { }
+
     /// <summary>A short label for logs and lock files: the endpoint's file name without its extension.</summary>
     public static string Label(string endpoint) =>
         Path.IsPathRooted(endpoint) ? Path.GetFileNameWithoutExtension(endpoint) : endpoint;

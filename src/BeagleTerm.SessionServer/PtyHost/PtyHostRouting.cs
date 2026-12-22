@@ -22,6 +22,9 @@ internal static class PtyHostRouting
 
     internal sealed record Options(string PipeName, string SourceDir, string InstallRoot, string? LogPath, string[] ExtraArgs)
     {
+        /// <summary>The plain pipe name the endpoint was made from, where a host of an earlier build listens; null when there is none.</summary>
+        public string? PlainName { get; init; }
+
         // The label, not the endpoint: on Unix the endpoint is a socket path (HostPipeEndpoint).
         public string LockPath => Path.Combine(InstallRoot, HostPipeEndpoint.Label(PipeName) + ".lock");
     }

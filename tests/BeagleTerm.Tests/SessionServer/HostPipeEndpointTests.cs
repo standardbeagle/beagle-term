@@ -75,6 +75,34 @@ public sealed class HostPipeEndpointTests : IDisposable
         Assert.True(File.Exists(name), "the socket is at the rooted path itself");
     }
 
+    /// <summary>
+    /// The lock is what says "a host runs", to this build and to the one before: its name does not follow the socket's,
+    /// which becomes a digest where the runtime directory is long.
+    /// </summary>
+    [Fact]
+    public void ThePtyHostLock_HasTheNameEarlierBuildsGaveIt_EvenWhenTheSocketsNameIsADigest()
+    {
+        var root = Path.Combine(_runtime, "install-root");
+        var options = new PtyHostRouting.Options("/run/user/1000/beagle-term/0123456789abcdef.sock", "src", root, null, []) { PlainName = "bpty-v1-abc" };
+
+        Assert.Equal(Path.Combine(root, "bpty-v1-abc.lock"), options.LockPath);
+    }
+
+    /// <summary>A killed host cannot remove its own socket: whoever ended it does, and never anything that is not a socket path.</summary>
+    [SkippableFact]
+    public void Remove_DeletesAnEndpointsSocket_AndLeavesAPlainNameAlone()
+    {
+        Skip.If(OperatingSystem.IsWindows(), "a Windows pipe name is a kernel name, not a path");
+        var endpoint = HostPipeEndpoint.For("bpsh-v1-killed", _settings);
+        File.WriteAllText(endpoint, "");
+
+        HostPipeEndpoint.Remove("bpsh-v1-killed"); // names no file here
+        Assert.True(File.Exists(endpoint));
+        HostPipeEndpoint.Remove(endpoint);
+        Assert.False(File.Exists(endpoint));
+        HostPipeEndpoint.Remove(endpoint); // gone already: nothing to say
+    }
+
     /// <summary>The PTY host's lock is named after its endpoint's label, inside the install root, whatever the endpoint.</summary>
     [Fact]
     public void ThePtyHostLock_StaysInTheInstallRoot_ForASocketPathEndpoint()
