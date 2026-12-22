@@ -274,7 +274,9 @@ over the host's cores, the largest any of its machines reported); `trend {verdic
 runsPerDayBefore/Recent, cpuHoursPerDayBefore/Recent, waitP90Before/Recent}` — the later half of the
 complete days against the earlier: `more-efficient` (more work at the same or lower p90 wait, or the
 same work at a clearly lower one), `less-efficient`, `mixed`, `steady`, or `not-enough-data`; and
-`collection [{machine, collectedAt, attemptedAt, error, counted}]`, when each machine was last read.
+`collection [{machine, collectedAt, attemptedAt, error, counted, behind}]`, when each machine of the inventory was last
+read; `behind` when that was over 30 minutes ago or never, so its latest work may be missing. Both views name those
+machines above the figures.
 `bctl fleet stats [--days N] [--json]`, the `fleet_stats` MCP tool and the Fleet panel's
 Efficiency section (`fleet:stats`) render it.
 

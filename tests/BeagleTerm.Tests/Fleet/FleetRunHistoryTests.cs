@@ -564,6 +564,19 @@ public sealed class FleetRunCollectorTests : IDisposable
         Assert.Equal("tman answered something that is not a run listing", Assert.Single(c.Collection()).Error);
     }
 
+    [Fact]
+    public async Task AMachineThatStoppedAnswering_OrNeverDid_IsSaidToBeBehind()
+    {
+        var time = new FakeTimeProvider(FleetRunHistoryTests.T0);
+        using var c = new FleetRunCollector(null, time) { Expected = () => ["buildhost4", "buildhost3"] };
+        Answers(c, new TmanResult(0, FleetRunHistoryTests.Listing(), "", false, false));
+        await c.CollectAsync("buildhost3", "buildhost3", new Transport("buildhost3"), 32, CancellationToken.None);
+        Assert.Equal([("buildhost3", null), ("buildhost4", (bool?)true)], c.Collection().Select(x => (x.Machine, x.Behind)));
+        time.Advance(FleetRunCollector.BehindAfter + TimeSpan.FromSeconds(1));   // no poll of it answered, so nothing was read, and no read failed
+        var late = c.Collection()[0];
+        Assert.Equal((true, (string?)null), (late.Behind, late.Error));
+    }
+
     /// <summary>A stream that gives a few bytes at a time, so a run, a name and a character each fall across two reads.</summary>
     private sealed class Dribble(byte[] bytes, int step) : MemoryStream(bytes)
     {
