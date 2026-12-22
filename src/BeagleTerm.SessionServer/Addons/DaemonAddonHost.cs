@@ -42,8 +42,24 @@ internal sealed class DaemonAddonHost(
             .SelectMany(p => processes.TagsOf(p.Id).Where(ProcessRpcHandler.IsAddonTag).Select(t => (p.Id, t)))
             .ToList();
 
+    /// <summary>
+    /// The PATH an add-on's command is looked for on. On Windows a process keeps the one it was started with, so the user's and
+    /// the machine's are read as they are now too: a program installed since is found by "Check again", not after a restart.
+    /// </summary>
+    private static string? SearchPath()
+    {
+        var own = Environment.GetEnvironmentVariable("PATH");
+        if (!OperatingSystem.IsWindows()) return own;
+        try
+        {
+            return string.Join(';', own, Environment.GetEnvironmentVariable("PATH", EnvironmentVariableTarget.User),
+                Environment.GetEnvironmentVariable("PATH", EnvironmentVariableTarget.Machine));
+        }
+        catch (Exception ex) when (ex is System.Security.SecurityException or IOException or UnauthorizedAccessException) { return own; }
+    }
+
     public string? Resolve(string command) =>
-        AddonRules.Resolve(command, Environment.GetEnvironmentVariable("PATH"), File.Exists, OperatingSystem.IsWindows(), Home,
+        AddonRules.Resolve(command, SearchPath(), File.Exists, OperatingSystem.IsWindows(), Home,
             Environment.GetEnvironmentVariable("PATHEXT"));
 
     public async Task<string> SpawnAsync(string name, string program, string[] args, string tag, AddonBooking? booking,
