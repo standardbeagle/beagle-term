@@ -909,6 +909,9 @@ func renderStatsDays(w io.Writer, title string, h fleetRunHostStats) {
 	if len(h.Total.InfraCauses) > 0 {
 		fmt.Fprintf(w, "  fleet faults by cause: %s\n", statsKinds(h.Total.InfraCauses))
 	}
+	if h.Total.Unknown > 0 {
+		fmt.Fprintf(w, "  %d runs ended without an exit status anybody saw: neither passed nor failed\n", h.Total.Unknown)
+	}
 	if h.Total.UnmeasuredRuns > 0 {
 		fmt.Fprintf(w, "  %s of the booked hours are %d runs whose CPU tman cannot see (Windows jobs booked from WSL): not in BK/CPU or UTIL\n",
 			trimFloat(h.Total.UnmeasuredCoreHours), h.Total.UnmeasuredRuns)
