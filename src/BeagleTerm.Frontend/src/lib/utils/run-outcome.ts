@@ -93,3 +93,14 @@ export function causeWords(o: RunOutcome | undefined | null): string | null {
   if (sig) return `signal ${sig[1]}`;
   return c.replace(/-/g, ' ');
 }
+
+/**
+ * How an ended terminal says so in a list. Only the machinery's own fault is a failure; a program that ran and exited
+ * non-zero says its verdict plainly ("tests failed", "exit 2"). A negative code is one nobody knows.
+ */
+export function exitWords(exitCode: number | null | undefined, o?: RunOutcome | null): string {
+  if (outcomeAlerts(o)) return typeof exitCode === 'number' ? `failed · exit ${exitCode}` : `failed · ${causeWords(o) ?? 'unknown'}`;
+  if (exitCode === 0) return 'done';
+  if (typeof exitCode !== 'number' || exitCode < 0) return 'ended';
+  return o?.outcome === 'failed-verdict' ? causeWords(o) ?? `exit ${exitCode}` : `exit ${exitCode}`;
+}
