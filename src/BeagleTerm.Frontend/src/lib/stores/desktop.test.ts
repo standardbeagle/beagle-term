@@ -1426,6 +1426,20 @@ describe('a browser, viewer or agent folded into a pane as a tab', () => {
     expect(desktopStore.desktops.find((d) => d.id === other)!.processes.map((p) => p.id)).toContain(panel);
   });
 
+  it('two windows that peel the same panel make one tile: its id is the panel\'s, not the window\'s', async () => {
+    const { desktopId, host } = await setup();
+    const peelIt = () => desktopStore.addPanelProcess(desktopId, { key: 'widget:w', name: 'Usage', host }, { beside: host })!;
+    const first = peelIt();
+    // The second window has not heard of the first's tile when it makes its own.
+    desktopStore.removeProcess(desktopId, first);
+    const second = peelIt();
+    expect(second).toBe(first);
+    desktopStore.remote.addPanel(desktopId, { id: first, name: 'Usage', command: 'widget:w', sessionKey: host });
+    const tiles = desktopStore.desktops.flatMap((d) => d.processes).filter((p) => p.type === 'panel');
+    expect(tiles).toHaveLength(1);
+    expect(desktopStore.addPanelProcess(desktopId, { key: 'widget:other', name: 'Other', host }, { beside: host })).not.toBe(first);
+  });
+
   it('refuses what cannot be a tab: a terminal, itself, a page into another page', async () => {
     const { peel, desktopId, host, page } = await setup();
     expect(peel.foldRefusal(desktopId, host, page)).not.toBeNull();
