@@ -272,11 +272,15 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: dotnet-test-build
-          path: |
-            test-build.tgz
-            test-list.txt
+          path: test-build.tgz
           compression-level: 0
           retention-days: 7     # "Re-run failed jobs" needs it, and does not build again
+          overwrite: true
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dotnet-test-list
+          path: test-list.txt
+          retention-days: 7
           overwrite: true
 
   test-shard:
@@ -371,7 +375,7 @@ jobs:
           sparse-checkout: scripts/ci
       - uses: actions/download-artifact@v4
         with:
-          name: dotnet-test-build
+          name: dotnet-test-list
           path: build
       - uses: actions/download-artifact@v4
         with:
