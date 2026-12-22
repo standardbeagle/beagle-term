@@ -220,6 +220,8 @@ export interface InboxProjectNotice {
   /** Where the poster's demand files it (`postSection`); null: not in the Inbox (ambient). Absent: from kind. */
   section?: 'needs' | 'review' | null;
   title: string;
+  /** How bad its poster says it is; an `error` is drawn as a failure, never with the done tick. */
+  severity?: 'info' | 'warning' | 'error';
   /** Who posted it: the terminal's name, else the agent's. */
   from: string | null;
   since: number;
@@ -565,8 +567,8 @@ export function buildInbox(src: InboxSources): InboxLists {
       item: { kind: 'project-notice', key, noticeId: n.id, windowKey: n.windowKey, action: section === 'needs' },
       section,
       title: n.title,
-      orb: section === 'needs' ? 'needs' : 'done',
-      phrases: [section === 'needs' ? 'needs you' : n.kind === 'answer' ? 'answer' : 'update', ...(n.from ? [n.from] : [])],
+      orb: section === 'needs' ? 'needs' : n.severity === 'error' ? 'fail' : 'done',
+      phrases: [section === 'needs' ? 'needs you' : n.severity === 'error' ? 'failed' : n.kind === 'answer' ? 'answer' : 'update', ...(n.from ? [n.from] : [])],
       where: [n.projectName],
       since: n.since,
       act: open,
