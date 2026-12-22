@@ -74,6 +74,21 @@ BEAGLE_ACP_COMMAND="node tests/BeagleTerm.Tests/Fixtures/mock-acp.js" dotnet run
 （`scripts/start-backend.ps1`；CI 自啟之後端由 `playwright.config.ts` 設之）。
 `acp-builtin-agents.spec.ts` 依其有無明跳。勿置此目錄於用者之 PATH。
 
+### 真代理之禁（AgentStandIns）
+
+試不啟真代理。真者以機主之名登入：耗其額、改其設、代其答問。昔一 spec 列 `agy` 於 backlog，三者皆犯。
+蓋伺取登入殼之 PATH，真者反居替身之前。故律依檔所在，不依 PATH 之序。
+
+- 所禁之名：`claude`、`agy`、`codex`、`codex-acp`、`opencode`、`copilot`、`gemini`。
+- 唯此諸目錄之檔可用其名：`fixtures/agent-shims/`，及 spec 自書假者之暫目錄（`e2eTmpdir()`）。餘者伺不見、不啟。
+- 拒則書於 `.agent-refusals/<instance>.log`。`fixtures/agent-refusals-reporter.ts` 讀之，令其試敗並言其故。
+- 殼中手打裸名者，遇 `fixtures/agent-guard/` 之樁而止。
+- 新增之代理：先置替身於 `agent-shims/`。並增其名於 `AgentStandIns.Guarded` 與 `agent-guard/`。
+- **欲試真者，必指其名**：`BEAGLE_E2E_REAL_AGENTS=opencode tman e2e1 tests/acp-agents.spec.ts`。後端須以同變數而啟。
+- 有意試其拒者：先 `test.info().annotations.push({ type: EXPECTED_REFUSAL, description: '<名>' })`。
+- 未及者：殼中手打絕對路徑；經 `npx`／`node …/cli.js` 而啟者；WSL／SSH 之伺。WSL 之 spec 唯於專用 distro（內為替身）或指名乃行。
+- 默實例恆不受此律。
+
 Copilot SDK（`/pilot`）已刪。無其仿。
 
 ## 治具之命：一跑一屬，跑終即除

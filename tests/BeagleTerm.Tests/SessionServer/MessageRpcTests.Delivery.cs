@@ -210,6 +210,83 @@ public partial class MessageRpcTests
 
     // ---- who may call -------------------------------------------------------------------------
 
+    /// <summary>The mate ends, and an act after that looks who is gone (here nothing says so by itself).</summary>
+    private static async Task EndMateAsync(Host host)
+    {
+        host.Rig.MatePty.Kill();
+        await Eventually(() => host.Rig.Handler.Resolve("p-mate") is null, "the mate ended");
+        await CallAsync(host.Rig, "msg.directory", new { });
+    }
+
+    /// <summary>The far mate ends with one message of the near lead's unread, while the near host is away.</summary>
+    private static async Task<string> EndsUnreadAsync(Host near, Host far, DeliveryCourier courier, Link a)
+    {
+        await Eventually(() => near.Store.Find("buildhost3", new HashSet<string> { far.Id }).Count == 1 && far.Store.PeerOf(near.Id) is not null, "the hosts are known");
+        var id = IdOf(await SendFarAsync(near, "run the tests"));
+        await Eventually(() => far.Rig.Handler.Mailboxes.Count(far.Rig.MatePane) == 1, "the message is there");
+        Part(courier, null, a);
+        await EndMateAsync(far);
+        await Eventually(() => far.Store.Pending(near.Id).Items.Count == 1, "the note waits");
+        return id;
+    }
+
+    /// <summary>
+    /// The recipient ends without reading: the sender on another host is told once its host is back, and once, although the
+    /// recipient's daemon started again in between and has the message to tell of anew.
+    /// </summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ATerminalThatEndsWithUnreadMail_ItsSenderOnAnotherHostIsTold_Once_WhenThatHostIsBack(bool startsAgain)
+    {
+        using Host near = new(), far = new();
+        await using var courier = new DeliveryCourier(WindowDeclaration.Local, Near);
+        var (a, b) = (Join(courier, null, new Link(near)), Join(courier, Far, new Link(far)));
+        var id = await EndsUnreadAsync(near, far, courier, a);
+        Assert.Empty(await LeadReadsAsync(near));
+
+        if (startsAgain)
+        {
+            Part(courier, Far, b);
+            far.Restart(); // over its files, with the terminal: the message is that one's again, and unread again when it ends
+            await CallAsync(far.Rig, "msg.directory", new { });
+            await Eventually(() => far.Rig.Handler.Mailboxes.Count(far.Rig.MatePane) == 1, "the message was kept");
+            await EndMateAsync(far);
+            await far.Rig.Handler.SweepNeverTakenOverAsync();
+            Join(courier, Far, new Link(far));
+        }
+        Join(courier, null, new Link(near));
+        await Eventually(() => near.Rig.Handler.Mailboxes.Count(near.Rig.LeadPane) == 1, "the sender is told");
+        await Eventually(() => far.Rig.Handler.Mailboxes.HeldCount == 0 && far.Store.Pending(near.Id).Items.Count == 0, "nothing is left to tell");
+        await far.Rig.Handler.SweepNeverTakenOverAsync();
+        Assert.Contains($"{id}: your message to p-mate was not read: that terminal ended", Assert.Single(await LeadReadsAsync(near)));
+        Assert.Empty(far.Store.Pending(near.Id).Items);
+    }
+
+    /// <summary>A sender whose mailbox is full refuses the note for good: it is told by another, once there is room.</summary>
+    [Fact]
+    public async Task ASenderOnAnotherHostWithNoRoom_IsToldOnceItHas()
+    {
+        using Host near = new(), far = new();
+        await using var courier = new DeliveryCourier(WindowDeclaration.Local, Near);
+        var (a, _) = (Join(courier, null, new Link(near)), Join(courier, Far, new Link(far)));
+        var id = await EndsUnreadAsync(near, far, courier, a);
+        for (var i = 0; i < ProcessMailboxes.MaxMessagesPerMailbox; i++)
+            Result(await CallAsync(near.Rig, "msg.send", new { from = near.Rig.MatePane, to = near.Rig.LeadPane, text = "x" }));
+
+        Join(courier, null, new Link(near));
+        await Eventually(() => far.Store.Pending(near.Id).Items.Count == 0, "the note is refused");
+        Assert.Equal(1, far.Rig.Handler.Mailboxes.HeldCount); // so the message is kept
+        near.Rig.Handler.Mailboxes.Ack(near.Rig.LeadPane, null);
+        await far.Rig.Handler.SweepNeverTakenOverAsync();
+        Assert.Empty(far.Store.Pending(near.Id).Items); // not at every sweep
+        far.Time.Advance(TimeSpan.FromHours(2));
+        await far.Rig.Handler.SweepNeverTakenOverAsync();
+        await Eventually(() => near.Rig.Handler.Mailboxes.Count(near.Rig.LeadPane) == 1, "the sender is told");
+        Assert.Contains($"{id}: your message to p-mate was not read", Assert.Single(await LeadReadsAsync(near)));
+        await Eventually(() => far.Rig.Handler.Mailboxes.HeldCount == 0, "the message is gone");
+    }
+
     /// <summary>A program in a terminal says it is the window: refused on every call, and nothing it posts arrives.</summary>
     [Theory]
     [InlineData("delivery.courier")]

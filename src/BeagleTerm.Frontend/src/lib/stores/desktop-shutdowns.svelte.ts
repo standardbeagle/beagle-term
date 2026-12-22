@@ -9,14 +9,45 @@ import { connectionStore } from './connection.svelte';
 import { notificationStore } from './notifications.svelte';
 import { hostDesktopsStore } from './host-desktops.svelte';
 import { onDesktopEdit } from './desktop-edits';
+import { getOverlayManager } from './overlay-manager.svelte';
+import { AGENT_CHAT_KINDS } from './desktop-overlay.svelte';
+import { processActivity } from './process-activity.svelte';
+import { activityClock } from './activity-clock.svelte';
+import { processTitle } from './process-title';
 import { hostLabelOf } from '$lib/utils/host-name';
+import { namedWithAgent } from '$lib/utils/tile-title';
+import { whyText } from '$lib/utils/activity-why';
 import {
   clearOutDesktops, confirmShutdownDesktop,
-  type ShutdownActs, type ShutdownPhase, type ShutdownPreview, type ShutdownQuestion, type ShutdownTarget
+  type ShutdownActs, type ShutdownPhase, type ShutdownPreview, type ShutdownQuestion, type ShutdownTarget, type WorkRecord
 } from '$lib/utils/desktop-shutdown';
 
 /** Failures that say nothing about whether the host can be reached: trying is the way to find out. */
 const NOT_ABOUT_REACH = new Set<string>(['AuthFailed', 'Cancelled', 'DetachedByUser']);
+
+/**
+ * A record by name, and what it is doing in the daemon's words. A tile's record carries the desktop process's id, an
+ * inline terminal's the daemon's own; a chat's, its session.
+ */
+function describeWork({ id, kind }: WorkRecord): { name: string; detail: string } | null {
+  const processes = desktopStore.desktops.flatMap((d) => d.processes);
+  if (kind === 'chat') {
+    for (const overlay of getOverlayManager().overlayStates.values()) {
+      const slot = AGENT_CHAT_KINDS.map((k) => overlay.findChat(k, id)).find((s) => !!s);
+      const chat = slot?.processId ? processes.find((p) => p.id === slot.processId) : undefined;
+      if (chat) return { name: processTitle(chat), detail: '' };
+    }
+  }
+  const tile = processes.find((p) => p.id === id);
+  const daemonId = tile?.daemonProcessId ?? id;
+  const activity = processActivity.get(daemonId);
+  const named = processActivity.nameOf(daemonId);
+  if (!named && !tile) return null;
+  return {
+    name: named ? namedWithAgent(activity?.agent, named) : processTitle(tile!),
+    detail: activity?.why ? whyText(activity.why, activityClock.now) : ''
+  };
+}
 
 function createDesktopShutdowns() {
   let phases = $state.raw<Record<string, ShutdownPhase>>({});
@@ -56,6 +87,7 @@ function createDesktopShutdowns() {
         || (state?.state === 'failed' && !NOT_ABOUT_REACH.has(state.failureReason ?? ''));
     },
     hostLabel: (h) => hostLabelOf(h.key, h.label),
+    describe: describeWork,
     report(target, phase) {
       // A desktop with a row says why it was kept there; an open tab has none.
       const toast = phase?.phase === 'kept' && isOpenTab(target.id);

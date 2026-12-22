@@ -524,6 +524,7 @@ public class ClientDispatchSchedulerTests
             Assert.Equal(smExec, DispatchOrdering.KeyFor(Request("ps.getCompletions", """{"sessionId":"m1"}"""), true, IndexKeyOf));
             Assert.Equal(smExec, DispatchOrdering.KeyFor(Request("sm.getCompletions", """{"sessionManagerId":"m1"}"""), true, IndexKeyOf));
             Assert.Equal(smExec, DispatchOrdering.KeyFor(Request("sm.jobs.list", """{"sessionManagerId":"m1"}"""), true, IndexKeyOf));
+            Assert.Equal(smExec, DispatchOrdering.KeyFor(Request("sm.jobs.seen", """{"sessionManagerId":"m1"}"""), true, IndexKeyOf));
         }
         // The unnamed default session is one stream across both families as well.
         Assert.Equal(DispatchOrdering.KeyFor(Request("sm.exec", "{}"), true),

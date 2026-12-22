@@ -89,7 +89,7 @@ public sealed class ProjectConfigParserTests
         var e = Assert.Single(p.Errors);
         Assert.Equal(("kw.kdl", 3), (e.File, e.Line));
         Assert.Contains("unknown section \"recogniser\"", e.Message);
-        Assert.Contains("recognizer, panel, notify", e.Message);
+        Assert.Contains("recognizer, dock, panel, notify", e.Message);
         Assert.StartsWith("kw.kdl:3: ", e.ToString());
     }
 

@@ -297,4 +297,43 @@ public class LeftoverRulesTests
         Assert.False(env.ContainsKey("BEAGLE_PROCESS_TOKEN"));
         Assert.False(env.ContainsKey("PATH"));
     }
+
+    [Theory]
+    [InlineData("A=1\0CLAUDE_PID=5=6\0CLAUDE_PID=7", "7")]          // the last one counts, and one with no NUL after it
+    [InlineData("CLAUDE_PID\0XCLAUDE_PID=1\0CLAUDE_PIDX=2\0=3\0\0", null)]
+    [InlineData("CLAUDE_PID=\0", "")]
+    [InlineData("", null)]
+    public void ParseEnv_TakesWholeKeysOnly(string block, string? value) =>
+        Assert.Equal(value, LinuxLeftoverHost.ParseEnv(System.Text.Encoding.UTF8.GetBytes(block), LeftoverRules.Keys).GetValueOrDefault("CLAUDE_PID"));
+
+    [Theory]
+    [InlineData(100, true)]
+    [InlineData(16 * 1024, true)]       // the marker is past the first buffer
+    [InlineData(200 * 1024, true)]
+    [InlineData(256 * 1024, false)]     // past what is read at all
+    public void ReadEnv_ReadsAnEnvironmentOfAnySizeUpToItsLimit(int before, bool found)
+    {
+        var path = Path.GetTempFileName();
+        try
+        {
+            File.WriteAllText(path, "PAD=" + new string('x', before) + "\0CLAUDE_PID=50\0");
+            Assert.Equal(found ? "50" : null, LinuxLeftoverHost.ReadEnv(path, LeftoverRules.Keys).GetValueOrDefault("CLAUDE_PID"));
+        }
+        finally { File.Delete(path); }
+    }
+
+    [Fact]
+    public void ReadEnv_MakesNoLargeArrayPerProcess()
+    {
+        var path = Path.GetTempFileName();
+        try
+        {
+            File.WriteAllText(path, "PATH=/bin\0CLAUDE_PID=50\0");
+            LinuxLeftoverHost.ReadEnv(path, LeftoverRules.Keys);
+            var before = GC.GetAllocatedBytesForCurrentThread();
+            for (var i = 0; i < 50; i++) LinuxLeftoverHost.ReadEnv(path, LeftoverRules.Keys);
+            Assert.InRange(GC.GetAllocatedBytesForCurrentThread() - before, 0, 50 * 8 * 1024);
+        }
+        finally { File.Delete(path); }
+    }
 }
