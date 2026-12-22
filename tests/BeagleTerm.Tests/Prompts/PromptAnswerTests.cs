@@ -225,6 +225,32 @@ public sealed class PromptAnswerTests : IDisposable
         Assert.NotNull(await AskAsync());
     }
 
+    /// <summary>
+    /// The program took its answer late and went on working, and no window looked meanwhile. The activity tick saw the question
+    /// leave, so the same question asked again is a new one and can be answered.
+    /// </summary>
+    [Fact]
+    public async Task TheSameQuestionAskedAgain_IsOffered_ThoughNoWindowSawTheFirstLeave()
+    {
+        using var publisher = new ActivityPublisher(_processes, TimeSpan.FromHours(1));
+        _program.StaysUp = true;
+        var first = await AskAsync();
+        await SendAsync(new { processId = _term.Id, promptId = first.Id, choice = 0, label = "Yes" });
+        publisher.Poll(DateTime.UtcNow);
+        Assert.Null(Shown());
+
+        _program.StaysUp = false;
+        _program.Rest();
+        await UntilAsync(() => _term.WatchFrame(styles: false) is { } f && PromptReader.Read("claude", f.Frame) is null);
+        publisher.Poll(DateTime.UtcNow);
+        Assert.Null(_term.AnsweredPrompt?.Fingerprint);
+
+        var again = await AskAsync();
+        Assert.NotEqual(first.Id, again.Id);
+        Assert.Null(await PressAsync(again, "No"));
+        Assert.Equal([("make release", "Yes"), ("make release", "No")], _program.Heard);
+    }
+
     /// <summary>The program: it draws its menu, and hears keys.</summary>
     private sealed class Program : IPtyConnection
     {

@@ -55,8 +55,21 @@ internal sealed partial class ProcessRpcHandler
     }
 
     /// <summary>The question a waiting terminal asks, when it can be answered from a button; null otherwise.</summary>
-    internal PromptView? PromptOf(ManagedProcess process, ActivityClassifier.Verdict? verdict) =>
-        verdict?.State == ActivityClassifier.NeedsInput && LookAtPrompt(process) is { } seen ? ViewOf(seen) : null;
+    internal PromptView? PromptOf(ManagedProcess process, ActivityClassifier.Verdict? verdict)
+    {
+        ObserveAnsweredPrompt(process);
+        return verdict?.State == ActivityClassifier.NeedsInput && LookAtPrompt(process) is { } seen ? ViewOf(seen) : null;
+    }
+
+    /// <summary>
+    /// Forgets an answered question once it has left the screen, whatever state the terminal is in: a program that goes on
+    /// working has left it too, and the same question asked again later is a new one. The activity tick calls it, so it does
+    /// not depend on a window looking. Costs nothing while no answered question stands.
+    /// </summary>
+    internal static void ObserveAnsweredPrompt(ManagedProcess process)
+    {
+        if (process.AnsweredPrompt?.Fingerprint is not null) LookAtPrompt(process);
+    }
 
     /// <param name="Users">How often the user had typed when it was read.</param>
     /// <param name="Others">How often anything else had.</param>
@@ -224,7 +237,7 @@ internal sealed partial class ProcessRpcHandler
         var deadline = ActivityClock.GetUtcNow() + PromptLeaveBudget;
         while (true)
         {
-            LookAtPrompt(process); // clears the record when it has left
+            ObserveAnsweredPrompt(process);
             if (process.AnsweredPrompt?.Fingerprint is null) return true;
             if (ActivityClock.GetUtcNow() >= deadline) return false;
             await Task.Delay(PromptPoll, ActivityClock, ct);
