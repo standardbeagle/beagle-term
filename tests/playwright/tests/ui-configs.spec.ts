@@ -29,13 +29,13 @@ import { auditUi, type UiFault } from '../fixtures/ui-audit';
 const OUT = process.env.BEAGLE_E2E_UI_SWEEP_OUT;
 const cliDir = resolve(__dirname, '../../../tools/bctl');
 
-/** Faults someone else is fixing or that are accepted, as `rule what` (a RegExp over that text), with why. */
+/** Faults someone else is fixing or that are accepted, as `rule what | detail` (a RegExp over that text), with why. */
 const KNOWN: readonly [RegExp, string][] = [
   [/^contrast (.*inbox-card-context|span\[title="[^"]+ · )/, "an Inbox card's context line, drawn at 85 % opacity: several open changes are in InboxLens.svelte"],
   [/^contrast .*\.needs\.sg$/, "the needs-you mark on a light Inbox card, 4.45:1: with the line above"],
   [/^contrast \.go-btn$/, "the shut-down dialog's red button, 4.1:1"],
   [/^contrast \.md > p$/, "a question's text on its card, 3.8:1"],
-  [/^covered .*textarea\.input$/, "the hint for leaving a terminal lies over the entry in a narrow window"],
+  [/^covered .*textarea\.input \| .*under focus-hint\b/, "the hint for leaving a terminal lies over the entry in a narrow window"],
   [/^small-target button(\[(pane|console|questions|dock|execution|filetree|focus|build|status)-[\w-]+\]|\.close-btn)$|^small-target (ports-panel > button\.x|dock-card > button\.dock-restore)$/, 'controls under 24 px on a tablet: they need one rule for touch, not one fix each'],
   [/^unreachable file-listing > button\.fl-sort$/, "the listing's Size and Modified heads, beside the work with the rail folded"],
   [/^unreachable button\.action-btn$/, 'Import SSH at 20 px text'],
@@ -232,7 +232,7 @@ async function look(page: Page, config: string, screen: string, touch: boolean, 
   }
 }
 
-const known = (f: Found) => KNOWN.some(([re]) => re.test(`${f.rule} ${f.what}`));
+const known = (f: Found) => KNOWN.some(([re]) => re.test(`${f.rule} ${f.what}`) || re.test(`${f.rule} ${f.what} | ${f.detail}`));
 
 function settle(name: string, found: Found[], notes: string[]): void {
   const lines = [...new Set(found.filter((f) => !known(f)).map((f) => `${f.rule} | ${f.screen} | ${f.config} | ${f.what} | ${f.detail}`))].sort();
