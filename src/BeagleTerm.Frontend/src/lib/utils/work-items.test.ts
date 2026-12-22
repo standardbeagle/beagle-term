@@ -80,7 +80,7 @@ it('puts a failed run first, then what needs the user, then the oldest', () => {
     item({ id: 'new', startedAt: 9 }), item({ id: 'old', startedAt: 1 }), item({ id: 'asks', startedAt: 8, needsUser: true }),
     item({ id: 'failed', startedAt: 7, failed: true })
   ]).map((i) => i.id);
-  expect(ids).toEqual(['failed', 'asks', 'old', 'new']);
+  expect(ids).toEqual(['asks', 'failed', 'old', 'new']);
 });
 
 describe('the end of an output', () => {

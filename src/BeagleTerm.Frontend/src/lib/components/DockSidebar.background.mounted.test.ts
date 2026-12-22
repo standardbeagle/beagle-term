@@ -31,8 +31,9 @@ vi.mock('$lib/stores/rpc', async (importOriginal) => ({
   tryRequest: () => new Promise(() => {})
 }));
 vi.mock('$lib/stores/overlay-manager.svelte', () => ({ getOverlayManager: () => undefined }));
+const activity = vi.hoisted(() => ({ of: new Map<string, unknown>() }));
 vi.mock('$lib/stores/process-activity.svelte', () => ({
-  processActivity: { get: () => undefined, notification: () => undefined, nameOf: () => undefined, placeOf: () => undefined, statusCell: () => undefined }
+  processActivity: { get: (id: string) => activity.of.get(id), notification: () => undefined, nameOf: () => undefined, placeOf: () => undefined, statusCell: () => undefined }
 }));
 vi.mock('$lib/stores/process-preview.svelte', () => ({
   processPreview: { get: () => undefined, watch: () => () => {} }
@@ -94,6 +95,7 @@ beforeEach(() => {
   dockWork.reset();
   backgroundCommands.reset();
   bus.handlers.clear();
+  activity.of.clear();
   dockStore.dock('d1', 'a');
 });
 
@@ -105,10 +107,10 @@ afterEach(() => {
   dockStore.cleanup();
 });
 
-function render() {
+function render(shown: Desktop = desktop) {
   host = document.createElement('div');
   document.body.appendChild(host);
-  mounted = mount(DockSidebar, { target: host, props: { desktop, onForeground: () => {}, onLeave: () => {} } });
+  mounted = mount(DockSidebar, { target: host, props: { desktop: shown, onForeground: () => {}, onLeave: () => {} } });
   flushSync();
 }
 
@@ -161,6 +163,18 @@ describe('DockSidebar — background work among the docked terminals', () => {
     emit('background:completed', { processId: 'bg2', exitCode: 1, cancelled: false });
     await settle();
     expect(items().map((e) => [e.dataset.processId, e.dataset.state])).toEqual([['command:bg2', 'failed'], ['command:bg1', 'running']]);
+  });
+
+  it('an agent that needs the user is first, the failed run right after it, then the rest', async () => {
+    activity.of.set('dp-asks', { state: 'needs-input', agent: 'claude' });
+    dockStore.dock('d1', 'asks');
+    render({ ...desktop, processes: [...desktop.processes, { ...desktop.processes[0], id: 'asks', daemonProcessId: 'dp-asks' }] });
+    await work(running('bg1'), running('bg2'));
+    await pass(WORK_SETTLE_MS);
+    emit('background:completed', { processId: 'bg2', exitCode: 1, cancelled: false });
+    await settle();
+    const cards = () => [...host!.querySelectorAll<HTMLElement>('.dock-card')].map((e) => e.dataset.processId);
+    expect(cards()).toEqual(['asks', 'command:bg2', 'a', 'command:bg1']);
   });
 
   it('pressing one opens its output beside the dock, and one press on the X closes it', async () => {

@@ -190,4 +190,35 @@ describe('SortableList: dragging out, and marking a drop place', () => {
     await tick();
     expect(itemEl('c').classList).toContain('insert-after');
   });
+
+  describe('a fixed row', () => {
+    const fixed = createRawSnippet(() => ({ render: () => '<b class="fixed">fixed</b>' }));
+    const drawn = () => [...host!.querySelectorAll('.row, .fixed')].map((e) => e.textContent);
+
+    it('stands before the item it is told to, in the document too, and is no item', async () => {
+      const onReorder = render(rows, vi.fn(), { fixed, fixedAt: 1 });
+      await tick();
+      expect(drawn()).toEqual(['A', 'fixed', 'B', 'C']);
+      expect(host!.querySelectorAll('.sortable-item')).toHaveLength(3);
+      expect(host!.querySelectorAll('[data-testid="sortable-handle"]')).toHaveLength(3);
+      // The items around it move past it as if it were not there.
+      itemEl('b').querySelector('button')!.dispatchEvent(alt('ArrowUp'));
+      expect(onReorder).toHaveBeenLastCalledWith(['b', 'a', 'c']);
+      host!.querySelector('.fixed')!.dispatchEvent(alt('ArrowDown'));
+      expect(onReorder).toHaveBeenCalledTimes(1);
+    });
+
+    it('is drawn in an empty list, last when there are fewer items than its place, and leaves the drop mark on its item', async () => {
+      render([], vi.fn(), { fixed, fixedAt: 0 });
+      await tick();
+      expect(drawn()).toEqual(['fixed']);
+      unmount(mounted!);
+      host!.remove();
+      render(rows, vi.fn(), { fixed, fixedAt: 9, insertAt: 1 });
+      await tick();
+      expect(drawn()).toEqual(['A', 'B', 'C', 'fixed']);
+      expect(itemEl('b').classList).toContain('insert-before');
+      expect(host!.querySelectorAll('.insert-before, .insert-after')).toHaveLength(1);
+    });
+  });
 });

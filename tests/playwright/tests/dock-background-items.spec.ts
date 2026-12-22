@@ -70,12 +70,15 @@ for (const colorScheme of ['dark', 'light'] as const) {
     await close();
   });
 
-  test(`a test run that failed, ${colorScheme}: first, in words, not red`, async ({ browser, baseURL }) => {
+  test(`a test run that failed, ${colorScheme}: right after who needs you, in words, not red`, async ({ browser, baseURL }) => {
     mkdirSync(SHOTS, { recursive: true });
     const { page, close } = await open(browser, baseURL, { colorScheme, testRun: 'failed' });
     await expect(workItems(page).first()).toHaveAttribute('data-process-id', 'command:b-test');
-    // Above the docked terminals too.
-    await expect(sidebar(page).locator('.dock-card').first()).toHaveAttribute('data-process-id', 'command:b-test');
+    // Its column: the agent that needs the user, then this, then the other terminals.
+    const column = sidebar(page).locator('.dock-column', { has: item(page, 'command:b-test') });
+    const cards = column.locator('.dock-card');
+    await expect(cards.nth(0)).toContainText('needs you', { ignoreCase: true });
+    await expect(cards.nth(1)).toHaveAttribute('data-process-id', 'command:b-test');
     const failed = item(page, 'command:b-test');
     await expect(failed.getByTestId('dock-work-state')).toHaveText('2 failed');
     await expect(failed).not.toHaveClass(/\balarm\b/);
