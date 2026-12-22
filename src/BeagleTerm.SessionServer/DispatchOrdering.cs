@@ -241,6 +241,8 @@ internal static class DispatchOrdering
         Add((r, _) => Scoped("feed", r.GetStringParam("processId")), "process.feed");
         Add(Process,
             "process.transcript", "process.kill", "process.input", "process.resize",
+            // What was typed and never read, asked for after the last key.
+            "process.takeUnread",
             "process.background", "process.foreground", "process.detach", "process.attach",
             "process.resume",
             // A /claude chat's prompt queue (§6.1): its conversation IS the process's stream.

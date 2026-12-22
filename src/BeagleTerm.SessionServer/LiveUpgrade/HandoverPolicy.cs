@@ -113,7 +113,7 @@ internal static class HandoverPolicy
         "health", "auth", "server.shutdown", SessionServer.UpgradeMethod, SessionServer.ClientSupersedeMethod, ServerCapabilities.Method,
         Shutdown.ShutdownRpcHandler.Announce, Shutdown.ShutdownRpcHandler.Cancel, Shutdown.ShutdownRpcHandler.Status, Shutdown.ShutdownRpcHandler.PreviewMethod,
         // Terminals as streams: what is typed, resized or attached acts on the program or on this connection.
-        "process.input", "process.resize", "process.ackOutput", "process.attach", "process.detach", "process.foreground", "process.background",
+        "process.input", "process.takeUnread", "process.resize", "process.ackOutput", "process.attach", "process.detach", "process.foreground", "process.background",
         "process.resume", "process.watch", "process.unwatch", "process.createReadonly", "process.feed", "process.openUrl",
         "session.attach", "session.detach", "session.resize", "session.input",
         // Sessions, conversations and database connections: rebuilt, resumed or ended with this daemon, never handed over.
