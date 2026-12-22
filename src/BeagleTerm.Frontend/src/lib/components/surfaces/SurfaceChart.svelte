@@ -102,7 +102,7 @@
     display: flex;
     flex-wrap: wrap;
     gap: 10px;
-    font-size: 11px;
+    font-size: calc(11 * var(--px));
     color: var(--fg-muted);
   }
   .key {
@@ -124,6 +124,6 @@
   }
   .empty {
     color: var(--fg-muted);
-    font-size: 11px;
+    font-size: calc(11 * var(--px));
   }
 </style>

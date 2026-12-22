@@ -179,7 +179,7 @@
   }
   .body {
     flex: 1; min-height: 0; overflow: auto; outline: none;
-    font-family: var(--font-mono); font-size: 13px; line-height: 1.45;
+    font-family: var(--font-mono); font-size: calc(13 * var(--px)); line-height: 1.45;
     color: var(--fg-primary); background: var(--bg-primary);
   }
   .body:focus-visible { box-shadow: inset 0 0 0 2px color-mix(in srgb, var(--accent) 50%, transparent); }

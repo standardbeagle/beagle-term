@@ -156,7 +156,7 @@
   .th-where { display: inline-flex; flex: 0 1 auto; min-width: 6ch; overflow: hidden; }
   .th-where :global(.place-slot) { flex: 0 1 auto; min-width: 0; justify-content: flex-start; }
   .orb-slot { display: inline-flex; align-items: center; justify-content: center; width: 14px; flex: none; }
-  .glyph { font-size: 12px; color: var(--fg-faint); }
+  .glyph { font-size: calc(12 * var(--px)); color: var(--fg-faint); }
 
   /* The title: one line, 16px tall. The lead (up to the primary piece) holds its room — only when it alone is wider
      than the row does its primary piece truncate, and pieces before a starred primary give way before it. The rest
@@ -165,13 +165,13 @@
   .th-title {
     display: flex;
     align-items: flex-start;
-    height: 18px;
+    height: calc(18 * var(--px));
     min-width: 0;
     flex: 0 1 auto;
     overflow: hidden;
     white-space: nowrap;
-    font-size: 12px;
-    line-height: 18px;
+    font-size: calc(12 * var(--px));
+    line-height: calc(18 * var(--px));
     color: var(--fg-muted);
   }
   .th-lead { display: flex; align-items: flex-start; flex: none; max-width: 100%; min-width: 0; overflow: hidden; }
@@ -181,19 +181,21 @@
     align-items: flex-start;
     flex: 0 1 auto;
     min-width: 0;
-    height: 18px;
+    height: calc(18 * var(--px));
+    /* Over the 18 px a pane's tab gives it (PaneTabs), which its text outgrows with the interface size. */
+    min-height: calc(18 * var(--px));
     overflow: hidden;
   }
   /* A zero-width first item a line tall: the first segment can then wrap off too, instead of being clipped mid-word. */
-  .th-rest::before { content: ''; width: 0; height: 18px; }
-  .seg { display: flex; align-items: center; height: 18px; min-width: 0; white-space: nowrap; }
+  .th-rest::before { content: ''; width: 0; height: calc(18 * var(--px)); }
+  .seg { display: flex; align-items: center; height: calc(18 * var(--px)); min-width: 0; white-space: nowrap; }
   .th-lead .seg { flex: 0 1 auto; overflow: hidden; }
   .th-lead .seg.primary { flex: none; max-width: 100%; }
   .th-rest .seg { flex: none; }
   .piece { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex: 0 1 auto; }
   /* The one strong word on the row: full contrast, a step up in size and weight; everything after it is quieter. */
   .piece.primary {
-    font-size: 13px;
+    font-size: calc(13 * var(--px));
     font-weight: 600;
     color: var(--fg-primary);
   }
@@ -205,18 +207,18 @@
   .piece.place :global(.place-slot) { flex: 0 1 auto; min-width: 0; }
   .piece.place.primary :global(.place-cwd) { color: var(--fg-primary); }
 
-  .state-word { font-size: 11.5px; white-space: nowrap; color: var(--fg-muted); flex: none; }
+  .state-word { font-size: calc(11.5 * var(--px)); white-space: nowrap; color: var(--fg-muted); flex: none; }
   .state-word[data-tone='needs'] { color: var(--state-needs); font-weight: 600; }
   .state-word[data-tone='fail'] { color: var(--state-fail); }
   .state-word[data-tone='off'] { color: var(--state-off); }
 
-  .machine { font-size: 11px; color: var(--fg-muted); white-space: nowrap; flex: none; }
+  .machine { font-size: calc(11 * var(--px)); color: var(--fg-muted); white-space: nowrap; flex: none; }
   .machine.chip {
     color: var(--fg-secondary);
     border: 1px solid var(--border-strong);
     border-radius: 3px;
     padding: 0 4px;
-    line-height: 14px; /* + its border, inside the title's 18px line */
+    line-height: calc(14 * var(--px)); /* + its border, inside the title's 18px line */
   }
 
   .th-controls { display: flex; align-items: center; gap: 4px; flex: none; }

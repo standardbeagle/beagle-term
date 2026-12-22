@@ -729,7 +729,7 @@
     flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: center;
     gap: var(--spacing-sm); padding: var(--spacing-md); font-family: var(--font-mono); color: var(--fg-secondary);
   }
-  .binary-icon { font-size: 48px; color: var(--fg-muted); }
+  .binary-icon { font-size: calc(48 * var(--px)); color: var(--fg-muted); }
   .binary-title { color: var(--fg-primary); font-weight: 500; }
   .binary-facts { display: grid; grid-template-columns: auto 1fr; gap: 2px 12px; margin: 0; font-size: 0.85em; max-width: 100%; }
   .binary-facts dt { color: var(--fg-muted); text-align: right; }
