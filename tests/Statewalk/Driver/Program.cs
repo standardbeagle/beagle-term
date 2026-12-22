@@ -157,7 +157,7 @@ interface IScenarioDriver : IDisposable
 /// </summary>
 sealed class Peer
 {
-    private readonly MemoryStream _sink = new();
+    private readonly ReplySink _sink = new();
     public ServerClient Client { get; }
 
     /// <param name="clients">The daemon's client table to register in, for a handler that looks other clients up
@@ -165,29 +165,56 @@ sealed class Peer
     public Peer(System.Collections.Concurrent.ConcurrentDictionary<string, ServerClient>? clients = null)
     {
         Client = new ServerClient(new StreamReader(Stream.Null),
-            new StreamWriter(new LockedStream(_sink), new UTF8Encoding(false)) { AutoFlush = true });
+            new StreamWriter(_sink, new UTF8Encoding(false)) { AutoFlush = true });
         if (clients is null) return;
         clients[Client.Id] = Client;
         Client.Callers = new CallerDirectory(clients);
     }
 
-    public JsonElement? Reply(int id)
-    {
-        byte[] bytes;
-        lock (_sink) bytes = _sink.ToArray();
-        foreach (var l in Encoding.UTF8.GetString(bytes).Split('\n', StringSplitOptions.RemoveEmptyEntries))
-        {
-            var f = JsonDocument.Parse(l).RootElement;
-            if (f.TryGetProperty("id", out var i) && i.ValueKind == JsonValueKind.Number && i.GetInt32() == id) return f.Clone();
-        }
-        return null;
-    }
+    public JsonElement? Reply(int id) => _sink.Reply(id);
 
-    private sealed class LockedStream(MemoryStream inner) : Stream
+    /// <summary>Completes when the daemon has written another whole frame. Take it before looking for a reply, so one
+    /// written in between is not waited for.</summary>
+    public Task NextFrame => _sink.NextFrame;
+
+    /// <summary>What the daemon writes, cut into frames as it arrives; each frame is parsed once.</summary>
+    private sealed class ReplySink : Stream
     {
-        public override void Write(byte[] buffer, int offset, int count) { lock (inner) inner.Write(buffer, offset, count); }
+        private readonly object _gate = new();
+        private readonly List<byte> _partial = [];
+        private readonly Dictionary<int, JsonElement> _replies = [];
+        private TaskCompletionSource _next = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        public Task NextFrame { get { lock (_gate) return _next.Task; } }
+        public JsonElement? Reply(int id) { lock (_gate) return _replies.TryGetValue(id, out var frame) ? frame : null; }
+
+        private void Take(ReadOnlySpan<byte> bytes)
+        {
+            lock (_gate)
+            {
+                var framed = false;
+                for (int end; (end = bytes.IndexOf((byte)'\n')) >= 0; bytes = bytes[(end + 1)..])
+                {
+                    _partial.AddRange(bytes[..end]);
+                    if (_partial.Count > 0)
+                    {
+                        var frame = JsonSerializer.Deserialize<JsonElement>(_partial.ToArray());
+                        if (frame.TryGetProperty("id", out var i) && i.ValueKind == JsonValueKind.Number) _replies.TryAdd(i.GetInt32(), frame);
+                        framed = true;
+                    }
+                    _partial.Clear();
+                }
+                _partial.AddRange(bytes);
+                if (!framed) return;
+                _next.SetResult();
+                _next = new(TaskCreationOptions.RunContinuationsAsynchronously);
+            }
+        }
+
+        public override void Write(byte[] buffer, int offset, int count) => Take(buffer.AsSpan(offset, count));
+        public override void Write(ReadOnlySpan<byte> buffer) => Take(buffer);
         public override Task WriteAsync(byte[] buffer, int offset, int count, CancellationToken ct) { Write(buffer, offset, count); return Task.CompletedTask; }
-        public override ValueTask WriteAsync(ReadOnlyMemory<byte> buffer, CancellationToken ct = default) { lock (inner) inner.Write(buffer.Span); return ValueTask.CompletedTask; }
+        public override ValueTask WriteAsync(ReadOnlyMemory<byte> buffer, CancellationToken ct = default) { Take(buffer.Span); return ValueTask.CompletedTask; }
         public override void Flush() { }
         public override Task FlushAsync(CancellationToken ct) => Task.CompletedTask;
         public override bool CanRead => false; public override bool CanSeek => false; public override bool CanWrite => true;
@@ -214,12 +241,14 @@ static class Rpc
         var deadline = DateTime.UtcNow + Bound;
         while (true)
         {
+            var next = peer.NextFrame;
             if (peer.Reply(id) is { } hit) { await handled.WaitAsync(Bound); return hit; }
             if (handled.IsFaulted) await handled;
             // Its connection went while it was served: nobody is answered.
             if (handled.IsCompleted && ct.IsCancellationRequested) throw new OperationCanceledException(ct);
             if (DateTime.UtcNow > deadline) throw new TimeoutException($"no reply to {method}");
-            await Task.Delay(5);
+            // The reply ends the wait; the delay is for the ends that write nothing (a fault, a connection that went).
+            await Task.WhenAny(next, Task.Delay(5));
         }
     }
 
