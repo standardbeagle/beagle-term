@@ -702,6 +702,24 @@ describe('desktop:restored focus selection', () => {
     await Promise.resolve();
   }
 
+  it('a page recorded as a pane\'s tab never takes the front: its pane does', () => {
+    emit('desktop:restored', {
+      desktops: [{
+        id: 'd1', name: 'd1', sortOrder: 0, isActive: true,
+        processes: [
+          { id: 'page', type: 'browser', name: 'report', command: 'http://127.0.0.1:1/', isForeground: true },
+          { id: 'shell', type: 'powershell', name: 'PowerShell' }
+        ],
+        attachments: [{
+          id: 'pane-tabs:d1', kind: 'pane-tabs',
+          payload: { seq: 1, groups: { shell: { active: 'process:page', known: ['process:page'], procs: ['page'] } } }
+        }]
+      }]
+    });
+
+    expect(desktopStore.desktops[0].foregroundProcessId).toBe('shell');
+  });
+
   it('renders a desktop:reattached reply as a new tab without disturbing the others', async () => {
     emit('desktop:restored', {
       desktops: [
