@@ -832,7 +832,7 @@ public class ProgramStatusProcessTests
         }
         var p = push!.Value.GetProperty("params");
         Assert.Equal("needs-input", p.GetProperty("state").GetString());
-        Assert.Equal("Question: Which region?", p.GetProperty("evidence").GetString());
+        Assert.Equal("Which region?", p.GetProperty("evidence").GetString());
         var records = p.GetProperty("programStatus");
         Assert.Equal(2, records.GetArrayLength());
         Assert.Equal("deploy", records[1].GetProperty("app").GetString());
