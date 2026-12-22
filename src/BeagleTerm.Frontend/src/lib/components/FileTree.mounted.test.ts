@@ -168,6 +168,23 @@ describe('FileTree root listing failures', () => {
   });
 });
 
+describe('FileTree root listing cancelled by another view', () => {
+  it('asks again when a view watching the same folder closes while this tree is still loading it', async () => {
+    // A Git panel on the same repository.
+    fileTreeStore.watch(SM, ROOT);
+    mountInto(FileTree, { sessionManagerId: SM, rootPath: ROOT });
+    await settle();
+    const before = sends('filetree:list').length;
+
+    fileTreeStore.unwatch(SM, ROOT);
+    await settle();
+    expect(sends('filetree:list')).toHaveLength(before + 1);
+    answerLastList({ entries: [fileA] });
+    await settle();
+    expect(host!.textContent).toContain('a.txt');
+  });
+});
+
 describe('FileTreeNode expand failures', () => {
   const dir: FileTreeEntry = { name: 'src', path: `${ROOT}/src`, kind: 'dir', size: 0, mtime: '' };
 
