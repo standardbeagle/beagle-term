@@ -81,9 +81,10 @@
    * a place); its chevron leads the row, and it has no "open" affordance. A leaf goes to its work
    * exactly as in Sessions. An empty pinned project's Enter starts "New session here".
    */
-  import { tick, untrack } from 'svelte';
+  import { onMount, tick, untrack } from 'svelte';
   import { projectsStore } from '$lib/stores/projects.svelte';
   import { railClock, railStore } from '$lib/stores/rail.svelte';
+  import { registerNavView } from '$lib/stores/view-nav';
   import { desktopStore } from '$lib/stores/desktop.svelte';
   import { sessionManagerStore } from '$lib/stores/session-manager.svelte';
   import { getOverlayManager } from '$lib/stores/overlay-manager.svelte';
@@ -174,6 +175,21 @@
     if (!stop) return false;
     void focusKey(stop);
     return true;
+  }
+
+  onMount(() => registerNavView('projects', {
+    open: () => {
+      if (focusFirst()) return;
+      // The empty list takes the keyboard itself, so Esc leaves it.
+      rootEl?.focus();
+      return 'No projects yet';
+    }
+  }));
+
+  function handleEmptyKeydown(e: KeyboardEvent) {
+    if (e.key !== 'Escape' || e.target !== e.currentTarget) return;
+    e.preventDefault();
+    onLeave?.();
   }
 
   export function hasFocus(): boolean {
@@ -517,7 +533,8 @@
   const summaryProjects = $derived(projectSummaryStore.projects);
 </script>
 
-<div class="projects" bind:this={rootEl} data-testid="projects-lens">
+<!-- svelte-ignore a11y_no_static_element_interactions (focusable only while empty, by a command, so Esc can leave it) -->
+<div class="projects" bind:this={rootEl} data-testid="projects-lens" tabindex="-1" onkeydown={handleEmptyKeydown}>
   <!-- The live per-project gauges (what used to sit at the foot of the dock): each host's
        project.summary, merged; a line opens the project's detail panel. -->
   {#if summaryProjects.length > 0}
@@ -799,6 +816,7 @@
   }
 
   .projects {
+    outline: none;
     display: flex;
     flex-direction: column;
     padding-bottom: 8px;

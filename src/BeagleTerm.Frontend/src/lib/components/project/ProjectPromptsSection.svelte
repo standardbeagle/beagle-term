@@ -43,7 +43,7 @@
     <ol class="turns">
       {#each project.turns as t (t.hostKey + '/' + t.id)}
         {@const expanded = open[t.hostKey + '/' + t.id] === true}
-        <li class="turn outcome-{t.outcome}" data-testid="project-turn" data-turn-id={t.id}>
+        <li class="turn outcome-{t.outcome}" data-testid="project-turn" data-turn-id={t.id} data-process-id={t.processId}>
           <button type="button" class="head" aria-expanded={expanded} onclick={() => toggle(t.hostKey + '/' + t.id)}>
             <span class="caret" aria-hidden="true">{expanded ? '▾' : '▸'}</span>
             <span class="prompt">{promptHeadline(t.prompt)}</span>

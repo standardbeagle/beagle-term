@@ -82,6 +82,28 @@ describe('AppMenu', () => {
     ]);
   });
 
+  it('opened by the leader, it starts on the first item, ignores the held Space, and Esc goes back to where the user was', async () => {
+    const { button, item, key, menu, onAct } = render();
+    const terminal = document.createElement('textarea');
+    host!.appendChild(terminal);
+    terminal.focus();
+    (mounted as unknown as { openFromKeyboard(): void }).openFromKeyboard();
+    flushSync(); await tick(); await tick();
+    expect(document.activeElement).toBe(item('app-menu-settings'));
+    const held = new KeyboardEvent('keydown', { key: ' ', repeat: true, bubbles: true, cancelable: true });
+    item('app-menu-settings').dispatchEvent(held);
+    expect(held.defaultPrevented).toBe(true);
+    await key(document.activeElement!, 'Escape');
+    expect(menu()).toBeNull();
+    expect(onAct).not.toHaveBeenCalled();
+    expect(document.activeElement).toBe(terminal);
+
+    // Opened from its button afterwards, it returns to the button.
+    await key(button, 'ArrowDown');
+    await key(document.activeElement!, 'Escape');
+    expect(document.activeElement).toBe(button);
+  });
+
   it('opens on ↓ at the first item and on ↑ at the last, and arrows, Home and End move', async () => {
     const { button, item, key, menu } = render();
     await key(button, 'ArrowDown');

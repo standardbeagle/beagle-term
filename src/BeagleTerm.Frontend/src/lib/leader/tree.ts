@@ -60,10 +60,11 @@ const DIGITS: FixedKey[] = Array.from({ length: 9 }, (_, i) => ({
   key: String(i + 1), glyph: String(i + 1), id: `desktop:switch-${i}`, label: `Desktop ${i + 1}`,
 }));
 
-/** The root's own fixed keys: panes by arrow, desktops by digit, `?` for the cheat sheet. */
+/** The root's own fixed keys: panes by arrow, desktops by digit, Space for the app menu, `?` for the cheat sheet. */
 export const ROOT_FIXED: readonly FixedKey[] = [
   ...ARROWS,
   ...DIGITS,
+  { key: ' ', glyph: 'Space', id: 'app:menu', label: 'App menu' },
   { key: '?', glyph: '?', id: 'leader:cheatsheet', label: 'Key sheet' },
 ];
 

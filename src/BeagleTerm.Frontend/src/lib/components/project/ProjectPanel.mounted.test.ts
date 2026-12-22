@@ -30,11 +30,12 @@ vi.mock('$lib/stores/rpc', () => ({
 
 import { mount, unmount, tick, flushSync } from 'svelte';
 import ProjectPanel from './ProjectPanel.svelte';
+import { askNavView } from '$lib/stores/view-nav';
 import ProjectDockLines from './ProjectDockLines.svelte';
 import ProjectPromptsSection from './ProjectPromptsSection.svelte';
 import ProjectResourcesSection from './ProjectResourcesSection.svelte';
 import { fixtureReply, NOW } from './project-fixtures';
-import { projectSummaryStore, projectPanel } from '$lib/stores/project-summary.svelte';
+import { projectKeyOf, projectPanel, projectSummaryStore } from '$lib/stores/project-summary.svelte';
 import { mergeProjects, parseSummaryHosts } from '$lib/utils/project-summary';
 import { uiActionsStore } from '$lib/stores/ui-actions.svelte';
 
@@ -217,5 +218,66 @@ describe('ProjectResourcesSection', () => {
     const api = mergeProjects(parseSummaryHosts(fixtureReply()))[1];
     render(ProjectResourcesSection, { project: api });
     expect(host!.textContent).toContain('could not read');
+  });
+});
+
+describe('ProjectPanel from the keyboard', () => {
+  const heading = () => document.activeElement?.querySelector('h3')?.textContent ?? null;
+  const open = async (onFocusTerminal = vi.fn(() => true)) => {
+    projectSummaryStore.apply(parseSummaryHosts(fixtureReply()));
+    const onClose = vi.fn();
+    render(ProjectPanel, { projectKey: 'origin:github.com/acme/web', onClose, onFocusTerminal });
+    await settle();
+    return { onClose, onFocusTerminal };
+  };
+
+  it('moves between its sections and stops at the ends', async () => {
+    await open();
+    await askNavView('project', 'nextSection');
+    expect(heading()).toBe('Timing');
+    expect(await askNavView('project', 'prevSection')).toBe('This is the first section');
+    for (let i = 0; i < 5; i++) await askNavView('project', 'nextSection');
+    expect(heading()).toBe('Prompts');
+    expect(await askNavView('project', 'nextSection')).toBe('This is the last section');
+  });
+
+  it('goes to the terminal of the row the keyboard is on, else to its first', async () => {
+    const { onFocusTerminal } = await open();
+    await askNavView('project', 'terminal');
+    expect(onFocusTerminal).toHaveBeenLastCalledWith('claude-1', expect.any(String));
+    q<HTMLButtonElement>('[data-testid="project-terminal"][data-process-id="codex-1"] button').focus();
+    await askNavView('project', 'terminal');
+    expect(onFocusTerminal).toHaveBeenLastCalledWith('codex-1', expect.any(String));
+  });
+
+  it('says when no desktop here shows its terminals', async () => {
+    await open(vi.fn(() => false));
+    expect(await askNavView('project', 'terminal')).toBe('Its terminal is not on a desktop in this window');
+  });
+
+  it('the Esc that put the leader menu away does not close it', async () => {
+    const { onClose } = await open();
+    const taken = new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true });
+    taken.preventDefault();
+    window.dispatchEvent(taken);
+    expect(onClose).not.toHaveBeenCalled();
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+    expect(onClose).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('stepping through projects', () => {
+  it('follows the lists\' order and stops at the ends', () => {
+    projectSummaryStore.apply(parseSummaryHosts(fixtureReply()));
+    const [first, last] = projectSummaryStore.projects.map((p) => p.key);
+    projectPanel.open(first);
+    expect(projectPanel.step(-1)).toBe(false);
+    expect(projectPanel.step(1)).toBe(true);
+    expect(projectPanel.key).toBe(last);
+    expect(projectPanel.step(1)).toBe(false);
+    projectPanel.close();
+    expect(projectPanel.last).toBe(last);
+    expect(projectKeyOf('claude-1')).toBe('origin:github.com/acme/web');
+    expect(projectKeyOf('nobody')).toBeNull();
   });
 });

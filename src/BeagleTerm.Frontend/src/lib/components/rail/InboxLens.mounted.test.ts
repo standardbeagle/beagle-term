@@ -42,6 +42,7 @@ vi.mock('$lib/stores/messages', () => ({
 import { mount, unmount, tick, flushSync } from 'svelte';
 import axe from 'axe-core';
 import InboxLens from './InboxLens.svelte';
+import { askNavView } from '$lib/stores/view-nav';
 import { desktopStore } from '$lib/stores/desktop.svelte';
 import { railStore } from '$lib/stores/rail.svelte';
 import { authPromptStore } from '$lib/stores/auth-prompts.svelte';
@@ -209,5 +210,54 @@ describe('the Inbox lens (spec v11 §3)', () => {
     expect(inbox.advance()?.key).toBe('auth:a1');
     expect(inbox.advance()?.key).toBe('auth:a2');
     expect(inbox.advance()?.key).toBe('auth:a1');
+  });
+});
+
+describe('the Inbox from the keyboard', () => {
+  const onRow = () => (document.activeElement as HTMLElement | null)?.dataset.inboxKey ?? null;
+  const ask = async (command: string) => {
+    const said = await askNavView('inbox', command);
+    await settle();
+    return said;
+  };
+  const two = () => {
+    emit('auth:required', { requestId: 'a1', prompt: 'Password', connectionKey: 'u@devbox:22', hostLabel: 'devbox' });
+    emit('auth:required', { requestId: 'a2', prompt: 'Password', connectionKey: 'u@stage:22', hostLabel: 'stage' });
+  };
+
+  it('next and previous move its own selection, and stop at the ends', async () => {
+    two();
+    await render();
+    await ask('next');
+    expect(onRow()).toBe('auth:a1');
+    expect(await ask('prev')).toBe('This is the first item');
+    await ask('next');
+    expect(onRow()).toBe('auth:a2');
+    expect(await ask('next')).toBe('This is the last item');
+  });
+
+  it('acts only on an item the user can see selected, and says what an item cannot do', async () => {
+    two();
+    await render();
+    expect(await ask('dismiss')).toContain('Selected "');
+    expect(onRow()).toBe('auth:a1');
+    expect(await ask('dismiss')).toContain('cannot be dismissed');
+    expect(await ask('terminal')).toContain('has no terminal');
+  });
+
+  it('an empty Inbox takes the keyboard, and Esc leaves it', async () => {
+    const onLeave = vi.fn();
+    host = document.createElement('div');
+    document.body.appendChild(host);
+    mounted = mount(InboxLens, { target: host, props: { onFocusWork: vi.fn(), onLeave } } as never) as Record<string, unknown>;
+    await settle();
+    for (const command of ['open', 'next', 'prev', 'act', 'dismiss', 'terminal']) {
+      expect(await ask(command)).toBe('Nothing in the Inbox');
+    }
+    expect(await ask('nextNeeding')).toBe('Nothing needs you');
+    const list = host.querySelector('[data-testid="inbox-lens"]')!;
+    expect(document.activeElement).toBe(list);
+    list.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+    expect(onLeave).toHaveBeenCalledTimes(1);
   });
 });

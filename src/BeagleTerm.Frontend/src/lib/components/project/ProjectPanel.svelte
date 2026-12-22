@@ -9,8 +9,11 @@
    * detail lands. It decides nothing: every figure is the daemons'. Its unread notices are the daemons' post record
    * as this window follows it (`countsWithSharedRead`), never the detail's snapshot of it.
    */
-  import { onMount } from 'svelte';
+  import { onMount, tick, untrack } from 'svelte';
   import { projectSummaryStore, PROJECT_DETAIL_POLL_MS } from '$lib/stores/project-summary.svelte';
+  import { registerNavView, stepIndex, type NavAnswer } from '$lib/stores/view-nav';
+  import { centerFocus } from '$lib/stores/center-focus.svelte';
+  import { desktopStore } from '$lib/stores/desktop.svelte';
   import { whileVisible } from '$lib/stores/page-visibility.svelte';
   import type { ProjectView } from '$lib/types/project-summary';
   import { hostLabelOf } from '$lib/utils/host-name';
@@ -46,7 +49,10 @@
   let detailAt = $state<number | null>(null);
   let errors = $state<string[]>([]);
   let loading = $state(false);
+  let bodyEl: HTMLDivElement | undefined = $state();
   let destroyed = false;
+  /** Where the keyboard was when the panel opened, for closing it. */
+  const cameFrom = document.activeElement as HTMLElement | null;
   /** Whether a detail ask has been made: the listing landing late asks once, never in a loop. */
   let asked = false;
 
@@ -59,8 +65,10 @@
     if (!base || loading) return;
     asked = true;
     loading = true;
+    const key = projectKey;
     const result = await projectSummaryStore.detail(base);
-    if (destroyed) return;
+    // The panel went on to another project while its hosts answered for this one.
+    if (destroyed || key !== projectKey) return;
     loading = false;
     errors = result.errors;
     if (result.view) {
@@ -68,6 +76,56 @@
       detailAt = Date.now();
     }
   }
+
+  // Another project in the same panel (next / previous): nothing of the last one stays on screen.
+  let shownKey = untrack(() => projectKey);
+  $effect.pre(() => {
+    if (projectKey === shownKey) return;
+    shownKey = projectKey;
+    // The keyboard stays on the section it was on, now of the other project.
+    const at = sections().findIndex((s) => s.contains(document.activeElement));
+    if (at >= 0) void tick().then(() => (sections()[at] ?? closeBtn)?.focus());
+    detailed = null;
+    detailAt = null;
+    errors = [];
+    loading = false;
+    asked = false;
+  });
+
+  /** Closed by the user: the keyboard goes back to where it was, else to the active desktop's front. */
+  function close() {
+    onClose();
+    if (cameFrom && cameFrom !== document.body && cameFrom.isConnected) cameFrom.focus();
+    else centerFocus.request(desktopStore.activeDesktopId);
+  }
+
+  // --- The leader's project commands (components/rail/leader-entry.ts) ---
+  function sections(): HTMLElement[] {
+    return [...(bodyEl?.querySelectorAll<HTMLElement>(':scope > section') ?? [])];
+  }
+
+  function stepSection(step: 1 | -1): NavAnswer {
+    const all = sections();
+    if (all.length === 0) return 'This project has nothing to show yet';
+    const to = stepIndex(all.findIndex((s) => s.contains(document.activeElement)), step, all.length);
+    if (to === null) return step === 1 ? 'This is the last section' : 'This is the first section';
+    all[to].focus({ preventScroll: true });
+    all[to].scrollIntoView({ block: 'nearest' });
+  }
+
+  /** The terminal of the row the keyboard is on, else the project's first one this window shows. */
+  function goToTerminal(): NavAnswer {
+    if (!project || project.terminals.length === 0) return 'This project has no terminal running';
+    const on = document.activeElement?.closest<HTMLElement>('[data-process-id]')?.dataset.processId;
+    const asked = on ? project.terminals.filter((t) => t.processId === on) : project.terminals;
+    if (!asked.some((t) => onFocusTerminal?.(t.processId, t.hostKey))) return 'Its terminal is not on a desktop in this window';
+  }
+
+  onMount(() => registerNavView('project', {
+    nextSection: () => stepSection(1),
+    prevSection: () => stepSection(-1),
+    terminal: goToTerminal
+  }));
 
   onMount(() => {
     const stopList = projectSummaryStore.start();
@@ -77,9 +135,11 @@
     const stopDetail = whileVisible(() => void loadDetail(), pollMs);
     const stopTick = whileVisible(() => { now = Date.now(); }, 1_000);
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
+      // Not the Esc that put the leader's menu away over the panel: the window took that one.
+      if (e.key === 'Escape' && !e.defaultPrevented) {
+        e.preventDefault();
         e.stopPropagation();
-        onClose();
+        close();
       }
     };
     window.addEventListener('keydown', onKey, { capture: true });
@@ -110,7 +170,7 @@
   const hostIssues = $derived(projectSummaryStore.hosts.filter((h) => h.error).map((h) => `${hostLabelOf(h.hostKey, h.label)}: ${h.error}`));
 </script>
 
-<div class="backdrop" role="presentation" onclick={(e) => { if (e.target === e.currentTarget) onClose(); }}>
+<div class="backdrop" role="presentation" onclick={(e) => { if (e.target === e.currentTarget) close(); }}>
   <div class="project-panel" role="dialog" aria-modal="true" aria-labelledby="project-panel-title" data-testid="project-panel">
     <header class="panel-head">
       <span class="ring-dot" aria-hidden="true"><StateRing state={ring} announce={false} /></span>
@@ -123,7 +183,7 @@
       {#if detailAt !== null}<span class="as-of">updated {agoText(detailAt, now)}</span>{/if}
       <button type="button" class="icon-btn" onclick={() => void loadDetail()} disabled={loading}
         title="Ask the hosts again" aria-label="Refresh">⟳</button>
-      <button data-panel-close type="button" class="icon-btn" bind:this={closeBtn} onclick={onClose}
+      <button data-panel-close type="button" class="icon-btn" bind:this={closeBtn} onclick={close}
         title="Close (Esc)" aria-label="Close project panel">✕</button>
     </header>
 
@@ -139,7 +199,7 @@
       <div class="notice" role="alert" data-testid="project-panel-errors">{errors.join(' · ')}</div>
     {/if}
 
-    <div class="panel-body">
+    <div class="panel-body" bind:this={bodyEl}>
       {#if !project}
         <p class="empty" data-testid="project-panel-empty">
           {projectSummaryStore.loaded ? 'This project has nothing running on any connected host now.' : 'Asking the hosts…'}
@@ -148,18 +208,20 @@
           <p class="empty" data-testid="project-panel-host-issues">Not every host could say: {hostIssues.join(' · ')}</p>
         {/if}
       {:else}
-        <section aria-labelledby="pp-timing"><h3 id="pp-timing">Timing</h3>
+        {#key project.key}
+        <section tabindex="-1" aria-labelledby="pp-timing"><h3 id="pp-timing">Timing</h3>
           <ProjectTimingSection {project} {now} /></section>
-        <section aria-labelledby="pp-agents"><h3 id="pp-agents">Agents</h3>
+        <section tabindex="-1" aria-labelledby="pp-agents"><h3 id="pp-agents">Agents</h3>
           <ProjectAgentsSection {project} {now} {onFocusTerminal} /></section>
-        <section aria-labelledby="pp-resources"><h3 id="pp-resources">Resources</h3>
+        <section tabindex="-1" aria-labelledby="pp-resources"><h3 id="pp-resources">Resources</h3>
           <ProjectResourcesSection {project} /></section>
-        <section aria-labelledby="pp-checks"><h3 id="pp-checks">Tests &amp; Builds</h3>
+        <section tabindex="-1" aria-labelledby="pp-checks"><h3 id="pp-checks">Tests &amp; Builds</h3>
           <ProjectChecksSection {project} {now} /></section>
-        <section aria-labelledby="pp-features"><h3 id="pp-features">Features</h3>
+        <section tabindex="-1" aria-labelledby="pp-features"><h3 id="pp-features">Features</h3>
           <ProjectFeaturesSection {project} {now} /></section>
-        <section class="wide" aria-labelledby="pp-prompts"><h3 id="pp-prompts">Prompts</h3>
+        <section class="wide" tabindex="-1" aria-labelledby="pp-prompts"><h3 id="pp-prompts">Prompts</h3>
           <ProjectPromptsSection {project} {now} {onFocusTerminal} /></section>
+        {/key}
       {/if}
     </div>
   </div>
@@ -265,6 +327,11 @@
     font-size: var(--fs-meta);
   }
 
+  .panel-body > section:focus-visible {
+    outline: 2px solid var(--focus-ring);
+    outline-offset: 4px;
+    border-radius: 2px;
+  }
   .panel-body {
     container-type: inline-size;
     display: grid;

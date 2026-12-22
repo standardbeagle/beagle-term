@@ -38,7 +38,10 @@
    * roving tab stop over every item: ↑↓ Home End move, Enter opens (never approves), Ctrl+Enter
    * opens and stays. The card's button is its own Tab stop inside the item.
    */
-  import { tick } from 'svelte';
+  import { onMount, tick } from 'svelte';
+  import { openNode } from '$lib/utils/rail-open';
+  import { createListFocus } from '$lib/utils/list-focus.svelte';
+  import { registerNavView, stepIndex, type NavAnswer, type NavContext } from '$lib/stores/view-nav';
   import { slide } from 'svelte/transition';
   import { cubicOut } from 'svelte/easing';
   import { SETTLE_DELAY_MS, SETTLE_DURATION_MS } from '$lib/actions/settle-height';
@@ -112,6 +115,13 @@
     rowEl(key)?.focus();
   }
 
+  const listFocus = createListFocus({
+    root: () => listEl,
+    keys: () => order.map((e) => e.key),
+    current: () => stopKey,
+    focus: (key) => void focusKey(key)
+  });
+
   /** Focus the lens's tab stop (the Inbox's own focusRail). */
   export function focusFirst(): boolean {
     if (!stop) return false;
@@ -141,6 +151,80 @@
       say: (t) => railStore.say(t),
       notice: (t) => railStore.notice(t)
     });
+  }
+
+  // --- The leader's Inbox commands (leader-entry.ts) ---
+  /** The rows, with Working unfolded when it is all there is; an empty Inbox takes the focus itself, so Esc leaves it. */
+  async function rows(): Promise<InboxEntry[]> {
+    if (order.length === 0 && lists.working.length > 0) workingOpen = true;
+    await tick();
+    if (order.length === 0) listEl?.focus();
+    return order;
+  }
+
+  const NOTHING = 'Nothing in the Inbox';
+
+  async function step(by: 1 | -1): Promise<NavAnswer> {
+    const all = await rows();
+    if (all.length === 0) return NOTHING;
+    const to = stepIndex(all.findIndex((e) => e.key === stopKey), by, all.length);
+    await focusKey(to === null ? stop! : all[to].key);
+    if (to === null) return by === 1 ? 'This is the last item' : 'This is the first item';
+  }
+
+  /** Act on the selected item. One the user cannot see selected is selected first, never acted on. */
+  async function onSelected(ctx: NavContext, act: (entry: InboxEntry) => NavAnswer): Promise<NavAnswer> {
+    const all = await rows();
+    const entry = all.find((e) => e.key === stop);
+    if (!entry) return NOTHING;
+    if (!listFocus.holds(ctx.fromSearch)) {
+      await focusKey(entry.key);
+      return `Selected "${entry.title}". Give the command again to act on it.`;
+    }
+    return act(entry);
+  }
+
+  function goToTerminal(entry: InboxEntry): NavAnswer {
+    const it = entry.item;
+    if (it.kind === 'thread' || it.kind === 'outcome') openNode(it.node.activate, overlayManager);
+    else {
+      const pane = it.kind === 'surface' ? desktopStore.locateDaemonProcessPane(it.ownerProcessId) : undefined;
+      if (!pane) return `"${entry.title}" has no terminal on an open desktop`;
+      openNode({ to: 'process', desktopId: pane.desktopId, processId: pane.processId });
+    }
+    onFocusWork?.();
+  }
+
+  onMount(() => registerNavView('inbox', {
+    open: async () => {
+      if ((await rows()).length === 0) return NOTHING;
+      focusFirst();
+    },
+    next: () => step(1),
+    prev: () => step(-1),
+    nextNeeding: async () => {
+      const entry = inbox.advance();
+      if (entry && (await reveal(entry.key))) return;
+      if ((await rows()).length > 0) focusFirst();
+      return 'Nothing needs you';
+    },
+    act: (ctx) => onSelected(ctx, (entry) => {
+      const act = entry.act ?? entry.open;
+      if (!act) return `"${entry.title}" needs nothing from you`;
+      run(act);
+    }),
+    terminal: (ctx) => onSelected(ctx, goToTerminal),
+    dismiss: (ctx) => onSelected(ctx, (entry) => {
+      if (!entry.dismiss) return `"${entry.title}" cannot be dismissed: it goes when it is dealt with`;
+      run(entry.dismiss, true);
+    })
+  }));
+
+  /** Esc on the empty list itself, which has no row to take it. */
+  function handleListKeydown(e: KeyboardEvent) {
+    if (e.key !== 'Escape' || e.target !== e.currentTarget) return;
+    e.preventDefault();
+    onLeave?.();
   }
 
   function handleKeydown(e: KeyboardEvent, entry: InboxEntry) {
@@ -343,7 +427,9 @@
   {/if}
 {/snippet}
 
-<div class="inbox" bind:this={listEl} data-testid="inbox-lens">
+<!-- svelte-ignore a11y_no_static_element_interactions (focusable only while empty, by a command, so Esc can leave it) -->
+<div class="inbox" bind:this={listEl} data-testid="inbox-lens" tabindex="-1"
+  onkeydown={handleListKeydown} onfocusin={listFocus.onfocusin} onfocusout={listFocus.onfocusout}>
   <GivenSection list={given} />
   {#if empty}
     <div class="zero" data-testid="inbox-zero">
@@ -546,6 +632,7 @@
   .sub-doing { overflow: hidden; text-overflow: ellipsis; min-width: 0; }
 
   .inbox {
+    outline: none;
     display: flex;
     flex-direction: column;
     gap: 4px;

@@ -40,6 +40,7 @@ vi.mock('$lib/stores/messages', () => ({
 
 import { mount, unmount, tick, flushSync } from 'svelte';
 import BacklogLens from './BacklogLens.svelte';
+import { askNavView } from '$lib/stores/view-nav';
 import { backlogStore } from '$lib/stores/backlog.svelte';
 import { projectRegistry } from '$lib/stores/project-registry.svelte';
 import { sessionManagerStore } from '$lib/stores/session-manager.svelte';
@@ -407,5 +408,129 @@ describe('BacklogLens', () => {
     expect(sent('backlog:removeSource').at(-1)).toMatchObject({ sessionManagerId: 'sm1', id: 'src_1' });
     await answer('backlog:removeSource', { id: 'src_1', removed: true });
     expect([...host!.querySelectorAll('[data-testid="backlog-source"]')].map((e) => e.getAttribute('data-id'))).toEqual(['src_2']);
+  });
+});
+
+describe('the Backlog from the keyboard', () => {
+  const onRow = () => (document.activeElement as HTMLElement | null)?.dataset.id ?? null;
+  const ask = async (command: string, fromSearch = false) => {
+    const said = await askNavView('backlog', command, { fromSearch });
+    await settle();
+    return said;
+  };
+  const three = () => seed([
+    wire('bl_run', { state: 'running', activity: 'working', processId: 'p9' }),
+    wire('bl_q1', { rank: 1024 }), wire('bl_q2', { rank: 2048 }), wire('bl_bad', { project: WEB, projectName: 'web', state: 'failed' })
+  ]);
+
+  it('next and previous walk every project\'s items, and stop at the ends', async () => {
+    await three();
+    await render();
+    await ask('next');
+    expect(onRow()).toBe('bl_run');
+    expect(await ask('prev')).toBe('This is the first item');
+    for (const id of ['bl_q1', 'bl_q2', 'bl_bad']) {
+      await ask('next');
+      expect(onRow()).toBe(id);
+    }
+    expect(await ask('next')).toBe('This is the last item');
+    expect(onRow()).toBe('bl_bad');
+    expect(rows().filter((r) => r.tabIndex === 0)).toHaveLength(1);
+  });
+
+  it('acts only on a row the user can see selected', async () => {
+    await three();
+    await render();
+    expect(await ask('remove')).toContain('Selected "Task bl_run"');
+    expect(confirmStub).not.toHaveBeenCalled();
+    expect(sent('backlog:remove')).toEqual([]);
+    expect(onRow()).toBe('bl_run');
+  });
+
+  it('asks before it removes, and a no keeps the item', async () => {
+    await three();
+    await render();
+    row('bl_q1').focus();
+    confirmStub.mockReturnValue(false);
+    await ask('remove');
+    expect(confirmStub).toHaveBeenCalledTimes(1);
+    expect(sent('backlog:remove')).toEqual([]);
+  });
+
+  it('moves, retries and pauses the selected item, and says why when it cannot', async () => {
+    await three();
+    await render();
+    row('bl_run').focus();
+    expect(await ask('down')).toContain('only a queued item moves');
+    expect(await ask('retry')).toContain('nothing to retry');
+    row('bl_q1').focus();
+    expect(await ask('up')).toContain('cannot move further up');
+    expect(await ask('terminal')).toContain('has no terminal');
+    await ask('down');
+    expect(sent('backlog:reorder').at(-1)).toMatchObject({ id: 'bl_q1' });
+    row('bl_bad').focus();
+    await ask('retry');
+    expect(sent('backlog:retry').at(-1)).toMatchObject({ id: 'bl_bad' });
+    expect(await ask('pauseProject')).toContain('still being changed');
+    await answer('backlog:retry', { item: wire('bl_bad', { project: WEB, projectName: 'web', state: 'failed' }) });
+    row('bl_bad').focus();
+    await ask('pauseProject');
+    expect(sent('backlog:pause').at(-1)).toMatchObject({ project: WEB });
+  });
+
+  it('a command picked in Go to acts on the row the list had selected; one from another place does not', async () => {
+    await three();
+    await render();
+    const dialog = document.createElement('div');
+    dialog.setAttribute('role', 'dialog');
+    dialog.innerHTML = '<input />';
+    const elsewhere = document.createElement('input');
+    document.body.append(dialog, elsewhere);
+    try {
+      row('bl_q1').focus();
+      dialog.querySelector('input')!.focus();
+      await ask('down', true);
+      expect(sent('backlog:reorder')).toHaveLength(1);
+
+      row('bl_q2').focus();
+      elsewhere.focus();
+      expect(await ask('up', true)).toContain('Selected');
+      expect(sent('backlog:reorder')).toHaveLength(1);
+    } finally {
+      dialog.remove();
+      elsewhere.remove();
+    }
+  });
+
+  it('keeps the keyboard on the list when the selected item goes', async () => {
+    await three();
+    await render();
+    row('bl_q1').focus();
+    await seed([wire('bl_q2', { rank: 2048 }), wire('bl_q3', { rank: 4096 })]);
+    await settle();
+    expect(onRow()).toBe('bl_q2');
+  });
+
+  it('arrows move between rows, and leave a row\'s own controls alone', async () => {
+    await three();
+    await render();
+    row('bl_q1').focus();
+    const press = (el: Element, key: string) => el.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true }));
+    press(row('bl_q1'), 'ArrowDown');
+    await settle();
+    expect(onRow()).toBe('bl_q2');
+    const control = row('bl_q2').querySelector<HTMLElement>('button, select')!;
+    control.focus();
+    press(control, 'ArrowUp');
+    await settle();
+    expect(document.activeElement).toBe(control);
+  });
+
+  it('an empty backlog still takes the keyboard, so Esc can leave it', async () => {
+    await render();
+    for (const command of ['open', 'next', 'prev', 'remove', 'pauseHost', 'add']) {
+      expect(await ask(command)).toBe('Nothing in the backlog');
+      expect(host!.contains(document.activeElement)).toBe(true);
+    }
   });
 });

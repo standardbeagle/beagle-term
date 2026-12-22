@@ -11,11 +11,14 @@
    * rail's orb once it runs — and carries the shared activity ring (activity-state.ts) so a running
    * agent that needs the user reads exactly as it does on its tile.
    */
-  import { tick } from 'svelte';
+  import { onMount, tick } from 'svelte';
   import { backlogStore, type BacklogHost } from '$lib/stores/backlog.svelte';
   import { projectRegistry } from '$lib/stores/project-registry.svelte';
   import { desktopStore } from '$lib/stores/desktop.svelte';
   import { openNode } from '$lib/utils/rail-open';
+  import { createListFocus } from '$lib/utils/list-focus.svelte';
+  import { railStore } from '$lib/stores/rail.svelte';
+  import { registerNavView, stepIndex, type NavAnswer, type NavContext } from '$lib/stores/view-nav';
   import { hostLabelOf } from '$lib/utils/host-name';
   import {
     BACKLOG_AGENTS,
@@ -270,8 +273,119 @@
     return where ? `${src.kind} ${where}` : src.kind;
   }
 
+  // --- The selected item: one roving tab stop over every host's items, as the Inbox has (§5.3) ----------
+
+  interface Row { key: string; section: BacklogSection; item: BacklogItem }
+  const rowKey = (hostKey: string, itemId: string) => `${hostKey}|${itemId}`;
+  const rows = $derived<Row[]>(hosts.flatMap((h) => sectionsOf(h).flatMap((section) =>
+    section.items.map((item) => ({ key: rowKey(h.hostKey, item.id), section, item })))));
+  let stopKey = $state<string | null>(null);
+  const stop = $derived(rows.some((r) => r.key === stopKey) ? stopKey : (rows[0]?.key ?? null));
+
+  async function focusKey(key: string) {
+    stopKey = key;
+    await tick();
+    rootEl?.querySelector<HTMLElement>(`[data-backlog-key="${CSS.escape(key)}"]`)?.focus();
+  }
+
+  const listFocus = createListFocus({
+    root: () => rootEl,
+    keys: () => rows.map((r) => r.key),
+    current: () => stopKey,
+    focus: (key) => void focusKey(key)
+  });
+
+  function handleRowKeydown(e: KeyboardEvent, key: string) {
+    // Keys on a row's own buttons and priority list are theirs.
+    if (e.target !== e.currentTarget || e.ctrlKey || e.metaKey || e.altKey || e.shiftKey) return;
+    const at = rows.findIndex((r) => r.key === key);
+    let next: Row | undefined;
+    switch (e.key) {
+      case 'ArrowDown': next = rows[Math.min(at + 1, rows.length - 1)]; break;
+      case 'ArrowUp': next = rows[Math.max(at - 1, 0)]; break;
+      case 'Home': next = rows[0]; break;
+      case 'End': next = rows[rows.length - 1]; break;
+      case 'Enter': {
+        e.preventDefault();
+        const said = showTerminalOf(rows[at]);
+        if (said) railStore.notice(said);
+        return;
+      }
+      default: return;
+    }
+    e.preventDefault();
+    if (next) void focusKey(next.key);
+  }
+
+  function showTerminalOf(row: Row | undefined): NavAnswer {
+    if (!row) return;
+    if (!hasTerminal(row.item)) return `"${row.item.title}" has no terminal: it is ${backlogStateWord(row.item)}`;
+    openTerminal(row.item);
+  }
+
+  // --- The leader's Backlog commands (leader-entry.ts): the row's own acts, on the selected row ---
+  const NOTHING = 'Nothing in the backlog';
+
+  async function step(by: 1 | -1): Promise<NavAnswer> {
+    if (rows.length === 0) return nothing();
+    const to = stepIndex(rows.findIndex((r) => r.key === stopKey), by, rows.length);
+    await focusKey(to === null ? stop! : rows[to].key);
+    if (to === null) return by === 1 ? 'This is the last item' : 'This is the first item';
+  }
+
+  /** An empty backlog still takes the keyboard (Add when there is one), so Esc leaves it. */
+  function nothing(): NavAnswer {
+    if (!focusFirst()) rootEl?.focus();
+    return NOTHING;
+  }
+
+  /** Act on the selected item. One the user cannot see selected is selected first, never acted on. */
+  async function onSelected(ctx: NavContext, act: (row: Row) => NavAnswer): Promise<NavAnswer> {
+    const row = rows.find((r) => r.key === stop);
+    if (!row) return nothing();
+    if (!listFocus.holds(ctx.fromSearch)) {
+      await focusKey(row.key);
+      return `Selected "${row.item.title}". Give the command again to act on it.`;
+    }
+    if (busy[row.item.id]) return `"${row.item.title}" is still being changed`;
+    return act(row);
+  }
+
+  function moveSelected({ section, item }: Row, direction: 'up' | 'down'): NavAnswer {
+    if (item.state !== 'queued') return `"${item.title}" is ${backlogStateWord(item)}: only a queued item moves`;
+    if (!moveTarget(section.items, item.id, direction)) return `"${item.title}" cannot move further ${direction}`;
+    move(section, item, direction);
+  }
+
+  onMount(() => registerNavView('backlog', {
+    open: () => (rows.length === 0 ? nothing() : void focusKey(stop!)),
+    next: () => step(1),
+    prev: () => step(-1),
+    terminal: (ctx) => onSelected(ctx, showTerminalOf),
+    up: (ctx) => onSelected(ctx, (r) => moveSelected(r, 'up')),
+    down: (ctx) => onSelected(ctx, (r) => moveSelected(r, 'down')),
+    retry: (ctx) => onSelected(ctx, (r) =>
+      canRetry(r.item) ? retry(r.section, r.item) : `"${r.item.title}" is ${backlogStateWord(r.item)}: there is nothing to retry`),
+    remove: (ctx) => onSelected(ctx, (r) =>
+      r.item.state === 'starting' ? `"${r.item.title}" is starting: remove it once it runs` : remove(r.section, r.item)),
+    pauseProject: (ctx) => onSelected(ctx, ({ section: s }) => void togglePause(s.hostKey, s.paused, s.project, s.name)),
+    pauseHost: () => {
+      // The selected item's host; with one host, or nothing queued, there is no doubt which.
+      const key = rows.find((r) => r.key === stop)?.section.hostKey ?? hosts[0]?.hostKey;
+      const h = hosts.find((x) => x.hostKey === key);
+      if (!h) return nothing();
+      if (stop) void focusKey(stop);
+      void togglePause(h.hostKey, h.paused.global);
+    },
+    add: () => (hosts.length === 0 ? nothing() : openTopForm())
+  }));
+
   export function focusFirst(): boolean {
-    const first = rootEl?.querySelector<HTMLElement>('button, select, textarea, input');
+    if (stop) {
+      void focusKey(stop);
+      return true;
+    }
+    const first = rootEl?.querySelector<HTMLElement>('button:not(:disabled), select, textarea, input');
     first?.focus();
     return !!first;
   }
@@ -296,7 +410,8 @@
 </script>
 
 <!-- svelte-ignore a11y_no_static_element_interactions (Esc leaves the lens; the keys bubble from its controls) -->
-<div class="backlog" bind:this={rootEl} data-testid="backlog-lens" onkeydown={handleKeydown}>
+<div class="backlog" bind:this={rootEl} data-testid="backlog-lens" tabindex="-1"
+  onkeydown={handleKeydown} onfocusin={listFocus.onfocusin} onfocusout={listFocus.onfocusout}>
   <div class="top">
     <button
       type="button"
@@ -437,8 +552,15 @@
               {@const editable = item.state === 'queued' || item.state === 'failed'}
               {@const up = item.state === 'queued' ? moveTarget(s.items, item.id, 'up') : null}
               {@const down = item.state === 'queued' ? moveTarget(s.items, item.id, 'down') : null}
+              {@const key = rowKey(s.hostKey, item.id)}
+              <!-- svelte-ignore a11y_no_noninteractive_tabindex, a11y_no_noninteractive_element_interactions
+                   A list of focusable items (one roving stop), as the Inbox is. -->
               <li
                 class="row"
+                tabindex={key === stop ? 0 : -1}
+                data-backlog-key={key}
+                onkeydown={(e) => handleRowKeydown(e, key)}
+                onfocusin={() => { stopKey = key; }}
                 data-testid="backlog-item"
                 data-id={item.id}
                 data-state={item.state}
@@ -612,6 +734,7 @@
 
 <style>
   .backlog {
+    outline: none;
     display: flex;
     flex-direction: column;
     gap: 2px;
@@ -867,6 +990,10 @@
     color: var(--st-stalled);
   }
 
+  .row:focus-visible {
+    outline: 2px solid var(--focus-ring);
+    outline-offset: -2px;
+  }
   .icon:focus-visible,
   .link:focus-visible,
   .toggle:focus-visible,

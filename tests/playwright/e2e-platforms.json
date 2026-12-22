@@ -98,6 +98,7 @@
     "keyboard.spec.ts": "windows: local shell or ConPTY terminal",
     "launch-where.spec.ts": "linux",
     "leader-menu.spec.ts": "linux",
+    "leader-views.spec.ts": "linux",
     "listing-sticky-header.spec.ts": "linux",
     "live-shelf.spec.ts": "windows: local shell or ConPTY terminal",
     "live-upgrade.spec.ts": "windows: local shell or ConPTY terminal",

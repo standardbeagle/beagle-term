@@ -228,6 +228,7 @@
 
   // --- Sidebar collapse (exposed for the leader's sidebar command) ---
   let sidebarRef: DesktopSidebar | undefined = $state();
+  let appMenuRef: AppMenu | undefined = $state();
 
   // --- Modal overlays (not per-desktop --- they are transient popups, not persistent overlay state) ---
   let showKeybindingsHelp = $state(false);
@@ -605,6 +606,7 @@
       case 'code:modules': void openCodePanel('codeModules'); break;
       case 'assist:tour': assistTourControl.start(); break;
       case 'assist:xray': xrayEnabled.set(!xrayEnabled.value); break;
+      case 'app:menu': appMenuRef?.openFromKeyboard(); break;
       case 'leader:cheatsheet': leaderStore.openCheatSheet(); break;
       case 'leader:reoptimize': leaderStore.proposeReoptimize(); break;
       case 'app:report': reportDialog.show(); break;
@@ -1165,7 +1167,7 @@
       onGoto={(q) => openGoto([], q)}
     >
       {#snippet menuButton()}
-        <AppMenu desktopName={desktopStore.activeDesktop?.name} onAct={runAppMenuAct} />
+        <AppMenu bind:this={appMenuRef} desktopName={desktopStore.activeDesktop?.name} onAct={runAppMenuAct} />
       {/snippet}
     </DesktopSidebar>
     </IsolatedRegion>

@@ -15,6 +15,7 @@
 import { flushSync } from 'svelte';
 import { tryRequest } from './rpc';
 import { pageVisibility, whileVisible } from './page-visibility.svelte';
+import { stepIndex } from './view-nav';
 import { mergeProjects, parseSummaryHosts } from '$lib/utils/project-summary';
 import type { ProjectSummaryHost, ProjectView } from '$lib/types/project-summary';
 
@@ -124,11 +125,28 @@ function createProjectSummaryStore() {
 export const projectSummaryStore = createProjectSummaryStore();
 
 let panelKey = $state<string | null>(null);
+let lastKey: string | null = null;
 
 /** Whether the project detail panel is open, and on which project (the window's key). */
 export const projectPanel = {
   get isOpen() { return panelKey !== null; },
   get key() { return panelKey; },
-  open(key: string) { panelKey = key; },
-  close() { panelKey = null; }
+  open(key: string) { panelKey = key; lastKey = key; },
+  close() { panelKey = null; },
+  /** The project the panel showed last, while a host still has it. */
+  get last() { return lastKey !== null && projectSummaryStore.byKey(lastKey) ? lastKey : null; },
+  /** The next or previous project, in the Projects lists' order. False at the end of the list. */
+  step(step: 1 | -1): boolean {
+    const projects = projectSummaryStore.projects;
+    const to = stepIndex(projects.findIndex((p) => p.key === panelKey), step, projects.length);
+    if (to === null) return false;
+    this.open(projects[to].key);
+    return true;
+  }
 };
+
+/** The project a terminal works in, by the daemon's id of its process. */
+export function projectKeyOf(daemonProcessId: string | null | undefined): string | null {
+  if (!daemonProcessId) return null;
+  return projectSummaryStore.projects.find((p) => p.terminals.some((t) => t.processId === daemonProcessId))?.key ?? null;
+}

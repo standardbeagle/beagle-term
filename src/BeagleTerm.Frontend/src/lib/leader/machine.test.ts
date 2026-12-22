@@ -127,6 +127,11 @@ describe('leader-menu: the model\'s actions', () => {
     expect(state.armed).toBe(true);
   });
 
+  it('Space at the top runs the app menu, and no computed key can take it; inside a group it is bound to nothing', () => {
+    expect(run([LEADER, k('Space', ' ')])).toMatchObject({ state: IDLE, steps: [{}, { outcome: { kind: 'run', id: 'app:menu' } }] });
+    expect(run([LEADER, keyOf(codeOfGroup('pane')), k('Space', ' ')]).state).toMatchObject({ armed: true, path: ['pane'] });
+  });
+
   it('a click on an entry is its key', () => {
     const { steps } = run([LEADER, { type: 'pause' }, { type: 'pick', code: codeOfLeaf(null, 'pane:split') }]);
     expect(steps[2].outcome).toMatchObject({ kind: 'run', id: 'pane:split' });

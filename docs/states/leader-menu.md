@@ -81,7 +81,7 @@ stateDiagram-v2
 | `pressesLeaderToClose`: Ctrl+' while a menu shows, or inside a group: cancels | user | Open → Idle<br>Inside → Idle<br>InsideOpen → Idle |  |  |  |
 | `pauses`: no key for the delay since the last one: the level's menu shows | window | Armed → Open<br>Inside → InsideOpen |  |  |  |
 | `picksGroup`: a group's key: down a level (the menu stays shown if it was) | user | Armed → Inside<br>Open → InsideOpen |  |  |  |
-| `picksCommand`: a command's key, or a fixed key (an arrow, a digit): it runs, the leader is idle | user | Armed → Idle<br>Open → Idle<br>Inside → Idle<br>InsideOpen → Idle |  |  |  |
+| `picksCommand`: a command's key, or a fixed key (an arrow, a digit, Space for the app menu): it runs, the leader is idle | user | Armed → Idle<br>Open → Idle<br>Inside → Idle<br>InsideOpen → Idle |  |  |  |
 | `picksNothing`: a key bound to nothing at this level: the menu shows and says so; the key goes nowhere | user | Armed → Open<br>Open → Open<br>Inside → InsideOpen<br>InsideOpen → InsideOpen |  |  |  |
 | `backspaces`: Backspace: up a level; at the top level it cancels | user | Inside → Armed<br>InsideOpen → Open<br>Armed → Idle<br>Open → Idle |  |  |  |
 | `escapes`: Esc, the menu's ×, a click outside it | user | Armed → Idle<br>Open → Idle<br>Inside → Idle<br>InsideOpen → Idle |  |  |  |
