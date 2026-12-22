@@ -216,7 +216,8 @@ internal sealed class AddonRpcHandler : RpcHandlerBase
                             who => $"{who} wants to turn {(on ? "on" : "off")} {what}", ct).ConfigureAwait(false) is { } no)
                     { await RefuseAsync(client, request, no.Reason, no.Message, ct); return; }
                     // The card stood open a while: what it described must still be what this id names.
-                    if (caller.ProcessId is not null && (await DescribeSwitchAsync(id!, on, ct).ConfigureAwait(false)).What != what)
+                    async Task<bool> Unchanged() => caller.ProcessId is null || await DescribeSwitchAsync(id!, on, ct).ConfigureAwait(false) == (what, here, hidden);
+                    if (!await Unchanged().ConfigureAwait(false))
                         throw new AddonRefusal("changed", "It changed while the user was asked; nothing was switched");
                     if (on && id!.StartsWith(HookedItems.ActionPrefix, StringComparison.Ordinal) && !_sources.ShowAction(id[HookedItems.ActionPrefix.Length..]))
                         throw new AddonRefusal("failed", "It could not be put back on this host");
@@ -226,7 +227,7 @@ internal sealed class AddonRpcHandler : RpcHandlerBase
                         if (_sources.Agents is null) throw new AddonRefusal("unsupported", "This session server cannot set agents up");
                         if (await _sources.Agents.SetAsync(agent, on, ct).ConfigureAwait(false) is { } failed) throw new AddonRefusal("failed", failed);
                     }
-                    else await _addons!.SetSwitchAsync(id, on, ct).ConfigureAwait(false);
+                    else await _addons!.SetSwitchAsync(id, on, ct, Unchanged).ConfigureAwait(false);
                 }
             }
             else throw new AddonRefusal("not-found", "No such thing on this host");

@@ -115,6 +115,10 @@
         {/each}
       </tbody>
     </table>
+    {#if stats.fleet.total.unmeasuredRuns}
+      <p class="note" data-testid="fleet-stats-unmeasured">{stats.fleet.total.unmeasuredCoreHours} of the {stats.fleet.total.bookedCoreHours} booked core-hours are {stats.fleet.total.unmeasuredRuns}
+        runs whose CPU tman cannot see (Windows jobs booked from WSL): not in Used or Booked.</p>
+    {/if}
     <p class="note">{stats.storedHours} hours of history, kept {stats.retentionDays} days.</p>
   {/if}
 </section>
