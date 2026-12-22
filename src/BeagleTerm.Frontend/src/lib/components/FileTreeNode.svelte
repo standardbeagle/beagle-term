@@ -10,6 +10,7 @@
   import { hasServeEntries, serveStore } from '$lib/stores/serve.svelte';
   import { uiActionsStore } from '$lib/stores/ui-actions.svelte';
   import { actionContextItems } from '$lib/stores/ui-actions-wiring';
+  import { desktopStore } from '$lib/stores/desktop.svelte';
 
   interface Props {
     sessionManagerId: string;
@@ -114,6 +115,14 @@
   // host decides, the tree keeps no list of extensions) and opens the Serve submenu where this one was.
   let menu = $state<{ x: number; y: number } | null>(null);
   let serveAt = $state<{ x: number; y: number } | null>(null);
+  // Drawn outside its desktop, a menu would stay up over the next one and start its server there: it closes with a switch.
+  let openedOn: string | null = null;
+  $effect(() => {
+    if (!menu && !serveAt) { openedOn = null; return; }
+    const active = desktopStore.activeDesktopId;
+    openedOn ??= active;
+    if (active !== openedOn) { menu = null; serveAt = null; }
+  });
   const serveState = $derived(serveStore.get(sessionManagerId, entry.path));
   const actionPlace = $derived({ sessionManagerId, target: 'folder' as const, path: entry.path });
   const menuItems = $derived<ContextMenuItem[]>([

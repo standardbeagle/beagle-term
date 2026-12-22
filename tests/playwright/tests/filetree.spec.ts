@@ -211,6 +211,18 @@ async function switchTo(page: Page, index: number): Promise<void> {
   await expect(tabs(page).nth(index)).toHaveClass(/active/);
 }
 
+test("a row's menu closes when another desktop comes to the front", async ({ page }) => {
+  await createSecondDesktop(page);
+  await switchTo(page, 0);
+  await openFileTree(page);
+  await nodes(page).first().click({ button: 'right' });
+  const items = page.locator('.context-menu .context-menu-item');
+  await expect(items.first()).toBeVisible();
+  await page.keyboard.press('Control+ArrowRight');
+  await expect(tabs(page).nth(1)).toHaveClass(/active/);
+  await expect(items).toHaveCount(0);
+});
+
 // Mandatory per .claude/rules/test-multi-desktop.md: session-touching features need a two-desktop
 // test. Guards the watch-refcount/teardown class of bug — desktop B's tree lifecycle (cd re-roots
 // it, i.e. keyed remount + unwatch of B's old root) must not blank or kill desktop A's live tree.
