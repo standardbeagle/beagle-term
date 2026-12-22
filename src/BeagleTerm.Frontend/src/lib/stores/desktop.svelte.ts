@@ -805,7 +805,16 @@ function createDesktopStore() {
   function focusNotificationTarget(target: Extract<NotificationTarget, { kind: 'focus' }>): void {
     if (!desktops.some((d) => d.id === target.desktopId)) return;
     core.setActiveDesktop(target.desktopId);
-    if (target.processId) proc.foregroundProcess(target.desktopId, target.processId);
+    if (target.processId) goToProcess(target.desktopId, target.processId);
+  }
+
+  /** The user goes to a process. A pane behind another one's zoom shows again, as in tmux, or they would see nothing. */
+  function goToProcess(desktopId: string, processId: string): void {
+    if (desktopId === activeDesktopId) core.stay();
+    const layout = panes.visibleLayout(desktopId);
+    const pane = foldHost(desktopId, processId) ?? processId;
+    if (layout?.zoomed && layout.zoomed !== pane && hasPane(layout, pane)) panes.zoom(desktopId, layout.zoomed);
+    proc.foregroundProcess(desktopId, processId);
   }
 
   // --- Build shared context for sub-stores ---
@@ -2750,7 +2759,7 @@ function createDesktopStore() {
     createAndConnectProcess: proc.createAndConnectProcess,
     createPtyProcess: proc.createPtyProcess,
     dockProcess: proc.dockProcess,
-    foregroundProcess: proc.foregroundProcess,
+    foregroundProcess: goToProcess,
     killProcess: proc.killProcess,
     addAgentProcess: proc.addAgentProcess,
     /** A file or folder viewer as a pane beside the terminal (viewer-panels.ts). */

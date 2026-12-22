@@ -239,9 +239,9 @@ The states are in [console-clear](../states/console-clear.md).
 
 - A 28 px header sits above the CLI's list: `›_ Console · buildhost2 · buildhost3 · 4 live · 1 needs you · ⋯`. Up to three
   machine labels, the target first, then `+N machines`. The count opens the full live list. After it
-  comes a button for each item that needs you (amber; up to three as the row has room, else the first and `+N`), going to
+  comes a button for each item that needs you (amber; up to three as the row has room, the rest `+N`), going to
   its item wherever it moved. With `Live` on it says
-  `Live · 9 finished hidden · Show all`. Under 760 px wide the count says only `4 live` and the filter only `Show all`,
+  `Live · 9 finished hidden · Show all`. Under 760 px wide the count says only `4 live` and the filter only `Show all` (`All` under 340 px),
   so the ⋯ stays in the pane. Its `⋯` holds: the filter, `Undo last move` while it stands, `Stop all…` (asks first), and — against a daemon without console ops — the
   notice `This machine's BeagleTerm is older: commands to other machines open as tabs.`
 - **The full live list** (the header's count, the leader menu's pane group, *Running from console*, or `Ctrl+Alt+L` when

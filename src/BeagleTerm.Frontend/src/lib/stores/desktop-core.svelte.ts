@@ -149,12 +149,10 @@ export function createDesktopCore(ctx: DesktopContext) {
     });
   }
 
-  /** The reopening desktop the user asked for last, and what was in front then. Going anywhere else ends the wish. */
-  let wanted: { id: string; from: string } | null = null;
-  const inFront = () => {
-    const id = ctx.getActiveDesktopId();
-    return `${id} ${ctx.getDesktops().find((d) => d.id === id)?.foregroundProcessId}`;
-  };
+  /** The reopening desktop the user asked for last, and the one that was in front then. Going anywhere else ends the wish. */
+  let wanted: { id: string; from: string | null } | null = null;
+  /** The user went to something on the desktop in front: one still reopening does not come forward. */
+  const stay = () => { wanted = null; };
 
   /**
    * Brings a detached desktop back as a tab. The `desktop:reattached` reply supplies its contents
@@ -169,7 +167,7 @@ export function createDesktopCore(ctx: DesktopContext) {
   function reattachDesktop(id: string) {
     const entry = ctx.getDetachedDesktops().find((d) => d.id === id);
     if (!entry) return;
-    wanted = { id, from: inFront() };
+    wanted = { id, from: ctx.getActiveDesktopId() };
     if (entry.reattaching) return;
     flushSync(() => {
       reattachFailures.clear(id);
@@ -186,7 +184,7 @@ export function createDesktopCore(ctx: DesktopContext) {
         // bootstrap once per window. Only the window that asked renders it.
         // It comes to the front unless the user went to a desktop or a process, or asked for another desktop, meanwhile.
         // Closing the one in front brings another forward too, which is no visit.
-        const activate = wanted?.id === id && wanted.from === inFront();
+        const activate = wanted?.id === id && wanted.from === ctx.getActiveDesktopId();
         ctx.renderReattachedDesktop(id, outcome.value.desktops ?? [], { activate });
         // Back as a tab: its foreground takes the keyboard once it is on screen.
         if (activate) centerFocus.request(id);
@@ -415,6 +413,7 @@ export function createDesktopCore(ctx: DesktopContext) {
     reattachDesktop,
     forgetDesktop,
     setActiveDesktop,
+    stay,
     cycleDesktop,
     setActiveDesktopByIndex,
     reorderDesktops,

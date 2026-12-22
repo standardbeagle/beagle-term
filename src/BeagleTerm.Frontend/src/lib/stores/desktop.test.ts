@@ -808,6 +808,7 @@ describe('desktop:restored focus selection', () => {
     emit('desktop:restored', { desktops: [rd('d1', true, 2), { ...rd('d3', false, 1), ...away }] });
     const later = reopen('d3');
     desktopStore.foregroundProcess('d1', 'd1-p1');
+    desktopStore.foregroundProcess('d1', 'd1-p0');
     await arrives('d3', later);
     expect(desktopStore.activeDesktopId).toBe('d1');
   });
@@ -1403,6 +1404,16 @@ describe("a pane header's Split right / Split down", () => {
       }]
     });
   }
+
+  it('going to a pane hidden by another one\'s zoom shows every pane again', () => {
+    restoreTwoShells();
+    desktopStore.togglePaneZoom('d1', 'd1-p1');
+    desktopStore.foregroundProcess('d1', 'd1-p1');
+    expect(desktopStore.visiblePaneLayout('d1')!.zoomed).toBe('d1-p1');
+    desktopStore.foregroundProcess('d1', 'd1-p0');
+    expect(desktopStore.visiblePaneLayout('d1')!.zoomed).toBeNull();
+    expect(desktopStore.desktops[0].foregroundProcessId).toBe('d1-p0');
+  });
 
   it('halves the pane it was pressed on — not the focused one — and focuses the new terminal, as split-window does', () => {
     restoreTwoShells();
