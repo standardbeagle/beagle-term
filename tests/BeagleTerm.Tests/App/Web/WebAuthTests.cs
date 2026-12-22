@@ -388,6 +388,7 @@ public sealed class DeviceGateTests
     [InlineData("process:messages")]
     [InlineData("notice:answer")]
     [InlineData("post:answer")]
+    [InlineData("project:answerPrompt")]
     [InlineData("screen:watch")]
     [InlineData("screen:unwatch")]
     [InlineData("screen:input")]
