@@ -64,13 +64,19 @@ public sealed class DeviceSocketHubWatchTests : IDisposable
             return false;
         }
 
+        /// <summary>The phone stops reading: a send started from here on ends only when it is cancelled.</summary>
+        public bool TakesNothing { get; set; }
+        /// <summary>A send is stuck on the phone.</summary>
+        public TaskCompletionSource Sending { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public (WebSocketCloseStatus Status, string? Why)? ClosedWith { get; private set; }
+
         public override WebSocketCloseStatus? CloseStatus => null;
         public override string? CloseStatusDescription => null;
         public override WebSocketState State => _state;
         public override string? SubProtocol => null;
         public override void Abort() => _state = WebSocketState.Aborted;
         public override Task CloseAsync(WebSocketCloseStatus s, string? d, CancellationToken ct) { _state = WebSocketState.Closed; return Task.CompletedTask; }
-        public override Task CloseOutputAsync(WebSocketCloseStatus s, string? d, CancellationToken ct) { _state = WebSocketState.CloseSent; return Task.CompletedTask; }
+        public override Task CloseOutputAsync(WebSocketCloseStatus s, string? d, CancellationToken ct) { ClosedWith = (s, d); _state = WebSocketState.CloseSent; return Task.CompletedTask; }
         public override void Dispose() { }
 
         public override async Task<WebSocketReceiveResult> ReceiveAsync(ArraySegment<byte> buffer, CancellationToken ct)
@@ -84,6 +90,11 @@ public sealed class DeviceSocketHubWatchTests : IDisposable
 
         public override Task SendAsync(ArraySegment<byte> buffer, WebSocketMessageType t, bool end, CancellationToken ct)
         {
+            if (TakesNothing)
+            {
+                Sending.TrySetResult();
+                return Task.Delay(Timeout.Infinite, ct);
+            }
             _out.Writer.TryWrite(Encoding.UTF8.GetString(buffer.Array!, buffer.Offset, buffer.Count));
             return Task.CompletedTask;
         }
@@ -113,6 +124,27 @@ public sealed class DeviceSocketHubWatchTests : IDisposable
     /// <summary>The router's reply to a screen:watch, as the hub sees it (a broadcast).</summary>
     private void Answer(string correlationId, string watchId) =>
         _hub.Send(Frame("screen:watch:result", new { correlationId, watchId, sessionManagerId = "sm-1", processId = "p1" }));
+
+    /// <summary>
+    /// A phone too slow for its queue is disconnected, so it connects again and lists everything afresh. It never was:
+    /// the full queue said it had taken the frame it dropped, and the phone kept a screen or a question that was not so.
+    /// </summary>
+    [Fact]
+    public async Task APhoneThatStopsTaking_IsDisconnected_RatherThanLosingFramesInSilence()
+    {
+        var (a, run) = Connect("dev-a");
+        a.TakesNothing = true;
+        _hub.Send(Frame("post:changed", new { }));
+        await a.Sending.Task.WaitAsync(Bound);
+        for (var i = 0; i < DeviceSocketHub.OutboundQueue; i++) _hub.Send(Frame("post:changed", new { }));
+        Assert.False(run.IsCompleted);   // full, and nothing lost yet
+
+        _hub.Send(Frame("post:changed", new { }));
+        _time.Advance(TimeSpan.FromMinutes(1));
+        await run.WaitAsync(Bound);
+        Assert.Equal(0, _hub.SocketCount);
+        Assert.Equal((WebSocketCloseStatus.PolicyViolation, "too slow"), a.ClosedWith);
+    }
 
     [Fact]
     public async Task EverySocket_IsSentTheHelloFirst()
