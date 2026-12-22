@@ -54,7 +54,9 @@ one kind of allocation in the snapshot, not a parallel system.
 | `ssh "<target>"` | `ssh -T -o BatchMode=yes -o ConnectTimeout=5 -o StrictHostKeyChecking=yes -o UpdateHostKeys=no -o LogLevel=ERROR -- <target> "tman …"` | never writes known_hosts; `BEAGLETERM_SSH_KNOWN_HOSTS` points it at another file; the remote line is plain words or double-quoted text, so cmd, PowerShell and sh read it alike |
 | `wsl "<distro>"` (BeagleTerm extension) | `wsl.exe -d <distro> -- tman …` | Windows only |
 
-Each call is bounded (connect 5s + 10s) and its output capped at 4 MB. Exit 255 or a timeout reads
+Each call is bounded (connect 5s + 10s) and its output capped at 4 MB. The run listing the history is
+filled from (`tman ls --all --json`, tens of MB on a busy runner) is the exception: it is read a run at a time as it
+arrives (`TmanListingReader`), whatever its size, and ends only on 60 s of silence or 8 minutes in all. Exit 255 or a timeout reads
 **unreachable** (stale for three intervals first, keeping the last report); exit 127/9009 or a shell
 saying the command is not found reads **no-tman**.
 
