@@ -26,7 +26,16 @@ public static class HostPipeEndpoint
         return path;
     }
 
-    public static void Remove(string endpoint) { }
+    /// <summary>
+    /// Removes the socket a host that was killed left at <paramref name="endpoint"/> (one that exits by itself removes its
+    /// own). Only for whoever ended the host. A plain name is no path and is left alone.
+    /// </summary>
+    public static void Remove(string endpoint)
+    {
+        if (OperatingSystem.IsWindows() || !Path.IsPathRooted(endpoint)) return;
+        try { File.Delete(endpoint); }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { /* a leftover in our own directory */ }
+    }
 
     /// <summary>A short label for logs and lock files: the endpoint's file name without its extension.</summary>
     public static string Label(string endpoint) =>
