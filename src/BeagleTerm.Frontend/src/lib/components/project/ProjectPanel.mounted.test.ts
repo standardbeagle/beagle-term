@@ -107,7 +107,7 @@ describe('ProjectDockLines', () => {
     expect([...lines[0].querySelectorAll<HTMLElement>('[data-badge]')].map((b) => b.dataset.badge))
       .toEqual(['waiting', 'notices', 'agents', 'running', 'failed']);
     expect(lines[0].querySelectorAll('[data-testid="project-run-sparkline"] rect')).toHaveLength(4);
-    expect(lines[0].getAttribute('aria-label')).toContain('Needs you, Permission: trust this folder');
+    expect(lines[0].getAttribute('aria-label')).toContain('Needs you, Trust this folder?');
     lines[0].click();
     expect(onOpen).toHaveBeenCalledWith('origin:github.com/acme/web');
   });
@@ -152,7 +152,7 @@ describe('ProjectPanel', () => {
 
     const row = q('[data-testid="project-waiting-row"]');
     expect(row.dataset.processId).toBe('codex-1');
-    expect(row.querySelector('[data-testid="project-ask"]')!.textContent).toBe('Permission: trust this folder');
+    expect(row.querySelector('[data-testid="project-ask"]')!.textContent).toBe('Trust this folder?');
     expect(row.textContent).toContain('/home/u/web-wt');
     expect(row.textContent).toContain('Opens on Desktop 1.');
     // Said once in the whole panel, and never as a count beside the name.
@@ -163,6 +163,48 @@ describe('ProjectPanel', () => {
     row.querySelector<HTMLButtonElement>('[data-testid="show-terminal"]')!.click();
     await settle();
     expect(onFocusTerminal).toHaveBeenCalledWith('codex-1', 'wsl:Ubuntu');
+  });
+
+  it('keeps the tests, prompts and figures behind one line while something waits, and opens them on a press', async () => {
+    const reply = fixtureReply();
+    reply.hosts[0].summary!.projects[0].checks.trends[0].outcomes = ['passed', 'failed'];
+    answers['project:summary'] = async () => ({ ok: true, value: reply });
+    projectSummaryStore.apply(parseSummaryHosts(reply));
+    render(ProjectPanel, { projectKey: 'origin:github.com/acme/web', onClose: vi.fn(), pollMs: 20 });
+    await settle();
+    const line = q<HTMLButtonElement>('[data-testid="project-details-line"]');
+    const details = q<HTMLElement>('#project-panel-details');
+    expect([line.getAttribute('aria-expanded'), details.hidden]).toEqual(['false', true]);
+    expect(line.textContent).toContain('1 check failed');
+    expect(details.querySelectorAll('section')).toHaveLength(5);
+    expect(details.querySelector('[data-testid="project-waiting-row"], [data-testid="project-terminal"]')).toBeNull();
+    line.click();
+    flushSync();
+    expect([line.getAttribute('aria-expanded'), details.hidden]).toEqual(['true', false]);
+    // The hosts' next answers leave it as the user put it.
+    const before = asked.length;
+    await vi.waitFor(() => expect(asked.length).toBeGreaterThan(before + 2));
+    await settle();
+    expect(q<HTMLElement>('#project-panel-details').hidden).toBe(false);
+  });
+
+  it('a question that arrives while the figures are read does not fold them away', async () => {
+    const quiet = fixtureReply();
+    quiet.hosts[1].summary!.projects[0].terminals[0].state = 'working';
+    let reply = quiet;
+    answers['project:summary'] = async () => ({ ok: true, value: reply });
+    projectSummaryStore.apply(parseSummaryHosts(quiet));
+    render(ProjectPanel, { projectKey: 'origin:github.com/acme/web', onClose: vi.fn(), pollMs: 20 });
+    await settle();
+    expect(all('[data-testid="project-details-line"]')).toHaveLength(0);
+    expect(q<HTMLElement>('#project-panel-details').hidden).toBe(false);
+    reply = fixtureReply();
+    await vi.waitFor(() => expect(all('[data-testid="project-waiting-row"]')).toHaveLength(1));
+    flushSync();
+    expect(q<HTMLElement>('#project-panel-details').hidden).toBe(false);
+    q('[data-testid="project-details-line"]').click();
+    flushSync();
+    expect(q<HTMLElement>('#project-panel-details').hidden).toBe(true);
   });
 
   it('says why when the window cannot open the terminal', async () => {

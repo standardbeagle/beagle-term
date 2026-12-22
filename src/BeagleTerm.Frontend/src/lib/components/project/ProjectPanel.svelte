@@ -1,8 +1,8 @@
 <script lang="ts">
   /**
    * The project detail panel, the project view's counterpart of the Fleet panel: one project across every
-   * host it lives on. What waits on the user comes first (ProjectWaitingSection), then what else runs, the tests, the
-   * prompts, and the figures last. A modal dialog over the window; Esc or the backdrop closes it, focus starts on the
+   * host it lives on. What waits on the user comes first (ProjectWaitingSection), then what else runs; the tests, the
+   * prompts and the figures come last, behind one "Details" line while something waits. A modal dialog over the window; Esc or the backdrop closes it, focus starts on the
    * close button.
    *
    * It asks each of the project's hosts for that project in detail (`project:summary {hostKey, key}`, which
@@ -104,6 +104,17 @@
 
   const waiting = $derived(project ? waitingTerminals(project) : []);
   /**
+   * Whether the tests, prompts and figures are shown while something waits: behind one line at first, so the question is
+   * what there is to read. Once they were on screen with nothing waiting they stay, or a question that arrives would take
+   * away what the user is reading.
+   */
+  let detailsOpen = $state(false);
+  $effect.pre(() => {
+    if (project && waiting.length === 0) detailsOpen = true;
+  });
+  /** Checks whose last run failed, said on the folded line: a failure is never hidden behind it. */
+  const failing = $derived(project ? project.checks.trends.filter((t) => t.outcomes.at(-1) === 'failed').length : 0);
+  /**
    * The line beside the name. While something waits, the section below says it once: no state word, no waiting or agent
    * count, only what is said nowhere else in the panel.
    */
@@ -167,6 +178,15 @@
           <section aria-labelledby="pp-agents"><h3 id="pp-agents">{waiting.length > 0 ? 'Also here' : 'Agents'}</h3>
             <ProjectAgentsSection {project} {now} {onFocusTerminal} /></section>
         {/if}
+        {#if waiting.length > 0}
+          <button type="button" class="details-line wide" data-testid="project-details-line" aria-expanded={detailsOpen}
+            aria-controls="project-panel-details" onclick={() => { detailsOpen = !detailsOpen; }}>
+            <span aria-hidden="true">{detailsOpen ? '▾' : '▸'}</span> Details
+            <span class="what">tests, prompts, branches, time, memory</span>
+            {#if failing > 0}<span class="failing">{failing} check{failing === 1 ? '' : 's'} failed</span>{/if}
+          </button>
+        {/if}
+        <div id="project-panel-details" class="details" hidden={waiting.length > 0 && !detailsOpen}>
         <section aria-labelledby="pp-checks"><h3 id="pp-checks">Tests &amp; Builds</h3>
           <ProjectChecksSection {project} {now} /></section>
         <section class="wide" aria-labelledby="pp-prompts"><h3 id="pp-prompts">Prompts</h3>
@@ -177,6 +197,7 @@
           <ProjectTimingSection {project} {now} /></section>
         <section aria-labelledby="pp-resources"><h3 id="pp-resources">Resources</h3>
           <ProjectResourcesSection {project} /></section>
+        </div>
       {/if}
     </div>
 
@@ -301,6 +322,44 @@
 
   .wide {
     grid-column: 1 / -1;
+  }
+
+  /* Its sections are cells of the panel's own grid. */
+  .details:not([hidden]) {
+    display: contents;
+  }
+
+  .details-line {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    gap: 2px 8px;
+    padding: 8px 0 2px;
+    background: none;
+    border: none;
+    border-top: 1px solid var(--border);
+    color: var(--text-muted);
+    font: inherit;
+    font-size: var(--fs-meta);
+    text-align: left;
+    cursor: pointer;
+  }
+
+  .details-line:hover {
+    color: var(--text-primary);
+  }
+
+  .details-line:focus-visible {
+    outline: 2px solid var(--focus-ring);
+    outline-offset: 2px;
+  }
+
+  .details-line .what {
+    color: var(--text-subtle);
+  }
+
+  .details-line .failing {
+    color: var(--tx-error);
   }
 
   h3 {
