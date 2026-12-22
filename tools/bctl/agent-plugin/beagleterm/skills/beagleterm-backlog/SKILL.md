@@ -38,7 +38,8 @@ the work came from), `--json` (the whole item).
 Items start highest priority first, then in queue order, when all of these hold:
 
 - the backlog is not paused (globally or for that project);
-- fewer agents are running than the server's limit (`running/maxRunning` in the list);
+- fewer agents are running than the server's limit (`running/maxRunning` in the list); an agent that finished and
+  only waits for the user does not count (`finishedWaiting`);
 - the machine has capacity for its estimate.
 
 A queued item says what it is waiting for (`waitingFor` and a sentence in `waitingText`): `paused`,
@@ -50,6 +51,10 @@ are first).
 - **queued** - waiting; may carry the `reason` of an earlier failed start.
 - **starting** - its terminal is being made; it cannot be removed for that moment.
 - **running** - its agent runs in a terminal (`processId`); `activity` is working, needs-input or ready.
+  An idle one has a `slot`: `held: false` with "finished, waiting for you", or `held: true` with why it still counts
+  (it asked something, a background job runs, or it did not say that it is done) and `idleSince`. Its terminal is never
+  closed for it. If your own work is done, end your turn with a statement and no leftover background job; a closing
+  question keeps the slot.
 - **finished** - the agent exited (`exitCode`). Hidden from the list unless `--all`.
 - **failed** - it could not start (`reason`: `spawn-failed: …`, `no-folder`, `interrupted`).
 

@@ -75,7 +75,7 @@ describe('worktrees', () => {
 describe('parseBacklogHostState', () => {
   it('reads paused, counts and capacity, and keeps what a partial push leaves out', () => {
     const first = parseBacklogHostState({ paused: { global: true, projects: ['a', 3] }, maxRunning: 3, running: 1, capacity: { provider: 'p', state: 'ok', text: '4 cores free' } });
-    expect(first).toEqual({ paused: { global: true, projects: ['a'] }, maxRunning: 3, running: 1, capacity: { provider: 'p', state: 'ok', text: '4 cores free' } });
+    expect(first).toEqual({ paused: { global: true, projects: ['a'] }, maxRunning: 3, running: 1, finishedWaiting: 0, capacity: { provider: 'p', state: 'ok', text: '4 cores free' } });
     const next = parseBacklogHostState({ running: 2 }, first);
     expect(next).toEqual({ ...first, running: 2 });
   });
@@ -203,6 +203,20 @@ describe('labels', () => {
   it('says running N of M', () => {
     expect(runningText({ running: 1, maxRunning: 3 })).toBe('running 1 of 3');
     expect(runningText({ running: 2, maxRunning: 0 })).toBe('running 2');
+    expect(runningText({ running: 1, maxRunning: 2, finishedWaiting: 1 })).toBe('running 1 of 2 · 1 waiting for you');
+  });
+
+  it('says that a finished agent waits for the user, and which idle one keeps its slot', () => {
+    const running = (slot: unknown) => parseBacklogItem({ id: 'a', project: 'p', state: 'running', activity: 'ready', slot })!;
+    const done = running({ held: false, idleSince: '2026-12-21T14:05:00Z', text: 'finished, waiting for you' });
+    expect(backlogDetail(done)).toMatch(/^finished, waiting for you since .*21/);
+    expect(backlogOrb(done)).toBe('done');
+    const kept = running({ held: true, idleSince: '2026-12-21T14:05:00Z', text: 'idle, keeps its slot: a terminal it started still runs' });
+    expect(backlogDetail(kept)).toMatch(/^idle, keeps its slot: a terminal it started still runs \(idle since .*21/);
+    expect(backlogOrb(kept)).toBe('running');
+    // An older daemon sends no slot: as before.
+    expect(running(undefined).slot).toBeNull();
+    expect(groupByProject('local', [done, { ...kept, id: 'b' }])[0].running).toBe(1);
   });
 
   it('offers retry and the terminal only where they apply', () => {

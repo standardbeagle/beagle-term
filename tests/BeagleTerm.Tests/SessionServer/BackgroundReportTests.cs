@@ -136,6 +136,372 @@ public class BackgroundReportTests
         Assert.Equal(new ActivityClassifier.Subagent("general-purpose", "Run the suites", null), Assert.Single(verdict.Background!.Subagents));
     }
 
+    /// <summary>One hook as bctl relays it, fired <paramref name="ago"/> before now (its <c>at</c>).</summary>
+    private static Task<JsonElement> HookAsync(Rig rig, string hook, string? state, object? background = null, TimeSpan ago = default, string? agentId = null,
+        string? session = null, string? sessionSource = null)
+    {
+        var args = new Dictionary<string, object>
+        {
+            ["processId"] = rig.Id, ["callerToken"] = ProcessTokens.Issue(rig.Id), ["hook"] = ClaudeHookScope.Agent, ["event"] = hook,
+            ["at"] = DateTimeOffset.UtcNow.Subtract(ago).ToUnixTimeMilliseconds(),
+        };
+        if (state is not null) (args["state"], args["lifecycle"]) = (state, "hook:" + hook);
+        if (background is not null) args["background"] = background;
+        if (agentId is not null) args["agentId"] = agentId;
+        if (session is not null) args["session"] = session;
+        if (sessionSource is not null) args["sessionSource"] = sessionSource;
+        return CallAsync(rig, args);
+    }
+
+    private static object Account(string said, int? wakeups = 0) =>
+        wakeups is null ? new { tasks = Array.Empty<object>(), said } : new { tasks = Array.Empty<object>(), wakeups, said };
+
+    /// <summary>The backlog's slot rests on this account (BacklogSlotRule): it must hold for that rest, and no longer.</summary>
+    [Fact]
+    public async Task AStopsAccount_IsInForce_UntilTheNextTurn_AndThroughTheIdleReminder()
+    {
+        var rig = Make();
+        await ShowAsync(rig, IdleClaude, "bypass permissions");
+        await HookAsync(rig, "UserPromptSubmit", ActivityClassifier.Working);
+        Assert.False(rig.Handler.BacklogFactsOf(rig.Id)!.TurnEnded);
+
+        await HookAsync(rig, "Stop", ActivityClassifier.Idle, Account("Merged."));
+        var done = rig.Handler.BacklogFactsOf(rig.Id)!;
+        Assert.Equal(("ready", true, true, 0, false), (done.Activity, done.OwnWord, done.TurnEnded, done.WakeUps, done.Asked));
+        Assert.NotNull(done.IdleSince);
+
+        await HookAsync(rig, "Notification", ActivityClassifier.Idle);
+        Assert.Equal(done.IdleSince, rig.Handler.BacklogFactsOf(rig.Id)!.IdleSince);
+
+        await HookAsync(rig, "UserPromptSubmit", ActivityClassifier.Working);
+        Assert.False(rig.Handler.BacklogFactsOf(rig.Id)!.TurnEnded);
+        await HookAsync(rig, "StopFailure", ActivityClassifier.Idle);
+        Assert.False(rig.Handler.BacklogFactsOf(rig.Id)!.TurnEnded); // cut off: nobody said it was done
+    }
+
+    [Fact]
+    public async Task AStopsAccount_SaysWhetherItAsked_AndWhatItScheduled_OrThatItDidNotSay()
+    {
+        var rig = Make();
+        await ShowAsync(rig, IdleClaude, "bypass permissions");
+        await HookAsync(rig, "Stop", ActivityClassifier.Idle, Account("Both work. Shall I merge it?", wakeups: 2));
+        var asked = rig.Handler.BacklogFactsOf(rig.Id)!;
+        Assert.Equal((true, 2), (asked.Asked, asked.WakeUps));
+
+        await HookAsync(rig, "Stop", ActivityClassifier.Idle, new { tasks = Array.Empty<object>() });
+        var unsaid = rig.Handler.BacklogFactsOf(rig.Id)!;
+        Assert.True(unsaid.TurnEnded);
+        Assert.Null(unsaid.Asked);
+        Assert.Null(unsaid.WakeUps);
+    }
+
+    [Fact]
+    public async Task AStopThatArrivesLate_ReplacesNothingOfTheNewerOne()
+    {
+        var rig = Make();
+        await ShowAsync(rig, IdleClaude, "bypass permissions");
+        await HookAsync(rig, "Stop", ActivityClassifier.Idle, new { tasks = new[] { RunningAgent }, wakeups = 3, said = "Shall I go on?" });
+        await HookAsync(rig, "Stop", ActivityClassifier.Idle, Account("Merged."), ago: TimeSpan.FromSeconds(20));
+        var facts = rig.Handler.BacklogFactsOf(rig.Id)!;
+        Assert.Equal((true, 3, true), (facts.InBackground, facts.WakeUps, facts.Asked));
+    }
+
+    /// <summary>The idle reminder fires a minute after its Stop and can overtake it: the Stop still says how the turn ended.</summary>
+    [Fact]
+    public async Task AStopThatLandsAfterItsOwnReminder_StillGivesItsAccount()
+    {
+        var rig = Make();
+        await ShowAsync(rig, IdleClaude, "bypass permissions");
+        await HookAsync(rig, "UserPromptSubmit", ActivityClassifier.Working, ago: TimeSpan.FromSeconds(90));
+        await HookAsync(rig, "Notification", ActivityClassifier.Idle);
+        Assert.False(rig.Handler.BacklogFactsOf(rig.Id)!.TurnEnded);
+        await HookAsync(rig, "Stop", ActivityClassifier.Idle, new { tasks = new[] { RunningAgent }, wakeups = 0, said = "Running." }, ago: TimeSpan.FromSeconds(60));
+        var facts = rig.Handler.BacklogFactsOf(rig.Id)!;
+        Assert.Equal((true, true, false), (facts.TurnEnded, facts.InBackground, facts.Asked));
+    }
+
+    /// <summary>A Stop is one report: one of the turn before, landing in this one, brings neither its account nor its task list.</summary>
+    [Fact]
+    public async Task AStopOfTheTurnBefore_IsIgnoredWhole()
+    {
+        var rig = Make();
+        await ShowAsync(rig, IdleClaude, "bypass permissions");
+        await HookAsync(rig, "UserPromptSubmit", ActivityClassifier.Working, ago: TimeSpan.FromSeconds(30));
+        await HookAsync(rig, "Notification", ActivityClassifier.Idle, ago: TimeSpan.FromSeconds(10));
+        await HookAsync(rig, "Stop", ActivityClassifier.Idle, new { tasks = new[] { RunningAgent }, wakeups = 0, said = "Merged." }, ago: TimeSpan.FromSeconds(40));
+        var facts = rig.Handler.BacklogFactsOf(rig.Id)!;
+        Assert.Equal((false, false), (facts.TurnEnded, facts.InBackground));
+    }
+
+    [Fact]
+    public async Task ALaterTaskListAlone_EndsTheAccountThatSpokeForAnother()
+    {
+        var rig = Make();
+        await ShowAsync(rig, IdleClaude, "bypass permissions");
+        await HookAsync(rig, "Stop", ActivityClassifier.Idle, Account("Merged."), ago: TimeSpan.FromSeconds(5));
+        Assert.True(rig.Handler.BacklogFactsOf(rig.Id)!.TurnEnded);
+        await CallAsync(rig, Report(rig.Id, ProcessTokens.Issue(rig.Id), RunningAgent));
+        Assert.False(rig.Handler.BacklogFactsOf(rig.Id)!.TurnEnded);
+    }
+
+    /// <summary>A <c>claude -p</c> in a tool call has the terminal's identity and hooks: its Stop does not end the turn that waits for it.</summary>
+    [Fact]
+    public async Task TheHooksOfAClaudeTheAgentRuns_AreNotTheAgents()
+    {
+        var rig = Make();
+        await ShowAsync(rig, BusyClaude, "esc to interrupt");
+        await HookAsync(rig, "UserPromptSubmit", ActivityClassifier.Working, session: "main", ago: TimeSpan.FromSeconds(9));
+        foreach (var (hook, state) in new[] { ("SessionStart", "idle"), ("UserPromptSubmit", "working"), ("Stop", "idle"), ("SessionEnd", null) })
+        {
+            var reply = await HookAsync(rig, hook, state is null ? null : state == "idle" ? ActivityClassifier.Idle : ActivityClassifier.Working,
+                hook == "Stop" ? Account("Merged.") : null, session: "nested", ago: TimeSpan.FromSeconds(5));
+            Assert.Equal("nested-session", reply.GetProperty("result").GetProperty("ignored").GetString());
+        }
+        Assert.False(rig.Handler.BacklogFactsOf(rig.Id)!.TurnEnded);
+
+        await HookAsync(rig, "Stop", ActivityClassifier.Idle, Account("Merged."), session: "main");
+        Assert.True(rig.Handler.BacklogFactsOf(rig.Id)!.TurnEnded);
+    }
+
+    /// <summary>
+    /// Esc has no hook in every case, and a killed SessionEnd sends none: the terminal reads "working" for a session that is
+    /// gone. The one the user clears or resumes to is the terminal's all the same; one resumed inside a tool call is not.
+    /// </summary>
+    [Theory]
+    [InlineData("clear", false, true)]
+    [InlineData("clear", true, true)]
+    [InlineData("resume", false, true)]
+    [InlineData("resume", true, false)]
+    [InlineData("startup", false, false)]
+    [InlineData(null, false, false)]
+    public async Task ASessionTheUserStartsAtThePrompt_TakesOver_ThoughTheOldOneNeverEnded(string? source, bool toolOpen, bool takesOver)
+    {
+        var rig = Make();
+        await ShowAsync(rig, IdleClaude, "bypass permissions");
+        await HookAsync(rig, "UserPromptSubmit", ActivityClassifier.Working, session: "one", ago: TimeSpan.FromSeconds(9));
+        if (toolOpen) rig.Proc.ReportHook(new AgentHook("PreToolUse", "toolu_1", "Bash", null, null, DateTime.UtcNow.AddSeconds(-8)));
+        var start = await HookAsync(rig, "SessionStart", ActivityClassifier.Idle, session: "two", sessionSource: source, ago: TimeSpan.FromSeconds(7));
+        Assert.Equal(!takesOver, start.GetProperty("result").TryGetProperty("ignored", out _));
+        await HookAsync(rig, "UserPromptSubmit", ActivityClassifier.Working, session: "two", ago: TimeSpan.FromSeconds(6));
+        await HookAsync(rig, "Stop", ActivityClassifier.Idle, Account("Merged."), session: "two", ago: TimeSpan.FromSeconds(5));
+        Assert.Equal(takesOver, rig.Handler.BacklogFactsOf(rig.Id)!.TurnEnded);
+    }
+
+    /// <summary>The reminder of turn B lands before all of B's own hooks, and A's Stop between them: B's still count.</summary>
+    [Fact]
+    public async Task ALateStopOfTheTurnBefore_AfterTheReminder_DoesNotHideTheTurnBetween()
+    {
+        var rig = Make();
+        await ShowAsync(rig, IdleClaude, "bypass permissions");
+        await HookAsync(rig, "UserPromptSubmit", ActivityClassifier.Working, ago: TimeSpan.FromSeconds(100));
+        await HookAsync(rig, "Notification", ActivityClassifier.Idle, ago: TimeSpan.FromSeconds(5));
+        await HookAsync(rig, "Stop", ActivityClassifier.Idle, Account("Merged."), ago: TimeSpan.FromSeconds(90));
+        await HookAsync(rig, "UserPromptSubmit", ActivityClassifier.Working, ago: TimeSpan.FromSeconds(80));
+        Assert.False(rig.Handler.BacklogFactsOf(rig.Id)!.TurnEnded);
+        await HookAsync(rig, "Stop", ActivityClassifier.Idle, new { tasks = new[] { RunningAgent }, wakeups = 0, said = "Running." }, ago: TimeSpan.FromSeconds(70));
+        var facts = rig.Handler.BacklogFactsOf(rig.Id)!;
+        Assert.Equal((true, true), (facts.TurnEnded, facts.InBackground));
+    }
+
+    /// <summary>A subagent sent on after it ended runs again under its id, in whatever order the hooks land.</summary>
+    [Theory]
+    [InlineData(30, 20, 10)]
+    [InlineData(30, 10, 20)]
+    [InlineData(10, 30, 20)]
+    [InlineData(10, 20, 30)]
+    [InlineData(20, 10, 30)]
+    public void ASubagentSentOnAfterItEnded_Runs(params int[] landed)
+    {
+        var rig = Make();
+        var now = DateTime.UtcNow;
+        AgentHook Hook(string name, int ago) => new(name, null, null, "a1", "general-purpose", now.AddSeconds(-ago));
+        // Started 30 s ago, ended 20 s ago, sent on 10 s ago.
+        foreach (var ago in landed) rig.Proc.ReportHook(Hook(ago == 20 ? "SubagentStop" : "SubagentStart", ago));
+        Assert.Equal(1, rig.Proc.RestAccount.Subtasks);
+        rig.Proc.ReportHook(Hook("SubagentStop", 5));
+        Assert.Equal(0, rig.Proc.RestAccount.Subtasks);
+    }
+
+    /// <summary>A Stop and a subagent's list of running work of the same millisecond: in doubt there is work.</summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void WorkASubagentSawInTheMomentOfTheStop_TakesTheStopsAccount(bool stopLandsLast)
+    {
+        var rig = Make();
+        var now = DateTime.UtcNow;
+        void Stop() => rig.Proc.ReportTurnEnd(ActivityClassifier.Idle, ManagedProcess.StopHookSource, null, now, now, [], "claude", 0, false);
+        if (!stopLandsLast) Stop();
+        rig.Proc.ReportSubagentBackground([new ActivityClassifier.ReportedTask("shell", "running", null, null)], "claude", now);
+        if (stopLandsLast) Stop();
+        Assert.Null(rig.Proc.RestAccount.Stop);
+    }
+
+    /// <summary>However late a Stop lands (the host slept), it does not end the turn that began after it.</summary>
+    [Fact]
+    public async Task AStopThatIsMinutesLate_DoesNotEndTheTurnAfterIt()
+    {
+        var rig = Make();
+        await ShowAsync(rig, BusyClaude, "esc to interrupt");
+        await HookAsync(rig, "UserPromptSubmit", ActivityClassifier.Working, ago: TimeSpan.FromMinutes(5));
+        await HookAsync(rig, "Stop", ActivityClassifier.Idle, Account("Merged."), ago: TimeSpan.FromMinutes(6));
+        Assert.False(rig.Handler.BacklogFactsOf(rig.Id)!.TurnEnded);
+        Assert.Equal(ActivityClassifier.Working, rig.Proc.LifecycleForTest!.State);
+    }
+
+    /// <summary>
+    /// A subagent that stopped after the Stop saw work still running, which the Stop did not know of: whichever lands first,
+    /// the turn is over and the agent is not known to be done. One it saw end says nothing against the Stop.
+    /// </summary>
+    [Theory]
+    [InlineData(true, true, false, false)]
+    [InlineData(false, true, false, false)]
+    [InlineData(false, true, true, false)]
+    [InlineData(true, false, false, true)]
+    [InlineData(false, false, true, true)]
+    public async Task WorkASubagentSawRunningAfterTheStop_TakesTheStopsAccount(bool stopLandsLast, bool running, bool reminded, bool done)
+    {
+        var rig = Make();
+        await ShowAsync(rig, IdleClaude, "bypass permissions");
+        await HookAsync(rig, "UserPromptSubmit", ActivityClassifier.Working, ago: TimeSpan.FromSeconds(30));
+        async Task StopAsync() => await HookAsync(rig, "Stop", ActivityClassifier.Idle, Account("Merged."), ago: TimeSpan.FromSeconds(10));
+        if (!stopLandsLast) await StopAsync();
+        if (reminded) await HookAsync(rig, "Notification", ActivityClassifier.Idle, ago: TimeSpan.FromSeconds(1));
+        var saw = running ? RunningAgent : new { type = "shell", status = "completed" };
+        await HookAsync(rig, "SubagentStop", null, new { tasks = new[] { saw } }, ago: TimeSpan.FromSeconds(5));
+        if (stopLandsLast) await StopAsync();
+        Assert.Equal(done, rig.Handler.BacklogFactsOf(rig.Id)!.TurnEnded);
+        Assert.Equal(ActivityClassifier.Idle, rig.Proc.LifecycleForTest!.State);
+    }
+
+    /// <summary>After /clear or /resume (or a session whose end was lost) the next one speaks for the terminal, once the old one rests.</summary>
+    [Fact]
+    public async Task ANewSession_TakesOver_FromOneAtRest()
+    {
+        var rig = Make();
+        await ShowAsync(rig, IdleClaude, "bypass permissions");
+        await HookAsync(rig, "Stop", ActivityClassifier.Idle, Account("Merged."), session: "one", ago: TimeSpan.FromSeconds(9));
+        var next = await HookAsync(rig, "UserPromptSubmit", ActivityClassifier.Working, session: "two", ago: TimeSpan.FromSeconds(5));
+        Assert.False(next.GetProperty("result").TryGetProperty("ignored", out _));
+        Assert.False(rig.Handler.BacklogFactsOf(rig.Id)!.TurnEnded);
+
+        var late = await HookAsync(rig, "Stop", ActivityClassifier.Idle, Account("Merged."), session: "one", ago: TimeSpan.FromSeconds(7));
+        Assert.True(late.GetProperty("result").TryGetProperty("ignored", out _));
+        Assert.False(rig.Handler.BacklogFactsOf(rig.Id)!.TurnEnded);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task ASubagentListedAsEnded_IsNotStartedByItsLateStart(bool startFirst)
+    {
+        var rig = Make();
+        await ShowAsync(rig, IdleClaude, "bypass permissions");
+        Task Start() => HookAsync(rig, "SubagentStart", null, agentId: "a1", ago: TimeSpan.FromSeconds(9));
+        if (startFirst)
+        {
+            await Start();
+            Assert.Equal(1, rig.Handler.BacklogFactsOf(rig.Id)!.Subtasks);
+        }
+        await HookAsync(rig, "Stop", ActivityClassifier.Idle,
+            new { tasks = new[] { new { id = "a1", type = "subagent", status = "completed" } }, wakeups = 0, said = "Merged." }, ago: TimeSpan.FromSeconds(5));
+        if (!startFirst) await Start();
+        Assert.Equal(0, rig.Handler.BacklogFactsOf(rig.Id)!.Subtasks);
+    }
+
+    /// <summary>A session that ran hundreds of background tasks lists them all: what is past the bound runs only if it says so.</summary>
+    [Theory]
+    [InlineData("completed", false)]
+    [InlineData("running", true)]
+    [InlineData(null, true)]
+    public async Task ATaskPastTheBound_RunsUnlessItSaysItEnded(string? last, bool runs)
+    {
+        var rig = Make();
+        await ShowAsync(rig, IdleClaude, "bypass permissions");
+        var tasks = Enumerable.Range(0, ActivityClassifier.MaxReportedTasks).Select(_ => (object)new { type = "shell", status = "completed" })
+            .Append(last is null ? new { type = "other" } : new { type = "other", status = last }).ToArray();
+        await HookAsync(rig, "Stop", ActivityClassifier.Idle, new { tasks, wakeups = 0, said = "Merged." });
+        Assert.Equal(runs, rig.Handler.BacklogFactsOf(rig.Id)!.InBackground);
+    }
+
+    [Fact]
+    public async Task AStopWithoutAnAccount_DoesNotInheritTheOneBefore()
+    {
+        var rig = Make();
+        await ShowAsync(rig, IdleClaude, "bypass permissions");
+        await HookAsync(rig, "Stop", ActivityClassifier.Idle, Account("Merged."), ago: TimeSpan.FromSeconds(20));
+        await HookAsync(rig, "Stop", ActivityClassifier.Idle);
+        var facts = rig.Handler.BacklogFactsOf(rig.Id)!;
+        Assert.True(facts.TurnEnded);
+        Assert.Null(facts.WakeUps);
+        Assert.Null(facts.Asked);
+    }
+
+    [Fact]
+    public async Task ABackgroundReportAlone_SaysNothingOfATurnsEnd()
+    {
+        var rig = Make();
+        await ShowAsync(rig, IdleClaude, "bypass permissions");
+        await HookAsync(rig, "SessionStart", ActivityClassifier.Idle);
+        await CallAsync(rig, new { processId = rig.Id, callerToken = ProcessTokens.Issue(rig.Id), background = Account("Done.") });
+        Assert.False(rig.Handler.BacklogFactsOf(rig.Id)!.TurnEnded);
+    }
+
+    /// <summary>A lost SubagentStop must not hold the slot for ever: the agent's own Stop says the subagent ended.</summary>
+    [Fact]
+    public async Task ASubagentTheStopListsAsEnded_NoLongerRuns()
+    {
+        var rig = Make();
+        await ShowAsync(rig, IdleClaude, "bypass permissions");
+        await HookAsync(rig, "SubagentStart", null, agentId: "a-1", ago: TimeSpan.FromSeconds(20));
+        await HookAsync(rig, "SubagentStart", null, agentId: "a-2", ago: TimeSpan.FromSeconds(20));
+        Assert.Equal(2, rig.Handler.BacklogFactsOf(rig.Id)!.Subtasks);
+        await HookAsync(rig, "Stop", ActivityClassifier.Idle, new
+        {
+            tasks = new[] { new { id = "a-1", type = "subagent", status = "completed" } }, wakeups = 0, said = "Done.",
+        });
+        Assert.Equal(1, rig.Handler.BacklogFactsOf(rig.Id)!.Subtasks);
+    }
+
+    [Fact]
+    public void AnOlderDonorsChild_IsCountedByItsProvenParent_ANewerOnesByItsStarter()
+    {
+        var agent = Make();
+        BeagleTerm.SessionServer.LiveUpgrade.HandedProcess Handed(string id) => new()
+        {
+            Id = id, SessionManagerId = "sm", Pid = 1, MasterFd = 0, Command = "bash", ProvenParent = agent.Id,
+        };
+        ManagedProcess Child(string id) => new(new ProcessModel
+        {
+            Id = id, SessionManagerId = "sm", Kind = ProcessKind.Pty, Command = "bash", Name = "bash",
+            StartedAt = DateTime.UtcNow, Cols = 80, Rows = 24,
+        }, new FeedablePty(), onExited: null) { ProcessTable = () => [] };
+
+        agent.Handler.AdoptHandedOver(Child("old-" + agent.Id), Handed("old-" + agent.Id));
+        Assert.Equal(1, agent.Handler.BacklogFactsOf(agent.Id)!.Children);
+        // This build's donor says nobody's program started it (the user split it off): the link is no start.
+        agent.Handler.AdoptHandedOver(Child("new-" + agent.Id), Handed("new-" + agent.Id) with { StartersRecorded = true });
+        Assert.Equal(1, agent.Handler.BacklogFactsOf(agent.Id)!.Children);
+        agent.Handler.AdoptHandedOver(Child("own-" + agent.Id), Handed("own-" + agent.Id) with { StartersRecorded = true, StartedBy = agent.Id });
+        Assert.Equal(2, agent.Handler.BacklogFactsOf(agent.Id)!.Children);
+    }
+
+    [Fact]
+    public void ATerminalTheAgentStarted_IsItsChild_WhileItRuns()
+    {
+        var agent = Make();
+        var model = new ProcessModel
+        {
+            Id = "child-" + agent.Id, SessionManagerId = "sm", Kind = ProcessKind.Pty, Command = "bash", Name = "bash",
+            StartedAt = DateTime.UtcNow, Cols = 80, Rows = 24,
+        };
+        agent.Handler.SeedProcessForTest(new ManagedProcess(model, new FeedablePty(), onExited: null) { ProcessTable = () => [] });
+        Assert.Equal(0, agent.Handler.BacklogFactsOf(agent.Id)!.Children);
+        agent.Handler.RecordStarter(model.Id, agent.Id);
+        agent.Handler.RecordStarter("long-gone", agent.Id);
+        Assert.Equal(1, agent.Handler.BacklogFactsOf(agent.Id)!.Children);
+    }
+
     [Fact]
     public async Task AnUnansweredQuestion_WithBackgroundWorkRunning_IsWaitingForYou_NamingTheWork()
     {

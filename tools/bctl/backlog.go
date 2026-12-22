@@ -11,6 +11,7 @@ import (
 	"strconv"
 	"strings"
 	"text/tabwriter"
+	"time"
 	"unicode/utf8"
 )
 
@@ -194,8 +195,10 @@ type backlogItem struct {
 	WaitingText *string `json:"waitingText"`
 	ProcessID   *string `json:"processId"`
 	Activity    *string `json:"activity"`
-	ExitCode    *int    `json:"exitCode"`
-	Source      *struct {
+	// Slot is set while a running item's agent is not working: whether it still counts towards the running cap.
+	Slot     *backlogSlot `json:"slot"`
+	ExitCode *int         `json:"exitCode"`
+	Source   *struct {
 		Kind string  `json:"kind"`
 		Ref  *string `json:"ref"`
 	} `json:"source"`
@@ -231,7 +234,9 @@ type backlogListReply struct {
 	Paused     backlogPaused `json:"paused"`
 	MaxRunning int           `json:"maxRunning"`
 	Running    int           `json:"running"`
-	Capacity   *struct {
+	// FinishedWaiting counts the running items whose agent is done: their terminals wait for the user.
+	FinishedWaiting int `json:"finishedWaiting"`
+	Capacity        *struct {
 		Provider string `json:"provider"`
 		State    string `json:"state"`
 		Text     string `json:"text"`
@@ -254,10 +259,28 @@ func backlogShort(s string, n int) string {
 	return s
 }
 
+type backlogSlot struct {
+	Held      bool       `json:"held"`
+	IdleSince *time.Time `json:"idleSince"`
+	Text      *string    `json:"text"`
+}
+
+// note is the server's words about an idle agent's slot, led by since when it is idle so a cut line keeps it.
+func (s backlogSlot) note() string {
+	text := deref(s.Text)
+	if text == "" || s.IdleSince == nil {
+		return text
+	}
+	return s.IdleSince.Local().Format("Jan 2 15:04") + ": " + text
+}
+
 // printBacklog writes the header (pause, running/maxRunning, capacity) and one table per project, in
 // the order the daemon listed them. Finished items are left out unless all.
 func printBacklog(out io.Writer, r backlogListReply, all bool) {
 	head := fmt.Sprintf("running %d/%d", r.Running, r.MaxRunning)
+	if r.FinishedWaiting > 0 {
+		head += fmt.Sprintf(", %d finished and waiting for you", r.FinishedWaiting)
+	}
 	if r.Paused.Global {
 		head = "PAUSED  " + head
 	}
@@ -310,6 +333,9 @@ func printBacklog(out io.Writer, r backlogListReply, all bool) {
 			if note == "" {
 				note = deref(it.WaitingFor)
 			}
+			if it.Slot != nil && it.State == "running" {
+				note = it.Slot.note()
+			}
 			if r := deref(it.Reason); r != "" {
 				if note != "" {
 					note += "; "
@@ -331,6 +357,10 @@ func printBacklog(out io.Writer, r backlogListReply, all bool) {
 					note += " (lease " + it.Lease.State + ")"
 				}
 			}
+			width := 60
+			if it.Slot != nil {
+				width = 120 // why an idle agent keeps its slot is what a held-back queue is read for
+			}
 			proc := deref(it.ProcessID)
 			if note == "" {
 				note = "-"
@@ -338,7 +368,7 @@ func printBacklog(out io.Writer, r backlogListReply, all bool) {
 			if proc == "" {
 				proc = "-"
 			}
-			fmt.Fprintf(w, "  %s\t%s\t%s\t%s\t%s\t%s\n", state, it.Priority, backlogShort(it.Title, 60), backlogShort(note, 60), proc, it.ID)
+			fmt.Fprintf(w, "  %s\t%s\t%s\t%s\t%s\t%s\n", state, it.Priority, backlogShort(it.Title, 60), backlogShort(note, width), proc, it.ID)
 		}
 		_ = w.Flush()
 	}

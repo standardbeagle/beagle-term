@@ -1,0 +1,92 @@
+namespace BeagleTerm.SessionServer.Backlog;
+
+/// <summary>
+/// What the daemon knows about a running item's terminal, as facts (<c>ProcessRpcHandler.BacklogFactsOf</c>). Every
+/// "not told" is a null, never a no: <see cref="BacklogSlotRule"/> keeps the slot of an agent it cannot vouch for.
+/// </summary>
+/// <param name="Activity"><c>working</c>, <c>needs-input</c>, <c>ready</c>, or null when it cannot be read.</param>
+/// <param name="InBackground">Working only because of what still runs behind a turn that is over.</param>
+/// <param name="OwnWord">The state is the agent's own statement, not a reading of its screen.</param>
+/// <param name="TurnEnded">The agent's own account of how its last turn ended is in force (its Stop hook's).</param>
+/// <param name="WakeUps">How many wake-ups it scheduled for itself, by that account; null: it did not say.</param>
+/// <param name="Asked">Whether its closing message ends on a question to the user; null: it did not say.</param>
+/// <param name="Subtasks">Tool calls and subagents its hooks say still run.</param>
+/// <param name="Children">Terminals and operations it started here that still run.</param>
+/// <param name="OpenQuestion">A question or review it posted waits for the user.</param>
+/// <param name="AutoContinue">The daemon is about to continue it: a restart cut its turn.</param>
+/// <param name="IdleSince">When it went idle by its own word, or null.</param>
+internal sealed record BacklogAgentFacts(string? Activity, bool InBackground = false, bool OwnWord = false,
+    bool TurnEnded = false, int? WakeUps = null, bool? Asked = null, int Subtasks = 0, int Children = 0,
+    bool OpenQuestion = false, bool AutoContinue = false, DateTime? IdleSince = null);
+
+/// <summary>What a running item's agent is doing, as far as its slot goes.</summary>
+internal enum BacklogSlotKind
+{
+    /// <summary>It works, or nothing is known against it.</summary>
+    Working,
+    /// <summary>Its turn is over but the work is not: a question, a background job, something it started.</summary>
+    Waiting,
+    /// <summary>It is idle, and the daemon cannot tell whether it is finished.</summary>
+    Unsure,
+    /// <summary>It is idle at its prompt with nothing left to run or answer.</summary>
+    Done,
+}
+
+/// <summary>
+/// Whether a running item still needs its slot (DESIGN.md §5.2). Only an agent that says itself that its turn is over,
+/// with nothing running behind it, nothing scheduled and nothing asked, is done; whatever is missing from that account
+/// keeps the slot and says so.
+/// </summary>
+internal static class BacklogSlotRule
+{
+    internal static (BacklogSlotKind Kind, string? Why) Decide(BacklogAgentFacts? f)
+    {
+        switch (f?.Activity)
+        {
+            case "needs-input": return (BacklogSlotKind.Waiting, "it is waiting for your answer");
+            case "working" when f.InBackground: return (BacklogSlotKind.Waiting, "a background job of its still runs");
+            case "ready": break;
+            default: return (BacklogSlotKind.Working, null);
+        }
+        if (f.OpenQuestion) return (BacklogSlotKind.Waiting, "a question it posted is open");
+        if (f.Asked == true) return (BacklogSlotKind.Waiting, "it ended its turn on a question");
+        if (f.Subtasks > 0) return (BacklogSlotKind.Waiting, "a tool call or subagent of its still runs");
+        if (f.Children > 0) return (BacklogSlotKind.Waiting, "a terminal it started still runs");
+        if (f.WakeUps > 0) return (BacklogSlotKind.Waiting, "it scheduled itself to go on");
+        if (f.AutoContinue) return (BacklogSlotKind.Waiting, "it is about to be continued after a restart");
+        if (!f.OwnWord) return (BacklogSlotKind.Unsure, "only its screen says that its turn is over");
+        if (!f.TurnEnded || f.WakeUps is null || f.Asked is null) return (BacklogSlotKind.Unsure, "it did not say whether it goes on by itself or asked something");
+        return (BacklogSlotKind.Done, null);
+    }
+}
+
+/// <summary>
+/// A running item whose agent is not working. <paramref name="SeenAt"/> is when this daemon first saw it done in this
+/// rest, which the grace counts from (a daemon that just took over starts it afresh); <paramref name="Since"/> is when
+/// it went idle, for people.
+/// </summary>
+internal sealed record BacklogSlot(BacklogSlotKind Kind, string? Why, DateTime Since, DateTime SeenAt, bool Finished)
+{
+    internal const string FinishedText = "finished, waiting for you";
+
+    /// <summary>What every client shows beside the item.</summary>
+    internal string? Text => Kind switch
+    {
+        BacklogSlotKind.Done => Finished ? FinishedText : null,
+        BacklogSlotKind.Working => null,
+        _ => $"idle, keeps its slot: {Why}",
+    };
+
+    /// <summary>The slot after <paramref name="facts"/> were read, or null while the agent works.</summary>
+    internal static BacklogSlot? Next(BacklogSlot? was, BacklogAgentFacts? facts, DateTime now, TimeSpan grace)
+    {
+        var (kind, why) = BacklogSlotRule.Decide(facts);
+        if (kind == BacklogSlotKind.Working) return null;
+        var since = was?.Since ?? facts!.IdleSince ?? now;
+        // Work it did between two reads ended in a newer rest: that one is measured from its own beginning.
+        var newRest = facts!.IdleSince is { } idle && idle > since;
+        if (newRest) since = facts.IdleSince!.Value;
+        var seen = !newRest && was is { Kind: BacklogSlotKind.Done } ? was.SeenAt : now;
+        return new BacklogSlot(kind, why, since, seen, kind == BacklogSlotKind.Done && now - seen >= grace);
+    }
+}

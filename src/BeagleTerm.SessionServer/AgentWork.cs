@@ -33,6 +33,10 @@ internal sealed class AgentWork
     private readonly HashSet<string> _announced = new(StringComparer.Ordinal);
     private readonly Queue<string> _announcedOrder = new();
     private readonly Queue<string> _endedOrder = new();
+    // When a subagent was last said to have ended (its SubagentStop, or the agent's own report), by id, bounded: a start
+    // that fired before that is late news.
+    private readonly Dictionary<string, DateTime> _subagentEnded = new(StringComparer.Ordinal);
+    private readonly Queue<string> _subagentEndedOrder = new();
 
     // When the last turn ended and when the agent was last gone, by the hooks' own clock: a start fired before either
     // and landing after it is of a turn (or a session) that is over.
@@ -86,17 +90,29 @@ internal sealed class AgentWork
     {
         Heard(at);
         Announce(id);
-        if (string.IsNullOrEmpty(id) || _ended.Contains("a:" + id) || at < _goneAt) return;
+        if (string.IsNullOrEmpty(id) || at < _goneAt) return;
+        if (_subagentEnded.TryGetValue(id, out var over) && at <= over) return;
+        if (_subagents.TryGetValue(id, out var run) && at < run.Since) return; // a newer run of it landed first
         if (_subagents.Count >= MaxTracked && !_subagents.ContainsKey(id)) return;
         _subagents[id] = (Describe(type, "a subagent"), at);
     }
 
+    /// <summary>
+    /// A subagent has ended by <paramref name="at"/>: its SubagentStop, or the agent's own report that lists it as ended (the
+    /// word of a SubagentStop that was lost). One that began after that is another run of it — a subagent can be sent on
+    /// under its id — and stays; one that began before it and lands after it (hooks are unordered) does not run.
+    /// </summary>
     public void SubagentEnded(string? id, DateTime at)
     {
         Heard(at);
         if (string.IsNullOrEmpty(id)) return;
-        _subagents.Remove(id);
-        Tombstone("a:" + id);
+        if (!_subagentEnded.TryGetValue(id, out var was))
+        {
+            _subagentEndedOrder.Enqueue(id);
+            while (_subagentEndedOrder.Count > MaxTombstones) _subagentEnded.Remove(_subagentEndedOrder.Dequeue());
+        }
+        if (at > was) _subagentEnded[id] = at;
+        if (_subagents.TryGetValue(id, out var a) && a.Since <= at) _subagents.Remove(id);
     }
 
     /// <summary>
@@ -144,13 +160,18 @@ internal sealed class AgentWork
     /// knows whose hooks are a subagent's.</summary>
     internal IReadOnlyList<string> AnnouncedForHandover() => _announcedOrder.ToList();
 
+    /// <summary>The subagents said to have ended, with when, oldest first (bounded): a start of one that
+    /// fired before the upgrade and lands after it is still late news.</summary>
+    internal IReadOnlyList<(string Id, DateTime At)> EndedSubagentsForHandover() =>
+        _subagentEndedOrder.Where(_subagentEnded.ContainsKey).Select(id => (id, _subagentEnded[id])).ToList();
+
     /// <param name="announced">The donor's announced subagent ids (<see cref="AnnouncedForHandover"/>). Without them every
     /// subagent started before the upgrade was a stranger to the adopter: its tool calls were taken for the main agent's
     /// (ProcessRpcHandler's <c>agentState</c>), and a terminal whose turn had ended with background agents running read
     /// as a live turn — no longer "working · background" — for as long as they ran.</param>
     internal void Restore(IEnumerable<(string Id, string What, DateTime Since)>? tools,
         IEnumerable<(string Id, string What, DateTime Since)>? subagents, DateTime? lastHeard, DateTime? turnEndedAt = null,
-        IEnumerable<string>? announced = null)
+        IEnumerable<string>? announced = null, IEnumerable<(string Id, DateTime At)>? endedSubagents = null)
     {
         if (turnEndedAt is { } t0 && t0 > _turnEndedAt) _turnEndedAt = t0;
         foreach (var id in (announced ?? []).TakeLast(MaxTombstones)) Announce(id);
@@ -163,6 +184,8 @@ internal sealed class AgentWork
             Announce(id);
             _subagents[id] = (Describe(what, "a subagent"), since);
         }
+        foreach (var (id, at) in (endedSubagents ?? []).TakeLast(MaxTombstones))
+            if (!string.IsNullOrEmpty(id)) SubagentEnded(id, at);
         if (lastHeard is { } h) Heard(h);
     }
 

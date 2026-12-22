@@ -1,3 +1,5 @@
+using BeagleTerm.SessionServer.Capabilities;
+
 namespace BeagleTerm.SessionServer.Backlog;
 
 /// <summary>What one start attempt came to.</summary>
@@ -33,8 +35,12 @@ internal sealed record BacklogClaim(BacklogLease? Lease, string? Skip = null, st
 ///
 /// <list type="bullet">
 /// <item><b>Admission.</b> On every tick (<see cref="TickInterval"/>, and at once on <see cref="Nudge"/>): while fewer
-/// than <see cref="MaxRunning"/> items are starting or running, take <see cref="BacklogOrder.Next"/>, ask the capacity
+/// than <see cref="MaxRunning"/> items hold a slot (<see cref="HoldsSlot"/>), take <see cref="BacklogOrder.Next"/>, ask the capacity
 /// provider for room, book it, and start the item as a terminal. One start at a time.</item>
+/// <item><b>Slots.</b> An item holds its slot from its start until its terminal ends, or until its agent has been done
+/// for <see cref="IdleGrace"/> (<see cref="BacklogSlotRule"/>). Its terminal is never closed for that, and it holds a
+/// slot again as soon as it works again: nothing that runs is stopped, new starts wait. An idle agent the daemon cannot
+/// vouch for keeps its slot, and the wait of the next item names it.</item>
 /// <item><b>Pause.</b> Global or per project: nothing new starts there; what runs goes on.</item>
 /// <item><b>A failed start</b> returns to the queue with its reason and is not tried again for
 /// <see cref="RetryBackoff"/> × attempts; after <see cref="MaxAttempts"/> it is <c>failed</c> until the user retries it.
@@ -56,6 +62,8 @@ internal sealed class BacklogService : IDisposable
     /// <summary>Ended items kept for the user to read or retry; past this the oldest ended one goes (logged).</summary>
     internal const int MaxEnded = 200;
     internal const int DefaultMaxRunning = 2;
+    /// <summary>How long an agent is done before its slot goes to the next item: a follow-up typed at once keeps it.</summary>
+    internal static readonly TimeSpan IdleGrace = TimeSpan.FromMinutes(2);
 
     private readonly BacklogStore _store;
     private readonly TimeProvider _time;
@@ -66,6 +74,11 @@ internal sealed class BacklogService : IDisposable
     private readonly DateTime _bornAt;
     private ITimer? _timer;
     private (string Wait, string? Text)? _blocked;
+    private bool _blockedUntold;
+    /// <summary>Running items whose agent is not working, by item id; read at each tick (<see cref="RefreshSlots"/>).</summary>
+    private readonly Dictionary<string, BacklogSlot> _slots = new(StringComparer.Ordinal);
+    /// <summary>How many held a slot and how many were finished, as subscribers were last told.</summary>
+    private (int Running, int Finished) _toldCounts;
     private int _disposed;
 
     public BacklogService(BacklogStore store, TimeProvider? time = null, int? maxRunning = null)
@@ -185,7 +198,9 @@ internal sealed class BacklogService : IDisposable
         try
         {
             Reconcile();
-            while (!ct.IsCancellationRequested && await TryStartNextAsync(ct).ConfigureAwait(false)) { }
+            // Read again before every start: an agent that went back to work meanwhile holds its slot again.
+            do RefreshSlots();
+            while (!ct.IsCancellationRequested && await TryStartNextAsync(ct).ConfigureAwait(false));
             BroadcastWaits();
         }
         finally { _tick.Release(); }
@@ -240,10 +255,10 @@ internal sealed class BacklogService : IDisposable
         lock (_gate)
         {
             var items = _store.List();
-            var running = items.Count(i => i.IsActive);
+            var running = items.Count(HoldsSlot);
             if (running >= MaxRunning)
             {
-                SetBlocked(BacklogWaits.RunningCap, $"{running} of {MaxRunning} backlog agents running");
+                SetBlocked(BacklogWaits.RunningCap, RunningCapText(running, items));
                 return false;
             }
             var candidate = BacklogOrder.Next(items, _store.Pause, _lastStart, now);
@@ -273,10 +288,11 @@ internal sealed class BacklogService : IDisposable
             }
             SetBlocked(null, null);
             // Where it works (DESIGN.md §5.1): its folder, else the project's checkout; a worktree of it when another item
-            // of the project is still working in that checkout itself.
-            checkout = candidate.Cwd ?? ProjectRoot(candidate.Project);
-            needsWorktree = checkout is not null && items.Any(i => i.Id != candidate.Id && i.Project == candidate.Project
-                && i.HoldsCheckout && SamePath(i.Checkout!, checkout));
+            // is still working anywhere in that working tree.
+            checkout = candidate.Cwd ?? CheckoutOf(ProjectRoot(candidate.Project), items);
+            var tree = checkout is null ? null : TreeOf(checkout);
+            needsWorktree = tree is not null && items.Any(i => i.Id != candidate.Id
+                && i.WorksIn is { } taken && SamePath(TreeOf(taken), tree));
             next = candidate with
             {
                 State = BacklogStates.Starting, Attempts = candidate.Attempts + 1, NotBefore = null,
@@ -285,6 +301,7 @@ internal sealed class BacklogService : IDisposable
             _store.Put(next);
         }
         Changed?.Invoke(next);
+        TellBlocked();
         BacklogWorktree? worktree = null;
 
         IBacklogGrant? grant = null;
@@ -333,9 +350,14 @@ internal sealed class BacklogService : IDisposable
                         }
                     }
                 }
-                var note = StartNote(next);
-                var launched = string.IsNullOrEmpty(note) ? next : next with { Prompt = next.Prompt + note };
-                result = await start(launched, BacklogNames.TerminalName(next), worktree?.Path ?? checkout, ct).ConfigureAwait(false);
+                if (SlotLostWhileStarting(next.Id) is { } full)
+                    result = BacklogStartResult.Waiting(BacklogWaits.RunningCap, full);
+                else
+                {
+                    var note = StartNote(next);
+                    var launched = string.IsNullOrEmpty(note) ? next : next with { Prompt = next.Prompt + note };
+                    result = await start(launched, BacklogNames.TerminalName(next), worktree?.Path ?? checkout, ct).ConfigureAwait(false);
+                }
             }
         }
         catch (BacklogWorktreeException ex)
@@ -429,26 +451,43 @@ internal sealed class BacklogService : IDisposable
         var now = wait is null ? ((string, string?)?)null : (wait, text);
         if (Equals(now, _blocked)) return;
         _blocked = now;
-        ThreadPool.QueueUserWorkItem(_ => StateChanged?.Invoke());
+        _blockedUntold = true;
+    }
+
+    /// <summary>Tells subscribers what every start waits for, if that changed since they were last told. Outside <c>_gate</c>.</summary>
+    private void TellBlocked()
+    {
+        lock (_gate)
+        {
+            if (!_blockedUntold) return;
+            _blockedUntold = false;
+        }
+        StateChanged?.Invoke();
     }
 
     /// <summary>Tells subscribers about every queued item whose wait changed since it was last told.</summary>
     private void BroadcastWaits()
     {
         var changed = new List<BacklogItem>();
+        bool counts;
         lock (_gate)
         {
             var items = _store.List();
             foreach (var i in items)
             {
-                var key = WaitOf(i, items).Wait ?? "";
+                var key = ToldKey(i, items);
                 if (_sentWaits.TryGetValue(i.Id, out var was) && was == key) continue;
                 _sentWaits[i.Id] = key;
                 changed.Add(i);
             }
             foreach (var gone in _sentWaits.Keys.Where(k => _store.Get(k) is null).ToList()) _sentWaits.Remove(gone);
+            var now = (items.Count(HoldsSlot), items.Count(IsFinishedWaiting));
+            counts = now != _toldCounts || _blockedUntold;
+            _toldCounts = now;
+            _blockedUntold = false;
         }
         foreach (var i in changed) Changed?.Invoke(i);
+        if (counts) StateChanged?.Invoke();
     }
 
     // ---- the terminal's end ---------------------------------------------------------------------------------
@@ -503,6 +542,27 @@ internal sealed class BacklogService : IDisposable
             _cleanups.RemoveAll(t => t.IsCompleted);
             _cleanups.Add(task);
         }
+    }
+
+    /// <summary>
+    /// A project's folder is its most recently active checkout, and that may be the worktree an item was given: its agent
+    /// still works there, or left work there. An item that names no folder is placed against the checkout behind it.
+    /// </summary>
+    private static string? CheckoutOf(string? root, IReadOnlyCollection<BacklogItem> items)
+    {
+        for (var i = 0; root is not null && i <= items.Count; i++)
+        {
+            if (items.FirstOrDefault(x => x.Worktree is { } w && SamePath(w.Path, root)) is not { } owner) break;
+            root = owner.Worktree!.Checkout;
+        }
+        return root;
+    }
+
+    /// <summary>The working tree a folder is in, so an item naming a folder inside it counts as in it. The folder itself outside git.</summary>
+    private static string TreeOf(string folder)
+    {
+        try { return RepoIdentityResolver.Locate(folder)?.Root ?? folder; }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException) { return folder; }
     }
 
     private static bool SamePath(string a, string b) =>
@@ -759,7 +819,31 @@ internal sealed class BacklogService : IDisposable
 
     public BacklogPause Pause => _store.Pause;
 
-    public int RunningCount => _store.List().Count(i => i.IsActive);
+    public int RunningCount
+    {
+        get { lock (_gate) return _store.List().Count(HoldsSlot); }
+    }
+
+    /// <summary>Running items whose agent is done and whose slot is free: their terminals wait for the user.</summary>
+    public int FinishedWaitingCount
+    {
+        get { lock (_gate) return _store.List().Count(IsFinishedWaiting); }
+    }
+
+    /// <summary>
+    /// Both counts as one, for a list reply. A start under way may still go back (its item then waits again), and the tick
+    /// compares with the counts it told last: a reply that says others makes the next tick tell them all again.
+    /// </summary>
+    internal (int Running, int FinishedWaiting) CountsForReply()
+    {
+        lock (_gate)
+        {
+            var items = _store.List();
+            var now = (items.Count(HoldsSlot), items.Count(IsFinishedWaiting));
+            if (now != _toldCounts) _toldCounts = (-1, -1);
+            return now;
+        }
+    }
 
     /// <summary>The capacity answer now (for the window's header): the provider's, else the running cap's.</summary>
     public (string? Provider, string State, string? Text) CapacityNow()
@@ -786,6 +870,104 @@ internal sealed class BacklogService : IDisposable
         if (head is not null && head.Id != item.Id) return (BacklogWaits.Behind, "Queued");
         if (_blocked is { } b) return (b.Wait, b.Text);
         return (null, null);
+    }
+
+    // ---- slots (DESIGN.md §5.2) -----------------------------------------------------------------------------------
+
+    /// <summary>What is known about a running item's agent (<c>ProcessRpcHandler.BacklogFactsOf</c>); null: it counts as working.</summary>
+    public Func<string, BacklogAgentFacts?> FactsOf { get; set; } = _ => null;
+
+    /// <summary>A running item's slot when its agent is not working; null while it works, or for an item not running.</summary>
+    public BacklogSlot? SlotOf(BacklogItem item)
+    {
+        lock (_gate) return item.State == BacklogStates.Running ? _slots.GetValueOrDefault(item.Id) : null;
+    }
+
+    /// <summary>Whether an item counts towards <see cref="MaxRunning"/>. Under <c>_gate</c>.</summary>
+    private bool HoldsSlot(BacklogItem i) => i.IsActive && !IsFinishedWaiting(i);
+
+    private bool IsFinishedWaiting(BacklogItem i) =>
+        i.State == BacklogStates.Running && _slots.TryGetValue(i.Id, out var slot) && slot.Finished;
+
+    /// <summary>Reads every running item's agent and moves its slot on. The facts are read outside the lock.</summary>
+    private void RefreshSlots()
+    {
+        var read = new Dictionary<string, BacklogAgentFacts?>(StringComparer.Ordinal);
+        foreach (var i in _store.List())
+        {
+            if (i.State != BacklogStates.Running || i.ProcessId is not { } pid) continue;
+            try { read[i.Id] = FactsOf(pid); }
+            catch (Exception ex)
+            {
+                // Unread is not idle: it goes on holding its slot.
+                read[i.Id] = null;
+                ServerLog.Log($"backlog: reading {i.Id}'s agent failed ({ex.GetType().Name})");
+            }
+        }
+        lock (_gate)
+        {
+            var now = Now;
+            foreach (var gone in _slots.Keys.Where(id => !read.ContainsKey(id)).ToList()) _slots.Remove(gone);
+            foreach (var (id, facts) in read)
+            {
+                var was = _slots.GetValueOrDefault(id);
+                var slot = BacklogSlot.Next(was, facts, now, IdleGrace);
+                if (slot is null) _slots.Remove(id);
+                else _slots[id] = slot;
+                if (slot is { Finished: true } && was is not { Finished: true })
+                    ServerLog.Log($"backlog: {id}'s agent is finished; its slot is free, its terminal stays");
+                else if (slot is not { Finished: true } && was is { Finished: true })
+                    ServerLog.Log($"backlog: {id}'s agent went on; it holds a slot again");
+            }
+        }
+    }
+
+    /// <summary>
+    /// The cap's text when the slot <paramref name="id"/> is starting into has gone: booking room, taking the source's lease
+    /// and making a worktree take a while, and a finished agent the user prompted meanwhile holds its slot again.
+    /// </summary>
+    private string? SlotLostWhileStarting(string id)
+    {
+        RefreshSlots();
+        lock (_gate)
+        {
+            var items = _store.List();
+            var others = items.Count(i => i.Id != id && HoldsSlot(i));
+            return others >= MaxRunning ? RunningCapText(others, items) : null;
+        }
+    }
+
+    /// <summary>Why the running cap holds the next item back, naming the idle agents that hold a slot. Under <c>_gate</c>.</summary>
+    private string RunningCapText(int running, IReadOnlyList<BacklogItem> items)
+    {
+        var text = $"{running} of {MaxRunning} backlog agents running";
+        var idle = items.Where(HoldsSlot)
+            .Select(i => (Item: i, Slot: _slots.GetValueOrDefault(i.Id)))
+            .Where(x => x.Slot is { Text: not null })
+            .OrderBy(x => x.Slot!.Since).ToList();
+        foreach (var (item, slot) in idle.Take(MaxNamedIdle))
+            text += $"; “{ShortTitle(item.Title)}” idle since {IdleSinceText(slot!.Since)}: {slot.Why}";
+        return idle.Count > MaxNamedIdle ? text + $"; {idle.Count - MaxNamedIdle} more idle" : text;
+    }
+
+    private const int MaxNamedIdle = 3;
+
+    private static string ShortTitle(string title) => title.Length > 40 ? title[..39] + "…" : title;
+
+    /// <summary>This host's local day and time, never an age: the text is told once per change, not once per minute.</summary>
+    private string IdleSinceText(DateTime since) =>
+        TimeZoneInfo.ConvertTimeFromUtc(DateTime.SpecifyKind(since, DateTimeKind.Utc), _time.LocalTimeZone)
+            .ToString("MMM d HH:mm", System.Globalization.CultureInfo.InvariantCulture);
+
+    /// <summary>
+    /// What subscribers were last told about an item besides its record: a queued one's wait (with the running cap's text,
+    /// which names who holds the slots), a running one's slot. Never a countdown, which would be news every tick.
+    /// </summary>
+    private string ToldKey(BacklogItem i, IReadOnlyList<BacklogItem> items)
+    {
+        if (i.State == BacklogStates.Running) return _slots.GetValueOrDefault(i.Id) is { } s ? $"{s.Finished}|{s.Since:O}|{s.Text}" : "";
+        var (wait, text) = WaitOf(i, items);
+        return wait == BacklogWaits.RunningCap ? wait + "|" + text : wait ?? "";
     }
 
     private static string NewId() => "bl_" + Guid.NewGuid().ToString("N")[..10];

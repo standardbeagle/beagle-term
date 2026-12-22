@@ -551,13 +551,13 @@ public class AgentLifecycleTests
 
     /// <summary>A hook's own clock may lie; it cannot place a report in the future, where nothing could overtake it.</summary>
     [Fact]
-    public void AFiredTime_IsBoundedToTheRecentPast()
+    public void AFiredTime_IsNeverInTheFuture_AndOldNewsStaysOld()
     {
         var now = DateTime.UtcNow;
         JsonRpcRequest Req(long ms) => JsonRpcProtocol.TryParseRequest(JsonRpcProtocol.SerializeRequest(1, "process.reportActivity", new { at = ms }))!;
         long Ms(DateTime d) => new DateTimeOffset(DateTime.SpecifyKind(d, DateTimeKind.Utc)).ToUnixTimeMilliseconds();
         Assert.Equal(now, ProcessRpcHandler.FiredAt(Req(Ms(now.AddHours(1))), now));
-        Assert.Equal(now - ProcessRpcHandler.FiredWindow, ProcessRpcHandler.FiredAt(Req(Ms(now.AddDays(-1))), now));
+        Assert.Equal(Ms(now.AddDays(-1)), Ms(ProcessRpcHandler.FiredAt(Req(Ms(now.AddDays(-1))), now)!.Value));
         Assert.Equal(Ms(now.AddSeconds(-5)), Ms(ProcessRpcHandler.FiredAt(Req(Ms(now.AddSeconds(-5))), now)!.Value));
         Assert.Null(ProcessRpcHandler.FiredAt(JsonRpcProtocol.TryParseRequest(JsonRpcProtocol.SerializeRequest(1, "x", new { }))!, now));
     }

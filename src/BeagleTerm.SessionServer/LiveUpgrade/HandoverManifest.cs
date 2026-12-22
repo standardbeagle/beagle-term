@@ -128,6 +128,10 @@ internal sealed record HandedProcess
     public string? ReportTo { get; init; }
     public string? ReportToCommand { get; init; }
     public string? ProvenParent { get; init; }
+    /// <summary>The terminal whose program started this one, or null when none did (see <see cref="StartersRecorded"/>).</summary>
+    public string? StartedBy { get; init; }
+    /// <summary>The donor recorded who started what, so a null <see cref="StartedBy"/> means nobody; an older one did not.</summary>
+    public bool StartersRecorded { get; init; }
     public string? EndWithParentLabel { get; init; }
     public bool RunOnce { get; init; }
     public bool EndsWithParent { get; init; }
@@ -172,6 +176,17 @@ internal sealed record HandedActivity
     public HandedReport? Reported { get; init; }
     public bool HasReportedBackground { get; init; }
     public ActivityClassifier.BackgroundWork? ReportedBackground { get; init; }
+    /// <summary>The rest of the agent's Stop account; null from a build that did not keep it: "not told".</summary>
+    public HandedStop? Stop { get; init; }
+    /// <summary>When the newest report that says where the turn is fired, and the background report in force; null from an
+    /// older build. A hook that fired before the upgrade and lands after it is ordered against these.</summary>
+    public DateTime? TurnFloor { get; init; }
+    public DateTime? BackgroundFired { get; init; }
+    /// <summary>When a subagent that stopped last saw work still running: the account of a Stop older than that says too little.</summary>
+    public DateTime? SubagentSawWorkAt { get; init; }
+    /// <summary>The Claude session whose hooks speak for the terminal, and since when.</summary>
+    public string? AgentSession { get; init; }
+    public DateTime? AgentSessionSince { get; init; }
     public bool TurnOverSinceReport { get; init; }
     public ActivityClassifier.BackgroundWork? HeldFor { get; init; }
     public DateTime? HeldAt { get; init; }
@@ -196,6 +211,8 @@ internal sealed record HandedActivity
     /// own turn after the upgrade.
     /// </summary>
     public List<string>? Announced { get; init; }
+    /// <summary>The subagents said to have ended, with when: a start of one that lands late starts nothing.</summary>
+    public List<HandedEnd>? EndedSubagents { get; init; }
     /// <summary>
     /// What the screen was last read as. A prompt or an idle footer holds through its own repaints only against the reading
     /// before it: without that an idle agent that had just drawn read "working" after the upgrade, which began a turn and
@@ -212,7 +229,7 @@ internal sealed record HandedActivity
     [JsonIgnore]
     internal bool IsEmpty => Lifecycle is null && Reported is null && !HasReportedBackground && HeldFor is null
         && UserWaits is null && LapsedWait is null && LastOutputAt is null && Tools is null && Subagents is null
-        && LastHookAt is null && SessionEndedAt is null && Announced is null && Screen is null && Steps is null
+        && LastHookAt is null && SessionEndedAt is null && Announced is null && EndedSubagents is null && SubagentSawWorkAt is null && Screen is null && Steps is null
         && RunningTasks is null && Draft is null;
 }
 
@@ -245,11 +262,17 @@ internal sealed record HandedOutcome(DateTime At, string? Said);
 /// <summary>A linked child's needs-input note: whether it waits, whether this wait was told, and when the last note went.</summary>
 internal sealed record HandedAttention(bool Waiting, bool Noted, DateTime? LastNoteAt);
 
+/// <summary>A subagent that ended, and when the hook that said so fired.</summary>
+internal sealed record HandedEnd(string Id, DateTime At);
+
 /// <summary>One tool call or subagent the agent's hooks said is running: its id, what it is, and since when.</summary>
 internal sealed record HandedWork(string Id, string What, DateTime Since);
 
 /// <summary>A lifecycle report; <see cref="InputSinceMark"/> is how many writes reached the terminal after it.</summary>
 internal sealed record HandedLifecycle(string State, string Source, string? Evidence, DateTime At, long InputSinceMark, DateTime? Fired = null);
+
+/// <summary>What the agent's Stop said beside its background tasks (<c>ManagedProcess.StopAccount</c>).</summary>
+internal sealed record HandedStop(int? WakeUps, bool? Asked, DateTime At);
 
 internal sealed record HandedReport(string State, string? Evidence, DateTime At);
 

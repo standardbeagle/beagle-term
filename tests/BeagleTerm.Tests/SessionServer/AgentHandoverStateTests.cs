@@ -228,6 +228,102 @@ public class AgentHandoverStateTests
         Assert.False(adopter.IsSubagent("reviewer-main"));
     }
 
+    [Fact]
+    public void TheStopAccount_IsHandedOver_AndAnOlderDonorsIsNotTold()
+    {
+        var now = DateTime.UtcNow;
+        var donor = NewProcess(new FeedablePipe(), hasScreen: true);
+        donor.ReportLifecycle(ActivityClassifier.Idle, ManagedProcess.StopHookSource, null, now, now, wakeUps: 0, asked: false);
+        var given = donor.RestAccount.Stop;
+        Assert.NotNull(given);
+        var adopter = NewProcess(new FeedablePipe(), hasScreen: true);
+        adopter.RestoreActivity(donor.DescribeActivity(), now);
+        Assert.Equal(given, adopter.RestAccount.Stop);
+
+        var fromOlder = NewProcess(new FeedablePipe(), hasScreen: true);
+        fromOlder.RestoreActivity(new HandedActivity { HasReportedBackground = true }, now);
+        Assert.Null(fromOlder.RestAccount.Stop);
+    }
+
+    /// <summary>The order of the hooks outlives an upgrade: one that was late before it is late after it, and the session is the same.</summary>
+    [Fact]
+    public void TheOrderOfTheHooks_IsHandedOver()
+    {
+        var now = DateTime.UtcNow;
+        var donor = NewProcess(new FeedablePipe(), hasScreen: true);
+        Assert.True(donor.SpeaksForSession("main", "UserPromptSubmit", now.AddSeconds(-30)));
+        donor.ReportLifecycle(ActivityClassifier.Working, "hook:UserPromptSubmit", null, now, now.AddSeconds(-30));
+        donor.ReportLifecycle(ActivityClassifier.Idle, ManagedProcess.NotificationHookSource, null, now, now);
+        var adopter = NewProcess(new FeedablePipe(), hasScreen: true);
+        adopter.RestoreActivity(donor.DescribeActivity(), now);
+
+        adopter.ReportTurnEnd(ActivityClassifier.Idle, ManagedProcess.StopHookSource, null, now, now.AddSeconds(-40), [], "claude", 0, false);
+        Assert.Null(adopter.RestAccount.Stop); // of the turn before
+        adopter.ReportTurnEnd(ActivityClassifier.Idle, ManagedProcess.StopHookSource, null, now, now.AddSeconds(-5), [], "claude", 0, false);
+        Assert.NotNull(adopter.RestAccount.Stop); // of this one, overtaken by its reminder
+        Assert.False(adopter.SpeaksForSession("other", "Stop", now.AddSeconds(-35)));
+        Assert.True(adopter.SpeaksForSession("main", "Stop", now));
+    }
+
+    /// <summary>
+    /// An older donor does not name the session it hands over working: a Claude started inside its tool call after the upgrade
+    /// is not taken for it, and its own next hook names it.
+    /// </summary>
+    [Fact]
+    public void ASessionStartedInsideAnUnnamedWorkingOne_IsNotTheTerminals()
+    {
+        var now = DateTime.UtcNow;
+        ManagedProcess Adopter()
+        {
+            var p = NewProcess(new FeedablePipe(), hasScreen: true);
+            p.RestoreActivity(new HandedActivity { Lifecycle = new HandedLifecycle(ActivityClassifier.Working, "hook:PreToolUse", null, now.AddMinutes(-1), 0, now.AddMinutes(-1)) }, now);
+            return p;
+        }
+        var adopter = Adopter();
+        adopter.ReportHook(new AgentHook("PreToolUse", "t1", "Bash", null, null, now.AddSeconds(-1)));
+        Assert.False(adopter.SpeaksForSession("nested", "SessionStart", now, "startup"));
+        Assert.False(adopter.SpeaksForSession("resumed", "SessionStart", now, "resume")); // `claude -p --resume` in the tool call
+        Assert.False(adopter.SpeaksForSession("nested", "Stop", now.AddSeconds(1)));
+        Assert.False(adopter.SpeaksForSession("resumed", "Stop", now.AddSeconds(1)));
+        Assert.True(adopter.SpeaksForSession("main", "PostToolUse", now.AddSeconds(2)));
+        Assert.False(adopter.SpeaksForSession("nested", "UserPromptSubmit", now.AddSeconds(3)));
+
+        Assert.True(Adopter().SpeaksForSession("next", "SessionStart", now, "clear"));
+        Assert.True(Adopter().SpeaksForSession("next", "SessionStart", now, "resume"));
+    }
+
+    /// <summary>A Stop that lands after the upgrade, older than what a subagent saw running before it, says too little.</summary>
+    [Fact]
+    public void WorkASubagentSawRunning_IsHandedOver()
+    {
+        var now = DateTime.UtcNow;
+        var donor = NewProcess(new FeedablePipe(), hasScreen: true);
+        donor.ReportSubagentBackground([new ActivityClassifier.ReportedTask("shell", "running", null, null)], "claude", now.AddSeconds(-5));
+        var adopter = NewProcess(new FeedablePipe(), hasScreen: true);
+        adopter.RestoreActivity(donor.DescribeActivity(), now);
+        adopter.ReportTurnEnd(ActivityClassifier.Idle, ManagedProcess.StopHookSource, null, now, now.AddSeconds(-10), [], "claude", 0, false);
+        Assert.Null(adopter.RestAccount.Stop);
+    }
+
+    /// <summary>A subagent the donor heard end is not started by a start that was late before the upgrade.</summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void ASubagentThatEnded_IsNotStartedAfterTheUpgrade(bool byItsOwnHook)
+    {
+        var now = DateTime.UtcNow;
+        var donor = NewProcess(new FeedablePipe(), hasScreen: true);
+        if (byItsOwnHook) donor.ReportHook(new AgentHook("SubagentStop", null, null, "a1", "general-purpose", now.AddSeconds(-10)));
+        else donor.ReportTurnEnd(ActivityClassifier.Idle, ManagedProcess.StopHookSource, null, now, now.AddSeconds(-10),
+            [new ActivityClassifier.ReportedTask("subagent", "completed", null, null, "a1")], "claude", 0, false);
+        var adopter = NewProcess(new FeedablePipe(), hasScreen: true);
+        adopter.RestoreActivity(donor.DescribeActivity(), now);
+        adopter.ReportHook(new AgentHook("SubagentStart", null, null, "a1", "general-purpose", now.AddSeconds(-20)));
+        Assert.Equal(0, adopter.RestAccount.Subtasks);
+        adopter.ReportHook(new AgentHook("SubagentStart", null, null, "a1", "general-purpose", now.AddSeconds(-1)));
+        Assert.Equal(1, adopter.RestAccount.Subtasks); // another run of it
+    }
+
     /// <summary>An older donor sends no announced set: a subagent it hands over as running is a subagent all the same.</summary>
     [Fact]
     public void ARunningSubagentFromAnOlderDonor_IsASubagent()

@@ -50,11 +50,11 @@ public sealed class BacklogServiceTests : IDisposable
         return service;
     }
 
-    /// <summary>Each project's checkout: a real folder under the test's root.</summary>
+    /// <summary>Each project's checkout: a real folder under the test's root, the top of its own working tree.</summary>
     private string Checkout(string project)
     {
         var dir = Path.Combine(_root, "checkouts", project);
-        Directory.CreateDirectory(dir);
+        Directory.CreateDirectory(Path.Combine(dir, ".git"));
         return dir;
     }
 
@@ -67,7 +67,7 @@ public sealed class BacklogServiceTests : IDisposable
         public Task<BacklogWorktree?> CreateAsync(string checkout, string itemId, CancellationToken ct)
         {
             var path = Path.Combine(root, "worktrees", itemId);
-            Directory.CreateDirectory(path);
+            Directory.CreateDirectory(Path.Combine(path, ".git"));
             Created.Add(itemId);
             return Task.FromResult<BacklogWorktree?>(new BacklogWorktree(path, "bl/" + itemId, "base", checkout));
         }
@@ -79,8 +79,12 @@ public sealed class BacklogServiceTests : IDisposable
         }
     }
 
-    private static BacklogItem Add(BacklogService s, string project, string prompt = "do it", string priority = BacklogPriority.Normal) =>
-        s.Add(new BacklogService.AddRequest(project, project.ToUpperInvariant(), BacklogAgents.Claude, prompt, null, null, priority, null, null, null))!;
+    /// <summary>One item, a moment after the one before it: added in the same instant, two would start in the order of their random ids.</summary>
+    private BacklogItem Add(BacklogService s, string project, string prompt = "do it", string priority = BacklogPriority.Normal)
+    {
+        _time.Advance(TimeSpan.FromMilliseconds(1));
+        return s.Add(new BacklogService.AddRequest(project, project.ToUpperInvariant(), BacklogAgents.Claude, prompt, null, null, priority, null, null, null))!;
+    }
 
     private sealed class FakeCapacity : IBacklogCapacity
     {
@@ -89,7 +93,13 @@ public sealed class BacklogServiceTests : IDisposable
         public readonly List<string> Released = [];
         public string Name => "fake";
         public BacklogRoom Check(BacklogItem item) => new(State, State == BacklogRoom.Full ? "2 of 2 slots busy" : null);
-        public Task<IBacklogGrant?> AcquireAsync(BacklogItem item, CancellationToken ct) => Task.FromResult<IBacklogGrant?>(new Grant(this));
+        /// <summary>What happens on the host while room is booked.</summary>
+        public Action? Acquiring;
+        public Task<IBacklogGrant?> AcquireAsync(BacklogItem item, CancellationToken ct)
+        {
+            Acquiring?.Invoke();
+            return Task.FromResult<IBacklogGrant?>(new Grant(this));
+        }
 
         private sealed class Grant(FakeCapacity owner) : IBacklogGrant
         {
@@ -116,6 +126,200 @@ public sealed class BacklogServiceTests : IDisposable
         Assert.Equal(BacklogStates.Running, running.State);
         Assert.Equal("p-" + item.Id, running.ProcessId);
         Assert.Equal(["p-" + item.Id], capacity.Bound);
+    }
+
+    private BacklogAgentFacts Done(int idleMinutes = 0) => new("ready", OwnWord: true, TurnEnded: true, WakeUps: 0, Asked: false,
+        IdleSince: _time.GetUtcNow().UtcDateTime.AddMinutes(-idleMinutes));
+
+    [Fact]
+    public async Task An_agent_that_is_done_gives_its_slot_up_after_the_grace_and_keeps_its_terminal()
+    {
+        var s = NewService(maxRunning: 1);
+        var facts = new Dictionary<string, BacklogAgentFacts?>();
+        s.FactsOf = facts.GetValueOrDefault;
+        var changed = new List<string>();
+        s.Changed = i => changed.Add(i.Id);
+        var states = 0;
+        s.StateChanged = () => states++;
+        var first = Add(s, "a");
+        var second = Add(s, "b");
+        await s.TickAsync(CancellationToken.None);
+
+        facts["p-" + first.Id] = Done(idleMinutes: 60);
+        await s.TickAsync(CancellationToken.None);
+        Assert.Equal([first.Id], _started); // done, but only just seen: a follow-up may come
+        Assert.Null(s.SlotOf(s.Store.Get(first.Id)!)!.Text);
+
+        changed.Clear();
+        states = 0;
+        _time.Advance(BacklogService.IdleGrace);
+        await s.TickAsync(CancellationToken.None);
+        Assert.Equal([first.Id, second.Id], _started);
+        var done = s.Store.Get(first.Id)!;
+        Assert.Equal(BacklogStates.Running, done.State);
+        Assert.Contains("p-" + first.Id, _live);
+        Assert.Equal(BacklogSlot.FinishedText, s.SlotOf(done)!.Text);
+        Assert.Equal((1, 1), (s.RunningCount, s.FinishedWaitingCount));
+        Assert.Contains(first.Id, changed);
+        Assert.True(states > 0);
+    }
+
+    /// <summary>Booking room takes a while; a finished agent the user prompts meanwhile has its slot back, and the start waits.</summary>
+    [Fact]
+    public async Task A_slot_that_goes_back_to_its_agent_while_the_next_one_starts_is_not_used_twice()
+    {
+        var s = NewService(maxRunning: 1);
+        var facts = new Dictionary<string, BacklogAgentFacts?>();
+        s.FactsOf = facts.GetValueOrDefault;
+        var first = Add(s, "a");
+        await s.TickAsync(CancellationToken.None);
+        facts["p-" + first.Id] = Done();
+        await s.TickAsync(CancellationToken.None);
+        _time.Advance(BacklogService.IdleGrace);
+        var second = Add(s, "b");
+        var capacity = new FakeCapacity { Acquiring = () => facts.Remove("p-" + first.Id) };
+        s.Capacity = capacity;
+        await s.TickAsync(CancellationToken.None);
+        Assert.Equal([first.Id], _started);
+        var waiting = s.Store.Get(second.Id)!;
+        Assert.Equal((BacklogStates.Queued, 0), (waiting.State, waiting.Attempts));
+        Assert.Single(capacity.Released);
+        Assert.Equal(1, s.RunningCount);
+
+        capacity.Acquiring = null;
+        s.OnExited("p-" + first.Id, 0);
+        await s.TickAsync(CancellationToken.None);
+        Assert.Equal([first.Id, second.Id], _started);
+    }
+
+    [Fact]
+    public async Task Subscribers_are_told_when_a_count_changes_and_only_then()
+    {
+        var s = NewService(maxRunning: 1);
+        var facts = new Dictionary<string, BacklogAgentFacts?>();
+        s.FactsOf = facts.GetValueOrDefault;
+        var states = 0;
+        s.StateChanged = () => Interlocked.Increment(ref states);
+        async Task<int> ToldAsync()
+        {
+            Volatile.Write(ref states, 0);
+            await s.TickAsync(CancellationToken.None);
+            return Volatile.Read(ref states);
+        }
+        var item = Add(s, "a");
+        Assert.True(await ToldAsync() > 0); // it runs
+        Assert.Equal(0, await ToldAsync());
+        facts["p-" + item.Id] = Done();
+        Assert.Equal(0, await ToldAsync()); // at rest, still holding its slot
+        _time.Advance(BacklogService.IdleGrace);
+        Assert.True(await ToldAsync() > 0); // finished
+        Assert.Equal(0, await ToldAsync());
+        facts.Remove("p-" + item.Id);
+        Assert.True(await ToldAsync() > 0); // it works again
+        Assert.Equal(0, await ToldAsync());
+    }
+
+    [Fact]
+    public async Task A_finished_agent_that_works_again_counts_again_and_nothing_running_is_stopped()
+    {
+        var s = NewService(maxRunning: 1);
+        var facts = new Dictionary<string, BacklogAgentFacts?>();
+        s.FactsOf = facts.GetValueOrDefault;
+        var items = new[] { Add(s, "a"), Add(s, "b"), Add(s, "c") };
+        await s.TickAsync(CancellationToken.None);
+        facts["p-" + items[0].Id] = Done();
+        await s.TickAsync(CancellationToken.None);
+        _time.Advance(BacklogService.IdleGrace);
+        await s.TickAsync(CancellationToken.None);
+        Assert.Equal(2, _started.Count);
+
+        facts["p-" + items[0].Id] = new BacklogAgentFacts("working", OwnWord: true);
+        await s.TickAsync(CancellationToken.None);
+        Assert.Equal((2, 0), (s.RunningCount, s.FinishedWaitingCount));
+        Assert.All(items[..2], i => Assert.Equal(BacklogStates.Running, s.Store.Get(i.Id)!.State));
+
+        // One of the two over the cap ends: still no room for the third.
+        s.OnExited("p-" + items[1].Id, 0);
+        await s.TickAsync(CancellationToken.None);
+        Assert.Equal(BacklogStates.Queued, s.Store.Get(items[2].Id)!.State);
+    }
+
+    /// <summary>A list read during a start that then goes back said "one runs"; whoever read it is told it does not.</summary>
+    [Fact]
+    public async Task Counts_read_during_a_start_that_goes_back_are_told_again()
+    {
+        var s = NewService(maxRunning: 1);
+        var states = 0;
+        s.StateChanged = () => Interlocked.Increment(ref states);
+        s.Capacity = new FakeCapacity { Acquiring = () => Assert.Equal((1, 0), s.CountsForReply()) };
+        _startResult = _ => BacklogStartResult.Failed("no terminal", final: true);
+        Add(s, "a");
+        await s.TickAsync(CancellationToken.None);
+        Assert.Empty(_live);
+        Assert.Equal((0, 0), s.CountsForReply());
+        Assert.True(Volatile.Read(ref states) > 0);
+    }
+
+    [Fact]
+    public async Task Work_between_two_reads_starts_the_grace_again()
+    {
+        var s = NewService(maxRunning: 1);
+        var facts = new Dictionary<string, BacklogAgentFacts?>();
+        s.FactsOf = facts.GetValueOrDefault;
+        var first = Add(s, "a");
+        Add(s, "b");
+        await s.TickAsync(CancellationToken.None);
+        facts["p-" + first.Id] = Done();
+        await s.TickAsync(CancellationToken.None);
+
+        _time.Advance(BacklogService.IdleGrace);
+        facts["p-" + first.Id] = Done(); // a whole turn since the last read
+        await s.TickAsync(CancellationToken.None);
+        Assert.Equal([first.Id], _started);
+        _time.Advance(BacklogService.IdleGrace);
+        await s.TickAsync(CancellationToken.None);
+        Assert.Equal(2, _started.Count);
+    }
+
+    [Fact]
+    public async Task An_idle_agent_that_may_not_be_finished_keeps_its_slot_and_the_queue_names_it_and_since_when()
+    {
+        var s = NewService(maxRunning: 1);
+        _time.SetLocalTimeZone(TimeZoneInfo.Utc);
+        var facts = new Dictionary<string, BacklogAgentFacts?>();
+        s.FactsOf = facts.GetValueOrDefault;
+        var changed = new List<string>();
+        var first = Add(s, "a", "Port the parser");
+        var second = Add(s, "b");
+        await s.TickAsync(CancellationToken.None);
+        s.Changed = i => changed.Add(i.Id);
+        facts["p-" + first.Id] = new BacklogAgentFacts("ready");
+        await s.TickAsync(CancellationToken.None);
+        Assert.Equal(new HashSet<string> { first.Id, second.Id }, changed.ToHashSet());
+
+        changed.Clear();
+        _time.Advance(TimeSpan.FromHours(30));
+        await s.TickAsync(CancellationToken.None);
+        Assert.Equal([first.Id], _started);
+        Assert.Empty(changed); // the text names a time, not an age: nothing new to tell
+        Assert.Equal((BacklogWaits.RunningCap,
+                "1 of 1 backlog agents running; “Port the parser” idle since Dec 8 09:00: only its screen says that its turn is over"),
+            s.WaitOf(s.Store.Get(second.Id)!));
+        Assert.Equal((1, 0), (s.RunningCount, s.FinishedWaitingCount));
+    }
+
+    [Fact]
+    public async Task An_agent_whose_state_cannot_be_read_keeps_its_slot()
+    {
+        var s = NewService(maxRunning: 1);
+        var first = Add(s, "a");
+        Add(s, "b");
+        await s.TickAsync(CancellationToken.None);
+        s.FactsOf = _ => throw new InvalidOperationException("no screen");
+        await s.TickAsync(CancellationToken.None);
+        _time.Advance(TimeSpan.FromHours(1));
+        await s.TickAsync(CancellationToken.None);
+        Assert.Equal([first.Id], _started);
     }
 
     [Fact]
@@ -413,6 +617,45 @@ public sealed class BacklogServiceTests : IDisposable
         Assert.Equal(Checkout("a"), _ranIn[third.Id]);
         Assert.Null(s.Store.Get(third.Id)!.Worktree);
         Assert.Equal([second.Id], worktrees.Created);
+    }
+
+    /// <summary>
+    /// Finished agents give their slots up and stay in their folders, and a project's folder is the one an agent was last
+    /// active in: the next item must not land in the worktree of an agent that is still there.
+    /// </summary>
+    [Fact]
+    public async Task An_item_never_starts_in_the_worktree_of_another_items_agent()
+    {
+        var s = NewService(maxRunning: 1);
+        s.Worktrees = new FakeWorktrees(_root);
+        var newest = Checkout("a");
+        s.ProjectRoot = _ => newest;
+        var done = Done(idleMinutes: 60);
+        s.FactsOf = _ => done;
+        var folders = new List<string>();
+        for (var i = 0; i < 3; i++)
+        {
+            var item = Add(s, "a");
+            await s.TickAsync(CancellationToken.None);
+            newest = _ranIn[item.Id];
+            folders.Add(newest);
+            await s.TickAsync(CancellationToken.None);
+            _time.Advance(BacklogService.IdleGrace);
+        }
+        Assert.Equal(3, folders.Distinct().Count());
+        Assert.All(s.Store.List().Where(i => i.Worktree is not null), i => Assert.Equal(Checkout("a"), i.Worktree!.Checkout));
+
+        // Named outright, a folder where an agent still works is taken as well.
+        // So is a folder inside it, and whichever project it was added for.
+        var inside = Directory.CreateDirectory(Path.Combine(folders[1], "src")).FullName;
+        foreach (var (project, cwd) in new[] { ("a", folders[1]), ("a", inside), ("b", inside) })
+        {
+            var named = s.Add(new BacklogService.AddRequest(project, project, BacklogAgents.Claude, "do it", null, cwd, BacklogPriority.Normal, null, null, null))!;
+            await s.TickAsync(CancellationToken.None);
+            Assert.DoesNotContain(_ranIn[named.Id], folders.Append(inside));
+            await s.TickAsync(CancellationToken.None);
+            _time.Advance(BacklogService.IdleGrace);
+        }
     }
 
     [Fact]

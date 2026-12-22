@@ -188,6 +188,7 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
         // Its end-with-parent children go with it — every way out of the index passes here.
         EndChildrenOf(processId);
         _provenParent.TryRemove(processId, out _);
+        _startedBy.TryRemove(processId, out _);
         ForgetLineage(processId);
         AutoContinue?.Forget(processId);
         try { ProcessGone?.Invoke(processId); }
@@ -210,6 +211,21 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
     /// "related" to a terminal the user holds.
     /// </summary>
     private readonly ConcurrentDictionary<string, string> _provenParent = new(StringComparer.Ordinal);
+
+    /// <summary>
+    /// child processId -> the terminal whose own program started it, proven by its token (<see cref="CallerIdentity"/>),
+    /// whether or not it asked for a parent link: what still runs under an agent (<see cref="LiveChildrenOf"/>).
+    /// </summary>
+    private readonly ConcurrentDictionary<string, string> _startedBy = new(StringComparer.Ordinal);
+
+    internal void RecordStarter(string childId, string? starterId)
+    {
+        if (starterId is not null && starterId != childId) _startedBy[childId] = starterId;
+    }
+
+    /// <summary>How many terminals and operations started by <paramref name="processId"/>'s program still run.</summary>
+    private int LiveChildrenOf(string processId) =>
+        _startedBy.Count(c => c.Value == processId && TryGetLiveProcess(c.Key, out _));
 
     /// <summary>The per-process callbacks every indexed process carries.</summary>
     private void WireIndexed(ManagedProcess managed)
@@ -651,6 +667,7 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
             // The window's cell size: the PTY's pixel size and the screen's image measure.
             if (usePty && CellPixelSize.FromRequest(request) is { } cell) managed.ApplyCellSize(cell);
             RecordLink(managed.Id, args is { Length: > 0 } ? command + " " + string.Join(' ', args) : command, link);
+            RecordStarter(managed.Id, CallerIdentity.Of(client, request).ProcessId);
             SetInitialTags(managed.Id, tags);
             WireIndexed(managed);
             _operations?.Begin("process", managed.Id, sessionManagerId, command, cwd, launched: managed.RelaunchSpec is not null);
@@ -1098,8 +1115,8 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
         // what the daemon reads to know a tool or subagent is running (AgentWork, ActivityQuiet). An event this build
         // does not read is ignored, not refused: a newer agent may have hooks this daemon has never heard of.
         var hookEvent = request.GetStringParam("event") is { } ev && AgentHook.Events.Contains(ev) ? ev : null;
-        // `at`: when the hook fired, by its own clock (unix ms) — what orders hooks that land out of order. Bounded to the
-        // last FiredWindow up to now: a clock that lies cannot place a report in the future, where nothing could overtake it.
+        // `at`: when the hook fired, by its own clock (unix ms) — what orders hooks that land out of order. Never later than
+        // now: a clock that lies cannot place a report in the future, where nothing could overtake it.
         var fired = FiredAt(request, ActivityClock.GetUtcNow().UtcDateTime);
         var hasEvent = request.GetStringParam("event") is not null;
         var (badgeChange, badgeError) = ProcessBadges.Read(request.GetParam("badges"), request.GetParam("clearBadges"));
@@ -1136,6 +1153,17 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
         if (claudeHook && !ClaudeHookScope.SpeaksFor(managed, state is null ? "its background" : $"{state} ({request.GetStringParam("lifecycle")})"))
         {
             await client.ReplyAsync(request, new { processId, ignored = "nested-agent" }, cancellationToken);
+            return;
+        }
+        // `session`: which Claude session the hook fired in. A Claude the terminal's own Claude runs (`claude -p` in a tool
+        // call) carries the terminal's identity too, and only its session tells the two apart (SpeaksForSession). Asked of
+        // a proven caller alone: anyone else's report is refused below, and must not name the terminal's session first.
+        if (claudeHook && hookEvent is not null && AgentHook.Id(request.GetStringParam("session")) is { } session
+            && CallerIdentity.Of(client, request).ProcessId == processId
+            && !managed.SpeaksForSession(session, hookEvent, fired ?? ActivityClock.GetUtcNow().UtcDateTime,
+                request.GetStringParam("sessionSource")))
+        {
+            await client.ReplyAsync(request, new { processId, ignored = "nested-session" }, cancellationToken);
             return;
         }
         // `cwd`: where the agent says it works (its hook's input). Stamped with the daemon's clock on arrival, never the
@@ -1204,6 +1232,7 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
             ActivityNudge?.Invoke();
         }
 
+        List<ActivityClassifier.ReportedTask>? turnTasks = null;
         if (background is { } reported)
         {
             // What runs behind a turn decides whether it is finished, so only the terminal itself may say
@@ -1216,9 +1245,12 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
                 return;
             }
             var tasks = ReportedTasks(reported).ToList();
+            // With the agent's own word on its turn beside it (a Stop), the two are one report: it lands below, whole.
+            var withTurn = state is not null && AgentLifecycle.SourceOf(lifecycleParam) is not null;
             // A SubagentStop's list is what the subagent saw, never the agent's account of its turn (#7 of the review).
-            if (hookEvent == "SubagentStop") managed.ReportSubagentBackground(tasks, claudeHook ? ClaudeHookScope.Agent : null);
-            else managed.ReportBackground(ActivityClassifier.FromReportedTasks(tasks), tasks, claudeHook ? ClaudeHookScope.Agent : null);
+            if (hookEvent == "SubagentStop") managed.ReportSubagentBackground(tasks, claudeHook ? ClaudeHookScope.Agent : null, fired);
+            else if (withTurn) turnTasks = tasks;
+            else managed.ReportBackground(ActivityClassifier.FromReportedTasks(tasks), tasks, claudeHook ? ClaudeHookScope.Agent : null, fired);
             ActivityNudge?.Invoke();
         }
 
@@ -1240,7 +1272,10 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
                         new { reason = refusal.Reason }, cancellationToken);
                     return;
                 }
-                managed.ReportLifecycle(state, lifecycle, evidence, ActivityClock.GetUtcNow().UtcDateTime, fired);
+                var (wakeUps, asked) = background is { } account ? StopAccountOf(account) : (null, null);
+                var at = ActivityClock.GetUtcNow().UtcDateTime;
+                if (turnTasks is null) managed.ReportLifecycle(state, lifecycle, evidence, at, fired, wakeUps, asked);
+                else managed.ReportTurnEnd(state, lifecycle, evidence, at, fired, turnTasks, claudeHook ? ClaudeHookScope.Agent : null, wakeUps, asked);
             }
             else managed.ReportActivity(state, evidence, ActivityClock.GetUtcNow().UtcDateTime);
             ActivityNudge?.Invoke();
@@ -1265,21 +1300,21 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
             : (object)new { processId, state, badges = ProcessBadges.Wire(managed.Badges) }, cancellationToken);
     }
 
-    /// <summary>How far back a hook's own <c>at</c> is believed: older, and it is placed at the edge of the window.</summary>
-    internal static readonly TimeSpan FiredWindow = TimeSpan.FromMinutes(2);
-
-    /// <summary>A report's <c>at</c> (unix ms) as a time within <see cref="FiredWindow"/> of <paramref name="now"/>; null when absent.</summary>
+    /// <summary>
+    /// A report's <c>at</c> (unix ms), no later than <paramref name="now"/>; null when absent. However old, it is kept as it
+    /// is: raised to two minutes ago, as it was, the Stop of an earlier turn that landed late (the host slept) became
+    /// newer than the prompt after it and ended the turn that was running.
+    /// </summary>
     internal static DateTime? FiredAt(JsonRpcRequest request, DateTime now)
     {
         if (request.GetParam("at") is not { ValueKind: JsonValueKind.Number } a || !a.TryGetInt64(out var ms)) return null;
         DateTime at;
         try { at = DateTimeOffset.FromUnixTimeMilliseconds(ms).UtcDateTime; }
         catch (ArgumentOutOfRangeException) { return null; }
-        if (at > now) return now;
-        return at < now - FiredWindow ? now - FiredWindow : at;
+        return at > now ? now : at;
     }
 
-    /// <summary>The tasks of a <c>process.reportActivity {background}</c>, bounded; what is past the bound counts as other work.</summary>
+    /// <summary>The tasks of a <c>process.reportActivity {background}</c>, bounded; what is past the bound is other work, by its status alone.</summary>
     private static IEnumerable<ActivityClassifier.ReportedTask> ReportedTasks(JsonElement background)
     {
         static string? Str(JsonElement e, string name) =>
@@ -1289,7 +1324,7 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
         {
             if (++n > ActivityClassifier.MaxReportedTasks)
             {
-                yield return new ActivityClassifier.ReportedTask("other", null, null, null);
+                yield return new ActivityClassifier.ReportedTask("other", t.ValueKind == JsonValueKind.Object ? Str(t, "status") : null, null, null);
                 continue;
             }
             if (t.ValueKind != JsonValueKind.Object) continue;
