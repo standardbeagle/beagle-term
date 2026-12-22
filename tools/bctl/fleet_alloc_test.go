@@ -322,6 +322,14 @@ func TestFleetQueueMCPTools_SendTheRPCs(t *testing.T) {
 	}
 }
 
+func TestFleetStatus_SaysWhenTheMachinesCannotBeRead(t *testing.T) {
+	f := &fakeFleet{replies: map[string][]string{"fleet.status": {`{"resources":[],"leases":[]}`}, "fleet.allocation": {"!unreachable"}}}
+	cli, out, _ := newFleetCLI(f)
+	if code := cli.run([]string{"status"}); code != 0 || !strings.Contains(out.String(), "Machines: could not be read (") {
+		t.Fatalf("exit %d:\n%s", code, out)
+	}
+}
+
 func TestFleetTop_SaysWhatAQueueBooksForTheMachinesOtherSide(t *testing.T) {
 	snap := `{"rev":1,"at":1764590400000,"machines":[
 	 {"name":"box","role":"runner","state":"ok","host":"box","os":"linux","queues":[{"name":"default","budget":{"cores":6,"memMb":1},"booked":{"cores":12,"memMb":1},"free":{"cores":-6,"memMb":1},"forPeer":{"cores":6,"memMb":1}}]},
