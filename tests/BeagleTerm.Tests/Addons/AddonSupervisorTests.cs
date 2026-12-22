@@ -779,6 +779,41 @@ public sealed class AddonSupervisorTests : IDisposable
     }
 
     [Fact]
+    public async Task A_switch_is_checked_again_as_it_is_written()
+    {
+        using var s = NewSupervisor();
+        await s.ReconcileAsync();
+        var refused = await Assert.ThrowsAsync<AddonRefusal>(() => s.SetSwitchAsync("status:cmd-1", on: false, default, () => Task.FromResult(false)));
+        Assert.Equal("changed", refused.Reason);
+        Assert.Empty(AddonConfigFile.Read(ConfigPath).Off ?? []);
+        await s.SetSwitchAsync("status:cmd-1", on: false, default, () => Task.FromResult(true));
+        Assert.Equal(["status:cmd-1"], AddonConfigFile.Read(ConfigPath).Off);
+    }
+
+    /// <summary>A start given up on (<c>DaemonAddonHost.StartWait</c>) may still come up afterwards.</summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task A_start_that_comes_up_late_is_taken_back_or_ended_never_doubled(bool stillWanted)
+    {
+        await WriteAsync(Usage());
+        using var s = NewSupervisor();
+        _host.Defer = true;
+        await s.ReconcileAsync();
+        Assert.Empty(_host.Spawns);
+        if (!stillWanted) await s.SetEnabledAsync("ai-usage", false);
+
+        var late = _host.Live(AddonRules.Tag("ai-usage"));
+        _host.Defer = false;
+        _time.Advance(AddonRules.DrainRetry);
+        await s.ReconcileAsync();
+
+        Assert.Empty(_host.Spawns);
+        if (stillWanted) Assert.Equal(late, Assert.Single((await s.ListAsync()).Addons).ProcessId);
+        else Assert.Contains(late, _host.Stopped);
+    }
+
+    [Fact]
     public async Task A_switch_the_user_allowed_is_for_the_command_they_were_shown_and_never_for_a_hidden_one()
     {
         await WriteAsync(new AddonEntry("quiet", "watcher", ["--token", "hunter2"], Enabled: false));

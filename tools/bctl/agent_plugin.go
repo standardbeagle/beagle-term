@@ -15,6 +15,7 @@ import (
 	"runtime"
 	"sort"
 	"strings"
+	"syscall"
 	"time"
 )
 
@@ -355,18 +356,19 @@ const maxSettingsBytes = 4 << 20
 
 // readSettings reads an agent's settings file: a regular file (a pipe would never end) of at most maxSettingsBytes.
 func readSettings(file string) ([]byte, error) {
-	info, err := os.Stat(file)
+	// Opened without waiting for a pipe's other end, and judged by what was opened, not by what the path named before.
+	f, err := os.OpenFile(file, os.O_RDONLY|syscall.O_NONBLOCK, 0)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	info, err := f.Stat()
 	if err != nil {
 		return nil, err
 	}
 	if !info.Mode().IsRegular() {
 		return nil, fmt.Errorf("%s is not a regular file", file)
 	}
-	f, err := os.Open(file)
-	if err != nil {
-		return nil, err
-	}
-	defer f.Close()
 	data, err := io.ReadAll(io.LimitReader(f, maxSettingsBytes+1))
 	if err != nil {
 		return nil, err
