@@ -33,7 +33,7 @@ wait_for() {
 # A repo tree holding just what push-windows.sh needs with --no-build.
 repo="$work/repo"
 mkdir -p "$repo/scripts" "$repo/publish/win-x64" "$work/bin" "$work/home"
-cp "$here/../push-windows.sh" "$here/../push-windows-lock.sh" "$repo/scripts/"
+cp "$here/../push-windows.sh" "$here/../push-windows-lock.sh" "$here/../deploy-steps.sh" "$here/../deploy-cache.sh" "$repo/scripts/"
 : > "$repo/publish/win-x64/BeagleTerm.exe"
 
 export LOG="$work/log" FAKE_HOME="$work/home"

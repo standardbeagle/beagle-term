@@ -33,11 +33,20 @@ vi.mock('$lib/stores/capabilities.svelte', () => ({
 
 // "Serve ▸" (docs/features/serve.md): the host's serve:detect answer, per path; every other request is the real rpc.
 const serveAnswers = vi.hoisted(() => new Map<string, unknown>());
+// UI actions (docs/features/ui-actions.md): the host's action:list answer per folder, and the runs asked for.
+const actionAnswers = vi.hoisted(() => new Map<string, unknown>());
+const actionCalls = vi.hoisted(() => [] as Array<[string, Record<string, unknown>]>);
 vi.mock('$lib/stores/rpc', async (importOriginal) => {
   const actual = await importOriginal<typeof import('$lib/stores/rpc')>();
   return {
     ...actual,
     tryRequest: (method: string, payload: Record<string, unknown>, options?: unknown) => {
+      if (method === 'action:list' || method === 'action:run') {
+        actionCalls.push([method, payload]);
+        if (method === 'action:run') return Promise.resolve({ ok: true, value: { runId: 'r1', processId: 'p-run' } });
+        const listed = actionAnswers.get(payload.path as string);
+        return Promise.resolve(listed ? { ok: true, value: { daemonInstanceId: 'd1', actions: listed } } : { ok: false, error: { message: 'no' } });
+      }
       if (method !== 'serve:detect') return actual.tryRequest(method, payload, options as never);
       const answer = serveAnswers.get(payload.path as string);
       return Promise.resolve(answer ? { ok: true, value: answer } : { ok: false, error: { message: 'No such file or folder' } });
@@ -56,6 +65,7 @@ import FileTree from './FileTree.svelte';
 import FileTreeNode from './FileTreeNode.svelte';
 import { fileTreeStore, type FileTreeEntry } from '$lib/stores/filetree.svelte';
 import { serveStore } from '$lib/stores/serve.svelte';
+import { uiActionsStore } from '$lib/stores/ui-actions.svelte';
 
 const SM = 'sm-1';
 const ROOT = '/home/user/project';
@@ -109,6 +119,9 @@ afterEach(async () => {
   // A folder's menu asks the host what it can serve; each test starts from its own answer.
   serveAnswers.clear();
   serveStore.invalidate(SM, `${ROOT}/src`);
+  actionAnswers.clear();
+  actionCalls.length = 0;
+  uiActionsStore.reset();
 });
 
 const fileA: FileTreeEntry = { name: 'a.txt', path: `${ROOT}/a.txt`, kind: 'file', size: 1, mtime: '' };
@@ -274,6 +287,43 @@ describe('FileTreeNode folder menu', () => {
     serve!.click();
     await settle();
     expect(document.querySelector('.context-menu[aria-label="Serve"]')).not.toBeNull();
+  });
+
+  it('a folder\'s menu gains the actions its host says apply there, after the window\'s own items, and runs one there', async () => {
+    actionAnswers.set(`${ROOT}/src`, [
+      { id: 'lint', title: 'Lint here', description: 'Run the linter', targets: ['folder'], when: 'any', source: 'terminal',
+        ownerName: 'claude', applicable: true },
+      { id: 'rm-wt', title: 'Remove this worktree', targets: ['folder'], when: 'worktree', source: 'bundled', applicable: false },
+      { id: 'pal', title: 'Palette only', targets: ['palette'], when: 'any', source: 'installed' }
+    ]);
+    // The host's list, as it arrives when the host links: what makes a folder worth asking about.
+    uiActionsStore.changed({ sessionManagerId: SM, daemonInstanceId: 'd1', actions: actionAnswers.get(`${ROOT}/src`) });
+    mountInto(FileTreeNode, { sessionManagerId: SM, entry: dir, level: 0 });
+    await settle();
+    host!.querySelector('.row')!.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 10, clientY: 10 }));
+    await settle();
+
+    expect(actionCalls).toEqual([['action:list', { sessionManagerId: SM, target: 'folder', path: `${ROOT}/src` }]]);
+    const labels = [...document.querySelectorAll('.context-menu[aria-label="Folder actions"] .context-menu-item')].map((b) => b.textContent?.trim());
+    expect(labels).toEqual(['Download folder', 'Lint here']);
+    const lint = document.querySelector('[data-testid="ui-action-item"]') as HTMLButtonElement;
+    expect(lint.title).toBe('Run the linter — from claude');
+    expect(lint.classList.contains('separated')).toBe(true);
+    lint.click();
+    await settle();
+    expect(actionCalls.at(-1)).toEqual(['action:run', { sessionManagerId: SM, id: 'lint', context: { path: `${ROOT}/src`, desktopId: 'd1' } }]);
+  });
+
+  it('a file\'s menu asks for no actions', async () => {
+    uiActionsStore.changed({ sessionManagerId: SM, daemonInstanceId: 'd1', actions: [
+      { id: 'lint', title: 'Lint here', targets: ['folder'], when: 'any', source: 'installed' }
+    ] });
+    mountInto(FileTreeNode, { sessionManagerId: SM, entry: fileA, level: 0 });
+    await settle();
+    host!.querySelector('.row')!.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 10, clientY: 10 }));
+    await settle();
+    expect(actionCalls).toEqual([]);
+    expect(document.querySelector('[data-testid="ui-action-item"]')).toBeNull();
   });
 
   it('Enter on a focused file row opens its menu at the row (a file has no other action)', async () => {
