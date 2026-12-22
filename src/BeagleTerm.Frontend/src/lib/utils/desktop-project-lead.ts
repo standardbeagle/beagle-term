@@ -47,6 +47,17 @@ export function nameLeadsWithProject(name: string, project: string): boolean {
   return wanted.length > 0 && wanted.every((w, i) => said[i] === w);
 }
 
+/**
+ * Such a name in two: the words that say the project, as the desktop writes them, and what it adds (`Beagle Term` and
+ * `releases`). Nothing added is `''`.
+ */
+export function splitAfterProject(name: string, project: string): [string, string] {
+  let end = 0;
+  for (const _ of words(project)) end += /^[^\p{L}\p{N}]*[\p{L}\p{N}]+/u.exec(name.slice(end))?.[0].length ?? 0;
+  const own = name.slice(end).replace(/^[\s\-:;,./\\_|·–—]+/, '').trim();
+  return /[\p{L}\p{N}]/u.test(own) ? [name.slice(0, end), own] : [name, ''];
+}
+
 export function desktopProjectLead(terminals: readonly LeadTerminal[], alreadySaid: readonly (string | null | undefined)[] = []): ProjectLead | null {
   const ordered = [...terminals.filter((t) => t.foreground), ...terminals.filter((t) => !t.foreground)];
   const projects = new Map<string, string>();

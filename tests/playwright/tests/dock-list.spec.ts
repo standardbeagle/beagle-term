@@ -194,13 +194,17 @@ const readable = async (page: Page) => {
   return all;
 };
 
-/** The desktop's own row: whether the name it leads with can be read whole, the letters its tile cuts, and its height. */
+/** The desktop's own row: whether its project's and its own name can be read whole, the letters its tile cuts, and its height. */
 const card = (page: Page) => page.locator(`[data-row-key="desktop:${DESKTOP_ID}"]`).evaluate((el) => {
   const pair = el.querySelector('.pair')!.getBoundingClientRect();
-  const parts = [...(el.querySelector('.p') ?? el.querySelector('.tab-name'))!.querySelectorAll<HTMLElement>('.ph, .pt')];
+  const whole = (name: string) => {
+    const parts = [...el.querySelectorAll<HTMLElement>(`${name} .ph, ${name} .pt`)];
+    return parts.length > 0 && parts.every((p) => p.scrollWidth <= p.clientWidth + 1 && p.getBoundingClientRect().bottom <= pair.bottom + 2);
+  };
   const tile = el.querySelector<HTMLElement>('.card-initials')!;
   return {
-    whole: parts.length > 0 && parts.every((p) => p.scrollWidth <= p.clientWidth + 1 && p.getBoundingClientRect().bottom <= pair.bottom + 2),
+    project: whole('.p'),
+    own: whole('.tab-name'),
     tileCut: parseFloat(getComputedStyle(tile, '::before').width) > tile.clientWidth + 1,
     height: Math.round(el.getBoundingClientRect().height)
   };
@@ -236,7 +240,7 @@ for (const [rail, text] of [[180, 32], [180, 20], [180, 14], [230, 14], [264, 20
       expect(await rows(page).evaluateAll((els) => els.map((e) => (e as HTMLElement)).filter((e) => e.scrollWidth > e.clientWidth + 6).length)).toBe(0);
 
       const desktop = await card(page);
-      expect(desktop, 'the desktop\'s project is named in full').toMatchObject({ whole: true, tileCut: false });
+      expect(desktop, 'the desktop\'s project and its own name are said in full').toMatchObject({ project: true, own: true, tileCut: false });
 
       const before = await heights(page);
       expect(new Set(Object.values(before)).size, JSON.stringify(before)).toBe(1);

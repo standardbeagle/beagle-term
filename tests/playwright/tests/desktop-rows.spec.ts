@@ -36,10 +36,12 @@ async function open(browser: Browser, baseURL: string | undefined, rail: number,
 }
 
 /** The same desktops, two of them on projects with real-length names that begin alike. */
-function alikeDesktops(): FixedDesktop[] {
+function alikeDesktops(adds = ''): FixedDesktop[] {
   const desktops = fixedDesktops(Date.now());
   for (const [id, name] of Object.entries(ALIKE)) {
-    for (const t of desktops.find((d) => d.id === id)!.terminals) t.activity!.project = { key: `origin:github.com/acme/${name}`, name, branch: 'main' };
+    const desktop = desktops.find((d) => d.id === id)!;
+    if (adds) desktop.name = `${name} ${adds}`;
+    for (const t of desktop.terminals) t.activity!.project = { key: `origin:github.com/acme/${name}`, name, branch: 'main' };
   }
   return desktops;
 }
@@ -145,6 +147,23 @@ for (const text of [32, 20, 14]) {
       await expect(row(page, 'desk-4').locator('.lead')).toHaveAttribute('title', /1 needs you/);
       await page.waitForTimeout(400);
       expect(await heights()).toEqual(before);
+    } finally { await close(); }
+  });
+}
+
+for (const text of [32, 14]) {
+  test(`rail 180, text ${text}: two desktops named for projects that begin alike are told apart too`, async ({ browser, baseURL }) => {
+    const { page, close } = await open(browser, baseURL, 180, 'dark', { text, desktops: alikeDesktops('releases') });
+    try {
+      await expect.poll(() => page.evaluate(() => getComputedStyle(document.documentElement).getPropertyValue('--font-size').trim())).toBe(`${text}px`);
+      const cards = page.locator('nav.sidebar .card.tab');
+      const [projects, own] = [await readableNames(cards, '.p'), await readableNames(cards, '.tab-name')];
+      for (const [id, whole] of Object.entries(ALIKE)) {
+        const parts = projects[`desktop:${id}`];
+        expect(parts.join('').length, `${whole} reads "${parts.join('…')}"`).toBeGreaterThanOrEqual(10);
+        expect(whole.endsWith(parts[1]) && parts[1].length >= 4, `${whole} keeps its end: "${parts[1]}"`).toBe(true);
+        expect(own[`desktop:${id}`].join('')).toBe('releases');
+      }
     } finally { await close(); }
   });
 }

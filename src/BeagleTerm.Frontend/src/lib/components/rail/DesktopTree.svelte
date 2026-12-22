@@ -38,7 +38,7 @@
   import { humanClock } from '$lib/stores/human-clock.svelte';
   import { stateLine, tellApart, type ProcessLine, type StateLine } from '$lib/utils/process-line';
   import { exitWords, outcomeAlerts } from '$lib/utils/run-outcome';
-  import { oneLineRows, railRoom, secondLinePx, type FitRow, type RailRoom } from '$lib/utils/rail-fit';
+  import { oneLineRows, ownNameLines, railRoom, secondLinePx, type FitRow, type RailRoom } from '$lib/utils/rail-fit';
   import { typographyStore } from '$lib/theme/typography.svelte';
   import { together } from '$lib/utils/list-order';
   import type { ActivityState } from '$lib/utils/activity-state';
@@ -209,6 +209,7 @@
   let listWidth = $state(0);
   const textPx = $derived(typographyStore.current.uiSize);
   const room = $derived<RailRoom>(listWidth > 0 ? railRoom(listWidth, textPx) : 'all');
+  const ownLines = $derived(ownNameLines(listWidth, textPx));
   const scrollerOf = (el: HTMLElement | undefined) => el?.closest<HTMLElement>('.sidebar-panel') ?? null;
 
   $effect(() => {
@@ -914,6 +915,7 @@
       unreadCount={desktopStore.getDesktopUnreadCount(desktop.id)}
       canClose={desktopStore.desktops.length > 1}
       {room}
+      {ownLines}
       connectionIndicator={connection}
       host={hasRemote && connInfo.host
         ? { ...connInfo.host, title: withFailure(connInfo.host.title, connInfo.key), state: connection, upgrade: liveUpgradeStore.statusOf(connInfo.key) }

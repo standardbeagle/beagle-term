@@ -41,7 +41,7 @@
   } from '$lib/utils/desktop-aggregate';
   import { monogram } from '$lib/utils/monogram';
   import { aggregatePhrases, EMPTY_AGGREGATE, type NodeAggregate } from '$lib/utils/rail-nodes';
-  import { nameLeadsWithProject, type ProjectLead } from '$lib/utils/desktop-project-lead';
+  import { nameLeadsWithProject, splitAfterProject, type ProjectLead } from '$lib/utils/desktop-project-lead';
   import Monogram from './Monogram.svelte';
   import HostTag from './HostTag.svelte';
   import UpgradeNow from './UpgradeNow.svelte';
@@ -64,6 +64,8 @@
     collapsed: boolean;
     /** What the list's width has room for: in a narrow one the name comes before the line below it (rail-fit.ts). */
     room?: RailRoom;
+    /** Lines for the desktop's own name under its project's, in a narrow list. */
+    ownLines?: 1 | 2;
     /** `desktopStore.isDesktopExecuting` — the one definition of a desktop executing (§2.4). */
     executing: boolean;
     hasError?: boolean;
@@ -128,6 +130,7 @@
     canClose,
     collapsed,
     room = 'all',
+    ownLines = 1,
     executing,
     hasError = false,
     needsInput = false,
@@ -200,10 +203,21 @@
   const nameSaysIt = $derived(!!inProject && nameLeadsWithProject(desktop.name, inProject.name));
   /** Two names: the project's, then the desktop's own. */
   const beside = $derived(!!inProject && !nameSaysIt);
+  const narrow = $derived(!collapsed && room !== 'all');
+  /**
+   * A narrow row's names: the project's, and the desktop's own on the line under it. A name that says the project itself
+   * is cut after it, so that neither the project nor what the name adds is lost in the middle of one long name.
+   */
+  const names = $derived.by<[string, string] | null>(() =>
+    !narrow || !inProject ? null : nameSaysIt ? splitAfterProject(desktop.name, inProject.name) : [inProject.name, desktop.name]);
+  const twoNames = $derived(!!names?.[1]);
   const folder = $derived(project?.kind === 'folder' ? project : undefined);
   /** The first line as shown, in order. */
   const titleWords = $derived(
-    !inProject ? [desktop.name] : nameSaysIt ? [desktop.name, inProject.more > 0 ? `+${inProject.more}` : null] : [inProject.text, desktop.name]
+    !inProject ? [desktop.name]
+      : names && twoNames ? [inProject.more > 0 ? `${names[0]} +${inProject.more}` : names[0], names[1]]
+      : nameSaysIt ? [desktop.name, inProject.more > 0 ? `+${inProject.more}` : null]
+      : [inProject.text, desktop.name]
   );
   /** The phrases before the host: a folder standing in for the project, then the counts. */
   const leadCount = $derived((folder ? 1 : 0) + counts.length);
@@ -225,11 +239,6 @@
     return out;
   });
 
-  /**
-   * A fixed height, whatever the state says: two lines, and one more under a project for the desktop's own name. The name
-   * that leads takes the second line when it needs it, and the hover says what that leaves out.
-   */
-  const narrow = $derived(!collapsed && room !== 'all');
   const upgrade = $derived(host ? host.upgrade : localUpgrade);
   const wholeLine = $derived([
     ...phrases.slice(0, leadCount).map((p) => p.title ?? p.text),
@@ -315,7 +324,8 @@
   class:has-news={hasNews && !needsInput}
   class:collapsed
   class:narrow
-  class:two-names={narrow && beside}
+  class:two-names={twoNames}
+  class:own-two={twoNames && ownLines === 2}
   class:tall={narrow && room === 'tall'}
   class:dragging
   class:drop-target={dropTarget}
@@ -390,13 +400,19 @@
         {:else}
           <!-- The name goes to a line of its own where both do not fit: neither cuts the other. -->
           <span class="lead" title={narrow ? hover : undefined}>
-            {#if beside && inProject}
-              <span class="p" title={narrow ? undefined : inProject.title} data-testid="desktop-project"
-              >{#if narrow}<RailName name={inProject.name} more={inProject.more} wrap />{:else}{inProject.text}{/if}</span>
-            {/if}
-            <span class="t tab-name" class:beside>{#if narrow && !beside}<RailName name={desktop.name} wrap />{:else}{desktop.name}{/if}</span>
-            {#if !narrow && inProject && nameSaysIt && inProject.more > 0}
-              <span class="more" title={inProject.title}>+{inProject.more}</span>
+            {#if names && twoNames}
+              <span class="p" data-testid="desktop-project"><RailName name={names[0]} more={inProject?.more} wrap /></span>
+              <span class="t tab-name beside"><RailName name={names[1]} wrap={ownLines === 2} /></span>
+            {:else if narrow}
+              <span class="t tab-name"><RailName name={desktop.name} more={inProject?.more} wrap /></span>
+            {:else}
+              {#if beside && inProject}
+                <span class="p" title={inProject.title} data-testid="desktop-project">{inProject.text}</span>
+              {/if}
+              <span class="t tab-name" class:beside>{desktop.name}</span>
+              {#if inProject && nameSaysIt && inProject.more > 0}
+                <span class="more" title={inProject.title}>+{inProject.more}</span>
+              {/if}
             {/if}
           </span>
         {/if}
@@ -621,12 +637,15 @@
     font-weight: 700;
   }
 
-  /* ── A narrow list (rail-fit.ts), as in NodeRow.svelte ── */
+  /* ── A narrow list (rail-fit.ts), as in NodeRow.svelte ──
+     A fixed height, whatever the state says: two lines, and one or two more under a project for the desktop's own name.
+     The state is on what the names leave, and the hover says what is left out. */
   .card.narrow .pair {
     height: calc(2.7 * var(--fs-title) + 1px); /* two lines of the name */
     overflow: hidden;
   }
   .card.narrow.two-names .pair { height: calc(2.7 * var(--fs-title) + 1.35 * var(--fs-meta) + 1px); }
+  .card.narrow.own-two .pair { height: calc(2.7 * var(--fs-title) + 2.7 * var(--fs-meta) + 1px); }
   .card.narrow .l1 { flex: none; }
   .card.narrow .lead { flex-flow: column nowrap; align-items: stretch; }
   /* Two lines of the project at most: how many more there are gives way first. */

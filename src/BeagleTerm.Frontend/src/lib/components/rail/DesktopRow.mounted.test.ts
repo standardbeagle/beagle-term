@@ -117,6 +117,21 @@ describe('a desktop row carries one badge on its monogram (spec §2.4, §7.5)', 
     expect(row.querySelector<HTMLElement>('.lead')!.title).toBe('standardbeagle-tools, agnt · Desktop 1 — idle');
     // The row's height comes from its names, never from what the state says.
     expect((await rowFor({ room: 'tall' })).classList).not.toContain('two-names');
+    expect((await rowFor({ room: 'tall', project, ownLines: 2 })).classList).toContain('own-two');
+  });
+
+  it('in a narrow list cuts a name that says the project after it, and still counts the others', async () => {
+    const project = { text: 'standardbeagle-tools +2', title: 'standardbeagle-tools, agnt, track', kind: 'project', name: 'standardbeagle-tools', more: 2 };
+    const row = await rowFor({ room: 'tall', project, desktop: { ...desktop, name: 'standardbeagle-tools releases' } });
+    expect(row.querySelector('[data-testid="desktop-project"]')!.textContent).toBe('standardbeagle-tools +2');
+    expect(row.querySelector('.tab-name')!.textContent).toBe('releases');
+    expect(row.classList).toContain('two-names');
+    expect(row.getAttribute('aria-label')).toBe('standardbeagle-tools +2, releases, idle, Enter to open, Delete to close');
+    // Named exactly for it: one name, and the count.
+    const same = await rowFor({ room: 'tall', project, desktop: { ...desktop, name: 'standardbeagle-tools' } });
+    expect(same.querySelector('[data-testid="desktop-project"]')).toBeNull();
+    expect(same.querySelector('.tab-name')!.textContent).toBe('standardbeagle-tools +2');
+    expect(same.classList).not.toContain('two-names');
   });
 
   it('marks unseen activity on a background desktop, never on the open one', async () => {

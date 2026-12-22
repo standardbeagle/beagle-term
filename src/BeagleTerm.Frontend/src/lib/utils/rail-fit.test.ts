@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { nameParts, oneLineRows, railRoom, secondLinePx } from './rail-fit';
+import { nameParts, oneLineRows, ownNameLines, railRoom, secondLinePx } from './rail-fit';
 
 const rows = [
   { key: 'ask', needs: true },
@@ -84,4 +84,9 @@ describe('nameParts', () => {
       expect(nameParts(name).join('')).toBe(name);
     }
   });
+});
+
+describe('ownNameLines', () => {
+  it.each([[180, 14, 1], [180, 20, 1], [180, 32, 2], [260, 32, 1]])('list %i, text %i: %i', (width, text, lines) =>
+    expect(ownNameLines(width, text)).toBe(lines));
 });

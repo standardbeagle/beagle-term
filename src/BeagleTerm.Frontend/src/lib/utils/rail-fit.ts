@@ -55,6 +55,16 @@ export function railRoom(listWidth: number, textPx: number): RailRoom {
   return text >= 14 * NAME_CH * textPx ? 'name' : 'tall';
 }
 
+/**
+ * How many lines a desktop's own name gets under its project's in a narrow list: two where one holds fewer than eleven
+ * letters. From the width and the text size alone, like the room.
+ */
+export const ownNameLines = (listWidth: number, textPx: number): 1 | 2 =>
+  listWidth - OWN_CHROME_PX < 11 * OWN_CH * textPx ? 2 : 1;
+/** What a desktop's row has beside its names in the narrowest list, scrollbar included, and a character at `--fs-meta`. */
+const OWN_CHROME_PX = 60;
+const OWN_CH = 0.8 * 0.6;
+
 /** This many columns of a name have room on a line of the narrowest list at the largest text. */
 const LINE_FITS = 7;
 
