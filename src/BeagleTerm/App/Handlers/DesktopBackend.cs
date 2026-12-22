@@ -399,11 +399,18 @@ internal sealed partial class DaemonDesktopBackend : IDesktopBackend
         }
 
         var attached = desktops.Where(d => d.DetachedAt is null).ToList();
-        var active = attached.FirstOrDefault(d => d.Id == _activeId)?.Id ?? (host is null ? attached.FirstOrDefault()?.Id : null);
-        if (host is null) _activeId = active;
+        var active = attached.FirstOrDefault(d => d.Id == _activeId)?.Id;
+        // This computer's first tab stands in for an active one that is gone, never for one on another host: a restore
+        // lists this computer first, so a reload in front of an SSH or WSL desktop came back on a local one.
+        if (host is null && active is null && !ActiveIsOnAConnectedHost())
+            _activeId = active = attached.FirstOrDefault()?.Id;
         var shaped = desktops.Select((d, i) => d with { SortOrder = i, IsActive = d.Id == active }).ToList();
         return new LayoutSnapshot(shaped, active);
     }
+
+    /// <summary>A restore lists the desktops of every connected host, so an active tab there is found in its listing.</summary>
+    private bool ActiveIsOnAConnectedHost() =>
+        _activeId is { } id && _desktopHost.TryGetValue(id, out var host) && host is not null && ConnectedHosts.Contains(host);
 
     public async Task<DesktopSnapshot?> FindDesktopAsync(string id, string? hostHint = null)
     {
