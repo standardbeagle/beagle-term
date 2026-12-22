@@ -4,9 +4,9 @@
  * daemon's snapshot — the daemon measured the use, bucketed it and decided the host's share of its
  * surfaces (FleetUsage.cs); nothing here re-derives a figure.
  */
-import type { FleetAllocation, FleetHostRuns, FleetRunGroup, FleetSnapshot, FleetUsageSeries } from '$lib/types/fleet';
+import type { FleetAllocation, FleetHostRuns, FleetMachine, FleetRunGroup, FleetSnapshot, FleetUsageSeries } from '$lib/types/fleet';
 import { FLEET_RUN_GROUPS } from '$lib/types/fleet';
-import { ageText, groupHosts, machineRunCounts, surfaceBooked, surfaceBudget, toMs } from './fleet-view';
+import { ageText, groupHosts, offlineShort, machineRunCounts, surfaceBooked, surfaceBudget, toMs } from './fleet-view';
 
 /** A host's state: its worst surface's, so one surface down is never hidden behind one that is fine. */
 export type DockHostState = 'ok' | 'stale' | 'unreachable' | 'no-tman' | 'unknown';
@@ -16,6 +16,8 @@ const STATE_RANK: Record<DockHostState, number> = { unreachable: 0, stale: 1, 'n
 export interface DockHostLine {
   name: string;
   state: DockHostState;
+  /** Since when the surface that has been down longest does not answer, ms; null when all do, or the daemon does not say. */
+  downSince: number | null;
   /** Each surface that is not fine, and why ("basebox-win: did not answer in time"); empty when all are. */
   problems: string[];
   surfaces: string[];
@@ -49,6 +51,7 @@ export interface DockHostLine {
 export interface DockSideLine {
   name: string;
   state: DockHostState;
+  downSince: number | null;
   /** Why it is not fine, when it is not. */
   problem: string | null;
   usage: FleetUsageSeries | null;
@@ -169,6 +172,16 @@ function asState(s: string | undefined): DockHostState {
   return s === 'ok' || s === 'stale' || s === 'unreachable' || s === 'no-tman' ? s : 'unknown';
 }
 
+function downLongest(surfaces: readonly FleetMachine[]): number | null {
+  const since = surfaces.filter((m) => m.state === 'unreachable').map((m) => toMs(m.downSince)).filter((t): t is number => t !== undefined);
+  return since.length > 0 ? Math.min(...since) : null;
+}
+
+/** A line's state in a word or two: "offline 12m" where the daemon says since when, else the state. */
+export function dockStateText(line: Pick<DockHostLine, 'state' | 'downSince'>, now: number): string {
+  return offlineShort(line, now) ?? line.state;
+}
+
 /** One line per host, in the Fleet panel's order (where its first surface is in the inventory). */
 export function dockHostLines(snapshot: FleetSnapshot | null): DockHostLine[] {
   if (!snapshot) return [];
@@ -192,6 +205,7 @@ export function dockHostLines(snapshot: FleetSnapshot | null): DockHostLine[] {
       return {
         name: m.name,
         state: s,
+        downSince: s === 'unreachable' ? toMs(m.downSince) ?? null : null,
         problem: s === 'ok' ? null : m.error || (s === 'no-tman' ? 'tman is not installed there' : s),
         usage: usage.get(m.name) ?? null,
         bookedOnly: bookedOnly.has(m.name),
@@ -224,6 +238,7 @@ export function dockHostLines(snapshot: FleetSnapshot | null): DockHostLine[] {
     return {
       name: g.name,
       state,
+      downSince: state === 'unreachable' ? downLongest(g.surfaces) : null,
       problems,
       surfaces: g.surfaces.map((m) => m.name),
       usage: usage.get(g.name) ?? null,
@@ -252,7 +267,7 @@ export function usageIncomplete(line: DockHostLine): boolean {
 
 /** The line in words: its accessible name and tooltip. */
 export function dockHostLineLabel(line: DockHostLine, now: number = Date.now()): string {
-  const parts = [line.name, line.state === 'ok' ? 'ok' : line.state];
+  const parts = [line.name, dockStateText(line, now)];
   if (line.usage) {
     const booked = line.usage.bookedOnly ? ' booked' : '';
     parts.push(`CPU ${percentText(line.usage.cpuNow)}${booked}`, `memory ${percentText(line.usage.memNow)}${booked}`);
@@ -271,7 +286,7 @@ export function dockHostLineLabel(line: DockHostLine, now: number = Date.now()):
 
 /** A side line in words: its accessible name and tooltip, with the host it shares. */
 export function dockSideLineLabel(side: DockSideLine, host: DockHostLine, now: number = Date.now()): string {
-  const parts = [side.name, side.state === 'ok' ? 'ok' : side.state, `on ${host.name}${host.capText ? ` (${host.capText})` : ''}`];
+  const parts = [side.name, dockStateText(side, now), `on ${host.name}${host.capText ? ` (${host.capText})` : ''}`];
   if (side.usage) {
     const booked = side.bookedOnly ? ' booked' : '';
     parts.push(`CPU ${percentText(side.usage.cpuNow)}${booked}`, `memory ${percentText(side.usage.memNow)}${booked}`);

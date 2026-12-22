@@ -42,6 +42,32 @@ export function ageText(since: FleetTime | null | undefined, now: number): strin
   return `${Math.floor(h / 24)}d ${h % 24}h`;
 }
 
+/** "21:52", or "Dec 18, 21:52" on another day. */
+export function clockText(at: number, now: number): string {
+  const d = new Date(at);
+  const time = d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+  return d.toDateString() === new Date(now).toDateString() ? time : `${d.toLocaleDateString([], { month: 'short', day: 'numeric' })}, ${time}`;
+}
+
+type Contact = Pick<FleetMachine, 'state' | 'downSince' | 'answeredAt' | 'polledAt'>;
+
+/** "offline 1h 2m": how long a machine has not answered, where there is room for little. Null while it answers, or when the daemon does not say. */
+export function offlineShort(m: Pick<FleetMachine, 'state' | 'downSince'>, now: number): string | null {
+  return m.state === 'unreachable' && toMs(m.downSince) !== undefined ? `offline ${ageText(m.downSince, now)}` : null;
+}
+
+/**
+ * A machine that does not answer, in words: "offline since 21:52 (1h 2m)"; "not answering, shown as of 40s ago" while its last
+ * report is still on show. Null while it answers, or when the daemon does not say since when (an older one).
+ */
+export function offlineText(m: Contact, now: number): string | null {
+  const since = toMs(m.downSince);
+  if (since === undefined) return null;
+  if (m.state === 'stale') return `not answering, shown as of ${ageText(m.answeredAt ?? m.polledAt, now)} ago`;
+  if (m.state !== 'unreachable') return null;
+  return toMs(m.answeredAt) === undefined ? `offline, no answer yet in ${ageText(since, now)}` : `offline since ${clockText(since, now)} (${ageText(since, now)})`;
+}
+
 /** "512 MB", "6.0 GB". */
 export function memText(mb: number | undefined | null): string {
   if (mb === undefined || mb === null || !Number.isFinite(mb)) return '';
@@ -511,12 +537,12 @@ const WAITING = new Set(['waiting', 'queued']);
  * budget says its slots; one with live runs says how many; a machine that cannot be read says so;
  * an idle healthy one says nothing. Null when there is nothing to say.
  */
-export function fleetSummary(snapshot: FleetSnapshot | null): string | null {
+export function fleetSummary(snapshot: FleetSnapshot | null, now: number = Date.now()): string | null {
   if (!snapshot || snapshot.machines.length === 0) return null;
   const parts: string[] = [];
   for (const m of snapshot.machines) {
     if (m.state === 'unreachable' || m.state === 'stale') {
-      parts.push(`${m.name} ${m.state}`);
+      parts.push(`${m.name} ${offlineShort(m, now) ?? m.state}`);
       continue;
     }
     const slotBudget = surfaceBudget(m, 'slots');

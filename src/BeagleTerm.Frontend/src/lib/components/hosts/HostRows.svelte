@@ -77,7 +77,7 @@
     {/if}
     <span class="name">{group.name}</span>
     {#if single?.tag}<span class="badge">{single.tag}</span>{/if}
-    {#if single && single.state !== 'ok'}<span class="state" data-testid="host-row-state">{single.state}</span>{/if}
+    {#if single && single.state !== 'ok'}<span class="state" data-testid="host-row-state">{single.stateText ?? single.state}</span>{/if}
     <span class="measured" class:unknown={group.total.state === 'unknown'} class:partial={group.total.state === 'partial'}
       data-testid="host-total" data-total-state={group.total.state}
       title={group.total.reason ?? group.total.source ?? ''}>{measureText(group.total, now)}</span>
@@ -103,7 +103,7 @@
           <div class="line">
             <span class="name">{r.name}</span>
             {#if r.tag}<span class="badge">{r.tag}</span>{/if}
-            {#if r.state !== 'ok'}<span class="state" data-testid="host-row-state">{r.state}</span>{/if}
+            {#if r.state !== 'ok'}<span class="state" data-testid="host-row-state">{r.stateText ?? r.state}</span>{/if}
             <span class="measured" class:unknown={r.measured.state === 'unknown'} class:stale={r.measured.state === 'stale'}
               data-testid="host-row-measured" title={r.measured.reason ?? r.measured.source ?? ''}>{r.measured.state === 'unknown' ? measureText(r.measured, now) : useOfShareText(r) + (r.measured.secondhand ? ' (secondhand)' : '') + (r.measured.state === 'stale' ? ' (stale)' : '')}</span>
             {#if r.share}<span class="muted" data-testid="host-row-share">share {Math.round(r.share.fraction * 100)}%</span>{/if}

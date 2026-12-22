@@ -69,6 +69,8 @@ export interface HostRowView {
   /** "windows", "linux · wsl", "container", … */
   tag: string;
   state: string;
+  /** While it does not answer, for how long, in words; `state` alone when nobody knows. */
+  stateText?: string;
   error?: string;
   measured: MeasureView;
   /** This row's own capacity. */

@@ -78,7 +78,12 @@ export interface FleetMachine {
   reach?: 'local' | 'ssh' | 'bridge' | string;
   state: FleetMachineState | string;
   error?: string | null;
+  /** When it was last asked (while `stale`, when the report shown was made). */
   polledAt?: FleetTime | null;
+  /** While it does not answer: since when. Absent while it does, and from an older daemon. */
+  downSince?: FleetTime | null;
+  /** While it does not answer: when it last did; absent when it never answered this daemon. */
+  answeredAt?: FleetTime | null;
   /**
    * The physical host this surface runs on (`hosts[].name`). The first contract draft used `host`
    * for the machine's capacity object; that shape is still accepted (see `machineCapacity`).

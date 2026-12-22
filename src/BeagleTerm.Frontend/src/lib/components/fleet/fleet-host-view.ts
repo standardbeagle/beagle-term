@@ -7,7 +7,7 @@
  */
 import type { FleetMachine, FleetSnapshot, FleetUsageSeries } from '$lib/types/fleet';
 import { alertLevel, finishGroup, shareAlerts, sumTotal, type HostGroupView, type HostRowView, type MeasureView } from '$lib/components/hosts/host-rows';
-import { groupHosts, machineCapacity, surfaceBooked, type HostGroup } from '$lib/utils/fleet-view';
+import { groupHosts, machineCapacity, offlineShort, surfaceBooked, type HostGroup } from '$lib/utils/fleet-view';
 
 /** A work target's tag: its OS, and its surface when it is not the machine itself (a WSL distro, a container). */
 function surfaceTag(m: FleetMachine): string {
@@ -26,7 +26,7 @@ function aloneMeasure(m: FleetMachine, usage: FleetUsageSeries | undefined): Mea
 }
 
 /** One host card's rows from the snapshot. */
-export function fleetGroupView(group: HostGroup, snapshot: Pick<FleetSnapshot, 'hosts' | 'usage'>): HostGroupView {
+export function fleetGroupView(group: HostGroup, snapshot: Pick<FleetSnapshot, 'hosts' | 'usage'>, now: number = Date.now()): HostGroupView {
   const split = (snapshot.hosts ?? []).find((h) => h.name === group.name)?.split;
   const usage = new Map((snapshot.usage?.machines ?? []).map((u) => [u.name, u]));
   const rows: HostRowView[] = group.surfaces.map((m) => {
@@ -37,6 +37,7 @@ export function fleetGroupView(group: HostGroup, snapshot: Pick<FleetSnapshot, '
       name: m.name,
       tag: surfaceTag(m),
       state: String(m.state),
+      stateText: offlineShort(m, now) ?? undefined,
       error: m.error ?? undefined,
       measured: side ? { ...side.measured } : aloneMeasure(m, usage.get(m.name)),
       capCores: cap?.cores,
@@ -128,7 +129,7 @@ export function mergeHostViews(fleet: HostGroupView[], core: HostGroupView[], sn
 }
 
 /** Every group the panel shows: the snapshot's hosts, merged with what BeagleTerm measured. */
-export function hostViews(snapshot: FleetSnapshot | null, core: HostGroupView[]): HostGroupView[] {
+export function hostViews(snapshot: FleetSnapshot | null, core: HostGroupView[], now: number = Date.now()): HostGroupView[] {
   if (!snapshot) return core;
-  return mergeHostViews(groupHosts(snapshot).map((g) => fleetGroupView(g, snapshot)), core, snapshot);
+  return mergeHostViews(groupHosts(snapshot).map((g) => fleetGroupView(g, snapshot, now)), core, snapshot);
 }

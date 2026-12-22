@@ -27,7 +27,7 @@
   import { onMount } from 'svelte';
   import type { FleetSnapshot } from '$lib/types/fleet';
   import {
-    dockHostLines, dockHostLineLabel, dockSideLineLabel, percentText, usageIncomplete, runningGroups, waitingTotal, workText,
+    dockHostLines, dockHostLineLabel, dockStateText, dockSideLineLabel, percentText, usageIncomplete, runningGroups, waitingTotal, workText,
     RUN_GROUP_LETTER, type DockHostState, type DockRunRow, type DockHostLine, type DockSideLine
   } from '$lib/utils/fleet-dock-lines';
   import type { FleetHostRuns, FleetUsageSeries } from '$lib/types/fleet';
@@ -293,7 +293,7 @@
                   <StateRing state="stalled" announce={false} label="A run has waited longer than {line.work.stalledAfterMinutes} minutes" />
                 </span>
               {/if}
-              {#if line.state !== 'ok'}<span class="state-word state-{line.state}">{STATE_WORD[line.state]}</span>{/if}</span>
+              {#if line.state !== 'ok'}<span class="state-word state-{line.state}">{line.downSince !== null ? dockStateText(line, now) : STATE_WORD[line.state]}</span>{/if}</span>
               {@render cells(machineCells(line, view, branching))}
             </button>
           </div>
@@ -317,7 +317,7 @@
                       <span class="id"><span class="name">{ch.name}</span>
                       {#if (ch.row?.measured.state ?? ch.side?.measure) === 'unknown'}<span class="unknown-mark" aria-hidden="true">?</span>{/if}
                       {@render icons(indicators(ch.row?.alerts ?? []))}
-                      {#if ch.state !== 'ok'}<span class="state-word state-{ch.state}">{STATE_WORD[ch.state]}</span>{/if}</span>
+                      {#if ch.state !== 'ok'}<span class="state-word state-{ch.state}">{ch.side && ch.side.downSince !== null ? dockStateText(ch.side, now) : STATE_WORD[ch.state]}</span>{/if}</span>
                       {@render cells(c)}
                     </button>
                   </div>
