@@ -106,6 +106,9 @@ internal static class WorkKindRule
         return new WorkKind(kind, view, key);
     }
 
+    /// <summary>The command itself, out of its wrappers.</summary>
+    internal static List<string> CommandWords(string? line) => Unwrap(WordsOf(new WorkFacts(line)));
+
     private static (string Kind, string View) Decide(WorkFacts facts, List<string> words, IReadOnlyList<ConfiguredRecognizer>? recognizers)
     {
         if (!string.IsNullOrEmpty(facts.Agent)) return As(WorkKinds.Agent);

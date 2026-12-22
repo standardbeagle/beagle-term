@@ -444,6 +444,9 @@ internal sealed class CheckOutputParser(CheckParserFamilies families, IReadOnlyD
         }
     }
 
+    /// <summary>The tool said how many tests failed; without it the count is what was seen line by line.</summary>
+    public bool HasTestSummary => _sawTestSummary;
+    public bool HasErrorSummary => _sumErrors is not null;
     public IReadOnlyList<CheckDiagnostic> Diagnostics => _diagnostics;
     public IReadOnlyList<CheckFailedTest> FailedTests => _failedTests;
 }
