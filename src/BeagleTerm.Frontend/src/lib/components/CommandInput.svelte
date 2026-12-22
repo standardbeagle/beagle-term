@@ -1385,7 +1385,7 @@
 </script>
 
 <!-- A host that needs setup shows its card in the output area (Terminal.svelte); the bar is tinted meanwhile. -->
-<div class="command-input" class:at-top={settingsStore.inputPosition === 'top'} class:command-failed={!!lastFailure} class:connect-failed={!!connectFailure} class:busy={!!busy} class:launch-asking={!!launchConfirm} class:stacked class:stacked-twice={stackedTwice} bind:this={rootElement} data-ready={desktopStore.activeSessionId ? '' : undefined} data-command-failed={lastFailure ? lastFailure.kind : undefined}>
+<div class="command-input" class:at-top={settingsStore.inputPosition === 'top'} class:command-failed={!!lastFailure} class:connect-failed={!!connectFailure} class:busy={!!busy} class:launch-asking={!!launchConfirm} class:searching={!!searchView} class:stacked class:stacked-twice={stackedTwice} bind:this={rootElement} data-ready={desktopStore.activeSessionId ? '' : undefined} data-command-failed={lastFailure ? lastFailure.kind : undefined}>
   {#if lastFailure}
     <!-- Not colour alone: an icon with a spoken label, and words saying what failed (and for a cd, where the shell is). -->
     <button type="button" class="failed-line" data-testid="command-failed" data-failure-kind={lastFailure.kind}
@@ -1803,7 +1803,7 @@
     min-width: 0;
     max-width: calc(100% - 20ch);
   }
-  .command-input.busy .bar-context, .command-input.connect-failed .bar-context { max-width: calc(100% - 44ch); }
+  .command-input.busy .bar-context, .command-input.connect-failed .bar-context, .command-input.searching .bar-context { max-width: calc(100% - 44ch); }
   .command-input.stacked .bar-context { flex: 1 0 100%; max-width: 100%; }
   .command-input.stacked-twice .bar-context { flex-direction: column; gap: 0; }
   .place {
@@ -1913,6 +1913,9 @@
     font: inherit;
     cursor: pointer;
   }
+  /* Very narrow: the question has a line of its own above its buttons, which go under each other when they must. */
+  .stacked-twice .launch-confirm { flex-wrap: wrap; }
+  .stacked-twice .launch-confirm-text { flex-basis: 100%; }
   .launch-confirm button:hover { background: var(--surface-hover); }
   .launch-confirm button:focus-visible { outline: 1px solid var(--border-focus); outline-offset: 1px; }
   .launch-confirm .launch-confirm-start {

@@ -90,20 +90,27 @@ test('at every pane width the command bar keeps its parts inside, and its height
       expect(new Set(Object.values(whole)).size, `the bar changed height at a short line in a pane of ${width} px: ${JSON.stringify(whole)}`).toBe(1);
     }
 
-    // Still the narrowest: a history search and the match it found are both readable, and so is a name nobody has.
+    // At each layout's narrowest: a history search and the match it found are both readable, and a name nobody has is
+    // whole in the tooltip and leaves the folder its room.
     const entry = textarea(page);
-    await entry.fill('');
-    await entry.press('Control+r');
-    await entry.pressSequentially('Set-Loc');
-    const query = bar.getByTestId('reverse-search-query');
-    await expect(query).toHaveText('Set-Loc');
-    const [search, match, edge] = [(await query.boundingBox())!, (await entry.boundingBox())!, (await bar.boundingBox())!];
-    expect(search.x + search.width).toBeLessThanOrEqual(edge.x + edge.width);
-    expect(match.y).toBeGreaterThanOrEqual(search.y + search.height - 1);
-    expect(match.width).toBeGreaterThan(80);
-    await entry.press('Escape');
-    await entry.fill('@nobody-has-a-machine-of-this-name ls');
-    await expect(bar.getByTestId('console-target')).toHaveAttribute('title', /^@nobody-has-a-machine-of-this-name is not the name of a machine here\. /);
+    for (const width of [single, 400, 150]) {
+      await place.setPaneWidth(width);
+      await entry.fill('');
+      await entry.press('Control+r');
+      await entry.pressSequentially('Set-Loc');
+      const query = bar.getByTestId('reverse-search-query');
+      await expect(query).toHaveText('Set-Loc');
+      const label = bar.getByTestId('reverse-search');
+      const at = `a history search in a pane of ${width} px`;
+      expect(await label.evaluate((el) => el.scrollWidth <= el.clientWidth), `${at}: the search is cut`).toBe(true);
+      const [search, match] = [(await label.boundingBox())!, (await entry.boundingBox())!];
+      expect(match.width, at).toBeGreaterThan(80);
+      if (width === 150) expect(match.y, at).toBeGreaterThanOrEqual(search.y + search.height - 1);
+      await entry.press('Escape');
+      await entry.fill('@nobody-has-a-machine-of-this-name-anywhere-in-this-network ls');
+      await expect(bar.getByTestId('console-target')).toHaveAttribute('title', /^@nobody-has-a-machine-of-this-name-anywhere-in-this-network is not the name of a machine here\. /);
+      if (width !== 150) expect((await bar.locator('.prompt-cwd').boundingBox())!.width, `the folder in a pane of ${width} px`).toBeGreaterThan(20);
+    }
   } finally {
     await place.leave();
   }

@@ -416,6 +416,8 @@
   }
   .target-button .machine {
     min-width: 0;
+    /* A machine's name is 14 characters at most here; a name typed in the line can be any length. */
+    max-width: 18ch;
     overflow: hidden;
     text-overflow: ellipsis;
   }

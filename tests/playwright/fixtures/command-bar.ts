@@ -36,8 +36,9 @@ async function nameMachines(page: Page, row?: unknown): Promise<unknown> {
 export async function crowdCommandBar(page: Page) {
   const path = mkdtempSync(join(e2eTmpdir(), 'a-folder-with-quite-a-long-name-for-a-narrow-pane-'));
   const folder = basename(path);
+  // The repository is named by its full path: a folder change that failed must not make one somewhere else.
+  await runCommand(page, `git init -q -b ${branch} '${path}'`);
   await runCommand(page, `Set-Location -LiteralPath '${path}'`);
-  await runCommand(page, `git init -q -b ${branch} .`);
   await expect(page.locator(`${active} .prompt-git`)).toContainText(branch, { timeout: 20_000 });
   const was = await nameMachines(page);
   await textarea(page).focus();
