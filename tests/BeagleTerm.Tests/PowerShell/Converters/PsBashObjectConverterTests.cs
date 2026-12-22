@@ -68,7 +68,7 @@ public class PsBashObjectConverterTests
         var psObject = CreatePsObject("PsBash.LsEntry", new
         {
             Name = "file.txt",
-            FullPath = "/tmp/file.txt",
+            FullPath = "/work/file.txt",
             IsDirectory = false,
             SizeBytes = 100L,
             Permissions = "-rw-r--r--",
@@ -95,7 +95,7 @@ public class PsBashObjectConverterTests
         var psObject = CreatePsObject("PsBash.LsEntry", new
         {
             Name = "big.bin",
-            FullPath = "/tmp/big.bin",
+            FullPath = "/work/big.bin",
             IsDirectory = false,
             SizeBytes = 1572864L, // 1.5 MB
             Permissions = "-rw-r--r--",
@@ -487,7 +487,7 @@ public class PsBashObjectConverterTests
         var psObject = CreatePsObject("PsBash.LsEntry", new
         {
             Name = "test.txt",
-            FullPath = "/tmp/test.txt",
+            FullPath = "/work/test.txt",
             IsDirectory = false,
             SizeBytes = 100L,
             Permissions = "-rw-r--r--",

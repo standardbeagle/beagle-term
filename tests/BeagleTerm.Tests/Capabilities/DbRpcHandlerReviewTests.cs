@@ -20,7 +20,8 @@ namespace BeagleTerm.Tests.Capabilities;
 /// </summary>
 public sealed class DbRpcHandlerReviewTests : IDisposable
 {
-    private readonly string _directory = Directory.CreateTempSubdirectory("beagle-db-review-").FullName;
+    private readonly TestTempDir _directoryTmp = TestTempDir.Create("db-review");
+    private string _directory => _directoryTmp.Path;
 
     /// <summary>
     /// The query deadline for tests whose subject is the size budget. They build rows of tens of
@@ -343,7 +344,7 @@ public sealed class DbRpcHandlerReviewTests : IDisposable
 
     public void Dispose()
     {
-        try { Directory.Delete(_directory, recursive: true); } catch (IOException) { }
+        _directoryTmp.Dispose();
     }
 
     private static async Task<DbProxyResult<DbQueryResult>> ThroughProxy(JsonElement daemonResponse)

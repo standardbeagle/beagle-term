@@ -16,7 +16,8 @@ namespace BeagleTerm.Tests.Capabilities;
 /// </summary>
 public sealed partial class GitWorktreeRpcTests : IDisposable
 {
-    private readonly string _root = Path.Combine(Path.GetTempPath(), "bt-wt-" + Guid.NewGuid().ToString("N")[..8]);
+    private readonly TestTempDir _rootTmp = TestTempDir.Create("wt");
+    private string _root => _rootTmp.Path;
     private readonly string _main;
     private readonly GitRpcHandler _handler = new();
 
@@ -39,7 +40,7 @@ public sealed partial class GitWorktreeRpcTests : IDisposable
         {
             foreach (var f in Directory.EnumerateFiles(_root, "*", SearchOption.AllDirectories))
                 File.SetAttributes(f, FileAttributes.Normal);
-            Directory.Delete(_root, true);
+            _rootTmp.Dispose();
         }
         catch { /* temp */ }
     }
