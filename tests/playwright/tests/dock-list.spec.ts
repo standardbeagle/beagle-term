@@ -10,6 +10,7 @@
 import { mkdirSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { test, expect, type Browser, type Page } from '@playwright/test';
+import { AxeBuilder } from '@axe-core/playwright';
 import { fixedTerminals, routeFixedHost, DESKTOP_ID, type FixedHost } from '../fixtures/fixed-desktop';
 
 const SHOTS = process.env.BEAGLE_DOCK_LIST_SHOTS || resolve(__dirname, '../../../test-results/dock-list-shots');
@@ -70,11 +71,14 @@ for (const count of [1, 5, 12]) {
         const said = await list.evaluateAll((els) => els.map((e) => ({ text: (e as HTMLElement).innerText, name: e.getAttribute('aria-label') ?? '' })));
         for (const s of said) expect(`${s.text} ${s.name}`).not.toMatch(/--dangerously|--open|\d+ · agy/);
         // What it is, without what it is doing: two that differ only by a state are not told apart.
-        const names = said.map((s) => s.name.replace(/(, | — )(needs you|working|idle|quiet|running|disconnected|suspended|failed)\b.*/, ''));
+        const names = said.map((s) => s.name.replace(/(, | — )(needs you|working|idle|quiet|running|disconnected|suspended|failed)( now| \d+[smhd])?(?=[,;.]|$)/, ''));
         expect(new Set(names).size, `two read the same: ${names.join(' | ')}`).toBe(names.length);
       }
       expect(await overflowing(page, 'aside.dock-sidebar')).toEqual([]);
       expect(await overflowing(page, 'nav.sidebar')).toEqual([]);
+      // Nothing an accessibility check finds in the rail: a row's name has the words it shows.
+      const axe = await new AxeBuilder({ page }).include('nav.sidebar').analyze();
+      expect(axe.violations.map((v) => `${v.id}: ${v.nodes.map((n) => n.target.join(' ')).join(' | ')}`)).toEqual([]);
       // The one waiting for the user leads: first in the dock's column, and in the rail right after the console.
       await expect(cards(page).first()).toHaveAttribute('data-process-id', 't-ask');
       await expect(rows(page).nth(1)).toHaveAttribute('data-process-id', 't-ask');
@@ -143,6 +147,8 @@ test('twelve fit the rail of a 1280 x 800 tablet, every title on its own line', 
     await page.screenshot({ path: join(SHOTS, 'tablet.png') });
     await expect(rows(page).last()).toBeInViewport({ ratio: 1 });
     expect(new Set(Object.values(await lines(page)))).toEqual(new Set([2]));
+    // One too long for the rail is cut, and whole in its tooltip.
+    await expect(rows(page).filter({ hasText: 'mapkit' }).getByTestId('rail-about')).toHaveAttribute('title', /^Summit transparent feature rendering/);
     // The first-run hint has nothing left to say.
     await expect(page.getByTestId('rail-lens-intro')).toHaveCount(0);
   } finally {
