@@ -1,0 +1,65 @@
+<script lang="ts">
+  /**
+   * What to do about a machine the console could not connect to (stores/console-add.ts): Edit its address, Retry, or
+   * go Back to a connected machine while the line still points at the failed one. Shown only while it is failed.
+   */
+  import { backToMachine, connectFailedActs, editConnect, retryConnect } from '$lib/stores/console-add';
+  import type { ConsoleRefusal } from '$lib/stores/console.svelte';
+  import { centerFocus } from '$lib/stores/center-focus.svelte';
+  import { desktopStore } from '$lib/stores/desktop.svelte';
+  import type { ConnectFailed } from '$lib/types/terminal';
+
+  let { failed }: { failed: ConnectFailed } = $props();
+
+  const acts = $derived(connectFailedActs(failed));
+  let busy = $state(false);
+  let refusal = $state<string | null>(null);
+
+  /** The buttons go once the machine is no longer failed, so each act hands the keyboard to the command line. */
+  async function act(run: () => Promise<ConsoleRefusal | null>): Promise<void> {
+    if (busy) return;
+    busy = true;
+    try {
+      refusal = (await run())?.message ?? null;
+      const desktopId = desktopStore.activeDesktopId;
+      if (!refusal && desktopId) centerFocus.request(desktopId);
+    } finally {
+      busy = false;
+    }
+  }
+</script>
+
+{#if acts}
+  <div class="acts" data-testid="connect-failed-acts">
+    {#if acts.edit}
+      <button type="button" disabled={busy} onclick={() => act(() => editConnect(failed))}
+        title="Puts {acts.edit} on the command line to correct">Edit</button>
+    {/if}
+    <button type="button" disabled={busy} onclick={() => act(() => retryConnect(failed))}>Retry</button>
+    {#if acts.back}
+      {@const back = acts.back}
+      <button type="button" disabled={busy} onclick={() => act(() => backToMachine(failed, back.hostKey))}>Back to {back.label}</button>
+    {/if}
+  </div>
+{/if}
+{#if refusal}<div class="refusal" role="alert">{refusal}</div>{/if}
+
+<style>
+  .acts { display: flex; flex-wrap: wrap; gap: 6px; margin: 4px 0 4px 10px; }
+
+  button {
+    padding: 0 8px;
+    min-height: 22px;
+    font-size: 11px;
+    color: var(--fg-primary);
+    background: transparent;
+    border: 1px solid var(--border-color);
+    border-radius: 3px;
+    cursor: pointer;
+  }
+
+  button:hover:not(:disabled) { border-color: var(--accent); }
+  button:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 1px; }
+  button:disabled { opacity: 0.6; cursor: default; }
+  .refusal { margin-left: 10px; color: var(--tx-error); }
+</style>

@@ -1,4 +1,5 @@
 import type { RunOutcome } from '../utils/run-outcome';
+import type { OtherMachine } from '../stores/console.svelte';
 // Core terminal types: output, objects, execution, widgets, history, environment
 
 // Message protocol types
@@ -335,10 +336,17 @@ export interface TileStart {
   replaces?: string;
 }
 
+/** A console machine whose connect failed, as its entry in the output names it (stores/console-add.ts). */
+export interface ConnectFailed {
+  cliId: string;
+  hostKey: string;
+  other: OtherMachine;
+}
+
 export type TerminalOutput =
   | { type: 'text'; block: OutputBlock }
   | { type: 'object'; data: ObjectData }
-  | { type: 'error'; message: string }
+  | { type: 'error'; message: string; /** A machine that could not be connected: the entry offers Edit, Retry and Back. */ connectFailed?: ConnectFailed }
   | { type: 'info'; message: string;
       /**
        * On the note a block ends with when its agent-slot wait ended without starting: the id the

@@ -45,6 +45,7 @@
     "connection-timeout.spec.ts": "linux",
     "connection-ui-flow.spec.ts": "windows: drives WSL",
     "connections.spec.ts": "windows: drives WSL",
+    "connect-failed.spec.ts": "linux",
     "console-clear.spec.ts": "windows: local shell or ConPTY terminal",
     "console-prompt.spec.ts": "windows: local shell or ConPTY terminal",
     "credential-prompt-isolation.spec.ts": "windows: branches on win32",

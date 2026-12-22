@@ -1,0 +1,120 @@
+// The command line after a machine could not be connected (console-add.ts `returnLine`, LayoutService.SetConsoleTarget).
+// Adding a machine points the line at it while it connects. When that fails the line goes back to the machine it was on, so the
+// next command does not wait for a host that never answered. Nobody pressed for that move, and the daemon's answer takes time, in
+// which the user may type, press Enter, or pick a machine.
+//
+// One line, one machine that fails, and home, which is connected. The move is asked for only while the line is empty and still
+// shows the failed machine; when the answer finds something typed, the window keeps the machine it shows and tells the daemon so.
+//
+// Safety: a line typed for the failed machine never runs on home unless the user moved it (`no-line-runs-elsewhere`), and the line
+// is not left on the failed machine with nothing typed on it (`the-line-comes-back`). The unprotected variant takes the answer as
+// it comes, and statewalk check finds the line that runs on the wrong machine.
+//
+// Not here: a target another window moved meanwhile, which the daemon refuses (`target-moved`, CliConsoleTests).
+// Checked only: console-add.test.ts makes the answer arrive at each of these instants, and connect-failed.spec.ts runs a real
+// connect to a host that does not resolve.
+model "failed-connect-line"
+
+actor "window" role="window"
+actor "user" role="user"
+
+machine "Connect" {
+    state "Connecting" initial=#true observe="the target button turns"
+    state "Failed" terminal=#true observe="the target button shows the failed sign"
+    instance "connect"
+
+    action "fails" environment=#true description="the host does not answer" {
+        move from="Connecting" to="Failed"
+        roles "window"
+    }
+}
+
+machine "Target" {
+    state "Dead" initial=#true observe="the target button names the machine that is connecting or failed"
+    state "Home" terminal=#true observe="the target button names this computer"
+    instance "target"
+
+    action "picks-home" description="the user presses Back, or picks this computer, with nothing typed" {
+        move from="Dead" to="Home"
+        roles "user"
+        requires "not (line is ForDead)" bound=#true
+    }
+}
+
+machine "Line" {
+    state "Empty" initial=#true observe="nothing is typed"
+    state "ForDead" observe="a command is typed while the button names the failed machine"
+    state "ForHome" observe="a command is typed, or was moved, while the button names this computer"
+    state "WaitsForDead" terminal=#true observe="the command waits for the failed machine and says it never connected"
+    state "RanOnHome" terminal=#true observe="the command ran on this computer, as the button said when it was typed"
+    state "RanElsewhere" terminal=#true observe="a command typed for the failed machine ran on this computer"
+    instance "line"
+
+    action "types-for-dead" environment=#true description="the user types while the button names the failed machine" {
+        move from="Empty" to="ForDead"
+        roles "user"
+        requires "target is Dead" bound=#true
+    }
+    action "types-for-home" environment=#true description="the user types while the button names this computer" {
+        move from="Empty" to="ForHome"
+        roles "user"
+        requires "target is Home" bound=#true
+    }
+    action "takes-it-home" description="the user presses Back with the command typed: it moves with the line" {
+        move from="ForDead" to="ForHome"
+        roles "user"
+        requires "target is Dead" bound=#true
+        effect instance="target" from="Dead" to="Home"
+    }
+    action "enter-for-dead" description="Enter: the command goes to the machine the button names" {
+        move from="ForDead" to="WaitsForDead"
+        roles "user"
+        requires "target is Dead" bound=#true
+    }
+    action "enter-after-a-move" description="Enter, after the button changed under the typed command" {
+        move from="ForDead" to="RanElsewhere"
+        roles "user"
+        requires "target is Home" bound=#true
+    }
+    action "enter-for-home" description="Enter: the command runs on this computer" {
+        move from="ForHome" to="RanOnHome"
+        roles "user"
+    }
+}
+
+machine "Return" {
+    state "NotYet" initial=#true observe="the connect has not failed"
+    state "Asked" observe="desktop:setConsoleTarget with ifTarget is out"
+    state "Done" terminal=#true observe="the failed-connect entry is written"
+    instance "return"
+
+    action "asks" description="nothing is typed and the button still names the failed machine: move the line back" {
+        move from="NotYet" to="Asked"
+        roles "window"
+        requires "connect is Failed and target is Dead and not (line is ForDead)" bound=#true
+    }
+    action "leaves-it" description="something is typed, or the user moved the line: nothing to do" {
+        move from="NotYet" to="Done"
+        roles "window"
+        requires "connect is Failed and (target is Home or line is ForDead)" bound=#true
+    }
+    action "answer" description="the daemon moved the target and the line is still empty: the button names this computer" {
+        move from="Asked" to="Done"
+        roles "window"
+        requires "target is Dead and not (line is ForDead)" bound=#true
+        effect instance="target" from="Dead" to="Home"
+    }
+    action "answer-ignored" description="something was typed meanwhile: the button keeps its machine, and the daemon is told" {
+        move from="Asked" to="Done"
+        roles "window"
+        requires "target is Dead and line is ForDead" bound=#true
+    }
+    action "answer-after-a-pick" description="the user moved the line first: it is home already" {
+        move from="Asked" to="Done"
+        roles "window"
+        requires "target is Home" bound=#true
+    }
+}
+
+invariant "no-line-runs-elsewhere" "not (line is RanElsewhere)"
+invariant "the-line-comes-back" "not (return is Done and target is Dead and line is Empty)"

@@ -1,0 +1,153 @@
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+
+const tryRequest = vi.fn();
+vi.mock('./rpc', () => ({ tryRequest: (...args: unknown[]) => tryRequest(...args) }));
+const createSessionManager = vi.fn();
+vi.mock('./session-manager.svelte', () => ({
+  sessionManagerStore: {
+    createSessionManager: (...args: unknown[]) => createSessionManager(...args),
+    disconnect: async () => ({ retained: false }),
+    getSessionManager: () => undefined
+  }
+}));
+vi.mock('./connection.svelte', () => ({
+  LOCAL_CONNECTION_KEY: 'local',
+  processConnectionKey: (p: { source?: { uri?: string } }) => (p.source?.uri ? p.source.uri.replace(/^\w+:\/\//, '') : 'local'),
+  connectionStore: { cancelConnect: vi.fn() }
+}));
+vi.mock('./notifications.svelte', () => ({ notificationStore: { showToast: vi.fn() } }));
+vi.mock('../utils/host-name', () => ({ hostLabelOf: (key: string) => (key === 'local' ? 'This PC' : key) }));
+const desk = vi.hoisted(() => ({ cli: null as unknown, input: '', failed: [] as unknown[][] }));
+vi.mock('./desktop.svelte', () => ({
+  desktopStore: {
+    get activeDesktop() { return { processes: [desk.cli] }; },
+    get desktops() { return [{ id: 'd', processes: [desk.cli] }]; },
+    inputOf: () => desk.input,
+    setInputOf: (_id: string, value: string) => { desk.input = value; },
+    addConnectFailed: (...args: unknown[]) => { desk.failed.push(args); }
+  }
+}));
+
+import { addMachineTo, backToMachine, connectFailedActs, connectLineOf, editConnect } from './console-add';
+import { consoleStore, type OtherMachine } from './console.svelte';
+import type { DesktopProcess } from '../types/desktop';
+import type { ConnectFailed } from '../types/terminal';
+
+const cli = {
+  id: 'cli', type: 'powershell', name: 'cli', command: 'pwsh', state: 'running', startedAt: '', cliRole: 'cli', sessionManagerId: 'sm'
+} as DesktopProcess;
+const DEAD: OtherMachine = { kind: 'ssh', uri: 'workspace://me@dead', label: 'me@dead', detail: 'SSH' };
+const REASON = 'Connection to dead failed: the host name could not be resolved';
+
+/** The daemon's console ops, as far as these tests need them (LayoutService.Console holds the rule). */
+let daemon: { hosts: { hostKey: string; number: number; processId?: string }[]; target: string };
+let onTarget: (() => void) | undefined;
+const targets = () => tryRequest.mock.calls.filter(([m]) => m === 'desktop:setConsoleTarget').map(([, p]) => p.hostKey);
+
+beforeEach(() => {
+  consoleStore._reset();
+  desk.cli = cli;
+  desk.input = '';
+  desk.failed = [];
+  daemon = { hosts: [{ hostKey: 'local', number: 1 }], target: 'local' };
+  onTarget = undefined;
+  createSessionManager.mockReset();
+  tryRequest.mockReset();
+  tryRequest.mockImplementation(async (method: string, p: Record<string, any>) => {
+    const answer = (extra: object = {}) => ({ ok: true, value: { ...extra, console: { hosts: [...daemon.hosts], target: daemon.target, shell: 'pwsh' } } });
+    if (method === 'desktop:addMachineShell') {
+      let host = daemon.hosts.find((h) => h.hostKey === p.hostKey);
+      if (!host) daemon.hosts.push(host = { hostKey: p.hostKey, number: daemon.hosts.length + 1, processId: p.process.id });
+      daemon.target = p.hostKey;
+      return answer({ host });
+    }
+    if (method === 'desktop:setConsoleTarget') {
+      if (p.ifTarget && p.ifTarget !== daemon.target) return { ok: false, error: { message: 'moved', reason: 'target-moved' } };
+      daemon.target = p.hostKey;
+      const said = answer();
+      onTarget?.();
+      return said;
+    }
+    if (method === 'desktop:closeMachineShell') {
+      const removed = daemon.hosts.find((h) => h.hostKey === p.hostKey);
+      daemon.hosts = daemon.hosts.filter((h) => h !== removed);
+      daemon.target = 'local';
+      return answer({ removed: { id: removed?.processId } });
+    }
+    throw new Error(method);
+  });
+});
+
+const settled = () => new Promise((r) => setTimeout(r, 0));
+
+/** Adds the unreachable machine; the returned call makes its connect fail. */
+async function addDead(): Promise<() => Promise<void>> {
+  let reject!: (e: Error) => void;
+  createSessionManager.mockImplementationOnce(() => new Promise((_, no) => { reject = no; }));
+  await addMachineTo(cli, DEAD);
+  expect(consoleStore.targetOf(cli)?.hostKey).toBe('me@dead');
+  return async () => { reject(new Error(REASON)); await settled(); };
+}
+const entry = () => desk.failed[0]?.[2] as string;
+const failure = () => desk.failed[0]?.[3] as ConnectFailed;
+
+describe('a machine that could not be connected', () => {
+  it('gives the line back to the machine it was on and says the reason', async () => {
+    const fail = await addDead();
+    await fail();
+    expect(consoleStore.targetOf(cli)?.hostKey).toBe('local');
+    expect(entry()).toBe(`${REASON}. The next command runs on This PC.`);
+    expect(connectFailedActs(failure())).toEqual({ back: null, edit: '/workspace me@dead' });
+  });
+
+  it('keeps the line where it is while something is typed on it, and offers the way back', async () => {
+    const fail = await addDead();
+    desk.input = 'rm build.log';
+    await fail();
+    expect(targets()).toEqual([]);
+    expect(consoleStore.targetOf(cli)?.hostKey).toBe('me@dead');
+    expect(connectFailedActs(failure())?.back?.hostKey).toBe('local');
+    await backToMachine(failure(), 'local');
+    expect(consoleStore.targetOf(cli)?.hostKey).toBe('local');
+    expect(desk.input).toBe('rm build.log');
+  });
+
+  it('puts the line back when something was typed while the daemon answered', async () => {
+    const fail = await addDead();
+    onTarget = () => { desk.input = 'rm build.log'; };
+    await fail();
+    expect(targets()).toEqual(['local', 'me@dead']);
+    expect(consoleStore.targetOf(cli)?.hostKey).toBe('me@dead');
+  });
+
+  it('never undoes a machine chosen meanwhile, here or in another window', async () => {
+    const fail = await addDead();
+    daemon.hosts.push({ hostKey: 'b3', number: 3, processId: 'm3' });
+    daemon.target = 'b3';
+    await fail();
+    expect(daemon.target).toBe('b3');
+    expect(desk.failed).toHaveLength(1);
+  });
+
+  it('Edit closes the machine and puts its command on the line, but never over typed text', async () => {
+    const fail = await addDead();
+    await fail();
+    desk.input = 'half a command';
+    expect((await editConnect(failure()))?.message).toContain('Something is typed');
+    expect(desk.input).toBe('half a command');
+    desk.input = '';
+    expect(await editConnect(failure())).toBeNull();
+    expect(desk.input).toBe('/workspace me@dead');
+    expect(connectFailedActs(failure())).toBeNull();
+  });
+});
+
+describe('connectLineOf', () => {
+  it('writes the command for an address, and none for a saved connection or this computer', () => {
+    expect(connectLineOf(DEAD)).toBe('/workspace me@dead');
+    expect(connectLineOf({ ...DEAD, kind: 'wsl', uri: 'wsl://Ubuntu' })).toBe('/wsl Ubuntu');
+    expect(connectLineOf({ ...DEAD, kind: 'wsl', uri: 'wsl://' })).toBe('/wsl');
+    expect(connectLineOf({ ...DEAD, profileId: 'p' })).toBeNull();
+    expect(connectLineOf({ ...DEAD, kind: 'local', uri: '' })).toBeNull();
+  });
+});
