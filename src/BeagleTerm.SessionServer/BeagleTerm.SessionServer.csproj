@@ -148,4 +148,6 @@
           DestinationFiles="$(OutDir)bctl.exe" ContinueOnError="WarnAndContinue" />
   </Target>
 
+  <Import Project="..\BeagleTerm.Core\PowerShell\PowerShellLogging.props" />
+
 </Project>

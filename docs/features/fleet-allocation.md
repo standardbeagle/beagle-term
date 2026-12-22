@@ -229,7 +229,11 @@ with a cause (`queue-timeout`, `limit-mem`/`-cpu`/`-max-time`/`-stall`/`-culled`
 gone while it queued) or `relocated` (moved to another runner; the work went on); and `unknown` (a crash
 signal, an exit tman never saw — never counted as a failure). A tman that records its own outcome (0.23+) is
 believed; otherwise the daemon decides from `endReason`, `startedAt`, `exitCode`, `killReason`, `hold` and
-whether the program is testwalk (a bool; the command line never leaves the parser). The hour's `failures`
+whether the program is testwalk (a bool; the command line never leaves the parser). What the caller declared refines three ends,
+never a guess from timing: a run labelled `queue-timeout=retry` (its caller books it again) that times out is
+`cancelled` / `retrying` by `relocated`; an exit 75 whose `exitHint` is `busy` (the program said so through tman's
+`$TMAN_EXIT_HINT_FILE`) is `cancelled` / `busy` by its owner; a hold released with a reason starting `no-room:` (the
+CI hook's give-up) is `infra-failed` / `no-room`, not `passed`. The hour's `failures`
 is the fleet's faults only: `infraFailures` + `cancelledBySystem`. An hour recorded before outcomes keeps
 `outcomeVersion` 0, and its generic failures are reported as `unclassifiedFailures`, never split after the
 fact. The hour also sums booked × wall and peak × wall memory for runs that report both, so a day can say
@@ -374,6 +378,7 @@ Efficiency section (`fleet:stats`) render it.
   entry of its folder). Such a launch adds `--service --cores 0.05 --mem 64` (where tman has the flags): it never
   queues and holds nearly nothing until tman's own measurement raises the floor. A served folder booked as a finite
   run held 1 core and 1 GB of a 2-core queue for 35 hours. Every other launch keeps the booking tman measures.
+  Since a service skips the queue, the over-use check holds it to what a service is (Over-use, "A service booking").
 - `BEAGLE_FLEET_GATE=off`, `BEAGLE_FLEET_WRAP=off`, `BEAGLE_FLEET=off` switch these off.
 - **E2E.** `start-backend.ps1 -FakeTman` (passed by `start-backend-e2e.ps1`) sets `BEAGLE_TMAN` to
   `tests/playwright/fixtures/fake-tman/tman(.cmd)` and `FLEET_MACHINES_FILE` to the one-machine
@@ -396,6 +401,23 @@ name: its questions through the surfaces' daemon-question registry
 answers to it), its notes through `MessageRpcHandler.SendFromDaemonAsync` (the sender name is a
 parameter), its event type through `[DaemonEventType]` (`EventTypes.Catalog`), and its Inbox item
 through `review-homes.ts`, where the Fleet store registers the panel as the home of its questions.
+
+**A service booking** (`OveruseRule.ServiceOver`). `tman run --service` skips the queue at a floor of nearly nothing,
+so a build booked that way jumps every waiter; a docs line does not stop it. A run tman reports as a service is
+therefore held to what a service may use — `max(its floor, 0.5 core)` and `max(its floor, 512 MB)`, no 1.5×/+2
+margin — and once it has been over that for 2 minutes (`ServiceOverFor`) somebody has to step in by that alone
+(`NeedOf`'s `service-over`, after the three harms): its agent gets a note saying it was booked as a service and to
+run it without `--service`, and the user is asked if it goes unanswered, as for any incident. A service that
+**exits on its own within 10 minutes** (`ServiceShortLife`) having used at least 5 cpu-seconds and a quarter of a
+core on average (`BuildShapedService`) did a build's work: its agent's mailbox is told once (there is nothing left
+to stop, so nobody is asked) and a `fleet.overuse` event `service-flagged` is emitted. A server started and stopped
+uses next to no cpu, a dev server's start-up stays under the mean, and a server that ran longer is not minutes.
+"On its own" is read from tman's record of the end (`tman status <id> --json`, `OveruseRule.EndedOnItsOwn`): an exit
+nobody caused. A service its owner stopped — `tman kill`, a Ctrl+C, a SIGTERM or SIGKILL (exit 130/137/143) — or that
+tman ended (a limit, a reap, a move) is not flagged however busy it was: a dev server killed after the E2E run it served
+did a service's job. A record that cannot be read concludes nothing, and nothing is flagged.
+Both kinds go on the snapshot's `serviceFlags` (`FleetServiceFlagWire`: `over-limit` | `build-shaped`, the last
+24 h, at most 64), which `bctl fleet top --json` carries for the fleet state review.
 
 **Detection** (`OveruseRule`, the one policy class). Every running tman run except holds, reservations,
 the `agents` queue and agent/subagent kinds is measured on every poll of its machine. The cores measure is
