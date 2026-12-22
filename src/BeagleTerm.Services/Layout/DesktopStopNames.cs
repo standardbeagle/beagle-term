@@ -88,16 +88,20 @@ public static class DesktopStopNames
     }
 
     /// <summary>
-    /// A tile that is a view in the window, never work: a browser tile (a page) or a viewer tile (a
-    /// file or folder shown beside the terminal). Its row's command is what it shows — the address,
+    /// A tile that is a view in the window, never work: a browser tile (a page), a viewer tile (a
+    /// file or folder shown beside the terminal) or a panel tile (a panel peeled out of its pane's tabs,
+    /// whose command is the tab key it shows). Its row's command is what it shows — the address,
     /// the path — and follows every navigation, so one that moved on is not a process that changed
     /// identity, and nothing on any host runs for it.
     /// </summary>
-    public static bool IsWindowView(ProcessSnapshot p) => p.Type is BrowserProcessType or ViewerProcessType;
+    public static bool IsWindowView(ProcessSnapshot p) => p.Type is BrowserProcessType or ViewerProcessType or PanelProcessType;
 
     /// <summary>The process type of a browser tile (the frontend's <c>ProcessType</c> 'browser').</summary>
     public const string BrowserProcessType = "browser";
 
     /// <summary>The process type of a viewer tile (the frontend's <c>ProcessType</c> 'viewer').</summary>
     public const string ViewerProcessType = "viewer";
+
+    /// <summary>The process type of a panel tile (the frontend's <c>PANEL_PROCESS_TYPE</c>, model pane-tabs).</summary>
+    public const string PanelProcessType = "panel";
 }

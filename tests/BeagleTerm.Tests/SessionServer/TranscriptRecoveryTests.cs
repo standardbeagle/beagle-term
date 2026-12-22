@@ -23,7 +23,7 @@ namespace BeagleTerm.Tests.Sessions;
 /// </summary>
 public sealed class TranscriptRecoveryTests : IAsyncLifetime
 {
-    private readonly string _root = Path.Combine(Path.GetTempPath(), "beagleterm-tests", "recovery-" + Guid.NewGuid().ToString("N"));
+    private readonly string _root = TestTemp.NewPath("beagleterm-tests-recovery-");
     private TranscriptStore _store = null!;
 
     public Task InitializeAsync()

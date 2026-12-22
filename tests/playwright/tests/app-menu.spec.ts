@@ -5,6 +5,7 @@
  */
 import { test, expect } from '../fixtures/shared';
 import { addDesktop, appMenu, desktopSidebar, resetAppState, tabs, textarea } from '../fixtures';
+import { runLeader } from '../fixtures/leader';
 
 test.describe.configure({ mode: 'serial' });
 
@@ -88,14 +89,12 @@ test('Close desktop from the menu detaches the desktop on screen', async ({ loca
 
 test('the menu stays reachable when the rail is collapsed', async ({ localPage: page }) => {
   await textarea(page).click();
-  await page.keyboard.press('Control+b');
-  await page.keyboard.press('b');
+  await runLeader(page, 'view', 'sidebar:toggle-collapse');
   await expect(desktopSidebar(page)).toHaveClass(/collapsed/, { timeout: 5_000 });
   await desktopSidebar(page).getByTestId('app-menu').click();
   await expect(page.getByTestId('app-menu-list')).toBeVisible();
   await page.screenshot({ path: test.info().outputPath('app-menu-collapsed.png') });
   await page.keyboard.press('Escape');
-  await page.keyboard.press('Control+b');
-  await page.keyboard.press('b');
+  await runLeader(page, 'view', 'sidebar:toggle-collapse');
   await expect(desktopSidebar(page)).not.toHaveClass(/collapsed/, { timeout: 5_000 });
 });

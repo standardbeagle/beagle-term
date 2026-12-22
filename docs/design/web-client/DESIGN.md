@@ -49,7 +49,7 @@ Paths are relative to the repository root.
   - **approve:** `UserConsent` cards, with WebAuthn user verification.
   - **terminal** (default off): the raw key bar into plain shells.
   - **agents** ("Start agents", default off): `backlog:add` — queue a claude or agy session in a project on its host. The device names a project KEY, an agent, an optional prompt and a priority; never a folder, a command, a desktop or an estimate (`DeviceGate.Refuse`). Its own scope rather than Full terminal's, so a user can allow agents without plain shells; it adds no power Full terminal lacks (a shell in the project can run `claude`). Reading the queue (`backlog:list`, the `backlog:*` pushes) is observe.
-  - **files** ("Transfer files", default off; revised 2026-12-11 at the user's request): `files:*` — attach a file to a terminal's host and save one from it (see "Files"). Typing the attached path is typing, under respond / terminal and the daemon's device rules. Its replies go to the asking socket only.
+  - **files** ("Transfer files", default off; revised 2026-12-11 at the user's request): `files:*` — attach a file to a terminal's host and save one from it, and browse and view the host's files (see "Files"). Saving an edited file (`files:write`) needs **terminal** as well. Typing the attached path is typing, under respond / terminal and the daemon's device rules. Its replies go to the asking socket only.
   - **Never:** secrets, SSH credentials, any other `file.*` (listing, writing anywhere, reading without the files scope), settings, plugins, any spawn but the two above, every other `backlog:*` write, desktop shutdown, server replace, layout.
 - **Pairing:**
   1. The desktop asks for a code: 128-bit, single use, 5 min, at most 3 attempts.
@@ -493,5 +493,26 @@ could not pair with it. User decision (2026-12-10): **the window pairs it remote
   the sheet says where. The hub sends every `files:*` reply to the socket that asked (by correlation id, at most 8 in
   flight per socket, forgotten after 2 minutes unanswered), never broadcast: another device without the scope never
   sees a byte or a path.
+- **Browse, view and edit on the phone** (added 2026-12-21). Files › Browse files opens a full-screen browser where
+  the terminal stands (`files:locate` → `process.resolvePath` with the terminal: its deepest process's working
+  directory; a host with no `/proc`, or a terminal it cannot place, opens at the user's home). A path tapped in the
+  terminal offers **Open**, which the host resolves the same way and shows in its folder. Listing is the desktop file
+  tree's capability (`files:list` → `filetree.list`, one level). Viewing is the desktop viewer's preview read
+  (`files:read` → `file.read {maxBytes: 512 KB}`): cut ON the host, the reply carries the file's real size, and the
+  phone says "Showing the first N of M" — never a silent cut; a cut preview is never editable. Whether a file is text
+  is the daemon's call (`unsupportedReason`, now also for a cut preview whose bytes hold a NUL), and the phone names a
+  binary file instead of showing it. Images (PNG, JPEG, GIF, WebP, AVIF, BMP, ICO up to 10 MB) come through
+  `files:download` and are decoded in the page and drawn on a canvas: the web host's CSP (`default-src 'self'`)
+  refuses a `blob:` image, so an SVG opens as its text. Text is highlighted by the desktop editor's CodeMirror and
+  language rule (`language-detect.ts`), loaded with `import()` when a file opens.
+  **Editing** a whole, versioned text file of at most 160 KB (one save must fit a 256 KB device frame) saves through
+  `files:write` → `file.write` with the content version the read returned (`expectedVersion`, mandatory on this road).
+  The daemon refuses with a `conflict` when the file changed on disk since — the desktop editor's rule and words
+  (`conflictFromReply`, `conflictMessage`) — and the phone keeps the draft and offers Reload (which discards it) or
+  copying it. The content version is a hash of the bytes, a stronger test than comparing size and mtime. An unsaved
+  draft is kept in the phone's own storage (a device writes no desktop layout), at most 20, each with the version it
+  was based on; reopening the file checks it with the desktop's `restoredDraftConflict` before any save. Saving needs
+  the **terminal** scope (Full terminal) as well as **files**: writing any file the user can write is as much power as
+  typing into a shell (`DeviceGate.Refuse`). Without it the viewer says how to turn it on.
 - **Deferred:** the Web Share Target (sharing a file INTO the installed app from another app) needs a POST endpoint
   and the service worker to hand the file to a chosen terminal.
