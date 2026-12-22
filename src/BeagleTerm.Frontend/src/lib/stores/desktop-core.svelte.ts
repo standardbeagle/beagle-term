@@ -81,7 +81,7 @@ export function createDesktopCore(ctx: DesktopContext) {
     if (opts.id && ctx.getDesktops().some((d) => d.id === opts.id)) return opts.id;
     const desktop = makeDesktop(name ?? nextDesktopName(ctx.getDesktops()));
     if (opts.id) desktop.id = opts.id;
-    if (opts.activate !== false) visits++;
+    if (opts.activate !== false) wanted = null;
     flushSync(() => {
       ctx.setDesktops([...ctx.getDesktops(), desktop]);
       if (opts.activate !== false) ctx.setActiveDesktopId(desktop.id);
@@ -149,8 +149,8 @@ export function createDesktopCore(ctx: DesktopContext) {
     });
   }
 
-  /** Counts the times the user went to a desktop or asked for one: only the last of them decides what is in front. */
-  let visits = 0;
+  /** The reopening desktop the user asked for last, and the one that was in front then. Going anywhere else ends the wish. */
+  let wanted: { id: string; from: string | null } | null = null;
 
   /**
    * Brings a detached desktop back as a tab. The `desktop:reattached` reply supplies its contents
@@ -164,13 +164,13 @@ export function createDesktopCore(ctx: DesktopContext) {
    */
   function reattachDesktop(id: string) {
     const entry = ctx.getDetachedDesktops().find((d) => d.id === id);
-    if (!entry || entry.reattaching) return;
+    if (!entry) return;
+    wanted = { id, from: ctx.getActiveDesktopId() };
+    if (entry.reattaching) return;
     flushSync(() => {
       reattachFailures.clear(id);
       setReattaching(id, true);
     });
-    const asked = ++visits;
-    const from = ctx.getActiveDesktopId();
 
     void tryRequest<{ id?: string; desktops?: unknown[] }>('desktop:reattach', { id, ...userOpened() }, {
       resultTypes: ['desktop:reattached'],
@@ -182,7 +182,7 @@ export function createDesktopCore(ctx: DesktopContext) {
         // bootstrap once per window. Only the window that asked renders it.
         // It comes to the front unless the user went to a desktop, or asked for another one, while the reply was on its way.
         // Closing the one in front brings another forward too, which is no visit.
-        const activate = visits === asked && ctx.getActiveDesktopId() === from;
+        const activate = wanted?.id === id && wanted.from === ctx.getActiveDesktopId();
         ctx.renderReattachedDesktop(id, outcome.value.desktops ?? [], { activate });
         // Back as a tab: its foreground takes the keyboard once it is on screen.
         if (activate) centerFocus.request(id);
@@ -258,9 +258,9 @@ export function createDesktopCore(ctx: DesktopContext) {
   }
 
   function setActiveDesktop(id: string) {
-    if (ctx.getActiveDesktopId() === id) return;
     if (!ctx.getDesktops().some((d) => d.id === id)) return;
-    visits++;
+    wanted = null;
+    if (ctx.getActiveDesktopId() === id) return;
     flushSync(() => {
       ctx.setActiveDesktopId(id);
     });
@@ -276,7 +276,7 @@ export function createDesktopCore(ctx: DesktopContext) {
     const idx = desktops.findIndex((d) => d.id === activeDesktopId);
     const next = (idx + direction + desktops.length) % desktops.length;
     const nextId = desktops[next].id;
-    visits++;
+    wanted = null;
     flushSync(() => {
       ctx.setActiveDesktopId(nextId);
     });
@@ -289,7 +289,7 @@ export function createDesktopCore(ctx: DesktopContext) {
     const desktops = ctx.getDesktops();
     if (index >= 0 && index < desktops.length) {
       const id = desktops[index].id;
-      visits++;
+      wanted = null;
       flushSync(() => {
         ctx.setActiveDesktopId(id);
       });

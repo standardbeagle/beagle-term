@@ -1989,7 +1989,9 @@ import type { Execution } from '$lib/types';
     if (untrack(() => desktopStore.activeDesktopId) === at.desktopId) desktopStore.foregroundProcess(at.desktopId, at.processId);
   });
   function showMoved(target: { daemonProcessId?: string; executionId?: string }): void {
+    showWhenOpen = null;
     if (target.executionId) {
+      if (desktopId) desktopStore.setActiveDesktop(desktopId); // the user stays here: a desktop still reopening does not come forward
       // As the shelf's jump did: the block comes into view and its header takes the keyboard (block keys, then on).
       const block = outputContainer?.querySelector<HTMLElement>(`[data-execution-id="${CSS.escape(target.executionId)}"]`);
       block?.scrollIntoView({ block: 'nearest' });
@@ -1999,7 +2001,6 @@ import type { Execution } from '$lib/types';
     const id = target.daemonProcessId;
     if (!id) return;
     const way = wayTo(desktopStore.locateDaemonProcessPane(id), cliMoved.find((m) => m.stub.daemonProcessId === id)?.place, desktopStore.detachedDesktops);
-    showWhenOpen = null;
     if (way.to === 'pane') {
       desktopStore.setActiveDesktop(way.desktopId);
       desktopStore.foregroundProcess(way.desktopId, way.processId);

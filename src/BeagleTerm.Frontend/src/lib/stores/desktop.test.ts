@@ -786,6 +786,23 @@ describe('desktop:restored focus selection', () => {
     await arrives('d3', first);
     await arrives('d4', last);
     expect(desktopStore.activeDesktopId).toBe('d4');
+
+    // Asked for again while it is still on its way: it is the last one asked for.
+    emit('desktop:restored', { desktops: [rd('d1', true, 1), { ...rd('d3', false, 1), ...away }, { ...rd('d4', false, 1), ...away }] });
+    const again = reopen('d3');
+    const between = reopen('d4');
+    desktopStore.reattachDesktop('d3');
+    await arrives('d4', between);
+    expect(desktopStore.activeDesktopId).toBe('d1');
+    await arrives('d3', again);
+    expect(desktopStore.activeDesktopId).toBe('d3');
+
+    // Going to something on the desktop in front is staying there.
+    emit('desktop:restored', { desktops: [rd('d1', true, 1), { ...rd('d3', false, 1), ...away }] });
+    const late = reopen('d3');
+    desktopStore.setActiveDesktop('d1');
+    await arrives('d3', late);
+    expect(desktopStore.activeDesktopId).toBe('d1');
   });
 
   it('a reopened desktop stays behind when the one in front was closed meanwhile', async () => {
