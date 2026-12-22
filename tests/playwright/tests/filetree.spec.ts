@@ -66,6 +66,23 @@ test('renders the root listing for a local session', async ({ page }) => {
   await expect(nodes(page).first()).toBeVisible({ timeout: 10_000 });
 });
 
+test('beside the work in a wide window, over it in a narrow one: the console keeps its width', async ({ page }) => {
+  const consoleWidth = () => page.locator(`${active}.output-container`).first().evaluate((el) => el.getBoundingClientRect().width);
+  await page.setViewportSize({ width: 960, height: 900 });
+  const before = await consoleWidth();
+  await openFileTree(page);
+  await expect.poll(consoleWidth).toBe(before);
+  // In front, not behind: a point in the middle of the tree is the tree's.
+  expect(await fileTree(page).evaluate((el) => {
+    const r = el.getBoundingClientRect();
+    return !!document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2)?.closest('.filetree-panel');
+  })).toBe(true);
+  await page.setViewportSize({ width: 1600, height: 900 });
+  const left = async () => (await page.locator(`${active}.output-container`).first().boundingBox())!.x;
+  const treeRight = async () => { const b = (await fileTree(page).boundingBox())!; return b.x + b.width; };
+  await expect.poll(async () => (await left()) >= (await treeRight()) - 1).toBe(true);
+});
+
 /** Absolute root path shown in the tree header. */
 async function treeRootPath(page: Page): Promise<string> {
   const rootPath = (await fileTree(page).locator('.header .root-label').getAttribute('title'))?.trim();

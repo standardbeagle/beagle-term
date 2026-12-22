@@ -1839,8 +1839,9 @@
   {/if}
   <div class="pty-container" class:behind-text={textShown} class:readonly={!!readonlyState}
     data-readonly={readonlyState} bind:this={containerRef}></div>
-  {#if touchFirst && !isFullscreen}
-    <!-- A touch-first display has no hover and no right click: this is its way to the screen's links and their menu. -->
+  {#if touchFirst && !isFullscreen && cardShown !== 'glance'}
+    <!-- A touch-first display has no hover and no right click: this is its way to the screen's links and their menu.
+         A 3-line glance is lower than the button, and its first tap opens it to its full size: the button comes then. -->
     <button type="button" class="pty-links-button" data-testid="pty-links-button" aria-label="Links on this screen"
       title="Links on this screen" onclick={(e) => { e.stopPropagation(); linksButton(e); }}>⋯</button>
   {/if}

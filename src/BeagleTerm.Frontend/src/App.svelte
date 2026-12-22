@@ -1764,7 +1764,9 @@
     .modules-panel-container.front,
     .plugins-panel-container.front { z-index: 36; }
   }
-  @media (max-width: 760px) {
+  /* The file tree and the ports list likewise, from the width where the rail, one of them and the dock leave the work
+     under about 200 px: beside it, half a 1920 px screen had a 76 px console. */
+  @media (max-width: 1100px) {
     .desktop-content { position: relative; }
     .filetree-panel,
     .ports-panel {
