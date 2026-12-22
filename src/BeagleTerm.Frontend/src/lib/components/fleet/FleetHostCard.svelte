@@ -10,7 +10,7 @@
   import type { FleetKind, FleetMachine, FleetReserveParams } from '$lib/types/fleet';
   import { FLEET_KINDS } from '$lib/types/fleet';
   import {
-    ageText, coresText, hostBar, memText, surfaceColor, type BarResource, type HostGroup
+    ageText, coresText, hostBar, memText, offlineText, surfaceColor, type BarResource, type HostGroup
   } from '$lib/utils/fleet-view';
   import FleetBudgetBar from './FleetBudgetBar.svelte';
   import FleetSurfaceConnection from './FleetSurfaceConnection.svelte';
@@ -128,8 +128,11 @@
           <span class="surface-name">{m.name}</span>
           <span class="badge role">{m.role}</span>
           {#if surfaceTag(m)}<span class="badge">{surfaceTag(m)}</span>{/if}
-          <span class="state state-{m.state}" data-testid="fleet-surface-state">{STATE_TEXT[m.state] ?? m.state}</span>
-          {#if m.polledAt}
+          <span class="state state-{m.state}" data-testid="fleet-surface-state">{offlineText(m, now) ?? STATE_TEXT[m.state] ?? m.state}</span>
+          {#if m.polledAt && m.state === 'unreachable'}
+            <!-- Asked, not read: beside "unreachable", a bare "5s ago" says it was there five seconds ago. -->
+            <span class="polled" title="When the daemon last asked this machine, and got no answer">last tried {ageText(m.polledAt, now)} ago</span>
+          {:else if m.polledAt}
             <span class="polled" title="When the daemon last read this machine">{ageText(m.polledAt, now)} ago</span>
           {/if}
           <FleetSurfaceConnection machine={m} />

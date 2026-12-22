@@ -48,7 +48,9 @@ internal sealed record FleetMachineWire(
     // Whether its jobs are losing time now, by tman's own judge (TmanPressure): the over-use check's input.
     [property: System.Text.Json.Serialization.JsonIgnore] TmanPressure? Pressure = null,
     // What the host's other surface has booked for work that runs on this one (FleetPairs.FromPeers); absent when nothing.
-    FleetCostWire? FromPeer = null);
+    FleetCostWire? FromPeer = null,
+    // While it does not answer: since when, and when it last did (absent when it never answered this daemon). Absent while it answers.
+    long? DownSince = null, long? AnsweredAt = null);
 
 internal sealed record FleetHostWire(string Name, double? Cores, long? MemMb, FleetCostWire? UserReserve, List<string> Surfaces,
     FleetHostRunsWire? Runs = null, FleetSplitWire? Split = null);
@@ -201,7 +203,8 @@ internal static class FleetAggregator
                 capacity, reserve, queues, leases.Count > 0 ? leases : null, spec.AgentSlots, spec.Ssh,
                 volume is null ? null : [volume], diskAlerts is { Count: > 0 } ? diskAlerts : null,
                 q?.Queues.Select(x => x.Measured?.Mode).FirstOrDefault(m => m is not null), q?.Pressure,
-                onHost.Count > 1 ? FleetPairs.FromPeers(onHost.FindIndex(m => ReferenceEquals(m.Spec, spec)), onHost) : null));
+                onHost.Count > 1 ? FleetPairs.FromPeers(onHost.FindIndex(m => ReferenceEquals(m.Spec, spec)), onHost) : null,
+                poll.DownSince?.ToUnixTimeMilliseconds(), poll.AnsweredAt?.ToUnixTimeMilliseconds()));
 
             // tman's runs and holds on this machine, the queue report joined with ls (which has the session and pid).
             var byId = new Dictionary<string, TmanEntry>(StringComparer.Ordinal);

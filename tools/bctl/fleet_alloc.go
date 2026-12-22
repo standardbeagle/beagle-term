@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"math"
 	"os"
 	"path/filepath"
 	"sort"
@@ -36,11 +37,15 @@ type fleetQueueView struct {
 }
 
 type fleetMachineView struct {
-	Name        string           `json:"name"`
-	Role        string           `json:"role"`
-	Reach       string           `json:"reach"`
-	State       string           `json:"state"`
-	Error       string           `json:"error"`
+	Name  string `json:"name"`
+	Role  string `json:"role"`
+	Reach string `json:"reach"`
+	State string `json:"state"`
+	Error string `json:"error"`
+	// While it does not answer: since when, when it last did (0: it never answered this daemon), and when it was last asked.
+	DownSince   int64            `json:"downSince"`
+	AnsweredAt  int64            `json:"answeredAt"`
+	PolledAt    int64            `json:"polledAt"`
 	Host        string           `json:"host"`
 	Os          string           `json:"os"`
 	Surface     string           `json:"surface"`
@@ -53,6 +58,64 @@ type fleetMachineView struct {
 	Volumes []fleetVolumeView `json:"volumes"`
 	// The daemon's verdicts on it (a "disk" alert under the floor); absent when none.
 	Alerts []fleetAlertView `json:"alerts"`
+}
+
+// ageText is a duration the way the window writes it, in one word: 45s, 12m, 1h2m, 3d4h.
+func ageText(d time.Duration) string {
+	switch {
+	case d < 0:
+		return "0s"
+	case d < time.Minute:
+		return fmt.Sprintf("%ds", int(d.Seconds()))
+	case d < time.Hour:
+		return fmt.Sprintf("%dm", int(d.Minutes()))
+	case d < 48*time.Hour:
+		return fmt.Sprintf("%dh%dm", int(d.Hours()), int(d.Minutes())%60)
+	}
+	return fmt.Sprintf("%dd%dh", int(d.Hours())/24, int(d.Hours())%24)
+}
+
+// clockText is a time of day, with its date on another day.
+func clockText(t, now time.Time) string {
+	if t.Format("20060102") == now.Format("20060102") {
+		return t.Format("15:04")
+	}
+	return t.Format("Jan 2 15:04")
+}
+
+// stateCell is a machine's state for a table's column: how long it has been gone where the daemon says.
+func stateCell(m fleetMachineView, now time.Time) string {
+	if m.State == "unreachable" && m.DownSince > 0 {
+		return "offline " + ageText(now.Sub(time.UnixMilli(m.DownSince)))
+	}
+	return m.State
+}
+
+// renderSilentMachines gives each machine that does not answer a line of its own under the table: since when, how old what is
+// shown of it is, and what its last read said.
+func renderSilentMachines(w io.Writer, machines []fleetMachineView, now time.Time) {
+	for _, m := range machines {
+		if m.State == "ok" || m.State == "unknown" && m.Error == "" {
+			continue
+		}
+		line := m.Name + " " + m.State
+		if m.DownSince > 0 {
+			since := time.UnixMilli(m.DownSince)
+			clock, age := clockText(since, now), ageText(now.Sub(since))
+			switch {
+			case m.State == "stale":
+				line = fmt.Sprintf("%s not answering for %s; shown as of %s ago", m.Name, age, ageText(now.Sub(time.UnixMilli(m.AnsweredAt))))
+			case m.AnsweredAt == 0:
+				line = fmt.Sprintf("%s offline, no answer yet in %s", m.Name, age)
+			default:
+				line = fmt.Sprintf("%s offline since %s (%s)", m.Name, clock, age)
+			}
+		}
+		if m.Error != "" {
+			line += ": " + m.Error
+		}
+		fmt.Fprintln(w, line)
+	}
 }
 
 type fleetVolumeView struct {
@@ -205,7 +268,7 @@ func renderFleetTop(w io.Writer, s fleetSnapshot, now time.Time) {
 	if s.InventoryProblem != "" {
 		fmt.Fprintf(w, "inventory: %s\n", s.InventoryProblem)
 	}
-	fmt.Fprintf(w, "%-20s %-8s %-12s %-14s %-24s %s\n", "MACHINE", "ROLE", "STATE", "HOST", "DISK", "QUEUES (booked/budget, waiting)")
+	fmt.Fprintf(w, "%-20s %-8s %-13s %-14s %-24s %s\n", "MACHINE", "ROLE", "STATE", "HOST", "DISK", "QUEUES (booked/budget, waiting)")
 	for _, m := range s.Machines {
 		var qs []string
 		for i, q := range m.Queues {
@@ -213,12 +276,12 @@ func renderFleetTop(w io.Writer, s fleetSnapshot, now time.Time) {
 			if q.ForPeer != nil {
 				booked -= q.ForPeer.Cores
 			}
-			part := fmt.Sprintf("%s %s/%s", q.Name, trimFloat(booked), trimFloat(q.Budget.Cores))
+			part := fmt.Sprintf("%s %s/%s", q.Name, coresText(booked), coresText(q.Budget.Cores))
 			if q.ForPeer != nil {
-				part += fmt.Sprintf(" (+%s for %s)", trimFloat(q.ForPeer.Cores), siblingOf(s.Machines, m, false))
+				part += fmt.Sprintf(" (+%s for %s)", coresText(q.ForPeer.Cores), siblingOf(s.Machines, m, false))
 			}
 			if i == 0 && m.FromPeer != nil {
-				part += fmt.Sprintf(" (+%s booked by %s)", trimFloat(m.FromPeer.Cores), siblingOf(s.Machines, m, true))
+				part += fmt.Sprintf(" (+%s booked by %s)", coresText(m.FromPeer.Cores), siblingOf(s.Machines, m, true))
 			}
 			if q.Budget.Slots != nil {
 				booked := 0
@@ -232,12 +295,9 @@ func renderFleetTop(w io.Writer, s fleetSnapshot, now time.Time) {
 			}
 			qs = append(qs, part)
 		}
-		state := m.State
-		if m.Error != "" && m.State != "ok" {
-			state += " (" + m.Error + ")"
-		}
-		fmt.Fprintf(w, "%-20s %-8s %-12s %-14s %-24s %s\n", m.Name, m.Role, state, m.Host, diskCell(m), strings.Join(qs, "; "))
+		fmt.Fprintf(w, "%-20s %-8s %-13s %-14s %-24s %s\n", m.Name, m.Role, stateCell(m, now), m.Host, diskCell(m), strings.Join(qs, "; "))
 	}
+	renderSilentMachines(w, s.Machines, now)
 	renderMachineAlerts(w, s.Machines)
 	if len(s.Allocations) == 0 {
 		fmt.Fprintln(w, "\nNothing allocated.")
@@ -257,7 +317,7 @@ func renderFleetTop(w io.Writer, s fleetSnapshot, now time.Time) {
 		case a.Slots != nil:
 			cost = fmt.Sprintf("%d slot", *a.Slots)
 		case a.Cores != nil:
-			cost = trimFloat(*a.Cores) + "c"
+			cost = coresText(*a.Cores) + "c"
 			if a.MemMb != nil {
 				cost += fmt.Sprintf(" %dM", *a.MemMb)
 			}
@@ -287,6 +347,15 @@ func renderFleetTop(w io.Writer, s fleetSnapshot, now time.Time) {
 		}
 		fmt.Fprintf(w, "%-22s %-16s %-9s %-9s %-10s %-24s %s\n", a.ID, a.Machine, a.Kind, state, cost, clipCell(what, 24), strings.TrimSpace(who))
 	}
+}
+
+// coresText is a count of cores as the window writes it: one decimal at most, so a sum of tenths is not 1.9000000000000008.
+// Under a tenth it keeps two: a server booked at 0.04 is not booked at nothing.
+func coresText(v float64) string {
+	if v > 0 && v < 0.1 {
+		return trimFloat(math.Round(v*100) / 100)
+	}
+	return trimFloat(math.Round(v*10) / 10)
 }
 
 // siblingOf names the machine's other surface, under the other OS: the first on its host, or with booker the ones whose queues

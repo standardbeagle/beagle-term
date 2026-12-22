@@ -96,6 +96,12 @@ describe('dockHostLines', () => {
     expect(dockHostLineLabel(lines[0])).toBe('hub, ok, CPU 40%, memory 50%, agents 3 of 4, 2 running, 1 waiting');
     expect(dockHostLineLabel(lines.find((l) => l.name === 'buildhost3')!))
       .toBe('buildhost3, unreachable, 0 running, 0 waiting. buildhost3: ssh: connect to host buildhost3 port 22: timed out');
+    // With the daemon's "since": the line's word and its name say how long, for the surface that has been down longest.
+    const since = dockHostLines(fixtureSnapshot({ machines: fixtureSnapshot().machines.map((m) =>
+      m.name === 'buildhost3' ? { ...m, downSince: NOW - 12 * 60_000, answeredAt: NOW - 13 * 60_000 } : m) }));
+    const b3 = since.find((l) => l.name === 'buildhost3')!;
+    expect(b3.downSince).toBe(NOW - 12 * 60_000);
+    expect(dockHostLineLabel(b3, NOW)).toContain('buildhost3, offline 12m, 0 running');
     expect(dockHostLineLabel(lines.find((l) => l.name === 'mac')!)).toContain('CPU – booked');
   });
 });

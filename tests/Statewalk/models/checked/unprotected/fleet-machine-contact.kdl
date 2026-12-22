@@ -1,0 +1,63 @@
+// UNPROTECTED VARIANT of ../fleet-machine-contact.kdl, for evidence only: "down since" is the time of the last poll, as `polledAt` is.
+// `statewalk check` on it must report the invariant violation; testwalk does not run it.
+model "unprotected-fleet-machine-contact"
+
+actor "daemon" role="daemon"
+actor "machine" role="machine"
+
+machine "Truth" {
+    state "Up" initial=#true terminal=#true observe="its tman answers" description="The machine answers."
+    state "Down" terminal=#true observe="no route, a timeout" description="The machine does not answer."
+    instance "t"
+
+    action "goesDown" environment=#true description="the machine stops answering" {
+        move from="Up" to="Down"
+        roles "machine"
+    }
+    action "comesBack" environment=#true description="the machine answers again" {
+        move from="Down" to="Up"
+        roles "machine"
+    }
+}
+
+machine "Said" {
+    state "Unknown" initial=#true terminal=#true observe="state: unknown" description="Not polled yet."
+    state "Ok" terminal=#true observe="state: ok" description="The last poll got a report."
+    state "Stale" terminal=#true observe="state: stale, with the last report" description="One poll failed; the last report is still shown, marked."
+    state "Offline" terminal=#true observe="state: unreachable, no report" description="It does not answer, and nothing it reported is shown."
+    instance "s"
+
+    action "answered" environment=#true description="a poll gets a report" {
+        move from="Unknown" to="Ok"
+        move from="Stale" to="Ok"
+        move from="Offline" to="Ok"
+        roles "daemon"
+        requires "t is Up" bound=#true
+        effect instance="d" from="First" to="Unset"
+        effect instance="d" from="Moved" to="Unset"
+    }
+    action "firstFailure" environment=#true description="the first poll that gets no report" {
+        move from="Ok" to="Stale"
+        move from="Unknown" to="Offline"
+        roles "daemon"
+        requires "t is Down" bound=#true
+        effect instance="d" from="Unset" to="First"
+    }
+    action "secondFailure" environment=#true description="another poll in a row gets no report" {
+        move from="Stale" to="Offline"
+        roles "daemon"
+        requires "t is Down" bound=#true
+        effect instance="d" from="First" to="Moved"
+    }
+}
+
+machine "DownSince" {
+    state "Unset" initial=#true terminal=#true observe="downSince absent" description="The machine is not said to be down."
+    state "First" terminal=#true observe="downSince: the first failed poll" description="The time of the first poll that failed."
+    state "Moved" terminal=#true observe="downSince: a later poll" description="The time of a later poll: the outage reads shorter than it is."
+    instance "d"
+}
+
+invariant "a-machine-said-to-be-down-says-since-when" "(s is Stale or s is Offline) => not (d is Unset)"
+invariant "down-since-is-when-it-went-down" "not (d is Moved)"
+invariant "a-machine-that-answers-is-not-said-to-be-down" "s is Ok => d is Unset"
