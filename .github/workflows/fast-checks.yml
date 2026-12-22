@@ -81,9 +81,10 @@ jobs:
     # the three steps measured 23s / 61s / 59s against ~20s / 37s / 39s on buildhost3, peaking at 2.7 GB.
     # The job is a required check: with no runner free it queues, and the pull request waits for it.
     runs-on: ${{ (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository) && 'ubuntu-latest' || fromJSON('["self-hosted", "Linux", "X64", "linux-build"]') }}
-    # A hang ceiling: svelte-check + vitest take a few minutes, but a stalled runner cancelled the
-    # old 10 while healthy.
-    timeout-minutes: 30
+    # The work, and up to 95m of waiting for it: a self-hosted runner's job-started hook ("Set up runner") waits for room on the
+    # machine inside the job. At 30 for both, a job that waited 28 was cancelled two minutes into its work (2026-12-22). The
+    # steps bound the work: svelte-check and vitest take a few minutes, and a stalled runner cancelled an old limit of 10.
+    timeout-minutes: 140
 
     steps:
       - uses: actions/checkout@v4
@@ -104,9 +105,11 @@ jobs:
             tests/playwright/pnpm-lock.yaml
 
       - name: Install dependencies
+        timeout-minutes: 10
         run: pnpm --dir src/BeagleTerm.Frontend install --frozen-lockfile
 
       - name: svelte-check
+        timeout-minutes: 15
         run: pnpm --dir src/BeagleTerm.Frontend check
 
       # Playwright strips the specs' types and runs them; it never checks them, and svelte-check
@@ -114,11 +117,13 @@ jobs:
       # main unseen until that line ran. --ignore-scripts: the package's install script downloads
       # Chromium, which a type check does not need.
       - name: Playwright specs type-check
+        timeout-minutes: 10
         run: |
           pnpm --dir tests/playwright install --frozen-lockfile --ignore-scripts
           pnpm --dir tests/playwright typecheck
 
       - name: vitest
+        timeout-minutes: 15
         run: pnpm --dir src/BeagleTerm.Frontend test
 
       # `vite build` is the only thing that runs vite.config.ts's bundle checks (one self-contained
@@ -126,6 +131,7 @@ jobs:
       # -p:SkipFrontend=true and the E2E specs run against Vite's dev server. A service worker that
       # imported a shared chunk once merged green and broke every Windows publish.
       - name: Production build
+        timeout-minutes: 10
         run: pnpm --dir src/BeagleTerm.Frontend build
 
       - name: Perf budget overruns

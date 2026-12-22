@@ -170,7 +170,7 @@ jobs:
     name: ${{ needs.changes.outputs.relevant == 'false' && needs.changes.outputs.scan == 'true' && 'test' || 'test (tree scans)' }}
     if: needs.changes.result == 'success' && needs.changes.outputs.relevant == 'false' && needs.changes.outputs.scan == 'true'
     runs-on: ${{ (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository) && 'ubuntu-latest' || fromJSON('["self-hosted", "Linux", "X64", "fleet-linux"]') }}
-    timeout-minutes: 30
+    timeout-minutes: 125     # up to 95m of it is the wait for room on the machine ("Set up runner"); the test step has its own limit
     defaults:
       run:
         shell: bash
