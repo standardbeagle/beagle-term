@@ -54,7 +54,9 @@ one kind of allocation in the snapshot, not a parallel system.
 | `ssh "<target>"` | `ssh -T -o BatchMode=yes -o ConnectTimeout=5 -o StrictHostKeyChecking=yes -o UpdateHostKeys=no -o LogLevel=ERROR -- <target> "tman …"` | never writes known_hosts; `BEAGLETERM_SSH_KNOWN_HOSTS` points it at another file; the remote line is plain words or double-quoted text, so cmd, PowerShell and sh read it alike |
 | `wsl "<distro>"` (BeagleTerm extension) | `wsl.exe -d <distro> -- tman …` | Windows only |
 
-Each call is bounded (connect 5s + 10s) and its output capped at 4 MB. Exit 255 or a timeout reads
+Each call is bounded (connect 5s + 10s) and its output capped at 4 MB. The run listing the history is
+filled from (`tman ls --all --json`, tens of MB on a busy runner) is the exception: it is read a run at a time as it
+arrives (`TmanListingReader`), whatever its size, and ends only on 60 s of silence or 8 minutes in all. Exit 255 or a timeout reads
 **unreachable** (the first such answer after a report reads **stale** and keeps that report); exit 127/9009 or a shell
 saying the command is not found reads **no-tman**.
 
@@ -239,7 +241,7 @@ booked — waiting first, longest wait first.
 The aggregating daemon keeps a history of every machine's finished runs, so the fleet's efficiency can
 be measured over time. tman keeps a record per run in `~/.tman/runs` for about a day; on the back of a
 poll that answered, at most every 10 minutes per machine, the daemon reads them with `tman ls --all
---json` over the same path its polls take (local, ssh, wsl.exe; 60s bound, 32 MB cap) — well inside
+--json` over the same path its polls take (local, ssh, wsl.exe; read as it arrives, whatever its size) — well inside
 that day, so nothing is pruned before it is read.
 
 It is rolled up per **machine per hour** (UTC, by when each run ENDED; `FleetRunHour`): runs by kind,
@@ -264,6 +266,12 @@ is the fleet's faults only: `infraFailures` + `cancelledBySystem`. An hour recor
 `outcomeVersion` 0, and its generic failures are reported as `unclassifiedFailures`, never split after the
 fact. The hour also sums booked × wall and peak × wall memory for runs that report both, so a day can say
 how far memory bookings overstate use.
+
+**A booking is compared with a use only where there is one.** A Windows CI job is booked by a hold on the WSL queue
+(`on=peer`), whose tman sees the process that waits, not the job; a hold with no owner process shows nothing at all
+(`TmanRunRecord.Measured`). Their booked core-hours are counted, and also apart (`unmeasuredCoreHours`, `unmeasuredRuns`),
+and are left out of the cpu, the utilisation and both `bookedOver…` ratios: with them in, a Windows CI box's bookings read
+as 62 times its use. An hour saved before this was split is put right by the next listing that still has its runs.
 
 **Cancelled is not failed.** A run that ended while still queued, before anything started for it —
 fleet-run moving or withdrawing it with `tman kill`, its caller gone, "runner died while queued" — ran
@@ -302,14 +310,17 @@ days [...], total}]` and the same for the whole `fleet`, each day `{date, runs, 
 wallHours, bookedCoreHours, waited, waitP50Seconds, waitP90Seconds, waitMaxSeconds, capacityCores,
 usedCores, utilisation, passed, verdicts, infraFailures, infraCauses, cancelledByOwner, cancelledBySystem,
 relocated, unknown, fleetFaults, infraFailureRate, unclassifiedRuns, unclassifiedFailures,
-bookedOverUsedCores, bookedOverPeakMem}` (fleet health is `fleetFaults` and `infraFailureRate` — over the
+bookedOverUsedCores, bookedOverPeakMem,
+unmeasuredCoreHours, unmeasuredRuns}` (fleet health is `fleetFaults` and `infraFailureRate` — over the
 classified runs, cancelled ones included; `verdicts` are the work's result; `failures` = `fleetFaults` +
 `unclassifiedFailures`, for older readers; the two `bookedOver…` ratios are booked over used, 1 = exact) (`usedCores` = cpu-hours over the hours of the day so far; `utilisation` = that
 over the host's cores, the largest any of its machines reported); `trend {verdict, windowDays,
 runsPerDayBefore/Recent, cpuHoursPerDayBefore/Recent, waitP90Before/Recent}` — the later half of the
 complete days against the earlier: `more-efficient` (more work at the same or lower p90 wait, or the
 same work at a clearly lower one), `less-efficient`, `mixed`, `steady`, or `not-enough-data`; and
-`collection [{machine, collectedAt, attemptedAt, error, counted}]`, when each machine was last read.
+`collection [{machine, collectedAt, attemptedAt, error, counted, behind}]`, when each machine of the inventory was last
+read; `behind` when that was over 30 minutes ago or never, so its latest work may be missing. Both views name those
+machines above the figures.
 `bctl fleet stats [--days N] [--json]`, the `fleet_stats` MCP tool and the Fleet panel's
 Efficiency section (`fleet:stats`) render it.
 
