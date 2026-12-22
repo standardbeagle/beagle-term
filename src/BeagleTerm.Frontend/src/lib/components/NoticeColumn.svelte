@@ -582,7 +582,7 @@
   }
   kbd {
     font-family: var(--font-mono);
-    font-size: 10px;
+    font-size: calc(10 * var(--px));
     border: 1px solid var(--border);
     border-radius: 3px;
     padding: 0 3px;
@@ -594,7 +594,7 @@
     margin: 0;
     padding: 8px 14px;
     border-bottom: 1px solid var(--border);
-    font-size: 12px;
+    font-size: calc(12 * var(--px));
   }
   .keys dd {
     margin: 0;
@@ -724,7 +724,7 @@
     font-variant-numeric: tabular-nums;
   }
   .step {
-    font-size: 14px;
+    font-size: calc(14 * var(--px));
   }
   /* A labelled pill, not a glyph: it must never be taken for the × at the end of the row. */
   .mark-read {
@@ -751,6 +751,6 @@
   }
   .close {
     color: var(--text-muted);
-    font-size: 15px;
+    font-size: calc(15 * var(--px));
   }
 </style>
