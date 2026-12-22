@@ -6,28 +6,28 @@
  */
 import { test, expect, type Page } from '@playwright/test';
 import { execFileSync } from 'node:child_process';
-import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, mkdirSync, writeFileSync } from 'node:fs';
 import { hostname } from 'node:os';
-import { join, resolve } from 'node:path';
+import { resolve } from 'node:path';
 import { addDesktop, closeAllSessions, textarea } from '../fixtures';
 import { waitForRestoreSettled } from '../fixtures/layout-signals';
 import { runLeader } from '../fixtures/leader';
-import { e2eTmpdir } from '../fixtures/temp';
+import { testTempDir, type TestTempDir } from '../fixtures/temp';
 
 const ACTIVE = '.desktop-content:not(.hidden)';
 const cliDir = resolve(__dirname, '../../../tools/bctl');
-let work = '';
+let work: TestTempDir | undefined;
 let agent = '';
 
 test.beforeAll(() => {
   test.setTimeout(240_000);
-  work = mkdtempSync(join(e2eTmpdir(), 'beagle-goto-'));
-  const bctl = join(work, 'bctl');
+  work = testTempDir('goto');
+  const bctl = work.file('bctl');
   execFileSync('go', ['build', '-o', bctl, '.'], { cwd: cliDir, timeout: 200_000, stdio: 'pipe' });
-  const repo = join(work, 'shop-api');
+  const repo = work.file('shop-api');
   mkdirSync(repo);
   execFileSync('git', ['init', '-q', repo]);
-  agent = join(work, 'claude');
+  agent = work.file('claude');
   writeFileSync(agent, `#!/bin/bash
 cd '${repo}'
 printf '\\033]7;file://%s\\033\\\\\\033]0;Refund rounding\\007' '${repo}'
@@ -39,7 +39,7 @@ exec sleep 600
 });
 test.afterAll(async () => {
   await closeAllSessions().catch(() => {});
-  if (work) rmSync(work, { recursive: true, force: true });
+  work?.dispose();
 });
 
 const palette = (page: Page) => page.getByRole('dialog', { name: 'Go to terminal' });
