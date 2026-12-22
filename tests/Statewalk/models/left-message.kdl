@@ -6,9 +6,15 @@
 // taken over, or found ended, in between, and that looked for saved messages before this one was there. The protection: the send
 // looks once more after it has saved, and does then what they would have done.
 //
+// Another terminal (o) may still be left when this one is found ended, so "nothing is left to take over" (Settled) is not yet
+// true. The send's second look asks whether THIS terminal was found ended (NeverTakenOver), not whether all are decided. And
+// once all are, a sweep (SweepNeverTakenOverAsync) settles held mail for any terminal nobody runs, which also covers mail a
+// previous daemon saved and a sender that could not be told the first time.
+//
 // Safety: once the send is over and the terminal is decided, the message is with it or its sender was told
-// (`no-message-is-forgotten`). The unprotected variant (unprotected/left-message.kdl) does not look again: statewalk check finds
-// find, adopt, save, done.
+// (`no-message-is-forgotten`). The unprotected variants: unprotected/left-message.kdl does not look again (find, adopt, save,
+// done); unprotected/left-message-settled.kdl looks again but asks whether everything is settled (find, end, save, done while
+// the other terminal is still left).
 // Checked only: MessageRpcTests.Delivery and CrashRecoveryTests drive it.
 model "left-message"
 fixture "one-terminal-left"
@@ -30,6 +36,24 @@ machine "Terminal" {
     action "end" description="found to have ended: what is saved for it is dropped, and its sender is told" {
         move from="Left" to="Ended"
         roles "daemon"
+        effect instance="m" from="Saved" to="Told"
+    }
+}
+
+// Some other terminal the crashed server left: while it is left, nothing is settled.
+machine "Other" {
+    state "Left" initial=#true terminal=#true observe="sm.reconcile's stillRunning names another terminal"
+    state "Decided" terminal=#true observe="no terminal is left to take over"
+    instance "o"
+
+    action "otherDecided" description="the other terminal is taken over, or found ended" {
+        move from="Left" to="Decided"
+        roles "daemon"
+    }
+    action "sweep" description="all are decided: held mail for a terminal nobody runs is dropped, and its sender told" {
+        move from="Decided" to="Decided"
+        roles "daemon"
+        requires "t is Ended"
         effect instance="m" from="Saved" to="Told"
     }
 }
