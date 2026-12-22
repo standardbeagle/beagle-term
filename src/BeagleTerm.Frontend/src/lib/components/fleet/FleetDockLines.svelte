@@ -212,9 +212,11 @@
   </ul>
 {/snippet}
 
-{#snippet cells(c: Cells)}
+{#snippet cells(c: Cells, gone = false)}
   {@const waiting = waitingTotal(c.work)}
-  {#if c.cpuText !== undefined}
+  {#if gone}
+    <!-- It says nothing of its use: its name and how long it has been gone take these columns. -->
+  {:else if c.cpuText !== undefined}
     <span class="col cpu" data-col="cpu">
       {#if c.usage}<FleetSparkline values={c.usage.cpu} label="CPU" now={c.usage.cpuNow} partial={c.partial} />{/if}
       <span class="pct" class:over={c.over.includes('cores')} data-testid="dock-fleet-cpu">{c.cpuText}</span>
@@ -286,7 +288,7 @@
             {:else}
               {@render runsExpander(line.name, line.name, line.runs.length)}
             {/if}
-            <button type="button" class="line" class:attention data-testid="dock-fleet-host" data-host={line.name} data-state={line.state}
+            <button type="button" class="line" class:attention class:gone={!branching && line.state === 'unreachable'} data-testid="dock-fleet-host" data-host={line.name} data-state={line.state}
               data-attention={line.work?.attention ?? ''} data-flagged={attention || undefined} data-total={total ?? ''}
               aria-label="{label}. Open the Fleet panel at {line.name}" title={label} onclick={() => onOpen(line.name)}>
               <span class="mark state-{line.state}" aria-hidden="true">{MARK[line.state]}</span>
@@ -300,7 +302,7 @@
                 </span>
               {/if}
               {#if line.state !== 'ok'}<span class="state-word state-{line.state}">{line.downSince !== null ? dockStateText(line, now) : STATE_WORD[line.state]}</span>{/if}</span>
-              {@render cells(machineCells(line, view, branching))}
+              {@render cells(machineCells(line, view, branching), !branching && line.state === 'unreachable')}
             </button>
           </div>
           {#if !branching && open.has(line.name) && line.runs.length > 0}
@@ -317,14 +319,14 @@
                   data-measure={ch.row?.measured.state ?? ch.side?.measure ?? ''} data-over={c.over.length > 0 || undefined}>
                   <div class="host-row">
                     {@render runsExpander(key, ch.name, runs.length)}
-                    <button type="button" class="line" data-testid="dock-fleet-side" data-side={ch.id}
+                    <button type="button" class="line" class:gone={ch.state === 'unreachable'} data-testid="dock-fleet-side" data-side={ch.id}
                       aria-label="{childLabelText}. Open the Fleet panel at {line.name}" title={childLabelText} onclick={() => onOpen(line.name)}>
                       <span class="mark state-{ch.state}" aria-hidden="true">{MARK[ch.state]}</span>
                       <span class="id"><span class="name">{ch.name}</span>
                       {#if (ch.row?.measured.state ?? ch.side?.measure) === 'unknown'}<span class="unknown-mark" aria-hidden="true">?</span>{/if}
                       {@render icons(indicators(ch.row?.alerts ?? []))}
                       {#if ch.state !== 'ok'}<span class="state-word state-{ch.state}">{ch.side && ch.side.downSince !== null ? dockStateText(ch.side, now) : STATE_WORD[ch.state]}</span>{/if}</span>
-                      {@render cells(c)}
+                      {@render cells(c, ch.state === 'unreachable')}
                     </button>
                   </div>
                   {#if open.has(key) && runs.length > 0}{@render runList(runs, ch.name)}{/if}
@@ -586,6 +588,7 @@
   }
 
   .state-word { flex: none; font-size: 10px; }
+  .line.gone .id { grid-column: id-start / mem-end; }
   .not-current { font-size: 10px; color: var(--tx-warn); padding: 0 4px 2px; }
   .state-ok { color: var(--tx-done); }
   .state-stale { color: var(--tx-warn); }
