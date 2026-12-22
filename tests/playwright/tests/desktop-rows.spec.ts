@@ -15,7 +15,7 @@ import { fixedDesktops, fixedTerminals, routeFixedHost } from '../fixtures/fixed
 const SHOTS = process.env.BEAGLE_DOCK_LIST_SHOTS || resolve(__dirname, '../../../test-results/dock-list-shots');
 const row = (page: Page, id: string) => page.locator(`nav.sidebar [data-row-key="desktop:${id}"]`);
 
-// Each test loads the whole page, the first one three times: up to 27 s a load on a busy runner.
+// Each test loads the whole page: up to 60 s for the first one, on a cold dev server on a busy runner.
 test.describe.configure({ timeout: 120_000 });
 
 async function open(browser: Browser, baseURL: string | undefined, rail: number, colorScheme: 'dark' | 'light' = 'dark') {
@@ -33,15 +33,17 @@ async function open(browser: Browser, baseURL: string | undefined, rail: number,
   return { page, close: () => context.close() };
 }
 
-test('the tab over the desktops is called Desktops, wide, narrow and collapsed', async ({ browser, baseURL }) => {
-  for (const rail of [180, 264, 420]) {
+for (const rail of [180, 264, 420]) {
+  test(`rail ${rail}: the tab over the desktops is called Desktops`, async ({ browser, baseURL }) => {
     const { page, close } = await open(browser, baseURL, rail);
     try {
       const tabs = page.getByTestId('rail-lenses').getByRole('tab');
-      await expect(page.locator(`[data-lens="sessions"]`)).toHaveAccessibleName(/^Desktops/);
-      await expect(page.locator('[data-lens="sessions"]')).toHaveAttribute('title', /^Desktops/);
+      const desktops = page.locator('[data-lens="sessions"]');
+      await expect(desktops).toHaveAccessibleName(/^Desktops/);
+      await expect(desktops).toHaveAttribute('title', /^Desktops/);
       await expect(page.locator('nav.sidebar')).not.toContainText('Sessions');
-      // No tab is wider than its share of the bar, labels or icons.
+      // Where the words fit, the tabs say them; no tab's words or icon are cut.
+      if (rail === 420) await expect(desktops.getByText('Desktops', { exact: true })).toBeVisible();
       expect(await tabs.evaluateAll((els) => els.filter((e) => e.scrollWidth > e.clientWidth + 1).map((e) => e.textContent?.trim()))).toEqual([]);
       // The Inbox's count covers no icon, and its number is still said.
       await expect(page.locator('[data-lens="inbox"]')).toHaveAttribute('title', /2 need you/);
@@ -50,8 +52,8 @@ test('the tab over the desktops is called Desktops, wide, narrow and collapsed',
         await expect(page.getByRole('tabpanel', { name: 'Desktops', exact: true })).toBeVisible();
       }
     } finally { await close(); }
-  }
-});
+  });
+}
 
 for (const rail of [180, 264, 420]) {
   test(`rail ${rail}: the project is the strongest text of a desktop's row, and the name is whole beside or under it`, async ({ browser, baseURL }) => {
@@ -105,6 +107,7 @@ test('rail 180: the row\'s buttons take no room, and no press, until the pointer
 for (const colorScheme of ['dark', 'light'] as const) {
   for (const rail of [180, 264, 420]) {
     test(`screenshots: ${colorScheme}, rail ${rail}`, async ({ browser, baseURL }) => {
+      test.skip(!process.env.BEAGLE_DOCK_LIST_SHOTS, 'Checks nothing: it only takes pictures, for BEAGLE_DOCK_LIST_SHOTS.');
       const { page, close } = await open(browser, baseURL, rail, colorScheme);
       try {
         await page.waitForTimeout(600);
