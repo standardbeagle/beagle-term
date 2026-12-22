@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"os"
 	"strings"
 	"testing"
 )
@@ -132,5 +133,93 @@ func TestStatusMCPToolsAreListed(t *testing.T) {
 	req, _ := have["status_set"].InputSchema["required"].([]string)
 	if strings.Join(req, ",") != "key,text" {
 		t.Errorf("status_set requires %v", req)
+	}
+}
+
+func TestStatusSetCarriesTheRichParts(t *testing.T) {
+	rich := `{"segments":[{"text":"✻ 0%","tone":"bad","click":"ai-usage --open"}],"tooltip":[{"heading":"10 accounts","rows":[{"label":"week","value":"0% left","meter":{"value":100,"max":100}}]}],"short":"from rich"}`
+	req, err := parseStatusItemsArgs("set", []string{"usage", "✻ 0%", "--icon", "✻", "--short", "0%", "--long", "Claude 0% left", "--meter", "25/100", "--rich", rich})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if req.params["icon"] != "✻" || req.params["long"] != "Claude 0% left" {
+		t.Errorf("icon/long = %v", req.params)
+	}
+	// A flag wins over the same part in --rich.
+	if req.params["short"] != "0%" {
+		t.Errorf("short = %v, want the flag's", req.params["short"])
+	}
+	if m, ok := req.params["meter"].(map[string]any); !ok || m["value"] != 25.0 || m["max"] != 100.0 {
+		t.Errorf("meter = %#v", req.params["meter"])
+	}
+	segs, ok := req.params["segments"].([]any)
+	if !ok || len(segs) != 1 {
+		t.Fatalf("segments = %#v", req.params["segments"])
+	}
+	if tip, ok := req.params["tooltip"].([]any); !ok || len(tip) != 1 {
+		t.Fatalf("tooltip = %#v", req.params["tooltip"])
+	}
+
+	// --meter without a max is a fraction of 1.
+	req, err = parseStatusItemsArgs("set", []string{"k", "t", "--meter=0.4"})
+	if m, ok := req.params["meter"].(map[string]any); err != nil || !ok || m["value"] != 0.4 || m["max"] != 1.0 {
+		t.Errorf("meter = %#v %v", req.params["meter"], err)
+	}
+
+	// --rich from a file (@path) reads the same object.
+	dir := t.TempDir()
+	path := dir + "/rich.json"
+	if err := os.WriteFile(path, []byte(rich), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	req, err = parseStatusItemsArgs("set", []string{"k", "t", "--rich", "@" + path})
+	if err != nil || req.params["short"] != "from rich" {
+		t.Errorf("--rich @file: %v %v", req.params, err)
+	}
+}
+
+func TestStatusSetRefusesARichPartItCannotRead(t *testing.T) {
+	for _, args := range [][]string{
+		{"k", "t", "--rich", "not json"},
+		{"k", "t", "--rich", `["an","array"]`},
+		{"k", "t", "--rich", `{"colour":"red"}`},
+		{"k", "t", "--meter", "half"},
+		{"k", "t", "--meter", "3/0"},
+		{"k", "t", "--icon"},
+		{"clear", "--icon", "x"},
+	} {
+		sub := "set"
+		if args[0] == "clear" {
+			sub, args = "clear", []string{"k", args[1], args[2]}
+		}
+		if _, err := parseStatusItemsArgs(sub, args); err == nil {
+			t.Errorf("status %s %v was accepted", sub, args)
+		}
+	}
+}
+
+func TestStatusSetMCPToolTakesTheRichParts(t *testing.T) {
+	var set *mcpTool
+	for _, tool := range statusMCPTools() {
+		if tool.Name == "status_set" {
+			tool := tool
+			set = &tool
+		}
+	}
+	if set == nil {
+		t.Fatal("no status_set tool")
+	}
+	props, _ := set.InputSchema["properties"].(map[string]any)
+	for _, k := range []string{"icon", "short", "long", "meter", "segments", "tooltip"} {
+		if _, ok := props[k]; !ok {
+			t.Errorf("status_set has no %s", k)
+		}
+	}
+	params := statusSetParams(map[string]any{"key": "k", "text": "t", "segments": []any{map[string]any{"text": "a"}}, "meter": map[string]any{"value": 1.0}})
+	if _, ok := params["segments"]; !ok {
+		t.Errorf("segments were dropped: %v", params)
+	}
+	if _, ok := params["meter"]; !ok {
+		t.Errorf("meter was dropped: %v", params)
 	}
 }

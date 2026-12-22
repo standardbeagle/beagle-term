@@ -22,6 +22,7 @@ import { stopControlFor } from '$lib/utils/execution-stop';
 import { createExecutionStops } from './execution-stops.svelte';
 import type { DesktopProcess, OutputBlock as DesktopOutputBlock } from '$lib/types/desktop';
 import type { Execution, ExecutionRenderState, TerminalClearPayload, TerminalOutput, OutputBlock, ObjectData, RepoIdentity } from '$lib/types';
+import type { TileStart } from '$lib/types/terminal';
 import { jumpOf, requestSmartCdJump } from './smart-cd-jumps';
 import type { DesktopContext } from './desktop-shared';
 import { createEarlyExecutionEvents } from './early-execution-events';
@@ -864,7 +865,7 @@ export function createExecutionActions(ctx: DesktopContext, deps: ExecutionActio
   function createPtyExecutionForProcess(
     processId: string,
     command: string,
-    ptyInfo: { command?: string; args: string[]; psSessionId?: string; attachSessionId?: string; sessionManagerId?: string; cwd?: string; cwdOf?: string; respawnOf?: string; continueOf?: string }
+    ptyInfo: { command?: string; args: string[]; psSessionId?: string; attachSessionId?: string; sessionManagerId?: string; cwd?: string; cwdOf?: string; respawnOf?: string; continueOf?: string; tileStart?: TileStart }
   ): string | null {
     const foregroundProcessId = processId;
     const ownerState = ctx.getProcessState(foregroundProcessId);
@@ -915,7 +916,8 @@ export function createExecutionActions(ctx: DesktopContext, deps: ExecutionActio
         cwd: ptyInfo.cwd,
         ...(ptyInfo.respawnOf ? { respawnOf: ptyInfo.respawnOf } : {}),
         ...(ptyInfo.continueOf ? { continueOf: ptyInfo.continueOf } : {}),
-        ...(ptyInfo.cwdOf ? { cwdOf: ptyInfo.cwdOf } : {})
+        ...(ptyInfo.cwdOf ? { cwdOf: ptyInfo.cwdOf } : {}),
+        ...(ptyInfo.tileStart ? { tileStart: ptyInfo.tileStart } : {})
       }]
     };
 
@@ -961,6 +963,9 @@ export function createExecutionActions(ctx: DesktopContext, deps: ExecutionActio
     opts: { sessionManagerId: string; attachSessionId?: string; cwd?: string; cwdOf?: string; continueOf?: string }
   ): string | null {
     const argv = tileArgv(tile);
+    // The tile's process as this window sees it now, when it decides to start one: another window that decided the same
+    // is given the one that was started first. Read here, not when the spawn goes out, which can be much later.
+    const replaces = ctx.getDesktops().flatMap((d) => d.processes).find((p) => p.id === processId)?.daemonProcessId ?? opts.continueOf;
     return createPtyExecutionForProcess(processId, tileLabel(argv), {
       command: argv.command,
       args: argv.args,
@@ -968,7 +973,9 @@ export function createExecutionActions(ctx: DesktopContext, deps: ExecutionActio
       ...(opts.cwd ? { cwd: opts.cwd } : {}),
       ...(opts.continueOf ? { continueOf: opts.continueOf } : {}),
       ...(opts.cwdOf ? { cwdOf: opts.cwdOf } : {}),
-      ...(opts.attachSessionId ? { attachSessionId: opts.attachSessionId } : {})
+      ...(opts.attachSessionId
+        ? { attachSessionId: opts.attachSessionId }
+        : { tileStart: { startOf: processId, ...(replaces ? { replaces } : {}) } })
     });
   }
 

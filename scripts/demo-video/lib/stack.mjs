@@ -19,6 +19,9 @@ const port = () => process.env.BEAGLE_DEMO_FRONTEND_PORT || '5373';
 export const containerName = () => `bt-demo-${port()}`;
 const CONTAINER_ENV = '/tmp/beagleterm-demo/env.sh';
 
+/** Where a native stack says where it is: under this user's home. In the shared temp directory anyone could say it, and it is sourced. */
+export const stackPointer = (frontendPort) => path.join(os.homedir(), '.cache', 'beagleterm-demo', `${frontendPort}.env`);
+
 let cached = null;
 /** How to reach the stack: {container} or {envFile}. Throws if no stack is running. */
 export function stackTarget() {
@@ -27,7 +30,7 @@ export function stackTarget() {
   if (spawnSync('docker', ['inspect', '-f', '{{.State.Running}}', name], {encoding: 'utf8'}).stdout?.trim() === 'true') {
     return (cached = {container: name});
   }
-  const pointer = path.join(os.tmpdir(), `beagleterm-demo-${port()}.env`);
+  const pointer = stackPointer(port());
   if (fs.existsSync(pointer)) return (cached = {envFile: fs.readFileSync(pointer, 'utf8').trim()});
   throw new Error(`no demo stack on port ${port()} (no container ${name}, no ${pointer})`);
 }
@@ -36,7 +39,7 @@ function argv(cmd) {
   const t = stackTarget();
   return t.container
     ? ['docker', ['exec', '-u', 'demo', t.container, 'bash', '-c', `. ${CONTAINER_ENV} && ${cmd}`]]
-    : ['bash', ['-c', `. '${t.envFile}' && ${cmd}`]];
+    : ['bash', ['-c', `. "$1" && ${cmd}`, 'bash', t.envFile]];
 }
 
 /** Run `cmd` (a bash command line) in the stack; resolves to stdout, rejects with stderr. */

@@ -329,6 +329,12 @@ export interface Execution {
   xray?: import('./xray').XrayReport;
 }
 
+/** Which tile a spawn starts, and the daemon process it had when the spawn was decided (none: it never had one). */
+export interface TileStart {
+  startOf: string;
+  replaces?: string;
+}
+
 export type TerminalOutput =
   | { type: 'text'; block: OutputBlock }
   | { type: 'object'; data: ObjectData }
@@ -338,7 +344,7 @@ export type TerminalOutput =
        * On the note a block ends with when its agent-slot wait ended without starting: the id the
        * daemon kept the spawn's request under, which "Start again" hands back (`respawnOf`).
        */
-      startAgain?: { respawnId: string } }
+      startAgain?: { /** None for a tile, whose block holds its own request. */ respawnId?: string } }
   | { type: 'pty'; command?: string; args: string[]; psSessionId?: string; attachSessionId?: string; cwd?: string; sessionManagerId?: string;
       /**
        * A program the user's own running command started (`sm:terminal`: the htop of `clear && htop`),
@@ -355,6 +361,8 @@ export type TerminalOutput =
       continueOf?: string;
       /** Opened beside another terminal (a pane's Split): that one's daemon id. The daemon starts this one where it is now. */
       cwdOf?: string;
+      /** The tile whose command this starts. The daemon starts it once, whichever window asks (`TileStarts`). */
+      tileStart?: TileStart;
       /** The repository `cwd` is in, as the daemon read it at the spawn (its reply's `repo`). In memory only. */
       repo?: RepoIdentity }
   | { type: 'ai-response'; content: string; done: boolean }

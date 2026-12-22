@@ -12,7 +12,26 @@
  *
  * Only plain objects (prototype `Object.prototype` or null) and arrays are drafted. Anything else
  * — a `Date`, a `Map`, a class instance — is a leaf: replaced, never mutated through.
+ *
+ * A write copies a record, so its object identity says "this version", not "this record".
+ * `recordOf` answers the second: every version of one record has the same token.
  */
+
+const records = new WeakMap<object, object>();
+
+/**
+ * The record `value` is a version of: the same token for a record and every copy `produce` made of
+ * it. Use it, never the object, for anything that must outlive a write (a list key). A new token
+ * object rather than the first version, which would be kept alive as long as the last one.
+ */
+export function recordOf(value: object): object {
+  let record = records.get(value);
+  if (!record) {
+    record = {};
+    records.set(value, record);
+  }
+  return record;
+}
 
 const DRAFT_STATE = Symbol('copy-on-write draft');
 
@@ -141,6 +160,7 @@ function finalize(value: unknown, seen: Set<object>): unknown {
     if (!state.modified) return state.base;
     const copy = state.copy!;
     for (const key of Reflect.ownKeys(copy)) copy[key] = finalize(copy[key], seen);
+    if (!state.isArray) records.set(copy, recordOf(state.base));
     return copy;
   }
   if (!isDraftable(value) || seen.has(value)) return value;
