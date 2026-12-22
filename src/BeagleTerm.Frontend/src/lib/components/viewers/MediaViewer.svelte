@@ -229,7 +229,7 @@
   img.pixelated { image-rendering: pixelated; }
   video { max-width: 100%; max-height: 100%; background: #000; outline: none; }
   .audio-card { display: flex; flex-direction: column; align-items: center; gap: 12px; color: var(--fg-secondary); }
-  .audio-icon { font-size: 64px; color: var(--accent); }
+  .audio-icon { font-size: calc(64 * var(--px)); color: var(--accent); }
   .audio-name { font-family: var(--font-mono); }
   .state.error { color: var(--intent-error); font-family: var(--font-mono); }
 </style>

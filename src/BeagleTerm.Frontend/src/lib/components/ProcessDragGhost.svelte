@@ -68,7 +68,7 @@
     background: var(--bg-secondary);
     color: var(--text-primary);
     box-shadow: 0 4px 14px rgba(0, 0, 0, 0.3);
-    font-size: 11px;
+    font-size: calc(11 * var(--px));
   }
 
   .process-drag-ghost.over {
@@ -101,6 +101,6 @@
 
   .hint {
     opacity: 0.7;
-    font-size: 10px;
+    font-size: calc(10 * var(--px));
   }
 </style>
