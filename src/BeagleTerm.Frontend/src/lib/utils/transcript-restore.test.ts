@@ -46,6 +46,19 @@ describe('rebuildExecutionsFromHistory', () => {
     expect(second.exitCode).toBe(1);
   });
 
+  it('keeps what was typed beside the enhanced view that ran instead of it, and marks no other command', () => {
+    const rebuilt = rebuildExecutionsFromHistory([
+      { ...entry('command', 'git status', 'x1'), enhanced: 'Git status view' },
+      entry('complete', 0, 'x1'),
+      { ...entry('command', 'git status', 'x2'), enhanced: null },
+      entry('complete', 0, 'x2')
+    ], 'sm-1', 'sm-1');
+    expect(rebuilt.map((e) => [e.command, e.enhanced])).toEqual([
+      ['git status', { title: 'Git status view' }],
+      ['git status', undefined]
+    ]);
+  });
+
   it('carries the session ids follow-up RPCs route by', () => {
     const [exec] = rebuildExecutionsFromHistory(
       [entry('command', 'ls', 'x1')], 'sm-9', 'sm-9');
