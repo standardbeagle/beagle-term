@@ -235,7 +235,7 @@
       {/if}
       {#if undo}
         <div class="undo" data-testid="corner-undo">
-          <span>Moved {undo.stub.name} to {undo.stub.place.kind === 'desktop' ? undo.stub.place.desktopName ?? 'another desktop' : undo.stub.place.kind}</span>
+          <span title={undo.stub.name}>Moved {labelOf(undo.stub.daemonProcessId, undo.stub.name).title} to {undo.stub.place.kind === 'desktop' ? undo.stub.place.desktopName ?? 'another desktop' : undo.stub.place.kind}</span>
           <button type="button" onclick={() => consoleMoves.undoLast()}>Undo (Ctrl+Alt+Z)</button>
           <button type="button" aria-label="Dismiss" onclick={() => consoleMoves.dismissOffer()}>✕</button>
         </div>
