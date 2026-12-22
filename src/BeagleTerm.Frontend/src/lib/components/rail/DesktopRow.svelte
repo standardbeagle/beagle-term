@@ -19,7 +19,7 @@
 <script lang="ts">
   /**
    * One desktop in the rail (spec v11 §4.1, §7.4): a monogram tile with its corner badge, the
-   * name, and a meta line that describes the DESKTOP: what its terminals are doing, then its home machine once
+   * project its terminals work in and then its own name, and a meta line that describes the DESKTOP: what its terminals are doing, then its home machine once
    * (`1 needs you · 3 working · buildhost2`, Decision 3/7). Only a desktop of one terminal shows that terminal's
    * branch, path and status badges: with several, they would be one terminal's facts worn by all of
    * them (each is on its own row). Replaces `DesktopCard.svelte` and keeps
@@ -41,7 +41,7 @@
   } from '$lib/utils/desktop-aggregate';
   import { monogram } from '$lib/utils/monogram';
   import { aggregatePhrases, EMPTY_AGGREGATE, type NodeAggregate } from '$lib/utils/rail-nodes';
-  import type { ProjectLead } from '$lib/utils/desktop-project-lead';
+  import { nameLeadsWithProject, type ProjectLead } from '$lib/utils/desktop-project-lead';
   import Monogram from './Monogram.svelte';
   import HostTag from './HostTag.svelte';
   import UpgradeNow from './UpgradeNow.svelte';
@@ -87,8 +87,9 @@
     /** The desktop's children, counted (rail graph). */
     aggregate?: NodeAggregate;
     /**
-     * The project its terminals work in (desktop-project-lead.ts): the first thing the meta line says, before the counts
-     * and the host — "the summary text should never bury the project name". Absent when nothing names one.
+     * The project its terminals work in (desktop-project-lead.ts): the row's first and strongest text, before the
+     * desktop's own name — "the summary text should never bury the project name". A folder standing in for one is the
+     * meta line's first phrase instead. Absent when nothing names either.
      */
     project?: ProjectLead;
     /**
@@ -189,14 +190,22 @@
 
   /** Several terminals: the line is about all of them, never one of them's branch and path. */
   const several = $derived(processCount > 1);
-  /** The phrases before the host: the project, then the counts. */
-  const leadCount = $derived((project ? 1 : 0) + counts.length);
+  /** The project, when it leads the row; and when the name says it already, only how many more there are. */
+  const inProject = $derived(project?.kind === 'project' ? project : undefined);
+  const nameSaysIt = $derived(!!inProject && nameLeadsWithProject(desktop.name, inProject.name));
+  const folder = $derived(project?.kind === 'folder' ? project : undefined);
+  /** The first line as shown, in order. */
+  const titleWords = $derived(
+    !inProject ? [desktop.name] : nameSaysIt ? [desktop.name, inProject.more > 0 ? `+${inProject.more}` : null] : [inProject.text, desktop.name]
+  );
+  /** The phrases before the host: a folder standing in for the project, then the counts. */
+  const leadCount = $derived((folder ? 1 : 0) + counts.length);
   /** Open, the row that waits is right below and says so itself: said twice, neither is the one to look at. */
   const saidBelow = $derived(expanded && aggregate.needs > 0);
   const phrases = $derived.by<MetaPhrase[]>(() => {
     const out: MetaPhrase[] = [];
-    // The project leads, never buried behind the counts or the host: `agnt · 3 working · buildhost2`.
-    if (project) out.push({ key: 'project', text: project.text, title: project.title, elide: true });
+    // No project anywhere: the folder says where, before the counts and the host.
+    if (folder) out.push({ key: 'folder', text: folder.text, title: folder.title, elide: true });
     // Then state, always (Decision 7): `1 needs you · 3 working`, else `idle` — a quiet desktop and an unknown one no
     // longer read the same. One terminal's desktop adds its branch and path after the host.
     for (const text of counts) {
@@ -216,7 +225,7 @@
    */
   const accessibleName = $derived(
     [
-      desktop.name,
+      ...titleWords,
       // The host tag and the meta line's phrases, worded and ordered exactly as shown: axe's
       // label-in-name check (WCAG 2.5.3) wants the visible words as one unbroken run of the name, so
       // "on devbox" for a tag reading "devbox" fails it. A branch or path is also how two same-named
@@ -295,7 +304,7 @@
   aria-label={accessibleName}
   data-drop-target={dropTarget || undefined}
   style:border-left-color={isActive && profileColor ? profileColor : undefined}
-  title={collapsed ? desktop.name : 'Double-click to rename'}
+  title={collapsed ? titleWords.filter(Boolean).join(' · ') : 'Double-click to rename'}
   onclick={onActivate}
   ondblclick={() => void startRename()}
   oncontextmenu={(e) => onContextMenu?.(e)}
@@ -350,7 +359,16 @@
             aria-label="Desktop name"
           />
         {:else}
-          <span class="t tab-name">{desktop.name}</span>
+          <!-- The name goes to a line of its own where both do not fit: neither cuts the other. -->
+          <span class="lead">
+            {#if inProject && !nameSaysIt}
+              <span class="p" title={inProject.title} data-testid="desktop-project">{inProject.text}</span>
+            {/if}
+            <span class="t tab-name" class:beside={inProject && !nameSaysIt}>{desktop.name}</span>
+            {#if inProject && nameSaysIt && inProject.more > 0}
+              <span class="more" title={inProject.title}>+{inProject.more}</span>
+            {/if}
+          </span>
         {/if}
         {@render mailMark()}
       </span>
@@ -532,12 +550,31 @@
     min-width: 0;
   }
 
-  .t {
+  .lead {
+    flex: 1 1 auto;
     min-width: 0;
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    column-gap: 6px;
+  }
+
+  .p, .t {
+    min-width: 0;
+    max-width: 100%;
     overflow: hidden;
     white-space: nowrap;
     text-overflow: ellipsis;
     font-weight: 600;
+  }
+
+  .p { font-weight: 700; }
+
+  /* After the project: the desktop's own name, readable and never the stronger of the two. */
+  .t.beside, .card.active .t.beside, .more {
+    font-size: var(--fs-meta);
+    font-weight: 400;
+    color: var(--text-muted);
   }
 
   /* At the line's end: the name gives way, and nothing else moves when it comes or goes. */

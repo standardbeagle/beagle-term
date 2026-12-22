@@ -72,14 +72,14 @@
 
 <script lang="ts">
   /**
-   * The Projects lens (spec v11 §6, phase 3): the same work as Sessions, by repository. Four trees
+   * The Projects lens (spec v11 §6, phase 3): the same work as Desktops, by repository. Four trees
    * — Projects, Unknown repository, Recent, Other terminals — under one roving tab stop. A project's
    * builds, tests and CI runs are info lines under it (§6.6): one line each; Enter opens the run's
    * own view (each line says what that is; the lens never knows which source made it).
    *
    * Row contract (§6): a project, checkout or folder row EXPANDS on click/Enter (a repository is not
    * a place); its chevron leads the row, and it has no "open" affordance. A leaf goes to its work
-   * exactly as in Sessions. An empty pinned project's Enter starts "New session here".
+   * exactly as in Desktops. An empty pinned project's Enter starts "New session here".
    */
   import { tick, untrack } from 'svelte';
   import { projectsStore } from '$lib/stores/projects.svelte';
@@ -406,7 +406,7 @@
         if (e.ctrlKey && !e.shiftKey && !e.altKey) {
           e.preventDefault();
           e.stopPropagation();
-          railStore.noteConsumedKey('Ctrl+W', 'Ctrl+W closes a desktop. Focus a desktop row in Sessions to do that.');
+          railStore.noteConsumedKey('Ctrl+W', 'Ctrl+W closes a desktop. Focus a row in Desktops to do that.');
         }
         return;
       default:
@@ -616,7 +616,7 @@
               <span class="tx"><span class="l1"><span class="t">Other terminals</span>{#if !row.open}<span class="count" data-testid="projects-other-count">{row.count}</span>{/if}</span></span>
             </div>
           {:else if row.kind === 'leaf'}
-            <!-- The process it shows, so an agent's row is named as in Sessions (who runs, which project), not by
+            <!-- The process it shows, so an agent's row is named as in Desktops (who runs, which project), not by
                  its command line. -->
             {@const memberNode = row.member.node}
             {@const proc = memberNode.kind === 'process'

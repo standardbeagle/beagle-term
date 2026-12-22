@@ -33,7 +33,7 @@
 <script lang="ts">
   /**
    * The rail's lens switcher: `role=tablist aria-label="Sidebar view"`, which holds lens tabs and
-   * never a desktop row (§5.3). Phase 1b ships one lens, Sessions; Inbox (2a) and Projects (3) join
+   * never a desktop row (§5.3). Phase 1b ships one lens, Desktops (id `sessions`); Inbox (2a) and Projects (3) join
    * this list. The tabs never carry the class `tab` — `.tab-bar .tab` means desktops to the E2E suite.
    *
    * The header switches to icon tabs by MEASURING its labels with a ResizeObserver, not by a

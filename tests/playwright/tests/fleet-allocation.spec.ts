@@ -256,7 +256,7 @@ test.describe('fleet allocation (fake tman)', () => {
     await expect(startAgain).toBeVisible();
 
     // The note lives on the execution in the store: away and back, it is still there. The desktops are
-    // listed under the rail's Sessions lens (the wait was read from its Fleet lens).
+    // listed under the rail's Desktops lens (the wait was read from its Fleet lens).
     await selectSessionsLens(page);
     const activeIndex = await tabs(page).evaluateAll((els) => els.findIndex((e) => e.classList.contains('active')));
     expect(activeIndex).toBeGreaterThanOrEqual(0);

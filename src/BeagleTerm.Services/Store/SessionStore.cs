@@ -1607,7 +1607,7 @@ public sealed partial class SessionStore : IDisposable
             """),
 
         // Where a process's name came from: 'user' (chosen) or 'auto' (the line it was launched
-        // under). The Sessions rail and the dock lead with a chosen name, and with the project for
+        // under). The Desktops rail and the dock lead with a chosen name, and with the project for
         // an auto one; comparing the name with the command could not tell them apart once an alias
         // made the command differ from what was typed. Additive and nullable: an older row has none.
         (19, """

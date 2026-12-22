@@ -1,5 +1,5 @@
 /**
- * The Sessions rail's rows hold still while their details load.
+ * The Desktops rail's rows hold still while their details load.
  *
  * A terminal's row learns where it works (project · branch, else its folder) from the daemon's activity
  * listing, which a page asks for after it connects (processActivity.seed) and the daemon re-pushes as the

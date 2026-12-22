@@ -22,7 +22,7 @@ import { hostNames } from '$lib/stores/host-names.svelte';
  * A plugin component that prints the machine names of its own registry (not connection addresses)
  * says so with a `host-display: names its own machines` comment and is not scanned.
  *
- * The scan alone let the Sessions rail print a system name (`uname -n`) on every row: each chip already went through
+ * The scan alone let the Desktops rail print a system name (`uname -n`) on every row: each chip already went through
  * `hostLabelOf`, so every expression it saw was clean. Two things were wrong that no markup expression shows — the
  * rule had no alias for a host connected at an address (so it fell through to the computer's own name), and whether
  * a row carries a chip at all was decided in a producer (`rail-nodes`: every row of a desktop that spanned two keys).

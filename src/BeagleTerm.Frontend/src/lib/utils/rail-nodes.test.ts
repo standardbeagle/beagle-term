@@ -239,7 +239,7 @@ describe('buildDesktopNodes', () => {
   });
 
   it('names no host on the rows of the desktop\'s own host, and names the one row that runs elsewhere', () => {
-    // The Sessions rail printed the system name on every row of a desktop once one terminal on it was on another host.
+    // The Desktops rail printed the system name on every row of a desktop once one terminal on it was on another host.
     hostIdentity.learn('dev@buildhost2:22', 'basehub');
     hostIdentity.learn('dev@basebox:22', 'basebox');
     const r = buildDesktopNodes(input({ structure: structure(

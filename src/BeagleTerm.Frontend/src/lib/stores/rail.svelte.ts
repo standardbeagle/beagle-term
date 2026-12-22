@@ -3,7 +3,7 @@
  * focus came from, and the transient slot (A) — the Undo / Close toast and the one-time key
  * notices. Also the app's one `railGraph`, wired to the app's stores.
  *
- * None of this is in the DOM (no-dom-state): the Sessions lens can unmount when another lens is
+ * None of this is in the DOM (no-dom-state): the Desktops lens can unmount when another lens is
  * selected and the rail can be collapsed, and expansion and the last focused row survive both.
  */
 import { hostLabelOf } from '$lib/utils/host-name';
