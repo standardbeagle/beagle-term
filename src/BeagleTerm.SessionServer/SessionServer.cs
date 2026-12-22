@@ -1240,12 +1240,7 @@ public sealed partial class SessionServer : IAsyncDisposable
         var posts = _noticeHandler.Store;
         _projectSummaryHandler = new Capabilities.ProjectView.ProjectSummaryRpcHandler
         {
-            Live = () => _processHandler.LiveProcesses().Where(p => !p.IsReadOnly).Select(p =>
-            {
-                var m = p.Model;
-                return new Capabilities.ProjectView.LiveTerminal(m.Id, _processHandler.NameOf(m.Id) ?? m.Name, p.DetectedAgent,
-                    p.CurrentActivity(DateTime.UtcNow)?.State ?? ActivityClassifier.Unknown, m.StartedAt, m.Pid, p.LaunchCwd);
-            }),
+            Live = () => _processHandler.LiveProcesses().Where(p => !p.IsReadOnly).Select(_processHandler.ProjectTerminalOf),
             ResolveProject = dir =>
             {
                 var id = repos.Get(dir);

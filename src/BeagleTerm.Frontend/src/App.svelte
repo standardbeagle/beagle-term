@@ -98,6 +98,7 @@
   import FleetPanel from '$lib/components/fleet/FleetPanel.svelte';
   import { fleetPanel } from '$lib/stores/fleet-allocation.svelte';
   import { projectPanel } from '$lib/stores/project-summary.svelte';
+  import { showTerminal } from '$lib/stores/show-terminal';
   import type { FleetAgent } from '$lib/types/fleet';
   import ReportProblem from '$lib/components/ReportProblem.svelte';
   import ClipboardPrompt from '$lib/components/ClipboardPrompt.svelte';
@@ -294,13 +295,9 @@
     return true;
   }
 
-  /** The project panel's terminal and prompt rows: the terminal, wherever this window shows it. */
+  /** The project panel's terminal and prompt rows: the terminal, put on this desktop when it is on none. */
   function focusProjectTerminal(processId: string): boolean {
-    const pane = desktopStore.locateDaemonProcessPane(processId);
-    if (!pane) return false;
-    desktopStore.setActiveDesktop(pane.desktopId);
-    desktopStore.foregroundProcess(pane.desktopId, pane.processId);
-    centerFocus.request(pane.desktopId);
+    if (!showTerminal(processId)) return false;
     projectPanel.close();
     return true;
   }

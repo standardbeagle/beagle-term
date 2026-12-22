@@ -7,6 +7,7 @@
  * Shared by the desktop sidebar's mini view, the detail panel and (next) the mobile project screen.
  */
 import { resolveActivityState, type ActivityState } from './activity-state';
+import { readWhy } from './activity-why';
 import { windowKeyOf } from './rail-projects';
 import type {
   CheckState, DaemonProjectState, ProjectCheckRun, ProjectCheckTrend, ProjectChecks, ProjectCounts, ProjectFeature,
@@ -49,11 +50,13 @@ function parseCounts(v: unknown): ProjectCounts {
 function parseTerminal(v: unknown): ProjectTerminal | null {
   const t = obj(v);
   if (typeof t.processId !== 'string') return null;
+  const why = readWhy(t.why);
   return {
     processId: t.processId, name: str(t.name) ?? t.processId, agent: str(t.agent), state: state(t.state), branch: str(t.branch),
     root: str(t.root), startedAtMs: num(t.startedAtMs), stateSinceMs: numOrNull(t.stateSinceMs), cpuPercent: numOrNull(t.cpuPercent),
     rssBytes: numOrNull(t.rssBytes), procs: num(t.procs), ports: ports(t.ports), workingMs: num(t.workingMs),
-    needsInputMs: num(t.needsInputMs), idleMs: num(t.idleMs), lastNeedsInputAtMs: numOrNull(t.lastNeedsInputAtMs)
+    needsInputMs: num(t.needsInputMs), idleMs: num(t.idleMs), lastNeedsInputAtMs: numOrNull(t.lastNeedsInputAtMs),
+    ...(why ? { why } : {})
   };
 }
 
@@ -310,6 +313,19 @@ export function countBadges(c: ProjectCounts): CountBadge[] {
   // The terminal count only when there are no agents to name (then it is the one count left to say).
   if (c.agents === 0 && c.terminals > 0) b.push({ id: 'terminals', text: `${c.terminals} terminal${c.terminals === 1 ? '' : 's'}`, label: `${c.terminals} terminal${c.terminals === 1 ? '' : 's'}`, tone: 'plain' });
   return b;
+}
+
+/** The project's terminals that wait on the user, the longest wait first; one with no known start comes last. */
+export function waitingTerminals(p: Pick<ProjectView, 'terminals'>): ProjectView['terminals'] {
+  return p.terminals.filter((t) => t.state === 'needs-input')
+    .sort((a, b) => (a.stateSinceMs ?? Infinity) - (b.stateSinceMs ?? Infinity) || a.processId.localeCompare(b.processId));
+}
+
+/** What the project waits on the user for, in one line: the longest-waiting question, and how many more. Null for none. */
+export function waitingReason(p: Pick<ProjectView, 'terminals'>): string | null {
+  const [first, ...rest] = waitingTerminals(p);
+  if (!first?.why?.detail) return null;
+  return rest.length > 0 ? `${first.why.detail} (and ${rest.length} more)` : first.why.detail;
 }
 
 /** "tests 38/40 · 12s" — a run in a few words. */

@@ -7,6 +7,8 @@
  * suspects, a turn's links); the page merges hosts and draws. The mobile client reads the same shapes.
  */
 
+import type { ActivityWhy } from '$lib/utils/activity-why';
+
 /** The daemon's activity vocabulary; the page maps it onto the shared ring states (activity-state.ts). */
 export type DaemonProjectState = 'needs-input' | 'working' | 'idle' | 'unknown';
 
@@ -60,6 +62,8 @@ export interface ProjectTerminal {
   needsInputMs: number;
   idleMs: number;
   lastNeedsInputAtMs: number | null;
+  /** The daemon's why-line: what it waits on (activity-why.ts formats it). Absent from an older daemon. */
+  why?: ActivityWhy;
 }
 
 export type CheckState = 'running' | 'passed' | 'failed' | 'cancelled';

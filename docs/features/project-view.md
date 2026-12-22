@@ -14,8 +14,9 @@ Each host's session server answers `project.summary` (capability `projectsummary
 
 | Section | Shows | Source on the host |
 | --- | --- | --- |
-| Timing | time the project has had terminals; agents' time working / waiting on the user / idle; when an agent last waited, or since when one waits | `ActivityLedger`, fed by `ActivityPublisher`'s 1s classification tick (in memory; a gap over 30s is not charged) |
-| Agents | terminals and agents by state, each with its branch, state duration and time split; a button to show the terminal | live `ManagedProcess`es, `ActivityClassifier`, `RepoIdentityCache` |
+| Waiting on you | first, and only while something waits: each question as the daemon read it, longest wait first, who asks it, and one button that opens the terminal at the question | `ActivityWhy`, the one why-line `process.listActivity` also sends (`terminals[].why`) |
+| Timing | time the project has had terminals; agents' time working / waiting on the user / idle; when an agent last waited | `ActivityLedger`, fed by `ActivityPublisher`'s 1s classification tick (in memory; a gap over 30s is not charged) |
+| Agents ("Also here" while something waits) | the terminals and agents that do not wait on the user, by state, each with its branch, state duration and time split; a button to show the terminal | live `ManagedProcess`es, `ActivityClassifier`, `RepoIdentityCache` |
 | Resources | CPU (% of one core), resident memory and process count of each terminal's process tree, listening ports, totals | `/proc` (`ProcessTreeProbe`; Linux and WSL — other hosts show a dash) |
 | Tests & Builds | per check (kind + tool): last 12 outcomes, pass count, median duration, direction; flaky suspects (a test that failed and whose check later passed); recent runs | `CheckStore` (bounded: 100 finished runs, persisted in `checks.json`) |
 | Features | each working tree (branch or linked worktree) with terminals in it, agent count, last commit | `RepoIdentityCache`; `git log -1` in detail mode only (cached 60s, 3s budget) |
@@ -81,8 +82,16 @@ key}` it asks one host for one project in detail. The page merges hosts by the w
 `lib/utils/project-summary.ts`. States use the shared activity vocabulary (`activity-state.ts`,
 `StateRing`).
 
+**What waits on the user is said once, first.** The panel used to say "needs you" five times and never what was asked.
+The question is `why.detail`, decided by the daemon and never worked out by a view; the dock's project line carries the
+same text in its tooltip (`waitingReason`). The panel does not answer: the choices are the agent's own prompt.
+
+**Opening a terminal has one owner**, `lib/stores/show-terminal.ts`, used by the panel and the dock's Unplaced section:
+the pane that shows it, else its closed desktop brought back, else put on the desktop in front (an agent started from
+the backlog is on none). When the window cannot, `whyNotShown` says why beside the button (`ShowTerminalButton`).
+
 Components (`lib/components/project/`): `ProjectDockLines`, `ProjectRunSparkline`, `ProjectPanel`,
-and one component per section (`ProjectTimingSection`, `ProjectAgentsSection`,
+and one component per section (`ProjectWaitingSection`, `ProjectTimingSection`, `ProjectAgentsSection`,
 `ProjectResourcesSection`, `ProjectChecksSection`, `ProjectFeaturesSection`,
 `ProjectPromptsSection`), each taking a merged `ProjectView` so another client can reuse them.
 

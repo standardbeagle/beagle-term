@@ -743,6 +743,13 @@ function createDesktopStore() {
     return { desktopId: found.desktopId, processId: found.processId, executionId: found.executionId };
   }
 
+  /** The DETACHED desktop holding a daemon process, when one does: reattaching it is how to see the process. */
+  function detachedDesktopShowing(daemonProcessId: string): { desktopId: string; name: string } | undefined {
+    const found = findDaemonProcessOwner(daemonProcessId);
+    const entry = found?.detached ? detachedDesktops.find((d) => d.id === found.desktopId) : undefined;
+    return entry ? { desktopId: entry.id, name: entry.name } : undefined;
+  }
+
   /**
    * The open desktop showing a daemon process — as a tile, or as the live terminal of a block (a
    * program run from the command bar). Activity is reported by daemon process id; only this store
@@ -2913,6 +2920,7 @@ function createDesktopStore() {
     adoptAttachedPty: adoptCreatedPty,
     locateDaemonProcess,
     locateDaemonProcessPane,
+    detachedDesktopShowing,
     sessionManagerOfSource,
     daemonProcessesInPane,
     resolveNotificationTarget,

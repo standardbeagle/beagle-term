@@ -120,7 +120,10 @@ public sealed record ProjectTerminal(
     [property: JsonPropertyName("workingMs")] long WorkingMs,
     [property: JsonPropertyName("needsInputMs")] long NeedsInputMs,
     [property: JsonPropertyName("idleMs")] long IdleMs,
-    [property: JsonPropertyName("lastNeedsInputAtMs")] long? LastNeedsInputAtMs);
+    [property: JsonPropertyName("lastNeedsInputAtMs")] long? LastNeedsInputAtMs,
+    // The daemon's why-line (ActivityWhy), as process.listActivity sends it: what it waits on, in the program's own
+    // words. A client formats it and never works one out. Null when there is nothing to say.
+    [property: JsonPropertyName("why")] object? Why = null);
 
 /// <summary>The project's builds, tests and lint: the last runs, a trend per check, and flaky-test suspects.</summary>
 public sealed record ProjectChecks(

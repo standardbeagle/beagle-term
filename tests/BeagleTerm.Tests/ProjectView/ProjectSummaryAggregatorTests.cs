@@ -1,3 +1,4 @@
+using System.Text.Json;
 using BeagleTerm.Capabilities;
 using BeagleTerm.SessionServer;
 using BeagleTerm.SessionServer.Capabilities.ProjectView;
@@ -35,6 +36,23 @@ public sealed class ProjectSummaryAggregatorTests
     private static SummaryFacts Facts(IReadOnlyList<TerminalFact>? terminals = null, IReadOnlyList<OperationFact>? ops = null,
         IReadOnlyList<CheckFact>? checks = null, Func<string, int>? unread = null) =>
         new(T0, terminals ?? [], ops ?? [], checks ?? [], unread ?? (_ => 0));
+
+    /// <summary>What a terminal waits on travels with it, as process.listActivity says it, so no view has to work it out.</summary>
+    [Fact]
+    public void ATerminalCarriesTheDaemonsWhyLine_AndOneWithNothingToSayCarriesNone()
+    {
+        var why = new ActivityWhy.Why(ActivityWhy.NeedsYou, "Waiting on you", "Permission: trust this folder", null, T0.AddMinutes(-2), null);
+        var summary = Assert.Single(ProjectSummaryAggregator.Build(Facts(terminals:
+        [
+            Term("a1", Web, ActivityClassifier.NeedsInput, agent: "claude") with { Why = why },
+            Term("sh", Web, ActivityClassifier.Idle),
+        ])));
+
+        var wire = JsonSerializer.SerializeToElement(summary.Terminals).EnumerateArray().ToDictionary(t => t.GetProperty("processId").GetString()!);
+        Assert.Equal("Permission: trust this folder", wire["a1"].GetProperty("why").GetProperty("detail").GetString());
+        Assert.Equal(JsonSerializer.Serialize(why.Wire(T0)), wire["a1"].GetProperty("why").GetRawText());
+        Assert.Equal(JsonValueKind.Null, wire["sh"].GetProperty("why").ValueKind);
+    }
 
     [Fact]
     public void Counts_AgentsByState_Notices_AndOperations()

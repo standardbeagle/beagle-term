@@ -58,10 +58,8 @@
   import { endProcess } from '$lib/stores/process-close';
   import { getOverlayManager } from '$lib/stores/overlay-manager.svelte';
   import StateRing from './StateRing.svelte';
-  import { readonlyTerminals } from '$lib/stores/readonly-terminals.svelte';
-  import { FEED_ENDED_EVIDENCE } from '$lib/utils/readonly-terminal';
+  import { canReachUnplaced, placeTerminal } from '$lib/stores/show-terminal';
   import { unplacedStore, unplacedLabel, type UnplacedHost, type UnplacedProcess } from '$lib/stores/unplaced.svelte';
-  import { sessionManagerStore } from '$lib/stores/session-manager.svelte';
   import { projectSummaryStore } from '$lib/stores/project-summary.svelte';
   import { send } from '$lib/stores/messages';
   import { processActivityState } from '$lib/utils/process-activity-state';
@@ -167,48 +165,13 @@
   // Each host's project.summary: the compact icons' CPU and memory badges read it (DockIcon).
   $effect(() => projectSummaryStore.start());
 
-  /** The window's session manager for a terminal, when it is connected to it. */
-  function managerOf(p: UnplacedProcess) {
-    return sessionManagerStore.getSessionManager(p.sessionManagerId);
-  }
-
-  /**
-   * Whether the window can reach a terminal to show or end it. A request names its session
-   * manager, and one the window does not know is routed to this computer's daemon — right for a
-   * terminal here (a `bctl op start` one, in the CLI's own session), never for another host's.
-   */
-  function canReach(p: UnplacedProcess, host: UnplacedHost) {
-    return host.uri === null || !!managerOf(p);
-  }
-
   function unplacedRing(p: UnplacedProcess) {
     const daemon = (['needs-input', 'working', 'idle'].includes(p.state) ? p.state : 'unknown') as DaemonActivity;
     return processActivityState({ isAgent: false, exited: false, daemon, suspended: false, executing: false });
   }
 
-  function showHere(p: UnplacedProcess, host: UnplacedHost) {
-    if (!canReach(p, host)) return;
-    const sm = managerOf(p);
-    // On its own host, the way a session's own terminals are (process-state.svelte.ts).
-    const source: DesktopProcess['source'] = sm?.connectionKind && sm.connectionKind !== 'local' && sm.connectionUri
-      ? { kind: sm.connectionKind, uri: sm.connectionUri } : undefined;
-    // Into this desktop's main panel when a shell there runs in its session; a tile otherwise.
-    if (!p.readonly && desktopStore.showTerminalInline(desktop.id, {
-      processId: p.processId, sessionManagerId: p.sessionManagerId, command: p.command, args: p.args ?? []
-    })) {
-      unplacedStore.forget(p.processId);
-      return;
-    }
-    const shown = desktopStore.adoptTerminal(desktop.id, {
-      processId: p.processId, sessionManagerId: p.sessionManagerId, command: p.command,
-      args: p.args ?? [], title: p.title ?? null, ...(p.readonly ? { readonly: true } : {})
-    }, source);
-    if (shown && p.readonly) readonlyTerminals.note(p.processId, p.evidence === FEED_ENDED_EVIDENCE);
-    if (shown) unplacedStore.forget(p.processId);
-  }
-
   function endUnplaced(p: UnplacedProcess, host: UnplacedHost) {
-    if (!canReach(p, host)) return;
+    if (!canReachUnplaced(p, host)) return;
     const where = host.label ?? (host.uri ? host.key : 'this computer');
     if (!confirm(`End "${unplacedLabel(p)}" on ${where}? This stops what it is running.`)) return;
     // Not sent (the page's link is down): it still runs, so it stays listed.
@@ -834,7 +797,7 @@
             <div class="unplaced-title" title="Running, but no desktop shows them">Unplaced</div>
             {#each unplacedHosts as host (host.key)}
               {#each host.processes as p (p.processId)}
-                {@const reachable = canReach(p, host)}
+                {@const reachable = canReachUnplaced(p, host)}
                 <div class="unplaced-row" data-testid="unplaced-row" data-process-id={p.processId}>
                   <StateRing state={unplacedRing(p)} announce={false} />
                   <div class="unplaced-text">
@@ -842,7 +805,7 @@
                     {#if host.uri}<span class="unplaced-host" title={hostTitleOf(host.key, host.label)}>{hostLabelOf(host.key, host.label)}</span>{/if}
                   </div>
                   {#if p.usePty}
-                    <button type="button" class="dock-action" disabled={!reachable} onclick={() => showHere(p, host)}
+                    <button type="button" class="dock-action" disabled={!reachable} onclick={() => placeTerminal(desktop.id, p, host)}
                       title={reachable ? 'Show it as a pane on this desktop' : 'Open a terminal on its host first'}>Show</button>
                   {/if}
                   <button type="button" class="dock-action" disabled={!reachable} onclick={() => endUnplaced(p, host)}

@@ -1,8 +1,9 @@
 <script lang="ts">
   /**
    * The project detail panel, the project view's counterpart of the Fleet panel: one project across every
-   * host it lives on, in six sections — Timing, Agents, Resources, Tests & Builds, Features, Prompts. A modal
-   * dialog over the window; Esc or the backdrop closes it, focus starts on the close button.
+   * host it lives on. What waits on the user comes first (ProjectWaitingSection), then what else runs, the tests, the
+   * prompts, and the figures last. A modal dialog over the window; Esc or the backdrop closes it, focus starts on the
+   * close button.
    *
    * It asks each of the project's hosts for that project in detail (`project:summary {hostKey, key}`, which
    * adds turns and commits) every few seconds while open, and shows the listing's answer until the first
@@ -11,14 +12,16 @@
    */
   import { onMount } from 'svelte';
   import { projectSummaryStore, PROJECT_DETAIL_POLL_MS } from '$lib/stores/project-summary.svelte';
+  import { unplacedStore } from '$lib/stores/unplaced.svelte';
   import { whileVisible } from '$lib/stores/page-visibility.svelte';
   import type { ProjectView } from '$lib/types/project-summary';
   import { hostLabelOf } from '$lib/utils/host-name';
-  import { agoText, countBadges, countsWithSharedRead, projectActivityState } from '$lib/utils/project-summary';
+  import { agoText, countBadges, countsWithSharedRead, projectActivityState, waitingTerminals } from '$lib/utils/project-summary';
   import { notices } from '$lib/stores/posts.svelte';
   import { ACTIVITY_STATE_LABEL } from '$lib/utils/activity-state';
   import StateRing from '../StateRing.svelte';
   import ProjectTimingSection from './ProjectTimingSection.svelte';
+  import ProjectWaitingSection from './ProjectWaitingSection.svelte';
   import ProjectAgentsSection from './ProjectAgentsSection.svelte';
   import ProjectResourcesSection from './ProjectResourcesSection.svelte';
   import ProjectChecksSection from './ProjectChecksSection.svelte';
@@ -71,6 +74,7 @@
 
   onMount(() => {
     const stopList = projectSummaryStore.start();
+    const stopUnplaced = unplacedStore.start(); // a terminal on no desktop is opened from here
     closeBtn?.focus();
     void loadDetail();
     // Neither runs while the window cannot be seen (minimized included): see whileVisible.
@@ -86,6 +90,7 @@
     return () => {
       destroyed = true;
       stopList();
+      stopUnplaced();
       stopDetail();
       stopTick();
       window.removeEventListener('keydown', onKey, { capture: true });
@@ -97,6 +102,20 @@
     if (listed && !asked) void loadDetail();
   });
 
+  const waiting = $derived(project ? waitingTerminals(project) : []);
+  /**
+   * The line beside the name. While something waits, the section below says it once: no state word, no waiting or agent
+   * count, only what is said nowhere else in the panel.
+   */
+  const headline = $derived.by(() => {
+    if (!project) return '';
+    const badges = countBadges(countsWithSharedRead(project, notices));
+    const elsewhere = new Set(['waiting', 'agents', 'terminals']);
+    const said = waiting.length > 0
+      ? badges.filter((b) => !elsewhere.has(b.id)).map((b) => b.label)
+      : [ACTIVITY_STATE_LABEL[ring], ...badges.map((b) => b.label)];
+    return [...said, ...(hosts ? [`on ${hosts}`] : [])].join(' · ');
+  });
   const hosts = $derived(project ? project.parts.map((p) => hostLabelOf(p.hostKey, p.hostLabel)).join(', ') : '');
   /** The project's actions (docs/features/ui-actions.md): on each host it is on, at its root there. */
   const actionPlaces = $derived((project?.parts ?? []).flatMap((p) => {
@@ -117,7 +136,7 @@
       <h2 id="project-panel-title">{project?.name ?? 'Project'}</h2>
       {#if project}
         <span class="summary" data-testid="project-panel-summary">
-          {ACTIVITY_STATE_LABEL[ring]} · {countBadges(countsWithSharedRead(project, notices)).map((b) => b.label).join(' · ')}{hosts ? ` · on ${hosts}` : ''}
+          {headline}
         </span>
       {/if}
       {#if detailAt !== null}<span class="as-of">updated {agoText(detailAt, now)}</span>{/if}
@@ -126,14 +145,6 @@
       <button data-panel-close type="button" class="icon-btn" bind:this={closeBtn} onclick={onClose}
         title="Close (Esc)" aria-label="Close project panel">✕</button>
     </header>
-
-    {#if actionPlaces.length > 0}
-      <div class="panel-actions" data-testid="project-panel-actions">
-        {#each actionPlaces as a (a.key)}
-          <UiActionButtons place={a.place} label={`Actions on ${a.label}`} />
-        {/each}
-      </div>
-    {/if}
 
     {#if errors.length > 0}
       <div class="notice" role="alert" data-testid="project-panel-errors">{errors.join(' · ')}</div>
@@ -148,20 +159,34 @@
           <p class="empty" data-testid="project-panel-host-issues">Not every host could say: {hostIssues.join(' · ')}</p>
         {/if}
       {:else}
-        <section aria-labelledby="pp-timing"><h3 id="pp-timing">Timing</h3>
-          <ProjectTimingSection {project} {now} /></section>
-        <section aria-labelledby="pp-agents"><h3 id="pp-agents">Agents</h3>
-          <ProjectAgentsSection {project} {now} {onFocusTerminal} /></section>
-        <section aria-labelledby="pp-resources"><h3 id="pp-resources">Resources</h3>
-          <ProjectResourcesSection {project} /></section>
+        {#if waiting.length > 0}
+          <section class="wide" aria-labelledby="pp-waiting"><h3 id="pp-waiting" class="attention">Waiting on you</h3>
+            <ProjectWaitingSection terminals={waiting} {now} {onFocusTerminal} /></section>
+        {/if}
+        {#if waiting.length === 0 || waiting.length < project.terminals.length}
+          <section aria-labelledby="pp-agents"><h3 id="pp-agents">{waiting.length > 0 ? 'Also here' : 'Agents'}</h3>
+            <ProjectAgentsSection {project} {now} {onFocusTerminal} /></section>
+        {/if}
         <section aria-labelledby="pp-checks"><h3 id="pp-checks">Tests &amp; Builds</h3>
           <ProjectChecksSection {project} {now} /></section>
-        <section aria-labelledby="pp-features"><h3 id="pp-features">Features</h3>
-          <ProjectFeaturesSection {project} {now} /></section>
         <section class="wide" aria-labelledby="pp-prompts"><h3 id="pp-prompts">Prompts</h3>
           <ProjectPromptsSection {project} {now} {onFocusTerminal} /></section>
+        <section aria-labelledby="pp-features"><h3 id="pp-features">Features</h3>
+          <ProjectFeaturesSection {project} {now} /></section>
+        <section aria-labelledby="pp-timing"><h3 id="pp-timing">Timing</h3>
+          <ProjectTimingSection {project} {now} /></section>
+        <section aria-labelledby="pp-resources"><h3 id="pp-resources">Resources</h3>
+          <ProjectResourcesSection {project} /></section>
       {/if}
     </div>
+
+    {#if actionPlaces.length > 0}
+      <div class="panel-actions" data-testid="project-panel-actions">
+        {#each actionPlaces as a (a.key)}
+          <UiActionButtons place={a.place} label={`Actions on ${a.label}`} />
+        {/each}
+      </div>
+    {/if}
   </div>
 </div>
 
@@ -172,7 +197,7 @@
     z-index: 900;
     background: var(--scrim-overlay);
     display: flex;
-    align-items: stretch;
+    align-items: flex-start; /* as tall as its content: a short project is a short panel */
     justify-content: center;
     padding: 24px;
   }
@@ -205,7 +230,7 @@
     flex-wrap: wrap;
     gap: 4px 8px;
     padding: 6px 14px;
-    border-bottom: 1px solid var(--border);
+    border-top: 1px solid var(--border);
   }
 
   .panel-actions:not(:has(button)) {
@@ -285,6 +310,10 @@
     text-transform: uppercase;
     letter-spacing: 0.05em;
     color: var(--text-muted);
+  }
+
+  h3.attention {
+    color: var(--accent-orange);
   }
 
   .empty {

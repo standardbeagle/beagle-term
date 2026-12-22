@@ -28,6 +28,14 @@ vi.mock('$lib/stores/rpc', () => ({
   }
 }));
 
+// Where a terminal is, and putting it on a desktop, is show-terminal.test.ts's; here only what the panel asks and says.
+const { where } = vi.hoisted(() => ({ where: { place: null as string | null, on: null as string | null, reason: 'No desktop here shows it.' } }));
+vi.mock('$lib/stores/show-terminal', () => ({
+  pressShowTerminal: async (_id: string, show: () => boolean) => (show() ? null : where.reason),
+  wouldPlaceOn: () => where.place,
+  shownOn: () => where.on
+}));
+
 import { mount, unmount, tick, flushSync } from 'svelte';
 import ProjectPanel from './ProjectPanel.svelte';
 import ProjectDockLines from './ProjectDockLines.svelte';
@@ -76,6 +84,7 @@ beforeEach(() => {
   answers['project:summary'] = detailAnswer;
   projectSummaryStore.reset();
   projectPanel.close();
+  where.place = where.on = null;
 });
 
 afterEach(() => {
@@ -98,7 +107,7 @@ describe('ProjectDockLines', () => {
     expect([...lines[0].querySelectorAll<HTMLElement>('[data-badge]')].map((b) => b.dataset.badge))
       .toEqual(['waiting', 'notices', 'agents', 'running', 'failed']);
     expect(lines[0].querySelectorAll('[data-testid="project-run-sparkline"] rect')).toHaveLength(4);
-    expect(lines[0].getAttribute('aria-label')).toContain('Needs you');
+    expect(lines[0].getAttribute('aria-label')).toContain('Needs you, Permission: trust this folder');
     lines[0].click();
     expect(onOpen).toHaveBeenCalledWith('origin:github.com/acme/web');
   });
@@ -113,7 +122,7 @@ describe('ProjectDockLines', () => {
 });
 
 describe('ProjectPanel', () => {
-  it('asks each host the project lives on for it in detail, and draws all six sections from the merge', async () => {
+  it('asks each host the project lives on for it in detail, and draws every section from the merge', async () => {
     projectSummaryStore.apply(parseSummaryHosts(fixtureReply()));
     render(ProjectPanel, { projectKey: 'origin:github.com/acme/web', onClose: vi.fn() });
     await settle();
@@ -123,15 +132,56 @@ describe('ProjectPanel', () => {
       ['local', 'origin:github.com/acme/web'], ['wsl:Ubuntu', 'origin:github.com/acme/web']
     ]);
     expect(q('#project-panel-title').textContent).toBe('web');
-    expect(all('section h3').map((h) => h.textContent)).toEqual(['Timing', 'Agents', 'Resources', 'Tests & Builds', 'Features', 'Prompts']);
-    expect(q('[data-testid="project-needs-input"]').textContent).toContain('now, for 4m');
-    expect(all('[data-testid="project-terminal"]').map((t) => t.dataset.processId)).toEqual(['claude-1', 'sh-1', 'codex-1']);
+    expect(all('section h3').map((h) => h.textContent)).toEqual(
+      ['Waiting on you', 'Also here', 'Tests & Builds', 'Prompts', 'Features', 'Timing', 'Resources']);
+    expect(all('[data-testid="project-terminal"]').map((t) => t.dataset.processId)).toEqual(['claude-1', 'sh-1']);
     expect(all('[data-testid="project-resource-row"]')).toHaveLength(3);
     expect(q('[data-testid="project-trend"]').dataset.direction).toBe('improving');
     expect(q('[data-testid="project-flaky"]').textContent).toContain('Login.retries');
     expect(all('[data-testid="project-feature"]').map((f) => f.textContent)).toEqual(
       [expect.stringContaining('fix login'), expect.stringContaining('worktree')]);
     expect(all('[data-testid="project-turn"]').map((t) => t.dataset.turnId)).toEqual(['turn-2', 'turn-1']);
+  });
+
+  it('leads with the question, who asks it and one button; says the wait once', async () => {
+    where.place = 'Desktop 1';
+    const onFocusTerminal = vi.fn(() => true);
+    projectSummaryStore.apply(parseSummaryHosts(fixtureReply()));
+    render(ProjectPanel, { projectKey: 'origin:github.com/acme/web', onClose: vi.fn(), onFocusTerminal });
+    await settle();
+
+    const row = q('[data-testid="project-waiting-row"]');
+    expect(row.dataset.processId).toBe('codex-1');
+    expect(row.querySelector('[data-testid="project-ask"]')!.textContent).toBe('Permission: trust this folder');
+    expect(row.textContent).toContain('/home/u/web-wt');
+    expect(row.textContent).toContain('Opens on Desktop 1.');
+    // Said once in the whole panel, and never as a count beside the name.
+    expect(q('.project-panel').textContent!.match(/waiting on you|needs you/gi)).toHaveLength(1);
+    expect(q('[data-testid="project-panel-summary"]').textContent).not.toMatch(/need|agent/i);
+    // One filled button, and it is the question's.
+    expect(all('.act.primary').map((b) => b.textContent)).toEqual(['Answer in its terminal']);
+    row.querySelector<HTMLButtonElement>('[data-testid="show-terminal"]')!.click();
+    await settle();
+    expect(onFocusTerminal).toHaveBeenCalledWith('codex-1', 'wsl:Ubuntu');
+  });
+
+  it('says why when the window cannot open the terminal', async () => {
+    projectSummaryStore.apply(parseSummaryHosts(fixtureReply()));
+    render(ProjectPanel, { projectKey: 'origin:github.com/acme/web', onClose: vi.fn(), onFocusTerminal: () => false });
+    await settle();
+    const row = q('[data-testid="project-waiting-row"]');
+    row.querySelector<HTMLButtonElement>('[data-testid="show-terminal"]')!.click();
+    await settle();
+    expect(row.querySelector('[role="status"]')!.textContent).toBe('No desktop here shows it.');
+  });
+
+  it('has no waiting section when nothing waits, and names the state beside the project', async () => {
+    projectSummaryStore.apply(parseSummaryHosts(fixtureReply()));
+    render(ProjectPanel, { projectKey: 'local:local|/w/api', onClose: vi.fn() });
+    await settle();
+    expect(all('[data-testid="project-waiting"]')).toHaveLength(0);
+    expect(all('section h3')[0].textContent).toBe('Agents');
+    expect(q('[data-testid="project-panel-summary"]').textContent).toContain('Ready');
   });
 
   it('offers the project\'s actions at its root and a linked worktree\'s on its row, as each host says, and runs one there', async () => {
@@ -186,7 +236,7 @@ describe('ProjectPanel', () => {
 describe('ProjectPromptsSection', () => {
   const web = () => mergeProjects(parseSummaryHosts(fixtureReply()))[0];
 
-  it('expands a prompt into its output summary and jumps to its terminal', () => {
+  it('expands a prompt into its output summary and jumps to its terminal', async () => {
     const onFocusTerminal = vi.fn(() => false);
     render(ProjectPromptsSection, { project: web(), now: NOW, onFocusTerminal });
     const turn1 = all('[data-testid="project-turn"]')[1];
@@ -199,10 +249,10 @@ describe('ProjectPromptsSection', () => {
     expect(detail.textContent).toContain('test (vitest) failed 38/40');
     expect(detail.textContent).toContain('op-9');
     expect(detail.textContent).toContain('took 6m');
-    detail.querySelector<HTMLButtonElement>('button.act')!.click();
-    flushSync();
+    detail.querySelector<HTMLButtonElement>('[data-testid="show-terminal"]')!.click();
+    await settle();
     expect(onFocusTerminal).toHaveBeenCalledWith('claude-1', 'local');
-    expect(detail.textContent).toContain('not on a desktop in this window');
+    expect(detail.textContent).toContain('No desktop here shows it.');
   });
 
   it('says a prompt was withheld rather than showing nothing', () => {
