@@ -35,7 +35,7 @@ internal sealed partial class ProcessRpcHandler
         var verdict = process.CurrentActivity(now);
         return new Capabilities.ProjectView.LiveTerminal(m.Id, NameOf(m.Id) ?? m.Name, process.DetectedAgent,
             verdict?.State ?? ActivityClassifier.Unknown, m.StartedAt, m.Pid, process.LaunchCwd,
-            WhyOf(process, verdict, process.QuietOf(verdict, now), now));
+            WhyOf(process, verdict, process.QuietOf(verdict, now), now), PromptOf(process, verdict));
     }
 
     /// <summary>

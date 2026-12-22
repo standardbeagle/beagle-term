@@ -346,6 +346,7 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
         Register("process.openUrl", RpcWork.Plumbing, HandleOpenUrl);
         Register("process.listActivity", RpcWork.Plumbing, HandleListActivity);
         RegisterWhyMethods();
+        RegisterPromptMethods();
         Register("process.waitActivity", RpcWork.Plumbing, HandleWaitActivity);
         Register("process.settleOutcome", RpcWork.Plumbing, HandleSettleOutcome);
         Register("process.pressBadge", RpcWork.Plumbing, HandlePressBadge);

@@ -666,6 +666,15 @@ internal sealed record InputPolicy(
         LogName: "input.autoContinue", EnterRetries: TerminalInputWriter.DefaultEnterRetries);
 
     /// <summary>
+    /// A key of a press on an answer button (<c>process.answerPrompt</c>): an arrow to the choice the user pressed, or its
+    /// Enter. Only the user's window can ask for one, so there is no holder check: another window of theirs may hold the
+    /// terminal. The activity is not read here; <see cref="PromptReader"/> reads the question itself off the screen right
+    /// before each key. Never beside the user's unsent text, which an Enter would send if the question had just gone.
+    /// </summary>
+    public static readonly InputPolicy PromptAnswer = new(true, ActivityGate.Unchecked, false, false, DraftRule.RefuseIfPresent,
+        LogName: "input.promptAnswer", AgentOnly: true, RefuseSecretPrompt: true);
+
+    /// <summary>
     /// A <c>/claude</c> chat's prompt queue (<see cref="ClaudeChatQueueAgent"/>): the daemon writes a queued prompt
     /// (or the interrupt of Interrupt &amp; send) into the chat's stdin on the user's behalf. A pipes process has no
     /// screen, no activity verdict to gate on and no draft; the queue decided the moment (a turn's end), and the
