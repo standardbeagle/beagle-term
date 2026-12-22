@@ -205,6 +205,10 @@ internal static class DispatchOrdering
         // Leftover processes: a list reads the process table; ending them and the setting keep the order they were sent in.
         Add(Unordered, Leftovers.LeftoverRpcHandler.ListMethod);
         Add((_, _) => "leftover", Leftovers.LeftoverRpcHandler.ReapMethod, Leftovers.LeftoverRpcHandler.ModeMethod);
+        // Add-ons: a list reads; a change rewrites addons.kdl, so one client's changes apply in the order it sent them
+        // (the supervisor's own gate orders them across clients).
+        Add(Unordered, "addon.list", "addon.hooked", "addon.offers");
+        Add((_, _) => "addon", "addon.add", "addon.switch", "addon.remove", "addon.enable", "addon.disable", "addon.restart");
         // A pending shutdown is one state: starting, joining and ending it keep the order they were sent in.
         Add((_, _) => "server:shutdown", Shutdown.ShutdownRpcHandler.Announce, Shutdown.ShutdownRpcHandler.Cancel, SessionServer.UpgradeMethod);
         Add(Unordered, Shutdown.ShutdownRpcHandler.Status, Shutdown.ShutdownRpcHandler.PreviewMethod);

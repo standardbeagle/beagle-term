@@ -117,6 +117,11 @@ internal sealed record HandedProcess
     /// <summary>The name someone chose for the terminal (<c>process.rename</c>): what it is called on every surface.</summary>
     public string? GivenName { get; init; }
     public List<string>? Tags { get; init; }
+    /// <summary>
+    /// The donor lets only itself set an add-on's tag, so one in <see cref="Tags"/> is its own word. An older donor let any
+    /// client set it: what it hands over with one is a terminal somebody tagged, never an add-on to take back or end.
+    /// </summary>
+    public bool AddonTagsReserved { get; init; }
     public string? ReportTo { get; init; }
     public string? ReportToCommand { get; init; }
     public string? ProvenParent { get; init; }
