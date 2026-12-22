@@ -2602,6 +2602,12 @@ function createDesktopStore() {
     setInputOf(processId: string, value: string): void {
       updateProcessStateFn(processId, (s) => { s.inputBuffer = value; });
     },
+    /** A pane's command box: its text and its desktop. Null where there is none (a terminal tile, a chat, a page). */
+    commandBoxOf(processId: string): { desktopId: string; text: string } | null {
+      const owner = membership.ownerOf(processId);
+      if (!owner || frontKindOf(owner.process) !== 'session') return null;
+      return { desktopId: owner.desktopId, text: processStates.get(processId)?.inputBuffer ?? '' };
+    },
     get connectionStatus() { return connectionStatus; },
 
     initialize,

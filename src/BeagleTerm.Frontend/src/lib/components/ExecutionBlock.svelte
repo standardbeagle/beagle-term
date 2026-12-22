@@ -39,6 +39,7 @@
   import { formatTileTitle, programFirst, programOf, tileTitleLabel } from '$lib/utils/tile-title';
   import { settingsStore } from '$lib/stores/settings.svelte';
   import { processActivity } from '$lib/stores/process-activity.svelte';
+  import { unreadTyping } from '$lib/stores/unread-typing.svelte';
   import { activityFlow } from '$lib/stores/activity-flow.svelte';
   import { FEED_ENDED_LABEL, READONLY_KEY_HINT, READONLY_LABEL } from '$lib/utils/readonly-terminal';
 
@@ -186,7 +187,8 @@
   let userToggled = $state(false);
   $effect(() => {
     const auto = autoCollapsed;
-    if (!userToggled) collapsed = auto && !needsYou;
+    // Typing its program never read is offered inside the block: a folded one would hide it.
+    if (!userToggled) collapsed = auto && !needsYou && !unreadTyping.lineOf(execution.id);
   });
 
   // Read off the execution, so it survives a desktop switch (no-dom-state rule).
@@ -821,6 +823,7 @@
             continueOf={group.continueOf}
             fromCommand={group.fromCommand}
             executionId={execution.id}
+            {ownerProcessId}
             isFullscreen={filled}
             {refreshToken}
             completed={!!execution.endTime}
