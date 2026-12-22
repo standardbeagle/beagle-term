@@ -77,15 +77,31 @@ export function agentFace(agent: string): AgentFace {
 
 /** The program a command line runs, without directory or extension (`C:\x\Codex.exe -y` → `codex`). */
 export function programOf(command: string | undefined): string {
+  return splitCommand(command).program;
+}
+
+/** The program a command line starts (as {@link programOf}) and what follows it on the line. */
+export function splitCommand(command: string | undefined): { program: string; rest: string } {
   const trimmed = (command ?? '').trim();
-  if (!trimmed) return '';
+  if (!trimmed) return { program: '', rest: '' };
   let first: string;
+  let end: number;
   if ((trimmed[0] === '"' || trimmed[0] === "'") && trimmed.indexOf(trimmed[0], 1) > 0) {
-    first = trimmed.slice(1, trimmed.indexOf(trimmed[0], 1));
+    end = trimmed.indexOf(trimmed[0], 1) + 1;
+    first = trimmed.slice(1, end - 1);
   } else {
-    const ext = /^.*?\.(?:exe|cmd|bat|com|ps1|sh)(?=\s|$)/i.exec(trimmed);
-    first = ext ? ext[0] : trimmed.split(/\s+/)[0];
+    first = trimmed.split(/\s+/)[0];
+    // An unquoted path may hold spaces (`C:\\Program Files\\…\\x.exe`, `/mnt/c/Program Files/…`), so it runs to its
+    // extension, unless an option or another path starts first. A bare word is the program: `bash ./deploy.sh` runs bash.
+    if (/[\\/]/.test(first)) {
+      first = /^\S+?(?:\s(?![-./"'])\S*?)*?\.(?:exe|cmd|bat|com|ps1|sh)(?=\s|$)/i.exec(trimmed)?.[0] ?? first;
+    }
+    end = first.length;
   }
+  return { program: programName(first), rest: trimmed.slice(end).trim() };
+}
+
+function programName(first: string): string {
   const base = first.replace(/\\/g, '/').replace(/\/+$/, '').split('/').pop() ?? '';
   return base.replace(/\.(?:exe|cmd|bat|com|ps1|sh)$/i, '').toLowerCase();
 }

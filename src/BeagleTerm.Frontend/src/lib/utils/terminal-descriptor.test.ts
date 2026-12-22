@@ -91,6 +91,15 @@ describe('fallbackName — the daemon\'s precedence, for a daemon too old to nam
     expect(fallbackName({ commandLine: 'bash', title: 'beagle@buildhost2: ~/work' }).name).toBe('bash');
   });
 
+  it('a name that is only a command line is its program and first words, with the whole line kept for the tooltip', () => {
+    const line = '/srv/tools/claude-ask-3.sh --config=/srv/checkouts/payments/config/production.yaml --resume 5f2c';
+    const d = terminalDescriptor({ ...CLAUDE, agent: null, name: 'claude-ask-3.sh …heckouts/pay…', nameSource: 'command', commandLine: line }, NOW);
+    expect(d.name).toBe('claude-ask-3');
+    expect(d.command).toBe(line);
+    expect(terminalDescriptor({ ...CLAUDE, agent: null, name: 'npm run dev', nameSource: 'command', commandLine: 'npm run dev' }, NOW))
+      .toMatchObject({ name: 'npm run dev', command: null });
+  });
+
   it('is what the descriptor uses when the record carries no daemon name', () => {
     const d = terminalDescriptor({ ...CLAUDE, name: 'claude --dangerously-skip-permissions -c', nameSource: null, title: 'Claude Code' }, NOW);
     expect(d.name).toBe('Claude Code · beagle-term');

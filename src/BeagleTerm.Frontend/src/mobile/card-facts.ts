@@ -22,7 +22,7 @@ export function cardFactsOf(a: TerminalActivity, place: CardPlace | undefined, h
     branch: a.project?.branch ?? null,
     folder: a.folder ?? null,
     agent: a.agent,
-    program: a.program ?? null,
+    program: a.commandLine ?? a.program ?? null,
     host,
     desktop: place?.desktop ?? null,
     given: place?.given ?? null,

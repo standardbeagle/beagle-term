@@ -44,7 +44,7 @@
   </span>
   <span class="lines">
     <span class="primary">
-      <span class="headline" title={identity.headline} data-testid="mobile-card-name">{headline}</span>
+      <span class="headline" title={identity.detail ?? identity.headline} data-testid="mobile-card-name">{headline}</span>
       {#if trailing}<span class="trailing">{trailing}</span>{/if}
     </span>
     <span class="agentline" data-testid="mobile-card-context">

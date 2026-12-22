@@ -4,7 +4,7 @@
  * title); a name the daemon made of the agent and the project is split again, since a list shows the project in a place
  * of its own; a command is the program and its words up to the first option. The whole line is `detail`, for a tooltip.
  */
-import { agentFace, isKnownAgent, programOf } from './dock-identity';
+import { agentFace, isKnownAgent, programOf, splitCommand } from './dock-identity';
 
 export interface TerminalLabelFacts {
   /** The daemon's resolved name and where it came from (`processActivity.nameOf`). */
@@ -29,12 +29,12 @@ const MAX_COMMAND = 40;
 
 /** `cargo build --release` → `cargo build`; `/usr/bin/claude --resume x` → `claude`. */
 export function shortCommand(line: string): string {
-  const program = programOf(line);
+  const { program, rest } = splitCommand(line);
   if (!program) return line.trim();
   const words = [program];
   // An option may take the next word, so nothing after the first one is sure to be the command's own.
-  for (const w of line.trim().split(/\s+/).slice(1)) {
-    if (/^[-'"&|;<>]/.test(w)) break;
+  for (const w of rest.split(/\s+/)) {
+    if (!w || /^[-'"&|;<>]/.test(w)) break;
     words.push(w);
   }
   const short = words.join(' ');
