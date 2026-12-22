@@ -4,7 +4,8 @@
  *
  * Needs only the frontend, like dock-list.spec.ts: the page's socket is answered from fixtures/fixed-desktop.ts, which
  * also says what kind of work each is (the session server's own rule is tested in WorkKindRuleTests).
- * Pictures go to `test-results/dock-list-shots/` at the repository root.
+ * Pictures go to `test-results/dock-list-shots/` at the repository root. The tests that only take pictures run when
+ * BEAGLE_DOCK_LIST_SHOTS names a folder for them.
  */
 import { mkdirSync } from 'node:fs';
 import { join, resolve } from 'node:path';
@@ -14,6 +15,9 @@ import { sidebar, workItems, workMenu } from '../fixtures';
 import { FAILED_RUN, fixedBackground, fixedTerminals, fixedTestRun, routeFixedHost, type FixedHost } from '../fixtures/fixed-desktop';
 
 const SHOTS = process.env.BEAGLE_DOCK_LIST_SHOTS || resolve(__dirname, '../../../test-results/dock-list-shots');
+
+// The first page load on a cold dev server takes most of the default 30 s, which is also what open() waits for its rows.
+test.describe.configure({ timeout: 90_000 });
 
 interface Opened { page: Page; host: FixedHost; close: () => Promise<void> }
 
@@ -52,6 +56,7 @@ const overflowing = (page: Page): Promise<string[]> => page.evaluate(() => {
 for (const colorScheme of ['dark', 'light'] as const) {
   for (const view of ['both', 'icons', 'minis'] as const) {
     test(`pictures: ${view}, ${colorScheme}`, async ({ browser, baseURL }) => {
+      test.skip(!process.env.BEAGLE_DOCK_LIST_SHOTS, 'Checks nothing: it only takes pictures, for BEAGLE_DOCK_LIST_SHOTS.');
       mkdirSync(SHOTS, { recursive: true });
       const { page, close } = await open(browser, baseURL, { colorScheme, prefs: { 'dock.view': view } });
       await page.waitForTimeout(3000);
@@ -173,7 +178,6 @@ test('tests that fail stay, first and counted, until they are seen', async ({ br
 });
 
 test('a failure the user has seen is not drawn again after a reload; one they have not seen is', async ({ browser, baseURL }) => {
-  test.setTimeout(90_000); // Three page loads, each drawn before the next.
   const { page, close } = await open(browser, baseURL, { testRun: 'failed' });
   const run = item(page, 'command:b-test');
   // Every frame from here on: a failure drawn for a moment and taken away again is what this is about.
