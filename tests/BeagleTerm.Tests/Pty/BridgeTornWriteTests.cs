@@ -45,10 +45,12 @@ public class BridgeTornWriteTests
         bridge.Disconnected += (_, _) => disconnected.TrySetResult();
         bridge.StartReading();
 
-        await Assert.ThrowsAnyAsync<Exception>(() => bridge.SendNotificationAsync("process.write", new { data = "first" }));
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
+            bridge.SendNotificationAsync("process.write", new { data = "first" }).WaitAsync(TestTimeouts.Hang));
 
         // The next send must not follow half a frame onto the wire.
-        await Assert.ThrowsAnyAsync<Exception>(() => bridge.SendNotificationAsync("process.write", new { data = "second" }));
+        await Assert.ThrowsAsync<IOException>(() =>
+            bridge.SendNotificationAsync("process.write", new { data = "second" }).WaitAsync(TestTimeouts.Hang));
         Assert.Equal(1, Volatile.Read(ref wire.Writes));
         Assert.DoesNotContain("second", wire.Wire);
 
@@ -64,7 +66,7 @@ public class BridgeTornWriteTests
         var first = true;
         using var bridge = new SessionBridge(_ => new TaskCompletionSource<string?>().Task, async (line, ct) =>
         {
-            if (first) { first = false; await gate.Task; }
+            if (first) { first = false; await gate.Task.WaitAsync(TestTimeouts.Hang); }
             lock (lines) lines.Add(line);
         }, "test");
         bridge.StartReading();

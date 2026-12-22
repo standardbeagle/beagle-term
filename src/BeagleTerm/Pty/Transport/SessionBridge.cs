@@ -248,6 +248,10 @@ internal sealed class SessionBridge : ISessionBridge
         catch
         {
             _pending.TryRemove(id, out _);
+            // The write's failure is what the caller gets. The teardown may fail this completion as well, and nobody
+            // awaits it any more: observed here, or it surfaces later as an unobserved task exception (a crash report).
+            _ = tcs.Task.ContinueWith(static t => _ = t.Exception, CancellationToken.None,
+                TaskContinuationOptions.OnlyOnFaulted | TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
             // The CALLER gave up on a request the daemon already has: tell it, so a cancellable
             // read (a superseded completion) stops instead of holding the session's chain and
             // runspace for an answer nobody will read. Not on our own silence deadline — that
