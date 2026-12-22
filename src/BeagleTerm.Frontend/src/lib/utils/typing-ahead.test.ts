@@ -4,7 +4,7 @@ import { SPAWN_SETTLE_MS } from '$lib/stores/center-focus.svelte';
 
 const ahead: TypingAhead = { processId: 'shell', desktopId: 'd1', at: 1_000, asked: 7 };
 const now = (over: Partial<Parameters<typeof typingAheadVerdict>[1]> = {}) =>
-  ({ front: 'program', frontInput: '', desktopId: 'd1', now: 2_000, asked: 7, ...over });
+  ({ front: 'program', frontType: 'pty', frontInput: '', desktopId: 'd1', now: 2_000, asked: 7, ...over });
 
 describe('typingAheadVerdict', () => {
   it('a key typed while the submitted program comes to the front is kept for the submitter', () => {
@@ -30,5 +30,12 @@ describe('typingAheadVerdict', () => {
   // emptied, and Enter submitted nothing.
   it('the user went somewhere since the submit (a new session, another pane): the key is where they went', () => {
     expect(typingAheadVerdict(ahead, now({ asked: 8 }))).toBe('spent');
+  });
+
+  // earlier-output-reachable.spec ("in split panes…") on main: a command in one shell, another shell put in front
+  // by nothing the user asked for, and the next command typed there went into the first shell's buffer.
+  it('another shell coming to the front is no program of the submit: its keys are its own', () => {
+    expect(typingAheadVerdict(ahead, now({ front: 'second-shell', frontType: 'powershell' }))).toBe('own');
+    expect(typingAheadVerdict(ahead, now({ frontType: undefined }))).toBe('own');
   });
 });
