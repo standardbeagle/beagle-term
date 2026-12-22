@@ -140,6 +140,9 @@
         {#if m.error}
           <p class="surface-error" data-testid="fleet-surface-error">{m.error}</p>
         {/if}
+        {#if m.clockAheadSeconds}
+          <p class="surface-clock" data-testid="fleet-surface-clock">its clock is {ageText(0, Math.abs(m.clockAheadSeconds) * 1000)} {m.clockAheadSeconds > 0 ? 'ahead' : 'behind'}; the times here are corrected</p>
+        {/if}
         {#if (m.queues?.length ?? 0) > 0}
           <ul class="queues" aria-label="Queues on {m.name}">
             {#each m.queues ?? [] as q (q.name)}
@@ -302,6 +305,12 @@
     font-size: var(--fs-meta);
     color: var(--tx-error);
     overflow-wrap: anywhere;
+  }
+
+  .surface-clock {
+    margin: 2px 0 0;
+    font-size: var(--fs-meta);
+    color: var(--tx-warn);
   }
 
   .queues {

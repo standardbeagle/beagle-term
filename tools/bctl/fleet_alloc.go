@@ -43,15 +43,17 @@ type fleetMachineView struct {
 	State string `json:"state"`
 	Error string `json:"error"`
 	// While it does not answer: since when, when it last did (0: it never answered this daemon), and when it was last asked.
-	DownSince   int64            `json:"downSince"`
-	AnsweredAt  int64            `json:"answeredAt"`
-	PolledAt    int64            `json:"polledAt"`
-	Host        string           `json:"host"`
-	Os          string           `json:"os"`
-	Surface     string           `json:"surface"`
-	Capacity    *fleetCost       `json:"capacity"`
-	UserReserve *fleetCost       `json:"userReserve"`
-	Queues      []fleetQueueView `json:"queues"`
+	DownSince  int64 `json:"downSince"`
+	AnsweredAt int64 `json:"answeredAt"`
+	PolledAt   int64 `json:"polledAt"`
+	// How far its clock is ahead of the daemon's (behind: negative); the daemon corrects its times.
+	ClockAheadSeconds int64            `json:"clockAheadSeconds"`
+	Host              string           `json:"host"`
+	Os                string           `json:"os"`
+	Surface           string           `json:"surface"`
+	Capacity          *fleetCost       `json:"capacity"`
+	UserReserve       *fleetCost       `json:"userReserve"`
+	Queues            []fleetQueueView `json:"queues"`
 	// What the machine's other surface has booked for work that runs on this one.
 	FromPeer *fleetCost `json:"fromPeer"`
 	// The filesystem holding its home, with the daemon's level; absent when it could not be read (unknown).
@@ -95,6 +97,16 @@ func stateCell(m fleetMachineView, now time.Time) string {
 // shown of it is, and what its last read said.
 func renderSilentMachines(w io.Writer, machines []fleetMachineView, now time.Time) {
 	for _, m := range machines {
+		if s := m.ClockAheadSeconds; s != 0 {
+			way := "ahead"
+			if s < 0 {
+				s, way = -s, "behind"
+			}
+			fmt.Fprintf(w, "%s: its clock is %s %s; the times here are corrected\n", m.Name, ageText(time.Duration(s)*time.Second), way)
+		}
+		if m.State == "ok" && m.Error != "" {
+			fmt.Fprintf(w, "%s: %s\n", m.Name, m.Error)
+		}
 		if m.State == "ok" || m.State == "unknown" && m.Error == "" {
 			continue
 		}
@@ -222,6 +234,8 @@ type fleetSnapshot struct {
 	Machines         []fleetMachineView `json:"machines"`
 	Allocations      []fleetAllocation  `json:"allocations"`
 	InventoryProblem string             `json:"inventoryProblem"`
+	// Allocations the daemon left out of the list.
+	Omitted int `json:"allocationsOmitted"`
 }
 
 const fleetTopEvery = 2 * time.Second
@@ -346,6 +360,9 @@ func renderFleetTop(w io.Writer, s fleetSnapshot, now time.Time) {
 			who += " " + a.Attention
 		}
 		fmt.Fprintf(w, "%-22s %-16s %-9s %-9s %-10s %-24s %s\n", a.ID, a.Machine, a.Kind, state, cost, clipCell(what, 24), strings.TrimSpace(who))
+	}
+	if s.Omitted > 0 {
+		fmt.Fprintf(w, "%d more not shown: the daemon lists %d at most\n", s.Omitted, len(s.Allocations))
 	}
 }
 
