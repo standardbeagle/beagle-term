@@ -504,7 +504,7 @@ describe('FleetStats (the efficiency view)', () => {
   // cancelled: ended while queued; its own column. The fleet's faults apart from verdicts (failing tests, the work's
   // result), with failures from before runs were classified shown as "+N?", never as fleet faults.
   const total = { ...day('', 30, 600), date: '', failures: 3, cancelled: 4, fleetFaults: 1, infraFailureRate: 0.05,
-    infraCauses: { 'queue-timeout': 1 }, verdicts: 6, unclassifiedFailures: 2, bookedOverUsedCores: 2.04 };
+    infraCauses: { 'queue-timeout': 1 }, verdicts: 6, unclassifiedFailures: 2, bookedOverUsedCores: 2.04, unmeasuredCoreHours: 9.5, unmeasuredRuns: 3 };
 
   it("asks the daemon for its days and draws its answer: the trend, the chart and a row per host", async () => {
     answers['fleet:stats'] = async () => ({ ok: true, value: {
@@ -527,6 +527,8 @@ describe('FleetStats (the efficiency view)', () => {
       ['buildhost3', '15', '30', '0s', '10m', '25%', '2x', '1+2? (5%)', '6', '4'],
       ['All hosts', '15', '30', '0s', '10m', '25%', '2x', '1+2? (5%)', '6', '4']
     ]);
+    expect(q('[data-testid="fleet-stats-unmeasured"]').textContent!.replace(/\s+/g, ' ').trim())
+      .toBe('9.5 of the 60 booked core-hours are 3 runs whose CPU tman cannot see (Windows jobs booked from WSL): not in Used or Booked.');
     const faults = q('[data-testid="fleet-stats-faults"]');
     expect(faults.title).toBe('queue-timeout 1');
     expect(faults.classList.contains('has-faults')).toBe(true);
@@ -541,6 +543,24 @@ describe('FleetStats (the efficiency view)', () => {
     render(FleetStats, {});
     await settle();
     expect(host!.textContent).toContain('Could not read the run history: the daemon sent no run history');
+  });
+});
+
+describe('a session server that stopped answering', () => {
+  it('says the view is not current, since when and why, in the panel and in the dock', async () => {
+    render(FleetPanel, { onClose: vi.fn() });
+    await settle();
+    expect(host!.querySelector('[data-testid="fleet-not-current"]')).toBeNull();
+    answers['fleet:allocation'] = async () => ({ ok: false, error: new Error('the session server did not answer') });
+    q<HTMLButtonElement>('button[aria-label="Refresh"]').click();
+    await settle();
+    expect(q('[data-testid="fleet-not-current"]').textContent!.replace(/\s+/g, ' ').trim())
+      .toMatch(/^Not current: the session server has not answered for \d+s \(the session server did not answer\)\. Below is what it said last\.$/);
+    unmount(mounted!);
+    host!.remove();
+    render(FleetDockLines, { snapshot: fleetAllocationStore.snapshot, onOpen: vi.fn() });
+    await settle();
+    expect(q('[data-testid="dock-fleet-not-current"]').textContent).toContain('not current');
   });
 });
 

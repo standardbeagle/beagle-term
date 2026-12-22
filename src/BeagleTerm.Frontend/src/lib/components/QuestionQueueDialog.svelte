@@ -78,7 +78,7 @@
   }
 
   // A new question on screen (the next one after an answer, a dismissal or a skip): focus goes to its
-  // first option, so the keyboard carries on. The first one is placed by claimDialog below.
+  // first option, so the keyboard carries on. The first one is placed as the dialog opens, below.
   let shownKey: string | null | undefined;
   $effect(() => {
     const key = caughtUp ? '\u0000caught-up' : current?.key ?? null;
@@ -213,9 +213,10 @@
       }
     }
     window.addEventListener('keydown', onKey, { capture: true });
-    void tick().then(() => {
-      if (dialogEl) centerFocus.claimDialog(FIRST_CONTROL.map((sel) => dialogEl!.querySelector<HTMLElement>(sel)).find((el) => !!el) ?? dialogEl);
-    });
+    // Only the user opens it (the pill, its shortcut, the leader), so it takes the keyboard at once. It used to wait for
+    // the user to stop typing, as a dialog nobody asked for does: opened from a focused terminal it never got the keys,
+    // and an answer was typed into the program behind it.
+    void tick().then(focusFirst);
     return () => {
       window.removeEventListener('keydown', onKey, { capture: true });
       if (dialogEl) centerFocus.releaseDialog(dialogEl);
@@ -241,6 +242,7 @@
           <span class="skipped" data-testid="question-queue-skipped"
             title="Skipped this round: still waiting, shown again after the others">{skippedHere} skipped</span>
         {/if}
+        {#if current && isSkipped}<span class="again" data-testid="question-queue-again">Skipped earlier</span>{/if}
         {#if current && count > 1}
           <button type="button" class="nav" aria-label="Previous question" aria-keyshortcuts="K ArrowLeft"
             title="Previous question (K)" data-testid="question-queue-prev" onclick={() => questions.step(-1)}>&#x2039;</button>
@@ -270,13 +272,15 @@
           <button type="button" data-testid="question-queue-done" onclick={close}>Close <kbd>Esc</kbd></button>
         </div>
       {:else}
-      <div class="who">
-        <span class="t">{current.title}</span>
-        {#if current.asker}<span class="asker">{current.asker}</span>{/if}
-        {#if current.where}<span class="where">{current.where}</span>{/if}
-        {#if isSkipped}<span class="again" data-testid="question-queue-again">Skipped earlier</span>{/if}
-      </div>
-      <div class="qq-body">
+      <!-- A post's card says who asks and what, itself; this line is for the questions that are not posts. -->
+      {#if current.kind !== 'post'}
+        <div class="who" data-testid="question-queue-who">
+          <span class="t">{current.title}</span>
+          {#if current.asker}<span class="asker">{current.asker}</span>{/if}
+          {#if current.where}<span class="where">{current.where}</span>{/if}
+        </div>
+      {/if}
+      <div class="qq-body" class:post={current.kind === 'post'}>
         {#key current.key}
           <div class="qq-question">
           {#if current.kind === 'post'}
@@ -381,6 +385,29 @@
     min-height: 0;
     overflow: auto;
     padding: 10px 14px 12px;
+  }
+  /* A post's card scrolls inside itself and keeps its Answer row in view under the scroll. Scrolled as a whole, that
+     row went under this dialog's footer, half shown, on any question taller than the window. */
+  .qq-body.post {
+    display: flex;
+    flex-direction: column;
+    padding: 0;
+  }
+  .qq-body.post .qq-question {
+    display: flex;
+    flex-direction: column;
+    flex: 0 1 auto;
+    min-height: 0;
+  }
+  .qq-body.post :global(.post-card),
+  .qq-body.post :global(.post-card > .scroll) {
+    flex: 0 1 auto;
+  }
+  /* Many or long actions in a small window: the row scrolls. */
+  .qq-body.post :global(.post-card > .acts) {
+    flex: none;
+    max-height: 30vh;
+    overflow-y: auto;
   }
   .elsewhere p {
     margin: 0 0 8px;

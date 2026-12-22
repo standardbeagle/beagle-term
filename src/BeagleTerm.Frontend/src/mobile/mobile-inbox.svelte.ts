@@ -26,6 +26,7 @@ import { asks, parsePost, type Post, type PostAnswerInput } from '$lib/stores/po
 import type { RpcOutcome } from '$lib/stores/rpc';
 import type { LinkStatus, MobileTransport } from './transport';
 import { answerToGive, createGivenList, hostDidNotAnswer, keepsAnswerTo, mintGivenId, notSentAway, withGiven } from '$lib/stores/given-list.svelte';
+import { createPushedMeanwhile } from '$lib/utils/pushed-meanwhile';
 import { hostIdentity } from '$lib/stores/host-identity.svelte';
 import type { Approvals } from './approvals';
 import type { ShellListing, WindowsShell } from '$lib/utils/windows-shells';
@@ -63,6 +64,8 @@ export const PREVIEW_INTERVAL_MS = 3000;
 export const PREVIEW_LINES = 4;
 /** While no host could be listed, try again this often (a backend that has no session yet gets one). */
 export const LIST_RETRY_MS = 5000;
+/** How often one listing is asked for again at most (`relist`). */
+const MAX_ASKS = 5;
 /** The clock "ago" and stall read: coarse on purpose, a phone glance does not need seconds. */
 export const CLOCK_TICK_MS = 15_000;
 /** How long a swiped-away row waits, with Undo, before it is cleared on its host. */
@@ -276,6 +279,26 @@ export function createMobileInbox(transport: MobileTransport, options: MobileInb
   /** Each host's place in its daemon's post feed (host key → instance and last revision applied). */
   const feed = new Map<string, { instance: string; rev: number }>();
   const relisting = new Set<string>();
+  /** The last frame skipped because its host was to be listed. */
+  const skipped = new Map<string, { instance: string; rev: number }>();
+  /** What was announced while a listing without revisions was out: terminals by process id, consents by `consentKey`. */
+  const meanwhile = createPushedMeanwhile();
+
+  /** Lists a host until the answer is from after every frame that was skipped for it (model `listing-older-than-a-change`). */
+  async function relist(host: string, routing: string | null): Promise<void> {
+    relisting.add(host);
+    try {
+      for (let ask = 0; ask < MAX_ASKS; ask++) {
+        if (!(await listHost(routing))) return;
+        const at = feed.get(host);
+        const last = skipped.get(host);
+        if (!at || !last || (at.instance === last.instance && at.rev >= last.rev)) return;
+      }
+    } finally {
+      relisting.delete(host);
+      skipped.delete(host);
+    }
+  }
 
   /** Whether to apply a post frame; on a gap (or a new daemon) the host is listed again and the frame skipped. */
   function inOrder(p: Stamped & Revisioned): boolean {
@@ -284,10 +307,8 @@ export function createMobileInbox(transport: MobileTransport, options: MobileInb
     const host = hostKeyOf(routing);
     const at = feed.get(host);
     if (!at || at.instance !== p.daemonInstanceId || p.rev > at.rev + 1) {
-      if (!relisting.has(host)) {
-        relisting.add(host);
-        void listHost(routing && hosts.has(routing) ? routing : null).finally(() => relisting.delete(host));
-      }
+      skipped.set(host, { instance: p.daemonInstanceId, rev: p.rev });
+      if (!relisting.has(host)) void relist(host, routing && hosts.has(routing) ? routing : null);
       return false;
     }
     if (p.rev <= at.rev) return false;
@@ -306,6 +327,9 @@ export function createMobileInbox(transport: MobileTransport, options: MobileInb
     // A remote host is addressed by its route id, whatever its daemon calls itself in the reply.
     const via = routing && hosts.has(routing) ? routing : (outcome.value.sessionManagerId ?? routing);
     const host = hostKeyOf(via);
+    const held = feed.get(host);
+    // From before a frame applied since it was asked for: what the phone holds is newer.
+    if (held && outcome.value.daemonInstanceId === held.instance && typeof outcome.value.rev === 'number' && outcome.value.rev < held.rev) return true;
     if (typeof outcome.value.rev === 'number' && typeof outcome.value.daemonInstanceId === 'string')
       feed.set(host, { instance: outcome.value.daemonInstanceId, rev: outcome.value.rev });
     else feed.delete(host);
@@ -387,7 +411,9 @@ export function createMobileInbox(transport: MobileTransport, options: MobileInb
     void listConsents(via, host);
     void listProjects(via, host);
     const asked = activity;
+    const answered = meanwhile.asking();
     const outcome = await transport.request<ActivityListReply>('process:listActivity', via);
+    const pushed = answered();
     if (stoppedStore || !outcome.ok) return;
     const at = clock();
     const listedRows: Record<string, TerminalActivity> = {};
@@ -407,7 +433,8 @@ export function createMobileInbox(transport: MobileTransport, options: MobileInb
       else if (current !== asked[id]) next[id] = current;
     }
     for (const [id, row] of Object.entries(listedRows)) {
-      if (id in next) continue;
+      // One that ended meanwhile is in a listing from before it did.
+      if (id in next || pushed.has(id)) continue;
       // The listing carries no turn outcome, title or agent: what a push already said is kept.
       const prior = activity[id];
       next[id] = prior ? { ...row, outcome: row.outcome ?? prior.outcome, title: row.title ?? prior.title, agent: row.agent ?? prior.agent, project: row.project ?? prior.project } : row;
@@ -436,14 +463,16 @@ export function createMobileInbox(transport: MobileTransport, options: MobileInb
 
   /** `surface:list` (which also subscribes): the host's open consent questions, replacing what it had. */
   async function listConsents(via: Record<string, unknown>, host: RowHost): Promise<void> {
+    const answered = meanwhile.asking();
     const outcome = await transport.request<{ surfaces?: unknown[] }>('surface:list', via);
+    const pushed = answered();
     if (stoppedStore || !outcome.ok) return;
     const at = clock();
     const next: Record<string, ConsentCard> = {};
-    for (const [k, c] of Object.entries(consents)) if (c.hostKey !== host.key) next[k] = c;
+    for (const [k, c] of Object.entries(consents)) if (c.hostKey !== host.key || pushed.has(k)) next[k] = c;
     for (const raw of outcome.value?.surfaces ?? []) {
       const c = parseConsent(raw, at, host, consents[consentKey((raw ?? {}) as ConsentCard)]);
-      if (c) next[consentKey(c)] = c;
+      if (c && !pushed.has(consentKey(c))) next[consentKey(c)] = c;
     }
     consents = next;
     flushSync();
@@ -454,6 +483,7 @@ export function createMobileInbox(transport: MobileTransport, options: MobileInb
     const s = p.surface as { id?: unknown; ownerProcessId?: unknown };
     if (typeof s.id !== 'string' || typeof s.ownerProcessId !== 'string') return;
     const key = consentKey({ id: s.id, ownerProcessId: s.ownerProcessId });
+    meanwhile.heard(key);
     const c = parseConsent(p.surface, clock(), rowHostOf(p), consents[key]);
     if (c) consents = { ...consents, [key]: c };
     else if (key in consents) {
@@ -466,6 +496,7 @@ export function createMobileInbox(transport: MobileTransport, options: MobileInb
   function onSurfaceRemoved(p: { id?: unknown; ownerProcessId?: unknown }): void {
     if (typeof p.id !== 'string' || typeof p.ownerProcessId !== 'string') return;
     const key = consentKey({ id: p.id, ownerProcessId: p.ownerProcessId });
+    meanwhile.heard(key);
     if (!(key in consents)) return;
     const { [key]: _gone, ...rest } = consents;
     consents = rest;
@@ -578,6 +609,7 @@ export function createMobileInbox(transport: MobileTransport, options: MobileInb
   }
 
   function forgetProcess(id: string): void {
+    meanwhile.heard(id);
     if (!(id in activity) && !(id in previews)) return;
     const { [id]: _a, ...restA } = activity;
     const { [id]: _p, ...restP } = previews;
