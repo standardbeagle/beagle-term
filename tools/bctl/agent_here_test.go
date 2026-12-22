@@ -188,6 +188,10 @@ func TestAgentHereNewOutsideARepositoryAsksOnce(t *testing.T) {
 	if !strings.Contains(string(q), "Start here without a worktree") || !strings.Contains(string(q), "Cancel") {
 		t.Fatalf("question %s", q)
 	}
+	// Starting with no isolation is the user's call: nothing is recommended.
+	if strings.Contains(string(q), `"recommended":["`) {
+		t.Fatalf("question recommends: %s", q)
+	}
 	// It says what starting there means: no isolation, the folder's own files.
 	if body, _ := posts[0].Params["body"].(string); !strings.Contains(body, "works directly on the files in this folder") {
 		t.Fatalf("body %q", body)
@@ -244,8 +248,9 @@ func TestAgentHereNewOffersTheDefaultsAndMakesTheWorktree(t *testing.T) {
 		t.Errorf("field types %v", fields)
 	}
 	wt := filepath.Join(root, "src", "app-wt", "app-20261221-1030")
-	// The place leads, on a line of its own; Cancel is said to make nothing.
-	if !strings.HasPrefix(md, "**New worktree:** `"+wt+"`") || !strings.Contains(md, "Cancel makes nothing") ||
+	// The place leads, on a line of its own; the user's own checkout is said to stay as it is, and Cancel to make nothing.
+	if !strings.HasPrefix(md, "**New worktree:** `"+wt+"`") || !strings.Contains(md, "Cancel creates nothing") ||
+		!strings.Contains(md, "fetched from origin first") || !strings.Contains(md, "current checkout is not touched") ||
 		strings.Contains(md, "uncommitted") {
 		t.Errorf("form text:\n%s", md)
 	}
@@ -255,7 +260,7 @@ func TestAgentHereNewOffersTheDefaultsAndMakesTheWorktree(t *testing.T) {
 	}
 	res := callsOf(c.calls, "action.result")
 	wantRes := `{"open":{"argv":["claude","fix the bug"],"cwd":"` + wt + `","placement":"tile","title":"claude · app-20261221-1030"},` +
-		`"toast":"claude on agent/app-20261221-1030 · ` + filepath.Join("app-wt", "app-20261221-1030") + `","tone":"ok"}`
+		`"toast":"claude started on new branch agent/app-20261221-1030 · ` + filepath.Join("app-wt", "app-20261221-1030") + `","tone":"ok"}`
 	if len(res) != 1 || paramsJSON(t, res[0].Params) != wantRes {
 		t.Fatalf("result\n got %v\nwant %s", res, wantRes)
 	}
