@@ -1,11 +1,11 @@
 /** The command bar with everything long at once: the machine's name, the folder and the branch. */
-import { mkdtempSync, rmSync } from 'node:fs';
-import { basename, join } from 'node:path';
+import { mkdirSync } from 'node:fs';
 import { expect, type Page } from '@playwright/test';
 import { runCommand, textarea } from './index';
-import { e2eTmpdir } from './temp';
+import { testTempDir } from './temp';
 
 const active = '.desktop-content:not(.hidden)';
+const folder = 'a-folder-with-quite-a-long-name-for-a-narrow-pane';
 const branch = 'feature/keep-the-command-bar-readable-in-narrow-panes';
 const machine = 'integration-build-server-frankfurt';
 const other = 'second-machine-with-a-long-name';
@@ -34,8 +34,9 @@ async function nameMachines(page: Page, row?: unknown): Promise<unknown> {
 }
 
 export async function crowdCommandBar(page: Page) {
-  const path = mkdtempSync(join(e2eTmpdir(), 'a-folder-with-quite-a-long-name-for-a-narrow-pane-'));
-  const folder = basename(path);
+  const temp = testTempDir('command-bar');
+  const path = temp.file(folder);
+  mkdirSync(path);
   // The repository is named by its full path: a folder change that failed must not make one somewhere else.
   await runCommand(page, `git init -q -b ${branch} '${path}'`);
   await runCommand(page, `Set-Location -LiteralPath '${path}'`);
@@ -74,7 +75,7 @@ export async function crowdCommandBar(page: Page) {
       await textarea(page).fill('');
       await nameMachines(page, was);
       await runCommand(page, 'Set-Location ~');
-      rmSync(path, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+      temp.dispose();
     }
   };
 }
