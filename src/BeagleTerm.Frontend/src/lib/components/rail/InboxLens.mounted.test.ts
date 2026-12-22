@@ -42,6 +42,9 @@ vi.mock('$lib/stores/messages', () => ({
 import { mount, unmount, tick, flushSync } from 'svelte';
 import axe from 'axe-core';
 import InboxLens from './InboxLens.svelte';
+import { askNavView } from '$lib/stores/view-nav';
+import { posts } from '$lib/stores/posts.svelte';
+import { sessionManagerStore } from '$lib/stores/session-manager.svelte';
 import { desktopStore } from '$lib/stores/desktop.svelte';
 import { railStore } from '$lib/stores/rail.svelte';
 import { authPromptStore } from '$lib/stores/auth-prompts.svelte';
@@ -99,6 +102,8 @@ afterEach(() => {
   host?.remove();
   host = null;
   unsubs.forEach((u) => u());
+  posts.reset();
+  sessionManagerStore.cleanup();
   authPromptStore.reset();
   serverReplacePromptStore.reset();
   railStore.reset();
@@ -209,5 +214,82 @@ describe('the Inbox lens (spec v11 §3)', () => {
     expect(inbox.advance()?.key).toBe('auth:a1');
     expect(inbox.advance()?.key).toBe('auth:a2');
     expect(inbox.advance()?.key).toBe('auth:a1');
+  });
+});
+
+describe('the Inbox from the keyboard', () => {
+  const onRow = () => (document.activeElement as HTMLElement | null)?.dataset.inboxKey ?? null;
+  const ask = async (command: string) => {
+    const said = await askNavView('inbox', command);
+    await settle();
+    return said;
+  };
+  const two = () => {
+    emit('auth:required', { requestId: 'a1', prompt: 'Password', connectionKey: 'u@devbox:22', hostLabel: 'devbox' });
+    emit('auth:required', { requestId: 'a2', prompt: 'Password', connectionKey: 'u@stage:22', hostLabel: 'stage' });
+  };
+
+  it('next and previous move its own selection, and stop at the ends', async () => {
+    two();
+    await render();
+    await ask('next');
+    expect(onRow()).toBe('auth:a1');
+    expect(await ask('prev')).toBe('This is the first item');
+    await ask('next');
+    expect(onRow()).toBe('auth:a2');
+    expect(await ask('next')).toBe('This is the last item');
+  });
+
+  it('acts only on an item the user can see selected, and says what an item cannot do', async () => {
+    two();
+    await render();
+    expect(await ask('dismiss')).toContain('Selected "');
+    expect(onRow()).toBe('auth:a1');
+    expect(await ask('dismiss')).toContain('cannot be dismissed');
+    expect(await ask('terminal')).toContain('has no terminal');
+  });
+
+  it.each([
+    ['on the desktop that shows it', 'asker', undefined, 'dB'],
+    ['or says there is none', 'closed', '"Which one?" has no terminal on an open desktop', 'dA']
+  ])("a question's terminal is its asker's, %s", async (_name, asker, said, active) => {
+    desktopStore.cleanup();
+    desktopStore.initialize();
+    emit('desktop:restored', {
+      desktops: [
+        { id: 'dA', name: 'Alpha', sortOrder: 0, isActive: true, foregroundProcessId: null, processes: [], attachments: [] },
+        { id: 'dB', name: 'Beta', sortOrder: 1, isActive: false, foregroundProcessId: null, processes: [], attachments: [] }
+      ]
+    });
+    sessionManagerStore.adoptSessionManager({ id: 'sm1', connectionKind: 'local', connectionUri: null, cwd: '/w', env: {}, shellPath: 'pwsh', state: 'connected' } as never);
+    const where = vi.spyOn(desktopStore, 'locateDaemonProcessPane')
+      .mockImplementation((id) => (id === 'asker' ? { desktopId: 'dB', processId: 'tile' } : undefined));
+    posts.changed({ sessionManagerId: 'sm1', notice: {
+      id: 'q', projectKey: 'origin:github.com/acme/docs', projectName: 'docs', kind: 'action', severity: 'info', title: 'Which one?', actions: [],
+      from: { processId: asker, name: 'claude', agent: 'claude' }, createdAt: '2026-12-01T09:00:00Z', updatedAt: '2026-12-01T09:00:00Z', readAt: null } });
+    try {
+      await render();
+      await ask('open');
+      expect(await ask('terminal')).toBe(said);
+      expect(desktopStore.activeDesktopId).toBe(active);
+    } finally {
+      where.mockRestore();
+    }
+  });
+
+  it('an empty Inbox takes the keyboard, and Esc leaves it', async () => {
+    const onLeave = vi.fn();
+    host = document.createElement('div');
+    document.body.appendChild(host);
+    mounted = mount(InboxLens, { target: host, props: { onFocusWork: vi.fn(), onLeave } } as never) as Record<string, unknown>;
+    await settle();
+    for (const command of ['open', 'next', 'prev', 'act', 'dismiss', 'terminal']) {
+      expect(await ask(command)).toBe('Nothing in the Inbox');
+    }
+    expect(await ask('nextNeeding')).toBe('Nothing needs you');
+    const list = host.querySelector('[data-testid="inbox-lens"]')!;
+    expect(document.activeElement).toBe(list);
+    list.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+    expect(onLeave).toHaveBeenCalledTimes(1);
   });
 });
