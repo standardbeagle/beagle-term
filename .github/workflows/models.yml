@@ -6,7 +6,9 @@ on:
   push:
     branches: [main]
     paths-ignore: ["**/*.md", "docs/**", "site/**"]
+  # A draft runs the GitHub-hosted lints only; the rest starts when it is marked ready.
   pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
     paths-ignore: ["**/*.md", "docs/**", "site/**"]
   # merge-batch.yml runs this workflow for a batch of pull requests; its event is then that push.
   workflow_call:
@@ -27,6 +29,7 @@ jobs:
       matrix:
         tier: [models, models-tlc]
     name: ${{ matrix.tier }}
+    if: ${{ !github.event.pull_request.draft }}
     runs-on: ubuntu-latest
     timeout-minutes: 60
     steps:

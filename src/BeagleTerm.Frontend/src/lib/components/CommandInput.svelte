@@ -1206,7 +1206,7 @@
     const ahead = typingAhead;
     const front = desktopStore.activeForegroundProcess?.id;
     const verdict = typingAheadVerdict(ahead, {
-      front, frontInput: front ? desktopStore.inputOf(front) : '', desktopId, now: Date.now(), asked: centerFocus.userAskedSeq
+      front, frontType: desktopStore.activeForegroundProcess?.type, frontInput: front ? desktopStore.inputOf(front) : '', desktopId, now: Date.now(), asked: centerFocus.userAskedSeq
     });
     if (verdict === 'spent') typingAhead = null;
     if (verdict !== 'submitter' || !ahead) return false;
