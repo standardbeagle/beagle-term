@@ -463,6 +463,8 @@ export interface FleetRunCollection {
   attemptedAt?: number;
   error?: string;
   counted: number;
+  /** The daemon's verdict: this machine's latest work may be missing from the figures. */
+  behind?: boolean;
 }
 
 export interface FleetRunStats {

@@ -816,6 +816,8 @@ type fleetRunCollection struct {
 	CollectedAt *int64 `json:"collectedAt"`
 	Error       string `json:"error"`
 	Counted     int    `json:"counted"`
+	// The daemon's verdict: this machine's latest work may be missing from the figures.
+	Behind bool `json:"behind"`
 }
 
 type fleetRunStats struct {
@@ -823,6 +825,7 @@ type fleetRunStats struct {
 	From          string               `json:"from"`
 	To            string               `json:"to"`
 	TimeZone      string               `json:"timeZone"`
+	At            int64                `json:"at"`
 	Hosts         []fleetRunHostStats  `json:"hosts"`
 	Fleet         fleetRunHostStats    `json:"fleet"`
 	Trend         fleetRunTrend        `json:"trend"`
@@ -867,7 +870,11 @@ var trendWords = map[string]string{
 }
 
 func renderFleetStats(w io.Writer, s fleetRunStats) {
-	fmt.Fprintf(w, "Fleet runs %s .. %s (%s)\n\n", s.From, s.To, s.TimeZone)
+	fmt.Fprintf(w, "Fleet runs %s .. %s (%s)\n", s.From, s.To, s.TimeZone)
+	if missing := missingWork(s); len(missing) > 0 {
+		fmt.Fprintf(w, "Missing recent work: %s\n", strings.Join(missing, "; "))
+	}
+	fmt.Fprintln(w)
 	renderStatsDays(w, "fleet", s.Fleet)
 	t := s.Trend
 	fmt.Fprintf(w, "\nTrend: %s\n", firstNonEmpty(trendWords[t.Verdict], t.Verdict))
@@ -882,20 +889,30 @@ func renderFleetStats(w io.Writer, s fleetRunStats) {
 		fmt.Fprintln(w)
 		renderStatsDays(w, h.Host, h)
 	}
-	var problems []string
+	fmt.Fprintf(w, "\n%d stored hours, kept %d days.\n", s.StoredHours, s.RetentionDays)
+}
+
+// missingWork names each machine whose latest runs may not be in the figures, why when the daemon knows, and how old what
+// is counted is. An error on a machine read lately (one bad answer) is said too.
+func missingWork(s fleetRunStats) []string {
+	var out []string
 	for _, c := range s.Collection {
-		switch {
-		case c.Error != "":
-			problems = append(problems, fmt.Sprintf("%s: %s", c.Machine, c.Error))
-		case c.CollectedAt == nil:
-			problems = append(problems, fmt.Sprintf("%s: not read yet", c.Machine))
+		if !c.Behind && c.Error == "" && c.CollectedAt != nil {
+			continue
 		}
+		age := "never read"
+		if c.CollectedAt != nil {
+			age = "last read under a minute ago"
+			if d := time.Duration(s.At-*c.CollectedAt) * time.Millisecond; d >= time.Minute {
+				age = "last read " + strings.TrimSuffix(d.Truncate(time.Minute).String(), "0s") + " ago"
+			}
+		}
+		if c.Error != "" {
+			age = c.Error + "; " + age
+		}
+		out = append(out, fmt.Sprintf("%s (%s)", c.Machine, age))
 	}
-	fmt.Fprintf(w, "\n%d stored hours, kept %d days.", s.StoredHours, s.RetentionDays)
-	if len(problems) > 0 {
-		fmt.Fprintf(w, " Not read: %s.", strings.Join(problems, "; "))
-	}
-	fmt.Fprintln(w)
+	return out
 }
 
 func renderStatsDays(w io.Writer, title string, h fleetRunHostStats) {

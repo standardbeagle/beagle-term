@@ -130,7 +130,7 @@ const statsReply = `{"days":2,"from":"2026-12-03","to":"2026-12-04","timeZone":"
    "total":{"date":"total","runs":15,"kinds":{"build":10,"test":5},"failures":1,"cancelled":4,"cpuHours":96,"wallHours":4,"bookedCoreHours":120,"waited":15,"waitP50Seconds":0,"waitP90Seconds":300,"utilisation":0.0833}}],
  "fleet":{"host":"fleet","machines":["buildhost3"],"capacityCores":32,"days":[],"total":{"date":"total","runs":15,"kinds":{},"failures":1,"cpuHours":96,"wallHours":4,"bookedCoreHours":120,"waited":15}},
  "trend":{"verdict":"not-enough-data","windowDays":0},
- "collection":[{"machine":"buildhost3","collectedAt":1764849000000,"attemptedAt":1764849000000,"counted":3},{"machine":"mac","attemptedAt":1764849000000,"error":"tman: unknown flag --all","counted":0}],
+ "collection":[{"machine":"buildhost3","collectedAt":1764849000000,"attemptedAt":1764849000000,"counted":3},{"machine":"mac","attemptedAt":1764849000000,"error":"tman: unknown flag --all","counted":0,"behind":true},{"machine":"buildhost4","collectedAt":1764838800000,"attemptedAt":1764838800000,"counted":9,"behind":true},{"machine":"buildhost5","counted":0,"behind":true},{"machine":"hub","collectedAt":1764849570000,"error":"exit 1","counted":2}],
  "storedHours":2,"retentionDays":400}`
 
 func TestFleetStats_PrintsEachHostsDays_TheTrend_AndWhatWasNotRead(t *testing.T) {
@@ -144,7 +144,9 @@ func TestFleetStats_PrintsEachHostsDays_TheTrend_AndWhatWasNotRead(t *testing.T)
 	}
 	s := out.String()
 	for _, want := range []string{"BUILDHOST3 (32 cores)", "2026-12-03", "build 10, test 5", "13%", "5m", "not enough history yet",
-		"2 stored hours, kept 400 days.", "mac: tman: unknown flag --all",
+		"2 stored hours, kept 400 days.",
+		// what is missing from the figures comes before them, with how old each machine's last reading is
+		"UTC)\nMissing recent work: mac (tman: unknown flag --all; never read); buildhost4 (last read 3h0m ago); buildhost5 (never read); hub (exit 1; last read under a minute ago)\n",
 		// a daemon from before outcomes: its failures cannot be split, so they print as "+N?", never as fleet faults
 		"RUNS   INFRA INFRA% VERDICT CANCL", "2026-12-03    15    0+1?      -       0     4", "+N?: failures recorded before"} {
 		if !strings.Contains(s, want) {
