@@ -505,6 +505,15 @@ public class SmExecIntegrationTests : IClassFixture<InProcessServerClassFixture>
         }
     }
 
+    /// <summary>A session no other test of this class uses.</summary>
+    private async Task<string> ConnectOwnSession()
+    {
+        var connect = await _bridge.SendRequestAsync("sm.connect",
+            new { connectionKind = "local", sessionKey = $"sm-exec-own-{Guid.NewGuid():N}" });
+        Assert.False(connect.IsError, $"sm.connect failed: {connect.Error?.Message}");
+        return connect.Result!.Value.GetProperty("sessionManagerId").GetString()!;
+    }
+
     [Fact]
     public async Task SessionManager_HasConsoleProcessOnCreation()
     {
@@ -626,8 +635,12 @@ public class SmExecIntegrationTests : IClassFixture<InProcessServerClassFixture>
     [Fact]
     public async Task SmClearOutput_RemovesFinishedOutput_KeepsTheCommands_AndTheSessionGoesOn()
     {
-        var result = await SmExecAndWait("'clear-' + 'me-out'");
-        var sessionId = result.ExecResponse!.Value.GetProperty("sessionId").GetString()!;
+        // A session of its own: without a sessionId every test here runs in the client's one default session, where the
+        // clear also takes, and counts, what the tests before this one printed.
+        var sessionId = await ConnectOwnSession();
+        var other = (await SmExecAndWait("'other-' + 'session'")).ExecResponse!.Value.GetProperty("sessionId").GetString()!;
+        Assert.NotEqual(other, sessionId);
+        await SmExecAndWait("'clear-' + 'me-out'", sessionId);
 
         var clear = await _bridge.SendRequestAsync("sm.clearOutput", new { sessionId, processIds = new[] { sessionId } });
         Assert.False(clear.IsError, $"sm.clearOutput failed: {clear.Error?.Message}");
@@ -641,6 +654,10 @@ public class SmExecIntegrationTests : IClassFixture<InProcessServerClassFixture>
         await SmExecAndWait("'after-clear'", sessionId);
         history = (await _bridge.SendRequestAsync("sm.getHistory", new { sessionId })).Result!.Value;
         Assert.Contains("after-clear", history.GetProperty("entries").GetRawText());
+
+        // Another session's output is not this clear's to take.
+        var untouched = (await _bridge.SendRequestAsync("sm.getHistory", new { sessionId = other })).Result!.Value;
+        Assert.Contains("other-session", untouched.GetProperty("entries").GetRawText());
     }
 
     [Fact]
