@@ -8,13 +8,16 @@ on:
     paths-ignore: ["**/*.md", "docs/**", "site/**"]
   pull_request:
     paths-ignore: ["**/*.md", "docs/**", "site/**"]
+  # merge-batch.yml runs this workflow for a batch of pull requests; its event is then that push.
+  workflow_call:
   workflow_dispatch:
 
 permissions:
   contents: read
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  # A name of its own: called from merge-batch.yml, github.workflow is the caller's name, and one group for all would cancel all but one.
+  group: models-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:

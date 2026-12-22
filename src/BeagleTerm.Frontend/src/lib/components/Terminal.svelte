@@ -39,6 +39,8 @@
   import { getDesktopLifecycle } from '$lib/utils/desktop-lifecycle';
   import CommandInput from './CommandInput.svelte';
   import ExecutionBlock from './ExecutionBlock.svelte';
+  import TileMoveButton from './TileMoveButton.svelte';
+  import { paneTabs } from '$lib/stores/pane-tabs.svelte';
   import { composeBlockCopy, copySourcesIn } from '$lib/utils/block-copy';
   import PaneInterruptionMarker from './PaneInterruptionMarker.svelte';
   import PaneControls from './PaneControls.svelte';
@@ -1360,6 +1362,9 @@ import type { Execution } from '$lib/types';
   /** The layout as drawn: unpinned splits sized from focus and states. */
   /** Pages: a glance parks a page and shows only its address, so they keep a live size (pane-sizing). */
   const livePanes = $derived(new Set(paneIds.filter((id) => isBrowser(id))));
+  /** Commands beside a panel peeled out of them (pane-tabs): they keep their output, not a strip's "Idle". */
+  const besidePanels = $derived(new Set(desktopStore.desktops.flatMap((d) => d.processes)
+    .flatMap((p) => (p.type === 'panel' && p.panelHostProcessId ? [p.panelHostProcessId] : []))));
   /**
    * The focus the layout reads. A press focuses its pane at once (onpointerdown), but the pane sizes and the command
    * bar keep what the press began under until it is released: moved under the pointer, the press and its release land
@@ -1371,7 +1376,7 @@ import type { Execution } from '$lib/types';
   // Released after the input's whole sequence (pointerup, mouseup, click) has been dispatched: a resize between them
   // would move the click's target just the same.
   const releasePress = () => { pressFocus = null; };
-  const drawnLayout = $derived(autoSizeLayout(paneLayout, { focus: sizingFocus, states: paneStates, area: paneArea, live: livePanes }));
+  const drawnLayout = $derived(autoSizeLayout(paneLayout, { focus: sizingFocus, states: paneStates, area: paneArea, live: livePanes, keep: besidePanels }));
   const paneBoxes = $derived(new Map(rects(drawnLayout).map((r) => [r.id, r])));
   const paneHandles = $derived(handles(drawnLayout));
   /** Live xterm, the daemon's screen as text, or a strip — by the size each pane is drawn at. */
@@ -2824,6 +2829,7 @@ import type { Execution } from '$lib/types';
         placementControls={tile ? tileControls : inline ? inlineControls : undefined}
         closeControl={tile ? tileClose : closeable ? inlineClose : undefined}
         headerHost={tile ?? null}
+        besidePanels={!!tile && besidePanels.has(tile)}
         endedControls={tile ? tileEnded : undefined}
         onHeaderDrag={tile && !execution.endTime ? (e, el) => processDrag.press(e, desktopId!, tile, { el }) : undefined}
         focused={!!tile && !parked && (splitActive ? ownerId === foregroundId : true)}
@@ -2862,6 +2868,8 @@ import type { Execution } from '$lib/types';
       {/snippet}
       {#snippet tileClose()}
         <!-- The tile's ×: the rail's Close, the same act (process-close.ts). -->
+        <!-- Beside its peeled panel the command moves as the panel does: Move, then ×. -->
+        {#if besidePanels.has(tile!)}<TileMoveButton processId={tile!} />{/if}
         <PaneCloseButton desktopId={desktopId!} processId={tile!} close={tileCloseAct(tile!)} />
       {/snippet}
       {#snippet inlineClose()}
@@ -2963,7 +2971,9 @@ import type { Execution } from '$lib/types';
       {#if viewerInFront}<ViewerHost processId={foregroundId!} />{/if}
       {#if panelInFront}<PanelHost processId={foregroundId!} />{/if}
       {#if cliPlan && cliPlan.earlier.length > 0 && !listAtTop}{@render earlierFold(cliPlan.earlier.length)}{/if}
-      {#each cliRowsShown as { execution, parked, processId } (execution.id)}{@render execSlot(execution, parked, false, processId)}{/each}
+      <!-- A terminal tile with panels beside it has the pane, as in a split: its tab is not a card in a transcript. -->
+      {#each cliRowsShown as { execution, parked, processId } (execution.id)}{@render execSlot(execution, parked,
+        !parked && cliRowsShown.length === 1 && !!desktopId && paneTabs.hasTabs(desktopId, processId) && fillsPane(processId, execution), processId)}{/each}
       {#if cliPlan && cliPlan.earlier.length > 0 && listAtTop}{@render earlierFold(cliPlan.earlier.length)}{/if}
       {#if listAtTop}{@render paneNotices()}{/if}
       {#if !agentInFront && !browserInFront && !viewerInFront && !panelInFront && renderedExecutions.length === 0 && assistOn(assistTips)}<EmptyStateTip />{/if}

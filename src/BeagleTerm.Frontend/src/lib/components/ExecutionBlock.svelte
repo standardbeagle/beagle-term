@@ -96,6 +96,8 @@
      * pane has tabs, this header IS its CLI tab, so the command has one header and one name.
      */
     headerHost?: string | null;
+    /** A panel of this block's process is a tile of its own: the header names the program first (pane-tabs). */
+    besidePanels?: boolean;
     /**
      * What is left to do with the process once this block's program has ended — an exited tile's
      * Resume and Dismiss (EndedTileActions) — last on the header in place of the ×. Nothing to place:
@@ -164,7 +166,7 @@
   let {
     execution, isFullscreen, refreshToken = 0,
     onToggleFullscreen, onPtyFocus, onPtyBlur,
-    onPtySessionCreated, onPtySessionExited, liveSessionId, onStop, onRerun, onClear, onDock, placementControls, closeControl, headerHost = null, endedControls, onHeaderDrag, fillsPane = false, hiddenAttention = 0,
+    onPtySessionCreated, onPtySessionExited, liveSessionId, onStop, onRerun, onClear, onDock, placementControls, closeControl, headerHost = null, besidePanels = false, endedControls, onHeaderDrag, fillsPane = false, hiddenAttention = 0,
     stretched = false, onToggleStretch, onShowEarlier,
     focused = false, homeHost = null, headerTestId, mail, desktopId = null, ownerProcessId = null,
     inShell = false,
@@ -318,9 +320,10 @@
       tileName
     ].filter((x): x is string => !!x))].join('\n');
     // The terminal's own identity, from the terminal header's template (Settings → Tile titles).
-    // As its pane's CLI tab the header names the command first, as the sidebar and the dock do, so the command is
+    // As its pane's CLI tab, or beside a panel peeled out of it, the header names the command first, as the sidebar and the dock do, so the command is
     // called one thing beside its panels (pane-tabs); the template's own pieces follow.
-    const template = headerSlot ? programFirst(settingsStore.tileTitleTerminal) : settingsStore.tileTitleTerminal;
+    const template = headerSlot || besidePanels
+      ? programFirst(settingsStore.tileTitleTerminal) : settingsStore.tileTitleTerminal;
     const title = formatTileTitle(template, {
       name: tileName, project: place?.project, branch: place?.branch, host: machine, place,
       process: programOf(pty?.command ?? execution.command), state
@@ -548,6 +551,7 @@
     class:draggable={!!onHeaderDrag}
     class:has-content={hasContent}
     class:tile-row={tileMode}
+    class:beside={besidePanels}
     class:focused={tileMode && focused}
     class:needs={tileMode && tileFacts?.state.tone === 'needs'}
     data-testid={tileMode ? headerTestId : undefined}
@@ -855,6 +859,11 @@
   .command-header.tile-row { border-radius: 0; gap: 8px; margin-bottom: 0; }
   .running-terminal > .command-header.tile-row { background: var(--bg-secondary); }
   .running-terminal > .command-header.tile-row.focused { background: var(--bg-elevated); }
+  /* Its longer, program-first title gives up pieces instead of pushing ⋯ and × onto a second row. */
+  .command-header.tile-row.beside :global(.th-left) { flex: 1 1 0; }
+  /* What is only in sight on hover must not hold room there: the name is what gets cut. Its acts are in the ⋯. */
+  .command-header.tile-row.beside :global(.hover-row),
+  .command-header.tile-row.beside :global(.pane-controls button:not(.more)) { display: none; }
   .check-chip { display: inline-flex; align-items: center; gap: 5px; }
   .check-dot { width: 7px; height: 7px; border-radius: 50%; background: var(--text-muted); }
   .check-chip[data-state='running'] .check-dot { background: var(--accent); }
