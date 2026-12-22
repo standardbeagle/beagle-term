@@ -187,7 +187,7 @@ describe('PaneTabs', () => {
     expect(slot, 'the tab row offers the tile its header slot').not.toBeNull();
     const header = document.createElement('div');
     header.dataset.testid = 'the-tile-header';
-    header.textContent = 'beagle build3';
+    header.textContent = 'beagle buildhost3';
     const home = document.createElement('div');
     home.append(header);
     document.body.append(home);
