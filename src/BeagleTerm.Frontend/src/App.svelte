@@ -13,6 +13,7 @@
   import { startInputMode } from '$lib/stores/input-mode.svelte';
   import type { ExecutionTarget } from '$lib/stores/execution-actions.svelte';
   import { setFocusTrapFallback } from '$lib/utils/focus-trap';
+  import { menuKeys } from '$lib/utils/menu-keys';
   import { centerFocus } from '$lib/stores/center-focus.svelte';
   import { paneTabs } from '$lib/stores/pane-tabs.svelte';
   import { isTerminalEscapeChord, isTerminalFocused, shouldYieldToTerminal } from '$lib/utils/terminal-focus';
@@ -233,6 +234,7 @@
   let showKeybindingsHelp = $state(false);
   /** The status bar's ⋯ menu: what the bar carried before it was pared down to state and the main entries. */
   let showMoreMenu = $state(false);
+  let moreButton: HTMLButtonElement | undefined = $state();
   /** The foreground process's PowerShell, for the ⋯ menu's version line. */
   const foregroundEnv = $derived(environmentStore.getInfo(desktopStore.activeForegroundProcess?.sessionId));
 
@@ -1318,6 +1320,7 @@
           class="status-btn more-btn"
           class:active={showMoreMenu || showFileTree || showPlugins || showModules || showEnvVars}
           data-testid="status-more"
+          bind:this={moreButton}
           onclick={() => { showMoreMenu = !showMoreMenu; }}
           title="More: new session, switch process, ports, projects, file tree, dock, plugins, modules, environment"
           aria-label="More"
@@ -1330,7 +1333,8 @@
           {/if}
         </button>
         {#if showMoreMenu}
-          <div class="power-menu more-menu" role="menu" data-testid="status-more-menu">
+          <div class="power-menu more-menu" role="menu" tabindex="-1" aria-label="More" data-testid="status-more-menu"
+            use:menuKeys={{ close: () => { showMoreMenu = false; moreButton?.focus(); } }}>
             <button type="button" role="menuitem" class="new-session-btn" data-testid="status-menu-new"
               onclick={() => { showMoreMenu = false; showConnectionPopup = true; }}>
               New session… <small>a terminal on this computer, WSL or SSH</small>
@@ -1712,6 +1716,10 @@
     bottom: calc(100% + 6px);
     z-index: 50;
     min-width: 230px;
+    max-width: calc(100vw - 16px);
+    /* Its 15 rows are taller than a laptop's window at 200 % or a phone on its side: it scrolls, never leaves the top. */
+    max-height: calc(100vh - 56px);
+    overflow-y: auto;
     display: flex;
     flex-direction: column;
     background: var(--bg-secondary, #252526);
@@ -1721,6 +1729,7 @@
     padding: 4px;
   }
   .power-menu button {
+    flex: none;
     display: flex;
     flex-direction: column;
     align-items: flex-start;

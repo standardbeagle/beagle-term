@@ -143,7 +143,15 @@
 
   .context-menu {
     position: fixed;
+    /* A menu taller than the window scrolls inside itself, and one wider wraps: with neither, the rows past the edge
+       could not be reached (a desktop's menu on a laptop at 200 % is taller than its 540 px). max-content, or a menu
+       opened near the right edge is measured squeezed against it. */
+    box-sizing: border-box;
+    width: max-content;
     min-width: 140px;
+    max-width: min(480px, calc(100vw - 8px));
+    max-height: calc(100vh - 8px);
+    overflow-y: auto;
     background: var(--bg-secondary);
     border: 1px solid var(--border-color);
     border-radius: 4px;
@@ -163,7 +171,7 @@
     font-size: calc(var(--font-size) * 0.85);
     text-align: left;
     cursor: pointer;
-    white-space: nowrap;
+    overflow-wrap: anywhere;
   }
 
   .context-menu-item:hover:not(:disabled),

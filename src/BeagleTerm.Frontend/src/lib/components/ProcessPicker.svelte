@@ -83,6 +83,10 @@
         confirmKillId = null;
         break;
       }
+      // The card has the keyboard and the arrows choose: Tab has nowhere to go but the page behind.
+      case 'Tab':
+        event.preventDefault();
+        break;
       case 'ArrowDown': {
         event.preventDefault();
         const newIndex = (selectedIndex + 1) % sortedProcesses.length;
@@ -125,15 +129,19 @@
     onkeydown={handleKeydown}
     tabindex="-1"
     role="dialog"
+    aria-modal="true"
+    aria-label="Switch process"
     bind:this={cardRef}
   >
     <div class="picker-header">
       Processes &mdash; {desktop.name}
     </div>
-    <div class="picker-list">
+    <div class="picker-list" role="listbox" aria-label="Processes">
       {#each sortedProcesses as process, i (process.id)}
         <button
           type="button"
+          role="option"
+          aria-selected={i === selectedIndex}
           class="picker-item"
           class:selected={i === selectedIndex}
           class:exited={process.state === 'exited'}
@@ -145,9 +153,9 @@
             {process.id === desktop.foregroundProcessId ? '>' : ' '}
           </span>
           <span class="picker-state">{stateIcon(process.state)}</span>
-          <span class="picker-name">{processTitle(process)}</span>
+          <span class="picker-name" title={processTitle(process)}>{processTitle(process)}</span>
           {#if getConnectionKind(process.sessionManagerId) !== 'local' && getHostname(process.sessionManagerId)}
-            <span class="picker-source">{getHostname(process.sessionManagerId)}</span>
+            <span class="picker-source" title={getHostname(process.sessionManagerId)}>{getHostname(process.sessionManagerId)}</span>
           {/if}
           <span class="picker-duration">{formatDuration(process.startedAt)}</span>
           {#if confirmKillId === process.id}
@@ -177,8 +185,7 @@
     background-color: var(--bg-primary);
     border: 1px solid var(--border-color);
     border-radius: 8px;
-    min-width: 400px;
-    max-width: 600px;
+    width: min(600px, 92vw);
     max-height: 60vh;
     display: flex;
     flex-direction: column;
@@ -246,10 +253,19 @@
   .picker-name {
     font-weight: 500;
     flex: 1;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
   }
 
   .picker-source {
     color: var(--text-subtle);
+    min-width: 0;
+    max-width: 40%;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
   }
 
   .picker-duration {

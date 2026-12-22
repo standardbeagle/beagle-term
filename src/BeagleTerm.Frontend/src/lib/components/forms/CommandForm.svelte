@@ -321,7 +321,7 @@
 </div>
 
 <style>
-  .command-form { display: flex; flex-direction: column; gap: 8px; min-width: 420px; max-width: 720px; max-height: 80vh; overflow: auto;
+  .command-form { display: flex; flex-direction: column; gap: 8px; min-width: min(420px, 92vw); max-width: min(720px, 92vw); max-height: 80vh; overflow: auto;
     background: var(--surface-overlay, #1e1e1e); color: var(--text-primary, #ddd); border: 1px solid var(--border-color, #444); border-radius: 6px; padding: 12px; font-size: 13px; }
   /* The form scrolls as a whole (max-height + overflow above), so no part of it may shrink to make
      room: a child that is itself a scroll container (.cf-line, overflow-x: auto) has a zero automatic
