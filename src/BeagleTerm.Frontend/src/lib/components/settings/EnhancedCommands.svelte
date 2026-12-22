@@ -164,7 +164,7 @@
             </Field>
             <Field label="What it does">
               {#snippet children({ id })}
-                <select {id} class="sk-input" bind:value={draft.does}>
+                <select {id} class="sk-input" value={draft.does} onchange={(e) => (draft.does = e.currentTarget.value as Draft['does'])}>
                   <option value="view">Open a view</option>
                   <option value="run">Run another command</option>
                   <option value="standard">Keep the standard command</option>
@@ -174,7 +174,7 @@
             {#if draft.does === 'view'}
               <Field label="View">
                 {#snippet children({ id })}
-                  <select {id} class="sk-input" bind:value={draft.view}>
+                  <select {id} class="sk-input" value={draft.view} onchange={(e) => (draft.view = e.currentTarget.value)}>
                     {#each info!.views as view (view.id)}<option value={view.id}>{view.title}</option>{/each}
                   </select>
                 {/snippet}

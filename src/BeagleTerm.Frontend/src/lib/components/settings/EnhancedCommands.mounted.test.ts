@@ -70,18 +70,18 @@ describe('Settings: enhanced commands', () => {
 
   it('adds a rule, and refuses one the server would leave out', async () => {
     const root = await open();
-    button(root, 'Add').click();
+    button(root, '+ Add rule').click();
     await settle();
     const match = root.querySelector<HTMLInputElement>('input[placeholder="git status ..."]')!;
     await type(match, 'rm');
     await type(root.querySelector('select')!, 'run');
     await type(root.querySelector<HTMLInputElement>('input[placeholder="lazygit {args}"]')!, 'trash {args}');
-    button(root, 'Save').click();
+    button(root, 'Add rule').click();
     await settle();
     expect(root.textContent).toContain('Not that one.');
     expect(stored()).toBeNull();
     await type(match, 'del ...');
-    button(root, 'Save').click();
+    button(root, 'Add rule').click();
     await settle();
     expect(stored().rules).toEqual([{ id: 'my-1', match: 'del ...', run: 'trash {args}' }]);
   });
