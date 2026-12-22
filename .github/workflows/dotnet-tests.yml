@@ -51,7 +51,7 @@ jobs:
   # Fails open: any doubt (API error, 3000+ files, a push or dispatch) runs the checks.
   #
   # It also decides whether the slow jobs run at all: on a merge batch, a push to main, a dispatch and a fork's pull request, never
-  # on a pull request of this repository (scripts/ci/windows-checks-needed.sh, read from the BASE commit so a pull request cannot
+  # on a pull request of this repository (scripts/ci/windows-checks-needed.sh, read from the BASE branch so a pull request cannot
   # loosen it for itself). See "CI" in AGENTS.md.
   changes:
     runs-on: ubuntu-latest
@@ -81,16 +81,18 @@ jobs:
           echo "tested=$tested" >> "$GITHUB_OUTPUT"
           echo "tested by the merge batch: $tested"
 
-      - name: Rules (base commit)
+      - name: Rules (base branch)
         if: github.event_name == 'pull_request'
         uses: actions/checkout@v4
         with:
-          ref: ${{ github.event.pull_request.base.sha }}
+          # The base branch as it is now: base.sha is the commit GitHub recorded when the pull request last changed, and a
+          # labelled old one still got the rules from before #722 (2026-12-22).
+          ref: ${{ github.event.pull_request.base.ref }}
           sparse-checkout: scripts/ci
           path: base-rule
           persist-credentials: false
 
-      # scripts/ci/dotnet-checks-needed.sh decides (from the BASE commit); a base without it keeps the old rule.
+      # scripts/ci/dotnet-checks-needed.sh decides (from the BASE branch); a base without it keeps the old rule.
       - id: files
         shell: bash
         env:
@@ -134,7 +136,7 @@ jobs:
           rule=base-rule/scripts/ci/windows-checks-needed.sh
           if [ "$EVENT" != pull_request ]; then out=$'windows=true\nreason=not a pull request'
           elif [ -f "$rule" ]; then out=$(bash "$rule" "$GITHUB_REPOSITORY" "$PR")
-          else out=$'windows=true\nreason=the base commit has no Windows rule'
+          else out=$'windows=true\nreason=the base branch has no Windows rule'
           fi
           windows=$(sed -n 's/^windows=//p' <<< "$out"); reason=$(sed -n 's/^reason=//p' <<< "$out")
           [ "$windows" = false ] || windows=true
