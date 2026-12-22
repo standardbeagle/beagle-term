@@ -607,7 +607,8 @@
   .mark.tile.plain { color: var(--text-muted); }
   .node.line.two .txi { min-height: 0; }
   .p {
-    flex: 0 0 auto;
+    flex: 0 1 auto; /* cut before the state on its right leaves the row (the tooltip has it whole) */
+    min-width: 0;
     max-width: 62%;
     overflow: hidden;
     text-overflow: ellipsis;
