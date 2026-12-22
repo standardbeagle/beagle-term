@@ -4,7 +4,7 @@
  *
  * A fake `claude` in a fresh git checkout draws Claude's trust question and reports it the way a program does
  * (OSC 7501, blocked on a permission). Everything after that is real: the daemon's why-line, the project summary, the
- * dock's project line and the panel. The panel leads with the question, says it once, and its one button puts the
+ * Projects view's line and the panel. The panel leads with the question, says it once, and its one button puts the
  * terminal on the desktop in front, with the question on screen and nothing typed into it.
  */
 import { mkdirSync, mkdtempSync, writeFileSync, chmodSync } from 'node:fs';
@@ -13,7 +13,7 @@ import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import type { Page, TestInfo } from '@playwright/test';
 import { test, expect } from '../fixtures/shared';
-import { resetAppState, closeDockedProcesses, addDesktop, tabs, isWindows, showDock } from '../fixtures/index';
+import { resetAppState, closeDockedProcesses, addDesktop, tabs, isWindows } from '../fixtures/index';
 import { e2eTmpdir } from '../fixtures/temp';
 
 const ACTIVE = '.desktop-content:not(.hidden)';
@@ -105,8 +105,8 @@ test('the project panel leads with the question and opens the terminal that asks
 
   const pid = await spawnUnplaced(page, makeFake(join(e2eTmpdir(), `beagle-asks-${token}`)), repo);
 
-  // ---- the dock's project line says what is asked, not only that something is -------------------------
-  await showDock(page);
+  // ---- the project's line says what is asked, not only that something is -------------------------------
+  await page.getByRole('tab', { name: /^Projects/ }).click();
   const line = page.locator('[data-testid="dock-project-line"]').filter({ hasText: name }).first();
   await expect(line).toBeVisible({ timeout: 60_000 });
   await expect(line).toHaveAttribute('data-state', 'needs-input', { timeout: 60_000 });

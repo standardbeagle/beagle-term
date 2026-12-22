@@ -181,7 +181,7 @@ describe('ProjectPanel', () => {
     await settle();
     expect(all('[data-testid="project-waiting"]')).toHaveLength(0);
     expect(all('section h3')[0].textContent).toBe('Agents');
-    expect(q('[data-testid="project-panel-summary"]').textContent).toContain('Ready');
+    expect(q('[data-testid="project-panel-summary"]').textContent).toContain('Idle');
   });
 
   it('offers the project\'s actions at its root and a linked worktree\'s on its row, as each host says, and runs one there', async () => {
