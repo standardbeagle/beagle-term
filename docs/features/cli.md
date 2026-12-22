@@ -154,10 +154,11 @@ about a moved, waiting or ended command does not. `output-meets-command-bar.spec
   corner with the entry at the bottom, the bottom corner with it at the top — always away from the newest output. It
   is a zero-height sticky anchor in the scroller, always mounted (the scroller's stick-to-bottom reads a child coming
   and going as new output), so it takes no room in the list, and it fades while the output under it scrolls (not
-  while the pointer or the keyboard is on it, nor while something in it needs you). It carries the console's needs-you
-  items (amber; at most three, then `+N need you`), each going to its item wherever it moved, the undo offer for the
-  last move, the commands waiting for a machine, and the full live list. `Ctrl+Alt+L` focuses it (the live list opens when nothing else is showing), `←` / `→` move, `Esc` goes back
-  to the entry.
+  while the pointer or the keyboard is on it, nor while a command in it asks before it runs). It carries the undo offer
+  for the last move, the commands waiting for a machine, and the full live list. What needs you is not there: those
+  buttons stand for as long as the question does, and over a list too short to scroll they covered the first blocks'
+  own buttons. They are in the console's header. `Ctrl+Alt+L` focuses the first of them, or the corner when nothing
+  needs you (the live list opens when nothing else is showing); `←` / `→` move, `Esc` goes back to the entry.
 - An error that needs attention tints the bar itself: a failed command or folder change (its line inside the bar), a
   connect that failed. A host that needs setup shows its setup card at the top of the output area.
 - With the entry at the top, the pane's headers (title, console header, notices) stay above the entry.
@@ -237,7 +238,9 @@ The states are in [console-clear](../states/console-clear.md).
 ## The console header, the full live list, and the running box
 
 - A 28 px header sits above the CLI's list: `›_ Console · buildhost2 · buildhost3 · 4 live · 1 needs you · ⋯`. Up to three
-  machine labels, the target first, then `+N machines`. The count opens the full live list. With `Live` on it says
+  machine labels, the target first, then `+N machines`. The count opens the full live list. After it
+  comes a button for each item that needs you (amber; up to three as the row has room, else the first and `+N`), going to
+  its item wherever it moved. With `Live` on it says
   `Live · 9 finished hidden · Show all`. Its `⋯` holds: the filter, `Undo last move` while it stands, `Stop all…` (asks first), and — against a daemon without console ops — the
   notice `This machine's BeagleTerm is older: commands to other machines open as tabs.`
 - **The full live list** (the header's count, `Ctrl+Alt+L`, or the leader menu's pane group, *Running from console*; it

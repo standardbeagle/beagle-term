@@ -1,0 +1,98 @@
+// @vitest-environment happy-dom
+import { afterEach, describe, expect, it, vi } from 'vitest';
+
+// Mounts the REAL header; force Svelte's client build (see file-editor.test.ts).
+vi.mock('svelte', async () => {
+  const { default: pkg } = await import('svelte/package.json');
+  const { createRequire } = await import('node:module');
+  const { dirname, resolve } = await import('node:path');
+  const packagePath = createRequire(import.meta.url).resolve('svelte/package.json');
+  return vi.importActual<typeof import('svelte')>(resolve(dirname(packagePath), pkg.module));
+});
+
+type Facts = { state: string; agent?: string; name?: string; nameSource?: string; commandLine?: string; project?: string };
+const { activity } = vi.hoisted(() => ({ activity: new Map<string, Facts>() }));
+vi.mock('$lib/stores/process-activity.svelte', () => ({ processActivity: {
+  get: (id?: string) => (id ? activity.get(id) : undefined),
+  nameOf: (id?: string) => { const a = id ? activity.get(id) : undefined; return a?.name ? a : undefined; },
+  placeOf: (id?: string) => { const p = id ? activity.get(id)?.project : undefined; return p ? { project: { name: p } } : undefined; }
+} }));
+vi.mock('$lib/stores/activity-clock.svelte', () => ({ activityClock: { now: 1_000_000, acquire: () => () => {} } }));
+vi.mock('$lib/stores/console-moves.svelte', () => ({ consoleMoves: { undoOffer: null, undoLast: vi.fn() } }));
+
+import { flushSync, mount, unmount } from 'svelte';
+import ConsoleHeader from './ConsoleHeader.svelte';
+import type { Execution } from '$lib/types/terminal';
+
+let mounted: ReturnType<typeof mount> | null = null;
+
+afterEach(() => {
+  if (mounted) void unmount(mounted);
+  mounted = null;
+  activity.clear();
+  document.body.innerHTML = '';
+});
+
+const exec = (id: string, command: string) => ({ id, command, startTime: new Date(0), outputs: [] }) as unknown as Execution;
+const chips = () => [...document.querySelectorAll<HTMLButtonElement>('[data-testid="console-needs-you"]')];
+const key = (el: Element, name: string) => el.dispatchEvent(new KeyboardEvent('keydown', { key: name, bubbles: true, cancelable: true }));
+
+function show(live: Execution[], more: Record<string, unknown> = {}) {
+  const onGoTo = vi.fn();
+  const onOpenLiveList = vi.fn();
+  const onLeave = vi.fn();
+  mounted = mount(ConsoleHeader, { target: document.body, props: {
+    machines: [], target: undefined, liveOnly: false, finishedHidden: 0, olderDaemon: false,
+    onToggleFilter: () => {}, onOpenLiveList, onStopAll: () => {}, onLeave,
+    cli: { live, moved: [], machines: [], liveSessionOf: (id: string) => `s-${id}`, onGoTo, ...more }
+  } });
+  flushSync();
+  return { api: mounted as unknown as { focusNeedsYou(): boolean }, onGoTo, onOpenLiveList, onLeave };
+}
+
+describe('the console header', () => {
+  it('has a button for the item that needs you, not for the working one, and goes to it', () => {
+    activity.set('s-e1', { state: 'needs-input', agent: 'claude', project: 'ledger' });
+    activity.set('s-e2', { state: 'working' });
+    const { onGoTo } = show([exec('e1', 'claude'), exec('e2', 'cargo build')]);
+    expect(document.querySelector('[data-testid="console-header-count"]')!.textContent!.trim()).toBe('2 live · 1 needs you');
+    expect(chips().map((c) => c.textContent!.replace(/\s+/g, ' ').trim())).toEqual(['! Claude Code ledger']);
+    chips()[0].click();
+    expect(onGoTo).toHaveBeenCalledWith({ executionId: 'e1' });
+  });
+
+  it('goes to one that moved to another desktop, and says where it is', () => {
+    activity.set('d2', { state: 'needs-input', agent: 'claude' });
+    const place = { kind: 'desktop', desktopName: 'Desktop 4' };
+    const { onGoTo } = show([], { moved: [{ stub: { daemonProcessId: 'd2', consoleId: 'cli', name: 'claude', place }, place, here: false }] });
+    expect(chips()[0].textContent).toContain('(Desktop 4)');
+    chips()[0].click();
+    expect(onGoTo).toHaveBeenCalledWith({ daemonProcessId: 'd2' });
+  });
+
+  it('with more than fit, shows the first and +N, which opens the list', () => {
+    for (const id of ['s-e1', 's-e2', 's-e3']) activity.set(id, { state: 'needs-input' });
+    const { onOpenLiveList } = show([exec('e1', 'one'), exec('e2', 'two'), exec('e3', 'three')]);
+    expect(chips()).toHaveLength(1);
+    const more = document.querySelector<HTMLButtonElement>('.more-needs')!;
+    expect(more.textContent!.trim()).toBe('+2');
+    more.click();
+    expect(onOpenLiveList).toHaveBeenCalledOnce();
+  });
+
+  it('takes the keyboard on its first button: arrows move, Esc goes back to the entry', () => {
+    for (const id of ['s-e1', 's-e2']) activity.set(id, { state: 'needs-input' });
+    const { api, onLeave } = show([exec('e1', 'one'), exec('e2', 'two')]);
+    expect(api.focusNeedsYou()).toBe(true);
+    expect(document.activeElement).toBe(chips()[0]);
+    key(chips()[0], 'ArrowRight');
+    expect(document.activeElement).toBe(document.querySelector('.more-needs'));
+    key(document.activeElement!, 'Escape');
+    expect(onLeave).toHaveBeenCalledOnce();
+  });
+
+  it('leaves the keyboard alone when nothing needs you', () => {
+    activity.set('s-e1', { state: 'working' });
+    expect(show([exec('e1', 'one')]).api.focusNeedsYou()).toBe(false);
+  });
+});

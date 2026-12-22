@@ -1,38 +1,74 @@
 <script lang="ts">
   /**
    * The console's header (docs/features/cli.md, Decision 5): one 28 px row, `›_ Console · buildhost2 · buildhost3 · 4 live ·
-   * 1 needs you · ⋯`. Up to three machine labels, the target first; then the live count — the same button as the
-   * strip's, which opens the full live list. The list groups what
+   * 1 needs you · ⋯`. Up to three machine labels, the target first; then the live count, a button that opens the full
+   * live list; then a button for each item that needs you, which goes to it wherever it moved. The list groups what
    * runs by where it is (here, docked, moved), so the ⋯ repeats none of it. The ⋯ holds the filter, the last move's undo, Stop all, and (once) the
    * older-daemon notice.
    */
   import ContextMenu, { type ContextMenuItem } from './ContextMenu.svelte';
   import { portal } from '$lib/actions/portal';
   import { consoleMoves } from '$lib/stores/console-moves.svelte';
+  import { activityClock } from '$lib/stores/activity-clock.svelte';
+  import { consoleLiveItems, type ConsoleLive } from '$lib/stores/console-live-items';
+  import { countText, distinctNames, layoutStrip } from '$lib/utils/live-strip';
   import type { ConsoleMachine } from '$lib/utils/console-target';
 
   interface Props {
     machines: ConsoleMachine[];
     target: ConsoleMachine | undefined;
-    live: number;
-    needsYou: number;
+    cli: ConsoleLive;
     liveOnly: boolean;
     finishedHidden: number;
     olderDaemon: boolean;
     onToggleFilter: () => void;
     onOpenLiveList: () => void;
     onStopAll: () => void;
+    /** Where the keyboard goes on Esc. */
+    onLeave?: () => void;
   }
 
   let {
-    machines, target, live, needsYou, liveOnly, finishedHidden, olderDaemon,
-    onToggleFilter, onOpenLiveList, onStopAll
+    machines, target, cli, liveOnly, finishedHidden, olderDaemon,
+    onToggleFilter, onOpenLiveList, onStopAll, onLeave
   }: Props = $props();
 
   const shown = $derived(() => {
     const ordered = target ? [target, ...machines.filter((m) => m.hostKey !== target.hostKey)] : machines;
     return { labels: ordered.slice(0, 3).map((m) => m.label), more: Math.max(0, ordered.length - 3) };
   });
+
+  let width = $state(0);
+  const running = $derived(consoleLiveItems(cli, activityClock.now));
+  const live = $derived(running.items.length);
+  const names = $derived(distinctNames(running.items));
+  // As many buttons as the row has room for; past that, the first and `+N`, which opens the list.
+  const needs = $derived(layoutStrip(running.items, width >= 900 ? 3 : width >= 640 ? 2 : 1));
+  let headerEl = $state<HTMLDivElement | undefined>(undefined);
+
+  /** `Ctrl+Alt+L`: the first item that needs you takes the keyboard. False when nothing does. */
+  export function focusNeedsYou(): boolean {
+    const first = headerEl?.querySelector<HTMLElement>('[data-chip]');
+    first?.focus();
+    return !!first;
+  }
+
+  function onChipKey(e: KeyboardEvent): void {
+    if (e.key === 'Escape') {
+      e.preventDefault();
+      onLeave?.();
+      return;
+    }
+    if (e.key !== 'ArrowRight' && e.key !== 'ArrowLeft') return;
+    const all = [...(headerEl?.querySelectorAll<HTMLElement>('[data-chip]') ?? [])];
+    e.preventDefault();
+    all[(all.indexOf(e.currentTarget as HTMLElement) + (e.key === 'ArrowRight' ? 1 : -1) + all.length) % all.length]?.focus();
+  }
+
+  function goTo(key: string): void {
+    const target = running.targets.get(key);
+    if (target) cli.onGoTo(target);
+  }
 
   let moreBtn = $state<HTMLButtonElement | undefined>(undefined);
   let menu = $state<{ x: number; y: number } | null>(null);
@@ -55,16 +91,29 @@
   }
 </script>
 
-<div class="console-header" data-testid="console-header">
+<div class="console-header" data-testid="console-header" bind:this={headerEl} bind:clientWidth={width}>
   <!-- The shell's own header (its title template, #450) names the console; this row carries its machines, counts and ⋯. -->
   {#each shown().labels as label, i (label)}{#if i > 0}<span class="sep">·</span>{/if}<span class="machine" title={label}>{label}</span>{/each}
   {#if shown().more > 0}<span class="sep">·</span><span class="machine">+{shown().more} machines</span>{/if}
-  {#if live > 0 || needsYou > 0}
+  {#if live > 0}
     <span class="sep">·</span>
     <button type="button" class="count" data-testid="console-header-count" title="Everything this console started that is running: here, docked, moved"
       onclick={onOpenLiveList}>
-      {live} live{needsYou > 0 ? ` · ${needsYou} needs you` : ''}
+      {countText({ live, needsYouCount: needs.needsYouCount })}
     </button>
+    {#each needs.needsYou as item (item.key)}
+      <button type="button" class="chip" data-chip data-testid="console-needs-you" title={`Go to ${item.name}`}
+        onclick={() => goTo(item.key)} onkeydown={onChipKey}>
+        <span class="orb" aria-hidden="true">!</span>
+        <span class="name">{names.get(item.key) ?? item.name}</span>
+        {#if item.project}<span class="place">{item.project}</span>{/if}
+        {#if item.place}<span class="place">({item.place})</span>{/if}
+        {#if needs.multiMachine}<span class="place">{item.machineLabel}</span>{/if}
+      </button>
+    {/each}
+    {#if needs.needsYouMore > 0}
+      <button type="button" class="chip more-needs" data-chip title="Show them all in the list of what runs" onclick={onOpenLiveList} onkeydown={onChipKey}>+{needs.needsYouMore}</button>
+    {/if}
   {/if}
   {#if liveOnly}
     <span class="sep">·</span>
@@ -111,5 +160,54 @@
     cursor: pointer;
     font: inherit;
     padding: 0 2px;
+  }
+  .count,
+  .filtered {
+    white-space: nowrap;
+  }
+  .chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    min-width: 72px;
+    max-width: 260px;
+    height: 24px;
+    padding: 0 8px;
+    border: 1px solid var(--state-needs);
+    border-radius: 12px;
+    color: var(--tx-needs);
+    font-weight: 600;
+    white-space: nowrap;
+  }
+  .chip:hover {
+    background: var(--bg-hover);
+  }
+  .chip:focus-visible {
+    outline: 1px solid var(--border-focus);
+    outline-offset: 1px;
+  }
+  .chip.more-needs {
+    min-width: 0;
+    flex-shrink: 0;
+  }
+  .chip .name,
+  .chip .place {
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .chip .place {
+    flex-shrink: 3;
+    color: var(--fg-muted);
+    font-weight: 400;
+  }
+  .chip .orb {
+    flex-shrink: 0;
+    width: 12px;
+    height: 12px;
+    border: 1px solid currentColor;
+    border-radius: 50%;
+    font-size: 9px;
+    line-height: 10px;
+    text-align: center;
   }
 </style>

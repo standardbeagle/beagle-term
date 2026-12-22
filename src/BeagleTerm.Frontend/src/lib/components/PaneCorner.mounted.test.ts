@@ -68,19 +68,10 @@ describe('the pane corner', () => {
     expect(anchor.style.getPropertyValue('--corner-view-h')).toBe('480px');
   });
 
-  it('shows a needs-you item, not the working ones, and goes to it', () => {
+  it('draws nothing for an item that needs you: its button is in the console header, clear of the blocks', () => {
     activity.set('s1', { state: 'needs-input' });
-    activity.set('s2', { state: 'working' });
-    const onGoTo = vi.fn();
-    show({ cli: {
-      live: [exec('e1', 'claude'), exec('e2', 'cargo build')], moved: [], machines: [],
-      liveSessionOf: (id: string) => (id === 'e1' ? 's1' : 's2'), onGoTo
-    } });
-    const chips = corner()!.querySelectorAll<HTMLButtonElement>('[data-testid="corner-needs-you"]');
-    expect([...chips].map((c) => c.textContent?.trim())).toEqual(['! Claude Code']);
-    expect(corner()!.textContent).not.toContain('cargo build');
-    chips[0].click();
-    expect(onGoTo).toHaveBeenCalledWith({ executionId: 'e1' });
+    show({ cli: { live: [exec('e1', 'claude')], moved: [], machines: [], liveSessionOf: () => 's1', onGoTo: () => {} } });
+    expect(corner()).toBeNull();
   });
 
   it('opens the live list from the header, and Ctrl+Alt+L opens it when nothing else shows', async () => {
@@ -163,9 +154,10 @@ describe('the pane corner', () => {
 
   it('Esc hands the keyboard back to the entry', () => {
     const onLeave = vi.fn();
-    activity.set('s1', { state: 'needs-input' });
-    show({ onLeave, cli: { live: [exec('e1', 'claude')], moved: [], machines: [], liveSessionOf: () => 's1', onGoTo: () => {} } });
-    corner()!.querySelector<HTMLButtonElement>('[data-testid="corner-needs-you"]')!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+    const api = show({ onLeave, cli: { live: [exec('e1', 'cargo build')], moved: [], machines: [], liveSessionOf: () => undefined, onGoTo: () => {} } });
+    api.openLiveList();
+    flushSync();
+    corner()!.querySelector<HTMLButtonElement>('[data-testid="live-go"]')!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
     expect(onLeave).toHaveBeenCalledOnce();
   });
 

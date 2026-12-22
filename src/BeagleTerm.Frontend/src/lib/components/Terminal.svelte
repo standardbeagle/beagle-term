@@ -104,7 +104,8 @@ import type { Execution } from '$lib/types';
   import { reportDialog } from '$lib/stores/report-dialog.svelte';
   import { feedbackDialog } from '$lib/stores/feedback-dialog.svelte';
   import LiveShelf from './LiveShelf.svelte';
-  import PaneCorner, { type MovedItem } from './PaneCorner.svelte';
+  import PaneCorner from './PaneCorner.svelte';
+  import type { ConsoleLive, MovedItem } from '$lib/stores/console-live-items';
   import HostSetupCard from './HostSetupCard.svelte';
   import ConsoleHeader from './ConsoleHeader.svelte';
   import { cleanLine } from '$lib/utils/live-shelf';
@@ -1090,6 +1091,7 @@ import type { Execution } from '$lib/types';
     return out;
   });
   const cliLive = $derived(cliInFront ? renderedExecutions.filter((r) => !r.parked && !r.execution.endTime).map((r) => r.execution) : []);
+  let consoleHeader = $state<{ focusNeedsYou: () => boolean } | undefined>(undefined);
   let paneCorner = $state<{ focusCorner: () => boolean; openLiveList: () => void; focusLiveList: () => boolean } | undefined>(undefined);
   const cliPlan = $derived(cliInFront
     ? planList(renderedExecutions.filter((r) => !r.parked && (!liveOnly || !r.execution.endTime)), {
@@ -2355,6 +2357,12 @@ import type { Execution } from '$lib/types';
   let mainShelf: { jumpFirst: () => boolean } | undefined = $state();
   const paneShelves: Record<string, { jumpFirst: () => boolean }> = $state({});
   const liveSessionOf = (executionId: string) => desktopStore.getLiveInlinePtySession(executionId) ?? undefined;
+  /** What the console in front runs: its header's needs-you buttons and its live list read it. */
+  const consoleLive = $derived<ConsoleLive | null>(cliInFront && !splitActive ? {
+    live: cliLive, moved: cliMoved, waiting: waitingRows, machines: cliMachinesShown, liveSessionOf, onGoTo: showMoved,
+    onBringBack: bringBack,
+    onStop: (executionId) => desktopStore.stopExecution(executionId)
+  } : null);
 
   // --- The agent detail view ---------------------------------------------------------------------
   // A pane whose newest live terminal is an agent (the daemon's `agent` on its activity: claude, agy,
@@ -2438,7 +2446,7 @@ import type { Execution } from '$lib/types';
   export function jumpToLive(): boolean {
     // With the CLI in front, Ctrl+Alt+L focuses the pane's corner (it carries what the live strip did that has no
     // other home: needs-you items, the undo offer, the live list).
-    if (cliInFront && !splitActive) return paneCorner?.focusCorner() ?? false;
+    if (cliInFront && !splitActive) return consoleHeader?.focusNeedsYou() || (paneCorner?.focusCorner() ?? false);
     if (!shelfActive) return false;
     const shelf = splitActive && foregroundId ? paneShelves[foregroundId] : mainShelf;
     return shelf?.jumpFirst() ?? false;
@@ -2717,10 +2725,8 @@ import type { Execution } from '$lib/types';
       active={shelfActive} onHeightChange={(h) => shelfChanged(MAIN, h)} focusFallback={focusInput} />
     {/if}
   {/if}
-  {#if cliInFront && !splitActive && cliRow}
-    <ConsoleHeader machines={cliMachinesShown} target={consoleStore.targetOf(cliRow)} live={cliLive.length + cliMoved.length}
-      needsYou={[...cliLive.map((e) => liveSessionOf(e.id)), ...cliMoved.map((m) => m.stub.daemonProcessId)]
-        .filter((id) => processActivity.get(id)?.state === 'needs-input').length}
+  {#if consoleLive && cliRow}
+    <ConsoleHeader bind:this={consoleHeader} machines={cliMachinesShown} target={consoleStore.targetOf(cliRow)} cli={consoleLive} onLeave={focusInput}
       {liveOnly} finishedHidden={renderedExecutions.filter((r) => !r.parked && r.execution.endTime).length}
       olderDaemon={consoleStore.isUnsupported(cliRow.id)}
       onToggleFilter={() => (liveOnly = !liveOnly)} onOpenLiveList={() => paneCorner?.openLiveList()}
@@ -2763,11 +2769,7 @@ import type { Execution } from '$lib/types';
     <!-- Floating, never a row: the output's last line sits directly on the command bar (PaneCorner). -->
     <PaneCorner bind:this={paneCorner} entryAtTop={settingsStore.inputPosition === 'top'} viewHeight={listViewHeight}
       scroller={() => outputContainer} onLeave={focusInput}
-      cli={cliInFront && !splitActive ? {
-        live: cliLive, moved: cliMoved, waiting: waitingRows, machines: cliMachinesShown, liveSessionOf, onGoTo: showMoved,
-        onBringBack: bringBack,
-        onStop: (executionId) => desktopStore.stopExecution(executionId)
-      } : null} />
+      cli={consoleLive} />
     <!-- What stands in for the pane's content, at the list's far end from the entry: never between the output and the bar. -->
     {#snippet paneNotices()}
       {#if setupFailure?.setup}
