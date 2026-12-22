@@ -92,8 +92,11 @@ test('a repository folder\'s "New agent here" asks in one form, makes the worktr
     const form = await expectForm(page);
     const branch = await form.getByRole('textbox', { name: 'Branch' }).inputValue();
     expect(branch).toMatch(/^agent\//);
-    await form.getByRole('combobox', { name: 'Agent' }).selectOption('shell');
-    await expect(form.locator('code').first()).toBeVisible({ timeout: 10_000 }); // its markdown has rendered
+    // Choose only once the card has settled (its markdown rendered): an earlier choice can be reset by its first render.
+    await expect(form.locator('code').first()).toBeVisible({ timeout: 10_000 });
+    const agent = form.getByRole('combobox', { name: 'Agent' });
+    await agent.selectOption('shell');
+    await expect(agent).toHaveValue('shell');
     await shot(page, '2-form');
     await queue(page).getByRole('button', { name: /^Start$/ }).click();
 
