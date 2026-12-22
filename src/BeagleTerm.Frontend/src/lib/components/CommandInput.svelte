@@ -1185,6 +1185,26 @@
     return trackPlacement(updateDropdownPlacement);
   });
 
+  /**
+   * How many characters fit in the bar. Which parts get a line of their own is decided by this alone, never by what they
+   * hold: a line typed as `@machine …` changes the button's and the folder's text, and the bar may not change its height
+   * under the typing. 0 until measured, and in a hidden desktop.
+   */
+  let barChars = $state(0);
+  $effect(() => {
+    const bar = rootElement;
+    if (!bar) return;
+    const observer = new ResizeObserver(() => {
+      if (bar.clientWidth > 0) barChars = Math.floor(bar.clientWidth / (parseFloat(getComputedStyle(bar).fontSize) * 0.6));
+    });
+    observer.observe(bar);
+    return () => observer.disconnect();
+  });
+  /** The machine and the folder on a line above the entry. */
+  const stacked = $derived(barChars > 0 && barChars < 72);
+  /** The machine and the folder each on a line of their own. */
+  const stackedTwice = $derived(barChars > 0 && barChars < 40);
+
   function scrollSelectedIntoView() {
     tick().then(() => {
       const dropdown = document.querySelector('.completion-dropdown');
@@ -1365,7 +1385,7 @@
 </script>
 
 <!-- A host that needs setup shows its card in the output area (Terminal.svelte); the bar is tinted meanwhile. -->
-<div class="command-input" class:at-top={settingsStore.inputPosition === 'top'} class:command-failed={!!lastFailure} class:connect-failed={!!connectFailure} class:busy={!!busy} class:launch-asking={!!launchConfirm} bind:this={rootElement} data-ready={desktopStore.activeSessionId ? '' : undefined} data-command-failed={lastFailure ? lastFailure.kind : undefined}>
+<div class="command-input" class:at-top={settingsStore.inputPosition === 'top'} class:command-failed={!!lastFailure} class:connect-failed={!!connectFailure} class:busy={!!busy} class:launch-asking={!!launchConfirm} class:stacked class:stacked-twice={stackedTwice} bind:this={rootElement} data-ready={desktopStore.activeSessionId ? '' : undefined} data-command-failed={lastFailure ? lastFailure.kind : undefined}>
   {#if lastFailure}
     <!-- Not colour alone: an icon with a spoken label, and words saying what failed (and for a cd, where the shell is). -->
     <button type="button" class="failed-line" data-testid="command-failed" data-failure-kind={lastFailure.kind}
@@ -1391,6 +1411,7 @@
         onkeydown={(e) => { if (e.key === 'Escape') { e.preventDefault(); cancelLaunch(); } }}>Cancel</button>
     </div>
   {/if}
+  <div class="bar-context">
   {#if isCli && !consoleStore.isUnsupported(cli?.id)}
     <ConsoleTarget
       bind:this={targetRef}
@@ -1417,23 +1438,10 @@
     {bashMode ? 'bash' : 'PS'}
   </button>
   {/if}
-  <span class="sr-only" aria-live="polite" data-testid="console-announce">{announcement}</span>
-  {#if entryQuestion}
-    <div class="entry-question" role="alert" data-testid="console-entry-question">
-      <span>{entryQuestion.text}</span>
-      {#each entryQuestion.actions as a (a.label)}
-        <button type="button" onclick={a.run}>{a.label}</button>
-      {/each}
-    </div>
-  {/if}
+  <div class="place">
   {#if targetConnecting}
     <span class="prompt-cwd" data-testid="prompt-cwd">connecting… · will start in ~</span>
-    <span class="prompt" aria-hidden="true">❯</span>
-  {:else if !desktopStore.isSessionReady && desktopStore.connectionStatus}
-    <span class="prompt connecting-prompt" title={desktopStore.connectionStatus}>
-      <span class="connecting-spinner" aria-hidden="true"></span>
-    </span>
-  {:else}
+  {:else if desktopStore.isSessionReady || !desktopStore.connectionStatus}
     {#if shellDiffers}
       <span class="prompt-shell-wrap">
         <button type="button" class="prompt-shell" data-testid="prompt-shell" bind:this={shellLabelEl}
@@ -1455,6 +1463,24 @@
     {#if promptGitBranch}
       <span class="prompt-git" title={`git branch ${promptGitBranch}`}>&#x2387; {promptGitBranch}</span>
     {/if}
+  {/if}
+  </div>
+  </div>
+  <span class="sr-only" aria-live="polite" data-testid="console-announce">{announcement}</span>
+  {#if entryQuestion}
+    <div class="entry-question" role="alert" data-testid="console-entry-question">
+      <span>{entryQuestion.text}</span>
+      {#each entryQuestion.actions as a (a.label)}
+        <button type="button" onclick={a.run}>{a.label}</button>
+      {/each}
+    </div>
+  {/if}
+  <div class="bar-entry">
+  {#if !targetConnecting && !desktopStore.isSessionReady && desktopStore.connectionStatus}
+    <span class="prompt connecting-prompt" title={desktopStore.connectionStatus}>
+      <span class="connecting-spinner" aria-hidden="true"></span>
+    </span>
+  {:else}
     <span class="prompt" aria-hidden="true">❯</span>
   {/if}
   {#if searchView}
@@ -1500,6 +1526,7 @@
       autocapitalize="off"
       class:connecting
     ></textarea>
+  </div>
   </div>
 
   <!--
@@ -1714,7 +1741,11 @@
   }
 
   .reverse-search {
-    flex: none;
+    flex: 0 1 auto;
+    min-width: 0;
+    max-width: 70%;
+    overflow: hidden;
+    text-overflow: ellipsis;
     align-self: center;
     margin-right: 6px;
     font-family: var(--font-mono, monospace);
@@ -1752,8 +1783,6 @@
      — so it reads as part of the shell container, never as a full-bleed strip of the window or of a terminal above. */
   .command-input {
     display: flex;
-    /* In a narrow pane what does not fit goes to a line of its own, so the entry always has room to type in and nothing
-       runs past the bar's edge. */
     flex-wrap: wrap;
     align-items: flex-start;
     gap: var(--spacing-sm);
@@ -1765,6 +1794,34 @@
     position: relative;
   }
   .command-input:focus-within { border-color: var(--border-focus); }
+  /* Where the next command runs (machine, folder, branch) and the entry share a line. The entry keeps its room: long
+     names are cut (the tooltips have them whole). Narrower, the context gets a line of its own, then two (barChars). */
+  .bar-context {
+    display: flex;
+    align-items: flex-start;
+    gap: var(--spacing-sm);
+    min-width: 0;
+    max-width: calc(100% - 20ch);
+  }
+  .command-input.busy .bar-context, .command-input.connect-failed .bar-context { max-width: calc(100% - 44ch); }
+  .command-input.stacked .bar-context { flex: 1 0 100%; max-width: 100%; }
+  .command-input.stacked-twice .bar-context { flex-direction: column; gap: 0; }
+  .place {
+    display: flex;
+    align-items: flex-start;
+    gap: var(--spacing-sm);
+    min-width: 0;
+    max-width: 100%;
+  }
+  /* Its line stays while the folder of a machine named in the line is not known yet. */
+  .command-input.stacked-twice .place { min-height: calc(1.4 * 0.9em + var(--spacing-xs)); }
+  .bar-entry {
+    display: flex;
+    align-items: flex-start;
+    gap: var(--spacing-sm);
+    flex: 1 1 14ch;
+    min-width: min(14ch, 100%);
+  }
   /* The last command failed (the daemon's verdict): the bar is tinted with the theme's warning pair and carries a line
      of its own above the prompt, so the next command is not typed believing the last one worked (or that a cd moved
      the shell). The text stays in --text-primary on --intent-warning-bg, which every theme pairs for contrast; the icon
@@ -1779,7 +1836,8 @@
   .bar-busy {
     margin-left: auto;
     display: inline-flex;
-    flex-shrink: 0;
+    flex-wrap: wrap;
+    justify-content: flex-end;
     align-items: center;
     gap: 6px;
     align-self: center;
@@ -1926,11 +1984,11 @@
     white-space: nowrap;
     overflow: hidden;
     text-overflow: ellipsis;
-    max-width: min(32ch, 100%);
+    min-width: 0;
+    max-width: 32ch;
     font-size: 0.9em;
     padding-top: var(--spacing-xs);
     line-height: 1.4;
-    flex-shrink: 0;
   }
 
   .prompt-git {
@@ -1938,11 +1996,10 @@
     white-space: nowrap;
     overflow: hidden;
     text-overflow: ellipsis;
-    max-width: 100%;
+    min-width: 0;
     font-size: 0.9em;
     padding-top: var(--spacing-xs);
     line-height: 1.4;
-    flex-shrink: 0;
   }
 
   /* Hint shown when the command input is not focused: the key combo to focus it. */
@@ -2022,7 +2079,7 @@
 
   .input-wrapper {
     flex: 1;
-    min-width: 12ch;
+    min-width: 0;
     position: relative;
     display: flex;
     align-items: flex-start;
@@ -2069,6 +2126,7 @@
 
   .input {
     flex: 1;
+    min-width: 0;
     background: transparent;
     border: none;
     color: var(--fg-primary);
@@ -2090,6 +2148,12 @@
 
   .input::placeholder {
     color: var(--fg-muted);
+  }
+  /* The entry is as high as its text, the placeholder's too: one that wrapped made the bar drop a line at the first key. */
+  .input:enabled::placeholder {
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
   }
 
   /* Connecting is the terminal's own business: muted, still text with the elapsed time (withConnectElapsed), never the

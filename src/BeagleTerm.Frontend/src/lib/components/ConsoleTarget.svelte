@@ -410,7 +410,8 @@
     cursor: pointer;
     /* In a pane narrower than the button the machine's name is cut (the tooltip has it whole): the shell and the arrow
        stay inside the bar. */
-    min-width: 0;
+    flex-shrink: 0;
+    max-width: 100%;
   }
   .target-button .machine {
     min-width: 0;
