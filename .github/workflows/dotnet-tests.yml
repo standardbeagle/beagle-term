@@ -366,13 +366,6 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
-      - name: Every shard passed
-        env:
-          BUILD: ${{ needs.test-build.result }}
-          SHARDS: ${{ needs.test-shard.result }}
-        run: |
-          echo "build=$BUILD shards=$SHARDS"
-          [ "$BUILD" = success ] && [ "$SHARDS" = success ]
       - uses: actions/checkout@v4
         with:
           sparse-checkout: scripts/ci
@@ -384,9 +377,18 @@ jobs:
         with:
           pattern: dotnet-test-results-*
           path: results
+      # Also when a shard failed: a failure that is already known must not hide a test that no shard ran.
       - name: Every test ran once
         shell: pwsh -NoProfile -NonInteractive -Command ". '{0}'"
-        run: ./scripts/ci/test-shards.ps1 -Verify -List build/test-list.txt -Results results -Shards 4
+        run: ./scripts/ci/test-shards.ps1 -Verify -List build/test-list.txt -Results results -Shards 4 -Ended '${{ needs.test-shard.result }}'
+      - name: Every shard passed
+        if: ${{ always() }}
+        env:
+          BUILD: ${{ needs.test-build.result }}
+          SHARDS: ${{ needs.test-shard.result }}
+        run: |
+          echo "build=$BUILD shards=$SHARDS"
+          [ "$BUILD" = success ] && [ "$SHARDS" = success ]
 
   # The tests outside the gate, on Linux. Live upgrade, crash recovery, job control and the PTY host have
   # tests that only a Linux host can run; on the Windows job above they skip, so two of them failed on main

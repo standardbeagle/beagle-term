@@ -17,6 +17,7 @@ param(
     [switch]$Verify,
     [string]$List,
     [string]$Results,
+    [string]$Ended = 'success',     # what the shards ended as
     [string[]]$Plan,
     [int]$Shards = 4,
     [string]$Map = (Join-Path $PSScriptRoot 'test-shards.txt')
@@ -107,6 +108,10 @@ if ($Verify) {
     foreach ($l in Get-Content $List) { if ($l -match '^\s+(BeagleTerm\.Tests\.\S.*)$') { $m = & $method $Matches[1]; [void]$want.Add($m); $rowsListed[$m]++ } }
     if ($want.Count -lt 1000) { throw "$List names $($want.Count) tests: not the suite's list" }
     $files = @(Get-ChildItem $Results -Recurse -Filter 'shard-*.trx')
+    if ($files.Count -lt $Shards -and $Ended -ne 'success') {
+        "::warning::$($files.Count) result files for $Shards shards: one ended without results, so what ran cannot be checked (that shard is red)"
+        return
+    }
     if ($files.Count -ne $Shards) { throw "$($files.Count) result files for $Shards shards: $($files.Name -join ', ')" }
     $where = @{}; $ran = [System.Collections.Generic.HashSet[string]]::new(); $twice = @(); $total = 0; $outcomes = @{}
     foreach ($f in $files) {
