@@ -128,6 +128,7 @@ describe('FleetPanel', () => {
     render(FleetPanel, { onClose: vi.fn() });
     await settle();
     const bar = q('[data-host="basebox"] [data-testid="fleet-bar"][data-resource="cores"]');
+    expect(bar.querySelector('.bar-head')!.textContent!.replace(/\s+/g, ' ').trim()).toBe('Cores booked 7 / 16');   // not the load beside them too
     const kinds = [...bar.querySelectorAll<HTMLElement>('.track .seg')].map((s) => s.dataset.kind);
     expect(kinds).toEqual(['surface', 'surface', 'reserve-used', 'unattributed', 'free']);
     const img = bar.querySelector('[role="img"]')!;
@@ -511,7 +512,9 @@ describe('FleetStats (the efficiency view)', () => {
       hosts: [{ host: 'buildhost3', machines: ['buildhost3'], capacityCores: 32, days: [day('2026-12-03', 10, 60), day('2026-12-04', 20, 600)], total }],
       fleet: { host: 'fleet', machines: ['buildhost3'], capacityCores: 32, days: [day('2026-12-03', 10, 60), day('2026-12-04', 20, 600)], total },
       trend: { verdict: 'not-enough-data', windowDays: 0 },
-      collection: [{ machine: 'buildhost3', attemptedAt: NOW, error: 'tman: unknown flag --all', counted: 0 }],
+      collection: [{ machine: 'buildhost3', attemptedAt: NOW, error: 'tman: unknown flag --all', counted: 0, behind: true },
+        { machine: 'mac', collectedAt: NOW - 3 * 3_600_000, attemptedAt: NOW - 3 * 3_600_000, counted: 9, behind: true },
+        { machine: 'fine', collectedAt: NOW, attemptedAt: NOW, counted: 9 }],
       storedHours: 12, retentionDays: 400
     } });
     render(FleetStats, { days: 2 });
@@ -527,7 +530,11 @@ describe('FleetStats (the efficiency view)', () => {
     const faults = q('[data-testid="fleet-stats-faults"]');
     expect(faults.title).toBe('queue-timeout 1');
     expect(faults.classList.contains('has-faults')).toBe(true);
-    expect(host!.textContent).toContain('Not read: buildhost3: tman: unknown flag --all');
+    // Before the figures, not after them: a total that leaves machines out is read as the fleet's.
+    const missing = q('[data-testid="fleet-stats-missing"]');
+    expect(missing.textContent!.replace(/\s+/g, ' ').trim())
+      .toBe('Missing recent work: buildhost3 (tman: unknown flag --all; never read); mac (last read 3h 0m ago)');
+    expect(missing.compareDocumentPosition(q('[data-testid="fleet-stats-hosts"]')) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   });
 
   it('says so when the answer carries no history (an older daemon)', async () => {
