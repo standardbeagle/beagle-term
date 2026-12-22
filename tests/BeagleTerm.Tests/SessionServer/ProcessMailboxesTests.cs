@@ -174,7 +174,9 @@ public class ProcessMailboxesTests
         mail.Prune(_ => false); // all of them end
         Assert.Equal(ProcessMailboxes.MaxHeldMessages, mail.HeldCount);
         Assert.Equal(ProcessMailboxes.EnqueueResult.StoreFull, mail.Enqueue(From("p-lead", "c1", 9002, "p-other")));
-        Assert.Equal(ProcessMailboxes.EnqueueResult.Ok, mail.Enqueue(From(null, MessageRpcHandler.DaemonClientId, 9003, "p-lead")));
+        // Not everything BeagleTerm says: the note that tells a sender, here or from a host that is full as well.
+        Assert.Equal(ProcessMailboxes.EnqueueResult.StoreFull, mail.Enqueue(From(null, MessageRpcHandler.DaemonClientId, 9003, "p-lead")));
+        Assert.Equal(ProcessMailboxes.EnqueueResult.Ok, mail.Enqueue(From(null, "a-courier", 9005, "p-lead") with { MakesRoom = true }));
 
         mail.DropHeld("p0", mail.HeldFor("p0")); // told
         Assert.Equal(ProcessMailboxes.EnqueueResult.Ok, mail.Enqueue(From("p-lead", "c1", 9004, "p-other")));

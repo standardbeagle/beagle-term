@@ -499,7 +499,7 @@ Limits:
 | `whenReady` messages held | 16 per target, 256 per daemon (`queue-full`); each at most 24 h |
 | messages per mailbox | 256 (`mailbox-full`) |
 | mailboxes | 1 024 |
-| unread on a host in all: in mailboxes, held for ended processes, and held until a sender is told | 5 000 messages, 4 Mi chars (`store-full`, said to the sender at once); BeagleTerm's own notes always fit |
+| unread on a host in all: in mailboxes, held for ended processes, and held until a sender is told | 5 000 messages, 4 Mi chars (`store-full`, said to the sender at once); a note that says what was not read always fits, as that makes room |
 | mail held for processes this daemon has not got, or whose sender is still to be told | 90 days; then it is dropped, logged. A file with more than twice the limit above loses the oldest, mail an agent will resume last |
 | recipients named in one array | 64 |
 | `recv` max | 100 per call |

@@ -79,7 +79,12 @@ internal sealed class ProcessMailboxes
     /// </param>
     internal sealed record Message(
         string Id, string Thread, string? ReplyTo, Sender From, string To, string? ToProcessId,
-        string Text, string Mode, DateTime SentAt, bool Ping = true, AnswerRef? Answer = null);
+        string Text, string Mode, DateTime SentAt, bool Ping = true, AnswerRef? Answer = null)
+    {
+        /// <summary>It tells a sender what was not read, after which that goes: it fits whatever the limit, here and on the sender's host, or two
+        /// full hosts would wait for each other. Only a daemon says so, of its own note; nothing a sender says can.</summary>
+        [System.Text.Json.Serialization.JsonIgnore] public bool MakesRoom { get; init; }
+    }
 
     /// <summary>
     /// The message is the user's own act on something the recipient asked (<see cref="Posts.AnswerMail"/>): the act's id and
@@ -247,7 +252,7 @@ internal sealed class ProcessMailboxes
         {
             if (StateLocked(message) is Queued or Read) return EnqueueResult.Duplicate;
             if (_frozen) return EnqueueResult.Upgrading;
-            if (_totalChars + message.Text.Length > MaxTotalChars || !HasRoomLocked(message)) return EnqueueResult.StoreFull;
+            if (!HasRoomLocked(message)) return EnqueueResult.StoreFull;
             _boxes.TryGetValue(message.To, out var box);
             if (box is null && _boxes.Count >= MaxMailboxes) return EnqueueResult.StoreFull;
             if (box?.Items.Count >= MaxMessagesPerMailbox) return EnqueueResult.MailboxFull;
@@ -272,12 +277,12 @@ internal sealed class ProcessMailboxes
     /// <summary>
     /// Whether what is unread here, in mailboxes and held, still fits <see cref="MaxHeldMessages"/> and <see cref="MaxHeldChars"/> with
     /// this one. Every process may end with its mail unread, and then all of it is held: so what is accepted never has to go for want of
-    /// room, and the sender hears of the limit as it sends. BeagleTerm's own notes always fit: telling a sender is what makes room.
+    /// room, and the sender hears of the limit as it sends.
     /// </summary>
     private bool HasRoomLocked(Message message)
     {
-        if (message.From is { ProcessId: null, ClientId: MessageRpcHandler.DaemonClientId }) return true;
-        return _boxes.Values.Sum(b => b.Items.Count) + _held.Values.Sum(h => h.Count) < MaxHeldMessages
+        if (message.MakesRoom) return true;
+        return _totalChars + message.Text.Length <= MaxTotalChars && _boxes.Values.Sum(b => b.Items.Count) + _held.Values.Sum(h => h.Count) < MaxHeldMessages
             && _totalChars + _held.Values.Sum(h => h.Sum(i => (long)i.Message.Text.Length)) + message.Text.Length <= MaxHeldChars;
     }
 
