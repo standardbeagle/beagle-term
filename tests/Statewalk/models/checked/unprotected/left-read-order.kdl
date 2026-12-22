@@ -35,7 +35,7 @@ machine "Terminal" {
 }
 
 machine "Request" {
-    state "Asked" initial=#true observe="process.attach or sm.reconcile was received"
+    state "Asked" initial=#true observe="process.attach, sm.reconcile or sm.listProcesses was received, or a message for the terminal (msg.relay, msg.send)"
     state "MissedOnce" observe="the first list read does not have the terminal; the second is not read yet"
     state "Found" terminal=#true observe="answered as held, or as still running"
     state "Gone" terminal=#true observe="answered not found"
