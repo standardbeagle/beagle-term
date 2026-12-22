@@ -225,8 +225,12 @@ function createHostDesktopsStore() {
     flushSync();
   }
 
-  // One listing per host at a time: a slow host must not collect a queue of identical questions.
+  // One listing per host at a time: a slow host must not collect a queue of identical questions. A question the window
+  // asked of a connection that has ended since is no longer in here (`refreshConnected`): its answer is not used, and the
+  // host is asked again when it is back (model `host-back-is-listed`).
   const inFlight = new Map<string, Promise<void>>();
+  /** The ones the user asked (Connect): they bring the host up, so its being down does not end them. */
+  const askedByUser = new Set<Promise<void>>();
 
   /**
    * Lists one host. `host` names it when it has no listing yet; else the listing's own URI is used. `byUser`: the rail's
@@ -235,12 +239,16 @@ function createHostDesktopsStore() {
   function refresh(key: string, host?: ConnectedHost | { uri: string; label?: string | null }, byUser = false): Promise<void> {
     const running = inFlight.get(key);
     if (running && !byUser) return running;
-    const p: Promise<void> = doRefresh(key, host, byUser).finally(() => { if (inFlight.get(key) === p) inFlight.delete(key); });
+    const p: Promise<void> = doRefresh(key, host, byUser, () => inFlight.get(key) === p).finally(() => {
+      askedByUser.delete(p);
+      if (inFlight.get(key) === p) inFlight.delete(key);
+    });
     inFlight.set(key, p);
+    if (byUser) askedByUser.add(p);
     return p;
   }
 
-  async function doRefresh(key: string, host: { uri: string; label?: string | null } | undefined, byUser: boolean): Promise<void> {
+  async function doRefresh(key: string, host: { uri: string; label?: string | null } | undefined, byUser: boolean, wanted: () => boolean): Promise<void> {
     const known = listings[key];
     const uri = host?.uri ?? known?.uri;
     if (!uri) return;
@@ -250,17 +258,18 @@ function createHostDesktopsStore() {
       resultTypes: ['desktop:listed'],
       errorTypes: ['desktop:list:error']
     });
-    if (!outcome.ok) {
-      // The backend could not even answer: same as an unreachable host. Keep what was listed.
-      patch(key, { status: 'unreachable' });
+    if (!wanted()) return;
+    // The backend could not even answer: same as an unreachable host. Keep what was listed.
+    const status = outcome.ok ? outcome.value.status : 'unreachable';
+    if (!outcome.ok || status !== 'ok') {
+      // A host dropped from the rail meanwhile is not put back by a refusal.
+      if (listings[key]) patch(key, { status });
       return;
     }
-    const { status, desktops } = outcome.value;
-    if (status !== 'ok') {
-      patch(key, { status });
-      return;
-    }
-    patch(key, { status: 'ok', desktops: (desktops ?? []).map(toHostDesktop).filter((d) => !isGone(d.id)), asOf: now() });
+    patch(key, {
+      uri, label, stale: false, status, asOf: now(),
+      desktops: (outcome.value.desktops ?? []).map(toHostDesktop).filter((d) => !isGone(d.id))
+    });
   }
 
   let now = () => Date.now();
@@ -338,8 +347,13 @@ function createHostDesktopsStore() {
     const connected = new Set(hosts.map((h) => h.key));
     const next: Record<string, HostListing> = {};
     for (const [key, l] of Object.entries(listings)) {
-      if (connected.has(key)) next[key] = l;
-      else if (l.asOf !== null) next[key] = l.stale ? l : { ...l, stale: true, attaching: null };
+      if (connected.has(key)) {
+        next[key] = l;
+        continue;
+      }
+      const asked = inFlight.get(key);
+      if (asked && !askedByUser.has(asked)) inFlight.delete(key);
+      if (l.asOf !== null) next[key] = l.stale ? l : { ...l, stale: true, attaching: null };
     }
     listings = next;
     flushSync();
@@ -413,6 +427,7 @@ function createHostDesktopsStore() {
     reset() {
       listings = {};
       inFlight.clear();
+      askedByUser.clear();
       for (const t of relists.values()) clearTimeout(t);
       relists.clear();
     },
