@@ -1421,8 +1421,8 @@ describe('a browser, viewer or agent folded into a pane as a tab', () => {
     desktopStore.createDesktop();
     const other = desktopStore.activeDesktopId!;
     desktopStore.setActiveDesktop(desktopId);
-    expect(peel.panelMoveTargets(panel).map((t) => t.id)).toEqual(['dock', `desktop:${other}`, 'new-desktop']);
-    peel.movePanel(panel, `desktop:${other}`);
+    expect(peel.moveTargets(panel).map((t) => t.id)).toEqual(['dock', `desktop:${other}`, 'new-desktop']);
+    peel.moveTo(panel, `desktop:${other}`);
     expect(desktopStore.desktops.find((d) => d.id === other)!.processes.map((p) => p.id)).toContain(panel);
   });
 

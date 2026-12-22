@@ -141,6 +141,9 @@ test.describe('a command\'s panel takes its pane; its CLI is a tab', () => {
         expect(await tabOf(page, kind).locator('[data-testid="pane-tab-peel"], [data-testid="pane-tab-close"]')
           .evaluateAll((els) => els.map((e) => e.getAttribute('data-testid')))).toEqual(['pane-tab-peel', 'pane-tab-close']);
       }
+      // The terminal has the pane, not a two-line card at the top of it.
+      await expect.poll(async () => (await page.locator(`${active} [data-testid="pane-cli-view"] .execution-block`).boundingBox())?.height ?? 0,
+        { message: 'the CLI tab does not fill its pane' }).toBeGreaterThan(rootBox!.height * 0.85);
       await shoot('1-cli-tab');
       await page.keyboard.press('Control+Alt+O');
       await expect(tabOf(page, 'surface')).toHaveAttribute('aria-selected', 'true');
@@ -181,6 +184,8 @@ test.describe('a command\'s panel takes its pane; its CLI is a tab', () => {
       await expect(page.locator(`${active} [data-testid="layout-pane"][data-pane-mode="live"]:has-text("usage-cli-${token}")`),
         'the command\'s pane does not show its earlier output').toBeVisible({ timeout: 10_000 });
       await expect(panelHost(page).getByTestId('panel-move')).toBeVisible();
+      await expect(page.locator(`${active} [data-testid="layout-pane"]:has-text("usage-cli-${token}") [data-testid="panel-move"]`),
+        'the command\'s pane has no Move').toBeVisible();
       // Both panes call the command one thing.
       await expect(page.locator(`${active} [data-testid="layout-pane"]:has-text("usage-cli-${token}") [data-block-header]`))
         .toContainText('usage-fake');
@@ -239,7 +244,7 @@ test.describe('a command\'s panel takes its pane; its CLI is a tab', () => {
         'the program was not left running on the dock').toHaveCount(1, { timeout: 10_000 });
       await expect(panelHost(page).getByTestId('panel-host-from'), 'the panel does not say where its command went')
         .toContainText('on the dock');
-      await expect(panelHost(page).getByTestId('panel-put-back')).toContainText('Rejoin usage-fake from the dock');
+      await expect(panelHost(page).getByTestId('panel-put-back')).toContainText('Bring back usage-fake');
       await expect(page.locator('[data-testid="dock-card"] [data-testid="dock-lead"]').filter({ hasText: 'usage-fake' }),
         'the dock card is not titled by the program').toHaveCount(1);
       await shoot('5-cli-detached');
