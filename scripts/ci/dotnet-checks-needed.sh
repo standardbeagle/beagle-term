@@ -3,7 +3,7 @@
 #   relevant=true|false  the Windows .NET job (dotnet-tests.yml `test`) has something to check
 #   scan=true|false      only the tree-scanning tests have (Linux `test-scanners`; meaningful when relevant=false)
 #   reason=...
-# The workflow checks this file and dotnet-suite-reads.txt out from the BASE commit, so a pull request cannot
+# The workflow checks this file and dotnet-suite-reads.txt out from the BASE branch, so a pull request cannot
 # loosen the rule for itself.
 #
 # The suite's inputs are the .NET sources and everything around them (src/, tests/, third_party/XTerm.NET/,

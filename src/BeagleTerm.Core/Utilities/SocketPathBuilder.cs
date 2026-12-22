@@ -31,11 +31,10 @@ public static class SocketPathBuilder
     /// <summary>
     /// Returns the base directory for beagle-term Unix domain sockets.
     /// Uses <c>$XDG_RUNTIME_DIR/beagle-term</c> when available, otherwise
-    /// falls back to <c>{TempPath}/beagle-term-{UID|UserName}</c>.
+    /// falls back to <c>{TempPath}/beagle-term-{account name}</c>.
     /// <para>
-    /// Note <c>UID</c> is a shell variable, not an exported one, so in practice this is almost
-    /// always <c>UserName</c>. Both are per-user and stable, which is all the path needs; the
-    /// name is kept for the case where a launcher does export it.
+    /// The account name, never an exported <c>UID</c>: the host prologue uses <c>id -un</c>, and the
+    /// three implementations must name the same directory (<see cref="UserTagFrom"/>).
     /// </para>
     /// </summary>
     private static string GetBaseDir(SocketInputs inputs, bool compactInstance = false)
@@ -83,7 +82,59 @@ public static class SocketPathBuilder
             BeagleTermPaths.InstanceName);
     }
 
-    private static string UserTag() => Environment.GetEnvironmentVariable("UID") ?? Environment.UserName;
+    private static string UserTag() => Volatile.Read(ref _donorsUserTag) ?? UserTagFrom(Environment.GetEnvironmentVariable, Environment.UserName,
+        OperatingSystem.IsWindows() ? null : UnixStat.EffectiveUid);
+
+    /// <summary>
+    /// The user part of a fallback socket directory: what the host prologue gets from <c>id -un</c>. The account name the
+    /// OS reports for this process (<paramref name="account"/>), whole on Unix, where a domain account can be
+    /// <c>CORP\user</c>, and without its domain on Windows. A Unix user with no account is its uid's number, as
+    /// <c>id -un</c> prints it; Windows then falls back to <c>USERNAME</c>. An exported <c>UID</c> used to come first, so
+    /// the daemon bound one directory while the prologue and discovery looked in another
+    /// (<see cref="LegacyUidDirectories"/>). Held to <c>tests/fixtures/paths-vectors.json</c> ("userTags").
+    /// </summary>
+    /// <param name="unixUid">The effective uid; null on Windows.</param>
+    internal static string UserTagFrom(Func<string, string?> environment, string? account, uint? unixUid)
+    {
+        if (unixUid is { } uid)
+            return string.IsNullOrEmpty(account) ? uid.ToString(System.Globalization.CultureInfo.InvariantCulture) : account;
+        if (string.IsNullOrEmpty(account)) account = environment("USERNAME") ?? "";
+        return account[(account.LastIndexOf('\\') + 1)..];
+    }
+
+    /// <summary>
+    /// Where a daemon of a build that named its directory after an exported <c>UID</c> may still be serving: the
+    /// directories <see cref="CandidateDirectories(SocketInputs)"/> gives for that name and not for the account's. Only
+    /// for LOOKING (discovery, the install sweep), after this build's own: nothing binds there any more. The variable is
+    /// anybody's to set, so it must be a plain name; what is found there is trusted only as anything in a runtime
+    /// directory is (<see cref="LocalDaemonProof"/>).
+    /// </summary>
+    internal static IReadOnlyList<string> LegacyUidDirectories(SocketInputs inputs, string? exportedUid)
+    {
+        if (string.IsNullOrEmpty(exportedUid) || exportedUid.Length > 64 || exportedUid.Trim('.').Length == 0
+            || !exportedUid.All(c => char.IsAsciiLetterOrDigit(c) || c is '.' or '_' or '-')) return [];
+        return CandidateDirectories(inputs with { UserTag = exportedUid }).Except(CandidateDirectories(inputs), StringComparer.Ordinal).ToList();
+    }
+
+    /// <summary>
+    /// For a live upgrade's successor, before it makes any path: when the donor serves in one of
+    /// <see cref="LegacyUidDirectories(SocketInputs)"/>, this process keeps to that name too. Every open terminal holds the
+    /// path of its daemon's socket, so a successor may not move it. The next daemon started afresh does. True when it stays.
+    /// </summary>
+    internal static bool StayWithDonor(string? donorDirectory)
+    {
+        if (donorDirectory is null || !LegacyUidDirectories(CurrentInputs(PathSettings.Current)).Contains(donorDirectory, StringComparer.Ordinal)) return false;
+        Volatile.Write(ref _donorsUserTag, Environment.GetEnvironmentVariable("UID"));
+        return true;
+    }
+
+    private static string? _donorsUserTag;
+
+    internal static void ForgetDonorForTests() => Volatile.Write(ref _donorsUserTag, null);
+
+    /// <summary><see cref="LegacyUidDirectories(SocketInputs, string?)"/> for this process's exported <c>UID</c>.</summary>
+    internal static IReadOnlyList<string> LegacyUidDirectories(SocketInputs inputs) =>
+        LegacyUidDirectories(inputs, Environment.GetEnvironmentVariable("UID"));
 
     /// <summary>
     /// The last resort before giving up: <c>bt-&lt;8 hex&gt;</c> beside the default directory, the
