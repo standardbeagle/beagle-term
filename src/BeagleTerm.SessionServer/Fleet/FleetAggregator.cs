@@ -14,7 +14,9 @@ internal sealed record FleetQueueWire(
     bool ExclusiveHeld, int AdmittedCount, int WaitingCount,
     // What the machine really has, the part that holds still (tman 0.24's measured): the trust mode and the guard's reason
     // it is closed. Its free / in-use / to-come figures move on every poll, and what bumps the snapshot's rev must not.
-    FleetQueueMeasuredWire? Measured = null);
+    FleetQueueMeasuredWire? Measured = null,
+    // The part of Booked for work that runs on the machine's other surface (FleetPairs.ForPeer); absent when none.
+    FleetCostWire? ForPeer = null);
 
 internal sealed record FleetQueueMeasuredWire(string? Mode, string? Closed,
     // The over-use check's inputs, not the panel's: they move every poll.
@@ -45,6 +47,8 @@ internal sealed record FleetMachineWire(
     string? TrustMode = null,
     // Whether its jobs are losing time now, by tman's own judge (TmanPressure): the over-use check's input.
     [property: System.Text.Json.Serialization.JsonIgnore] TmanPressure? Pressure = null,
+    // What the host's other surface has booked for work that runs on this one (FleetPairs.FromPeers); absent when nothing.
+    FleetCostWire? FromPeer = null,
     // While it does not answer: since when, and when it last did (absent when it never answered this daemon). Absent while it answers.
     long? DownSince = null, long? AnsweredAt = null);
 
@@ -170,9 +174,12 @@ internal static class FleetAggregator
             var q = poll.Queue;
             FleetCostWire? capacity = q?.HostCores is { } c ? new FleetCostWire(c, q.HostMemMb ?? 0) : null;
             var reserve = q?.UserReserve is { } r ? new FleetCostWire(r.Cores, r.MemMb) : ResolveReserve(spec.UserReserve, capacity);
+            var onHost = f.Machines.Where(m => string.Equals(m.Spec.Host, spec.Host, StringComparison.OrdinalIgnoreCase)).ToList();
+            // Told apart only where the other surface is in the inventory to be given it: elsewhere a booking would leave the picture.
+            var paired = onHost.Any(m => m.Spec.Os != spec.Os);
             var queues = q?.Queues.Select(x => new FleetQueueWire(x.Name, Cost(x.Budget), Cost(x.Booked), Cost(x.Free),
                 x.Unattributed is { } u ? new FleetCostWire(u.Cores, u.MemMb) : null,
-                x.ExclusiveHeld, x.AdmittedCount, x.WaitingCount, FleetQueueMeasuredWire.Of(x.Measured))).ToList() ?? [];
+                x.ExclusiveHeld, x.AdmittedCount, x.WaitingCount, FleetQueueMeasuredWire.Of(x.Measured), paired ? FleetPairs.ForPeer(x) : null)).ToList() ?? [];
             var leases = f.Resources.Where(res => string.Equals(res.Name, spec.Name, StringComparison.OrdinalIgnoreCase))
                 .Select(res => new FleetLeaseResourceWire(res.Name, res.Kind, res.Capacity,
                     f.Leases.Where(l => Same(l.Resource, res.Name) && l.State == "held").Select(l => l.Id).ToList(),
@@ -186,6 +193,7 @@ internal static class FleetAggregator
                 capacity, reserve, queues, leases.Count > 0 ? leases : null, spec.AgentSlots, spec.Ssh,
                 volume is null ? null : [volume], diskAlerts is { Count: > 0 } ? diskAlerts : null,
                 q?.Queues.Select(x => x.Measured?.Mode).FirstOrDefault(m => m is not null), q?.Pressure,
+                onHost.Count > 1 ? FleetPairs.FromPeers(onHost.FindIndex(m => ReferenceEquals(m.Spec, spec)), onHost) : null,
                 poll.DownSince?.ToUnixTimeMilliseconds(), poll.AnsweredAt?.ToUnixTimeMilliseconds()));
 
             // tman's runs and holds on this machine, the queue report joined with ls (which has the session and pid).
