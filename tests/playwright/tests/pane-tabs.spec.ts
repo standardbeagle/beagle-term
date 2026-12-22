@@ -184,6 +184,8 @@ test.describe('a command\'s panel takes its pane; its CLI is a tab', () => {
       // Both panes call the command one thing.
       await expect(page.locator(`${active} [data-testid="layout-pane"]:has-text("usage-cli-${token}") [data-block-header]`))
         .toContainText('usage-fake');
+      await expect.poll(async () => (await page.locator(`${active} [data-testid="layout-pane"]:has-text("usage-cli-${token}") [data-block-header]`)
+        .boundingBox())?.height ?? 0, { message: 'the command\'s header wrapped onto a second row' }).toBeLessThan(36);
       await shoot('3-peeled-out');
       await page.reload();
       await expect(panelHost(page), 'the peeled panel did not survive a reload').toBeVisible({ timeout: 60_000 });

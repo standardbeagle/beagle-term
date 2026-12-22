@@ -551,6 +551,7 @@
     class:draggable={!!onHeaderDrag}
     class:has-content={hasContent}
     class:tile-row={tileMode}
+    class:beside={besidePanels}
     class:focused={tileMode && focused}
     class:needs={tileMode && tileFacts?.state.tone === 'needs'}
     data-testid={tileMode ? headerTestId : undefined}
@@ -858,6 +859,8 @@
   .command-header.tile-row { border-radius: 0; gap: 8px; margin-bottom: 0; }
   .running-terminal > .command-header.tile-row { background: var(--bg-secondary); }
   .running-terminal > .command-header.tile-row.focused { background: var(--bg-elevated); }
+  /* Its longer, program-first title gives up pieces instead of pushing ⋯ and × onto a second row. */
+  .command-header.tile-row.beside :global(.th-left) { flex: 1 1 0; }
   .check-chip { display: inline-flex; align-items: center; gap: 5px; }
   .check-dot { width: 7px; height: 7px; border-radius: 50%; background: var(--text-muted); }
   .check-chip[data-state='running'] .check-dot { background: var(--accent); }
