@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import {
-  agentTree, ageText, allocationActions, allocationChips, allocationOrigin, barDescription, bytesText, cancelQuestion, filterAllocations, fleetSummary,
+  agentTree, ageText, allocationActions, barBooked, allocationChips, allocationOrigin, barDescription, bytesText, cancelQuestion, filterAllocations, fleetSummary,
   causesText, faultsText, groupHosts, hostBar, memText, ratioText, overuseText, overuseTitle, shareText, sortAllocations, surfaceBooked, statsChart, toMs, waitText
 } from './fleet-view';
 import { fixtureSnapshot, NOW } from '$lib/components/fleet/fleet-fixtures';
@@ -87,6 +87,14 @@ describe('hostBar', () => {
     expect(bar.segments.some((s) => s.kind === 'free')).toBe(false);
     expect(bar.segments.reduce((a, s) => a + s.percent, 0)).toBeCloseTo(100);
     expect(barDescription(bar)).toContain('over capacity');
+  });
+
+  it('does not call a machine overbooked for load nobody booked', () => {
+    // 4 booked and 1 kept of 8, beside 6 cores of load no run booked: busy, but its bookings fit.
+    const q = { ...hub.surfaces[0].queues![0], unattributed: { cores: 7, memMb: 0 } };
+    const bar = hostBar({ ...hub, surfaces: [{ ...hub.surfaces[0], queues: [q] }] }, 'cores')!;
+    expect([barBooked(bar), bar.over]).toEqual([4, false]);
+    expect(barDescription(bar)).not.toContain('over capacity');
   });
 
   it('falls back to the budgets when the capacity is unknown, and says so', () => {
