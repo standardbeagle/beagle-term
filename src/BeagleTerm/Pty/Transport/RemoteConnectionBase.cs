@@ -1214,6 +1214,9 @@ public abstract class RemoteConnectionBase : ISessionBridge
     /// <summary>The file name of <see cref="DaemonLogPathFor"/> inside the install directory.</summary>
     internal const string DaemonStartLogFileName = "daemon-start.log";
 
+    /// <summary>In a failed start's report when there is no startup log to quote, because it could not be written.</summary>
+    internal const string StartLogUnwritableNote = "no startup log: cannot write";
+
     /// <summary>This GUI instance's <see cref="DaemonLogPathFor"/>.</summary>
     internal static string DaemonLogPath => RemoteHostLayout.Current.DaemonLogPath;
 

@@ -86,13 +86,13 @@ public static class DaemonStartScriptShellTests
             return Process.Start(psi)!;
         }
 
-        protected string RunStart(int waitSeconds)
+        protected string RunStart(int waitSeconds, string before = "")
         {
             string script;
             using (RemoteHostLayout.UseForTest(_instance))
             {
                 var layout = RemoteHostLayout.Current;
-                script = layout.SocketPathPrologue + "; " +
+                script = before + layout.SocketPathPrologue + "; " +
                     RemoteConnectionBase.DaemonStartScript($"~/{layout.ServerDirName}/workspace-server", "workspace-server", waitSeconds);
             }
             return RunShell(script, "the start script did not finish", _startXdg ?? _runtime);
@@ -107,7 +107,7 @@ public static class DaemonStartScriptShellTests
             return output;
         }
 
-        private string RunShell(string script, string hangMessage) => RunShell(script, hangMessage, _runtime);
+        protected string RunShell(string script, string hangMessage) => RunShell(script, hangMessage, _runtime);
 
         private string RunShell(string script, string hangMessage, string xdgRuntimeDir)
         {
@@ -205,6 +205,62 @@ public static class DaemonStartScriptShellTests
             Assert.False(File.Exists(_socketPath));
             // Rotated, not deleted.
             Assert.Equal("previous start's output\n", File.ReadAllText(_startLog + ".1"));
+        }
+    }
+
+    /// <summary>
+    /// The startup log is this user's alone. The install directory and <c>~</c> are 0755 on many hosts, so with the usual
+    /// umask a plain <c>&gt;&gt;</c> made a log every local user could read. The files that builds before this one kept in
+    /// shared <c>/tmp</c> go at the first start that no longer writes them; they are named exactly, never searched for.
+    /// </summary>
+    public sealed class PrivateLog : Shell
+    {
+        [SkippableFact]
+        public void TheStartupLog_IsReadableByThisUserOnly_AndTheOldOneInTmpIsRemoved()
+        {
+            Skip.IfNot(CanRun, "needs Linux /bin/sh and /proc");
+            WriteStub("echo started; while :; do sleep 0.2; done");
+            var uid = RunShell("id -u", "id did not finish").Trim();
+            var old = $"/tmp/beagle-term-daemon-{uid}-{_instance}.log";
+            File.WriteAllText(old, "an older build's startup output\n");
+            File.WriteAllText(old + ".1", "and the one before\n");
+            try
+            {
+                RunStart(waitSeconds: 1, "umask 022; ");
+
+                Assert.Equal("started\n", File.ReadAllText(_startLog));
+                Assert.Equal(UnixFileMode.UserRead | UnixFileMode.UserWrite, File.GetUnixFileMode(_startLog));
+                Assert.False(File.Exists(old), old);
+                Assert.False(File.Exists(old + ".1"), old + ".1");
+            }
+            finally
+            {
+                File.Delete(old);
+                File.Delete(old + ".1");
+            }
+        }
+    }
+
+    /// <summary>
+    /// A log that cannot be written costs the log, never the daemon: the shell opens the redirect before it runs the
+    /// command, so an install directory this user cannot write in (a read-only or managed payload) started nothing.
+    /// </summary>
+    public sealed class UnwritableLog : Shell
+    {
+        [SkippableFact]
+        public void TheDaemonStarts_AndAFailedStartSaysTheLogIsMissing()
+        {
+            Skip.IfNot(CanRun, "needs Linux /bin/sh and /proc");
+            var ran = Path.Combine(_root, "ran");
+            WriteStub($"touch '{ran}'; while :; do sleep 0.2; done");
+            // A directory where the log goes: unopenable for writing whoever runs the test, root included.
+            Directory.CreateDirectory(_startLog);
+
+            var output = RunStart(waitSeconds: 1);
+
+            Assert.True(File.Exists(ran), "the daemon was never launched");
+            Assert.Contains(RemoteConnectionBase.DaemonStartFailedMarker, output);
+            Assert.Contains(RemoteConnectionBase.StartLogUnwritableNote, output);
         }
     }
 
