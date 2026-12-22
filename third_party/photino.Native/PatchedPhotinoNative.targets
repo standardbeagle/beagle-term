@@ -3,7 +3,8 @@
     Ships the patched win-x64 Photino.Native.dll (README.md here) in place of the package's.
 
     Photino.Native 4.0.22 leaks a UTF-16 copy of every message SendWebMessage posts, so the GUI's
-    private memory grew by twice the characters it ever sent the page. The package asset is swapped
+    private memory grew by twice the characters it ever sent the page, and its Invoke can read another
+    thread's reused stack and end the process. The package asset is swapped
     after NuGet has resolved it, so everything downstream — the copy into bin, the deps.json entry,
     a RID-specific publish — handles the patched file exactly as it handled the original, and every
     other RID keeps the package's own binary.
@@ -13,7 +14,7 @@
   -->
   <PropertyGroup>
     <!-- The upstream version the patch was built from. Any other resolved version fails the build:
-         a newer package may have fixed the leak or changed the exports, and either way this binary
+         a newer package may have fixed the faults or changed the exports, and either way this binary
          would silently replace it. -->
     <PatchedPhotinoNativeVersion>4.0.22</PatchedPhotinoNativeVersion>
     <PatchedPhotinoNativeWinX64>$(MSBuildThisFileDirectory)win-x64\Photino.Native.dll</PatchedPhotinoNativeWinX64>
@@ -36,9 +37,9 @@
     </ItemGroup>
 
     <Error Condition="'%(_StockPhotinoNativeTargets.NuGetPackageVersion)' != '' and '%(_StockPhotinoNativeTargets.NuGetPackageVersion)' != '$(PatchedPhotinoNativeVersion)'"
-           Text="Photino.Native resolved to %(_StockPhotinoNativeTargets.NuGetPackageVersion), but the patched binary is built from $(PatchedPhotinoNativeVersion). Rebuild it for the new version (third_party/photino.Native/README.md) or check whether upstream fixed SendWebMessage." />
+           Text="Photino.Native resolved to %(_StockPhotinoNativeTargets.NuGetPackageVersion), but the patched binary is built from $(PatchedPhotinoNativeVersion). Rebuild it for the new version (third_party/photino.Native/README.md) or check whether upstream fixed SendWebMessage and Invoke." />
     <Error Condition="'%(_StockPhotinoNativeFlat.NuGetPackageVersion)' != '' and '%(_StockPhotinoNativeFlat.NuGetPackageVersion)' != '$(PatchedPhotinoNativeVersion)'"
-           Text="Photino.Native resolved to %(_StockPhotinoNativeFlat.NuGetPackageVersion), but the patched binary is built from $(PatchedPhotinoNativeVersion). Rebuild it for the new version (third_party/photino.Native/README.md) or check whether upstream fixed SendWebMessage." />
+           Text="Photino.Native resolved to %(_StockPhotinoNativeFlat.NuGetPackageVersion), but the patched binary is built from $(PatchedPhotinoNativeVersion). Rebuild it for the new version (third_party/photino.Native/README.md) or check whether upstream fixed SendWebMessage and Invoke." />
     <Error Condition="'@(_StockPhotinoNativeTargets)' == '' and '@(_StockPhotinoNativeFlat)' == '' and ('$(RuntimeIdentifier)' == '' or '$(RuntimeIdentifier)' == 'win-x64')"
            Text="Photino.Native's win-x64 asset was not found to replace; the package layout changed. Check third_party/photino.Native/README.md before upgrading Photino." />
   </Target>

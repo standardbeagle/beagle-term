@@ -98,7 +98,15 @@ after the user's unsent text.
   This is how the CLI re-sends to recipients that refused on ownership without minting a second id.
 
 Whole-request errors use `InvalidParams` with a `reason`: `bad-text`, `too-large`, `bad-mode`,
-`no-sender`, `no-recipient`, `ambiguous` (`candidates`), `remote-address`, `too-many-recipients`.
+`no-sender`, `no-recipient`, `ambiguous` (`candidates`), `remote-address`, `too-many-recipients`, `starting`.
+
+**While the daemon takes over the terminals of one that crashed**, some may not have answered yet. They run, so:
+
+- A mailbox message to one whose process id is known is saved and answered as delivered, with a `note`. The terminal gets
+  it when it is taken over. If it ended instead, the message is `dropped` and its sender gets a message that says so.
+- A recipient the daemon does not know may be one of them, under a name it cannot read yet. The send is refused with
+  `starting`, and nothing is sent. So is a `typed` message to one of them, which needs its program. `bctl` and the MCP
+  tools ask again by themselves for up to 30 seconds.
 
 Refusals for one recipient appear in `results[].reason` and do not fail the request:
 
@@ -107,6 +115,7 @@ Refusals for one recipient appear in `results[].reason` and do not fail the requ
 | `mailbox-full` | that mailbox already holds the maximum |
 | `store-full` | the daemon's total message budget is used up |
 | `not-saved` | the message could not be written to the daemon's disk (full, read-only); nothing was stored, and `server.log` says why |
+| `starting` | `typed` mode to several: this one is still to be taken over |
 | `upgrading` | the daemon is handing over to its successor; send again in a few seconds |
 | `no-terminal` | `typed` mode, but the target is a pipes process |
 | `busy` | `typed` mode, and the target is `working` or `unknown` (`state` says which), with no `interrupt` — also after a draft wait, when the user's own Enter started something |
@@ -118,11 +127,14 @@ Refusals for one recipient appear in `results[].reason` and do not fail the requ
 | `draft-present` | `whenReady`: the target was ready, but the user had an unsent line in it until `timeoutMs` ran out |
 | `not-submitted` | `whenReady`: typed, but the agent's input box still held the line after every Enter (`enterPresses`) |
 
-### `msg.recv {as, max?, waitMs?, peek?, render?, willAck?}`
+### `msg.recv {as, max?, waitMs?, peek?, render?, willAck?, hook?}`
 
 Returns `{address, messages: [...], remaining, context?}`. With `render: "agent"` it peeks, and
 `context` is the messages framed for an agent (`AgentMessageFraming`, at most 48 KB). `messages` is
 then exactly the ones in `context`, which is what the plugin's hooks ack.
+
+- `hook` (`session-start`, `user-prompt-submit`, `post-tool-use`, `stop`; sent by `bctl msg hook`) says where the agent's turn
+  is, before the read: see [Answers reach the asker](#answers-reach-the-asker).
 
 - With `willAck: true` (feature `msg.recv.willAck`), the returned messages are handed to this connection and stay in
   the mailbox until it sends `msg.ack`. No other reader is given them meanwhile. If the connection ends first they
@@ -390,6 +402,41 @@ It is additive: an older daemon ignores it. Commits are synced before the sender
 - **Restart**: mail whose process the new daemon does not have is held, not pruned: its fate is unknown.
 - **Exit**: a process that the running daemon saw end loses its unread mail (`dropped` in `msg.status`), unless it ran
   an agent whose conversation is known: then the mail waits for the process that resumes it.
+
+## Answers reach the asker
+
+An agent that asks the user something (`notice_post` with `question`, a page's actions, an interview, a `q_…` round) is often
+gone on to other work by the time the user answers, and never calls `notice_wait`. The user's act was queued for a wait and
+saved (`unheard_answers`), and nothing else told the agent: the agent kept telling the user it was waiting for them.
+
+Now every act — an answer, a pressed action, a dismissal — that no wait is open on is also a message in the asker's mailbox
+(`AnswerMail`), signed `user (answer)`, with the id `a-<eventId>`. It arrives as mail does: the plugin's hooks put it in the
+agent's context, `message_read` reads it, and the idle ping wakes an idle agent. Its text names the question and the post's
+id, the labels chosen and the user's own words; a value of a masked field is never in it, only the field's name, with the
+wait that returns it. An act given more than two minutes before it is read says when ("answered 3 h ago (…)"), and when the
+card was since asked again under the same key, taken back, or no longer exists, it says that too, so the agent does not act
+on a stale question.
+
+**One record, not two copies.** The message is the act's. Reading it is hearing the act (its row goes); a wait that takes the
+act takes the message back, unread or not, without it counting as read twice. While a wait is open on the act's surface the
+act is not mailed at all, so the normal case adds nothing anyone sees; an act whose wait's reply was then lost (`Release`) is
+mailed then. A reply to a notice that asked for free text only was already mail (`via: "mailbox"`) and is not mailed again.
+
+**Heard when the turn ends.** An agent whose hooks report its turns (the beagleterm plugin in Claude Code: `bctl msg hook`
+sends `hook` on every read) has not heard an answer when it was shown it: a turn that is interrupted, crashes or is
+compacted away has not acted on it. Such a read makes the message `Shown` — no longer unread, not yet read. The `Stop`
+hook ends the turn and makes what was shown heard; the next `SessionStart` or `UserPromptSubmit` shows anything still `Shown`
+again. Shown twice is fine; lost is not. `Shown` is held in memory: a new daemon shows it again. Agents without such hooks
+(Codex, OpenCode, Gemini CLI, Copilot CLI, and Claude Code without the plugin) keep the plain rule: what they read is heard.
+
+**When the asker is gone for good.** The answer stays on its card and the card says the asker never received it (`answer.
+neverHeard`; the window reads "never received: its terminal ended first"). An agent that can be resumed gets the message
+when it is resumed, as any mail ([below](#an-agent-that-is-closed-and-resumed)).
+
+**Acts saved before this.** At start the daemon mails every act still in `unheard_answers` to its asker, with the time it
+was given. Mailing one twice is one message (its id is the act's).
+
+Modelled in `tests/Statewalk/models/answer-is-heard.kdl`.
 
 ## An agent that is closed and resumed
 

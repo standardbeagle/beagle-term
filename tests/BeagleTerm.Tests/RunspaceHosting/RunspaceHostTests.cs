@@ -26,7 +26,7 @@ internal static class RunspaceHostTestSetup
     /// </summary>
     internal static readonly string Root = RepoRoot() is { } repo
         ? Path.Combine(repo, "test-results", "pshost")
-        : Path.Combine(Path.GetTempPath(), "bt-pshost-tests");
+        : Directory.CreateTempSubdirectory("bt-pshost-tests-").FullName;
 
     private static string? RepoRoot()
     {
@@ -209,7 +209,7 @@ public sealed class RunspaceHostTests(ITestOutputHelper output) : IAsyncLifetime
     public async Task HostedSession_ADirectoryThatCannotBeEntered_RefusesTheCommand()
     {
         var sm = await ManagerAsync();
-        var missing = Path.Combine(Path.GetTempPath(), "bt-no-such-" + Guid.NewGuid().ToString("N"));
+        var missing = TestTemp.NewPath("bt-no-such-");
         var ex = await Assert.ThrowsAsync<CwdSyncException>(() => RunAsync(sm, "'should not run'", syncCwd: missing));
         Assert.Equal(missing, ex.Path);
     }
@@ -235,8 +235,19 @@ public sealed class RunspaceHostTests(ITestOutputHelper output) : IAsyncLifetime
     {
         var sm = await ManagerAsync();
         Assert.NotNull(sm.GetCompletions("Get-ChildIt", 11, CancellationToken.None));
-        var children = Assert.IsAssignableFrom<IEnumerable<ObjectData>>(sm.GetChildren(Path.GetTempPath()));
-        Assert.NotNull(children);
+        // A directory of its own, not the machine's temp directory: what that holds is anyone's, and its
+        // size is what this read costs (HostedSession_AnAnswerLargerThanAFrame_ArrivesWhole covers a large one).
+        var dir = Directory.CreateTempSubdirectory("bt-pshost-read-");
+        try
+        {
+            File.WriteAllText(Path.Combine(dir.FullName, "one.txt"), "1");
+            var children = Assert.IsAssignableFrom<IEnumerable<ObjectData>>(sm.GetChildren(dir.FullName));
+            Assert.Equal("one.txt", Assert.Single(children).DisplayName);
+        }
+        finally
+        {
+            try { dir.Delete(recursive: true); } catch { }
+        }
         Assert.NotNull(sm.GetCommandHelp("Get-ChildItem -Path ", 20, CancellationToken.None));
         Assert.NotNull(sm.ExplainLine("Get-ChildItem | Select-Object -First 1", CancellationToken.None));
         var form = sm.ReadCommandForm("Get-ChildItem", null, CancellationToken.None);
@@ -249,6 +260,75 @@ public sealed class RunspaceHostTests(ITestOutputHelper output) : IAsyncLifetime
         Assert.False(string.IsNullOrEmpty(info.PsVersion));
         Assert.NotEqual(SessionManagerInstance.PsVersionFallback, info.PsVersion);
         Assert.False(string.IsNullOrEmpty(sm.HostName));
+    }
+
+    /// <summary>
+    /// A read whose answer is larger than one frame of the host link (<see cref="RunspaceHostProtocol.MaxFrameBytes"/>)
+    /// is answered whole, as the in-process session answers it. A directory of a few thousand entries is
+    /// such an answer: CI's shared temp directory grew past it (~4,500 entries) and the host dropped the
+    /// reply it could not frame, so the call sat unanswered until its deadline and read as a lost host.
+    /// </summary>
+    [Fact]
+    public async Task HostedSession_AnAnswerLargerThanAFrame_ArrivesWhole()
+    {
+        var dir = Directory.CreateTempSubdirectory("bt-pshost-big-");
+        try
+        {
+            // Long names, so a few thousand entries are well past one frame however the rows are shaped.
+            var stem = new string('n', 200);
+            const int count = 3000;
+            for (var i = 0; i < count; i++) File.Create(Path.Combine(dir.FullName, $"{stem}-{i:D5}")).Dispose();
+            var sm = await ManagerAsync();
+
+            // What is under test is that an answer past one frame arrives whole, not how fast a loaded runner lists
+            // 3000 files through the host: on a busy Windows runner the listing alone took 26s and the 7s product
+            // budget reported a lost host for a reason that has nothing to do with framing.
+            IReadOnlyCollection<ObjectData> children;
+            HostedRunspace.ReadDeadline = TimeSpan.FromMinutes(2);
+            try { children = Assert.IsAssignableFrom<IReadOnlyCollection<ObjectData>>(sm.GetChildren(dir.FullName)); }
+            finally { HostedRunspace.ReadDeadline = HostedRunspace.DefaultReadDeadline; }
+
+            Assert.Equal(count, children.Count);
+            Assert.Equal(count, children.Select(c => c.Path).Distinct().Count());
+            var bytes = JsonSerializer.SerializeToUtf8Bytes(children, RunspaceHostProtocol.Json).Length;
+            Assert.True(bytes > RunspaceHostProtocol.MaxFrameBytes, $"the answer is {bytes} bytes: no larger than a frame, so this proves nothing");
+            // The link still answers after it.
+            Assert.Contains("ok", Text(await RunAsync(sm, "'ok'")));
+        }
+        finally
+        {
+            try { dir.Delete(recursive: true); } catch { }
+        }
+    }
+
+    /// <summary>
+    /// A daemon that takes no reply parts (an older one) is told the answer is too large, at once: never
+    /// left waiting for a reply the host could not frame.
+    /// </summary>
+    [Fact]
+    public async Task HostedSession_AnAnswerLargerThanAFrame_ToADaemonThatTakesNoParts_IsRefusedNotDropped()
+    {
+        var dir = Directory.CreateTempSubdirectory("bt-pshost-big-");
+        try
+        {
+            var stem = new string('n', 200);
+            for (var i = 0; i < 3000; i++) File.Create(Path.Combine(dir.FullName, $"{stem}-{i:D5}")).Dispose();
+            var hosted = await LaunchAsync();
+            await using var older = await RunspaceHostClient.ConnectAsync(hosted.PipeName, 0, TimeSpan.FromSeconds(10),
+                TestTimeouts.Hang, CancellationToken.None, accepts: []).WaitAsync(TestTimeouts.Hang);
+            Assert.NotNull(older);
+
+            var ex = await Assert.ThrowsAsync<RunspaceHostCallException>(() =>
+                older!.CallAsync("children", new JsonObject { ["path"] = dir.FullName }, Timeout.InfiniteTimeSpan, CancellationToken.None)
+                    .WaitAsync(TestTimeouts.Hang));
+            Assert.Equal(RunspaceHostProtocol.Errors.TooLarge, ex.Code);
+            // This client took the host from its HostedRunspace, so it is the one to end it.
+            try { await older!.CallAsync("stop", null, HostedRunspace.StopDeadline, CancellationToken.None); } catch { }
+        }
+        finally
+        {
+            try { dir.Delete(recursive: true); } catch { }
+        }
     }
 
     [Fact]

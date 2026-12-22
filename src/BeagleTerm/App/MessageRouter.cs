@@ -13,7 +13,7 @@ using BeagleTerm.Utilities;
 
 namespace BeagleTerm.App;
 
-public sealed class MessageRouter : IDisposable
+public sealed class MessageRouter : IDisposable, IAsyncDisposable
 {
     /// <summary>
     /// Set to <c>1</c> by a HEADLESS backend (the E2E harness) to replace a running session
@@ -430,9 +430,16 @@ public sealed class MessageRouter : IDisposable
                     (bridge, sessionManagerId) => _smHandler.WireIfNeeded(bridge, sessionManagerId),
                     nameof(StatusMessageHandler)),
                 () => _sessionTransportRegistry.DefaultSessionManagerId) { Window = _window },
+            // UI actions (docs/features/ui-actions.md): each host's actions for the menus and palette, and their runs.
+            new ActionMessageHandler(_dispatcher.Sender,
+                new BridgeRequestPipeline(runtimeResolver,
+                    (bridge, sessionManagerId) => _smHandler.WireIfNeeded(bridge, sessionManagerId),
+                    nameof(ActionMessageHandler)),
+                () => _sessionTransportRegistry.DefaultSessionManagerId) { Window = _window },
             layoutHandler,
             hostLinks,
             new UiPreferencesHandler(_dispatcher.Sender, _services.SessionStore),
+            new KeyConfigHandler(_dispatcher.Sender),
             new ObjectStyleHandler(_dispatcher.Sender),
 
             new Browser.BrowserMessageHandler(_dispatcher.Sender, _browserHub),
@@ -727,6 +734,17 @@ public sealed class MessageRouter : IDisposable
         _desktopBackend?.Dispose();
         _services.ControlSocket?.DisposeAsync().AsTask().GetAwaiter().GetResult();
         _services.Dispose();
+    }
+
+    /// <summary>
+    /// <see cref="Dispose"/>, and returns once no message is being carried between hosts. The wait comes last, so a bridge
+    /// that keeps it can never keep the rest from ending: the window gives its whole cleanup 3 seconds.
+    /// </summary>
+    public async ValueTask DisposeAsync()
+    {
+        Dispose();
+        if (_phoneCourier is { } phone) await phone.DisposeAsync().ConfigureAwait(false);
+        if (_desktopBackend is { } desktops) await desktops.DisposeAsync().ConfigureAwait(false);
     }
 
     // Domain handlers referenced for cross-cutting concerns and late initialization

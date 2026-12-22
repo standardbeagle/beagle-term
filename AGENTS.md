@@ -238,6 +238,20 @@ bridge is not available"* while the window still opens. `scripts/build.sh` and
 `session-server/<rid>{,-fd}` directories are a different thing — payloads pushed to
 WSL/SSH hosts, not the local daemon.
 
+**`tman push-win` is built to be quick, and stays honest about freshness.** `scripts/build.sh` runs
+the frontend, both session-server payloads and the app side by side, and `push-windows.sh` turns on a
+build cache (`scripts/deploy-cache.sh`, `~/.cache/beagle-build`, `BEAGLE_BUILD_CACHE=off` to build
+everything): the frontend bundle and the Linux payloads are reused only when the content of every
+input, tracked or not, is unchanged, and each restored file is checked against the entry's manifest.
+Releases never use it. A project the session server starts to reference, or a file it links from
+outside those projects, goes into `DEPLOY_PAYLOAD_INPUTS`; `scripts/tests/deploy-cache.test.sh` fails
+when one is missing. A reused payload is stamped with the last commit that changed its inputs, so a
+change to the window alone leaves the payload hash, and every remote daemon, as it was. The push
+compares files by size and a time made from their content, so it sends only what changed. Run it on
+a fleet runner under one `--name` (`tablet-deploy`), whose worktree keeps bin/obj warm.
+`push-windows.sh --build-only` builds and verifies without touching a machine, and every `==>` line
+carries the seconds since the start.
+
 **`dotnet publish` does not clean its output**, so a stale package ships silently. Both
 publish paths `rm -rf` the output dir first; this is how six-month-old session servers got
 into a "fresh" build.
@@ -520,18 +534,17 @@ history is Claude's own (wheel, PgUp/PgDn, Ctrl+O transcript; `[` there writes i
 
 ## CI
 
-**The Windows jobs run on a pull request only when it is about to merge.** The self-hosted Windows
-runners are also the E2E boxes, and running `test` (dotnet-tests.yml) and `smoke (windows-latest)`
-(e2e.yml) on every push queued them for hours. On a pull request they run when it is labelled
-**`merge-ready`** (the merge loop adds it; a later push to a labelled PR runs them again) or when it
-changes Windows-specific code — `scripts/ci/windows-checks-needed.sh` holds the rule (paths such as
-`*Windows*`, `*ConPty*`, `*.ps1`, `LocalSessionBridge`, Photino/WebView2, the workflows; diff hunks
-naming `OperatingSystem.IsWindows` and the like), read from the BASE commit, erring toward running.
-Pushes to main, dispatches and fork PRs (GitHub-hosted Windows) always run them; Linux checks always
-run. Deferred, no check is named `test` (the skipped job shows its name expression), so the required
-`test` stays pending, and the smoke's Windows leg is absent. Read `windows-gate (dotnet)` / `windows-gate (e2e)`:
-success = ran on this head and passed (or nothing to test), skipped = deferred, failure = failed.
-Adding any other label to a `merge-ready` PR re-runs them.
+**Pull requests merge in batches, and the slow jobs run on the batch only.** `test`, `test (linux integration)` and the smoke do
+not run on a pull request of this repository. Label it **`merge-ready`** once its own checks (frontend, lints, models, installers)
+are green and it is reviewed: the fleet's merge-batch service merges up to five labelled pull requests onto main's tip as one
+commit, pushes it as `merge-batch/<id>`, and `merge-batch.yml` runs every check on it once. Green: main moves to exactly that
+commit and the pull requests show as merged. Red: the batch is split until the one that breaks it is alone; it gets a comment and
+loses the label. **Never merge by hand**: `main` moving under a batch makes it start again. A labelled pull request that cannot
+join gets a comment or a notice with the reason. To run the slow jobs on a branch before that, for Windows code say:
+`gh workflow run dotnet-tests.yml --ref <branch>`. Forks' pull requests run everything themselves on GitHub-hosted machines and are
+merged by a maintainer. `scripts/ci/windows-checks-needed.sh` holds the rule. On a pull request no check is then named `test`, so the
+required `test` stays pending: that is how a merge past the batch shows. A new check goes in a workflow `merge-batch.yml` calls, and
+its job name in the service's list of jobs a batch must have run.
 **A pull request that touches only frontend or E2E files no test reads skips the Windows .NET job.**
 `scripts/ci/dotnet-checks-needed.sh` (base commit) matches paths by prefix: under `src/BeagleTerm.Frontend/` or
 `tests/playwright/`, a file is an input of `test` only if `scripts/ci/dotnet-suite-reads.txt` has a `read` line for
@@ -541,7 +554,7 @@ account for it: a test that starts reading a frontend or spec file needs a `read
 merges without the test run. (The old rule's `src/*` crossed `/`, so every frontend or spec change ran the whole
 Windows suite: 9 of 60 merged PRs, 2026-12-20.)
 `test (linux integration)` runs when `test` does: the tests outside the gate, on Linux, where the Linux-only ones
-(live upgrade, job control, the PTY host) are not skipped. Neither gate check reads it; look at it before merging.
+(live upgrade, job control, the PTY host) are not skipped. `batch-gate` reads it.
 
 **A Windows job's `timeout-minutes` must cover the queue as well as the work.** On a self-hosted runner the
 wait for room on the machine (up to 95m) is the job's first step, "Set up runner". A job that ended `cancelled`
@@ -658,6 +671,24 @@ feature code never branches on `IsRemote`/`IsLocal`. Enforced by
 `CapabilityBoundaryInvariantTests` in the fast gate: it fails on the three transport type names
 and on `IsRemote`/`IsLocal`/`ConnectionKey` used as a condition, with comments stripped first
 (a DTO *property* named `IsRemote` is allowed; branching on one is not).
+
+**An agent's build and test steps on a hub are judged by the daemon, for every agent** (`HubGuard/HubStepGuard`). Where
+the host's tman config sets a `run-ceiling` (tman's statement that runs there are held small: the fleet's agent hub),
+every terminal gets `hub-guard/` first on PATH: one two-line `sh` shim per tool (`go`, `dotnet`, `npm`, `pnpm`, `yarn`,
+`bun`, `cargo`, `pytest`, `make`), written by the daemon, that execs `bctl guard run <tool> -- args`. bctl finds the
+real tool past the shims and asks `guard.check`; the daemon walks the asker's parents from `/proc` up to itself, and a
+step with an agent process (`AgentProcessDetector.Match`) above it is the agent's: heavy → refused with the
+run-ceiling's own `advice` naming the command (exit 126), small → run under tman's cap in `hub-steps`; the user's own
+step at a prompt, one that is not a build or test, and one whose asker's environment has the override
+(the run-ceiling's `override-env`, on the hub `FLEET_HUB_OK=1`) run as they are. bctl decides nothing and a daemon that does not answer (5s) runs the
+tool — fail open, on purpose: a broken guard must never stop a terminal — and leaves one JSON line in the instance's
+state directory, `hub-guard-fail-open.jsonl` (tool and first argument only, 1 MB then one `.1` generation), so a guard
+that is not guarding is a record, not a mystery. This replaced relying on per-agent hooks: Claude Code's PreToolUse hook covered Claude only, codex runs a hook
+only after a per-user trust step, opencode and agy have none, and on 2026-12-18 codex sessions ran raw `go test` /
+`go vet` on the hub at 80-86% CPU. It is a guard against an agent's ordinary command line, not a sandbox (an absolute
+path or `python -m pytest` passes it; tman's run-ceiling still caps every run). `BEAGLE_HUB_GUARD=off` (daemon or
+session) turns it off, `on` turns it on without a run-ceiling; only the real daemon writes shims
+(`HubStepGuard.ShimRoot`), so no test reads a developer's tman config.
 
 **Transports.** `WorkspaceConnection` (SSH, Tmds.Ssh) and `WslConnection` share
 `RemoteConnectionBase` (bridge/watchdog/verify) and `RemoteConnectionManagerBase`
@@ -1619,7 +1650,10 @@ cases are different on purpose: a client-supplied `cwd` is applied INSIDE the co
 for the running command (30s) rather than reporting busy, because the caller is about to queue the
 next command anyway and "busy" would leave it unroutable. The PS version is read once at
 construction; `GetEnvironmentInfo` never touches the runspace again (`sm.connect`'s reattach reply
-asked for it against a busy runspace on every reload that landed mid-command). Pinned by
+asked for it against a busy runspace on every reload that landed mid-command). The working directory is read after
+every command however it ended, without a pipeline on a local runspace; a read that fails is logged and
+read again before the next answer (`_cwdUnread`), never taken for "it did not move". `ps.cancel` names
+its execution: an unnamed one that arrived late ended the NEXT command with a bare -1. Pinned by
 `RunspaceBusyTests` (Integration category, `tman test`).
 
 **A command that asks is answered in its block, by the window that ran it, and by nobody else.** The
@@ -1839,8 +1873,9 @@ needs a fleet hook, build the generic extension point instead.
 - **The GUI's debug log is per instance.** `debug-<stamp>-<pid>.log` lives in `%APPDATA%\BeagleTerm`
   for the installed app (`default`) and in `%APPDATA%\BeagleTerm\instances\<name>` for a named one —
   `instances\dev` for the dev backend, `instances\e2e` for E2E (tman's own backend log stays 0 bytes).
-  Test hosts never write either: the test assembly points `BEAGLE_DEBUG_LOG_DIR` at
-  `%TEMP%\beagle-test-debug-log` from a module initializer. The daemon's log is separate
+  Test hosts never write either: the test assembly points `BEAGLE_DEBUG_LOG_DIR` (and the daemon's
+  `BEAGLE_SERVER_LOG`) into a directory of each host's own under its run temp root (`TestTemp`) from a
+  module initializer, so hosts running side by side never prune or share each other's logs. The daemon's log is separate
   (`~/.beagle-term/server[-<instance>].log` on the host that runs it).
   Grep it for `[UiProbe]` before guessing at a "Not Responding" report or a memory complaint
   (`UiResponsivenessProbe`): a stalled UI thread is logged while it lasts and again with its length,

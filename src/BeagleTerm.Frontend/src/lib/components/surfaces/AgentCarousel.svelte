@@ -1,7 +1,7 @@
 <script lang="ts">
   /**
    * The agent detail view's top carousel: what this agent posted for the user — its questions, its updates and
-   * finished reports, its pinned notes and panels — one card at a time at full width, above its terminal,
+   * finished reports, its pinned notes (its panels are its pane's tabs, PaneTabs) — one card at a time at full width, above its terminal,
    * which takes the rest of the pane (Terminal.svelte stretches it).
    *
    * What it holds and in what order is agent-carousel.ts's decision (questions and "needs you" first, then the
@@ -17,6 +17,7 @@
   import { posts } from '$lib/stores/posts.svelte';
   import { surfaces, surfaceKey } from '$lib/stores/surfaces.svelte';
   import { agentDetail } from '$lib/stores/agent-detail.svelte';
+  import { isPanelSurface } from '$lib/stores/panel-views.svelte';
   import { interviewIsLive, isInterview } from '$lib/stores/interview-popup.svelte';
   import { getOverlayManager } from '$lib/stores/overlay-manager.svelte';
   import { surfaceRoute } from '$lib/utils/post-open';
@@ -47,7 +48,8 @@
 
   const ownerIds = $derived(owners.filter((o): o is string => !!o));
   const mine = $derived(ownerIds.length ? surfaces.forProcess(null, undefined, ownerIds, { includeAnswered: true }) : []);
-  const items = $derived(carouselItems(posts.all, mine, ownerIds, surfaceRoute));
+  // Its panels are the pane's tabs (PaneTabs, model `pane-tabs`): they take the pane, never a card up here.
+  const items = $derived(carouselItems(posts.all, mine.filter((s) => !isPanelSurface(s)), ownerIds, surfaceRoute));
   // An old host's interviews (it keeps no posts) are chips in the bar, as the strip drew them.
   const legacyInterviews = $derived(mine.filter((s) => interviewIsLive(s) && surfaceRoute(s) !== 'post'));
 
@@ -122,14 +124,14 @@
 
   /** The card shown is a question the user can answer here (else a notice, a note or a panel). */
   const asking = $derived(shown?.kind === 'post' && shown.post.answerable === true);
-  /** A notice Esc (or an upward swipe) dismisses: a post that is not asking. */
+  /** A notice D (or an upward swipe) dismisses: a post that is not asking. Esc only collapses. */
   const dismissible = $derived(shown?.kind === 'post' && !asking ? shown.post : null);
 
   let sectionEl = $state<HTMLElement | null>(null);
 
   // The keys are the panels' (panel-keys.ts, shared with the question queue, the notice column and the phone):
-  // ←/→ and J/K between cards, Home/End, 1–9 and Enter on a question, R to mark read, and Esc — a notice:
-  // dismiss; a question: close the view, which here is the collapse to a strip. Nothing is ever answered by Esc.
+  // ←/→ and J/K between cards, Home/End, 1–9 and Enter on a question, R to mark read, D to dismiss a notice,
+  // and Esc closes the view, which here is the collapse to a strip. Nothing is answered or dismissed by Esc.
   function onKeydown(e: KeyboardEvent) {
     if (e.defaultPrevented || !sectionEl || !shown) return;
     const active = document.activeElement;

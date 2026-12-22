@@ -254,11 +254,14 @@ describe('NoticeColumn', () => {
     await settle();
     expect(mockTryRequest).toHaveBeenCalledWith('post:action', { sessionManagerId: 'sm1', id: 'n1', actionId: 'ok' });
 
+    // Mark read moves on; with nothing else waiting the column has nothing to show and goes.
     button(col, 'Mark read')!.click();
     await settle();
     expect(mockTryRequest).toHaveBeenCalledWith('post:read', { sessionManagerId: 'sm1', ids: ['n1'] });
-    expect(button(column()!, 'Mark read')).toBeUndefined();
+    expect(column()).toBeNull();
 
+    noticeColumn.open('dA', notices.find('local', 'n1')!);
+    await settle();
     button(column()!, 'Dismiss')!.click();
     await settle();
     expect(mockTryRequest).toHaveBeenCalledWith('post:dismiss', { sessionManagerId: 'sm1', ids: ['n1'] });
@@ -283,6 +286,183 @@ describe('NoticeColumn', () => {
  * The rail is ~220px wide: a notice body there wraps into an unreadable strip. A queue row is a TL;DR
  * (kind, headline, the poster's summary, who and when) and a link; the notice is read in the column.
  */
+describe('one act puts the column away (model question-panel-close)', () => {
+  const question = { options: [{ id: 'a', label: 'A' }, { id: 'b', label: 'B' }], recommended: ['a'], multiple: false, freeText: false };
+  const closeButton = () => host!.querySelector<HTMLButtonElement>('[data-testid="notice-column-close"]')!;
+
+  async function answerShown(id: string) {
+    mockTryRequest.mockResolvedValueOnce({
+      ok: true,
+      value: { post: wire(id, { kind: 'action', title: `Pick ${id}`, body: null, question, state: 'answered', answer: { choices: ['a'], text: null, via: 'event', at: 'x' } }) }
+    });
+    column()!.querySelector<HTMLButtonElement>('[data-testid="post-send"]')!.click();
+    await settle();
+  }
+
+  afterEach(() => vi.useRealTimers());
+
+  // The rule (panel-close.ts): × closes the panel in one press, whatever is queued, and never moves to
+  // another item. What waits stays in the queue, so nothing is lost and nothing is asked.
+  it('× on a notice only to read closes the column in one press and dismisses nothing; its card keeps its own Dismiss', async () => {
+    await listed([wire('n1')]);
+    render(NoticeColumn, { desktopId: 'dA' });
+    noticeColumn.open('dA', notices.find('local', 'n1')!);
+    await settle();
+    expect(button(column()!, 'Dismiss')).toBeDefined();
+    expect(closeButton().dataset.panelClose).toBeDefined();
+
+    closeButton().click();
+    await settle();
+    expect(column()).toBeNull();
+    expect(mockTryRequest).not.toHaveBeenCalledWith('post:dismiss', expect.anything());
+    expect(notices.find('local', 'n1')).toBeDefined();
+    expect(mockSend).toHaveBeenLastCalledWith('desktop:forgetAttachment', { id: 'notice-column:dA' });
+  });
+
+  it('Esc on a notice only to read does the same', async () => {
+    await listed([wire('n1')]);
+    render(NoticeColumn, { desktopId: 'dA' });
+    noticeColumn.open('dA', notices.find('local', 'n1')!);
+    await settle();
+    column()!.focus();
+    column()!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+    await settle();
+    expect(column()).toBeNull();
+    expect(mockTryRequest).not.toHaveBeenCalledWith('post:dismiss', expect.anything());
+  });
+
+  it('with other messages waiting, × still closes the whole column, and they stay in the queue', async () => {
+    await listed([wire('n1'), wire('n2', { key: 'other', title: 'Report n2' }), wire('n3', { key: 'third', title: 'Report n3' })]);
+    render(NoticeColumn, { desktopId: 'dA' });
+    noticeColumn.open('dA', notices.find('local', 'n1')!);
+    await settle();
+    closeButton().click();
+    await settle();
+    expect(column()).toBeNull();
+    expect(noticeColumn.refOf('dA')).toBeUndefined();
+    expect(mockTryRequest).not.toHaveBeenCalledWith('post:dismiss', expect.anything());
+    expect(['n1', 'n2', 'n3'].every((id) => notices.find('local', id))).toBe(true);
+  });
+
+  it('moving between messages is its own control, "1 of 3" with previous and next — never the ×', async () => {
+    await listed([wire('n1'), wire('n2', { key: 'other', title: 'Report n2' }), wire('n3', { key: 'third', title: 'Report n3' })]);
+    render(ProjectNotices, { windowKey: PROJECT, name: 'app' });
+    render(NoticeColumn, { desktopId: 'dA' });
+    await settle();
+    host!.querySelector<HTMLButtonElement>('[data-testid="notice-open-beside"]')!.click();
+    await settle();
+    const first = column()!.dataset.noticeId;
+    expect(column()!.querySelector('[data-testid="notice-column-count"]')?.textContent).toMatch(/^\s*1 of 3\s*$/);
+    column()!.querySelector<HTMLButtonElement>('[data-testid="notice-column-next"]')!.click();
+    await settle();
+    expect(column()!.dataset.noticeId).not.toBe(first);
+    expect(column()!.querySelector('[data-testid="notice-column-count"]')?.textContent).toMatch(/2 of 3/);
+    column()!.querySelector<HTMLButtonElement>('[data-testid="notice-column-prev"]')!.click();
+    await settle();
+    expect(column()!.dataset.noticeId).toBe(first);
+  });
+
+  // Two Mark read buttons, the card's at the bottom and one in the header: both mark the message read and
+  // move on. The header's is a labelled ✓ pill, never a glyph like the × it sits near.
+  for (const where of ['header', 'card'] as const) {
+    it(`Mark read in the ${where} marks the message read and moves on to the next; × still only closes`, async () => {
+      await listed([wire('n1'), wire('n2', { key: 'other', title: 'Report n2' })]);
+      render(NoticeColumn, { desktopId: 'dA' });
+      noticeColumn.open('dA', notices.find('local', 'n1')!);
+      await settle();
+      mockTryRequest.mockClear();
+      const markRead = where === 'header'
+        ? column()!.querySelector<HTMLButtonElement>('header [data-testid="notice-column-mark-read"]')!
+        : column()!.querySelector<HTMLButtonElement>('[data-testid="post-card"] [data-testid="post-mark-read"]')!;
+      expect(markRead, `no Mark read in the ${where}`).not.toBeNull();
+      markRead.click();
+      await settle();
+      expect(mockTryRequest).toHaveBeenCalledWith('post:read', { sessionManagerId: 'sm1', ids: ['n1'] });
+      expect(column()!.dataset.noticeId).toBe('n2');
+      expect(mockTryRequest).not.toHaveBeenCalledWith('post:dismiss', expect.anything());
+    });
+  }
+
+  it('the header Mark read cannot be taken for the ×: its own label, a ✓ icon, its own text, apart from the ×', async () => {
+    await listed([wire('n1'), wire('n2', { key: 'other', title: 'Report n2' })]);
+    render(NoticeColumn, { desktopId: 'dA' });
+    noticeColumn.open('dA', notices.find('local', 'n1')!);
+    await settle();
+    const mark = column()!.querySelector<HTMLButtonElement>('header [data-testid="notice-column-mark-read"]')!;
+    expect(mark.getAttribute('aria-label')).toMatch(/^Mark read/);
+    expect(mark.title).toMatch(/Mark read/);
+    expect(mark.textContent).toContain('✓');
+    expect(mark.textContent).toContain('Mark read');
+    expect(mark.textContent).not.toMatch(/[×✕]/);
+    expect(mark.hasAttribute('data-panel-close')).toBe(false);
+    // Not the ×'s neighbour: another control stands between them.
+    expect(mark.nextElementSibling).not.toBe(closeButton());
+  });
+
+  it("the card's Dismiss on a notice moves on to the next one (that is Dismiss's act, not the ×'s)", async () => {
+    await listed([wire('n1'), wire('n2', { key: 'other', title: 'Report n2' })]);
+    render(NoticeColumn, { desktopId: 'dA' });
+    noticeColumn.open('dA', notices.find('local', 'n1')!);
+    await settle();
+    button(column()!, 'Dismiss')!.click();
+    await settle();
+    expect(mockTryRequest).toHaveBeenCalledWith('post:dismiss', { sessionManagerId: 'sm1', ids: ['n1'] });
+    expect(column()!.dataset.noticeId).toBe('n2');
+  });
+
+  it('a notice with an action of its own keeps × as close only, and its Dismiss', async () => {
+    await listed([wire('n1', { kind: 'action', actions: [{ id: 'ok', label: 'Approve', effect: 'event' }] })]);
+    render(NoticeColumn, { desktopId: 'dA' });
+    noticeColumn.open('dA', notices.find('local', 'n1')!);
+    await settle();
+    expect(button(column()!, 'Dismiss')).toBeDefined();
+    closeButton().click();
+    await settle();
+    expect(column()).toBeNull();
+    expect(mockTryRequest).not.toHaveBeenCalledWith('post:dismiss', expect.anything());
+  });
+
+  it('answering the last question says All caught up, then the column closes by itself', async () => {
+    await listed([wire('q1', { kind: 'action', title: 'Pick q1', body: null, question, answerable: true })]);
+    render(NoticeColumn, { desktopId: 'dA' });
+    noticeColumn.open('dA', notices.find('local', 'q1')!);
+    await settle();
+    vi.useFakeTimers();
+    await answerShown('q1');
+    expect(column()!.querySelector('[data-testid="notice-column-caught-up"]')?.textContent).toContain('All caught up');
+    vi.advanceTimersByTime(2600);
+    await settle();
+    expect(column()).toBeNull();
+    expect(noticeColumn.refOf('dA')).toBeUndefined();
+  });
+
+  it('a notice opened while All caught up is said keeps the column', async () => {
+    await listed([wire('q1', { kind: 'action', title: 'Pick q1', body: null, question, answerable: true })]);
+    render(NoticeColumn, { desktopId: 'dA' });
+    noticeColumn.open('dA', notices.find('local', 'q1')!);
+    await settle();
+    vi.useFakeTimers();
+    await answerShown('q1');
+    emit('notice:changed', { sessionManagerId: 'sm1', notice: wire('n9', { key: 'late', title: 'Late news' }) });
+    await settle();
+    noticeColumn.open('dA', notices.find('local', 'n9')!);
+    await settle();
+    vi.advanceTimersByTime(5000);
+    await settle();
+    expect(column()!.dataset.noticeId).toBe('n9');
+  });
+
+  it('answering the last question while a notice waits opens the notice', async () => {
+    await listed([wire('q1', { kind: 'action', title: 'Pick q1', body: null, question, answerable: true }), wire('n2', { key: 'other', title: 'Report n2' })]);
+    render(NoticeColumn, { desktopId: 'dA' });
+    noticeColumn.open('dA', notices.find('local', 'q1')!);
+    await settle();
+    await answerShown('q1');
+    expect(column()!.dataset.noticeId).toBe('n2');
+    expect(column()!.querySelector('[data-testid="notice-column-caught-up"]')).toBeNull();
+  });
+});
+
 describe("the rail's queue: a TL;DR and a link, never the body", () => {
   const rail = () => host!.querySelector<HTMLElement>('[data-testid="project-notices"]')!;
 

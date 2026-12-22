@@ -10,7 +10,7 @@ namespace BeagleTerm.Tests.Secrets;
 /// </summary>
 public sealed class SecretGrantsAndUsageTests : IDisposable
 {
-    private readonly string _dir = Path.Combine(Path.GetTempPath(), "beagle-secret-tests", Guid.NewGuid().ToString("N"));
+    private readonly string _dir = TestTemp.NewPath("beagle-secret-tests-");
 
     public void Dispose()
     {

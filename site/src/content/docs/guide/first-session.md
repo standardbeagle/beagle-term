@@ -60,7 +60,7 @@ From a grid you can:
 More to try:
 
 - **Full-screen programs:** open `htop`, `vim`, and similar programs in a raw PTY block with `/x htop` or `/x vim`. The block ends when the program exits.
-- **Shortcuts:** press `F1` on an empty command line to list keyboard shortcuts. The `Ctrl+B` prefix key works as in tmux and controls panes and the dock even while a program holds focus.
+- **Shortcuts:** press `F1` on an empty command line to list keyboard shortcuts. Press `Ctrl+'` and pause for a menu of every command; it works even while a program holds focus.
 - **Git:** inside a repository, `git status` opens a live git panel.
 
 See [how BeagleTerm runs bash on Windows](../features/bash/) and [how commands render as live output](../features/live-output/).

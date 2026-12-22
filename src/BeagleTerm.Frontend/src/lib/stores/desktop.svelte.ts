@@ -68,9 +68,12 @@ import { claudeSessionIdIn, recordArgv, type RestartChoice, type RestartRecord, 
 import { restartInlinePty, resumeInlinePty, RESTART_OWNER_GONE } from './inline-pty-restart';
 import { placeJson, samePlace, type ProcessPlace } from '$lib/utils/process-place';
 import { restartNeedsChoice, suggestRestartCwd } from './restart-cwd';
+import { createRecoveredTerminals } from './recovered-terminals';
 import { spawnedLaunch, type SpawnedLaunch } from './launch';
 import { settingsStore } from './settings.svelte';
 import { dockStore } from './dock.svelte';
+import { paneTabs } from './pane-tabs.svelte';
+import { processTabKey } from '$lib/utils/pane-tabs';
 import { taskOrderStore } from './task-order.svelte';
 import { taskStore } from './tasks.svelte';
 import { appendCappedOutputs } from './execution-output-cap';
@@ -263,7 +266,8 @@ function createDesktopStore() {
     getDesktops: () => desktops,
     updateDesktop: (id, updater) => updateDesktop(id, updater),
     send: (type, payload) => send(type, payload),
-    isDocked: (desktopId, processId) => dockStore.isDocked(desktopId, processId)
+    // A process folded into a pane's tab group (pane-tabs) is drawn as that pane's tab, never as a pane.
+    isDocked: (desktopId, processId) => dockStore.isDocked(desktopId, processId) || foldHost(desktopId, processId) !== null
   });
 
   /**
@@ -332,6 +336,7 @@ function createDesktopStore() {
   function tileProcess(desktopId: string, processId: string) {
     const d = desktops.find((x) => x.id === desktopId);
     if (!d?.processes.some((p) => p.id === processId)) return;
+    paneTabs.unfold(desktopId, processId);
     if (dockStore.isDocked(desktopId, processId)) dockStore.undock(desktopId, processId);
     const now = desktops.find((x) => x.id === desktopId);
     const fg = now?.foregroundProcessId;
@@ -359,6 +364,7 @@ function createDesktopStore() {
     split: SplitOptions | null): boolean {
     if (processId === targetId) return false;
     if (fromDesktopId !== toDesktopId && !moveProcessToDesktop(processId, toDesktopId)) return false;
+    paneTabs.unfold(toDesktopId, processId);
     if (dockStore.isDocked(toDesktopId, processId)) dockStore.undock(toDesktopId, processId);
     const ok = split ? panes.movePane(toDesktopId, processId, targetId, split) : panes.swap(toDesktopId, processId, targetId);
     if (ok) setForeground(toDesktopId, processId);
@@ -373,7 +379,31 @@ function createDesktopStore() {
   }
 
   /** Whether a process is on `desktopId`'s dock, for the rules that pick who is in front (desktop-shared). */
-  const dockedOn = (desktopId: string) => (processId: string) => dockStore.isDocked(desktopId, processId);
+  // Never handed the front: a docked process, or one folded into a pane as a tab (its pane is shown instead).
+  const dockedOn = (desktopId: string) => (processId: string) =>
+    dockStore.isDocked(desktopId, processId) || foldHost(desktopId, processId) !== null;
+
+  /**
+   * The pane a process is folded into, while that pane is on the desktop. A fold naming a pane that is gone (moved
+   * by another window, merged into the CLI, not restored) hides nothing: the process is a pane of its own again.
+   */
+  function foldHost(desktopId: string, processId: string): string | null {
+    const host = paneTabs.foldedHostOf(desktopId, processId);
+    if (!host) return null;
+    return desktops.find((d) => d.id === desktopId)?.processes.some((p) => p.id === host) ? host : null;
+  }
+
+  /**
+   * A browser page or viewer opened beside a pane that is a tab group joins it as a tab, in front, rather than
+   * splitting it: the pane already shows its views one at a time. Beside a plain pane it is a pane, as always.
+   */
+  function joinTabGroup(desktopId: string, beside: string, processId: string): boolean {
+    const type = desktops.find((d) => d.id === desktopId)?.processes.find((p) => p.id === processId)?.type;
+    if (type !== 'browser' && type !== 'viewer') return false;
+    if (!paneTabs.hasTabs(desktopId, beside)) return false;
+    paneTabs.fold(desktopId, beside, processId, { select: true });
+    return true;
+  }
 
   // --- Immutable update helpers ---
 
@@ -399,6 +429,8 @@ function createDesktopStore() {
   function removeProcess(desktopId: string, processId: string) {
     let fallback: string | null = null;
     const heir = panes.heirOfProcess(desktopId, processId);
+    // First, so the pages folded into it are candidates for the front it leaves.
+    paneTabs.processLeft(desktopId, processId);
     updateDesktop(desktopId, (d) => {
       const processes = d.processes.filter((p) => p.id !== processId);
       if (d.foregroundProcessId !== processId) return { ...d, processes };
@@ -432,6 +464,7 @@ function createDesktopStore() {
       return { ...d, processes, foregroundProcessId: d.foregroundProcessId === shellId ? cliId : d.foregroundProcessId };
     });
     panes.forgetProcess(desktopId, shellId);
+    paneTabs.processLeft(desktopId, shellId);
   }
 
   /**
@@ -469,7 +502,8 @@ function createDesktopStore() {
       daemonProcessId: p.daemonProcessId,
       daemonInstanceId: p.daemonInstanceId,
       // A viewer's row names the terminal whose host the file is on, in the same column.
-      sessionKey: p.type === 'agent' ? p.agentChatId : p.type === 'viewer' ? p.viewerOwnerProcessId : p.sessionKey,
+      sessionKey: p.type === 'agent' ? p.agentChatId : p.type === 'viewer' ? p.viewerOwnerProcessId
+        : p.type === 'panel' ? p.panelHostProcessId : p.sessionKey,
       // A desktop-level PTY's argv, so a restart relaunches it with the same arguments.
       args: p.args,
       // Where the name came from; omitted (an older process) leaves what the row holds.
@@ -560,6 +594,7 @@ function createDesktopStore() {
     if (!desktops.some((d) => d.id === toDesktopId)) return false;
     const process = owner.process;
     panes.forgetProcess(owner.desktopId, processId);
+    paneTabs.processLeft(owner.desktopId, processId);
     let fallback: string | null = null;
     updateDesktop(owner.desktopId, (d) => {
       const processes = d.processes.filter((p) => p.id !== processId);
@@ -883,7 +918,10 @@ function createDesktopStore() {
     endInlinePtys: endProcessInlinePtys,
     dock: (desktopId, processId, opts) => dockStore.dock(desktopId, processId, opts),
     isDocked: (desktopId, processId) => dockStore.isDocked(desktopId, processId),
-    undock: (desktopId, processId) => dockStore.undock(desktopId, processId)
+    undock: (desktopId, processId) => dockStore.undock(desktopId, processId),
+    foldedHostOf: (desktopId, processId) => foldHost(desktopId, processId),
+    showFolded: (desktopId, host, processId) => paneTabs.select(desktopId, host, processTabKey(processId)),
+    joinTabs: (desktopId, beside, processId) => joinTabGroup(desktopId, beside, processId)
   });
   const hist = createHistoryStore(ctx);
   // Docking a terminal that runs inside a block (inline-pty-dock.ts).
@@ -1602,10 +1640,11 @@ function createDesktopStore() {
         flushSync();
       }),
       // Terminals a crash left that the new server could not reach at first, and holds now: what Retry now does, done for
-      // the user. Nobody is displaced (an attach without a takeover is refused when another window has it), and one
-      // already reported as lost is left to its own card.
+      // the user. Nobody is displaced (an attach without a takeover is refused when another window has it). One already
+      // drawn as lost is live again too (recovered-terminals.ts).
       on<{ processIds?: string[] }>('process:recovered', (payload) => {
         for (const sessionId of payload?.processIds ?? []) {
+          if (recoveredTerminals.recover(sessionId)) continue;
           const entry = interruptions.entryFor(sessionId);
           if (entry && entry.reason !== 'unverified') continue;
           if (entry?.retry) void entry.retry();
@@ -1778,6 +1817,47 @@ function createDesktopStore() {
     removeBlock: (ownerProcessId, executionId) => {
       runtime.takeLiveSession(executionId);
       exec.removeExecutions(ownerProcessId, (e) => e.id !== executionId);
+    }
+  });
+
+  const recoveredTerminals = createRecoveredTerminals({
+    processStates: () => processStates,
+    liveSession: (executionId) => runtime.liveSession(executionId),
+    removeBlock: (ownerProcessId, executionId) => {
+      runtime.takeLiveSession(executionId);
+      exec.removeExecutions(ownerProcessId, (e) => e.id !== executionId);
+    },
+    revive: (sessionId) => processStore.reviveProcess(sessionId),
+    verifyTile: (ownerProcessId, sessionId) => {
+      const owner = membership.ownerOf(ownerProcessId);
+      if (owner?.process.type !== 'pty' || owner.process.daemonProcessId !== sessionId) return false;
+      // A detached desktop's is verified when the desktop is opened again.
+      if (!owner.detached) void restore.verifyDesktopPty(owner.desktopId, ownerProcessId);
+      return true;
+    },
+    attach: (ownerProcessId, sessionId, lost) => {
+      const was = lost.outputs.find((o) => o.type === 'pty');
+      const cwd = (was?.type === 'pty' ? was.cwd : undefined) ?? lost.renderState?.cwd;
+      // Through the tab's session now: the one it was started under may be gone, and this one is on the same host.
+      const owner = membership.ownerOf(ownerProcessId);
+      const sessionManagerId = owner?.process.sessionManagerId
+        || (was?.type === 'pty' ? was.sessionManagerId : lost.sessionManagerId)
+        || processStore.getProcess(sessionId)?.sessionManagerId || '';
+      processStore.adoptProcess(sessionId, sessionManagerId, lost.command);
+      const executionId = exec.createPtyExecutionForProcess(ownerProcessId, lost.command, {
+        args: [], attachSessionId: sessionId, sessionManagerId, ...(cwd ? { cwd } : {})
+      });
+      if (!executionId || !owner) return;
+      turnIndex.hydrate([{
+        workKey: ptyWorkKey(sessionId), executionId, processId: ownerProcessId, desktopId: owner.desktopId,
+        command: lost.command, startedAt: Date.now(), pty: true
+      }]);
+      // A later reconnect verifies it again, as it did before the loss was reported. Its saved record was never removed.
+      restore.noteInlinePty(owner.desktopId, {
+        sessionId, command: lost.command, ownerProcessId, cwd,
+        daemonInstanceId: sessionManagerStore.getSessionManager(sessionManagerId)?.daemonInstanceId,
+        argv: was?.type === 'pty' && was.command ? [was.command, ...was.args] : undefined
+      });
     }
   });
 
@@ -2510,8 +2590,9 @@ function createDesktopStore() {
         const to = desktops.find((d) => d.id === toDesktopId);
         if (!from || !to || from.id === to.id) return false;
         const moving = from.processes.find((p) => p.id === processId)!;
-        // It leaves the source desktop's pane layout the way a closed process does.
+        // It leaves the source desktop's pane layout (and any tabs) the way a closed process does.
         panes.forgetProcess(from.id, processId);
+        paneTabs.processLeft(from.id, processId);
         flushSync(() => {
           desktops = desktops.map((d) => {
             if (d.id === from.id) {
@@ -2565,6 +2646,13 @@ function createDesktopStore() {
     addAgentProcess: proc.addAgentProcess,
     /** A file or folder viewer as a pane beside the terminal (viewer-panels.ts). */
     addViewerProcess: proc.addViewerProcess,
+    /** A panel peeled out of its pane's tabs, as a tile of its own (pane-tab-peel.ts). */
+    addPanelProcess: proc.addPanelProcess,
+    /**
+     * Takes a process off its desktop WITHOUT ending anything: what it showed stays where it is. Put back
+     * uses it for a peeled-out panel, whose panel returns to its pane's tabs (pane-tab-peel.ts).
+     */
+    removeProcess,
     updateViewerProcess: proc.updateViewerProcess,
     bindAgentChat: proc.bindAgentChat,
     canDismissProcess: proc.canDismissProcess,

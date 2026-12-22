@@ -136,31 +136,41 @@ machine.
   no column.
 - Past 12 finished rows on the far side of the oldest live one, the oldest fold under `▸ N earlier commands`.
 - Nothing live is ever collapsed or folded. Commands waiting for a machine that is still connecting show as
-  `◌ cargo test · waiting for build-a` until they start.
+  `◌ cargo test · waiting for build-a` in the pane's corner, over the list and never in it, until they start.
 - **Entry at the top** mirrors the list: newest first, anchored at the top. A new row appears directly under the entry;
   a reader scrolled away keeps their place (the browser's scroll anchoring compensates for rows inserted above).
 
-## The live strip and moves
+## Nothing between the output and the entry
 
-While the CLI is in front, a strip sits between the entry and the list (below the list with the entry at the bottom,
-under the entry at the top). It replaces the live shelf for the CLI; other panes keep theirs.
+The output's last line sits directly on the command bar (with the entry at the top, the bar sits directly on the
+list). No status row, strip or banner is drawn between them, and only a command's own output counts as output: a row
+about a moved, waiting or ended command does not. `output-meets-command-bar.spec.ts` holds every pane state to that.
 
-- **Zones**, left to right: the needs-you cluster (amber, first, never overflowed — a cluster too wide shows one chip
-  and `+N need you`), live chips grouped by machine in number order (working, then quiet, then idle), `⊘ N`
-  disconnected, `+N more`, then `All │ Live` and the count `N live · M needs you`.
-- A chip shows its state, name (a repeated name gets `#2`), its running time past a minute, and its place when it
-  moved (`(dock)`, `(pane)`, `(Desktop 4)`). Activating it brings the item into view wherever it is.
-- `Live` hides finished rows, ended stubs and the fold, so the list becomes the running list. `f` toggles it from the
-  strip; `←` / `→` move between chips. `Ctrl+Alt+L` focuses the strip.
+- What would repeat another surface is not drawn there at all: a running block's own header has its spinner and Stop,
+  the console header counts what is live and what needs you, the dock and the tab carry the state.
+- A busy tab's queue controls, `Background` and `Stop all`, sit at the command bar's own end; the bar's text already
+  says `Running N commands…`. (Floating over the list they covered the newest running block's own Stop.)
+- What else has no other home floats in the **pane's corner** (`PaneCorner.svelte`, `pane-corner.ts`): the top
+  corner with the entry at the bottom, the bottom corner with it at the top — always away from the newest output. It
+  is a zero-height sticky anchor in the scroller, always mounted (the scroller's stick-to-bottom reads a child coming
+  and going as new output), so it takes no room in the list, and it fades while the output under it scrolls (not
+  while the pointer or the keyboard is on it, nor while something in it needs you). It carries the console's needs-you
+  items (amber; at most three, then `+N need you`), each going to its item wherever it moved, the undo offer for the
+  last move, the commands waiting for a machine, and the full live list. `Ctrl+Alt+L` focuses it (the live list opens when nothing else is showing), `←` / `→` move, `Esc` goes back
+  to the entry.
+- An error that needs attention tints the bar itself: a failed command or folder change (its line inside the bar), a
+  connect that failed. A host that needs setup shows its setup card at the top of the output area.
+- With the entry at the top, the pane's headers (title, console header, notices) stay above the entry.
 
 **Moving** an inline terminal out of the CLI — Dock, Move to a desktop, or dragging its grip to a pane (the existing
 `dockTerminal`, `moveTerminal`, `liftTerminal`) — records the move with the daemon (`recordConsoleMove`) and leaves a
 trail:
 
-1. A stub in the list, `↗ claude · in dock`, with `Show` and `Bring back` (on hover or focus). Bring back is the
-   existing merge (`mergeTile`): it works while the terminal is on this desktop and the CLI holds its session.
-2. Its chip stays in the strip with its new place.
-3. `Undo` in the strip for 10 s, and `Ctrl+Alt+Z` from anywhere in that time.
+1. Nothing in the output. The item stays in the console's live list (below) while it runs, under where it is now, with
+   `Go to` and `Bring back`. Bring back is the existing merge (`mergeTile`): it works while the terminal is on this
+   desktop and the CLI holds its session. A block's × docks it, and records the move the same way.
+2. Its row stays in the live list with its new place.
+3. `Undo` in the pane's corner for 10 s, and `Ctrl+Alt+Z` from anywhere in that time.
 
 ## One CLI per desktop in the window
 
@@ -184,15 +194,16 @@ the prompt can become a command. The wire is the existing `desktop:create` follo
 ## Commands that outlive their window, and leases
 
 Accepted commands are the daemon's. After a reload, or in a second window, the CLI reads its rows back
-(`consoleRead`) and its move stubs with them:
+(`consoleRead`) and its move records with them:
 
-- A `waiting` row shows as `◌ cmd · waiting for build-a` and runs once its machine's shell is up. Before it runs, the
+- A `waiting` row shows as `◌ cmd · waiting for build-a` in the pane's corner and runs once its machine's shell is up. Before it runs, the
   window takes a **lease** (`consoleClaim` `waiting → dispatching`, 60 s), then marks it `started` — so two windows
   never run one row.
 - A lease that ends without word reads `unknown` (`state unknown: it may have run · Dismiss`): it is never run again by
   itself.
 - A row accepted more than ten minutes ago asks first: `Still run? accepted 2h ago · Run · Cancel`.
-- A moved terminal that exits marks its stub ended (`endConsoleMove`), and the stub stays until dismissed.
+- A moved terminal that exits leaves the live list by itself, and its record goes (`forgetConsoleMove`). A record an
+  older window left ended is dropped when it is read.
 - The daemon refuses to move the desktop's CLI to another desktop (`reason: cli-not-movable`).
 
 ## Entry extras
@@ -218,11 +229,14 @@ Accepted commands are the daemon's. After a reload, or in a second window, the C
 
 - A 28 px header sits above the CLI's list: `›_ Console · buildhost2 · buildhost3 · 4 live · 1 needs you · ⋯`. Up to three
   machine labels, the target first, then `+N machines`. The count opens the full live list. With `Live` on it says
-  `Live · 9 finished hidden · Show all`. Its `⋯` holds: the filter, `Undo last move` while it stands, every moved item
-  (`Moved: claude · dock`, with `Bring back`), `Stop all…` (asks first), and — against a daemon without console ops — the
+  `Live · 9 finished hidden · Show all`. Its `⋯` holds: the filter, `Undo last move` while it stands, `Stop all…` (asks first), and — against a daemon without console ops — the
   notice `This machine's BeagleTerm is older: commands to other machines open as tabs.`
-- **The full live list** (the strip's or the header's count): one row per live item with its state, machine and where
-  it is, `Go`, and `Stop` — which asks inline for an interactive terminal (`Stop claude? · Stop · Keep`).
+- **The full live list** (the header's count, `Ctrl+Alt+L`, or the leader menu's pane group, *Running from console*; it
+  opens in the pane's corner and takes the keyboard): everything the console started that is running, grouped by where
+  it is — *In this console*, *Docked*, *In another pane or desktop*. Each row has the project, the session's title or
+  its agent (never the line that started it: that is the tooltip), its state and last sign of life, `Go to`, `Bring back`
+  for one that moved, and `Stop` for one still here, which asks inline for an interactive terminal. Only running work is
+  listed and counted: what ends is gone from the list, and with nothing running the count is not drawn.
 - **The running box.** While other live items exist, a running command's tail is capped at 12 lines (6 with the entry
   at the top) in a box of fixed height from its start, so streaming never reflows what is around it; `Show all lines`
   lifts the cap.
@@ -249,7 +263,7 @@ Accepted commands are the daemon's. After a reload, or in a second window, the C
   the lifted item's slot (2×2 when narrow). Hovering one lights only it (they are process-drag zones checked before
   the panes and the dock). The lifted block's slot is dimmed, `Release here or press Esc to leave it` — a release there
   is a cancel. **Dropping a tile on the console's list** (its middle; the edges still split its pane) brings back a
-  tile this console started — its stub shows `Back into this console` — through the same `Bring back`; any other tile
+  tile this console started — the console shows `Back into this console` — through the same `Bring back`; any other tile
   is refused with `Started by another shell: it can go to a pane, the dock or a desktop` while the console is alone
   (in a split the middle keeps its swap). **`New pane below`** (menu, `b`, the bar) is a real split of the console's
   pane under it, and `New pane right` one to its right (desktop-panes `movePane`, tmux join-pane). Each leaves the stub

@@ -41,7 +41,10 @@ Every rule below is a flake this suite has actually had: `SocketPathBuilderTests
 - **R7** No test constructs `SessionStore()`, `SessionRegistry()` or `SessionServer()` with no
   arguments: each opens the developer's real files, and the stores migrate them (the daemon ctor
   opens `desktops.db`). Use `TempStore.Create()`, a path overload, or
-  `SessionServer.CreateIsolatedForTests()`. Do not allowlist it.
+  `SessionServer.CreateIsolatedForTests()`. Do not allowlist it. The same rule holds the control socket's
+  discovery file (`control.json` in the state directory): a `ServiceContainer` that makes a control socket, a
+  `ControlSocket` and every `ControlSocketInfo` call pass `paths:` (`Helpers/PrivatePaths`), or the container
+  says `controlSocket: false`.
 
 - **R8** No short literal limit in a wait or an assertion. A literal `TimeSpan` under the hang bound
   (or a bare millisecond count passed to `Wait`/`WaitForExit`/`SpinUntil`), in a statement that waits
@@ -50,6 +53,21 @@ Every rule below is a flake this suite has actually had: `SocketPathBuilderTests
   happen (`Assert.False(...)`, `Assert.ThrowsAsync<TimeoutException/OperationCanceledException>`,
   `Task.WhenAny`) or a best-effort cleanup wait (`try { await x.WaitAsync(…); } catch { }`): a slow
   machine makes those pass, never fail.
+
+- **R9** No fixed name under the system temp directory: `Path.Combine(Path.GetTempPath(), "name"…)`
+  with a bare literal is the same path in every run on the machine, and so is a literal `"/tmp/name"` the
+  test writes or creates (directly, or through the variable that holds it). A run's temp state goes in the
+  run's own root under a random name — `TestTemp.CreateSubdirectory("bt-x-")` / `TestTemp.NewPath("bt-x-")`
+  (the root goes when the run ends) — never a random child of a fixed shared parent, and it is removed
+  when the test is done. Test daemons' state roots follow `TestTemp.Root` too
+  (`SessionServer.TestStateRootParent`). Every test daemon used to sit under `$TMPDIR/beagleterm-test-daemon/`;
+  whatever a run failed to remove stayed there for good, and a CI runner's RAM-backed `/tmp` held 2430
+  leaked roots (1.3 GB) after two days. A path that is only a string and is never created may be
+  allowlisted as such.
+- **R10** Every in-process daemon a test makes (`new SessionServer(seed)`,
+  `SessionServer.CreateIsolatedForTests()`, `IsolatedDaemon.Create()`) is disposed in that file —
+  `await using`, or `.DisposeAsync()` — or handed on (an argument, a return, an assignment) to what owns it. Its state
+  root goes only with its `DisposeAsync`.
 
 xUnit allows one `[Collection]` per class; any serial collection satisfies R1/R3/R5/R6.
 

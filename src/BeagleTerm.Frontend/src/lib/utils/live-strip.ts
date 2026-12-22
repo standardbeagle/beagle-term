@@ -1,5 +1,6 @@
 /**
- * The CLI's live strip (docs/features/cli.md, Decision 3): everything alive the CLI started, where it is and whether it
+ * The CLI's live items (docs/features/cli.md): once a strip between the entry and the list, now the pane's corner
+ * (PaneCorner.svelte, its needs-you cluster) and the live list. Everything alive the CLI started, where it is and whether it
  * needs you, in five fixed zones — the needs-you cluster, live chips grouped by machine, `⊘ N` disconnected, `+N
  * more`, then the `All │ Live` filter and the count. Pure layout; the states come from the activity vocabulary.
  */
@@ -8,6 +9,8 @@ import type { ActivityState } from './activity-state';
 export interface StripItem {
   key: string;
   name: string;
+  /** Its project, when known: said beside the name, and part of what makes two items the same or not. */
+  project?: string | null;
   state: ActivityState;
   /** The machine's sticky number (group order) and label. */
   machineNumber: number;
@@ -80,12 +83,14 @@ export function countText(layout: Pick<StripLayout, 'live' | 'needsYouCount'>): 
 }
 
 /** Two items with one name get a per-console ordinal, so every surface names them the same: `claude #2`. */
-export function distinctNames<T extends { key: string; name: string }>(items: T[]): Map<string, string> {
+export function distinctNames<T extends { key: string; name: string; project?: string | null }>(items: T[]): Map<string, string> {
   const seen = new Map<string, number>();
   const out = new Map<string, string>();
   for (const item of items) {
-    const n = (seen.get(item.name) ?? 0) + 1;
-    seen.set(item.name, n);
+    // One name on two projects is told apart by the project, which every surface shows beside it.
+    const same = `${item.name}\u001f${item.project ?? ''}`;
+    const n = (seen.get(same) ?? 0) + 1;
+    seen.set(same, n);
     out.set(item.key, n === 1 ? item.name : `${item.name} #${n}`);
   }
   return out;

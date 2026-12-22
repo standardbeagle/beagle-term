@@ -30,12 +30,13 @@
   import { terminalPlaceOf } from '$lib/stores/process-identity';
   import PlaceCwd from './PlaceCwd.svelte';
   import TileHeader from './TileHeader.svelte';
+  import { moveInto, paneHeaderSlots } from '$lib/stores/pane-header-slots.svelte';
   import ContextMenu, { type ContextMenuItem } from './ContextMenu.svelte';
   import { portal } from '$lib/actions/portal';
   import { activityClock } from '$lib/stores/activity-clock.svelte';
   import { copyText } from '$lib/utils/terminal-copy';
   import { machineLabel, tileState } from '$lib/utils/tile-header';
-  import { formatTileTitle, programOf, tileTitleLabel } from '$lib/utils/tile-title';
+  import { formatTileTitle, programFirst, programOf, tileTitleLabel } from '$lib/utils/tile-title';
   import { settingsStore } from '$lib/stores/settings.svelte';
   import { processActivity } from '$lib/stores/process-activity.svelte';
   import { activityFlow } from '$lib/stores/activity-flow.svelte';
@@ -90,6 +91,11 @@
      * on the header. Shown while the terminal runs; an ended tile's Close is the pane's own bar.
      */
     closeControl?: Snippet;
+    /**
+     * The tile process whose pane may borrow this block's header for its tab row (pane-header-slots): while the
+     * pane has tabs, this header IS its CLI tab, so the command has one header and one name.
+     */
+    headerHost?: string | null;
     /**
      * What is left to do with the process once this block's program has ended — an exited tile's
      * Resume and Dismiss (EndedTileActions) — last on the header in place of the ×. Nothing to place:
@@ -158,7 +164,7 @@
   let {
     execution, isFullscreen, refreshToken = 0,
     onToggleFullscreen, onPtyFocus, onPtyBlur,
-    onPtySessionCreated, onPtySessionExited, liveSessionId, onStop, onRerun, onClear, onDock, placementControls, closeControl, endedControls, onHeaderDrag, fillsPane = false, hiddenAttention = 0,
+    onPtySessionCreated, onPtySessionExited, liveSessionId, onStop, onRerun, onClear, onDock, placementControls, closeControl, headerHost = null, endedControls, onHeaderDrag, fillsPane = false, hiddenAttention = 0,
     stretched = false, onToggleStretch, onShowEarlier,
     focused = false, homeHost = null, headerTestId, mail, desktopId = null, ownerProcessId = null,
     inShell = false,
@@ -277,6 +283,8 @@
   const tileFlow = $derived(
     tileMode && activityFlow.heard && processActivity.get(ptyProcessId)?.state === 'working' ? activityFlow.has(ptyProcessId) : undefined
   );
+  /** The pane's tab row this header is lent to, when its pane has tabs (pane-header-slots). */
+  const headerSlot = $derived(tileMode && headerHost ? paneHeaderSlots.slotOf(headerHost) : null);
   const tileFacts = $derived.by(() => {
     if (!tileMode) return null;
     const activity = processActivity.get(ptyProcessId);
@@ -310,7 +318,10 @@
       tileName
     ].filter((x): x is string => !!x))].join('\n');
     // The terminal's own identity, from the terminal header's template (Settings → Tile titles).
-    const title = formatTileTitle(settingsStore.tileTitleTerminal, {
+    // As its pane's CLI tab the header names the command first, as the sidebar and the dock do, so the command is
+    // called one thing beside its panels (pane-tabs); the template's own pieces follow.
+    const template = headerSlot ? programFirst(settingsStore.tileTitleTerminal) : settingsStore.tileTitleTerminal;
+    const title = formatTileTitle(template, {
       name: tileName, project: place?.project, branch: place?.branch, host: machine, place,
       process: programOf(pty?.command ?? execution.command), state
     });
@@ -363,12 +374,19 @@
   const assistable = $derived(!hasPty && !!execution.endTime && !!execution.command.trim() && !execution.command.trim().startsWith('/'));
   const hasObjects = $derived(execution.outputs.some(o => o.type === 'object'));
 
+  let hoveringCommand = $state(false);
   function hoverCommand(on: boolean) {
+    hoveringCommand = on;
     clearTimeout(helpTimer);
-    if (!on) { helpTimer = setTimeout(() => { showHelpCard = false; }, 250); return; }
-    if (!assistable || !assistOn(assistHoverHelp)) return;
-    helpTimer = setTimeout(() => { showHelpCard = true; }, 600);
+    if (!on) helpTimer = setTimeout(() => { showHelpCard = false; }, 250);
   }
+  // The card is for a pointer resting on the command, including one that arrived while the block was still running:
+  // the browser does not send another mouseenter when the block finishes, so the hover is remembered, not re-asked.
+  $effect(() => {
+    if (!hoveringCommand || showHelpCard || !assistable || !assistOn(assistHoverHelp)) return;
+    const show = setTimeout(() => { showHelpCard = true; }, 600);
+    return () => clearTimeout(show);
+  });
 
   // Grid asks every object result in the block to show its grid (a result may be on Styled or Text), then focuses
   // the first grid's filter once it is drawn.
@@ -544,6 +562,7 @@
     aria-label={tileFacts ? tileFacts.label : `Command: ${execution.command}`}
     data-block-header
     data-live={!execution.endTime ? '' : undefined}
+    use:moveInto={headerSlot}
   >
     {#if tileMode && tileFacts}
       <TileHeader bind:this={tileHeader}
@@ -577,7 +596,7 @@
     <span class="command" class:has-card={showHelpCard} onmouseenter={() => hoverCommand(true)} onmouseleave={() => hoverCommand(false)}>
       {#if daemonName}<span class="command-text" data-testid="pty-name" title={execution.command}>{daemonName.name}</span>{:else}<span class="command-text" title={execution.command}>{execution.command}</span>{/if}
       {#if showHelpCard}
-        <HelpCard line={execution.command} sessionManagerId={execution.sessionManagerId} onClose={() => { showHelpCard = false; }} />
+        <HelpCard line={execution.command} sessionManagerId={execution.sessionManagerId} onClose={() => { showHelpCard = false; hoveringCommand = false; }} />
       {/if}
     </span>
     {#if collapsed && lastLine && !failureTail.length}

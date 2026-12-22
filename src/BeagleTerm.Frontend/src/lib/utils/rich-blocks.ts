@@ -1,6 +1,7 @@
 // Heavy (reaches markdown.ts, and mermaid on demand): never import this statically from startup
 // code. NoticeColumn reaches it through `markdownRenderer.hydrate`, and only for a body that has a
 // ```mermaid or ```chart block.
+import { loadWithRetry } from './load-retry';
 import { mount, unmount } from 'svelte';
 import SurfaceChart from '$lib/components/surfaces/SurfaceChart.svelte';
 import { parseChart } from './surface-chart';
@@ -28,7 +29,7 @@ let mermaidLoad: Promise<Mermaid> | null = null;
 
 function loadMermaid(): Promise<Mermaid> {
   if (!mermaidLoad) {
-    mermaidLoad = import('mermaid').then((m) => m.default);
+    mermaidLoad = loadWithRetry(() => import('mermaid')).then((m) => m.default);
     // A failed chunk load is not kept: the next diagram tries again.
     mermaidLoad.catch(() => {
       mermaidLoad = null;

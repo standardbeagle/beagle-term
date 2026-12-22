@@ -8,13 +8,16 @@ on:
     paths-ignore: ["**/*.md", "docs/**", "site/**"]
   pull_request:
     paths-ignore: ["**/*.md", "docs/**", "site/**"]
+  # merge-batch.yml runs this workflow for a batch of pull requests; its event is then that push.
+  workflow_call:
   workflow_dispatch:
 
 permissions:
   contents: read
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  # A name of its own: called from merge-batch.yml, github.workflow is the caller's name, and one group for all would cancel all but one.
+  group: models-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
@@ -33,8 +36,26 @@ jobs:
           dotnet-version: "10.0.x"
       - name: Install testwalk and statewalk
         run: |
-          dotnet tool install -g Testwalk --version 0.2.5
-          dotnet tool install -g Statewalk --version 1.2.0
+          dotnet tool install -g Testwalk --version 0.2.6
+          dotnet tool install -g Statewalk --version 1.3.1
+      # statewalk downloads TLC from a GitHub release on first use; a 502 there failed the tier
+      # as "unreadable". Keep the jar in the Actions cache and prefetch it with retries on a miss.
+      - name: Cache TLC
+        if: matrix.tier == 'models-tlc'
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/statewalk/tla2tools-1.8.0.jar
+          key: tla2tools-1.8.0
+      - name: Prefetch TLC
+        if: matrix.tier == 'models-tlc'
+        run: |
+          jar="$HOME/.cache/statewalk/tla2tools-1.8.0.jar"
+          if [ ! -s "$jar" ]; then
+            mkdir -p "$(dirname "$jar")"
+            curl -fsSL --retry 5 --retry-all-errors --retry-delay 5 -o "$jar.tmp" \
+              https://github.com/tlaplus/tlaplus/releases/download/v1.8.0/tla2tools.jar
+            mv "$jar.tmp" "$jar"
+          fi
       - name: testwalk --tier ${{ matrix.tier }}
         run: testwalk --tier ${{ matrix.tier }} --events none
       - name: State pages match the models

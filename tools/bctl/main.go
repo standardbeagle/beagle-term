@@ -70,6 +70,9 @@ func init() {
 		{name: "var", run: cmdVar},
 		{name: "list", run: cmdList},
 		{name: "status", run: cmdStatus},
+		{name: "action", run: cmdAction},
+		// The bundled UI actions' commands (New agent here, Remove this worktree).
+		{name: "agent-here", run: cmdAgentHere},
 		{name: "widget", run: cmdWidget},
 		{name: "report", run: func([]string) { cmdReport() }},
 		{name: "feedback", run: cmdFeedback},
@@ -112,6 +115,8 @@ func init() {
 		{name: "tag", run: cmdTag},
 		{name: "secret", run: cmdSecret},
 		{name: "fleet", run: cmdFleet},
+		// The hub step guard's shims call this (guard.go); the rule is the daemon's.
+		{name: "guard", hidden: true, run: cmdGuard},
 		{name: "paths", run: cmdPaths},
 		{name: "provenance", run: cmdProvenance},
 		{name: "web", run: cmdWeb},
@@ -165,6 +170,10 @@ Usage:
   bctl list [sessions|bg|jobs] List active resources
   bctl status                  Terminal status (cwd, git, running state)
   bctl status set|clear|list   This terminal's status-bar items (bctl status help)
+  bctl action register|list|run|remove|get|result   Commands in the window's menus and palette, run on
+                               this host when the user chooses one (bctl action help)
+  bctl agent-here new|remove   Start an agent in a fresh worktree / remove a worktree, asking first
+                               (what the bundled New agent here and Remove this worktree actions run)
   bctl widget <id>             Get widget data by ID
   bctl widget publish <name> --json <doc|-> | --file <path>   Publish a live table, list or chart into the
                                 window (replaced in place on each publish); widget remove <name>, widget list

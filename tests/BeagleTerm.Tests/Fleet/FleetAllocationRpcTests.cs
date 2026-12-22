@@ -141,6 +141,40 @@ public sealed class FleetAllocationRpcTests : IDisposable
     }
 
     [Fact]
+    public async Task AUserStartedAgent_StartsAtOnce_WithItsSlotBookedAndNamingWhereItCameFrom()
+    {
+        var launcher = new FakeLauncher();
+        using var alloc = await NewAllocations(launcher);
+        var outcome = await alloc.AdmitAgentAsync("claude", null, null, null, null, CancellationToken.None,
+            waits: false, origin: "hub/0123456789abcdef").WaitAsync(Bound);
+
+        // Started without tman's admission: the hold is booked and still in line, and stays bound to the terminal.
+        Assert.True(outcome.Start);
+        Assert.Equal(FleetAllocations.UserStartsAtOnce, outcome.Note);
+        Assert.Equal("waiting", outcome.Hold!.State);
+        var args = launcher.Last().Args;
+        Assert.Equal(new[] { "hold", "--queue", "agents", "--slots", "1" }, args.Take(5));
+        Assert.Contains("origin=hub/0123456789abcdef", args);
+
+        // tman admits it when a slot frees; the gate is long gone and nothing waits on it.
+        launcher.Last().Say("tman: holding 1 slot in agents");
+        await Until(() => alloc.Holds.List().FirstOrDefault(h => h.State == "held"));
+    }
+
+    [Fact]
+    public async Task AnAgentLaunchedTerminal_StillWaitsForItsSlot()
+    {
+        var launcher = new FakeLauncher();
+        using var alloc = await NewAllocations(launcher);
+        var gate = alloc.AdmitAgentAsync("claude", null, "p-parent", null, null, CancellationToken.None, waits: true);
+        await Until(() => alloc.Holds.List().FirstOrDefault());
+        await Task.Delay(100);
+        Assert.False(gate.IsCompleted);
+        launcher.Last().Say("tman: holding 1 slot in agents");
+        Assert.True((await gate.WaitAsync(Bound)).Start);
+    }
+
+    [Fact]
     public async Task NoTman_TheAgentStartsAtOnce_AndSaysSo()
     {
         var launcher = new FakeLauncher();
@@ -175,6 +209,29 @@ public sealed class FleetAllocationRpcTests : IDisposable
         Assert.Equal(new[] { "--", "dotnet", "test", "--filter", "X" }, w.Args.SkipWhile(a => a != "--"));
         Assert.Null(alloc.WrapForQueue("tman", ["gate"], null, null, null));
         Assert.Null(alloc.WrapForQueue("fleet-run", ["--", "tman gate"], null, null, null));
+    }
+
+    [Theory]
+    // A shell that only starts bookings made elsewhere waits on them: booked here too, it held a core of the hub's
+    // 2-core default queue while the fleet-run it started waited for a runner (2026-12-21).
+    [InlineData("bash", new[] { "--noprofile", "--norc", "-c", "fleet-run --name g -- 'tman testf \"X\" && (cd tools/bctl && go test ./...)'; echo \"exit $?\" >> /tmp/g.log" }, true)]
+    [InlineData("sh", new[] { "-c", "cd /w && rc=0; FOO=1 fleet-run --host b -- 'tman push-win t'; rc=$?; fleet-run done --name t; exit $rc" }, true)]
+    [InlineData("/bin/bash", new[] { "-lc", "bt-e2e abc123 --where linux" }, true)]
+    [InlineData("bash", new[] { "-c", "exec tman gate" }, true)]
+    // Anything that does its own work here is still booked: a build beside the client, a command substitution (it runs
+    // here before fleet-run sees it), a script file, an interactive shell, a script with no client at all.
+    [InlineData("bash", new[] { "-c", "make && fleet-run -- 'tman gate'" }, false)]
+    [InlineData("bash", new[] { "-c", "fleet-run -- \"$(go test ./...)\"" }, false)]
+    [InlineData("bash", new[] { "-c", "fleet-run -- `make`" }, false)]
+    [InlineData("bash", new[] { "-c", "cd /w; echo hi" }, false)]
+    [InlineData("bash", new[] { "build.sh" }, false)]
+    [InlineData("bash", new string[0], false)]
+    [InlineData("python3", new[] { "-c", "fleet-run" }, false)]
+    public async Task AShellThatOnlyStartsBookingsMadeElsewhere_IsNotBookedHere(string program, string[] args, bool bookedElsewhere)
+    {
+        using var alloc = await NewAllocations(new FakeLauncher());
+        Assert.Equal(bookedElsewhere, FleetAllocations.BookedElsewhere(program, args));
+        Assert.Equal(bookedElsewhere, alloc.WrapForQueue(program, args, null, null, "tok1") is null);
     }
 
     [Fact]

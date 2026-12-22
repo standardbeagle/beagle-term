@@ -20,7 +20,7 @@ public sealed class AcpMcpHandlerTests : IAsyncLifetime
 {
     private static readonly TimeSpan Bound = TestTimeouts.Hang;
 
-    private readonly string _root = Path.Combine(Path.GetTempPath(), "beagleterm-tests", "acp-mcp-h-" + Guid.NewGuid().ToString("N"));
+    private readonly string _root = TestTemp.NewPath("beagleterm-tests-acp-mcp-h-");
     private readonly ConcurrentDictionary<string, ServerClient> _clients = new();
     private TranscriptStore _store = null!;
     private AcpRpcHandler _handler = null!;

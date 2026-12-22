@@ -44,7 +44,7 @@
   import PaneControls from './PaneControls.svelte';
   import ContextMenu, { type ContextMenuItem } from './ContextMenu.svelte';
   import { portal } from '$lib/actions/portal';
-  import { endProcess } from '$lib/stores/process-close';
+  import { endProcess, closeActFor, type CloseAct } from '$lib/stores/process-close';
   import { processConnectionKey } from '$lib/stores/connection.svelte';
   import { hostLabelOf } from '$lib/utils/host-name';
   import { desktopHomeHost } from '$lib/stores/desktop-home';
@@ -67,6 +67,10 @@
   import AgentHost from './AgentHost.svelte';
   import BrowserHost from './BrowserHost.svelte';
   import ViewerHost from './ViewerHost.svelte';
+  import PaneTabs from './PaneTabs.svelte';
+  import PanelHost from './PanelHost.svelte';
+  import { peelTab, closeCliTab, cliCanLeave } from '$lib/stores/pane-tab-peel';
+  import { panelsOfPane } from '$lib/stores/panel-views.svelte';
   import { isViewProcess } from '$lib/types/desktop';
   import { clearActionFor } from '$lib/stores/process-clear';
   import ConnectionDoctor from './ConnectionDoctor.svelte';
@@ -94,11 +98,12 @@
   import { resolveTileTarget, ptyTiles, type TileRef } from '$lib/utils/tile-target';
 import type { Execution } from '$lib/types';
   import type { ExecutionTarget, PtyRouteHandler } from '$lib/stores/execution-actions.svelte';
-  import { queueStopControl, stopControlLabel } from '$lib/utils/execution-stop';
+  import { queueStopControl } from '$lib/utils/execution-stop';
   import { reportDialog } from '$lib/stores/report-dialog.svelte';
   import { feedbackDialog } from '$lib/stores/feedback-dialog.svelte';
   import LiveShelf from './LiveShelf.svelte';
-  import LiveStrip from './LiveStrip.svelte';
+  import PaneCorner, { type MovedItem } from './PaneCorner.svelte';
+  import HostSetupCard from './HostSetupCard.svelte';
   import ConsoleHeader from './ConsoleHeader.svelte';
   import { cleanLine } from '$lib/utils/live-shelf';
   import { consoleMoves, type MoveStub } from '$lib/stores/console-moves.svelte';
@@ -1059,11 +1064,31 @@ import type { Execution } from '$lib/types';
   const cliMachinesShown = $derived(cliInFront ? consoleStore.machinesOf(cliRow) : []);
   const userOpenedRows = new SvelteSet<string>();
   let earlierOpen = $state(false);
-  // `All │ Live`: Live hides finished rows, ended stubs and the fold, so the list becomes the running list.
+  // `All │ Live`: Live hides finished rows and the fold, so the list becomes the running list.
   let liveOnly = $state(false);
-  const cliStubs = $derived(cliInFront && cliRow ? consoleMoves.of(cliRow.id) : []);
+  // What the console started that moved out of it and still runs, with where it is NOW: it may have moved again since the
+  // record was made. One this window can place nowhere it should be has ended or come back: only running work is listed.
+  const cliMoved = $derived.by((): MovedItem[] => {
+    if (!cliInFront || !cliRow) return [];
+    const out: MovedItem[] = [];
+    for (const stub of consoleMoves.of(cliRow.id)) {
+      const at = desktopStore.locateDaemonProcessPane(stub.daemonProcessId);
+      if (at) {
+        if (at.processId === cliRow.id) continue;
+        const desktop = desktopStore.desktops.find((d) => d.id === at.desktopId);
+        if (desktop?.processes.find((p) => p.id === at.processId)?.state === 'exited') continue;
+        const here = at.desktopId === desktopId;
+        out.push({ stub, here, place: !here ? { kind: 'desktop', desktopId: at.desktopId, desktopName: desktop?.name }
+          : { kind: dockStore.isDocked(at.desktopId, at.processId) ? 'dock' : 'pane' } });
+      } else if (stub.place.kind === 'desktop' && !desktopStore.desktops.some((d) => d.id === stub.place.desktopId)) {
+        // Its desktop is not a tab here (detached, or another window's): where the record says, for as long as it runs.
+        out.push({ stub, here: false, place: stub.place });
+      }
+    }
+    return out;
+  });
   const cliLive = $derived(cliInFront ? renderedExecutions.filter((r) => !r.parked && !r.execution.endTime).map((r) => r.execution) : []);
-  let liveStrip = $state<{ focusStrip: () => boolean; openLiveList: () => void } | undefined>(undefined);
+  let paneCorner = $state<{ focusCorner: () => boolean; openLiveList: () => void; focusLiveList: () => boolean } | undefined>(undefined);
   const cliPlan = $derived(cliInFront
     ? planList(renderedExecutions.filter((r) => !r.parked && (!liveOnly || !r.execution.endTime)), {
         userOpened: userOpenedRows,
@@ -1208,6 +1233,11 @@ import type { Execution } from '$lib/types';
     (desktopForSplit?.processes ?? []).filter((p) => p.type === 'viewer').map((p) => p.id)));
   const isViewer = (processId: string | null) => !!processId && viewerIds.has(processId);
   const viewerInFront = $derived(!splitActive && isViewer(foregroundId));
+  // A peeled-out panel likewise: its pane is the panel (PanelHost), with Put back (model `pane-tabs`).
+  const panelIds = $derived(new Set(
+    (desktopForSplit?.processes ?? []).filter((p) => p.type === 'panel').map((p) => p.id)));
+  const isPanel = (processId: string | null) => !!processId && panelIds.has(processId);
+  const panelInFront = $derived(!splitActive && isPanel(foregroundId));
   /**
    * A shell (console) pane splits from the layout's pane title; a terminal tile, a chat and a page
    * split from their own header's PaneControls, so the title does not repeat them.
@@ -1241,6 +1271,21 @@ import type { Execution } from '$lib/types';
    * terminal running inside it (a console's `/tile pwsh`, claude started from its prompt). Each is a
    * program that may post (`surfaces.forProcess`); the layout id is none of them.
    */
+  /**
+   * A tile's × when its pane holds panels: the same act as its CLI tab's × (pane-tab-peel closeCliTab) — the
+   * panels stay on screen in its place, the command keeps running on the dock. One ×, one meaning.
+   */
+  function tileCloseAct(tile: string): CloseAct | undefined {
+    if (!desktopId || !cliCanLeave(tile)) return undefined;
+    const base = closeActFor(desktopId, tile);
+    if (!base) return undefined;
+    const keys = panelsOfPane(desktopId, tile, surfaceOwnersOf(tile, splitActive ? tile : 'main'), desktopStore.desktops)
+      .map((v) => v.key);
+    if (keys.length === 0) return undefined;
+    const d = desktopId;
+    return { ...base, title: `${base.title}. Its panels stay here.`, run: () => { closeCliTab(d, tile, keys); } };
+  }
+
   function surfaceOwnersOf(processId: string | null, pane: string): string[] {
     if (!processId) return [];
     const owners = [processById.get(processId)?.daemonProcessId];
@@ -1260,7 +1305,8 @@ import type { Execution } from '$lib/types';
       chat: p.type === 'agent' ? overlay?.chatForProcess(processId) : undefined,
       fronted: !!live && !!liveSessionOf(live.id),
       state: paneStateOf(processId),
-      homeHost
+      homeHost,
+      besidePanels: desktopStore.desktops.some((d) => d.processes.some((x) => x.type === 'panel' && x.panelHostProcessId === processId))
     });
   }
 
@@ -1276,7 +1322,7 @@ import type { Execution } from '$lib/types';
     const p = processById.get(processId);
     // A web page has no activity of its own: no ring, and never shrunk to a strip as "ready" — a
     // page drawn as a 200px strip showed only its title and address, its own bar parked with it.
-    if (!p || p.type === 'browser' || p.type === 'viewer') return undefined;
+    if (!p || p.type === 'browser' || p.type === 'viewer' || p.type === 'panel') return undefined;
     let daemon = processActivity.get(p.daemonProcessId ?? p.id)?.state;
     let executing = desktopStore.isProcessExecuting(processId);
     if (p.type !== 'pty' && !isViewProcess(p)) {
@@ -1338,6 +1384,7 @@ import type { Execution } from '$lib/types';
     if (!p) return { fallback: '' };
     if (p.type === 'agent') return { fallback: overlay?.chatForProcess(processId)?.session.lastResponse ?? '' };
     if (p.type === 'browser' || p.type === 'viewer') return { fallback: p.command };
+    if (p.type === 'panel') return { fallback: p.name };
     if (p.type === 'pty') return { screenId: p.daemonProcessId, sessionManagerId: p.sessionManagerId, fallback: '' };
     const live = newestLivePty(processId);
     if (live) return { screenId: liveSessionOf(live.id), sessionManagerId: p.sessionManagerId, fallback: live.command };
@@ -1455,7 +1502,7 @@ import type { Execution } from '$lib/types';
   }
 
   /**
-   * The same move by arrow key name (`ArrowLeft`…), for the prefix key's arrows (App.svelte).
+   * The same move by arrow key name (`ArrowLeft`…), for the leader's arrows (App.svelte).
    * True when there was a pane that way.
    */
   export function movePaneFocusToward(arrowKey: string): boolean {
@@ -1489,6 +1536,9 @@ import type { Execution } from '$lib/types';
       : undefined) ?? desktop.processes[0];
     return fg?.sessionId ? fg : undefined;
   });
+
+  /** The front process's failed connect when its host needs setup first (HostSetupCard): shown in the output area. */
+  const setupFailure = $derived(foregroundId ? restoreStatus.connectFailure(foregroundId) : undefined);
 
   /** The front process when it is already gone, with its Close (process-clear.ts). */
   const endedForeground = $derived.by(() => {
@@ -1857,7 +1907,7 @@ import type { Execution } from '$lib/types';
   });
 
   /**
-   * The prefix key's `z`, tmux's zoom: with panes on screen the focused pane fills the view (again
+   * The leader's Zoom, tmux's prefix z: with panes on screen the focused pane fills the view (again
    * to restore); otherwise the live terminal block in front goes fullscreen, or back. False when
    * there is nothing to zoom.
    */
@@ -1891,8 +1941,8 @@ import type { Execution } from '$lib/types';
   }
 
   /**
-   * What a move out of the CLI leaves behind (docs/features/cli.md, Decision 4): a stub at the item's place in the
-   * list, its chip in the strip, and Undo for 10 s. Captured BEFORE the move, which takes the block out of the list.
+   * What a move out of the CLI leaves behind (docs/features/cli.md, Decision 4): its record, which keeps it in the
+   * console's live list while it runs, and Undo for 10 s. Nothing in the output. Captured BEFORE the move, which takes the block out of the list.
    */
   function stubFor(executionId: string, place: MoveStub['place']): MoveStub | null {
     if (!cliInFront || !cliRow) return null;
@@ -1929,11 +1979,16 @@ import type { Execution } from '$lib/types';
     desktopStore.setActiveDesktop(at.desktopId);
     desktopStore.foregroundProcess(at.desktopId, at.processId);
   }
-  function dockBlock(executionId: string) {
+  /** Docks a console's block and records the move: by Dock and by its × alike, it stays in the console's live list. */
+  function dockRecorded(executionId: string) {
     const stub = stubFor(executionId, { kind: 'dock' });
     const outcome = desktopStore.dockTerminal(executionId);
+    if (outcome.ok && stub) consoleMoves.record(stub, () => bringBack(stub));
+    return outcome;
+  }
+  function dockBlock(executionId: string) {
+    const outcome = dockRecorded(executionId);
     if (!outcome.ok) desktopStore.addSystemError('dock', outcome.reason);
-    else if (stub) consoleMoves.record(stub, () => bringBack(stub));
   }
   function moveBlock(executionId: string, toDesktopId: string) {
     const name = desktopStore.desktops.find((d) => d.id === toDesktopId)?.name;
@@ -1966,7 +2021,7 @@ import type { Execution } from '$lib/types';
   // ── Drag drop zones (docs/features/cli.md, Decision 4) ──────────────────────
   // While something is carried out of this console (a terminal block by its grip) or a tile of this desktop is
   // dragged, the four big targets appear (ConsoleDropBar), and the console's list takes back a tile it started
-  // (its stub's `Back into this console`) — and says why it refuses any other.
+  // (the ghost says `back into this console`) — and says why it refuses any other.
   const STAND_IN = 'block:';
   const dragHere = $derived.by(() => {
     const d = processDrag.current;
@@ -1995,6 +2050,11 @@ import type { Execution } from '$lib/types';
     && (!d.processId.startsWith(STAND_IN) || renderedExecutions.some((r) => r.execution.id === d.processId.slice(STAND_IN.length)));
   function dropOnBar(target: BarTarget, processId: string): boolean {
     if (!desktopId) return false;
+    // A pane's tab carried out (PaneTabs): the panel becomes a panel process at the target.
+    if (processId.startsWith('tab:')) {
+      const [host, key] = processId.slice('tab:'.length).split('\u001f');
+      return !!(host && key && peelTab(desktopId, host, key, target));
+    }
     if (processId.startsWith(STAND_IN)) {
       const executionId = processId.slice(STAND_IN.length);
       if (target === 'dock') { dockBlock(executionId); return true; }
@@ -2011,7 +2071,7 @@ import type { Execution } from '$lib/types';
   }
   /** The live stub a tile left in this console, if it is one this console started. */
   function stubOfTile(processId: string): MoveStub | undefined {
-    return (cliRow ? consoleMoves.of(cliRow.id) : []).find((st) => !st.endedAt && desktopStore.locateDaemonProcessPane(st.daemonProcessId)?.processId === processId);
+    return (cliRow ? consoleMoves.of(cliRow.id) : []).find((st) => desktopStore.locateDaemonProcessPane(st.daemonProcessId)?.processId === processId);
   }
   const REFUSE_BACK = 'Started by another shell: it can go to a pane, the dock or a desktop';
   $effect(() => {
@@ -2264,10 +2324,10 @@ import type { Execution } from '$lib/types';
       if (stick && followsAfterResize(el, stick.following, STICK_THRESHOLD_PX)) stick.jumpToEnd();
     });
   }
-  // With the console in front the live strip replaces the main pane's shelf (docs/features/cli.md, Decision 3). The
+  // With the console in front its header, live list and the pane's corner replace the main pane's shelf (docs/features/cli.md). The
   // shelf is unmounted then without telling its last height, and what it took would stay in `--shelf-took`: the
   // full-pane agent card was drawn that much taller than its pane, so no scroll could bring its bottom into view.
-  // Its height is forgotten when the strip takes over (the strip does not change with scrolling, so it takes nothing).
+  // Its height is forgotten when the console takes over (the corner floats, so it takes nothing).
   $effect(() => {
     if (!cliInFront || splitActive) return;
     untrack(() => {
@@ -2364,10 +2424,16 @@ import type { Execution } from '$lib/types';
   const hiddenAttention = $derived(hiddenNeedingAttention(
     renderedExecutions, fullscreenExecutionId, (sid) => !!interruptions.reasonFor(sid), liveSessionOf));
 
+  /** The console's running work, by where it is (the header count's list). False without a console, or with nothing running. */
+  export function openLiveList(): boolean {
+    return cliInFront && !splitActive ? paneCorner?.focusLiveList() ?? false : false;
+  }
+
   /** Jump to the first stub of the focused pane's shelf (Ctrl+Alt+L). False when it is empty. */
   export function jumpToLive(): boolean {
-    // With the CLI in front, Ctrl+Alt+L focuses its live strip (the strip replaced the shelf there).
-    if (cliInFront && !splitActive) return liveStrip?.focusStrip() ?? false;
+    // With the CLI in front, Ctrl+Alt+L focuses the pane's corner (it carries what the live strip did that has no
+    // other home: needs-you items, the undo offer, the live list).
+    if (cliInFront && !splitActive) return paneCorner?.focusCorner() ?? false;
     if (!shelfActive) return false;
     const shelf = splitActive && foregroundId ? paneShelves[foregroundId] : mainShelf;
     return shelf?.jumpFirst() ?? false;
@@ -2626,15 +2692,21 @@ import type { Execution } from '$lib/types';
   ondragleave={handleDragLeave}
   ondrop={handleDrop}
 >
-  {#if !splitActive && desktopId && foregroundId && splitsFromTitle(foregroundId) && !agentInFront && !browserInFront && !viewerInFront}
+  {#if !splitActive && desktopId && foregroundId && splitsFromTitle(foregroundId) && !agentInFront && !browserInFront && !viewerInFront && !panelInFront}
     {@render paneHeader(foregroundId, true, true)}
   {/if}
   {#if !splitActive}
     {#if agentBlocks.has('main')}
       <AgentCarousel owners={surfaceOwnersOf(foregroundId, 'main')} {desktopId} />
     {:else}
-      <SurfaceStrip processId={foregroundId} owners={surfaceOwnersOf(foregroundId, 'main')} />
+      <SurfaceStrip processId={foregroundId} owners={surfaceOwnersOf(foregroundId, 'main')} panels={false} />
     {/if}
+  {/if}
+  <!-- The pane as a tab group (model pane-tabs): its CLI, everything from here to the end of the output, and the
+       panels its program opened. Split, each pane is its own group (below) and this one only draws its CLI. -->
+  <PaneTabs {desktopId} {overlay} hostId={splitActive || panelInFront ? null : foregroundId} owners={surfaceOwnersOf(foregroundId, 'main')}
+    enabled={!splitActive && !panelInFront}>
+  {#if !splitActive}
     {#if !cliInFront}
     <LiveShelf bind:this={mainShelf} rendered={renderedExecutions} pane="main" paneProcessId={foregroundId}
       foregroundProcessId={foregroundId} scroller={() => outputContainer} {liveSessionOf} {overlay}
@@ -2642,12 +2714,12 @@ import type { Execution } from '$lib/types';
     {/if}
   {/if}
   {#if cliInFront && !splitActive && cliRow}
-    <ConsoleHeader machines={cliMachinesShown} target={consoleStore.targetOf(cliRow)} live={cliLive.length}
-      needsYou={cliLive.filter((e) => processActivity.get(liveSessionOf(e.id))?.state === 'needs-input').length}
+    <ConsoleHeader machines={cliMachinesShown} target={consoleStore.targetOf(cliRow)} live={cliLive.length + cliMoved.length}
+      needsYou={[...cliLive.map((e) => liveSessionOf(e.id)), ...cliMoved.map((m) => m.stub.daemonProcessId)]
+        .filter((id) => processActivity.get(id)?.state === 'needs-input').length}
       {liveOnly} finishedHidden={renderedExecutions.filter((r) => !r.parked && r.execution.endTime).length}
-      stubs={cliStubs} olderDaemon={consoleStore.isUnsupported(cliRow.id)}
-      onToggleFilter={() => (liveOnly = !liveOnly)} onOpenLiveList={() => liveStrip?.openLiveList()}
-      onShow={(st) => showMoved({ daemonProcessId: st.daemonProcessId })} onBringBack={bringBack}
+      olderDaemon={consoleStore.isUnsupported(cliRow.id)}
+      onToggleFilter={() => (liveOnly = !liveOnly)} onOpenLiveList={() => paneCorner?.openLiveList()}
       onStopAll={() => { if (foregroundId && confirm('Stop everything running in this console?')) desktopStore.stopAllExecutions(foregroundId); }} />
   {/if}
   {#if extraShell && cliRow}
@@ -2673,7 +2745,7 @@ import type { Execution } from '$lib/types';
   <div
     class="output-container"
     class:split={splitActive}
-    class:agent={agentInFront || browserInFront || viewerInFront}
+    class:agent={agentInFront || browserInFront || viewerInFront || panelInFront}
     class:stretched={!splitActive && paneStretched('main')}
     style:--shelf-took="{shelfTook[MAIN] ?? 0}px"
     bind:this={outputContainer}
@@ -2684,12 +2756,32 @@ import type { Execution } from '$lib/types';
     onfocusin={(e) => { blockCursorActive = !!(e.target as HTMLElement).matches?.('[data-block-header]'); }}
     onfocusout={() => { blockCursorActive = false; }}
   >
-    {#if unverifiedProcess?.sessionId}
-      <PaneInterruptionMarker
-        sessionId={unverifiedProcess.sessionId}
-        sessionManagerId={unverifiedProcess.sessionManagerId}
-      />
-    {/if}
+    <!-- Floating, never a row: the output's last line sits directly on the command bar (PaneCorner). -->
+    <PaneCorner bind:this={paneCorner} entryAtTop={settingsStore.inputPosition === 'top'} viewHeight={listViewHeight}
+      scroller={() => outputContainer} onLeave={focusInput}
+      cli={cliInFront && !splitActive ? {
+        live: cliLive, moved: cliMoved, waiting: waitingRows, machines: cliMachinesShown, liveSessionOf, onGoTo: showMoved,
+        onBringBack: bringBack,
+        onStop: (executionId) => desktopStore.stopExecution(executionId)
+      } : null} />
+    <!-- What stands in for the pane's content, at the list's far end from the entry: never between the output and the bar. -->
+    {#snippet paneNotices()}
+      {#if setupFailure?.setup}
+        <!-- A host that needs setup before it connects: the pane's content until it does (the bar is tinted meanwhile). -->
+        <HostSetupCard
+          setup={setupFailure.setup}
+          host={setupFailure.host ?? processById.get(setupFailure.processId)?.name ?? 'The host'}
+          onRetry={() => restoreStatus.retryConnect(setupFailure.processId, true)}
+        />
+      {/if}
+      {#if unverifiedProcess?.sessionId}
+        <PaneInterruptionMarker
+          sessionId={unverifiedProcess.sessionId}
+          sessionManagerId={unverifiedProcess.sessionManagerId}
+        />
+      {/if}
+    {/snippet}
+    {#if !listAtTop}{@render paneNotices()}{/if}
     {#snippet clearedFold(processId: string | null)}
       {@const count = processId ? desktopStore.clearedCountOf(processId) : 0}
       {#if processId && count > 0}
@@ -2705,30 +2797,6 @@ import type { Execution } from '$lib/types';
       <button type="button" class="earlier-fold" data-testid="earlier-fold" onclick={() => (earlierOpen = true)}>
         ▸ {count} earlier command{count === 1 ? '' : 's'}
       </button>
-    {/snippet}
-    {#snippet stubsList()}
-      {#each (liveOnly ? cliStubs.filter((st) => !st.endedAt) : cliStubs) as st (st.daemonProcessId)}
-        <div class="stub-row" class:drop-back={backStub?.daemonProcessId === st.daemonProcessId} data-testid="move-stub">
-          {#if backStub?.daemonProcessId === st.daemonProcessId}<span class="drop-back-line" data-testid="drop-back-line">Back into this console</span>{/if}
-          <span>↗ {st.name} · {st.endedAt ? 'ended' : 'in'} {st.place.kind === 'desktop' ? st.place.desktopName ?? 'another desktop' : st.place.kind}</span>
-          <span class="stub-actions">
-            {#if !st.endedAt}
-              <button type="button" onclick={() => showMoved({ daemonProcessId: st.daemonProcessId })}>Show</button>
-              <button type="button" data-testid="stub-bring-back" onclick={() => bringBack(st)}>Bring back</button>
-            {:else}
-              <button type="button" aria-label="Dismiss" onclick={() => consoleMoves.forget(st.daemonProcessId)}>✕</button>
-            {/if}
-          </span>
-        </div>
-      {/each}
-    {/snippet}
-    {#snippet waiting()}
-      {#each waitingRows as w (w.command + w.since)}
-        <div class="waiting-row" data-testid="waiting-row">
-          ◌ {w.command} · {w.question ?? `waiting for ${w.machine}`}
-          {#each w.actions ?? [] as a (a.label)}<button type="button" class="waiting-act" onclick={a.run}>{a.label}</button>{/each}
-        </div>
-      {/each}
     {/snippet}
     {#snippet execSlot(execution: Execution, parked: boolean, fillsPane = false, ownerId = '')}
       {@const tile = desktopId && processById.get(ownerId)?.type === 'pty' ? ownerId : null}
@@ -2767,6 +2835,7 @@ import type { Execution } from '$lib/types';
         onDock={() => dockBlock(execution.id)}
         placementControls={tile ? tileControls : inline ? inlineControls : undefined}
         closeControl={tile ? tileClose : closeable ? inlineClose : undefined}
+        headerHost={tile ?? null}
         endedControls={tile ? tileEnded : undefined}
         onHeaderDrag={tile && !execution.endTime ? (e, el) => processDrag.press(e, desktopId!, tile, { el }) : undefined}
         focused={!!tile && !parked && (splitActive ? ownerId === foregroundId : true)}
@@ -2805,12 +2874,12 @@ import type { Execution } from '$lib/types';
       {/snippet}
       {#snippet tileClose()}
         <!-- The tile's ×: the rail's Close, the same act (process-close.ts). -->
-        <PaneCloseButton desktopId={desktopId!} processId={tile!} />
+        <PaneCloseButton desktopId={desktopId!} processId={tile!} close={tileCloseAct(tile!)} />
       {/snippet}
       {#snippet inlineClose()}
-        <!-- A running block's ×: ends its terminal and removes the block (process-close.ts). -->
+        <!-- A running block's ×: docks its terminal, still running (process-close.ts). -->
         <PaneCloseButton desktopId={desktopId!} processId={closeable!}
-          close={closeTerminalBlockAct(execution.id, execution.command)} />
+          close={closeTerminalBlockAct(execution.id, execution.command, undefined, dockRecorded)} />
       {/snippet}
       {#snippet inlineControls(extra: ContextMenuItem[])}
         <PaneControls desktopId={desktopId!} processId={inline!} recede
@@ -2848,15 +2917,19 @@ import type { Execution } from '$lib/types';
             onfocusout={(e) => { if (paneWithFocus === processId && !(e.relatedTarget instanceof Node && (e.currentTarget as HTMLElement).contains(e.relatedTarget))) paneWithFocus = null; }}
             data-asking={highlightsQuestion(paneState, paneWithFocus === processId) ? '' : undefined}>
             {#if paneState}<StateRing state={paneState} still announce={false} seen={!highlightsQuestion(paneState, paneWithFocus === processId)} />{/if}
-            <!-- A terminal tile's block header IS the pane's header (one row, Decision 2): no title strip above it. -->
-            {#if !(mode === 'live' && list.length === 1 && processById.get(processId)?.type === 'pty')}{@render paneHeader(processId, processId === foregroundId, false)}{/if}
+            <!-- A terminal tile's block header IS the pane's header (one row, Decision 2): no title strip above it.
+                 A live panel's bar (PanelHost) is too: its title, where it came from, Back, ×, and the drag. -->
+            {#if !(mode === 'live' && ((list.length === 1 && processById.get(processId)?.type === 'pty') || isPanel(processId)))}{@render paneHeader(processId, processId === foregroundId, false)}{/if}
             {#if mode === 'live'}
               {#if agentBlocks.has(processId)}
                 <AgentCarousel owners={surfaceOwnersOf(processId, processId)} {desktopId} />
               {:else}
-                <SurfaceStrip {processId} owners={surfaceOwnersOf(processId, processId)} />
+                <SurfaceStrip {processId} owners={surfaceOwnersOf(processId, processId)} panels={false} />
               {/if}
             {/if}
+            <!-- This pane's tab group (model pane-tabs): its CLI below, and the panels its program opened. -->
+            <PaneTabs {desktopId} {overlay} hostId={processId} owners={surfaceOwnersOf(processId, processId)}
+              enabled={mode === 'live' && !isPanel(processId)}>
             <LiveShelf bind:this={paneShelves[processId]} rendered={renderedExecutions} pane={processId} paneProcessId={processId}
               foregroundProcessId={foregroundId} scroller={() => paneEls[processId]} {liveSessionOf} {overlay}
               active={shelfActive && mode === 'live'} onHeightChange={(h) => shelfChanged(processId, h)} focusFallback={focusInput} />
@@ -2875,9 +2948,11 @@ import type { Execution } from '$lib/types';
               {#if isAgent(processId)}<AgentHost {processId} {desktopId} {overlay} />{/if}
               {#if isBrowser(processId)}<BrowserHost {processId} {desktopId} />{/if}
               {#if isViewer(processId)}<ViewerHost {processId} />{/if}
+              {#if isPanel(processId)}<PanelHost {processId} />{/if}
               {@render clearedFold(processId)}
               {#each list as execution (execution.id)}{@render execSlot(execution, false, fills, processId)}{/each}
             </div>
+            </PaneTabs>
           </div>
         {/each}
         <!-- A focusable separator is the ARIA window-splitter pattern. -->
@@ -2899,48 +2974,19 @@ import type { Execution } from '$lib/types';
       {#if agentInFront}<AgentHost processId={foregroundId!} {desktopId} {overlay} />{/if}
       {#if browserInFront}<BrowserHost processId={foregroundId!} {desktopId} />{/if}
       {#if viewerInFront}<ViewerHost processId={foregroundId!} />{/if}
-      {#if listAtTop}{@render waiting()}{@render stubsList()}{/if}
+      {#if panelInFront}<PanelHost processId={foregroundId!} />{/if}
       {#if cliPlan && cliPlan.earlier.length > 0 && !listAtTop}{@render earlierFold(cliPlan.earlier.length)}{/if}
       {#if !listAtTop}{@render clearedFold(foregroundId)}{/if}
       {#each cliRowsShown as { execution, parked, processId } (execution.id)}{@render execSlot(execution, parked, false, processId)}{/each}
       {#if cliPlan && cliPlan.earlier.length > 0 && listAtTop}{@render earlierFold(cliPlan.earlier.length)}{/if}
       {#if listAtTop}{@render clearedFold(foregroundId)}{/if}
-      {#if !listAtTop}{@render stubsList()}{@render waiting()}{/if}
-      {#if !agentInFront && !browserInFront && !viewerInFront && renderedExecutions.length === 0 && !(foregroundId && desktopStore.clearedCountOf(foregroundId) > 0) && assistOn(assistTips)}<EmptyStateTip />{/if}
+      {#if listAtTop}{@render paneNotices()}{/if}
+      {#if !agentInFront && !browserInFront && !viewerInFront && !panelInFront && renderedExecutions.length === 0 && !(foregroundId && desktopStore.clearedCountOf(foregroundId) > 0) && assistOn(assistTips)}<EmptyStateTip />{/if}
     {/if}
 
 
-    {#if showSpinner}
-      <div class="executing">
-        <span class="spinner"></span>
-        <span>Running...{#if desktopStore.activeExecutionIds.length > 1} ({desktopStore.activeExecutionIds.length - 1} queued){/if}</span>
-        <button
-          type="button"
-          class="background-btn"
-          onclick={backgroundCurrentExecution}
-          title="Move to background"
-        >
-          Background
-        </button>
-        {#if queueControl}
-          <button
-            type="button"
-            class="queue-stop-btn"
-            class:dismiss={queueControl === 'dismiss'}
-            data-testid="queue-stop"
-            data-state={queueControl}
-            disabled={queueControl === 'stopping'}
-            onclick={stopQueue}
-            title={queueControl === 'dismiss'
-              ? 'The server did not confirm — dismiss what is still listed as running'
-              : 'Stop every running and queued command in this tab'}
-          >
-            {stopControlLabel(queueControl, true)}
-          </button>
-        {/if}
-      </div>
-    {/if}
   </div>
+  </PaneTabs>
 
   <!-- Floating key hints while the history cursor is active; it vanishes when focus leaves. -->
   {#if blockCursorActive}
@@ -2975,20 +3021,16 @@ import type { Execution } from '$lib/types';
   {#if dragHere && desktopId && !(inputMode.touch && liftingExecution)}
     <ConsoleDropBar {desktopId} applies={barApplies} onDrop={dropOnBar} placement={listAtTop ? 'bottom' : 'top'} rect={consoleRect} />
   {/if}
+  {#if backStub}
+    <div class="drop-back-line" role="status" data-testid="drop-back-line">Back into this console</div>
+  {/if}
   {#if backOffer?.refused}
     <div class="drop-refused" role="status" data-testid="drop-refused">{backOffer.refused}</div>
   {/if}
 
-  {#if cliInFront && !splitActive}
-    <div class="strip-slot">
-      <!-- (the strip) -->
-      <LiveStrip bind:this={liveStrip} live={cliLive} stubs={cliStubs} machines={cliMachinesShown} {liveOnly}
-        onToggleFilter={() => (liveOnly = !liveOnly)} onGoTo={showMoved} {liveSessionOf}
-        onStop={(executionId) => desktopStore.stopExecution(executionId)} />
-    </div>
-  {/if}
   <div class="command-input-slot" class:input-hidden={inputHidden} data-input-hidden={inputHidden || undefined}>
-    <CommandInput bind:this={commandInputRef} {desktopId} />
+    <CommandInput bind:this={commandInputRef} {desktopId}
+      busy={showSpinner ? { control: queueControl, onBackground: backgroundCurrentExecution, onStopQueue: stopQueue } : null} />
   </div>
 </div>
 
@@ -3153,16 +3195,22 @@ import type { Execution } from '$lib/types';
     color: var(--fg-secondary);
   }
 
-  /* Input at the top: move the command input above the scrolling output and flip its
-     divider from a top border to a bottom border so it reads as a header. */
+  /* Input at the top: the command input sits directly on the scrolling output, as it does at the bottom — the pane's
+     headers (title, shelf, console header, notices) stay above it, never between the entry and the list. The output
+     is ordered last, so the entry (the last in-flow item in the markup) lands just above it. */
   .terminal.input-top .command-input-slot {
     display: block;
-    order: -2;
   }
-
-  /* The strip sits on the entry's side: under it at the top, above it at the bottom. */
-  .terminal.input-top .strip-slot {
-    order: -1;
+  .terminal.input-top .output-container {
+    order: 1;
+  }
+  /* The list's head is what meets the entry here: no spacer above the newest output. */
+  .terminal.input-top .output-container::before {
+    height: 0;
+  }
+  /* A pane that is a tab group keeps its output inside the group, so the group is what goes last. */
+  .terminal.input-top > :global(.pane-tabs.tabbed) {
+    order: 1;
   }
 
   .exec-slot.lifting { opacity: 0.45; }
@@ -3171,9 +3219,8 @@ import type { Execution } from '$lib/types';
     color: var(--fg-muted, #9aa0a6);
     padding: 2px var(--spacing-md, 12px);
   }
-  .stub-row.drop-back { box-shadow: inset 0 2px 0 var(--accent, #8ab4f8); }
-  .drop-back-line { color: var(--accent, #8ab4f8); font-size: 12px; }
-  .drop-refused {
+  .drop-refused,
+  .drop-back-line {
     position: fixed;
     left: 50%;
     bottom: 64px;
@@ -3187,108 +3234,10 @@ import type { Execution } from '$lib/types';
     font-size: 12px;
     pointer-events: none;
   }
-  .stub-row {
-    display: flex;
-    align-items: center;
-    gap: 8px;
-    height: 24px;
-    padding: 0 var(--spacing-md, 12px);
-    font-size: 13px;
-    color: var(--fg-muted, #9aa0a6);
-  }
-
-  .stub-row .stub-actions {
-    display: flex;
-    gap: 4px;
-    opacity: 0;
-  }
-
-  .stub-row:hover .stub-actions,
-  .stub-row:focus-within .stub-actions {
-    opacity: 1;
-  }
-
-  .stub-row button {
-    background: transparent;
-    border: 1px solid var(--border-color, #3c4043);
-    border-radius: 3px;
-    color: inherit;
-    cursor: pointer;
-    font-size: 12px;
-  }
-
-  /* The shell's own header stays on top: the entry is inset INSIDE the frame, under its header, never above it
-     (then the entry, then the console's live strip). */
+  /* The shell's own header stays on top: the entry is inset INSIDE the frame, under its header, never above it. */
   .terminal.input-top > .pane-title.lone {
     order: -3;
   }
 
 
-  .executing {
-    display: flex;
-    align-items: center;
-    gap: var(--spacing-sm);
-    color: var(--fg-secondary);
-    padding: var(--spacing-sm) 0;
-  }
-
-  .spinner {
-    width: 12px;
-    height: 12px;
-    border: 2px solid var(--fg-secondary);
-    border-top-color: transparent;
-    border-radius: 50%;
-    animation: spin 1s linear infinite;
-  }
-
-  @keyframes spin {
-    to {
-      transform: rotate(360deg);
-    }
-  }
-
-  .background-btn {
-    margin-left: auto;
-    padding: 4px 12px;
-    background-color: var(--bg-tertiary);
-    border: 1px solid var(--border-color);
-    border-radius: 4px;
-    color: var(--fg-secondary);
-    font-size: 0.85em;
-    cursor: pointer;
-    transition: all 0.15s;
-  }
-
-  .background-btn:hover {
-    background-color: var(--bg-hover);
-    color: var(--fg-primary);
-    border-color: var(--accent-blue);
-  }
-
-  .queue-stop-btn {
-    padding: 4px 12px;
-    background-color: var(--bg-tertiary);
-    border: 1px solid var(--border-color);
-    border-radius: 4px;
-    color: var(--fg-secondary);
-    font-size: 0.85em;
-    cursor: pointer;
-    transition: all 0.15s;
-  }
-
-  .queue-stop-btn:hover:not(:disabled) {
-    background-color: var(--bg-hover);
-    color: var(--fg-primary);
-    border-color: var(--stderr);
-  }
-
-  .queue-stop-btn:disabled {
-    cursor: default;
-    opacity: 0.6;
-  }
-
-  .queue-stop-btn.dismiss {
-    color: var(--accent-yellow);
-    border-color: var(--accent-yellow);
-  }
 </style>

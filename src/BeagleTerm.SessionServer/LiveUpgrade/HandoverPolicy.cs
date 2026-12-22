@@ -78,6 +78,8 @@ internal static class HandoverPolicy
         "backlog.add", "backlog.remove", "backlog.reorder", "backlog.update", "backlog.pause", "backlog.resume", "backlog.retry",
         "backlog.clear", "backlog.addSource", "backlog.removeSource",
         "project.pin", "project.forget", "check.report", "status.set", "status.clear", "turn.report", "events.emit",
+        // UI actions: an installed one is a file, written before the answer; a terminal's lives in memory, like a status item.
+        "action.register", "action.remove",
         Leftovers.LeftoverRpcHandler.ModeMethod,
         HttpCapabilityMethods.CollectionsSave, HttpCapabilityMethods.CollectionsDelete,
         HttpCapabilityMethods.EnvironmentsSave, HttpCapabilityMethods.EnvironmentsDelete,
@@ -136,6 +138,7 @@ internal static class HandoverPolicy
         "pane.list", "pane.windows", "session.list", "operation.get", "operation.list", "template.list", "shell.list",
         "acp.list", "acp.agents", "acp.reviewRules", "acp.terminalRead", "ai.list", "copilot.transcript",
         "msg.directory", "msg.waiting", "msg.status", "events.query", "check.list", "check.get", "status.list",
+        "action.list", "action.get",
         "notice.list", "notice.get", "post.list", "post.get", "post.roundDiff", "surface.list", "surface.archiveList", "surface.archiveGet",
         "desktop.list", "desktop.resolve", "backlog.list", "backlog.sources",
         "project.identify", "project.list", "project.config", "project.summary",
@@ -144,6 +147,7 @@ internal static class HandoverPolicy
         "secret.backup.status", "secret.backup.hook.log", "secret.restore.inspect",
         "file.stat", "file.read", "file.serve", "filetree.list", "filetree.stat", "net.listeners",
         Leftovers.LeftoverRpcHandler.ListMethod, BuildStatus.BuildStatusRpcHandler.Method, TelemetryRpcHandler.DrainMethod,
+        HubGuard.HubStepGuard.Method,
         HttpCapabilityMethods.History, HttpCapabilityMethods.Parse, HttpCapabilityMethods.Format,
         HttpCapabilityMethods.CollectionsList, HttpCapabilityMethods.EnvironmentsList,
     };

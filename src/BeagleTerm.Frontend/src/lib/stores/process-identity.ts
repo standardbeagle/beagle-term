@@ -197,7 +197,7 @@ export function processCwdDisplay(process: DesktopProcess, chat?: AgentChatSlot)
  * `reviewPlaceName`, the rule reviews are filed under. Null when nothing is known (a web page).
  */
 export function processProjectName(process: DesktopProcess, chat?: AgentChatSlot): string | null {
-  if (process.type === 'browser' || process.type === 'viewer') return null;
+  if (process.type === 'browser' || process.type === 'viewer' || process.type === 'panel') return null;
   const where = processWhere(process, chat);
   return reviewPlaceName(where.repo, where.cwd) || daemonProjectName(activityIdOf(process));
 }
