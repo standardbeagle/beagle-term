@@ -15,7 +15,7 @@ internal static class UiActionBundled
     internal static IReadOnlyList<UiAction> For(string bctl) =>
     [
         new(NewAgentHere, "New agent here…",
-            "Start an agent in a new git worktree of this folder (Claude, Codex, agy, opencode or a shell)",
+            "Start an agent in a new git worktree of this folder",
             [UiActionRules.TargetFolder, UiActionRules.TargetProject, UiActionRules.TargetPalette],
             UiActionRules.WhenAny, [bctl, "agent-here", "new"], UiActionRules.SourceBundled),
         new(RemoveWorktree, "Remove this worktree",
