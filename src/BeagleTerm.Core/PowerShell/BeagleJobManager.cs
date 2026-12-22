@@ -91,6 +91,15 @@ public sealed class BeagleJob : IDisposable
     public BeagleJobState State { get; private set; } = BeagleJobState.Running;
     public bool HasMoreData => !_output.IsEmpty || !_errors.IsEmpty || !_warnings.IsEmpty;
 
+    /// <summary>The user has seen how it ended (as <see cref="BackgroundProcess.Seen"/>): kept as long as the job is.</summary>
+    public bool Seen { get; private set; }
+
+    /// <summary>Records that its end was seen; while it runs there is no end to see.</summary>
+    public void MarkSeen()
+    {
+        if (State != BeagleJobState.Running) Seen = true;
+    }
+
     /// <summary>Completes when the job leaves <see cref="BeagleJobState.Running"/>.</summary>
     public Task Finished => _finished.Task;
 

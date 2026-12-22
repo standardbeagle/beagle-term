@@ -60,6 +60,9 @@ internal sealed class SessionRuntimeProxy
     public Task<SessionRuntimeResult> StopJobAsync(string instanceId, CancellationToken ct = default)
         => CallAsync("sm.jobs.stop", new { instanceId }, ct);
 
+    public Task<SessionRuntimeResult> MarkJobSeenAsync(string instanceId, CancellationToken ct = default)
+        => CallAsync("sm.jobs.seen", new { instanceId }, ct);
+
     public Task<SessionRuntimeResult> RemoveJobAsync(string instanceId, bool force, CancellationToken ct = default)
         => CallAsync("sm.jobs.remove", new { instanceId, force }, ct);
 

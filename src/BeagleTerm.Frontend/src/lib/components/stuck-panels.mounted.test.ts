@@ -120,7 +120,7 @@ describe('a panel waiting on a reply that never comes ends in an error with a re
         source: 'command', command: { id: 'bg-1' },
         item: {
           id: 'command:bg-1', source: 'command', ref: 'bg-1', commandLine: 'sleep 99', name: null, project: null, host: null,
-          kind: 'command', view: 'icon', commandKey: 'sleep', running: true, needsUser: false, failed: false, alarm: false,
+          kind: 'command', view: 'icon', commandKey: 'sleep', running: true, needsUser: false, failed: false, seen: false, alarm: false,
           state: 'working', ended: null, startedAt: Date.now(), endedAt: null, agent: null
         }
       },

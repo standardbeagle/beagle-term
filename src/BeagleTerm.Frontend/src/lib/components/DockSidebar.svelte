@@ -263,7 +263,7 @@
   function closeWork() {
     const e = openWork;
     openWorkId = null;
-    if (e?.item.failed) dockWork.markSeen(e.item.id);
+    if (e?.item.failed) dockWork.markSeen(e.item);
     if (e) void tick().then(() => cardEl(e.item.id)?.focus());
   }
 

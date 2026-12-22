@@ -6,7 +6,7 @@ import {
 
 const item = (over: Partial<WorkItem> = {}): WorkItem => ({
   id: 'command:a', source: 'command', ref: 'a', kind: 'server', view: 'icon', commandKey: 'pnpm dev', commandLine: 'pnpm dev --host',
-  name: null, project: 'shop', host: null, running: true, needsUser: false, failed: false, alarm: false, state: 'working',
+  name: null, project: 'shop', host: null, running: true, needsUser: false, failed: false, seen: false, alarm: false, state: 'working',
   ended: null, startedAt: 0, endedAt: null, agent: null, ...over
 });
 const text = (content: string): RichTerminalOutput => ({ type: 'text', block: { content, stream: 'stdout', timestamp: 0 } }) as unknown as RichTerminalOutput;

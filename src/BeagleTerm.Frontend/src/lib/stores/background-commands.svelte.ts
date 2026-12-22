@@ -111,6 +111,8 @@ function createBackgroundCommandsStore() {
         setOutput(p.processId, { items: [...(outputs.get(p.processId)?.items ?? []), p.output] });
         flushSync();
       }),
+      // Seen in another window.
+      on<{ processId: string }>('background:seen', ({ processId }) => { noteSeen(processId); flushSync(); }),
       on('background:removed', list),
       // Announced, not listed: without this a new command appeared only at the next listing.
       on('background:created', list)
@@ -122,6 +124,16 @@ function createBackgroundCommandsStore() {
     for (const id of [...waits.keys()]) settle(id);
     unsubs.forEach((u) => u());
     unsubs = [];
+  }
+
+  function noteSeen(id: string) {
+    commands = commands.map((c) => (c.id === id ? { ...c, seen: true } : c));
+  }
+
+  /** The user has seen how it ended: kept with its record, so a reload does not show it again. */
+  function markSeen(id: string) {
+    noteSeen(id);
+    send('background:markSeen', { processId: id });
   }
 
   function stop(id: string) {
@@ -146,6 +158,7 @@ function createBackgroundCommandsStore() {
     },
     /** Reads it again from the start. */
     refresh: fetchOutput,
+    markSeen,
     stop,
     remove,
     start(): () => void {

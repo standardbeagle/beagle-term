@@ -47,8 +47,9 @@ monitor, job) in the project's colour, and says how long it has run.
 - **Pressing an item opens its output** beside the dock (`WorkOutputPanel.svelte`), with Refresh,
   Stop or Remove, and an X that closes it. A terminal is shown on the desktop instead.
 - **Only running work is drawn**, once it has stayed two seconds. One that failed stays, right
-  after the terminals that need the user, until it has been seen: its output opened, or a few seconds in front of the user
-  (`dock-work.svelte.ts`). Failed tests and lint findings are said in words, "2 failed",
+  after the terminals that need the user, until it has been seen: its output opened, or a few
+  seconds in front of the user (`dock-work.svelte.ts`). That it was seen is kept with its record,
+  so a reload does not show it again. Failed tests and lint findings are said in words, "2 failed",
   counted by the Checks panel's parser (`WorkFindings`); red is for a run that broke.
 - **Nothing is dropped when it finishes.** The dock's ⋯ menu lists what finished, clears it, stops
   all of it, and hides or shows background work (`dock.backgroundWork`).

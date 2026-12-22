@@ -395,6 +395,8 @@ internal sealed class HostedRunspace : IAsyncDisposable
 
     public (string InstanceId, bool Success)? StopJob(Guid? instanceId, int? id) => JobAction("jobs.stop", JobRef(instanceId, id));
 
+    public (string InstanceId, bool Success)? MarkJobSeen(Guid? instanceId, int? id) => JobAction("jobs.seen", JobRef(instanceId, id));
+
     public (string InstanceId, bool Success)? RemoveJob(Guid? instanceId, int? id, bool force)
     {
         var args = JobRef(instanceId, id);

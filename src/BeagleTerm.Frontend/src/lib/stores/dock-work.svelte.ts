@@ -2,9 +2,15 @@
  * Which background work the dock draws right now. Running work, once it has stayed a moment; work that ended badly, until
  * the user has seen it (ended-leave.ts, the rule the docked terminals follow). Work that ended well goes at once. Nothing
  * here ends or forgets work: what is no longer drawn stays in its own store, listed in the dock's menu.
+ *
+ * That it was seen is part of its record, kept by who holds the record. It arrives with the failure itself, so a window
+ * that reloads never draws one the user has already seen.
  */
 import { untrack } from 'svelte';
 import type { WorkEntry } from './work-items.svelte';
+import type { WorkItem } from '$lib/utils/work-items';
+import { backgroundCommands } from './background-commands.svelte';
+import { backgroundJobs } from './background-jobs.svelte';
 import { createEndedLeave } from './ended-leave';
 
 /**
@@ -26,24 +32,28 @@ const SCOPE = 'background';
 
 function createDockWork() {
   let settled = $state.raw<ReadonlySet<string>>(new Set());
-  let seen = $state.raw<ReadonlySet<string>>(new Set());
   // Plain: nothing draws them.
   const waiting = new Map<string, ReturnType<typeof setTimeout>>();
-  let failed: { id: string; type: 'pty'; state: 'exited'; exitCode?: number }[] = [];
+  let failed: WorkItem[] = [];
   let sight: WorkSight = { drawn: new Set(), open: null, watched: false };
 
   const leave = createEndedLeave({
-    desktops: () => [{ id: SCOPE, processes: failed.filter((f) => sight.drawn.has(f.id)) }],
+    desktops: () => [{ id: SCOPE, processes: failed.filter((f) => sight.drawn.has(f.id))
+      .map((f) => ({ id: f.id, type: 'pty', state: 'exited' })) }],
     onScreen: (_, id) => sight.open === id,
     watched: () => sight.watched,
-    dismiss: (_, id) => markSeen(id)
+    dismiss: (_, id) => {
+      const item = failed.find((f) => f.id === id);
+      if (item) markSeen(item);
+    }
   });
 
-  function markSeen(id: string): void {
-    if (!seen.has(id)) seen = new Set([...seen, id]);
+  function markSeen(item: WorkItem): void {
+    if (item.source === 'command') backgroundCommands.markSeen(item.ref);
+    else if (item.source === 'job') backgroundJobs.markSeen(item.ref);
   }
 
-  const isDrawn = (e: WorkEntry) => settled.has(e.item.id) && (e.item.running || (e.item.failed && !seen.has(e.item.id)));
+  const isDrawn = (e: WorkEntry) => settled.has(e.item.id) && (e.item.running || (e.item.failed && !e.item.seen));
 
   return {
     /** Run whenever the work changes: starts the clock of what is new, forgets what is gone. */
@@ -56,8 +66,7 @@ function createDockWork() {
         }
         for (const [id, t] of [...waiting]) if (!ids.has(id)) { clearTimeout(t); waiting.delete(id); }
         if ([...settled].some((id) => !ids.has(id))) settled = new Set([...settled].filter((id) => ids.has(id)));
-        if ([...seen].some((id) => !ids.has(id))) seen = new Set([...seen].filter((id) => ids.has(id)));
-        failed = entries.filter((e) => e.item.failed && isDrawn(e)).map((e) => ({ id: e.item.id, type: 'pty', state: 'exited' }));
+        failed = entries.filter((e) => e.item.failed && isDrawn(e)).map((e) => e.item);
         leave.sync();
       });
     },
@@ -82,7 +91,6 @@ function createDockWork() {
       failed = [];
       sight = { drawn: new Set(), open: null, watched: false };
       settled = new Set();
-      seen = new Set();
     }
   };
 }

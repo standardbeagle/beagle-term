@@ -128,6 +128,8 @@ function createBackgroundJobsStore() {
         dropOutput(instanceId);
         flushSync();
       }),
+      // Seen in another window.
+      on<{ instanceId: string }>('job:seen', ({ instanceId }) => { noteSeen(instanceId); flushSync(); }),
       on<{ id: number; instanceId: string }>('job:outputAvailable', ({ instanceId }) => {
         jobs = jobs.map((j) => (j.instanceId === instanceId ? { ...j, hasMoreData: true } : j));
         if (watched.has(instanceId)) void readOutput(instanceId);
@@ -149,6 +151,16 @@ function createBackgroundJobsStore() {
     unsubs = [];
     // An aborted read never settles its own flag.
     outputs = new Map([...outputs].map(([k, v]) => [k, v.loading ? { ...v, loading: false } : v]));
+  }
+
+  function noteSeen(id: string) {
+    jobs = jobs.map((j) => (j.instanceId === id ? { ...j, seen: true } : j));
+  }
+
+  /** The user has seen how it ended: kept with the job on its host, so a reload does not show it again. */
+  function markSeen(id: string) {
+    noteSeen(id);
+    send('job:markSeen', { instanceId: id, sessionManagerId: ownerOf(id) });
   }
 
   function stop(id: string) {
@@ -176,6 +188,7 @@ function createBackgroundJobsStore() {
       };
     },
     refresh: (id: string) => void readOutput(id),
+    markSeen,
     stop,
     /** Takes it off its session's list; one still running is stopped first. */
     remove(id: string) {

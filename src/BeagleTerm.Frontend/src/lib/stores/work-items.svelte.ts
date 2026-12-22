@@ -78,7 +78,7 @@ function terminalEntry(process: UnplacedProcess, host: UnplacedHost): WorkEntry 
       name: process.title || process.agent ? unplacedLabel(process) : null,
       project: process.project?.name ?? null,
       host: host.uri ? hostLabelOf(host.key, host.label) : null,
-      running: true, needsUser: state === 'needs-input', failed: false, alarm: false, state, ended: null,
+      running: true, needsUser: state === 'needs-input', failed: false, seen: false, alarm: false, state, ended: null,
       startedAt: at(process.startedAt), endedAt: null, agent: process.agent ?? null
     }
   };
@@ -95,7 +95,8 @@ function commandEntry(command: BackgroundProcess, desktops: readonly Desktop[]):
       item: {
         ...workKinds.of(ask), id: `command:${command.id}`, source: 'command', ref: command.id,
         commandLine: command.command, name: null, project: place.project, host: place.host,
-        running: command.isRunning, needsUser: false, failed: end?.failed ?? false, alarm: end?.alarm ?? false,
+        running: command.isRunning, needsUser: false, failed: end?.failed ?? false,
+        seen: command.seen ?? false, alarm: end?.alarm ?? false,
         state: command.isRunning ? 'working' : 'ready', ended: end && (workFindings.of(command.id) ?? end.words),
         startedAt: at(command.startTime), endedAt: at(command.endTime), agent: null
       }
@@ -119,7 +120,7 @@ function jobEntry(job: PowerShellJob, desktops: readonly Desktop[]): { entry: Wo
         // `Job3` is a number PowerShell gave it; a name someone chose is what the user looks for.
         name: /^Job\d+$/.test(job.name) ? null : job.name,
         project: place.project, host: place.host, running: ended === null, needsUser: blocked,
-        failed: job.state === 'Failed', alarm: false, state: blocked ? 'needs-input' : ended === null ? 'working' : 'ready',
+        failed: job.state === 'Failed', seen: job.seen ?? false, alarm: false, state: blocked ? 'needs-input' : ended === null ? 'working' : 'ready',
         ended, startedAt: at(job.startTime), endedAt: at(job.endTime), agent: null
       }
     }

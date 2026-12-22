@@ -73,6 +73,7 @@ internal sealed class SmHandler : IMessageHandler, IDisposable
             ["job.stateChanged"] = "job:stateChanged",
             ["job.removed"] = "job:removed",
             ["job.outputAvailable"] = "job:outputAvailable",
+            ["job.seen"] = "job:seen",
             ["filetree.event"] = "filetree:event",
             // Surfaces (docs/features/surfaces.md): a program posted, replaced or closed something to show
             // beside its terminal. Only a client that subscribed with surface.list hears these.

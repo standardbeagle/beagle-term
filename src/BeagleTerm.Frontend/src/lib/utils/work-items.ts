@@ -49,6 +49,8 @@ export interface WorkItem extends WorkDescription {
   needsUser: boolean;
   /** It ended, and not well: it stays until the user has seen it. */
   failed: boolean;
+  /** The user has seen how it ended; kept with its record by who holds it. */
+  seen: boolean;
   /** The machinery's own fault (run-outcome.ts): the only thing drawn red. */
   alarm: boolean;
   state: ActivityState;
