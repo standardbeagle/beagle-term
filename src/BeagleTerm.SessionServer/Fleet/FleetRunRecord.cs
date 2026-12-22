@@ -37,9 +37,10 @@ internal sealed record TmanRunRecord(
     /// <summary>
     /// Whether tman saw what this work used. It starts a run itself and samples it. A hold books for work something else started:
     /// tman samples its owner's process where there is one, but the work of a hold labelled <c>on=peer</c> runs on the machine's
-    /// other surface (a WSL hold for a Windows CI job), and what it samples there is the process that waits.
+    /// other surface (a WSL hold for a Windows CI job), and what it samples there is the process that waits: only what the job's
+    /// own caller reported at release counts, and only when it reported CPU.
     /// </summary>
-    public bool Measured => UsageReported || !Hold || Labels.GetValueOrDefault("on") != "peer" && (CpuSeconds > 0 || PeakMemMb is > 0);
+    public bool Measured => !Hold || (Labels.GetValueOrDefault("on") == "peer" ? UsageReported && CpuSeconds > 0 : UsageReported || CpuSeconds > 0 || PeakMemMb is > 0);
 
     /// <summary>How it ended, in the fleet's vocabulary (<see cref="FleetRunOutcome"/>).</summary>
     public RunOutcome Outcome => FleetRunOutcome.Of(this);

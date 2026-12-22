@@ -293,7 +293,7 @@ internal sealed class FleetRunHistory
                         if (!r.Measured && !r.Cancelled && !wrapped.Contains(r.Id))
                         {
                             CountUnmeasured(row, r);
-                            row.CpuSeconds = Math.Max(0, row.CpuSeconds - r.CpuSeconds);
+                            row.CpuSeconds = Math.Round(Math.Max(0, row.CpuSeconds - r.CpuSeconds), 3);   // no dust: a sliver of CPU would make a ratio
                             if (r.AdmittedMemMb is { } b && r.PeakMemMb is { } p)
                             {
                                 row.BookedMemMbSeconds = Math.Max(0, row.BookedMemMbSeconds - b * r.Wall);

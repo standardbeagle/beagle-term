@@ -100,14 +100,15 @@ public sealed class FleetRunHistoryTests
         h.Ingest("box", "box", 8, Records(
             Hold("win-ci", cores: 4, hours: 2, cpu: 12, peakMb: 10, onPeer: true),   // the process that waits: 10 MB
             Hold("unseen", cores: 1, hours: 1, cpu: 0),
+            Hold("memory-only", cores: 1, hours: 1, cpu: 0, peakMb: 500, onPeer: true, reported: true),
             Hold("reported", cores: 2, hours: 1, cpu: 3600, peakMb: 2048, onPeer: true, reported: true),   // its caller said what the work used
             Run("t1", T0.AddMinutes(-5), kind: "test", wall: 3600, cpu: 7200, cores: 4)), T0);
         var day = FleetRunStats.Build(h.Rows(), 1, T0, TimeZoneInfo.Utc).Fleet.Total;
-        Assert.Equal((4, 15.0, 9.0), (day.Runs, day.BookedCoreHours, day.UnmeasuredCoreHours));
+        Assert.Equal((5, 16.0, 10.0), (day.Runs, day.BookedCoreHours, day.UnmeasuredCoreHours));
         Assert.Equal(3, day.CpuHours);
-        Assert.Equal(2, day.BookedOverUsedCores);     // (2 + 4) booked over (1 + 2) used, not 15 over 3
+        Assert.Equal(2, day.BookedOverUsedCores);     // (2 + 4) booked over (1 + 2) used, not 16 over 3
         Assert.Equal(2, day.BookedOverPeakMem);       // the reported hold's 4096 over 2048
-        Assert.Equal(2, day.UnmeasuredRuns);
+        Assert.Equal(3, day.UnmeasuredRuns);
     }
 
     [Fact]
