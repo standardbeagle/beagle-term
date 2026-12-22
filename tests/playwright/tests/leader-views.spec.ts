@@ -11,7 +11,7 @@ import type { Locator, Page } from '@playwright/test';
 import { test, expect } from '../fixtures/shared';
 import { addDesktop, closeAllSessions, desktopSidebar, focusXterm, isWindows, runCommand, selectSessionsLens, tabs, textarea, waitForSession, xtermContainer } from '../fixtures';
 import { clearQuestions } from '../fixtures/questions';
-import { e2eTmpdir } from '../fixtures/temp';
+import type { TestTempDir } from '../fixtures/temp';
 import { LEADER, leaderMenu, runLeader, typeLeader } from '../fixtures/leader';
 
 const cliDir = resolve(__dirname, '../../../tools/bctl');
@@ -32,10 +32,9 @@ async function request(page: Page, method: string, payload: Record<string, unkno
 }
 
 /** A program that takes the whole screen and records every byte it is sent; the keyboard is in it on return. */
-async function fullScreenProgram(page: Page): Promise<() => string> {
-  const dir = fs.mkdtempSync(join(e2eTmpdir(), 'beagle-keynav-'));
-  const log = join(dir, 'keys.log');
-  const program = join(dir, 'full-screen.cjs');
+async function fullScreenProgram(page: Page, dir: TestTempDir): Promise<() => string> {
+  const log = dir.file('keys.log');
+  const program = dir.file('full-screen.cjs');
   const recorder = resolve(process.cwd(), 'fixtures/mock-key-recorder.cjs');
   fs.writeFileSync(program, `process.stdout.write('\\x1b[?1049h\\x1b[2J\\x1b[H');\nrequire(${JSON.stringify(recorder)});\n`);
   const slashes = (p: string) => p.replace(/\\/g, '/');
@@ -58,7 +57,7 @@ test.describe('the views, from the leader', () => {
   });
   test.afterEach(async () => { await closeAllSessions().catch(() => {}); });
 
-  test('Space opens the app menu, and Esc goes back to the shell or to the full-screen program it was opened over', async ({ page }) => {
+  test('Space opens the app menu, and Esc goes back to the shell or to the full-screen program it was opened over', async ({ page, tempDir }) => {
     await page.keyboard.press(LEADER);
     await expect(leaderMenu(page)).toContainText('app menu', { timeout: 5_000 });
     await shot(page, 'menu');
@@ -73,7 +72,7 @@ test.describe('the views, from the leader', () => {
     await expect(textarea(page)).toBeFocused();
     await expect(textarea(page)).toHaveValue('');
 
-    const got = await fullScreenProgram(page);
+    const got = await fullScreenProgram(page, tempDir);
     await typeLeader(page, ['Space']);
     await expect(page.getByTestId('app-menu-settings')).toBeFocused();
     await shot(page, 'app-menu-over-program');
@@ -94,9 +93,9 @@ test.describe('the views, from the leader', () => {
     await page.keyboard.press('Control+c');
   });
 
-  test('empty lists say so, take the keyboard, and Esc gives it back to the program', async ({ page }) => {
+  test('empty lists say so, take the keyboard, and Esc gives it back to the program', async ({ page, tempDir }) => {
     await clearQuestions(page);
-    const got = await fullScreenProgram(page);
+    const got = await fullScreenProgram(page, tempDir);
     for (const view of ['inbox', 'backlog']) {
       await runLeader(page, view, `${view}:open`);
       await expect(lens(page, view)).toBeVisible();
@@ -110,10 +109,9 @@ test.describe('the views, from the leader', () => {
     await page.keyboard.press('Control+c');
   });
 
-  test('inbox: open, move, the next question, its terminal on another desktop, answer', async ({ page }) => {
+  test('inbox: open, move, the next question, its terminal on another desktop, answer', async ({ page, tempDir }) => {
     const token = randomUUID().slice(0, 6);
-    const dir = fs.mkdtempSync(join(e2eTmpdir(), 'beagle-keynav-inbox-'));
-    const bc = join(dir, isWindows ? 'bctl.exe' : 'bctl');
+    const bc = tempDir.file(isWindows ? 'bctl.exe' : 'bctl');
     execFileSync('go', ['build', '-o', bc, '.'], { cwd: cliDir, timeout: 180_000, stdio: 'pipe' });
     await clearQuestions(page);
     // A terminal with a question on each of two desktops; the keyboard is on a third.
@@ -125,7 +123,7 @@ test.describe('the views, from the leader', () => {
       await expect.poll(async () => JSON.stringify(await request(page, 'post:list')), { timeout: 60_000 }).toContain(`for ${name} ${token}`);
       await addDesktop(page);
     }
-    const got = await fullScreenProgram(page);
+    const got = await fullScreenProgram(page, tempDir);
 
     await runLeader(page, 'inbox', 'inbox:open');
     const cards = lens(page, 'inbox').locator('[data-inbox-key]').filter({ hasText: token });
@@ -166,16 +164,16 @@ test.describe('the views, from the leader', () => {
     await clearQuestions(page);
   });
 
-  test('backlog: open, move, reorder, pause, add and remove, and in a narrow window', async ({ page }) => {
+  test('backlog: open, move, reorder, pause, add and remove, and in a narrow window', async ({ page, tempDir }) => {
     const token = randomUUID().slice(0, 6);
-    const repo = fs.mkdtempSync(join(e2eTmpdir(), `beagle-keynav-backlog-${token}-`));
+    const repo = tempDir.file(`beagle-keynav-backlog-${token}`);
     execFileSync('git', ['init', '-q', repo]);
     await request(page, 'backlog:pause'); // nothing may start an agent here
     try {
       for (const n of ['one', 'two', 'three']) {
         await request(page, 'backlog:add', { cwd: repo, agent: 'claude', prompt: `${n} ${token}`, title: `${n} ${token}` });
       }
-      const got = await fullScreenProgram(page);
+      const got = await fullScreenProgram(page, tempDir);
       const items = lens(page, 'backlog').getByTestId('backlog-item').filter({ hasText: token });
       const order = async () => (await items.allInnerTexts()).map((t) => /(one|two|three) /.exec(t)?.[1]);
       const selected = () => page.evaluate((t) => new RegExp(`(one|two|three) ${t}`).exec((document.activeElement as HTMLElement)?.innerText ?? '')?.[1] ?? null, token);
@@ -230,12 +228,12 @@ test.describe('the views, from the leader', () => {
     }
   });
 
-  test("project details: open, sections, the next project, its terminal, and Esc", async ({ page }) => {
+  test("project details: open, sections, the next project, its terminal, and Esc", async ({ page, tempDir }) => {
     const token = randomUUID().slice(0, 6);
     // One project per desktop, each with a terminal that keeps running.
     const names: string[] = [];
     for (const n of ['a', 'b']) {
-      const repo = fs.mkdtempSync(join(e2eTmpdir(), `keynav-${n}-${token}-`));
+      const repo = tempDir.file(`keynav-${n}-${token}`);
       execFileSync('git', ['init', '-q', repo]);
       fs.writeFileSync(join(repo, 'idle.js'), `console.log('idle-${n}-${token}'); setInterval(() => {}, 1 << 30);\n`);
       names.push(repo.split(/[\\/]/).pop()!);
