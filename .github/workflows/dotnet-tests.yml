@@ -159,13 +159,13 @@ jobs:
 
   # A pull request that touches only frontend or E2E files no test reads (scripts/ci/dotnet-suite-reads.txt) needs
   # only the tests that scan those trees as text. They are platform-neutral, so they run here, on Linux, under the
-  # required check's name, instead of the whole Windows suite (~30m). fleet-linux: more than one host serves it.
+  # required check's name, instead of the whole Windows suite (~30m), on GitHub's machines: they need nothing of ours.
   test-scanners:
     needs: changes
     name: ${{ needs.changes.outputs.relevant == 'false' && needs.changes.outputs.scan == 'true' && 'test' || 'test (tree scans)' }}
     if: needs.changes.result == 'success' && needs.changes.outputs.relevant == 'false' && needs.changes.outputs.scan == 'true' && !github.event.pull_request.draft
-    runs-on: ${{ (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository) && 'ubuntu-latest' || fromJSON('["self-hosted", "Linux", "X64", "fleet-linux"]') }}
-    timeout-minutes: 125     # up to 95m of it is the wait for room on the machine ("Set up runner"); the test step has its own limit
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
     defaults:
       run:
         shell: bash
