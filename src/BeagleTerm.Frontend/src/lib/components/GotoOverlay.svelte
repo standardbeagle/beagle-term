@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { leaderStore } from '$lib/stores/leader.svelte';
   /**
    * Go to any terminal on any desktop: one list, filtered by what it is doing and by text. The
    * point is the glance-and-route loop — see which agents need you, jump to one — so the rows are
@@ -245,7 +246,7 @@
         {/each}
       {/each}
     </div>
-    <div class="footer">Up/Down move · Enter go · Alt+1-6 filter by state · Esc close{project ? ' · searching code in this project' : ''}</div>
+    <div class="footer">Up/Down move · Enter go · Alt+1-6 filter by state · Esc close{project ? ' · searching code in this project' : ''}{leaderStore.chord === 'off' ? '' : ` · ${leaderStore.label} for the command menu`}</div>
   </div>
 </div>
 

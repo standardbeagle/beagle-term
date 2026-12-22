@@ -6,7 +6,7 @@
  * failed, a few times, then reloads the page once, and then says so with a button. Never an endless loop.
  *
  * A file of its own, plain and first in the page: it must work when nothing else loaded, and the web host's policy
- * forbids scripts written into the page. Its model is tests/Statewalk/models/page-load.kdl.
+ * forbids scripts written into the page. Its model is tests/Statewalk/models/checked/page-load.kdl.
  */
 (function () {
   'use strict';
