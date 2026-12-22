@@ -291,6 +291,8 @@ internal static class DispatchOrdering
             "process.watch", "process.unwatch",
             // Reads the process index and the desktop rows; owns no stream.
             "process.unplaced",
+            // A rule over a command line and the config on disk: no stream.
+            "process.describeWork",
             // A display name set under the process's own volatile field and the desktop's lock: no stream of its.
             "process.rename",
             "process.resolvePath",

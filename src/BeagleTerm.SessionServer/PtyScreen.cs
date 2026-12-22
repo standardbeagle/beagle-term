@@ -208,6 +208,9 @@ internal sealed class PtyScreen
         }
     }
 
+    /// <summary>A full-screen program is in front (htop, vim): the alternate buffer is the one shown.</summary>
+    public bool IsAlternateScreen => _terminal.IsAlternateBufferActive;
+
     /// <summary>
     /// The text of the row the cursor is on, right-trimmed — where a program that is waiting on a line
     /// of input has left its prompt. Null while the alternate screen is active (a full-screen program's

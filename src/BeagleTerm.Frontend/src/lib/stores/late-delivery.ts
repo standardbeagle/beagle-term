@@ -64,7 +64,7 @@ export const LATE_SAFE: ReadonlySet<string> = new Set([
   'modules:list', 'modules:search', 'notice:list', 'notification:list', 'objects:style-check', 'plugins:list',
   'post:get', 'post:list', 'post:roundDiff',
   'process:listActivity', 'process:look', 'process:messages', 'process:place', 'process:preview',
-  'process:resolve-path', 'process:unplaced',
+  'process:resolve-path', 'process:unplaced', 'process:describe-work',
   'profile:detect-docker', 'profile:detect-wsl', 'profile:list', 'project:identify', 'project:list', 'project:summary',
   'prompt:get', 'psremote:list-sessions', 'pty:resolveCommand', 'pty:resolveLaunch',
   'remote:devices', 'remote:hostDevices', 'remote:hostWebHosts', 'remote:status', 'report:preview',

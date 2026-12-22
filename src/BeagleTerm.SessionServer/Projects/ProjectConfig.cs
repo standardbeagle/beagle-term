@@ -79,12 +79,24 @@ internal sealed record ReservedSection(string Section, string? Name, string File
     public object Wire() => new { section = Section, name = Name, file = File, line = Line, body = Body };
 }
 
-/// <summary>What one directory of config says: every recognizer and reserved section, and every error.</summary>
+/// <summary>
+/// One <c>dock</c> line: what the dock shows a command as. <see cref="Words"/> is an argv pattern, matched as a
+/// recognizer's <c>match</c> is; <see cref="Kind"/> picks its icon and <see cref="View"/> whether it starts as a mini
+/// or an icon, each null when the line leaves it to the daemon's own rule (<see cref="Work.WorkKindRule"/>).
+/// </summary>
+internal sealed record DockLine(IReadOnlyList<string> Words, string? Kind, string? View, string File, int Line)
+{
+    public object Wire(string source) => new { match = string.Join(' ', Words), kind = Kind, view = View, source, file = File, line = Line };
+}
+
+/// <summary>What one directory of config says: every recognizer, dock line and reserved section, and every error.</summary>
 internal sealed record ParsedConfig(
     IReadOnlyList<RecognizerSpec> Recognizers,
     IReadOnlyList<ReservedSection> Reserved,
     IReadOnlyList<ProjectConfigError> Errors)
 {
+    public IReadOnlyList<DockLine> Dock { get; init; } = [];
+
     public static ParsedConfig Empty { get; } = new([], [], []);
 }
 
@@ -103,9 +115,10 @@ internal static class ProjectConfigParser
     internal const int MaxArgv = 32;
     internal const int MaxWordChars = 256;
     internal const int MaxNameChars = 64;
+    internal const int MaxDockLines = 128;
 
     /// <summary>The top-level sections. <see cref="ReservedSections"/> are stored and not acted on yet.</summary>
-    internal static readonly string[] Sections = ["version", "recognizer", "panel", "notify"];
+    internal static readonly string[] Sections = ["version", "recognizer", "dock", "panel", "notify"];
     internal static readonly string[] ReservedSections = ["panel", "notify"];
 
     internal static readonly IReadOnlyDictionary<string, Checks.CheckParserFamilies> FamilyNames =
@@ -128,6 +141,7 @@ internal static class ProjectConfigParser
     {
         var recognizers = new List<RecognizerSpec>();
         var reserved = new List<ReservedSection>();
+        var dock = new List<DockLine>();
         var errors = new List<ProjectConfigError>();
         foreach (var f in files)
         {
@@ -135,6 +149,12 @@ internal static class ProjectConfigParser
             if (one.Errors.Count > 0) { errors.AddRange(one.Errors); continue; }
             recognizers.AddRange(one.Recognizers);
             reserved.AddRange(one.Reserved);
+            dock.AddRange(one.Dock);
+        }
+        if (dock.Count > MaxDockLines)
+        {
+            errors.Add(new(null, null, $"{dock.Count} dock lines; the limit is {MaxDockLines}, the first {MaxDockLines} apply"));
+            dock.RemoveRange(MaxDockLines, dock.Count - MaxDockLines);
         }
         if (recognizers.Count > MaxRecognizers)
         {
@@ -145,7 +165,7 @@ internal static class ProjectConfigParser
         foreach (var r in recognizers)
             if (!seen.TryAdd(r.Name, r))
                 errors.Add(new(r.File, r.Line, $"recognizer \"{r.Name}\" is also defined at {seen[r.Name].File}:{seen[r.Name].Line}; the first one applies"));
-        return new(recognizers.DistinctBy(r => r.Name).ToList(), reserved, errors);
+        return new(recognizers.DistinctBy(r => r.Name).ToList(), reserved, errors) { Dock = dock };
     }
 
     public static ParsedConfig ParseFile(string file, string text)
@@ -160,6 +180,7 @@ internal static class ProjectConfigParser
 
         var recognizers = new List<RecognizerSpec>();
         var reserved = new List<ReservedSection>();
+        var dock = new List<DockLine>();
         var errors = new List<ProjectConfigError>();
         void Err(KdlNode n, string message) => errors.Add(new(file, n.Line, message));
 
@@ -181,6 +202,9 @@ internal static class ProjectConfigParser
                 case "recognizer":
                     if (ParseRecognizer(file, n, errors) is { } r) recognizers.Add(r);
                     break;
+                case "dock":
+                    if (ParseDockLine(file, n, errors) is { } d) dock.Add(d);
+                    break;
                 case "panel" or "notify":
                     if (ParseReserved(file, n, errors) is { } s) reserved.Add(s);
                     break;
@@ -189,7 +213,32 @@ internal static class ProjectConfigParser
                     break;
             }
         }
-        return new(recognizers, reserved, errors);
+        return new(recognizers, reserved, errors) { Dock = dock };
+    }
+
+    /// <summary><c>dock "k9s" kind="monitor" view="mini"</c>: a command's icon, its first view, or both.</summary>
+    private static DockLine? ParseDockLine(string file, KdlNode n, List<ProjectConfigError> errors)
+    {
+        DockLine? Err(string message) { errors.Add(new(file, n.Line, message)); return null; }
+        if (n.Children.Count > 0) return Err("dock takes words and kind= / view=, not a block: dock \"k9s\" kind=\"monitor\" view=\"mini\"");
+        if (Words(n.Args) is not { Count: > 0 and <= MaxPatternWords } words)
+            return Err($"dock takes 1 to {MaxPatternWords} words, each a quoted string: dock \"k9s\" view=\"mini\"");
+        if (words[0].Split('|').Contains("*")) return Err("dock: the first word names the program and cannot be *");
+        if (words.Any(w => w.Split('|').Any(a => a.Length == 0))) return Err("dock: an empty alternative (\"a||b\" or a trailing |)");
+        if (n.Props.Keys.FirstOrDefault(k => k is not ("kind" or "view")) is { } prop)
+            return Err($"dock: unknown property \"{Clip(prop)}\" (only kind= and view= are allowed)");
+        string? kind = null, view = null;
+        if (n.Props.TryGetValue("kind", out var kv))
+        {
+            if (kv is not string k || !Work.WorkKinds.All.Contains(k)) return Err($"dock: kind= takes one of {string.Join(", ", Work.WorkKinds.All)}");
+            kind = k;
+        }
+        if (n.Props.TryGetValue("view", out var vv))
+        {
+            if (vv is not string v || !Work.WorkViews.All.Contains(v)) return Err($"dock: view= takes {string.Join(" or ", Work.WorkViews.All)}");
+            view = v;
+        }
+        return kind is null && view is null ? Err("dock needs kind=, view= or both") : new DockLine(words, kind, view, file, n.Line);
     }
 
     private static RecognizerSpec? ParseRecognizer(string file, KdlNode n, List<ProjectConfigError> errors)

@@ -697,6 +697,16 @@ internal sealed class PtyOutputPump
         lock (_lock) return (_screen.TryTailText(maxLines, maxChars), _screen.TryCursorLine());
     }
 
+    /// <summary>The program has taken the whole screen (the alternate buffer). False for a pipe.</summary>
+    internal bool IsFullScreen
+    {
+        get
+        {
+            if (!_hasScreen) return false;
+            lock (_lock) return _screen.IsAlternateScreen;
+        }
+    }
+
     /// <summary>The visible screen with its geometry, or null for a pipe / when it cannot be produced.</summary>
     internal ScreenViewport? TryScreenViewport()
     {

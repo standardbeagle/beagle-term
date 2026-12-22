@@ -78,7 +78,7 @@ internal static class CheckRecognizer
         return null;
     }
 
-    private static bool Fits(IReadOnlyList<string> pattern, string prog, List<string> positional)
+    internal static bool Fits(IReadOnlyList<string> pattern, string prog, List<string> positional)
     {
         if (!pattern[0].Split('|').Any(alt => string.Equals(alt, prog, StringComparison.OrdinalIgnoreCase))) return false;
         if (positional.Count < pattern.Count - 1) return false;
@@ -242,7 +242,7 @@ internal static class CheckRecognizer
     private static string? FirstNonFlag(List<string> words)
         => words.FirstOrDefault(w => !w.StartsWith('-'))?.ToLowerInvariant();
 
-    private static bool IsAssignment(string word)
+    internal static bool IsAssignment(string word)
     {
         var eq = word.IndexOf('=');
         if (eq <= 0) return false;

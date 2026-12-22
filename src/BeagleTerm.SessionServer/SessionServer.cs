@@ -409,6 +409,8 @@ public sealed partial class SessionServer : IAsyncDisposable
             ResolveRepo = cwd => repos.Get(cwd),
         };
         handler.Config = config;
+        processes.DockLinesFor = config.DockLinesFor;
+        processes.RecognizersFor = cwd => config.RecognizersFor(cwd, ask: false);
         notices.Pressed = config.OnPressed;
         return (handler, notices);
     }

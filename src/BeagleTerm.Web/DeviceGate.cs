@@ -224,6 +224,9 @@ internal static partial class DeviceGate
             "config:trace:subscribe",
             "desktop:list",
             "process:unplaced",
+            // What each background item is and how the dock draws it: a rule applied to facts
+            // the caller sends, nothing read from the host but its own project config.
+            "process:describe-work",
             "connections:list", "connections:resolve",
             "process:preview",
             "process:look",

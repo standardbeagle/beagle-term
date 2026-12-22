@@ -1717,6 +1717,9 @@ internal sealed class ManagedProcess : IExitedPtyHolder
     /// <summary>A terminal (a PTY with a screen), as opposed to a pipes process speaking a line protocol.</summary>
     internal bool HasScreen => _pump.HasScreen;
 
+    /// <summary>A full-screen program is in front (<see cref="PtyOutputPump.IsFullScreen"/>).</summary>
+    internal bool IsFullScreen => _pump.IsFullScreen;
+
     /// <summary>The last few lines the terminal shows, for a card that is not showing the terminal.</summary>
     internal string? Preview() =>
         _pump.HasScreen ? _pump.TryScreenTail(PreviewLines, PreviewChars) : null;

@@ -136,6 +136,7 @@ internal sealed class ProcessHandler : IMessageHandler, IDisposable
         // The one Copilot message left: a recorded Copilot SDK chat read back, read-only (LegacyCopilotTranscripts).
         register("copilot:transcript", HandleCopilotTranscriptAsync);
         register("process:preview", HandleProcessPreviewAsync);
+        register("process:describe-work", HandleDescribeWorkAsync);
         register("process:resolve-path", HandleResolvePathAsync);
         register("process:settle-outcome", HandleSettleOutcomeAsync);
         register("process:spawnInProject", HandleSpawnInProjectAsync);
@@ -1019,6 +1020,41 @@ internal sealed class ProcessHandler : IMessageHandler, IDisposable
             return;
         }
 
+        scope.Result(new Dictionary<string, object?>(StringComparer.Ordinal)
+        {
+            ["sessionManagerId"] = sessionManagerId,
+            ["result"] = result.Clone(),
+        });
+    }
+
+    /// <summary>
+    /// What each background command or job is and how the dock first draws it: decided by the daemon of the host it
+    /// runs on (<c>process.describeWork</c>), whose config may name more commands. The window keeps those lists, so it
+    /// passes the command lines. An older daemon has no such method; the dock then shows them as plain commands.
+    /// </summary>
+    private async Task HandleDescribeWorkAsync(JsonElement payload)
+    {
+        var ids = RequestIds.From(payload);
+        var sessionManagerId = SessionManagerIdOf(ids);
+        var scope = ReplyScope.ForMethod(_sender, "process:describe-work", ids);
+        if (!payload.TryGetProperty("items", out var items) || items.ValueKind != JsonValueKind.Array)
+        {
+            scope.Error("Missing required 'items' parameter");
+            return;
+        }
+        var reply = await _pipeline.SendAsync(sessionManagerId, "process.describeWork",
+            new Dictionary<string, object?> { ["items"] = items.Clone() }, scope);
+        if (reply.Answered) return;
+        if (reply.IsRefused)
+        {
+            scope.Error(reply.Refusal!.Message ?? "process.describeWork failed");
+            return;
+        }
+        if (!reply.TryGetResult(out var result))
+        {
+            scope.Error(BridgeRefusals.NoResult("process.describeWork"));
+            return;
+        }
         scope.Result(new Dictionary<string, object?>(StringComparer.Ordinal)
         {
             ["sessionManagerId"] = sessionManagerId,
