@@ -135,7 +135,7 @@
   }
   .key {
     color: var(--fg-muted);
-    font-size: 11px;
+    font-size: calc(11 * var(--px));
     border: 1px solid var(--border-color);
     border-radius: 3px;
     padding: 0 4px;
@@ -148,7 +148,7 @@
     color: var(--fg-muted);
   }
   .rec {
-    font-size: 10px;
+    font-size: calc(10 * var(--px));
     color: var(--accent);
   }
   .outcome {

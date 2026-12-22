@@ -186,6 +186,12 @@
     display: block;
   }
 
+  /* An icon is centred in its segment and needs no padding; with it, five were wider than a narrow rail gives them. */
+  .lens.icons .lens-tab {
+    padding: 0;
+    gap: 2px;
+  }
+
   .cnt {
     flex: none;
     min-width: 14px;

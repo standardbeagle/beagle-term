@@ -721,4 +721,22 @@
     font: inherit;
     font-weight: 600;
   }
+
+  /* A phone on its side is 390 px high or less: at their upright size the bar and the tabs took 130 of them, and a
+     question's first answer was below the fold. Slimmer bars, the tabs' words beside their icons, less air. The
+     fingers' sizes stay: 44 px and up. */
+  @media (orientation: landscape) and (max-height: 500px) {
+    .bar {
+      padding-top: calc(2px + env(safe-area-inset-top));
+      padding-bottom: 2px;
+    }
+    h1 { font-size: 17px; }
+    .dock { padding-top: 2px; padding-bottom: calc(2px + env(safe-area-inset-bottom)); }
+    .dock-btn { flex-direction: row; gap: 8px; min-height: 44px; }
+    .dock-btn .count { position: static; }
+    .news-dot { left: calc(50% + 40px); }
+    .scroll { gap: 10px; padding-top: 4px; }
+    /* Takes back exactly the room above and below it, as upright. */
+    .pull { margin: -4px 0 -10px; }
+  }
 </style>

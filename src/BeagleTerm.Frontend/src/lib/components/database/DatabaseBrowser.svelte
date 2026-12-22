@@ -131,7 +131,7 @@
     height: 100%;
     background: var(--bg-primary, #1e1e1e);
     color: var(--text-primary, #ddd);
-    font-size: 13px;
+    font-size: calc(13 * var(--px));
   }
   .db-header {
     display: flex;
@@ -148,7 +148,7 @@
     font-family: var(--font-mono, monospace);
   }
   .db-status {
-    font-size: 11px;
+    font-size: calc(11 * var(--px));
     opacity: 0.7;
   }
   .db-close,

@@ -225,8 +225,12 @@ function createHostDesktopsStore() {
     flushSync();
   }
 
-  // One listing per host at a time: a slow host must not collect a queue of identical questions.
+  // One listing per host at a time: a slow host must not collect a queue of identical questions. A question the window
+  // asked of a connection that has ended since is no longer in here (`refreshConnected`): its answer is not used, and the
+  // host is asked again when it is back (model `host-back-is-listed`).
   const inFlight = new Map<string, Promise<void>>();
+  /** The ones the user asked (Connect) that have not brought the host up yet: its being down does not end those. */
+  const askedByUser = new Set<Promise<void>>();
 
   /**
    * Lists one host. `host` names it when it has no listing yet; else the listing's own URI is used. `byUser`: the rail's
@@ -235,12 +239,16 @@ function createHostDesktopsStore() {
   function refresh(key: string, host?: ConnectedHost | { uri: string; label?: string | null }, byUser = false): Promise<void> {
     const running = inFlight.get(key);
     if (running && !byUser) return running;
-    const p: Promise<void> = doRefresh(key, host, byUser).finally(() => { if (inFlight.get(key) === p) inFlight.delete(key); });
+    const p: Promise<void> = doRefresh(key, host, byUser, () => inFlight.get(key) === p).finally(() => {
+      askedByUser.delete(p);
+      if (inFlight.get(key) === p) inFlight.delete(key);
+    });
     inFlight.set(key, p);
+    if (byUser) askedByUser.add(p);
     return p;
   }
 
-  async function doRefresh(key: string, host: { uri: string; label?: string | null } | undefined, byUser: boolean): Promise<void> {
+  async function doRefresh(key: string, host: { uri: string; label?: string | null } | undefined, byUser: boolean, wanted: () => boolean): Promise<void> {
     const known = listings[key];
     const uri = host?.uri ?? known?.uri;
     if (!uri) return;
@@ -250,17 +258,18 @@ function createHostDesktopsStore() {
       resultTypes: ['desktop:listed'],
       errorTypes: ['desktop:list:error']
     });
-    if (!outcome.ok) {
-      // The backend could not even answer: same as an unreachable host. Keep what was listed.
-      patch(key, { status: 'unreachable' });
+    if (!wanted()) return;
+    // The backend could not even answer: same as an unreachable host. Keep what was listed.
+    const status = outcome.ok ? outcome.value.status : 'unreachable';
+    if (!outcome.ok || status !== 'ok') {
+      // A host dropped from the rail meanwhile is not put back by a refusal.
+      if (listings[key]) patch(key, { status });
       return;
     }
-    const { status, desktops } = outcome.value;
-    if (status !== 'ok') {
-      patch(key, { status });
-      return;
-    }
-    patch(key, { status: 'ok', desktops: (desktops ?? []).map(toHostDesktop).filter((d) => !isGone(d.id)), asOf: now() });
+    patch(key, {
+      uri, label, stale: false, status, asOf: now(),
+      desktops: (outcome.value.desktops ?? []).map(toHostDesktop).filter((d) => !isGone(d.id))
+    });
   }
 
   let now = () => Date.now();
@@ -336,6 +345,12 @@ function createHostDesktopsStore() {
   async function refreshConnected(): Promise<void> {
     const hosts = liveHosts();
     const connected = new Set(hosts.map((h) => h.key));
+    // Every question that is out, also one whose listing left the rail while the user's Connect was on its way.
+    for (const [key, asked] of [...inFlight]) {
+      // It is up: from here on the user's question belongs to this connection, as any other does.
+      if (connected.has(key)) askedByUser.delete(asked);
+      else if (!askedByUser.has(asked)) inFlight.delete(key);
+    }
     const next: Record<string, HostListing> = {};
     for (const [key, l] of Object.entries(listings)) {
       if (connected.has(key)) next[key] = l;
@@ -374,7 +389,8 @@ function createHostDesktopsStore() {
       return true;
     } finally {
       patch(key, { attaching: null, attachError: failure ? { id, message: failure } : null });
-      void refresh(key);
+      // The host may have gone while it was reattached: its listing then stays the last one it gave, and it is not asked.
+      if (!listings[key]?.stale) void refresh(key);
     }
   }
 
@@ -413,6 +429,7 @@ function createHostDesktopsStore() {
     reset() {
       listings = {};
       inFlight.clear();
+      askedByUser.clear();
       for (const t of relists.values()) clearTimeout(t);
       relists.clear();
     },
