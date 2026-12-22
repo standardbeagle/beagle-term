@@ -102,7 +102,8 @@ describe('NodeRow in a narrow list', () => {
     render({ line, stateSaid: needs });
     await settle();
     expect(q('rail-lead')?.textContent).toBe('standardbeagle-tools');
-    expect(q('rail-lead')?.title).toBe('standardbeagle-tools');
+    // A long name can leave the state's words no room here either.
+    expect(q('rail-lead')?.title).toBe('standardbeagle-tools — needs you 4m · starts in ~9m');
     expect(row().querySelector('.l1 [data-testid="rail-state"]')?.textContent).toBe('needs you 4m');
   });
 

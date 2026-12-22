@@ -63,6 +63,8 @@ const LETTERS = new Intl.Segmenter();
 
 /** A character two columns wide. */
 const WIDE = /[\u1100-\u115f\u2e80-\ua4cf\uac00-\ud7a3\uf900-\ufaff\ufe30-\ufe6f\uff00-\uff60\uffe0-\uffe6]|\p{Extended_Pictographic}/u;
+/** Two such letters need twice the room on a tile. */
+export const hasWide = (text: string) => WIDE.test(text);
 
 /**
  * A project's name in the two parts it may be broken or cut between: `standardbeagle-` and `tools`. The first loses its

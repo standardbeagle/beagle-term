@@ -14,6 +14,7 @@
    */
   import type { DesktopBadge, DesktopStateIndicator } from '$lib/utils/desktop-aggregate';
   import StateOrb from './StateOrb.svelte';
+  import { hasWide } from '$lib/utils/rail-fit';
 
   interface Props {
     text: string;
@@ -35,7 +36,7 @@
   does not contain: axe's label-content-name-mismatch (WCAG 2.5.3) measures what is visible ON
   SCREEN, so aria-hidden does not take them out of it.
 -->
-<span class="tile card-initials" class:active style:--tint={tint} data-initials={text}>
+<span class="tile card-initials" class:active class:wide={hasWide(text)} style:--tint={tint} data-initials={text}>
   <span
     class="bdg state-indicator"
     class:state-idle={indicator.idle}
@@ -73,6 +74,8 @@
     line-height: 1;
     user-select: none;
   }
+
+  .tile.wide { font-size: min(var(--fs-label), 10px); letter-spacing: 0; }
 
   .tile::before {
     content: attr(data-initials);

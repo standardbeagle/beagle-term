@@ -42,7 +42,7 @@
   import { branchWorthSaying, lineDetail, stateText, type ProcessLine, type StateLine } from '$lib/utils/process-line';
   import { projectFace } from '$lib/utils/project-face';
   import RailName from './RailName.svelte';
-  import type { RailRoom } from '$lib/utils/rail-fit';
+  import { hasWide, type RailRoom } from '$lib/utils/rail-fit';
   import HostTag from './HostTag.svelte';
   import RailIcon, { type RailIconName } from './rail-icons.svelte';
   import type { DesktopProcess } from '$lib/types/desktop';
@@ -318,7 +318,7 @@
   /** The last line of a `line` row: only what the others do not say. */
   const extra = $derived(phrases.filter((p) => p.key === 'why' || p.key === 'cwd' || p.key.startsWith('fail')));
   const more = $derived(narrow ? [] : extra);
-  /** The state in full, with what a narrow row leaves out. */
+  /** The state in full, for the hover: a long name can leave its words no room at any width. With what a narrow row leaves out. */
   const wholeState = $derived([stateSaid ? stateText(stateSaid) : null, stateSaid?.estimate,
     ...(narrow ? [...extra.map((p) => p.text), ...badges.map(badgeText)] : [])].filter(Boolean).join(' · '));
   /** The words of a `line` row as drawn: the state is beside the project, and the title under both unless it has no line of its own. */
@@ -381,10 +381,10 @@
   oncontextmenu={onContextMenu ? (e) => { e.preventDefault(); hover.cancel(); onContextMenu(e); } : undefined}
   onauxclick={onClose ? (e) => { if (e.button === 1) { e.preventDefault(); onClose(); } } : undefined}
 >
-  <span class="lead" class:marked={!!who || !!line} title={narrow ? wholeState || undefined : undefined}>
+  <span class="lead" class:marked={!!who || !!line} title={line ? wholeState || undefined : undefined}>
     {#if line}
       <!-- Whose work it is: the project's letters in its colour; its state a badge on it. The agent is in the details card. -->
-      <span class="mark tile" class:plain={!face} data-testid="rail-mark" data-mark={face?.mark ?? identity?.mark ?? '›_'} aria-hidden="true"></span>
+      <span class="mark tile" class:plain={!face} class:wide={hasWide(face?.mark ?? '')} data-testid="rail-mark" data-mark={face?.mark ?? identity?.mark ?? '›_'} aria-hidden="true"></span>
       {#if orb || !notRunning}<span class="badge"><StateOrb state={orb ?? (identity?.agent ? 'idle' : 'shell')} halo={orb === 'needs'} size={10} /></span>{/if}
     {:else if who}
       <!-- Who runs: the agent's mark in its colour (the dock card's), its state a badge on it. -->
@@ -420,7 +420,7 @@
           onblur={() => endRename(true)}
         />
       {:else if line}
-        <span class="p" data-testid="rail-lead" title={narrow && wholeState ? `${line.lead} — ${wholeState}` : line.lead}><RailName name={line.lead} wrap={narrow} /></span>
+        <span class="p" data-testid="rail-lead" title={wholeState ? `${line.lead} — ${wholeState}` : line.lead}><RailName name={line.lead} wrap={narrow} /></span>
         {#if who && sayAgent && !narrow && !(hasDetail && folded)}<span class="ag" data-testid="rail-agent" data-mark={who.mark} title={who.who} aria-hidden="true"></span>{/if}
         {#if detail && hasDetail && folded}
           <span class="a" class:branch={detail.isBranch} data-testid="rail-about" title={wholeDetail}>{detail.text ?? ''}{#if detail.beside}<span class="tw">{detail.text ? ' · ' : ''}{detail.beside}</span>{/if}</span>
@@ -715,6 +715,7 @@
   .node.tall { gap: 7px; margin-right: 0; padding: 4px 3px 4px 4px; }
   .node.tall .lead.marked, .node.tall .mark.tile { width: max(22px, calc(13 * var(--px))); height: max(22px, calc(13 * var(--px))); }
   .node.tall .mark.tile::before { font-size: min(calc(9.5 * var(--px)), 14px); }
+  .node.tall .mark.tile.wide::before { font-size: min(calc(9.5 * var(--px)), max(10px, calc(6 * var(--px)))); }
   .node.tall .badge :global(.orb) { width: min(calc(10 * var(--px)), 16px); height: min(calc(10 * var(--px)), 16px); }
   .node.tall .l1 :global(.count-mark) { position: absolute; left: 2px; bottom: 2px; gap: 1px; padding: 0 2px; font-size: min(calc(11 * var(--px)), 14px); }
 
