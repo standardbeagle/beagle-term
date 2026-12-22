@@ -256,7 +256,7 @@ test.describe('the views, from the leader', () => {
       expect(shown).toContain(names[1]);
     }).toPass({ timeout: 45_000 });
     await shot(page, 'project');
-    const section = () => page.evaluate(() => document.activeElement?.closest('[data-testid="project-panel"] section')?.textContent?.trim().slice(0, 40) ?? null);
+    const section = () => page.evaluate(() => document.activeElement?.closest('[data-testid="project-panel"] section')?.querySelector('h3')?.textContent?.trim() ?? null);
     await runLeader(page, 'project', 'project:next-section');
     await expect.poll(section).not.toBeNull();
     const at = await section();

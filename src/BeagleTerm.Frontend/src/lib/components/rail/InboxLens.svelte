@@ -40,6 +40,9 @@
    */
   import { onMount, tick } from 'svelte';
   import { openNode } from '$lib/utils/rail-open';
+  import type { ActivateRef } from '$lib/utils/rail-nodes';
+  import { locateOwner } from '$lib/utils/post-owner';
+  import { posts } from '$lib/stores/posts.svelte';
   import { createListFocus } from '$lib/utils/list-focus.svelte';
   import { registerNavView, stepIndex, type NavAnswer, type NavContext } from '$lib/stores/view-nav';
   import { slide } from 'svelte/transition';
@@ -184,14 +187,22 @@
     return act(entry);
   }
 
-  function goToTerminal(entry: InboxEntry): NavAnswer {
+  /** Where the terminal an item is about is: its asker's for a post or a review, else where opening the item goes. */
+  function placeOf(entry: InboxEntry): ActivateRef | null {
     const it = entry.item;
-    if (it.kind === 'thread' || it.kind === 'outcome') openNode(it.node.activate, overlayManager);
-    else {
-      const pane = it.kind === 'surface' ? desktopStore.locateDaemonProcessPane(it.ownerProcessId) : undefined;
-      if (!pane) return `"${entry.title}" has no terminal on an open desktop`;
-      openNode({ to: 'process', desktopId: pane.desktopId, processId: pane.processId });
+    if (it.kind === 'project-notice' || it.kind === 'surface') {
+      const post = it.kind === 'project-notice' ? posts.forProject(it.windowKey).find((p) => p.id === it.noticeId) : undefined;
+      const pane = it.kind === 'surface' ? desktopStore.locateDaemonProcessPane(it.ownerProcessId) : post && locateOwner(post);
+      return pane ? { to: 'process', desktopId: pane.desktopId, processId: pane.processId } : null;
     }
+    const open = entry.open ?? entry.act;
+    return open && 'ref' in open ? open.ref : null;
+  }
+
+  function goToTerminal(entry: InboxEntry): NavAnswer {
+    const place = placeOf(entry);
+    if (!place) return `"${entry.title}" has no terminal on an open desktop`;
+    openNode(place, overlayManager);
     onFocusWork?.();
   }
 

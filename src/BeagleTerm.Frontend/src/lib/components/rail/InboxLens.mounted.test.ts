@@ -43,6 +43,8 @@ import { mount, unmount, tick, flushSync } from 'svelte';
 import axe from 'axe-core';
 import InboxLens from './InboxLens.svelte';
 import { askNavView } from '$lib/stores/view-nav';
+import { posts } from '$lib/stores/posts.svelte';
+import { sessionManagerStore } from '$lib/stores/session-manager.svelte';
 import { desktopStore } from '$lib/stores/desktop.svelte';
 import { railStore } from '$lib/stores/rail.svelte';
 import { authPromptStore } from '$lib/stores/auth-prompts.svelte';
@@ -100,6 +102,8 @@ afterEach(() => {
   host?.remove();
   host = null;
   unsubs.forEach((u) => u());
+  posts.reset();
+  sessionManagerStore.cleanup();
   authPromptStore.reset();
   serverReplacePromptStore.reset();
   railStore.reset();
@@ -243,6 +247,34 @@ describe('the Inbox from the keyboard', () => {
     expect(onRow()).toBe('auth:a1');
     expect(await ask('dismiss')).toContain('cannot be dismissed');
     expect(await ask('terminal')).toContain('has no terminal');
+  });
+
+  it.each([
+    ['on the desktop that shows it', 'asker', undefined, 'dB'],
+    ['or says there is none', 'closed', '"Which one?" has no terminal on an open desktop', 'dA']
+  ])("a question's terminal is its asker's, %s", async (_name, asker, said, active) => {
+    desktopStore.cleanup();
+    desktopStore.initialize();
+    emit('desktop:restored', {
+      desktops: [
+        { id: 'dA', name: 'Alpha', sortOrder: 0, isActive: true, foregroundProcessId: null, processes: [], attachments: [] },
+        { id: 'dB', name: 'Beta', sortOrder: 1, isActive: false, foregroundProcessId: null, processes: [], attachments: [] }
+      ]
+    });
+    sessionManagerStore.adoptSessionManager({ id: 'sm1', connectionKind: 'local', connectionUri: null, cwd: '/w', env: {}, shellPath: 'pwsh', state: 'connected' } as never);
+    const where = vi.spyOn(desktopStore, 'locateDaemonProcessPane')
+      .mockImplementation((id) => (id === 'asker' ? { desktopId: 'dB', processId: 'tile' } : undefined));
+    posts.changed({ sessionManagerId: 'sm1', notice: {
+      id: 'q', projectKey: 'origin:github.com/acme/docs', projectName: 'docs', kind: 'action', severity: 'info', title: 'Which one?', actions: [],
+      from: { processId: asker, name: 'claude', agent: 'claude' }, createdAt: '2026-12-01T09:00:00Z', updatedAt: '2026-12-01T09:00:00Z', readAt: null } });
+    try {
+      await render();
+      await ask('open');
+      expect(await ask('terminal')).toBe(said);
+      expect(desktopStore.activeDesktopId).toBe(active);
+    } finally {
+      where.mockRestore();
+    }
   });
 
   it('an empty Inbox takes the keyboard, and Esc leaves it', async () => {
