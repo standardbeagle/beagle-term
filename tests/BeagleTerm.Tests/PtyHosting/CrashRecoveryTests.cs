@@ -448,8 +448,8 @@ public sealed class CrashRecoveryTests : IAsyncLifetime
         Daemon? next = null;
         try
         {
-            var (to, pid, _) = await LiveUpgradeTests.StartTickingTerminalAsync(first);
-            var (from, _, _) = await LiveUpgradeTests.StartTickingTerminalAsync(first);
+            var (to, pid, _) = await StartTickingTerminalAsync(first);
+            var (from, _, _) = await StartTickingTerminalAsync(first);
             await first.WriteCrashNotesAsync();
             await CrashAsync(first);
 

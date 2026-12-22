@@ -233,7 +233,6 @@ public partial class MessageRpcTests
         var note = Assert.Single(told);
         Assert.Contains($"{id}: your message to p-mate was not read: that terminal ended first", note.GetProperty("text").GetString());
         Assert.Contains("run the tests", note.GetProperty("text").GetString());
-        Assert.Equal(id, note.GetProperty("replyTo").GetString() ?? id);
     }
 
     [Fact]

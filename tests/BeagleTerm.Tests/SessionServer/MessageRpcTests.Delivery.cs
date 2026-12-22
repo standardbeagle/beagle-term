@@ -220,7 +220,7 @@ public partial class MessageRpcTests
     public async Task ATerminalThatEndsWithUnreadMail_ItsSenderOnAnotherHostIsTold_Once_WhenThatHostIsBack(bool diesInBetween)
     {
         using Host near = new(), far = new();
-        await using var courier = new DeliveryCourier(WindowDeclaration.Local);
+        await using var courier = new DeliveryCourier(WindowDeclaration.Local, Near);
         var (a, b) = (Join(courier, null, new Link(near)), Join(courier, Far, new Link(far)));
         await Eventually(() => near.Store.Find("buildhost3", new HashSet<string> { far.Id }).Count == 1 && far.Store.PeerOf(near.Id) is not null, "the hosts are known");
         var sent = await SendFarAsync(near, "run the tests");
