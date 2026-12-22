@@ -54,19 +54,16 @@ internal static class SessionEnvironmentTickets
         if (configuredRuntime is not null)
         {
             dir = Path.Combine(configuredRuntime, "env-tickets");
-            if (OperatingSystem.IsWindows())
-            {
-                System.IO.Directory.CreateDirectory(dir);
-                return dir;
-            }
+            // A ticket names a program to start: never in a folder another account could write in, which on Windows a
+            // root the user chose may be.
+            Utilities.PrivateDirectory.EnsureSocketDirectory(dir);
+            return dir;
         }
         else if (OperatingSystem.IsWindows())
         {
             dir = Path.Combine(
                 System.Environment.GetFolderPath(System.Environment.SpecialFolder.LocalApplicationData),
                 "BeagleTerm", "env-tickets");
-            System.IO.Directory.CreateDirectory(dir);
-            return dir;
         }
 
         else

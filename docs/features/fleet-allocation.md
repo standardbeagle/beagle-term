@@ -54,7 +54,9 @@ one kind of allocation in the snapshot, not a parallel system.
 | `ssh "<target>"` | `ssh -T -o BatchMode=yes -o ConnectTimeout=5 -o StrictHostKeyChecking=yes -o UpdateHostKeys=no -o LogLevel=ERROR -- <target> "tman …"` | never writes known_hosts; `BEAGLETERM_SSH_KNOWN_HOSTS` points it at another file; the remote line is plain words or double-quoted text, so cmd, PowerShell and sh read it alike |
 | `wsl "<distro>"` (BeagleTerm extension) | `wsl.exe -d <distro> -- tman …` | Windows only |
 
-Each call is bounded (connect 5s + 10s) and its output capped at 4 MB. Exit 255 or a timeout reads
+Each call is bounded (connect 5s + 10s) and its output capped at 4 MB. The run listing the history is
+filled from (`tman ls --all --json`, tens of MB on a busy runner) is the exception: it is read a run at a time as it
+arrives (`TmanListingReader`), whatever its size, and ends only on 60 s of silence or 8 minutes in all. Exit 255 or a timeout reads
 **unreachable** (stale for three intervals first, keeping the last report); exit 127/9009 or a shell
 saying the command is not found reads **no-tman**.
 
@@ -115,14 +117,16 @@ run as done, without a `fleet.cancelled` event naming the user.
 
 **Recent use** (`usage {start, step, hosts, machines}`, absent from an older daemon and before the first
 poll answers). The aggregating daemon samples every poll that answered — a window reload must not empty
-the sparklines — into a ring per machine (`FleetUsageHistory`: 360 samples, 30 minutes). In use is what
-tman's queues booked plus the load tman did not start (`unattributed`; booked + unattributed of any one
-queue is the host's whole load, the fullest is taken); where tman cannot measure that load (Windows) it is
+the sparklines — into a ring per machine (`FleetUsageHistory`: 360 samples, 30 minutes). In use is what tman
+measured on the host (`measured`, tman 0.24+: `busyCores + reserveCores`, `inUseMb + reserveMb`), never its bookings: a
+runner with 12 cores booked and 5.9 busy was drawn at 160% of 8. An older tman says only what its queues booked and the load
+it did not start (`unattributed`; the two of any one queue summed, the fullest taken); where tman cannot measure that load (Windows) it is
 the bookings alone and the series says `bookedOnly`. No extra call is made: it is the `tman queue --json`
 the poll already runs. The wire carries 30 one-minute buckets per series, `cpu` and `mem` as whole
 percents of capacity (above 100 over it), each the PEAK of its minute's polls, null where no poll answered
 — remote machines are polled every 5 minutes while nobody looks, so those minutes are gaps, shown as gaps.
-A host's value is its largest measured surface (a measured Windows surface would see its WSL VM inside
+A host's value is Windows' own counters for the whole machine where a surface read them (`physical.peer.measured`, fresh;
+`FleetUsageSample.WholeOf`), else its largest measured surface (a measured Windows surface would see its WSL VM inside
 its own load) plus the bookings of the surfaces tman cannot measure. Such a host's series says `partial`, and the dock
 marks its figures (`*`, a dashed line, the tooltip naming the surface): unbooked work there — CI runners,
 a browser, a site's jobs — is not in them, and a saturated machine must never read as idle. About 250 bytes a series; a host
@@ -137,10 +141,13 @@ machine looked like no machine.
 (`capSource`: tman's `physical-host` from `tman queue --json` `host.physical`, else the inventory's
 `host-cores`/`host-mem`, else the largest a surface sees), the user reserve taken off it once, and per
 side its `share` (tman's `physical.share`, else the inventory's `share`, else the rest split evenly),
-`shareCap` ((cap − reserve) × share), what its queues `booked`, its CI runners' per-job bookings
+`shareCap` ((cap − reserve) × share), what is `booked` for work on it (a WSL queue also books work that runs on
+Windows, labelled `on=peer`: that is `queues[].forPeer` on the one machine, `fromPeer` on the other, and counted on the side
+that does the work), its CI runners' per-job bookings
 (`ciBooked`, `ciRunners`, from the inventory's `ci-runner` blocks), and `measured`. A Linux side measures
-itself (its bookings + `unattributed`, as above). A Windows side is read from its WSL sibling's report of
-it: `peer.outside + peer.booked` as of `peer.loadAt`; tman 0.10 nulls `outside` when Windows'
+itself (as above). A Windows side is read from its WSL sibling's report of it, as of `peer.loadAt`: Windows' counters for
+the whole machine (`peer.measured`) less the distros' use and the VM's memory; from an older tman
+`peer.outside + peer.booked`. tman 0.10 nulls `outside` when Windows'
 `host-load.json` is over two minutes old, and a newer tman says so outright (`peer.reading` `stale` /
 `missing`). Either way the side is `unknown` with the reading's time, never zero; a Windows tman that
 measures itself (`physical.measured`, or queues with `unattributed`) wins, less the WSL side's use.
@@ -149,7 +156,7 @@ measures itself (`physical.measured`, or queues with `unattributed`) wins, less 
 side's tman failing to read its sibling's store, which leaves it booking blind to the other side.
 
 **The machine total** (`hosts[].split.total`, `FleetPairs.Total`): a Windows side's own system-wide reading
-when its tman measures itself (its counters include the WSL VM), else every side summed — a Windows side read
+when its tman measures itself (its counters include the WSL VM), or the same counters as its WSL sibling read them, else every side summed — a Windows side read
 from its sibling is Windows without the VM and the WSL side is the VM's inside, so the sum is the machine.
 A side unknown makes it `partial`: the sum of what is known, `missing` naming the rest, a floor and never the
 whole. Nothing known is `unknown`.
@@ -202,7 +209,7 @@ booked — waiting first, longest wait first.
 The aggregating daemon keeps a history of every machine's finished runs, so the fleet's efficiency can
 be measured over time. tman keeps a record per run in `~/.tman/runs` for about a day; on the back of a
 poll that answered, at most every 10 minutes per machine, the daemon reads them with `tman ls --all
---json` over the same path its polls take (local, ssh, wsl.exe; 60s bound, 32 MB cap) — well inside
+--json` over the same path its polls take (local, ssh, wsl.exe; read as it arrives, whatever its size) — well inside
 that day, so nothing is pruned before it is read.
 
 It is rolled up per **machine per hour** (UTC, by when each run ENDED; `FleetRunHour`): runs by kind,
@@ -272,7 +279,9 @@ over the host's cores, the largest any of its machines reported); `trend {verdic
 runsPerDayBefore/Recent, cpuHoursPerDayBefore/Recent, waitP90Before/Recent}` — the later half of the
 complete days against the earlier: `more-efficient` (more work at the same or lower p90 wait, or the
 same work at a clearly lower one), `less-efficient`, `mixed`, `steady`, or `not-enough-data`; and
-`collection [{machine, collectedAt, attemptedAt, error, counted}]`, when each machine was last read.
+`collection [{machine, collectedAt, attemptedAt, error, counted, behind}]`, when each machine of the inventory was last
+read; `behind` when that was over 30 minutes ago or never, so its latest work may be missing. Both views name those
+machines above the figures.
 `bctl fleet stats [--days N] [--json]`, the `fleet_stats` MCP tool and the Fleet panel's
 Efficiency section (`fleet:stats`) render it.
 

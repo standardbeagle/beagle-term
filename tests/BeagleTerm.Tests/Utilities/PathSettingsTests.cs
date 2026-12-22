@@ -47,6 +47,13 @@ public sealed class PathSettingsTests
         return data;
     }
 
+    public static TheoryData<string> UserTagCases()
+    {
+        var data = new TheoryData<string>();
+        foreach (var c in Vectors().GetProperty("userTags").EnumerateArray()) data.Add(c.GetProperty("name").GetString()!);
+        return data;
+    }
+
     private static JsonElement Case(string section, string name)
         => Vectors().GetProperty(section).EnumerateArray().Single(c => c.GetProperty("name").GetString() == name);
 
@@ -100,6 +107,19 @@ public sealed class PathSettingsTests
             return;
         }
         Assert.Equal(c.GetProperty("expected").GetString(), Slashes(SocketPathBuilder.Build(socketName, inputs)));
+    }
+
+    /// <summary>The user part of a fallback socket directory is the account name, here, in bctl and in the host prologue.</summary>
+    [Theory]
+    [MemberData(nameof(UserTagCases))]
+    public void UserTag_MatchesTheSharedVectors(string name)
+    {
+        var c = Case("userTags", name);
+        var env = c.GetProperty("env").EnumerateObject().ToDictionary(p => p.Name, p => p.Value.GetString());
+        var account = c.GetProperty("account").ValueKind == JsonValueKind.Null ? null : c.GetProperty("account").GetString();
+
+        Assert.Equal(c.GetProperty("expected").GetString(), SocketPathBuilder.UserTagFrom(k => env.GetValueOrDefault(k), account,
+            c.GetProperty("os").GetString() == "windows" ? null : c.GetProperty("uid").GetUInt32()));
     }
 
     /// <summary>

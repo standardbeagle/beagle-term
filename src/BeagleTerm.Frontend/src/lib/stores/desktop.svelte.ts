@@ -8,7 +8,6 @@
  * lost on every switch. Use updateExecutionRenderState() / getExecutionRenderState()
  * to persist and restore visual state like shrunk heights, scroll positions, etc.
  */
-import { clearedCount } from '$lib/utils/console-clear';
 import { liveUpgradeStore } from './live-upgrade.svelte';
 import { flushSync } from 'svelte';
 import { reportedExitCode, type ExitReport } from '$lib/utils/exit-status';
@@ -72,6 +71,7 @@ import { createRecoveredTerminals } from './recovered-terminals';
 import { spawnedLaunch, type SpawnedLaunch } from './launch';
 import { settingsStore } from './settings.svelte';
 import { dockStore } from './dock.svelte';
+import { consoleStore } from '$lib/stores/console.svelte';
 import { paneTabs } from './pane-tabs.svelte';
 import { processTabKey } from '$lib/utils/pane-tabs';
 import { taskOrderStore } from './task-order.svelte';
@@ -903,7 +903,8 @@ function createDesktopStore() {
   ctx.persistDesktops = core.persistDesktops;
   const exec = createExecutionActions(ctx, {
     // A clear only ever docks: nothing that follows from it may take another process off the dock.
-    dockTerminal: (executionId) => dockStore.onlyDocking(() => ptyDock.dockTerminal(executionId).ok)
+    dockTerminal: (executionId) => dockStore.onlyDocking(() => ptyDock.dockTerminal(executionId).ok),
+    machineShells: (processId) => consoleStore.machineShellsOf(processId)
   });
   // A new PTY tile's terminal is made by the same renderer restore uses — see createPtyProcess.
   const proc = createProcessState(ctx, {
@@ -2458,8 +2459,11 @@ function createDesktopStore() {
     get executions() { return executions; },
     executionsForDesktop,
     renderableExecutionsForDesktop,
-    /** How many of a process's blocks a clear folded away (utils/console-clear.ts); `showCleared` brings them back. */
-    clearedCountOf: (processId: string) => clearedCount(processStates.get(processId)?.executions ?? []),
+    /** Commands whose output was cleared from a desktop's front list, for recall (utils/console-clear.ts). */
+    clearedCommandsForDesktop: (desktopId: string) => {
+      const fg = desktops.find((d) => d.id === desktopId)?.foregroundProcessId;
+      return (fg ? processStates.get(fg)?.clearedCommands : undefined) ?? [];
+    },
     splitWith,
     tileProcess,
     foldShellIntoCli,
@@ -2583,6 +2587,33 @@ function createDesktopStore() {
           const others = detachedDesktops.filter((d) => d.id !== id);
           detachedDesktops = detached ? [...others, { id, ...detached, closeSummary: null }] : others;
         });
+      },
+      /**
+       * A panel another window peeled out of its pane's tabs: the same view tile here, so both windows show the
+       * same tabs. The front and the keyboard stay as they are.
+       */
+      addPanel(desktopId: string, row: { id: string; name?: string | null; command?: string | null; sessionKey?: string | null }) {
+        if (!row.command || desktops.some((d) => d.processes.some((p) => p.id === row.id))) return;
+        flushSync(() => updateDesktop(desktopId, (d) => ({
+          ...d,
+          processes: [...d.processes, {
+            id: row.id, sessionId: undefined, type: 'panel' as const, name: row.name ?? 'Panel', command: row.command!,
+            state: 'running' as const, startedAt: new Date().toISOString(),
+            ...(row.sessionKey ? { panelHostProcessId: row.sessionKey } : {})
+          }]
+        })));
+      },
+      /** A panel tile another window put back or closed: gone here too. Nothing it showed is touched. */
+      removePanel(processId: string) {
+        const at = desktops.find((d) => d.processes.some((p) => p.id === processId && p.type === 'panel'));
+        if (!at) return;
+        panes.forgetProcess(at.id, processId);
+        flushSync(() => updateDesktop(at.id, (d) => {
+          const processes = d.processes.filter((p) => p.id !== processId);
+          const foregroundProcessId = d.foregroundProcessId === processId
+            ? fallbackForegroundProcessId(processes, dockedOn(d.id)) : d.foregroundProcessId;
+          return { ...d, processes, foregroundProcessId };
+        }));
       },
       /** A process moved to another desktop: the same process (same session), another tab. */
       relocateProcess(processId: string, toDesktopId: string): boolean {
@@ -2715,8 +2746,7 @@ function createDesktopStore() {
     navigateHistory: hist.navigateHistory,
     resetHistoryNavigation: hist.resetHistoryNavigation,
     clear: exec.clear,
-    showCleared: exec.showCleared,
-    /** Clears one finished block from a shell's view (its Clear button), or every finished one. */
+    /** Removes one finished block for good (its Clear button), or every finished one. */
     clearFinishedOutput: exec.clearFinishedOutput,
     setInput: exec.setInput,
     markBackgrounded: exec.markBackgrounded,
