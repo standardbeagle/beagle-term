@@ -1,0 +1,74 @@
+// UNPROTECTED VARIANT of ../console-clear.kdl, for evidence only: the daemon only marks what was cleared and tells nobody
+// `statewalk check` on it must report the invariant violation; testwalk does not run it.
+// Clearing finished output removes it for good (utils/console-clear.ts, ConsoleProcess.ClearOutput).
+//
+// A console's output is held in three places: the window that clears, any other window showing the same console, and the
+// daemon, whose history every reload, reattach and restart is rebuilt from. The clear takes the output off its own window
+// at once, has the daemon delete it, and the daemon's word (`sm.outputCleared`) takes it off every other window. A window
+// can reload at any moment, and shows whatever the daemon still holds.
+//
+// Safety: once the clear is settled no window shows the output and none can get it back (`cleared-is-gone`), and the daemon
+// deletes nothing that still runs (`running-is-kept`), whatever a window asked for: it decides from its own record.
+// The unprotected variant (unprotected/console-clear.kdl) only marks the output in the daemon and tells nobody, as before:
+// it comes back with a reload.
+//
+// Check and TLC only: two windows and a reload are the page's own state, which the daemon's driver does not host.
+// ConsoleProcessTests, TranscriptRecoveryTests (the files, and a restart), execution-actions.test.ts and
+// clear-keeps-work.spec.ts drive the cases.
+model "unprotected-console-clear"
+fixture "a-command-in-two-windows"
+
+actor "user" role="user"
+actor "window" role="window"
+actor "daemon" role="daemon"
+
+machine "Command" {
+    state "Running" initial=#true observe="the command runs"
+    state "Finished" terminal=#true observe="the command has ended"
+    instance "c"
+
+    action "ends" environment=#true description="the command ends on its own; a clear never ends it" {
+        move from="Running" to="Finished"
+        roles "daemon"
+    }
+}
+
+machine "History" {
+    state "Held" initial=#true terminal=#true observe="sm.getHistory answers with the output"
+    state "Deleted" terminal=#true observe="the output is in neither the history nor the transcript"
+    instance "h"
+}
+
+machine "Window" {
+    state "Shows" initial=#true terminal=#true observe="the window shows the command's block"
+    state "Without" terminal=#true observe="the window does not show it"
+    instance "mine"
+    instance "other"
+
+    action "reload" environment=#true description="the window reloads and is rebuilt from the daemon's history" {
+        move from="Without" to="Shows"
+        roles "user"
+        requires "h is Held" bound=#true
+    }
+}
+
+machine "Clear" {
+    state "None" initial=#true terminal=#true observe="nobody has cleared it"
+    state "Asked" observe="sm:clear-output is on its way to the daemon"
+    state "Settled" terminal=#true observe="the daemon has answered"
+    instance "k"
+
+    action "clear" description="Ctrl+L, `clear` or the block's Clear: finished output only" {
+        move from="None" to="Asked"
+        roles "user"
+        requires "c is Finished" bound=#true
+        effect instance="mine" from="Shows" to="Without"
+    }
+    action "settle" description="the daemon notes that the output was cleared, keeps it, and answers" {
+        move from="Asked" to="Settled"
+        roles "daemon"
+    }
+}
+
+invariant "cleared-is-gone" "k is Settled => (h is Deleted and mine is Without and other is Without)"
+invariant "running-is-kept" "h is Deleted => c is Finished"
