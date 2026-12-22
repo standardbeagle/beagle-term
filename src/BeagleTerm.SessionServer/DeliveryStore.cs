@@ -26,6 +26,8 @@ internal sealed partial class DeliveryStore(MailboxStore file, TimeProvider? tim
     internal const long MaxWaitingChars = 32L * 1024 * 1024;
     internal const int SettledKept = 2000;
     internal static readonly TimeSpan SettledFor = TimeSpan.FromDays(7);
+    /// <summary>An item that ended is there this long whatever its number, so whoever waited for its end finds how it ended.</summary>
+    internal static readonly TimeSpan EndedJustNow = TimeSpan.FromHours(1);
     /// <summary>
     /// How long an item is offered, by this daemon's clock. A clock that jumps ends it early (its sender is told) or late; it
     /// cannot make it arrive twice, because the receiver counts no days (<see cref="Forget"/>).
@@ -432,10 +434,10 @@ internal sealed partial class DeliveryStore(MailboxStore file, TimeProvider? tim
     /// <summary>Settled items go after <see cref="SettledFor"/> or past <see cref="SettledKept"/>; one whose sender is still to be told
     /// stays, and the text of one that was given up stays until it is past the number.</summary>
     private void Trim(SqliteConnection db) => Run(db, null, $"""
-        DELETE FROM outbox WHERE state NOT IN ('{Queued}', '{Sent}') AND (told = 1 OR state = '{Delivered}') AND ((settled_at < $t AND state <> '{Expired}') OR seq <=
-          (SELECT seq FROM outbox WHERE state NOT IN ('{Queued}', '{Sent}') ORDER BY seq DESC LIMIT 1 OFFSET {SettledKept}));
+        DELETE FROM outbox WHERE state NOT IN ('{Queued}', '{Sent}') AND (told = 1 OR state = '{Delivered}') AND ((settled_at < $t AND state <> '{Expired}') OR (settled_at < $n AND seq <=
+          (SELECT seq FROM outbox WHERE state NOT IN ('{Queued}', '{Sent}') ORDER BY seq DESC LIMIT 1 OFFSET {SettledKept})));
         DELETE FROM outbox_handed WHERE id NOT IN (SELECT id FROM outbox);
-        """, ("$t", Stamp(Now - SettledFor)));
+        """, ("$t", Stamp(Now - SettledFor)), ("$n", Stamp(Now - EndedJustNow)));
 
     // ---- receiving ----------------------------------------------------------------------------
 
