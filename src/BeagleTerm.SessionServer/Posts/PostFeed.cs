@@ -1,5 +1,4 @@
 using System.Collections.Concurrent;
-using System.Threading.Channels;
 using BeagleTerm.Terminal;
 
 namespace BeagleTerm.SessionServer.Posts;
@@ -26,12 +25,7 @@ internal sealed class PostFeed
     private sealed class Subscriber(string clientId, Func<string, Task> write)
     {
         public string ClientId { get; } = clientId;
-        public Channel<string> Queue { get; } = Channel.CreateBounded<string>(new BoundedChannelOptions(QueuePerSubscriber)
-        {
-            SingleReader = true,
-            FullMode = BoundedChannelFullMode.DropWrite,
-        });
-        public Func<string, Task> Write { get; } = write;
+        public FeedQueue Queue { get; } = new(QueuePerSubscriber, write);
     }
 
     private readonly ConcurrentDictionary<string, Subscriber> _subscribers = new(StringComparer.Ordinal);
@@ -48,7 +42,7 @@ internal sealed class PostFeed
     {
         if (!_subscribers.ContainsKey(clientId) && _subscribers.Count >= MaxSubscribers) return false;
         var sub = new Subscriber(clientId, write);
-        if (_subscribers.TryGetValue(clientId, out var old)) old.Queue.Writer.TryComplete();
+        if (_subscribers.TryGetValue(clientId, out var old)) old.Queue.Complete();
         _subscribers[clientId] = sub;
         _ = DrainAsync(sub);
         return true;
@@ -56,7 +50,7 @@ internal sealed class PostFeed
 
     public void Unsubscribe(string clientId)
     {
-        if (_subscribers.TryRemove(clientId, out var sub)) sub.Queue.Writer.TryComplete();
+        if (_subscribers.TryRemove(clientId, out var sub)) sub.Queue.Complete();
     }
 
     /// <summary>
@@ -77,7 +71,7 @@ internal sealed class PostFeed
             foreach (var (k, v) in fields) payload[k] = v;
             var line = JsonRpcProtocol.SerializeNotification(method, payload);
             foreach (var sub in _subscribers.Values)
-                sub.Queue.Writer.TryWrite(line); // full: dropped, and the client's next change shows the gap
+                sub.Queue.Publish(line); // full: the client sees the gap and lists again
             return rev;
         }
     }
@@ -86,8 +80,7 @@ internal sealed class PostFeed
     {
         try
         {
-            await foreach (var line in sub.Queue.Reader.ReadAllAsync().ConfigureAwait(false))
-                await sub.Write(line).ConfigureAwait(false);
+            await sub.Queue.DrainAsync().ConfigureAwait(false);
         }
         catch (Exception ex)
         {

@@ -44,9 +44,28 @@ export function isOwnEdit(originRequestId: unknown): boolean {
   return typeof originRequestId === 'string' && originRequestId !== '' && ownEdits.includes(originRequestId);
 }
 
+/**
+ * This window's own writes that nobody has answered yet, and how many it ever began. What is on screen already shows them, and
+ * their owner may not have them: a listing it gives meanwhile is older than the window (desktop-sync `listNow`).
+ */
+const WRITES_WAIT_MS = 5000;
+const unanswered = new Set<Promise<void>>();
+let begun = 0;
+export const ownWrites = {
+  begun: (): number => begun,
+  /** Resolves once each is answered; undefined when none waits. At most a few seconds: one host that is slow holds up no other's listing. */
+  answered(): Promise<unknown> | undefined {
+    if (unanswered.size === 0) return undefined;
+    let timer: ReturnType<typeof setTimeout>;
+    const bound = new Promise<void>((resolve) => { timer = setTimeout(resolve, WRITES_WAIT_MS); });
+    return Promise.race([Promise.all(unanswered), bound]).finally(() => clearTimeout(timer));
+  }
+};
+
 /** Test seam. */
 export function resetOwnEdits(): void {
   ownEdits.length = 0;
+  unanswered.clear();
 }
 
 /**
@@ -56,7 +75,8 @@ export function sendLayoutCommand(type: LayoutCommand, payload: Record<string, u
   const originRequestId = crypto.randomUUID();
   ownEdits.push(originRequestId);
   if (ownEdits.length > OWN_EDITS_MAX) ownEdits.splice(0, ownEdits.length - OWN_EDITS_MAX);
-  void tryRequest(type, { ...payload, originRequestId }).then((outcome) => {
+  begun++;
+  const write: Promise<void> = tryRequest(type, { ...payload, originRequestId }).then((outcome) => {
     if (outcome.ok || outcome.error.code !== 'backend') return;
     const host = (outcome.error.payload as { host?: unknown } | undefined)?.host;
     if (away && typeof host === 'string' && hostDidNotAnswer(outcome.error)) return away(host);
@@ -66,5 +86,6 @@ export function sendLayoutCommand(type: LayoutCommand, payload: Record<string, u
       'warning',
       { groupKey: 'layout:not-saved' }
     );
-  });
+  }).finally(() => unanswered.delete(write));
+  unanswered.add(write);
 }
