@@ -75,6 +75,9 @@ daemon process has no test clock a client can move. The model's fixture picks th
   daemon builds it, on a `desktops.db` in the run's temp directory.
 - `claude-quiet` (`Activity/ActivityQuietDriver`): one claude terminal that prints nothing (silence is the test
   clock's), its hooks sent as `bctl activity hook` sends them, observed through `process.listActivity`.
+- `backlog-one-slot` (`Backlog/BacklogSlotDriver`): a backlog with a running cap of one whose item runs a claude terminal,
+  its hooks sent as `bctl activity hook` sends them, with the service's tick after every step. The items behind it start in
+  fake terminals; handler, terminal and service read one test clock.
 - `claude-turn-hooks` (`Activity/HookOrderDriver`) and `agent-turns` (`Activity/OutcomeSettleDriver`): a claude
   terminal whose hooks (each stamped with when it fired) and reads land in the order the model says; the order of
   arrival is the interleaving, so no pause point is needed.

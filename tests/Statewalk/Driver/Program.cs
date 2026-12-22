@@ -14,7 +14,7 @@ namespace BeagleTerm.Statewalk;
 /// <see cref="ClaudeHandoverDriver"/>: a /claude chat handed to a terminal and back;
 /// <see cref="DesktopsDriver"/>: DesktopRpcHandler over a temp desktops.db; <see cref="DaemonOverFiles"/>: messages,
 /// surfaces and posts over a temp posts.db; <see cref="HostConnectionDriver"/>: the window's connection manager over a
-/// fake host) and sends
+/// fake host; <see cref="BacklogSlotDriver"/>: a backlog's running cap over a claude terminal's hooks) and sends
 /// them the JSON-RPC requests <c>bctl</c> and the MCP tools send, each reset on a fresh test clock and a
 /// fresh temp directory. Nothing here opens a socket, reads the user's configuration or reaches a running daemon,
 /// so the user's own terminals and fleet are never touched. Which driver answers is chosen by the model's fixture.
@@ -67,6 +67,7 @@ static class Program
                                 MailboxDriver.Fixture => new MailboxDriver(),
                                 ProgramStatusDriver.Fixture => new ProgramStatusDriver(),
                                 ActivityQuietDriver.Fixture => new ActivityQuietDriver(),
+                                BacklogSlotDriver.Fixture => new BacklogSlotDriver(),
                                 HookOrderDriver.Fixture => new HookOrderDriver(),
                                 OutcomeSettleDriver.Fixture => new OutcomeSettleDriver(),
                                 HandoverTurnTimesDriver.Fixture => new HandoverTurnTimesDriver(),
