@@ -5,6 +5,7 @@
  * gone from the list by itself. The desktop owner's daemon holds the records (`desktop:recordConsoleMove`); this keeps
  * the window's copy and the undo offer.
  */
+import { untrack } from 'svelte';
 import { SvelteMap } from 'svelte/reactivity';
 import { tryRequest } from './rpc';
 
@@ -83,6 +84,19 @@ function createConsoleMoves() {
       const next: MoveStub = { ...stub, place: { kind: 'desktop', desktopId, ...(desktopName ? { desktopName } : {}) } };
       stubs.set(daemonProcessId, next);
       tellDaemon(next);
+    },
+
+    /** Every record follows its item while this window can see it on a desktop other than its console's (App.svelte). */
+    followTerminals(
+      desktops: readonly { id: string; name: string; processes: readonly { id: string }[] }[],
+      locate: (daemonProcessId: string) => { desktopId: string } | undefined
+    ): void {
+      for (const stub of stubs.values()) {
+        const on = locate(stub.daemonProcessId)?.desktopId;
+        const desktop = on ? desktops.find((d) => d.id === on) : undefined;
+        if (!desktop || desktop.processes.some((p) => p.id === stub.consoleId)) continue;
+        untrack(() => this.follow(stub.daemonProcessId, desktop.id, desktop.name));
+      }
     },
 
     /** `Ctrl+Alt+Z`: undoes the last move while its offer stands. False when there is none. */
