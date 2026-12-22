@@ -167,7 +167,7 @@
         if (e.ctrlKey && !e.shiftKey && !e.altKey) {
           e.preventDefault();
           e.stopPropagation();
-          railStore.noteConsumedKey('Ctrl+W', 'Ctrl+W closes a desktop. Focus a desktop row in Sessions to do that.');
+          railStore.noteConsumedKey('Ctrl+W', 'Ctrl+W closes a desktop. Focus a row in Desktops to do that.');
         }
         return;
       default:

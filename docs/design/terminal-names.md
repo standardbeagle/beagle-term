@@ -22,7 +22,7 @@ mailbox `Peer.Name`, the pane listing). They agreed only by accident.
 | Surface | Rule | Source of the name |
 | --- | --- | --- |
 | Pane / block header | `ExecutionBlock` | `execution.command` (`(shell)` for `/x`), then `renderState.title` |
-| Sessions rail row | `rail-cells` → `processDisplayName`, `processRowName` | layout row name, else project |
+| Desktops rail row | `rail-cells` → `processDisplayName`, `processRowName` | layout row name, else project |
 | Dock card | `dockIdentity` | given name > project > OSC title > folder |
 | Unplaced (dock) | `unplacedLabel` | pane title > project > OSC title > command line |
 | Inbox thread (inline terminal / command turn) | `rail-nodes.terminalOf` | the turn's command line |

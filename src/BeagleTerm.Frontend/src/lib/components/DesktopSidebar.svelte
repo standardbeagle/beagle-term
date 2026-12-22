@@ -92,7 +92,7 @@
       id: 'inbox', label: 'Inbox', icon: 'inbox', count: inbox.eligible.length,
       tip: 'Inbox — what needs you, and what ended while you were not looking'
     },
-    { id: 'sessions', label: 'Sessions', icon: 'sessions', tip: 'Sessions — your desktops and what runs on them' },
+    { id: 'sessions', label: 'Desktops', icon: 'sessions', tip: 'Desktops — what is open, and what runs on each' },
     { id: 'projects', label: 'Projects', icon: 'projects', tip: 'Projects — the same work, by repository' },
     { id: 'backlog', label: 'Backlog', icon: 'backlog', tip: 'Backlog — agent sessions queued per project, started as capacity frees' },
     { id: 'fleet', label: 'Fleet', icon: 'fleet', tip: 'Fleet — shared machines: load per host, what agents hold or wait for' }
@@ -579,7 +579,7 @@
       role="tabpanel"
       id="rail-panel-{collapsed ? 'sessions' : lens}"
       aria-labelledby={collapsed ? undefined : `rail-tab-${lens}`}
-      aria-label={collapsed ? 'Sessions' : undefined}
+      aria-label={collapsed ? 'Desktops' : undefined}
     >
       <!--
         An empty list is ambiguous by itself: it looks identical whether the backend genuinely has
@@ -646,7 +646,7 @@
           <FleetLens bind:this={fleetLens} />
         </div>
       {/if}
-      <!-- The collapsed rail is always Sessions: its icons are the desktops. -->
+      <!-- The collapsed rail is always the desktops: its icons are them. -->
       <div class="lens-body" hidden={!!results || (lens !== 'sessions' && !collapsed)} data-testid="rail-lens-body">
       {#if !collapsed && desktopStore.desktops.length > 0}
         <div class="sec" aria-hidden="true">

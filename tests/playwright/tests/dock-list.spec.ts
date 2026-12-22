@@ -11,7 +11,7 @@ import { mkdirSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { test, expect, type Browser, type Page } from '@playwright/test';
 import { AxeBuilder } from '@axe-core/playwright';
-import { fixedTerminals, routeFixedHost, DESKTOP_ID, type FixedHost } from '../fixtures/fixed-desktop';
+import { fixedTerminals, readableNames, routeFixedHost, DESKTOP_ID, type FixedHost } from '../fixtures/fixed-desktop';
 
 const SHOTS = process.env.BEAGLE_DOCK_LIST_SHOTS || resolve(__dirname, '../../../test-results/dock-list-shots');
 
@@ -187,31 +187,17 @@ test('out of height, the longest idle go to one line, and only a resize or a new
   }
 });
 
-/** Each program's project as it can be read without the mouse: the letters inside the two parts of its name. */
-const readable = (page: Page) => rows(page).evaluateAll((els) => Object.fromEntries(els.slice(1).map((e) => {
-  const pair = e.querySelector('.pair')!.getBoundingClientRect();
-  const parts = [...e.querySelectorAll<HTMLElement>('.ph, .pt')].map((part) => {
-    const text = document.createTreeWalker(part, NodeFilter.SHOW_TEXT).nextNode();
-    const box = part.getBoundingClientRect();
-    if (!text) return '';
-    const inside = Array.from(text.textContent!, (_, i) => {
-      const range = document.createRange();
-      range.setStart(text, i);
-      range.setEnd(text, i + 1);
-      const r = range.getBoundingClientRect();
-      return r.left >= box.left - 1 && r.right <= box.right + 1 && r.bottom <= pair.bottom + 2 ? text.textContent![i] : '';
-    });
-    // A cut part spends its last letter's room on the ellipsis.
-    if (part.scrollWidth > part.clientWidth + 1) inside.splice(part.matches('.pt') ? inside.findIndex(Boolean) : inside.findLastIndex(Boolean), 1);
-    return inside.join('');
-  });
-  return [(e as HTMLElement).dataset.processId!, parts];
-}))) as Promise<Record<string, string[]>>;
+/** Each program's project as it can be read without the mouse. */
+const readable = async (page: Page) => {
+  const all = await readableNames(rows(page));
+  delete all[`desktop:${DESKTOP_ID}`];
+  return all;
+};
 
-/** The desktop's own row: what of its name can be read, the letters its tile cuts, and its height. */
+/** The desktop's own row: whether the name it leads with can be read whole, the letters its tile cuts, and its height. */
 const card = (page: Page) => page.locator(`[data-row-key="desktop:${DESKTOP_ID}"]`).evaluate((el) => {
   const pair = el.querySelector('.pair')!.getBoundingClientRect();
-  const parts = [...el.querySelectorAll<HTMLElement>('.tab-name .ph, .tab-name .pt')];
+  const parts = [...(el.querySelector('.p') ?? el.querySelector('.tab-name'))!.querySelectorAll<HTMLElement>('.ph, .pt')];
   const tile = el.querySelector<HTMLElement>('.card-initials')!;
   return {
     whole: parts.length > 0 && parts.every((p) => p.scrollWidth <= p.clientWidth + 1 && p.getBoundingClientRect().bottom <= pair.bottom + 2),
@@ -250,7 +236,7 @@ for (const [rail, text] of [[180, 32], [180, 20], [180, 14], [230, 14], [264, 20
       expect(await rows(page).evaluateAll((els) => els.map((e) => (e as HTMLElement)).filter((e) => e.scrollWidth > e.clientWidth + 6).length)).toBe(0);
 
       const desktop = await card(page);
-      expect(desktop, 'the desktop is named in full').toMatchObject({ whole: true, tileCut: false });
+      expect(desktop, 'the desktop\'s project is named in full').toMatchObject({ whole: true, tileCut: false });
 
       const before = await heights(page);
       expect(new Set(Object.values(before)).size, JSON.stringify(before)).toBe(1);

@@ -101,11 +101,22 @@ describe('a desktop row carries one badge on its monogram (spec §2.4, §7.5)', 
       const row = await rowFor({ room, badges, host: { label: 'devbox', title: 'ssh devbox', state: 'connected' } });
       const name = row.querySelector<HTMLElement>('.tab-name')!;
       expect(name.textContent).toBe('Desktop 1');
-      expect(name.title).toBe('Desktop 1 — idle · ssh devbox · mode=split');
+      expect(name.closest<HTMLElement>('.lead')!.title).toBe('Desktop 1 — idle · ssh devbox · mode=split');
       expect(row.querySelector('[data-testid="activity-badges"]')).toBeNull();
       expect(row.getAttribute('aria-label')).toContain('mode=split');
     }
-    expect((await rowFor({})).querySelector<HTMLElement>('.tab-name')!.hasAttribute('title')).toBe(false);
+    expect((await rowFor({})).querySelector<HTMLElement>('.lead')!.hasAttribute('title')).toBe(false);
+  });
+
+  it('in a narrow list says the project first and whole, its own name after it, and every project in the hover', async () => {
+    const project = { text: 'standardbeagle-tools +1', title: 'standardbeagle-tools, agnt', kind: 'project', name: 'standardbeagle-tools', more: 1 };
+    const row = await rowFor({ room: 'tall', project });
+    expect(row.classList).toContain('two-names');
+    expect(row.querySelector('[data-testid="desktop-project"]')!.textContent).toBe('standardbeagle-tools +1');
+    expect(row.querySelector('.tab-name')!.textContent).toBe('Desktop 1');
+    expect(row.querySelector<HTMLElement>('.lead')!.title).toBe('standardbeagle-tools, agnt · Desktop 1 — idle');
+    // The row's height comes from its names, never from what the state says.
+    expect((await rowFor({ room: 'tall' })).classList).not.toContain('two-names');
   });
 
   it('marks unseen activity on a background desktop, never on the open one', async () => {
@@ -186,29 +197,58 @@ describe('a desktop row says where it runs', () => {
   });
 });
 
-// The user's rule: "the summary text should never bury the project name in sessions". It leads; counts and the host follow.
+// The user's rule: "The summary text should never bury the project name". It is the row's first and strongest text; the
+// desktop's own name comes after it, the counts and the host on the line below.
 describe('a desktop row leads with the project its terminals work in', () => {
   const desktop = { id: 'd1', name: 'buildhost2', processes: [{ id: 'p1' }, { id: 'p2' }, { id: 'p3' }] };
   const line = (row: HTMLElement) => [...row.querySelectorAll('.m .sg')].map((p) => p.textContent?.trim());
+  const title = (row: HTMLElement) => [...row.querySelectorAll('.l1 .p, .l1 .t, .l1 .more')].map((p) => p.textContent?.trim());
 
-  it('puts the project first, then the counts, then the host', async () => {
+  it('puts the project first, then the name; the counts and the host are the line below', async () => {
     const row = await rowFor({
       desktop,
-      project: { text: 'agnt +1', title: 'agnt, beagle-term', kind: 'project' },
+      project: { text: 'agnt +1', title: 'agnt, beagle-term', kind: 'project', name: 'agnt', more: 1 },
       aggregate: agg({ total: 3, working: 3 }),
       host: { label: 'devbox', title: 'ssh devbox', state: 'connected' }
     });
-    expect(line(row)).toEqual(['agnt +1', '3 working', 'devbox']);
-    expect(row.querySelector('.m .sg')!.getAttribute('title')).toBe('agnt, beagle-term');
-    expect(row.getAttribute('aria-label')).toBe('buildhost2, agnt +1, 3 working, devbox, Enter to open, Delete to close');
+    expect(title(row)).toEqual(['agnt +1', 'buildhost2']);
+    expect(line(row)).toEqual(['3 working', 'devbox']);
+    expect(row.querySelector('[data-testid="desktop-project"]')!.getAttribute('title')).toBe('agnt, beagle-term');
+    expect(row.querySelector('.tab-name')!.classList).toContain('beside');
+    expect(row.getAttribute('aria-label')).toBe('agnt +1, buildhost2, 3 working, devbox, Enter to open, Delete to close');
   });
 
-  it('keeps the project ahead of a home machine and a one-terminal desktop\'s branch, and drops the path it already names', async () => {
+  it('keeps a one-terminal desktop\'s branch, and drops the path the project already names', async () => {
     const row = await rowFor({
-      project: { text: 'beagle-term', title: 'beagle-term', kind: 'project' },
+      project: { text: 'beagle-term', title: 'beagle-term', kind: 'project', name: 'beagle-term', more: 0 },
       home: { label: 'buildhost2', title: 'buildhost2 · this computer' }, gitBranch: 'main', cwd: '~/work/beagle-term'
     });
-    expect(line(row)).toEqual(['beagle-term', 'idle', 'buildhost2', 'main']);
+    expect(title(row)).toEqual(['beagle-term', 'Desktop 1']);
+    expect(line(row)).toEqual(['idle', 'buildhost2', 'main']);
+  });
+
+  it('says the project once when the name starts with it, and keeps the count of the others', async () => {
+    const row = await rowFor({
+      desktop: { ...desktop, name: 'Beagle Term releases' },
+      project: { text: 'beagle-term +2', title: 'beagle-term, agnt, track', kind: 'project', name: 'beagle-term', more: 2 }
+    });
+    expect(title(row)).toEqual(['Beagle Term releases', '+2']);
+    expect(row.querySelector('.tab-name')!.classList).not.toContain('beside');
+    expect(row.getAttribute('aria-label')).toBe('Beagle Term releases, +2, idle, Enter to open, Delete to close');
+  });
+
+  it('a folder is no project: the name leads, the folder is on the line below', async () => {
+    const row = await rowFor({ desktop, project: { text: 'scratch', title: 'scratch', kind: 'folder', name: 'scratch', more: 0 } });
+    expect(title(row)).toEqual(['buildhost2']);
+    expect(line(row)).toEqual(['scratch', 'idle']);
+  });
+
+  it('renaming edits the desktop\'s name alone', async () => {
+    const row = await rowFor({ desktop, project: { text: 'agnt', title: 'agnt', kind: 'project', name: 'agnt', more: 0 } });
+    row.dispatchEvent(new MouseEvent('dblclick', { bubbles: true }));
+    await tick();
+    expect(row.querySelector<HTMLInputElement>('.tab-rename-input')!.value).toBe('buildhost2');
+    expect(title(row)).toEqual([]);
   });
 
   it('says a lost terminal as lost, in the error tone', async () => {

@@ -13,7 +13,7 @@ import { e2eTmpdir } from '../fixtures/temp';
  * The fake is a real program named `claude` (claude.cmd on Windows) started in a git repository. It titles its
  * terminal the way Claude Code does (`OSC 0 ; ✳ <topic>`) and draws a busy turn, so the daemon detects the agent,
  * resolves the terminal's name from its session title and holds it working. The name must then read the same on the
- * pane header, the Inbox card, the Sessions rail and the phone's card — with the project and the host beside it, and
+ * pane header, the Inbox card, the Desktops rail and the phone's card — with the project and the host beside it, and
  * the command line only as detail — and still after the window reloads.
  */
 test.describe.configure({ mode: 'serial' });
@@ -103,9 +103,9 @@ async function windowNames(page: Page, project: string): Promise<void> {
   // A desktop's terminals are listed under it once it is expanded (its chevron, on mousedown).
   const closed = desktopSidebar(page).locator('.chev[title="Show what runs here"]');
   for (let i = await closed.count(); i > 0; i--) await closed.first().dispatchEvent('mousedown');
-  // The terminal's tree item leads with the name; its command line is the detail under it.
-  const row = desktopSidebar(page).getByRole('treeitem', { name: new RegExp(`^${TOPIC}, terminal`) });
-  await expect(row.first(), 'the Sessions rail never named the terminal').toBeVisible({ timeout: 30_000 });
+  // The terminal's tree item leads with its project, then its state and its name.
+  const row = desktopSidebar(page).getByRole('treeitem', { name: new RegExp(`^${project}, (.+, )?${TOPIC}, terminal`) });
+  await expect(row.first(), 'the Desktops rail never named the terminal').toBeVisible({ timeout: 30_000 });
 }
 
 test('an agent that titles itself is called the same on the pane, the Inbox, the rail and the phone, and after a reload', async ({ localPage: page, browser, baseURL }, testInfo) => {
