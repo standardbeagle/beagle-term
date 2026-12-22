@@ -13,9 +13,9 @@ test.beforeAll(() => { root = mkdtempSync(join(e2eTmpdir(), 'beagle-editor-selec
 test.afterAll(() => { rmSync(root, { recursive: true, force: true }); });
 test.beforeEach(async ({ localPage }) => { await resetAppState(localPage); });
 
-for (const [scheme, background, ink, match] of [
-  ['dark', 'rgb(62, 68, 81)', 'rgb(212, 212, 212)', 'rgba(114, 161, 255, 0.2)'],
-  ['light', 'rgb(173, 214, 255)', 'rgb(30, 30, 30)', 'rgb(253, 246, 227)']
+for (const [scheme, background, ink] of [
+  ['dark', 'rgb(62, 68, 81)', 'rgb(212, 212, 212)'],
+  ['light', 'rgb(173, 214, 255)', 'rgb(30, 30, 30)']
 ] as const) {
   test(`selected text in the ${scheme} editor has the editor's colours, its search field the app's`, async ({ localPage: page }) => {
     const file = join(root, `${scheme}.ts`).replace(/\\/g, '/');
@@ -29,8 +29,17 @@ for (const [scheme, background, ink, match] of [
       await page.keyboard.press('Control+f');
       const field = fileEditor(page).locator('.cm-search input[name="search"]');
       await field.fill('needle');
-      const found = cmContent(page).locator('.cm-searchMatch:not(.cm-searchMatch-selected)').first();
-      await expect(found).toHaveCSS('background-color', match);
+      // The found word in front is selected while the search field has the keyboard: it is painted as the selection,
+      // over the fill of a found word.
+      await field.press('Enter');
+      await expect(field).toBeFocused();
+      const found = cmContent(page).locator('.cm-searchMatch-selected');
+      await expect(found).toHaveText('needle');
+      const painted = found.locator('.cm-selectedInk');
+      await expect(painted).toHaveText('needle');
+      await expect(painted).toHaveCSS('background-color', background);
+      await expect(painted).toHaveCSS('color', ink);
+      expect(await painted.evaluate((el) => el.childElementCount)).toBe(0);
 
       const selection = (el: Element) => { const s = getComputedStyle(el, '::selection'); return [s.color, s.backgroundColor]; };
       expect(await field.evaluate(selection)).toEqual(await page.locator('body').evaluate(selection));
@@ -39,8 +48,11 @@ for (const [scheme, background, ink, match] of [
       await page.keyboard.press('Control+A');
       await expect(fileEditor(page).locator('.cm-editor.cm-focused')).toHaveCount(1);
       await expect(fileEditor(page).locator('.cm-selectionBackground').first()).toHaveCSS('background-color', background);
-      const inks = await cmContent(page).locator('.cm-line span').evaluateAll((all) => all.map((el) => getComputedStyle(el, '::selection').color));
-      expect([...new Set(inks)]).toEqual([ink]);
+      const everywhere = await cmContent(page).locator('.cm-selectedInk').evaluateAll((els) => els.map((el) => {
+        const own = getComputedStyle(el);
+        return [own.color, own.backgroundColor, getComputedStyle(el, '::selection').color, el.childElementCount].join(' | ');
+      }));
+      expect([...new Set(everywhere)]).toEqual([`${ink} | ${background} | ${ink} | 0`]);
     } finally {
       await page.emulateMedia({ colorScheme: null });
     }

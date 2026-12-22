@@ -39,28 +39,27 @@ function lightEditorTheme(t: Theme): Extension {
   );
 }
 
-/**
- * The selections beside the main one (Alt-drag, several cursors). The browser knows only the main one, so `::selection`
- * never reaches these: CodeMirror paints their background itself and their text kept its syntax colours, 2.7:1 for a comment.
- */
-export function otherSelections(state: EditorState): { from: number; to: number }[] {
-  return state.selection.ranges.filter((r) => r !== state.selection.main && !r.empty).map(({ from, to }) => ({ from, to }));
+/** Every selected range. Bare cursors are not among them. */
+export function selectedRanges(state: EditorState): { from: number; to: number }[] {
+  return state.selection.ranges.filter((r) => !r.empty).map(({ from, to }) => ({ from, to }));
 }
+/**
+ * The selected text carries the selection's two colours itself. CodeMirror draws the background behind the text, under
+ * the fills of found words and of the active line, and the browser's `::selection` ink reaches neither the other
+ * selections (Alt-drag) nor the main one while the search field has the keyboard. At the highest precedence the mark
+ * lies inside the syntax colours and those fills, so its pair is what is seen.
+ */
 const selectedInk = Decoration.mark({ class: 'cm-selectedInk' });
-const otherSelectionInk = Prec.highest(EditorView.decorations.compute(['selection', 'doc'], (state) =>
-  Decoration.set(otherSelections(state).map((r) => selectedInk.range(r.from, r.to)))));
-
-/** A found word's fill in a dark editor. It lies over the selection, and One Dark's own is too strong for the ink there. */
-export const DARK_MATCH = '#72a1ff33';
+const selectionInk = Prec.highest(EditorView.decorations.compute(['selection', 'doc'], (state) =>
+  Decoration.set(selectedRanges(state).map((r) => selectedInk.range(r.from, r.to)))));
 
 /** Pick the editor theme extension for the active app theme. */
 export function editorThemeFor(theme: Theme): Extension {
-  const color = editorSelection(theme).ink;
-  const ink = EditorView.theme({
+  const { background, ink } = editorSelection(theme);
+  const selected = EditorView.theme({
     // The text only: the search panel's fields are in the editor too, and keep the app's selection.
-    '.cm-content ::selection': { color },
-    '.cm-selectedInk, .cm-selectedInk *': { color: `${color} !important` },
-    ...(theme.appearance === 'dark' ? { '.cm-searchMatch': { backgroundColor: DARK_MATCH } } : {})
+    '.cm-content ::selection': { color: ink },
+    '.cm-selectedInk': { color: `${ink} !important`, backgroundColor: `${background} !important` }
   });
-  return [ink, otherSelectionInk, theme.appearance === 'dark' ? oneDark : lightEditorTheme(theme)];
+  return [selected, selectionInk, theme.appearance === 'dark' ? oneDark : lightEditorTheme(theme)];
 }
