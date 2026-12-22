@@ -22,8 +22,8 @@ concurrency:
 jobs:
   private-names-lint:
     name: No private names in the tree
-    # A fork PR runs on GitHub-hosted Linux; everything else on the self-hosted Linux runners. See "Runners" in CONTRIBUTING.md.
-    runs-on: ${{ (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository) && 'ubuntu-latest' || fromJSON('["self-hosted", "Linux", "X64"]') }}
+    # GitHub-hosted: seconds of work that needs no machine of ours. See "Runners" in CONTRIBUTING.md.
+    runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
       - name: Checkout

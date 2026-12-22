@@ -10,8 +10,10 @@ import { cpp } from '@codemirror/lang-cpp';
 import type { Extension } from '@codemirror/state';
 
 /**
- * Return the CodeMirror language extension for a given file path.
- * Falls back to an empty array (no highlighting) for unknown extensions.
+ * Return the CodeMirror language extension for a given file path — the one rule the desktop editor
+ * (`FileEditor.svelte`) and the phone's viewer and editor (`mobile/components/CodeView.svelte`) share.
+ * Falls back to an empty array (no highlighting) for unknown extensions. Import it only from a lazily
+ * loaded module: it brings nine language packs.
  */
 export function getLanguageExtension(filePath: string): Extension | Extension[] {
   const ext = filePath.split('.').pop()?.toLowerCase();

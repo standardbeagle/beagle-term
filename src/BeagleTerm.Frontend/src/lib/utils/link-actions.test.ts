@@ -43,7 +43,13 @@ describe('a file path’s menu', () => {
     expect(ids(path, { ...desktop, canType: false, hasFileTree: false })).toEqual(['open-viewer', 'open-editor', 'save-local', 'copy-path']);
   });
 
-  it('phone: download, copy, insert — no viewer, editor or tree on a phone', () => {
+  it('phone with its file viewer: Open first, then download, copy, insert — never a panel, the editor or the tree', () => {
+    const withViewer = { ...phone, hasOverlays: true, hasPanels: true, hasFileTree: true };
+    expect(ids(path, withViewer)).toEqual(['open-viewer', 'save-local', 'copy-path', 'insert-path']);
+    expect(linkActions(path, withViewer)[0]).toEqual({ id: 'open-viewer', label: 'Open', primary: true });
+  });
+
+  it('phone without a viewer: download, copy, insert — no viewer, editor or tree', () => {
     expect(ids(path, phone)).toEqual(['save-local', 'copy-path', 'insert-path']);
     expect(linkActions(path, phone)[2].label).toBe('Add to message');
     expect(ids(path, { ...phone, canType: false })).toEqual(['save-local', 'copy-path']);
