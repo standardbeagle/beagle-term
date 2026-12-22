@@ -22,7 +22,8 @@ internal sealed record EnhancedMatch(string RuleId, string Title, ViewCall? View
 /// Only one simple command with fixed words can match (<see cref="TypedCommandWords"/>); a pipeline, a redirection, a
 /// variable or an argument no rule foresaw is left to the shell exactly as typed. Of the rules that match, the one that
 /// fixes the most words wins, and on a tie the user's own rule beats a built-in one, so a user rule that keeps
-/// <c>git log --oneline</c> standard is an exception to the rule for <c>git log</c>.
+/// <c>git log --oneline</c> standard is an exception to the rule for <c>git log</c>. A user's rule for an alias by the
+/// name typed (<c>gs</c>) comes before any rule for what the alias stands for.
 /// </para>
 /// </summary>
 internal static class EnhancedCommands
@@ -38,14 +39,16 @@ internal static class EnhancedCommands
 
         EnhancedRule? best = null;
         EnhancedMatch? found = null;
-        (int, int, int) rank = default;
+        (int, int, int, int) rank = default;
+        var typedAlias = words.Expanded.Count == 0 || !CommandPattern.SameName(words.Typed[0], words.Expanded[0], ignoreCase);
         foreach (var rule in rules.Rules)
         {
             var choice = rules.Effective(rule);
             if (choice == EnhancedChoice.Off) continue;
             foreach (var pattern in rule.Patterns)
             {
-                var place = (pattern.Literals, rule.BuiltIn ? 0 : 1, pattern.Tightness);
+                var named = typedAlias && !rule.BuiltIn && pattern.Match(words.Typed, ignoreCase) is not null;
+                var place = (named ? 1 : 0, pattern.Literals, rule.BuiltIn ? 0 : 1, pattern.Tightness);
                 if (best is not null && place.CompareTo(rank) <= 0) continue;
                 if (Take(rule, pattern) is not { } taken) continue;
                 (best, found, rank) = (rule, taken.Does, place);

@@ -38,6 +38,7 @@ sessions and programs running in a terminal always get the standard command.
 
 The session's host makes the decision, so it works the same in PowerShell and bash mode, on this computer and on a
 WSL or SSH host. Shell aliases are followed: with `alias gs='git status'`, `gs` opens the view.
+A rule of yours for `gs` itself comes before the rules for `git status`.
 
 ## Settings
 
