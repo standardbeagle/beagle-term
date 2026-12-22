@@ -126,6 +126,7 @@ dock's Unplaced list), in the folder, with every variable a BeagleTerm terminal 
 |---|---|
 | `BEAGLE_ACTION_ID` | the action's id |
 | `BEAGLE_ACTION_RUN` | the run's id |
+| `BEAGLE_ACTION_TITLE` | the action's title without a trailing "…"; also the name its run's terminal is shown by |
 | `BEAGLE_ACTION_PATH` | the folder, or empty |
 | `BEAGLE_ACTION_REPO` | the working tree's root, or empty |
 | `BEAGLE_ACTION_MAIN_REPO` | the main working tree's root, or empty |
