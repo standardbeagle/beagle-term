@@ -141,7 +141,7 @@
     {/if}
     {#if onPanel}<button type="button" class="hdr-btn" data-testid="viewer-to-panel" title="Show it beside the terminal instead, so you can type while it plays" onclick={toPanel}>Open in panel</button>{/if}
     {#if onSave}<button type="button" class="hdr-btn" data-testid="viewer-save" title="Save a copy of this file to this computer's Downloads folder" onclick={onSave}>Save to computer</button>{/if}
-    <button type="button" class="hdr-btn" title="Close (Esc)" onclick={onClose}>Close</button>
+    <button data-panel-close type="button" class="hdr-btn" title="Close (Esc)" onclick={onClose}>Close</button>
   </div>
 
   <!-- svelte-ignore a11y_no_noninteractive_tabindex -->

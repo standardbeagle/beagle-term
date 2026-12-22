@@ -15,6 +15,9 @@
   import ServeMenu from '../ServeMenu.svelte';
   import { hasServeEntries, serveStore } from '$lib/stores/serve.svelte';
   import { desktopStore } from '$lib/stores/desktop.svelte';
+  import { uiActionsStore } from '$lib/stores/ui-actions.svelte';
+  import { runAt } from '$lib/stores/ui-actions-wiring';
+  import { actionTooltip } from '$lib/utils/ui-actions';
 
   interface Props {
     pop: FilePopovers;
@@ -28,7 +31,7 @@
 
   let { pop, now, rowActions, isRemote, onOpen, openLabel }: Props = $props();
 
-  interface MenuItem { key: string; icon: string; label: string; title?: string; run: () => void }
+  interface MenuItem { key: string; icon: string; label: string; title?: string; run: () => void; separated?: boolean }
 
   // @ts-ignore bound via bind:this
   let menuEl = $state<HTMLDivElement | null>(null);
@@ -45,7 +48,13 @@
   $effect(() => {
     const m = pop.menu;
     if (m) void serveStore.ensure(rowActions.producingSessionManagerId(), m.entry.fullPath);
+    // A folder's actions (docs/features/ui-actions.md): the host says which apply to it; they join the menu then.
+    if (m?.entry.isDir) void uiActionsStore.ensure(folderPlace(m.entry));
   });
+
+  function folderPlace(e: FileEntry) {
+    return { sessionManagerId: rowActions.producingSessionManagerId(), target: 'folder' as const, path: e.fullPath };
+  }
 
   function openServe(e: FileEntry, anchor: { x: number; y: number }) {
     const sessionManagerId = rowActions.producingSessionManagerId();
@@ -75,6 +84,12 @@
       items.push({ key: 'copy-path', icon: '⧉', label: 'Copy path', run: () => void navigator.clipboard?.writeText(e.fullPath) });
     }
     items.push({ key: 'details', icon: 'ⓘ', label: 'Details', run: () => pop.pinPeek(e) });
+    if (e.isDir) {
+      const place = folderPlace(e);
+      uiActionsStore.at(place).forEach((a, n) => items.push({
+        key: `action:${a.id}`, icon: '⚡', label: a.title, title: actionTooltip(a), separated: n === 0, run: () => runAt(place, a)
+      }));
+    }
     return items;
   });
 
@@ -231,11 +246,12 @@
         <div class="fl-menu-head">
           <FileDetails entry={m.entry} {now} compact />
           {#if m.sheet}
-            <button type="button" class="fl-pop-close" aria-label="Close" onclick={() => pop.closeMenu(true)}>✕</button>
+            <button data-panel-close type="button" class="fl-pop-close" aria-label="Close" onclick={() => pop.closeMenu(true)}>✕</button>
           {/if}
         </div>
         {#each menuItems as item (item.key)}
-          <button type="button" role="menuitem" class="fl-menu-item" title={item.title} onclick={() => choose(item)}>
+          <button type="button" role="menuitem" class="fl-menu-item" class:separated={item.separated} title={item.title}
+            data-testid={item.key.startsWith('action:') ? 'ui-action-item' : undefined} onclick={() => choose(item)}>
             <span class="fl-menu-icon" aria-hidden="true">{item.icon}</span>
             <span class="fl-menu-label">{item.label}</span>
           </button>
@@ -267,7 +283,7 @@
         onkeydown={onPeekKeydown}
       >
         {#if p.pinned}
-          <button type="button" class="fl-pop-close" aria-label="Close details" onclick={() => pop.closePeek(true)}>✕</button>
+          <button data-panel-close type="button" class="fl-pop-close" aria-label="Close details" onclick={() => pop.closePeek(true)}>✕</button>
         {/if}
         <FileDetails entry={p.entry} {now} thumbSession={rowActions.producingSessionManagerId() ?? null} />
         {#if !p.pinned}
@@ -373,6 +389,7 @@
     padding: 12px 12px calc(12px + env(safe-area-inset-bottom, 0px));
     font-family: var(--font-ui, var(--font-mono));
   }
+  .fl-menu-item.separated { margin-top: 4px; border-top: 1px solid var(--border-color); border-radius: 0 0 4px 4px; }
   .fl-menu.sheet .fl-menu-item { min-height: 48px; padding: 8px 14px; font-size: 1.05em; }
   .sheet .fl-pop-close { width: 44px; height: 44px; }
 

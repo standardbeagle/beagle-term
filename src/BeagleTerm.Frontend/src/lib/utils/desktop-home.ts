@@ -13,9 +13,9 @@ import { connectionKeyFromUri } from './connection';
 /** The daemon's key for this computer's own host. */
 export const HOME_LOCAL = 'local';
 
-/** Whether a process can name a home: anything that runs on a host (a page or a file view runs nowhere of its own). */
+/** Whether a process can name a home: anything that runs on a host (a page, a file view or a peeled-out panel runs nowhere of its own). */
 export function countsForHome(p: { type?: string }): boolean {
-  return p.type !== 'browser' && p.type !== 'viewer';
+  return p.type !== 'browser' && p.type !== 'viewer' && p.type !== 'panel';
 }
 
 /** The home key a process's source would be stored under — the daemon's rule, for an optimistic first add. */

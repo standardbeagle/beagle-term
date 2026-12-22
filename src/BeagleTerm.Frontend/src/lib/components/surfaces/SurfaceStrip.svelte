@@ -1,7 +1,8 @@
 <script lang="ts">
   /**
    * The surfaces a terminal's program posted, above its output beside the live shelf: pinned notes
-   * first (collapsed to a line, so they never crowd the transcript), then panels. Inline and overlay
+   * (collapsed to a line, so they never crowd the transcript). A terminal's panels are its pane's tabs
+   * (PaneTabs); only a strip with no pane around it draws them here (`panels`). Inline and overlay
    * placements are drawn elsewhere and are not shown here.
    *
    * An interview is never drawn here, whatever its placement: it gets a button attached to the pane
@@ -24,9 +25,15 @@
     processId: string | null | undefined;
     /** The daemon process ids behind this one, which are what surfaces are owned by (`forProcess`). */
     owners?: readonly (string | null | undefined)[];
+    /**
+     * Whether panels are drawn here. A terminal's pane gives them its tabs instead (PaneTabs, model
+     * `pane-tabs`): a panel takes the pane, it is never squeezed above the output. A strip with no pane
+     * around it (the fleet panel's) still draws them.
+     */
+    panels?: boolean;
   }
 
-  let { processId, owners = [] }: Props = $props();
+  let { processId, owners = [], panels: drawPanels = true }: Props = $props();
 
   // An interview's button stays while its answer is with the agent ("Sent — waiting for the agent");
   // anything else that was answered has left for its project's archive.
@@ -37,7 +44,7 @@
   const interviews = $derived(mine.filter(interviewIsLive));
   const rest = $derived(mine.filter((s) => !isInterview(s) && s.review?.state !== 'submitted'));
   const pinned = $derived(rest.filter((s) => s.placement === 'pinned'));
-  const panels = $derived(rest.filter((s) => s.placement === 'panel'));
+  const panels = $derived(drawPanels ? rest.filter((s) => s.placement === 'panel') : []);
 </script>
 
 <div class="post-marker-row"><PostMarker owners={markerOwners} /></div>

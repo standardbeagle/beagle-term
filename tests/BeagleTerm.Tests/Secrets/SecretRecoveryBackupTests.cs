@@ -14,7 +14,7 @@ namespace BeagleTerm.Tests.Secrets;
 /// </summary>
 public sealed class SecretRecoveryBackupTests : IDisposable
 {
-    private readonly string _root = Path.Combine(Path.GetTempPath(), "beagle-backup-tests", Guid.NewGuid().ToString("N"));
+    private readonly string _root = TestTemp.NewPath("beagle-backup-tests-");
     private const string Canary = "canary-backup-5d1e7a9c3b2f";
 
     public void Dispose()
