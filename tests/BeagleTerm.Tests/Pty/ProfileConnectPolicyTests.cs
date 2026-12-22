@@ -127,6 +127,19 @@ public sealed class ProfileConnectPolicyTests : IDisposable
         Assert.Null(Option(settings, SshConfigOption.PasswordAuthentication));
     }
 
+    /// <summary>
+    /// Tmds.Ssh reads ForwardAgent and ForwardX11 from the config since 0.25. The daemon outlives the
+    /// connection, so a forwarded agent in its environment would be a dead socket in every terminal.
+    /// </summary>
+    [Fact]
+    public void TheConfigsAgentAndX11Forwarding_AreSwitchedOff()
+    {
+        var settings = SshSettingsBuilder.Build(ConfigFor(Profile()), null);
+
+        Assert.Equal("no", Option(settings, SshConfigOption.ForwardAgent));
+        Assert.Equal("no", Option(settings, SshConfigOption.ForwardX11));
+    }
+
     [Fact]
     public void AnImportedAlias_ConnectsToItsHostName_AndKeepsTheAliasAsProvenance()
     {

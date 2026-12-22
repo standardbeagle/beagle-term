@@ -513,12 +513,25 @@ public sealed class DeviceGateTests
     }
 
     [Fact]
+    public void AddOns_AreReadByAnyPhone_SwitchedByOneThatMayStartPrograms_AndNeverAddedOrRemoved()
+    {
+        Assert.Null(DeviceGate.Refuse(Phone, "addon:hooked", P(new { })));
+        Assert.NotNull(DeviceGate.Refuse(Phone, "addon:switch", P(new { id = "program:x", on = true })));
+        foreach (var scope in new[] { DeviceGate.Agents, DeviceGate.Terminal })
+            Assert.Null(DeviceGate.Refuse([.. Phone, scope], "addon:switch", P(new { id = "program:x", on = true })));
+        string[] every = [.. DeviceGate.Scopes.Keys];
+        foreach (var type in new[] { "addon:add", "addon:remove", "addon:enable", "addon:disable", "addon:offers" })
+            Assert.NotNull(DeviceGate.Refuse(every, type, P(new { name = "x" })));
+        Assert.True(DeviceGate.IsPrivateReply("addon:hooked:result"));
+    }
+
+    [Fact]
     public void TheRoutersGate_IsExactlyTheUnionOfTheScopes()
     {
         var union = DeviceGate.Scopes.Values.SelectMany(s => s).ToHashSet();
         Assert.Equal(union.OrderBy(t => t), WebHost.Gate.AllowedTypes!.OrderBy(t => t));
         Assert.Empty(DeviceGate.Scopes[DeviceGate.Approve]);
-        Assert.Equal(["process:spawnInProject", "prompt:answer", "screen:inputAny", "shell:list"], DeviceGate.Scopes[DeviceGate.Terminal].Order(StringComparer.Ordinal));
+        Assert.Equal(["addon:switch", "process:spawnInProject", "prompt:answer", "screen:inputAny", "shell:list"], DeviceGate.Scopes[DeviceGate.Terminal].Order(StringComparer.Ordinal));
     }
 
     [Theory]

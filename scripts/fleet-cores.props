@@ -1,0 +1,29 @@
+<Project>
+  <!--
+    A fleet runner's booking (FLEET_RUN_CORES=N, exported by fleet-run), applied to each C# compiler. The
+    MSBuild half (-m:N, DOTNET_PROCESSOR_COUNT=N, xUnit's thread count) is scripts/fleet-cores.ps1; see its
+    header for why the compiler needs its own cap and what was measured. Imported by Directory.Build.props,
+    so every build under a booking gets it whichever script (or none) started it. Nothing when
+    FLEET_RUN_CORES is unset or not a positive integer: a developer's machine, Windows and CI build as before.
+
+    Each csc (Roslyn/bincore/csc, one per project, started by Microsoft.CSharp.Core.targets' Csc task with
+    EnvironmentVariables="$(CscEnvironment)", so these reach the compiler and nothing else) gets W = max(2, N/2):
+      - DOTNET_PROCESSOR_COUNT=W and DOTNET_ThreadPool_ForceMaxWorkerThreads=W (hex, as the runtime reads it).
+        Roslyn caps each Parallel.For at Environment.ProcessorCount, but the thread pool adds workers past
+        that whenever queued work waits, and on a loaded host it always waits: one csc ran 7-10 cores under
+        DOTNET_PROCESSOR_COUNT=6, with 45-60 threads. Either cap alone still peaked near 8 cores. Half the
+        booking because two or three compilers overlap in the middle of the project graph; never below 2,
+        so a compile that waits on its own queued work always has a second worker.
+      - DOTNET_gcServer=0. csc.runtimeconfig.json asks for server GC: one GC thread per processor plus as many
+        background-GC threads, on top of the workers (about 11% of the big compile's CPU). Workstation GC.
+      - DOTNET_TieredPGO=0. The instrumented tier re-JITs csc's hot methods on a background thread
+        (3-11% of a compile's CPU); without it the build took no longer and used less CPU.
+    Set FleetCompilerCap=false (-p:FleetCompilerCap=false) to build a booked run without it.
+  -->
+  <PropertyGroup Condition="'$(FleetCompilerCap)' != 'false' and $([System.Text.RegularExpressions.Regex]::IsMatch('$(FLEET_RUN_CORES)', '^[1-9][0-9]{0,3}$'))">
+    <_FleetCscWorkers>$([System.Math]::Floor($([MSBuild]::Divide($(FLEET_RUN_CORES), 2))))</_FleetCscWorkers>
+    <_FleetCscWorkers Condition="$(_FleetCscWorkers) &lt; 2">2</_FleetCscWorkers>
+    <_FleetCscWorkersHex>$([System.Int32]::Parse('$(_FleetCscWorkers)').ToString('X'))</_FleetCscWorkersHex>
+    <CscEnvironment>$(CscEnvironment);DOTNET_PROCESSOR_COUNT=$(_FleetCscWorkers);DOTNET_ThreadPool_ForceMaxWorkerThreads=$(_FleetCscWorkersHex);DOTNET_gcServer=0;DOTNET_TieredPGO=0</CscEnvironment>
+  </PropertyGroup>
+</Project>

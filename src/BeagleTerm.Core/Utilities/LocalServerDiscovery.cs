@@ -186,8 +186,7 @@ public static class LocalServerDiscovery
     /// </summary>
     /// <remarks>
     /// Covers only the CURRENT runtime namespace. A daemon started under a different namespace —
-    /// which is exactly how an isolated E2E backend separates itself, by setting <c>UID</c> (see
-    /// <see cref="SocketPathBuilder"/>) — is invisible here, and reporting "no running daemon"
+    /// which is how an isolated E2E backend separates itself, by its instance name — is invisible here, and reporting "no running daemon"
     /// while one is very much running reads as "nothing to clean up" at the moment a stale daemon
     /// is about to serve the next request with old code. Use <c>StopAll(allInstances: true)</c>
     /// when that matters; it crosses the instance-isolation boundary, so it is asked for and not
@@ -225,9 +224,8 @@ public static class LocalServerDiscovery
     /// <summary>
     /// Finds every live local daemon reachable from this machine's runtime directories.
     /// <para>
-    /// The namespace is <c>{TEMP}/beagle-term-{UID|UserName}</c> (or <c>$XDG_RUNTIME_DIR</c>), so a
-    /// process started with a different <c>UID</c> value lands in a sibling directory that a
-    /// namespace-local lookup cannot see.
+    /// The namespace is <c>{TEMP}/beagle-term-{account}{-instance}</c> (or <c>$XDG_RUNTIME_DIR</c>), so another
+    /// instance's daemon is in a sibling directory that a namespace-local lookup does not see.
     /// </para>
     /// </summary>
     /// <param name="allInstances">
@@ -312,7 +310,7 @@ public static class LocalServerDiscovery
     /// <para>
     /// The opposite case is real too, which is why the option exists rather than the behaviour
     /// being removed: <c>--stop-local</c> before a rebuild must reap a daemon in a sibling
-    /// namespace (an isolated backend sets <c>UID</c>, landing in <c>{TEMP}/beagle-term-{UID}</c>),
+    /// namespace (another instance's),
     /// because a surviving daemon there goes on serving pre-rebuild code and presents as a code
     /// regression. That caller asks for it explicitly, which is the difference: crossing the
     /// isolation boundary is a decision on the record, not a default nobody chose.
@@ -392,12 +390,16 @@ public static class LocalServerDiscovery
         foreach (var dir in SocketPathBuilder.CandidateDirectories(settings))
             if (seen.Add(dir))
                 yield return dir;
+        var inputs = SocketPathBuilder.CurrentInputs(settings);
+        foreach (var dir in SocketPathBuilder.LegacyUidDirectories(inputs))
+            if (seen.Add(dir))
+                yield return dir;
 
         if (!allInstances) yield break;
 
-        var inputs = SocketPathBuilder.CurrentInputs(settings);
         foreach (var instance in KnownInstances(settings))
-            foreach (var dir in SocketPathBuilder.CandidateDirectories(inputs with { Instance = instance }))
+            foreach (var dir in SocketPathBuilder.CandidateDirectories(inputs with { Instance = instance })
+                         .Concat(SocketPathBuilder.LegacyUidDirectories(inputs with { Instance = instance })))
                 if (seen.Add(dir))
                     yield return dir;
     }
@@ -622,7 +624,24 @@ public static class LocalServerDiscovery
     /// file is missing/malformed or the daemon is dead (stale entry). A subsequent connect + health
     /// probe is still the authoritative check.
     /// </summary>
-    public static Endpoint? ReadLive() => ReadLiveFrom(FilePath);
+    public static Endpoint? ReadLive() => ReadLiveFrom(FilePath) ?? ReadLiveOfAnEarlierBuild();
+
+    /// <summary>
+    /// A live daemon of a build that named the directory after an exported <c>UID</c>
+    /// (<see cref="SocketPathBuilder.LegacyUidDirectories(SocketPathBuilder.SocketInputs)"/>). Missed, a second daemon
+    /// starts beside it on the same database while the terminals stay in the first. It goes on being used until it ends;
+    /// the next one binds in this build's directory.
+    /// </summary>
+    private static Endpoint? ReadLiveOfAnEarlierBuild()
+    {
+        foreach (var dir in SocketPathBuilder.LegacyUidDirectories(SocketPathBuilder.CurrentInputs(PathSettings.Current)))
+        {
+            if (!Directory.Exists(dir) || LocalDaemonProof.WhyNotPrivateDirectory(dir) is not null) continue;
+            foreach (var name in DiscoveryFileNames())
+                if (ReadLiveFrom(Path.Combine(dir, name)) is { } endpoint) return endpoint;
+        }
+        return null;
+    }
 
     /// <summary>
     /// <see cref="ReadLive"/>, else whoever answers on this instance's well-known socket (<see cref="AskSocket"/>).

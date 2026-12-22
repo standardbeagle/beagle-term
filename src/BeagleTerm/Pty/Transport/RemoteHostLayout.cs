@@ -151,8 +151,9 @@ internal sealed class RemoteHostLayout
     /// And <see cref="DaemonLaunchEnvironment.DisableDebugger"/>: no managed debugger attaches to a
     /// deployed daemon, and the runtime's <c>clr-debug-pipe-*</c> FIFOs are left in the host's temp
     /// directory by every kill (3035 runtime leftovers on one test distro made <c>ls /tmp</c> take
-    /// 16s). The diagnostics IPC socket stays on, for <c>dotnet-dump</c>/<c>dotnet-stack</c>; its
-    /// leftovers are swept by the daemon. The daemon removes the variable from its own environment
+    /// 16s). The diagnostics IPC socket stays on, for <c>dotnet-dump</c>/<c>dotnet-stack</c>; the start
+    /// script launches the daemon with it in the private runtime temp directory, where the daemon sweeps
+    /// its leftovers (<see cref="RemoteConnectionBase.RuntimeTempLaunchScript"/>). The daemon removes the variable from its own environment
     /// at startup, so the user's shells and their programs never inherit it.
     /// </para>
     /// <para>

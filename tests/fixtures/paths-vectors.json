@@ -1,5 +1,5 @@
 {
-  "_comment": "Shared by BeagleTerm.Core (PathSettingsTests) and bctl (paths_test.go): both implementations must give these answers. Paths use '/'; Windows test runs compare with separators normalised. 'F:<n>' is line n of the settings file. Socket 'expected' null means SocketPathTooLongException. Expected values were computed by an independent model of the rules, not by either implementation. 'instances': an instance name as BEAGLETERM_INSTANCE gives it -> its normalised name (BeagleTermPaths.Normalize: ASCII letters, digits, '.', '_', '-' kept, every other UTF-16 code unit a '-', trimmed of '-'/'.', lowercased, at most 24), the server directory every host uses (ServerDirNameFor; RemoteHostLayout publishes it, bctl's relay reads it) and InstanceDirectory under 'instanceRoot' (data, state).",
+  "_comment": "Shared by BeagleTerm.Core (PathSettingsTests) and bctl (paths_test.go): both implementations must give these answers. Paths use '/'; Windows test runs compare with separators normalised. 'F:<n>' is line n of the settings file. Socket 'expected' null means SocketPathTooLongException. Expected values were computed by an independent model of the rules, not by either implementation. 'instances': an instance name as BEAGLETERM_INSTANCE gives it -> its normalised name (BeagleTermPaths.Normalize: ASCII letters, digits, '.', '_', '-' kept, every other UTF-16 code unit a '-', trimmed of '-'/'.', lowercased, at most 24), the server directory every host uses (ServerDirNameFor; RemoteHostLayout publishes it, bctl's relay reads it) and InstanceDirectory under 'instanceRoot' (data, state). 'userTags': the user part of the temp-fallback socket directory (beagle-term-<user>) and of the bt-<digest> folder: what the host prologue gets from 'id -un'. The account name the OS reports, whole on Unix (a domain account may be CORP\\user there) and without its DOMAIN\\ on Windows. With no account name a Unix host answers the numeric uid, as id -un prints it; Windows falls back to USERNAME. A UID or USER in the environment never changes it: an exported UID used to come first, and the daemon and the prologue then named different directories.",
   "home": "/home/u",
   "maxSocketPathBytes": 100,
   "settings": [
@@ -381,6 +381,77 @@
       "normalized": "aaaaaaaaaaaaaaaaaaaaaaa",
       "serverDirName": ".beagle-term-aaaaaaaaaaaaaaaaaaaaaaa",
       "instanceDirectory": "/r/instances/aaaaaaaaaaaaaaaaaaaaaaa"
+    }
+  ],
+  "userTags": [
+    {
+      "name": "account name",
+      "os": "unix",
+      "env": {},
+      "account": "beagle",
+      "uid": 1000,
+      "expected": "beagle"
+    },
+    {
+      "name": "exported UID is ignored",
+      "os": "unix",
+      "env": {
+        "UID": "1000"
+      },
+      "account": "beagle",
+      "uid": 1000,
+      "expected": "beagle"
+    },
+    {
+      "name": "USER that disagrees is ignored",
+      "os": "unix",
+      "env": {
+        "USER": "someone-else",
+        "UID": "1000"
+      },
+      "account": "beagle",
+      "uid": 1000,
+      "expected": "beagle"
+    },
+    {
+      "name": "a Unix domain account is kept whole, as id -un prints it",
+      "os": "unix",
+      "env": {},
+      "account": "CORP\\beagle",
+      "uid": 1000,
+      "expected": "CORP\\beagle"
+    },
+    {
+      "name": "a Unix uid with no account is its number, as id -un prints it",
+      "os": "unix",
+      "env": {
+        "USERNAME": "winuser",
+        "USER": "unixuser",
+        "UID": "7"
+      },
+      "account": null,
+      "uid": 4711,
+      "expected": "4711"
+    },
+    {
+      "name": "a Windows DOMAIN\\user account is the user",
+      "os": "windows",
+      "env": {},
+      "account": "CORP\\beagle",
+      "uid": null,
+      "expected": "beagle"
+    },
+    {
+      "name": "Windows with no account name falls back to USERNAME",
+      "os": "windows",
+      "env": {
+        "USERNAME": "winuser",
+        "USER": "unixuser",
+        "UID": "1000"
+      },
+      "account": null,
+      "uid": null,
+      "expected": "winuser"
     }
   ]
 }

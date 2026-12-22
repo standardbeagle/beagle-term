@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"strconv"
 	"strings"
 )
 
@@ -21,6 +22,15 @@ const statusItemsUsage = `Usage:
         (the bar shows the whole text in the tooltip when it has to shorten it). Clicking the item runs
         --click's command in a new terminal on this host; without --click, it brings this terminal forward.
         Prints the item as JSON with --json.
+        Rich parts (when bctl capabilities reports status.items.rich; an older window shows <text> alone):
+          --icon <glyph>       one symbol or emoji before the text
+          --short <text>       what the bar shows when it is short of room (24 characters)
+          --long <text>        what it shows when it has room to spare (160 characters)
+          --meter <v>[/<max>]  a small bar, v out of max (max defaults to 1)
+          --rich <json|@file|->  any of {icon, short, long, meter, segments, tooltip} as one JSON object;
+                               segments: [{text, tone?, title?, click?, icon?, meter?}] (at most 6), each with its own
+                               tooltip and click; tooltip: [{heading?, rows?: [{label, value?, tone?, meter?}], note?}]
+                               shown as a formatted card instead of the plain --title. A flag wins over --rich.
   bctl status clear <key>           Remove this terminal's item <key>.
   bctl status list [--json]         Every status-bar item on this host: its key, text, tone and owner.
   <key> is 1-64 letters, digits or . _ : - . An item belongs to the terminal that set it and goes when it ends;
@@ -86,7 +96,7 @@ func parseStatusItemsArgs(sub string, args []string) (statusItemsRequest, error)
 		case strings.HasPrefix(a, "--") && strings.Contains(a, "="):
 			k, v, _ := strings.Cut(strings.TrimPrefix(a, "--"), "=")
 			flags[k] = v
-		case a == "--title" || a == "--tone" || a == "--click":
+		case statusSetFlags[strings.TrimPrefix(a, "--")]:
 			if i+1 >= len(args) {
 				return req, fmt.Errorf("%s needs a value", a)
 			}
@@ -99,7 +109,7 @@ func parseStatusItemsArgs(sub string, args []string) (statusItemsRequest, error)
 		}
 	}
 	for k := range flags {
-		if k != "title" && k != "tone" && k != "click" || sub != "set" {
+		if !statusSetFlags[k] || sub != "set" {
 			return req, fmt.Errorf("unknown flag --%s for status %s", k, sub)
 		}
 	}
@@ -120,6 +130,9 @@ func parseStatusItemsArgs(sub string, args []string) (statusItemsRequest, error)
 		if t, ok := flags["tone"]; ok && t != "ok" && t != "warn" && t != "bad" && t != "info" {
 			return req, fmt.Errorf("--tone must be ok, warn, bad or info, got %q", t)
 		}
+		if err := addRichParts(req.params, flags); err != nil {
+			return req, err
+		}
 	case "clear":
 		if len(words) != 1 {
 			return req, errors.New("status clear needs exactly one key")
@@ -135,6 +148,88 @@ func parseStatusItemsArgs(sub string, args []string) (statusItemsRequest, error)
 		return req, fmt.Errorf("unknown status subcommand %q", sub)
 	}
 	return req, nil
+}
+
+// statusSetFlags are the flags `status set` takes (each also as --flag=value).
+var statusSetFlags = map[string]bool{"title": true, "tone": true, "click": true, "icon": true, "short": true, "long": true, "meter": true, "rich": true}
+
+// statusRichParts are the parts of a rich item (docs/features/status-items.md, "Rich items"), as status.set names them.
+var statusRichParts = []string{"icon", "short", "long", "meter", "segments", "tooltip"}
+
+// addRichParts puts --rich's object and then the rich flags (which win) into a status.set request. The daemon checks
+// and bounds every part; this only refuses what it cannot read.
+func addRichParts(params map[string]any, flags map[string]string) error {
+	if raw, ok := flags["rich"]; ok {
+		data := []byte(raw)
+		switch {
+		case raw == "-":
+			b, err := io.ReadAll(io.LimitReader(os.Stdin, 1<<20))
+			if err != nil {
+				return fmt.Errorf("--rich -: %v", err)
+			}
+			data = b
+		case strings.HasPrefix(raw, "@"):
+			b, err := os.ReadFile(raw[1:])
+			if err != nil {
+				return fmt.Errorf("--rich %s: %v", raw, err)
+			}
+			data = b
+		}
+		var obj map[string]any
+		if err := json.Unmarshal(data, &obj); err != nil || obj == nil {
+			return errors.New("--rich must be a JSON object of icon, short, long, meter, segments and tooltip")
+		}
+		for k, v := range obj {
+			if !contains(statusRichParts, k) {
+				return fmt.Errorf("--rich has %q; it takes icon, short, long, meter, segments and tooltip", k)
+			}
+			params[k] = v
+		}
+	}
+	for _, k := range []string{"icon", "short", "long"} {
+		if v, ok := flags[k]; ok {
+			params[k] = v
+		}
+	}
+	if v, ok := flags["meter"]; ok {
+		m, err := parseMeter(v)
+		if err != nil {
+			return err
+		}
+		params["meter"] = m
+	}
+	return nil
+}
+
+// parseMeter reads --meter's "v" or "v/max".
+func parseMeter(s string) (map[string]any, error) {
+	value, maxText, hasMax := strings.Cut(s, "/")
+	v, err := strconv.ParseFloat(strings.TrimSpace(value), 64)
+	limit := 1.0
+	if err == nil && hasMax {
+		limit, err = strconv.ParseFloat(strings.TrimSpace(maxText), 64)
+	}
+	if err != nil || limit <= 0 {
+		return nil, fmt.Errorf("--meter must be <value> or <value>/<max> with max > 0, got %q", s)
+	}
+	return map[string]any{"value": v, "max": limit}, nil
+}
+
+// statusSetParams is the status.set request an MCP call makes: the plain fields that are set, and every rich part
+// the agent gave, passed through for the daemon to check.
+func statusSetParams(a map[string]any) map[string]any {
+	params := map[string]any{"key": strArg(a, "key"), "text": strArg(a, "text")}
+	for _, k := range []string{"title", "tone", "click"} {
+		if v := strArg(a, k); v != "" {
+			params[k] = v
+		}
+	}
+	for _, k := range statusRichParts {
+		if v, ok := a[k]; ok && v != nil && v != "" {
+			params[k] = v
+		}
+	}
+	return params
 }
 
 // statusItem is one item as the daemon lists it.
@@ -259,14 +354,23 @@ func statusMCPTools() []mcpTool {
 				"title": str("Tooltip: more detail, several lines allowed."),
 				"tone":  {"type": "string", "enum": []string{"ok", "warn", "bad", "info"}, "description": "How the bar colours it."},
 				"click": str("A command line to run in a new terminal on this host when the item is clicked."),
+				// Rich parts: only when beagleterm_capabilities reports status.items.rich (an older window shows text alone).
+				"icon":  str("Rich: one symbol or emoji shown before the text."),
+				"short": str("Rich: the text when the bar is short of room (24 characters)."),
+				"long":  str("Rich: the text when the bar has room to spare (160 characters)."),
+				"meter": {"type": "object", "description": "Rich: a small bar, value out of max (max defaults to 1).",
+					"properties": map[string]any{"value": map[string]any{"type": "number"}, "max": map[string]any{"type": "number"}},
+					"required":   []string{"value"}},
+				"segments": {"type": "array", "description": "Rich: at most 6 parts shown in place of text, each with its own tone, " +
+					"tooltip (title) and click.", "items": map[string]any{"type": "object", "properties": map[string]any{
+					"text": map[string]any{"type": "string"}, "tone": map[string]any{"type": "string", "enum": []string{"ok", "warn", "bad", "info"}},
+					"title": map[string]any{"type": "string"}, "click": map[string]any{"type": "string"}, "icon": map[string]any{"type": "string"},
+					"meter": map[string]any{"type": "object"}}, "required": []string{"text"}}},
+				"tooltip": {"type": "array", "description": "Rich: a formatted tooltip in place of title: sections of {heading?, " +
+					"rows?: [{label, value?, tone?, meter?}], note?}.", "items": map[string]any{"type": "object"}},
 			}, "key", "text"),
 			handler: func(s *mcpServer, a map[string]any) (string, error) {
-				params := map[string]any{"key": strArg(a, "key"), "text": strArg(a, "text")}
-				for _, k := range []string{"title", "tone", "click"} {
-					if v := strArg(a, k); v != "" {
-						params[k] = v
-					}
-				}
+				params := statusSetParams(a)
 				return s.withClient(a, func(c *Client) (string, error) {
 					r, err := c.Call("status.set", params)
 					if err != nil {
