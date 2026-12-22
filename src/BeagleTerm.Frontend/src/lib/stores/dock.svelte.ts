@@ -452,6 +452,8 @@ function createDockStore() {
     if (column !== undefined) setProcessColumn(processId, column);
     const current = dockedFor(desktopId);
     const docked = current.includes(processId);
+    // Docked by another window: out of any tabs here too, so it is never in two places.
+    if (kind === 'drawer') paneTabs.unfold(desktopId, processId);
     if ((kind === 'drawer') === docked) return false;
     const next = new Map(byDesktop);
     // A process docked under another desktop moved: it is only ever docked where it lives.

@@ -89,6 +89,12 @@
     return view.type === 'browser' ? '◎' : view.type === 'viewer' ? '▤' : '✦';
   }
 
+  /** A click on the lent header's own controls (⋯, ×, a chip) is theirs, not a tab switch. */
+  function fromHeaderControl(e: Event): boolean {
+    const t = e.target as Element | null;
+    return !!t?.closest?.('.header-slot :is(button, a, [role="button"], [role="menuitem"], input)');
+  }
+
   function select(key: string) {
     if (desktopId && hostId) paneTabs.select(desktopId, hostId, key);
   }
@@ -238,7 +244,7 @@
           data-testid="pane-tab" data-tab-key={key} data-tab-kind={view?.kind ?? 'cli'}
           title={view ? `${view.title} — drag it out, or Move, to give it a pane of its own` : `${cliLabel} — the command line`}
           bind:this={tabEls[key]}
-          onclick={() => select(key)}
+          onclick={(e) => { if (!fromHeaderControl(e)) select(key); }}
           onkeydown={(e) => onTabKey(e, key)}
           oncontextmenu={(e) => { e.preventDefault(); menu = { key, x: e.clientX, y: e.clientY }; }}
           onpointerdown={(e) => pressTab(e, view)}>

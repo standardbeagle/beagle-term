@@ -47,26 +47,52 @@ export const paneHeaderSlots = {
   }
 };
 
+/** The headers asking for each slot, newest last: only the newest is in it (a resumed tile's new block). */
+const askers = new Map<HTMLElement, Array<{ node: HTMLElement; show: (inSlot: boolean) => void }>>();
+
+function settle(slot: HTMLElement) {
+  const queue = askers.get(slot) ?? [];
+  queue.forEach((a, i) => a.show(i === queue.length - 1));
+  if (queue.length === 0) askers.delete(slot);
+  setLent(slot, queue.length > 0);
+}
+
 /**
  * Svelte action: `node` lives in `target` while it is set, and in its own place (marked by a comment left there)
- * when it is not. Destroyed while lent, it goes home with its block — or with it, when the block is already gone.
+ * when it is not. A slot holds one header: when two blocks of one tile ask (a resumed tile keeps its ended block),
+ * the newest is in it and the other stays home until it goes. Destroyed while lent, it leaves the slot with its
+ * block — or with it, when the block is already gone.
  */
 export function moveInto(node: HTMLElement, target: HTMLElement | null) {
   const home = document.createComment('lent header');
   node.parentNode?.insertBefore(home, node);
   let at: HTMLElement | null = null;
+  const me = {
+    node,
+    show(inSlot: boolean) {
+      if (inSlot && at) {
+        if (node.parentNode !== at) at.appendChild(node);
+      } else if (home.parentNode) {
+        if (node.previousSibling !== home) home.parentNode.insertBefore(node, home.nextSibling);
+      } else {
+        node.remove();
+      }
+    }
+  };
 
   function place(next: HTMLElement | null) {
-    if (next === at && (!next || node.parentNode === next)) return;
-    if (at) setLent(at, false);
+    if (next === at && (!next || node.parentNode === next || askers.get(next)?.includes(me))) return;
+    const was = at;
     at = next;
+    if (was) {
+      askers.set(was, (askers.get(was) ?? []).filter((a) => a !== me));
+      settle(was);
+    }
     if (next) {
-      next.appendChild(node);
-      setLent(next, true);
-    } else if (home.parentNode) {
-      home.parentNode.insertBefore(node, home.nextSibling);
+      askers.set(next, [...(askers.get(next) ?? []).filter((a) => a !== me), me]);
+      settle(next);
     } else {
-      node.remove();
+      me.show(false);
     }
   }
 

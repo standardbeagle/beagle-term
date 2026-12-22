@@ -267,7 +267,7 @@ function createDesktopStore() {
     updateDesktop: (id, updater) => updateDesktop(id, updater),
     send: (type, payload) => send(type, payload),
     // A process folded into a pane's tab group (pane-tabs) is drawn as that pane's tab, never as a pane.
-    isDocked: (desktopId, processId) => dockStore.isDocked(desktopId, processId) || paneTabs.isFolded(desktopId, processId)
+    isDocked: (desktopId, processId) => dockStore.isDocked(desktopId, processId) || foldHost(desktopId, processId) !== null
   });
 
   /**
@@ -336,6 +336,7 @@ function createDesktopStore() {
   function tileProcess(desktopId: string, processId: string) {
     const d = desktops.find((x) => x.id === desktopId);
     if (!d?.processes.some((p) => p.id === processId)) return;
+    paneTabs.unfold(desktopId, processId);
     if (dockStore.isDocked(desktopId, processId)) dockStore.undock(desktopId, processId);
     const now = desktops.find((x) => x.id === desktopId);
     const fg = now?.foregroundProcessId;
@@ -363,6 +364,7 @@ function createDesktopStore() {
     split: SplitOptions | null): boolean {
     if (processId === targetId) return false;
     if (fromDesktopId !== toDesktopId && !moveProcessToDesktop(processId, toDesktopId)) return false;
+    paneTabs.unfold(toDesktopId, processId);
     if (dockStore.isDocked(toDesktopId, processId)) dockStore.undock(toDesktopId, processId);
     const ok = split ? panes.movePane(toDesktopId, processId, targetId, split) : panes.swap(toDesktopId, processId, targetId);
     if (ok) setForeground(toDesktopId, processId);
@@ -379,7 +381,17 @@ function createDesktopStore() {
   /** Whether a process is on `desktopId`'s dock, for the rules that pick who is in front (desktop-shared). */
   // Never handed the front: a docked process, or one folded into a pane as a tab (its pane is shown instead).
   const dockedOn = (desktopId: string) => (processId: string) =>
-    dockStore.isDocked(desktopId, processId) || paneTabs.isFolded(desktopId, processId);
+    dockStore.isDocked(desktopId, processId) || foldHost(desktopId, processId) !== null;
+
+  /**
+   * The pane a process is folded into, while that pane is on the desktop. A fold naming a pane that is gone (moved
+   * by another window, merged into the CLI, not restored) hides nothing: the process is a pane of its own again.
+   */
+  function foldHost(desktopId: string, processId: string): string | null {
+    const host = paneTabs.foldedHostOf(desktopId, processId);
+    if (!host) return null;
+    return desktops.find((d) => d.id === desktopId)?.processes.some((p) => p.id === host) ? host : null;
+  }
 
   /**
    * A browser page or viewer opened beside a pane that is a tab group joins it as a tab, in front, rather than
@@ -417,6 +429,8 @@ function createDesktopStore() {
   function removeProcess(desktopId: string, processId: string) {
     let fallback: string | null = null;
     const heir = panes.heirOfProcess(desktopId, processId);
+    // First, so the pages folded into it are candidates for the front it leaves.
+    paneTabs.processLeft(desktopId, processId);
     updateDesktop(desktopId, (d) => {
       const processes = d.processes.filter((p) => p.id !== processId);
       if (d.foregroundProcessId !== processId) return { ...d, processes };
@@ -424,7 +438,6 @@ function createDesktopStore() {
       return { ...d, processes, foregroundProcessId: fallback };
     });
     panes.forgetProcess(desktopId, processId);
-    paneTabs.processLeft(desktopId, processId);
     retireProcessRuntime(processId);
     sessions.forgetProcess(processId);
     sendLayoutCommand('desktop:removeProcess', { processId });
@@ -451,6 +464,7 @@ function createDesktopStore() {
       return { ...d, processes, foregroundProcessId: d.foregroundProcessId === shellId ? cliId : d.foregroundProcessId };
     });
     panes.forgetProcess(desktopId, shellId);
+    paneTabs.processLeft(desktopId, shellId);
   }
 
   /**
@@ -905,7 +919,7 @@ function createDesktopStore() {
     dock: (desktopId, processId, opts) => dockStore.dock(desktopId, processId, opts),
     isDocked: (desktopId, processId) => dockStore.isDocked(desktopId, processId),
     undock: (desktopId, processId) => dockStore.undock(desktopId, processId),
-    foldedHostOf: (desktopId, processId) => paneTabs.foldedHostOf(desktopId, processId),
+    foldedHostOf: (desktopId, processId) => foldHost(desktopId, processId),
     showFolded: (desktopId, host, processId) => paneTabs.select(desktopId, host, processTabKey(processId)),
     joinTabs: (desktopId, beside, processId) => joinTabGroup(desktopId, beside, processId)
   });
@@ -2576,8 +2590,9 @@ function createDesktopStore() {
         const to = desktops.find((d) => d.id === toDesktopId);
         if (!from || !to || from.id === to.id) return false;
         const moving = from.processes.find((p) => p.id === processId)!;
-        // It leaves the source desktop's pane layout the way a closed process does.
+        // It leaves the source desktop's pane layout (and any tabs) the way a closed process does.
         panes.forgetProcess(from.id, processId);
+        paneTabs.processLeft(from.id, processId);
         flushSync(() => {
           desktops = desktops.map((d) => {
             if (d.id === from.id) {
