@@ -238,6 +238,20 @@ bridge is not available"* while the window still opens. `scripts/build.sh` and
 `session-server/<rid>{,-fd}` directories are a different thing — payloads pushed to
 WSL/SSH hosts, not the local daemon.
 
+**`tman push-win` is built to be quick, and stays honest about freshness.** `scripts/build.sh` runs
+the frontend, both session-server payloads and the app side by side, and `push-windows.sh` turns on a
+build cache (`scripts/deploy-cache.sh`, `~/.cache/beagle-build`, `BEAGLE_BUILD_CACHE=off` to build
+everything): the frontend bundle and the Linux payloads are reused only when the content of every
+input, tracked or not, is unchanged, and each restored file is checked against the entry's manifest.
+Releases never use it. A project the session server starts to reference, or a file it links from
+outside those projects, goes into `DEPLOY_PAYLOAD_INPUTS`; `scripts/tests/deploy-cache.test.sh` fails
+when one is missing. A reused payload is stamped with the last commit that changed its inputs, so a
+change to the window alone leaves the payload hash, and every remote daemon, as it was. The push
+compares files by size and a time made from their content, so it sends only what changed. Run it on
+a fleet runner under one `--name` (`tablet-deploy`), whose worktree keeps bin/obj warm.
+`push-windows.sh --build-only` builds and verifies without touching a machine, and every `==>` line
+carries the seconds since the start.
+
 **`dotnet publish` does not clean its output**, so a stale package ships silently. Both
 publish paths `rm -rf` the output dir first; this is how six-month-old session servers got
 into a "fresh" build.
