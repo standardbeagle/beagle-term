@@ -136,6 +136,44 @@ public sealed class DaemonDesktopBackendTests
             Assert.DoesNotContain(remote.Calls, c => c.Method == "desktop.list");
     }
 
+    /// <summary>
+    /// A reload in front of another host's desktop comes back on it: listing this computer, which a restore does first,
+    /// made its first tab the active one. With the host gone, or its desktop closed by another client, there is no such
+    /// tab: this computer's first stands in, and stays the active one when the desktop is a tab again.
+    /// </summary>
+    [Theory]
+    [InlineData("connected", "far")]
+    [InlineData("host gone", "near")]
+    [InlineData("desktop closed", "near")]
+    public async Task Restore_ComesBackOnTheActiveTab_OfAnotherHostToo(string then, string expected)
+    {
+        var local = new FakeDaemon { DesktopsJson = $"[{Desktop("near")}]" };
+        var remote = new FakeDaemon { DesktopsJson = $"[{Desktop("far")}]" };
+        var backend = new DaemonDesktopBackend(
+            (host, _) => Task.FromResult<ISessionBridge>(host is null ? local : remote),
+            notify: (_, _) => { });
+        await backend.GetLayoutAsync(Host);
+        await backend.SetActiveAsync("far");
+        if (then == "host gone") remote.Drop();
+        if (then == "desktop closed") remote.DesktopsJson = $"[{Desktop("far", detached: true)}]";
+        var transport = new CreateSessionDispatchTests.RecordingTransport();
+        var handlers = new Dictionary<string, Func<JsonElement, Task>>();
+        new LayoutHandler(new MessageSender(transport, new JsonSerializerOptions(JsonSerializerDefaults.Web)), backend)
+            .Register((type, h) => handlers[type] = h);
+
+        // Twice: the first reload must not change what the second finds.
+        for (var i = 0; i < 2; i++)
+        {
+            await handlers["desktop:restore"](J("""{"correlationId":"boot"}"""));
+
+            using var reply = JsonDocument.Parse(transport.Snapshot()[^1]);
+            var active = reply.RootElement.GetProperty("payload").GetProperty("desktops").EnumerateArray()
+                .Where(d => d.GetProperty("isActive").GetBoolean()).Select(d => d.GetProperty("id").GetString());
+            Assert.Equal([expected], active);
+            if (then == "desktop closed") remote.DesktopsJson = $"[{Desktop("far")}]";
+        }
+    }
+
     /// <summary>A host named by the request AND live is listed once: its desktops are not sent twice.</summary>
     [Fact]
     public async Task Restore_ListsANamedLiveHostOnce()

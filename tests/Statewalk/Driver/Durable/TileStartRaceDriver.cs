@@ -109,6 +109,9 @@ sealed class TileStartRaceDriver : IScenarioDriver
         w.Sent = Flight.Send(window, (peer, ct) => Rpc.CallAsync(daemon, peer, "process.spawn", args, ct), w.Peer, gone.Token);
     }
 
+    /// <summary>The windows with no answer yet. Taken before the parked request goes on: its answer can be there at once.</summary>
+    private List<string> Asking() => [.. _windows.Where(w => w.Value.Sent is { Outcome: null }).Select(w => w.Key)];
+
     private async Task<Reply> AnsweredAsync(string window)
     {
         try { await _windows[window].Sent!.Reply.WaitAsync(TimeSpan.FromSeconds(20)); }
@@ -138,19 +141,21 @@ sealed class TileStartRaceDriver : IScenarioDriver
                 return await AnsweredAsync(r.Instance!);
             case "started":
             case "fails":
+            {
                 _fails = r.Action == "fails";
+                var asking = Asking();
                 if (!_seams.Go(r.Instance!)) return Reply.Fault($"{r.Instance} was not parked");
-                foreach (var (name, w) in _windows)
-                    if (w.Sent is { Outcome: null }) await AnsweredAsync(name);
+                foreach (var name in asking) await AnsweredAsync(name);
                 _fails = false;
                 return Reply.Done();
+            }
             case "notSaved":
             {
                 var open = _daemon.TileStarts.OpenFile;
                 _daemon.TileStarts.OpenFile = () => throw new SqliteException("disk full", 13);
+                var asking = Asking();
                 if (!_seams.Go(r.Instance!)) return Reply.Fault($"{r.Instance} was not parked");
-                foreach (var (name, w) in _windows)
-                    if (w.Sent is { Outcome: null }) await AnsweredAsync(name);
+                foreach (var name in asking) await AnsweredAsync(name);
                 _daemon.TileStarts.OpenFile = open;
                 return Reply.Done();
             }
@@ -164,7 +169,7 @@ sealed class TileStartRaceDriver : IScenarioDriver
                 // What is left of the killed daemon starts nothing, and answers nobody.
                 _fails = true;
                 // Only what is still unanswered goes with it: a window already told keeps its answer.
-                var cut = _windows.Where(w => w.Value.Sent is { Outcome: null }).Select(w => w.Key).ToList();
+                var cut = Asking();
                 foreach (var name in cut) _windows[name].Gone.Cancel();
                 _seams.Go(starter);
                 foreach (var name in cut) await AnsweredAsync(name);

@@ -147,6 +147,7 @@ export function appInboxSources(returnedAt: InboxSources['returnedAt']): InboxSo
       projectName: n.projectName,
       kind: n.kind,
       section: postSection(n),
+      severity: n.severity,
       title: n.title ?? n.body?.replace(/\s+/g, ' ').trim().slice(0, 80) ?? (n.hasHtml ? 'Page' : 'Notice'),
       from: n.from.name ?? n.from.agent,
       since: Date.parse(n.updatedAt) || railClock.now

@@ -168,6 +168,37 @@ describe('FileTree root listing failures', () => {
   });
 });
 
+describe('FileTree root listing refused', () => {
+  it('shows the error and a Retry though an error reply carries no path', async () => {
+    mountInto(FileTree, { sessionManagerId: SM, rootPath: ROOT });
+    await settle();
+    // Exactly what FileTreeMessageHandler.SendError sends.
+    emit('filetree:listResult', {
+      correlationId: sends('filetree:list').at(-1)!.correlationId, sessionManagerId: SM, error: 'No session bridge available'
+    });
+    await settle();
+    expect(host!.querySelector('[role="alert"]')?.textContent).toContain('No session bridge available');
+    expect(host!.querySelector('[data-testid="filetree-root-retry"]')).toBeTruthy();
+  });
+});
+
+describe('FileTree root listing cancelled by another view', () => {
+  it('asks again when a view watching the same folder closes while this tree is still loading it', async () => {
+    // A Git panel on the same repository.
+    fileTreeStore.watch(SM, ROOT);
+    mountInto(FileTree, { sessionManagerId: SM, rootPath: ROOT });
+    await settle();
+    const before = sends('filetree:list').length;
+
+    fileTreeStore.unwatch(SM, ROOT);
+    await settle();
+    expect(sends('filetree:list')).toHaveLength(before + 1);
+    answerLastList({ entries: [fileA] });
+    await settle();
+    expect(host!.textContent).toContain('a.txt');
+  });
+});
+
 describe('FileTreeNode expand failures', () => {
   const dir: FileTreeEntry = { name: 'src', path: `${ROOT}/src`, kind: 'dir', size: 0, mtime: '' };
 
