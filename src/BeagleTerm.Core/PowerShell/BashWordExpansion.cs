@@ -172,8 +172,8 @@ public static class BashWordExpansion
                     }
                     break;
                 case WordPart.TildeSub t:
-                    // Only a word's leading tilde is special. `~user` is left as typed: resolving
-                    // another account's home is not something to guess at.
+                    // Only a word's leading tilde is special. The parser has already replaced the `~name` of an
+                    // account it found with that home; one that is still here has none and stays as typed.
                     // The parser leaves User null, not empty, for a bare `~`, and puts a quoted
                     // "user" (`~"x"`, which bash leaves unexpanded) in it verbatim.
                     if (!first || (t.User is { } user && user.IndexOfAny(['"', '\'', '\\', '$']) >= 0)) return null;
