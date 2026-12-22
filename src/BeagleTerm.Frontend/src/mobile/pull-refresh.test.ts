@@ -39,6 +39,21 @@ describe('pull to refresh', () => {
     action.destroy();
   });
 
+  it('a drag that scrolls a long text inside a card back up refreshes nothing', () => {
+    const node = document.createElement('div');
+    const text = node.appendChild(document.createElement('div'));
+    const onRefresh = vi.fn(async () => {});
+    const action = pullToRefresh(node, { onRefresh, onPull: () => {} });
+    Object.defineProperty(text, 'scrollTop', { value: 40, configurable: true });
+    const start = touch('touchstart', 100);
+    Object.defineProperty(start, 'target', { value: text });
+    node.dispatchEvent(start);
+    node.dispatchEvent(touch('touchmove', 100 + PULL_TRIGGER_PX * 3));
+    node.dispatchEvent(touch('touchend'));
+    expect(onRefresh).not.toHaveBeenCalled();
+    action.destroy();
+  });
+
   it('a short pull springs back without refreshing', () => {
     const node = document.createElement('div');
     const onRefresh = vi.fn(async () => {});
