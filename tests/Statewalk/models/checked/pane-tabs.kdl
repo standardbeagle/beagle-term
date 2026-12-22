@@ -20,6 +20,12 @@
 // posted, `c` the command, `u` where the user last put the panel (what the record says), `w` the window, `h` where the command's header is,
 // `p` where a page opened beside it is and `r` what the record says of that page.
 //
+// Two windows show one desktop, and each may fold a page of its own into the pane's tabs before it has heard of the
+// other's: `fa`/`fb` what was folded in the first and second window, `ha`/`hb` whether the daemon's record holds
+// that fold, `ka`/`kb` whether each window has heard of the other's. A window sends its change and the daemon applies
+// it to what it holds, never a window's whole copy, so neither fold is lost (`both-folds-kept`) however late a
+// window hears.
+//
 // Safety: a panel just posted is what the pane shows (`posted-panel-gets-the-space`); the pane never shows a panel tab
 // it does not hold (`front-is-a-tab`); closing a view never ends the command (`closing-a-view-never-kills`); a reload
 // puts the panel back where the user left it (`reload-keeps-the-placement`); a tabbed pane has one header, in its tab
@@ -202,6 +208,67 @@ machine "Window" {
     }
 }
 
+machine "FirstFolds" {
+    state "Out" initial=#true terminal=#true observe="the first window's page is a pane of its own"
+    state "Folded" terminal=#true observe="the first window folded its page into the pane's tabs"
+    instance "fa"
+
+    action "firstWindowFolds" description="the first window drops its page on the tab bar: the change is sent, and the daemon applies it" {
+        move from="Out" to="Folded"
+        roles "user"
+        effect instance="ha" from="Not" to="Held"
+    }
+}
+
+machine "FirstHeld" {
+    state "Not" initial=#true terminal=#true observe="the record does not have the first window's fold"
+    state "Held" terminal=#true observe="the record has the first window's fold: every listing shows it"
+    instance "ha"
+}
+
+machine "FirstHeard" {
+    state "Behind" initial=#true terminal=#true observe="the first window has not heard of the second window's fold"
+    state "Current" terminal=#true observe="the first window shows the second window's fold too"
+    instance "ka"
+
+    action "firstWindowHears" environment=#true description="desktop.changed reaches the first window with the daemon's record" {
+        move from="Behind" to="Current"
+        roles "user"
+        requires "hb is Held" bound=#true
+    }
+}
+
+machine "SecondFolds" {
+    state "Out" initial=#true terminal=#true observe="the second window's page is a pane of its own"
+    state "Folded" terminal=#true observe="the second window folded its page into the pane's tabs"
+    instance "fb"
+
+    action "secondWindowFolds" description="the second window drops its page on the tab bar: the change is sent, and the daemon applies it" {
+        move from="Out" to="Folded"
+        roles "user"
+        effect instance="hb" from="Not" to="Held"
+    }
+}
+
+machine "SecondHeld" {
+    state "Not" initial=#true terminal=#true observe="the record does not have the second window's fold"
+    state "Held" terminal=#true observe="the record has the second window's fold: every listing shows it"
+    instance "hb"
+}
+
+machine "SecondHeard" {
+    state "Behind" initial=#true terminal=#true observe="the second window has not heard of the first window's fold"
+    state "Current" terminal=#true observe="the second window shows the first window's fold too"
+    instance "kb"
+
+    action "secondWindowHears" environment=#true description="desktop.changed reaches the second window with the daemon's record" {
+        move from="Behind" to="Current"
+        roles "user"
+        requires "ha is Held" bound=#true
+    }
+}
+
+invariant "both-folds-kept" "not (fa is Folded and ha is Not) and not (fb is Folded and hb is Not)"
 invariant "posted-panel-gets-the-space" "not (v is Tab and s is Posted and f is Cli)"
 invariant "front-is-a-tab" "not (f is Panel and not (v is Tab))"
 invariant "closing-a-view-never-kills" "not (c is Killed)"
