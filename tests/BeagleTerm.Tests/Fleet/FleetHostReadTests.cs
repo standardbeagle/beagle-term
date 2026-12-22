@@ -281,6 +281,25 @@ public sealed class FleetHostReadTests : IDisposable
         Assert.Equal("unreachable", (await _poller.PollOnceAsync(CancellationToken.None)).State);
     }
 
+    /// <summary>Bookings wake the poll again and again as the machine goes: each failure lengthens the back-off, and none may put off the answer.</summary>
+    [Fact]
+    public async Task ABurstOfWakes_DoesNotPutOffSayingSo()
+    {
+        _alloc.SnapshotSince(null, null, watching: false);
+        _poller.WaitAfter((await _poller.PollOnceAsync(CancellationToken.None)).State == "ok");
+        _sshAnswers = false;
+        var wait = TimeSpan.Zero;
+        for (var i = 0; i < 4; i++)
+        {
+            _time.Advance(TimeSpan.FromSeconds(5));
+            Assert.Equal("stale", (await _poller.PollOnceAsync(CancellationToken.None)).State);
+            wait = _poller.WaitAfter(false);
+        }
+        Assert.Equal(FleetMachinePoller.FailingWait(1), wait);
+        _time.Advance(wait);
+        Assert.Equal("unreachable", (await _poller.PollOnceAsync(CancellationToken.None)).State);
+    }
+
     /// <summary>A window that answers every read with something that is no answer holds no connection worth asking often over.</summary>
     [Fact]
     public async Task AnAnswerThatIsNotOne_IsNoConnection()
