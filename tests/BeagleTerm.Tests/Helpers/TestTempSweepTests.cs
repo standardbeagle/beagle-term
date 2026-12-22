@@ -151,6 +151,19 @@ public sealed class TestTempSweepTests : IDisposable
         Assert.False(Directory.Exists(leftover));
     }
 
+    /// <summary>A root an earlier build's host left under its old name goes by the same rule.</summary>
+    [Fact]
+    public void ARootWithTheOldName_IsSweptToo()
+    {
+        var (pid, startTicks) = ExitedChild();
+        var old = Directory.CreateDirectory(Path.Combine(_temp.FullName, TestTemp.OldTestHostPrefix + "1-x")).FullName;
+        File.WriteAllText(Path.Combine(old, "owner.json"),
+            JsonSerializer.Serialize(new { pid, startTicks, machine = Environment.MachineName }));
+
+        Assert.Equal(1, TestTemp.SweepDeadTestHostRoots(_temp.FullName));
+        Assert.False(Directory.Exists(old));
+    }
+
     [Fact]
     public void AnOwnedDirectory_IsPrivate_NamesItsOwner_AndIsKeptWhileItLives()
     {
@@ -176,8 +189,13 @@ public sealed class TestTempSweepTests : IDisposable
             JsonSerializer.Serialize(new { pid, startTicks, machine = Environment.MachineName }));
         var hostRoot = Root("not-a-socket-dir", new { pid, startTicks, machine = Environment.MachineName });
 
-        Assert.Equal(1, TestTemp.SweepDeadOwnedDirectories(_temp.FullName, ShortSocketDir.Prefix));
+        // Someone else's directory that happens to start the same: no owner to prove gone, however old.
+        var foreign = Directory.CreateDirectory(Path.Combine(_temp.FullName, ShortSocketDir.Prefix + "foreign")).FullName;
+        Directory.SetLastWriteTimeUtc(foreign, DateTime.UtcNow.AddDays(-30));
+
+        Assert.Equal(1, TestTemp.SweepDeadOwnedDirectories(_temp.FullName, ShortSocketDir.Prefix, onlyProvenDead: true));
         Assert.False(Directory.Exists(gone));
         Assert.True(Directory.Exists(hostRoot));
+        Assert.True(Directory.Exists(foreign));
     }
 }

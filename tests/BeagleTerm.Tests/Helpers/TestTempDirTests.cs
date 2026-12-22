@@ -47,14 +47,12 @@ public sealed class TestTempDirTests
         var owned = Path.GetDirectoryName(dir.Path)!;
 
         Assert.Empty(Directory.EnumerateFileSystemEntries(dir.Path));
+        Assert.True(File.Exists(Path.Combine(owned, "owner.json")), "the sweep needs the owner beside the directory");
         if (!OperatingSystem.IsWindows())
-        {
             Assert.Equal(UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute, File.GetUnixFileMode(dir.Path));
-            Assert.True(File.Exists(Path.Combine(owned, "owner.json")), "the sweep needs the owner beside the directory");
-        }
 
         dir.Dispose();
         Assert.False(Directory.Exists(dir.Path));
-        if (!OperatingSystem.IsWindows()) Assert.False(Directory.Exists(owned));
+        Assert.False(Directory.Exists(owned));
     }
 }

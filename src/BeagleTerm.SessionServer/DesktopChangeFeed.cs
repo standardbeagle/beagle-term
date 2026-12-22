@@ -1,5 +1,4 @@
 using System.Collections.Concurrent;
-using System.Threading.Channels;
 using BeagleTerm.Terminal;
 
 namespace BeagleTerm.SessionServer;
@@ -31,7 +30,7 @@ namespace BeagleTerm.SessionServer;
 /// <para>
 /// Writes to a client go through one drain task per subscriber, so the order a client sees is the
 /// order revisions were minted, and a slow client never stalls the <c>desktop:layout</c> chain: its
-/// queue fills, further changes are dropped for it, and its next change after the drop shows a gap.
+/// queue fills, further changes are dropped for it, and the last of them shows the gap (<see cref="FeedQueue"/>).
 /// </para>
 /// </summary>
 internal sealed class DesktopChangeFeed
@@ -46,13 +45,7 @@ internal sealed class DesktopChangeFeed
         /// <summary>Takes window requests: subscribed as a window and, asked now, still a LOCAL window.</summary>
         public bool TakesWindowRequests => Window && (localWindow?.Invoke() ?? true);
         public long Order { get; init; }
-        public Channel<string> Queue { get; } = Channel.CreateBounded<string>(
-            new BoundedChannelOptions(QueuePerSubscriber)
-            {
-                SingleReader = true,
-                FullMode = BoundedChannelFullMode.DropWrite,
-            });
-        public Func<string, Task> Write { get; } = write;
+        public FeedQueue Queue { get; } = new(QueuePerSubscriber, write);
     }
 
     private readonly ConcurrentDictionary<string, Subscriber> _subscribers = new(StringComparer.Ordinal);
@@ -82,7 +75,7 @@ internal sealed class DesktopChangeFeed
     {
         if (!_subscribers.ContainsKey(clientId) && _subscribers.Count >= MaxSubscribers) return false;
         var sub = new Subscriber(clientId, window, write, localWindow) { Order = Interlocked.Increment(ref _order) };
-        if (_subscribers.TryGetValue(clientId, out var old)) old.Queue.Writer.TryComplete();
+        if (_subscribers.TryGetValue(clientId, out var old)) old.Queue.Complete();
         _subscribers[clientId] = sub;
         _ = DrainAsync(sub);
         return true;
@@ -90,7 +83,7 @@ internal sealed class DesktopChangeFeed
 
     public void Unsubscribe(string clientId)
     {
-        if (_subscribers.TryRemove(clientId, out var sub)) sub.Queue.Writer.TryComplete();
+        if (_subscribers.TryRemove(clientId, out var sub)) sub.Queue.Complete();
     }
 
     /// <summary>Whether <paramref name="clientId"/> is a subscribed LOCAL window (it publishes the directory, holds browser panels).</summary>
@@ -118,7 +111,7 @@ internal sealed class DesktopChangeFeed
             new Events.EventSubject(DesktopId: fields.TryGetValue("desktopId", out var d) ? d as string : null),
             new { op, rev });
         foreach (var sub in _subscribers.Values)
-            sub.Queue.Writer.TryWrite(line); // full → dropped; the client sees the gap and re-lists
+            sub.Queue.Publish(line); // full → the client sees the gap and re-lists
         return rev;
     }
 
@@ -134,7 +127,7 @@ internal sealed class DesktopChangeFeed
         {
             if (!sub.TakesWindowRequests) continue;
             line ??= JsonRpcProtocol.SerializeNotification(method, payload);
-            if (sub.Queue.Writer.TryWrite(line)) delivered++;
+            if (sub.Queue.TryOffer(line)) delivered++;
         }
         return delivered;
     }
@@ -166,14 +159,13 @@ internal sealed class DesktopChangeFeed
     /// <summary>Queues a window-only notification to the LOCAL window <paramref name="clientId"/>; false when it did not take it.</summary>
     public bool NotifyWindow(string clientId, string method, object payload) =>
         _subscribers.TryGetValue(clientId, out var sub) && sub.TakesWindowRequests
-        && sub.Queue.Writer.TryWrite(JsonRpcProtocol.SerializeNotification(method, payload));
+        && sub.Queue.TryOffer(JsonRpcProtocol.SerializeNotification(method, payload));
 
     private static async Task DrainAsync(Subscriber sub)
     {
         try
         {
-            await foreach (var line in sub.Queue.Reader.ReadAllAsync().ConfigureAwait(false))
-                await sub.Write(line).ConfigureAwait(false);
+            await sub.Queue.DrainAsync().ConfigureAwait(false);
         }
         catch (Exception ex)
         {

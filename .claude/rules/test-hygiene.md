@@ -84,10 +84,12 @@ Every rule below is a flake this suite has actually had: `SocketPathBuilderTests
   every run on the machine (statement keys). Test daemons' state roots follow `TestTemp.Root` too
   (`SessionServer.TestStateRootParent`). A log a failure needs goes under `test-results/` (kept),
   not the run root (removed when the run ends, pass or fail). Helpers that place a test's directory:
-  `TestTemp.cs` (the run root: `beagle-run-testhost-<pid>-<random>`, exclusive create, `owner.json`,
+  `TestTemp.cs` (the run root: `beagle-run-th-<random>`, exclusive create, `owner.json`,
   failing loudly rather than falling back to the bare temp directory) and `ShortSocketDir` (socket tests:
-  `$XDG_RUNTIME_DIR/btt-*`, else `<temp>/btt-*`, never under the deep run root); both sweep their
-  leftovers by the owner rule (pid + start time) at start.
+  `$XDG_RUNTIME_DIR/btt-*`, else `<temp>/btt-*`, else — on Unix, when that temp directory is too long for a
+  runtime endpoint, as a CI runner's is — `/tmp/btt-*`; never under the deep run root); both sweep their
+  leftovers by the owner rule (pid + start time) at start. A machine's temp path is part of every socket path:
+  `LongTempRootTests` runs the helpers under one as long as the runners'.
   Why: the self-hosted Linux runners' shared `/tmp` held ~4,500 test leftovers (test-host roots, a
   history file per host, sockets of killed host processes, dotnet's own diagnostics files), and a test
   that listed the temp directory failed on them five runs in a row. CI test jobs also run with
