@@ -35,7 +35,7 @@ internal sealed partial class FleetAllocations : IDisposable
 
     /// <summary>
     /// Who is looking at the fleet, as the reads of the last two minutes say. A subscription does not: a window holds one for as
-    /// long as it runs, hidden or not. Model: tests/Statewalk/models/fleet-poll-cadence.kdl.
+    /// long as it runs, hidden or not. Model: tests/Statewalk/models/checked/fleet-poll-cadence.kdl.
     /// </summary>
     internal FleetAttention Attention
     {

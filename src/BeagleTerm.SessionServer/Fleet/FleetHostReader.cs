@@ -72,7 +72,7 @@ internal static class FleetHostRead
 /// that takes the question and does not answer is not asked again for <see cref="QuietFor"/>, so a hung connection costs one
 /// wait and not one a poll. "Does not answer" is the asker's own timeout, the window saying it gave up (<c>timeout</c>), or any
 /// failure that took <see cref="SlowFailure"/> or longer: a window that gives up inside the asker's ten seconds and says only
-/// <c>unreachable</c> (an older one) cost the same wait, and would cost it on every poll. Model: tests/Statewalk/models/fleet-host-read.kdl.
+/// <c>unreachable</c> (an older one) cost the same wait, and would cost it on every poll. Model: tests/Statewalk/models/checked/fleet-host-read.kdl.
 /// </summary>
 internal sealed class FleetHostReader(string uri, Func<string, string, CancellationToken, Task<WindowRequests.Answer?>> ask, TimeProvider time)
 {
