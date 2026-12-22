@@ -16,6 +16,7 @@
   import { flushSync, tick, untrack } from 'svelte';
   import { flip } from 'svelte/animate';
   import { cubicOut } from 'svelte/easing';
+  import { SvelteSet } from 'svelte/reactivity';
   import { dropIndex, moveTo } from '$lib/utils/drag-sort';
   import { DRAG_INTERACTIVE, SETTLE_MS, startPointerDrag } from '$lib/utils/pointer-drag';
   import { processDrag } from '$lib/stores/process-drag-live';
@@ -218,9 +219,13 @@
     return () => watch.disconnect();
   });
 
-  /** The rows with a title to give a line to, and everything else in the list, by key alone: a state is not in it. */
+  /** The rows that hold a line for where they work, though they have no title for it (NodeRow). */
+  const holding = new SvelteSet<string>();
+  const hasSecondLine = (r: TreeRow) => !!r.line && (!!r.line.about || !!r.line.branch || holding.has(r.node.key));
+
+  /** The rows with a second line to give, and everything else in the list, by key alone: a state is not in it. */
   const fitKeys = $derived([...children].flatMap(([id, c]) =>
-    [id, ...c.notes.map((n) => n.key), ...c.rows.map((r) => (r.line?.about || r.line?.branch ? `${r.node.key}+` : r.node.key))]).sort().join('\n'));
+    [id, ...c.notes.map((n) => n.key), ...c.rows.map((r) => (hasSecondLine(r) ? `${r.node.key}+` : r.node.key))]).sort().join('\n'));
 
   /** Fits the rows to the list's height when one comes or goes, or the height, the room or the text size changes, and at no other time. */
   $effect(() => {
@@ -232,7 +237,7 @@
     untrack(() => {
       if (!treeEl || available <= 0) return;
       const rows: FitRow[] = [...children.values()].flatMap((c) => c.rows)
-        .filter((r) => r.line && (r.line.about || r.line.branch))
+        .filter(hasSecondLine)
         .map(({ node }) => ({ key: node.key, needs: node.status === 'needs', idleSince: idleSince(node) }));
       const content = document.createRange();
       content.selectNodeContents(scrollerOf(treeEl)!);
@@ -969,6 +974,7 @@
             sayAgent={sayAgent(node, kids.usualAgent)}
             oneLine={oneLine.has(node.key)}
             {room}
+            onHoldsLine={(holds) => { if (holds) holding.add(node.key); else holding.delete(node.key); }}
             stateSaid={line ? stateOf(desktop, node, humanClock.now) : null}
             now={railClock.now}
             tabStop={tabStop === node.key}

@@ -19,7 +19,7 @@
    * the roving tab stop, this row only renders `tabindex` from `tabStop`.
    */
   import type { RailNode } from '$lib/utils/rail-nodes';
-  import type { Snippet } from 'svelte';
+  import { untrack, type Snippet } from 'svelte';
   import {
     IN_BACKGROUND_WORD,
     LEAF_TONE,
@@ -49,7 +49,7 @@
   import type { AgentChatSlot } from '$lib/stores/desktop-overlay.svelte';
   import { daemonTerminalName } from '$lib/stores/process-title';
   import { processActivity } from '$lib/stores/process-activity.svelte';
-  import { daemonProjectName, processCwdDisplay, processHoverRows, processIdentity, processRingState, processRowName } from '$lib/stores/process-identity';
+  import { daemonProjectName, processCwdDisplay, processHoverRows, processIdentity, processRingState, processRowName, rowFolder } from '$lib/stores/process-identity';
   import { createHoverCard } from '$lib/utils/hover-card.svelte';
   import DockHoverCard from '../DockHoverCard.svelte';
   import ActivityAge from '../ActivityAge.svelte';
@@ -129,6 +129,8 @@
     stateSaid?: StateLine | null;
     /** The title sits beside the project instead of on its own line: the list is out of height (rail-fit.ts). */
     oneLine?: boolean;
+    /** Whether a second line is held for a place that is no title: the tree counts it when it fits the rows. */
+    onHoldsLine?: (holds: boolean) => void;
     /** Say which agent works there: it is not the one most of the desktop's programs run. */
     sayAgent?: boolean;
     /** What tells it from another row that reads the same. */
@@ -143,7 +145,7 @@
     node, now, tabStop, posinset, setsize, onActivate, level = 2, crumb,
     processId, processType, foreground = false, onContextMenu, onClose, renaming = false, onRename, onRenameDone,
     onPressDrag, dragOffset = null, settling = false, process, chat, executing = false, desktopName, badges = [], actions,
-    line = null, stateSaid = null, oneLine = false, twin, sayAgent = false, room = 'all'
+    line = null, stateSaid = null, oneLine = false, twin, sayAgent = false, room = 'all', onHoldsLine
   }: Props = $props();
 
   // ── Who it is (the dock card's derivation, process-identity.ts) ────────────────────────────
@@ -319,10 +321,13 @@
   const awaitsProject = $derived(!!line && !line.leadIsProject && !hasDetail && awaitsPlace);
   let keptLine = $state(false);
   $effect(() => { if (awaitsProject) keptLine = true; });
-  /** It is in no project after all (the home folder is none): the line that was kept says so, rather than going again. */
+  /** It leads with no project after all (the home folder is none, or its own name says it): the line that was kept says its folder, rather than going again. */
   const noProject = $derived(keptLine && !!line && !line.leadIsProject && !hasDetail && !notRunning
     && 'activityId' in node && !!node.activityId && processActivity.placeOf(node.activityId) !== undefined);
-  const reserved = $derived((awaitsProject || noProject) && !narrow && !folded);
+  const holdsLine = $derived(awaitsProject || noProject);
+  $effect(() => { const holds = holdsLine; untrack(() => onHoldsLine?.(holds)); });
+  const reserved = $derived(holdsLine && !narrow && !folded);
+  const folder = $derived(noProject && 'activityId' in node && node.activityId ? rowFolder(node.activityId, process) : null);
   /** The last line of a `line` row: only what the others do not say. */
   const extra = $derived(phrases.filter((p) => p.key === 'why' || p.key === 'cwd' || p.key.startsWith('fail')));
   const more = $derived(narrow ? [] : extra);
@@ -450,7 +455,7 @@
     </span>
     {#if line}
       {#if (narrow && stateSaid) || (detail && hasDetail)}{#if !folded}<span class="d2">{#if narrow}{@render stateWords()}{/if}{#if detail && hasDetail}<span class="d2t" class:branch={detail.isBranch} data-testid="rail-about" title={wholeDetail}>{detail.text ?? ''}{#if detail.beside}<span class="tw">{detail.text ? ' · ' : ''}{detail.beside}</span>{/if}</span>{#if sideBranch}<span class="d2b branch">{sideBranch}</span>{/if}{/if}</span>{/if}
-      {:else if reserved}<span class="d2">{#if noProject}<span class="d2t" data-testid="rail-about">{(process && processCwdDisplay(process, chat)?.text) || '~'}</span>{:else}<span class="wait" aria-hidden="true" data-testid="meta-skeleton"></span>{/if}</span>{/if}
+      {:else if reserved}<span class="d2">{#if noProject}<span class="d2t" data-testid="rail-about" title={folder}>{folder ?? '\u00a0'}</span>{:else}<span class="wait" aria-hidden="true" data-testid="meta-skeleton"></span>{/if}</span>{/if}
     {/if}
     </span>
     {#if line}

@@ -13,11 +13,13 @@ vi.mock('svelte', async () => {
 const h = vi.hoisted(() => ({ places: new Map<string, unknown>(), pending: true }));
 
 vi.mock('$lib/stores/process-activity.svelte', () => ({
-  processActivity: { get: () => undefined, notification: () => undefined, telemetryCell: () => undefined, nameOf: () => undefined, placeOf: (id: string) => h.places.get(id), placesPending: () => h.pending }
+  processActivity: { get: () => undefined, notification: () => undefined, telemetryCell: () => undefined, nameOf: () => undefined, placeOf: (id: string) => h.places.get(id), sessionManagerOf: () => 'sm1', placesPending: () => h.pending }
 }));
 vi.mock('$lib/stores/interruptions.svelte', () => ({ interruptions: { forOwner: () => undefined, setLostSessionSettler: () => {} } }));
 
 import { mount, unmount, tick } from 'svelte';
+import { terminalPlaces } from '$lib/stores/terminal-places.svelte';
+import { sessionManagerStore } from '$lib/stores/session-manager.svelte';
 import NodeRow from './NodeRow.svelte';
 
 /** An inline terminal in a shell's transcript, before the daemon has said where it works. */
@@ -54,6 +56,8 @@ const second = () => row().querySelectorAll('.d2');
 
 beforeEach(() => { h.places.clear(); h.pending = true; });
 afterEach(() => {
+  vi.restoreAllMocks();
+  terminalPlaces.clear();
   vi.useRealTimers();
   unmount(mounted);
   host.remove();
@@ -76,14 +80,31 @@ describe('a row that will lead with its project keeps one height while the proje
     expect(row().querySelector('[data-testid="meta-skeleton"]')).toBeNull();
   });
 
-  it('a shell in the home folder, which is no project, says so on that line instead of losing it', async () => {
+  it('keeps the line, blank, when an older daemon names neither a project nor a folder', async () => {
     const props = await render();
-    h.places.set('t1', { project: { key: 'k', name: 'me', branch: null }, folder: null });
+    h.places.set('t1', { project: null, folder: null });
+    props.node = { ...node };
+    await settle();
+    expect(second()).toHaveLength(1);
+    expect(second()[0].textContent).toBe('\u00a0');
+  });
+
+  it.each([
+    ['in the home folder, which is no project', '/home/me', '~'],
+    ['in the project it is named after', '/home/me/work/pwsh', '~/work/pwsh']
+  ])('a terminal %s says its folder on that line instead of losing it', async (_, cwd, said) => {
+    vi.spyOn(sessionManagerStore, 'getSessionManager').mockReturnValue({ env: { home: '/home/me', platform: 'linux' } } as never);
+    const held: boolean[] = [];
+    const props = await render({ onHoldsLine: (h: boolean) => held.push(h) });
+    const place = { project: { key: 'k', name: 'pwsh', branch: null }, folder: null };
+    terminalPlaces.note('t1', { ...place, cwd, cwdSource: 'process' }, true);
+    h.places.set('t1', place);
     props.node = { ...node };
     await settle();
     expect(row().classList.contains('two')).toBe(true);
     expect(second()).toHaveLength(1);
-    expect(second()[0].textContent).toBe('~');
+    expect(second()[0].textContent).toBe(said);
+    expect(held.at(-1)).toBe(true);
   });
 
   it('gives the line back when no place comes', async () => {
