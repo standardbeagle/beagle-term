@@ -19,9 +19,10 @@ public class TileStartsTests : IDisposable
 
     public TileStartsTests() => _starts = On(new TileStarts());
 
-    private readonly string _dir = Directory.CreateTempSubdirectory("bt-tile-starts-").FullName;
+    private readonly TestTempDir _temp = TestTempDir.Create("tile-starts");
+    private string _dir => _temp.Path;
 
-    public void Dispose() => Directory.Delete(_dir, recursive: true);
+    public void Dispose() => _temp.Dispose();
 
     private TileStarts Daemon(string instance) => On(new TileStarts
     {

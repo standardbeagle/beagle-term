@@ -135,4 +135,49 @@ public sealed class TestTempSweepTests : IDisposable
         Assert.Equal(0, TestTemp.SweepDeadTestHostRoots(_temp.FullName));
         Assert.True(Directory.Exists(other));
     }
+
+    [Fact]
+    public void ALeftoverOfAnEarlierProcessWithThisPid_IsRemoved()
+    {
+        using var self = Process.GetCurrentProcess();
+        var leftover = Root("same-pid", new
+        {
+            pid = Environment.ProcessId,
+            startTicks = StartTicksOf(self) - TimeSpan.TicksPerHour,
+            machine = Environment.MachineName,
+        });
+
+        Assert.Equal(1, TestTemp.SweepDeadTestHostRoots(_temp.FullName));
+        Assert.False(Directory.Exists(leftover));
+    }
+
+    [Fact]
+    public void AnOwnedDirectory_IsPrivate_NamesItsOwner_AndIsKeptWhileItLives()
+    {
+        var a = TestTemp.CreateOwnedDirectory(_temp.FullName, ShortSocketDir.Prefix + "x-");
+        var b = TestTemp.CreateOwnedDirectory(_temp.FullName, ShortSocketDir.Prefix + "x-");
+
+        Assert.NotEqual(a, b);
+        Assert.True(File.Exists(Path.Combine(a, "owner.json")));
+        if (!OperatingSystem.IsWindows())
+            Assert.Equal(UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute, File.GetUnixFileMode(a));
+        Assert.Equal(TestTemp.OwnerState.Alive, TestTemp.OwnerStateOf(a));
+        Assert.Equal(0, TestTemp.SweepDeadOwnedDirectories(_temp.FullName, ShortSocketDir.Prefix));
+        Assert.True(Directory.Exists(a));
+    }
+
+    /// <summary>A killed host never disposes its short socket directories; the next host's sweep takes them.</summary>
+    [Fact]
+    public void ShortSocketDirectories_OfAGoneOwner_AreSwept_AndNothingElse()
+    {
+        var (pid, startTicks) = ExitedChild();
+        var gone = Directory.CreateDirectory(Path.Combine(_temp.FullName, ShortSocketDir.Prefix + "gone")).FullName;
+        File.WriteAllText(Path.Combine(gone, "owner.json"),
+            JsonSerializer.Serialize(new { pid, startTicks, machine = Environment.MachineName }));
+        var hostRoot = Root("not-a-socket-dir", new { pid, startTicks, machine = Environment.MachineName });
+
+        Assert.Equal(1, TestTemp.SweepDeadOwnedDirectories(_temp.FullName, ShortSocketDir.Prefix));
+        Assert.False(Directory.Exists(gone));
+        Assert.True(Directory.Exists(hostRoot));
+    }
 }

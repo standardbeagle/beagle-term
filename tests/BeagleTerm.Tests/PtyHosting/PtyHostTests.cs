@@ -57,11 +57,23 @@ public sealed class PtyHostTests : IAsyncLifetime
     }
 
     /// <summary>
-    /// The hosts' logs: small, one per host, kept for the rest of the run (they are what explains a failure
-    /// here) under the run's temp root, which goes when the run does. They used to go to a fixed directory
-    /// in the shared temp directory that nothing emptied: 3,600 files on one CI runner.
+    /// The hosts' logs, kept after the test and after the run (they are what explains a failure here): small,
+    /// one per host, named by its pipe. Under the tree's <c>test-results/ptyhost</c> (gitignored), as
+    /// <c>RunspaceHostTestSetup</c> keeps its hosts' — the run's temp root is removed when the run ends, pass or
+    /// fail, which took them with it. They used to go to a fixed directory in the shared temp directory that
+    /// nothing emptied: 3,600 files on one CI runner. Without a source tree (a copied test binary) they go in a
+    /// directory of this test host's own.
     /// </summary>
-    internal static readonly string LogDir = Path.Combine(TestTemp.Root, "ptyhost-logs");
+    internal static readonly string LogDir = TestResultsDir() is { } results
+        ? Path.Combine(results, "ptyhost")
+        : TestTemp.CreateSubdirectory("ptyhost-logs-").FullName;
+
+    private static string? TestResultsDir()
+    {
+        for (var dir = new DirectoryInfo(AppContext.BaseDirectory); dir is not null; dir = dir.Parent)
+            if (File.Exists(Path.Combine(dir.FullName, "BeagleTerm.sln"))) return Path.Combine(dir.FullName, "test-results");
+        return null;
+    }
 
     internal static PtyHostRouting.Options NewOptions(string root, params string[] extra)
     {

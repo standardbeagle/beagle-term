@@ -26,14 +26,18 @@ public sealed class LocalServerStopProofTests : IDisposable
 
     private readonly Dictionary<string, string?> _prior = [];
     private readonly List<Process> _victims = [];
+    private readonly ShortSocketDir _short;
     private readonly string _root;
+    private readonly string _sharedTemp;
 
     public LocalServerStopProofTests()
     {
         foreach (var v in Vars) _prior[v] = Environment.GetEnvironmentVariable(v);
-        // Directly in the temp directory, not under TestTemp.Root: a socket path under the run's root would pass the
-        // 100-byte sun_path budget on a runner whose TMPDIR is already deep. Random and 0700, so it is nobody else's.
-        _root = Path.Combine(Path.GetTempPath(), "bs" + Guid.NewGuid().ToString("N")[..8]);
+        // A short private directory (the user's runtime directory when there is one), not the shared temp directory:
+        // a socket path under the run's root would pass the 100-byte sun_path budget on a runner whose TMPDIR is
+        // already deep. Made before XDG_RUNTIME_DIR is cleared below, which is what it reads.
+        _short = ShortSocketDir.Create("bs");
+        _root = _short.Path;
         Assert.True(PrivateDirectory.TryEnsure(_root));
         Environment.SetEnvironmentVariable("XDG_RUNTIME_DIR", null);
         Environment.SetEnvironmentVariable("BEAGLE_RUNTIME_DIR", null);
@@ -41,9 +45,9 @@ public sealed class LocalServerStopProofTests : IDisposable
         Environment.SetEnvironmentVariable("UID", null);
         Environment.SetEnvironmentVariable("BEAGLE_DATA_DIR", Private("d"));
         // The "shared temp" of these tests: private to the test, so planting in it harms nobody.
-        var temp = Directory.CreateDirectory(Path.Combine(_root, "t")).FullName;
-        Environment.SetEnvironmentVariable("TMPDIR", temp);
-        Environment.SetEnvironmentVariable("TMP", temp); // what Windows reads
+        _sharedTemp = Directory.CreateDirectory(Path.Combine(_root, "t")).FullName;
+        Environment.SetEnvironmentVariable("TMPDIR", _sharedTemp);
+        Environment.SetEnvironmentVariable("TMP", _sharedTemp); // what Windows reads
     }
 
     public void Dispose()
@@ -54,7 +58,7 @@ public sealed class LocalServerStopProofTests : IDisposable
             try { if (!p.HasExited) p.Kill(entireProcessTree: true); } catch { }
             p.Dispose();
         }
-        try { Directory.Delete(_root, recursive: true); } catch { }
+        _short.Dispose();
     }
 
     private string Private(string name)
@@ -93,7 +97,7 @@ public sealed class LocalServerStopProofTests : IDisposable
     {
         Skip.If(OperatingSystem.IsWindows(), "Windows temp is per user; the shared /tmp is the Unix case");
         var victim = Victim();
-        var dir = Directory.CreateDirectory(Path.Combine(Path.GetTempPath(), planted)).FullName;
+        var dir = Directory.CreateDirectory(Path.Combine(_sharedTemp, planted)).FullName;
         // Everything the old check could ask for: a live pid and its true start time.
         WriteInfo(dir, "local-server.info", victim.Id, LocalServerDiscovery.ProcessStartTicks(victim.Id));
 

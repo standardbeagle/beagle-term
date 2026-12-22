@@ -16,13 +16,29 @@ public class ServerLogTests
 {
     private static readonly string Home = Path.Combine(Path.GetTempPath(), "beagle-home");
 
+    /// <summary>
+    /// The daemon's rule on a machine that configures nothing. This test host points BEAGLE_LOG_DIR at its
+    /// own root, so the default rule is asked of unconfigured settings; <see cref="ServerLog.ResolveLogPath"/>
+    /// asks the same rule of the process's own (<c>TheDaemonAsksTheRuleOfItsOwnSettings</c>).
+    /// </summary>
+    private static string Resolve(string? overridePath, string? instance, string home) =>
+        BeagleTermPaths.ServerLogPathFor(overridePath, instance, home, TestPathSettingsIsolation.Unconfigured(home));
+
+    [Fact]
+    public void TheDaemonAsksTheRuleOfItsOwnSettings()
+    {
+        foreach (var instance in new[] { null, "default", "e2e" })
+            Assert.Equal(BeagleTermPaths.ServerLogPathFor(null, instance, Home, PathSettings.Current),
+                ServerLog.ResolveLogPath(null, instance, Home));
+    }
+
     [Fact]
     public void TheDefaultInstanceKeepsTheHistoricalPath()
     {
         var historical = Path.Combine(Home, ".beagle-term", "server.log");
-        Assert.Equal(historical, ServerLog.ResolveLogPath(null, null, Home));
-        Assert.Equal(historical, ServerLog.ResolveLogPath(null, "", Home));
-        Assert.Equal(historical, ServerLog.ResolveLogPath(null, BeagleTermPaths.DefaultInstance, Home));
+        Assert.Equal(historical, Resolve(null, null, Home));
+        Assert.Equal(historical, Resolve(null, "", Home));
+        Assert.Equal(historical, Resolve(null, BeagleTermPaths.DefaultInstance, Home));
     }
 
     /// <summary>
@@ -33,11 +49,11 @@ public class ServerLogTests
     [Fact]
     public void ANamedInstanceLogsInItsOwnServerDirectory_NotTheDefaultInstances()
     {
-        var e2e = ServerLog.ResolveLogPath(null, "e2e", Home);
+        var e2e = Resolve(null, "e2e", Home);
 
         Assert.Equal(Path.Combine(Home, ".beagle-term-e2e", "server.log"), e2e);
         Assert.NotEqual(Path.Combine(Home, ".beagle-term"), Path.GetDirectoryName(e2e));
-        Assert.NotEqual(e2e, ServerLog.ResolveLogPath(null, "work", Home));
+        Assert.NotEqual(e2e, Resolve(null, "work", Home));
     }
 
     [Fact]
@@ -50,7 +66,7 @@ public class ServerLogTests
             var layout = BeagleTerm.Pty.Transport.RemoteHostLayout.For(instance);
             Assert.Equal(
                 Path.Combine(Home, layout.ServerDirName, "server.log"),
-                ServerLog.ResolveLogPath(null, instance, Home));
+                Resolve(null, instance, Home));
             Assert.Equal($"$HOME/{layout.ServerDirName}/server.log", layout.ServerLogPath);
         }
     }
@@ -60,7 +76,7 @@ public class ServerLogTests
     {
         // The same normalisation BeagleTermPaths applies to the data directory and socket, so
         // a caller-supplied name cannot pick a path.
-        Assert.Equal(Path.Combine(Home, ".beagle-term-a-b", "server.log"), ServerLog.ResolveLogPath(null, "../A/B", Home));
+        Assert.Equal(Path.Combine(Home, ".beagle-term-a-b", "server.log"), Resolve(null, "../A/B", Home));
     }
 
     [Fact]
@@ -110,13 +126,13 @@ public class ServerLogTests
 
         Assert.Equal(
             Path.Combine(home, ".beagle-term", "server.log"),
-            ServerLog.ResolveLogPath(null, null, home));
+            Resolve(null, null, home));
         Assert.Equal(
             Path.Combine(home, ".beagle-term-e2e", "server.log"),
-            ServerLog.ResolveLogPath("  ", "e2e", home));
+            Resolve("  ", "e2e", home));
 
         var overridePath = Path.Combine(Path.GetTempPath(), "elsewhere", "daemon.log");
-        Assert.Equal(Path.GetFullPath(overridePath), ServerLog.ResolveLogPath(overridePath, "e2e", home));
+        Assert.Equal(Path.GetFullPath(overridePath), Resolve(overridePath, "e2e", home));
     }
 
     // ---- rotation backoff ----------------------------------------------------------------------

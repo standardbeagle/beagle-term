@@ -18,11 +18,11 @@
  */
 
 import { test, expect, devices, type Page, type Browser, type Locator } from '@playwright/test';
-import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { closeAllSessions, isWindows, runCommand, waitForSession } from '../fixtures';
-import { e2eTmpdir } from '../fixtures/temp';
+import { testTempDir, type TestTempDir } from '../fixtures/temp';
 
 const ACTIVE = '.desktop-content:not(.hidden)';
 const SHOTS = process.env.BEAGLE_E2E_SHOT_DIR;
@@ -42,9 +42,20 @@ interface Rig {
   notes: string;
 }
 
+const temps: TestTempDir[] = [];
+test.afterEach(async () => {
+  await closeAllSessions().catch(() => {});
+  // After the sessions: the program a terminal ran lives in it, or writes there.
+  for (const d of temps.splice(0)) {
+    try { d.dispose(); } catch { /* a program still exiting holds it on Windows; the run's root goes with the run */ }
+  }
+});
+
 function makeFolder(): Rig {
   const token = randomUUID().slice(0, 8);
-  const dir = mkdtempSync(join(e2eTmpdir(), `beagle-mobile-viewer-${token}-`)).replace(/\\/g, '/');
+  const tmp = testTempDir('mobileview');
+  temps.push(tmp);
+  const dir = tmp.path.replace(/\\/g, '/');
   const notes = `${dir}/notes-${token}.md`;
   writeFileSync(notes, `# Notes ${token}\n\nfirst line\n`);
   writeFileSync(`${dir}/big.log`, 'log line 0123456789\n'.repeat(55_000)); // ~1.0 MB

@@ -8,11 +8,10 @@
  * (tests/Statewalk/models/tile-start-race.kdl); only this shows two pages and a real program, and counts its runs.
  */
 import { test, expect, type Page, type WebSocketRoute } from '@playwright/test';
-import { existsSync, mkdtempSync, readFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { existsSync, readFileSync } from 'node:fs';
 import { randomUUID } from 'node:crypto';
 import { closeAllSessions, textarea, waitForSession } from '../fixtures';
-import { e2eTmpdir } from '../fixtures/temp';
+import { testTempDir, type TestTempDir } from '../fixtures/temp';
 
 const psQuote = (s: string) => `'${s.replace(/'/g, "''")}'`;
 
@@ -29,12 +28,17 @@ async function terminalTexts(page: Page): Promise<string> {
   });
 }
 
-test.afterAll(() => closeAllSessions());
+let tmp: TestTempDir | undefined;
+test.afterAll(async () => {
+  await closeAllSessions();
+  tmp?.dispose();
+});
 
 test('a window opened before a new tile has started shows the one run of its command', async ({ page, context }) => {
   test.setTimeout(180_000);
   const token = randomUUID().slice(0, 8);
-  const runs = join(mkdtempSync(join(e2eTmpdir(), 'beagle-one-start-')), 'runs.txt');
+  tmp = testTempDir('one-start');
+  const runs = tmp.file('runs.txt');
   const ran = () => (existsSync(runs) ? readFileSync(runs, 'utf8').trim().split(/\s+/) : []);
   // Says which run it is, in the file and on the screen.
   const script = `Add-Content -LiteralPath ${psQuote(runs)} -Value $PID; Write-Host "ran-${token}-$PID."`;

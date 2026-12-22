@@ -17,7 +17,7 @@ public sealed class ClaudeLoginsTests : IDisposable
 {
     private const string A = "a@example.com", B = "b@example.com", C = "c@example.com";
     private static readonly TimeSpan Bound = TestTimeouts.Hang;
-    private readonly string _home = Directory.CreateTempSubdirectory("bt-claude-logins-").FullName;
+    private readonly TestTempDir _home = TestTempDir.Create("claude-logins");
     private readonly FakeClaude _claude = new();
     private readonly FakeTimeProvider _time = new();
     private readonly List<string> _typed = [];
@@ -36,7 +36,7 @@ public sealed class ClaudeLoginsTests : IDisposable
         Directory.CreateDirectory(Team);
     }
 
-    public void Dispose() { _handler.Dispose(); Directory.Delete(_home, recursive: true); }
+    public void Dispose() { _handler.Dispose(); _home.Dispose(); }
 
     private string Main => Path.Combine(_home, ".claude");
     private string Team => Path.Combine(_home, ClaudeHost.AccountsDirName, "team");

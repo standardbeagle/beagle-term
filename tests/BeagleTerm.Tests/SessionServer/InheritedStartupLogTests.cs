@@ -10,11 +10,12 @@ namespace BeagleTerm.Tests.Sessions;
 /// </summary>
 public sealed class InheritedStartupLogTests : IDisposable
 {
-    private readonly string _dir = Directory.CreateTempSubdirectory("bt-isl-").FullName;
+    private readonly TestTempDir _temp = TestTempDir.Create("isl");
+    private string _dir => _temp.Path;
 
     public void Dispose()
     {
-        try { Directory.Delete(_dir, recursive: true); } catch (IOException) { /* best effort */ }
+        _temp.Dispose();
     }
 
     [SkippableTheory]

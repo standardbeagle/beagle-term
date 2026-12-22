@@ -1,7 +1,8 @@
 # Test hygiene — structural guard against flakes
 
 Enforced by `tests/BeagleTerm.Tests/Hygiene/TestHygieneInvariantTests.cs` (fast gate), one `[Fact]`
-per rule. It scans `tests/BeagleTerm.Tests/**/*.cs` with comments and string literals stripped.
+per rule. It scans `tests/BeagleTerm.Tests/**/*.cs` with comments and string literals stripped
+(R9 keeps the literals, and also scans the vitest, Playwright and Go test trees).
 
 ## Why
 
@@ -54,15 +55,43 @@ Every rule below is a flake this suite has actually had: `SocketPathBuilderTests
   `Task.WhenAny`) or a best-effort cleanup wait (`try { await x.WaitAsync(…); } catch { }`): a slow
   machine makes those pass, never fail.
 
-- **R9** No fixed name under the system temp directory: `Path.Combine(Path.GetTempPath(), "name"…)`
-  with a bare literal is the same path in every run on the machine. A run's temp state goes in the
-  run's own root under a random name — `TestTemp.CreateSubdirectory("bt-x-")` / `TestTemp.NewPath("bt-x-")`
-  (the root goes when the run ends) — never a random child of a fixed shared parent, and it is removed
-  when the test is done. Test daemons' state roots follow `TestTemp.Root` too
-  (`SessionServer.TestStateRootParent`). Every test daemon used to sit under `$TMPDIR/beagleterm-test-daemon/`;
-  whatever a run failed to remove stayed there for good, and a CI runner's RAM-backed `/tmp` held 2430
-  leaked roots (1.3 GB) after two days. A path that is only a string and is never created may be
-  allowlisted as such.
+- **R9** A test never computes a path into the shared temp directory: no `Path.GetTempPath` (called or
+  as a method group), `GetTempFileName`, `Directory.CreateTempSubdirectory`, `GetEnvironmentVariable("TMPDIR")`
+  (or `TEMP`/`TMP`) or `"/tmp…"` literal (C#); no `tmpdir()`, `process.env.TMPDIR` or `'/tmp…'` (vitest
+  under `src/BeagleTerm.Frontend/src`, the Playwright tree); no `os.TempDir()`, `os.MkdirTemp("", …)`,
+  `os.CreateTemp("", …)`, `os.Getenv("TMPDIR")` or `"/tmp…"` (Go `*_test.go` under `tools/`). A temp
+  directory made INSIDE one the test owns (`os.MkdirTemp(t.TempDir(), …)`, `mkdtempSync(join(dir.path, …))`)
+  is fine. So
+  no fixed name there, and no listing, glob or socket there. A test that needs disk takes its OWN
+  directory — a random name, mode 0700, removed when the test ends, passed or failed — from the one
+  helper per language, which is the only file allowed to touch the shared directory:
+  `TestTempDir.Create("x")` (C#, `Helpers/TestTemp.cs`; `using`, or a field disposed in `Dispose`),
+  `useTestTempDir()` (vitest, `src/test-setup/temp-dir.ts`), the `tempDir` fixture or `testTempDir()`
+  (Playwright, `fixtures/temp.ts`), `t.TempDir()` (Go). Everything goes inside it, Unix sockets
+  included (`sun_path` is 108 bytes; product sockets go through `SocketPathBuilder`, whose fallbacks
+  shorten what does not fit). A product location is reached the way the product reaches it, through
+  `BeagleTermPaths`: the test host points every `BEAGLE_*_DIR` (runtime excepted) and
+  `BEAGLE_PATHS_FILE` at its private root (`TestPathSettingsIsolation`). A file or git capability is
+  reached through the capability, whose containment (`ResolveContainedChild`) is then under test too.
+  A path that is only a string and is never opened is a neutral one (`/work/x`), not `/tmp`. A path on
+  a REMOTE host (a WSL distro, an SSH container) is made there with `mktemp -d` and removed. The keys
+  are per class (C#, `class <Name>`) and per file (others, `file`), under rules `R9`, `R9-vitest`,
+  `R9-playwright` and `R9-go` — so an allowlisted class or file can gain a second use unseen: the entries
+  are migration debt to be removed, not a place to add to. **R9-fixed**: no fixed
+  name either, under the run root or under the shared directory in a class still allowlisted for R9 —
+  `Path.Combine(TestTemp.Root, "literal", …)` is one path for every test host of the run and every parallel
+  class; `Path.Combine(Path.GetTempPath(), "literal"…)`, or a `"/tmp/name"` the test writes, is one path for
+  every run on the machine (statement keys). Test daemons' state roots follow `TestTemp.Root` too
+  (`SessionServer.TestStateRootParent`). A log a failure needs goes under `test-results/` (kept),
+  not the run root (removed when the run ends, pass or fail). Helpers that place a test's directory:
+  `TestTemp.cs` (the run root: `beagle-run-testhost-<pid>-<random>`, exclusive create, `owner.json`,
+  failing loudly rather than falling back to the bare temp directory) and `ShortSocketDir` (socket tests:
+  `$XDG_RUNTIME_DIR/btt-*`, else `<temp>/btt-*`, never under the deep run root); both sweep their
+  leftovers by the owner rule (pid + start time) at start.
+  Why: the self-hosted Linux runners' shared `/tmp` held ~4,500 test leftovers (test-host roots, a
+  history file per host, sockets of killed host processes, dotnet's own diagnostics files), and a test
+  that listed the temp directory failed on them five runs in a row. CI test jobs also run with
+  `TMPDIR` at the job's `RUNNER_TEMP` (`.github/actions/private-temp`), which the runner empties.
 - **R10** Every in-process daemon a test makes (`new SessionServer(seed)`,
   `SessionServer.CreateIsolatedForTests()`, `IsolatedDaemon.Create()`) is disposed in that file —
   `await using`, or `.DisposeAsync()` — or handed on (an argument, a return, an assignment) to what owns it. Its state
@@ -110,8 +139,8 @@ collection for any new elapsed-time check.
 ## Allowlist
 
 `tools/lint/test-hygiene-allowlist.txt`, one entry per line: `<rule>::<relpath>::<text>  # rationale`.
-`<text>` is `class <Name>` for R1/R2/R5/R6 and the normalized offending statement for R3/R4 — never a
-line number. A failing rule prints the exact keys to paste. Entries are debt: the rationale says
+`<text>` is `class <Name>` for R1/R2/R5/R6/R9, `file` for R9-vitest/R9-playwright/R9-go, and the
+normalized offending statement for R3/R4 — never a line number. A failing rule prints the exact keys to paste. Entries are debt: the rationale says
 why it is safe *today* (`debt: ...`). An entry that no longer matches fails its rule — delete it
 when you fix the code, so the list only shrinks. Fix R1/R2 for real; do not allowlist them.
 

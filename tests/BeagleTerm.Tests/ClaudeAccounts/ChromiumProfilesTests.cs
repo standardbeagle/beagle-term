@@ -1,5 +1,6 @@
 using System.Text;
 using BeagleTerm.App.ClaudeAccounts;
+using BeagleTerm.Tests.Helpers;
 using Xunit;
 
 namespace BeagleTerm.Tests.ClaudeAccounts;
@@ -28,14 +29,11 @@ public sealed class ChromiumProfilesTests
     [Fact]
     public void ANewProfile_IsOneNeitherTheListNorTheDiskHas()
     {
-        var data = Directory.CreateTempSubdirectory("bt-chrome-").FullName;
-        try
-        {
-            File.WriteAllText(Path.Combine(data, "Local State"), """{"profile":{"info_cache":{"Default":{"name":"a"},"Profile 1":{"name":"b"}}}}""");
-            Directory.CreateDirectory(Path.Combine(data, "Profile 2"));
-            Assert.Equal("Profile 3", ChromiumProfiles.NewProfileDir(new("chrome", "Chrome", "/x", data)));
-        }
-        finally { Directory.Delete(data, recursive: true); }
+        using var dir = TestTempDir.Create("chrome");
+        var data = dir.Path;
+        File.WriteAllText(Path.Combine(data, "Local State"), """{"profile":{"info_cache":{"Default":{"name":"a"},"Profile 1":{"name":"b"}}}}""");
+        Directory.CreateDirectory(Path.Combine(data, "Profile 2"));
+        Assert.Equal("Profile 3", ChromiumProfiles.NewProfileDir(new("chrome", "Chrome", "/x", data)));
     }
 
     [Theory]

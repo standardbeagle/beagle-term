@@ -15,11 +15,12 @@ namespace BeagleTerm.Tests.App;
 /// </summary>
 public sealed class DevServerTokenTests : IDisposable
 {
-    private readonly string _dir = Directory.CreateTempSubdirectory("btdt").FullName;
+    private readonly TestTempDir _temp = TestTempDir.Create("btdt");
+    private string _dir => _temp.Path;
 
     public void Dispose()
     {
-        try { Directory.Delete(_dir, recursive: true); } catch (IOException) { } catch (UnauthorizedAccessException) { }
+        _temp.Dispose();
     }
 
     [Fact]

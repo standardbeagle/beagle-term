@@ -417,17 +417,121 @@ public class TestHygieneInvariantTests
             "write it as Assert.False(...), Assert.Null(...), Assert.ThrowsAsync<TimeoutException>, or Task.WhenAny.");
     }
 
+    // ------------------------------------------------------------------ R9: private temp directories
+
+    // A test that needs disk takes its own random, 0700 directory and removes it however the test ends:
+    // TestTempDir (C#), createTestTempDir (vitest), testTempDir (Playwright), t.TempDir() (Go). A test
+    // never computes a path into the SHARED temp directory: no GetTempPath()/tmpdir()/os.TempDir(), no
+    // GetTempFileName, no "/tmp" literal, no fixed name there, and so no listing, glob or socket there.
+    // The CI runners' shared /tmp held ~4,500 test leftovers, and a test that listed it failed on them.
+    //
+    // Each language has two patterns, NAMES and LITERALS, both matched against the code with comments
+    // stripped and strings kept (an interpolation hole is part of its literal). A call that makes a temp directory INSIDE a directory the test already owns
+    // (`os.MkdirTemp(t.TempDir(), "x")`, `mkdtempSync(join(dir.path, "x-"))`) is not shared temp, so
+    // mkdtemp is only flagged where its parent is the shared one (Go's `""`; TS's tmpdir()/e2eTmpdir() are
+    // caught as names).
+    // NamesInCode: match NAMES with strings kept (C#/TS: an interpolation hole is part of its literal, so a
+    // `$"{Path.GetTempPath()}"` would vanish from the skeleton); Go has no interpolation, so its names are
+    // matched against the skeleton and a skip message that merely says "os.TempDir" is not code.
+    private sealed record TempPatterns(Regex Names, Regex Literals, bool NamesInCode = true);
+
+    private static readonly TempPatterns CsSharedTemp = new(
+        // A method group (`Func<string> f = Path.GetTempPath;`) counts as much as a call.
+        new Regex(@"\b(?<what>GetTempPath|GetTempFileName|CreateTempSubdirectory)\b"),
+        new Regex(@"(?<what>""/tmp)(?=[/""])|\bGetEnvironmentVariable\s*\(\s*(?<what>""(?:TMPDIR|TEMP|TMP)"")\s*\)"));
+
+    private static readonly TempPatterns TsSharedTemp = new(
+        // e2eTmpdir() is the Playwright run root, or the bare temp directory outside the runner.
+        new Regex(@"(?<![\w$])(?<what>tmpdir|e2eTmpdir)\s*\(|\bos\s*\.\s*(?<what>tmpdir)\b|\b(?<what>process\s*\.\s*env\s*\.\s*(?:TMPDIR|TEMP|TMP))\b"),
+        new Regex(@"(?<what>['""`]/tmp)(?=[/'""`])|(?<what>process\s*\.\s*env\s*\[\s*['""`](?:TMPDIR|TEMP|TMP)['""`]\s*\])"));
+
+    private static readonly TempPatterns GoSharedTemp = new(
+        new Regex(@"\b(?<what>os\.TempDir)\b"),
+        new Regex(@"\b(?<what>os\.MkdirTemp|os\.CreateTemp|ioutil\.TempDir|ioutil\.TempFile)\s*\(\s*""""\s*,|(?<what>[""`]/tmp)(?=[/""`])" +
+                  @"|\bos\.(?:Getenv|LookupEnv)\s*\(\s*(?<what>""(?:TMPDIR|TEMP|TMP)"")\s*\)"),
+        NamesInCode: false);
+
+    private static IEnumerable<Match> SharedTempMatches(TempPatterns patterns, SourceFile file) =>
+        patterns.Names.Matches(patterns.NamesInCode ? file.Code : file.Skeleton).Concat(patterns.Literals.Matches(file.Code)).OrderBy(m => m.Index);
+
+    /// <summary>The one place per tree that may touch the shared temp directory: the helper that makes private ones.</summary>
+    private static readonly string[] TempHelpers =
+    [
+        "tests/BeagleTerm.Tests/Helpers/TestTemp.cs",
+        "tests/BeagleTerm.Tests/Hygiene/TestHygieneInvariantTests.cs",
+        "tests/BeagleTerm.Tests/Utilities/ShortSocketDir.cs",
+        "src/BeagleTerm.Frontend/src/test-setup/temp-dir.ts",
+        "tests/playwright/fixtures/temp.ts",
+    ];
+
+    private const string R9Remedy =
+        "Take the test's own directory and keep everything it writes inside it: `using var dir = TestTempDir.Create(\"x\")` " +
+        "(C#), `const dir = useTestTempDir()` (vitest, src/test-setup/temp-dir.ts), `testTempDir(testInfo)` (Playwright, " +
+        "fixtures/temp.ts), `t.TempDir()` (Go). A product location goes through BeagleTermPaths, which the test host already " +
+        "points at its private root. A fake path that is never opened is a neutral one (\"/work/x\"), not /tmp.";
+
+    [Fact]
+    public void R9_DotnetTests_NeverUseTheSharedTempDirectory()
+    {
+        var corpus = Corpus.Instance;
+        var violations = new List<Violation>();
+        foreach (var file in corpus.Files)
+        {
+            if (TempHelpers.Contains(file.RelPath)) continue;
+            var seen = new HashSet<string>(StringComparer.Ordinal);
+            foreach (var m in SharedTempMatches(CsSharedTemp, file))
+            {
+                var owner = corpus.OwnerOf(file, m.Index);
+                AddOnce(seen, violations, "R9", file, m.Index, $"class {owner?.Name ?? "<top-level>"}",
+                    $"{m.Groups["what"].Value.TrimStart('"')} — a path into the shared temp directory");
+            }
+        }
+        AssertClean("R9", violations, R9Remedy);
+    }
+
+    [Fact]
+    public void R9_VitestTests_NeverUseTheSharedTempDirectory() =>
+        AssertTreeClean("R9-vitest", "src/BeagleTerm.Frontend/src", TsSharedTemp,
+            rel => rel.EndsWith(".test.ts", StringComparison.Ordinal) || rel.EndsWith(".test.js", StringComparison.Ordinal)
+                || rel.Contains("/test-setup/", StringComparison.Ordinal) || rel.Contains("/__tests__/", StringComparison.Ordinal));
+
+    [Fact]
+    public void R9_PlaywrightTests_NeverUseTheSharedTempDirectory() =>
+        AssertTreeClean("R9-playwright", "tests/playwright", TsSharedTemp,
+            rel => rel.EndsWith(".ts", StringComparison.Ordinal) || rel.EndsWith(".js", StringComparison.Ordinal)
+                || rel.EndsWith(".mjs", StringComparison.Ordinal));
+
+    [Fact]
+    public void R9_GoTests_NeverUseTheSharedTempDirectory() =>
+        AssertTreeClean("R9-go", "tools", GoSharedTemp, rel => rel.EndsWith("_test.go", StringComparison.Ordinal));
+
+    // `Path.Combine(TestTemp.Root, "name", ...)` / `Path.Join(...)` with every other component a literal.
+    // The run root is one per run, and under a wrapper (scripts/run-tests.ps1) every test host of that run
+    // shares it — a rerun beside the run it repeats, two halves of a split suite — as does every parallel
+    // class of one host. A path made only of literals is the same path in all of them: one deletes the
+    // directory another is writing. (From #604, which checked the same under the bare temp directory, now
+    // R9 itself.) A Guid, a pid or a TestTempDir in any component makes the path the test's own.
+    private static readonly Regex RunRootPathCall = new(
+        @"\bPath\s*\.\s*(?:Combine|Join)\s*\(\s*TestTemp\s*\.\s*Root\s*,");
+    private static readonly Regex PlainLiteral = new(@"^\s*@?""[^""]*""\s*$");
+
+    // The same under the shared temp directory, statement by statement: R9 keys a class, so without this an
+    // allowlisted class could gain a fixed name unseen.
     // `Path.Combine(Path.GetTempPath(), "name"` with the name a bare literal: the same path in every run.
     private static readonly Regex FixedTempName = new(
         @"\bPath\s*\.\s*(?:Combine|Join)\s*\(\s*Path\s*\.\s*GetTempPath\s*\(\s*\)\s*,\s*@?""[^""]*""\s*(?=[,)])");
 
-    // Every in-process daemon put its state under $TMPDIR/beagleterm-test-daemon/, one directory shared
-    // by every run on the machine, so whatever a run failed to remove stayed there for good and no run
-    // could tell its own apart: a CI runner's RAM-backed /tmp held 2430 leaked roots (1.3 GB) after
-    // two days. A run's temp state goes under the run's own root (TestTemp) with a random name, removed
-    // when the test is done — never a fixed name, and never a random child of a fixed shared parent.
+    // A literal "/tmp/..." with no interpolation hole, written straight to disk or kept in a variable
+    // the test then writes or creates: the same shared path in every run, spelled out instead of
+    // asked for. A "/tmp/..." that is only data (a URI, an expected string) is never written and is not flagged.
+    private const string TmpLiteral = @"\$?@?""/tmp/[^""{]*""";
+    private static readonly Regex WritesFixedTmpLiteral = new(
+        @"\b(?:File\s*\.\s*(?:Write|Append|Create|Copy|Move|Open)\w*|Directory\s*\.\s*CreateDirectory)\s*\(\s*(?:[^,()]+,\s*)?" + TmpLiteral);
+    private static readonly Regex AssignsFixedTmpLiteral = new(
+        @"\b(?<v>[A-Za-z_]\w*)\s*=\s*" + TmpLiteral + @"\s*;");
+
     [Fact]
-    public void R9_TempPaths_AreRandomPerRun_NeverAFixedName()
+    public void R9_FixedNames_UnderTheRunRootOrTheSharedTemp()
     {
         var corpus = Corpus.Instance;
         var violations = new List<Violation>();
@@ -438,16 +542,70 @@ public class TestHygieneInvariantTests
             {
                 var st = file.Statements.FirstOrDefault(s => s.Start <= m.Index && m.Index < s.End);
                 var key = st.End > st.Start ? file.KeyText(st) : Collapse(m.Value);
-                AddOnce(seen, violations, "R9", file, m.Index, key,
+                AddOnce(seen, violations, "R9-fixed", file, m.Index, key,
                     "a fixed name under the system temp directory — every run shares it");
+            }
+            foreach (Match m in WritesFixedTmpLiteral.Matches(file.Code))
+                AddFixedTmp(file, seen, violations, m.Index, m.Value);
+            foreach (Match m in AssignsFixedTmpLiteral.Matches(file.Code))
+            {
+                var v = Regex.Escape(m.Groups["v"].Value);
+                var written = new Regex(
+                    $@"\b(?:File\s*\.\s*(?:Write|Append|Create|Copy|Move|Open)\w*|Directory\s*\.\s*CreateDirectory)\s*\(\s*(?:[^,()]+,\s*)?{v}\s*[,)]");
+                if (written.IsMatch(file.Skeleton[(m.Index + m.Length)..]))
+                    AddFixedTmp(file, seen, violations, m.Index, m.Value);
+            }
+            foreach (var st in file.Statements)
+            {
+                var code = file.Code.Substring(st.Start, st.End - st.Start);
+                foreach (Match m in RunRootPathCall.Matches(code))
+                {
+                    var args = CallArgs(code, code.IndexOf('(', m.Index + "Path".Length));
+                    if (args.Count < 2 || !args.Skip(1).All(a => PlainLiteral.IsMatch(a))) continue;
+                    violations.Add(new Violation("R9-fixed", file, st.Start, file.KeyText(st),
+                        $"a fixed path under the run's temp root ({string.Join(", ", args.Skip(1).Select(a => a.Trim()))}): " +
+                        "every test host and class beside this one uses the same path"));
+                    break;
+                }
             }
         }
 
-        AssertClean("R9", violations,
-            "Put it in the run's own temp root, under a random name: TestTemp.CreateSubdirectory(\"bt-<what>-\") or " +
-            "TestTemp.NewPath(\"bt-<what>-\") (the root goes when the run ends), and delete it when the test is done. " +
-            "Never a fixed name, and never a random child of a fixed parent. A path that is only a string and is never " +
-            "created may be allowlisted as that.");
+        static void AddFixedTmp(SourceFile file, HashSet<string> seen, List<Violation> violations, int index, string text)
+        {
+            var st = file.Statements.FirstOrDefault(s => s.Start <= index && index < s.End);
+            var key = st.End > st.Start ? file.KeyText(st) : Collapse(text);
+            AddOnce(seen, violations, "R9-fixed", file, index, key,
+                "a fixed /tmp path the test writes — every run shares it");
+        }
+
+        AssertClean("R9-fixed", violations,
+            "Give each use its own path: TestTempDir.Create(\"prefix\"), or TestTemp.NewPath(\"prefix-\") (not created), " +
+            "removed when the test is done. A log a failure needs goes under the tree's test-results/, which the run keeps.");
+    }
+
+    /// <summary>Scans one tree's test files (comments stripped, literals kept); the key is per file.</summary>
+    private static void AssertTreeClean(string rule, string treeRel, TempPatterns pattern, Func<string, bool> isTestFile)
+    {
+        var root = Path.Combine(Corpus.RepoRoot, treeRel.Replace('/', Path.DirectorySeparatorChar));
+        var violations = new List<Violation>();
+        var scanned = 0;
+        foreach (var path in Directory.EnumerateFiles(root, "*", SearchOption.AllDirectories))
+        {
+            var rel = Path.GetRelativePath(Corpus.RepoRoot, path).Replace('\\', '/');
+            if (rel.Contains("/node_modules/", StringComparison.Ordinal) || rel.Contains("/dist/", StringComparison.Ordinal)
+                || rel.Contains("/test-results/", StringComparison.Ordinal) || rel.Contains("/playwright-report/", StringComparison.Ordinal))
+                continue;
+            if (!isTestFile(rel) || TempHelpers.Contains(rel)) continue;
+            scanned++;
+            var stripped = SourceStrippers.For(path, File.ReadAllText(path));
+            var file = new SourceFile { RelPath = rel, Code = stripped.Code, Skeleton = stripped.Skeleton };
+            var m = SharedTempMatches(pattern, file).FirstOrDefault();
+            if (m is not null)
+                violations.Add(new Violation(rule, file, m.Index, "file",
+                    $"{m.Groups["what"].Value.TrimStart('\'', '"', '`')} — a path into the shared temp directory"));
+        }
+        Assert.True(scanned > 0, $"{rule}: no test files found under {treeRel}; the scan no longer matches the tree");
+        AssertClean(rule, violations, R9Remedy);
     }
 
     // `x = new SessionServer(...)`, `x = SessionServer.CreateIsolatedForTests()`, `x = IsolatedDaemon.Create()`.

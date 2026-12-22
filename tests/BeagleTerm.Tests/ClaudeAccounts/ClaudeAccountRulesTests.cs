@@ -1,6 +1,7 @@
 using BeagleTerm.Capabilities;
 using BeagleTerm.SessionServer;
 using BeagleTerm.SessionServer.Capabilities.ClaudeAccounts;
+using BeagleTerm.Tests.Helpers;
 using Xunit;
 
 namespace BeagleTerm.Tests.ClaudeAccounts;
@@ -102,17 +103,14 @@ public sealed class ClaudeAccountRulesTests
     [Fact]
     public void Folders_AreTheDefault_ThenOnePerAccount_ThenAnyOtherInUse()
     {
-        var home = Directory.CreateTempSubdirectory("bt-claude-home-").FullName;
-        try
-        {
-            Directory.CreateDirectory(Path.Combine(home, ClaudeHost.AccountsDirName, "team"));
-            Directory.CreateDirectory(Path.Combine(home, ClaudeHost.AccountsDirName, "alice"));
-            var other = Path.Combine(home, "elsewhere");
-            var folders = ClaudeHost.Folders(home, [Path.Combine(home, ".claude"), other, other]);
-            Assert.Equal(["~/.claude", "alice", "team", "elsewhere"], folders.Select(f => f.Name));
-            Assert.Equal([true, false, false, false], folders.Select(f => f.IsDefault));
-        }
-        finally { Directory.Delete(home, recursive: true); }
+        using var dir = TestTempDir.Create("claude-home");
+        var home = dir.Path;
+        Directory.CreateDirectory(Path.Combine(home, ClaudeHost.AccountsDirName, "team"));
+        Directory.CreateDirectory(Path.Combine(home, ClaudeHost.AccountsDirName, "alice"));
+        var other = Path.Combine(home, "elsewhere");
+        var folders = ClaudeHost.Folders(home, [Path.Combine(home, ".claude"), other, other]);
+        Assert.Equal(["~/.claude", "alice", "team", "elsewhere"], folders.Select(f => f.Name));
+        Assert.Equal([true, false, false, false], folders.Select(f => f.IsDefault));
     }
 
     [Fact]
@@ -132,17 +130,14 @@ public sealed class ClaudeAccountRulesTests
     public async Task ALogin_HandsItsLinkOver_WithNothingInstalled()
     {
         if (OperatingSystem.IsWindows()) return; // bctl takes it there (tools/bctl open_test.go)
-        var home = Directory.CreateTempSubdirectory("bt-claude-cli-").FullName;
-        try
-        {
-            var claude = Path.Combine(home, "claude");
-            File.WriteAllText(claude, $"#!/bin/sh\n[ \"$CLAUDE_CONFIG_DIR $*\" = \"/h/team auth login --claudeai --email a@example.com\" ] || exit 9\n\"$BROWSER\" '{Link()}'\nexit 7\n");
-            File.SetUnixFileMode(claude, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
-            using var login = new ClaudeCli(name => name == "claude" ? claude : null).StartLogin(new ClaudeFolder("/h/team", "team", false), A);
-            Assert.Equal(Link(), await login.LinkAsync(CancellationToken.None).WaitAsync(Helpers.TestTimeouts.Hang));
-            Assert.Equal(7, await login.ExitAsync(CancellationToken.None).WaitAsync(Helpers.TestTimeouts.Hang));
-        }
-        finally { Directory.Delete(home, recursive: true); }
+        using var dir = TestTempDir.Create("claude-cli");
+        var home = dir.Path;
+        var claude = Path.Combine(home, "claude");
+        File.WriteAllText(claude, $"#!/bin/sh\n[ \"$CLAUDE_CONFIG_DIR $*\" = \"/h/team auth login --claudeai --email a@example.com\" ] || exit 9\n\"$BROWSER\" '{Link()}'\nexit 7\n");
+        File.SetUnixFileMode(claude, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+        using var login = new ClaudeCli(name => name == "claude" ? claude : null).StartLogin(new ClaudeFolder("/h/team", "team", false), A);
+        Assert.Equal(Link(), await login.LinkAsync(CancellationToken.None).WaitAsync(Helpers.TestTimeouts.Hang));
+        Assert.Equal(7, await login.ExitAsync(CancellationToken.None).WaitAsync(Helpers.TestTimeouts.Hang));
     }
 
     [Fact]
@@ -159,14 +154,11 @@ public sealed class ClaudeAccountRulesTests
     public void AFolderWithTwoNames_IsOneFolder()
     {
         if (OperatingSystem.IsWindows()) return; // a symbolic link needs a privilege there
-        var home = ClaudeHost.RealPath(Directory.CreateTempSubdirectory("bt-claude-link-").FullName);
-        try
-        {
-            Directory.CreateDirectory(Path.Combine(home, ".claude"));
-            Directory.CreateSymbolicLink(Path.Combine(home, "other"), home);
-            Assert.Equal(Path.Combine(home, ".claude"), ClaudeHost.RealPath(Path.Combine(home, "other", "x", "..", ".claude") + "/"));
-            Assert.Equal(Path.Combine(home, "not-there"), ClaudeHost.RealPath(Path.Combine(home, "not-there")));
-        }
-        finally { Directory.Delete(home, recursive: true); }
+        using var dir = TestTempDir.Create("claude-link");
+        var home = ClaudeHost.RealPath(dir.Path);
+        Directory.CreateDirectory(Path.Combine(home, ".claude"));
+        Directory.CreateSymbolicLink(Path.Combine(home, "other"), home);
+        Assert.Equal(Path.Combine(home, ".claude"), ClaudeHost.RealPath(Path.Combine(home, "other", "x", "..", ".claude") + "/"));
+        Assert.Equal(Path.Combine(home, "not-there"), ClaudeHost.RealPath(Path.Combine(home, "not-there")));
     }
 }

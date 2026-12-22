@@ -26,13 +26,13 @@
  */
 import { test, expect, type Page } from '@playwright/test';
 import { execFileSync } from 'node:child_process';
-import { chmodSync, mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
+import { chmodSync, mkdirSync, writeFileSync } from 'node:fs';
 import { createServer, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { join, resolve } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { addDesktop, closeAllSessions, textarea } from '../fixtures';
-import { e2eTmpdir } from '../fixtures/temp';
+import { testTempDir, type TestTempDir } from '../fixtures/temp';
 
 const active = '.desktop-content:not(.hidden)';
 const cliDir = resolve(__dirname, '../../../tools/bctl');
@@ -68,15 +68,22 @@ test.describe('a command\'s panel takes its pane; its CLI is a tab', () => {
   test.setTimeout(300_000);
   // An action that cannot happen fails where it is, not as the whole test's timeout.
   test.use({ actionTimeout: 20_000 });
+  const temps: TestTempDir[] = [];
   test.afterEach(async () => {
     await closeAllSessions().catch(() => {});
+    // After the sessions: the program a terminal ran lives in it, or writes there.
+    for (const d of temps.splice(0)) {
+      try { d.dispose(); } catch { /* a program still exiting holds it on Windows; the run's root goes with the run */ }
+    }
   });
 
   test('tabs, switch, reload, peel out, put back, phone switch, CLI × detaches, panel × closes', async ({ page }, testInfo) => {
     mkdirSync(SHOTS, { recursive: true });
     const token = randomUUID().slice(0, 8);
     const id = `usage-${token}`;
-    const dir = mkdtempSync(join(e2eTmpdir(), `beagle-pane-tabs-${token}-`));
+    const tmp = testTempDir('panetabs');
+    temps.push(tmp);
+    const dir = tmp.path;
     const bc = join(dir, 'bctl');
     execFileSync('go', ['build', '-o', bc, '.'], { cwd: cliDir, timeout: 180_000, stdio: 'pipe' });
     // The page the program opens: served here, on loopback, which the panel's proxy reaches.
