@@ -234,6 +234,19 @@ test('a focused terminal keeps every key from the page, and Ctrl+Shift+Tab hands
     await expect(page.locator(`${ACTIVE} [data-testid="focus-hint"] kbd`), 'the hint does not name the way out of the terminal')
       .toHaveText('Ctrl+Shift+Tab', { timeout: 5_000 });
 
+    // On half a screen, too: the hint stays in the entry, so the machine beside it can still be picked.
+    const wide = page.viewportSize()!;
+    try {
+      for (const width of [960, 683]) {
+        await page.setViewportSize({ width, height: 1040 });
+        await expect(page.locator(`${ACTIVE} [data-testid="focus-hint"] kbd`)).toBeVisible();
+        await page.locator(`${ACTIVE} [data-testid="console-target"]`).click({ trial: true, timeout: 5_000 });
+      }
+    } finally {
+      await page.setViewportSize(wide);
+    }
+    await focusPane(p);
+
     for (const chord of ['Control+Equal', 'Control+Minus', 'Control+Shift+R', 'Control+Shift+I', 'Control+Shift+J']) {
       await page.keyboard.press(chord);
     }
