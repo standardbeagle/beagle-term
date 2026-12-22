@@ -313,18 +313,23 @@
   .host-head {
     display: flex;
     align-items: baseline;
-    gap: 8px;
+    flex-wrap: wrap;
+    gap: 0 8px;
     margin-bottom: 4px;
   }
 
   .host-name {
+    min-width: 0;
+    overflow-wrap: anywhere;
     font-weight: 600;
     color: var(--text-primary);
   }
 
   .host-key {
-    flex: 1;
-    min-width: 0;
+    /* On a line of its own when the host's name leaves it too little: squeezed beside a long name, the address was
+       printed one letter a line, and the dialog's buttons were pages below. */
+    flex: 1 1 24ch;
+    min-width: min(100%, 24ch);
     font-family: var(--font-mono, monospace);
     font-weight: 600;
     font-size: 0.9em;

@@ -78,8 +78,8 @@
     border: 1px solid var(--border-color, rgba(128, 128, 128, 0.35));
     border-radius: 8px;
     font: inherit;
-    font-size: 10px;
-    line-height: 15px;
+    font-size: calc(10 * var(--px));
+    line-height: calc(15 * var(--px));
     color: var(--fg-muted, inherit);
     background: var(--bg-tertiary, transparent);
   }

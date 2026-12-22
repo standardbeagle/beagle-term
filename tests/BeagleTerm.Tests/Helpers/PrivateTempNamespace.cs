@@ -14,24 +14,33 @@ internal sealed class PrivateTempNamespace : IDisposable
 
     private readonly Dictionary<string, string?> _prior = Variables.ToDictionary(v => v, Environment.GetEnvironmentVariable);
 
+    private readonly ShortSocketDir _dir = ShortSocketDir.Create("ns");
+
     /// <summary>The temp directory: short, because socket paths under it must fit sun_path.</summary>
-    public string Temp { get; }
+    public string Temp => _dir.Path;
 
     public PrivateTempNamespace()
     {
-        Temp = Path.Combine(Path.GetTempPath(), "bn" + Guid.NewGuid().ToString("N")[..8]);
-        if (!PrivateDirectory.TryEnsure(Temp)) throw new IOException($"{Temp} cannot be made private");
-        foreach (var v in Variables) Environment.SetEnvironmentVariable(v, null);
-        Environment.SetEnvironmentVariable("TMPDIR", Temp);
-        Environment.SetEnvironmentVariable("TMP", Temp); // what Windows reads
-        if (!SocketPathBuilder.Build("local-server").StartsWith(Temp, StringComparison.OrdinalIgnoreCase))
-            throw new InvalidOperationException("the socket namespace is not the test's own");
+        try
+        {
+            if (!PrivateDirectory.TryEnsure(Temp)) throw new IOException($"{Temp} cannot be made private");
+            foreach (var v in Variables) Environment.SetEnvironmentVariable(v, null);
+            Environment.SetEnvironmentVariable("TMPDIR", Temp);
+            Environment.SetEnvironmentVariable("TMP", Temp); // what Windows reads
+            if (!SocketPathBuilder.Build("local-server").StartsWith(Temp, StringComparison.OrdinalIgnoreCase))
+                throw new InvalidOperationException("the socket namespace is not the test's own");
+        }
+        catch
+        {
+            Dispose(); // no one else can: every later test of the process would run in this namespace
+            throw;
+        }
     }
 
     public void Dispose()
     {
         SocketPathBuilder.ForgetDonorForTests();
         foreach (var (k, v) in _prior) Environment.SetEnvironmentVariable(k, v);
-        try { Directory.Delete(Temp, recursive: true); } catch (IOException) { } catch (UnauthorizedAccessException) { }
+        _dir.Dispose();
     }
 }

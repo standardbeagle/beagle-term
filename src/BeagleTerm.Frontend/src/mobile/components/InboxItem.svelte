@@ -594,4 +594,14 @@
     align-items: center;
     gap: 8px;
   }
+
+  /* A phone on its side: the question, two lines of its text and the first answer fit above the tabs; the rest of a
+     long text scrolls in its own box. Answers sit side by side, since there is width and no height. */
+  @media (orientation: landscape) and (max-height: 500px) {
+    .item { gap: 6px; padding: 8px 14px; }
+    .headline { font-size: 16px; line-height: 1.3; }
+    .item :global(.body) { max-height: 48px; }
+    .options { flex-direction: row; flex-wrap: wrap; }
+    .option { flex: 1 1 30%; padding: 6px 12px; }
+  }
 </style>

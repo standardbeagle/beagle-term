@@ -163,7 +163,11 @@ export function createFileBrowser(
     file = { kind: 'text', path: read.path, name, read, note: truncationNote(read) };
     // A draft kept for this file (a reload, or the browser closed): back into the editor, checked against the disk.
     const kept = findDraft(host(), read.path, store);
-    if (kept && canEdit(read, scopes()).ok) {
+    if (kept && kept.content === read.content) {
+      // On disk already, whoever saved it: its own save may have landed without its answer. Nothing is unsaved.
+      dropDraft(host(), read.path, store);
+      refreshDrafts();
+    } else if (kept && canEdit(read, scopes()).ok) {
       const conflict = restoredDraftConflict(kept.baseVersion, read.version);
       edit = {
         path: read.path, draft: kept.content, baseVersion: kept.baseVersion,
@@ -171,11 +175,25 @@ export function createFileBrowser(
         conflict, saving: false,
         status: conflict ? null : { kind: 'restored', text: 'Your unsaved changes were kept. They are not saved yet.' }
       };
-      if (!conflict && kept.content === read.content) {
-        dropDraft(host(), read.path, store);
-        refreshDrafts();
-        edit = null;
-      }
+    }
+  }
+
+  /**
+   * A save landed after its editor was closed: `content` is on disk as `version`. The draft kept at the close is that content, or
+   * what was written on top of it since the file was opened again, and is based on that version now: checked against the one from
+   * before it, it would conflict with its own save.
+   */
+  function landed(at: string, saved: EditSession, content: string, version: string): void {
+    const kept = findDraft(at, saved.path, store);
+    if (kept?.baseVersion === saved.baseVersion) {
+      if (kept.content === content) dropDraft(at, saved.path, store);
+      else keepDraft({ ...kept, baseVersion: version }, store);
+      refreshDrafts();
+    }
+    if (at === host() && edit?.path === saved.path && edit.baseVersion === saved.baseVersion && file?.kind === 'text') {
+      edit.baseVersion = version;
+      edit.conflict = null;
+      file.read = { ...file.read, content, version, size: new TextEncoder().encode(content).length };
     }
   }
 
@@ -366,9 +384,13 @@ export function createFileBrowser(
       e.saving = true;
       e.status = null;
       const content = e.draft;
+      const at = host();
       const outcome = await tryRequest<FileWriteReply>('files:write', payload, { timeoutMs: 60_000 });
       e.saving = false;
-      if (edit !== e) return false;
+      if (edit !== e) {
+        if (outcome.ok && !conflictFromReply(outcome.value) && outcome.value.version) landed(at, e, content, outcome.value.version);
+        return false;
+      }
       if (!outcome.ok) {
         e.status = { kind: 'error', text: `Not saved: ${refusal(outcome)} Your changes are kept here.` };
         flushDraft();

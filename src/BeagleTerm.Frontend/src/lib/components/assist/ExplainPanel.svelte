@@ -68,7 +68,7 @@
 </div>
 
 <style>
-  .explain { font-size: 12px; padding: 6px 8px; margin: 4px 0; border-left: 2px solid var(--accent, #6af); background: var(--surface-raised, rgba(255,255,255,0.03)); }
+  .explain { font-size: calc(12 * var(--px)); padding: 6px 8px; margin: 4px 0; border-left: 2px solid var(--accent, #6af); background: var(--surface-raised, rgba(255,255,255,0.03)); }
   .stages { margin: 0; padding-left: 18px; display: flex; flex-direction: column; gap: 6px; }
   .stage-head { display: flex; gap: 8px; align-items: baseline; flex-wrap: wrap; }
   .cmd { font-weight: 600; }

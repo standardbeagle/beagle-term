@@ -28,7 +28,8 @@ namespace BeagleTerm.Tests.InstallerScript;
 /// </summary>
 public abstract class InstallWindowsScriptTestBase : IDisposable
 {
-    private protected readonly string _root = Directory.CreateTempSubdirectory("beagle-install-test-").FullName;
+    private readonly TestTempDir _temp = TestTempDir.Create("install");
+    private protected string _root => _temp.Path;
     private protected readonly List<Process> _guis = [];
 
     public void Dispose()
@@ -42,7 +43,7 @@ public abstract class InstallWindowsScriptTestBase : IDisposable
                 p.Dispose();
             }
         }
-        try { Directory.Delete(_root, true); } catch (IOException) { } catch (UnauthorizedAccessException) { }
+        _temp.Dispose();
     }
 
     private protected static string FindScript(string name)
@@ -113,7 +114,7 @@ public abstract class InstallWindowsScriptTestBase : IDisposable
             CreateNoWindow = true,
             RedirectStandardInput = true, // never written: cmd /k waits on it for as long as it lives
             RedirectStandardOutput = true,
-            WorkingDirectory = Path.GetTempPath(),
+            WorkingDirectory = _root,
         };
         var p = Process.Start(psi)!;
         p.StandardOutput.ReadToEndAsync();
@@ -228,7 +229,7 @@ public abstract class InstallWindowsScriptTestBase : IDisposable
             CreateNoWindow = true,
             RedirectStandardInput = true,
             RedirectStandardOutput = true,
-            WorkingDirectory = Path.GetTempPath(),
+            WorkingDirectory = _root,
         };
         var p = Process.Start(psi)!;
         p.StandardOutput.ReadToEndAsync();
