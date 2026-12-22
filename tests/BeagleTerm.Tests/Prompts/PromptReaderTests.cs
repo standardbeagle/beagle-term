@@ -64,6 +64,15 @@ public class PromptReaderTests
         Assert.Equal(highlighted, read.Highlighted);
     }
 
+    /// <summary>Claude Code 2.1's own words, read from a real session.</summary>
+    [Fact]
+    public void ALinksWordsAfterTheWarning_AreLeftOut_AndAPathKeepsEveryWord()
+    {
+        const string Warned = "/work/demo\n\n Files here can run code without asking. Learn more";
+        Assert.Equal(["/work/demo", "Files here can run code without asking."], Read(Trust.Replace("/work/demo", Warned))!.Detail);
+        Assert.Equal(["/work/demo. Learn more"], Read(Trust.Replace("/work/demo", "/work/demo. Learn more"))!.Detail);
+    }
+
     [Fact]
     public void WhereTheHighlightStands_IsNoPartOfTheQuestion_ButEveryWordOfItIs()
     {

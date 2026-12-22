@@ -59,6 +59,9 @@ internal static class PromptReader
     private static readonly Regex LeftOut = R(@"(?:…|\.{3})\s*\+?\d+ (?:more )?lines?\b|\+\d+ (?:more )?lines?\b|\bto expand\b|\btruncated\b", RegexOptions.IgnoreCase);
     private static readonly Regex Path = R(@"^(?:/|~(?:[/\\]|$)|[A-Za-z]:[\\/]|\\\\)");
 
+    /// <summary>A link's words after a sentence: they lead nowhere outside the terminal.</summary>
+    private static readonly Regex LinkWords = R(@"(?<=[.!?])\s+Learn more$");
+
     private static Regex R(string pattern, RegexOptions options = RegexOptions.None) =>
         new(pattern, options | RegexOptions.CultureInvariant, RegexBound);
 
@@ -190,7 +193,8 @@ internal static class PromptReader
         {
             if (rows[i].IsEdge) return null;
             if (rows[i].Text.Trim() != TrustQuestion) continue;
-            var detail = rows.GetRange(i + 1, menu - i - 1).Where(r => !r.IsBlank).Select(r => r.Text.Trim()).ToList();
+            var detail = rows.GetRange(i + 1, menu - i - 1).Where(r => !r.IsBlank).Select(r => r.Text.Trim())
+                .Select(d => Path.IsMatch(d) ? d : LinkWords.Replace(d, "")).ToList();
             return detail.Count is > 0 and <= MaxTrustLines && detail.Any(d => Path.IsMatch(d)) && !detail.Any(d => LeftOut.IsMatch(d))
                 ? (TrustQuestion, detail) : null;
         }
