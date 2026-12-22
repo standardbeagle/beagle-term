@@ -227,6 +227,7 @@
 
   const buttonTitle = $derived(
     (bashWarning ? `PsBash module failed to load: ${psBashError ?? 'unknown error'}. ` : '')
+    + (unknownOneShot ? `@${unknownOneShot} is not the name of a machine here. ` : '')
     + (effective ? `Runs on ${effective.label}, ${shell}${cli?.console || machines.length > 1 ? '' : ''}. Change machine or shell (Ctrl+Alt+H)${numberHint}` : 'Change machine or shell')
   );
 </script>

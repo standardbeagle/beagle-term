@@ -1485,8 +1485,8 @@
   {/if}
   {#if searchView}
     <!-- bash's (reverse-i-search)`query': the match itself is on the line. -->
-    <span class="reverse-search" class:failed={searchView.failed} data-testid="reverse-search" role="status" aria-live="polite">
-      {searchView.failed ? '(failed reverse-i-search)' : '(reverse-i-search)'}`<span class="rs-query" data-testid="reverse-search-query">{searchView.query}</span>':
+    <span class="reverse-search" class:failed={searchView.failed} data-testid="reverse-search" role="status" aria-live="polite" title={searchView.query}>
+      {#if stacked}{searchView.failed ? 'no match' : 'search'}{:else}{searchView.failed ? '(failed reverse-i-search)' : '(reverse-i-search)'}{/if}`<span class="rs-query" data-testid="reverse-search-query">{searchView.query}</span>':
     </span>
   {/if}
   <div class="input-wrapper">
@@ -1822,6 +1822,9 @@
     flex: 1 1 14ch;
     min-width: min(14ch, 100%);
   }
+  /* A history search is above the match it found, or neither could be read. */
+  .stacked-twice .bar-entry { flex-wrap: wrap; }
+  .stacked-twice .reverse-search { order: -1; flex: 1 0 100%; max-width: 100%; margin-right: 0; }
   /* The last command failed (the daemon's verdict): the bar is tinted with the theme's warning pair and carries a line
      of its own above the prompt, so the next command is not typed believing the last one worked (or that a cd moved
      the shell). The text stays in --text-primary on --intent-warning-bg, which every theme pairs for contrast; the icon

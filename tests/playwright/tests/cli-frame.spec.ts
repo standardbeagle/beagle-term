@@ -49,9 +49,11 @@ test('at every pane width the command bar keeps its parts inside, and its height
     const single = await place.firstSingleLineWidth();
     // Wide, both sides of the width where the bar goes to two lines, and down to the narrowest pane between the rail
     // and an open dock (about 150 px).
-    for (const width of [single + 200, single, single - 4, 340, 300, 150]) {
+    for (const [width, above] of [[single + 200, 0], [single, 0], [single - 4, 1], [400, 1], [300, 2], [150, 2]]) {
       await place.setPaneWidth(width);
+      expect(await place.linesAboveEntry(), `lines above the entry in a pane of ${width} px`).toBe(above);
       const heights: Record<string, number> = {};
+      const whole: Record<string, number> = {};
       for (const line of ['', 'l', 'ls', `@${place.other.slice(0, 5)}`, `@${place.other}`, `@${place.other} ls`]) {
         await textarea(page).fill(line);
         // The machine button follows the line (`· once`, another name, another folder).
@@ -73,16 +75,35 @@ test('at every pane width the command bar keeps its parts inside, and its height
             promptBesideEntry: Math.abs(prompt.top - entry.top) < 6 && prompt.right <= entry.left,
             entryWidth: entry.width,
             // A line longer than the entry grows it, as a second line does; nothing else may move the bar.
-            rest: Math.round(box.height - entry.height)
+            rest: Math.round(box.height - entry.height),
+            height: Math.round(box.height)
           };
         });
         const at = `"${line}" in a pane of ${width} px`;
         expect(seen, at).toMatchObject({ pastTheEdge: [], caretInButton: true, caretTakesTheClick: true, promptBesideEntry: true });
         expect(seen.entryWidth, `no room to type: ${at}`).toBeGreaterThan(80);
         heights[line] = seen.rest;
+        // These fit: the whole bar holds still, from the empty line on.
+        if (line.length < 7) whole[line] = seen.height;
       }
       expect(new Set(Object.values(heights)).size, `the bar moved while typing in a pane of ${width} px: ${JSON.stringify(heights)}`).toBe(1);
+      expect(new Set(Object.values(whole)).size, `the bar changed height at a short line in a pane of ${width} px: ${JSON.stringify(whole)}`).toBe(1);
     }
+
+    // Still the narrowest: a history search and the match it found are both readable, and so is a name nobody has.
+    const entry = textarea(page);
+    await entry.fill('');
+    await entry.press('Control+r');
+    await entry.pressSequentially('Set-Loc');
+    const query = bar.getByTestId('reverse-search-query');
+    await expect(query).toHaveText('Set-Loc');
+    const [search, match, edge] = [(await query.boundingBox())!, (await entry.boundingBox())!, (await bar.boundingBox())!];
+    expect(search.x + search.width).toBeLessThanOrEqual(edge.x + edge.width);
+    expect(match.y).toBeGreaterThanOrEqual(search.y + search.height - 1);
+    expect(match.width).toBeGreaterThan(80);
+    await entry.press('Escape');
+    await entry.fill('@nobody-has-a-machine-of-this-name ls');
+    await expect(bar.getByTestId('console-target')).toHaveAttribute('title', /^@nobody-has-a-machine-of-this-name is not the name of a machine here\. /);
   } finally {
     await place.leave();
   }
