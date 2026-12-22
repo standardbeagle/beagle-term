@@ -190,7 +190,12 @@
   );
   const mail = $derived(processMessages.unread(mailIds));
   const hasChildren = $derived(aggregate.total > 0);
-  const counts = $derived(aggregatePhrases(aggregate));
+  const waitsForUser = (count: string) => / needs? you$/.test(count);
+  /** Worst first; where the line has room for one of them, the one that waits for the user is first, as on the badge. */
+  const counts = $derived.by(() => {
+    const all = aggregatePhrases(aggregate);
+    return ownLines === 2 ? [...all.filter(waitsForUser), ...all.filter((c) => !waitsForUser(c))] : all;
+  });
   const unreadText = $derived(unseen && unreadCount > 0 ? `${unreadCount > 99 ? '99+' : unreadCount} unread` : '');
   const badgeLabel = $derived(
     badge === null ? undefined : badge === 'unseen' && unreadText ? unreadText : DESKTOP_BADGE_LABEL[badge]
@@ -235,7 +240,7 @@
     // Then state, always (Decision 7): `1 needs you · 3 working`, else `idle` — a quiet desktop and an unknown one no
     // longer read the same. One terminal's desktop adds its branch and path after the host.
     for (const text of counts) {
-      const waits = / needs? you$/.test(text);
+      const waits = waitsForUser(text);
       const tone = waits ? (saidBelow ? undefined : 'needs') : / (failed|lost)$/.test(text) ? 'err' : undefined;
       // Where a line holds fewer than eleven letters (`ownNameLines`), the words come before the count, which the hover has.
       out.push(ownLines === 2 ? { key: text, text: waits ? 'needs you' : text, title: text, tone, elide: true } : { key: text, text, tone });

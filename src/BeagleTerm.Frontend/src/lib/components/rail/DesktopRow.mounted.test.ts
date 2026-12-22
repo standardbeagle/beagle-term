@@ -123,14 +123,15 @@ describe('a desktop row carries one badge on its monogram (spec §2.4, §7.5)', 
   it('at the largest text says "needs you" on the line of its own name\'s second part, and keeps its height', async () => {
     const project = { text: 'standardbeagle-tools', title: 'standardbeagle-tools', kind: 'project', name: 'standardbeagle-tools', more: 0 };
     const ownName = (row: HTMLElement) => row.querySelector('.tab-name .rn')!.classList;
-    const [quiet, waits] = [agg({ total: 2, quiet: 2 }), agg({ total: 2, quiet: 1, needs: 1 })];
+    const [quiet, waits] = [agg({ total: 2, quiet: 2 }), agg({ total: 2, disconnected: 1, needs: 1 })];
     for (const [aggregate, expanded, wraps] of [[quiet, false, true], [waits, false, false], [waits, true, true]] as const) {
       const row = await rowFor({ room: 'tall', project, ownLines: 2, aggregate, expanded });
       expect(ownName(row).contains('wrap'), `needs ${aggregate.needs}, expanded ${expanded}`).toBe(wraps);
       expect(row.classList).toContain('own-two');
       // The words come before the count, which the hover has.
       if (aggregate.needs) {
-        expect([...row.querySelectorAll('.sg')].map((e) => e.textContent)).toContain('needs you');
+        // The line has room for one: it comes before a lost connection, as on the badge.
+        expect([...row.querySelectorAll('.sg')].map((e) => e.textContent)[0]).toBe('needs you');
         expect(row.querySelector('.lead')!.getAttribute('title')).toContain('1 needs you');
       }
       unmount(mounted!);
