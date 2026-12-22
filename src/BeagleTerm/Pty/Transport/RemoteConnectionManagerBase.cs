@@ -1686,9 +1686,11 @@ public abstract partial class RemoteConnectionManagerBase<TConn, TConfig> : ISes
         {
             if (ReferenceEquals(existing, connection))
             {
-                Connections.TryRemove(key, out _);
                 connection.Disconnected -= OnConnectionDisconnected;
-                disconnectedKey = key;
+                // By VALUE, as where a connection is replaced: one published under this key since the look above is
+                // live, and removing it by key evicted it and started a reconnect beside it.
+                if (((ICollection<KeyValuePair<string, TConn>>)Connections).Remove(new KeyValuePair<string, TConn>(key, existing)))
+                    disconnectedKey = key;
                 break;
             }
         }
