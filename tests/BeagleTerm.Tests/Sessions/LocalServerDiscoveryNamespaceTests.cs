@@ -8,50 +8,112 @@ namespace BeagleTerm.Tests.Sessions;
 /// <summary>
 /// Covers cross-namespace daemon discovery.
 ///
-/// The runtime namespace is <c>{TEMP}/beagle-term-{UID|UserName}</c>. An isolated E2E backend
-/// sets <c>UID</c> to separate itself, so a namespace-local stop reported "No running local
-/// session daemon" while a stale daemon was live and serving requests with pre-rebuild code.
-/// It then presented as a code regression — that is the failure these lock down.
+/// The runtime namespace is <c>{TEMP}/beagle-term-{account}{-instance}</c>. A namespace-local stop once reported
+/// "No running local session daemon" while a stale daemon in a sibling namespace was live and serving requests with
+/// pre-rebuild code. It then presented as a code regression — that is the failure these lock down.
+///
+/// <para>Each test has a temp directory of its own (<see cref="PrivateTempNamespace"/>): the account's real namespace,
+/// with the developer's daemon in it, is never read, written or stopped.</para>
 /// </summary>
 [Collection("LocalServerDiscoveryNamespace")]
 public class LocalServerDiscoveryNamespaceTests : IDisposable
 {
-    private readonly string? _priorUid;
-    private readonly string? _priorXdg;
-    private readonly List<string> _createdDirs = [];
+    private readonly PrivateTempNamespace _ns = new();
 
-    public LocalServerDiscoveryNamespaceTests()
-    {
-        _priorUid = Environment.GetEnvironmentVariable("UID");
-        _priorXdg = Environment.GetEnvironmentVariable("XDG_RUNTIME_DIR");
-        // XDG would short-circuit the temp-sibling scan these tests exercise.
-        Environment.SetEnvironmentVariable("XDG_RUNTIME_DIR", null);
-    }
+    public void Dispose() => _ns.Dispose();
 
-    public void Dispose()
-    {
-        Environment.SetEnvironmentVariable("UID", _priorUid);
-        Environment.SetEnvironmentVariable("XDG_RUNTIME_DIR", _priorXdg);
-        foreach (var dir in _createdDirs)
-        {
-            try { Directory.Delete(dir, recursive: true); } catch { }
-        }
-    }
+    private static string OwnDirectory => Path.GetDirectoryName(LocalServerDiscovery.FilePath)!;
+
+    /// <summary>Another instance's directory in the same temp directory.</summary>
+    private static string SiblingDirectory => SocketPathBuilder.CandidateDirectories(
+        SocketPathBuilder.CurrentInputs(PathSettings.Current) with { Instance = "sibling" })[0];
 
     /// <summary>
     /// Writes a discovery entry into a namespace, pointing at the given pid. Without
     /// <paramref name="startTicks"/> it is the two-line format older builds wrote.
     /// </summary>
-    private string WriteEntry(string uid, int pid, long? startTicks = null)
+    private static string WriteEntry(string dir, int pid, long? startTicks = null)
     {
-        var dir = Path.Combine(Path.GetTempPath(), $"beagle-term-{uid}");
         // Private, as a daemon makes it: discovery reads nothing from a directory others could write in.
         Assert.True(PrivateDirectory.TryEnsure(dir));
-        _createdDirs.Add(dir);
         var body = $"{Path.Combine(dir, "session-server.sock")}\n{pid}";
         if (startTicks is { } t) body += $"\n{t}";
-        File.WriteAllText(Path.Combine(dir, "local-server.info"), body);
+        File.WriteAllText(Path.Combine(dir, Path.GetFileName(LocalServerDiscovery.FilePath)), body);
         return dir;
+    }
+
+    // -- a daemon from a build that named its directory after an exported UID --
+
+    /// <summary>
+    /// The upgrade: UID is exported and there is no XDG_RUNTIME_DIR, so the running daemon, of an earlier build, is under
+    /// <c>beagle-term-&lt;UID&gt;</c>, and this build's rule says <c>beagle-term-&lt;account&gt;</c>. It is found there and
+    /// used; missing it started a second daemon beside it, on the same database, with the terminals left in the first.
+    /// </summary>
+    [Fact]
+    public void ADaemonUnderAnExportedUidsDirectory_IsStillFound()
+    {
+        Environment.SetEnvironmentVariable("UID", "4242");
+        var legacy = Path.Combine(_ns.Temp, "beagle-term-4242");
+        WriteEntry(legacy, Environment.ProcessId, LocalServerDiscovery.ProcessStartTicks(Environment.ProcessId));
+
+        Assert.NotEqual(legacy, OwnDirectory);
+        Assert.Equal(Environment.ProcessId, LocalServerDiscovery.ReadLive()?.Pid);
+        Assert.Contains(LocalServerDiscovery.FindAll(), d => d.Namespace == legacy); // --stop-local reaches it too
+    }
+
+    /// <summary>
+    /// A live upgrade's successor serves where its donor did. Every open terminal was given that socket's path, and the
+    /// donor's own forwarding goes there: a successor that moved left both with a path nobody listens on.
+    /// </summary>
+    [Fact]
+    public void ASuccessorOfADaemonUnderAnExportedUidsDirectory_StaysThere()
+    {
+        Environment.SetEnvironmentVariable("UID", "4242");
+        var legacy = Path.Combine(_ns.Temp, "beagle-term-4242");
+        var own = OwnDirectory;
+
+        Assert.False(SocketPathBuilder.StayWithDonor(own)); // the ordinary donor: nothing to do
+        Assert.False(SocketPathBuilder.StayWithDonor(Path.Combine(_ns.Temp, "beagle-term-someone"))); // no directory of ours
+        Assert.Equal(own, OwnDirectory);
+
+        Assert.True(SocketPathBuilder.StayWithDonor(legacy));
+        Assert.Equal(legacy, Path.GetDirectoryName(LocalServerDiscovery.SocketPath));
+        Assert.Equal(legacy, OwnDirectory); // and is published there, where a client of either build looks
+    }
+
+    /// <summary>The daemon this build started is the one used, whatever an earlier one left.</summary>
+    [Fact]
+    public void ThisBuildsOwnDaemon_ComesBeforeAnEarlierBuilds()
+    {
+        Environment.SetEnvironmentVariable("UID", "4242");
+        var ticks = LocalServerDiscovery.ProcessStartTicks(Environment.ProcessId);
+        WriteEntry(Path.Combine(_ns.Temp, "beagle-term-4242"), Environment.ProcessId, ticks);
+        WriteEntry(OwnDirectory, Environment.ProcessId, ticks);
+
+        Assert.StartsWith(OwnDirectory, LocalServerDiscovery.ReadLive()!.SocketPath);
+    }
+
+    /// <summary>A directory anyone may write in names whoever they like: nothing is read from it.</summary>
+    [SkippableFact]
+    public void AnExportedUidsDirectory_OthersCanWriteIn_IsNotRead()
+    {
+        Skip.If(OperatingSystem.IsWindows(), "Unix modes");
+        Environment.SetEnvironmentVariable("UID", "4242");
+        var legacy = Path.Combine(_ns.Temp, "beagle-term-4242");
+        WriteEntry(legacy, Environment.ProcessId, LocalServerDiscovery.ProcessStartTicks(Environment.ProcessId));
+        File.SetUnixFileMode(legacy, (UnixFileMode)0x1FF); // 0777
+
+        Assert.Null(LocalServerDiscovery.ReadLive());
+    }
+
+    /// <summary>The variable is a name, never a path: one that could lead elsewhere is not looked at.</summary>
+    [Theory]
+    [InlineData("x/../../elsewhere")]
+    [InlineData("..")]
+    [InlineData("")]
+    public void AUidThatIsNotAName_IsIgnored(string uid)
+    {
+        Assert.Empty(SocketPathBuilder.LegacyUidDirectories(SocketPathBuilder.CurrentInputs(PathSettings.Current), uid));
     }
 
     // -- PID reuse: the start time is part of the identity --------------------
@@ -59,11 +121,10 @@ public class LocalServerDiscoveryNamespaceTests : IDisposable
     [Fact]
     public void ReadLive_AcceptsAnEntryWhoseStartTimeMatches()
     {
-        Environment.SetEnvironmentVariable("UID", UniqueUid());
         var actual = LocalServerDiscovery.ProcessStartTicks(Environment.ProcessId);
         Assert.NotNull(actual);
 
-        WriteEntry(Environment.GetEnvironmentVariable("UID")!, Environment.ProcessId, actual);
+        WriteEntry(OwnDirectory, Environment.ProcessId, actual);
 
         var live = LocalServerDiscovery.ReadLive();
         Assert.NotNull(live);
@@ -79,12 +140,11 @@ public class LocalServerDiscoveryNamespaceTests : IDisposable
     [Fact]
     public void ReadLive_RejectsAnEntryWhosePidWasReusedByAnotherProcess()
     {
-        Environment.SetEnvironmentVariable("UID", UniqueUid());
         var actual = LocalServerDiscovery.ProcessStartTicks(Environment.ProcessId)!.Value;
         // "The daemon" started an hour before the process that now holds its PID (this one).
         var recordedForADeadDaemon = actual - TimeSpan.FromHours(1).Ticks;
 
-        WriteEntry(Environment.GetEnvironmentVariable("UID")!, Environment.ProcessId, recordedForADeadDaemon);
+        WriteEntry(OwnDirectory, Environment.ProcessId, recordedForADeadDaemon);
 
         Assert.Null(LocalServerDiscovery.ReadLive());
     }
@@ -92,10 +152,9 @@ public class LocalServerDiscoveryNamespaceTests : IDisposable
     [Fact]
     public void ReadLive_ToleratesSubSecondStartTimeSkew()
     {
-        Environment.SetEnvironmentVariable("UID", UniqueUid());
         var actual = LocalServerDiscovery.ProcessStartTicks(Environment.ProcessId)!.Value;
 
-        WriteEntry(Environment.GetEnvironmentVariable("UID")!, Environment.ProcessId,
+        WriteEntry(OwnDirectory, Environment.ProcessId,
             actual + TimeSpan.FromMilliseconds(500).Ticks);
 
         Assert.NotNull(LocalServerDiscovery.ReadLive());
@@ -106,9 +165,7 @@ public class LocalServerDiscoveryNamespaceTests : IDisposable
     {
         // Files written before the field existed: fall back to the PID check rather than
         // treating every existing daemon as stale after an upgrade.
-        Environment.SetEnvironmentVariable("UID", UniqueUid());
-
-        WriteEntry(Environment.GetEnvironmentVariable("UID")!, Environment.ProcessId);
+        WriteEntry(OwnDirectory, Environment.ProcessId);
 
         var live = LocalServerDiscovery.ReadLive();
         Assert.NotNull(live);
@@ -118,9 +175,6 @@ public class LocalServerDiscoveryNamespaceTests : IDisposable
     [Fact]
     public void Write_RecordsThisProcessesStartTime()
     {
-        Environment.SetEnvironmentVariable("UID", UniqueUid());
-        _createdDirs.Add(Path.GetDirectoryName(LocalServerDiscovery.FilePath)!);
-
         LocalServerDiscovery.Write("/work/whatever.sock");
 
         var lines = File.ReadAllText(LocalServerDiscovery.FilePath).Split('\n');
@@ -137,9 +191,8 @@ public class LocalServerDiscoveryNamespaceTests : IDisposable
     public void StopRunning_DoesNotKillAProcessThatMerelyReusedThePid()
     {
         // If this were wrong the test runner would kill itself; the assertion is that we get here.
-        Environment.SetEnvironmentVariable("UID", UniqueUid());
         var actual = LocalServerDiscovery.ProcessStartTicks(Environment.ProcessId)!.Value;
-        WriteEntry(Environment.GetEnvironmentVariable("UID")!, Environment.ProcessId,
+        WriteEntry(OwnDirectory, Environment.ProcessId,
             actual - TimeSpan.FromHours(1).Ticks);
 
         var stopped = LocalServerDiscovery.StopRunning();
@@ -147,8 +200,6 @@ public class LocalServerDiscoveryNamespaceTests : IDisposable
         Assert.False(stopped);
         Assert.False(File.Exists(LocalServerDiscovery.FilePath), "a stale entry is cleared");
     }
-
-    private static string UniqueUid() => $"test-{Guid.NewGuid():N}"[..16];
 
     // Finding another instance's daemon is LocalServerStopProofTests.FindAll_AcrossInstances_FindsANamedInstanceThisUserHasRun:
     // instances are the ones this user has run (their data directories), never sibling folders of a shared directory.
@@ -159,13 +210,9 @@ public class LocalServerDiscoveryNamespaceTests : IDisposable
         // The file is named after SocketPathBuilder's output, which becomes a digest once the
         // path would exceed the sun_path budget. Enumerating with the literal "local-server.info"
         // saw nothing at all on such a host.
-        var uid = UniqueUid();
-        Environment.SetEnvironmentVariable("UID", uid);
-
         var expected = Path.GetFileName(LocalServerDiscovery.FilePath);
         var dir = Path.GetDirectoryName(LocalServerDiscovery.FilePath)!;
         Assert.True(PrivateDirectory.TryEnsure(dir));
-        _createdDirs.Add(dir);
         File.WriteAllText(Path.Combine(dir, expected), $"{Path.Combine(dir, "x.sock")}\n{Environment.ProcessId}");
 
         Assert.Contains(LocalServerDiscovery.FindAll(),
@@ -177,11 +224,7 @@ public class LocalServerDiscoveryNamespaceTests : IDisposable
     {
         // Documents the old behaviour that made the trap possible, so the contrast with
         // FindAll above is explicit rather than implied.
-        var uidA = UniqueUid();
-        var uidB = UniqueUid();
-        Environment.SetEnvironmentVariable("UID", uidA);
-
-        WriteEntry(uidB, Environment.ProcessId);
+        WriteEntry(SiblingDirectory, Environment.ProcessId);
 
         Assert.Null(LocalServerDiscovery.ReadLive());
     }
@@ -189,9 +232,6 @@ public class LocalServerDiscoveryNamespaceTests : IDisposable
     [Fact]
     public void FindAll_IgnoresStaleEntriesWhoseProcessIsGone()
     {
-        var uid = UniqueUid();
-        Environment.SetEnvironmentVariable("UID", uid);
-
         // A pid that cannot be running: allocate one and let it exit.
         using var doomed = System.Diagnostics.Process.Start(
             new System.Diagnostics.ProcessStartInfo
@@ -203,7 +243,7 @@ public class LocalServerDiscoveryNamespaceTests : IDisposable
             })!;
         doomed.WaitForExit();
 
-        var dir = WriteEntry(uid, doomed.Id);
+        var dir = WriteEntry(OwnDirectory, doomed.Id);
 
         Assert.DoesNotContain(LocalServerDiscovery.FindAll(),
             d => string.Equals(d.Namespace, dir, StringComparison.OrdinalIgnoreCase));
@@ -212,12 +252,8 @@ public class LocalServerDiscoveryNamespaceTests : IDisposable
     [Fact]
     public void FindAll_IgnoresMalformedEntries()
     {
-        var uid = UniqueUid();
-        Environment.SetEnvironmentVariable("UID", uid);
-
-        var dir = Path.Combine(Path.GetTempPath(), $"beagle-term-{uid}");
+        var dir = OwnDirectory;
         Directory.CreateDirectory(dir);
-        _createdDirs.Add(dir);
         File.WriteAllText(Path.Combine(dir, "local-server.info"), "garbage-with-no-pid");
 
         Assert.DoesNotContain(LocalServerDiscovery.FindAll(),
@@ -228,12 +264,8 @@ public class LocalServerDiscoveryNamespaceTests : IDisposable
     public void FindAll_ToleratesNamespaceDirsWithNoDiscoveryFile()
     {
         // Left behind by a daemon that shut down cleanly. Must not throw or be reported.
-        var uid = UniqueUid();
-        Environment.SetEnvironmentVariable("UID", uid);
-
-        var dir = Path.Combine(Path.GetTempPath(), $"beagle-term-{uid}");
+        var dir = OwnDirectory;
         Directory.CreateDirectory(dir);
-        _createdDirs.Add(dir);
 
         var found = LocalServerDiscovery.FindAll();
         Assert.DoesNotContain(found,
@@ -243,8 +275,6 @@ public class LocalServerDiscoveryNamespaceTests : IDisposable
     [Fact]
     public void StopAll_ReturnsEmptyWhenNothingIsRunning()
     {
-        Environment.SetEnvironmentVariable("UID", UniqueUid());
-
         // Must not throw even when sibling namespaces exist that are not ours to touch.
         Assert.NotNull(LocalServerDiscovery.StopAll());
     }
@@ -267,12 +297,10 @@ public class LocalServerDiscoveryNamespaceTests : IDisposable
     public void StopAll_DoesNotKillAProcessThatMerelyReusedThePid()
     {
         // If this were wrong the test runner would kill itself; the assertion is that we get here.
-        var uid = UniqueUid();
-        Environment.SetEnvironmentVariable("UID", uid);
         var actual = LocalServerDiscovery.ProcessStartTicks(Environment.ProcessId)!.Value;
 
         // This process's OWN namespace, so the scoped stop below still sees the entry.
-        WriteEntry(uid, Environment.ProcessId, actual - TimeSpan.FromHours(1).Ticks);
+        WriteEntry(OwnDirectory, Environment.ProcessId, actual - TimeSpan.FromHours(1).Ticks);
 
         Assert.Empty(LocalServerDiscovery.StopAll());
     }
@@ -296,14 +324,11 @@ public class LocalServerDiscoveryNamespaceTests : IDisposable
     [Fact]
     public void StopAll_DoesNotReachADaemonInAnotherInstancesNamespace()
     {
-        var uidA = UniqueUid();
-        var uidB = UniqueUid();
-        Environment.SetEnvironmentVariable("UID", uidA);
 
         using var victim = StartLongLivedProcess();
         try
         {
-            var dirB = WriteEntry(uidB, victim.Id, LocalServerDiscovery.ProcessStartTicks(victim.Id));
+            var dirB = WriteEntry(SiblingDirectory, victim.Id, LocalServerDiscovery.ProcessStartTicks(victim.Id));
 
             Assert.Empty(LocalServerDiscovery.StopAll());
             Assert.False(victim.HasExited, "a daemon in another namespace must survive");
@@ -322,13 +347,10 @@ public class LocalServerDiscoveryNamespaceTests : IDisposable
     [Fact]
     public void StopAll_WithOnlyPids_LeavesEveryOtherDaemonAlone()
     {
-        var uid = UniqueUid();
-        Environment.SetEnvironmentVariable("UID", uid);
-
         using var bystander = StartLongLivedProcess();
         try
         {
-            WriteEntry(uid, bystander.Id, LocalServerDiscovery.ProcessStartTicks(bystander.Id));
+            WriteEntry(OwnDirectory, bystander.Id, LocalServerDiscovery.ProcessStartTicks(bystander.Id));
 
             var stopped = LocalServerDiscovery.StopAll(onlyPids: new HashSet<int> { int.MaxValue });
 

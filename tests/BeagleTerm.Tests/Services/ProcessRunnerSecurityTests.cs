@@ -147,16 +147,19 @@ public sealed class ProcessRunnerSecurityTests
             using var rootTemp = TestTempDir.Create("process-runner-c");
             var root = rootTemp.Path;
             var started = Path.Combine(root, "started.txt");
+            var go = Path.Combine(root, "go.txt");
             var marker = Path.Combine(root, "escaped.txt");
             var shell = OperatingSystem.IsWindows() ? "powershell.exe" : "pwsh";
             static string Quote(string value) => "'" + value.Replace("'", "''") + "'";
-            // The child says it runs, then writes late. It is a script file: words after -Command are joined to the
+            // The child says it runs, then writes once it is told to, which is after the cancellation. It used to write by itself
+            // after 1.5 s: a test host that saw the start later than that had nothing left to cancel. (It gives up after two
+            // minutes, so a failed test leaves nothing running.) It is a script file: words after -Command are joined to the
             // command's text, so a path given there made the script a syntax error that ended at once.
             var child = Path.Combine(root, "child.ps1");
-            File.WriteAllText(child, $"""
-                [IO.File]::WriteAllText({Quote(started)}, 'started')
-                Start-Sleep -Milliseconds 1500
-                [IO.File]::WriteAllText({Quote(marker)}, 'escaped')
+            File.WriteAllText(child, $$"""
+                [IO.File]::WriteAllText({{Quote(started)}}, 'started')
+                for ($i = 0; -not (Test-Path -LiteralPath {{Quote(go)}}); $i++) { if ($i -gt 2400) { exit 1 }; Start-Sleep -Milliseconds 50 }
+                [IO.File]::WriteAllText({{Quote(marker)}}, 'escaped')
                 """);
             using var cts = new CancellationTokenSource();
 
@@ -169,6 +172,7 @@ public sealed class ProcessRunnerSecurityTests
             cts.Cancel();
 
             await Assert.ThrowsAnyAsync<OperationCanceledException>(() => run);
+            File.WriteAllText(go, "");
             await Task.Delay(TimeSpan.FromSeconds(2));
             Assert.False(File.Exists(marker), "The cancelled process's child survived and performed its delayed write");
         }

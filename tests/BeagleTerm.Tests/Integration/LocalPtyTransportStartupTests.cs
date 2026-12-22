@@ -199,8 +199,9 @@ public class LocalPtyTransportStartupTests
         });
 
         // Drain output so the PTY pipe never blocks the process from exiting.
+        using var exited = new CancellationTokenSource();
         var drainTask = TransportStartupHelpers.DrainAsync(
-            transport.ReaderStream, TestTimeouts.Hang);
+            transport.ReaderStream, TestTimeouts.Hang, exited.Token);
 
         var completed = await Task.WhenAny(exitTcs.Task, Task.Delay(TestTimeouts.Hang));
 
@@ -209,6 +210,8 @@ public class LocalPtyTransportStartupTests
 
         var exitCode = await exitTcs.Task;
         Assert.Equal(0, exitCode);
+        // A Windows pseudoconsole's output has no end until it is closed, so the drain ran its whole two minutes.
+        await exited.CancelAsync();
         await drainTask;
     }
 

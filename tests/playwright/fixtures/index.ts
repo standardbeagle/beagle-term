@@ -3,6 +3,7 @@ import { test, expect } from "@playwright/test";
 import { resolve } from "node:path";
 import { getPlaywrightBuildLayout } from "./build-layout";
 import { E2E_INSTANCE, FIXTURE_SERVER_DIR } from "./remote-layout";
+import { backendWsOptions, unauthorized } from './dev-token';
 
 /**
  * Platform detection for test skip logic (WSL/Docker fixtures, etc.).
@@ -679,11 +680,11 @@ export async function reestablishSessionIfClosed(page: Page): Promise<boolean> {
 export async function closeAllSessions(): Promise<void> {
   const wsModule = await import("ws");
   const WS = wsModule.WebSocket || wsModule.default;
-  return new Promise<void>((resolve) => {
+  return new Promise<void>((resolve, reject) => {
     // Use 127.0.0.1 explicitly — Node.js resolves "localhost" to ::1 (IPv6) on
     // this machine, but the .NET backend only binds to 127.0.0.1 (IPv4).
     const backendPort = process.env.BACKEND_PORT || "5280";
-    const ws = new WS(`ws://127.0.0.1:${backendPort}`);
+    const ws = new WS(`ws://127.0.0.1:${backendPort}`, backendWsOptions(backendPort));
     // Above the backend's own bound on the daemon-side stops (TerminalExecutionHandler
     // CloseAllDisconnectBudget, 10s): the layout is cleared only after them, so resolving
     // earlier let the next page restore the previous test's desktop — and the clear then land
@@ -706,9 +707,11 @@ export async function closeAllSessions(): Promise<void> {
         resolve();
       }
     });
-    ws.on("error", () => {
+    ws.on("error", (err: Error) => {
       clearTimeout(timer);
-      resolve();
+      const refused = unauthorized(err, backendPort);
+      if (refused) reject(refused);
+      else resolve();
     });
   });
 }
@@ -1334,11 +1337,24 @@ export async function resetAppState(page: Page): Promise<void> {
   // Desktop 1's UI (e.g. sidebar toggle), those buttons may be covered and
   // hang for the full 30s action timeout.
   await selectSessionsLens(page).catch(() => {});
+  // On a page opened for a remote session (`?auto-session=<uri>`), the desktop in front is the one that
+  // session's tab is on, and it is KEPT wherever it sits. The auto-session tab goes on the ACTIVE desktop, and
+  // the E2E instance keeps its layout between specs, so that can be the second of two. Closing "every tab but
+  // the first" closed it, and Step 1b then shut it down: the daemon ended the tab's session manager (correctly,
+  // so the backend retired it), and the test typed into the first desktop's local console — `cd /tmp;
+  // Get-Location` printed C:\tmp in ssh-configs, whenever the restored layout had more than one desktop.
+  // Every other page keeps the first desktop: a spec that left a REMOTE desktop in front of the shared local
+  // page must not hand it to the next spec as "a usable local desktop".
+  let keepIndex = remoteUriIn(page.url())
+    ? await tabs(page).evaluateAll((els) => els.findIndex((el) => el.classList.contains("active"))).catch(() => -1)
+    : -1;
   let tabCount = await tabs(page).count();
   while (tabCount > 1) {
+    // The last tab, unless it is the one being kept (then the one before it).
+    const closeIndex = keepIndex === tabCount - 1 ? tabCount - 2 : tabCount - 1;
     // force:true bypasses hover-to-reveal CSS — avoids the 30s hover timeout
     // when a new desktop tab is still initializing its session.
-    const lastTab = tabs(page).nth(tabCount - 1);
+    const lastTab = tabs(page).nth(closeIndex);
     // Bounded, not the 30s default action timeout. `.tab-close` only renders while
     // `canClose` is true and it sits inside the card's name/rename branch, so a desktop
     // left mid-rename (or a card still initializing) can leave it unresolvable. At the
@@ -1352,14 +1368,17 @@ export async function resetAppState(page: Page): Promise<void> {
       .catch(() => false);
     if (!closed) break;
     tabCount--;
+    // A tab closed before the kept one moves it one place left: follow it, or a third pass closes it.
+    if (closeIndex < keepIndex) keepIndex--;
     if (tabCount > 1) {
       await expect(tabs(page)).toHaveCount(tabCount, {
         timeout: 3_000,
       });
     }
   }
-  // Always click the first tab to ensure it's the active desktop.
-  await tabs(page).first().click();
+  // Always click the tab being kept (the first when none is) to ensure it's the active desktop. After a
+  // close that gave up above, more than one tab is left, and the first may not be the kept one.
+  await tabs(page).nth(keepIndex >= 0 && keepIndex < tabCount ? keepIndex : 0).click();
 
   // ── Step 1b: shut down desktops earlier tests DETACHED ──────────────────────
   // Closing a tab above is a detach, not a shutdown: the desktop keeps its processes and moves

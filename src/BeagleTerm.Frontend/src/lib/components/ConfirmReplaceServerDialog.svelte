@@ -442,9 +442,12 @@
     font-weight: 500;
   }
 
+  /* The words in the text-safe red: --intent-error is a mark colour, 4.07:1 (dark) and 4.44:1 (light) on the card and
+     3.6:1 on this hover, under AA for text. --tx-error is 5.8:1 / 8.3:1 on the card. The border keeps the mark colour
+     (3:1 is the bar for a control's edge). */
   .now-btn {
     background-color: transparent;
-    color: var(--intent-error);
+    color: var(--tx-error);
     border-color: var(--intent-error);
   }
 
