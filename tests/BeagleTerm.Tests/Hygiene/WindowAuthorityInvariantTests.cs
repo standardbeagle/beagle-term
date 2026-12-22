@@ -124,6 +124,16 @@ public class WindowAuthorityInvariantTests
             (Needs.Any, "surface.action and close by:\"user\": answering an agent's question is what a phone is for; " +
                         "a consent card's extra proof (WebAuthn) is the web host's, before it relays, and the daemon " +
                         "requires the verified device a remote window names (the IsLocalWindow site below)"),
+        [Ss + "Addons/AddonRpcHandler.cs::if (caller.IsLocalWindow || (remote && caller.IsWindow)) return null;"] =
+            (Needs.Any, "a remote window turns on and off, and restarts, only what is already hooked up, and the web host gates it on the " +
+                        "device's scopes; adding, replacing and removing say remote: false, so only the local window does them unasked"),
+        [Ss + "Addons/AddonRpcHandler.cs::private static bool EditsHere(ServerClient client, JsonRpcRequest request) => CallerIdentity.Of(client, request) is { IsLocalWindow: true, ProcessId: null };"] =
+            (Needs.Local, "an add-on's command as written may hold a credential: only the window that edits it is sent it, every other " +
+                          "reader gets it with credentials replaced, and no list of secret names"),
+        [Ss + "Addons/AddonRpcHandler.cs::if (caller.ProcessId is null && !caller.IsWindow)"] =
+            (Needs.Any, "restarting what is on, or switching it: a client that is neither a window nor a terminal does nothing; what each may do is decided after"),
+        [Ss + "Addons/AddonRpcHandler.cs::return caller.IsWindow"] =
+            (Needs.Any, "which refusal a caller that may not change this is given; it grants nothing"),
         [Ss + "Posts/PostRpcHandler.cs::var all = request.GetParam(\"all\") is { ValueKind: JsonValueKind.True } || client.IsWindow;"] =
             (Needs.Any, "the user reads every project's notices"),
         [Ss + "Posts/PostRpcHandler.cs::if (client.IsWindow) return true;"] =

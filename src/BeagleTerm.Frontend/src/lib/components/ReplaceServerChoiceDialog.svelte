@@ -227,9 +227,10 @@
     background-color: var(--surface-hover);
   }
 
+  /* Text-safe red, as in ConfirmReplaceServerDialog: --intent-error is under AA for words on this card. */
   .now-btn {
     background-color: transparent;
-    color: var(--intent-error);
+    color: var(--tx-error);
     border-color: var(--intent-error);
   }
 

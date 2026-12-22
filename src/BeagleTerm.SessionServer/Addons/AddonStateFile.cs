@@ -1,0 +1,76 @@
+using System.Text.Json;
+using System.Text.Json.Serialization;
+
+namespace BeagleTerm.SessionServer.Addons;
+
+/// <summary>What the daemon keeps of one add-on across its own restarts: what Settings shows, and what it has already said.</summary>
+internal sealed class AddonRecord
+{
+    public string? State { get; set; }
+    public string? LastError { get; set; }
+    public DateTimeOffset? LastErrorAt { get; set; }
+    public string? LastOutput { get; set; }
+    /// <summary>The configuration (<see cref="AddonEntry.Fingerprint"/>) whose problem the user was told about: not told again.</summary>
+    public string? NotifiedFingerprint { get; set; }
+    /// <summary>Which problem that was (<see cref="AddonStates.Missing"/> or <see cref="AddonStates.CrashLoop"/>).</summary>
+    public string? NotifiedState { get; set; }
+    /// <summary>The configuration a stop (missing, crash loop) is for: a different one starts again.</summary>
+    public string? StoppedFingerprint { get; set; }
+    /// <summary>The entry (<see cref="AddonEntry.Stamp"/>) somebody added or changed through the daemon: any other one is a hand edit, said once.</summary>
+    public string? KnownFingerprint { get; set; }
+    /// <summary>The process the daemon last ran it as: the next one takes the record its shutdown left for it.</summary>
+    public string? ProcessId { get; set; }
+}
+
+/// <summary>
+/// <c>addons-state.json</c> (<see cref="BeagleTerm.Utilities.BeagleTermPaths.AddonsStatePathFor"/>): bounded (one record
+/// per declared add-on, each text capped), written whole through a temp file, never fatal — a state that cannot be read
+/// or written costs the history, never an add-on.
+/// </summary>
+internal sealed class AddonStateFile(string? path)
+{
+    private static readonly JsonSerializerOptions Json = new()
+    {
+        PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
+        DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull,
+    };
+
+    private const int MaxBytes = 256 * 1024;
+
+    public Dictionary<string, AddonRecord> Load()
+    {
+        if (path is null) return New();
+        try
+        {
+            if (!File.Exists(path) || AddonConfigFile.ReadBounded(path, MaxBytes) is not { } text) return New();
+            var records = New();
+            foreach (var (name, record) in JsonSerializer.Deserialize<Dictionary<string, AddonRecord>>(text, Json) ?? [])
+                if (record is not null) records[name] = record;
+            return records;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException)
+        {
+            ServerLog.Log($"addons: {path} not read ({ex.GetType().Name}); starting without the last states");
+            return New();
+        }
+    }
+
+    /// <summary>By name whatever its case, as the add-ons are.</summary>
+    private static Dictionary<string, AddonRecord> New() => new(StringComparer.OrdinalIgnoreCase);
+
+    public void Save(IReadOnlyDictionary<string, AddonRecord> records)
+    {
+        if (path is null) return;
+        try
+        {
+            if (Path.GetDirectoryName(path) is { Length: > 0 } dir) Directory.CreateDirectory(dir);
+            var text = JsonSerializer.Serialize(records.Take(AddonEntry.MaxAddons * 2).ToDictionary(), Json);
+            if (text.Length > MaxBytes) { ServerLog.Log("addons: state not saved: larger than its bound"); return; }
+            BeagleTerm.Utilities.AtomicFile.WriteAllTextAsync(path, text).GetAwaiter().GetResult();
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            ServerLog.Log($"addons: state not saved ({ex.GetType().Name})");
+        }
+    }
+}
