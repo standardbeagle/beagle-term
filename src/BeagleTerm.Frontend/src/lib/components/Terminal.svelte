@@ -3204,6 +3204,10 @@ import type { Execution } from '$lib/types';
   .terminal.input-top .output-container {
     order: 1;
   }
+  /* The list's head is what meets the entry here: no spacer above the newest output. */
+  .terminal.input-top .output-container::before {
+    height: 0;
+  }
   /* A pane that is a tab group keeps its output inside the group, so the group is what goes last. */
   .terminal.input-top > :global(.pane-tabs.tabbed) {
     order: 1;
