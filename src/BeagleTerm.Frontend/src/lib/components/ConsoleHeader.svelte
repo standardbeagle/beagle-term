@@ -2,12 +2,13 @@
   /**
    * The console's header (docs/features/cli.md, Decision 5): one 28 px row, `›_ Console · buildhost2 · buildhost3 · 4 live ·
    * 1 needs you · ⋯`. Up to three machine labels, the target first; then the live count — the same button as the
-   * strip's, which opens the full live list. Its ⋯ holds the filter, the Moved list, Stop all, and (once) the
+   * strip's, which opens the full live list. The list groups what
+   * runs by where it is (here, docked, moved), so the ⋯ repeats none of it. The ⋯ holds the filter, the last move's undo, Stop all, and (once) the
    * older-daemon notice.
    */
   import ContextMenu, { type ContextMenuItem } from './ContextMenu.svelte';
   import { portal } from '$lib/actions/portal';
-  import { consoleMoves, type MoveStub } from '$lib/stores/console-moves.svelte';
+  import { consoleMoves } from '$lib/stores/console-moves.svelte';
   import type { ConsoleMachine } from '$lib/utils/console-target';
 
   interface Props {
@@ -17,18 +18,15 @@
     needsYou: number;
     liveOnly: boolean;
     finishedHidden: number;
-    stubs: MoveStub[];
     olderDaemon: boolean;
     onToggleFilter: () => void;
     onOpenLiveList: () => void;
-    onShow: (stub: MoveStub) => void;
-    onBringBack: (stub: MoveStub) => void;
     onStopAll: () => void;
   }
 
   let {
-    machines, target, live, needsYou, liveOnly, finishedHidden, stubs, olderDaemon,
-    onToggleFilter, onOpenLiveList, onShow, onBringBack, onStopAll
+    machines, target, live, needsYou, liveOnly, finishedHidden, olderDaemon,
+    onToggleFilter, onOpenLiveList, onStopAll
   }: Props = $props();
 
   const shown = $derived(() => {
@@ -46,16 +44,6 @@
     }
     if (consoleMoves.undoOffer) out.push({ label: 'Undo last move', testId: 'console-undo-move', action: () => consoleMoves.undoLast() });
     out.push({ label: liveOnly ? 'Show all rows' : 'Show live rows only', testId: 'console-filter', action: onToggleFilter });
-    const moved = stubs.filter((s) => !s.endedAt);
-    const ended = stubs.filter((s) => s.endedAt).slice(-20);
-    for (const s of [...moved, ...ended]) {
-      out.push({
-        label: `Moved: ${s.name} · ${s.endedAt ? 'ended' : s.place.kind === 'desktop' ? s.place.desktopName ?? 'another desktop' : s.place.kind}`,
-        testId: 'console-moved',
-        action: () => onShow(s)
-      });
-      if (!s.endedAt) out.push({ label: `Bring back ${s.name}`, testId: 'console-bring-back', action: () => onBringBack(s) });
-    }
     if (live > 0) out.push({ label: 'Stop all…', testId: 'console-stop-all', action: onStopAll });
     return out;
   });
@@ -73,7 +61,8 @@
   {#if shown().more > 0}<span class="sep">·</span><span class="machine">+{shown().more} machines</span>{/if}
   {#if live > 0 || needsYou > 0}
     <span class="sep">·</span>
-    <button type="button" class="count" data-testid="console-header-count" onclick={onOpenLiveList}>
+    <button type="button" class="count" data-testid="console-header-count" title="Everything this console started that is running: here, docked, moved"
+      onclick={onOpenLiveList}>
       {live} live{needsYou > 0 ? ` · ${needsYou} needs you` : ''}
     </button>
   {/if}
