@@ -353,13 +353,13 @@ test.describe('the output meets the command bar', () => {
     const [first, last] = await page.evaluate(async () => {
       const { desktopStore } = (await import('/src/lib/stores/desktop.svelte.ts' as string)) as { desktopStore: {
         activeDesktopId: string; desktops: { id: string; processes: { id: string }[] }[]; createDesktop(): string;
-        setActiveDesktop(id: string): void; moveProcessToDesktop(processId: string, to: string): boolean;
+        setActiveDesktop(id: string): void; moveProcess(processId: string, to: string): boolean;
       } };
       const here = desktopStore.activeDesktopId;
       const from = desktopStore.desktops.find((d) => d.id !== here)!;
       const to = desktopStore.createDesktop();
       desktopStore.setActiveDesktop(here);
-      if (!desktopStore.moveProcessToDesktop(from.processes.at(-1)!.id, to)) throw new Error('not moved');
+      if (!desktopStore.moveProcess(from.processes.at(-1)!.id, to)) throw new Error('not moved');
       return [from.id, to];
     });
     await page.evaluate(async (ids) => {
