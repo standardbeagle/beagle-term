@@ -1740,6 +1740,26 @@ public abstract partial class RemoteConnectionManagerBase<TConn, TConfig> : ISes
     /// </summary>
     private readonly ConditionalWeakTable<TaskCompletionSource<Exception?>, TaskCompletionSource<Exception?>> _handedOver = new();
 
+    /// <summary>
+    /// Takes an ending loop out of reach of a supersede, and takes the hand-over one recorded for it, in one step under
+    /// the gate <see cref="StartReconnect"/> records under. A supersede then either landed first, and its hand-over is
+    /// taken here, or finds no CTS to replace and records nothing. They were two steps: the take, then the CTS's removal
+    /// in <see cref="OnReconnectLoopEnded"/>, and a "Reconnect now" landing between them recorded a hand-over nothing
+    /// would ever take, kept until the manager was disposed.
+    /// </summary>
+    private TaskCompletionSource<Exception?>? RetireLoop(string key, CancellationTokenSource cts)
+    {
+        lock (_reconnectGate)
+        {
+            ((ICollection<KeyValuePair<string, CancellationTokenSource>>)_reconnectCts)
+                .Remove(new KeyValuePair<string, CancellationTokenSource>(key, cts));
+            return _successorOf.TryRemove(cts, out var successor) ? successor : null;
+        }
+    }
+
+    /// <summary>Hand-overs recorded for replaced loops and not yet taken by them. Zero once every loop has ended.</summary>
+    internal int HandOversPendingForTests => _successorOf.Count;
+
     /// <summary>Called by a connect that waited on a reconnect attempt, as it wakes and before it looks again. Tests park it here.</summary>
     internal Action<string>? JoinerWokeForTests { get; set; }
 
@@ -2101,7 +2121,7 @@ public abstract partial class RemoteConnectionManagerBase<TConn, TConfig> : ISes
             // successor loop may already have registered its own.
             // A replaced loop hands them to its successor first, so they follow it rather than look for it: it may be gone
             // by the time they wake, and they must still hear how it ended.
-            if (_successorOf.TryRemove(cts, out var successor) && next is not null && !next.Task.IsCompleted)
+            if (RetireLoop(key, cts) is { } successor && next is not null && !next.Task.IsCompleted)
                 _handedOver.AddOrUpdate(next, successor);
             if (next is not null)
             {
