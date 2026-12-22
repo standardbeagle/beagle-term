@@ -14,8 +14,10 @@ rm -rf "$out"; mkdir -p "$out"
 now=$(git -C "$root" rev-parse HEAD) || exit 1
 frontend() { git -C "$root" rm -rq --cached src/BeagleTerm.Frontend/src && rm -rf "$root/src/BeagleTerm.Frontend/src" && git -C "$root" checkout -q "$1" -- src/BeagleTerm.Frontend/src; }
 
-# The backend is the same in all three runs: built once.
-export BEAGLE_PLAYWRIGHT_BUILD_ROOT=$root/ui-configs-build
+# The backend is the same in all three runs: built once, outside the checkout (Directory.Build.props requires it).
+build=$(mktemp -d "${TMPDIR:-/tmp}/beagle-ui-build.XXXXXX")
+trap 'rm -rf "$build"' EXIT
+export BEAGLE_PLAYWRIGHT_BUILD_ROOT=$build
 node "$root/tests/playwright/fixtures/build-backend.mjs" > "$out/build.log" 2>&1 || { tail -20 "$out/build.log"; exit 1; }
 export BEAGLE_E2E_BACKEND_BUILT=true
 
