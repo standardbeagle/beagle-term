@@ -146,6 +146,8 @@ sealed class MailboxDurableDriver : IScenarioDriver
             case "acknowledge":
             case "acknowledgeWhileFull":
             {
+                // While the mate runs, the same msg.ack is the action "acknowledge".
+                if (r.Action == "acknowledgeAfterTheEnd" && !_exited) return Reply.Unsupported("the mate has not ended");
                 var args = AsMate(r.Role);
                 args["ids"] = new JsonArray(_messageIds.GetValueOrDefault(inst, "m-unknown"));
                 var frame = await Rpc.CallAsync(_daemon.Messages, _matePeer, "msg.ack", args);
