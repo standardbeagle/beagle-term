@@ -73,6 +73,7 @@
     "drop-upload.spec.ts": "windows: drives WSL",
     "earlier-output-reachable.spec.ts": "linux",
     "editor-file-safety.spec.ts": "linux",
+    "enhanced-commands.spec.ts": "linux",
     "error-output.spec.ts": "linux",
     "events.spec.ts": "linux",
     "execute.spec.ts": "linux",

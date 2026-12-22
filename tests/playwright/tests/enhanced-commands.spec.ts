@@ -1,0 +1,122 @@
+/**
+ * Enhanced commands (docs/features/enhanced-commands.md): a typed `git status` opens the status view, an option the
+ * view cannot honour and Ctrl+Enter run git itself, and the settings swap the two — here and on an SSH host, whose
+ * own daemon decides.
+ */
+import { test, expect, type Page } from '@playwright/test';
+import { checkSshFixture, gotoApp, gotoAppWithConnection, openSettings, sshFixtureSkipReason, textarea } from '../fixtures';
+import { cleanupGitRepository, seedGitRepository } from '../fixtures/git-capability';
+
+test.describe.configure({ mode: 'serial' });
+
+const SSH_URI = 'workspace://testuser@beagle-test-ssh';
+const active = '.desktop-content:not(.hidden)';
+const blocks = (page: Page) => page.locator(`${active} .execution-block`);
+const hint = (page: Page) => page.locator(`${active} [data-testid="enhanced-hint"]`);
+const VIEW = 'Git status view';
+
+/** Types `line` and presses `key`; the block it makes in the same console, finished. */
+async function run(page: Page, line: string, key: 'Enter' | 'Control+Enter', expectHint = true) {
+  const before = await blocks(page).count();
+  await textarea(page).fill(line);
+  if (expectHint) await expect(hint(page)).toBeVisible();
+  await textarea(page).press(key);
+  await expect(blocks(page)).toHaveCount(before + 1, { timeout: 15_000 });
+  await expect(textarea(page)).toHaveAttribute('placeholder', /Enter command/, { timeout: 30_000 });
+  const block = blocks(page).last();
+  await expect(block).toContainText(line);
+  return block;
+}
+
+const view = (block: ReturnType<typeof blocks>) => block.getByTestId('execution-enhanced');
+
+async function typedGitStatus(page: Page, shot: string) {
+  await textarea(page).fill('git status');
+  await expect(hint(page)).toContainText(VIEW);
+  await expect(hint(page)).toContainText('standard');
+  await page.screenshot({ path: test.info().outputPath(`${shot}-hint.png`) });
+
+  const enhanced = await run(page, 'git status', 'Enter');
+  await expect(view(enhanced)).toHaveText(VIEW);
+  await expect(enhanced).toContainText('untracked.txt');
+  await page.screenshot({ path: test.info().outputPath(`${shot}-view.png`) });
+
+  const standard = await run(page, 'git status', 'Control+Enter');
+  await expect(view(standard)).toHaveCount(0);
+  await expect(standard).toContainText('On branch main');
+  await page.screenshot({ path: test.info().outputPath(`${shot}-standard.png`) });
+}
+
+test.describe('enhanced commands', () => {
+  test.beforeEach(async ({ page }) => {
+    test.setTimeout(180_000);
+    await gotoApp(page);
+    await seedGitRepository(page, 'local');
+  });
+  test.afterEach(async ({ page }) => { await cleanupGitRepository(page, 'local').catch(() => {}); });
+
+  test('git status opens the view, and Ctrl+Enter runs git', async ({ page }) => {
+    await typedGitStatus(page, 'local');
+  });
+
+  test('git status --porcelain is git\'s own, with no hint', async ({ page }) => {
+    await textarea(page).fill('git status');
+    await expect(hint(page)).toBeVisible();
+    await textarea(page).fill('git status --porcelain');
+    await expect(hint(page)).toHaveCount(0);
+    const block = await run(page, 'git status --porcelain', 'Enter', false);
+    await expect(view(block)).toHaveCount(0);
+    await expect(block).toContainText('?? untracked.txt');
+  });
+
+  test('Run standard on the block runs the command itself; the block survives a reload with its mark', async ({ page }) => {
+    const enhanced = await run(page, 'git status', 'Enter');
+    await expect(view(enhanced)).toHaveText(VIEW);
+    const before = await blocks(page).count();
+    await enhanced.hover();
+    await enhanced.getByTestId('execution-run-standard').click();
+    await expect(blocks(page)).toHaveCount(before + 1, { timeout: 15_000 });
+    await expect(view(blocks(page).last())).toHaveCount(0);
+    await expect(blocks(page).last()).toContainText('On branch main', { timeout: 30_000 });
+
+    await page.reload();
+    await expect(textarea(page)).toHaveAttribute('placeholder', /Enter command/, { timeout: 60_000 });
+    await expect(blocks(page).filter({ has: page.getByTestId('execution-enhanced') }).last()).toContainText('git status', { timeout: 30_000 });
+  });
+
+  test('Settings: Enter can run the standard command, Ctrl+Enter then opens the view', async ({ page }) => {
+    const openRules = async () => {
+      await openSettings(page);
+      await page.getByRole('navigation', { name: 'Settings categories' }).getByRole('button', { name: /Shell/ }).click();
+      await page.getByTestId('enhanced-commands').first().scrollIntoViewIfNeeded();
+    };
+    const close = () => page.getByRole('button', { name: 'Close settings' }).click();
+    await openRules();
+    await page.screenshot({ path: test.info().outputPath('settings.png') });
+    await page.getByRole('radio', { name: /^The standard command/ }).click();
+    await close();
+    try {
+      const enter = await run(page, 'git status', 'Enter');
+      await expect(view(enter)).toHaveCount(0);
+      const other = await run(page, 'git status', 'Control+Enter');
+      await expect(view(other)).toHaveText(VIEW);
+    } finally {
+      await openRules();
+      await page.getByTestId('enhanced-reset').click();
+      await page.getByRole('button', { name: 'Reset', exact: true }).click();
+      await close();
+    }
+  });
+});
+
+test('on an SSH host its own daemon decides, the same way', async ({ page }) => {
+  test.setTimeout(240_000);
+  test.skip(!(await checkSshFixture()), sshFixtureSkipReason());
+  await gotoAppWithConnection(page, SSH_URI);
+  await seedGitRepository(page, 'ssh');
+  try {
+    await typedGitStatus(page, 'ssh');
+  } finally {
+    await cleanupGitRepository(page, 'ssh').catch(() => {});
+  }
+});
