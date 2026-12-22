@@ -14,7 +14,7 @@ import type { ProcessPlace } from '$lib/utils/process-place';
 /** Where a process's name came from (`DesktopProcess.nameSource`). */
 export type ProcessNameSource = 'user' | 'auto';
 
-export type ProcessType = 'powershell' | 'pty' | 'agent' | 'browser' | 'viewer';
+export type ProcessType = 'powershell' | 'pty' | 'agent' | 'browser' | 'viewer' | 'panel';
 
 /**
  * `browser` is a browser panel presented as a desktop process, the way `agent` presents a chat: a
@@ -38,12 +38,21 @@ export const BROWSER_PROCESS_TYPE = 'browser' satisfies ProcessType;
 export const VIEWER_PROCESS_TYPE = 'viewer' satisfies ProcessType;
 
 /**
+ * `panel` is a panel peeled out of its pane's tab group (utils/pane-tabs.ts, model `pane-tabs`): a surface
+ * a program posted, or a widget panel, given a tile of its own — a pane, a split partner, a dock card, a
+ * desktop's process — like a browser panel. Its row's `command` is the tab key of what it shows, and its
+ * session key the pane it came from (`panelHostProcessId`), where Put back returns it. What runs is the
+ * program that posted it; the process is only the view of its panel.
+ */
+export const PANEL_PROCESS_TYPE = 'panel' satisfies ProcessType;
+
+/**
  * True for a process that is the VIEW of something else — an agent chat, a web page — rather than a
  * session of its own: nothing to connect, verify, spawn or stop in a session manager, and never
  * restore's anchor for records another process could claim.
  */
 export function isViewProcess(p: { type: ProcessType | string } | null | undefined): boolean {
-  return p?.type === 'agent' || p?.type === 'browser' || p?.type === 'viewer';
+  return p?.type === 'agent' || p?.type === 'browser' || p?.type === 'viewer' || p?.type === 'panel';
 }
 /** The agent chat providers an `agent` process can present. */
 export type AgentProcessKind = 'acp' | 'copilot' | 'claude';
@@ -143,6 +152,11 @@ export interface DesktopProcess {
    * host's file. Absent: this machine.
    */
   viewerOwnerProcessId?: string;
+  /**
+   * Panel process only: the pane process its panel was peeled out of, where Put back returns it.
+   * Persisted as the row's `sessionKey`.
+   */
+  panelHostProcessId?: string;
   /**
    * Viewer process only: the host the file is on, taken from the owner when the panel opened and
    * persisted in the row's source columns. Kept apart from `source` on purpose: a viewer is not a

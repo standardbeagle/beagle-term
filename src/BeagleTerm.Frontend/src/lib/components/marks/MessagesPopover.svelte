@@ -114,7 +114,7 @@
     <header>
       <span class="title">{target.title}</span>
       <span class="count" aria-live="polite">{unread ? unreadWords(unread) : loading ? '' : 'all read'}</span>
-      <button type="button" class="x" aria-label="Close" data-testid="messages-close" onclick={close}>×</button>
+      <button data-panel-close type="button" class="x" aria-label="Close" data-testid="messages-close" onclick={close}>×</button>
     </header>
     <div class="body">
       <MessageList messages={shown} now={openedAt} {loading} {error} />

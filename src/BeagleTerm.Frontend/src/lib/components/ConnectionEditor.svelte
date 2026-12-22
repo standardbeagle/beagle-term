@@ -425,7 +425,7 @@
   <div class="editor-card" onclick={(e) => e.stopPropagation()} onkeydown={handleKeydown}>
     <div class="editor-header">
       <h2>Manage Connections</h2>
-      <button type="button" class="close-btn" onclick={onClose} aria-label="Close">&times;</button>
+      <button data-panel-close type="button" class="close-btn" onclick={onClose} aria-label="Close">&times;</button>
     </div>
 
     <div class="editor-body">
