@@ -446,4 +446,11 @@
     color: var(--text-muted);
     font-size: 15px;
   }
+
+  /* A phone on its side (MobileApp): the row above the card is one line. The hint is for a phone held upright, where
+     the card fills the width a thumb swipes. */
+  @media (orientation: landscape) and (max-height: 500px) {
+    .section { gap: 4px; }
+    .hint { display: none; }
+  }
 </style>

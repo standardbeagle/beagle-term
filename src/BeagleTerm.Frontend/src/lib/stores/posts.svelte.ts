@@ -41,6 +41,8 @@ import { noticeHeadline, parsePost, asks, inQueue, isCurrent, str, objOf, type P
 
 /** Bounds what one window holds from one host (the daemon keeps 2000). */
 export const MAX_NOTICES_PER_HOST = 2000;
+/** How often one listing is asked for again at most (`relist`). */
+const MAX_ASKS = 5;
 
 /**
  * Why a notice left: `withdrawn` (its poster took it down), `dismissed` (the user, here or in another
@@ -171,10 +173,8 @@ export function createPostsStore() {
     const at = feed.get(host);
     if (!at || at.instance !== p.daemonInstanceId || p.rev > at.rev + 1) {
       // A new daemon, or a gap: what this window holds may be missing changes, so it lists again.
-      if (!relisting.has(host)) {
-        relisting.add(host);
-        void refresh(sessionManagerId).finally(() => relisting.delete(host));
-      }
+      skipped.set(host, { instance: p.daemonInstanceId, rev: p.rev });
+      if (!relisting.has(host)) void relist(host, sessionManagerId);
       return false;
     }
     if (p.rev <= at.rev) return false;
@@ -182,6 +182,24 @@ export function createPostsStore() {
     return true;
   }
   const relisting = new Set<string>();
+  /** The last change skipped because its host was to be listed. */
+  const skipped = new Map<string, { instance: string; rev: number }>();
+
+  /** Lists a host until the answer is from after every change that was skipped for it (model `listing-older-than-a-change`). */
+  async function relist(host: string, sessionManagerId: string): Promise<void> {
+    relisting.add(host);
+    try {
+      for (let ask = 0; ask < MAX_ASKS; ask++) {
+        if (!(await refresh(sessionManagerId))) return;
+        const at = feed.get(host);
+        const last = skipped.get(host);
+        if (!at || !last || (at.instance === last.instance && at.rev >= last.rev)) return;
+      }
+    } finally {
+      relisting.delete(host);
+      skipped.delete(host);
+    }
+  }
 
   /** Hosts whose daemon keeps posts (`post:list` answered): their `notice:*` broadcasts are not for this window. */
   const postHosts = new Set<string>();
@@ -210,7 +228,8 @@ export function createPostsStore() {
     flushSync();
   }
 
-  async function refresh(sessionManagerId: string, connectionKey?: string | null): Promise<void> {
+  /** Resolves to whether the host answered. */
+  async function refresh(sessionManagerId: string, connectionKey?: string | null): Promise<boolean> {
     const host = hostOf(connectionKey ?? hostKeyOfRoute(sessionManagerId));
     hostOfManager.set(sessionManagerId, host);
     let done: (how: 'posts' | 'notices' | 'none') => void = () => {};
@@ -226,9 +245,15 @@ export function createPostsStore() {
     // A host whose daemon predates notices simply has none.
     if (!outcome.ok) {
       done('none');
-      return;
+      return false;
     }
     const listedAt = outcome.value as Revisioned;
+    const held = feed.get(host);
+    if (held && listedAt.daemonInstanceId === held.instance && typeof listedAt.rev === 'number' && listedAt.rev < held.rev) {
+      // From before a change this window has applied since it asked: what it holds is newer.
+      done(how);
+      return true;
+    }
     if (typeof listedAt.rev === 'number' && typeof listedAt.daemonInstanceId === 'string')
       feed.set(host, { instance: listedAt.daemonInstanceId, rev: listedAt.rev });
     else feed.delete(host);
@@ -245,6 +270,7 @@ export function createPostsStore() {
     syncAttention();
     flushSync();
     done(how);
+    return true;
   }
 
   /** Groups notices by the route to address each host's daemon through. */
@@ -494,6 +520,7 @@ export function createPostsStore() {
       listing.clear();
       feed.clear();
       relisting.clear();
+      skipped.clear();
       for (const [id, desktopId] of lit) attentionStore.clear(desktopId, `notice:${id}`);
       lit.clear();
       panel = null;

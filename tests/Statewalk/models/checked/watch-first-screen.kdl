@@ -1,0 +1,53 @@
+// The first screen of a terminal opened on the phone (DeviceSocketHub.SendWatchFrame). The phone asks to watch a terminal. The session
+// server answers with the watch's id and sends the first whole screen right behind it; after that it sends only what changes. The
+// backend relays the screen as it reads it, and hands the answer to the request that waits for it, so the screen can come through first.
+// The hub knows whose a screen is only by the answer.
+//
+// Safety: once the phone has the answer, the first screen is with it or on its way (`the-first-screen-is-not-lost`), and never before the
+// answer, by which the page knows it (`answer-before-screen`). A screen that came first is kept while a watch is being made, and sent
+// behind the answer; keeping it is never the end, or the check would find a deadlock. Unprotected it is dropped as nobody's, and statewalk check finds: the screen overtakes the answer. The phone then
+// shows an empty terminal until something makes the session server send a whole screen again, which a program that waits never does.
+//
+// Not here: a phone that is gone when the answer comes. The watch is ended then (DeviceSocketHubWatchTests).
+//
+// Check and TLC only: .NET tests give the hub the two in either order (DeviceSocketHubWatchTests).
+model "watch-first-screen"
+
+actor "hub" role="hub"
+
+machine "Answer" {
+    state "OnItsWay" initial=#true observe="the session server has answered; the hub has not had it"
+    state "Sent" terminal=#true observe="the phone is sent the watch's id"
+    instance "answer"
+
+    action "answer" environment=#true description="the answer comes through: the watch is the phone's" {
+        move from="OnItsWay" to="Sent"
+        roles "hub"
+    }
+}
+
+machine "Screen" {
+    state "OnItsWay" initial=#true observe="the first whole screen has left the session server"
+    state "Kept" observe="the hub holds it for a watch being made"
+    state "Sent" terminal=#true observe="the phone is sent the screen"
+    instance "screen"
+
+    action "arrive" environment=#true description="it comes through behind the answer" {
+        move from="OnItsWay" to="Sent"
+        roles "hub"
+        requires "answer is Sent" bound=#true
+    }
+    action "overtake" environment=#true description="it comes through before the answer: nobody's yet, and kept" {
+        move from="OnItsWay" to="Kept"
+        roles "hub"
+        requires "answer is OnItsWay" bound=#true
+    }
+    action "follow" description="the answer has been sent: what was kept goes behind it" {
+        move from="Kept" to="Sent"
+        roles "hub"
+        requires "answer is Sent" bound=#true
+    }
+}
+
+invariant "the-first-screen-is-not-lost" "answer is OnItsWay or screen in (OnItsWay, Kept, Sent)"
+invariant "answer-before-screen" "not (screen is Sent and answer is OnItsWay)"

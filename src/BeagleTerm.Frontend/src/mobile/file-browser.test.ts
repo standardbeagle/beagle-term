@@ -219,6 +219,66 @@ describe('phone file browser', () => {
     expect(full.keepForClose()).toBe('notes.md');
   });
 
+  /** Save, then straight back to the folder: the save is still on its way over a phone's link. */
+  async function saveThenBack(gate: { when: 'write' | 'reply' }) {
+    const h = host({ '/w/a.txt': 'one' });
+    let release!: () => void;
+    const held = new Promise<void>((r) => { release = r; });
+    const answer = h.t.request as unknown as (m: string, p?: Record<string, unknown>) => Promise<unknown>;
+    const t = {
+      request: async (method: string, payload?: Record<string, unknown>) => {
+        if (method === 'files:write' && gate.when === 'write') await held;
+        const reply = await answer(method, payload);
+        if (method === 'files:write' && gate.when === 'reply') await held;
+        return reply;
+      }
+    } as unknown as MobileTransport;
+    const store = memoryStore();
+    const fb = createFileBrowser(t, target, () => editor, { drafts: store });
+    await fb.openPath('/w/a.txt');
+    fb.beginEdit();
+    fb.setDraft('two');
+    const saving = fb.save();
+    await Promise.resolve();
+    fb.closeFile();
+    return { h, fb, store, release, saving };
+  }
+
+  it('a save that lands after the file was closed leaves no draft, and no conflict with itself', async () => {
+    const { h, fb, store, release, saving } = await saveThenBack({ when: 'write' });
+    expect(fb.drafts).toHaveLength(1);           // not known to be saved yet
+    release();
+    await saving;
+    expect(fb.drafts).toEqual([]);
+    expect(findDraft('host:me@box:22', '/w/a.txt', store)).toBeNull();
+    await fb.openPath('/w/a.txt');
+    expect(fb.file).toMatchObject({ read: { content: 'two' } });
+    expect(fb.edit).toBeNull();
+    // A later save is checked against what is on disk, as ever.
+    expect(h.calls.filter((c) => c.method === 'files:write')).toHaveLength(1);
+  });
+
+  it('a file opened again while its save is answered shows what was saved, not a conflict', async () => {
+    const { fb, release, saving } = await saveThenBack({ when: 'reply' });
+    await fb.openPath('/w/a.txt');               // the save is on disk, its answer is not here
+    expect(fb.edit).toBeNull();
+    expect(fb.drafts).toEqual([]);
+    release();
+    await saving;
+    expect(fb.file).toMatchObject({ read: { content: 'two' } });
+  });
+
+  it('a file opened again before its save landed is edited on from it', async () => {
+    const { h, fb, release, saving } = await saveThenBack({ when: 'write' });
+    await fb.openPath('/w/a.txt');               // the draft, over what is still on disk
+    expect(fb.edit?.draft).toBe('two');
+    fb.setDraft('two and more');
+    release();
+    await saving;
+    expect(await fb.save()).toBe(true);          // its own first save is no conflict
+    expect(h.calls.at(-1)?.payload).toMatchObject({ content: 'two and more' });
+  });
+
   it('editing needs Full terminal, and says how to get it', async () => {
     const h = host({ '/w/notes.md': 'one\n' });
     const fb = createFileBrowser(h.t, target, () => ['observe', 'respond', 'files'], { drafts: memoryStore() });
