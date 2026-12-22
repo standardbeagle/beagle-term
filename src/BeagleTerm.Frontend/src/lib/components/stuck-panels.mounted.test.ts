@@ -37,7 +37,8 @@ vi.mock('$lib/stores/plugins.svelte', () => ({ pluginRegistry: { enablePlugin: v
 import { mount, unmount, tick } from 'svelte';
 import AttachSessionDialog from './AttachSessionDialog.svelte';
 import PluginsPanel from './PluginsPanel.svelte';
-import BackgroundProcessList from './BackgroundProcessList.svelte';
+import WorkOutputPanel from './WorkOutputPanel.svelte';
+import { backgroundCommands } from '$lib/stores/background-commands.svelte';
 import ConnectionDoctor from './ConnectionDoctor.svelte';
 
 let host: HTMLElement | null = null;
@@ -113,26 +114,35 @@ describe('a panel waiting on a reply that never comes ends in an error with a re
   });
 
   it('background processes: a process\'s output', async () => {
-    const el = render(BackgroundProcessList, {
-      expandedSection: null, onExpandSection: vi.fn(), onCountChange: vi.fn()
+    const release = backgroundCommands.start();
+    render(WorkOutputPanel, {
+      entry: {
+        source: 'command', command: { id: 'bg-1' },
+        item: {
+          id: 'command:bg-1', source: 'command', ref: 'bg-1', commandLine: 'sleep 99', name: null, project: null, host: null,
+          kind: 'command', view: 'icon', commandKey: 'sleep', running: true, needsUser: false, failed: false, alarm: false,
+          state: 'working', ended: null, startedAt: Date.now(), endedAt: null, agent: null
+        }
+      },
+      dock: () => undefined, onStop: vi.fn(), onRemove: vi.fn(), onClose: vi.fn()
     });
-    await settle(); // its listeners subscribe in onMount
-    deliver('background:list', { processes: [{ id: 'bg-1', command: 'sleep 99', isRunning: true, startTime: new Date().toISOString() }] });
     await settle();
-    (el.querySelector('.card-header') as HTMLElement).click();
-    await settle();
-    expect(el.textContent).toContain('Loading output');
+    // Portalled to the body: it stands over the work area.
+    const panel = document.querySelector('[data-testid="work-output"]') as HTMLElement;
+    expect(panel).toBeTruthy();
+    expect(panel.textContent).toContain('Reading the output');
 
     vi.advanceTimersByTime(20_000);
     await settle();
-    expect(el.querySelector('[data-testid="background-output-error"]')).toBeTruthy();
+    expect(panel.querySelector('[data-testid="background-output-error"]')).toBeTruthy();
 
-    (el.querySelector('.toolbar-btn') as HTMLButtonElement).click(); // ↻ refresh
+    (panel.querySelector('[data-testid="work-output-refresh"]') as HTMLButtonElement).click(); // ↻ refresh
     await settle();
     deliver('background:output', { processId: 'bg-1', outputs: [], droppedOutputCount: 0 });
     await settle();
-    expect(el.querySelector('[data-testid="background-output-error"]')).toBeNull();
-    expect(el.textContent).toContain('No output yet');
+    expect(panel.querySelector('[data-testid="background-output-error"]')).toBeNull();
+    expect(panel.textContent).toContain('No output yet');
+    release();
   });
 
   it('connection doctor: a run that stops reporting, while checks keep it alive', async () => {

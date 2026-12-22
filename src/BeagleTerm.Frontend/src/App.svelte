@@ -1117,7 +1117,7 @@
       telemetryStore.start()
     ];
 
-    // Jobs are listed per manager as each connects (BackgroundJobList); the `job:list` replies
+    // Jobs are listed per manager as each connects (background-jobs.svelte.ts); the `job:list` replies
     // reach the handler above.
     authPromptStore.resync();
 
@@ -1317,7 +1317,7 @@
         <!-- Docked terminals in a column that is closed: how many, whether one needs you, and the way back. -->
         <button type="button" class="status-btn dock-hidden-btn" class:needs={h.needsUser > 0} data-testid="status-dock-hidden"
           data-count={h.count} data-needs={h.needsUser || undefined}
-          title="Docked terminals and background work in dock columns you closed. Click to show them again."
+          title="Docked terminals, background work and tasks you hid in the dock. Click to show them again."
           onclick={() => { if (desktopStore.activeDesktopId) dockStore.showHidden(desktopStore.activeDesktopId); }}
         >{h.needsUser > 0 ? `${h.needsUser} in the dock ${h.needsUser === 1 ? 'needs' : 'need'} you` : `${h.count} hidden in the dock`}</button>
         <span class="status-separator">|</span>
@@ -1389,16 +1389,16 @@
                 Dock: {DOCK_VIEW_LABEL[v].toLowerCase()} {#if dockStore.view === v}<small>now</small>{/if}
               </button>
             {/each}
-            <!-- Empty, the Background column takes no room; this shows it anyway (dock.svelte.ts backgroundDrawn). -->
+            <!-- Commands, jobs and terminals with no tile, among the docked terminals (dock-work.svelte.ts). -->
             <button type="button" role="menuitemcheckbox" class="dock-background-toggle" data-testid="status-menu-background"
-              aria-checked={dockStore.visible && dockStore.backgroundDrawn}
+              aria-checked={dockStore.visible && !dockStore.workHidden}
               onclick={() => {
                 showMoreMenu = false;
-                if (dockStore.visible && dockStore.backgroundDrawn) dockStore.setBackgroundColumn('hidden');
-                else { dockStore.setBackgroundColumn('shown'); if (!dockStore.visible) dockStore.open(); }
+                if (dockStore.visible && !dockStore.workHidden) dockStore.setWorkHidden(true);
+                else { dockStore.setWorkHidden(false); if (!dockStore.visible) dockStore.open(); }
               }}>
-              {dockStore.visible && dockStore.backgroundDrawn ? 'Hide' : 'Show'} the Background column
-              <small>tasks, background work, unplaced terminals{dockStore.backgroundItems > 0 ? ` · ${dockStore.backgroundItems}` : ''}</small>
+              {dockStore.visible && !dockStore.workHidden ? 'Hide' : 'Show'} background work in the dock
+              <small>commands, jobs, terminals with no tile{dockStore.backgroundItems > 0 ? ` · ${dockStore.backgroundItems}` : ''}</small>
             </button>
             <button type="button" role="menuitemcheckbox" aria-checked={showPlugins} class="plg-btn" data-testid="status-menu-plugins"
               onclick={() => { showMoreMenu = false; showPlugins = !showPlugins; }}>

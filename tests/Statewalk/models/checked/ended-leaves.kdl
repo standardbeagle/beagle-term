@@ -9,8 +9,12 @@
 // (`failure-is-seen`). The unprotected variant (unprotected/ended-leaves.kdl) lets every ended one go at once, which is
 // what a terminal whose exit code is not recorded got: a failure while the user was away was never shown to them.
 //
+// Background work in the dock (a command, a job) follows the same rule through the same code (stores/dock-work.svelte.ts):
+// opening its output is seeing it, and its record stays, listed in the dock's menu.
+//
 // Check and TLC only: presence and the page's lists are the page's own state, which the daemon's driver does not host.
-// ended-leave.test.ts, inline-pty-lifecycle.test.ts (the exit code on the record) and dock-list.spec.ts drive the cases.
+// ended-leave.test.ts, inline-pty-lifecycle.test.ts (the exit code on the record), dock-list.spec.ts,
+// dock-work.test.ts and dock-background-items.spec.ts drive the cases.
 model "ended-leaves"
 fixture "a-docked-terminal"
 

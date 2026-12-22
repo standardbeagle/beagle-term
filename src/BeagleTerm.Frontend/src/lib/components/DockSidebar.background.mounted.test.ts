@@ -10,10 +10,9 @@ vi.mock('svelte', async () => {
   return vi.importActual<typeof import('svelte')>(resolve(dirname(packagePath), pkg.module));
 });
 
-// "When a process goes back to the cli flow the background column drops back in": the Background
-// column was drawn only while it held something, and a terminal put back into the main panel read as
-// Unplaced for a moment, so the column (and with it the whole dock) appeared and went, reflowing the
-// desktop. Now what any column holds never changes which columns are drawn or how wide.
+// "When a process goes back to the cli flow the background column drops back in": a terminal put back into the main
+// panel read as background work for a moment, and the dock reflowed for it. Background work is now items among the docked
+// terminals, drawn once it has stayed; none of it changes which columns the user has, or how wide.
 const bus = vi.hoisted(() => ({ handlers: new Map<string, Set<(p: unknown) => void>>() }));
 vi.mock('$lib/stores/messages', async (importOriginal) => ({
   ...(await importOriginal<typeof import('$lib/stores/messages')>()),
@@ -46,7 +45,9 @@ vi.mock('$lib/stores/interruptions.svelte', () => ({
 
 import { mount, unmount, flushSync, tick } from 'svelte';
 import DockSidebar from './DockSidebar.svelte';
-import { dockStore, BACKGROUND_SETTLE_MS } from '$lib/stores/dock.svelte';
+import { dockStore } from '$lib/stores/dock.svelte';
+import { dockWork, WORK_SETTLE_MS } from '$lib/stores/dock-work.svelte';
+import { backgroundCommands } from '$lib/stores/background-commands.svelte';
 import type { Desktop, DesktopProcess } from '$lib/types/desktop';
 
 const desktop: Desktop = {
@@ -75,7 +76,7 @@ const running = (id: string) => ({
   isRunning: true, wasCancelled: false, outputCount: 0
 });
 
-/** Every column drawn, in order: which, how wide, and whether it is drawn at all. */
+/** Every column drawn, in order: which, how wide, and how much background work is in it. */
 function layout() {
   const aside = host!.querySelector<HTMLElement>('[data-testid="dock-sidebar"]')!;
   return {
@@ -83,14 +84,15 @@ function layout() {
     columns: [...host!.querySelectorAll<HTMLElement>('.dock-column')].map((c) => ({
       id: c.dataset.columnId ?? c.dataset.testid,
       width: c.style.width,
-      drawn: !c.classList.contains('hidden-section'),
-      mode: c.dataset.mode ?? null
+      items: c.querySelectorAll('[data-testid="dock-work-item"]').length
     }))
   };
 }
 
 beforeEach(() => {
   dockStore.cleanup();
+  dockWork.reset();
+  backgroundCommands.reset();
   bus.handlers.clear();
   dockStore.dock('d1', 'a');
 });
@@ -110,14 +112,10 @@ function render() {
   flushSync();
 }
 
-describe('DockSidebar — the Background column takes room only for work', () => {
-  const background = () => layout().columns.at(-1)!;
-  const click = async (id: string) => {
-    (host!.querySelector(`[data-testid="${id}"]`) as HTMLElement).click();
-    await settle();
-  };
-  const work = async (...ids: string[]) => {
-    emit('background:list', { processes: ids.map(running) });
+describe('DockSidebar — background work among the docked terminals', () => {
+  const items = () => [...host!.querySelectorAll<HTMLElement>('[data-testid="dock-work-item"]')];
+  const work = async (...processes: ReturnType<typeof running>[]) => {
+    emit('background:list', { processes });
     await settle();
   };
   const pass = async (ms: number) => {
@@ -127,15 +125,14 @@ describe('DockSidebar — the Background column takes room only for work', () =>
   beforeEach(() => void vi.useFakeTimers());
   afterEach(() => void vi.useRealTimers());
 
-  it('empty it is not drawn, and a terminal flipping between the CLI flow and full screen never moves the dock', async () => {
+  it('a command that is background work for a moment never moves the dock', async () => {
     render();
     await settle();
     const before = layout();
     expect(before.dockShown).toBe(true);
-    expect(background()).toMatchObject({ id: 'dock-background', drawn: false });
     for (let i = 0; i < 4; i++) {
-      await work('bg1');
-      await pass(BACKGROUND_SETTLE_MS - 500);
+      await work(running('bg1'));
+      await pass(WORK_SETTLE_MS - 500);
       expect(layout()).toEqual(before);
       await work();
       await pass(200);
@@ -143,47 +140,54 @@ describe('DockSidebar — the Background column takes room only for work', () =>
     }
   });
 
-  it('work that stays brings the strip with its count, and the strip goes once the work is over', async () => {
+  it('work that stays is an item, the docked terminal keeps its column, and it goes when it is over', async () => {
     render();
-    await work('bg1', 'bg2');
-    await pass(BACKGROUND_SETTLE_MS);
-    expect(background()).toMatchObject({ drawn: true, mode: 'collapsed', width: '40px' });
-    expect(host!.querySelector('[data-testid="dock-background-badge"]')?.textContent).toBe('2');
-    // A gap shorter than that does not take it away.
+    await settle();
+    const main = layout().columns[0];
+    await work(running('bg1'), running('bg2'));
+    await pass(WORK_SETTLE_MS);
+    expect(items().map((e) => e.dataset.processId)).toEqual(['command:bg1', 'command:bg2']);
+    expect(layout().columns[0]).toMatchObject({ id: main.id, width: main.width });
+    expect(host!.querySelector('[data-testid="dock-background"]')).toBeNull();
     await work();
-    await pass(BACKGROUND_SETTLE_MS - 500);
-    await work('bg3');
-    await pass(BACKGROUND_SETTLE_MS);
-    expect(background().drawn).toBe(true);
-    await work();
-    await pass(BACKGROUND_SETTLE_MS);
-    expect(background().drawn).toBe(false);
+    expect(items()).toEqual([]);
+    expect(layout().columns).toEqual([main]);
   });
 
-  it('opened in full it still goes when empty, unless it was asked for while empty', async () => {
+  it('a failed command stays, first, and says how it ended', async () => {
     render();
-    await work('bg1');
-    await pass(BACKGROUND_SETTLE_MS);
-    await click('dock-background-expand');
-    expect(background()).toMatchObject({ drawn: true, mode: 'shown', width: `${dockStore.width}px` });
-    await work();
-    await pass(BACKGROUND_SETTLE_MS);
-    expect(background().drawn).toBe(false);
-    dockStore.setBackgroundColumn('shown');
+    await work(running('bg1'), running('bg2'));
+    await pass(WORK_SETTLE_MS);
+    emit('background:completed', { processId: 'bg2', exitCode: 1, cancelled: false });
     await settle();
-    expect(background().drawn).toBe(true);
+    expect(items().map((e) => [e.dataset.processId, e.dataset.state])).toEqual([['command:bg2', 'failed'], ['command:bg1', 'running']]);
+  });
+
+  it('pressing one opens its output beside the dock, and one press on the X closes it', async () => {
+    render();
+    await work(running('bg1'));
+    await pass(WORK_SETTLE_MS);
+    items()[0].click();
+    await settle();
+    const panel = document.querySelector<HTMLElement>('[data-testid="work-output"]');
+    expect(panel).not.toBeNull();
+    panel!.querySelector<HTMLElement>('[data-testid="work-output-close"]')!.click();
+    await settle();
+    expect(document.querySelector('[data-testid="work-output"]')).toBeNull();
+    expect(items()).toHaveLength(1);
   });
 
   it('hidden, it is counted with what is hidden in the dock, and comes back with it', async () => {
     render();
-    await work('bg1', 'bg2');
-    await pass(BACKGROUND_SETTLE_MS);
-    await click('dock-background-hide');
-    expect(background().drawn).toBe(false);
+    await work(running('bg1'), running('bg2'));
+    await pass(WORK_SETTLE_MS);
+    dockStore.setWorkHidden(true);
+    await settle();
+    expect(items()).toEqual([]);
     expect(dockStore.hiddenDocked.count).toBe(2);
     dockStore.showHidden('d1');
     await settle();
-    expect(background()).toMatchObject({ drawn: true, mode: 'collapsed' });
+    expect(items()).toHaveLength(2);
     expect(dockStore.hiddenDocked.count).toBe(0);
   });
 });
@@ -199,7 +203,7 @@ describe('DockSidebar — one column, one bar', () => {
     (bar().querySelector('[data-testid="dock-view-menu"]') as HTMLElement).click();
     await settle();
     // Both menus' lines, in the one.
-    for (const id of ['dock-view-icons', 'dock-menu-background', 'dock-column-add-compact', 'dock-column-menu-hide'])
+    for (const id of ['dock-view-icons', 'dock-column-add-compact', 'dock-column-menu-hide'])
       expect(document.querySelector(`[data-testid="${id}"]`), id).not.toBeNull();
     dockStore.addColumn('d1', 'compact');
     await settle();
