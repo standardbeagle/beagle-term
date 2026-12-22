@@ -452,7 +452,12 @@ func (h *agentHere) newAgent(pathArg, rootArg string) int {
 		} else {
 			fmt.Fprintf(&md, "**New worktree in:** `%s`\n\n", root)
 		}
-		md.WriteString("A new branch from the base, with the agent started in it. The folder takes the branch's last part. Cancel makes nothing.\n")
+		from := "Base"
+		if note == "" && strings.HasPrefix(f.Base, "origin/") {
+			from = "Base (fetched from origin first)"
+		}
+		fmt.Fprintf(&md, "Makes the branch below from %s in this new folder, and starts the agent there. "+
+			"Your current checkout is not touched. Cancel creates nothing.\n", from)
 		if note != "" {
 			fmt.Fprintf(&md, "\n_%s_\n", note)
 		}
@@ -482,7 +487,7 @@ func (h *agentHere) newAgent(pathArg, rootArg string) int {
 		}
 		name := filepath.Base(where)
 		// The toast is the receipt: which agent, on which branch, in which folder (beside the repository, so short).
-		return h.open(f, where, name, fmt.Sprintf("%s on %s · %s", f.Agent, f.Branch, filepath.Join(filepath.Base(root), name)),
+		return h.open(f, where, name, fmt.Sprintf("%s started on new branch %s · %s", f.Agent, f.Branch, filepath.Join(filepath.Base(root), name)),
 			fmt.Sprintf("Started %s in worktree %s on %s", f.Agent, where, f.Branch))
 	}
 	return h.toast("New agent here: gave up after too many attempts", "warn")
@@ -519,7 +524,7 @@ func (h *agentHere) newWithoutRepo(path string) int {
 		Question: &noticeQuestion{Options: []noticeOption{
 			{ID: "here", Label: "Start here without a worktree"},
 			{ID: "cancel", Label: "Cancel"},
-		}, Recommended: []string{"here"}}})
+		}}}) // nothing recommended: starting with no isolation is the user's call
 	if err != nil {
 		fmt.Fprintf(h.errOut, "bctl: %s\n", err)
 		return 1
