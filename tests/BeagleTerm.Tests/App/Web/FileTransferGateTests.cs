@@ -45,8 +45,8 @@ public sealed class FileTransferGateTests
     public void SavingAnOpenedFile_NeedsFullTerminal_AsWellAsTransferFiles()
     {
         // Writing any file the user can write is as much as typing into a shell: Transfer files alone is not enough.
-        foreach (var payload in new[] { P(new { path = "/tmp/a", content = "x", expectedVersion = "sha256:1" }),
-                     P(new { path = "/tmp/a", content = "x", expectedVersion = "sha256:1", sessionManagerId = "host:me@box:22" }) })
+        foreach (var payload in new[] { P(new { path = "/work/a", content = "x", expectedVersion = "sha256:1" }),
+                     P(new { path = "/work/a", content = "x", expectedVersion = "sha256:1", sessionManagerId = "host:me@box:22" }) })
         {
             Assert.Equal("scope", DeviceGate.Refuse(Phone, "files:write", payload));
             Assert.Equal("scope", DeviceGate.Refuse(WithFiles, "files:write", payload));
