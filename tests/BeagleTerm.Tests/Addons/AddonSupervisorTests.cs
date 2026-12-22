@@ -552,7 +552,7 @@ public sealed class AddonSupervisorTests : IDisposable
         var said = string.Join('\n', _host.Notices.Select(n => n.Body)) + view.LastOutput + await File.ReadAllTextAsync(StatePath);
         foreach (var secret in new[] { "hunter2", "tok-xyzzy", "swordfish99", "sk-ant-REDACTED" }) Assert.DoesNotContain(secret, said);
         // The program itself is given them.
-        Assert.Contains("hunter2", _host.Spawns[0].Args);
+        Assert.Contains("-hunter2", _host.Spawns[0].Args);
     }
 
     [Fact]
