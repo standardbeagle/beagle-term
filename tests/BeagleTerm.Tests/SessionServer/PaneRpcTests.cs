@@ -1013,6 +1013,23 @@ public class PaneRpcTests
     }
 
     [Fact]
+    public async Task DescribeWork_CountsWhatAFailedRunFound_FromTheOutputSentWithIt()
+    {
+        var rig = NewRig();
+        var result = (await CallAsync(rig, "process.describeWork", new
+        {
+            items = new object[]
+            {
+                new { key = "t1", command = "pytest", output = "\u001b[31m= 2 failed, 30 passed in 1.24s =\u001b[0m\n" },
+                new { key = "t2", command = "pytest" },
+            },
+        })).GetProperty("result");
+        Assert.Equal("test", result.GetProperty("kinds").GetProperty("t2").GetProperty("kind").GetString());
+        var found = Assert.Single(result.GetProperty("findings").EnumerateObject());
+        Assert.Equal(("t1", 2), (found.Name, found.Value.GetProperty("failed").GetInt32()));
+    }
+
+    [Fact]
     public async Task DescribeWork_RefusesMoreThanItsLimit()
     {
         var rig = NewRig();
