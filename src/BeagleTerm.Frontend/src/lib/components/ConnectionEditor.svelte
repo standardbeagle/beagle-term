@@ -930,6 +930,7 @@
 
   .profile-list-actions {
     display: flex;
+    flex-wrap: wrap; /* at a larger text size the second button goes below, not past the edge */
     gap: 4px;
     padding: 8px;
     flex-shrink: 0;
