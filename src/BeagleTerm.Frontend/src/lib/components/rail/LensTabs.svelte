@@ -122,7 +122,7 @@
       aria-label={icons || lens.count ? `${lens.label}${lens.count ? `, ${lens.count} need you` : ''}` : undefined}
       tabindex={lens.id === selected ? 0 : -1}
       data-lens={lens.id}
-      title={lens.tip}
+      title={lens.count ? `${lens.tip} (${lens.count} need${lens.count === 1 ? 's' : ''} you)` : lens.tip}
       onclick={() => onSelect(lens.id)}
     >
       <RailIcon name={lens.icon} class="lens-ic" />
@@ -134,6 +134,7 @@
 
 <style>
   .lens {
+    container: lens-tabs / inline-size;
     flex: 1;
     min-width: 0;
     display: grid;
@@ -203,6 +204,23 @@
     font-weight: 600;
     line-height: 14px;
     font-variant-numeric: tabular-nums;
+  }
+
+  /* Five icons in the narrowest rail leave no room beside one: the count is a dot on the icon's corner there, and the
+     number is in the tab's name and tooltip. */
+  @container lens-tabs (max-width: 150px) {
+    .lens.icons .cnt {
+      position: absolute;
+      top: 1px;
+      right: 0;
+      width: 7px;
+      min-width: 0;
+      height: 7px;
+      padding: 0;
+      border-radius: 50%;
+      font-size: 0;
+      box-shadow: 0 0 0 1px var(--surface-base);
+    }
   }
 
   /* Kept measurable while hidden: out of flow, invisible and ZERO-WIDTH with its overflow clipped,

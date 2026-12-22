@@ -15,6 +15,9 @@ import { fixedDesktops, fixedTerminals, routeFixedHost } from '../fixtures/fixed
 const SHOTS = process.env.BEAGLE_DOCK_LIST_SHOTS || resolve(__dirname, '../../../test-results/dock-list-shots');
 const row = (page: Page, id: string) => page.locator(`nav.sidebar [data-row-key="desktop:${id}"]`);
 
+// Each test loads the whole page, the first one three times: up to 27 s a load on a busy runner.
+test.describe.configure({ timeout: 120_000 });
+
 async function open(browser: Browser, baseURL: string | undefined, rail: number, colorScheme: 'dark' | 'light' = 'dark') {
   mkdirSync(SHOTS, { recursive: true });
   const context = await browser.newContext({ baseURL, colorScheme, deviceScaleFactor: 2, viewport: { width: 1400, height: 900 } });
@@ -40,6 +43,8 @@ test('the tab over the desktops is called Desktops, wide, narrow and collapsed',
       await expect(page.locator('nav.sidebar')).not.toContainText('Sessions');
       // No tab is wider than its share of the bar, labels or icons.
       expect(await tabs.evaluateAll((els) => els.filter((e) => e.scrollWidth > e.clientWidth + 1).map((e) => e.textContent?.trim()))).toEqual([]);
+      // The Inbox's count covers no icon, and its number is still said.
+      await expect(page.locator('[data-lens="inbox"]')).toHaveAttribute('title', /2 need you/);
       if (rail === 264) {
         await page.locator('nav.sidebar').getByRole('button', { name: 'Collapse sidebar' }).click();
         await expect(page.getByRole('tabpanel', { name: 'Desktops', exact: true })).toBeVisible();
@@ -79,6 +84,23 @@ for (const rail of [180, 264, 420]) {
     } finally { await close(); }
   });
 }
+
+test('rail 180: the row\'s buttons take no room, and no press, until the pointer is on it', async ({ browser, baseURL }) => {
+  const { page, close } = await open(browser, baseURL, 180);
+  try {
+    const second = row(page, 'desk-2');
+    const close2 = second.locator('.tab-close');
+    await expect(second.locator('.acts')).toHaveCSS('opacity', '0');
+    await expect(second.locator('.acts')).toHaveCSS('pointer-events', 'none');
+    await second.hover({ position: { x: 60, y: 12 } });
+    await expect(second.locator('.acts')).toHaveCSS('opacity', '1');
+    // The press reaches the button, and the row's edge holds it.
+    await close2.click({ trial: true });
+    const [r, b] = [await second.boundingBox(), await close2.boundingBox()];
+    expect(b!.x + b!.width).toBeLessThanOrEqual(r!.x + r!.width);
+    expect(b!.y + b!.height).toBeLessThanOrEqual(r!.y + r!.height);
+  } finally { await close(); }
+});
 
 for (const colorScheme of ['dark', 'light'] as const) {
   for (const rail of [180, 264, 420]) {

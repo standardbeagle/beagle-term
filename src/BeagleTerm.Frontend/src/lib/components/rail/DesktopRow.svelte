@@ -449,6 +449,7 @@
 
   .card {
     position: relative;
+    container: desktop-row / inline-size;
     display: flex;
     /* A mouse drag picks the row up (DesktopTree); it must not select its text on the way. */
     -webkit-user-select: none;
@@ -612,6 +613,24 @@
   .card:hover .acts,
   .card:focus-within .acts {
     opacity: 1;
+  }
+
+  /* A narrow rail has no room to keep free for buttons nobody sees: it cut the project to "ledge…". They lie over the
+     row's lower end while the pointer is on it, and take no press while they are invisible. */
+  @container desktop-row (max-width: 200px) {
+    .acts {
+      position: absolute;
+      right: 4px;
+      bottom: 4px;
+      border-radius: 4px;
+      background: linear-gradient(var(--rail-hover), var(--rail-hover)), var(--bdg-bg, var(--rail-bg));
+      pointer-events: none;
+    }
+
+    .card:hover .acts,
+    .card:focus-within .acts {
+      pointer-events: auto;
+    }
   }
 
   .ib {
