@@ -26,7 +26,9 @@ on:
       - "nuget.config"
       - ".tman.kdl"
       - ".github/workflows/dotnet-tests.yml"
+  # A draft runs the GitHub-hosted lints only; the rest starts when it is marked ready.
   pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
   # merge-batch.yml runs this workflow for a batch of pull requests; its event is then that push.
   workflow_call:
   workflow_dispatch:
@@ -161,7 +163,7 @@ jobs:
   test-scanners:
     needs: changes
     name: ${{ needs.changes.outputs.relevant == 'false' && needs.changes.outputs.scan == 'true' && 'test' || 'test (tree scans)' }}
-    if: needs.changes.result == 'success' && needs.changes.outputs.relevant == 'false' && needs.changes.outputs.scan == 'true'
+    if: needs.changes.result == 'success' && needs.changes.outputs.relevant == 'false' && needs.changes.outputs.scan == 'true' && !github.event.pull_request.draft
     runs-on: ${{ (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository) && 'ubuntu-latest' || fromJSON('["self-hosted", "Linux", "X64", "fleet-linux"]') }}
     timeout-minutes: 125     # up to 95m of it is the wait for room on the machine ("Set up runner"); the test step has its own limit
     defaults:
@@ -378,7 +380,7 @@ jobs:
   windows-gate-dotnet:
     name: windows-gate (dotnet)
     needs: [changes, test, test-scanners]
-    if: ${{ !cancelled() && github.event_name != 'workflow_dispatch' && !(needs.changes.result == 'success' && needs.changes.outputs.relevant == 'true' && needs.changes.outputs.windows != 'true') }}
+    if: ${{ !cancelled() && github.event_name != 'workflow_dispatch' && !github.event.pull_request.draft && !(needs.changes.result == 'success' && needs.changes.outputs.relevant == 'true' && needs.changes.outputs.windows != 'true') }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
