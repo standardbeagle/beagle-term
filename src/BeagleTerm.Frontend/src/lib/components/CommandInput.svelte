@@ -2238,11 +2238,15 @@
   .focus-hint-label {
     white-space: nowrap;
   }
-  /* A short entry keeps its own text readable: the way out is its keys alone (the tooltip says the rest), and what is
-     only a tip goes. */
+  /* A short entry has room for one text: the way out is its keys alone (the tooltip says the rest) and stands where
+     "Enter command..." would, and what is only a tip goes. */
+  @container command-entry (max-width: 44em) {
+    .idle-hint { display: none; }
+  }
   @container command-entry (max-width: 28em) {
-    .focus-hint-label, .idle-hint { display: none; }
+    .focus-hint-label { display: none; }
     .param-hints { max-width: 50%; }
+    .input-wrapper:has(> [data-testid='focus-hint']) > .input::placeholder { opacity: 0; }
   }
 
   .mode-toggle {

@@ -241,6 +241,12 @@ test('a focused terminal keeps every key from the page, and Ctrl+Shift+Tab hands
         await page.setViewportSize({ width, height: 1040 });
         await expect(page.locator(`${ACTIVE} [data-testid="focus-hint"] kbd`)).toBeVisible();
         await page.locator(`${ACTIVE} [data-testid="console-target"]`).click({ trial: true, timeout: 5_000 });
+        // Where the entry is short, the keys stand in its text's place, never over it.
+        const shown = await page.locator(`${ACTIVE} .input-wrapper`).evaluate((el) => ({
+          short: el.clientWidth < 28 * parseFloat(getComputedStyle(el).fontSize),
+          text: getComputedStyle(el.querySelector('textarea')!, '::placeholder').opacity !== '0',
+        }));
+        if (shown.short) expect(shown.text, `the entry's text lies under the hint in a window ${width} px wide`).toBe(false);
       }
     } finally {
       await page.setViewportSize(wide);
