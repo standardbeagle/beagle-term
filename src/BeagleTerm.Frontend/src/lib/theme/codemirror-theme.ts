@@ -8,9 +8,7 @@ import type { Theme } from './registry';
  * backgrounds it was 1.5:1 and 1.7:1.
  */
 export function editorSelection(t: Theme): { background: string; ink: string } {
-  return t.appearance === 'dark'
-    ? { background: oneDarkColor.selection, ink: t.tokens['text-primary'] }
-    : { background: t.tokens['term-selection-bg'], ink: t.tokens['term-selection-fg'] };
+  return { background: t.appearance === 'dark' ? oneDarkColor.selection : t.tokens['term-selection-bg'], ink: t.tokens['text-primary'] };
 }
 
 /** A light EditorView theme built from intent tokens. */

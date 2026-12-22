@@ -3,7 +3,7 @@ import { darkTheme } from './themes/dark';
 import { lightTheme } from './themes/light';
 import { THEME_SLOTS } from './slots';
 import {
-  contrast, customThemeId, isUsablePalette, normalizeHex, paletteToTheme, parseGhostty, parseItermColors, parseThemeText
+  customThemeId, isUsablePalette, normalizeHex, paletteToTheme, parseGhostty, parseItermColors, parseThemeText
 } from './theme-import';
 
 const GHOSTTY = `
@@ -72,14 +72,10 @@ describe('theme import', () => {
     expect(light.tokens['surface-base']).toBe(lightTheme.tokens['surface-base']);
   });
 
-  it('gives a scheme that names only its selection background an ink that reads on it', () => {
-    const themed = (extra: string) => paletteToTheme(parseGhostty(GHOSTTY + extra), 'x', { dark: darkTheme, light: lightTheme }).tokens;
-    expect(themed('')['term-selection-fg']).toBe('#abb2bf');
-    expect(contrast(themed('')['term-selection-fg'], '#3e4451')).toBeGreaterThanOrEqual(4.5);
-    expect(themed('selection-background = d0d0d0\n')['term-selection-fg']).toBe('#282c34');
-    // Neither the scheme's text nor its background reads on a mid grey.
-    expect(themed('selection-background = 777777\n')['term-selection-fg']).toBe('#000000');
-    expect(themed('selection-foreground = 112233\n')['term-selection-fg']).toBe('#112233');
+  it('gives a dark scheme that names only its selected text a mid blue behind it, and the base pair to one that names neither', () => {
+    const scheme = (more: string) => paletteToTheme(parseGhostty(`background = 282c34\nforeground = abb2bf\n${more}`), 'x', { dark: darkTheme, light: lightTheme }).tokens;
+    expect(scheme('selection-foreground = 000000')).toMatchObject({ 'term-selection-bg': '#569cd6', 'term-selection-fg': '#000000' });
+    expect(scheme('')).toMatchObject({ 'term-selection-bg': darkTheme.tokens['term-selection-bg'], 'term-selection-fg': darkTheme.tokens['term-selection-fg'] });
   });
 
   it('keeps imported ids clear of the shipped ones', () => {

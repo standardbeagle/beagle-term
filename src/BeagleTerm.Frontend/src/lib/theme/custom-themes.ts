@@ -7,7 +7,7 @@ import { THEMES, type Theme } from './registry';
 import { darkTheme } from './themes/dark';
 import { lightTheme } from './themes/light';
 import { THEME_SLOTS } from './slots';
-import { contrast, isUsablePalette, normalizeHex, paletteToTheme, parseThemeText, selectionInk } from './theme-import';
+import { isUsablePalette, paletteToTheme, parseThemeText } from './theme-import';
 
 const KEY = 'beagle.themes.custom';
 /** A real scheme file is a few KB; this only stops a mis-picked file being parsed whole. */
@@ -34,18 +34,7 @@ function withNewSlots(t: unknown): unknown {
   if (!x.tokens || typeof x.tokens !== 'object') return t;
   const base = x.appearance === 'light' ? lightTheme : x.appearance === 'dark' ? darkTheme : null;
   if (!base) return t;
-  return { ...x, tokens: withReadableSelection({ ...base.tokens, ...x.tokens }, base) };
-}
-
-/**
- * A scheme that named only its selection's background was given the base theme's ink with it, made for another
- * background. Such a pair, where it cannot be read, gets the ink an import gives it now; an ink the scheme chose stays.
- */
-function withReadableSelection(tokens: Theme['tokens'], base: Theme): Theme['tokens'] {
-  const [on, ink, fg, bg] = [tokens['term-selection-bg'], tokens['term-selection-fg'], tokens['term-fg'], tokens['term-bg']]
-    .map((c) => (typeof c === 'string' ? normalizeHex(c) : undefined));
-  if (!on || !ink || !fg || !bg || ink !== base.tokens['term-selection-fg'] || contrast(ink, on) >= 4.5) return tokens;
-  return { ...tokens, 'term-selection-fg': selectionInk(on, [fg, bg]) };
+  return { ...x, tokens: { ...base.tokens, ...x.tokens } };
 }
 
 function stored(): Theme[] {

@@ -107,19 +107,6 @@ export function luminance(hex: string): number {
   return 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2];
 }
 
-/** WCAG contrast of two opaque colours, 1 to 21. */
-export function contrast(a: string, b: string): number {
-  const [hi, lo] = [luminance(a), luminance(b)].sort((x, y) => y - x);
-  return (hi + 0.05) / (lo + 0.05);
-}
-
-/** An ink that reads on a selection: the best of the scheme's `own` colours, or black or white where none of them does. */
-export function selectionInk(on: string, own: readonly string[]): string {
-  const best = (inks: readonly string[]) => inks.reduce((a, b) => (contrast(b, on) > contrast(a, on) ? b : a));
-  const ink = best(own);
-  return contrast(ink, on) >= 4.5 ? ink : best(['#000000', '#ffffff']);
-}
-
 const ANSI_SLOTS = [
   'ansi-black', 'ansi-red', 'ansi-green', 'ansi-yellow', 'ansi-blue', 'ansi-magenta', 'ansi-cyan', 'ansi-white',
   'ansi-bright-black', 'ansi-bright-red', 'ansi-bright-green', 'ansi-bright-yellow',
@@ -147,12 +134,9 @@ export function paletteToTheme(
   set('term-fg', palette.foreground);
   set('term-cursor', palette.cursor ?? palette.foreground);
   set('term-cursor-accent', palette.cursorText ?? palette.background);
-  set('term-selection-bg', palette.selectionBackground);
+  // An ink made for a light selection is unreadable on the dark base's deep blue: it gets a mid blue.
+  set('term-selection-bg', palette.selectionBackground ?? (appearance === 'dark' && palette.selectionForeground ? '#569cd6' : undefined));
   set('term-selection-fg', palette.selectionForeground);
-  if (palette.selectionBackground && !palette.selectionForeground) {
-    // The base's ink is made for the base's selection.
-    tokens['term-selection-fg'] = selectionInk(palette.selectionBackground, [tokens['term-fg'], tokens['term-bg']]);
-  }
   ANSI_SLOTS.forEach((slot, i) => set(slot, palette.ansi[i]));
   return { id: customThemeId(label), label, appearance, tokens };
 }
