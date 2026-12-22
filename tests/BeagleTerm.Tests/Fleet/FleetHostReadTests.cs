@@ -405,6 +405,8 @@ public sealed class FleetHostReadTests : IDisposable
         Assert.Equal(state, (await poller.PollOnceAsync(CancellationToken.None)).State);
         Assert.Equal("box: cat .config/fleet/host-mode", asked[0]);   // its always-on sibling knows
         var m = ((FleetSnapshotWire)alloc.SnapshotSince(null, null)).Machines.Single(x => x.Name == "box-linux");
+        // Off by design, it has no work to miss: the stats would name it as missing every day.
+        Assert.Equal(state != "asleep", alloc.Runs!.Collection().Any(c => c.Machine == "box-linux"));
         if (state != "asleep") { Assert.NotNull(m.DownSince); return; }
         Assert.Equal(("box is in windows mode; it runs in linux mode", null), (m.Error, m.DownSince));
         Assert.Equal(0, tman);   // a machine known to be off is not dialled
