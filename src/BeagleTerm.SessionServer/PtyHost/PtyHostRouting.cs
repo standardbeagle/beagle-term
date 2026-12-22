@@ -259,7 +259,8 @@ internal static class PtyHostRouting
             psi.ArgumentList.Add(dll);
         }
         foreach (var a in argv) psi.ArgumentList.Add(a);
-        RuntimeTempDirectory.ApplyTo(psi.Environment, settings);
+        // A plain pipe name means a socket under the process's own TMPDIR: redirected, the host would listen where nobody asks.
+        if (Path.IsPathRooted(options.PipeName)) RuntimeTempDirectory.ApplyTo(psi.Environment, settings);
         return psi;
     }
 

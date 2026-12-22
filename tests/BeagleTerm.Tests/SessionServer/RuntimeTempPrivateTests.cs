@@ -223,6 +223,10 @@ public class RuntimeTempPrivateTests : IDisposable
 
         Assert.Equal(RuntimeTempDirectory.For(settings), psi.Environment["TMPDIR"]);
         Assert.True(psi.Environment.ContainsKey(RuntimeTempDirectory.UserTempVariable));
+
+        // A plain name is found through TMPDIR by both ends (CoreFxPipe_<name>): the host keeps the daemon's.
+        var plain = BeagleTerm.SessionServer.PtyHost.PtyHostRouting.StartInfo(options with { PipeName = "bpty-plain" }, _bd, settings);
+        Assert.False(plain.Environment.ContainsKey(RuntimeTempDirectory.UserTempVariable));
     }
 
     /// <summary>
