@@ -121,7 +121,7 @@ sealed class SeamControl : IDisposable
             if (ParkedAt(actor) is { } at) return at;
             if (work.IsCompleted) return null;
             if (DateTime.UtcNow > until) return null;
-            await Task.Delay(5).ConfigureAwait(false);
+            await Task.Delay(1).ConfigureAwait(false);
         }
     }
 
@@ -132,7 +132,7 @@ sealed class SeamControl : IDisposable
         while (DateTime.UtcNow < until)
         {
             if (ParkedAt(actor) == point) return true;
-            await Task.Delay(5).ConfigureAwait(false);
+            await Task.Delay(1).ConfigureAwait(false);
         }
         return false;
     }
