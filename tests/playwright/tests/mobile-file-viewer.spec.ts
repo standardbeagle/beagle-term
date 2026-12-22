@@ -1,3 +1,4 @@
+// e2e: linux
 /**
  * The phone's file browser, viewer and editor (docs/design/web-client/DESIGN.md, "Files"), at a phone viewport against
  * the dev backend.

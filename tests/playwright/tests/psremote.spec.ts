@@ -1,3 +1,4 @@
+// e2e: windows: local shell or ConPTY terminal
 /**
  * PowerShell remoting (psremote://) — a remote runspace the LOCAL daemon owns, whose output
  * arrives as deserialized objects and is drawn by the same widgets as a local session.

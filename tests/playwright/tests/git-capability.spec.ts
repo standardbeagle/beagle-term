@@ -1,3 +1,4 @@
+// e2e: windows: drives WSL
 import { test, expect, type BrowserContext, type Page } from '@playwright/test';
 import {
   checkSshFixture,

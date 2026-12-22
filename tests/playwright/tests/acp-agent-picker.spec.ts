@@ -1,3 +1,4 @@
+// e2e: windows: not yet tried on Linux
 import { expect } from '@playwright/test';
 import type { Page, WebSocketRoute } from '@playwright/test';
 import { test } from '../fixtures/shared';

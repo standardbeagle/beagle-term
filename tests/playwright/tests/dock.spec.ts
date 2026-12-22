@@ -1,3 +1,4 @@
+// e2e: windows: drives WSL
 import { test, expect } from '../fixtures/shared';
 import type { BrowserContext, Page } from '@playwright/test';
 import {

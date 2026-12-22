@@ -1,3 +1,4 @@
+// e2e: windows: failed on the Linux tier (run 2026-12-13), cause not yet known; investigate before moving
 import { test, expect } from '../fixtures/shared';
 import { resetAppState, textarea, completionDropdown } from '../fixtures';
 

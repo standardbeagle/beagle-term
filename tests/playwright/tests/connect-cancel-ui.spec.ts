@@ -1,3 +1,4 @@
+// e2e: linux
 import { test, expect } from '../fixtures/shared';
 import type { Page } from '@playwright/test';
 import { resetAppState, textarea, runCommand, assertTextOutput, openConnectionPicker, closeAllSessions, tabs, removeConsoleMachines } from '../fixtures';

@@ -1,3 +1,4 @@
+// e2e: windows: local shell or ConPTY terminal
 /**
  * The Sessions rail names a host by its alias and its rows by their project (docs/design/terminal-names.md,
  * Decision 3).

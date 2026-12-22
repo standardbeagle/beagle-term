@@ -1,3 +1,4 @@
+// e2e: linux
 /**
  * A window too narrow for the rail beside the work (rail-width.ts railCrowdsWork): a phone-sized or snapped window.
  * The 264 px rail used to stay open beside a 390 px window and leave the pane 126 px, until the user collapsed it.

@@ -1,3 +1,4 @@
+// e2e: windows: branches on win32
 import { test, expect } from '../fixtures/shared';
 import { resetAppState, textarea, executionOutput, runCommand } from '../fixtures';
 

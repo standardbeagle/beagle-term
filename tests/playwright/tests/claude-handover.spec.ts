@@ -1,3 +1,4 @@
+// e2e: windows: not yet tried on Linux
 /**
  * A /claude chat hands over to a terminal and comes back (design §4.5, D8), against the mock CLI
  * (`fixtures/mock-claude.js`): in a terminal, with neither stream-json nor --print, the mock runs a line-mode

@@ -1,3 +1,4 @@
+// e2e: windows: types at an SSH prompt, whose session never binds its foreground process on a Linux backend (see ssh-output-routing)
 /**
  * An answer to a question of a host that is away (docs/features/process-messaging.md, "Answers and settings"), as the user sees it, over a
  * real SSH host: a program in a terminal there asks, the host drops off the network, the user answers and reads what the answer waits for, also

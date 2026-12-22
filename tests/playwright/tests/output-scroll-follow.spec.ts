@@ -1,3 +1,4 @@
+// e2e: linux
 /**
  * The history follows new output only while it is scrolled to the bottom.
  *

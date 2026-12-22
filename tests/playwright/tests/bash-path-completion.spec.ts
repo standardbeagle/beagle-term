@@ -1,3 +1,4 @@
+// e2e: linux
 /**
  * Bash mode: Tab completes paths as bash completes them. The daemon answers a bash-mode path word with ps-bash's
  * readline-style completion (BashModeCompletion), and the bar's Tab acts as readline's: one match goes in, several

@@ -1,3 +1,4 @@
+// e2e: windows: the status file is where a Windows install keeps it (%USERPROFILE%), as on the tablet this was built for
 /**
  * The status bar's build chip (docs/features/build-status.md): which build is running and what is coming. A deploy
  * pipeline writes a status file on the machine; the local daemon reads it (`build.status`), bounds it and says

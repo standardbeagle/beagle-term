@@ -1,3 +1,4 @@
+// e2e: windows: drives WSL
 /**
  * Desktops owned by a remote host's daemon: one page creates a desktop ON the host, a second,
  * independent page (a different computer, as far as the host can tell) connects to the same host,

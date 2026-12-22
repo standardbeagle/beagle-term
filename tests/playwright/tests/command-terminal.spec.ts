@@ -1,3 +1,4 @@
+// e2e: windows: branches on win32
 /**
  * A command's terminal (SessionHostTerminal + ps-bash's HostTerminal hook): a program inside a
  * PowerShell command that writes straight to the screen runs on a real tty, shown inline in that

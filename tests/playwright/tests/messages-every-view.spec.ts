@@ -1,3 +1,4 @@
+// e2e: linux
 /**
  * Messages sent to a terminal show in every view until its agent reads them, and read notices leave the lists.
  *

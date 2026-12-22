@@ -1,3 +1,4 @@
+// e2e: windows: local shell or ConPTY terminal
 /**
  * The PTY host, the process that runs every terminal on Windows, is killed for real.
  *

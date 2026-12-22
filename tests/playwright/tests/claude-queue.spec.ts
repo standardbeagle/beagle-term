@@ -1,3 +1,4 @@
+// e2e: windows: not yet tried on Linux
 /**
  * The daemon-owned prompt queue of a /claude chat (design §6.1, D2b), against the mock CLI
  * (`fixtures/mock-claude.js`): `/slow <ms>` holds a turn open and ends it normally, `/hang` holds one

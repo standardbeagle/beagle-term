@@ -1,3 +1,4 @@
+// e2e: windows: drives WSL
 /**
  * "Window pairs it remotely" (docs/design/web-client/DESIGN.md, "Pairing from another computer"): a web host on a
  * computer with no desktop window registers with that computer's session server, and the user's desktop window —

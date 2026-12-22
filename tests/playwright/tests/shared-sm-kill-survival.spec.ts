@@ -1,3 +1,4 @@
+// e2e: windows: drives WSL
 /**
  * Regression guard for the frontend fix in task
  * "Prevent killProcess from disposing a session manager shared by other processes".

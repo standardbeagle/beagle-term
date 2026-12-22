@@ -1,3 +1,4 @@
+// e2e: windows: failed on the Linux tier (run 2026-12-13), cause not yet known; investigate before moving
 import { test, expect, type Page } from '@playwright/test';
 import { gotoApp, runCommand, tabs, newTabButton, clickNewDesktop, statusMenu } from '../fixtures';
 

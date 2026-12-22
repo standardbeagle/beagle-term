@@ -1,3 +1,4 @@
+// e2e: windows: drives WSL
 /**
  * Tests the actual user-facing connection flow: open empty desktop →
  * type connection URI → wait for session to become ready.

@@ -1,3 +1,4 @@
+// e2e: windows: not yet tried on Linux
 /**
  * `chat open` with a named agent starts THAT agent, end to end: a terminal's `bctl chat open acp
  * --agent <name>` crosses the daemon's `window.call`, the window's chat.open, the overlay manager and

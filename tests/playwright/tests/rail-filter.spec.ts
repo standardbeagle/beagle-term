@@ -1,3 +1,4 @@
+// e2e: windows: failed on the Linux tier (run 2026-12-13), cause not yet known; investigate before moving
 /**
  * The rail filter (spec v11 §5.2, §4.4, §5.1 Rule 2): `/` and the pinned button open the field,
  * typing turns the lens into a flat list of matches with the matched text underlined, Enter opens

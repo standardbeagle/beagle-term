@@ -1,3 +1,4 @@
+// e2e: windows: local shell or ConPTY terminal
 /**
  * Two regressions with the same shape: a DISPLAY change (which process tab is in front, whether
  * a desktop is a tab) was being treated as a LIFETIME change (kill the PTY, close the agent).

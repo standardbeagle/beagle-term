@@ -1,3 +1,4 @@
+// e2e: windows: drives WSL
 /** typed-in-order.spec.ts on WSL, where the hand-over to a new terminal takes longest. */
 import { test } from '../fixtures/shared';
 import { checkWslSessionServer, getDefaultWslDistro } from '../fixtures';

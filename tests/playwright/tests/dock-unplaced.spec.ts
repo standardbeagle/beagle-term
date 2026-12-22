@@ -1,3 +1,4 @@
+// e2e: linux
 /**
  * The dock's Unplaced section: a terminal that is running but that no desktop shows is listed in
  * the drawer, where it can be shown as a pane or ended — "background work never fully leaves the

@@ -1,3 +1,4 @@
+// e2e: linux
 /**
  * A start-up file that does not arrive must not leave a blank page (docs/features/page-load.md).
  *

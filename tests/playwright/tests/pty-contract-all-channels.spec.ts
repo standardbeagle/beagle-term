@@ -1,3 +1,4 @@
+// e2e: windows: drives WSL
 /**
  * The PTY contract must hold identically on every channel: local, WSL, SSH workspace.
  *

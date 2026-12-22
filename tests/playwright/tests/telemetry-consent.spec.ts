@@ -1,3 +1,4 @@
+// e2e: linux
 /**
  * Usage statistics consent (docs/privacy/telemetry.md): the first-run card appears, shows the exact
  * payload, and a "No thanks" is remembered across a reload — the card does not come back, and

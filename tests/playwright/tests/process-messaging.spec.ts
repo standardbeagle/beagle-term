@@ -1,3 +1,4 @@
+// e2e: windows: needs bctl or the tmux shim beside the dev daemon, which only a Windows Debug build makes
 /**
  * Process messaging, end to end (docs/features/process-messaging.md): the processes of one daemon
  * list each other and leave each other messages — through the fake tmux (`list-panes -a` with the

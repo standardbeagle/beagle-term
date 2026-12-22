@@ -1,3 +1,4 @@
+// e2e: linux
 import { test, expect } from '../fixtures/shared';
 import { resetAppState, textarea, sidebar, sidebarToggleBtn, showDock } from '../fixtures';
 

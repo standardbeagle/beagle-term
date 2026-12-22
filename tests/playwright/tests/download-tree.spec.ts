@@ -1,3 +1,4 @@
+// e2e: windows: drives WSL
 /**
  * A whole folder comes back from the session's host to this computer — by whatever the transport
  * does best (`transfer:downloadTree` → `ITreeDownloader`):

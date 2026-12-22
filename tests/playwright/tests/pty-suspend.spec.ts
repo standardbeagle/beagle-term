@@ -1,3 +1,4 @@
+// e2e: windows: drives WSL
 import type { BrowserContext, Locator, Page } from '@playwright/test';
 import { randomUUID } from 'node:crypto';
 import { test, expect } from '../fixtures/shared';

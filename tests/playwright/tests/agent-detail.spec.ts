@@ -1,3 +1,4 @@
+// e2e: windows: local shell or ConPTY terminal
 /**
  * The agent detail view: an agent's terminal fills what is left of its pane, under a top carousel of what the
  * agent posted for the user, one card at a time.

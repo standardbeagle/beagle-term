@@ -1,3 +1,4 @@
+// e2e: windows: local shell or ConPTY terminal
 /**
  * Drag to scroll on the WINDOW's terminal with a touchscreen (a tablet): the same gesture layer as the phone
  * (src/lib/utils/touch-scroll.ts), wired in pty-setup.ts to hand xterm one wheel event per notch.

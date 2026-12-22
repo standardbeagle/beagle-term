@@ -1,3 +1,4 @@
+// e2e: windows: needs bctl or the tmux shim beside the dev daemon, which only a Windows Debug build makes
 /**
  * The HTTP client, end to end (docs/features/http-client.md):
  *

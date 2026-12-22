@@ -1,3 +1,4 @@
+// e2e: linux
 /**
  * Ctrl+Shift+D and the leader's Send to dock send ONE thing to the dock: the terminal that has the keyboard, or the one in
  * front. Reported as "ctrl shift D highlighted a docked item and ctrl B then d undocked some random terminals", with

@@ -1,3 +1,4 @@
+// e2e: windows: not yet tried on Linux
 /**
  * The phone's compose box types into a terminal NOW, whatever its program is doing: a terminal is never queued by
  * BeagleTerm. Claude Code's TUI (any TUI) takes a line typed mid-turn into its own queue, so holding it until the

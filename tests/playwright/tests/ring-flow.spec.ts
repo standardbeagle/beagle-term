@@ -1,3 +1,4 @@
+// e2e: windows: not yet tried on Linux
 import { test, expect } from '@playwright/test';
 import type { Locator, Page } from '@playwright/test';
 import { randomUUID } from 'node:crypto';

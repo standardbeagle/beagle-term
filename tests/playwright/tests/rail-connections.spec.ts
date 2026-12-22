@@ -1,3 +1,4 @@
+// e2e: windows: drives WSL
 /**
  * Hosts on the rail, end to end (spec v11 §4.2, §9.3 `rail-connections`): a host is disconnected
  * on purpose from the connections popover and reconnected from the rail, for WSL and for SSH; two

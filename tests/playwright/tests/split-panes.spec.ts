@@ -1,3 +1,4 @@
+// e2e: linux
 /**
  * Split panes: Ctrl+Alt+S shows a second terminal of the same desktop beside the foreground one.
  * Clicking a pane makes it the foreground (the target of the command input); the marker run in

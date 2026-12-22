@@ -1,3 +1,4 @@
+// e2e: windows: drives WSL
 /**
  * Multi-desktop session isolation tests across connection types.
  *

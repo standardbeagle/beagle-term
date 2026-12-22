@@ -1,3 +1,4 @@
+// e2e: windows: bctl from a local ConPTY terminal
 /**
  * Settings → Add-ons, end to end (docs/features/addons.md, "One page"): the page that lists everything hooked up to
  * BeagleTerm, with a dozen things on it as a real host has — long names and commands, one that keeps crashing, one that is

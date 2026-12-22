@@ -1,3 +1,4 @@
+// e2e: windows: branches on win32
 import { execSync } from 'node:child_process';
 import type { BrowserContext, Page } from '@playwright/test';
 import { test, expect } from '../fixtures/shared';

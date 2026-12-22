@@ -1,3 +1,4 @@
+// e2e: windows: local shell or ConPTY terminal
 /**
  * Drag to scroll on the phone's terminal view (src/mobile/drag-scroll.ts, src/lib/utils/touch-scroll.ts): a
  * one-finger vertical swipe over a full-screen program sends it what a mouse wheel over the desktop's xterm would.

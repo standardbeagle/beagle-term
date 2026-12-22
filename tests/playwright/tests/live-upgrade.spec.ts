@@ -1,3 +1,4 @@
+// e2e: windows: local shell or ConPTY terminal
 /**
  * A live upgrade of the session daemon is not a restart, and the window must not say it is.
  *

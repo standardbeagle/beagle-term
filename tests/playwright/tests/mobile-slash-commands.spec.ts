@@ -1,3 +1,4 @@
+// e2e: windows: local shell or ConPTY terminal
 /**
  * The phone's `/` key (src/mobile/commands-model.ts, TerminalView.svelte): a sheet of the slash commands the agent
  * in a terminal offers, read on the terminal's host by the daemon (`screen:commands` → `agentcmd.list`): the agent's

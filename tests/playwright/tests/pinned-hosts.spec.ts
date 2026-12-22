@@ -1,3 +1,4 @@
+// e2e: linux
 /**
  * A configured host is listed whether or not anything is open on it (pinned-hosts.svelte.ts): a
  * connection profile marked "Always show" appears in the rail's Sessions lens (a line with Connect,

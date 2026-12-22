@@ -1,3 +1,4 @@
+// e2e: windows: not yet tried on Linux
 /**
  * A surface's `open` buttons, pressed in the real window (docs/features/surfaces.md, Actions).
  *

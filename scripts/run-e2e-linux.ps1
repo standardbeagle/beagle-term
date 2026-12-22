@@ -1,5 +1,5 @@
-# The Linux tier of the Playwright suite: the specs tests/playwright/e2e-platforms.json puts on
-# `linux`, on a Linux machine (a fleet runner, or a developer's box).
+# The Linux tier of the Playwright suite: the specs whose first line is "// e2e: linux", on a Linux machine
+# (a fleet runner, or a developer's box).
 #
 #   tman e2e                                  # on Linux run-e2e.ps1 hands over to this script
 #   BEAGLE_E2E_SPECS='dock*,split-panes' tman e2e
@@ -7,8 +7,8 @@
 #   BEAGLE_E2E_ANY_TIER=1 tman e2e1 tests/x.spec.ts   # a windows-tier spec here anyway (diagnosis)
 #
 # The other tier (WSL, ConPTY, win32 branches, the local shell) runs only on Windows, where
-# `tman e2e` runs every spec. The manifest says why for each; scripts/check-e2e-platforms.mjs keeps it
-# complete. Which machine runs what is decided once, by the manifest, never by the caller's guess.
+# `tman e2e` runs every spec. Each spec's first line says why, and tests/playwright/scripts/check-e2e-platforms.mjs
+# fails one that does not. Which machine runs what is decided once, by that line, never by the caller's guess.
 #
 # What it does, in run-e2e.ps1's shape (fixtures once, a fresh backend for every batch of 8, one
 # journal), adapted to a SHARED machine rather than a dedicated box:

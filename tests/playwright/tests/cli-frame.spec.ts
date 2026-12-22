@@ -1,3 +1,4 @@
+// e2e: linux
 /**
  * The CLI frame (docs/features/cli.md): the entry's target button and dialog, the shell choice saved on the console,
  * the `@machine` one-shot asking before an unknown machine, the one-CLI rules on the console's own controls, and the

@@ -1,3 +1,4 @@
+// e2e: windows: drives WSL
 /**
  * Persistent multi-desktop across remote transports (WSL + SSH workspace).
  *

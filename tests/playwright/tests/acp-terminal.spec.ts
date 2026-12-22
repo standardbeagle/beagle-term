@@ -1,3 +1,4 @@
+// e2e: windows: not yet tried on Linux
 import type { Page } from '@playwright/test';
 import { test, expect } from '@playwright/test';
 import {

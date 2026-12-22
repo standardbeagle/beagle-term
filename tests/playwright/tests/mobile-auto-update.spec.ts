@@ -1,3 +1,4 @@
+// e2e: windows: local shell or ConPTY terminal
 /**
  * The phone app keeps itself current (docs/design/web-client/DESIGN.md, "Updates"; `src/mobile/app-update.ts`): when
  * the host serves a newer build, an open page moves onto it by itself, with no prompt, at a moment that cannot cost

@@ -1,3 +1,4 @@
+// e2e: windows: not yet tried on Linux
 /**
  * A failed command — most of all a failed `cd` — is impossible to miss on the command bar.
  *

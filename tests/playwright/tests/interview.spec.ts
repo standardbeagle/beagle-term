@@ -1,3 +1,4 @@
+// e2e: windows: needs bctl or the tmux shim beside the dev daemon, which only a Windows Debug build makes
 /**
  * `bctl interview` through the real window (docs/features/surfaces.md, Apps): a program in a
  * desktop tile asks a round of questions, the tile gets a marker, "Asks you something" (never the questions

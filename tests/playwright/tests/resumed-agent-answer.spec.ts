@@ -1,3 +1,4 @@
+// e2e: linux
 /**
  * What waits for an agent follows it when it is resumed (docs/features/process-messaging.md), as the user sees it:
  * an agent asks, its terminal ends, the question's card stays answerable and says the answer is kept, the user

@@ -1,3 +1,4 @@
+// e2e: windows: local shell or ConPTY terminal
 /**
  * `clear`, `cls` and `Clear-Host` clear the console they were typed into — in bash mode and in
  * PowerShell mode — when another process rides the same session manager.

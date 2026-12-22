@@ -1,3 +1,4 @@
+// e2e: linux
 /**
  * Every card the phone shows leads with WHO it is — project (and branch), then the agent — so a glance tells two
  * Claude sessions apart (docs/design/web-client/DESIGN.md, "Mobile UI › Cards").

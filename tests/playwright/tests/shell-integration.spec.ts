@@ -1,3 +1,4 @@
+// e2e: windows: drives WSL
 /**
  * In a real PTY: a program's OSC 52 sets the clipboard, a read asks the user first (Ghostty's
  * policy), and OSC 133 prompt marks give exit-status bars and Ctrl+Shift+Up/Down prompt jumps.

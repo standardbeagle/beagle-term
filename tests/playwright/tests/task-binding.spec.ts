@@ -1,3 +1,4 @@
+// e2e: windows: drives WSL
 import { test, expect, type Browser, type BrowserContext, type Locator, type Page } from '@playwright/test';
 import {
   answerShutdown,

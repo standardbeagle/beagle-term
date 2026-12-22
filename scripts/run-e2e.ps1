@@ -24,7 +24,7 @@
 # which breaks forwarding things like `--grep "..."`. With no param block every
 # argument lands in $args untouched.
 
-# Off Windows, the specs that can run here are the linux tier (tests/playwright/e2e-platforms.json), and
+# Off Windows, the specs that can run here are the linux tier (a spec's first line, "// e2e: linux"), and
 # scripts/run-e2e-linux.ps1 runs them on a stack of its own; this script drives WSL, Docker-in-WSL and the
 # Windows process table throughout. Windows runs every spec.
 if (-not $IsWindows) {
@@ -939,8 +939,8 @@ if ($modes.Contains('resume')) {
         $patterns = @($env:BEAGLE_E2E_SPECS -split ',' | ForEach-Object { $_.Trim() } | Where-Object { $_ })
         $specs = @($specs | Where-Object { $name = Split-Path $_ -Leaf; @($patterns | Where-Object { $name -like $_ -or $name -like "$_.spec.ts" }).Count -gt 0 })
     }
-    # BEAGLE_E2E_TIER=windows|linux keeps the specs tests/playwright/e2e-platforms.json puts there (an unlisted
-    # spec is windows). bt-e2e --where sends the Windows part this way: the tier's ~120 spec names would not fit
+    # BEAGLE_E2E_TIER=windows|linux keeps the specs whose first line puts them there (one that does not say
+    # is windows). bt-e2e --where sends the Windows part this way: the tier's ~120 spec names would not fit
     # in a --specs list, and the box applies the same filter to the same list before any shard split.
     if ($env:BEAGLE_E2E_TIER) {
         if ($env:BEAGLE_E2E_TIER -notin 'windows', 'linux') { Write-Host "[e2e] BEAGLE_E2E_TIER='$($env:BEAGLE_E2E_TIER)' is not windows or linux" -ForegroundColor Red; exit 1 }

@@ -1,3 +1,4 @@
+// e2e: windows: branches on win32
 import { mkdirSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { randomUUID } from 'node:crypto';

@@ -1,3 +1,4 @@
+// e2e: linux
 import { test, expect, type Page } from '@playwright/test';
 import { closeAllSessions, textarea, claudeChat, chatHeader } from '../fixtures';
 

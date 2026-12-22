@@ -1,3 +1,4 @@
+// e2e: windows: local shell or ConPTY terminal
 /**
  * The phone's terminal view (docs/design/web-client/DESIGN.md, W5) on a phone viewport, against the same backend
  * the desktop window uses: the phone opens an agent's terminal from its inbox, sees the permission menu the agent

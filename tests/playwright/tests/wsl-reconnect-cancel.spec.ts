@@ -1,3 +1,4 @@
+// e2e: windows: drives WSL
 import type { BrowserContext, Page } from '@playwright/test';
 import { execFileSync } from 'child_process';
 import { test, expect } from '../fixtures/shared';

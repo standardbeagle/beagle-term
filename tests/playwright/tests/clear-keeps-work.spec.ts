@@ -1,3 +1,4 @@
+// e2e: windows: not yet tried on Linux
 /**
  * `clear` / Ctrl+L remove finished output for good (utils/console-clear.ts): it does not come back with a reload or in
  * another window, because the daemon deleted it (`sm:clear-output`). They end nothing: a live inline terminal goes to the

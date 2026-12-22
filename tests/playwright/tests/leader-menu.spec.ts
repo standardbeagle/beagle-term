@@ -1,3 +1,4 @@
+// e2e: linux
 /**
  * The leader key and its menu (docs/features/leader-key.md): Ctrl+' then keys walks the command tree,
  * the menu shows only after a pause, and Ctrl+B is the program's again.

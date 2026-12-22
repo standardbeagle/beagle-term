@@ -1,3 +1,4 @@
+// e2e: linux
 /**
  * What a session daemon restart preserves for the agent chats, and what Resume does with it.
  *

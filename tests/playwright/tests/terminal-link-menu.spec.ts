@@ -1,3 +1,4 @@
+// e2e: linux
 /**
  * The desktop's link menu and "Save to computer" (link-actions.ts, the model the phone's link sheet shares;
  * files:saveLocal), on the computer's own session server.

@@ -1,3 +1,4 @@
+// e2e: windows: local shell or ConPTY terminal
 /**
  * Connect/restore robustness — the failure modes that only appear when restore is INTERRUPTED.
  *

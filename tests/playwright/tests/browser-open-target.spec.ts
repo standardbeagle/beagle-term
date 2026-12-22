@@ -1,3 +1,4 @@
+// e2e: windows: needs bctl or the tmux shim beside the dev daemon, which only a Windows Debug build makes
 /**
  * Where a page opens, end to end: Settings > General > "Open web pages in" chooses the system browser
  * (the default) or the BeagleTerm browser, a terminal's `bctl open <url>` follows it, explicit

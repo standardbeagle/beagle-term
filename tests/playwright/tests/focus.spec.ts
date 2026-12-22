@@ -1,3 +1,4 @@
+// e2e: windows: branches on win32
 /**
  * The keyboard-focus contract (docs/features/focus.md), rule by rule, in the real app.
  *

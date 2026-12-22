@@ -1,3 +1,4 @@
+// e2e: linux
 import { test, expect, type Page } from '@playwright/test';
 import { gotoApp, textarea, tabs, newTabButton, clickNewDesktop, runCommand } from '../fixtures';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';

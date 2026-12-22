@@ -1,3 +1,4 @@
+// e2e: linux
 /**
  * The phone's link menu (docs/design/web-client/DESIGN.md, "Mobile UI › Terminal view"): the same actions the desktop's
  * right-click menu offers (link-actions.ts), on a phone viewport against the same backend the desktop window uses.

@@ -1,3 +1,4 @@
+// e2e: linux
 /**
  * What a pane printed before a terminal started stays reachable, whatever terminal is below it.
  *

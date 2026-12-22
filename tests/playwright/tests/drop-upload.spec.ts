@@ -1,3 +1,4 @@
+// e2e: windows: drives WSL
 /**
  * Dropped files and folders land on the session's host — by whatever the transport does best.
  *

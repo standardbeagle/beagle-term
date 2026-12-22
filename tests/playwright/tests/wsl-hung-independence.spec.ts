@@ -1,3 +1,4 @@
+// e2e: windows: drives WSL
 import { test, expect } from '@playwright/test';
 import type { Page } from '@playwright/test';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';

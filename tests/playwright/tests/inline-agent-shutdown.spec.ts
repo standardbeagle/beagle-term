@@ -1,3 +1,4 @@
+// e2e: windows: not yet tried on Linux
 /**
  * Shutting down an agent terminal from the window ends its process.
  *

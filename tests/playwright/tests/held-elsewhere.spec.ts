@@ -1,3 +1,4 @@
+// e2e: windows: local shell or ConPTY terminal
 /**
  * "Held in another window" ends itself when it stops being true (held-elsewhere-watch.ts).
  *

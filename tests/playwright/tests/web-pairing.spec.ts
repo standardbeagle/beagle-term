@@ -1,3 +1,4 @@
+// e2e: linux
 /**
  * W3 pairing end to end (docs/design/web-client/W3-contract.md): the desktop window shows a pairing code, an
  * iPhone-13 context opens it, the desktop's card shows the same fingerprint and is allowed, the phone signs in

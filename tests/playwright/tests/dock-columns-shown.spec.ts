@@ -1,3 +1,4 @@
+// e2e: linux
 /**
  * The dock's columns are shown and hidden one by one (`DockView` in lib/utils/dock-columns.ts).
  *

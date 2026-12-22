@@ -1,3 +1,4 @@
+// e2e: windows: an SSH session never binds its foreground process on a Linux backend (see ssh-output-routing)
 import { test, expect, type Page } from '@playwright/test';
 import { addDesktop, checkSshFixture, closeAllSessions, tabs, textarea, waitForSession } from '../fixtures';
 import { installBackendSocketSeam, waitForLayoutPersisted, waitForRestoreSettled } from '../fixtures/layout-signals';
