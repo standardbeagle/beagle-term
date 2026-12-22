@@ -21,6 +21,7 @@
   import { performHostAct } from '$lib/utils/connection-summary';
   import { RAIL_KEYS_ATTR, isTextEntry, recoverFocus } from '$lib/utils/rail-keys';
   import { openDesktop, openNode } from '$lib/utils/rail-open';
+  import { workFocusOf } from '$lib/utils/rail-nodes';
   import {
     filterResultAccessibleName,
     markedPieces,
@@ -42,7 +43,7 @@
     onClear: () => void;
     /** "Search everything in Go to…". */
     onGoto: (query: string) => void;
-    onFocusWork?: () => void;
+    onFocusWork?: (opts?: { executionId?: string }) => void;
     onDiagnose?: (uri: string) => void;
   }
 
@@ -141,7 +142,7 @@
     }
     if (go) {
       railStore.closeFilter();
-      if (!(t.to === 'node' && t.node.activate.to === 'chat')) onFocusWork?.();
+      if (!(t.to === 'node' && t.node.activate.to === 'chat')) onFocusWork?.(workFocusOf(t.to === 'node' ? t.node.activate : null));
     } else {
       const key = r.key;
       void tick().then(() => rowEl(key)?.focus());
