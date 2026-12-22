@@ -2,7 +2,7 @@ import type { Page } from '@playwright/test';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { test, expect } from '../fixtures/shared';
-import { resetAppState, textarea, runCommand, tabs, gotoAppWithConnection, checkSshFixture, closeAllSessions, showDock, statusMenu } from '../fixtures';
+import { resetAppState, textarea, runCommand, tabs, gotoAppWithConnection, checkSshFixture, closeAllSessions, showDock, workItems, statusMenu } from '../fixtures';
 import { installGitSocketCapture } from '../fixtures/git-capability';
 import { e2eTmpdir } from '../fixtures/temp';
 
@@ -181,7 +181,7 @@ test('background output ends an unanswered load in an error, and Refresh recover
     });
   }, command);
   expect(refused, 'the backend did not create the background record').toBeNull();
-  const card = page.locator('.process-card', { hasText: command });
+  const card = workItems(page).filter({ hasText: command });
   // Opened the way a user does: the status bar's ⋯ > Show the dock (it may already be open).
   await showDock(page);
   await expect(card, 'the background process never appeared in the sidebar').toBeVisible({ timeout: 15_000 });
@@ -189,17 +189,22 @@ test('background output ends an unanswered load in an error, and Refresh recover
   await dropOutbound(page, ['getBackgroundOutput']);
   await scaleSilence(page);
   try {
-    await card.locator('.card-header').click();
-    await expect(card).toContainText('Loading output', { timeout: 5_000 });
-    await expect(card.getByTestId('background-output-error'), 'the card stayed on "Loading output..."')
+    await card.click();
+    const output = page.getByTestId('work-output');
+    await expect(output).toContainText('Reading the output', { timeout: 5_000 });
+    await expect(output.getByTestId('background-output-error'), 'the panel stayed on "Reading the output"')
       .toBeVisible({ timeout: 30_000 });
   } finally {
     await clearSilenceScale(page);
     await dropOutbound(page, []);
   }
 
-  await card.locator('.toolbar-btn').first().click(); // ↻ refresh
-  await expect(card.getByTestId('background-output-error')).toHaveCount(0, { timeout: 15_000 });
+  const output = page.getByTestId('work-output');
+  await output.getByTestId('work-output-refresh').click();
+  await expect(output.getByTestId('background-output-error')).toHaveCount(0, { timeout: 15_000 });
+  await expect(output).not.toContainText('Reading the output', { timeout: 15_000 });
+  await output.getByTestId('work-output-close').click();
+});
   await expect(card).not.toContainText('Loading output', { timeout: 15_000 });
 });
 

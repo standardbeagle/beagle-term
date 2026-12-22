@@ -65,6 +65,7 @@
     "dock-columns.spec.ts": "linux",
     "dock-identity.spec.ts": "windows: branches on win32",
     "dock-keeps-sibling-output.spec.ts": "windows: local shell or ConPTY terminal",
+    "dock-background-items.spec.ts": "linux",
     "dock-list.spec.ts": "linux",
     "dock-quick-undo.spec.ts": "linux",
     "dock-remote.spec.ts": "windows: an SSH session never binds its foreground process on a Linux backend (see ssh-output-routing)",

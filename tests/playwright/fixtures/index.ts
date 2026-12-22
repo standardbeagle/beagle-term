@@ -56,50 +56,61 @@ export const xtermContainer = (page: Page): Locator =>
 export const statusBar = (page: Page): Locator => page.locator(".status-bar");
 
 /**
- * The DOCK — the right rail that holds docked processes, background commands, PowerShell
- * jobs and backgrounded chats (it absorbed the old "Background Tasks" panel, `aside.sidebar`).
- * Not the desktop switcher `<nav class="sidebar">` ({@link desktopSidebar}). `resetAppState`
- * puts it away, and put away it stays away (dock.svelte.ts) until the user asks: DOCK in the status
- * bar ({@link showDock}), Ctrl+Shift+F, or docking something from the UI. A job, a task or a
- * background command arriving does not bring it back.
+ * The DOCK — the right rail that holds docked processes and, among them, the work running in the
+ * background: commands, PowerShell jobs, terminals no desktop shows ({@link workItems}); tasks have
+ * a column of their own. Not the desktop switcher `<nav class="sidebar">` ({@link desktopSidebar}).
+ * `resetAppState` puts it away, and put away it stays away (dock.svelte.ts) until the user asks:
+ * the status bar's ⋯ ({@link showDock}), Ctrl+Shift+F, or docking something from the UI. A job, a
+ * task or a background command arriving does not bring it back.
  */
 export const sidebar = (page: Page): Locator => page.locator("aside.dock-sidebar");
 
-/**
- * Brings the dock out the way a user does — the status bar's ⋯ > Show the dock — unless it is already
- * showing, and opens its Background column, which takes no room while it holds nothing.
- */
+/** Background work as the dock draws it: a miniature or an icon each. A clean finish is not drawn; the dock's ⋯ menu lists it. */
+export const workItems = (page: Page): Locator => sidebar(page).getByTestId("dock-work-item");
+
+/** Brings the dock out the way a user does — the status bar's ⋯ > Show the dock — unless it is already showing. */
 export async function showDock(page: Page): Promise<void> {
   const rail = sidebar(page);
-  if (!(await rail.isVisible().catch(() => false))) {
-    await statusMenu(page, "dock");
-    await expect(rail).toBeVisible({ timeout: 5_000 });
-  }
-  await showBackgroundColumn(page);
+  if (await rail.isVisible().catch(() => false)) return;
+  await statusMenu(page, "dock");
+  await expect(rail).toBeVisible({ timeout: 5_000 });
 }
 
-/** Opens the dock's Background column in full: its strip's ‹, or the ⋯ menu's item when it is not drawn (empty or hidden). */
-export async function showBackgroundColumn(page: Page): Promise<void> {
-  const column = sidebar(page).getByTestId("dock-background");
-  const strip = column.getByTestId("dock-background-expand");
+/** The dock with its Tasks column in full, which starts as a strip. The desktop must have a task. */
+export async function showTasks(page: Page): Promise<void> {
+  await showDock(page);
+  const tasks = sidebar(page).getByTestId("dock-tasks");
+  await expect(tasks).toBeVisible({ timeout: 10_000 });
+  const strip = tasks.getByTestId("dock-tasks-expand");
   if (await strip.isVisible().catch(() => false)) await strip.click();
-  else if (!(await column.isVisible().catch(() => false))) await statusMenu(page, "background");
-  await expect(column).toHaveAttribute("data-mode", "shown", { timeout: 5_000 });
-  await expect(column).toBeVisible({ timeout: 5_000 });
+  await expect(tasks).toHaveAttribute("data-mode", "shown", { timeout: 5_000 });
 }
 
-/**
- * Clears the background work earlier tests left (the page is the worker's) and puts the Background column back to its
- * default, which takes no room while it is empty. The dock must be showing.
- */
+/** Opens the ⋯ menu of one item of background work and presses one of its lines (`stop`, `remove`, `show`, `open`, `view`). */
+export async function workMenu(page: Page, item: Locator, line: "open" | "show" | "view" | "stop" | "remove"): Promise<void> {
+  await item.getByTestId("dock-tile-menu").click();
+  await page.getByTestId(`dock-work-${line}`).click();
+}
+
+/** Ends the background work earlier tests left running, and drops what finished (the page is the worker's). The dock must be showing. */
 export async function clearBackgroundWork(page: Page): Promise<void> {
-  await showBackgroundColumn(page);
-  const column = sidebar(page).getByTestId("dock-background");
-  const clear = column.getByRole("button", { name: "Clear", exact: true });
-  if (await clear.isVisible().catch(() => false)) await clear.click();
-  await expect(column).toHaveAttribute("aria-label", "Background work, 0 items", { timeout: 15_000 });
-  await column.getByTestId("dock-background-collapse").click();
-  await expect(column).toBeHidden({ timeout: 10_000 });
+  const accept = (d: import("@playwright/test").Dialog) => void d.accept();
+  page.on("dialog", accept);
+  try {
+    for (let n = await workItems(page).count(); n > 0; n = await workItems(page).count()) {
+      const id = await workItems(page).first().getAttribute("data-process-id");
+      const item = workItems(page).and(page.locator(`[data-process-id="${id}"]`));
+      await workMenu(page, item, (await item.getAttribute("data-state")) === "running" ? "stop" : "remove");
+      await expect(item).toHaveCount(0, { timeout: 15_000 });
+    }
+  } finally {
+    page.off("dialog", accept);
+  }
+  await sidebar(page).getByTestId("dock-view-menu").click();
+  const finished = page.getByTestId("dock-menu-clear-finished");
+  if (await finished.isVisible().catch(() => false)) await finished.click();
+  else await page.keyboard.press("Escape");
+  await expect(page.getByTestId("dock-menu-clear-finished")).toHaveCount(0);
 }
 
 /** The desktop switcher — `<nav class="sidebar">`, the thing the prefix key then b (Ctrl+B b) collapses. */
