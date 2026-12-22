@@ -453,7 +453,9 @@ export function createTmuxPanes(deps: TmuxPanesDeps) {
     const tile = tileFor(pane, undefined, pane.sessionManagerId);
     if (source) tile.source = { ...source };
     showTile(desktopId, tile, pane);
-    deps.panes.addPane(desktopId, tile.id, beside, splitOptions(undefined));
+    // Side by side, as every other "beside" (tileProcess, Split right). tmux's own default, a stack, is for the splits
+    // tmux asks for (`opened`): it put "A tile beside me" underneath.
+    deps.panes.addPane(desktopId, tile.id, beside, { dir: 'h' });
     ctx.setForeground(desktopId, tile.id);
     return true;
   }

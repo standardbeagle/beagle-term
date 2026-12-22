@@ -870,3 +870,55 @@ describe('answering from the inbox card', () => {
     });
   });
 });
+
+/** Replies and pushes reach the phone by two ways nothing orders, over a slow link. */
+describe('a listing older than a push', () => {
+  const consentSurface = () => ({ id: 'beagle-consent-1', ownerProcessId: 'p-asks', carrier: 'daemon', kind: 'markdown', placement: 'panel', title: 'Allow?', data: { markdown: 'x' }, actions: [], state: 'fresh', seq: 1 });
+  const quiet = { 'surface:list': () => ok({ surfaces: [] }), 'project:list': () => ok({ projects: [] }), 'process:listActivity': () => ok({ processes: [] }) };
+
+  it('a question posted while the host is being listed again reaches the phone', async () => {
+    const answers: Array<(v: RpcOutcome<unknown>) => void> = [];
+    let first = true;
+    const list = (rev: number, ...posts: unknown[]) => ok({ sessionManagerId: 'sm-1', daemonInstanceId: 'd', rev, posts });
+    const t = fakeTransport({
+      ...quiet,
+      'post:list': () => {
+        if (first) { first = false; return list(5); }
+        return new Promise<RpcOutcome<unknown>>((r) => { answers.push(r); });
+      }
+    });
+    const store = createMobileInbox(t.transport, { now: () => NOW, visible: () => false });
+    store.start();
+    await settle();
+    t.emit('post:changed', { sessionManagerId: 'sm-1', daemonInstanceId: 'd', rev: 7, post: askPost({ id: 'n-7' }) });   // 6 was lost
+    t.emit('post:changed', { sessionManagerId: 'sm-1', daemonInstanceId: 'd', rev: 8, post: askPost({ id: 'n-8' }) });
+    answers[0](list(7, askPost({ id: 'n-7' })));
+    await settle();
+    expect(answers).toHaveLength(2);
+    answers[1](list(8, askPost({ id: 'n-7' }), askPost({ id: 'n-8' })));
+    await settle();
+    expect(store.inbox.needs.map((r) => r.key).sort()).toEqual(['post:n-7', 'post:n-8']);
+    store.stop();
+  });
+
+  it('a terminal that ended, and a consent answered, while they were being listed do not come back', async () => {
+    let activity!: (v: RpcOutcome<unknown>) => void;
+    let surfaces!: (v: RpcOutcome<unknown>) => void;
+    const t = fakeTransport({
+      'post:list': () => ok({ sessionManagerId: 'sm-1', posts: [] }),
+      'project:list': () => ok({ projects: [] }),
+      'surface:list': () => new Promise<RpcOutcome<unknown>>((r) => { surfaces = r; }),
+      'process:listActivity': () => new Promise<RpcOutcome<unknown>>((r) => { activity = r; })
+    });
+    const store = createMobileInbox(t.transport, { now: () => NOW, visible: () => false });
+    store.start();
+    await settle();
+    t.emit('process:exited', { processId: 'p-gone' });
+    t.emit('surface:removed', { id: 'beagle-consent-1', ownerProcessId: 'p-asks' });
+    activity(ok({ processes: [{ processId: 'p-gone', state: 'needs-input' }, { processId: 'p-here', state: 'needs-input' }] }));
+    surfaces(ok({ surfaces: [consentSurface()] }));
+    await settle();
+    expect(store.inbox.needs.map((r) => r.key)).toEqual(['term:p-here']);
+    store.stop();
+  });
+});
