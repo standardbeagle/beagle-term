@@ -12,7 +12,8 @@
  *   1. the panel takes the pane: the tab bar shows the terminal's tab and the panel's, the panel in front and
  *      filling the pane, and the terminal's tab is the tile's own header (no second header under the tabs); one
  *      click (or Ctrl+Alt+O) switches;
- *   2. the CLI chosen, a reload keeps it in front (the tab record is the desktop's, kept by its daemon);
+ *   2. the CLI chosen, a reload keeps it in front (the tab record is the desktop's, kept by its daemon), and a
+ *      second window shows the same tabs and follows each choice and a peel;
  *   3. ⇱ → Pane right peels the panel into a panel of its own beside the terminal; a reload keeps it; Put back
  *      makes it the pane's tab again, in front;
  *   3b. a web page the program opens beside itself joins the pane's tabs, in front, drawn by its own browser
@@ -146,6 +147,16 @@ test.describe('a command\'s panel takes its pane; its CLI is a tab', () => {
       await expect(tabOf(page, 'surface')).toHaveCount(1);
       await expect(tabOf(page, 'cli'), 'a reload took the front back from the user').toHaveAttribute('aria-selected', 'true');
 
+      // ---- 2b. a second window shows the same tabs: the desktop's daemon keeps them ------------------------------
+      const second = await page.context().newPage();
+      await second.setViewportSize({ width: 1500, height: 900 });
+      await second.goto('/?auto-session');
+      await expect(tabOf(second, 'cli'), 'the second window did not get the record').toHaveAttribute('aria-selected', 'true', { timeout: 60_000 });
+      await tabOf(page, 'surface').locator('.label').click();
+      await expect(tabOf(second, 'surface'), 'a tab chosen in one window did not move the other').toHaveAttribute('aria-selected', 'true', { timeout: 10_000 });
+      await tabOf(second, 'cli').locator('.glyph.own').click();
+      await expect(tabOf(page, 'cli'), 'the first window did not follow').toHaveAttribute('aria-selected', 'true', { timeout: 10_000 });
+
       // ---- 3. peel out, reload, put back -------------------------------------------------------------------------
       await tabOf(page, 'surface').hover();
       await tabOf(page, 'surface').getByTestId('pane-tab-peel').click();
@@ -157,6 +168,9 @@ test.describe('a command\'s panel takes its pane; its CLI is a tab', () => {
       await expect(panelHost(page).getByTestId('panel-host-bar')).toContainText('AI usage');
       await expect(page.locator(`${active} [data-testid="layout-pane"]:has([data-testid="panel-host"]) [data-testid="pane-title"]`),
         'the peeled panel has two headers').toHaveCount(0);
+      await expect(panelHost(second), 'the second window did not see the panel peel out').toBeVisible({ timeout: 15_000 });
+      await expect(tabBar(second)).toHaveCount(0);
+      await second.close();
       await shoot('3-peeled-out');
       await page.reload();
       await expect(panelHost(page), 'the peeled panel did not survive a reload').toBeVisible({ timeout: 60_000 });
