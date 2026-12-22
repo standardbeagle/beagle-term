@@ -107,14 +107,14 @@ function createConsoleStore() {
     return settings.get(cliId)!;
   }
 
-  async function op(method: string, cliId: string, payload: Record<string, unknown>): Promise<{ ok: true; value: any } | { ok: false; refusal: ConsoleRefusal }> {
+  async function op(method: string, cliId: string, payload: Record<string, unknown>, ignoreIf?: () => boolean): Promise<{ ok: true; value: any } | { ok: false; refusal: ConsoleRefusal }> {
     const outcome = await tryRequest<any>(`desktop:${method}`, payload);
     if (!outcome.ok) {
       const refusal = refusalOf(outcome.error);
       if (refusal.reason === 'unsupported') unsupported.set(cliId, true);
       return { ok: false, refusal };
     }
-    if (outcome.value?.console) apply(cliId, outcome.value.console);
+    if (outcome.value?.console && !ignoreIf?.()) apply(cliId, outcome.value.console);
     return { ok: true, value: outcome.value };
   }
 
@@ -302,12 +302,16 @@ function createConsoleStore() {
       await op('ensureConsole', cli.id, { consoleId: cli.id, homeHostKey: homeKeyOf(cli), shell: fallbackBash ? 'ps-bash' : 'pwsh' });
     },
 
-    /** Sets the sticky target and/or shell. */
-    async setTarget(cli: DesktopProcess, hostKey: string | null, shell: ConsoleShell | null): Promise<ConsoleRefusal | null> {
+    /**
+     * Sets the sticky target and/or shell. With `ifTarget` the daemon moves the target only while it is still that
+     * machine (refused with `target-moved` otherwise): for a move nobody pressed, which must not undo a newer choice.
+     */
+    async setTarget(cli: DesktopProcess, hostKey: string | null, shell: ConsoleShell | null,
+      { ifTarget, ignoreIf }: { ifTarget?: string; ignoreIf?: () => boolean } = {}): Promise<ConsoleRefusal | null> {
       const r = await op('setConsoleTarget', cli.id, {
         consoleId: cli.id, homeHostKey: homeKeyOf(cli),
-        ...(hostKey ? { hostKey } : {}), ...(shell ? { shell } : {})
-      });
+        ...(hostKey ? { hostKey } : {}), ...(shell ? { shell } : {}), ...(ifTarget ? { ifTarget } : {})
+      }, ignoreIf);
       return r.ok ? null : r.refusal;
     },
 
