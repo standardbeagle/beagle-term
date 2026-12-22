@@ -34,7 +34,7 @@
   const preview = (group: typeof leaderStore.level) => {
     const own = group.entries.flatMap((e) =>
       (e.kind === 'leaf' && !shortcuts.has(e.leaf.id) ? [e.leaf.label.replace('…', '').toLowerCase()] : []));
-    return own.slice(0, 3).join(' · ') + (own.length > 3 ? ` +${own.length - 3}` : '');
+    return own.slice(0, 2).join(' · ') + (own.length > 2 ? ` +${own.length - 2}` : '');
   };
   const arrows = $derived(level.fixed.filter((f) => f.key.startsWith('Arrow')));
   const digits = $derived(level.fixed.filter((f) => /^[1-9]$/.test(f.key)));

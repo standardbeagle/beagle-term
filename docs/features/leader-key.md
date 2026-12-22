@@ -33,7 +33,8 @@ the sum of weight times effort of the key (home row first, strong fingers first)
 used about as often the mnemonic letter decides (`assign.ts`).
 
 Once chosen, your keys stay. **Re-optimize my keys** (in `+system`) computes them again from your use,
-shows every key that would move, and changes nothing until you apply.
+shows every key that would move, and changes nothing until you apply (with fewer than 50 counted runs it
+also says there is little to go on). **Restore previous keys**, in the same dialog, takes it back.
 
 Counts are local: a command id and a number, in the app's own database. No arguments, paths or text,
 and nothing is sent anywhere, whatever the telemetry setting.
