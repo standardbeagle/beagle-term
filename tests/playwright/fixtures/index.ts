@@ -1079,6 +1079,22 @@ export function e2eWslDistro(): string | null {
   return process.env.BEAGLE_E2E_WSL_DISTRO?.trim() || null;
 }
 
+/**
+ * Whether this run may drive the machine's own `agent` CLI, signed in as its owner. Only by name:
+ * `BEAGLE_E2E_REAL_AGENTS=opencode tman e2e1 …`, which the backend reads too (AgentStandIns).
+ */
+export function realAgentAllowed(agent: string): boolean {
+  return (process.env.BEAGLE_E2E_REAL_AGENTS ?? "").split(",").some((a) => a.trim().toLowerCase() === agent);
+}
+
+/**
+ * The same for a CLI inside WSL, whose daemon the guard does not reach: the dedicated E2E distro holds
+ * stand-ins (scripts/setup-e2e-wsl-distro.ps1), any other distro is somebody's own.
+ */
+function wslAgentAllowed(agent: string): boolean {
+  return e2eWslDistro() !== null || realAgentAllowed(agent);
+}
+
 /** `wsl` plus the `-d <distro>` that targets the distro under test. For probes run via execSync. */
 export function wslCommand(): string {
   const distro = e2eWslDistro();
@@ -1606,7 +1622,7 @@ export async function resetAppState(page: Page): Promise<void> {
  * check, the only thing a skip may be based on — never a failed assertion.
  */
 export async function checkWslClaudeCli(): Promise<boolean> {
-  if (process.platform !== "win32") return false;
+  if (process.platform !== "win32" || !wslAgentAllowed("claude")) return false;
   try {
     const { execSync } = await import("child_process");
     // An interactive shell, as checkWslAcpAgent does: the CLI's installer puts ~/.local/bin on PATH
@@ -1633,7 +1649,7 @@ export async function checkWslClaudeCli(): Promise<boolean> {
  * would skip the exact case this exists to cover.
  */
 export async function checkWslAcpAgent(agent: string): Promise<boolean> {
-  if (process.platform !== "win32") return false;
+  if (process.platform !== "win32" || !wslAgentAllowed(agent)) return false;
   try {
     const { execSync } = await import("child_process");
     const out = execSync(`${wslCommand()} bash -ic "command -v ${agent}"`, {
@@ -1657,6 +1673,7 @@ export async function checkWslAcpAgent(agent: string): Promise<boolean> {
  * case under test.
  */
 export function localAcpAgentInstalled(agent: string): boolean {
+  if (!realAgentAllowed(agent)) return false;
   const { execSync } = require("node:child_process") as typeof import("node:child_process");
   try {
     if (process.platform === "win32") {

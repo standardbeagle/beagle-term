@@ -67,6 +67,10 @@ internal sealed partial class ProcessRpcHandler
                 _panes.Bind(managed.Id, number, window: number, title: title, cwd: cwd);
             }
         }
+        catch (AgentStandInMissingException ex)
+        {
+            return BacklogStartResult.Failed($"{ex.Reason}: {ex.Message}", final: true);
+        }
         catch (ExecutableNotFoundException)
         {
             return BacklogStartResult.Failed($"agent-not-found: {item.Agent} is not installed on this host", final: true);

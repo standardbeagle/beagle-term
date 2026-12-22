@@ -168,7 +168,14 @@ public static class AgentExecutableResolver
     /// That is also what cmd does with a bare name. A name that HAS an extension is tried as
     /// given first.
     /// </remarks>
-    internal static string? FindInDirectory(string command, string directory)
+    internal static string? FindInDirectory(string command, string directory) =>
+        FindInDirectory(command, directory, AgentStandIns.Current);
+
+    /// <summary>
+    /// <see cref="FindInDirectory(string, string)"/> under a given guard. In an E2E run a real agent CLI
+    /// is passed over here, so neither a start nor an "is it installed" check can find one.
+    /// </summary>
+    internal static string? FindInDirectory(string command, string directory, AgentStandIns standIns)
     {
         var suffixes = ExecutableSuffixes();
         if (OperatingSystem.IsWindows() && !Path.HasExtension(command))
@@ -180,7 +187,7 @@ public static class AgentExecutableResolver
             try { candidate = Path.Combine(directory, command + suffix); }
             catch { return null; } // malformed PATH entry — skip rather than fail the whole spawn
 
-            if (File.Exists(candidate) && IsRunnable(candidate))
+            if (File.Exists(candidate) && IsRunnable(candidate) && standIns.MayResolveTo(candidate))
                 return candidate;
         }
 

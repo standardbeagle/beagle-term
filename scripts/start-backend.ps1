@@ -162,7 +162,8 @@ if ($ClaudeMock) {
     $mock = Join-Path $PSScriptRoot '..\tests\playwright\fixtures\mock-claude.js'
     $mock = [IO.Path]::GetFullPath($mock)
     if (-not (Test-Path $mock)) {
-        Write-Host "Claude mock missing: $mock" -ForegroundColor Yellow
+        Write-Host "Claude mock missing: $mock" -ForegroundColor Red
+        exit 1
     }
     $env:BEAGLE_CLAUDE_PATH = "node $mock"
     Write-Host "Claude mock: $env:BEAGLE_CLAUDE_PATH" -ForegroundColor Gray
@@ -175,17 +176,32 @@ if ($AcpMock) {
     $acpMockPath = Join-Path $PSScriptRoot '..\tests\BeagleTerm.Tests\Fixtures\mock-acp.js'
     $acpMockPath = [IO.Path]::GetFullPath($acpMockPath)
     if (-not (Test-Path $acpMockPath)) {
-        Write-Host "ACP mock missing: $acpMockPath" -ForegroundColor Yellow
+        Write-Host "ACP mock missing: $acpMockPath" -ForegroundColor Red
+        exit 1
     }
     $env:BEAGLE_ACP_COMMAND = "node $acpMockPath"
     Write-Host "ACP mock: $env:BEAGLE_ACP_COMMAND" -ForegroundColor Gray
 
-    $agentShims = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..\tests\playwright\fixtures\agent-shims'))
-    if (Test-Path $agentShims) {
-        $env:PATH = $agentShims + [IO.Path]::PathSeparator + $env:PATH
-        $env:BEAGLE_E2E_AGENT_SHIMS = $agentShims
-        Write-Host "Agent shims first on PATH: $agentShims" -ForegroundColor Gray
+    # No browser test starts a real agent CLI (AgentStandIns): the daemon resolves claude, agy, codex,
+    # opencode, copilot and gemini only to files in these directories. Anything else is refused and logged,
+    # and agent-refusals-reporter.ts fails the test. playwright.config.ts sets the same for CI's backend.
+    $agentShims = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '../tests/playwright/fixtures/agent-shims'))
+    $agentGuard = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '../tests/playwright/fixtures/agent-guard'))
+    foreach ($dir in $agentShims, $agentGuard) {
+        if (-not (Test-Path $dir)) {
+            Write-Host "Agent stand-ins missing: $dir" -ForegroundColor Red
+            exit 1
+        }
     }
+    $separator = [IO.Path]::PathSeparator
+    $env:PATH = $agentShims, $agentGuard, $env:PATH -join $separator
+    $env:BEAGLE_E2E_AGENT_SHIMS = $agentShims
+    $env:BEAGLE_E2E_AGENT_GUARD = $agentGuard
+    # Where the specs write fakes of their own (fixtures/temp.ts).
+    $env:BEAGLE_E2E_AGENT_STANDINS = @($env:BEAGLE_E2E_TEMP_ROOT, [IO.Path]::GetTempPath() | Where-Object { $_ }) -join $separator
+    $env:BEAGLE_E2E_AGENT_REFUSALS = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot "../tests/playwright/.agent-refusals/$($env:BEAGLETERM_INSTANCE).log"))
+    New-Item -ItemType Directory -Force -Path (Split-Path $env:BEAGLE_E2E_AGENT_REFUSALS) | Out-Null
+    Write-Host "Agent stand-ins first on PATH: $agentShims; real agent CLIs refused$(if ($env:BEAGLE_E2E_REAL_AGENTS) { " except $env:BEAGLE_E2E_REAL_AGENTS" })" -ForegroundColor Gray
 }
 
 if ($NoBuild) {

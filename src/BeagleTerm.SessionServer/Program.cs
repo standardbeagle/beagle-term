@@ -238,6 +238,13 @@ static async Task<int> RunDaemonAsync(string[] args)
     // E2E only (MinimalShells): say once whether this daemon's shells skip profile and rc files.
     MinimalShellPolicy.Announce();
 
+    // E2E only (AgentStandIns): agent CLIs start from the run's stand-ins, never from the box.
+    if (AgentStandIns.Current.Enabled)
+    {
+        ServerLog.Log(AgentStandIns.Current.Describe());
+        AgentStandIns.Current.ApplyToProcessPath();
+    }
+
     // The payload's tools arrive without their execute bit (see MakeToolsExecutable); before the
     // first terminal puts them on its PATH.
     PtyEnvironment.MakeToolsExecutable(AppContext.BaseDirectory);

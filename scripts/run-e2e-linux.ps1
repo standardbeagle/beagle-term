@@ -225,7 +225,7 @@ function Invoke-Run {
         $json = Join-Path $runDir "batch-$n.json"
         $env:PLAYWRIGHT_JSON_OUTPUT_NAME = $json
         $b = Get-Date
-        & pnpm exec playwright test '--reporter=list,json' @batch @extra
+        & pnpm exec playwright test '--reporter=./fixtures/agent-refusals-reporter.ts,list,json' @batch @extra
         $code = $LASTEXITCODE
         $record = [ordered]@{ batch = $n; specs = $batch; exitCode = $code; minutes = [math]::Round(((Get-Date) - $b).TotalMinutes, 1)
                               passed = $null; failed = $null; skipped = $null; failures = @(); endedAt = (Get-Date).ToString('o') }

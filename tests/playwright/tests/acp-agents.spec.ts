@@ -30,7 +30,7 @@ test.describe(`/acp ${AGENT} on the local session`, () => {
   const installed = localAcpAgentInstalled(AGENT);
 
   test.beforeEach(async ({ localPage }) => {
-    test.skip(!installed, `${AGENT} is not installed on this host`);
+    test.skip(!installed, `drives the real ${AGENT}: install it and run with BEAGLE_E2E_REAL_AGENTS=${AGENT}`);
     await resetAppState(localPage);
   });
 
