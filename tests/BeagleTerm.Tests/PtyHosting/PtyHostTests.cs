@@ -26,8 +26,8 @@ public sealed class PtyHostCollection { }
 [Collection("PtyHost")]
 public sealed class PtyHostTests : IAsyncLifetime
 {
-    private readonly TestTempDir _temp = TestTempDir.Create("ptyhost");
-    private string _root => _temp.File("r");
+    private readonly ShortSocketDir _temp = ShortSocketDir.Create("ptyhost"); // h.sock goes in it
+    private string _root => Path.Combine(_temp.Path, "r");
     private readonly List<PtyHostClient> _clients = [];
     private readonly List<string> _pipes = [];
 
