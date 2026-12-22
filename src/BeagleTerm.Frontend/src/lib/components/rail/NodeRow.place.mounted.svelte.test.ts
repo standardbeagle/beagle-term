@@ -107,6 +107,16 @@ describe('a row that will lead with its project keeps one height while the proje
     expect(held.at(-1)).toBe(true);
   });
 
+  it('has the line again when its desktop is folded and opened', async () => {
+    h.pending = false;
+    h.places.set('t1', { project: null, folder: 'notes' });
+    const held: boolean[] = [];
+    await render({ heldLine: true, onHoldsLine: (h: boolean) => held.push(h) });
+    expect(second()).toHaveLength(1);
+    expect(second()[0].textContent).toBe('notes');
+    expect(held).toEqual([true]);
+  });
+
   it('gives the line back when no place comes', async () => {
     vi.useFakeTimers();
     await render();

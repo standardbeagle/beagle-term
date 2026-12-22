@@ -219,9 +219,9 @@
     return () => watch.disconnect();
   });
 
-  /** The rows that hold a line for where they work, though they have no title for it (NodeRow). */
+  /** The rows that hold a line for where they work, though they have no title for it (NodeRow). Kept while their desktop is folded. */
   const holding = new SvelteSet<string>();
-  const hasSecondLine = (r: TreeRow) => !!r.line && (!!r.line.about || !!r.line.branch || holding.has(r.node.key));
+  const hasSecondLine = (r: TreeRow) => !!r.line && (!!r.line.about || !!r.line.branch || !!r.twin || holding.has(r.node.key));
 
   /** The rows with a second line to give, and everything else in the list, by key alone: a state is not in it. */
   const fitKeys = $derived([...children].flatMap(([id, c]) =>
@@ -974,6 +974,7 @@
             sayAgent={sayAgent(node, kids.usualAgent)}
             oneLine={oneLine.has(node.key)}
             {room}
+            heldLine={holding.has(node.key)}
             onHoldsLine={(holds) => { if (holds) holding.add(node.key); else holding.delete(node.key); }}
             stateSaid={line ? stateOf(desktop, node, humanClock.now) : null}
             now={railClock.now}

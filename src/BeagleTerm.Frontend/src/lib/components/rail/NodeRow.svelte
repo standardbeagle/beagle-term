@@ -131,6 +131,8 @@
     oneLine?: boolean;
     /** Whether a second line is held for a place that is no title: the tree counts it when it fits the rows. */
     onHoldsLine?: (holds: boolean) => void;
+    /** It held that line when it was last drawn, before its desktop was folded: it holds it again. */
+    heldLine?: boolean;
     /** Say which agent works there: it is not the one most of the desktop's programs run. */
     sayAgent?: boolean;
     /** What tells it from another row that reads the same. */
@@ -145,7 +147,7 @@
     node, now, tabStop, posinset, setsize, onActivate, level = 2, crumb,
     processId, processType, foreground = false, onContextMenu, onClose, renaming = false, onRename, onRenameDone,
     onPressDrag, dragOffset = null, settling = false, process, chat, executing = false, desktopName, badges = [], actions,
-    line = null, stateSaid = null, oneLine = false, twin, sayAgent = false, room = 'all', onHoldsLine
+    line = null, stateSaid = null, oneLine = false, twin, sayAgent = false, room = 'all', onHoldsLine, heldLine = false
   }: Props = $props();
 
   // ── Who it is (the dock card's derivation, process-identity.ts) ────────────────────────────
@@ -319,7 +321,7 @@
   const folded = $derived(oneLine && !narrow);
   /** The project is still to come: it takes the first line, and what is there now the second, which is kept for it. */
   const awaitsProject = $derived(!!line && !line.leadIsProject && !hasDetail && awaitsPlace);
-  let keptLine = $state(false);
+  let keptLine = $state(untrack(() => heldLine));
   $effect(() => { if (awaitsProject) keptLine = true; });
   /** It leads with no project after all (the home folder is none, or its own name says it): the line that was kept says its folder, rather than going again. */
   const noProject = $derived(keptLine && !!line && !line.leadIsProject && !hasDetail && !notRunning
