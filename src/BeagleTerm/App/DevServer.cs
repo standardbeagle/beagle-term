@@ -21,7 +21,8 @@ public sealed class DevServer : IDisposable, IAsyncDisposable
     {
         _sessionManager = new SessionManager();
         _transport = new WebSocketTransport(port);
-        _token = DevServerToken.New(DevServerToken.FileFor(port, Environment.GetEnvironmentVariable, BeagleTerm.Utilities.PathSettings.Current));
+        _token = DevServerToken.New(DevServerToken.FileFor(port, Environment.GetEnvironmentVariable, BeagleTerm.Utilities.PathSettings.Current),
+            chosen: Environment.GetEnvironmentVariable(DevServerToken.FileVariable) is { Length: > 0 });
         _transport.RequiredToken = _token;
         // The path, never the token.
         Console.WriteLine($"[DevServer] clients need {DevServerToken.HeaderName}: the token is in {_token.FilePath}");
@@ -162,10 +163,11 @@ public sealed class DevServer : IDisposable, IAsyncDisposable
         return true;
     }
 
+    /// <summary>Takes the port, and only then writes the token: a backend that loses the port leaves the serving one's alone.</summary>
     internal static async Task ListenAsync(WebSocketTransport transport, DevServerToken token, CancellationToken cancellationToken)
     {
-        token.Publish();
         await transport.StartAsync(cancellationToken);
+        token.Publish();
     }
 
     public async Task RunAsync(CancellationToken cancellationToken = default)
@@ -188,6 +190,7 @@ public sealed class DevServer : IDisposable, IAsyncDisposable
             // Expected
         }
 
+        _token.Dispose(); // before the port is free for another backend (DevServerToken.Dispose)
         await _transport.StopAsync();
     }
 
@@ -196,9 +199,9 @@ public sealed class DevServer : IDisposable, IAsyncDisposable
         if (_disposed) return;
         _disposed = true;
 
+        _token.Dispose();
         _router.Dispose();
         _transport.Dispose();
-        _token.Dispose();
         _sessionManager.Dispose();
     }
 

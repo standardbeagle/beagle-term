@@ -4,6 +4,7 @@
 // gets it for free. Dev only: none of this is in a build.
 import { readFileSync, statSync } from 'node:fs';
 import { resolve } from 'node:path';
+import type { Plugin } from 'vite';
 
 export const DEV_TOKEN_HEADER = 'x-beagle-dev-token';
 
@@ -17,37 +18,30 @@ export function devTokenFile(port: string, env: Record<string, string | undefine
 }
 
 export interface DevTokenFs {
-  statSync(path: string): { size: number; mtimeMs: number };
+  statSync(path: string): { size: number; isFile(): boolean };
   readFileSync(path: string, encoding: 'utf8'): string;
 }
 
 /**
- * A reader for the token file: re-read only when the file changes (a restarted backend writes a new token), bounded
- * in size, and silent about the token itself. Null when there is no usable file; the backend then answers 401,
- * which is the message.
+ * A reader for the token file: read each time (43 bytes, and a restarted backend writes a new one), bounded in size,
+ * and silent about the token itself. Null when there is no usable file; the backend then answers 401. Something there
+ * that is not a token file is said, once.
  */
 export function createDevTokenReader(file: string, fs: DevTokenFs = { statSync, readFileSync }): () => string | null {
-  let cachedKey = '';
-  let cached: string | null = null;
+  let said = false;
   return () => {
-    let stat: { size: number; mtimeMs: number };
     try {
-      stat = fs.statSync(file);
-    } catch {
-      cachedKey = '';
-      return (cached = null);
-    }
-    if (stat.size > MAX_DEV_TOKEN_BYTES) return (cached = null);
-    const key = `${stat.mtimeMs}:${stat.size}`;
-    if (key === cachedKey) return cached;
-    try {
+      const stat = fs.statSync(file);
+      if (!stat.isFile() || stat.size > MAX_DEV_TOKEN_BYTES) {
+        if (!said) console.warn(`[dev-token] ${file} is not a token file (a file of at most ${MAX_DEV_TOKEN_BYTES} bytes); not used`);
+        said = true;
+        return null;
+      }
       const value = fs.readFileSync(file, 'utf8').trim();
-      cached = value.length > 0 && value.length <= MAX_DEV_TOKEN_BYTES ? value : null;
+      return value.length > 0 && value.length <= MAX_DEV_TOKEN_BYTES ? value : null;
     } catch {
-      cached = null;
+      return null; // not there, or being written: asked again at the next request
     }
-    cachedKey = key;
-    return cached;
   };
 }
 
@@ -104,9 +98,9 @@ function isLoopbackOn(url: string, ports: ReadonlySet<number>): boolean {
  *   which Chromium marks `Sec-Fetch-Site: same-origin`, a header a page cannot set. A plain client (curl, a `ws`
  *   script) sends neither and gets no token.
  *
- * What this cannot do: a local process that FORGES these headers. Vite serves the page itself to any local
- * process, so the page cannot carry a secret that one would lack; the boundary for those is the token file
- * (readable by this user only) for direct clients and the loopback bind, as it was before the token.
+ * A local process can send these headers too. On Linux the proxy then asks the kernel whose process it is
+ * ({@link isForeignPeer}). On macOS and Windows it cannot: there another user of the same machine who forges them still
+ * gets through the dev server, as before the token.
  */
 export function isDevPageRequest(req: { headers: Headers }, ports: ReadonlySet<number>): boolean {
   const host = header(req.headers, 'host');
@@ -116,13 +110,54 @@ export function isDevPageRequest(req: { headers: Headers }, ports: ReadonlySet<n
   return header(req.headers, 'sec-fetch-site') === 'same-origin';
 }
 
-export function isForeignPeer(_socket: { localPort?: number; remotePort?: number }, _uid: number | undefined, _read: (file: string) => string): boolean {
+/**
+ * Whether the process at the other end of a loopback connection is another user's. Its headers are its own to write, so a
+ * local program can send exactly what the page sends; the kernel's socket table (Linux) says whose it is. False where
+ * there is no answer: another system, or a client outside this network namespace (a browser on Windows in front of WSL).
+ * Root is not foreign: it can read the token file, and WSL's relay for a Windows browser runs as root.
+ */
+export function isForeignPeer(
+  socket: { localPort?: number; remotePort?: number },
+  uid: number | null = process.getuid?.() ?? null,
+  read: (file: string) => string = (file) => readFileSync(file, 'utf8')
+): boolean {
+  if (uid === null || !socket.localPort || !socket.remotePort) return false;
+  const hex = (port: number) => port.toString(16).toUpperCase().padStart(4, '0');
+  const [theirs, ours] = [`:${hex(socket.remotePort)}`, `:${hex(socket.localPort)}`];
+  for (const file of ['/proc/net/tcp', '/proc/net/tcp6']) {
+    let table: string;
+    try {
+      table = read(file);
+    } catch {
+      continue;
+    }
+    for (const line of table.split('\n')) {
+      // sl local_address rem_address st tx_queue:rx_queue tr:tm->when retrnsmt uid ...
+      const field = line.trim().split(/\s+/);
+      if (!field[1]?.endsWith(theirs) || !field[2]?.endsWith(ours)) continue;
+      const owner = Number(field[7]);
+      if (owner !== uid && owner !== 0) return true;
+    }
+  }
   return false;
 }
 
-export function devPagePortsPlugin(_ports: Set<number>) {
-  return { name: 'beagle-dev-page-ports' };
+/** Adds the port Vite really listens on (`--port`: CI's, each E2E lane's) to the page ports, once it does. */
+export function devPagePortsPlugin(ports: Set<number>): Plugin {
+  return {
+    name: 'beagle-dev-page-ports',
+    configureServer(server) {
+      const http = server.httpServer;
+      http?.once('listening', () => {
+        const address = http.address();
+        if (address && typeof address === 'object') ports.add(address.port);
+      });
+    },
+  };
 }
+
+type PeerSocket = { localPort?: number; remotePort?: number };
+type SignedRequest = { headers: Headers; socket?: PeerSocket };
 
 interface ProxyRequestLike {
   setHeader(name: string, value: string): void;
@@ -133,9 +168,20 @@ interface ProxyRequestLike {
  * The proxy hook: on a request from the dev page, sets the header when there is a token. On any other request the
  * header is removed, so a client cannot have the proxy pass on a header it was never given.
  */
-export function withDevToken(read: () => string | null, ports: ReadonlySet<number>, _foreign?: unknown) {
-  return (proxyReq: ProxyRequestLike, req: { headers: Headers }) => {
-    if (!isDevPageRequest(req, ports)) {
+export function withDevToken(
+  read: () => string | null,
+  ports: ReadonlySet<number>,
+  foreign: (socket: PeerSocket) => boolean = isForeignPeer
+) {
+  let said = false;
+  return (proxyReq: ProxyRequestLike, req: SignedRequest) => {
+    const page = isDevPageRequest(req, ports);
+    const stranger = page && foreign(req.socket ?? {});
+    if (stranger && !said) {
+      said = true;
+      console.warn("[dev-token] a request with the dev page's headers came from another user's process; not signed");
+    }
+    if (!page || stranger) {
       proxyReq.removeHeader(DEV_TOKEN_HEADER);
       return;
     }
@@ -144,7 +190,7 @@ export function withDevToken(read: () => string | null, ports: ReadonlySet<numbe
   };
 }
 
-type Sign = (proxyReq: ProxyRequestLike, req: { headers: Headers }) => void;
+type Sign = (proxyReq: ProxyRequestLike, req: SignedRequest) => void;
 
 /** The two events of Vite's http-proxy server this uses (its `on` is overloaded per event, so is this). */
 interface ProxyEmitter {

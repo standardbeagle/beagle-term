@@ -38,6 +38,7 @@ beforeAll(async () => {
     configFile: false,
     root,
     logLevel: 'silent',
+    optimizeDeps: { noDiscovery: true }, // nothing here is imported, and a scan still running at close is an error
     plugins: [devPagePortsPlugin(pagePorts)],
     server: {
       host: '127.0.0.1',

@@ -124,7 +124,7 @@ describe('who is at the other end of the connection', () => {
   const head = '  sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode';
   // 5273 = 0x1499, 54436 = 0xD4A4
   const table = (...rows: string[]) => ({ '/proc/net/tcp': [head, ...rows].join('\n'), '/proc/net/tcp6': head }) as Record<string, string>;
-  const ask = (files: Record<string, string>, uid: number | undefined = 1000) =>
+  const ask = (files: Record<string, string>, uid: number | null = 1000) =>
     isForeignPeer({ localPort: 5273, remotePort: 54436 }, uid, (f) => { if (!(f in files)) throw new Error('ENOENT'); return files[f]; });
   const vites = row('0100007F:1499', '0100007F:D4A4', '01', 1000);
 
@@ -145,7 +145,7 @@ describe('who is at the other end of the connection', () => {
   it('is not decided where the kernel does not say: another system, or a client outside this network namespace', () => {
     expect(ask({})).toBe(false);
     expect(ask(table(vites))).toBe(false);
-    expect(ask(table(vites, row('0100007F:D4A4', '0100007F:1499', '01', 1001)), undefined)).toBe(false);
+    expect(ask(table(vites, row('0100007F:D4A4', '0100007F:1499', '01', 1001)), null)).toBe(false);
   });
 
   it('gets no token, whatever headers it sends', () => {

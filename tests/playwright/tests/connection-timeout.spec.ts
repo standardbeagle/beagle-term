@@ -23,7 +23,7 @@ import { test, expect } from '../fixtures/shared';
  */
 
 import type { WebSocket as WsType } from 'ws';
-import { backendWsOptions } from '../fixtures/dev-token';
+import { backendWsOptions, unauthorized } from '../fixtures/dev-token';
 
 // The runner's backend port (the Linux runner picks a free one), else the dev default.
 const BACKEND_PORT = process.env.BACKEND_PORT || '5280';
@@ -42,7 +42,7 @@ const UNREACHABLE_HOST = '198.51.100.42';
 async function openBackendWs(): Promise<WsType | null> {
   const wsModule = await import('ws');
   const WS = wsModule.WebSocket || wsModule.default;
-  return new Promise<WsType | null>((resolve) => {
+  return new Promise<WsType | null>((resolve, reject) => {
     const ws = new WS(BACKEND_WS, backendWsOptions(BACKEND_PORT)) as unknown as WsType;
     const timer = setTimeout(() => {
       try { ws.close(); } catch { /* ignore */ }
@@ -52,9 +52,11 @@ async function openBackendWs(): Promise<WsType | null> {
       clearTimeout(timer);
       resolve(ws);
     });
-    ws.on('error', () => {
+    ws.on('error', (err: Error) => {
       clearTimeout(timer);
-      resolve(null);
+      const refused = unauthorized(err, BACKEND_PORT);
+      if (refused) reject(refused);
+      else resolve(null);
     });
   });
 }

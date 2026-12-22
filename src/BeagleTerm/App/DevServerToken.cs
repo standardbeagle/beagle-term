@@ -33,7 +33,7 @@ internal sealed class DevServerToken : IDisposable
     /// <summary>
     /// The file the token goes in: the variable's; else, for a backend run from a source tree, the one Vite's proxy
     /// reads by default (<c>&lt;repo&gt;/.beagle-dev/devserver-&lt;port&gt;.token</c>), so a bare <c>dotnet run --dev-server</c>
-    /// works with <c>pnpm dev</c> as it is; else devserver-&lt;port&gt;.token in the state directory.
+    /// works with <c>pnpm dev</c> as it is; else dev/devserver-&lt;port&gt;.token in the state directory.
     /// </summary>
     internal static string FileFor(int port, Func<string, string?> getenv, PathSettings settings, string? startDirectory = null)
     {
@@ -41,7 +41,7 @@ internal sealed class DevServerToken : IDisposable
         var name = $"devserver-{port}.token";
         return SourceTreeRoot(startDirectory ?? AppContext.BaseDirectory) is { } repo
             ? Path.Combine(repo, ".beagle-dev", name)
-            : Path.Combine(BeagleTermPaths.StateDirectory(settings), name);
+            : Path.Combine(BeagleTermPaths.StateDirectory(settings), "dev", name); // a directory of its own: it is made 0700
     }
 
     /// <summary>The nearest directory at or above <paramref name="start"/> holding BeagleTerm.sln; null when none does.</summary>
@@ -54,16 +54,30 @@ internal sealed class DevServerToken : IDisposable
         return null;
     }
 
+    /// <summary>A fresh token for <paramref name="filePath"/>, not written yet (<see cref="Publish"/>).</summary>
+    /// <param name="chosen">The user named the file (<see cref="FileVariable"/>): its directory is theirs, checked and never changed.</param>
     internal static DevServerToken New(string filePath, bool chosen = false)
     {
         var value = Convert.ToBase64String(RandomNumberGenerator.GetBytes(32)).TrimEnd('=').Replace('+', '-').Replace('/', '_');
-        return new DevServerToken(value, filePath);
+        return new DevServerToken(value, filePath) { _chosen = chosen };
     }
 
+    private bool _chosen;
+
+    /// <summary>
+    /// Writes the token, owner-only, for the clients to read. Only by a backend that is listening: the file names the token
+    /// of whoever serves the port. Its directory is made 0700; one the user chose and made is used when nobody else can
+    /// write in it.
+    /// </summary>
     internal void Publish()
     {
-        PrivateDirectory.Ensure(Path.GetDirectoryName(FilePath)!);
-        OwnerOnlyFile.WriteAllText(FilePath, Value);
+        var directory = Path.GetDirectoryName(FilePath)!;
+        if (_chosen) PrivateDirectory.EnsureUserChosen(directory);
+        else PrivateDirectory.Ensure(directory);
+        // Whole or not at all: a reader never sees half of it, nor a gap where the last one was.
+        var fresh = FilePath + ".new";
+        OwnerOnlyFile.WriteAllText(fresh, Value);
+        File.Move(fresh, FilePath, overwrite: true);
     }
 
     /// <summary>Whether <paramref name="presented"/> is the token, compared in constant time.</summary>
@@ -75,12 +89,15 @@ internal sealed class DevServerToken : IDisposable
     internal static bool IsOpenPath(string path) =>
         path is "/" or "/health" || path.StartsWith("/health/", StringComparison.Ordinal);
 
-    /// <summary>Removes the file if it still holds this launch's token (a newer backend's is left alone).</summary>
+    /// <summary>
+    /// Removes the file if it still holds this launch's token (a newer backend's is left alone). Before the port is let go:
+    /// the next backend writes its own only once it has the port, so the two cannot cross.
+    /// </summary>
     public void Dispose()
     {
         try
         {
-            if (File.Exists(FilePath) && File.ReadAllText(FilePath) == Value) File.Delete(FilePath);
+            if (new FileInfo(FilePath) is { Exists: true } file && file.Length == Value.Length && File.ReadAllText(FilePath) == Value) file.Delete();
         }
         catch (IOException) { }
         catch (UnauthorizedAccessException) { }
