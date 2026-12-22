@@ -24,6 +24,9 @@
   import ProjectChecksSection from './ProjectChecksSection.svelte';
   import ProjectFeaturesSection from './ProjectFeaturesSection.svelte';
   import ProjectPromptsSection from './ProjectPromptsSection.svelte';
+  import UiActionButtons from '../UiActionButtons.svelte';
+  import { actionRoute } from '$lib/stores/ui-actions-wiring';
+  import { projectRootOf } from '$lib/utils/ui-actions';
 
   interface Props {
     /** The window's key of the project to show. */
@@ -95,6 +98,14 @@
   });
 
   const hosts = $derived(project ? project.parts.map((p) => hostLabelOf(p.hostKey, p.hostLabel)).join(', ') : '');
+  /** The project's actions (docs/features/ui-actions.md): on each host it is on, at its root there. */
+  const actionPlaces = $derived((project?.parts ?? []).flatMap((p) => {
+    const path = projectRootOf(p.summary);
+    const sessionManagerId = actionRoute(p.hostKey);
+    return path && sessionManagerId
+      ? [{ key: `${p.hostKey}|${path}`, label: hostLabelOf(p.hostKey, p.hostLabel), place: { sessionManagerId, target: 'project' as const, path } }]
+      : [];
+  }));
   /** Hosts that could not answer: an empty panel says why rather than "nothing running". */
   const hostIssues = $derived(projectSummaryStore.hosts.filter((h) => h.error).map((h) => `${hostLabelOf(h.hostKey, h.label)}: ${h.error}`));
 </script>
@@ -115,6 +126,14 @@
       <button data-panel-close type="button" class="icon-btn" bind:this={closeBtn} onclick={onClose}
         title="Close (Esc)" aria-label="Close project panel">✕</button>
     </header>
+
+    {#if actionPlaces.length > 0}
+      <div class="panel-actions" data-testid="project-panel-actions">
+        {#each actionPlaces as a (a.key)}
+          <UiActionButtons place={a.place} label={`Actions on ${a.label}`} />
+        {/each}
+      </div>
+    {/if}
 
     {#if errors.length > 0}
       <div class="notice" role="alert" data-testid="project-panel-errors">{errors.join(' · ')}</div>
@@ -178,6 +197,19 @@
     gap: 4px 12px;
     padding: 10px 14px;
     border-bottom: 1px solid var(--border);
+  }
+
+  /* The actions scripts added for this project; nothing is shown until a host says some apply. */
+  .panel-actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 4px 8px;
+    padding: 6px 14px;
+    border-bottom: 1px solid var(--border);
+  }
+
+  .panel-actions:not(:has(button)) {
+    display: none;
   }
 
   .ring-dot {
