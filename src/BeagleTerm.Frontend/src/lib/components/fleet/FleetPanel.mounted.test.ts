@@ -568,6 +568,16 @@ describe('a machine that does not answer', () => {
     expect(q('[data-testid="fleet-panel-summary"]').textContent).toContain('buildhost3 offline 1h 2m');
   });
 
+  it('gives its dock line the room its use would take, so the name is not cut to a letter', async () => {
+    render(FleetDockLines, { snapshot: down({ downSince: NOW - 62 * MIN, answeredAt: NOW - 63 * MIN }), onOpen: vi.fn() });
+    await settle();
+    const line = (h: string) => q(`[data-testid="dock-fleet-host"][data-host="${h}"]`);
+    expect(line('buildhost3').classList.contains('gone')).toBe(true);
+    expect(line('buildhost3').querySelector('[data-col="cpu"]')).toBeNull();
+    expect(line('basebox').classList.contains('gone')).toBe(false);
+    expect(line('basebox').querySelector('[data-col="cpu"]')).not.toBeNull();
+  });
+
   it('says so of one that never answered', async () => {
     const el = await show({ downSince: NOW - 10 * MIN });
     expect(el.querySelector('[data-testid="fleet-surface-state"]')!.textContent).toBe('offline, no answer yet in 10m');
