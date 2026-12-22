@@ -272,6 +272,8 @@ const env = {
   XDG_RUNTIME_DIR: runtime,
   TMPDIR: d('tmp'), TMP: path.join(root, 'tmp'), TEMP: path.join(root, 'tmp'),
   BEAGLETERM_INSTANCE: 'demo',
+  // The dev backend's per-launch token (DevServerToken): the backend writes it here and Vite's proxy reads it.
+  BEAGLE_DEV_TOKEN_FILE: path.join(root, 'dev', `devserver-${backendPort}.token`),
   // The backend accepts WebSocket upgrades only from a loopback origin on the frontend's port.
   BEAGLE_FRONTEND_PORT: frontendPort,
   BEAGLE_PATHS_FILE: pathsFile,

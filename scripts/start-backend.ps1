@@ -112,6 +112,14 @@ if (-not $env:BEAGLETERM_INSTANCE) {
     Write-Host "Instance: dev (own daemon, database, logs; ~/.beagle-term-dev on remote hosts). Set BEAGLETERM_INSTANCE=default to share the installed app's." -ForegroundColor Gray
 }
 
+# The dev server's per-launch token (DevServerToken): every WebSocket and every HTTP route but /health needs it.
+# The backend writes it here (directory 0700, file 0600); Vite's proxy and the E2E suite's direct clients read it
+# from the same place (src/BeagleTerm.Frontend/src/dev-server/dev-token.ts, tests/playwright/fixtures/dev-token.ts).
+# One file per port, so the parallel E2E lanes do not share one.
+if (-not $env:BEAGLE_DEV_TOKEN_FILE) {
+    $env:BEAGLE_DEV_TOKEN_FILE = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot "../.beagle-dev/devserver-$Port.token"))
+}
+
 # One-time migration of the developer's desktops and profiles into the dev instance: the first
 # time the `dev` instance starts with no database of its own, it gets a COPY of the default
 # instance's (never a move — the installed app keeps its own, untouched). Sessions recorded in the
