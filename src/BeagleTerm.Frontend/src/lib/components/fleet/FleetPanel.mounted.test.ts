@@ -541,11 +541,13 @@ describe('what the snapshot leaves out', () => {
   it('says how many bookings were not sent, and whose clock is wrong', async () => {
     const snap = fixtureSnapshot({ allocationsOmitted: 400 });
     snap.machines[0].clockAheadSeconds = 3 * 3600;
+    snap.machines[2].noCoresWhy = "basebox has 11 of the machine's 16 cores";
     answers['fleet:allocation'] = async () => ({ ok: true, value: snap });
     render(FleetPanel, { onClose: vi.fn() });
     await settle();
     expect(q('[data-testid="fleet-allocations"] .count').textContent).toBe(`${snap.allocations.length} of ${snap.allocations.length}, and 400 more not listed here`);
     expect(q('[data-machine="hub"] [data-testid="fleet-surface-clock"]').textContent).toBe('its clock is 3h 0m ahead; the times here are corrected');
+    expect(q('[data-machine="basebox-win"] [data-testid="fleet-surface-no-cores"]').textContent).toBe("no cores to give now: basebox has 11 of the machine's 16 cores");
   });
 });
 

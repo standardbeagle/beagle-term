@@ -358,3 +358,11 @@ func TestFleetTop_AnAsleepMachineIsNotAFault(t *testing.T) {
 		t.Fatalf("exit %d:\n%s", code, out)
 	}
 }
+
+func TestFleetTop_SaysWhyAMachineHasNoCoresToGive(t *testing.T) {
+	snap := `{"rev":1,"at":1764590400000,"machines":[{"name":"box-win","role":"e2e","state":"ok","host":"box","os":"windows","noCoresWhy":"box has 11 of the machine's 12 cores","queues":[]}],"allocations":[]}`
+	cli, out, _ := newFleetCLI(&fakeFleet{replies: map[string][]string{"fleet.allocation": {snap}}})
+	if code := cli.run([]string{"top"}); code != 0 || !strings.Contains(out.String(), "box-win: no cores to give now: box has 11 of the machine's 12 cores") {
+		t.Fatalf("exit %d:\n%s", code, out)
+	}
+}

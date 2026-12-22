@@ -226,6 +226,22 @@ public sealed class FleetPairsTests
         Assert.Equal(["box", "box-win"], total.Missing!);
     }
 
+    /// <summary>A Windows box whose WSL side has the machine reads "0/0": broken, or full? It says which.</summary>
+    [Theory]
+    [InlineData(0, 8.6, 2.4, "box has 11 of the machine's 12 cores")]
+    [InlineData(0.04, 9, 1, "box has 10 of the machine's 12 cores")]
+    [InlineData(6, 4, 0, null)]                    // it has cores to give
+    [InlineData(0, 0, 0, null)]                    // nobody else has them: its own config says none
+    public void AQueueWithNoCoresToGive_SaysWhoHasThem(double budget, double booked, double outside, string? why)
+    {
+        var win = WinQueue.Replace("\"booked\":{\"cores\":4,\"memMb\":6144}", FormattableString.Invariant($"\"booked\":{{\"cores\":{booked},\"memMb\":6144}}"))
+            .Replace("\"outside\":null", FormattableString.Invariant($"\"outside\":{{\"cores\":{outside},\"memMb\":10}}"))
+            .Replace("\"budget\":{\"cores\":6,", FormattableString.Invariant($"\"budget\":{{\"cores\":{budget},"));
+        var snap = Snapshot(s => s.Name == "box-win" ? Ok(win) : PollFor(s, FreshWindowsPeer));
+        var wire = System.Text.Json.JsonSerializer.SerializeToElement(snap.Machines.Single(m => m.Name == "box-win"), JsonRpcProtocol.SerializerOptions);
+        Assert.Equal(why, wire.TryGetProperty("noCoresWhy", out var w) ? w.GetString() : null);
+    }
+
     [Fact]
     public void WithoutTmansPhysicalHost_TheInventorysCapacityAndShareSplitTheHost()
     {
