@@ -853,8 +853,7 @@ export function buildInbox(src: InboxSources): InboxLists {
       item: { kind: 'unplaced' as const, key, daemonProcessId: u.daemonProcessId, ask: u.ask },
       section: 'needs' as const,
       orb: 'needs' as const,
-      phrases: ['waiting on you'],
-      status: 'On no desktop yet',
+      phrases: ['waiting on you', 'not on a desktop'],
       since: u.since,
       act,
       open: act

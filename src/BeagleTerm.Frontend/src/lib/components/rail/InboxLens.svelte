@@ -426,6 +426,7 @@
                   <button
                     type="button"
                     class="act"
+                    class:answer={askOf(entry) !== null}
                     tabindex={entry.key === stop ? 0 : -1}
                     onclick={() => run(entry.act)}
                     data-testid="inbox-act"
@@ -648,7 +649,7 @@
     display: flex;
     align-items: center;
     gap: 6px;
-    padding: 0 8px 6px 28px;
+    padding: 0 8px 6px 36px; /* the text column: the body's 8, the 22 px mark and its 6 px gap */
   }
 
   .status {
@@ -688,6 +689,13 @@
   .act.quiet {
     background: transparent;
     color: var(--text-muted);
+  }
+
+  /* The way to the question on the card: after the question itself, the first thing to see. */
+  .act.answer {
+    padding: 3px 12px;
+    border-color: var(--accent-orange);
+    font-weight: 600;
   }
 
   .act.small {
@@ -844,6 +852,7 @@
     overflow: hidden;
     margin-top: 2px;
     font-size: var(--fs-meta);
+    font-weight: 600;
     line-height: 1.4;
     color: var(--text-primary);
   }

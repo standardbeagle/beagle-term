@@ -63,7 +63,7 @@ describe('a waiting terminal on no desktop', () => {
     const { needs } = buildInbox(sources({ unplaced: [waiting] }));
     expect(needs).toHaveLength(1);
     const act = { act: 'show-terminal', daemonProcessId: 'dp-7' };
-    expect(needs[0]).toMatchObject({ key: 'unplaced:dp-7', title: 'claude', orb: 'needs', since: NOW - 60_000, act, open: act, status: 'On no desktop yet' });
+    expect(needs[0]).toMatchObject({ key: 'unplaced:dp-7', title: 'claude', orb: 'needs', since: NOW - 60_000, act, open: act, phrases: ['waiting on you', 'not on a desktop'] });
     expect(needs[0].item).toMatchObject({ kind: 'unplaced', ask: 'Trust this folder?' });
     expect(isEligible(needs[0])).toBe(true);
   });
