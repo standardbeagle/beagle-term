@@ -15,6 +15,28 @@ export type DesktopEdit =
   | { kind: 'closed'; id: string; at: string }
   | { kind: 'renamed'; id: string; name: string };
 
+/** A desktop as the window's restore drew it, and the host it was listed from (null: this computer). */
+export interface RestoredDesktop {
+  id: string;
+  host: string | null;
+}
+
+let restored: readonly RestoredDesktop[] | null = null;
+const restoredListeners = new Set<(desktops: readonly RestoredDesktop[]) => void>();
+
+/** The window's own restore is on screen. */
+export function noteDesktopsRestored(desktops: readonly RestoredDesktop[]): void {
+  restored = desktops;
+  for (const fn of restoredListeners) fn(desktops);
+}
+
+/** Calls `fn` once the restore is on screen: now, when it is already. */
+export function onDesktopsRestored(fn: (desktops: readonly RestoredDesktop[]) => void): () => void {
+  restoredListeners.add(fn);
+  if (restored) fn(restored);
+  return () => { restoredListeners.delete(fn); };
+}
+
 const GONE_MAX = 1024;
 const gone = new Set<string>();
 const listeners = new Set<(edit: DesktopEdit) => void>();
@@ -42,4 +64,5 @@ export function desktopIsBack(id: string): void {
 /** Test seam. */
 export function resetGoneDesktops(): void {
   gone.clear();
+  restored = null;
 }
