@@ -8,7 +8,8 @@ namespace BeagleTerm.Tests.App.Web;
 /// Files from a phone (docs/design/web-client/DESIGN.md, "Files"): attaching a file to a terminal's host and saving one
 /// from it are the Transfer files scope's alone — off until the user turns it on for the device — here and on a remote
 /// host. Typing the attached path is not: it is <c>screen:input</c> / <c>screen:inputAny</c>, held to the typing scopes
-/// and the daemon's device rules like every other key. Every other <c>file:*</c> stays on no list.
+/// and the daemon's device rules like every other key. Browsing and viewing a terminal's host are the same scope's
+/// reads; saving an opened file needs Full terminal too. The window's own <c>file:*</c> and <c>filetree:*</c> stay on no list.
 /// </summary>
 public sealed class FileTransferGateTests
 {
@@ -17,7 +18,12 @@ public sealed class FileTransferGateTests
     private static readonly string[] Everything = [DeviceGate.Observe, DeviceGate.Respond, DeviceGate.Approve, DeviceGate.Terminal, DeviceGate.Agents, DeviceGate.Files];
     private static JsonElement P(object o) => JsonSerializer.SerializeToElement(o);
 
-    public static TheoryData<string> Types => new() { "files:uploadBegin", "files:uploadChunk", "files:uploadEnd", "files:uploadAbort", "files:download" };
+    public static TheoryData<string> Types => new()
+    {
+        "files:uploadBegin", "files:uploadChunk", "files:uploadEnd", "files:uploadAbort", "files:download",
+        // The phone's browser and viewer: reads of the kind a download already is.
+        "files:locate", "files:list", "files:read",
+    };
 
     [Theory]
     [MemberData(nameof(Types))]
@@ -36,6 +42,23 @@ public sealed class FileTransferGateTests
     }
 
     [Fact]
+    public void SavingAnOpenedFile_NeedsFullTerminal_AsWellAsTransferFiles()
+    {
+        // Writing any file the user can write is as much as typing into a shell: Transfer files alone is not enough.
+        foreach (var payload in new[] { P(new { path = "/tmp/a", content = "x", expectedVersion = "sha256:1" }),
+                     P(new { path = "/tmp/a", content = "x", expectedVersion = "sha256:1", sessionManagerId = "host:me@box:22" }) })
+        {
+            Assert.Equal("scope", DeviceGate.Refuse(Phone, "files:write", payload));
+            Assert.Equal("scope", DeviceGate.Refuse(WithFiles, "files:write", payload));
+            Assert.Equal("scope", DeviceGate.Refuse([.. Phone, DeviceGate.Terminal], "files:write", payload));
+            Assert.Null(DeviceGate.Refuse([.. WithFiles, DeviceGate.Terminal], "files:write", payload));
+        }
+        Assert.True(WebHost.Gate.Allows("files:write"));
+        Assert.True(DeviceGate.MaySend("files:write:result"));
+        Assert.True(DeviceGate.IsPrivateReply("files:write:result"));
+    }
+
+    [Fact]
     public void TypingTheAttachedPath_IsStillTyping()
     {
         Assert.Equal("scope", DeviceGate.Refuse([DeviceGate.Observe, DeviceGate.Files], "screen:input", P(new { processId = "p1", data = "eA==" })));
@@ -46,6 +69,10 @@ public sealed class FileTransferGateTests
     [InlineData("file:read")]
     [InlineData("file:write")]
     [InlineData("file:list")]
+    // The window's own file tree: the phone browses through files:list instead.
+    [InlineData("filetree:list")]
+    [InlineData("filetree:stat")]
+    [InlineData("filetree:watch")]
     [InlineData("transfer:download")]
     [InlineData("transfer:upload")]
     [InlineData("transfer:uploadTree")]

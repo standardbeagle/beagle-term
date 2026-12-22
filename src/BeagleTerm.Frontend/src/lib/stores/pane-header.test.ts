@@ -55,4 +55,10 @@ describe('paneHeaderFacts — a console pane', () => {
     expect(h.title.text).toBe('pwsh site main');
     expect(h.title.text).not.toContain('tool');
   });
+
+  it('a tile with a panel shown elsewhere names its program first, as the panel\'s "from" does', () => {
+    const h = paneHeaderFacts({ process: proc({ id: 't2', type: 'pty', name: '/work/x/usage-fake', command: '/work/x/usage-fake' }), homeHost: null, besidePanels: true });
+    expect(h.title.pieces.find((p) => p.primary)?.text).toBe('usage-fake');
+  });
 });
+

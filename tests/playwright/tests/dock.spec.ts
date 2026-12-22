@@ -5,6 +5,7 @@ import {
   getDefaultWslDistro, xtermContainer, focusXterm, isWindows, statusMenu, closeDockedProcesses,
   hostLabelPattern, foregroundHostLabel
 } from '../fixtures/index';
+import { runLeader } from '../fixtures/leader';
 
 /**
  * Docking a started process to the right rail.
@@ -442,9 +443,9 @@ test.describe('Process docking', () => {
     await expect(page.getByTestId('process-drag-ghost')).toHaveCount(0);
   });
 
-  // The prefix key (prefix-key.svelte.ts): Ctrl+B, then d, docks the process in front — from
+  // The leader (leader.svelte.ts): Ctrl+', then Send to dock, docks the process in front — from
   // inside a focused terminal too, where every other app chord stands down.
-  test('Ctrl+B then d docks the focused terminal, from inside it, and not the shell around it', async ({
+  test("the leader's Send to dock docks the focused terminal, from inside it, and not the shell around it", async ({
     localPage: page
   }) => {
     test.setTimeout(120_000);
@@ -461,10 +462,7 @@ test.describe('Process docking', () => {
     await focusXterm(page);
     const cards = await dockCards(page).count();
 
-    await page.keyboard.press('Control+b');
-    await expect(page.getByTestId('prefix-indicator')).toBeVisible({ timeout: 2_000 });
-    await page.keyboard.press('d');
-    await expect(page.getByTestId('prefix-indicator')).toHaveCount(0);
+    await runLeader(page, 'pane', 'dock:send');
 
     await expect(dockCards(page)).toHaveCount(cards + 1, { timeout: 5_000 });
     await expect(page.locator(`aside.dock-sidebar .dock-card[data-process-id="${front}"]`)).toHaveCount(0);

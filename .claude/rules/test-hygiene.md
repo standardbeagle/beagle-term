@@ -77,9 +77,12 @@ Every rule below is a flake this suite has actually had: `SocketPathBuilderTests
   a REMOTE host (a WSL distro, an SSH container) is made there with `mktemp -d` and removed. The keys
   are per class (C#, `class <Name>`) and per file (others, `file`), under rules `R9`, `R9-vitest`,
   `R9-playwright` and `R9-go` — so an allowlisted class or file can gain a second use unseen: the entries
-  are migration debt to be removed, not a place to add to. **R9-fixed**: inside the run root no fixed
-  name either — `Path.Combine(TestTemp.Root, "literal", …)` is one path for every test host of the run
-  and every parallel class (statement keys). A log a failure needs goes under `test-results/` (kept),
+  are migration debt to be removed, not a place to add to. **R9-fixed**: no fixed
+  name either, under the run root or under the shared directory in a class still allowlisted for R9 —
+  `Path.Combine(TestTemp.Root, "literal", …)` is one path for every test host of the run and every parallel
+  class; `Path.Combine(Path.GetTempPath(), "literal"…)`, or a `"/tmp/name"` the test writes, is one path for
+  every run on the machine (statement keys). Test daemons' state roots follow `TestTemp.Root` too
+  (`SessionServer.TestStateRootParent`). A log a failure needs goes under `test-results/` (kept),
   not the run root (removed when the run ends, pass or fail). Helpers that place a test's directory:
   `TestTemp.cs` (the run root: `beagle-run-testhost-<pid>-<random>`, exclusive create, `owner.json`,
   failing loudly rather than falling back to the bare temp directory) and `ShortSocketDir` (socket tests:
@@ -89,6 +92,10 @@ Every rule below is a flake this suite has actually had: `SocketPathBuilderTests
   history file per host, sockets of killed host processes, dotnet's own diagnostics files), and a test
   that listed the temp directory failed on them five runs in a row. CI test jobs also run with
   `TMPDIR` at the job's `RUNNER_TEMP` (`.github/actions/private-temp`), which the runner empties.
+- **R10** Every in-process daemon a test makes (`new SessionServer(seed)`,
+  `SessionServer.CreateIsolatedForTests()`, `IsolatedDaemon.Create()`) is disposed in that file —
+  `await using`, or `.DisposeAsync()` — or handed on (an argument, a return, an assignment) to what owns it. Its state
+  root goes only with its `DisposeAsync`.
 
 xUnit allows one `[Collection]` per class; any serial collection satisfies R1/R3/R5/R6.
 

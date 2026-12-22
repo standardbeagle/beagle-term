@@ -65,7 +65,7 @@
       </div>
       {#if counts}<span class="counts"><span class="old">−{counts.removed}</span> <span class="new">+{counts.added}</span></span>{/if}
       {#if onOpenFile}<button type="button" class="link" onclick={() => { onOpenFile?.(); onClose(); }}>Open file</button>{/if}
-      <button type="button" class="close" aria-label="Close" data-testid="post-round-diff-close" onclick={onClose}>×</button>
+      <button data-panel-close type="button" class="close" aria-label="Close" data-testid="post-round-diff-close" onclick={onClose}>×</button>
     </header>
     {#if error}
       <p class="error" role="alert" data-testid="post-round-diff-error">{error}</p>
