@@ -32,6 +32,11 @@ export function isTextEntry(el: Element | null | undefined): boolean {
   return (el as HTMLElement).isContentEditable === true;
 }
 
+/** In the sidebar at all, its lists that take no routed keys (Inbox, Backlog, Projects) included. */
+export function inSidebar(el: Element | null | undefined): boolean {
+  return !!el?.closest?.('nav.sidebar');
+}
+
 /** True when `el` is inside one of the rail's trees. */
 export function inRail(el: Element | null | undefined): boolean {
   return !!el?.closest?.(`[${RAIL_KEYS_ATTR}]`);

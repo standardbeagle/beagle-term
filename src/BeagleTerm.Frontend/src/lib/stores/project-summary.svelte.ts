@@ -145,8 +145,7 @@ export const projectPanel = {
   }
 };
 
-/** The project a terminal works in, by the daemon's id of its process. */
-export function projectKeyOf(daemonProcessId: string | null | undefined): string | null {
-  if (!daemonProcessId) return null;
-  return projectSummaryStore.projects.find((p) => p.terminals.some((t) => t.processId === daemonProcessId))?.key ?? null;
+/** The project of the first terminal `on` picks, by the daemon's id of its process. */
+export function projectWithTerminal(on: (daemonProcessId: string) => boolean): string | null {
+  return projectSummaryStore.projects.find((p) => p.terminals.some((t) => on(t.processId)))?.key ?? null;
 }

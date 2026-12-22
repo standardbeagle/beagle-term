@@ -57,7 +57,17 @@ describe('the inbox, backlog and project commands', () => {
     expect(railStore.lensRequest).toBeTruthy();
     expect(next).toHaveBeenCalledWith({ fromSearch: false });
     expect(notice).toHaveBeenCalledWith('This is the last item');
+    // The next command comes from the list itself: Esc still goes back to where the user came from.
+    const sidebar = document.createElement('nav');
+    sidebar.className = 'sidebar';
+    const list = sidebar.appendChild(document.createElement('div'));
+    list.tabIndex = -1;
+    document.body.append(sidebar);
+    list.focus();
+    contributedRun('backlog:next')!();
+    await flush();
     expect(railStore.takeReturn()).toBe(from);
+    sidebar.remove();
     off();
     from.remove();
   });

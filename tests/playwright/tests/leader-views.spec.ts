@@ -116,15 +116,15 @@ test.describe('the views, from the leader', () => {
     const bc = join(dir, isWindows ? 'bctl.exe' : 'bctl');
     execFileSync('go', ['build', '-o', bc, '.'], { cwd: cliDir, timeout: 180_000, stdio: 'pipe' });
     await clearQuestions(page);
-    // Two terminals, one question each, on the first desktop; the keyboard is on the second.
-    for (const name of ['one', 'two']) {
+    // A terminal with a question on each of two desktops; the keyboard is on a third.
+    const names = ['one', 'two'];
+    for (const name of names) {
       const ask = `& ${psQuote(bc)} notice post --kind action --title ${psQuote(`Which store for ${name} ${token}?`)} --option ${psQuote('a=Alpha')} --option ${psQuote('b=Bravo')}`;
       await textarea(page).fill(`/tile pwsh -NoLogo -NoProfile -NoExit -EncodedCommand ${encoded(ask)}`);
       await textarea(page).press('Enter');
       await expect.poll(async () => JSON.stringify(await request(page, 'post:list')), { timeout: 60_000 }).toContain(`for ${name} ${token}`);
-      await page.locator('.desktop-content:not(.hidden) .command-input textarea').first().focus();
+      await addDesktop(page);
     }
-    await addDesktop(page);
     const got = await fullScreenProgram(page);
 
     await runLeader(page, 'inbox', 'inbox:open');
@@ -141,20 +141,21 @@ test.describe('the views, from the leader', () => {
     await runLeader(page, 'inbox', 'inbox:next-needing');
     await expect.poll(selected).not.toBeNull();
 
-    // Esc: back in the program, on the second desktop. Nothing of the above reached it.
+    // Esc: back in the program, on its own desktop. Nothing of the above reached it.
     await page.keyboard.press('Escape');
     await expect.poll(() => focusedIn(xtermContainer(page))).toBe(true);
     await page.keyboard.press('z');
     await expect.poll(got).toBe('z');
 
     await selectSessionsLens(page);
-    await expect(tabs(page).nth(1)).toHaveClass(/active/);
+    await expect(tabs(page).nth(2)).toHaveClass(/active/);
     await focusXterm(page);
     await runLeader(page, 'inbox', 'inbox:open');
     await expect.poll(selected).not.toBeNull();
+    const asked = await page.evaluate(() => (document.activeElement as HTMLElement).innerText);
     await runLeader(page, 'inbox', 'inbox:terminal');
     await selectSessionsLens(page);
-    await expect(tabs(page).first(), "the question's terminal is on the first desktop").toHaveClass(/active/, { timeout: 10_000 });
+    await expect(tabs(page).nth(names.findIndex((n) => asked.includes(`for ${n} `))), "the desktop of the question's terminal").toHaveClass(/active/, { timeout: 10_000 });
 
     await runLeader(page, 'inbox', 'inbox:open');
     await expect.poll(selected).not.toBeNull();
@@ -192,9 +193,9 @@ test.describe('the views, from the leader', () => {
       await expect.poll(order).toEqual(['one', 'two', 'three']);
 
       const pauseProject = lens(page, 'backlog').getByTestId('backlog-pause-project').first();
-      const before = await pauseProject.innerText();
+      await expect(pauseProject).toHaveAttribute('aria-pressed', 'false');
       await runLeader(page, 'backlog', 'backlog:pause-project');
-      await expect(pauseProject).not.toHaveText(before);
+      await expect(pauseProject).toHaveAttribute('aria-pressed', 'true');
 
       // Remove asks first: No keeps it, Yes removes it, and the keyboard moves to a neighbour.
       page.once('dialog', (d) => void d.dismiss());
@@ -247,8 +248,13 @@ test.describe('the views, from the leader', () => {
     await focusXterm(page);
     const panel = page.getByTestId('project-panel');
 
-    await runLeader(page, 'project', 'project:open');
-    await expect(panel).toContainText(names[1], { timeout: 45_000 });
+    // The host lists a new terminal's project a moment after it starts.
+    await expect(async () => {
+      await runLeader(page, 'project', 'project:open');
+      const shown = await panel.innerText();
+      if (!shown.includes(names[1])) await page.keyboard.press('Escape');
+      expect(shown).toContain(names[1]);
+    }).toPass({ timeout: 45_000 });
     await shot(page, 'project');
     const section = () => page.evaluate(() => document.activeElement?.closest('[data-testid="project-panel"] section')?.textContent?.trim().slice(0, 40) ?? null);
     await runLeader(page, 'project', 'project:next-section');

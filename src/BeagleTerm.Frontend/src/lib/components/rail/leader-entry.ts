@@ -6,10 +6,10 @@ import { tick } from 'svelte';
 import { contributeLeaderGroup, type LeaderLeafSpec } from '$lib/leader/tree';
 import { askNavView, type NavView } from '$lib/stores/view-nav';
 import { notificationStore } from '$lib/stores/notifications.svelte';
-import { projectKeyOf, projectPanel, projectSummaryStore } from '$lib/stores/project-summary.svelte';
+import { projectPanel, projectSummaryStore, projectWithTerminal } from '$lib/stores/project-summary.svelte';
 import { desktopStore } from '$lib/stores/desktop.svelte';
 import { railStore } from '$lib/stores/rail.svelte';
-import { inRail } from '$lib/utils/rail-keys';
+import { inSidebar } from '$lib/utils/rail-keys';
 import { registerSearchSource, type SearchHit } from '$lib/utils/search-sources';
 
 interface NavItem extends Omit<LeaderLeafSpec, 'run'> {
@@ -27,7 +27,7 @@ async function inLens(view: NavView, command: string, fromSearch: boolean): Prom
   const from = document.activeElement as HTMLElement | null;
   const overlay = !!from?.closest('[role="dialog"]') || from === document.body;
   // Not over a place still remembered: from Go to, over a list, the return is where that list was entered from.
-  if (!inRail(from) && !overlay) railStore.rememberReturn(from);
+  if (!inSidebar(from) && !overlay) railStore.rememberReturn(from);
   projectPanel.close();
   if (railStore.filterOpen) railStore.closeFilter();
   railStore.showLens(view);
@@ -40,16 +40,27 @@ function tell(text: string) {
   notificationStore.showToast(text, '', 'info');
 }
 
+/** The project of the terminal in front: its own process, or a program running in one of its blocks. */
+function projectInFront(): string | null {
+  const front = desktopStore.activeForegroundProcess;
+  if (!front) return null;
+  return projectWithTerminal((id) => id === front.daemonProcessId)
+    ?? projectWithTerminal((id) => desktopStore.locateDaemonProcessPane(id)?.processId === front.id);
+}
+
 /** Show the details of a project: `step` from the one shown, or the active terminal's. */
 async function inProject(step: -1 | 0 | 1, command: string | null, fromSearch: boolean): Promise<void> {
-  const mine = () => projectKeyOf(desktopStore.activeForegroundProcess?.daemonProcessId);
   // While the panel is open its list is polled; otherwise ask when it does not know this terminal yet.
-  if (!projectPanel.isOpen && !mine()) await projectSummaryStore.refresh();
+  if (!projectPanel.isOpen && !projectInFront()) await projectSummaryStore.refresh();
   if (projectSummaryStore.projects.length === 0) {
     tell(projectSummaryStore.error ? 'The hosts could not say which projects they have' : 'No project has anything running now');
     return;
   }
-  if (!projectPanel.isOpen) projectPanel.open(mine() ?? projectPanel.last ?? projectSummaryStore.projects[0].key);
+  if (!projectPanel.isOpen) {
+    const front = projectInFront();
+    if (!front) tell('No project is known for this terminal: showing another one');
+    projectPanel.open(front ?? projectPanel.last ?? projectSummaryStore.projects[0].key);
+  }
   // The first press opens the project the user is on; the ones after it step.
   else if (step !== 0 && !projectPanel.step(step)) tell(step === 1 ? 'This is the last project' : 'This is the first project');
   if (!command) return;

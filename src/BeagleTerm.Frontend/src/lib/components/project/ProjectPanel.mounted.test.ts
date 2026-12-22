@@ -35,7 +35,7 @@ import ProjectDockLines from './ProjectDockLines.svelte';
 import ProjectPromptsSection from './ProjectPromptsSection.svelte';
 import ProjectResourcesSection from './ProjectResourcesSection.svelte';
 import { fixtureReply, NOW } from './project-fixtures';
-import { projectKeyOf, projectPanel, projectSummaryStore } from '$lib/stores/project-summary.svelte';
+import { projectWithTerminal, projectPanel, projectSummaryStore } from '$lib/stores/project-summary.svelte';
 import { mergeProjects, parseSummaryHosts } from '$lib/utils/project-summary';
 import { uiActionsStore } from '$lib/stores/ui-actions.svelte';
 
@@ -277,7 +277,7 @@ describe('stepping through projects', () => {
     expect(projectPanel.step(1)).toBe(false);
     projectPanel.close();
     expect(projectPanel.last).toBe(last);
-    expect(projectKeyOf('claude-1')).toBe('origin:github.com/acme/web');
-    expect(projectKeyOf('nobody')).toBeNull();
+    expect(projectWithTerminal((id) => id === 'claude-1')).toBe('origin:github.com/acme/web');
+    expect(projectWithTerminal((id) => id === 'nobody')).toBeNull();
   });
 });
