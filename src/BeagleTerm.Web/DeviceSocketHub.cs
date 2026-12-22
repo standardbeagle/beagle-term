@@ -59,6 +59,12 @@ internal sealed class DeviceSocketHub : IMessageTransport, IDisposable
     // A live watch: watch id -> the socket that holds it, the routing id to unwatch it by, and its kind
     // ("screen", a terminal view; "chat", an /acp chat).
     private readonly Dictionary<string, (string ClientId, string? SessionManagerId, string Family)> _watches = new(StringComparer.Ordinal);
+    // Frames of a watch whose reply has not come through here yet, by watch id: the first whole screen is sent right behind the
+    // reply, and can overtake it on its way. Kept only while a watch is being made, and handed over behind its reply. Null: there were
+    // too many to keep them all.
+    private readonly Dictionary<string, List<(string Frame, bool Ends)>?> _early = new(StringComparer.Ordinal);
+    /// <summary>Frames kept for replies on their way. Past it a watch's frames are dropped, and its socket is closed when the reply comes, to watch afresh.</summary>
+    internal const int MaxEarlyFrames = 512;
     // A file transfer request in flight (files:*): correlation id -> the socket that asked. Its reply carries file
     // bytes or a host path, so it goes to that socket alone, never to every device.
     private readonly Dictionary<string, (string ClientId, DateTimeOffset At)> _pendingPrivate = new(StringComparer.Ordinal);
@@ -329,9 +335,7 @@ internal sealed class DeviceSocketHub : IMessageTransport, IDisposable
         if (type is "screen:event" or "screen:watch:result" or "screen:watch:error"
             or "chat:event" or "chat:watch:result" or "chat:watch:error")
         {
-            if (WatchTarget(type, message) is { } owner && _clients.TryGetValue(owner, out var target)
-                && !target.Outbound.Writer.TryWrite(message))
-                Close(target, WebSocketCloseStatus.PolicyViolation, "too slow");
+            SendWatchFrame(type, message);
             return;
         }
         foreach (var client in _clients.Values)
@@ -388,14 +392,17 @@ internal sealed class DeviceSocketHub : IMessageTransport, IDisposable
             clientId == client.Id ? device : _clients.TryGetValue(clientId, out var c) ? c.Session.DeviceId : null;
     }
 
-    /// <summary>The socket a terminal view's frame is for, recording a new watch from its reply; null to drop it.</summary>
-    private string? WatchTarget(string type, string message)
+    /// <summary>
+    /// Sends a terminal view's frame to the socket it is for, recording a new watch from its reply; a frame that is nobody's is
+    /// dropped. Queued under the lock, so a watch's frames go behind its reply whichever came first. Model <c>watch-first-screen</c>.
+    /// </summary>
+    private void SendWatchFrame(string type, string message)
     {
         string? correlation = null, watchId = null, sessionManagerId = null, eventType = null;
         try
         {
             using var doc = JsonDocument.Parse(message);
-            if (!doc.RootElement.TryGetProperty("payload", out var p) || p.ValueKind != JsonValueKind.Object) return null;
+            if (!doc.RootElement.TryGetProperty("payload", out var p) || p.ValueKind != JsonValueKind.Object) return;
             correlation = Str(p, "correlationId");
             watchId = Str(p, "watchId");
             sessionManagerId = Str(p, "sessionManagerId");
@@ -403,34 +410,66 @@ internal sealed class DeviceSocketHub : IMessageTransport, IDisposable
         }
         catch (JsonException)
         {
-            return null;
+            return;
         }
-        string? asker;
         var orphaned = false;
         lock (_watchLock)
         {
             var family = WatchFamily(type)!;
             if (type == family + ":event")
             {
-                if (watchId is null || !_watches.TryGetValue(watchId, out var owner) || owner.Family != family) return null;
-                if (family == "screen" && eventType == "exit") _watches.Remove(watchId);   // the daemon's stream ends after exit
-                return owner.ClientId;
+                if (watchId is null) return;
+                var ends = family == "screen" && eventType == "exit";   // the daemon's stream ends after exit
+                if (_watches.TryGetValue(watchId, out var owner))
+                {
+                    if (owner.Family == family) Pass(watchId, owner.ClientId, message, ends);
+                }
+                else if (_pendingWatches.Values.Any(w => w.Family == family)) KeepEarly(watchId, message, ends);
+                return;
             }
-            if (correlation is null || !_pendingWatches.Remove(correlation, out var pending)) return null;
-            asker = pending.ClientId;
+            if (correlation is null || !_pendingWatches.Remove(correlation, out var pending)) return;
+            var overtook = _early.Remove(watchId ?? "", out var early);
             if (type == family + ":watch:result" && watchId is not null)
             {
-                if (_clients.ContainsKey(asker)) _watches[watchId] = (asker, sessionManagerId, family);
+                if (_clients.ContainsKey(pending.ClientId)) _watches[watchId] = (pending.ClientId, sessionManagerId, family);
                 else orphaned = true;
             }
+            Write(pending.ClientId, message);
+            foreach (var (frame, ends) in early ?? []) Pass(watchId!, pending.ClientId, frame, ends);
+            if (overtook && early is null && _clients.TryGetValue(pending.ClientId, out var behind))
+                Close(behind, WebSocketCloseStatus.PolicyViolation, "too slow");
+            // Nobody waits for a reply any more: what is left is no watch of a socket here.
+            if (_pendingWatches.Count == 0) _early.Clear();
         }
         // A socket that closed while its watch was being made: end the watch it will never show.
         if (orphaned) Unwatch(watchId!, sessionManagerId, WatchFamily(type)!);
-        return asker;
+
+        void Write(string clientId, string frame)
+        {
+            if (_clients.TryGetValue(clientId, out var target) && !target.Outbound.Writer.TryWrite(frame))
+                Close(target, WebSocketCloseStatus.PolicyViolation, "too slow");
+        }
+
+        void Pass(string watch, string clientId, string frame, bool ends)
+        {
+            if (ends) _watches.Remove(watch);
+            Write(clientId, frame);
+        }
+
+        void KeepEarly(string watch, string frame, bool ends)
+        {
+            if (_early.TryGetValue(watch, out var kept) && kept is null) return;
+            if (EarlyFrames >= MaxEarlyFrames) _early[watch] = null;
+            else if (kept is not null) kept.Add((frame, ends));
+            else _early[watch] = [(frame, ends)];
+        }
 
         static string? Str(JsonElement el, string name) =>
             el.TryGetProperty(name, out var v) && v.ValueKind == JsonValueKind.String ? v.GetString() : null;
     }
+
+    /// <summary>Frames kept for a reply on its way (tests, and the bound).</summary>
+    internal int EarlyFrames { get { lock (_watchLock) return _early.Values.Sum(f => f?.Count ?? 0); } }
 
     /// <summary>
     /// Admits a file transfer request: it must carry a correlation id (its reply is matched by it and sent to this
@@ -478,9 +517,6 @@ internal sealed class DeviceSocketHub : IMessageTransport, IDisposable
         }
     }
 
-    /// <summary>Frames kept for a reply on its way (tests).</summary>
-    internal int EarlyFrames => 0;
-
     /// <summary>File transfer requests in flight (tests).</summary>
     internal int PrivatePending { get { lock (_watchLock) return _pendingPrivate.Count; } }
 
@@ -490,8 +526,7 @@ internal sealed class DeviceSocketHub : IMessageTransport, IDisposable
         List<(string WatchId, string? SessionManagerId, string Family)> ended;
         lock (_watchLock)
         {
-            foreach (var (correlation, asker) in _pendingWatches.ToList())
-                if (asker.ClientId == client.Id) _pendingWatches.Remove(correlation);
+            // A watch still being made stays pending: its reply names the watch to end (SendWatchFrame).
             foreach (var (correlation, asker) in _pendingPrivate.ToList())
                 if (asker.ClientId == client.Id) _pendingPrivate.Remove(correlation);
             ended = _watches.Where(w => w.Value.ClientId == client.Id)
