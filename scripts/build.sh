@@ -7,6 +7,8 @@ SESSION_SERVER="$REPO_ROOT/src/BeagleTerm.SessionServer/BeagleTerm.SessionServer
 # The optional web host add-on (beagle-web). BEAGLE_NO_WEB=1 leaves it out; the package is complete without it.
 WEB_HOST="$REPO_ROOT/src/BeagleTerm.Web/BeagleTerm.Web.csproj"
 PUBLISH_DIR="$REPO_ROOT/publish"
+# shellcheck source=deploy-steps.sh
+. "$REPO_ROOT/scripts/deploy-steps.sh"
 CONFIGURATION="${1:-Release}"
 
 RIDS=(linux-x64 win-x64 osx-x64 osx-arm64)
@@ -33,7 +35,7 @@ build_bctl() {
     esac
     local ldflags="-s -w"
     [ -n "${BEAGLE_VERSION:-}" ] && ldflags="$ldflags -X main.version=$BEAGLE_VERSION"
-    echo "==> Building bctl $pkg ($goos/$goarch) -> $out"
+    step "Building bctl $pkg ($goos/$goarch) -> $out"
     (cd "$REPO_ROOT/tools/bctl" && CGO_ENABLED=0 GOOS="$goos" GOARCH="$goarch" go build -trimpath -ldflags "$ldflags" -o "$out" "$pkg")
 }
 
@@ -168,19 +170,19 @@ echo "Building BeagleTerm ($CONFIGURATION) for: ${RIDS[*]}"
 # (dev-build.ps1 prunes anything over a week old after each build; 53 generations / 474 MB
 # accumulated before anyone measured it). A publish is serial with no concurrent copy pass,
 # so it is the one safe place to start from empty.
-echo "==> Building frontend..."
+step "Building frontend..."
 rm -rf "$REPO_ROOT/src/BeagleTerm/wwwroot"
 (cd "$REPO_ROOT/src/BeagleTerm.Frontend" && pnpm install --frozen-lockfile && pnpm run build)
 
 # Restore once for all RIDs
-echo "==> Restoring packages..."
+step "Restoring packages..."
 dotnet restore "$PROJECT"
 dotnet restore "$SESSION_SERVER"
 [ "${BEAGLE_NO_WEB:-}" = "1" ] || dotnet restore "$WEB_HOST"
 
 for rid in "${RIDS[@]}"; do
     outdir="$PUBLISH_DIR/$rid"
-    echo "==> Publishing $rid -> $outdir"
+    step "Publishing $rid -> $outdir"
     # Clean first: `dotnet publish` does not clear its output directory, so a previous
     # build's files survive and get shipped. That is how six-month-old session servers
     # ended up inside a fresh package.
@@ -211,7 +213,7 @@ for rid in "${RIDS[@]}"; do
     #
     # The embedded session-server/<rid>{,-fd} directories below are a different thing: those
     # are payloads pushed to WSL/SSH hosts, not the local daemon.
-    echo "==> Publishing local session server for $rid"
+    step "Publishing local session server for $rid"
     local_srv_stage="$(mktemp -d)"
     dotnet publish "$SESSION_SERVER" \
         -c "$CONFIGURATION" \
@@ -243,7 +245,7 @@ for rid in "${RIDS[@]}"; do
     # always, shared ones only if absent. Never its BeagleTerm.* copies — the app's must stay the app's
     # (BeagleTerm.runtimeconfig.json in particular names no ASP.NET Core; verify-package checks).
     if [ "${BEAGLE_NO_WEB:-}" != "1" ]; then
-        echo "==> Publishing web host add-on (beagle-web) for $rid"
+        step "Publishing web host add-on (beagle-web) for $rid"
         web_stage="$(mktemp -d)"
         dotnet publish "$WEB_HOST" \
             -c "$CONFIGURATION" \
@@ -304,7 +306,7 @@ for server_rid in "${SERVER_RIDS[@]}"; do
     rm -rf "$server_outdir" "$server_fd_outdir" \
         "$server_outdir.tar.gz" "$server_outdir.hash" \
         "$server_fd_outdir.tar.gz" "$server_fd_outdir.hash"
-    echo "==> Publishing session-server (self-contained) $server_rid -> $server_outdir"
+    step "Publishing session-server (self-contained) $server_rid -> $server_outdir"
     dotnet publish "$SESSION_SERVER" \
         -c "$CONFIGURATION" \
         -r "$server_rid" \
@@ -313,7 +315,7 @@ for server_rid in "${SERVER_RIDS[@]}"; do
         --no-restore ${VERSION_ARGS[@]+"${VERSION_ARGS[@]}"} ${FLEET_MSBUILD_ARGS[@]+"${FLEET_MSBUILD_ARGS[@]}"}
 
     server_fd_outdir="$PUBLISH_DIR/session-server/$server_rid-fd"
-    echo "==> Publishing session-server (framework-dependent) $server_rid -> $server_fd_outdir"
+    step "Publishing session-server (framework-dependent) $server_rid -> $server_fd_outdir"
     dotnet publish "$SESSION_SERVER" \
         -c "$CONFIGURATION" \
         -r "$server_rid" \
@@ -398,7 +400,7 @@ for server_rid in "${SERVER_RIDS[@]}"; do
         # Top-level publish dir
         top_path="$PUBLISH_DIR/session-server/$variant"
         if [ -d "$top_path" ]; then
-            echo "  Creating $variant.tar.gz + .hash (top-level)"
+            step "Creating $variant.tar.gz + .hash (top-level)"
             tar czf "$top_path.tar.gz" -C "$top_path" .
             write_payload_hash "$top_path" "$top_path.hash" "$variant" "$server_rid-fd"
         fi
@@ -407,7 +409,7 @@ for server_rid in "${SERVER_RIDS[@]}"; do
         for rid in "${RIDS[@]}"; do
             embed_path="$PUBLISH_DIR/$rid/session-server/$variant"
             if [ -d "$embed_path" ]; then
-                echo "  Creating $variant.tar.gz + .hash ($rid)"
+                step "Creating $variant.tar.gz + .hash ($rid)"
                 tar czf "$embed_path.tar.gz" -C "$embed_path" .
                 write_payload_hash "$embed_path" "$embed_path.hash" "$variant" "$server_rid-fd"
             fi
@@ -429,7 +431,7 @@ if ! command -v pwsh >/dev/null 2>&1; then
     exit 1
 fi
 echo ""
-echo "==> Verifying packages"
+step "Verifying packages"
 verify_failed=0
 for rid in "${RIDS[@]}"; do
     outdir="$PUBLISH_DIR/$rid"
@@ -447,7 +449,7 @@ if [ "$verify_failed" -ne 0 ]; then
 fi
 
 echo ""
-echo "Build complete. Artifacts:"
+step "Build complete. Artifacts:"
 for rid in "${RIDS[@]}"; do
     outdir="$PUBLISH_DIR/$rid"
     if [ -d "$outdir" ]; then
