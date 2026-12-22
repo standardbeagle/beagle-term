@@ -40,7 +40,7 @@ machine "Host" {
         move from="Gone" to="Back"
         roles "host"
         requires "question is None" bound=#true
-        effect instance="question" from="None" to="OutAgain"
+        effect instance="again" from="NotAsked" to="Asked"
     }
     action "comeBackEarly" environment=#true description="the host is connected again before the old answer came: a question is out, so the page does not ask" {
         move from="Gone" to="Back"
@@ -51,8 +51,7 @@ machine "Host" {
 
 machine "Question" {
     state "Out" initial=#true observe="the page has asked for its desktops"
-    state "OutAgain" observe="the page has asked the host that is back"
-    state "None" terminal=#true observe="no question is out"
+    state "None" terminal=#true observe="that question is answered"
     instance "question"
 
     action "refuse" environment=#true description="the answer: the host could not be asked" {
@@ -60,14 +59,22 @@ machine "Question" {
         roles "host"
         effect instance="rail" from="Nothing" to="Unreachable"
     }
+}
+
+machine "Again" {
+    state "NotAsked" initial=#true terminal=#true observe="the page has not asked since the host was back"
+    state "Asked" observe="the page has asked the host that is back"
+    state "Answered" terminal=#true observe="that question is answered"
+    instance "again"
+
     action "answer" environment=#true description="the host's desktops" {
-        move from="OutAgain" to="None"
+        move from="Asked" to="Answered"
         roles "host"
         requires "rail is Nothing" bound=#true
         effect instance="rail" from="Nothing" to="Listed"
     }
     action "answerOver" environment=#true description="the host's desktops, over the refusal" {
-        move from="OutAgain" to="None"
+        move from="Asked" to="Answered"
         roles "host"
         requires "rail is Unreachable" bound=#true
         effect instance="rail" from="Unreachable" to="Listed"
@@ -81,4 +88,4 @@ machine "Rail" {
     instance "rail"
 }
 
-invariant "a-host-that-is-back-is-listed" "not (host is Back and question is None and rail in (Nothing, Unreachable))"
+invariant "a-host-that-is-back-is-listed" "not (host is Back and question is None and again in (NotAsked, Answered) and rail in (Nothing, Unreachable))"
