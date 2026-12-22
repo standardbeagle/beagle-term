@@ -1,6 +1,7 @@
 /**
  * The phone's project Summary leads with what the project waits on the user for: the question in the daemon's words,
- * and one tap to its terminal. Two cards wait, so the longest wait comes first.
+ * and one tap to its terminal. Two cards wait, so the longest wait comes first. A question the daemon read whole also
+ * has its choices there: a press sends that one, and a question that changed meanwhile says nothing was sent.
  *
  * Frontend only: the page's `/ws` is answered in the test (`page.routeWebSocket`), as in
  * `mobile-terminal-sections.spec.ts`; the words are the ones the daemon's `ActivityWhy` sends.
@@ -41,20 +42,23 @@ const summary = {
   } }]
 };
 
-function fakeHost(ws: WebSocketRoute): void {
+type Reply = Record<string, unknown> & { error?: string };
+
+function fakeHost(ws: WebSocketRoute, answer: (type: string, payload: Record<string, unknown>) => Reply | null = () => null): void {
   ws.onMessage((raw) => {
     let msg: { type?: string; payload?: Record<string, unknown> };
     try { msg = JSON.parse(String(raw)); } catch { return; }
     const correlationId = msg.payload?.correlationId;
     if (!msg.type || typeof correlationId !== 'string') return;
+    const own = answer(msg.type, msg.payload!);
     const payload: Record<string, unknown> =
-      msg.type === 'process:listActivity' ? { processes: rows }
+      own ?? (msg.type === 'process:listActivity' ? { processes: rows }
         : msg.type === 'project:summary' ? summary
           : msg.type === 'process:preview' ? { previews: {} }
             : msg.type === 'hosts:list' ? { hosts: [], scan: { state: 'done', candidates: 0 } }
               : msg.type === 'desktop:list' ? { status: 'ok', desktops: [] }
-                : msg.type === 'post:list' ? { posts: [] } : {};
-    const type = msg.type === 'desktop:list' ? 'desktop:listed' : `${msg.type}:result`;
+                : msg.type === 'post:list' ? { posts: [] } : {});
+    const type = own?.error ? `${msg.type}:error` : msg.type === 'desktop:list' ? 'desktop:listed' : `${msg.type}:result`;
     ws.send(JSON.stringify({ type, payload: { ...payload, correlationId } }));
   });
 }
@@ -64,7 +68,7 @@ for (const colorScheme of ['light', 'dark'] as const) {
     const context = await browser.newContext({ ...iphone, baseURL, colorScheme });
     const page = await context.newPage();
     try {
-      await page.routeWebSocket(/\/ws$/, fakeHost);
+      await page.routeWebSocket(/\/ws$/, (ws) => fakeHost(ws));
       await page.goto('/m/');
       await expect(page.getByTestId('mobile-link')).toHaveAttribute('data-link', 'connected', { timeout: 30_000 });
       await page.getByTestId('mobile-tab-terminals').tap();
@@ -96,6 +100,84 @@ for (const colorScheme of ['light', 'dark'] as const) {
 
       await asks.nth(0).tap();
       await expect(page.locator('[data-testid="terminal-view"][data-process-id="t-old"]')).toBeVisible({ timeout: 15_000 });
+    } finally {
+      await context.close();
+    }
+  });
+}
+
+/** Worded as the daemon words it (`ProcessRpcHandler.Prompts.cs`), so what fits here fits a real phone; the path is long enough to wrap. */
+const TRUST = {
+  id: 'q1', question: 'Trust this folder?', detail: ['/w/clients/northwind/storefront/checkout-web', 'Claude Code can read, edit and run files here.'], choices: [
+    { index: 1, label: 'Yes, I trust this folder', title: 'Trust folder',
+      effect: 'Claude can read, change and run files in this folder.' },
+    { index: 0, label: 'No, exit', title: "Don't trust, stop Claude", effect: 'This session ends and its task does not run. No files change.' }
+  ]
+};
+const PROCEED = {
+  id: 'q2', question: 'Do you want to proceed?', detail: ['Bash command', '', '  npm run build', '  Build the project'],
+  choices: ['Yes', "Yes, and don't ask again for npm run build", 'No'].map((label, index) => ({ index, label }))
+};
+
+for (const colorScheme of ['light', 'dark'] as const) {
+  test(`phone project Summary answers with the menu’s own choices (${colorScheme})`, async ({ browser, baseURL }, testInfo) => {
+    const context = await browser.newContext({ ...iphone, baseURL, colorScheme });
+    const page = await context.newPage();
+    const answers: Array<Record<string, unknown>> = [];
+    let prompt: unknown = TRUST;
+    try {
+      await page.routeWebSocket(/\/ws$/, (ws) => {
+        const asked = structuredClone(summary) as { hosts: Array<{ summary: { projects: Array<{ terminals: Array<Record<string, unknown>> }> } }> };
+        fakeHost(ws, (type, payload) => {
+          if (type === 'project:answerPrompt') {
+            answers.push(payload);
+            if (answers.length > 1) { prompt = null; return { sent: true, confirmed: true }; }
+            prompt = PROCEED;
+            return { error: 'Nothing was sent. The question changed.' };
+          }
+          if (type !== 'project:summary') return null;
+          asked.hosts[0].summary.projects[0].terminals[1].prompt = prompt;
+          return asked;
+        });
+      });
+      await page.goto('/m/');
+      await expect(page.getByTestId('mobile-link')).toHaveAttribute('data-link', 'connected', { timeout: 30_000 });
+      await page.getByTestId('mobile-tab-terminals').tap();
+      await page.getByTestId('mobile-terminals-by-project').tap();
+      await page.getByTestId('mobile-project-open').first().tap();
+      const sheet = page.getByTestId('mobile-project-screen');
+      await sheet.getByTestId('mobile-project-tabs-tab').filter({ hasText: 'Summary' }).tap();
+
+      const card = sheet.getByTestId('mobile-summary-waiting');
+      const choices = card.getByTestId('prompt-choice');
+      // Only the terminal whose question was read has buttons; the other keeps the way to its terminal.
+      await expect(choices.locator('.title')).toHaveText(['Trust folder', "Don't trust, stop Claude"], { timeout: 15_000 });
+      await expect(card.getByTestId('mobile-summary-ask').nth(0)).toContainText('Open its terminal');
+      await expect(card.getByTestId('mobile-summary-ask').nth(1)).toContainText('Answer in its terminal');
+      await expect(choices.nth(1)).toBeEnabled();
+      const shoot = async (name: string) => {
+        const path = testInfo.outputPath(`${name}-${colorScheme}.png`);
+        await page.screenshot({ path });
+        await testInfo.attach(`${name}-${colorScheme}`, { path, contentType: 'image/png' });
+      };
+      await shoot('phone-answer-trust');
+      // Both choices are on screen without scrolling: one alone would read as the only way on.
+      await expect(choices.nth(1)).toBeInViewport({ ratio: 1 });
+      expect((await choices.nth(0).boundingBox())!.height).toBeGreaterThanOrEqual(44);
+      expect(answers).toEqual([]);
+
+      await choices.nth(1).tap();
+      await expect(card.getByTestId('prompt-result').first()).toHaveText('Nothing was sent. The question changed.');
+      await expect(choices.locator('.title')).toHaveText(['Yes', "Yes, and don't ask again for npm run build", 'No']);
+      await expect(choices.nth(2)).toBeEnabled();
+      await shoot('phone-answer-changed');
+      await choices.nth(2).tap();
+      await expect(card.getByTestId('prompt-result').first()).toHaveText('Sent.');
+      await expect(choices).toHaveCount(0);
+      expect(answers).toEqual([
+        expect.objectContaining({ hostKey: 'local', processId: 't-old', promptId: 'q1', choice: 0, label: 'No, exit' }),
+        expect.objectContaining({ hostKey: 'local', processId: 't-old', promptId: 'q2', choice: 2, label: 'No' })
+      ]);
     } finally {
       await context.close();
     }
