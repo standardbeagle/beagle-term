@@ -431,6 +431,11 @@
   .target-button.no-shell .of-shell,
   /* The bar's folder line says "connecting…" there; the ring would cut the machine's name. */
   .target-button.no-shell .arc { display: none; }
+  /* The narrowest bar holds the longest name and the arrow, with nothing to spare. */
+  .target-button.no-shell {
+    gap: calc(2 * var(--px));
+    padding: 0 calc(3 * var(--px));
+  }
   .target-button:hover,
   .target-button:focus-visible,
   .target-button.touch {

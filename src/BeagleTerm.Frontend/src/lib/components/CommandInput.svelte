@@ -1388,6 +1388,8 @@
   const placeholder = $derived(connecting
     ? withConnectElapsed(desktopStore.connectionStatus ?? '', connectElapsedMs)
     : getPlaceholder(desktopStore.isSessionReady, desktopStore.connectionStatus, desktopStore.activeExecutionIds.length, desktopStore.foregroundKind));
+  /** In a narrow bar only the first of its words fit: "Running...", not "Running... (ty…". */
+  const drawnPlaceholder = $derived(stackedTwice ? placeholder.replace(/ \(.*\)$/, '') : placeholder);
 </script>
 
 <!-- A host that needs setup shows its card in the output area (Terminal.svelte); the bar is tinted meanwhile. -->
@@ -1503,7 +1505,7 @@
       <span class="input-mirror">{desktopStore.inputBuffer}</span>{#if machineGhost}<span class="phantom-text" data-testid="machine-ghost">{machineGhost}</span>{:else if phantomText}<span class="phantom-text">{phantomText}</span>{/if}
     </div>
     {#if desktopStore.isSessionReady && !desktopStore.inputBuffer}
-      <span class="entry-placeholder" aria-hidden="true" data-testid="entry-placeholder">{placeholder}</span>
+      <span class="entry-placeholder" aria-hidden="true" data-testid="entry-placeholder">{drawnPlaceholder}</span>
     {/if}
     <textarea
       bind:this={inputElement}
