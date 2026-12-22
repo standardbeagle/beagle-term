@@ -6,11 +6,12 @@
 
 export type StatusTone = 'ok' | 'warn' | 'bad' | 'info';
 /** What a click does, as the daemon decided: run `click` in a new terminal, bring the owner forward, or re-run. */
-export type StatusClickAction = 'run' | 'focus' | 'rerun';
+/** `addons` opens Settings → Add-ons: the daemon's mark of an add-on that is not running as it should. */
+export type StatusClickAction = 'run' | 'focus' | 'rerun' | 'addons';
 
 export interface StatusItem {
   id: string;
-  source: 'pushed' | 'configured';
+  source: 'pushed' | 'configured' | 'addon';
   key: string | null;
   label: string | null;
   text: string;
@@ -31,7 +32,7 @@ export interface HostedStatusItem extends StatusItem {
 }
 
 const TONES = new Set<string>(['ok', 'warn', 'bad', 'info']);
-const CLICKS = new Set<string>(['run', 'focus', 'rerun']);
+const CLICKS = new Set<string>(['run', 'focus', 'rerun', 'addons']);
 /** What the window keeps of one daemon's list: the daemon already bounds it, this guards a misbehaving one. */
 export const MAX_ITEMS_PER_HOST = 100;
 
@@ -43,7 +44,7 @@ export function parseStatusItem(raw: unknown): StatusItem | null {
   const r = raw as Record<string, unknown>;
   const id = str(r.id, 200);
   if (!id) return null;
-  const source = r.source === 'configured' ? 'configured' : r.source === 'pushed' ? 'pushed' : null;
+  const source = r.source === 'configured' || r.source === 'pushed' || r.source === 'addon' ? r.source : null;
   if (!source) return null;
   const clickAction = typeof r.clickAction === 'string' && CLICKS.has(r.clickAction)
     ? (r.clickAction as StatusClickAction)
@@ -80,6 +81,8 @@ export function itemDisplay(item: HostedStatusItem, withHost: boolean): { text: 
   const host = withHost ? `${item.hostLabel} · ` : '';
   const what = item.clickAction === 'rerun'
     ? 'Click to run it again'
+    : item.clickAction === 'addons'
+      ? 'Click to open Settings → Add-ons'
     : item.clickAction === 'run' && item.click
       ? `Click to run in a new terminal: ${item.click}`
       : 'Click to show the terminal that set it';
@@ -99,7 +102,7 @@ export function itemsThatFit(count: number, width: number, minItem = 90, overflo
   return Math.max(0, Math.min(count - 1, Math.floor((width - overflowButton) / minItem)));
 }
 
-// ---- configured commands (Settings → Status bar) -------------------------------------------------
+// ---- configured commands (Settings → Add-ons) -------------------------------------------------
 
 /** A status-bar command the user configured: run on `host` (a connection key; `local` for this computer). */
 export interface StatusCommandSetting {

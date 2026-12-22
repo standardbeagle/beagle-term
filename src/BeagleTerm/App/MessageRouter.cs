@@ -419,7 +419,7 @@ public sealed class MessageRouter : IDisposable, IAsyncDisposable
                 new BridgeRequestPipeline(runtimeResolver,
                     (bridge, sessionManagerId) => _smHandler.WireIfNeeded(bridge, sessionManagerId),
                     nameof(AddonMessageHandler)),
-                () => _sessionTransportRegistry.DefaultSessionManagerId),
+                () => _sessionTransportRegistry.DefaultSessionManagerId) { Window = _window },
             new BacklogMessageHandler(_dispatcher.Sender,
                 new BridgeRequestPipeline(runtimeResolver,
                     (bridge, sessionManagerId) => _smHandler.WireIfNeeded(bridge, sessionManagerId),

@@ -15,10 +15,22 @@
   - Search appears once the list is long enough to need it.
   - Results ("Saved OPENAI_API_KEY") are announced to screen readers; focus goes back to where the
     user was.
+  - A row that shows its own controls (`rowActions`) is handed Edit and Remove to place where it wants; the
+    editor, the confirmation and the focus rules stay the list's. A list in sections names each (`groupOf`).
   - A list whose order means something (`reorder`) is reordered by dragging a row's handle, or from the
     keyboard with the row's Move up / Move down buttons or Alt+↑ / Alt+↓ anywhere in the row. Focus stays
     on the moved item and the new place is read out. Not while the list is filtered or an editor is open.
 -->
+<script module lang="ts">
+/** What a row that places its own controls calls. */
+export interface RowActions {
+  edit: (event: MouseEvent) => void;
+  remove: (event: MouseEvent) => void;
+}
+
+
+</script>
+
 <script lang="ts" generics="T, D extends object">
   import { onDestroy, tick, type Snippet } from 'svelte';
   import { unsaved } from './unsaved.svelte';
@@ -67,7 +79,15 @@
     undoRemove?: (item: T) => Promise<string | null>;
     /** Replaces the Add button (e.g. an import-from-file button). */
     addAction?: Snippet;
-    row: Snippet<[T]>;
+    row: Snippet<[T, RowActions]>;
+    /** The row draws its own Edit and Remove (with the actions it is given); the list draws none. */
+    rowActions?: boolean;
+    /** The section an item is in; a heading is drawn where it changes, so `items` come sorted by it. */
+    groupOf?: (item: T) => string;
+    /** What a section's heading reads; its name without this. */
+    groupTitle?: (group: string) => string;
+    /** "Delete" (the default) destroys something; "Remove" takes it off a list. */
+    removeWord?: 'Delete' | 'Remove';
     editor?: Snippet<[EditorContext<T, D>]>;
     loading?: boolean;
     /** A list-level problem (could not load). */
@@ -80,7 +100,7 @@
   let {
     items, getKey, noun, nounPlural = `${noun}s`, itemLabel, searchText, searchThreshold = 6, empty,
     createDraft, editDraft, validate, save, savedText, remove, removeWarning, undoRemove, addAction, row, editor,
-    loading = false, error = null, reorder,
+    loading = false, error = null, reorder, rowActions = false, groupOf, groupTitle = (g) => g, removeWord = 'Delete',
   }: Props = $props();
 
   let editing = $state<{ mode: EditMode; key: string | null } | null>(null);
@@ -205,8 +225,13 @@
     void tick().then(() => (status = text));
   }
 
-  async function open(mode: EditMode, item: T | null, trigger: EventTarget | null) {
-    const start = mode === 'create' ? createDraft?.() : item && editDraft?.(item);
+  /** Opens the new-item editor filled in with `draft` (after any unsaved changes are settled). */
+  export function startCreate(draft: D, trigger: EventTarget | null = null) {
+    guarded(() => void open('create', null, trigger, draft));
+  }
+
+  async function open(mode: EditMode, item: T | null, trigger: EventTarget | null, given?: D) {
+    const start = given ?? (mode === 'create' ? createDraft?.() : item && editDraft?.(item));
     if (!start) return;
     returnFocus = trigger instanceof HTMLElement ? trigger : null;
     confirmRemoveKey = null;
@@ -307,7 +332,7 @@
     }
     confirmRemoveKey = null;
     returnFocus = null;
-    announce(`Deleted ${label}`);
+    announce(`${removeWord}d ${label}`);
     if (undoRemove) {
       clearTimeout(undoTimer);
       undoNotice = { item, label };
@@ -406,7 +431,10 @@
     </div>
   {:else}
     <ul class="items" aria-label={nounPlural}>
-      {#each filtered as item (getKey(item))}
+      {#each filtered as item, at (getKey(item))}
+        {#if groupOf && (at === 0 || groupOf(filtered[at - 1]) !== groupOf(item))}
+          <li class="sk-group" role="presentation"><h4>{groupTitle(groupOf(item))}</h4></li>
+        {/if}
         {@const key = getKey(item)}
         {@const label = itemLabel(item)}
         {@const index = canReorder ? items.indexOf(item) : -1}
@@ -424,8 +452,11 @@
                   data-testid="collection-drag-handle"
                   ondragstart={(e) => onDragStart(e, index)} ondragend={onDragEnd}>⠿</span>
               {/if}
-              <div class="item-main">{@render row(item)}</div>
-              {#if confirmRemoveKey !== key}
+              <div class="item-main">{@render row(item, {
+                edit: (e) => { const t = e.currentTarget; guarded(() => void open('edit', item, t)); },
+                remove: (e) => void askRemove(item, e.currentTarget)
+              })}</div>
+              {#if confirmRemoveKey !== key && !rowActions}
                 <div class="item-actions">
                   {#if canReorder}
                     <button type="button" class="sk-btn sk-btn-quiet sk-move" data-sk-move="up" aria-label="Move {label} up"
@@ -445,17 +476,17 @@
               {/if}
             </div>
             {#if confirmRemoveKey === key}
-              <div class="confirm" data-sk-confirm role="alertdialog" tabindex="-1" aria-label="Delete {label}?"
+              <div class="confirm" data-sk-confirm role="alertdialog" tabindex="-1" aria-label="{removeWord} {label}?"
                 onkeydown={(e) => { if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); keepItem(); } }}>
                 <div class="confirm-text">
-                  <strong>Delete {label}?</strong>
+                  <strong>{removeWord} {label}?</strong>
                   {#if removeWarning}<span class="sk-hint">{removeWarning(item)}</span>{/if}
                   {#if removeError}<span class="sk-error" role="alert">{removeError}</span>{/if}
                 </div>
                 <div class="confirm-actions">
                   <button type="button" class="sk-btn sk-keep" onclick={keepItem}>Keep</button>
                   <button type="button" class="sk-btn sk-btn-danger" disabled={removing} onclick={() => removeNow(item)}>
-                    {removing ? 'Deleting…' : 'Delete'}
+                    {removing ? (removeWord === 'Remove' ? 'Removing…' : 'Deleting…') : removeWord}
                   </button>
                 </div>
               </div>
@@ -479,6 +510,10 @@
   .items { list-style: none; margin: 0; padding: 0; border: 1px solid var(--border); border-radius: 6px; }
   .sk-item { border-bottom: 1px solid var(--border); }
   .sk-item:last-child { border-bottom: none; }
+  .sk-group { padding: 12px 12px 4px; }
+  .sk-group { background-color: var(--surface-base); border-bottom: 1px solid var(--border); padding: 8px 12px; }
+  .sk-group:first-child { border-radius: 6px 6px 0 0; }
+  .sk-group h4 { margin: 0; font-size: 0.86em; font-weight: 600; color: var(--text-muted); }
   .sk-item.editing { background-color: var(--surface-base); }
   .item-row { display: flex; align-items: flex-start; gap: 12px; padding: 10px 12px; }
   .item-row:hover { background-color: color-mix(in srgb, var(--bg-hover) 50%, transparent); }

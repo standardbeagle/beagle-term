@@ -40,6 +40,7 @@
   import { fetchChangelog, markNewsSeen, noteLaunch, ownCommit, type Changelog, type News } from './changelog';
   import { pullToRefresh, type PullPhase } from './pull-refresh';
   import SettingsDrawer from './components/SettingsDrawer.svelte';
+  import AddonsSheet from './components/AddonsSheet.svelte';
   import ProjectScreen from './components/ProjectScreen.svelte';
   import MessagesSheet from './components/MessagesSheet.svelte';
   import { edgeSwipeOpen } from './edge-drawer';
@@ -71,6 +72,7 @@
   let view = $state<'inbox' | 'terminals' | 'chats'>('inbox');
   /** The settings drawer (☰, the bottom bar, or a swipe from just inside the left edge). */
   let drawerOpen = $state(false);
+  let addonsOpen = $state(false);
   /** A project's own screen, in a bottom sheet. */
   let project = $state<ProjectGroup | null>(null);
   let refreshing = $state(false);
@@ -264,7 +266,7 @@
   let scopes = $state<readonly string[]>(['observe', 'respond']);
   const openedChat = $derived(chats?.opened ?? null);
   $effect(() => {
-    if ((!opened && !project && !openedChat && view !== 'chats') || !transport) return;
+    if ((!opened && !project && !openedChat && !addonsOpen && view !== 'chats') || !transport) return;
     void transport.scopes().then((s) => (scopes = s)).catch(() => {});
   });
   /** Chats that wait on the user, for the dock's count. */
@@ -396,7 +398,16 @@
       {#if approvals}
         <ApproveControl {approvals} />
       {/if}
+      <button type="button" class="drawer-link" data-testid="mobile-open-addons"
+        onclick={() => { addonsOpen = true; drawerOpen = false; }}>
+        <span>Add-ons</span><span class="drawer-link-hint">What is hooked up to BeagleTerm</span>
+      </button>
     </SettingsDrawer>
+  {/if}
+
+  {#if store && transport && addonsOpen}
+    <AddonsSheet {transport} {scopes} onclose={() => (addonsOpen = false)}
+      remote={store.remoteHosts.filter((h) => h.state === 'online').map((h) => ({ via: h.sessionManagerId, key: h.connectionKey, label: h.hostLabel }))} />
   {/if}
 
   {#if whatsNewOpen && news}
@@ -442,6 +453,12 @@
 </div>
 
 <style>
+  .drawer-link {
+    display: flex; flex-direction: column; gap: 2px; min-height: 56px; padding: 10px 14px; border-radius: 12px; border: 1px solid var(--border);
+    background: var(--surface-raised); color: var(--text-primary); font: inherit; font-size: 16px; font-weight: 600; text-align: left;
+  }
+  .drawer-link-hint { font-size: 14px; font-weight: 400; color: var(--text-muted); }
+
   .mobile {
     /* A phone's own reading size: inputs under 16px make iOS zoom on focus. */
     font-family: system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;

@@ -1,166 +1,202 @@
 <!--
-  Settings → Add-ons (docs/features/addons.md): programs that start with each host's session server and keep running —
-  a status-bar feed, a watcher. Each host keeps its own list in its addons.kdl and owns the lifecycle: starts each once,
-  restarts a crashed one after a growing wait, stops it after three crashes in ten minutes. This page lists what every
-  connected host answers, with a switch, the state, the last error and the last output; `bctl addon` does the same.
+  Settings → Add-ons (docs/features/addons.md, "One page"): everything hooked up to BeagleTerm, on every connected host and in
+  this window — programs kept running, status-bar commands and items, menu actions, the agents given BeagleTerm's tools,
+  MCP servers, plugins. Each host's daemon says what each is, how it is doing and what may be done with it; this lists
+  them, switches them, and holds the one form that adds one. `bctl addon` does the same from a terminal, and asks here first.
 -->
 <script lang="ts">
-  import { onMount } from 'svelte';
-  import SettingGroup from './kit/SettingGroup.svelte';
-  import Switch from './kit/Switch.svelte';
-  import { tryRequest } from '$lib/stores/rpc';
+  import { onMount, tick } from 'svelte';
+  import { hooked, LOCAL_HOST, type PlacedItem } from '$lib/stores/hooked.svelte';
+  import { statusCommands } from '$lib/stores/status-commands.svelte';
+  import { statusItemsStore } from '$lib/stores/status-items.svelte';
+  import { acpMcpServers, validateServer } from '$lib/stores/acp-mcp-preferences.svelte';
+  import { settingsDialog } from '$lib/stores/settings-dialog.svelte';
   import { hostLabelOf } from '$lib/utils/host-name';
-  import { sessionManagerStore } from '$lib/stores/session-manager.svelte';
+  import {
+    draftOfProgram, draftOfServer, draftOfStatus, nameFrom, newDraft, programErrors, programRequest, serverOf, statusSettingOf, type AddDraft,
+  } from '$lib/utils/addon-drafts';
+  import { groupCount, groupOf, kindWords, lineOf, stateWords } from '$lib/utils/hooked-items';
+  import { newStatusCommandId, validateStatusCommand } from '$lib/utils/status-items';
+  import AddonForm from './AddonForm.svelte';
+  import HookedRow from './HookedRow.svelte';
+  import CollectionEditor, { type RowActions } from './kit/CollectionEditor.svelte';
+  import SettingGroup from './kit/SettingGroup.svelte';
 
-  interface Addon {
-    name: string;
-    command: string;
-    host: string;
-    enabled: boolean;
-    service: boolean;
-    state: string;
-    processId?: string | null;
-    retryAt?: string | null;
-    lastError?: string | null;
-    lastErrorAt?: string | null;
-    lastOutput?: string | null;
-    recentCrashes?: number;
-  }
-  interface Host {
-    via: string | null;
-    key: string | null;
-    hostLabel?: string;
-    addons: Addon[];
-    problems: string[];
-    path: string | null;
-    error: string | null;
-  }
-
-  let hosts = $state<Host[]>([]);
-  let loaded = $state(false);
+  let list: { startCreate(draft: AddDraft, trigger?: EventTarget | null): void } | undefined = $state();
+  let root: HTMLElement | undefined = $state();
+  let opened = $state<Record<string, boolean>>({});
   let busy = $state<string | null>(null);
+  let problems = $state<Record<string, string | null>>({});
 
-  const STATE_LABEL: Record<string, string> = {
-    pending: 'Starting',
-    running: 'Running',
-    backoff: 'Crashed, starting again soon',
-    'crash-loop': 'Stopped: kept crashing',
-    missing: 'Command not found',
-    waiting: 'Waiting for the server',
-    disabled: 'Off',
-    'other-host': 'Runs on another machine',
-  };
-  const TROUBLE = new Set(['backoff', 'crash-loop', 'missing']);
+  const items = $derived(hooked.items);
+  const manyHosts = $derived(hooked.hosts.length > 1);
+  /** Where something can be added: this computer and every connected host. */
+  const hosts = $derived(hooked.hosts.filter((h) => !h.away).map((h) => ({ value: h.key, label: h.name })));
 
-  function targets(): Pick<Host, 'via' | 'key' | 'hostLabel'>[] {
-    const out: Pick<Host, 'via' | 'key' | 'hostLabel'>[] = [{ via: null, key: null }];
-    const seen = new Set<string>();
-    for (const sm of sessionManagerStore.sessionManagers.values()) {
-      if (!sm.connectionKey || sm.connectionKey === 'local' || sm.state !== 'connected' || seen.has(sm.connectionKey)) continue;
-      seen.add(sm.connectionKey);
-      out.push({ via: sm.id, key: sm.connectionKey, hostLabel: sm.hostLabel });
-    }
-    return out;
-  }
-
-  async function refresh() {
-    hosts = await Promise.all(targets().map(async (t): Promise<Host> => {
-      const r = await tryRequest<{ addons?: Addon[]; problems?: string[]; path?: string }>('addon:list',
-        t.via ? { sessionManagerId: t.via } : {});
-      if (!r.ok) return { ...t, addons: [], problems: [], path: null, error: r.error.message };
-      return {
-        ...t,
-        addons: Array.isArray(r.value.addons) ? r.value.addons : [],
-        problems: Array.isArray(r.value.problems) ? r.value.problems : [],
-        path: r.value.path ?? null,
-        error: null,
-      };
-    }));
-    loaded = true;
-  }
-
-  async function act(host: Host, addon: Addon, type: 'addon:enable' | 'addon:disable' | 'addon:restart') {
-    busy = `${host.via ?? ''}/${addon.name}`;
-    const r = await tryRequest(type, { name: addon.name, ...(host.via ? { sessionManagerId: host.via } : {}) });
+  async function act(item: PlacedItem, what: () => Promise<string | null>) {
+    if (busy) return;
+    busy = item.key;
+    problems[item.key] = null;
+    problems[item.key] = await what();
     busy = null;
-    if (r.ok) await refresh();
-    else hosts = hosts.map((h) => (h.via === host.via ? { ...h, error: r.error.message } : h));
   }
+
+  function editDraft(item: PlacedItem): AddDraft {
+    if (item.kind === 'status') {
+      const c = statusCommands.list.find((x) => `status:${x.id}` === item.id);
+      if (c) return draftOfStatus(c);
+    }
+    if (item.kind === 'mcp') {
+      const s = acpMcpServers.list.find((x) => `mcp:user:${x.name}` === item.id);
+      if (s) return draftOfServer(s);
+    }
+    return draftOfProgram(item.name, item.host ?? LOCAL_HOST, item.edit ?? { command: '', args: [] }, item.about);
+  }
+
+  /** Something started by hand becomes an add-on: the same command, and the terminal it runs in now ends once it does. */
+  function keep(item: PlacedItem, event?: Event) {
+    if (!item.edit) return;
+    list?.startCreate(newDraft({
+      host: item.host ?? LOCAL_HOST, name: nameFrom(item.edit.command) || nameFrom(item.name),
+      command: lineOf([item.edit.command, ...item.edit.args]), takeOver: item.processId ?? undefined,
+    }), event?.currentTarget ?? null);
+    void tick().then(() => root?.querySelector('[data-sk-editor]')?.scrollIntoView({ block: 'nearest' }));
+  }
+
+  function validate(d: AddDraft, ctx: { mode: 'create' | 'edit'; item: PlacedItem | null; submitted: boolean }): Record<string, string> {
+    if (!ctx.submitted) return {};
+    if (d.kind === 'program') {
+      const taken = ctx.mode === 'create' ? items.filter((i) => i.kind === 'program' && i.host === d.host).map((i) => i.name) : [];
+      return programErrors(d, taken);
+    }
+    if (d.kind === 'status') {
+      const others = statusCommands.list.filter((c) => `status:${c.id}` !== ctx.item?.id);
+      const problem = validateStatusCommand(statusSettingOf(d, newStatusCommandId(others)), others);
+      if (!problem) return {};
+      return { [/Label/.test(problem) ? 'name' : /Refresh/.test(problem) ? 'interval' : /Timeout/.test(problem) ? 'timeout' : /host/.test(problem) ? 'host' : 'command']: problem };
+    }
+    const problem = validateServer(serverOf(d), acpMcpServers.list.filter((s) => `mcp:user:${s.name}` !== ctx.item?.id));
+    if (!problem) return {};
+    return { [/^Name|named|own server/.test(problem) ? 'name' : /command/.test(problem) ? 'command' : /URL/.test(problem) ? 'url' : d.mcp.type === 'stdio' ? 'secrets' : 'header']: problem };
+  }
+
+  async function save(d: AddDraft, mode: 'create' | 'edit', item: PlacedItem | null): Promise<string | null> {
+    if (d.kind === 'program') return hooked.addProgram(d.host, programRequest(d, mode === 'edit'));
+    if (d.kind === 'status') {
+      const id = item ? item.id.slice('status:'.length) : newStatusCommandId(statusCommands.list);
+      const next = statusSettingOf(d, id);
+      const all = item ? statusCommands.list.map((c) => (c.id === id ? next : c)) : [...statusCommands.list, next];
+      if (!statusCommands.save(all)) return 'The list is too long to save.';
+      statusItemsStore.configureAll();
+      void hooked.refresh();
+      return null;
+    }
+    const server = serverOf(d);
+    const all = item ? acpMcpServers.list.map((s) => (`mcp:user:${s.name}` === item.id ? { ...server, off: s.off } : s)) : [...acpMcpServers.list, server];
+    return acpMcpServers.save(all) ? null : 'The list is too long to save.';
+  }
+
+  /** A status-bar command's neighbours on its host's bar: the bar shows them in the order of the user's list. */
+  function moves(item: PlacedItem) {
+    if (item.kind !== 'status') return undefined;
+    const all = statusCommands.list;
+    const at = all.findIndex((c) => `status:${c.id}` === item.id);
+    if (at < 0) return undefined;
+    const to = (step: 1 | -1) => {
+      for (let i = at + step; i >= 0 && i < all.length; i += step) if (all[i].host === all[at].host) return i;
+      return -1;
+    };
+    const swap = (other: number) => () => {
+      const next = [...all];
+      [next[at], next[other]] = [next[other], next[at]];
+      statusCommands.save(next);
+      statusItemsStore.configureAll();
+      void hooked.refresh();
+    };
+    const [left, right] = [to(-1), to(1)];
+    return { earlier: left >= 0 ? swap(left) : undefined, later: right >= 0 ? swap(right) : undefined };
+  }
+
+  const removeWarning = (item: PlacedItem) =>
+    item.kind === 'program' ? 'It is ended now and no longer starts with this host. The program itself stays installed.'
+    : item.kind === 'status' ? 'Its item leaves the status bar.'
+    : 'Agent chats started after this no longer get it.';
 
   onMount(() => {
-    void refresh();
-    // The states move on their own (a crash, a restart after its wait): keep the page current while it is open.
-    const timer = setInterval(() => void refresh(), 5000);
+    void hooked.refresh().then(async () => {
+      // Opened from the status bar's mark: the item it was about, opened and in view.
+      const wanted = items.find((i) => i.id.toLowerCase() === settingsDialog.item);
+      if (!wanted) return;
+      opened[wanted.key] = true;
+      await tick();
+      const row = root?.querySelector<HTMLElement>(`[data-id="${CSS.escape(wanted.id)}"]`);
+      row?.scrollIntoView({ block: 'center' });
+      row?.querySelector<HTMLElement>('.disclose')?.focus();
+    });
+    // The states move on their own (a crash, a restart after its wait, another window's change): current while it is open.
+    const timer = setInterval(() => void hooked.refresh(), 5000);
     return () => clearInterval(timer);
   });
-
-  const none = $derived(loaded && hosts.every((h) => h.addons.length === 0 && h.problems.length === 0 && !h.error));
-  const localPath = $derived(hosts.find((h) => h.via === null)?.path ?? null);
 </script>
 
-<SettingGroup
-  title="Add-ons"
-  description="Programs that start with each host's session server and keep running, like a status-bar feed. Each starts once (a copy still running after a restart or update is kept, never doubled), is started again after a crash, and is stopped after three crashes in ten minutes."
->
-  <div class="addons" data-testid="addons-settings">
-    {#if none}
-      <p class="empty">
-        No add-ons yet. In a terminal: <code>bctl addon add &lt;name&gt; -- &lt;command&gt; [args…]</code>{#if localPath}, or edit <code>{localPath}</code>{/if}.
-      </p>
-    {/if}
-    {#each hosts as host (host.via ?? '')}
-      {#if host.addons.length || host.problems.length || host.error}
-        {#if hosts.length > 1}<h4>{hostLabelOf(host.key, host.hostLabel)}</h4>{/if}
-        {#if host.error}<p class="error" role="alert">{host.error}</p>{/if}
-        {#each host.problems as problem, i (i)}
-          <p class="error" data-testid="addon-problem">{problem}</p>
-        {/each}
-        {#each host.addons as addon (addon.name)}
-          {@const id = `${host.via ?? ''}/${addon.name}`}
-          <div class="addon" data-testid="addon-row" data-name={addon.name} data-state={addon.state}>
-            <div class="head">
-              <span class="name">{addon.name}</span>
-              <span class="state" class:trouble={TROUBLE.has(addon.state)} data-testid="addon-state">
-                {STATE_LABEL[addon.state] ?? addon.state}{#if addon.state === 'backoff' && addon.retryAt} (at {new Date(addon.retryAt).toLocaleTimeString()}){/if}
-              </span>
-              <span class="actions">
-                {#if addon.enabled && addon.state !== 'other-host'}
-                  <button type="button" class="sk-btn" disabled={busy !== null} aria-label="Restart {addon.name}"
-                    onclick={() => void act(host, addon, 'addon:restart')}>Restart</button>
-                {/if}
-                <Switch checked={addon.enabled} label="{addon.name} on" onChange={(on) => {
-                  if (busy === null) void act(host, addon, on ? 'addon:enable' : 'addon:disable');
-                }} />
-              </span>
-            </div>
-            <code class="command">{addon.command}</code>
-            {#if addon.lastError}
-              <p class="last-error" data-testid="addon-error">
-                Last error: {addon.lastError}{#if addon.lastErrorAt} <small>({new Date(addon.lastErrorAt).toLocaleString()})</small>{/if}
-              </p>
-            {/if}
-            {#if addon.lastOutput && TROUBLE.has(addon.state)}
-              <pre class="output">{addon.lastOutput}</pre>
-            {/if}
-            {#if busy === id}<small class="busy">Working…</small>{/if}
-          </div>
-        {/each}
+{#snippet empty()}
+  Nothing is hooked up yet. Add a program to keep running, a command for the status bar, or an MCP server for your agents.
+{/snippet}
+
+{#snippet row(item: PlacedItem, actions: RowActions)}
+  <HookedRow {item} {actions} withHost={manyHosts} open={!!opened[item.key]} busy={busy === item.key} problem={problems[item.key] ?? null}
+    onToggle={() => (opened[item.key] = !opened[item.key])}
+    onSwitch={(on) => void act(item, () => hooked.setOn(item, on))}
+    onRestart={() => void act(item, () => hooked.restart(item))}
+    onKeep={() => keep(item)}
+    onMove={moves(item)} />
+{/snippet}
+
+{#snippet form({ draft, errors, mode }: { draft: AddDraft; errors: Record<string, string>; mode: 'create' | 'edit' })}
+  <AddonForm {draft} {errors} editing={mode === 'edit'} {hosts} />
+{/snippet}
+
+<SettingGroup title={manyHosts ? `On ${hooked.hosts.length} hosts` : `On ${hostLabelOf(LOCAL_HOST)}`}
+  description="Programs it keeps running, what is on the status bar, and the tools your agents are given.">
+  <div class="addons" data-testid="addons-settings" bind:this={root}>
+    {#each hooked.hosts as h (h.key)}
+      {#if h.away}
+        <p class="note">{h.name} is not connected. Its programs keep running there; this is what was hooked up when it was last seen.</p>
+      {:else if h.error}
+        <p class="note" role="alert">{manyHosts ? `${h.name}: ` : ''}{h.error}</p>
       {/if}
+      {#each h.problems as problem, i (i)}
+        <p class="note" data-testid="addon-problem">{manyHosts ? `${h.name}: ` : ''}{problem}{#if h.path} <code>{h.path}</code>{/if}</p>
+      {/each}
     {/each}
+    <CollectionEditor
+      bind:this={list}
+      {items}
+      getKey={(i) => i.key}
+      noun="add-on"
+      itemLabel={(i) => i.name}
+      searchText={(i) => `${i.name} ${i.about ?? ''} ${i.command ?? ''} ${i.host ? hostLabelOf(i.host, i.label) : ''} ${kindWords(i.kind)} ${stateWords(i)} ${i.shows.join(' ')}`}
+      {groupOf}
+      groupTitle={(g) => groupCount(g, items)}
+      {empty}
+      loading={!hooked.loaded}
+      createDraft={() => newDraft({ host: hosts[0]?.value ?? LOCAL_HOST })}
+      {editDraft}
+      {validate}
+      {save}
+      savedText={(d, mode) => (d.kind === 'program' ? `${d.name.trim()} ${mode === 'edit' ? 'changed' : 'added'} on ${hostLabelOf(d.host)}. ${mode === 'edit' ? 'Restart it to run the new command.' : 'It starts with that host from now on.'}` : null)}
+      remove={(i) => hooked.remove(i)}
+      {removeWarning}
+      removeWord="Remove"
+      rowActions
+      {row}
+      editor={form}
+    />
   </div>
 </SettingGroup>
 
 <style>
-  .addons { display: flex; flex-direction: column; gap: 10px; width: 100%; }
-  .addons h4 { margin: 6px 0 0; font-size: 0.86em; }
-  .empty, .busy, small { color: var(--fg-secondary); margin: 0; }
-  .error, .last-error { color: var(--intent-error); margin: 0; overflow-wrap: anywhere; }
-  .addon { display: flex; flex-direction: column; gap: 4px; padding: 8px 0; border-top: 1px solid var(--border); }
-  .head { display: grid; grid-template-columns: minmax(0, auto) minmax(0, 1fr) auto; gap: 10px; align-items: center; }
-  .name { font-weight: 600; }
-  .state { font-size: 0.86em; color: var(--fg-secondary); }
-  .state.trouble { color: var(--intent-warning, var(--intent-error)); }
-  .actions { display: inline-flex; gap: 8px; align-items: center; }
-  .command { overflow-wrap: anywhere; font-size: 0.86em; }
-  .output { margin: 0; max-height: 10em; overflow: auto; font-size: 0.8em; white-space: pre-wrap; }
+  .addons { display: flex; flex-direction: column; gap: 6px; width: 100%; }
+  .note { margin: 0; font-size: 0.88em; line-height: 1.45; overflow-wrap: anywhere; }
+  .note { color: var(--text-muted); }
 </style>

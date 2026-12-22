@@ -5,7 +5,7 @@ using BeagleTerm.Terminal;
 namespace BeagleTerm.App.Handlers;
 
 /// <summary>
-/// Settings > Add-ons: <c>addon:list|add|remove|enable|disable|restart {sessionManagerId?, …}</c> → that host's daemon's
+/// Settings > Add-ons: <c>addon:hooked|offers|switch|list|add|remove|enable|disable|restart {sessionManagerId?, …}</c> → that host's daemon's
 /// <c>addon.*</c>, routed like every host request (<see cref="BridgeRequestPipeline"/>): the named session manager's
 /// host, else this computer's daemon. Add-ons belong to the host that runs them (docs/features/addons.md); nothing is
 /// decided here, the page lists each connected host's answer.
@@ -23,8 +23,14 @@ internal sealed class AddonMessageHandler : IMessageHandler
         _defaultSessionManagerId = defaultSessionManagerId;
     }
 
+    /// <summary>How this backend declares itself a window to a session server (local, or the web host's remote).</summary>
+    public WindowDeclaration Window { get; init; } = WindowDeclaration.Local;
+
     public void Register(Action<string, Func<JsonElement, Task>> register)
     {
+        register("addon:hooked", p => RelayAsync("addon:hooked", "addon.hooked", p, _ => new Dictionary<string, object?>()));
+        register("addon:offers", p => RelayAsync("addon:offers", "addon.offers", p, _ => new Dictionary<string, object?>()));
+        register("addon:switch", p => RelayAsync("addon:switch", "addon.switch", p, SwitchArgs));
         register("addon:list", p => RelayAsync("addon:list", "addon.list", p, _ => new Dictionary<string, object?>()));
         register("addon:add", p => RelayAsync("addon:add", "addon.add", p, AddArgs));
         register("addon:remove", p => RelayAsync("addon:remove", "addon.remove", p, NameArgs));
@@ -36,12 +42,21 @@ internal sealed class AddonMessageHandler : IMessageHandler
     private static Dictionary<string, object?>? NameArgs(JsonElement p) =>
         JsonPayload.String(p, "name") is { Length: > 0 and <= 64 } name ? new Dictionary<string, object?> { ["name"] = name } : null;
 
+    private static Dictionary<string, object?>? SwitchArgs(JsonElement p)
+    {
+        if (JsonPayload.String(p, "id") is not { Length: > 0 and <= 120 } id) return null;
+        var args = new Dictionary<string, object?> { ["id"] = id };
+        foreach (var key in new[] { "on", "restart" })
+            if (p.TryGetProperty(key, out var v) && v.ValueKind is JsonValueKind.True or JsonValueKind.False) args[key] = v.GetBoolean();
+        return args.Count > 1 ? args : null;
+    }
+
     /// <summary>The add's fields, passed as they are: the daemon validates every one.</summary>
     private static Dictionary<string, object?>? AddArgs(JsonElement p)
     {
         if (NameArgs(p) is not { } args || JsonPayload.String(p, "command") is not { Length: > 0 } command) return null;
         args["command"] = command;
-        foreach (var key in new[] { "args", "host", "enabled", "service", "cores", "mem", "replace" })
+        foreach (var key in new[] { "args", "host", "enabled", "service", "cores", "mem", "replace", "secrets", "about", "takeOver" })
             if (p.TryGetProperty(key, out var v) && v.ValueKind is not (JsonValueKind.Null or JsonValueKind.Undefined))
                 args[key] = v.Clone();
         return args;
@@ -58,7 +73,7 @@ internal sealed class AddonMessageHandler : IMessageHandler
             scope.Error($"{method} is missing something it needs", "bad-request");
             return;
         }
-        var reply = await _pipeline.SendAsync(sessionManagerId, rpcMethod, args, scope);
+        var reply = await _pipeline.SendAsync(sessionManagerId, rpcMethod, Window.Into(args), scope);
         if (reply.Answered) return;
         if (reply.IsRefused)
         {
