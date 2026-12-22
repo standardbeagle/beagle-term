@@ -134,8 +134,9 @@ export async function auditUi(page: Page, opts: { touch?: boolean } = {}): Promi
       }
       return boxes;
     };
-    /** Whether the user can take `top` off `el`: it has a Close of its own, or `el` scrolls out from under it. */
-    const movable = (top: Element, el: Element) => laidOver(top, el).some((box) => {
+    /** Whether the user can take `top` off `el`: a tooltip (it goes with the pointer), a box with a Close of its own, or
+     *  one that `el` scrolls out from under. */
+    const movable = (top: Element, el: Element) => !!top.closest('[role=tooltip]') || laidOver(top, el).some((box) => {
       if (getComputedStyle(box).position !== 'sticky') return [...box.querySelectorAll(CLOSE)].some(shown);
       for (let a = box.parentElement; a; a = a.parentElement) {
         const o = getComputedStyle(a).overflowY;
