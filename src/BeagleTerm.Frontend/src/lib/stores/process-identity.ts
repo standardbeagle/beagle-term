@@ -240,7 +240,8 @@ export function processListName(process: DesktopProcess, chat?: AgentChatSlot): 
 }
 
 /** Who runs in the process and what it is working on (`dockIdentity`, over the stores' facts). */
-export function processIdentity(process: DesktopProcess, chat?: AgentChatSlot): DockIdentity {
+export function processIdentity(process: DesktopProcess, chat?: AgentChatSlot,
+  opts: { besidePanels?: boolean } = {}): DockIdentity {
   const where = processWhere(process, chat);
   const daemon = processActivity.get(activityIdOf(process));
   // The daemon's name decides the lead as it does everywhere: a chosen name leads, an agent's session title (live or
@@ -256,6 +257,7 @@ export function processIdentity(process: DesktopProcess, chat?: AgentChatSlot): 
     cwd: where.cwd,
     title: named ? (named.nameSource === 'title' ? named.name : undefined) : daemon?.title,
     project: daemon?.project?.name,
+    besidePanels: opts.besidePanels,
     // A terminal's own name only: a PowerShell tab's or a chat's name is its kind's default or its host.
     givenName: named
       ? (named.nameSource === 'user' ? named.name : undefined)
