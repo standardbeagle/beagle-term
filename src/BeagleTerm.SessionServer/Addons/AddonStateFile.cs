@@ -37,20 +37,24 @@ internal sealed class AddonStateFile(string? path)
 
     public Dictionary<string, AddonRecord> Load()
     {
-        if (path is null) return new(StringComparer.Ordinal);
+        if (path is null) return New();
         try
         {
-            var info = new FileInfo(path);
-            if (!info.Exists || info.Length > MaxBytes) return new(StringComparer.Ordinal);
-            var read = JsonSerializer.Deserialize<Dictionary<string, AddonRecord>>(File.ReadAllText(path), Json);
-            return read is null ? new(StringComparer.Ordinal) : new(read, StringComparer.Ordinal);
+            if (!File.Exists(path) || AddonConfigFile.ReadBounded(path, MaxBytes) is not { } text) return New();
+            var records = New();
+            foreach (var (name, record) in JsonSerializer.Deserialize<Dictionary<string, AddonRecord>>(text, Json) ?? [])
+                if (record is not null) records[name] = record;
+            return records;
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException)
         {
             ServerLog.Log($"addons: {path} not read ({ex.GetType().Name}); starting without the last states");
-            return new(StringComparer.Ordinal);
+            return New();
         }
     }
+
+    /// <summary>By name whatever its case, as the add-ons are.</summary>
+    private static Dictionary<string, AddonRecord> New() => new(StringComparer.OrdinalIgnoreCase);
 
     public void Save(IReadOnlyDictionary<string, AddonRecord> records)
     {

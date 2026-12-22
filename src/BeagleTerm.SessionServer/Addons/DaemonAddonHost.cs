@@ -34,8 +34,13 @@ internal sealed class DaemonAddonHost(
             .OrderBy(p => p.StartedAt).ThenBy(p => p.ProcessId, StringComparer.Ordinal)
             .ToList();
 
+    public IReadOnlyList<(string ProcessId, string Tag)> AllTagged() =>
+        processes.LiveProcesses()
+            .SelectMany(p => processes.TagsOf(p.Id).Where(ProcessRpcHandler.IsAddonTag).Select(t => (p.Id, t)))
+            .ToList();
+
     public string? Resolve(string command) =>
-        AddonRules.Resolve(command, Environment.GetEnvironmentVariable("PATH"), File.Exists, OperatingSystem.IsWindows(),
+        AddonRules.Resolve(command, Environment.GetEnvironmentVariable("PATH"), File.Exists, OperatingSystem.IsWindows(), Home,
             Environment.GetEnvironmentVariable("PATHEXT"));
 
     public async Task<string> SpawnAsync(string name, string program, string[] args, string tag, AddonBooking? booking, CancellationToken ct)
@@ -64,7 +69,7 @@ internal sealed class DaemonAddonHost(
                 // The daemon's one booking decision (LaunchBooking): an add-on launch is long-lived, booked as a tman
                 // service at this floor under one stable run name, so a copy an earlier server left under tman is replaced.
                 request["launch"] = "addon";
-                request["service"] = new { name = "addon-" + name, cores = booking.Cores, mem = booking.MemoryMb };
+                request["service"] = new { name = "addon-" + AddonRules.Key(name), cores = booking.Cores, mem = booking.MemoryMb };
             }
             var spawned = await call("process.spawn", request).ConfigureAwait(false);
             var processId = spawned.TryGetProperty("processId", out var pid) ? pid.GetString() : null;
@@ -93,14 +98,16 @@ internal sealed class DaemonAddonHost(
         return new AddonExit(null, null);
     }
 
-    public async Task StopAsync(string processId)
+    public async Task<bool> StopAsync(string processId)
     {
-        if (!processes.TryGetLiveProcess(processId, out var managed)) return;
+        if (!processes.TryGetLiveProcess(processId, out var managed)) return true;
         operations.RequestCancel(OperationStore.IdForProcess(processId));
-        await managed.TerminateAsync().ConfigureAwait(false);
         var deadline = DateTime.UtcNow + StopWait;
+        try { await managed.TerminateAsync().WaitAsync(StopWait).ConfigureAwait(false); }
+        catch (TimeoutException) { return false; }
         while (processes.TryGetLiveProcess(processId, out _) && DateTime.UtcNow < deadline)
             await Task.Delay(100).ConfigureAwait(false);
+        return !processes.TryGetLiveProcess(processId, out _);
     }
 
     public void Notice(string name, string? title, string body) => notices.Addon(name, title, body);

@@ -24,6 +24,8 @@ internal interface IAddonHost
     string Home { get; }
     /// <summary>The live processes carrying <paramref name="tag"/>, oldest first.</summary>
     IReadOnlyList<AddonProcess> Tagged(string tag);
+    /// <summary>Every live process carrying any add-on's tag, with it.</summary>
+    IReadOnlyList<(string ProcessId, string Tag)> AllTagged();
     /// <summary>The program a command names on this host, or null when it is not there.</summary>
     string? Resolve(string command);
     /// <summary>
@@ -34,8 +36,8 @@ internal interface IAddonHost
     Task<string> SpawnAsync(string name, string program, string[] args, string tag, AddonBooking? booking, CancellationToken ct);
     /// <summary>Completes when the process has ended.</summary>
     Task<AddonExit> WaitForExitAsync(string processId, CancellationToken ct);
-    /// <summary>Ends the process and waits (bounded) until it has.</summary>
-    Task StopAsync(string processId);
+    /// <summary>Ends the process and waits (bounded) until it has; false when it is still alive.</summary>
+    Task<bool> StopAsync(string processId);
     /// <summary>The server is stopping or handing its terminals over: an add-on that ends now is not a crash.</summary>
     bool Stopping { get; }
     /// <summary>Raises (or, with a null title, withdraws) the add-on's one host notice.</summary>
@@ -74,7 +76,7 @@ internal sealed class AddonRefusal(string reason, string message) : Exception(me
 /// <para>
 /// <b>One owner, one lock.</b> Every decision — a pass over the file, an exit, the user's enable, restart or add — is made
 /// under one gate, and every start goes through <see cref="StartOrAdoptAsync"/>, which looks for a live process carrying the
-/// add-on's tag first. That is the protection the state model holds it to (tests/Statewalk/models/addon-lifecycle.kdl):
+/// add-on's tag first. That is the protection the state model holds it to (tests/Statewalk/models/checked/addon-lifecycle.kdl):
 /// without the look, a server that took over a running add-on starts a second one.
 /// </para>
 /// </summary>
@@ -113,8 +115,13 @@ internal sealed class AddonSupervisor : IDisposable
     /// <summary>A hand edit that would end a running add-on, seen once: taken when the file still reads the same next pass.</summary>
     private (long, DateTime)? _settling;
     private bool _hasSettling;
-    /// <summary>Processes the supervisor asked to end (pid → tag): never taken back as the add-on while they are dying.</summary>
-    private readonly ConcurrentDictionary<string, string> _ending = new();
+    /// <summary>
+    /// Processes the supervisor asked to end, and when it last asked: never taken back as the add-on while they are dying,
+    /// asked again every <see cref="AddonRules.StopRetry"/>, and forgotten when they have gone.
+    /// </summary>
+    private readonly ConcurrentDictionary<string, DateTimeOffset> _ending = new();
+    /// <summary>The add-ons (<see cref="AddonRules.Tag"/>) the file declared when it was last read; null until it has been.</summary>
+    private HashSet<string>? _declared;
     private bool _readOnce;
     private bool _forgotCuts;
     private IReadOnlyList<string> _problems = [];
@@ -209,6 +216,14 @@ internal sealed class AddonSupervisor : IDisposable
                 if (record.ProcessId is { } pid) _host.ForgetCut(pid);
         }
 
+        var alive = _host.AllTagged();
+        foreach (var pid in _ending.Keys)
+            if (!alive.Any(p => p.ProcessId == pid)) _ending.TryRemove(pid, out _);
+        // A copy whose add-on the file no longer names (removed now, or while no server was there to end it) is ended.
+        if (_declared is { } declared && !_host.Stopping)
+            foreach (var (pid, tag) in alive)
+                if (!declared.Contains(tag)) _ = EndAsync(pid);
+
         List<Runtime> all;
         lock (_addons) all = _addons.Values.ToList();
         foreach (var rt in all)
@@ -263,13 +278,13 @@ internal sealed class AddonSupervisor : IDisposable
             else rt.Entry = entry;
         }
 
+        _declared = config.Entries.Select(e => e.Name).Concat(config.Held ?? new HashSet<string>()).Select(AddonRules.Tag).ToHashSet(StringComparer.Ordinal);
         List<Runtime> removed;
         // An add-on whose entry has a problem is held as it was (Held): only one the file no longer names is removed.
         lock (_addons) removed = _addons.Values.Where(rt => !seen.Contains(rt.Entry.Name) && !config.Declares(rt.Entry.Name)).ToList();
         foreach (var rt in removed)
         {
             ServerLog.Log($"addons: {rt.Entry.Name}: removed from {Path.GetFileName(_configPath)}");
-            if (rt.ProcessId is { } pid) _ = StopQuietlyAsync(pid, rt.Entry.Name);
             lock (_addons) _addons.Remove(rt.Entry.Name);
             _records.Remove(rt.Entry.Name);
             _host.Notice(rt.Entry.Name, null, "");
@@ -300,14 +315,12 @@ internal sealed class AddonSupervisor : IDisposable
         var entry = rt.Entry;
         if (!entry.RunsOn(_host.MachineName))
         {
-            await StopIfRunningAsync(rt).ConfigureAwait(false);
-            rt.State = AddonStates.OtherHost;
+            rt.State = await EndAllAsync(rt).ConfigureAwait(false) ? AddonStates.OtherHost : AddonStates.Stopping;
             return;
         }
         if (!entry.Enabled)
         {
-            await StopIfRunningAsync(rt).ConfigureAwait(false);
-            rt.State = AddonStates.Disabled;
+            rt.State = await EndAllAsync(rt).ConfigureAwait(false) ? AddonStates.Disabled : AddonStates.Stopping;
             return;
         }
         switch (rt.State)
@@ -335,14 +348,13 @@ internal sealed class AddonSupervisor : IDisposable
         var tag = AddonRules.Tag(entry.Name);
         var tagged = _host.Tagged(tag);
         // A copy the supervisor asked to end (a restart whose stop wait ran out) is dying, not the add-on: never taken back.
-        foreach (var (pid, endingTag) in _ending)
-            if (endingTag == tag && !tagged.Any(p => p.ProcessId == pid)) _ending.TryRemove(pid, out _);
         var live = tagged.Where(p => !_ending.ContainsKey(p.ProcessId)).ToList();
         if (live.Count == 0 && tagged.Count > 0)
         {
             // Started only once it has gone: two copies at once is what the supervisor exists to prevent.
             rt.State = AddonStates.Pending;
             ServerLog.Log($"addons: {entry.Name}: an ended copy is still going away; started once it has");
+            foreach (var p in tagged) _ = EndAsync(p.ProcessId);
             return;
         }
         if (live.Count > 0)
@@ -366,7 +378,7 @@ internal sealed class AddonSupervisor : IDisposable
             rt.State = AddonStates.Missing;
             rt.RetryAt = null;
             rt.Record.StoppedFingerprint = entry.Fingerprint;
-            SetError(rt, $"{entry.Command} is not on this host");
+            SetError(rt, $"{AddonRules.ShownArgs([entry.Command])[0]} is not on this host");
             ServerLog.Log($"addons: {entry.Name}: {entry.Command} not found; not tried again until its entry changes");
             if (rt.Record.NotifiedFingerprint != entry.Fingerprint || rt.Record.NotifiedState != AddonStates.Missing)
             {
@@ -390,7 +402,8 @@ internal sealed class AddonSupervisor : IDisposable
             rt.RetryAt = null;
             rt.Adopted = false;
             rt.Record.ProcessId = pid;
-            ServerLog.Log($"addons: {entry.Name}: started as {pid}{(booking is null ? "" : " (service booking)")}: {program} {string.Join(' ', args)}");
+            ServerLog.Log($"addons: {entry.Name}: started as {pid}{(booking is null ? "" : " (service booking)")}: {entry.CommandLine}");
+            Save(); // which process it is, before anything can end this server
             if (rt.Record.NotifiedState == AddonStates.Missing)
             {
                 rt.Record.NotifiedState = null;
@@ -407,7 +420,9 @@ internal sealed class AddonSupervisor : IDisposable
         catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
         catch (Exception ex)
         {
-            Crashed(rt, $"could not start: {ex.Message}", null);
+            // What the daemon's own handlers answer (InvalidOperationException) is written for clients; anything else is not.
+            ServerLog.Log($"addons: {entry.Name}: start failed: {ex.GetType().Name}: {ex.Message}");
+            Crashed(rt, ex is InvalidOperationException ? $"could not start: {ex.Message}" : "could not start", null);
         }
     }
 
@@ -418,9 +433,9 @@ internal sealed class AddonSupervisor : IDisposable
         foreach (var extra in _host.Tagged(AddonRules.Tag(rt.Entry.Name)))
         {
             if (extra.ProcessId == keep) continue;
-            if (_ending.ContainsKey(extra.ProcessId)) continue;
-            ServerLog.Log($"addons: {rt.Entry.Name}: a second copy ({extra.ProcessId}) beside {keep}; ending it");
-            _ = StopQuietlyAsync(extra.ProcessId, rt.Entry.Name);
+            if (!_ending.ContainsKey(extra.ProcessId))
+                ServerLog.Log($"addons: {rt.Entry.Name}: a second copy ({extra.ProcessId}) beside {keep}; ending it");
+            _ = EndAsync(extra.ProcessId);
         }
     }
 
@@ -488,24 +503,38 @@ internal sealed class AddonSupervisor : IDisposable
 
     private void SetError(Runtime rt, string error)
     {
+        error = StateSummary.ScreenRedactor.Redact(error);
         rt.Record.LastError = error.Length <= 500 ? error : error[..500];
         rt.Record.LastErrorAt = _time.GetUtcNow();
     }
 
-    private async Task StopIfRunningAsync(Runtime rt)
+    /// <summary>
+    /// Ends every live copy of an add-on that must not run here, one it never took back included (a server that took over
+    /// after it was turned off). True when none is left; false leaves it to the next pass.
+    /// </summary>
+    private async Task<bool> EndAllAsync(Runtime rt)
     {
-        if (rt.ProcessId is not { } pid) return;
+        var tag = AddonRules.Tag(rt.Entry.Name);
         rt.ProcessId = null;
         rt.Record.ProcessId = null;
         rt.StartedAt = null;
-        ServerLog.Log($"addons: {rt.Entry.Name}: stopping {pid}");
-        await StopQuietlyAsync(pid, rt.Entry.Name).ConfigureAwait(false);
+        foreach (var p in _host.Tagged(tag))
+            await EndAsync(p.ProcessId).ConfigureAwait(false);
+        return _host.Tagged(tag).Count == 0;
     }
 
-    private async Task StopQuietlyAsync(string processId, string name)
+    /// <summary>Asks a process to end, at most once per <see cref="AddonRules.StopRetry"/>, and waits (bounded) for it.</summary>
+    private async Task EndAsync(string processId)
     {
-        _ending[processId] = AddonRules.Tag(name);
-        try { await _host.StopAsync(processId).ConfigureAwait(false); }
+        var now = _time.GetUtcNow();
+        if (_ending.TryGetValue(processId, out var asked) && now - asked < AddonRules.StopRetry) return;
+        _ending[processId] = now;
+        ServerLog.Log($"addons: stopping {processId}");
+        try
+        {
+            if (await _host.StopAsync(processId).ConfigureAwait(false)) _ending.TryRemove(processId, out _);
+            else ServerLog.Log($"addons: {processId} has not ended; asked again in {AddonRules.StopRetry.TotalSeconds:0} s");
+        }
         catch (Exception ex) { ServerLog.Log($"addons: stopping {processId} failed: {ex.GetType().Name}"); }
     }
 
@@ -551,7 +580,7 @@ internal sealed class AddonSupervisor : IDisposable
         {
             if (rt is null) return;
             if (!rt.Entry.Enabled) throw new AddonRefusal("disabled", $"Add-on '{name}' is turned off; turn it on to start it");
-            await StopIfRunningAsync(rt).ConfigureAwait(false);
+            await EndAllAsync(rt).ConfigureAwait(false);
             StartOver(rt);
         }, ct);
 

@@ -71,8 +71,11 @@ internal sealed record AddonEntry(
         }
     }
 
-    /// <summary>The command line as the user wrote it, for Settings and the log.</summary>
-    public string CommandLine => string.Join(' ', new[] { Command }.Concat(Args).Select(Quote));
+    /// <summary>
+    /// The command line as it is shown everywhere (Settings, <c>addon list</c>, the log, a notice): anything in it that is, or
+    /// looks like, a credential is replaced (<see cref="AddonRules.ShownArgs"/>). Only the program itself is given the rest.
+    /// </summary>
+    public string CommandLine => string.Join(' ', AddonRules.ShownArgs([Command, .. Args]).Select(Quote));
 
     private static string Quote(string s) => s.Length > 0 && s.All(c => !char.IsWhiteSpace(c) && c is not '"' and not '\'') ? s : "\"" + s.Replace("\"", "\\\"") + "\"";
 
@@ -126,10 +129,11 @@ internal static class AddonConfigFile
             if (!AddonEntry.IsValidName(name)) { problems.Add($"line {node.Line}: an add-on's name is 1-48 letters, digits, '.', '_' or '-'"); continue; }
             if (!names.Add(name!)) { problems.Add($"line {node.Line}: add-on '{name}' is declared twice; the first one is used"); continue; }
             if (entries.Count >= AddonEntry.MaxAddons) { held.Add(name!); problems.Add($"line {node.Line}: at most {AddonEntry.MaxAddons} add-ons; '{name}' is ignored"); continue; }
-            if (node.Value("command") is not string { Length: > 0 } command) { held.Add(name!); problems.Add($"line {node.Line}: add-on '{name}' has no command"); continue; }
+            if (node.Value("command") is not string command || string.IsNullOrWhiteSpace(command)) { held.Add(name!); problems.Add($"line {node.Line}: add-on '{name}' has no command"); continue; }
 
             var args = node.Child("args")?.Args.Select(a => Convert.ToString(a, CultureInfo.InvariantCulture) ?? "").ToList() ?? [];
             if (args.Count > AddonEntry.MaxArgs) { held.Add(name!); problems.Add($"line {node.Line}: add-on '{name}' has more than {AddonEntry.MaxArgs} args"); continue; }
+            if (command.Any(char.IsControl) || args.Any(a => a.Any(char.IsControl))) { held.Add(name!); problems.Add($"line {node.Line}: add-on '{name}' has a control character in its command or args"); continue; }
             var host = node.Value("host") as string is { Length: > 0 } h ? h : AddonEntry.LocalHost;
             var enabled = node.Value("enabled") is not false;
 
@@ -191,15 +195,29 @@ internal static class AddonConfigFile
     {
         try
         {
-            var info = new FileInfo(path);
-            if (!info.Exists) return AddonConfig.Empty;
-            if (info.Length > MaxBytes) return AddonConfig.Unusable($"addons.kdl is larger than {MaxBytes / 1024} KB");
-            return Parse(File.ReadAllText(path));
+            if (!File.Exists(path)) return AddonConfig.Empty;
+            return ReadBounded(path, MaxBytes) is { } text ? Parse(text) : AddonConfig.Unusable($"addons.kdl is larger than {MaxBytes / 1024} KB");
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
             return AddonConfig.Unusable($"addons.kdl could not be read: {ex.GetType().Name}");
         }
+    }
+
+    /// <summary>
+    /// The file's text, or null when it is longer than <paramref name="maxBytes"/>. Opened once and never blocking on what
+    /// it is (<see cref="RegularFileOpen"/>), and the bound is on what is read, so a file swapped or growing meanwhile
+    /// cannot get past it.
+    /// </summary>
+    internal static string? ReadBounded(string path, int maxBytes)
+    {
+        using var handle = RegularFileOpen.Open(path, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete, FileOptions.None);
+        var buffer = new byte[maxBytes + 1];
+        var read = 0;
+        while (read < buffer.Length && RandomAccess.Read(handle, buffer.AsSpan(read), read) is > 0 and var n) read += n;
+        if (read > maxBytes) return null;
+        var span = buffer.AsSpan(0, read);
+        return Encoding.UTF8.GetString(span.StartsWith(Encoding.UTF8.Preamble) ? span[Encoding.UTF8.Preamble.Length..] : span);
     }
 
     /// <summary>What identifies the file's current contents, cheaply: a change means read it again.</summary>
@@ -213,10 +231,16 @@ internal static class AddonConfigFile
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { return null; }
     }
 
-    /// <summary>Replaces the file (temp file, flush, rename), creating its directory: never a half-written file.</summary>
+    /// <summary>
+    /// Replaces the file (temp file, flush, rename), creating its directory: never a half-written file, and never one this
+    /// daemon would then refuse to read (<see cref="MaxBytes"/>) — that is refused with the file untouched.
+    /// </summary>
     public static async Task WriteAsync(string path, IReadOnlyList<AddonEntry> entries, CancellationToken ct)
     {
+        var text = Format(entries);
+        if (Encoding.UTF8.GetByteCount(text) > MaxBytes)
+            throw new AddonRefusal("too-large", $"The add-ons' list would be larger than {MaxBytes / 1024} KB; use shorter arguments");
         if (Path.GetDirectoryName(path) is { Length: > 0 } dir) Directory.CreateDirectory(dir);
-        await BeagleTerm.Utilities.AtomicFile.WriteAllTextAsync(path, Format(entries), ct).ConfigureAwait(false);
+        await BeagleTerm.Utilities.AtomicFile.WriteAllTextAsync(path, text, ct).ConfigureAwait(false);
     }
 }

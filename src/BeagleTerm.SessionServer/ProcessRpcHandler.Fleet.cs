@@ -121,7 +121,8 @@ internal sealed partial class ProcessRpcHandler
         {
             var token = Guid.NewGuid().ToString("N")[..12];
             // An add-on (Addons/AddonSupervisor) is long-lived by definition, and the only launch with a booking of its own.
-            var addon = launch == "addon";
+            // Only the daemon's own: its run name replaces the copy under that name, which no client may do to an add-on.
+            var addon = launch == "addon" && client.IsDaemonSelf;
             var longLived = LaunchBooking.IsLongLived(addon || request.GetParam("longLived") is { ValueKind: JsonValueKind.True },
                 request.GetStringParam("cwd"), program, args, Capabilities.Serve.ServeHost.Current);
             var service = addon ? LaunchBooking.Service.From(request.GetParam("service")) : null;

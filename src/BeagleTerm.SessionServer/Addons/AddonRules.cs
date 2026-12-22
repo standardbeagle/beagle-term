@@ -1,4 +1,4 @@
-using System.Globalization;
+using System.Text.RegularExpressions;
 
 namespace BeagleTerm.SessionServer.Addons;
 
@@ -16,6 +16,8 @@ internal static class AddonStates
     public const string Missing = "missing";
     /// <summary>The server is draining for a replace and starts no new work: started when it can.</summary>
     public const string Waiting = "waiting";
+    /// <summary>Turned off (or restarted) and asked to end, and its process has not ended yet: asked again until it has.</summary>
+    public const string Stopping = "stopping";
     public const string Disabled = "disabled";
     /// <summary>Declared for another machine (<see cref="AddonEntry.Host"/>).</summary>
     public const string OtherHost = "other-host";
@@ -37,6 +39,8 @@ internal static class AddonRules
     public static readonly TimeSpan StableRun = TimeSpan.FromMinutes(10);
     /// <summary>A draining server is asked again this often.</summary>
     public static readonly TimeSpan DrainRetry = TimeSpan.FromSeconds(30);
+    /// <summary>A process that did not end when asked is asked again this often.</summary>
+    public static readonly TimeSpan StopRetry = TimeSpan.FromSeconds(30);
     /// <summary>Lines of an add-on's last output kept for Settings and its crash notice.</summary>
     public const int TailLines = 8;
     public const int TailChars = 1200;
@@ -56,12 +60,16 @@ internal static class AddonRules
     /// <summary>Whether these crashes (already <see cref="InWindow"/>) are a loop.</summary>
     public static bool IsLoop(IReadOnlyCollection<DateTimeOffset> recent) => recent.Count >= LoopCrashes;
 
-    /// <summary>The last <see cref="TailLines"/> non-empty lines of an output tail, bounded; null for nothing.</summary>
+    /// <summary>
+    /// The last <see cref="TailLines"/> non-empty lines of an output tail, bounded, with anything that is or looks like a
+    /// credential replaced before it is kept anywhere; null for nothing.
+    /// </summary>
     public static string? LastLines(string? tail)
     {
         if (string.IsNullOrWhiteSpace(tail)) return null;
         var lines = tail.Replace("\r", "").Split('\n').Select(l => l.TrimEnd()).Where(l => l.Length > 0).ToList();
         var text = string.Join('\n', lines.Skip(Math.Max(0, lines.Count - TailLines)));
+        text = StateSummary.ScreenRedactor.Redact(text);
         return text.Length <= TailChars ? text : text[^TailChars..];
     }
 
@@ -72,27 +80,66 @@ internal static class AddonRules
         : path;
 
     /// <summary>
-    /// The program a command names, as this host would run it: a path (anything with a directory separator) if that file
-    /// exists, else the first match on <paramref name="pathVariable"/> (with <paramref name="pathExt"/> on Windows). Null
-    /// when nothing is there: the add-on's command is missing.
+    /// The program a command names, as this host would run it, always as a full path: a path (anything with a directory
+    /// separator) if that file exists — relative to <paramref name="home"/>, where an add-on is started, never to whatever
+    /// directory the daemon runs in — else the first match on <paramref name="pathVariable"/> (with
+    /// <paramref name="pathExt"/> on Windows; a relative PATH entry names no fixed program and is skipped). Null when
+    /// nothing is there: the add-on's command is missing.
     /// </summary>
-    public static string? Resolve(string command, string? pathVariable, Func<string, bool> fileExists, bool windows, string? pathExt = null)
+    public static string? Resolve(string command, string? pathVariable, Func<string, bool> fileExists, bool windows, string home, string? pathExt = null)
     {
         if (command.Length == 0) return null;
         var exts = windows
             ? new[] { "" }.Concat((pathExt ?? ".COM;.EXE;.BAT;.CMD").Split(';', StringSplitOptions.RemoveEmptyEntries)).ToArray()
             : [""];
         if (command.Contains('/') || (windows && command.Contains('\\')))
-            return exts.Select(e => command + e).FirstOrDefault(fileExists);
+        {
+            var path = Path.IsPathFullyQualified(command) ? command : Path.GetFullPath(command, home);
+            return exts.Select(e => path + e).FirstOrDefault(fileExists);
+        }
         foreach (var dir in (pathVariable ?? "").Split(windows ? ';' : ':', StringSplitOptions.RemoveEmptyEntries))
+        {
+            if (!Path.IsPathRooted(dir)) continue;
             foreach (var e in exts)
             {
                 var candidate = Path.Combine(dir, command + e);
                 if (fileExists(candidate)) return candidate;
             }
+        }
         return null;
     }
 
+    /// <summary>What a credential is shown as.</summary>
+    internal const string Hidden = "[redacted]";
+
+    private static readonly Regex SecretFlag = new(@"^(--?|/)[A-Za-z0-9_\-]*(password|passwd|pwd|secret|token|api[_\-]?key|access[_\-]?key|private[_\-]?key|credential)[A-Za-z0-9_\-]*$",
+        RegexOptions.CultureInvariant | RegexOptions.IgnoreCase);
+
+    /// <summary>
+    /// A command line's words as they may be shown: the value of a flag that names a secret (<c>--api-key X</c>,
+    /// <c>--token=X</c>) and any word that is, or has the shape of, a credential (the same judge the rest of the daemon
+    /// uses, <see cref="StateSummary.ScreenRedactor.HoldsCredential"/>) read <see cref="Hidden"/>. The flag's name stays:
+    /// a secret is named, never shown.
+    /// </summary>
+    public static IReadOnlyList<string> ShownArgs(IReadOnlyList<string> words)
+    {
+        var shown = new List<string>(words.Count);
+        for (var i = 0; i < words.Count; i++)
+        {
+            var word = words[i];
+            if (i > 1 && SecretFlag.IsMatch(words[i - 1]) && !word.StartsWith('-')) { shown.Add(Hidden); continue; }
+            var eq = word.IndexOf('=');
+            var name = eq > 0 ? word[..eq] : null;
+            var secret = StateSummary.ScreenRedactor.HoldsCredential(word)
+                || (name is not null && (SecretFlag.IsMatch(name) || SecretFlag.IsMatch("--" + name)));
+            shown.Add(!secret ? word : name is not null && !StateSummary.ScreenRedactor.HoldsCredential(name) ? name + "=" + Hidden : Hidden);
+        }
+        return shown;
+    }
+
+    /// <summary>An add-on's name whatever its case: the one key of its tag, its record, its notice and its tman run.</summary>
+    public static string Key(string name) => name.ToLowerInvariant();
+
     /// <summary>The process tag the daemon puts on an add-on's process: how the next server finds it still running.</summary>
-    public static string Tag(string name) => ProcessRpcHandler.AddonTagPrefix + name;
+    public static string Tag(string name) => ProcessRpcHandler.AddonTagPrefix + Key(name);
 }

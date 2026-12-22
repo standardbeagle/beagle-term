@@ -216,17 +216,17 @@ func formatAddons(list []addonEntry, problems []string, path string) string {
 			if a.State == "backoff" && a.RetryAt != "" {
 				state += " (again at " + a.RetryAt + ")"
 			}
-			fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\n", a.Name, on, state, dash(shortID(a.ProcessID)), clip(a.Command, 70))
+			fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\n", a.Name, on, state, dash(shortID(a.ProcessID)), clip(cleanLine(a.Command), 70))
 		}
 		_ = w.Flush()
 		for _, a := range list {
 			if a.LastError != "" {
-				fmt.Fprintf(&b, "%s: last error: %s\n", a.Name, a.LastError)
+				fmt.Fprintf(&b, "%s: last error: %s\n", a.Name, cleanLine(a.LastError))
 			}
 		}
 	}
 	for _, p := range problems {
-		fmt.Fprintf(&b, "problem: %s\n", p)
+		fmt.Fprintf(&b, "problem: %s\n", cleanLine(p))
 	}
 	return b.String()
 }

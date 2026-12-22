@@ -62,23 +62,31 @@ The session server owns each add-on (`Addons/AddonSupervisor.cs`); Settings and 
   Ten minutes of running resets the wait. One that ends while the server is stopping or being replaced did not crash.
 - **Restart.** Restart ends the running copy and starts it again. A copy still alive when the stop's wait (10 s) runs out
   is never taken back as the add-on; the new one starts once it has gone.
+- **Off and removed mean ended.** Every live copy of an add-on that is off, removed or declared for another machine is
+  ended, one that outlived an earlier server included. One that has not ended yet is shown as `stopping` and asked again
+  every 30 s; it never reads as off while it runs.
+- **Found once.** A command is a path, or a name on the server's PATH. A relative path is relative to your home directory,
+  where the add-on is started. Names are the same add-on whatever their case.
+- **Secrets are not shown.** The value of a flag that names a secret (`--api-key X`, `--token=X`) and anything with the
+  shape of a credential read `[redacted]` in Settings, `addon list`, notices, the server's log and the kept last output.
+  The file itself holds what you wrote.
 - **Stopped after a crash loop.** Three crashes within ten minutes stop it (`crash-loop`) and raise an Inbox notice naming
   it with its last output lines. It stays stopped until Restart, Enable, or a change to its entry.
 - **Missing command.** A command that is not on the host is reported in Settings and once in the Inbox, and not tried
   again until its entry changes (or Restart). A restarted server does not report it a second time.
 
 States as `addon list` shows them: `pending`, `running`, `backoff` (with the time of the next start), `crash-loop`,
-`missing`, `waiting` (the server is draining for a stop and starts nothing new), `disabled`, `other-host` (declared for
+`missing`, `waiting` (the server is draining for a stop and starts nothing new), `stopping`, `disabled`, `other-host` (declared for
 another machine). The last error, its time and the notices already raised are kept in `addons-state.json` beside the
 file, so a restart keeps them.
 
-The lifecycle is modelled in `tests/Statewalk/models/addon-lifecycle.kdl` ([docs/states/addon-lifecycle.md](../states/addon-lifecycle.md)):
+The lifecycle is modelled in `tests/Statewalk/models/checked/addon-lifecycle.kdl` ([docs/states/addon-lifecycle.md](../states/addon-lifecycle.md)):
 never two copies, whichever way the server went.
 
 ## Wire
 
 `addon.list` → `{addons: [...], problems: [...], path, host}`; `addon.add {name, command, args?, host?, enabled?,
 service?, cores?, mem?, replace?}`, `addon.enable|disable|restart {name}` → `{addon}`; `addon.remove {name}`. A refusal
-carries `data.reason`: `bad-name`, `bad-command`, `bad-args`, `bad-booking`, `exists`, `too-many`, `not-found`, `disabled`, `unreadable`, `unsupported`. The window
+carries `data.reason`: `bad-name`, `bad-command`, `bad-args`, `bad-booking`, `exists`, `too-many`, `too-large`, `not-found`, `disabled`, `unreadable`, `unsupported`. The window
 relays them as `addon:*`. An add-on added by anything but the window — a terminal, or a client that presented no identity
 — raises an Inbox notice, so the user sees what now starts with their server.

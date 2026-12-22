@@ -165,5 +165,9 @@ internal sealed partial class ProcessRpcHandler
 
     internal static bool IsAddonTag(string tag) => tag.StartsWith(AddonTagPrefix, StringComparison.Ordinal);
 
+    /// <summary>A handed-over terminal's tags: an add-on's only from a donor that kept that tag to itself.</summary>
+    internal static IReadOnlyList<string>? TagsHandedOver(LiveUpgrade.HandedProcess handed) =>
+        handed.AddonTagsReserved ? handed.Tags : handed.Tags?.Where(t => !IsAddonTag(t)).ToArray();
+
     private static string EventsText(string? s) => Events.EventTypes.Bound(s, 64) ?? "";
 }

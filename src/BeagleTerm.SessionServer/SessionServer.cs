@@ -1147,9 +1147,10 @@ public sealed partial class SessionServer : IAsyncDisposable
             draining: () => _shutdown?.Draining() is not null,
             _hostNotices, _processHandler.Ledger);
         _addons = new Addons.AddonSupervisor(host, configPath, new Addons.AddonStateFile(statePath));
-        _addonHandler = new Addons.AddonRpcHandler(_addons, (name, commandLine) => _hostNotices.Addon(name + ".added",
+        _addonHandler = new Addons.AddonRpcHandler(_addons, (name, commandLine) => _hostNotices.Addon(name,
             $"The add-on {name} was added outside Settings",
-            $"It starts with this session server from now on: `{commandLine}`. Settings > Add-ons turns it off or removes it."));
+            $"It starts with this session server from now on: `{commandLine}`. Settings > Add-ons turns it off or removes it.",
+            Posts.HostNotices.AddonAdded));
     }
 
     /// <summary>One daemon client for <paramref name="work"/>'s requests to the daemon's own handlers, let go of afterwards.</summary>

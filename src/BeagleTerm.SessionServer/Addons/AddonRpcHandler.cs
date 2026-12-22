@@ -76,9 +76,9 @@ internal sealed class AddonRpcHandler : RpcHandlerBase
         if (request.GetParam("args") is { ValueKind: JsonValueKind.Array } arr)
             foreach (var a in arr.EnumerateArray())
             {
-                if (a.ValueKind != JsonValueKind.String || a.GetString() is not { Length: <= 1024 } s || s.Any(c => c is '\n' or '\r'))
+                if (a.ValueKind != JsonValueKind.String || a.GetString() is not { Length: <= 1024 } s || s.Any(char.IsControl))
                 {
-                    await RefuseAsync(client, request, "bad-args", "Each argument is a string of at most 1024 characters, one line", ct);
+                    await RefuseAsync(client, request, "bad-args", "Each argument is one line of at most 1024 characters", ct);
                     return;
                 }
                 args.Add(s);
