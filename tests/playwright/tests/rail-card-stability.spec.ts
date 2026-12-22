@@ -25,13 +25,15 @@ import { e2eTmpdir } from '../fixtures/temp';
 const SHELLS = 3;
 const ACTIVE = '.desktop-content:not(.hidden)';
 
-/** Starts a long inline terminal on the active desktop (live-shelf.spec's way: it holds no runspace, so several run). */
+/**
+ * Starts a long inline terminal on the active desktop (live-shelf.spec's way: it holds no runspace, so several run).
+ * Its own block has the Stop: the terminal before it has moved to the dock and left nothing above the command bar.
+ */
 async function startInlineTerminal(page: Page, command: string): Promise<void> {
-  const stops = page.locator(`${ACTIVE} [data-testid="execution-stop"]`);
-  const before = await stops.count();
   await textarea(page).fill(command);
   await textarea(page).press('Enter');
-  await expect(stops).toHaveCount(before + 1, { timeout: 30_000 });
+  const block = page.locator(`${ACTIVE} .execution-block[data-command*="${command.replace(/^\/x /, '')}"]`);
+  await expect(block.locator('[data-testid="execution-stop"]')).toHaveCount(1, { timeout: 30_000 });
 }
 
 const railRowTexts = (page: Page) =>
