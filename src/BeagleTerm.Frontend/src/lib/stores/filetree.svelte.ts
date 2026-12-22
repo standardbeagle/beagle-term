@@ -421,6 +421,10 @@ function createFileTreeStore() {
       });
       return;
     }
+    // Before the flush below, not after it: the flush may mount the next tree on this same folder (the console gave way
+    // to a terminal in it), whose listing is then in flight, and cancelling after it left that tree blank for good.
+    pendingRelists.delete(key);
+    cancelPending(sessionManagerId, path);
     flushSync(() => {
       {
         const nextWatched = new Map(watchedByKey);
@@ -443,10 +447,6 @@ function createFileTreeStore() {
         errorsByKey = nextErrors;
       }
     });
-    pendingRelists.delete(key);
-    // Cancel any in-flight list/stat for this dir so a late response can't re-populate the pruned
-    // cache (and defeat the re-list-on-re-expand guarantee).
-    cancelPending(sessionManagerId, path);
     send('filetree:unwatch', { correlationId: crypto.randomUUID(), sessionManagerId, path });
   }
 
@@ -461,6 +461,9 @@ function createFileTreeStore() {
   function abandon(sessionManagerId: string, path: string): void {
     const key = keyOf(sessionManagerId, path);
     if ((watchedByKey.get(key) ?? 0) > 0) return;
+    // Before the flush, as in unwatch.
+    pendingRelists.delete(key);
+    cancelPending(sessionManagerId, path);
     flushSync(() => {
       if (entriesByKey.has(key)) {
         const nextEntries = new Map(entriesByKey);
@@ -478,8 +481,6 @@ function createFileTreeStore() {
         errorsByKey = nextErrors;
       }
     });
-    pendingRelists.delete(key);
-    cancelPending(sessionManagerId, path);
   }
 
   /** Cached immediate children of a directory, or undefined if not yet listed. */
