@@ -148,7 +148,8 @@ jobs:
     name: ${{ needs.changes.outputs.relevant == 'false' && needs.changes.outputs.scan == 'true' && 'test' || 'test (tree scans)' }}
     if: needs.changes.result == 'success' && needs.changes.outputs.relevant == 'false' && needs.changes.outputs.scan == 'true'
     runs-on: ${{ (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository) && 'ubuntu-latest' || fromJSON('["self-hosted", "Linux", "X64", "fleet-linux"]') }}
-    timeout-minutes: 30
+    # 30m for the work (the scan step has its own limit), 45m for the queue: see `test`.
+    timeout-minutes: 75
     defaults:
       run:
         shell: bash
