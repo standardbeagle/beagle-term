@@ -32,6 +32,8 @@ export interface FleetQueue {
   /** The queue's effective budget: capacity minus the user reserve (and the peer surface's share). */
   budget: FleetAmounts;
   booked: FleetAmounts;
+  /** The part of `booked` for work that runs on the machine's other surface (a WSL queue's hold for a Windows CI job). */
+  forPeer?: FleetAmounts;
   free: FleetAmounts;
   /** Load no booking accounts for (the user's own processes). Machine-wide, so repeated per queue. */
   unattributed?: { cores?: number; memMb?: number };
@@ -108,6 +110,8 @@ export interface FleetMachine {
   queues?: FleetQueue[];
   leases?: FleetMachineLease[];
   worktrees?: FleetWorktree[];
+  /** What the machine's other surface has booked for work that runs on this one. */
+  fromPeer?: FleetAmounts;
   /** The inventory's ssh destination for it, when it names one: what the rail connects to. */
   ssh?: string | null;
   /**
@@ -441,6 +445,9 @@ export interface FleetRunDay {
   /** Booked core-hours over cpu-hours, and booked over peak memory: how far bookings overstate use (1 = exact). */
   bookedOverUsedCores?: number;
   bookedOverPeakMem?: number;
+  /** Of `bookedCoreHours`: work whose CPU tman could not see, in how many runs. Not in `cpuHours`, the ratios or `utilisation`. */
+  unmeasuredCoreHours?: number;
+  unmeasuredRuns?: number;
 }
 
 export interface FleetRunHostStats {
@@ -470,6 +477,8 @@ export interface FleetRunCollection {
   attemptedAt?: number;
   error?: string;
   counted: number;
+  /** The daemon's verdict: this machine's latest work may be missing from the figures. */
+  behind?: boolean;
 }
 
 export interface FleetRunStats {
