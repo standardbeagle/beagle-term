@@ -1,10 +1,15 @@
+// UNPROTECTED VARIANT of ../question-panel-close.kdl, for evidence only: answering the last question leaves the panel on it.
+// `statewalk check` on it must report the invariant violation; testwalk does not run it.
 // When the question panel (NoticeColumn) closes: one act on its last item closes it, never a second click.
 //
 // The panel shows one item: a question to answer, or a notice that is only to be read (nothing to answer, no action of
 // its own). Answering or dismissing an item moves the panel to the next one when others wait; when none waits it goes:
-// a question answered or dismissed (here, or from anywhere else) says "All caught up" and closes itself; a read-only
-// notice is dismissed and closed by one control, its ×, or by Esc. It used to stay open on the finished item, with a
-// second click on × to put it away (`Stale` below, which the protected panel never reaches).
+// a question answered or dismissed (here, or from anywhere else) says "All caught up" and closes itself; the last notice
+// dismissed (its card's Dismiss, or D) closes it. It used to stay open on the finished item, with a second click on × to
+// put it away (`Stale` below, which the protected panel never reaches).
+//
+// × (and Esc) closes the panel from any state in one press, whatever waits, and does nothing else: it never dismisses
+// and never moves to another item (panel-close.ts). Moving between items has its own controls (‹ 1 of 3 ›, Mark read).
 //
 // `w` is whether any other item waits for the user in the panel's project: new items arrive and others are settled
 // elsewhere at any time.
@@ -13,14 +18,14 @@
 //
 // Check and TLC only: this is the window's own state, which the daemon's driver does not host. The cases are driven against
 // the mounted panel by NoticeColumn.mounted.test.ts and in a real window by question-panel-close.spec.ts.
-model "question-panel-close"
+model "unprotected-question-panel-close"
 
 actor "user" role="user"
 
 machine "Panel" {
     state "Closed" initial=#true terminal=#true observe="no panel"
     state "Asking" terminal=#true observe="a question to answer"
-    state "Showing" terminal=#true observe="a notice only to read: its × dismisses and closes"
+    state "Showing" terminal=#true observe="a notice only to read: its × closes, its Dismiss dismisses"
     state "CaughtUp" observe="All caught up, for a moment, before it closes itself"
     state "Stale" terminal=#true observe="open on a finished item with nothing to act on, waiting for a click on ×"
     instance "p"
@@ -44,7 +49,7 @@ machine "Panel" {
         requires "w is Some" bound=#true
     }
     action "answersTheLast" description="the last question is answered or dismissed here" {
-        move from="Asking" to="CaughtUp"
+        move from="Asking" to="Stale"
         roles "user"
         requires "w is None" bound=#true
     }
@@ -53,7 +58,7 @@ machine "Panel" {
         roles "user"
         requires "w is None" bound=#true
     }
-    action "dismissesTheLastNotice" description="× (or Esc, or Dismiss) on the last read-only notice" {
+    action "dismissesTheLastNotice" description="Dismiss (the card's, or D) on the last read-only notice" {
         move from="Showing" to="Closed"
         roles "user"
         requires "w is None" bound=#true
@@ -67,9 +72,11 @@ machine "Panel" {
         roles "user"
         requires "w is Some" bound=#true
     }
-    action "closes" description="× on a question (not now: nothing is sent), or on a finished item" {
+    action "closes" description="× or Esc, in one press, whatever waits: nothing is sent, dismissed or skipped" {
         move from="Asking" to="Closed"
+        move from="Showing" to="Closed"
         move from="CaughtUp" to="Closed"
+        move from="Stale" to="Closed"
         roles "user"
     }
 }

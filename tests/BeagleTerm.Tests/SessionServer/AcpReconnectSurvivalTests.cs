@@ -2,6 +2,8 @@ using System.Net.Sockets;
 using System.Reflection;
 using System.Text.Json;
 using BeagleTerm.Acp;
+using BeagleTerm.Capabilities;
+using BeagleTerm.PowerShell.Git;
 using BeagleTerm.SessionServer;
 using BeagleTerm.Terminal;
 using Xunit;
@@ -128,6 +130,16 @@ public class AcpReconnectSurvivalTests : IAsyncLifetime
     {
         var command = MockAcpCommand();
         Skip.If(command is null, "Node or mock-acp.js unavailable");
+        // The live chat has a writer of its own besides the agent: after acp.created the daemon re-reads the chat's
+        // place (git status) in the background and journals acp.placeChanged when it differs from the git-less place
+        // acp.created carried. Under a real git that lands whenever git answers — CI saw it land between the snapshot
+        // below and the comparison, the transcript one line longer for a reason that had nothing to do with the
+        // duplicate create. So git here answers when the test says, and the snapshot is taken after that push.
+        var handler = GetPrivate<AcpRpcHandler>(_server, "_acpHandler");
+        var gitStatus = new TaskCompletionSource<GitCommandResult>(TaskCreationOptions.RunContinuationsAsynchronously);
+        handler.Places = new ChatPlaces(
+            (cwd, _) => new RepoIdentity(RepoIdentityStates.Repo, Root: cwd, MainRoot: cwd, Branch: "main"),
+            runGit: (_, _, _) => gitStatus.Task, budget: TestTimeouts.Hang, gitEnabled: true);
         await using var owner = await ConnectAsync();
         await using var other = await ConnectAsync();
         var created = await RequestAsync(owner, "acp.create", new
@@ -136,7 +148,8 @@ public class AcpReconnectSurvivalTests : IAsyncLifetime
         });
         Assert.False(created.TryGetProperty("error", out _));
         await ReadUntilAsync(owner, "acp.configOptions");
-        var handler = GetPrivate<AcpRpcHandler>(_server, "_acpHandler");
+        gitStatus.SetResult(new GitCommandResult { ExitCode = 0, Stdout = "? untracked.txt\n", Stderr = "" });
+        await ReadUntilAsync(owner, "acp.placeChanged");
         var journal = GetPrivate<AgentSessionJournal>(handler, "_journal");
         Assert.True(journal.TryGet("duplicate-live", out var original));
         var summary = original.Summarize();
@@ -254,7 +267,7 @@ public class AcpReconnectSurvivalTests : IAsyncLifetime
     {
         var command = MockAcpCommand();
         Skip.If(command is null, "Node or mock-acp.js unavailable");
-        var dir = Path.Combine(Path.GetTempPath(), "beagle-honest-resume", Guid.NewGuid().ToString("N"));
+        var dir = TestTemp.NewPath("beagle-honest-resume-");
         Directory.CreateDirectory(dir);
         try
         {
@@ -289,7 +302,7 @@ public class AcpReconnectSurvivalTests : IAsyncLifetime
     {
         var command = MockAcpCommand();
         Skip.If(command is null, "Node or mock-acp.js unavailable");
-        var dir = Path.Combine(Path.GetTempPath(), "beagle-honest-resume", Guid.NewGuid().ToString("N"));
+        var dir = TestTemp.NewPath("beagle-honest-resume-");
         Directory.CreateDirectory(dir);
         try
         {
