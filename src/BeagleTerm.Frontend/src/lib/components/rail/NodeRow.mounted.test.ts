@@ -245,7 +245,7 @@ describe('NodeRow identity', () => {
       host!.remove();
     };
 
-    h.places.set(String(n.activityId), { project: null, folder: '/tmp' });
+    h.places.set(String(n.activityId), { project: null, folder: '/srv/notes' });
     render({ process: shell, node: n, line });
     await oneLine('its host answered, and it is in no project');
     h.places.clear();
