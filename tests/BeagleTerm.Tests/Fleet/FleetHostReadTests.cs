@@ -408,7 +408,7 @@ public sealed class FleetHostReadTests : IDisposable
     [InlineData(1, "", "unreachable", "cat: .config/fleet/host-mode: Permission denied")]
     public async Task ARunnerWhoseHostIsInItsOtherMode_IsAsleep_NotUnreachable(int exit, string marker, string state, string stderr = "")
     {
-        var path = Path.Combine(_dir.FullName, "modes.kdl");
+        var path = _dir.File("modes.kdl");
         File.WriteAllText(path, TwoModes);
         using var alloc = new FleetAllocations(aggregates: true, inventoryPath: path, new FleetAllocationRpcTests.FakeLauncher(),
             transportOf: s => s.Reach == "local" ? new FleetAllocationRpcTests.FakeTransport(s.Name) : new SshTransport(s.Name),
