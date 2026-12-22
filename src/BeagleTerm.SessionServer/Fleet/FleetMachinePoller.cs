@@ -133,14 +133,8 @@ internal sealed class FleetMachinePoller : IDisposable
             try { reported = (await PollOnceAsync(ct).ConfigureAwait(false)).State == "ok"; }
             catch (OperationCanceledException) when (ct.IsCancellationRequested) { return; }
             catch (Exception ex) { ServerLog.Log($"fleet: poll of {Machine} failed: {ex.GetType().Name}"); }
-            _failures = reported ? 0 : _failures + 1;
             if (!_transport.ViaSsh && _watch) EnsureWatcher();
-            var wait = !_transport.ViaSsh && _watcher is not null ? _interval * 6 : _interval;
-            // Another machine: as often as someone looks, or its work needs (a Wake still asks at once).
-            if (WaitNow is { } now) wait = now();
-            // Reads that keep failing over ssh back off, whoever looks.
-            if (_transport.ViaSsh && FailingWait(_failures) is var failing && failing > wait) wait = failing;
-            Interlocked.Exchange(ref _waitTicks, wait.Ticks);
+            var wait = WaitAfter(reported);
             try
             {
                 // A watch line arriving sooner than the plain interval after the last poll is held to the end of it
@@ -155,6 +149,19 @@ internal sealed class FleetMachinePoller : IDisposable
             }
             catch (OperationCanceledException) { return; }
         }
+    }
+
+    /// <summary>How long the loop leaves the machine alone after a poll that did or did not get a report.</summary>
+    internal TimeSpan WaitAfter(bool reported)
+    {
+        _failures = reported ? 0 : _failures + 1;
+        var wait = !_transport.ViaSsh && _watcher is not null ? _interval * 6 : _interval;
+        // Another machine: as often as someone looks, or its work needs (a Wake still asks at once).
+        if (WaitNow is { } now) wait = now();
+        // Reads that keep failing over ssh back off, whoever looks.
+        if (_transport.ViaSsh && FailingWait(_failures) is var failing && failing > wait) wait = failing;
+        Interlocked.Exchange(ref _waitTicks, wait.Ticks);
+        return wait;
     }
 
     /// <summary>Waits for a wake, at most <paramref name="wait"/> on the poller's own clock. False when none came.</summary>
