@@ -67,6 +67,7 @@ static class Program
                                 MailboxDriver.Fixture => new MailboxDriver(),
                                 ProgramStatusDriver.Fixture => new ProgramStatusDriver(),
                                 ActivityQuietDriver.Fixture => new ActivityQuietDriver(),
+                                PromptAnswerDriver.Fixture => new PromptAnswerDriver(),
                                 HookOrderDriver.Fixture => new HookOrderDriver(),
                                 OutcomeSettleDriver.Fixture => new OutcomeSettleDriver(),
                                 HandoverTurnTimesDriver.Fixture => new HandoverTurnTimesDriver(),
