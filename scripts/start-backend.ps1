@@ -18,7 +18,7 @@ param(
 
     # Put the local SessionServer daemon in its own INSTANCE: socket namespace AND database.
     #
-    # SocketPathBuilder falls back to {Temp}/beagle-term-{UID|UserName}, so by default every
+    # Without an instance name of its own the socket namespace is the user's one, so by default every
     # BeagleTerm on the machine — dev backend, an INSTALLED app, another checkout — shares one
     # discovery file and therefore one daemon. During E2E that means the tests can silently be
     # driving a daemon spawned by the installed Release build instead of the dev tree, which
