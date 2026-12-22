@@ -24,6 +24,18 @@ public sealed class BackgroundProcess
     public bool WasCancelled { get; private set; }
 
     /// <summary>
+    /// The user has seen how it ended. Kept with the record, so it lasts exactly as long: a window that reloads is told
+    /// with the list, and never draws an old failure again.
+    /// </summary>
+    public bool Seen { get; private set; }
+
+    /// <summary>Records that its end was seen; while it runs there is no end to see.</summary>
+    public void MarkSeen()
+    {
+        if (!IsRunning) Seen = true;
+    }
+
+    /// <summary>
     /// How it ended (<see cref="BeagleTerm.Utilities.RunOutcome"/>), null while it runs: a cancel is its owner's;
     /// otherwise its exit code decides — a command that ran and failed its tests delivered a verdict, not an error.
     /// </summary>

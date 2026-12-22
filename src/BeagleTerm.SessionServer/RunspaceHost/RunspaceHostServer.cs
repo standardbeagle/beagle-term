@@ -633,6 +633,12 @@ internal sealed class RunspaceHostServer
                 var job = FindJob(sm.JobManager, a);
                 return job is null ? null : N(new { instanceId = job.InstanceId.ToString(), success = sm.JobManager.StopJob(job.Id) });
             }
+            case "jobs.seen":
+            {
+                var job = FindJob(sm.JobManager, a);
+                job?.MarkSeen();
+                return job is null ? null : N(new { instanceId = job.InstanceId.ToString(), success = job.Seen });
+            }
             case "jobs.remove":
             {
                 var job = FindJob(sm.JobManager, a);

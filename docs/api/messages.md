@@ -202,6 +202,7 @@ Long-running command management.
 | `listBackgroundProcesses` | *(none)* | List all background processes |
 | `getBackgroundOutput` | `{ processId: string }` | Get buffered output for a background process |
 | `killBackgroundProcess` | `{ processId: string }` | Kill a background process |
+| `background:markSeen` | `{ processId: string }` | The user has seen how it ended. Kept with its record and listed as `seen`; ignored while it runs |
 | `removeBackgroundProcess` | `{ processId: string }` | Remove a completed background process |
 
 ### Backend to Frontend
@@ -214,6 +215,7 @@ Long-running command management.
 | `background:output:stream` | `{ processId: string, output: Output }` | Real-time output from a running process |
 | `background:completed` | `{ processId: string, exitCode: number, cancelled: boolean }` | Background process finished |
 | `background:killed` | `{ processId: string }` | Background process was killed |
+| `background:seen` | `{ processId: string }` | The user has seen how it ended |
 | `background:removed` | `{ processId: string, success: boolean }` | Background process was removed |
 
 ## PowerShell Jobs
@@ -227,6 +229,7 @@ Native PowerShell job management.
 | `listJobs` | *(none)* | List all PowerShell jobs |
 | `getJobOutput` | `{ instanceId: string, sessionManagerId: string, after?: { output, errors, warnings }, keep?: boolean, correlationId }` | Read a job's output. With `after` (a cursor) the reply holds only what is past it and nothing is consumed; without it, `keep` peeks at everything retained and its absence consumes. Answered by `job:output`, or `getJobOutput:error`, both echoing `correlationId` |
 | `stopJob` | `{ instanceId: string }` | Stop a running job |
+| `job:markSeen` | `{ instanceId: string, sessionManagerId: string }` | The user has seen how the job ended. Kept with the job and listed as `seen`; ignored while it runs |
 | `removeJob` | `{ instanceId: string }` | Remove a completed job |
 
 ### Backend to Frontend
@@ -236,6 +239,7 @@ Native PowerShell job management.
 | `job:list` | `{ jobs: JobInfo[] }` | List of all jobs |
 | `job:discovered` | `{ id: number, instanceId: string, name: string, state: string, hasMoreData: boolean, command: string, startTime: string, endTime?: string }` | New job detected |
 | `job:stateChanged` | `{ instanceId: string, state: string, hasMoreData: boolean, endTime?: string }` | Job state changed |
+| `job:seen` | `{ sessionId: string, instanceId: string }` | The user has seen how the job ended |
 | `job:removed` | `{ instanceId: string }` | Job removed |
 | `job:outputAvailable` | `{ id: number, instanceId: string }` | New output available |
 | `job:output` | `{ instanceId: string, output: unknown[], errors: string[], warnings: string[], hasMoreData: boolean, droppedCount: number, next?: { output, errors, warnings }, droppedTotal?: number, correlationId }` | Reply to `getJobOutput`. On a cursor read `next` is the cursor to send back and `droppedTotal` the job's total discarded entries (replace, do not add) |
