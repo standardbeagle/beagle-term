@@ -1,4 +1,5 @@
 using BeagleTerm.SessionServer.Fleet;
+using BeagleTerm.Terminal;
 using Xunit;
 
 namespace BeagleTerm.Tests.Fleet;
