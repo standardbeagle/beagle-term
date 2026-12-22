@@ -98,3 +98,6 @@ tests/playwright/e2e-durations.json
 
 # statewalk runs (tests/Statewalk/fleet/run.sh)
 .statewalk/
+
+# The dev server's per-launch token (scripts/start-backend.*): a secret, never committed.
+/.beagle-dev/

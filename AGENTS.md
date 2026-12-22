@@ -475,6 +475,20 @@ expensive part of a slow test: put only what needs to run alone there (`PsRunspa
 plain collection, serial with itself only; the latency-bound runspace tests live in
 `TimingSensitive`).
 
+**The dev backend needs its per-launch token** (`DevServerToken`). Every WebSocket upgrade and every HTTP route
+but `/` and `/health*` on :5280 must carry `X-Beagle-Dev-Token`, or get 401: the Origin check holds off a browser
+page, but any local process of any user sends no Origin. `scripts/start-backend.*` name the file
+(`BEAGLE_DEV_TOKEN_FILE`, default `<repo>/.beagle-dev/devserver-<port>.token`, directory 0700, file 0600); the
+backend writes a fresh token there **once it has the port**, and removes it before it lets the port go, so a second
+backend that cannot listen never costs the first its clients. A backend run from the source tree without the variable
+uses the same file, so a bare `dotnet run --dev-server` works with `pnpm dev`; one outside a source tree writes it under
+its state directory and logs the path. A folder the variable names that already exists is checked, never changed.
+Vite's proxy adds the header (`src/dev-server/dev-token.ts`) only to the dev page's own requests: loopback Host and
+Origin on the port Vite listens on, and, on Linux, a connection the kernel says is this user's process. A script that
+wants the backend reads the token file and connects to it, as the E2E suite does (`fixtures/dev-token.ts`); it gets
+nothing through :5273. The page and the agnt proxy never see the token. Only `/health*` is reached directly by
+`run-e2e.ps1`, tman and agnt.
+
 **The frontend must bind IPv4.** Bare `pnpm dev` binds `::1`, and `BASE_URL=http://127.0.0.1:5273`
 then cannot reach it — every test fails at `waitForSession` as if the app were dead. The
 `frontend` alias passes `--host 127.0.0.1`.
@@ -545,17 +559,25 @@ join gets a comment or a notice with the reason. To run the slow jobs on a branc
 merged by a maintainer. `scripts/ci/windows-checks-needed.sh` holds the rule. On a pull request no check is then named `test`, so the
 required `test` stays pending: that is how a merge past the batch shows. A new check goes in a workflow `merge-batch.yml` calls, and
 its job name in the service's list of jobs a batch must have run.
+**The rules run first.** `hygiene` (hygiene.yml, hosted, about 3 minutes) runs every test under `Hygiene/` and the tree scans on each
+ready pull request merged with main, and in each merge batch, where a failure stops the whole run. Before you label a pull request, check
+that this is green on its latest commit; if main has moved a lot since, update the branch first.
 **A draft runs the GitHub-hosted lints only.** `frontend`, `models` and the tree scans start when it is marked ready
 (`ready_for_review`), so keep a stack in draft until it is meant to merge. A job a draft skips has an expression for a name: a
 skipped required check counts as passed under a fixed one (`WorkflowDraftInvariantTests`).
 **A pull request that touches only frontend or E2E files no test reads skips the Windows .NET job.**
-`scripts/ci/dotnet-checks-needed.sh` (base commit) matches paths by prefix: under `src/BeagleTerm.Frontend/` or
+`scripts/ci/dotnet-checks-needed.sh` (base branch) matches paths by prefix: under `src/BeagleTerm.Frontend/` or
 `tests/playwright/`, a file is an input of `test` only if `scripts/ci/dotnet-suite-reads.txt` has a `read` line for
 it; otherwise only the tests that scan those trees as text (`scan` lines) run, on Linux, as the job `test-scanners`
 under the name `test`. `DotnetSuiteReadsTests` fails when a test file names either tree and the list does not
 account for it: a test that starts reading a frontend or spec file needs a `read` line, or a change to that file
 merges without the test run. (The old rule's `src/*` crossed `/`, so every frontend or spec change ran the whole
 Windows suite: 9 of 60 merged PRs, 2026-12-20.)
+**`test` is one build and four shards.** `test build` builds the Windows suite once and lists its tests; `test shard 1..4` run
+at the same time on whichever Windows runners are free, each with the filter `scripts/ci/test-shards.ps1` makes from
+`scripts/ci/test-shards.txt`; a shard runs its share of the gate and of the rest in two processes, as `tman gate` and the rest of the suite do; `test` is green only when every shard passed and together they ran exactly the listed tests, each
+once. A new test class needs no line there (shard 1 takes what no line names). When a shard runs long, download the runs'
+`dotnet-test-results-*` and write the map anew: `pwsh scripts/ci/test-shards.ps1 -Plan a.trx,b.trx,...`.
 `test (linux integration)` runs when `test` does: the tests outside the gate, on Linux, where the Linux-only ones
 (live upgrade, job control, the PTY host) are not skipped. `batch-gate` reads it.
 
@@ -779,7 +801,9 @@ needed them, and each set of copies had drifted:
   Port the one-file parse cannot see was overridden by 22. `ConnectionKey` still carries the
   parse-time port (it is needed before any connect); the host stays the resolved HostName, because
   handing Tmds.Ssh the alias makes it parse the alias's block and it throws on `HostKeyAlias`,
-  `ForwardAgent` and other directives it does not implement.
+  `ProxyCommand` and other directives it does not implement. (Directives it accepts at one value only,
+  such as `CheckHostIP`, are left out by `SshConfigPreprocessor`; `ForwardAgent` / `ForwardX11` are
+  switched off in `SshSettingsBuilder`.)
 - *The frontend's connection key* — sent by the backend (`connectionKey` / `hostLabel` on
   `sm:connected` and `sm:active-list`, read through `remoteConnectionKey`). The page derived it by
   stripping the URI's scheme, which cannot know what the backend fills in: a default-distro
@@ -1024,8 +1048,13 @@ exactly as after a restart without one (the sweep used to delete the file ten mi
 agent exited, so a chat that finished while the GUI was away lost its conversation). It goes when the
 user closes it (`acp.close` / `process.transcript {forget}` delete the file; nothing deletes a
 legacy `copilot` file). The
-user's own end of a session is the only other delete: `sm.disconnect` (close process / shut down
-desktop) and `process.kill`. **Nothing deletes a transcript by age or size** — it is core data, and
+user's own end of a session deletes its transcript (`sm.disconnect`: close process / shut down
+desktop; `process.kill`), and **the user's own clear deletes the finished output it covers**
+(`clear`, `cls`, Ctrl+L, one block's Clear → `sm.clearOutput`): from the history, the live transcript
+and its archive, so no reload, reattach, restart or other window (`sm.outputCleared`) brings it back.
+Only output goes: the commands stay for recall, and nothing that runs is touched. A daemon too old to
+delete is asked for its mark instead, and the window leaves out what a mark covers. Those are the only
+deletes. **Nothing deletes a transcript by age or size** — it is core data, and
 limits are for incidental data: there is no retention window (the start-up sweep removes only
 leftover `*.jsonl.tmp` rewrite files), and the abandonment sweep never deletes a transcript.
 

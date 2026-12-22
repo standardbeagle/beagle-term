@@ -304,7 +304,7 @@ internal static class StagedDeploy
         var stop = liveUpgrade is null
             ? $"{{ {RemoteConnectionBase.KillDaemonByPidFileScript}; }}; "
             // A daemon that answers is upgraded after the swap; one that does not is stopped as before.
-            : "_LU=; _UPG=; _OLDPID=$(cat \"${SOCK%.sock}.pid\" 2>/dev/null); " +
+            : "_LU=; _UPG=; _OLDPID=" + RemoteConnectionBase.ReadPidFile + "; " +
               "if [ -n \"$_OLDPID\" ] && [ -S \"$SOCK\" ] && kill -0 \"$_OLDPID\" 2>/dev/null; then _LU=1; " +
               $"else {{ {RemoteConnectionBase.KillDaemonByPidFileScript}; }}; fi; ";
         var upgrade = liveUpgrade is null

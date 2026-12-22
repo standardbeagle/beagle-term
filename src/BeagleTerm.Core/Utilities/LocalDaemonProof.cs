@@ -101,6 +101,35 @@ public static class LocalDaemonProof
         return null;
     }
 
+    /// <summary>
+    /// The daemon's side of <see cref="WhyNotSamePeer"/>: null when the client that connected to its socket may stay,
+    /// otherwise why it is refused. A peer the kernel proves to be another user is refused always. One whose user cannot be
+    /// read is let through where the socket's own ACL keeps other users out, which is everywhere BeagleTerm makes the
+    /// directory (<see cref="PrivateDirectory.EnsureSocketDirectory"/>): it is an ordinary case there, an elevated window
+    /// with an ordinary daemon or the reverse. Where others can reach the socket (<paramref name="openToOthers"/>: a runtime
+    /// root the user chose, with grants for others), it is refused, because another ordinary user's process looks exactly
+    /// like that. A Windows too old to give a peer's process id says so of everybody, which proves nothing of anybody.
+    /// On Linux and macOS the 0600 socket in a 0700 directory is the check, and nothing here changes what connects.
+    /// </summary>
+    public static string? WhyRefuseClient(Socket accepted, Func<bool> openToOthers)
+    {
+        if (!OperatingSystem.IsWindows()) return null;
+        var peer = PeerOf(accepted);
+        return WhyRefuseClient(peer, peer is null ? WindowsPeerPid(accepted) : null, peer is null && openToOthers());
+    }
+
+    /// <summary>The rule of <see cref="WhyRefuseClient(Socket, Func{bool})"/> over what the kernel said.</summary>
+    /// <param name="peer">Null when the peer's user could not be read.</param>
+    /// <param name="pid">The peer's process id when it is known though its user is not; null when the kernel gave none.</param>
+    internal static string? WhyRefuseClient(Peer? peer, int? pid, bool openToOthers) => peer switch
+    {
+        { SameUser: false } p => $"process {p.Pid} runs as another user",
+        null when pid is { } unread && openToOthers =>
+            $"the user of process {unread} could not be read, and other accounts can write in the runtime directory; " +
+            "remove their access to it, or set a runtime directory in your profile",
+        _ => null,
+    };
+
     /// <summary>Whether the live process <paramref name="pid"/> has the recorded start time (a fresh read).</summary>
     internal static bool StartTimeMatches(int pid, long recordedStartTicks)
     {
@@ -208,10 +237,7 @@ public static class LocalDaemonProof
             }
             if (OperatingSystem.IsWindows())
             {
-                var outBuf = new byte[4];
-                if (socket.IOControl(unchecked((int)0x58000100) /* SIO_AF_UNIX_GETPEERPID */, null, outBuf) < 4) return null;
-                var pid = BinaryPrimitives.ReadInt32LittleEndian(outBuf);
-                return pid > 0 && WindowsProcessUser.IsCurrentUser(pid) is { } same ? new Peer(pid, same) : null;
+                return WindowsPeerPid(socket) is { } pid && WindowsProcessUser.IsCurrentUser(pid) is { } same ? new Peer(pid, same) : null;
             }
         }
         catch
@@ -219,6 +245,22 @@ public static class LocalDaemonProof
             // fall through: the kernel did not say
         }
         return null;
+    }
+
+    /// <summary>The process id at the other end (<c>SIO_AF_UNIX_GETPEERPID</c>); null on a Windows that cannot say.</summary>
+    [SupportedOSPlatform("windows")]
+    private static int? WindowsPeerPid(Socket socket)
+    {
+        try
+        {
+            var outBuf = new byte[4];
+            // Windows writes the id and reports 0 bytes returned (seen on 10.0.26300): the count says nothing. Taken as "no
+            // answer", it left every peer unknown and both ends' check without effect.
+            socket.IOControl(unchecked((int)0x58000100), null, outBuf);
+            var pid = BinaryPrimitives.ReadInt32LittleEndian(outBuf);
+            return pid > 0 ? pid : null;
+        }
+        catch (Exception ex) when (ex is SocketException or ObjectDisposedException or InvalidOperationException) { return null; }
     }
 
     // ---- Windows owners ----
@@ -233,8 +275,9 @@ public static class LocalDaemonProof
                 : new FileInfo(path).GetAccessControl(AccessControlSections.Owner).GetOwner(typeof(SecurityIdentifier));
             using var me = WindowsIdentity.GetCurrent();
             if (owner is null || me.User is null) return null;
-            // A file the user creates while elevated is owned by Administrators, not the user.
-            return owner.Equals(me.User) || (me.Owner is { } tokenOwner && owner.Equals(tokenOwner));
+            // What the user makes while elevated is owned by Administrators, not the user, and an ordinary window must
+            // still find it its own: one rule with the daemon's (WindowsOwnerOnly).
+            return WindowsOwnerOnly.IsTrustedOwner(owner, me.User) || (me.Owner is { } tokenOwner && owner.Equals(tokenOwner));
         }
         catch
         {
