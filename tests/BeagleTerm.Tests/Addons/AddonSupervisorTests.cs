@@ -17,13 +17,12 @@ namespace BeagleTerm.Tests.Addons;
 /// </summary>
 public sealed class AddonSupervisorTests : IDisposable
 {
-    private readonly string _dir = Path.Combine(Path.GetTempPath(), "addon-tests-" + Guid.NewGuid().ToString("N")[..8]);
+    private readonly string _dir = TestTemp.CreateSubdirectory("bt-addon-").FullName;
     private readonly FakeTimeProvider _time = new(new DateTimeOffset(2026, 12, 20, 12, 0, 0, TimeSpan.Zero));
     private readonly FakeHost _host;
 
     public AddonSupervisorTests()
     {
-        Directory.CreateDirectory(_dir);
         _host = new FakeHost(_time);
     }
 
@@ -453,6 +452,108 @@ public sealed class AddonSupervisorTests : IDisposable
         Assert.Equal((AddonStates.Running, _host.Spawns[1].ProcessId), (view.State, view.ProcessId));
     }
 
+    // ---- what a server that takes over ends, and how a stop is told -----------------------------------------------------
+
+    [Fact]
+    public async Task A_copy_that_outlived_its_server_is_ended_when_its_addon_was_turned_off_or_removed_meanwhile()
+    {
+        await WriteAsync(Usage(enabled: false));
+        var off = _host.Live("addon:ai-usage");
+        var gone = _host.Live("addon:removed-one");
+        using var s = NewSupervisor();
+        await s.ReconcileAsync();
+        await WaitForAsync(() => { lock (_host.Stopped) return _host.Stopped.Count >= 2; }, "both survivors to be ended");
+
+        Assert.Equal(new[] { off, gone }.Order(), _host.Stopped.Order());
+        Assert.Empty(_host.Spawns);
+        Assert.Equal(AddonStates.Disabled, (await ViewAsync(s)).State);
+    }
+
+    [Fact]
+    public async Task A_file_that_cannot_be_read_at_start_ends_no_survivor()
+    {
+        await File.WriteAllTextAsync(ConfigPath, "addon \"ai-usage\" {");
+        _host.Live("addon:ai-usage");
+        using var s = NewSupervisor();
+        await s.ReconcileAsync();
+        await s.ReconcileAsync();
+        Assert.Empty(_host.Stopped);
+    }
+
+    [Fact]
+    public async Task A_stop_that_ran_out_of_time_is_said_and_asked_again()
+    {
+        await WriteAsync(Usage());
+        using var s = NewSupervisor();
+        await s.ReconcileAsync();
+        var pid = _host.Spawns[0].ProcessId;
+
+        _host.Linger = true;
+        Assert.Equal(AddonStates.Stopping, (await s.SetEnabledAsync("ai-usage", false)).State);
+        Assert.Equal([pid], _host.Stopped);
+        await s.ReconcileAsync();
+        Assert.Equal([pid], _host.Stopped); // not asked on every pass
+
+        _time.Advance(AddonRules.StopRetry);
+        await s.ReconcileAsync();
+        Assert.Equal([pid, pid], _host.Stopped);
+        Assert.Equal(AddonStates.Stopping, (await ViewAsync(s)).State);
+
+        _host.Exit(pid, null, null);
+        await s.ReconcileAsync();
+        Assert.Equal(AddonStates.Disabled, (await ViewAsync(s)).State);
+    }
+
+    [Fact]
+    public async Task A_name_that_changes_only_in_case_is_the_same_addon()
+    {
+        await WriteAsync(Usage());
+        using (var s = NewSupervisor()) await s.ReconcileAsync();
+        await WriteAsync(Usage() with { Name = "AI-Usage" });
+        using var next = NewSupervisor();
+        await next.ReconcileAsync();
+        Assert.Single(_host.Spawns);
+        Assert.Equal(AddonStates.Running, (await ViewAsync(next, "AI-Usage")).State);
+    }
+
+    [Fact]
+    public async Task What_it_runs_and_what_it_printed_are_shown_without_their_secrets()
+    {
+        await WriteAsync(new AddonEntry("ai-usage", "ai-usage", ["--api-key", "hunter2", "--token=tok-xyzzy", "--status", "sk-ant-REDACTED"]));
+        using var s = NewSupervisor();
+        for (var i = 0; i < 3; i++)
+        {
+            await s.ReconcileAsync();
+            _host.Exit(_host.Spawns[^1].ProcessId, 1, "using password=swordfish99\nboom");
+            await SettleAsync(s);
+            _time.Advance(TimeSpan.FromMinutes(1));
+        }
+        var view = await ViewAsync(s);
+        Assert.Equal("ai-usage --api-key [redacted] --token=[redacted] --status [redacted]", view.Command);
+        Assert.Contains("boom", view.LastOutput);
+        var said = string.Join('\n', _host.Notices.Select(n => n.Body)) + view.LastOutput + await File.ReadAllTextAsync(StatePath);
+        foreach (var secret in new[] { "hunter2", "tok-xyzzy", "swordfish99", "sk-ant-REDACTED" }) Assert.DoesNotContain(secret, said);
+        // The program itself is given them.
+        Assert.Contains("hunter2", _host.Spawns[0].Args);
+    }
+
+    [Fact]
+    public async Task An_add_that_would_make_the_file_unreadable_is_refused_and_changes_nothing()
+    {
+        using var s = NewSupervisor();
+        var big = Enumerable.Repeat(new string('x', 1024), AddonEntry.MaxArgs).ToArray();
+        var added = 0;
+        var refusal = await Assert.ThrowsAsync<AddonRefusal>(async () =>
+        {
+            for (; added < AddonEntry.MaxAddons; added++) await s.AddAsync(new AddonEntry("a" + added, "watcher", big), replace: false);
+        });
+        Assert.Equal("too-large", refusal.Reason);
+        var read = AddonConfigFile.Read(ConfigPath);
+        Assert.Empty(read.Problems);
+        Assert.Equal(added, read.Entries.Count);
+        Assert.False((await s.SetEnabledAsync("a0", false)).Enabled); // still editable
+    }
+
     // ---- the wire: who is said, and the booking's bounds --------------------------------------------------------------
 
     private sealed record Wire(ServerClient Client, MemoryStream Out);
@@ -558,6 +659,11 @@ public sealed class AddonSupervisorTests : IDisposable
                     .Select(kv => new AddonProcess(kv.Key, kv.Value.StartedAt)).ToList();
         }
 
+        public IReadOnlyList<(string ProcessId, string Tag)> AllTagged()
+        {
+            lock (_live) return _live.Select(kv => (kv.Key, kv.Value.Tag)).ToList();
+        }
+
         public string? Resolve(string command) => Installed.Contains(command) ? "/bin/" + command : null;
         public Task<string> SpawnAsync(string name, string program, string[] args, string tag, AddonBooking? booking, CancellationToken ct)
         {
@@ -572,11 +678,11 @@ public sealed class AddonSupervisorTests : IDisposable
             lock (_exits) return _exits[processId].Task.WaitAsync(ct);
         }
 
-        public Task StopAsync(string processId)
+        public Task<bool> StopAsync(string processId)
         {
             lock (Stopped) Stopped.Add(processId);
             if (!Linger) Exit(processId, null, null);
-            return Task.CompletedTask;
+            return Task.FromResult(!Linger);
         }
 
         public void Notice(string name, string? title, string body) => Notices.Add((name, title, body));
@@ -609,10 +715,14 @@ public sealed class AddonRulesTests
     {
         var node = Path.Combine("/usr/bin", "node");
         var files = new HashSet<string> { node, "/opt/x/ai-usage" };
-        Assert.Equal(node, AddonRules.Resolve("node", "/bin:/usr/bin", files.Contains, windows: false));
-        Assert.Null(AddonRules.Resolve("nope", "/bin:/usr/bin", files.Contains, windows: false));
-        Assert.Equal("/opt/x/ai-usage", AddonRules.Resolve("/opt/x/ai-usage", "", files.Contains, windows: false));
-        Assert.Null(AddonRules.Resolve("/opt/y/ai-usage", "/opt/x", files.Contains, windows: false));
+        Assert.Equal(node, AddonRules.Resolve("node", "/bin:/usr/bin", files.Contains, windows: false, "/home/u"));
+        Assert.Null(AddonRules.Resolve("nope", "/bin:/usr/bin", files.Contains, windows: false, "/home/u"));
+        Assert.Equal("/opt/x/ai-usage", AddonRules.Resolve("/opt/x/ai-usage", "", files.Contains, windows: false, "/home/u"));
+        Assert.Null(AddonRules.Resolve("/opt/y/ai-usage", "/opt/x", files.Contains, windows: false, "/home/u"));
+        // Relative to the home directory, where it is started; a relative PATH entry names no fixed program.
+        files.Add(Path.GetFullPath("/home/u/bin/feed"));
+        Assert.Equal(Path.GetFullPath("/home/u/bin/feed"), AddonRules.Resolve("./bin/feed", "", files.Contains, windows: false, "/home/u"));
+        Assert.Null(AddonRules.Resolve("feed", "bin:.", _ => true, windows: false, "/home/u"));
         Assert.Equal(Path.Combine("/home/u", ".local/bin/ai-usage"), AddonRules.ExpandHome("~/.local/bin/ai-usage", "/home/u"));
     }
 
@@ -649,6 +759,15 @@ public sealed class AddonRulesTests
         Assert.False(AddonConfigFile.Parse("addon \"a\" {").Usable);
         Assert.True(read.Usable);
         Assert.True(read.Declares("nocmd"));
+    }
+
+    [Fact]
+    public void A_control_character_in_a_command_or_argument_is_a_problem_and_holds_the_entry()
+    {
+        var read = AddonConfigFile.Parse("addon \"a\" {\n command \"x\"\n args \"\u001b[2J\"\n}\naddon \"b\" {\n command \"y\\tz\"\n}\n");
+        Assert.Empty(read.Entries);
+        Assert.Equal(2, read.Problems.Count);
+        Assert.True(read.Declares("a") && read.Declares("b"));
     }
 
     [Fact]

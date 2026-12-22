@@ -466,6 +466,17 @@ public sealed class ReadonlyTerminalTests : IDisposable
     }
 
     [Fact]
+    public void AnAddonsTag_FromADonorThatLetClientsSetIt_IsNotTakenOver()
+    {
+        var handed = new BeagleTerm.SessionServer.LiveUpgrade.HandedProcess
+        {
+            Id = "p1", SessionManagerId = "sm1", Pid = 1, MasterFd = 0, Command = "bash", Tags = ["addon:ai-usage", "team:dev"],
+        };
+        Assert.Equal(["team:dev"], ProcessRpcHandler.TagsHandedOver(handed)!);
+        Assert.Equal(["addon:ai-usage", "team:dev"], ProcessRpcHandler.TagsHandedOver(handed with { AddonTagsReserved = true })!);
+    }
+
+    [Fact]
     public async Task AnAddonsTag_IsTheDaemons_NoClientMayPutItOnOrTakeItOff()
     {
         // The add-on supervisor adopts and ends processes by this tag: a client that could add it would have the
