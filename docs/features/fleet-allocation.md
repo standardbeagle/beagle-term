@@ -204,7 +204,7 @@ booked — waiting first, longest wait first.
 The aggregating daemon keeps a history of every machine's finished runs, so the fleet's efficiency can
 be measured over time. tman keeps a record per run in `~/.tman/runs` for about a day; on the back of a
 poll that answered, at most every 10 minutes per machine, the daemon reads them with `tman ls --all
---json` over the same path its polls take (local, ssh, wsl.exe; 60s bound, 32 MB cap) — well inside
+--json` over the same path its polls take (local, ssh, wsl.exe; read as it arrives, whatever its size) — well inside
 that day, so nothing is pruned before it is read.
 
 It is rolled up per **machine per hour** (UTC, by when each run ENDED; `FleetRunHour`): runs by kind,
