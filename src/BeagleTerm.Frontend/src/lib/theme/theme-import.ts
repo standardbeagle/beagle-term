@@ -134,8 +134,8 @@ export function paletteToTheme(
   set('term-fg', palette.foreground);
   set('term-cursor', palette.cursor ?? palette.foreground);
   set('term-cursor-accent', palette.cursorText ?? palette.background);
-  // An ink made for a light selection is unreadable on the dark base's deep blue: it gets a mid blue.
-  set('term-selection-bg', palette.selectionBackground ?? (appearance === 'dark' && palette.selectionForeground ? '#569cd6' : undefined));
+  // The dark base's deep blue suits its own colours: a dark scheme that names no selection gets a mid blue.
+  set('term-selection-bg', palette.selectionBackground ?? (appearance === 'dark' ? '#569cd6' : undefined));
   set('term-selection-fg', palette.selectionForeground);
   ANSI_SLOTS.forEach((slot, i) => set(slot, palette.ansi[i]));
   return { id: customThemeId(label), label, appearance, tokens };

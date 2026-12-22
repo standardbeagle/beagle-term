@@ -5,10 +5,10 @@ import type { Theme } from './registry';
 
 /**
  * The editor's selection. It names its own ink: the app's `::selection` ink is made for the accent, and on these
- * backgrounds it was 1.5:1 and 1.7:1.
+ * backgrounds it was 1.5:1 and 1.7:1. Not the terminal's pair, which an imported colour scheme replaces.
  */
 export function editorSelection(t: Theme): { background: string; ink: string } {
-  return { background: t.appearance === 'dark' ? oneDarkColor.selection : t.tokens['term-selection-bg'], ink: t.tokens['text-primary'] };
+  return { background: t.appearance === 'dark' ? oneDarkColor.selection : '#add6ff', ink: t.tokens['text-primary'] };
 }
 
 /** A light EditorView theme built from intent tokens. */
