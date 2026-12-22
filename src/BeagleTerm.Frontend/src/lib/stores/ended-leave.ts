@@ -13,8 +13,11 @@ import type { DesktopProcess } from '$lib/types/desktop';
 /** How long a failed one is in front of the user before it counts as seen. */
 export const SEEN_MS = 8_000;
 
+/** What the rule reads of a program: a desktop's process, or background work in the dock (dock-work.svelte.ts). */
+export type EndedCandidate = Pick<DesktopProcess, 'id' | 'type' | 'state' | 'exitCode'>;
+
 export interface EndedLeaveDeps {
-  desktops(): ReadonlyArray<{ id: string; processes: readonly DesktopProcess[] }>;
+  desktops(): ReadonlyArray<{ id: string; processes: readonly EndedCandidate[] }>;
   /** Drawn in the desktop's panes now (not docked, not behind another). */
   onScreen(desktopId: string, processId: string): boolean;
   /** The user has the desktop in front of them: it is the open tab, and somebody is at the window. */

@@ -4,9 +4,12 @@ import { randomUUID } from 'node:crypto';
 import { closeAllSessions, runCommand, waitForSession } from '../fixtures';
 
 /**
- * A working mark turns only while its terminal's activity flows (ActivityFlow.cs, activity-flow.svelte.ts): while output
- * arrives, and until 4 s after the last of it; then it holds still and nothing on it animates. Nothing animates at all
- * while the window cannot be seen (minimized: the host's `window:state`, which WebView2 never reports to the page).
+ * A working mark turns for as long as its terminal is working (processRingFlow): while output arrives AND while it is
+ * silent — an agent thinking between outputs is working, and only silence past its threshold (`stalled`) changes the
+ * look. It used to hold still 4 s after the last output (the daemon's flow), which made live work look dead on a
+ * machine with power to spare. The window is held in the full motion tier ("Always animate") so the machine running the
+ * test cannot decide for it. Nothing animates at all while the window cannot be seen (minimized: the host's
+ * `window:state`, which WebView2 never reports to the page).
  *
  * The program is a fake that says it is working (OSC 7501 — the daemon's verdict, whatever its screen looks like),
  * prints a line every 300 ms for a few seconds, prints an end marker, and then sits silent, still "working".
@@ -68,6 +71,15 @@ function runningLoops(page: Page): Promise<string[]> {
     .map((a) => `${(a as CSSAnimation).animationName ?? 'animation'} on ${((a.effect as KeyframeEffect | null)?.target as Element | null)?.className ?? '?'}`));
 }
 
+async function setMotionPreference(page: Page, value: 'auto' | 'always' | 'never'): Promise<void> {
+  await page.evaluate(async (v) => {
+    const mod = (await import('/src/lib/stores/settings.svelte.ts' as string)) as {
+      settingsStore: { setMotionPreference(p: string): void };
+    };
+    mod.settingsStore.setMotionPreference(v);
+  }, value);
+}
+
 async function setMinimized(page: Page, minimized: boolean): Promise<void> {
   await page.evaluate(async (m) => {
     const mod = (await import('/src/lib/stores/page-visibility.svelte.ts' as string)) as {
@@ -77,13 +89,15 @@ async function setMinimized(page: Page, minimized: boolean): Promise<void> {
   }, minimized);
 }
 
-test('a working mark turns while output flows, holds still 4 s after it stops, and nothing moves while minimized', async ({ browser }) => {
+test('a working mark turns while output flows and keeps turning while it is silent, and nothing moves while minimized', async ({ browser }) => {
   test.setTimeout(180_000);
   await closeAllSessions();
   const ctx = await browser.newContext();
   const page = await ctx.newPage();
   try {
     await waitForSession(page, '/?auto-session');
+    await setMotionPreference(page, 'always');
+    await expect.poll(() => page.evaluate(() => document.documentElement.dataset.motion), { timeout: 10_000 }).toBe('full');
     const token = randomUUID().slice(0, 8);
     const command = isWindows ? `pwsh -NoLogo -NoProfile -EncodedCommand ${pwshFake(token)}` : await writePosixFake(page, token);
     await runCommand(page, command);
@@ -104,19 +118,14 @@ test('a working mark turns while output flows, holds still 4 s after it stops, a
       await setMinimized(page, false);
     }
 
-    // The output ends: the orb keeps turning for the tail, then holds still — and is still "working".
+    // The output ends and it is still working: the orb keeps turning well past the old 4 s tail (the daemon's flow is
+    // off by then), and no animation budget cuts it off in the full tier.
     await expect.poll(() => blockText(page, `flow-end-${token}`), { timeout: 20_000 }).toContain(`flow-end-${token}`);
-    const ended = Date.now();
-    await expect(block.locator('.orb.flow')).toHaveCount(0, { timeout: 12_000 });
-    const stoppedAfter = Date.now() - ended;
-    // 4 s of tail, read on the daemon's 1 s tick: never at once, never long after.
-    expect(stoppedAfter, `stopped ${stoppedAfter} ms after the last output`).toBeGreaterThanOrEqual(2_000);
-    expect(stoppedAfter, `stopped ${stoppedAfter} ms after the last output`).toBeLessThanOrEqual(9_000);
-    await expect(block.locator('.orb[data-s="working"]')).toHaveCount(1);
-
-    // Idle: nothing in the block animates any more.
-    await expect.poll(() => playStates(block).then((s) => s.filter((p) => p === 'running'))).toEqual([]);
+    await page.waitForTimeout(9_000);
+    await expect(block.locator('.orb.flow[data-s="working"]')).toHaveCount(1);
+    expect(await playStates(orb)).toContain('running');
   } finally {
+    await setMotionPreference(page, 'auto').catch(() => {});
     await ctx.close();
     // The fake sleeps for minutes and its desktop lives on the daemon: end it so the next page does not restore it.
     await closeAllSessions();

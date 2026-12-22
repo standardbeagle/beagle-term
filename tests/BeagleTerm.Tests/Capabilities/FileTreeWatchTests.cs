@@ -18,11 +18,12 @@ namespace BeagleTerm.Tests.Capabilities;
 public sealed class FileTreeWatchTests : IDisposable
 {
     private readonly string _root;
+    private readonly TestTempDir _rootTmp = TestTempDir.Create("filetree-watch");
     private readonly FileTreeRpcHandler _handler = new();
 
     public FileTreeWatchTests()
     {
-        _root = Directory.CreateTempSubdirectory("filetree-watch-").FullName;
+        _root = _rootTmp.Path;
     }
 
     [DllImport("libc")]
@@ -31,7 +32,7 @@ public sealed class FileTreeWatchTests : IDisposable
     public void Dispose()
     {
         _handler.Dispose();
-        try { Directory.Delete(_root, recursive: true); } catch { }
+        _rootTmp.Dispose();
     }
 
     [Fact]

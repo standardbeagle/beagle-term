@@ -12,7 +12,7 @@
   import { fleetAllocationStore, fleetPanel } from '$lib/stores/fleet-allocation.svelte';
   import { fleetLeaseStore, fleetHolderLabel, fleetAge, leaseReleaseQuestion, type FleetLease } from '$lib/stores/fleet-leases.svelte';
 
-  $effect(() => fleetAllocationStore.start());
+  $effect(() => fleetAllocationStore.start({ watching: true }));
   $effect(() => fleetLeaseStore.start());
 
   const leases = $derived(fleetLeaseStore.leases);

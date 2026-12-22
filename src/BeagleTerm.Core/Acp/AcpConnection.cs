@@ -106,6 +106,7 @@ internal sealed class AcpConnection : IDisposable
         // script that appends to ~/.bashrc is invisible to this process otherwise — see
         // AgentExecutableResolver. No-op when the command is already a path or already found.
         var executable = AgentExecutableResolver.Resolve(command, logger);
+        if (AgentStandIns.Current.Refuse(executable) is { } refusal) throw new AcpUserFacingException(refusal);
 
         var startInfo = new ProcessStartInfo
         {

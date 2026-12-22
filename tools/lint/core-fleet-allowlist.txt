@@ -25,6 +25,7 @@ src/BeagleTerm.Core/Utilities/BeagleTermPaths.cs::Environment.GetEnvironmentVari
 src/BeagleTerm.Core/Utilities/BeagleTermPaths.cs::: Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".config", "fleet", "machines.kdl");  # phase 3/4: generic extension point replaces it
 src/BeagleTerm.Core/Utilities/BeagleTermPaths.cs::public static string FleetMachinesPath =>  # phase 3/4: generic extension point replaces it
 src/BeagleTerm.Core/Utilities/BeagleTermPaths.cs::public static string FleetResourcesPath => Path.Combine(DataDirectory, "fleet-resources.json");  # phase 3/4: generic extension point replaces it
+src/BeagleTerm.Core/Utilities/BeagleTermPaths.cs::public const string FleetHostModeFile = ".config/fleet/host-mode";  # phase 3/4: generic extension point replaces it
 src/BeagleTerm.Frontend/src/App.svelte::<FleetPanel onClose={() => fleetPanel.close()} onFocusAgent={focusFleetAgent} />  # phase 1/4: UI contribution points; the slot wait becomes the generic admission strip
 src/BeagleTerm.Frontend/src/App.svelte::fleetPanel.close();  # phase 1/4: UI contribution points; the slot wait becomes the generic admission strip
 src/BeagleTerm.Frontend/src/App.svelte::function focusFleetAgent(agent: FleetAgent): boolean {  # phase 1/4: UI contribution points; the slot wait becomes the generic admission strip
@@ -105,6 +106,7 @@ src/BeagleTerm.Frontend/src/lib/components/SlotWaitStrip.mounted.test.ts::expect
 src/BeagleTerm.Frontend/src/lib/stores/slot-waits.svelte.ts::const outcome = await tryRequest<{ retaken?: boolean; why?: string; position?: number | null }>('fleet:retry', {  # phase 1/4: UI contribution points; the slot wait becomes the generic admission strip
 src/BeagleTerm.SessionServer/DispatchOrdering.cs::"fleet.allocation", "fleet.subscribe", "fleet.unsubscribe", "fleet.reserve", "fleet.unreserve", "fleet.cancel",  # phase 4: fleet daemon code becomes the plugin process
 src/BeagleTerm.SessionServer/DispatchOrdering.cs::"fleet.retry", "fleet.stats");  # phase 4: fleet daemon code becomes the plugin process
+src/BeagleTerm.SessionServer/DispatchOrdering.cs::Add(Unordered, "fleet.hostRead");  # phase 4: fleet daemon code becomes the plugin process; a new RPC must declare its ordering here
 src/BeagleTerm.SessionServer/DispatchOrdering.cs::Add(Unordered, "fleet.overuseReply", "fleet.startNow", "fleet.prio");  # phase 4: fleet daemon code becomes the plugin process; a new RPC must declare its ordering here until then
 src/BeagleTerm.Frontend/src/lib/components/DesktopSidebar.svelte::<FleetLens bind:this={fleetLens} />  # phase 1: the Fleet UI becomes the plugin's frontend
 src/BeagleTerm.Frontend/src/lib/components/DesktopSidebar.svelte::if (lens === 'fleet' && !collapsed) return fleetLens?.focusFirst() ?? false;  # phase 1: the Fleet UI becomes the plugin's frontend

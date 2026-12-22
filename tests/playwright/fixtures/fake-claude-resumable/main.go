@@ -4,8 +4,8 @@
 //	claude --session-id <uuid>   asks one question (title and choices from question.txt beside it, with a summary when
 //	                             summary.txt is there), prints "asked" and by which route ("round" or "notice"), and
 //	                             runs until the file `end` appears beside it
-//	claude --resume <uuid>       reads its mail as a resumed agent does; a message that names an answer to read is
-//	                             followed ("heard <choice>"), and then it looks again ("then nothing" or "then more");
+//	claude --resume <uuid>       reads its mail as a resumed agent does; the message with the user's answer says what was
+//	                             chosen ("heard <choice>"), and then it looks again ("then nothing" or "then more");
 //	                             one that says the user dismissed the question is "told dismissed"
 package main
 
@@ -20,7 +20,8 @@ import (
 	"time"
 )
 
-var readWith = regexp.MustCompile("bctl notice wait ([A-Za-z0-9_-]+)")
+// The answer as the daemon mails it (Posts/AnswerMail.cs): the choice by its label.
+var answered = regexp.MustCompile(`(?s)The user answered .*"(Ship|Hold) it"`)
 
 func main() {
 	exe, err := os.Executable()
@@ -78,23 +79,18 @@ func ask(dir string) {
 
 func resumed(dir string) {
 	fmt.Println("resumed")
-	var id string
-	for id == "" {
+	for heard := false; !heard; {
 		mail, _ := bctl(dir, "msg", "recv", "--wait", "30") // a wait that ends empty is an exit code, not a fault
-		if strings.Contains(mail, "the user dismissed") {
+		if strings.Contains(mail, "The user dismissed") {
 			fmt.Println("told dismissed")
 			time.Sleep(time.Hour)
 		}
-		if m := readWith.FindStringSubmatch(mail); m != nil {
-			id = m[1]
+		if m := answered.FindStringSubmatch(mail); m != nil {
+			fmt.Println("heard " + strings.ToLower(m[1]))
+			heard = true
 		}
 	}
-	answer, err := bctl(dir, "notice", "wait", id, "--timeout", "30s")
-	if err != nil {
-		fail(fmt.Errorf("%v: %s", err, answer))
-	}
-	fmt.Println("heard " + strings.TrimSpace(answer))
-	if mail, _ := bctl(dir, "msg", "recv", "--wait", "3"); readWith.MatchString(mail) {
+	if mail, _ := bctl(dir, "msg", "recv", "--wait", "3"); strings.Contains(mail, "The user ") {
 		fmt.Println("then more")
 	} else {
 		fmt.Println("then nothing")

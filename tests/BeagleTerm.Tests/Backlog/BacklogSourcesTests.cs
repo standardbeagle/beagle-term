@@ -40,6 +40,10 @@ public sealed class BacklogSourcesTests : IDisposable
         public bool Reachable = true;
         public bool CompletePull = true;
         public SourceRenewal? NextRenewal;
+        /// <summary>A release waits for this before it is done.</summary>
+        public Task Releasing = Task.CompletedTask;
+        /// <summary>What happens on the host while a renewal is under way.</summary>
+        public Action? Renewing;
 
         public string Kind => "fake";
 
@@ -76,6 +80,7 @@ public sealed class BacklogSourcesTests : IDisposable
         public Task<SourceRenewal> RenewAsync(BacklogSourceConfig source, string reference, string holder, CancellationToken ct)
         {
             Note("renew " + reference);
+            Renewing?.Invoke();
             return Task.FromResult(NextRenewal ?? new SourceRenewal.Renewed(new SourceLease(null, null, TimeSpan.FromMinutes(2))));
         }
 
@@ -88,12 +93,13 @@ public sealed class BacklogSourcesTests : IDisposable
             return Task.FromResult("done");
         }
 
-        public Task<string> ReleaseAsync(BacklogSourceConfig source, string reference, string holder, string why, CancellationToken ct)
+        public async Task<string> ReleaseAsync(BacklogSourceConfig source, string reference, string holder, string why, CancellationToken ct)
         {
             Note("release " + reference);
+            await Releasing.WaitAsync(ct);
             Leases.Remove(reference);
             lock (Released) Released.Add((reference, why));
-            return Task.FromResult("back to todo");
+            return "back to todo";
         }
 
         public string? StartNote(BacklogSourceConfig source, string reference, BacklogLease lease) =>
@@ -257,6 +263,74 @@ public sealed class BacklogSourcesTests : IDisposable
         Assert.Equal(BacklogLease.Completed, Only(service, "T-1").Lease!.State);
         Assert.Equal("done", Only(service, "T-1").Lease!.Note);
         Assert.Equal(BacklogLease.Released, Only(service, "T-2").Lease!.State);
+    }
+
+    /// <summary>The next lease has the same holder: taken before the last one is given back, it would be let go with it.</summary>
+    [Fact]
+    public async Task AnItemIsNotClaimedAgain_WhileItsLastLeaseIsStillBeingGivenBack()
+    {
+        var (service, sources) = NewBacklog();
+        AddSource(sources);
+        _fake.Ready.Add(("T-1", "first", "normal"));
+        await sources.PullAsync(CancellationToken.None);
+        await service.TickAsync(CancellationToken.None);
+        var item = Only(service, "T-1");
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        _fake.Releasing = release.Task;
+        service.OnExited(item.ProcessId!, 1);
+
+        var claims = _fake.Count("claim T-1");
+        var early = await sources.ClaimAsync(item, CancellationToken.None);
+        Assert.Null(early.Lease);
+        Assert.StartsWith("source-busy:", early.Wait);
+        Assert.Equal(claims, _fake.Count("claim T-1"));
+
+        release.SetResult();
+        await sources.EndingsSettled();
+        Assert.True((await sources.ClaimAsync(item, CancellationToken.None)).Lease is { IsHeld: true });
+    }
+
+    /// <summary>The pass sees the agent's exit before it is reported: its work is done, not up for others again.</summary>
+    [Theory]
+    [InlineData(0, "complete", "release")]
+    [InlineData(1, "release", "complete")]
+    public async Task ARenewalPassThatSeesAnExitFirst_EndsTheLeaseByTheExit(int exitCode, string made, string not)
+    {
+        var (service, sources) = NewBacklog();
+        AddSource(sources);
+        _fake.Ready.Add(("T-1", "first", "normal"));
+        await sources.PullAsync(CancellationToken.None);
+        await service.TickAsync(CancellationToken.None);
+        service.Store.Put(Only(service, "T-1") with { State = BacklogStates.Finished, ExitCode = exitCode });
+
+        await sources.RenewAsync(CancellationToken.None);
+        await sources.EndingsSettled();
+        Assert.Equal((1, 0), (_fake.Count(made), _fake.Count(not)));
+    }
+
+    /// <summary>A renewal pass read an item that was waiting; by the time it gets to it, the item is being started.</summary>
+    [Fact]
+    public async Task ARenewalPass_DoesNotGiveBackTheLeaseOfAStartThatBeganMeanwhile()
+    {
+        var (service, sources) = NewBacklog(maxRunning: 1);
+        AddSource(sources);
+        _fake.Ready.Add(("T-1", "first", "normal"));
+        await sources.PullAsync(CancellationToken.None);
+        await service.TickAsync(CancellationToken.None);
+        _fake.Ready.Add(("T-2", "second", "normal"));
+        await sources.PullAsync(CancellationToken.None);
+        var waiting = Only(service, "T-2") with
+        {
+            Lease = new BacklogLease("beagleterm@box/T-2", null, null, 120, _time.GetUtcNow().UtcDateTime, null, BacklogLease.Held),
+        };
+        service.Store.Put(waiting);
+        Assert.Equal(["T-1", "T-2"], service.List().Select(i => i.Source!.Ref));
+        _fake.Renewing = () => service.Store.Put(waiting with { State = BacklogStates.Starting });
+        _time.Advance(TimeSpan.FromMinutes(2) + TimeSpan.FromSeconds(1));
+
+        await sources.RenewAsync(CancellationToken.None);
+        await sources.EndingsSettled();
+        Assert.Equal((1, 0), (_fake.Count("renew T-1"), _fake.Count("release")));
     }
 
     [Fact]

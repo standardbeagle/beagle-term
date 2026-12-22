@@ -13,6 +13,9 @@ export function frontKindOf(front: { type: string } | null | undefined): FrontKi
   return 'session';
 }
 
+/** The page has no link to its backend: nothing typed can run, whatever the session last said. */
+export const LINK_DOWN_PLACEHOLDER = 'Reconnecting. Commands will not run yet.';
+
 /**
  * Derive the placeholder text for the command input based on session state.
  *
@@ -26,7 +29,9 @@ export function getPlaceholder(
   connectionStatus: string | null,
   activeCount: number,
   front: FrontKind = 'session',
+  linkDown = false,
 ): string {
+  if (linkDown && isSessionReady) return LINK_DOWN_PLACEHOLDER;
   if (!isSessionReady) {
     if (connectionStatus) return connectionStatus;
     if (front === 'terminal') return 'A terminal is in front — pick a session tab to type commands';

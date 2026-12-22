@@ -75,6 +75,18 @@ export function readWhy(raw: unknown): ActivityWhy | undefined {
   };
 }
 
+/** Said of an agent the daemon has no state for, until its own line arrives (`ActivityWhy.NoStatus`). */
+export const NO_STATUS_WORD = 'No status';
+
+/**
+ * The daemon's word for an agent whose state it does not know; null for one it does, and for a program that is no
+ * agent. An agent that reports nothing is neither working nor idle, and every list says so with this one word.
+ */
+export function noStatusWord(agent: string | null | undefined, state: string | null | undefined, why?: ActivityWhy): string | null {
+  if (!agent || (state && state !== 'unknown')) return null;
+  return why?.level === 'unknown' ? why.headline : NO_STATUS_WORD;
+}
+
 export function sameWhy(a: ActivityWhy | undefined, b: ActivityWhy | undefined): boolean {
   if (a === b) return true;
   if (!a || !b) return false;
