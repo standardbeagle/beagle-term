@@ -230,6 +230,23 @@ function createFileTreeStore() {
     );
 
     unsubscribes.push(
+      on<{ sessionManagerId?: string; path?: string; watching?: boolean; error?: string | null }>(
+        'filetree:watchResult',
+        (payload) => {
+          // The tree lists a directory and only then watches it (FileTree.loadRoot, FileTreeNode's
+          // expand). A change that lands after the listing's snapshot and before the watch is
+          // installed raises no event, so it stayed missing until something else changed there —
+          // a folder made by another program right after the tree opened never appeared. The
+          // installed watch sees everything from here on, so one re-list now closes the gap.
+          const smId = payload.sessionManagerId;
+          if (!smId || !payload.path || payload.error || payload.watching !== true) return;
+          const key = keyOf(smId, payload.path);
+          if (watchedByKey.has(key) && entriesByKey.has(key)) scheduleRelist(smId, payload.path);
+        }
+      )
+    );
+
+    unsubscribes.push(
       on<FileTreeStatResultPayload>('filetree:statResult', (payload) => {
         if (payload.correlationId) {
           pendingStats.get(payload.correlationId)?.settle(

@@ -137,6 +137,61 @@ public class EventBusTests
         Assert.True(restarted.GetProperty("result").GetProperty("gap").GetBoolean());
     }
 
+    /// <summary>
+    /// The queue's own overflow report. It never came: a queue in a Drop mode says it took the event it dropped, so the
+    /// loss was never counted, and a watcher went on as if nothing had happened.
+    /// </summary>
+    [Fact]
+    public async Task ASubscriberThatFellBehind_IsToldWhatItMissed_WhereItMissedIt()
+    {
+        var bus = new EventBus();
+        var gate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var taking = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var got = System.Threading.Channels.Channel.CreateUnbounded<JsonElement>();
+        bus.Subscribe("c", "s", EventFilter.Everything, long.MaxValue, async line =>
+        {
+            taking.TrySetResult();
+            await gate.Task.WaitAsync(TestTimeouts.Hang);
+            using var doc = JsonDocument.Parse(line);
+            got.Writer.TryWrite(doc.RootElement.Clone());
+        }, null);
+
+        var ids = new List<string> { bus.Emit(EventTypes.Custom, EventSubject.None)!.Id };
+        await taking.Task.WaitAsync(TestTimeouts.Hang);
+        const int lost = 7;
+        for (var i = 0; i < EventBus.SubscriberQueue + lost; i++) ids.Add(bus.Emit(EventTypes.Custom, EventSubject.None)!.Id);
+        Assert.Equal(lost, bus.Dropped);
+        gate.SetResult();
+
+        async Task<JsonElement> NextAsync() => await got.Reader.ReadAsync().AsTask().WaitAsync(TestTimeouts.Hang);
+        for (var i = 0; i <= EventBus.SubscriberQueue; i++)
+            Assert.Equal(ids[i], (await NextAsync()).GetProperty("params").GetProperty("event").GetProperty("id").GetString());
+        var gap = await NextAsync();
+        Assert.Equal("events.gap", gap.GetProperty("method").GetString());
+        Assert.Equal(ids[EventBus.SubscriberQueue + 1], gap.GetProperty("params").GetProperty("fromId").GetString());
+        Assert.Equal(lost, gap.GetProperty("params").GetProperty("lost").GetInt32());
+
+        // And it goes on from there.
+        var after = bus.Emit(EventTypes.Custom, EventSubject.None)!.Id;
+        Assert.Equal(after, (await NextAsync()).GetProperty("params").GetProperty("event").GetProperty("id").GetString());
+    }
+
+    [Fact]
+    public async Task AReplayLongerThanTheQueue_SaysWhereItStopped()
+    {
+        // `events watch --since <id>`: the ring holds more than one subscription's queue does.
+        var rig = new Rig();
+        var first = rig.Bus.Emit(EventTypes.Custom, EventSubject.None)!;
+        for (var i = 0; i < EventBus.SubscriberQueue + 5; i++) rig.Bus.Emit(EventTypes.Custom, EventSubject.None);
+
+        var (c, sink) = Rig.AddClient();
+        await rig.Call(c, "events.subscribe", $$"""{"sinceId":"{{first.Id}}"}""", sink, 1);
+        var gap = Assert.Single(await PushedEventually(sink, "events.gap", 1));
+        Assert.Equal("overflow", gap.GetProperty("reason").GetString());
+        Assert.Equal(5, gap.GetProperty("lost").GetInt32());
+        Assert.Equal(EventBus.SubscriberQueue, Pushed(sink, "events.event").Count);
+    }
+
     [Fact]
     public async Task ADisconnectedClient_TakesItsSubscriptionsWithIt()
     {

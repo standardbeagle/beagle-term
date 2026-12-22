@@ -64,13 +64,19 @@ public sealed class DeviceSocketHubWatchTests : IDisposable
             return false;
         }
 
+        /// <summary>The phone stops reading: a send started from here on ends only when it is cancelled.</summary>
+        public bool TakesNothing { get; set; }
+        /// <summary>A send is stuck on the phone.</summary>
+        public TaskCompletionSource Sending { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public (WebSocketCloseStatus Status, string? Why)? ClosedWith { get; private set; }
+
         public override WebSocketCloseStatus? CloseStatus => null;
         public override string? CloseStatusDescription => null;
         public override WebSocketState State => _state;
         public override string? SubProtocol => null;
         public override void Abort() => _state = WebSocketState.Aborted;
         public override Task CloseAsync(WebSocketCloseStatus s, string? d, CancellationToken ct) { _state = WebSocketState.Closed; return Task.CompletedTask; }
-        public override Task CloseOutputAsync(WebSocketCloseStatus s, string? d, CancellationToken ct) { _state = WebSocketState.CloseSent; return Task.CompletedTask; }
+        public override Task CloseOutputAsync(WebSocketCloseStatus s, string? d, CancellationToken ct) { ClosedWith = (s, d); _state = WebSocketState.CloseSent; return Task.CompletedTask; }
         public override void Dispose() { }
 
         public override async Task<WebSocketReceiveResult> ReceiveAsync(ArraySegment<byte> buffer, CancellationToken ct)
@@ -84,6 +90,11 @@ public sealed class DeviceSocketHubWatchTests : IDisposable
 
         public override Task SendAsync(ArraySegment<byte> buffer, WebSocketMessageType t, bool end, CancellationToken ct)
         {
+            if (TakesNothing)
+            {
+                Sending.TrySetResult();
+                return Task.Delay(Timeout.Infinite, ct);
+            }
             _out.Writer.TryWrite(Encoding.UTF8.GetString(buffer.Array!, buffer.Offset, buffer.Count));
             return Task.CompletedTask;
         }
@@ -113,6 +124,27 @@ public sealed class DeviceSocketHubWatchTests : IDisposable
     /// <summary>The router's reply to a screen:watch, as the hub sees it (a broadcast).</summary>
     private void Answer(string correlationId, string watchId) =>
         _hub.Send(Frame("screen:watch:result", new { correlationId, watchId, sessionManagerId = "sm-1", processId = "p1" }));
+
+    /// <summary>
+    /// A phone too slow for its queue is disconnected, so it connects again and lists everything afresh. It never was:
+    /// the full queue said it had taken the frame it dropped, and the phone kept a screen or a question that was not so.
+    /// </summary>
+    [Fact]
+    public async Task APhoneThatStopsTaking_IsDisconnected_RatherThanLosingFramesInSilence()
+    {
+        var (a, run) = Connect("dev-a");
+        a.TakesNothing = true;
+        _hub.Send(Frame("post:changed", new { }));
+        await a.Sending.Task.WaitAsync(Bound);
+        for (var i = 0; i < DeviceSocketHub.OutboundQueue; i++) _hub.Send(Frame("post:changed", new { }));
+        Assert.False(run.IsCompleted);   // full, and nothing lost yet
+
+        _hub.Send(Frame("post:changed", new { }));
+        _time.Advance(TimeSpan.FromMinutes(1));
+        await run.WaitAsync(Bound);
+        Assert.Equal(0, _hub.SocketCount);
+        Assert.Equal((WebSocketCloseStatus.PolicyViolation, "too slow"), a.ClosedWith);
+    }
 
     [Fact]
     public async Task EverySocket_IsSentTheHelloFirst()
@@ -157,6 +189,74 @@ public sealed class DeviceSocketHubWatchTests : IDisposable
         _hub.Send(Frame("screen:event", new { watchId = "w1", @event = new { type = "exit" } }));
         await a.NextAsync(e => e.GetProperty("type").GetString() == "screen:event");
         Assert.Equal(0, _hub.WatchCount);
+    }
+
+    /// <summary>
+    /// The session server sends the first whole screen right behind its answer, and the backend relays the two by ways nothing
+    /// orders. The screen that came first was dropped as nobody's, and the phone showed an empty terminal until something made
+    /// the server send a whole one again: for a program waiting at a prompt, never. (A chat's backend handler puts its answer first.)
+    /// </summary>
+    [Fact]
+    public async Task TheFirstScreen_ReachesThePhone_ThoughItOvertookTheAnswer()
+    {
+        const string family = "screen";
+        var (a, _) = Connect("dev-a");
+        var (b, _) = Connect("dev-b");
+        a.Deliver(Frame(family + ":watch", new { correlationId = "c1", processId = "p1" }));
+        await UntilRoutedAsync(r => r.Length == 1);
+
+        _hub.Send(Frame(family + ":event", new { watchId = "w-1", @event = new { type = "snapshot", seq = 1 } }));
+        _hub.Send(Frame(family + ":event", new { watchId = "w-1", @event = new { type = "delta", seq = 2 } }));
+        _hub.Send(Frame(family + ":watch:result", new { correlationId = "c1", watchId = "w-1", sessionManagerId = "sm-1" }));
+        _hub.Send(Frame(family + ":event", new { watchId = "w-1", @event = new { type = "delta", seq = 3 } }));
+
+        // The answer first: the page knows a watch by it.
+        Assert.Equal(family + ":watch:result", (await a.NextAsync(_ => true)).GetProperty("type").GetString());
+        for (var seq = 1; seq <= 3; seq++)
+            Assert.Equal(seq, (await a.NextAsync(_ => true)).GetProperty("payload").GetProperty("event").GetProperty("seq").GetInt32());
+
+        _hub.Send(Frame("post:changed", new { }));
+        Assert.Equal("post:changed", (await b.NextAsync(_ => true)).GetProperty("type").GetString());   // and nothing of the watch
+    }
+
+    /// <summary>
+    /// A phone that goes while its watch is being made leaves nobody to end it: the session server went on sending that
+    /// screen, and after enough of them refused the phone every terminal ("Too many watches on this connection").
+    /// </summary>
+    [Fact]
+    public async Task ASocketThatCloses_WhileItsWatchIsBeingMade_HasItEndedWhenTheReplyComes()
+    {
+        var (a, run) = Connect("dev-a");
+        a.Deliver(Frame("screen:watch", new { correlationId = "c1", processId = "p1" }));
+        await UntilRoutedAsync(r => r.Length == 1);
+        a.Hangup();
+        await run.WaitAsync(Bound);
+
+        Answer("c1", "w-1");
+        var unwatch = JsonDocument.Parse(Assert.Single(Routed().Skip(1))).RootElement;
+        Assert.Equal("screen:unwatch", unwatch.GetProperty("type").GetString());
+        Assert.Equal("w-1", unwatch.GetProperty("payload").GetProperty("watchId").GetString());
+        Assert.Equal(0, _hub.WatchCount);
+    }
+
+    [Fact]
+    public async Task FramesOfAWatchNobodyHereAskedFor_AreNotKept()
+    {
+        var (a, _) = Connect("dev-a");
+        _hub.Send(Frame("screen:event", new { watchId = "w-other", @event = new { type = "snapshot", seq = 1 } }));
+        a.Deliver(Frame("screen:watch", new { correlationId = "c1", processId = "p1" }));
+        await UntilRoutedAsync(r => r.Length == 1);
+        _hub.Send(Frame("screen:event", new { watchId = "w-other", @event = new { type = "delta", seq = 2 } }));
+        Answer("c1", "w-1");
+        Assert.Equal(0, _hub.EarlyFrames);
+
+        // One that is refused leaves nothing either.
+        a.Deliver(Frame("screen:watch", new { correlationId = "c2", processId = "p2" }));
+        await UntilRoutedAsync(r => r.Length == 2);
+        _hub.Send(Frame("screen:event", new { watchId = "w-2", @event = new { type = "snapshot", seq = 1 } }));
+        Assert.Equal(1, _hub.EarlyFrames);
+        _hub.Send(Frame("screen:watch:error", new { correlationId = "c2", message = "no" }));
+        Assert.Equal(0, _hub.EarlyFrames);
     }
 
     [Fact]
