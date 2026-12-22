@@ -55,7 +55,7 @@ one kind of allocation in the snapshot, not a parallel system.
 | `wsl "<distro>"` (BeagleTerm extension) | `wsl.exe -d <distro> -- tman …` | Windows only |
 
 Each call is bounded (connect 5s + 10s) and its output capped at 4 MB. Exit 255 or a timeout reads
-**unreachable** (stale for three intervals first, keeping the last report); exit 127/9009 or a shell
+**unreachable** (the first such answer after a report reads **stale** and keeps that report); exit 127/9009 or a shell
 saying the command is not found reads **no-tman**.
 
 **"Is this entry me" is decided by address**, as dev-setup's `resolve_target`: the entry is local
@@ -74,10 +74,12 @@ Polling: the local machine every 5s (60s on a daemon that does not aggregate), w
 | a visible window shows the fleet's lines | 15 s | 60 s |
 | nobody, and the machine has work (its last poll listed a run, running or waiting, or this daemon has a hold there) | 60 s | 60 s |
 | nobody, and it has none | 60 s | 2 min |
-| its last poll got no report (unreachable, timed out, no tman), whoever looks | — | 30 s, doubling to 5 min |
+| its last poll got no report (unreachable, timed out, no tman), and the fleet is open | — | 30 s, then 1 min |
+| the same, and the fleet is not open | — | 30 s, doubling to 5 min |
 
 A standing hold tman lists (a container's) is not work: it would keep the machine on the 60 s wait for as long as it stands.
 A machine that does not answer backs off because each failing read is an ssh start that often waits out its connect timeout.
+While the fleet is open the back-off stops at a minute, so a machine that comes back is seen to within one.
 An answered poll ends the back-off, and a wake (opening the fleet, a booking here) still asks at once.
 
 What a poll costs over ssh: the queue and the runs (2 ssh starts), plus one `tman help hold` when the capabilities are due
@@ -624,8 +626,9 @@ tman 0.24 measures the room a machine really has. The snapshot carries what it s
 - `actions` gains `start-now` and `prio` on a waiter whose tman reports a priority, while its machine answers.
 
 **When a machine does not answer, or answers badly.** A poll that fails, times out or brings something that is not a
-queue report (cut off mid-answer, no `queues`) keeps the machine's last report as `stale` for three poll intervals,
-then it is `unreachable` with no queue. A stale machine's waiters are drawn dimmed under a line saying since when it
+queue report (cut off mid-answer, no `queues`) keeps the machine's last report as `stale` once; a second one in a row,
+45 s or more after the report, makes it `unreachable` with no queue: within 90 s while the fleet is open, 3 minutes
+otherwise. The back-off's own waits never lengthen that. A stale machine's waiters are drawn dimmed under a line saying since when it
 has not answered, and offer no start-now or priority; asked anyway, the daemon answers `unreachable`. A project's
 priority goes to the machines that answer. A field of the wrong type reads as absent, and an older tman's waiters
 simply have no badge and no controls. The view draws 20 waiters a project (false bottlenecks first) and the rest on

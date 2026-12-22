@@ -16,6 +16,8 @@
 //    (FleetMachinePoller.FailingWait). Each failing read is an ssh start that often waits out its connect timeout; asked at the open
 //    fleet's pace, a machine that is down would cost the most of all (unprotected/fleet-poll-cadence-no-backoff.kdl). A wake still asks
 //    at once. Known work on a machine that does not answer is not readable anyway: the checks see it as silent.
+//    While the fleet is open the back-off stops at a minute (FailingWatchedWait): someone waiting for a machine to come back would
+//    otherwise read "unreachable" for up to five minutes after it had (unprotected/fleet-poll-cadence-long-back-off.kdl).
 // Work is a run, running or waiting, or a hold this daemon took. A standing hold tman lists (a container's) is not: it would keep
 // the machine on the short wait for as long as it stands.
 //
@@ -114,10 +116,12 @@ machine "Loop" {
     state "Took2m" observe="(it has chosen two minutes)" description="The loop has seen nobody looking and no work, and is about to wait two minutes."
     state "Took1m" observe="(it has chosen a minute)" description="The loop has seen a window in passing, or work, and is about to wait a minute."
     state "Took15s" observe="(it has chosen 15 seconds)" description="The loop has seen the fleet open and is about to wait 15 seconds."
+    state "TookShortBackOff" observe="(it has chosen to back off, a minute at most)" description="The poll got no report while the fleet is open, and the loop is about to wait 30 s, then a minute."
     state "TookBackOff" observe="(it has chosen to back off)" description="The poll got no report, and the loop is about to wait 30 s doubling to five minutes."
     state "Waits2m" terminal=#true observe="no call for two minutes" description="The machine is asked in two minutes."
     state "Waits1m" terminal=#true observe="no call for a minute" description="The machine is asked in a minute."
     state "Waits15s" terminal=#true observe="no call for 15 seconds" description="The machine is asked in 15 seconds."
+    state "WaitsShortBackOff" terminal=#true observe="no call for a minute at most" description="The machine that did not answer is asked within a minute: someone is looking."
     state "WaitsBackOff" terminal=#true observe="no call for the back-off" description="The machine that did not answer is asked after its back-off."
     instance "p"
 
@@ -148,13 +152,20 @@ machine "Loop" {
     action "seesFailure" environment=#true description="the poll is done and got no report" {
         move from="Polls" to="TookBackOff"
         roles "daemon"
-        requires "r is Fails" bound=#true
+        requires "r is Fails and (l is Nobody or l is Passing)" bound=#true
+        effect instance="q" from="Answered" to="Failed"
+    }
+    action "seesFailureWatched" environment=#true description="the poll got no report and the fleet is open" {
+        move from="Polls" to="TookShortBackOff"
+        roles "daemon"
+        requires "r is Fails and l is Watching" bound=#true
         effect instance="q" from="Answered" to="Failed"
     }
     action "sleeps" environment=#true description="no wake is kept: the loop waits as long as it chose" {
         move from="Took2m" to="Waits2m"
         move from="Took1m" to="Waits1m"
         move from="Took15s" to="Waits15s"
+        move from="TookShortBackOff" to="WaitsShortBackOff"
         move from="TookBackOff" to="WaitsBackOff"
         roles "daemon"
         requires "w is None" bound=#true
@@ -163,10 +174,12 @@ machine "Loop" {
         move from="Took2m" to="Polls"
         move from="Took1m" to="Polls"
         move from="Took15s" to="Polls"
+        move from="TookShortBackOff" to="Polls"
         move from="TookBackOff" to="Polls"
         move from="Waits2m" to="Polls"
         move from="Waits1m" to="Polls"
         move from="Waits15s" to="Polls"
+        move from="WaitsShortBackOff" to="Polls"
         move from="WaitsBackOff" to="Polls"
         roles "daemon"
         requires "w is Set" bound=#true
@@ -176,6 +189,7 @@ machine "Loop" {
         move from="Waits2m" to="Polls"
         move from="Waits1m" to="Polls"
         move from="Waits15s" to="Polls"
+        move from="WaitsShortBackOff" to="Polls"
         move from="WaitsBackOff" to="Polls"
         roles "daemon"
         requires "w is None" bound=#true
@@ -187,3 +201,4 @@ invariant "an-open-fleet-is-not-left-a-minute" "l is Watching and p is Waits1m =
 invariant "a-visible-window-is-not-left-two-minutes" "l is Passing and p is Waits2m => w is Set"
 invariant "known-work-is-not-left-two-minutes" "j is Known and p is Waits2m => w is Set"
 invariant "a-machine-that-does-not-answer-backs-off" "q is Failed => not (p is Waits15s or p is Waits1m or p is Waits2m)"
+invariant "an-open-fleet-is-not-left-the-long-back-off" "l is Watching and p is WaitsBackOff => w is Set"

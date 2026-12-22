@@ -8,7 +8,7 @@ using Xunit;
 namespace BeagleTerm.Tests.Fleet;
 
 /// <summary>
-/// Where another machine's report comes from, and how often it is asked (tests/Statewalk/models/fleet-host-read.kdl and
+/// Where another machine's report comes from, and how often it is asked (tests/Statewalk/models/checked/fleet-host-read.kdl and
 /// fleet-poll-cadence.kdl): over the connection a window holds when that answers, else by starting ssh; often only while someone looks.
 /// </summary>
 public sealed class FleetHostReadTests : IDisposable

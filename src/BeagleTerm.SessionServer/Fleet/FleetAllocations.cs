@@ -299,6 +299,7 @@ internal sealed partial class FleetAllocations : IDisposable
             ReadDisk = readDisk is null || held is null ? readDisk : async ct => await held.DiskAsync(ct).ConfigureAwait(false) ?? await readDisk(ct).ConfigureAwait(false),
             Held = held,
             WaitNow = spec.Reach == "local" ? null : () => RemoteWait(Attention, held?.Held == true, HasWork(spec.Name)),
+            Watched = () => Attention == FleetAttention.Watching,
             Polled = p =>
             {
                 if (!Aggregates) return;

@@ -77,7 +77,13 @@ internal sealed class FleetMachinePoller : IDisposable
     internal static TimeSpan FailingWait(int failures) => failures <= 0 ? TimeSpan.Zero
         : TimeSpan.FromTicks(Math.Min(FailingMaxWait.Ticks, TimeSpan.FromSeconds(30).Ticks << Math.Min(failures - 1, 8)));
 
+    /// <summary>The longest such a machine is left while someone has the fleet open: they must see it come back.</summary>
+    internal static readonly TimeSpan FailingWatchedWait = TimeSpan.FromMinutes(1);
+
     private int _failures;
+
+    /// <summary>Whether someone has the fleet open now (<see cref="FailingWatchedWait"/>); null where nobody can.</summary>
+    public Func<bool>? Watched { get; set; }
 
     /// <summary>How long to leave the machine alone after this poll (<see cref="FleetAllocations.RemoteWait"/>); null for its own interval.</summary>
     public Func<TimeSpan>? WaitNow { get; set; }
@@ -85,8 +91,10 @@ internal sealed class FleetMachinePoller : IDisposable
     /// <summary>This machine's reads over a connection a window holds to it; null where none can.</summary>
     public FleetHostReader? Held { get; set; }
 
-    // The wait the loop went by last: a report is kept as stale for three of them.
+    // The wait the loop went by last, and the last one that followed a report. A report is kept as stale by the second, never
+    // the first: the back-off of a machine that is down would keep the runs it had on show for a quarter of an hour.
     private long _waitTicks;
+    private long _reportedWaitTicks;
     internal TimeSpan WaitChosen => TimeSpan.FromTicks(Interlocked.Read(ref _waitTicks));
 
     /// <summary>Raised after every poll that changed what this machine reports.</summary>
@@ -158,8 +166,11 @@ internal sealed class FleetMachinePoller : IDisposable
         var wait = !_transport.ViaSsh && _watcher is not null ? _interval * 6 : _interval;
         // Another machine: as often as someone looks, or its work needs (a Wake still asks at once).
         if (WaitNow is { } now) wait = now();
-        // Reads that keep failing over ssh back off, whoever looks.
-        if (_transport.ViaSsh && FailingWait(_failures) is var failing && failing > wait) wait = failing;
+        if (reported) Interlocked.Exchange(ref _reportedWaitTicks, wait.Ticks);
+        // Reads that keep failing over ssh back off, whoever looks, but to a minute at most while the fleet is open.
+        var failing = _transport.ViaSsh ? FailingWait(_failures) : TimeSpan.Zero;
+        if (failing > FailingWatchedWait && Watched?.Invoke() == true) failing = FailingWatchedWait;
+        if (failing > wait) wait = failing;
         Interlocked.Exchange(ref _waitTicks, wait.Ticks);
         return wait;
     }
@@ -248,14 +259,15 @@ internal sealed class FleetMachinePoller : IDisposable
     }
 
     /// <summary>
-    /// A poll that brought no report: a machine that answered recently keeps its last one, marked <c>stale</c>, for a
-    /// while — one lost or garbled answer must not blank what it runs. After that it has none.
+    /// A poll that brought no report. The first one in a row keeps the machine's last report, marked <c>stale</c>: one lost or
+    /// garbled answer must not blank what it runs. A second one keeps it only within three plain intervals of the report; past
+    /// that the machine is what the poll says, however long the wait between the two was.
     /// </summary>
     private MachinePoll NoReport(string state, string? error, DateTimeOffset now)
     {
         var prev = Last;
-        return state == "unreachable" && prev.State is "ok" or "stale" && prev.PolledAt is { } at
-               && now - at < TimeSpan.FromTicks(Math.Max(_interval.Ticks, Interlocked.Read(ref _waitTicks))) * 3
+        var keep = prev.State == "ok" ? Math.Max(_interval.Ticks, Interlocked.Read(ref _reportedWaitTicks)) : _interval.Ticks;
+        return state == "unreachable" && prev.State is "ok" or "stale" && prev.PolledAt is { } at && now - at < TimeSpan.FromTicks(keep) * 3
             ? prev with { State = "stale", Error = error }
             : new MachinePoll(state, error, now, null, null, prev.Caps with { State = state });
     }
