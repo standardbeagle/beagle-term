@@ -123,15 +123,15 @@ test.describe('persistence across reload', () => {
       // Both executions come back: the command line the user typed AND what it printed,
       // in order — not a blank scrollback above a live prompt.
       const blocks = executionBlocks(page);
-      await expect(
-        blocks.filter({ has: page.locator(`.command-text:text-is('Write-Output "${marker}-one"')`) }),
-        'the first command and its block must be rebuilt from the daemon history'
-      ).toHaveCount(1, { timeout: 20_000 });
-      await expect(
-        blocks.filter({ has: page.locator(`.command-text:text-is('Write-Output "${marker}-two"')`) })
-      ).toHaveCount(1, { timeout: 10_000 });
-      await expect(page.locator(`${active}.execution-block`).last())
-        .toContainText(`${marker}-two`, { timeout: 10_000 });
+      const one = blocks.filter({ has: page.locator(`.command-text:text-is('Write-Output "${marker}-one"')`) });
+      const two = blocks.filter({ has: page.locator(`.command-text:text-is('Write-Output "${marker}-two"')`) });
+      await expect(one, 'the first command and its block must be rebuilt from the daemon history')
+        .toHaveCount(1, { timeout: 20_000 });
+      await expect(two).toHaveCount(1, { timeout: 10_000 });
+      // The output itself: the command line holds the marker too, so the block's whole text proves nothing.
+      await expect(one.locator('.output-block')).toContainText(`${marker}-one`, { timeout: 10_000 });
+      await expect(two.locator('.output-block')).toContainText(`${marker}-two`, { timeout: 10_000 });
+      await expect(blocks.last().locator('.command-text')).toHaveText(`Write-Output "${marker}-two"`);
 
       // The restored transcript is history, not a cage: new work appends after it, and the
       // rebuilt blocks stay (restore must never clobber, and new output must never be eaten).
@@ -639,7 +639,8 @@ test.describe('user-started port forward survives a reload', () => {
       // On the host's own desktop, which was in front: the drawer shows the ports of the desktop in front.
       await expect(front).toHaveAttribute('data-row-key', inFront!, { timeout: 30_000 });
 
-      // Back without asking: re-detection finds the listener, the started record re-forwards.
+      // Active again without asking. The forward is the backend's and outlives the page, so this is the page
+      // finding it again after a reload, not a backend starting it anew.
       await statusMenu(page, 'ports');
       await expect(
         page

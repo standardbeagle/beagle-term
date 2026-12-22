@@ -139,6 +139,9 @@ test.describe('Desktops owned by a host daemon', () => {
       await expect(hostSection(a, fragment).locator('.host-item')).toHaveCount(before);
       const desktopId = await activeDesktopId(a);
 
+      // The tab is there before the host has the desktop: wait for the host's own record of it.
+      await waitForLayoutPersisted(a, (ds) => ds.some((d) => d.id === desktopId), 30_000, [uri]);
+
       // The host goes away, so a page loaded now has nothing to restore its desktops from.
       await openConnections(a);
       a.once('dialog', (d) => void d.accept());
