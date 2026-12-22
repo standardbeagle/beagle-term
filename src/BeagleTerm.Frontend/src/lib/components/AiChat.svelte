@@ -89,7 +89,10 @@
     queuedCount?: number;
     /** Placeholder override when processing. */
     processingPlaceholder?: string;
+    /** The ✕ (and Esc with nowhere else to go): closes the view; the shell keeps the agent running (docks it). */
     onClose?: () => void;
+    /** Ends the agent: Ctrl+C twice, as in its CLI. Falls back to onClose where the shell has no separate end. */
+    onEnd?: () => void;
     onBackground?: () => void;
     onInsertCommand?: (command: string) => void;
     /**
@@ -157,7 +160,7 @@
     session, surfaceOwner = null, provider, onSetup, onSendMessage, onAbortRequest, onStopSettled,
     inputEnabledDuringProcessing = false, onQueueMessage, queuedCount = 0, processingPlaceholder,
     desktopId,
-    onClose, onBackground, onInsertCommand,
+    onClose, onEnd, onBackground, onInsertCommand,
     headerExtra, headerRightExtra, messagesExtra, belowMessages, foldRowDetail, overlays,
     slashCommands = [], reattachFailure = null, recoveredNotice = null
   }: Props = $props();
@@ -577,7 +580,7 @@
           if (ctrlCTimer) clearTimeout(ctrlCTimer);
           ctrlCTimer = setTimeout(() => { ctrlCTimer = null; ctrlCArmed = false; flushSync(); }, CTRL_C_EXIT_WINDOW_MS);
           break;
-        case 'exit': disarmCtrlC(); onClose?.(); break;
+        case 'exit': disarmCtrlC(); (onEnd ?? onClose)?.(); break;
       }
       return;
     }
@@ -837,7 +840,9 @@
       {/if}
       <!-- Always present and never waits on the host: the overlay goes at once, and the close
            itself is confirmed in the background (agent-close), with a toast when it is not. -->
-      <button type="button" class="close-btn" data-testid="chat-close" onclick={() => onClose?.()} title={pane ? 'Close (ends the agent)' : 'Close (Escape)'} aria-label={pane ? 'Close the chat (ends the agent)' : 'Close the chat'}>
+      <button type="button" class="close-btn" data-testid="chat-close" data-panel-close onclick={() => onClose?.()}
+        title={pane ? 'Close: the agent keeps running, on the dock' : 'Close (Escape)'}
+        aria-label={pane ? 'Close the chat (the agent keeps running)' : 'Close the chat'}>
         ✕
       </button>
     </div>

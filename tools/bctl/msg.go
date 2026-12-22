@@ -187,8 +187,16 @@ func (r *msgDirRow) label() string {
 // hold as readily as a teammate's, with nobody deciding to. The daemon lets the sender's own team in
 // (same tmux session, report-to link: msg.send's typed rule, as process.input's), and anything else
 // stays refused until a caller names the holder on purpose (--force, MCP force).
+//
+// A daemon that is still taking over its terminals after a crash may not know the recipient yet. It refuses the whole
+// send ("starting"; nothing was sent), which is asked again here, for startingWait at most.
 func sendMessage(c caller, params map[string]any) (*msgSendReply, error) {
+	var rpc *RPCError
 	raw, err := c.Call("msg.send", params)
+	for until := time.Now().Add(startingWait); errors.As(err, &rpc) && rpc.Reason() == "starting" && time.Now().Before(until); {
+		time.Sleep(startingEvery)
+		raw, err = c.Call("msg.send", params)
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -198,6 +206,9 @@ func sendMessage(c caller, params map[string]any) (*msgSendReply, error) {
 	}
 	return &reply, nil
 }
+
+// Variables for the tests.
+var startingWait, startingEvery = 30 * time.Second, time.Second
 
 // parseMsgTimeout reads --timeout: a duration (30s, 10m, 2h) or plain seconds; positive.
 func parseMsgTimeout(s string) (time.Duration, error) {
@@ -340,6 +351,8 @@ func printDeliveries(out, errOut io.Writer, r *msgSendReply) bool {
 			detail = d.Note
 		case "not-saved":
 			detail = "that host's session server could not save it (its disk is full or cannot be written); send it again once that is fixed"
+		case "starting":
+			detail = "that host's session server is still taking over its terminals; send it again in a moment"
 		case "upgrading":
 			detail = "that host's session server is handing over to a newer one; send it again in a few seconds"
 		case "no-terminal":

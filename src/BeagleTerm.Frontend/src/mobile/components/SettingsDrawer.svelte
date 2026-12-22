@@ -44,7 +44,7 @@
   tabindex="-1" data-testid="mobile-drawer">
   <header class="head">
     <h2>Settings</h2>
-    <button type="button" class="close" onclick={onclose} aria-label="Close settings" data-testid="mobile-drawer-close">✕</button>
+    <button data-panel-close type="button" class="close" onclick={onclose} aria-label="Close settings" data-testid="mobile-drawer-close">✕</button>
   </header>
   <div class="body">
     {@render children?.()}

@@ -17,7 +17,7 @@ namespace BeagleTerm.Tests.Shutdown;
 /// </summary>
 public sealed class ResumeRestTests : IDisposable
 {
-    private readonly string _dir = Path.Combine(Path.GetTempPath(), "beagle-resume-rest-tests", Guid.NewGuid().ToString("N"));
+    private readonly string _dir = TestTemp.NewPath("beagle-resume-rest-tests-");
     private string LedgerPath => Path.Combine(_dir, ShutdownLedger.FileName);
 
     public void Dispose()

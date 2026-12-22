@@ -36,6 +36,9 @@ public sealed class DesktopHomeHostTests
         // A page is the view of something else: it runs nowhere of its own and names no home.
         svc.AddProcess(d, Proc("page", d, type: "browser"));
         Assert.Null(svc.GetLayout().Desktops.Single(x => x.Id == d).HomeHostKey);
+        // A panel peeled out of a pane's tabs likewise (model pane-tabs).
+        svc.AddProcess(d, Proc("panel", d, type: "panel"));
+        Assert.Null(svc.GetLayout().Desktops.Single(x => x.Id == d).HomeHostKey);
 
         svc.AddProcess(d, Proc("a", d, kind: "workspace", uri: "workspace://dev@buildhost3"));
         svc.AddProcess(d, Proc("b", d, kind: "local"));

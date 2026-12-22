@@ -276,7 +276,8 @@ internal sealed class FileRpcHandler : RpcHandlerBase
                     {
                         content = FileTextCodec.DecodePrefix(buffer.AsSpan(0, length)), isNew = false, size,
                         truncated, path = resolved, version = (string?)null,
-                        editable = false, unsupportedReason = (string?)null,
+                        // Still the daemon's call, not the viewer's: a prefix full of NULs is a binary file.
+                        editable = false, unsupportedReason = FileTextCodec.PrefixUnsupportedReason(buffer.AsSpan(0, length)),
                     },
                     cancellationToken);
                 return;
