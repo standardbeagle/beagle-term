@@ -61,7 +61,8 @@ jobs:
           fi
       - name: testwalk --tier ${{ matrix.tier }}
         run: testwalk --tier ${{ matrix.tier }} --events none
+      # In the shorter of the two jobs: it needs statewalk and the models, no build.
       - name: State pages match the models
-        if: matrix.tier == 'models'
+        if: matrix.tier == 'models-tlc'
         shell: pwsh -NoProfile -NonInteractive -Command ". '{0}'"
         run: ./scripts/state-docs.ps1 -Check
