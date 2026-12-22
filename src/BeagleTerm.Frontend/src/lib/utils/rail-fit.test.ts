@@ -63,6 +63,7 @@ describe('nameParts', () => {
     expect(nameParts('Client work')).toEqual(['Client ', 'work']);
     // A word too long for a line of its own is broken instead, so that all of it can be read.
     expect(nameParts('production 1')).toEqual(['produc', 'tion 1']);
+    expect(nameParts('workspace demo')).toEqual(['workspa', 'ce demo']);
   });
 
   it('breaks at the middle when it is not divided there, and leaves a short name whole', () => {
@@ -72,6 +73,7 @@ describe('nameParts', () => {
     expect(nameParts('')).toEqual(['', '']);
     // Wide letters take twice the room, so fewer of them fit a line.
     expect(nameParts('東京開発環境甲')).toEqual(['東京開発', '環境甲']);
+    expect(nameParts('東京開発環境 1')).toEqual(['東京開発', '環境 1']);
     expect(nameParts('東京')).toEqual(['東京', '']);
   });
 

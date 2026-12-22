@@ -55,8 +55,8 @@ export function railRoom(listWidth: number, textPx: number): RailRoom {
   return text >= 14 * NAME_CH * textPx ? 'name' : 'tall';
 }
 
-/** A word of this many letters has room in the narrowest list at the largest text. */
-const WORD_FITS = 7;
+/** This many columns of a name have room on a line of the narrowest list at the largest text. */
+const LINE_FITS = 7;
 
 /** A character two columns wide. */
 const WIDE = /[\u1100-\u115f\u2e80-\ua4cf\uac00-\ud7a3\uf900-\ufaff\ufe30-\ufe6f\uff00-\uff60\uffe0-\uffe6]|\p{Extended_Pictographic}/u;
@@ -64,22 +64,28 @@ const WIDE = /[\u1100-\u115f\u2e80-\ua4cf\uac00-\ud7a3\uf900-\ufaff\ufe30-\ufe6f
 /**
  * A project's name in the two parts it may be broken or cut between: `standardbeagle-` and `tools`. The first loses its
  * end and the second its start, so names that begin alike are still told apart. A name of a few letters, which fits the
- * narrowest list at the largest text, is one part. Words that fit there are kept whole: `Desktop 1` breaks at its space,
- * though that is far from the middle.
+ * narrowest list at the largest text, is one part. When two lines there can hold the whole name, both parts fit one:
+ * `Desktop 1` breaks at its space, and `workspace demo`, whose first word is too long for a line, inside that word.
  */
 export function nameParts(name: string): [string, string] {
   const chars = Array.from(name);
-  if (chars.reduce((sum, c) => sum + (WIDE.test(c) ? 2 : 1), 0) < 6) return [name, ''];
-  const middle = chars.length / 2;
-  let at = Math.ceil(middle);
-  let best = chars.length / 4;
-  for (let i = 1; i < chars.length; i++) {
-    const breaks = /[-_./\\: ]/.test(chars[i - 1]) || (/\p{Ll}/u.test(chars[i - 1]) && /\p{Lu}/u.test(chars[i]));
-    if (breaks && Math.abs(i - middle) <= best) { best = Math.abs(i - middle); at = i; }
-  }
-  if (best === chars.length / 4) {
-    const space = chars.indexOf(' ');
-    if (space > 0 && space <= WORD_FITS && chars.length - space - 1 <= WORD_FITS && space < chars.length - 1) at = space + 1;
-  }
+  const columns = (part: string[]) => part.reduce((sum, c) => sum + (WIDE.test(c) ? 2 : 1), 0);
+  const total = columns(chars);
+  if (total < 6) return [name, ''];
+  const places = chars.slice(1).map((c, n) => {
+    const before = chars[n];
+    const head = columns(chars.slice(0, n + 1));
+    return {
+      at: n + 1,
+      off: Math.abs(head - total / 2),
+      divided: /[-_./\\: ]/.test(before) || (/\p{Ll}/u.test(before) && /\p{Lu}/u.test(c)),
+      // The space a line ends with is not drawn.
+      fits: head - (before === ' ' ? 1 : 0) <= LINE_FITS && total - head <= LINE_FITS
+    };
+  });
+  const whole = places.filter((p) => p.fits);
+  const from = whole.length > 0 ? whole : places;
+  const divided = from.filter((p) => p.divided && (p.fits || p.off <= total / 4));
+  const { at } = (divided.length > 0 ? divided : from).reduce((best, p) => (p.off <= best.off ? p : best));
   return [chars.slice(0, at).join(''), chars.slice(at).join('')];
 }
