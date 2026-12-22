@@ -165,6 +165,7 @@ export function createDesktopCore(ctx: DesktopContext) {
       reattachFailures.clear(id);
       setReattaching(id, true);
     });
+    const from = ctx.getActiveDesktopId();
 
     void tryRequest<{ id?: string; desktops?: unknown[] }>('desktop:reattach', { id, ...userOpened() }, {
       resultTypes: ['desktop:reattached'],
@@ -174,10 +175,11 @@ export function createDesktopCore(ctx: DesktopContext) {
         // OUR reply, by correlation id — every window on the shared instance receives the
         // `desktop:reattached` broadcast, and rendering it in each of them ran the reattach
         // bootstrap once per window. Only the window that asked renders it.
-        ctx.renderReattachedDesktop(id, outcome.value.desktops ?? []);
-        // Back as a tab: its foreground takes the keyboard once it is on screen (a request for a
-        // desktop that is not the active one simply waits, then ages out).
-        centerFocus.request(id);
+        // It comes to the front unless the user went to another desktop while the reply was on its way.
+        const activate = ctx.getActiveDesktopId() === from;
+        ctx.renderReattachedDesktop(id, outcome.value.desktops ?? [], { activate });
+        // Back as a tab: its foreground takes the keyboard once it is on screen.
+        if (activate) centerFocus.request(id);
         return;
       }
       // A silence timeout is not a failure REPORT, so nothing is deleted — but it is still a
