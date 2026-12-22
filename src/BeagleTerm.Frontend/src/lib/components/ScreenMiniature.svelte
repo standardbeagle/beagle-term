@@ -49,7 +49,7 @@
     left: 0;
     transform-origin: top left;
     font-family: var(--font-mono, monospace);
-    font-size: 12px;
+    font-size: calc(12 * var(--px));
     line-height: 1.2;
   }
 

@@ -235,7 +235,7 @@
     background: var(--ring-body);
     border: 1px solid var(--border-color);
     color: var(--text-primary);
-    font-size: 17px;
+    font-size: calc(17 * var(--px));
   }
 
   .project .work-face {
@@ -250,8 +250,8 @@
     position: absolute;
     left: -5px;
     bottom: -4px;
-    min-width: 17px;
-    height: 15px;
+    min-width: calc(17 * var(--px));
+    height: calc(15 * var(--px));
     padding: 0 2px;
     box-sizing: border-box;
     border-radius: 5px;
@@ -260,7 +260,7 @@
     border: 1px solid var(--border-strong, var(--border-color));
     background: var(--bg-secondary);
     color: var(--text-muted);
-    font-size: 9px;
+    font-size: calc(9 * var(--px));
     font-weight: 700;
     line-height: 1;
     z-index: 6;
@@ -286,13 +286,13 @@
     position: absolute;
     right: -6px;
     top: -6px;
-    width: 20px;
-    height: 20px;
+    width: calc(20 * var(--px));
+    height: calc(20 * var(--px));
     border-radius: 10px;
     border: 1px solid var(--border-color);
     background: var(--bg-secondary);
     color: inherit;
-    font-size: 11px;
+    font-size: calc(11 * var(--px));
     line-height: 1;
     padding: 0;
     cursor: pointer;
@@ -342,7 +342,7 @@
   .dock-work[data-view='mini'] .work-face { width: 34px; height: 34px; border-radius: 9px; border-width: 1px; }
   .mini-text { flex: 1; min-width: 0; display: flex; flex-direction: column; }
   .mini-top { display: flex; align-items: baseline; gap: 8px; min-width: 0; }
-  .mini-top .work-lead { flex: 1; margin-top: 0; text-align: left; font-size: 13px; }
+  .mini-top .work-lead { flex: 1; margin-top: 0; text-align: left; font-size: calc(13 * var(--px)); }
   .mini-top .work-state { flex: none; max-width: 60%; }
   .mini-text .work-about { text-align: left; color: var(--text-muted); font-size: var(--fs-meta); }
   .dock-work[data-view='mini'] .work-menu { right: 3px; top: 3px; }
@@ -357,7 +357,7 @@
     background-color: var(--term-bg, rgba(0, 0, 0, 0.35));
     color: var(--term-fg, inherit);
     font-family: var(--font-mono, monospace);
-    font-size: 9.5px;
+    font-size: calc(9.5 * var(--px));
     line-height: 1.38;
     pointer-events: none;
   }

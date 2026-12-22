@@ -221,7 +221,7 @@
     background: var(--term-bg, var(--bg-primary));
     color: var(--term-fg, inherit);
     font-family: var(--font-mono, monospace);
-    font-size: 12px;
+    font-size: calc(12 * var(--px));
     line-height: 1.45;
   }
 
