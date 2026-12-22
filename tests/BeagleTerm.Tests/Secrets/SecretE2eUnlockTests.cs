@@ -12,7 +12,7 @@ namespace BeagleTerm.Tests.Secrets;
 public sealed class SecretE2eUnlockTests : IDisposable
 {
     private const string Passphrase = "beagle-e2e-test-vault-not-a-secret";
-    private readonly string _dir = Path.Combine(Path.GetTempPath(), "beagle-e2e-unlock", Guid.NewGuid().ToString("N"));
+    private readonly string _dir = TestTemp.NewPath("beagle-e2e-unlock-");
 
     public SecretE2eUnlockTests() => Directory.CreateDirectory(_dir);
 

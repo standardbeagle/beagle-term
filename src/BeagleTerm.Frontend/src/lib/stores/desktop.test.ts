@@ -1,5 +1,6 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { splitPane } from '$lib/utils/pane-layout';
+import { splitPane, leaves } from '$lib/utils/pane-layout';
+const leavesOf = (l: { root: Parameters<typeof leaves>[0] } | null | undefined): string[] => leaves(l?.root);
 
 // Mock the messages module to capture registered handlers so tests can
 // simulate backend messages without a real WebSocket connection.
@@ -701,6 +702,24 @@ describe('desktop:restored focus selection', () => {
     await Promise.resolve();
   }
 
+  it('a page recorded as a pane\'s tab never takes the front: its pane does', () => {
+    emit('desktop:restored', {
+      desktops: [{
+        id: 'd1', name: 'd1', sortOrder: 0, isActive: true,
+        processes: [
+          { id: 'page', type: 'browser', name: 'report', command: 'http://127.0.0.1:1/', isForeground: true },
+          { id: 'shell', type: 'powershell', name: 'PowerShell' }
+        ],
+        attachments: [{
+          id: 'pane-tabs:d1', kind: 'pane-tabs',
+          payload: { seq: 1, groups: { shell: { active: 'process:page', known: ['process:page'], procs: ['page'] } } }
+        }]
+      }]
+    });
+
+    expect(desktopStore.desktops[0].foregroundProcessId).toBe('shell');
+  });
+
   it('renders a desktop:reattached reply as a new tab without disturbing the others', async () => {
     emit('desktop:restored', {
       desktops: [
@@ -1338,3 +1357,138 @@ describe("a pane header's Split right / Split down", () => {
     expect(desktopStore.desktops[0].foregroundProcessId).toBe(id);
   });
 });
+
+/**
+ * A process of its own folded into a pane's tab group (model `pane-tabs`): drawn as that pane's tab, never as a
+ * pane, never the front — asking for it in front shows its pane with its tab selected — and let go when it leaves.
+ */
+describe('a browser, viewer or agent folded into a pane as a tab', () => {
+  beforeEach(async () => {
+    handlers.clear();
+    mockGetSessionManager.mockReset();
+    desktopStore.cleanup();
+    desktopStore.initialize();
+    seedDesktop();
+    (await import('./pane-tabs.svelte')).paneTabs.reset();
+  });
+
+  async function setup() {
+    const { paneTabs } = await import('./pane-tabs.svelte');
+    const peel = await import('./pane-tab-peel');
+    const { processTabKey } = await import('$lib/utils/pane-tabs');
+    const desktopId = desktopStore.desktops[0].id;
+    setupSessionManagers([{ id: 'sm-a', connectionKind: 'local', connectionUri: 'local://' }]);
+    desktopStore.createPowerShellProcess(desktopId, 'sm-a');
+    const host = foregroundProcess()!.id;
+    const page = desktopStore.addViewerProcess(desktopId, { id: 'viewer-1', path: '/srv/report.md', name: 'report.md' }, { beside: host })!;
+    const d = () => desktopStore.desktops.find((x) => x.id === desktopId)!;
+    return { paneTabs, peel, processTabKey, desktopId, host, page, d };
+  }
+
+  it('folding takes the page out of the layout and shows its host with the page\'s tab in front', async () => {
+    const { paneTabs, peel, processTabKey, desktopId, host, page, d } = await setup();
+    expect(peel.foldRefusal(desktopId, page, host)).toBeNull();
+    expect(peel.foldIntoTabs(desktopId, page, host)).toBe(true);
+    expect(paneTabs.foldedHostOf(desktopId, page)).toBe(host);
+    expect(d().foregroundProcessId).toBe(host);
+    expect(leavesOf(desktopStore.visiblePaneLayout(desktopId))).not.toContain(page);
+    expect(paneTabs.active(desktopId, host, ['cli', processTabKey(page)])).toBe(processTabKey(page));
+  });
+
+  it('asking for a folded page in front (a sidebar click) shows its pane with its tab selected', async () => {
+    const { paneTabs, peel, processTabKey, desktopId, host, page, d } = await setup();
+    peel.foldIntoTabs(desktopId, page, host);
+    paneTabs.select(desktopId, host, 'cli');
+    desktopStore.foregroundProcess(desktopId, page);
+    expect(d().foregroundProcessId).toBe(host);
+    expect(paneTabs.active(desktopId, host, ['cli', processTabKey(page)])).toBe(processTabKey(page));
+  });
+
+  it('peeling a folded page makes it a pane beside its host again; removing it lets the group go', async () => {
+    const { paneTabs, peel, processTabKey, desktopId, host, page } = await setup();
+    peel.foldIntoTabs(desktopId, page, host);
+    expect(peel.peelTab(desktopId, host, processTabKey(page), 'pane-right')).toBe(page);
+    expect(paneTabs.isFolded(desktopId, page)).toBe(false);
+    expect(leavesOf(desktopStore.visiblePaneLayout(desktopId))).toEqual(expect.arrayContaining([host, page]));
+    peel.foldIntoTabs(desktopId, page, host);
+    desktopStore.removeProcess(desktopId, page);
+    expect(paneTabs.foldedOf(desktopId, host)).toEqual([]);
+  });
+
+  it('a peeled-out panel can be moved straight to the dock or another desktop', async () => {
+    const { peel, desktopId, host } = await setup();
+    const panel = desktopStore.addPanelProcess(desktopId, { key: 'widget:w', name: 'Usage', host }, { beside: host })!;
+    desktopStore.createDesktop();
+    const other = desktopStore.activeDesktopId!;
+    desktopStore.setActiveDesktop(desktopId);
+    expect(peel.moveTargets(panel).map((t) => t.id)).toEqual(['dock', `desktop:${other}`, 'new-desktop']);
+    peel.moveTo(panel, `desktop:${other}`);
+    expect(desktopStore.desktops.find((d) => d.id === other)!.processes.map((p) => p.id)).toContain(panel);
+  });
+
+  it('two windows that peel the same panel make one tile: its id is the panel\'s, not the window\'s', async () => {
+    const { desktopId, host } = await setup();
+    const peelIt = () => desktopStore.addPanelProcess(desktopId, { key: 'widget:w', name: 'Usage', host }, { beside: host })!;
+    const first = peelIt();
+    // The second window has not heard of the first's tile when it makes its own.
+    desktopStore.removeProcess(desktopId, first);
+    const second = peelIt();
+    expect(second).toBe(first);
+    desktopStore.remote.addPanel(desktopId, { id: first, name: 'Usage', command: 'widget:w', sessionKey: host });
+    const tiles = desktopStore.desktops.flatMap((d) => d.processes).filter((p) => p.type === 'panel');
+    expect(tiles).toHaveLength(1);
+    expect(desktopStore.addPanelProcess(desktopId, { key: 'widget:other', name: 'Other', host }, { beside: host })).not.toBe(first);
+  });
+
+  it('refuses what cannot be a tab: a terminal, itself, a page into another page', async () => {
+    const { peel, desktopId, host, page } = await setup();
+    expect(peel.foldRefusal(desktopId, host, page)).not.toBeNull();
+    expect(peel.foldRefusal(desktopId, page, page)).not.toBeNull();
+    const other = desktopStore.addViewerProcess(desktopId, { id: 'viewer-2', path: '/srv/b.md', name: 'b.md' }, { beside: host })!;
+    expect(peel.foldRefusal(desktopId, page, other)).not.toBeNull();
+  });
+
+  it('a page opened beside a pane that already has tabs joins them, in front; beside a plain pane it is a pane', async () => {
+    const { paneTabs, desktopId, host, page, d } = await setup();
+    expect(paneTabs.isFolded(desktopId, page), 'beside a pane with no tabs: a pane of its own, as before').toBe(false);
+    paneTabs.see(desktopId, host, ['cli', 'surface:proc-1:usage']);
+    const next = desktopStore.addViewerProcess(desktopId, { id: 'viewer-3', path: '/srv/c.md', name: 'c.md' }, { beside: host })!;
+    expect(paneTabs.foldedHostOf(desktopId, next)).toBe(host);
+    expect(d().foregroundProcessId).toBe(host);
+  });
+
+  it('docking a folded page takes it out of the tabs: it is on the dock, in one place', async () => {
+    const { paneTabs, peel, desktopId, host, page } = await setup();
+    peel.foldIntoTabs(desktopId, page, host);
+    desktopStore.dockProcess(desktopId, page);
+    expect(paneTabs.isFolded(desktopId, page)).toBe(false);
+  });
+
+  it('closing the pane that holds a folded page hands the page the front, never hides it', async () => {
+    const { paneTabs, peel, desktopId, host, page, d } = await setup();
+    peel.foldIntoTabs(desktopId, page, host);
+    desktopStore.removeProcess(desktopId, host);
+    expect(paneTabs.isFolded(desktopId, page)).toBe(false);
+    expect(d().foregroundProcessId).toBe(page);
+  });
+
+  it('a fold whose pane is gone (another window moved it) hides nothing', async () => {
+    const { paneTabs, desktopId, host, page, d } = await setup();
+    paneTabs.fold(desktopId, 'gone-host', page, { select: true });
+    desktopStore.foregroundProcess(desktopId, page);
+    expect(d().foregroundProcessId).toBe(page);
+    expect(leavesOf(desktopStore.visiblePaneLayout(desktopId)).length).toBeGreaterThan(0);
+    void host;
+  });
+
+  it('tiling or dropping a folded page as a pane takes it out of the tabs', async () => {
+    const { paneTabs, peel, desktopId, host, page } = await setup();
+    peel.foldIntoTabs(desktopId, page, host);
+    desktopStore.tileProcess(desktopId, page);
+    expect(paneTabs.isFolded(desktopId, page)).toBe(false);
+    peel.foldIntoTabs(desktopId, page, host);
+    desktopStore.dropProcessOnPane(desktopId, page, desktopId, host, { dir: 'h' } as never);
+    expect(paneTabs.isFolded(desktopId, page)).toBe(false);
+  });
+});
+

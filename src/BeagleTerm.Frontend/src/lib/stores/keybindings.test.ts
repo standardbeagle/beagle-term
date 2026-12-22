@@ -190,7 +190,7 @@ describe('keybindings — the rail context (spec §5.1)', () => {
     }
   });
 
-  it('binds Ctrl+Shift+B globally; Ctrl+B is the prefix key, not a global binding', () => {
+  it('binds Ctrl+Shift+B globally; Ctrl+B belongs to the program, not a global binding', () => {
     expect(keybindingsStore.processKeyEvent(kev({ key: 'B', ctrl: true, shift: true }))).toBe('rail:focus-toggle');
     expect(keybindingsStore.processKeyEvent(kev({ key: 'b', ctrl: true }))).toBeNull();
   });

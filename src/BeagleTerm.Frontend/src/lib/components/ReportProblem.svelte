@@ -136,7 +136,7 @@
     {/if}
 
     <div class="actions">
-      <button type="button" onclick={onClose}>Close</button>
+      <button data-panel-close type="button" onclick={onClose}>Close</button>
       <span class="spacer"></span>
       <button type="button" disabled={busy} onclick={runPreview}>Preview</button>
       <button type="button" disabled={busy} onclick={copy}>Copy</button>

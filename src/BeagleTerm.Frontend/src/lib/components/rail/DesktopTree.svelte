@@ -65,6 +65,7 @@
   import EndedTileActions from '../EndedTileActions.svelte';
   import { buildProcessMenu } from '$lib/utils/process-menu';
   import { closeActFor, endProcess, processMenuFacts } from '$lib/stores/process-close';
+  import { actionContextItems, actionRoute } from '$lib/stores/ui-actions-wiring';
 
   interface Props {
     collapsed: boolean;
@@ -276,11 +277,15 @@
 
   /** A host note's acts as a menu: the pointer's way to the ones Enter does not perform. */
   function hostMenuItems(desktopId: string, hostKey: string, note: HostNote): ContextMenuItem[] {
-    return note.acts.map((a) => ({
+    const acts: ContextMenuItem[] = note.acts.map((a) => ({
       label: a.label,
       disabled: a.disabled,
       action: () => hostAct(desktopId, hostKey, a.act)
     }));
+    // The host's own actions, the ones scripts added for it (docs/features/ui-actions.md).
+    const route = actionRoute(hostKey);
+    const actions = route ? actionContextItems({ sessionManagerId: route, target: 'host' }) : [];
+    return acts.length ? [...acts, ...actions] : actions.map((i) => ({ ...i, separatorBefore: false }));
   }
 
   // --- Processes: managed here (the process taskbar that did this is gone) ---------------------

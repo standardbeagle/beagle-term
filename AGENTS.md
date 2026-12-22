@@ -238,6 +238,20 @@ bridge is not available"* while the window still opens. `scripts/build.sh` and
 `session-server/<rid>{,-fd}` directories are a different thing — payloads pushed to
 WSL/SSH hosts, not the local daemon.
 
+**`tman push-win` is built to be quick, and stays honest about freshness.** `scripts/build.sh` runs
+the frontend, both session-server payloads and the app side by side, and `push-windows.sh` turns on a
+build cache (`scripts/deploy-cache.sh`, `~/.cache/beagle-build`, `BEAGLE_BUILD_CACHE=off` to build
+everything): the frontend bundle and the Linux payloads are reused only when the content of every
+input, tracked or not, is unchanged, and each restored file is checked against the entry's manifest.
+Releases never use it. A project the session server starts to reference, or a file it links from
+outside those projects, goes into `DEPLOY_PAYLOAD_INPUTS`; `scripts/tests/deploy-cache.test.sh` fails
+when one is missing. A reused payload is stamped with the last commit that changed its inputs, so a
+change to the window alone leaves the payload hash, and every remote daemon, as it was. The push
+compares files by size and a time made from their content, so it sends only what changed. Run it on
+a fleet runner under one `--name` (`tablet-deploy`), whose worktree keeps bin/obj warm.
+`push-windows.sh --build-only` builds and verifies without touching a machine, and every `==>` line
+carries the seconds since the start.
+
 **`dotnet publish` does not clean its output**, so a stale package ships silently. Both
 publish paths `rm -rf` the output dir first; this is how six-month-old session servers got
 into a "fresh" build.
@@ -520,18 +534,20 @@ history is Claude's own (wheel, PgUp/PgDn, Ctrl+O transcript; `[` there writes i
 
 ## CI
 
-**The Windows jobs run on a pull request only when it is about to merge.** The self-hosted Windows
-runners are also the E2E boxes, and running `test` (dotnet-tests.yml) and `smoke (windows-latest)`
-(e2e.yml) on every push queued them for hours. On a pull request they run when it is labelled
-**`merge-ready`** (the merge loop adds it; a later push to a labelled PR runs them again) or when it
-changes Windows-specific code — `scripts/ci/windows-checks-needed.sh` holds the rule (paths such as
-`*Windows*`, `*ConPty*`, `*.ps1`, `LocalSessionBridge`, Photino/WebView2, the workflows; diff hunks
-naming `OperatingSystem.IsWindows` and the like), read from the BASE commit, erring toward running.
-Pushes to main, dispatches and fork PRs (GitHub-hosted Windows) always run them; Linux checks always
-run. Deferred, no check is named `test` (the skipped job shows its name expression), so the required
-`test` stays pending, and the smoke's Windows leg is absent. Read `windows-gate (dotnet)` / `windows-gate (e2e)`:
-success = ran on this head and passed (or nothing to test), skipped = deferred, failure = failed.
-Adding any other label to a `merge-ready` PR re-runs them.
+**Pull requests merge in batches, and the slow jobs run on the batch only.** `test`, `test (linux integration)` and the smoke do
+not run on a pull request of this repository. Label it **`merge-ready`** once its own checks (frontend, lints, models, installers)
+are green and it is reviewed: the fleet's merge-batch service merges up to five labelled pull requests onto main's tip as one
+commit, pushes it as `merge-batch/<id>`, and `merge-batch.yml` runs every check on it once. Green: main moves to exactly that
+commit and the pull requests show as merged. Red: the batch is split until the one that breaks it is alone; it gets a comment and
+loses the label. **Never merge by hand**: `main` moving under a batch makes it start again. A labelled pull request that cannot
+join gets a comment or a notice with the reason. To run the slow jobs on a branch before that, for Windows code say:
+`gh workflow run dotnet-tests.yml --ref <branch>`. Forks' pull requests run everything themselves on GitHub-hosted machines and are
+merged by a maintainer. `scripts/ci/windows-checks-needed.sh` holds the rule. On a pull request no check is then named `test`, so the
+required `test` stays pending: that is how a merge past the batch shows. A new check goes in a workflow `merge-batch.yml` calls, and
+its job name in the service's list of jobs a batch must have run.
+**A draft runs the GitHub-hosted lints only.** `frontend`, `models` and the tree scans start when it is marked ready
+(`ready_for_review`), so keep a stack in draft until it is meant to merge. A job a draft skips has an expression for a name: a
+skipped required check counts as passed under a fixed one (`WorkflowDraftInvariantTests`).
 **A pull request that touches only frontend or E2E files no test reads skips the Windows .NET job.**
 `scripts/ci/dotnet-checks-needed.sh` (base commit) matches paths by prefix: under `src/BeagleTerm.Frontend/` or
 `tests/playwright/`, a file is an input of `test` only if `scripts/ci/dotnet-suite-reads.txt` has a `read` line for
@@ -541,7 +557,7 @@ account for it: a test that starts reading a frontend or spec file needs a `read
 merges without the test run. (The old rule's `src/*` crossed `/`, so every frontend or spec change ran the whole
 Windows suite: 9 of 60 merged PRs, 2026-12-20.)
 `test (linux integration)` runs when `test` does: the tests outside the gate, on Linux, where the Linux-only ones
-(live upgrade, job control, the PTY host) are not skipped. Neither gate check reads it; look at it before merging.
+(live upgrade, job control, the PTY host) are not skipped. `batch-gate` reads it.
 
 **A Windows job's `timeout-minutes` must cover the queue as well as the work.** On a self-hosted runner the
 wait for room on the machine (up to 95m) is the job's first step, "Set up runner". A job that ended `cancelled`

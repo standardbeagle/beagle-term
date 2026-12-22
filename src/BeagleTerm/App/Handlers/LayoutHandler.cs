@@ -111,6 +111,9 @@ internal sealed class LayoutHandler : IMessageHandler
         register("desktop:recordAttachment", p => Command("desktop:recordAttachment", p, HandleRecordAttachment));
         register("desktop:forgetAttachment", p => Command("desktop:forgetAttachment", p, HandleForgetAttachment));
 
+        // The pane tab groups: a change for the owner to apply, answered with what it holds then.
+        register("desktop:changePaneTabs", p => Enqueue(() => HandleChangePaneTabsAsync(p)));
+
         // Where a process sits (pane or drawer) and moving it between desktops. Both used to be the
         // window's own business (the dock was a ui:pref); they are the owning daemon's now, so a CLI
         // on any host can do them and every window sees it (desktop.changed).
@@ -162,6 +165,32 @@ internal sealed class LayoutHandler : IMessageHandler
             return;
         }
         _sender.Reply(method, ids, MessageSenderReplyExtensions.Flatten(result));
+    }
+
+    private async Task HandleChangePaneTabsAsync(JsonElement p)
+    {
+        const string method = "desktop:changePaneTabs";
+        var ids = RequestIds.From(p);
+        try
+        {
+            var desktopId = Str(p, "desktopId");
+            if (string.IsNullOrEmpty(desktopId) || !p.TryGetProperty("change", out var change) || change.ValueKind != JsonValueKind.Object)
+                throw new ArgumentException("desktopId and change are required");
+            DesktopOrigin.RequestId.Value = OriginOf(p) ?? ids.CorrelationId;
+            var state = await _layout.ChangePaneTabsAsync(desktopId, change).ConfigureAwait(false);
+            _sender.Reply(method, ids, MessageSenderReplyExtensions.Flatten(state));
+        }
+        catch (DesktopHostException ex) when (ex.Unsupported)
+        {
+            // An older daemon: the window keeps its tabs to itself.
+            _sender.ReplyAs(MessageSenderReplyExtensions.ErrorType(method), ids,
+                new Dictionary<string, object?> { ["error"] = LayoutWriteFailed, ["reason"] = "unsupported" });
+        }
+        catch (Exception ex)
+        {
+            DiagnosticLog.Log($"[LayoutHandler] {method} failed: {ex}");
+            _sender.ReplyError(method, ids, LayoutWriteFailed);
+        }
     }
 
     private Task HandleSetDockColumns(JsonElement p)

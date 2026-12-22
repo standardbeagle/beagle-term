@@ -13,7 +13,7 @@ import {
   type AgentChatKind, type AgentChatSlot, type DatabaseOverlayTarget, type DesktopOverlayState,
   type ViewerHost
 } from './desktop-overlay.svelte';
-import type { PendingAgentRestore } from './desktop-shared';
+import type { PendingAgentRestore, PendingOverlayRestore } from './desktop-shared';
 import { desktopStore } from './desktop.svelte';
 import { viewerSourceOf } from './viewer-host-lookup';
 import { centerFocus } from './center-focus.svelte';
@@ -115,14 +115,28 @@ export interface OverlayManager {
    */
   handlePtyRequest(overlay: DesktopOverlayState, event: PtyRequestEvent, opts?: { focus?: boolean }): void;
 
-  /** Close the editor overlay. */
-  closeEditor(overlay: DesktopOverlayState): void;
+  /**
+   * Close the editor overlay, in one press (panel-close.ts). Unsaved edits are not lost: the draft is
+   * kept on the desktop and handed back when the same file is opened again. `back` is the Back
+   * control instead: it shows the folder the editor was opened from (`editorBackTo`).
+   */
+  closeEditor(overlay: DesktopOverlayState, opts?: { back?: boolean }): void;
+
+  /** The folder the editor's Back returns to, or null when it was not opened from a viewer's folder. */
+  editorBackTo(overlay: DesktopOverlayState): string | null;
 
   /**
-   * Close the viewer. A file opened from inside the viewer (its folder view) goes back to that
-   * folder instead; `all` closes the viewer outright, back stack and all.
+   * Close the viewer outright, in one press (panel-close.ts). `back` is the Back control instead:
+   * a file opened from the viewer's folder view goes back to that folder (`viewerBackTo`). `all`
+   * is accepted for the callers that said it; closing is always all.
    */
-  closeViewer(overlay: DesktopOverlayState, opts?: { all?: boolean }): void;
+  closeViewer(overlay: DesktopOverlayState, opts?: { all?: boolean; back?: boolean }): void;
+
+  /** The folder the viewer's Back returns to, or null when there is none. */
+  viewerBackTo(overlay: DesktopOverlayState): string | null;
+
+  /** A draft kept by a closed editor, read back from the desktop's record after a reload: not opened, only kept. */
+  restoreKeptDraft(desktopId: string, restore: PendingOverlayRestore): void;
 
   /**
    * Open the file editor for a file path; a restored draft becomes the unsaved buffer.
@@ -487,7 +501,9 @@ export function createOverlayManager(onBackground: () => void): OverlayManager {
       // the file is re-read on open, and a restored draft comes back as the unsaved buffer.
       for (const restore of desktopStore.takePendingOverlayRestores(desktop.id)) {
         const overlay = overlayStates.get(desktop.id)!;
-        if (restore.kind === 'editor') {
+        if (restore.kept) {
+          restoreKeptDraft(desktop.id, restore);
+        } else if (restore.kind === 'editor') {
           // The round it answered, linked again before it opens (so its re-recorded row keeps it).
           if (restore.round) editRounds.restore(desktop.id, restore.path, restore.round);
           // Restored, not opened: the startup focus is the desktop's one target, not each layer.
@@ -696,10 +712,21 @@ export function createOverlayManager(onBackground: () => void): OverlayManager {
     });
   }
 
-  function closeEditor(overlay: DesktopOverlayState): void {
+  function closeEditor(overlay: DesktopOverlayState, opts: { back?: boolean } = {}): void {
     // A Program Edit round the editor was answering ends when it closes (edit-rounds).
     editRounds.closed(desktopIdFor(overlay), overlay.editingFilePath);
-    const returnsTo = overlay.editorReturnsTo;
+    // Unsaved edits are kept, never dropped and never asked about (panel-close.ts).
+    const closingDesktop = desktopIdFor(overlay);
+    if (closingDesktop && overlay.editingFilePath && overlay.editorDirty && overlay.editorContent !== null) {
+      keepDraft(closingDesktop, {
+        path: overlay.editingFilePath,
+        host: hostKeyFor(closingDesktop, overlay.editorOwnerProcessId),
+        draft: overlay.editorContent,
+        identity: overlay.editorIdentity,
+        ownerProcessId: overlay.editorOwnerProcessId
+      });
+    }
+    const returnsTo = opts.back ? overlay.editorReturnsTo : null;
     overlay.editorReturnsTo = null;
     overlay.editingFilePath = null;
     overlay.editorOwnerProcessId = null;
@@ -724,9 +751,10 @@ export function createOverlayManager(onBackground: () => void): OverlayManager {
     returnFocus(overlay, 'editor');
   }
 
-  function closeViewer(overlay: DesktopOverlayState, opts: { all?: boolean } = {}): void {
-    // A file opened from inside the viewer goes back to the folder it was opened from.
-    if (opts.all) overlay.viewerBack = [];
+  function closeViewer(overlay: DesktopOverlayState, opts: { all?: boolean; back?: boolean } = {}): void {
+    // Back: a file opened from inside the viewer goes back to the folder it was opened from. Close
+    // closes outright, whatever it was opened from.
+    if (!opts.back) overlay.viewerBack = [];
     const back = overlay.viewerBack.at(-1);
     if (back) {
       overlay.viewerBack = overlay.viewerBack.slice(0, -1);
@@ -741,6 +769,85 @@ export function createOverlayManager(onBackground: () => void): OverlayManager {
     const desktopId = desktopIdFor(overlay);
     if (desktopId) forgetOverlay(desktopId, 'viewer');
     returnFocus(overlay, 'viewer');
+  }
+
+  function viewerBackTo(overlay: DesktopOverlayState): string | null {
+    return overlay.viewerFilePath !== null ? overlay.viewerBack.at(-1)?.path ?? null : null;
+  }
+
+  function editorBackTo(overlay: DesktopOverlayState): string | null {
+    return overlay.editingFilePath !== null ? overlay.editorReturnsTo?.at(-1)?.path ?? null : null;
+  }
+
+  // --- Drafts kept by a closed editor ----------------------------------------------------------
+  //
+  // Closing an editor over unsaved edits used to ask "Close anyway?" and then drop them. They are
+  // kept instead (panel-close.ts): one record per (desktop, host, path) on the desktop, kind
+  // `editor` with `payload.kept` — the user's unsaved text, as the open editor's own row is — handed
+  // back as the buffer when that file is opened again, and its record forgotten then. A draft too
+  // large to record (MAX_PERSISTED_DRAFT_CHARS) is kept for this page's life, as an open one is.
+
+  interface KeptDraft {
+    path: string;
+    host: string | null;
+    draft: string;
+    identity: EditorFileIdentity | null;
+    ownerProcessId: string | null;
+  }
+
+  const keptDrafts = new Map<string, KeptDraft>();
+
+  /** A short stable hash (FNV-1a), so the record id never carries a path. */
+  function hashOf(text: string): string {
+    let h = 0x811c9dc5;
+    for (let i = 0; i < text.length; i++) {
+      h ^= text.charCodeAt(i);
+      h = Math.imul(h, 0x01000193);
+    }
+    return (h >>> 0).toString(16).padStart(8, '0');
+  }
+
+  /**
+   * Keyed by desktop and path, never by host: after a reload the owner's host may not be known yet,
+   * and the record's id must be the one it was written under so opening the file can forget it.
+   * The host is kept inside and checked on take (a known host must match).
+   */
+  function keptDraftId(desktopId: string, path: string): string {
+    return `editor-kept:${desktopId}:${hashOf(path)}`;
+  }
+
+  function keepDraft(desktopId: string, kept: KeptDraft): void {
+    const id = keptDraftId(desktopId, kept.path);
+    keptDrafts.set(id, kept);
+    if (kept.draft.length > MAX_PERSISTED_DRAFT_CHARS) return;
+    sendLayoutCommand('desktop:recordAttachment', {
+      desktopId,
+      id,
+      kind: 'editor',
+      command: null,
+      ownerProcessId: kept.ownerProcessId,
+      sourceKind: null,
+      sourceUri: null,
+      payload: { path: kept.path, ...identityPayload(kept.identity), draft: kept.draft, kept: true }
+    });
+  }
+
+  function takeKeptDraft(desktopId: string, host: string | null, path: string): KeptDraft | undefined {
+    const id = keptDraftId(desktopId, path);
+    const kept = keptDrafts.get(id);
+    if (!kept || (kept.host && host && kept.host !== host)) return undefined;
+    keptDrafts.delete(id);
+    send('desktop:forgetAttachment', { id });
+    return kept;
+  }
+
+  function restoreKeptDraft(desktopId: string, restore: PendingOverlayRestore): void {
+    if (restore.kind !== 'editor' || typeof restore.draft !== 'string') return;
+    const host = restore.identity?.hostKey ?? null;
+    keptDrafts.set(keptDraftId(desktopId, restore.path), {
+      path: restore.path, host, draft: restore.draft, identity: restore.identity ?? null,
+      ownerProcessId: restore.ownerProcessId ?? null
+    });
   }
 
   function switchViewerToEditor(overlay: DesktopOverlayState, filePath: string): void {
@@ -829,6 +936,11 @@ export function createOverlayManager(onBackground: () => void): OverlayManager {
     overlay.editorJump = opts.line && opts.line > 0
       ? { line: opts.line, column: opts.column, seq: (overlay.editorJump?.seq ?? 0) + 1 }
       : null;
+    // A draft this file's editor kept when it closed comes back as the buffer (panel-close.ts).
+    if (desktopId && opts.draft === undefined && !overlay.editorDirty) {
+      const kept = takeKeptDraft(desktopId, host, filePath);
+      if (kept) opts = { ...opts, draft: kept.draft, ...(opts.identity === undefined && kept.identity ? { identity: kept.identity } : {}) };
+    }
     if (opts.identity !== undefined) {
       // A restored pin is only good on the host it was made on. One recorded for another host
       // is dropped, which leaves any draft unverified: the editor then asks before saving.
@@ -1032,7 +1144,10 @@ export function createOverlayManager(onBackground: () => void): OverlayManager {
     get overlayStates() { return overlayStates; },
     handlePtyRequest,
     closeEditor,
+    editorBackTo,
     closeViewer,
+    viewerBackTo,
+    restoreKeptDraft,
     switchViewerToEditor,
     openEditor,
     openViewer,

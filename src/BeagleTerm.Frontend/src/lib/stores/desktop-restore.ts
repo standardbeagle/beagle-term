@@ -69,6 +69,7 @@ import { createDetachedRestart, type DetachedDesktopWire, type DetachedProcessWi
 import { agentProcesses } from './agent-processes.svelte';
 import { consoleStore } from './console.svelte';
 import { dockStore } from './dock.svelte';
+import { paneTabs } from './pane-tabs.svelte';
 import {
   rebuildExecutionsFromHistory,
   rerunsOf,
@@ -548,6 +549,12 @@ export function createDesktopRestore(deps: RestoreDeps) {
     // — their blocks, panels and overlays never went away.
     const warm = only ? takeWarmBindings(only) : undefined;
 
+    // Each pane's tab group (which tab is in front, which panels it has seen, which pages are folded into it) is
+    // read back first: the front is picked below and a folded page is never it, and a pane drawn before its record
+    // would take a panel it has seen for a new one.
+    for (const d of only ? uniqueDesktops.filter((x: any) => x.id === only) : uniqueDesktops)
+      paneTabs.restore(d.id, Array.isArray(d.attachments) ? d.attachments : []);
+
     let renderedOnly = false;
     // flushSync: renderRestoredLayout runs inside the `desktop:restored` WS handler, so the
     // restored layout + active-desktop selection must paint now rather than on next interaction.
@@ -617,6 +624,17 @@ export function createDesktopRestore(deps: RestoreDeps) {
                   ? { viewerHost: { kind: p.sourceKind as SourceKind, uri: p.sourceUri as string } } : {})
               } satisfies DesktopProcess;
             }
+            // A peeled-out panel is the view of a panel its program posted (or a widget panel): nothing to
+            // connect or verify. It shows its panel once the panel is listed again, and says so until then.
+            if (p.type === 'panel') {
+              if (p.isForeground) agentFront = p.id;
+              return {
+                id: p.id, sessionId: undefined, type: 'panel' as const,
+                name: p.name, ...(p.nameSource === 'user' || p.nameSource === 'auto' ? { nameSource: p.nameSource } : {}), command: p.command ?? '', state: 'running' as const,
+                startedAt: new Date().toISOString(),
+                ...(p.sessionKey ? { panelHostProcessId: p.sessionKey as string } : {})
+              } satisfies DesktopProcess;
+            }
             if (p.type === 'agent') {
               if (p.isForeground) agentFront = p.id;
               return {
@@ -680,8 +698,18 @@ export function createDesktopRestore(deps: RestoreDeps) {
         // The rows' own placement: the dock store hears of it after this render.
         const placedAs = new Map<string, string | undefined>((d.processes ?? []).map((p: any) => [p.id, p.placement?.kind]));
         const isDocked = (id: string) => (placedAs.get(id) ? placedAs.get(id) === 'drawer' : dockStore.isDocked(d.id, id));
+        // A page folded into a pane is that pane's tab, not a process in front of anything: its pane takes the front.
+        const paneOf = (id: string | null) => {
+          const host = id ? paneTabs.foldedHostOf(d.id, id) : null;
+          return host && processIds.has(host) ? host : null;
+        };
+        const hostOfFront = paneOf(agentFront) ?? paneOf(foregroundId);
+        if (hostOfFront) {
+          agentFront = null;
+          foregroundId = hostOfFront;
+        }
         if (!foregroundId || isDocked(foregroundId)) {
-          const undocked = live.filter((p: any) => !isDocked(p.id));
+          const undocked = live.filter((p: any) => !isDocked(p.id) && !paneOf(p.id));
           const next = fallbackForegroundProcessId(undocked.filter((p: any) => !isViewProcess(p)), isDocked);
           if (!next && !agentFront) agentFront = undocked[0]?.id ?? null;
           foregroundId = next ?? foregroundId ?? fallbackForegroundProcessId(live, isDocked);
@@ -845,10 +873,12 @@ export function createDesktopRestore(deps: RestoreDeps) {
           const identity = a.kind === 'editor' ? identityFromPayload(a.payload) : undefined;
           const round = a.kind === 'editor' && a.payload?.round && typeof a.payload.round === 'object'
             ? a.payload.round : undefined;
+          const kept = a.kind === 'editor' && a.payload?.kept === true && draft !== undefined;
           return [{
             kind: a.kind, path, draft, ownerProcessId: a.ownerProcessId,
             ...(identity ? { identity } : {}),
-            ...(round ? { round } : {})
+            ...(round ? { round } : {}),
+            ...(kept ? { kept: true } : {})
           } satisfies PendingOverlayRestore];
         });
       if (overlayRestores.length > 0) deps.queueOverlayRestores(d.id, overlayRestores);
@@ -1420,8 +1450,8 @@ export function createDesktopRestore(deps: RestoreDeps) {
   /** Loads the page of every browser panel process a restored desktop holds. */
   function restoreBrowserPages(desktopId: string): void {
     for (const p of ctx.getDesktops().find((x) => x.id === desktopId)?.processes ?? []) {
-      if (p.type === 'viewer') {
-        // A viewer has nothing to load before it can be in front: it says "Opening…" itself.
+      if (p.type === 'viewer' || p.type === 'panel') {
+        // A viewer or a peeled-out panel has nothing to load before it can be in front: it says so itself.
         const desktop = ctx.getDesktops().find((x) => x.id === desktopId);
         if (agentProcesses.takeRestoredFront(desktopId, p.id, desktop?.foregroundProcessId ?? null)) {
           flushSync(() => ctx.setForeground(desktopId, p.id));

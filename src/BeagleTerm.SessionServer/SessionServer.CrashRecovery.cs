@@ -336,7 +336,13 @@ public sealed partial class SessionServer
                 using var budget = new CancellationTokenSource(CrashRecoveryBudget);
                 if (await PtyHostRouting.ExistingAsync(budget.Token).ConfigureAwait(false) is not { } client)
                 {
-                    if (!PtyHostRouting.HostRuns()) { _hostUnread = false; NoteLeft([], _left.Keys.ToList()); } // gone, with all it held
+                    if (!PtyHostRouting.HostRuns())
+                    {
+                        var all = _left.ToArray(); // gone, with all it held
+                        _hostUnread = false;
+                        NoteLeft([], [.. all.Select(l => l.Key)]);
+                        await _messageHandler.OnNeverTakenOverAsync([.. all.Select(l => l.Value).OfType<string>()]).ConfigureAwait(false);
+                    }
                     return;
                 }
                 // Only watching for another server's terminals: what it holds now is the answer, not something to wait out.
@@ -356,6 +362,9 @@ public sealed partial class SessionServer
                     foreach (var t in taken) t.Connection.ReleaseToHost();
                     return;
                 }
+                // It comes only with its exit code and last screen: told now, as it reads no mail once it is here.
+                await _messageHandler.OnNeverTakenOverAsync([.. taken.Where(r => waiting.Exists(s => s.Session == r.Session && s.Exited))
+                    .Select(r => r.Note.Process!.Id)]).ConfigureAwait(false);
                 if (taken.Count > 0)
                 {
                     foreach (var r in taken) _adoptedAttempts[r.Note.Process!.Id] = r.Note.Attempts;
@@ -368,10 +377,17 @@ public sealed partial class SessionServer
                         : $"crash-recovery: took over {taken.Count} terminal(s) that had not answered at start");
                     await _handoverRebuild.ConfigureAwait(false);
                 }
+                // What still runs unheld is named before the host counts as read and before what another server let go is
+                // dropped: at no moment may a request find nothing left while one of them runs.
+                foreach (var l in tried.OfType<Left>()) _left[l.Session] = l.ProcessId ?? _left.GetValueOrDefault(l.Session);
+                NoteHeldElsewhere(client, listed);
                 if (unread) _hostUnread = false;
                 if (scan) _scanHost = false;
-                NoteHeldElsewhere(client, listed);
+                // One another server holds now has not ended.
+                var ended = gone.Except(listed.Select(s => s.Session)).Concat(tried.OfType<Ended>().Select(t => t.Session))
+                    .Select(s => _left.GetValueOrDefault(s)).OfType<string>().ToList();
                 NoteLeft(tried.OfType<Left>(), gone.Concat(tried.Where(t => t is not Left).Select(t => t.Session)));
+                await _messageHandler.OnNeverTakenOverAsync(ended).ConfigureAwait(false);
                 // A window that asked meanwhile was told they run and left them as they were: it attaches them now by itself.
                 if (taken.Count > 0)
                     await NotifyAllBoundedAsync(_clients.Values.ToArray(), JsonRpcProtocol.SerializeNotification("process.recovered",
