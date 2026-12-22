@@ -1009,8 +1009,7 @@ import type { Execution } from '$lib/types';
     desktopId?: string;
     /** Callback when a PTY command (/x, /claude, /edit) requests PTY mode */
     onPtyRequest?: (event: PtyRequestEvent) => void;
-    /** Callback when /view command requests file viewer */
-    /** `ownerProcessId`: the process the command was typed in; absent, the one in front. */
+    /** Opens the file viewer for /view. `ownerProcessId`: the process it was typed in; absent, the one in front. */
     onViewRequest?: (filePath: string, ownerProcessId?: string) => void;
     /**
      * Callback when /db opens the database browser: an absolute host path, its session, and the
