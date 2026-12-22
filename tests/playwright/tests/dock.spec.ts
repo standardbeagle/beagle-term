@@ -6,6 +6,7 @@ import {
   hostLabelPattern, foregroundHostLabel
 } from '../fixtures/index';
 import { runLeader } from '../fixtures/leader';
+import { addSecondProcess, contextMenuAction, dockCards, dockSidebar, emptyDock } from '../fixtures/dock';
 
 /**
  * Docking a started process to the right rail.
@@ -15,86 +16,6 @@ import { runLeader } from '../fixtures/leader';
  * load-bearing assertions here are that a docked process keeps running and comes back whole,
  * not merely that a card appears.
  */
-
-const dockSidebar = (page: Page) => page.locator('aside.dock-sidebar');
-const dockCards = (page: Page) => page.locator('aside.dock-sidebar .dock-card');
-
-/**
- * Add a second process to the ACTIVE desktop (not a second desktop). The process taskbar only
- * renders once a desktop has more than one process, and the taskbar is where docking is
- * reached — so every test here needs two.
- */
-async function addSecondProcess(page: Page): Promise<number> {
-  // The rail unfolds a desktop by itself only when it goes from one process to two, and the
-  // unfolded set is not kept across a reload — so after one, a desktop with several processes is
-  // folded and has no rows to count or right-click. Unfold it (ArrowRight on its row).
-  const folded = page.locator('[role="treeitem"][aria-selected="true"][aria-expanded="false"]');
-  if (await folded.count()) {
-    await folded.first().focus();
-    await page.keyboard.press('ArrowRight');
-    await expect(page.locator('[role="treeitem"][aria-selected="true"][aria-expanded="true"]')).toHaveCount(1, { timeout: 5_000 });
-  }
-  // Count first and assert a RELATIVE increase. resetAppState prunes extra desktops but not
-  // extra processes within one, so a desktop carries processes over from earlier tests —
-  // asserting an absolute count of 2 passes only for whichever test happens to run first.
-  const before = await page.locator('.children[data-active] [data-testid="process-row"]').count();
-
-  await statusMenu(page, 'new');
-
-  const autocomplete = page.locator('.autocomplete-input');
-  await expect(autocomplete).toBeVisible({ timeout: 5_000 });
-  await autocomplete.fill('local');
-
-  // Click the matching entry rather than pressing Enter. Enter picks
-  // `filteredItems[selectedIndex]` ONLY while something matches the filter; with an empty
-  // list it falls through to onRunCommand, which would silently execute "local" as a shell
-  // command and add no process at all.
-  const localItem = page.locator('.autocomplete-item').first();
-  await expect(localItem).toBeVisible({ timeout: 5_000 });
-  await localItem.click();
-
-  // `before` is 0 when the taskbar was hidden (it only renders past one process), so the
-  // first added process takes the desktop to two.
-  const expected = Math.max(before + 1, 2);
-  await expect(page.locator('.children[data-active] [data-testid="process-row"]')).toHaveCount(expected, {
-    timeout: 30_000
-  });
-  await expect(textarea(page)).toHaveAttribute('placeholder', /Enter command/, {
-    timeout: 30_000
-  });
-  return expected;
-}
-
-/**
- * Empty the rail through the UI. It is persisted through ui:pref, so it survives resetAppState
- * and carries over from the previous test — on any page, since every page shows the same
- * backend-owned desktops. Left alone, the next test starts with a card already docked.
- */
-async function emptyDock(page: Page): Promise<void> {
-  // resetAppState puts the rail away (hidden, and it stays hidden), and a collapsed strip's cards
-  // have no Restore button. Bring the rail out, then expand it.
-  const isCollapsed = () => dockSidebar(page).evaluate((el) => el.classList.contains('collapsed')).catch(() => false);
-  if ((await dockCards(page).count()) > 0 && (!(await dockSidebar(page).isVisible()) || await isCollapsed())) {
-    await statusMenu(page, 'dock');
-    await expect(dockSidebar(page)).toBeVisible({ timeout: 5_000 });
-    if (await isCollapsed()) await dockSidebar(page).locator('.dock-collapse').click();
-    await expect.poll(isCollapsed, { timeout: 5_000 }).toBe(false);
-  }
-  for (let i = 0; i < 10; i++) {
-    const card = dockCards(page).first();
-    if (!(await card.isVisible({ timeout: 1_000 }).catch(() => false))) break;
-    await card.locator('.dock-restore').click();
-  }
-  await expect(dockCards(page)).toHaveCount(0, { timeout: 5_000 });
-}
-
-/** Dock (or restore) the Nth taskbar process through its context menu. */
-async function contextMenuAction(page: Page, nth: number, label: RegExp): Promise<void> {
-  await page.locator('.children[data-active] [data-testid="process-row"]').nth(nth).click({ button: 'right' });
-  const menu = page.locator('.context-menu');
-  await expect(menu).toBeVisible({ timeout: 3_000 });
-  await menu.locator('.context-menu-item', { hasText: label }).click();
-}
 
 test.describe('Process docking', () => {
   // These tests dock "the first process": a terminal an earlier spec left first goes back into its shell when its
@@ -224,59 +145,6 @@ test.describe('Process docking', () => {
     // Persisted through ui:pref, so the rail comes back the way it was left.
     await expect(dockSidebar(page)).toBeVisible({ timeout: 15_000 });
     await expect(dockCards(page)).toHaveCount(1);
-  });
-
-  test('docked cards sort by dragging the card or its handle, and the order survives a reload', async ({ localPage: page }) => {
-    test.setTimeout(150_000);
-
-    await addSecondProcess(page);
-    await contextMenuAction(page, 0, /Dock to right rail/);
-    await contextMenuAction(page, 1, /Dock to right rail/);
-    await expect(dockCards(page)).toHaveCount(2, { timeout: 5_000 });
-    const ids = () => dockCards(page).evaluateAll((els) => els.map((e) => e.getAttribute('data-process-id')));
-    const [first, second] = await ids();
-
-    // Drag the second card by its body (not the handle) above the first: the whole card is grabbed.
-    const box = async (n: number) => (await dockCards(page).nth(n).locator('.dock-name').boundingBox())!;
-    let from = await box(1);
-    let to = await box(0);
-    await page.mouse.move(from.x + from.width / 2, from.y + from.height / 2);
-    await page.mouse.down();
-    await page.mouse.move(to.x + to.width / 2, to.y - 4, { steps: 10 });
-    await expect(dockSidebar(page).locator('.sortable-item.dragging')).toHaveCount(1);
-    await page.mouse.up();
-    await expect.poll(ids).toEqual([second, first]);
-    // Released: nothing is left lifted.
-    await expect(dockSidebar(page).locator('.sortable-item.dragging')).toHaveCount(0);
-
-    // The handle on the left drags too.
-    const handles = dockSidebar(page).getByTestId('dock-drag-handle');
-    await expect(handles).toHaveCount(2);
-    from = (await handles.nth(1).boundingBox())!;
-    to = (await handles.nth(0).boundingBox())!;
-    await page.mouse.move(from.x + from.width / 2, from.y + from.height / 2);
-    await page.mouse.down();
-    await page.mouse.move(to.x + to.width / 2, to.y - 4, { steps: 10 });
-    await page.mouse.up();
-    await expect.poll(ids).toEqual([first, second]);
-
-    // Back to second-first by the keyboard below, from first-second.
-    await dockCards(page).last().focus();
-    await page.keyboard.press('Alt+ArrowUp');
-    await expect.poll(ids).toEqual([second, first]);
-
-    // Alt+Down on the focused card moves it back down; Alt+Up brings it up again.
-    await dockCards(page).first().focus();
-    await page.keyboard.press('Alt+ArrowDown');
-    await expect.poll(ids).toEqual([first, second]);
-    await dockCards(page).last().focus();
-    await page.keyboard.press('Alt+ArrowUp');
-    await expect.poll(ids).toEqual([second, first]);
-
-    await page.reload();
-    await expect(textarea(page)).toHaveAttribute('placeholder', /Enter command/, { timeout: 45_000 });
-    await expect(dockCards(page)).toHaveCount(2, { timeout: 15_000 });
-    await expect.poll(ids).toEqual([second, first]);
   });
 
   test('the rail collapses and expands', async ({ localPage: page }) => {

@@ -249,7 +249,7 @@ public sealed class FleetRunHistoryTests
         var h = new FleetRunHistory();
         var at = T0.AddMinutes(-10);
         // the wrapper was killed while its un-nested work runs on: the live listing still names it
-        var listing = TmanRunRecords.ParseListing(Listing(
+        var listing = TmanListingReader.Read(Listing(
             Run("wrapper", at, kind: "test", exit: null, endReason: "killed"),
             Run("inner", T0, kind: "test", state: "running", wrapperId: "wrapper"),
             Run("alone", at, kind: "build")))!;
@@ -259,7 +259,7 @@ public sealed class FleetRunHistoryTests
         Assert.Equal(1, Only(h).Runs);
 
         // the work ended: it is counted, and the wrapper is accounted for under it
-        var done = TmanRunRecords.ParseListing(Listing(
+        var done = TmanListingReader.Read(Listing(
             Run("wrapper", at, kind: "test", exit: null, endReason: "killed"),
             Run("inner", T0.AddMinutes(5), kind: "test", wrapperId: "wrapper"),
             Run("alone", at, kind: "build")))!;
@@ -484,6 +484,42 @@ public sealed class FleetRunCollectorTests : IDisposable
         public (string File, IReadOnlyList<string> Args) CommandFor(IReadOnlyList<string> tmanArgs) => ("tman", tmanArgs);
     }
 
+    /// <summary>The machine's tman answers <paramref name="answer"/> to every listing.</summary>
+    private static void Answers(FleetRunCollector c, TmanResult answer, List<string>? asked = null) =>
+        c.Run = async (_, args, read, ct) =>
+        {
+            asked?.Add(string.Join(' ', args));
+            await read(new MemoryStream(Encoding.UTF8.GetBytes(answer.Stdout)), ct);
+            return answer with { Stdout = "" };
+        };
+
+    /// <summary>
+    /// The busiest runner's listing passed 32 MB (12,700 records, 2026-12-21) and every one of its runs was then left out of
+    /// the fleet's figures. However large the listing, every run in it is counted.
+    /// </summary>
+    [Fact]
+    public async Task AListingOfAnySize_IsCountedWhole()
+    {
+        const int runs = 3600;
+        var filler = "\"pad\":\"" + new string('x', 10_000) + "\"";
+        var listing = FleetRunHistoryTests.Listing(Enumerable.Range(0, runs)
+            .Select(i => FleetRunHistoryTests.Run("r" + i, FleetRunHistoryTests.T0.AddMinutes(-(i % 600)), extraLabels: filler)).ToArray());
+        Assert.True(listing.Length > 32 * 1024 * 1024);
+        using var c = new FleetRunCollector(null, new FakeTimeProvider(FleetRunHistoryTests.T0));
+        Answers(c, new TmanResult(0, listing, "", false, false));
+        Assert.Equal(runs, await c.CollectAsync("buildhost3", "buildhost3", new Transport("buildhost3"), 32, CancellationToken.None));
+        Assert.Null(Assert.Single(c.Collection()).Error);
+    }
+
+    [Fact]
+    public void NoRunOfAListing_IsLeftOut_HoweverManyItHas()
+    {
+        const int runs = 50_010;
+        var records = TmanRunRecords.Parse("{\"schema\":1,\"runs\":[" + string.Join(",", Enumerable.Range(0, runs)
+            .Select(i => $"{{\"id\":\"r{i}\",\"state\":\"exited\",\"endedAt\":\"2026-12-04T11:00:00Z\"}}")) + "]}");
+        Assert.Equal(runs, records!.Count);
+    }
+
     [Fact]
     public async Task ACollection_CountsAndSaves_AndAReadAgainCountsNothing()
     {
@@ -493,10 +529,8 @@ public sealed class FleetRunCollectorTests : IDisposable
         var listing = FleetRunHistoryTests.Listing(
             FleetRunHistoryTests.Run("r1", FleetRunHistoryTests.T0.AddMinutes(-30)),
             FleetRunHistoryTests.Run("r2", FleetRunHistoryTests.T0.AddMinutes(-20)));
-        using var c = new FleetRunCollector(new FleetRunHistoryFile(path, _ => long.MaxValue), time)
-        {
-            Run = (_, args, _, _) => { asked.Add(string.Join(' ', args)); return Task.FromResult(new TmanResult(0, listing, "", false, false)); },
-        };
+        using var c = new FleetRunCollector(new FleetRunHistoryFile(path, _ => long.MaxValue), time);
+        Answers(c, new TmanResult(0, listing, "", false, false), asked);
         Assert.Equal(2, await c.CollectAsync("buildhost3", "buildhost3", new Transport("buildhost3"), 32, CancellationToken.None));
         Assert.Equal("ls --all --json", Assert.Single(asked));
         Assert.True(File.Exists(path));
@@ -504,10 +538,8 @@ public sealed class FleetRunCollectorTests : IDisposable
         Assert.Equal(0, await c.CollectAsync("buildhost3", "buildhost3", new Transport("buildhost3"), 32, CancellationToken.None));
 
         // A new daemon reads the file back and knows what was counted.
-        using var restarted = new FleetRunCollector(new FleetRunHistoryFile(path, _ => long.MaxValue), time)
-        {
-            Run = (_, _, _, _) => Task.FromResult(new TmanResult(0, listing, "", false, false)),
-        };
+        using var restarted = new FleetRunCollector(new FleetRunHistoryFile(path, _ => long.MaxValue), time);
+        Answers(restarted, new TmanResult(0, listing, "", false, false));
         Assert.Equal(0, await restarted.CollectAsync("buildhost3", "buildhost3", new Transport("buildhost3"), 32, CancellationToken.None));
         var stats = restarted.Stats(1, TimeZoneInfo.Utc);
         Assert.Equal(2, stats.Fleet.Total.Runs);
@@ -520,18 +552,57 @@ public sealed class FleetRunCollectorTests : IDisposable
     public async Task AMachineThatCannotList_IsSaid_AndNothingIsCounted()
     {
         var time = new FakeTimeProvider(FleetRunHistoryTests.T0);
-        using var c = new FleetRunCollector(null, time)
-        {
-            Run = (_, _, _, _) => Task.FromResult(new TmanResult(2, "", "tman: unknown flag --all", false, false)),
-        };
+        using var c = new FleetRunCollector(null, time);
+        Answers(c, new TmanResult(2, "", "tman: unknown flag --all", false, false));
         Assert.Equal(0, await c.CollectAsync("old", "old", new Transport("old"), 8, CancellationToken.None));
         var col = Assert.Single(c.Collection());
         Assert.Equal("tman: unknown flag --all", col.Error);
         Assert.Null(col.CollectedAt);
 
-        c.Run = (_, _, _, _) => Task.FromResult(new TmanResult(0, "not json", "", false, false));
+        Answers(c, new TmanResult(0, "not json", "", false, false));
         await c.CollectAsync("old", "old", new Transport("old"), 8, CancellationToken.None);
         Assert.Equal("tman answered something that is not a run listing", Assert.Single(c.Collection()).Error);
+    }
+
+    [Fact]
+    public async Task AMachineThatStoppedAnswering_OrNeverDid_IsSaidToBeBehind()
+    {
+        var time = new FakeTimeProvider(FleetRunHistoryTests.T0);
+        using var c = new FleetRunCollector(null, time) { Expected = () => ["buildhost4", "buildhost3"] };
+        Answers(c, new TmanResult(0, FleetRunHistoryTests.Listing(), "", false, false));
+        await c.CollectAsync("buildhost3", "buildhost3", new Transport("buildhost3"), 32, CancellationToken.None);
+        Assert.Equal([("buildhost3", null), ("buildhost4", (bool?)true)], c.Collection().Select(x => (x.Machine, x.Behind)));
+        time.Advance(FleetRunCollector.BehindAfter + TimeSpan.FromSeconds(1));   // no poll of it answered, so nothing was read, and no read failed
+        var late = c.Collection()[0];
+        Assert.Equal((true, (string?)null), (late.Behind, late.Error));
+    }
+
+    /// <summary>A stream that gives a few bytes at a time, so a run, a name and a character each fall across two reads.</summary>
+    private sealed class Dribble(byte[] bytes, int step) : MemoryStream(bytes)
+    {
+        public override ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken ct = default) =>
+            base.ReadAsync(buffer[..Math.Min(step, buffer.Length)], ct);
+    }
+
+    [Theory]
+    [InlineData(1)]
+    [InlineData(7)]
+    [InlineData(4096)]
+    public async Task AListingThatArrivesInPieces_ReadsAsTheWholeOne(int step)
+    {
+        var listing = "{\"schema\":1,\"host\":{\"runs\":[1,{\"id\":\"not-a-run\"}]},\"runs\":["
+            + FleetRunHistoryTests.Run("r1", FleetRunHistoryTests.T0, extraLabels: "\"agent-name\":\"caf\u00e9 \ud83d\ude80\"") + ", null, "
+            + FleetRunHistoryTests.Run("live", FleetRunHistoryTests.T0, state: "running", wrapperId: "w1") + ","
+            + FleetRunHistoryTests.Run("r2", FleetRunHistoryTests.T0) + "],\"after\":[[]]}";
+        var read = await TmanListingReader.ReadAsync(new Dribble(Encoding.UTF8.GetBytes(listing), step), CancellationToken.None);
+        Assert.Equal(["r1", "r2"], read!.Finished.Select(r => r.Id));
+        Assert.Equal("caf\u00e9 \ud83d\ude80", read.Finished[0].Labels["agent-name"]);
+        Assert.Equal("w1", Assert.Single(read.WrappersNamedByLiveRuns));
+        Assert.NotNull(await TmanListingReader.ReadAsync(new Dribble(Encoding.UTF8.GetBytes(listing + "\n  \n"), step), CancellationToken.None));
+        Assert.Null(await TmanListingReader.ReadAsync(new Dribble(Encoding.UTF8.GetBytes(listing + "\ntman: panic"), step), CancellationToken.None));
+        // Cut off anywhere before its end, it is not a listing: half a machine's runs are never counted as all of them.
+        var cut = Encoding.UTF8.GetBytes(listing[..listing.IndexOf(",\"after\"", StringComparison.Ordinal)]);
+        Assert.Null(await TmanListingReader.ReadAsync(new Dribble(cut, step), CancellationToken.None));
     }
 
     public void Dispose()

@@ -44,8 +44,8 @@ internal sealed record FleetRunTrendWire(
     double? CpuHoursPerDayBefore, double? CpuHoursPerDayRecent,
     double? WaitP90Before, double? WaitP90Recent);
 
-/// <summary>When each machine's tman records were last read, and why the last read failed if it did.</summary>
-internal sealed record FleetRunCollectionWire(string Machine, long? CollectedAt, long? AttemptedAt, string? Error, int Counted);
+/// <summary>When each machine's tman records were last read, why the last read failed if it did, and whether its latest work may be missing (<c>behind</c>).</summary>
+internal sealed record FleetRunCollectionWire(string Machine, long? CollectedAt, long? AttemptedAt, string? Error, int Counted, bool? Behind = null);
 
 internal sealed record FleetRunStatsWire(
     int Days, string From, string To, string TimeZone, long At,
