@@ -21,6 +21,15 @@
   }
 
   /**
+   * A count beside its icon, or a dot on the icon's corner: a dot only where the number does not fit beside the other
+   * icons (16 px each and 2 px between them). The number is taken at its largest, 7 px a digit in 8 px of padding, and
+   * never measured: a dot shown would measure as room for the number.
+   */
+  export function countIsDot(count: number, tabs: number, barWidth: number): boolean {
+    return barWidth < tabs * (16 + 2) + 8 + 7 * String(count).length;
+  }
+
+  /**
    * A label's natural width, shown or hidden. Shown, it is an inline span (its scrollWidth is 0);
    * hidden in icon mode it is a zero-width clipped box (its offsetWidth is 0) whose scrollWidth is
    * still the text's. Hidden at full width it stuck out of its overflow:hidden tab, which made the
@@ -62,6 +71,7 @@
   const BAR_PADDING = 4;
   let listEl = $state<HTMLDivElement | undefined>();
   let measuredIcons = $state(false);
+  let barWidth = $state(Infinity);
   const icons = $derived(iconsOnly || measuredIcons);
 
   function measure() {
@@ -70,7 +80,8 @@
       labelWidth: labelWidth(b.querySelector<HTMLElement>('.lbl')),
       countWidth: b.querySelector<HTMLElement>('.cnt')?.offsetWidth ?? 0
     }));
-    measuredIcons = lensesNeedIcons(tabs, listEl.clientWidth - BAR_PADDING);
+    barWidth = listEl.clientWidth - BAR_PADDING;
+    measuredIcons = lensesNeedIcons(tabs, barWidth);
   }
 
   onMount(() => {
@@ -137,14 +148,13 @@
     >
       <RailIcon name={lens.icon} class="lens-ic" />
       <span class="lbl">{lens.label}</span>
-      {#if lens.count}<span class="cnt" data-testid="lens-count">{lens.count}</span>{/if}
+      {#if lens.count}<span class="cnt" class:dot={icons && countIsDot(lens.count, lenses.length, barWidth)} data-testid="lens-count">{lens.count}</span>{/if}
     </button>
   {/each}
 </div>
 
 <style>
   .lens {
-    container: lens / inline-size;
     flex: 1;
     min-width: 0;
     display: grid;
@@ -218,21 +228,18 @@
     font-variant-numeric: tabular-nums;
   }
 
-  /* The tab that has a count is as wide as both need. Below the room for that and the four other icons (4 × 16 px, and
-     48 px for an icon with three digits), the count is a dot on its icon's corner, and the number is in the hover. */
-  @container lens (max-width: 112px) {
-    .lens.icons .cnt {
-      position: absolute;
-      top: 2px;
-      right: 0;
-      width: 7px;
-      height: 7px;
-      min-width: 0;
-      padding: 0;
-      border-radius: 50%;
-      box-shadow: 0 0 0 1.5px var(--surface-base);
-      font-size: 0;
-    }
+  /* Above the icon's lines, not over them; the number is in the hover. */
+  .cnt.dot {
+    position: absolute;
+    top: 1px;
+    right: 1px;
+    width: 6px;
+    height: 6px;
+    min-width: 0;
+    padding: 0;
+    border-radius: 50%;
+    box-shadow: 0 0 0 1px var(--surface-base);
+    font-size: 0;
   }
 
   /* Kept measurable while hidden: out of flow, invisible and ZERO-WIDTH with its overflow clipped,

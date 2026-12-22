@@ -19,8 +19,8 @@ const needing = (more: number, now: number) => Array.from({ length: more }, (_, 
 });
 
 for (const [rail, text, count, shown] of [
-  [180, 14, 1, 'dot'], [180, 32, 1, 'dot'], [180, 14, 12, 'dot'], [196, 14, 1, 'number'], [196, 14, 12, 'number'],
-  [212, 14, 12, 'number'], [244, 14, 1, 'number'], [264, 14, 12, 'number'], [264, 32, 12, 'number']
+  [180, 14, 1, 'dot'], [180, 32, 1, 'dot'], [180, 14, 12, 'dot'], [196, 14, 1, 'number'], [196, 14, 12, 'dot'],
+  [206, 14, 12, 'number'], [230, 14, 12, 'number'], [231, 14, 12, 'number'], [244, 14, 1, 'number'], [264, 14, 12, 'number'], [264, 32, 12, 'number']
 ] as const) {
   test(`rail ${rail}, text ${text}, ${count} waiting: every icon stands apart and the count, a ${shown}, is whole`, async ({ browser, baseURL }) => {
     const context = await browser.newContext({ baseURL, viewport: { width: 1400, height: 900 }, deviceScaleFactor: 2 });
@@ -46,13 +46,16 @@ for (const [rail, text, count, shown] of [
           return i.left < o.left - 0.5 || i.right > o.right + 0.5 || i.top < o.top || i.bottom > o.bottom;
         }).map((e) => `${(t as HTMLElement).dataset.lens} ${e.getAttribute('class')}`));
         const cnt = box(lens.querySelector('.cnt')!);
-        return { cut, gaps: icons.slice(1).map((r, i) => r.left - icons[i].right), count: { width: cnt.right - cnt.left, icon: icons[0].right - cnt.left, next: icons[1].left - cnt.right } };
+        return { cut, gaps: icons.slice(1).map((r, i) => r.left - icons[i].right), count: { width: cnt.right - cnt.left, icon: icons[0].right - cnt.left, next: icons[1].left - cnt.right,
+          // How far it reaches down over what the icon draws, not over the empty edge of its box.
+          drawn: cnt.bottom - box(lens.querySelector('.lens-ic path')!).top } };
       });
       expect(at.cut, JSON.stringify(at)).toEqual([]);
       expect(Math.min(...at.gaps), JSON.stringify(at)).toBeGreaterThanOrEqual(2);
       expect(at.count.width < 10 ? 'dot' : 'number', JSON.stringify(at)).toBe(shown);
-      // A number stands beside the icon; a dot may cover its corner, no more than half of itself plus its ring.
-      expect(at.count.icon, JSON.stringify(at)).toBeLessThanOrEqual(shown === 'dot' ? 6 : 0);
+      // A number stands beside the icon; a dot stands above the icon's lines.
+      if (shown === 'dot') expect(at.count.drawn, JSON.stringify(at)).toBeLessThanOrEqual(0);
+      else expect(at.count.icon, JSON.stringify(at)).toBeLessThanOrEqual(0);
       expect(at.count.next, JSON.stringify(at)).toBeGreaterThanOrEqual(0);
     } finally {
       await context.close();
