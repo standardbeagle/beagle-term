@@ -43,7 +43,7 @@ export async function crowdCommandBar(page: Page) {
   const was = await nameMachines(page);
   await textarea(page).focus();
 
-  const style = await page.addStyleTag({ content: '' });
+  const style = await page.addStyleTag({ content: '/* the pane width, set below */' });
   const bar = page.locator(`${active} .command-input`);
   const setPaneWidth = async (width: number) => {
     await style.evaluate((el, css) => { el.textContent = css; }, `${active} { max-width: ${width}px !important; }`);
