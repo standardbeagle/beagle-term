@@ -19,15 +19,14 @@ public sealed class QuotedOperandTests : IDisposable
     private readonly string _root = TestTemp.CreateSubdirectory("quoted-operand-").FullName;
     private readonly SessionManagerInstance _sm = new("quoted-operand", "test");
 
-    private readonly string? _tmpdir = Environment.GetEnvironmentVariable("TMPDIR");
-
-    // Where the lines' `mktemp -d` makes its folders (Unix), so they go with the test.
-    public QuotedOperandTests() => Environment.SetEnvironmentVariable("TMPDIR", Directory.CreateDirectory(Path.Combine(_root, "tmp")).FullName);
+    // Where the lines' `mktemp -d` makes its folders (Unix), so they go with the test. After _root, which is made in
+    // the run's own temporary folder.
+    private readonly PrivateTempNamespace _temp = new();
 
     public void Dispose()
     {
-        Environment.SetEnvironmentVariable("TMPDIR", _tmpdir);
         _sm.Dispose();
+        _temp.Dispose();
         try { Directory.Delete(_root, recursive: true); } catch (IOException) { } catch (UnauthorizedAccessException) { }
     }
 
