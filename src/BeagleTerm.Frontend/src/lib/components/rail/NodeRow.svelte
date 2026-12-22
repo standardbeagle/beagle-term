@@ -565,14 +565,15 @@
   /* An agent's row: the dock card's mark tile, a touch larger than a glyph, its state a corner badge. */
   .lead.marked {
     position: relative;
-    width: 16px;
-    height: 16px;
+    width: calc(16 * var(--px));
+    height: calc(16 * var(--px));
     margin-top: 1px;
   }
 
+  /* The tiles grow with their letters. */
   .mark {
-    width: 16px;
-    height: 16px;
+    width: calc(16 * var(--px));
+    height: calc(16 * var(--px));
     border-radius: 4px;
     display: grid;
     place-items: center;
@@ -583,7 +584,7 @@
 
   .mark::before {
     content: attr(data-mark);
-    font-size: 8.5px;
+    font-size: calc(8.5 * var(--px));
     font-weight: 700;
     letter-spacing: -0.02em;
     line-height: 1;
@@ -591,17 +592,18 @@
 
   /* ── A program's row (`line`): the project first, one line ─────────────────────────────────── */
   .node.line { gap: 11px; padding: 4px 8px 4px 6px; font-size: var(--fs-title); }
-  .node.line .lead.marked { width: 22px; height: 22px; margin-top: -1px; }
+  .node.line .lead.marked { width: calc(22 * var(--px)); height: calc(22 * var(--px)); margin-top: -1px; }
   /* Clear of the letters: it sits on the tile's corner, not on it. */
   .node.line .badge { right: -6px; bottom: -6px; }
   .mark.tile {
-    width: 22px;
-    height: 22px;
+    width: calc(22 * var(--px));
+    height: calc(22 * var(--px));
     border-radius: 5px;
     color: var(--text-primary);
     background: color-mix(in srgb, var(--project-color, var(--text-muted)) 28%, var(--rail-bg));
     box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--project-color, var(--text-muted)) 60%, transparent);
-  }  .mark.tile::before { font-size: 9.5px; }
+  }
+  .mark.tile::before { font-size: calc(9.5 * var(--px)); }
   .mark.tile.plain { color: var(--text-muted); }
   .node.line.two .txi { min-height: 0; }
   .p {
@@ -653,8 +655,8 @@
     padding: 0 3px;
     border: 1px solid var(--border);
     border-radius: 4px;
-    font-size: 9px;
-    line-height: 12px;
+    font-size: calc(9 * var(--px));
+    line-height: calc(12 * var(--px));
     font-weight: 600;
     color: var(--text-subtle);
   }
