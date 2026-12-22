@@ -24,7 +24,15 @@
   $effect(() => {
     const asked = question.forgets ? keepRef : goRef;
     if (!asked) return;
-    untrack(() => centerFocus.claimDialog(asked));
+    // The user asked for it, and it comes a moment later, once the host has said what would end: by then a terminal may
+    // have the keys. They are taken from it, or Escape and every key after it would go to the program behind the dialog,
+    // but Keep has them, so an Enter meant for that program shuts nothing down.
+    // The failed claim is dropped too: left waiting, "go to what waits for me" would put the focus on Shut down.
+    untrack(() => {
+      if (centerFocus.claimDialog(asked)) return;
+      centerFocus.releaseDialog(asked);
+      keepRef?.focus();
+    });
     return () => centerFocus.releaseDialog(asked);
   });
 
