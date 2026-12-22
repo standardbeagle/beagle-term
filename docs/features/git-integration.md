@@ -11,9 +11,10 @@ BeagleTerm's shell has git commands that return objects, not text. Five of those
 **widget panel**: a live view next to your terminals that stays bound to the repository it came
 from and lets you act on that repository.
 
-Plain `git` is untouched: `git status`, `git log` and friends run the real git and print its
-text. To get an object or a panel, call the function — `Get-GitStatus`, not `git status`. The
-functions run in whichever session you type them into (local, WSL or SSH), on the host that owns
+Typed at the command bar, `git status`, `git log` and `git blame` open these views too; `Ctrl+Enter`
+runs git itself, and so does any option the view does not know
+([Enhanced commands](enhanced-commands.md)). In a script, plain `git` is always the real git: call
+the function — `Get-GitStatus`, not `git status` — to get an object. The functions run in whichever session you type them into (local, WSL or SSH), on the host that owns
 the repository.
 
 ## Commands that open a panel

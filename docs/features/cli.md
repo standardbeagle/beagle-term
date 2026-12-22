@@ -228,7 +228,8 @@ The states are in [console-clear](../states/console-clear.md).
   straight in; several insert what they share and open the list. Command names, flags and variables still complete
   through the runspace, as in PowerShell mode.
 - **`Ctrl+Enter`** runs the line as a terminal in a new pane to the right, on the effective target, accepted in the
-  CLI's order (`place: pane-right`).
+  CLI's order (`place: pane-right`). On a line an [enhanced command](enhanced-commands.md) covers, it runs the standard
+  command in place instead.
 - **PsBash check.** With `ps-bash` and another machine as the target, Enter first asks that machine's session whether
   PsBash loaded (`bashMode:status`); if it did not: `PsBash didn't load on buildhost1. Run this as pwsh · Cancel`.
 - **The home shell** is the CLI's own runspace; `exit` does not end it (the host ignores `SetShouldExit`), and a shell
