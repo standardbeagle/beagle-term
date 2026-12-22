@@ -452,7 +452,8 @@
   }
   button.primary {
     border-color: var(--accent);
-    color: var(--accent);
+    background: var(--accent);
+    color: var(--bg-primary);
   }
   button.danger {
     border-color: var(--accent-red, #d66);
