@@ -53,7 +53,9 @@ test.beforeAll(() => {
 function postLine(token: string, name: string, question: boolean): string {
   const common = ['notice', 'post', '--kind', 'action', '--key', `${token}-${name}`, '--title', `${name} ${token}`, '--summary', `${name} ${token}`];
   const shape = question
-    ? ['--option', 'a=Alpha', '--option', 'b=Bravo', '--recommend', 'b', '--body', 'A paragraph of the reasons behind it. '.repeat(40)]
+    ? ['--option', 'a=Alpha', '--option', 'b=Bravo', '--recommend', 'b',
+        // One long enough to scroll its card; on the phone a long text would take the drags the swipes test makes.
+        ...(name === 'Q1' ? ['--body', 'A paragraph of the reasons behind it. '.repeat(40)] : [])]
     : ['--action', 'ok=Okay:event']; // a call to act with a button: a notice, not a question (InboxRule.IsQuestion)
   return `& ${psQuote(bc)} ${[...common, ...shape].map(psQuote).join(' ')} | Out-Null; Start-Sleep -Milliseconds 300`;
 }
