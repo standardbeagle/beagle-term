@@ -275,6 +275,9 @@ body {
  * fallback if xterm ever moves what that reaches: the bar then stays once it has been shown.
  */
 .xterm .xterm-viewport {
+  /* xterm.css paints it black, and it shows in the pixels left under the last row: a black bar under a light
+     terminal. The theme's background is the container's and the scroll area's. */
+  background-color: transparent !important;
   overflow-y: hidden !important;
   scrollbar-width: none;
 }
