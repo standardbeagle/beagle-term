@@ -282,7 +282,7 @@ export function layoutTree(input: LayoutInput): LeaderLayout {
     entries.sort(byEffort);
     learnedOut.groups[g.id] = level;
     const groupLevel: LeaderLevel = {
-      id: g.id, label: g.label, entries, fixed: g.fixed ?? [],
+      id: g.id, label: g.label, entries, fixed: [...(g.fixed ?? []), ...ROOT_FIXED.filter((f) => f.key === '?')],
       overflow: g.items.filter((leaf) => !keys.has(leaf.id)),
     };
     const code = rootKeys.get(GROUP_PREFIX + g.id);

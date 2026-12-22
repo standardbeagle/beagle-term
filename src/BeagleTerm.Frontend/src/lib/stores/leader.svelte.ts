@@ -25,6 +25,8 @@ export const LEADER_MENU_DELAY_MS = 300;
 
 export const USAGE_KEY = 'leader.usage';
 export const LAYOUT_KEY = 'leader.layout';
+/** The layout before the last applied re-optimize, so it can be taken back. */
+export const PREVIOUS_LAYOUT_KEY = 'leader.layout.previous';
 export const MOVED_NOTICE_KEY = 'leader.movedNotice';
 
 export const leaderKeyPreference = contributePreference({
@@ -55,7 +57,9 @@ export interface KeyConfig {
 }
 
 export interface ReoptimizeProposal {
-  moves: { id: string; label: string; from: string | null; to: string | null }[];
+  moves: { id: string; label: string; from: string | null; to: string | null; uses: number }[];
+  /** Commands run since counting began. */
+  total: number;
   learned: LearnedKeys;
 }
 
@@ -103,6 +107,7 @@ export function createLeaderStore(preferred: () => LeaderChord = () => leaderKey
   let groupsVersion = $state(0);
   let cheatSheetOpen = $state(false);
   let proposal = $state.raw<ReoptimizeProposal | null>(null);
+  let previous = $state.raw<LearnedKeys | null>(null);
   /** The stored counts and layout have answered: only then is either written. */
   let loaded = false;
   let movedNoticeShown = true;
@@ -178,12 +183,13 @@ export function createLeaderStore(preferred: () => LeaderChord = () => leaderKey
   function initialize(): () => void {
     const abort = new AbortController();
     const stored = new Map<string, string | null>();
-    void loadUiPrefs([USAGE_KEY, LAYOUT_KEY, MOVED_NOTICE_KEY], (k, v) => stored.set(k, v),
+    void loadUiPrefs([USAGE_KEY, LAYOUT_KEY, PREVIOUS_LAYOUT_KEY, MOVED_NOTICE_KEY], (k, v) => stored.set(k, v),
       { signal: abort.signal, label: 'leader' }).then((all) => {
       // A reply that never came: keep the defaults in memory and write nothing over what is stored.
       if (!all || abort.signal.aborted) return;
       usage = parseUsage(stored.get(USAGE_KEY) ?? null);
       learned = parseLearned(stored.get(LAYOUT_KEY) ?? null);
+      previous = parseLearned(stored.get(PREVIOUS_LAYOUT_KEY) ?? null);
       movedNoticeShown = !!stored.get(MOVED_NOTICE_KEY);
       loaded = true;
       for (const id of early.splice(0)) record(id);
@@ -215,7 +221,7 @@ export function createLeaderStore(preferred: () => LeaderChord = () => leaderKey
     }
     const spell = (path: string[] | null) => path ? path.map((c) => keyLabel(c, labels)).join(' ') : null;
     return diffLayouts(from.learned, to).map((m: KeyMove) => ({
-      id: m.id, label: names.get(m.id) ?? m.id, from: spell(m.from), to: spell(m.to)
+      id: m.id, label: names.get(m.id) ?? m.id, from: spell(m.from), to: spell(m.to), uses: usage[m.id] ?? 0
     }));
   }
 
@@ -256,17 +262,34 @@ export function createLeaderStore(preferred: () => LeaderChord = () => leaderKey
     /** What "re-optimize my keys" would move; nothing changes until `applyReoptimize`. */
     proposeReoptimize(): void {
       const next = compute(null, layout.learned).learned;
-      proposal = { learned: next, moves: movesBetween(layout, next) };
+      proposal = { learned: next, moves: movesBetween(layout, next), total: Object.values(usage).reduce((a, b) => a + b, 0) };
       flushSync();
     },
     applyReoptimize(): void {
       if (!proposal) return;
+      previous = layout.learned;
       learned = proposal.learned;
-      if (loaded) write(LAYOUT_KEY, learned);
+      if (loaded) {
+        write(LAYOUT_KEY, learned);
+        write(PREVIOUS_LAYOUT_KEY, previous);
+      }
       proposal = null;
       flushSync();
     },
     closeReoptimize(): void { proposal = null; flushSync(); },
+    /** There are keys from before the last applied re-optimize. */
+    get canRestore() { return previous !== null; },
+    restorePrevious(): void {
+      if (!previous) return;
+      learned = previous;
+      previous = null;
+      proposal = null;
+      if (loaded) {
+        write(LAYOUT_KEY, learned);
+        write(PREVIOUS_LAYOUT_KEY, '');
+      }
+      flushSync();
+    },
 
     /**
      * True once, ever: the user pressed Ctrl+B, the app's old prefix, while the leader is Ctrl+'.

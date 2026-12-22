@@ -9,6 +9,8 @@ export interface SheetRow {
   detail?: string;
   /** The single key that also runs it. */
   also?: string;
+  /** It asks before it acts. */
+  asks?: boolean;
 }
 
 export interface SheetSection {
@@ -18,7 +20,7 @@ export interface SheetSection {
 
 export function sheetSections(layout: LeaderLayout, keyLabel: (code: string) => string): SheetSection[] {
   const rows = (level: LeaderLevel, prefix: string): SheetRow[] => level.entries.flatMap((e) => e.kind === 'leaf'
-    ? [{ keys: `${prefix}${keyLabel(e.code)}`, id: e.leaf.id, label: e.leaf.label, ...(e.leaf.detail ? { detail: e.leaf.detail } : {}) }]
+    ? [{ keys: `${prefix}${keyLabel(e.code)}`, id: e.leaf.id, label: e.leaf.label, ...(e.leaf.confirm ? { asks: true } : {}), ...(e.leaf.detail ? { detail: e.leaf.detail } : {}) }]
     : []);
   const root = layout.root;
   const single = rows(root, '');

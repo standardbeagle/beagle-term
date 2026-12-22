@@ -23,7 +23,17 @@
     level.entries.filter((e) => e.kind === 'leaf'),
     level.entries.filter((e) => e.kind === 'group')
   ].filter((l) => l.length > 0));
-  const crumbs = $derived(leaderStore.state.path.length > 0 ? [level.label] : []);
+  const inGroup = $derived(leaderStore.state.path.length > 0);
+  /** The key that opened the group, so the header reads as the sequence typed so far. */
+  const groupKey = $derived(
+    leaderStore.layout.root.entries.find((e) => e.kind === 'group' && e.group.id === leaderStore.state.path[0])?.code);
+  /** The single key at the top level that also runs a command. */
+  const shortcuts = $derived(new Map(leaderStore.layout.root.entries.flatMap((e) =>
+    e.kind === 'leaf' ? [[e.leaf.id, leaderStore.keyLabel(e.code)] as const] : [])));
+  /** A few of a group's commands, so it need not be opened to know what is in it. */
+  const preview = (group: typeof leaderStore.level) =>
+    group.entries.filter((e) => e.kind === 'leaf').slice(0, 3)
+      .map((e) => (e.kind === 'leaf' ? e.leaf.label.toLowerCase() : '')).join(', ');
   const arrows = $derived(level.fixed.filter((f) => f.key.startsWith('Arrow')));
   const digits = $derived(level.fixed.filter((f) => /^[1-9]$/.test(f.key)));
   const others = $derived(level.fixed.filter((f) => !f.key.startsWith('Arrow') && !/^[1-9]$/.test(f.key)));
@@ -57,55 +67,61 @@
   <header>
     <span class="crumbs" data-testid="leader-crumbs">
       <kbd>{leaderStore.label}</kbd>
-      {#each crumbs as crumb (crumb)}<span aria-hidden="true">›</span><span class="crumb">{crumb}</span>{/each}
+      {#if inGroup && groupKey}
+        <span aria-hidden="true">›</span><kbd>{leaderStore.keyLabel(groupKey)}</kbd><span class="crumb">+{level.label}</span>
+      {/if}
     </span>
     <span class="missed" role="status" data-testid="leader-missed">
-      {#if leaderStore.state.missed}Nothing on {leaderStore.state.missed}{/if}
-    </span>
-    <span class="hints">
-      {#if leaderStore.state.path.length > 0}<kbd>Backspace</kbd> up{/if}
-      <kbd>Esc</kbd> cancel
+      {#if leaderStore.state.missed}Nothing on {leaderStore.state.missed}{:else if !inGroup}<span class="how">Press a key; + opens a group</span>{/if}
     </span>
     <button type="button" class="close" data-panel-close aria-label="Close the command menu" title="Close (Esc)"
       onclick={() => leaderStore.close()}>×</button>
   </header>
 
   {#each lists as entries, i (i)}
-  <ul class:groups={entries[0].kind === 'group'} aria-label={entries[0].kind === 'group' ? 'Groups' : 'Commands'}>
-    {#each entries as entry (entry.code)}
-      <li>
-        <button type="button" class:group={entry.kind === 'group'}
-          data-testid="leader-entry" data-id={entry.kind === 'group' ? `+${entry.group.id}` : entry.leaf.id}
-          data-key={entry.code}
-          title={entry.kind === 'leaf' ? entry.leaf.detail : `${entry.group.entries.length} commands`}
-          onclick={() => pick(entry.code)}>
-          <kbd>{leaderStore.keyLabel(entry.code)}</kbd>
-          <span class="label">{entry.kind === 'group' ? `+${entry.group.label}` : entry.leaf.label}</span>
-          {#if entry.kind === 'leaf' && entry.leaf.confirm}<span class="asks">asks</span>{/if}
-        </button>
-      </li>
-    {/each}
-  </ul>
+    {@const groups = entries[0].kind === 'group'}
+    {#if !inGroup}<h3>{groups ? 'Groups' : 'One key'}</h3>{/if}
+    <ul class:groups aria-label={groups ? 'Groups' : 'Commands'}>
+      {#each entries as entry (entry.code)}
+        <li>
+          <button type="button" class:group={entry.kind === 'group'}
+            class:asks={entry.kind === 'leaf' && entry.leaf.confirm}
+            data-testid="leader-entry" data-id={entry.kind === 'group' ? `+${entry.group.id}` : entry.leaf.id}
+            data-key={entry.code}
+            title={entry.kind === 'leaf' ? entry.leaf.detail : `${entry.group.entries.length} commands`}
+            onclick={() => pick(entry.code)}>
+            <kbd>{leaderStore.keyLabel(entry.code)}</kbd>
+            <span class="label">
+              {entry.kind === 'group' ? `+${entry.group.label}` : entry.leaf.label}
+              {#if entry.kind === 'group'}<small>{preview(entry.group)}</small>{/if}
+              {#if entry.kind === 'leaf' && entry.leaf.confirm}<small>asks first</small>
+              {:else if entry.kind === 'leaf' && inGroup && shortcuts.has(entry.leaf.id)}<small>also {shortcuts.get(entry.leaf.id)}</small>{/if}
+            </span>
+          </button>
+        </li>
+      {/each}
+    </ul>
   {/each}
 
-  {#if level.fixed.length > 0}
-    <footer>
-      {#if arrows.length}<span><kbd>←↓↑→</kbd> focus a pane</span>{/if}
-      {#if digits.length}<span><kbd>1</kbd>–<kbd>9</kbd> desktop by number</span>{/if}
-      {#each others as fixed (fixed.key)}<span><kbd>{fixed.glyph}</kbd> {fixed.label.toLowerCase()}</span>{/each}
-    </footer>
-  {/if}
+  <footer>
+    {#if inGroup}<span><kbd>Backspace</kbd> back</span>{/if}
+    <span><kbd>Esc</kbd> cancel</span>
+    {#each others as fixed (fixed.key)}<span><kbd>{fixed.glyph}</kbd> key sheet</span>{/each}
+    {#if arrows.length}<span><kbd>← ↓ ↑ →</kbd> focus a pane</span>{/if}
+    {#if digits.length}<span><kbd>1</kbd>–<kbd>9</kbd> desktop by number</span>{/if}
+  </footer>
 </div>
 
 <style>
   .leader-menu {
     position: fixed;
     left: 50%;
-    bottom: 40px;
+    bottom: 72px;
     transform: translateX(-50%);
-    z-index: 1100;
+    /* Over the toasts: the menu is what the user is reading. */
+    z-index: 10001;
     width: min(760px, calc(100vw - 24px));
-    max-height: min(60vh, calc(100vh - 60px));
+    max-height: calc(100vh - 96px);
     overflow-y: auto;
     box-sizing: border-box;
     border: 1px solid var(--border-strong);
@@ -140,9 +156,19 @@
     color: var(--intent-warning);
   }
 
-  .hints {
-    color: var(--text-subtle);
+  .how {
+    color: var(--text-muted);
     font-size: 12px;
+  }
+
+  h3 {
+    margin: 0;
+    padding: 6px 14px 0;
+    color: var(--text-muted);
+    font-size: 11px;
+    font-weight: 600;
+    text-transform: uppercase;
+    letter-spacing: 0.04em;
   }
 
   .close {
@@ -170,8 +196,9 @@
     padding: 8px;
   }
 
-  ul + ul {
+  ul + h3 {
     border-top: 1px solid var(--border);
+    padding-top: 8px;
   }
 
   li button {
@@ -194,9 +221,23 @@
   }
 
   .label {
+    min-width: 0;
     white-space: nowrap;
     overflow: hidden;
     text-overflow: ellipsis;
+  }
+
+  small {
+    display: block;
+    color: var(--text-muted);
+    font-size: 11px;
+    font-weight: 400;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .asks .label {
+    color: var(--intent-error);
   }
 
   .group .label {
@@ -204,22 +245,17 @@
     color: var(--accent);
   }
 
-  .asks {
-    margin-left: auto;
-    color: var(--text-subtle);
-    font-size: 11px;
-  }
-
   kbd {
     display: inline-block;
     min-width: 20px;
     box-sizing: border-box;
     padding: 1px 5px;
-    border: 1px solid var(--border-strong);
+    border: 1px solid var(--text-subtle);
     border-radius: 4px;
     background: var(--surface-base);
     font-family: var(--font-mono);
-    font-size: 12px;
+    font-size: 13px;
+    font-weight: 600;
     text-align: center;
   }
 

@@ -37,24 +37,30 @@
     {#if moves.length === 0}
       <p>Your keys already fit how you use them. Nothing would move.</p>
     {:else}
-      <p>From what you use most, {moves.length} {moves.length === 1 ? 'key' : 'keys'} would change. Keys bound in keys.kdl stay.</p>
+      <p>{moves.length} {moves.length === 1 ? 'key' : 'keys'} would change, so that what you run most is easiest to press
+        (counted from {leaderStore.proposal?.total ?? 0} commands on this computer). Nothing moves until you apply, and you
+        can restore the old keys here. Bindings in keys.kdl stay.</p>
       <table>
-        <thead><tr><th scope="col">Command</th><th scope="col">Now</th><th scope="col">New</th></tr></thead>
+        <thead><tr><th scope="col">Command</th><th scope="col" class="uses">Used</th><th scope="col">Now</th><th scope="col">New</th></tr></thead>
         <tbody>
           {#each moves as move (move.id)}
             <tr data-testid="leader-move">
               <td>{move.label}</td>
-              <td>{#if move.from}<kbd>{move.from}</kbd>{:else}none{/if}</td>
-              <td>{#if move.to}<kbd>{move.to}</kbd>{:else}none{/if}</td>
+              <td class="uses">{move.uses}</td>
+              <td>{#each move.from?.split(' ') ?? [] as k, i (i)}<kbd>{k}</kbd>{:else}none{/each}</td>
+              <td>→ {#each move.to?.split(' ') ?? [] as k, i (i)}<kbd class="new">{k}</kbd>{:else}none{/each}</td>
             </tr>
           {/each}
         </tbody>
       </table>
     {/if}
     <footer>
+      {#if leaderStore.canRestore}
+        <button type="button" class="restore" data-testid="leader-restore" onclick={() => leaderStore.restorePrevious()}>Restore previous keys</button>
+      {/if}
       <button type="button" onclick={() => leaderStore.closeReoptimize()}>Keep my keys</button>
       {#if moves.length > 0}
-        <button type="button" class="apply" data-testid="leader-apply" onclick={() => leaderStore.applyReoptimize()}>Apply new keys</button>
+        <button type="button" class="apply" data-testid="leader-apply" onclick={() => leaderStore.applyReoptimize()}>Apply {moves.length} {moves.length === 1 ? 'change' : 'changes'}</button>
       {/if}
     </footer>
   </div>
@@ -120,7 +126,25 @@
     font-weight: 500;
   }
 
+  .uses {
+    text-align: right;
+    padding-right: 16px;
+  }
+
+  .restore {
+    margin-right: auto;
+  }
+
+  kbd.new {
+    border-color: var(--accent);
+  }
+
   kbd {
+    display: inline-block;
+    min-width: 20px;
+    margin-right: 3px;
+    text-align: center;
+    font-weight: 600;
     font-family: var(--font-mono);
     font-size: 12px;
     padding: 1px 5px;

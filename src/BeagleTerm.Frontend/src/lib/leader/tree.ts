@@ -64,7 +64,7 @@ const DIGITS: FixedKey[] = Array.from({ length: 9 }, (_, i) => ({
 export const ROOT_FIXED: readonly FixedKey[] = [
   ...ARROWS,
   ...DIGITS,
-  { key: '?', glyph: '?', id: 'leader:cheatsheet', label: 'All keys' },
+  { key: '?', glyph: '?', id: 'leader:cheatsheet', label: 'Key sheet' },
 ];
 
 /**
@@ -76,11 +76,11 @@ export const LEADER_GROUPS: readonly LeaderGroupSpec[] = [
     id: 'pane', label: 'pane', mnemonic: 'pw',
     fixed: ARROWS,
     items: [
-      { id: 'pane:split', label: 'Split', detail: 'Show the next terminal beside this one (again to close)', mnemonic: 'sv', seed: 90 },
-      { id: 'pane:zoom', label: 'Zoom', detail: 'Fullscreen the pane, or the live terminal block', mnemonic: 'zf', seed: 45 },
-      { id: 'process:close', label: 'Close', detail: 'Close the pane in front (asks when it ends running work)', mnemonic: 'cx', seed: 60 },
-      { id: 'dock:send', label: 'Send to dock', detail: 'The terminal you are using, else the one in front', mnemonic: 'do', seed: 55 },
-      { id: 'dock:focus', label: 'Into the dock', detail: 'Select the most recently docked process', mnemonic: 'ei', seed: 30 },
+      { id: 'pane:split', label: 'Split pane', detail: 'Show the next terminal beside this one (again to close)', mnemonic: 'sv', seed: 90 },
+      { id: 'pane:zoom', label: 'Zoom pane', detail: 'Fullscreen the pane, or the live terminal block', mnemonic: 'zf', seed: 45 },
+      { id: 'process:close', label: 'Close pane', detail: 'Close the pane in front (asks when it ends running work)', mnemonic: 'cx', seed: 60 },
+      { id: 'dock:send', label: 'Dock this pane', detail: 'The terminal you are using, else the one in front', mnemonic: 'do', seed: 55 },
+      { id: 'dock:focus', label: 'Go to the dock', detail: 'Select the most recently docked process', mnemonic: 'ei', seed: 30 },
       { id: 'console:move', label: 'Move out of console', detail: 'Move the focused terminal out of the console (or back)', mnemonic: 'mo', seed: 10 },
       { id: 'console:undo-move', label: 'Undo move', detail: 'Undo the last move out of the console (for 10 s)', mnemonic: 'uz', seed: 6 },
       { id: 'shelf:jump', label: 'Pane corner', detail: 'What needs you, the undo offer, the live list', mnemonic: 'lj', seed: 8 },
@@ -95,7 +95,7 @@ export const LEADER_GROUPS: readonly LeaderGroupSpec[] = [
       { id: 'desktop:new', label: 'New desktop', mnemonic: 'nc', seed: 45 },
       { id: 'desktop:overview', label: 'Overview', detail: 'Every desktop at a glance', mnemonic: 'ov', seed: 20 },
       { id: 'desktop:close', label: 'Close desktop', detail: 'Detach it: its work keeps running in the Detached list', mnemonic: 'cw', seed: 15 },
-      { id: 'desktop:shutdown', label: 'Shut down desktop', detail: 'Ends everything running on it (asks first)', mnemonic: 'sq', seed: 3 },
+      { id: 'desktop:shutdown', label: 'Shut down desktop', detail: 'Ends everything running on it (asks first)', mnemonic: 'sq', seed: 3, confirm: true },
       { id: 'desktop:kill-all', label: 'Kill all processes', detail: 'Ends every process on this desktop (asks first)', mnemonic: 'kx', seed: 2, confirm: true },
     ],
   },
@@ -130,8 +130,8 @@ export const LEADER_GROUPS: readonly LeaderGroupSpec[] = [
     id: 'view', label: 'view', mnemonic: 'v',
     items: [
       { id: 'goto:open', label: 'Go to / search', detail: 'Every terminal, command and code search (the palette)', mnemonic: 'g/', seed: 70 },
-      { id: 'sidebar:toggle-collapse', label: 'Sidebar', detail: 'Collapse or expand the rail', mnemonic: 'sb', seed: 18 },
-      { id: 'rail:focus-toggle', label: 'Rail focus', detail: 'Move the keyboard to the rail and back', mnemonic: 'r', seed: 18 },
+      { id: 'sidebar:toggle-collapse', label: 'Fold sidebar', detail: 'Collapse or expand the rail', mnemonic: 'sb', seed: 18 },
+      { id: 'rail:focus-toggle', label: 'Focus sidebar', detail: 'Move the keyboard to the rail and back', mnemonic: 'r', seed: 18 },
       { id: 'build:open', label: 'Build status', detail: 'This build and its updates', mnemonic: 'b', seed: 4 },
       { id: 'assist:xray', label: 'Pipeline X-ray', detail: 'Turn it on or off', mnemonic: 'x', seed: 3 },
     ],

@@ -41,8 +41,8 @@
     data-testid="leader-cheatsheet" bind:this={dialog}>
     <header>
       <div>
-        <h2 id="leader-sheet-title">Keys</h2>
-        <p>Press <kbd>{leaderStore.label}</kbd>, then the keys shown. Pause to see the menu. <kbd>Esc</kbd> cancels.</p>
+        <h2 id="leader-sheet-title">BeagleTerm keys</h2>
+        <p>Press <kbd>{leaderStore.label}</kbd>, then each key in order. Pause to see the menu. <kbd>Backspace</kbd> goes up, <kbd>Esc</kbd> cancels.</p>
       </div>
       <button type="button" class="print" onclick={() => window.print()}>Print</button>
       <button type="button" class="close" data-panel-close aria-label="Close the key sheet" title="Close (Esc)"
@@ -61,7 +61,10 @@
           <h3>{section.title}</h3>
           <dl>
             {#each section.rows as row (row.keys)}
-              <div><dt><kbd>{row.keys}</kbd></dt><dd>{row.label}{#if row.also}<span class="also">also {row.also}</span>{/if}</dd></div>
+              <div>
+                <dt>{#each row.keys.split(' ') as k, i (i)}<kbd>{k}</kbd>{/each}</dt>
+                <dd class:asks={row.asks}>{row.label}{#if row.asks}<span class="also">asks first</span>{/if}{#if row.also}<span class="also">also <kbd>{row.also}</kbd></span>{/if}</dd>
+              </div>
             {/each}
           </dl>
         </section>
@@ -84,7 +87,7 @@
   }
 
   .leader-sheet {
-    width: min(960px, 100%);
+    width: min(1160px, 100%);
     max-height: 100%;
     overflow-y: auto;
     border: 1px solid var(--border);
@@ -142,8 +145,8 @@
   }
 
   .columns {
-    columns: 3 250px;
-    column-gap: 28px;
+    columns: 4 230px;
+    column-gap: 24px;
   }
 
   section {
@@ -166,17 +169,24 @@
   dl div {
     display: flex;
     gap: 10px;
-    padding: 2px 0;
+    padding: 1px 0;
     font-size: 13px;
   }
 
   dt {
-    min-width: 56px;
+    min-width: 52px;
+    display: flex;
+    gap: 3px;
+    align-items: flex-start;
+  }
+
+  .asks {
+    color: var(--intent-error);
   }
 
   .also {
     margin-left: 8px;
-    color: var(--text-subtle);
+    color: var(--text-muted);
     font-size: 11px;
   }
 
@@ -191,8 +201,13 @@
   kbd {
     font-family: var(--font-mono);
     font-size: 12px;
-    padding: 1px 5px;
-    border: 1px solid var(--border-strong);
+    font-weight: 600;
+    min-width: 20px;
+    box-sizing: border-box;
+    text-align: center;
+    display: inline-block;
+    padding: 0 5px;
+    border: 1px solid var(--text-subtle);
     border-radius: 4px;
     white-space: nowrap;
   }
@@ -225,6 +240,17 @@
       padding: 8px;
       background: white;
       color: black;
+    }
+
+    .leader-sheet .also,
+    .leader-sheet .asks,
+    .leader-sheet kbd {
+      color: black;
+      border-color: #444;
+    }
+
+    .columns {
+      columns: 3;
     }
 
     .leader-sheet p,

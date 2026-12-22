@@ -74,6 +74,9 @@ describe('leader store', () => {
     store.applyReoptimize();
     expect(store.layout.learned).not.toEqual(JSON.parse(learned));
     expect(lastWrite(LAYOUT_KEY)).not.toEqual(learned);
+    store.restorePrevious();
+    expect(store.layout.learned).toEqual(JSON.parse(learned));
+    expect(store.canRestore).toBe(false);
   });
 
   it('takes the leader and the bindings from keys.kdl', async () => {
