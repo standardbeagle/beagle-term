@@ -34,7 +34,7 @@ internal sealed record FleetStepsWire(string InstanceId, long Base, long Rev, Li
 /// The snapshot's revisions: each is one step from the one before, and the last few steps are kept, so a reader is sent what changed
 /// and not the whole snapshot (about 57 KB on a fleet of twelve machines, 28 times a minute, for one value in a hundred). A step holds only onto
 /// the revision it was made from; a reader whose revision the log no longer reaches is sent the whole. The steps kept never weigh
-/// more than the snapshot: past that the whole is the shorter answer. Model: tests/Statewalk/models/fleet-snapshot-steps.kdl.
+/// more than the snapshot: past that the whole is the shorter answer. Model: tests/Statewalk/models/checked/fleet-snapshot-steps.kdl.
 /// Not thread-safe; its owner's lock is its lock.
 /// </summary>
 internal sealed class FleetSnapshotLog
