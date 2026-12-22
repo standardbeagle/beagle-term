@@ -12,11 +12,12 @@
   }
 
   /**
-   * Labels or icons, decided by measurement (spec v11 §7.7): icons as soon as ANY label plus its
-   * padding is wider than its segment. Pure, so the rule is tested without a layout engine.
+   * Labels or icons, decided by measurement (spec v11 §7.7): icons as soon as the labels, with their counts and
+   * padding, are together wider than the bar. Each tab is as wide as its own word needs, so a long word takes the
+   * room a short one leaves. Pure, so the rule is tested without a layout engine.
    */
-  export function lensesNeedIcons(segments: { labelWidth: number; segmentWidth: number }[], padding = 16): boolean {
-    return segments.some((s) => s.labelWidth + padding > s.segmentWidth);
+  export function lensesNeedIcons(tabs: { labelWidth: number; countWidth: number }[], barWidth: number, padding = 16, gap = 4): boolean {
+    return tabs.reduce((sum, t) => sum + t.labelWidth + (t.countWidth ? gap + t.countWidth : 0) + padding, 0) > barWidth;
   }
 
   /**
@@ -56,17 +57,19 @@
 
   let { lenses, selected, iconsOnly = false, onSelect, idPrefix = 'rail' }: Props = $props();
 
+  /** The bar's own left and right padding (`.lens`). */
+  const BAR_PADDING = 4;
   let listEl = $state<HTMLDivElement | undefined>();
   let measuredIcons = $state(false);
   const icons = $derived(iconsOnly || measuredIcons);
 
   function measure() {
     if (!listEl) return;
-    const segments = [...listEl.querySelectorAll<HTMLButtonElement>('button[role="tab"]')].map((b) => ({
+    const tabs = [...listEl.querySelectorAll<HTMLButtonElement>('button[role="tab"]')].map((b) => ({
       labelWidth: labelWidth(b.querySelector<HTMLElement>('.lbl')),
-      segmentWidth: b.clientWidth
+      countWidth: b.querySelector<HTMLElement>('.cnt')?.offsetWidth ?? 0
     }));
-    measuredIcons = lensesNeedIcons(segments);
+    measuredIcons = lensesNeedIcons(tabs, listEl.clientWidth - BAR_PADDING);
   }
 
   onMount(() => {
@@ -90,6 +93,12 @@
     };
   });
 
+  // A count that comes, goes or gets another digit changes what fits, and resizes neither the bar nor a label.
+  $effect(() => {
+    void lenses.map((l) => l.count);
+    measure();
+  });
+
   function handleKeydown(e: KeyboardEvent) {
     if (lenses.length < 2) return;
     const at = lenses.findIndex((l) => l.id === selected);
@@ -107,7 +116,7 @@
   role="tablist"
   aria-label="Sidebar view"
   tabindex="-1"
-  style:grid-template-columns="repeat({lenses.length}, 1fr)"
+  style:grid-template-columns="repeat({lenses.length}, {icons ? '1fr' : 'auto'})"
   onkeydown={handleKeydown}
   data-testid="rail-lenses"
 >

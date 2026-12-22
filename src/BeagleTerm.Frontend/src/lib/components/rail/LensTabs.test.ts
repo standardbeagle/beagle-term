@@ -21,7 +21,7 @@ describe('LensTabs measurement', () => {
     // Inbox with its count, Desktops, Projects, Backlog, Fleet: 312 px with their padding, in the 316 px of the widest rail.
     const words = [[34, 14], [54, 0], [48, 0], [49, 0], [29, 0]].map(([labelWidth, countWidth]) => ({ labelWidth, countWidth }));
     expect(lensesNeedIcons(words, 316)).toBe(false);
-    // An equal share would be 63 px, which "Desktops" and its padding is not: one more pixel of words, no less of a bar.
+    // An equal share would be 63 px, which "Desktops" and its padding is not. All five together need 312.
     expect(lensesNeedIcons(words, 311)).toBe(true);
   });
 });
