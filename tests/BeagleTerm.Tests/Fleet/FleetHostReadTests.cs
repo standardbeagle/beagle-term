@@ -1,6 +1,7 @@
 using System.Text.Json;
 using BeagleTerm.SessionServer;
 using BeagleTerm.SessionServer.Fleet;
+using BeagleTerm.Terminal;
 using BeagleTerm.Tests.Helpers;
 using Microsoft.Extensions.Time.Testing;
 using Xunit;
