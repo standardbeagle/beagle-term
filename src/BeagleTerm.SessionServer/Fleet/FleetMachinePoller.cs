@@ -278,7 +278,7 @@ internal sealed class FleetMachinePoller : IDisposable
     {
         var prev = _last;
         var since = prev.DownSince ?? now;
-        var answered = prev.State == "ok" ? prev.PolledAt : prev.AnsweredAt;
+        var answered = prev.State is "ok" or "no-tman" ? prev.PolledAt : prev.AnsweredAt;
         var keep = prev.State == "ok" ? Math.Max(_interval.Ticks, Interlocked.Read(ref _reportedWaitTicks)) * 3 : _interval.Ticks * 2;
         return state == "unreachable" && prev.State is "ok" or "stale" && prev.PolledAt is { } at && now - at < TimeSpan.FromTicks(keep)
             ? prev with { State = "stale", Error = error, DownSince = since, AnsweredAt = answered }

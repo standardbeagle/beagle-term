@@ -329,6 +329,7 @@ public sealed class FleetHostReadTests : IDisposable
         Assert.Equal("unreachable", _poller.Last.State);
         // Nothing else about it changes, so an outage is not a new revision a poll.
         var rev = ((FleetSnapshotWire)_alloc.SnapshotSince(null, null)).Rev;
+        _time.Advance(TimeSpan.FromSeconds(20));
         await _poller.PollOnceAsync(CancellationToken.None);
         Assert.Equal(rev, ((FleetSnapshotWire)_alloc.SnapshotSince(null, null)).Rev);
 
