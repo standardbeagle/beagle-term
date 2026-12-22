@@ -537,6 +537,24 @@ describe('FleetStats (the efficiency view)', () => {
   });
 });
 
+describe('a session server that stopped answering', () => {
+  it('says the view is not current, since when and why, in the panel and in the dock', async () => {
+    render(FleetPanel, { onClose: vi.fn() });
+    await settle();
+    expect(host!.querySelector('[data-testid="fleet-not-current"]')).toBeNull();
+    answers['fleet:allocation'] = async () => ({ ok: false, error: new Error('the session server did not answer') });
+    q<HTMLButtonElement>('button[aria-label="Refresh"]').click();
+    await settle();
+    expect(q('[data-testid="fleet-not-current"]').textContent!.replace(/\s+/g, ' ').trim())
+      .toMatch(/^Not current: the session server has not answered for \d+s \(the session server did not answer\)\. Below is what it said last\.$/);
+    unmount(mounted!);
+    host!.remove();
+    render(FleetDockLines, { snapshot: fleetAllocationStore.snapshot, onOpen: vi.fn() });
+    await settle();
+    expect(q('[data-testid="dock-fleet-not-current"]').textContent).toContain('not current');
+  });
+});
+
 describe('FleetPanel opened at a host', () => {
   it('brings that host\'s card forward and gives it the focus', async () => {
     render(FleetPanel, { onClose: vi.fn(), focusHost: 'mac' });

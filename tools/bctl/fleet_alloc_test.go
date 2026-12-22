@@ -319,3 +319,11 @@ func TestFleetQueueMCPTools_SendTheRPCs(t *testing.T) {
 		t.Fatalf("fleet_prio required = %v", prio.InputSchema["required"])
 	}
 }
+
+func TestFleetStatus_SaysWhenTheMachinesCannotBeRead(t *testing.T) {
+	f := &fakeFleet{replies: map[string][]string{"fleet.status": {`{"resources":[],"leases":[]}`}}}
+	cli, out, _ := newFleetCLI(f)
+	if code := cli.run([]string{"status"}); code != 0 || !strings.Contains(out.String(), "Machines: could not be read (") {
+		t.Fatalf("exit %d:\n%s", code, out)
+	}
+}

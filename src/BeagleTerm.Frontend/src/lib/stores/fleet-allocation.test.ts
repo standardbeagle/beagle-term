@@ -53,6 +53,38 @@ describe('fleetAllocationStore', () => {
     expect(handlers.has('fleet:allocationChanged')).toBe(false);
   });
 
+  it('says since when it could not be asked, until it can', async () => {
+    answers['fleet:allocation'] = async () => ({ ok: true, value: fixtureSnapshot({ rev: 3 }) });
+    const stop = fleetAllocationStore.start();
+    await tick();
+    expect(fleetAllocationStore.unanswered).toBeNull();
+    answers['fleet:allocation'] = async () => ({ ok: false, error: new Error('the session server did not answer') });
+    const before = Date.now();
+    await fleetAllocationStore.refresh();
+    const first = fleetAllocationStore.unanswered!;
+    expect(first.error).toBe('the session server did not answer');
+    expect(first.since).toBeGreaterThanOrEqual(before);
+    await fleetAllocationStore.refresh();
+    expect(fleetAllocationStore.unanswered!.since).toBe(first.since);   // since the first, not the last
+    expect(fleetAllocationStore.snapshot).not.toBeNull();               // what it had stays on show
+    answers['fleet:allocation'] = async () => ({ ok: true, value: fleetAllocationStore.snapshot });
+    await fleetAllocationStore.refresh();
+    expect(fleetAllocationStore.unanswered).toBeNull();
+    stop();
+  });
+
+  it('takes a push as an answer', async () => {
+    answers['fleet:allocation'] = async () => ({ ok: true, value: fixtureSnapshot({ rev: 3 }) });
+    const stop = fleetAllocationStore.start();
+    await tick();
+    answers['fleet:allocation'] = async () => ({ ok: false, error: new Error('gone') });
+    await fleetAllocationStore.refresh();
+    const next = fixtureSnapshot({ rev: fleetAllocationStore.snapshot!.rev + 1 });
+    handlers.get('fleet:allocationChanged')!({ rev: next.rev, snapshot: next });
+    expect(fleetAllocationStore.unanswered).toBeNull();
+    stop();
+  });
+
   it('drops a push or reply that is not newer than what it holds', async () => {
     fleetAllocationStore.apply(fixtureSnapshot({ rev: 10 }));
     expect(fleetAllocationStore.apply(fixtureSnapshot({ rev: 9 }))).toBe(false);
