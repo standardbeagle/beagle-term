@@ -780,6 +780,9 @@
         </div>
         {/if}
         <div class="dock-column-body">
+          {#snippet waitingWork()}
+            {@render workList(waiting, 'Waiting for you in the background', column, collapsedCol)}
+          {/snippet}
           <SortableList
             items={processes}
             key={(p) => p.id}
@@ -798,9 +801,6 @@
             fixed={waiting.length > 0 ? waitingWork : undefined}
             fixedAt={needing}
           >
-            {#snippet waitingWork()}
-              {@render workList(waiting, 'Waiting for you in the background', column, collapsedCol)}
-            {/snippet}
             {#snippet item(proc, meta)}
               {#if column.type === 'compact' && !collapsedCol}
                 <DockIcon

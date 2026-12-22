@@ -25,10 +25,14 @@ vi.mock('$lib/stores/messages', async (importOriginal) => ({
   onConnectionChange: () => () => {},
   discardQueued: vi.fn()
 }));
+// The host's answer about what kind of work a command is; until a test gives one, none comes.
+const described = vi.hoisted(() => ({ kind: null as Record<string, unknown> | null }));
 vi.mock('$lib/stores/rpc', async (importOriginal) => ({
   ...(await importOriginal<typeof import('$lib/stores/rpc')>()),
   request: () => new Promise(() => {}),
-  tryRequest: () => new Promise(() => {})
+  tryRequest: (_type: string, payload: { items?: { key: string }[] }) => described.kind && payload.items
+    ? Promise.resolve({ ok: true, value: { result: { kinds: Object.fromEntries(payload.items.map((i) => [i.key, described.kind])) } } })
+    : new Promise(() => {})
 }));
 vi.mock('$lib/stores/overlay-manager.svelte', () => ({ getOverlayManager: () => undefined }));
 const activity = vi.hoisted(() => ({ of: new Map<string, unknown>() }));
@@ -49,6 +53,7 @@ import DockSidebar from './DockSidebar.svelte';
 import { dockStore } from '$lib/stores/dock.svelte';
 import { dockWork, WORK_SETTLE_MS } from '$lib/stores/dock-work.svelte';
 import { backgroundCommands } from '$lib/stores/background-commands.svelte';
+import { workKinds } from '$lib/stores/work-kinds.svelte';
 import type { Desktop, DesktopProcess } from '$lib/types/desktop';
 
 const desktop: Desktop = {
@@ -94,6 +99,8 @@ beforeEach(() => {
   dockStore.cleanup();
   dockWork.reset();
   backgroundCommands.reset();
+  workKinds.reset();
+  described.kind = null;
   bus.handlers.clear();
   activity.of.clear();
   dockStore.dock('d1', 'a');
@@ -166,6 +173,8 @@ describe('DockSidebar — background work among the docked terminals', () => {
   });
 
   it('an agent that needs the user is first, the failed run right after it, then the rest', async () => {
+    // A mini, so it shares the terminals' column: icons have their own.
+    described.kind = { kind: 'monitor', view: 'mini', commandKey: 'htop' };
     activity.of.set('dp-asks', { state: 'needs-input', agent: 'claude' });
     dockStore.dock('d1', 'asks');
     render({ ...desktop, processes: [...desktop.processes, { ...desktop.processes[0], id: 'asks', daemonProcessId: 'dp-asks' }] });
