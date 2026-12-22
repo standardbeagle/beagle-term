@@ -260,7 +260,7 @@
   const where = $derived(notRunning && process ? processCwdDisplay(process, chat) : null);
 
   const awaitsPlace = $derived.by(() => {
-    if (!placeGrace || notRunning || whoLine) return false;
+    if (!placeGrace || notRunning || (whoLine && !line)) return false;
     // Only where a place is still on its way: a PTY the daemon lists (an inline terminal, a terminal tile) while a
     // host's listing is still to come; a PowerShell tab until its session connects, whose reply carries the shell's
     // place (terminal-places noteShell). Nothing for a terminal started after either: no place is coming then.
@@ -315,6 +315,14 @@
   /** The name has the row to itself, and the rest what it leaves. The row's height comes from `room` and `oneLine`, never from a state. */
   const narrow = $derived(!!line && room !== 'all');
   const folded = $derived(oneLine && !narrow);
+  /** The project is still to come: it takes the first line, and what is there now the second, which is kept for it. */
+  const awaitsProject = $derived(!!line && !line.leadIsProject && !hasDetail && awaitsPlace);
+  let keptLine = $state(false);
+  $effect(() => { if (awaitsProject) keptLine = true; });
+  /** It is in no project after all (the home folder is none): the line that was kept says so, rather than going again. */
+  const noProject = $derived(keptLine && !!line && !line.leadIsProject && !hasDetail && !notRunning
+    && 'activityId' in node && !!node.activityId && processActivity.placeOf(node.activityId) !== undefined);
+  const reserved = $derived((awaitsProject || noProject) && !narrow && !folded);
   /** The last line of a `line` row: only what the others do not say. */
   const extra = $derived(phrases.filter((p) => p.key === 'why' || p.key === 'cwd' || p.key.startsWith('fail')));
   const more = $derived(narrow ? [] : extra);
@@ -336,7 +344,7 @@
 <!-- svelte-ignore a11y_click_events_have_key_events (the tree owns the keys) -->
 <div
   class="node"
-  class:two={line ? (hasDetail && !folded) || more.length > 0 || !!node.hostLabel : twoLines}
+  class:two={line ? (hasDetail && !folded) || reserved || more.length > 0 || !!node.hostLabel : twoLines}
   class:line={!!line}
   class:narrow
   class:tall={narrow && room === 'tall'}
@@ -441,7 +449,8 @@
       {:else if age}<span class="age">{age}</span>{/if}
     </span>
     {#if line}
-      {#if (narrow && stateSaid) || (detail && hasDetail)}{#if !folded}<span class="d2">{#if narrow}{@render stateWords()}{/if}{#if detail && hasDetail}<span class="d2t" class:branch={detail.isBranch} data-testid="rail-about" title={wholeDetail}>{detail.text ?? ''}{#if detail.beside}<span class="tw">{detail.text ? ' · ' : ''}{detail.beside}</span>{/if}</span>{#if sideBranch}<span class="d2b branch">{sideBranch}</span>{/if}{/if}</span>{/if}{/if}
+      {#if (narrow && stateSaid) || (detail && hasDetail)}{#if !folded}<span class="d2">{#if narrow}{@render stateWords()}{/if}{#if detail && hasDetail}<span class="d2t" class:branch={detail.isBranch} data-testid="rail-about" title={wholeDetail}>{detail.text ?? ''}{#if detail.beside}<span class="tw">{detail.text ? ' · ' : ''}{detail.beside}</span>{/if}</span>{#if sideBranch}<span class="d2b branch">{sideBranch}</span>{/if}{/if}</span>{/if}
+      {:else if reserved}<span class="d2">{#if noProject}<span class="d2t" data-testid="rail-about">{(process && processCwdDisplay(process, chat)?.text) || '~'}</span>{:else}<span class="wait" aria-hidden="true" data-testid="meta-skeleton"></span>{/if}</span>{/if}
     {/if}
     </span>
     {#if line}
@@ -666,6 +675,7 @@
     white-space: nowrap;
   }
   .d2b { color: var(--text-subtle); }
+  .wait { align-self: center; width: 7.5em; max-width: 100%; height: 0.7em; border-radius: 3px; background: color-mix(in srgb, var(--text-subtle) 22%, transparent); }
   .d2t { flex: 0 1 auto; max-width: 100%; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
   .branch::before { content: '⎇ '; opacity: 0.8; }
   /* Who works there, as on the dock's tile: small and neutral. */
@@ -714,7 +724,7 @@
   .node.narrow:hover .row-actions, .node.narrow:focus-visible .row-actions, .node.narrow .row-actions:focus-within { opacity: 1; pointer-events: auto; }
   .node.tall { gap: 7px; margin-right: 0; padding: 4px 3px 4px 4px; }
   .node.tall .lead.marked, .node.tall .mark.tile { width: max(22px, calc(13 * var(--px))); height: max(22px, calc(13 * var(--px))); }
-  .node.tall .mark.tile::before { font-size: min(calc(9.5 * var(--px)), 14px); }
+  .node.tall .mark.tile::before { font-size: min(calc(9.5 * var(--px)), max(12px, calc(6 * var(--px)))); }
   .node.tall .mark.tile.wide::before { font-size: min(calc(9.5 * var(--px)), max(10px, calc(6 * var(--px)))); }
   .node.tall .badge :global(.orb) { width: min(calc(10 * var(--px)), 16px); height: min(calc(10 * var(--px)), 16px); }
   .node.tall .l1 :global(.count-mark) { position: absolute; left: 2px; bottom: 2px; gap: 1px; padding: 0 2px; font-size: min(calc(11 * var(--px)), 14px); }
