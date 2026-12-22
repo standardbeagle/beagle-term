@@ -15,6 +15,7 @@ function k(code: string, key: string, mods: Partial<KeyFacts> = {}) {
   return { type: 'key' as const, event: { key, code, ctrlKey: false, shiftKey: false, altKey: false, metaKey: false, ...mods } };
 }
 const LEADER = k('Quote', "'", { ctrlKey: true });
+const HELD = { ...LEADER, event: { ...LEADER.event, repeat: true } };
 const ESC = k('Escape', 'Escape');
 const BACKSPACE = k('Backspace', 'Backspace');
 
@@ -167,5 +168,13 @@ describe('leader-menu: the invariants', () => {
       }
     };
     walk(IDLE, 4, false);
+  });
+});
+
+describe('a held leader', () => {
+  it('neither sends itself to the program nor cancels when the keyboard repeats it', () => {
+    const { state, steps } = run([LEADER, HELD, HELD]);
+    expect(steps.slice(1).map((s) => s.outcome.kind)).toEqual(['consume', 'consume']);
+    expect(state.armed).toBe(true);
   });
 });

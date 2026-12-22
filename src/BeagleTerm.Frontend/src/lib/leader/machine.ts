@@ -30,7 +30,7 @@ export interface LeaderState {
 export const IDLE: LeaderState = Object.freeze({ armed: false, path: [], shown: false, missed: null }) as LeaderState;
 
 export type LeaderInput =
-  | { type: 'key'; event: KeyFacts & { isComposing?: boolean } }
+  | { type: 'key'; event: KeyFacts & { isComposing?: boolean; repeat?: boolean } }
   | { type: 'pause' }
   | { type: 'blur' }
   | { type: 'close' }
@@ -107,6 +107,8 @@ export function reduce(
   }
 
   const event = input.event;
+  // The keyboard repeating a held leader is one press, not two.
+  if (event.repeat && isLeaderChord(event, chord)) return step(state, CONSUME);
   if (!state.armed) {
     if (event.isComposing || !isLeaderChord(event, chord)) return step(state, PASS);
     return step({ armed: true, path: [], shown: false, missed: null }, CONSUME, true);
