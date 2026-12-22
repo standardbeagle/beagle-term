@@ -94,12 +94,16 @@ func addClosingMessage(params map[string]any, raw []byte, getenv func(string) st
 		getenv("CLAUDE_CODE_ENTRYPOINT") != "cli" || strings.EqualFold(getenv(QuestionNudgeEnv), "off") {
 		return
 	}
-	said := in.LastMessage
-	if len(said) > maxSaidBytes {
-		said = strings.ToValidUTF8(said[len(said)-maxSaidBytes:], "")
-	}
-	params["said"] = said
+	params["said"] = closingTail(in.LastMessage)
 	params["canContinue"] = true
+}
+
+// closingTail is the end of a closing message, at most maxSaidBytes of it.
+func closingTail(said string) string {
+	if len(said) > maxSaidBytes {
+		return strings.ToValidUTF8(said[len(said)-maxSaidBytes:], "")
+	}
+	return said
 }
 
 // turnHook runs `bctl turn hook <event>` and returns the exit code, which is always 0.
