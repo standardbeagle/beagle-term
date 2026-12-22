@@ -446,7 +446,7 @@ export interface RowActions {
           {#if editing?.mode === 'edit' && editing.key === key}
             {@render editorFrame()}
           {:else}
-            <div class="item-row">
+            <div class="item-row" class:tight={rowActions}>
               {#if canReorder}
                 <span class="drag-handle" draggable="true" role="img" aria-label="Drag to reorder {label}" title="Drag to reorder"
                   data-testid="collection-drag-handle"
@@ -502,7 +502,7 @@ export interface RowActions {
 
 <style>
   .collection { display: flex; flex-direction: column; gap: 8px; margin-top: 8px; }
-  .saved { font-size: 12px; color: var(--text-muted); }
+  .saved { padding: 6px 10px; border: 1px solid var(--border); border-radius: 5px; background-color: var(--surface-base); font-size: 0.88em; }
   .toolbar { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
   .count { font-size: 0.82em; color: var(--text-subtle); }
   .search { max-width: 16rem; }
@@ -511,11 +511,12 @@ export interface RowActions {
   .sk-item { border-bottom: 1px solid var(--border); }
   .sk-item:last-child { border-bottom: none; }
   .sk-group { padding: 12px 12px 4px; }
-  .sk-group { background-color: var(--surface-base); border-bottom: 1px solid var(--border); padding: 8px 12px; }
+  .sk-group { background-color: color-mix(in srgb, var(--text-primary) 6%, transparent); border-bottom: 1px solid var(--border); padding: 8px 12px; }
   .sk-group:first-child { border-radius: 6px 6px 0 0; }
   .sk-group h4 { margin: 0; font-size: 0.86em; font-weight: 600; color: var(--text-muted); }
   .sk-item.editing { background-color: var(--surface-base); }
   .item-row { display: flex; align-items: flex-start; gap: 12px; padding: 10px 12px; }
+  .item-row.tight { padding: 6px 12px 8px; }
   .item-row:hover { background-color: color-mix(in srgb, var(--bg-hover) 50%, transparent); }
   .item-main { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 4px; }
   .item-actions { display: flex; gap: 2px; flex-shrink: 0; }

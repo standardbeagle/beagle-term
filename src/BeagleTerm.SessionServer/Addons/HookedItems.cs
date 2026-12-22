@@ -66,7 +66,7 @@ internal static partial class HookedItems
         var reason = a.State switch
         {
             AddonStates.Backoff => a.LastError,
-            AddonStates.CrashLoop => $"Crashed {AddonRules.LoopCrashes} times in {AddonRules.CrashWindow.TotalMinutes:0} minutes, so it was stopped. Last time it {a.LastError}. Restarting runs the same command again.",
+            AddonStates.CrashLoop => $"Stopped after {AddonRules.LoopCrashes} crashes in {AddonRules.CrashWindow.TotalMinutes:0} minutes. The last one {a.LastError}.",
             AddonStates.Missing => a.LastError,
             AddonStates.Waiting => a.Entry?.Secrets is { Count: > 0 } && a.LastError is { } e ? e : "The session server is about to be replaced; it starts with the next one",
             AddonStates.Stopping => "Asked to end; it has not ended yet",

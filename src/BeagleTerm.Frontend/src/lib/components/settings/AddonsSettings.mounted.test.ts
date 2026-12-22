@@ -99,9 +99,11 @@ describe('Settings → Add-ons', () => {
     button(target, /Add add-on/).click();
     await settle();
     const form = target.querySelector<HTMLFormElement>('form')!;
-    button(form, /Browse installed/).click();
+    button(form, /Browse programs/).click();
     await settle();
-    expect(target.querySelector<HTMLButtonElement>('[data-name="other"]')!.disabled).toBe(true);
+    // One that is not here is named, with where to get it, and is never something to choose.
+    expect(target.querySelector('button[data-name="other"]')).toBeNull();
+    expect(target.querySelector('[data-absent="other"]')!.textContent).toContain('example.org');
     target.querySelector<HTMLButtonElement>('button.offer[data-name="ai-usage"]')!.click();
     await settle();
     form.requestSubmit();

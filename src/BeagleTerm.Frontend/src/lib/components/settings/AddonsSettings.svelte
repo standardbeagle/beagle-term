@@ -157,7 +157,7 @@
 {/snippet}
 
 <SettingGroup title={manyHosts ? `On ${hooked.hosts.length} hosts` : `On ${hostLabelOf(LOCAL_HOST)}`}
-  description="Programs it keeps running, what is on the status bar, and the tools your agents are given.">
+  description="Programs kept running, status-bar commands, menu actions, your agents' tools and plugins.">
   <div class="addons" data-testid="addons-settings" bind:this={root}>
     {#each hooked.hosts as h (h.key)}
       {#if h.away}

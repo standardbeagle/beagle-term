@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { groupOf, kindBesideHeading, lineOf, restartWords, parseHooked, sortHooked, stateWords, toneOf, whenWords, wordsOf, type HookedItem } from './hooked-items';
+import { groupOf, kindBesideHeading, lineOf, nextStep, restartWords, parseHooked, sortHooked, stateWords, toneOf, whenWords, wordsOf, type HookedItem } from './hooked-items';
 
 const item = (over: Partial<HookedItem>): HookedItem => ({
   id: 'program:x', kind: 'program', name: 'x', shows: [], on: true, state: 'running', trouble: false,
@@ -18,7 +18,7 @@ describe('hooked items', () => {
 
   it('says how one is doing in words, and its dot never says "working" for one that is not', () => {
     expect(stateWords({ state: 'crash-loop' })).toBe('Stopped: keeps crashing');
-    expect(stateWords({ state: 'something-new' })).toBe('something-new');
+    expect(stateWords({ state: 'something-new' })).toBe('something new');
     expect(toneOf({ state: 'missing', trouble: true })).toBe('bad');
     expect(toneOf({ state: 'backoff', trouble: true })).toBe('warn');
     expect(toneOf({ state: 'disabled', trouble: false })).toBe('none');
@@ -30,6 +30,12 @@ describe('hooked items', () => {
     expect(kindBesideHeading(item({ trouble: true }))).toBe('program');
     expect(restartWords(item({ state: 'missing' }))).toBe('Check again');
     expect(restartWords(item({ kind: 'status' }))).toBe('Run again');
+  });
+
+  it('never tells the phone to press what it does not have', () => {
+    expect(nextStep(item({ state: 'missing' }), true)).toBe('Install it, or edit the command. Turning it off clears this.');
+    expect(nextStep(item({ state: 'crash-loop' }), false)).toContain('on your computer');
+    expect(nextStep(item({}), true)).toBeNull();
   });
 
   it('drops what is not an item and keeps the rest', () => {

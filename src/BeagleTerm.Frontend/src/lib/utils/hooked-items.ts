@@ -75,7 +75,7 @@ const STATE_WORDS: Record<string, string> = {
 };
 
 /** How an item is doing, in a word or two. */
-export const stateWords = (item: Pick<HookedItem, 'state'>): string => STATE_WORDS[item.state] ?? item.state;
+export const stateWords = (item: Pick<HookedItem, 'state'>): string => STATE_WORDS[item.state] ?? item.state.replace(/-/g, ' ');
 
 export type HookedTone = 'ok' | 'warn' | 'bad' | 'none';
 
@@ -119,6 +119,17 @@ export const kindWords = (kind: HookedKind): string => KIND_WORDS[kind];
 /** What an item is, where the heading above it does not already say so. */
 export const kindBesideHeading = (item: Pick<HookedItem, 'kind' | 'trouble'>): string | null =>
   item.trouble || item.kind === 'live' || item.kind === 'mcp' ? KIND_WORDS[item.kind] : null;
+
+/**
+ * What to do about one that needs the user, where the reader is: `canEdit` false is the phone, which can restart one but
+ * not change it.
+ */
+export function nextStep(item: Pick<HookedItem, 'state' | 'kind' | 'trouble'>, canEdit: boolean): string | null {
+  const where = canEdit ? '' : ' on your computer, in Settings → Add-ons';
+  if (item.state === 'missing') return `Install it, or edit the command${where}. Turning it off clears this.`;
+  if (item.state === 'crash-loop') return `Restarting runs the same command again: if the command is wrong, edit it first${where}. Turning it off clears this.`;
+  return null;
+}
 
 /** The button that starts one again, in the words of what it does for this one. */
 export const restartWords = (item: Pick<HookedItem, 'kind' | 'state'>): string =>

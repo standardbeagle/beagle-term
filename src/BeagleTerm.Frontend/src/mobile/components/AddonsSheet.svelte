@@ -7,7 +7,7 @@
    */
   import { onMount } from 'svelte';
   import { hostLabelOf } from '$lib/utils/host-name';
-  import { groupCount, groupOf, kindBesideHeading, kindWords, parseHooked, restartWords, sortHooked, stateWords, toneOf, whenWords, type HookedItem } from '$lib/utils/hooked-items';
+  import { groupCount, groupOf, kindBesideHeading, kindWords, nextStep, parseHooked, restartWords, sortHooked, stateWords, toneOf, whenWords, type HookedItem } from '$lib/utils/hooked-items';
   import type { MobileTransport } from '../transport';
   import BottomSheet from './BottomSheet.svelte';
 
@@ -32,6 +32,11 @@
 
   const maySwitch = $derived(scopes.includes('agents') || scopes.includes('terminal'));
   const manyHosts = $derived(remote.length > 0);
+
+  const line = (row: Row): string => [
+    `${stateWords(row)}${row.state === 'backoff' && row.retryAt ? ` ${whenWords(row.retryAt)}` : ''}`,
+    kindBesideHeading(row),
+  ].filter(Boolean).join(' · ');
 
   async function read(): Promise<void> {
     const places = [{ via: null as string | null, key: 'local', label: null as string | null }, ...remote.map((r) => ({ via: r.via, key: r.key, label: r.label ?? null }))];
@@ -72,6 +77,7 @@
 
 <BottomSheet title="Add-ons" {onclose} testid="mobile-addons">
   <div class="scroll">
+    {#if !manyHosts}<p class="note where">On {hostLabelOf('local')}</p>{/if}
     {#each errors as e (e)}<p class="note" role="alert">{e}</p>{/each}
     {#if !loaded}
       <p class="note">Loading…</p>
@@ -87,8 +93,9 @@
         <li class="item" data-testid="mobile-addon" data-id={row.id} data-state={row.state}>
           <div class="line">
             <button type="button" class="open" aria-expanded={open === row.uid} onclick={() => (open = open === row.uid ? null : row.uid)}>
-              <span class="name"><span class="chevron" class:down={open === row.uid} aria-hidden="true">›</span>{row.name}</span>
-              <span class="state"><span class="dot {toneOf(row)}" aria-hidden="true"></span>{stateWords(row)}{#if kindBesideHeading(row)} · {kindBesideHeading(row)}{/if}{#if row.state === 'backoff' && row.retryAt}&nbsp;{whenWords(row.retryAt)}{/if}{#if manyHosts} · {hostLabelOf(row.hostKey, row.hostLabel)}{/if}</span>
+              <span class="chevron" class:down={open === row.uid} aria-hidden="true">›</span>
+              <span class="name">{row.name}</span>
+              <span class="state"><span class="dot {toneOf(row)}" aria-hidden="true"></span>{line(row)}{#if manyHosts}{' · '}{hostLabelOf(row.hostKey, row.hostLabel)}{/if}</span>
             </button>
             {#if row.can.switch && row.on !== null}
               <button type="button" class="switch" role="switch" aria-checked={row.on} aria-label="{row.name} on" disabled={!maySwitch || busy !== null}
@@ -96,6 +103,7 @@
             {/if}
           </div>
           {#if row.trouble && row.reason}<p class="reason">{row.reason}</p>{/if}
+          {#if nextStep(row, false)}<p class="reason">{nextStep(row, false)}</p>{/if}
           {#if problem?.uid === row.uid}<p class="problem" role="alert">{problem.text}</p>{/if}
           {#if open === row.uid}
             <dl>
@@ -107,7 +115,7 @@
               {#if row.secrets?.length}<dt>Secrets</dt><dd class="mono">{row.secrets.join(', ')}</dd>{/if}
             </dl>
           {/if}
-          {#if row.output && (row.trouble || open === row.uid)}<pre>{row.output}</pre>{/if}
+          {#if row.output && (row.trouble || open === row.uid)}<p class="said">Last output{#if whenWords(row.outputAt)}, {whenWords(row.outputAt)}{/if}</p><pre>{row.output}</pre>{/if}
           {#if row.can.restart && maySwitch && (row.trouble || open === row.uid)}
             <button type="button" class="restart" disabled={busy !== null} onclick={() => void act(row, { restart: true })}>
               {busy === row.uid ? 'Working…' : restartWords(row)}
@@ -121,7 +129,7 @@
 
 <style>
   .scroll { flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain; padding: 0 16px 24px; border-top: 1px solid var(--border); }
-  .chevron { display: inline-block; width: 16px; color: var(--text-muted); transition: transform 0.12s; }
+  .chevron { width: 12px; height: 24px; line-height: 24px; text-align: center; font-size: 17px; color: var(--text-muted); transition: transform 0.12s; }
   .chevron.down { transform: rotate(90deg); }
   ul { list-style: none; margin: 0; padding: 0; }
   .group h3 { margin: 18px 0 6px; font-size: 15px; font-weight: 650; color: var(--text-muted); }
@@ -131,10 +139,10 @@
   .line { display: flex; align-items: center; gap: 12px; }
   .open {
     flex: 1; min-width: 0; min-height: 44px; padding: 4px 0; border: none; background: transparent; color: var(--text-primary); text-align: left;
-    display: flex; flex-direction: column; justify-content: center; gap: 2px; font: inherit;
+    display: grid; grid-template-columns: 16px minmax(0, 1fr); align-content: center; row-gap: 2px; font: inherit;
   }
   .name { font-size: 17px; font-weight: 600; overflow-wrap: anywhere; }
-  .state { padding-left: 16px; font-size: 14px; color: var(--text-muted); overflow-wrap: anywhere; }
+  .state { grid-column: 2; font-size: 14px; color: var(--text-muted); overflow-wrap: anywhere; }
   .dot { display: inline-block; width: 8px; height: 8px; margin-right: 6px; border-radius: 50%; border: 1px solid var(--text-muted); }
   .dot.ok { background: var(--state-work); border-color: var(--state-work); }
   .dot.warn { background: var(--state-needs); border-color: var(--state-needs); }
@@ -152,6 +160,8 @@
   .switch:disabled { opacity: 0.5; }
   .reason, .note, .problem { margin: 0; font-size: 15px; line-height: 1.4; overflow-wrap: anywhere; }
   .note { padding: 10px 0; color: var(--text-muted); }
+  .said { margin: 0; font-size: 14px; color: var(--text-muted); }
+  .note.where { padding-bottom: 0; }
   .problem { color: var(--tx-error, var(--intent-error)); }
   dl { margin: 0; display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 4px 12px; font-size: 14px; }
   dt { color: var(--text-muted); }

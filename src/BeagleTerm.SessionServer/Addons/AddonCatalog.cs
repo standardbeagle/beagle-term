@@ -3,7 +3,7 @@ using System.Text.Json;
 namespace BeagleTerm.SessionServer.Addons;
 
 /// <summary>
-/// A program the Add form offers (docs/features/addons.md, "Browse installed"): what it is, the command line that makes it
+/// A program the Add form offers (docs/features/addons.md, "Browse programs"): what it is, the command line that makes it
 /// an add-on, and where it was found on this host. Offered only; nothing here is ever started or declared by itself.
 /// </summary>
 /// <param name="Path">The program on this host, or null: offered, not installed.</param>

@@ -422,7 +422,7 @@ internal sealed class AddonSupervisor : IDisposable
             rt.State = AddonStates.Missing;
             rt.RetryAt = null;
             rt.Record.StoppedFingerprint = entry.Fingerprint;
-            SetError(rt, $"{AddonRules.ShownArgs([entry.Command])[0]} is not on this host. Install it, or edit the command.");
+            SetError(rt, $"{AddonRules.ShownArgs([entry.Command])[0]} is not on this host");
             ServerLog.Log($"addons: {entry.Name}: {entry.Command} not found; not tried again until its entry changes");
             if (rt.Record.NotifiedFingerprint != entry.Fingerprint || rt.Record.NotifiedState != AddonStates.Missing)
             {
