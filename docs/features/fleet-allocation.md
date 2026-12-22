@@ -65,6 +65,9 @@ Linux mode) is off in the other mode. When it does not answer, the host's always
 is not dialled, counts as using nothing, and its host's line stays what its other surfaces make it. Nobody able to say leaves it
 `unreachable`. Rules: [fleet-machine-contact](../states/fleet-machine-contact.md).
 
+**A budget of nothing says who has it** (`noCoresWhy`). A surface's budget is what its sibling leaves of the machine, so a healthy
+Windows box beside a busy distro reads `0/0`; the panel and `bctl fleet top` name the side that has the cores.
+
 **A machine's times are read by its own clock.** Its queue report says what time it is there (`now`). When that is more than
 30 seconds from ours, every time in the report is moved by the difference and the machine carries `clockAheadSeconds`: a
 runner three hours ahead used to show its oldest waiter as just queued, and never as stalled. Exit 255 or a timeout reads
@@ -130,7 +133,7 @@ subscriber that does not say `steps` (an older window) is pushed `{rev, snapshot
 The rules: [fleet-snapshot-steps](../states/fleet-snapshot-steps.md).
 
 Timestamps are epoch ms. Fields: `hosts [{name, cores, memMb, userReserve, surfaces, runs}]`; `machines [{name, role, reach,
-state, error, polledAt, downSince, answeredAt, clockAheadSeconds, host, os, surface, kind, fit, capacity {cores, memMb}, userReserve, queues,
+state, error, polledAt, downSince, answeredAt, clockAheadSeconds, noCoresWhy, host, os, surface, kind, fit, capacity {cores, memMb}, userReserve, queues,
 leases, volumes, alerts}]`; `allocations [{id, machine, queue, kind, state, name, program, labels, agentSession,
 agentLabel, parent, owner, cores, memMb, slots, currentCores, overuse, queuedAt, admittedAt, position, source, tmanId,
 reason, actions, group, attention, repo}]`; `agents`. `host` is the physical host's name: a Windows box and its WSL distro

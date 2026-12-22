@@ -48,7 +48,9 @@ internal sealed record FleetMachineWire(
     // While it does not answer: since when, and when it last did (absent when it never answered this daemon). Absent while it answers.
     long? DownSince = null, long? AnsweredAt = null,
     // How far its clock is ahead of the daemon's (behind: negative); the times it gave are corrected by it. Absent when it is right.
-    long? ClockAheadSeconds = null);
+    long? ClockAheadSeconds = null,
+    // Why its queue has no cores to give while it runs nothing itself: its sibling has them (NoCoresWhyOf). Absent when it has some.
+    string? NoCoresWhy = null);
 
 internal sealed record FleetHostWire(string Name, double? Cores, long? MemMb, FleetCostWire? UserReserve, List<string> Surfaces,
     FleetHostRunsWire? Runs = null, FleetSplitWire? Split = null);
@@ -191,7 +193,8 @@ internal static class FleetAggregator
                 volume is null ? null : [volume], diskAlerts is { Count: > 0 } ? diskAlerts : null,
                 q?.Queues.Select(x => x.Measured?.Mode).FirstOrDefault(m => m is not null), q?.Pressure,
                 poll.DownSince?.ToUnixTimeMilliseconds(), poll.AnsweredAt?.ToUnixTimeMilliseconds(),
-                poll.ClockAhead == TimeSpan.Zero ? null : (long)poll.ClockAhead.TotalSeconds));
+                poll.ClockAhead == TimeSpan.Zero ? null : (long)poll.ClockAhead.TotalSeconds,
+                NoCoresWhyOf(q, onHost)));
 
             // tman's runs and holds on this machine, the queue report joined with ls (which has the session and pid).
             var byId = new Dictionary<string, TmanEntry>(StringComparer.Ordinal);
@@ -273,6 +276,18 @@ internal static class FleetAggregator
 
         return new FleetSnapshotWire(rev, f.At.ToUnixTimeMilliseconds(), f.InstanceId, hosts, machines, allocations, agents, f.InventoryProblem,
             f.Usage?.Wire(f.At, machines, hosts), omitted > 0 ? omitted : null);
+    }
+
+    /// <summary>
+    /// A surface's budget is what its sibling leaves of the machine, so "0/0" on a healthy Windows box means its WSL side has the
+    /// cores. Said in whole cores: tenths would make a new revision of every poll.
+    /// </summary>
+    internal static string? NoCoresWhyOf(TmanQueueReport? q, IReadOnlyList<(FleetMachineSpec Spec, MachinePoll Poll)> onHost)
+    {
+        if (q?.Physical is not { Cores: { } all, Peer: { } peer } || q.Queues.Count == 0 || q.Queues.Any(x => x.Budget.Cores >= 0.1)) return null;
+        var has = Math.Round((peer.Booked?.Cores ?? 0) + (peer.Outside?.Cores ?? 0), MidpointRounding.AwayFromZero);
+        var sibling = onHost.FirstOrDefault(m => !ReferenceEquals(m.Poll.Queue, q)).Spec?.Name;
+        return has < 1 || sibling is null ? null : FormattableString.Invariant($"{sibling} has {has} of the machine's {all:0.#} cores");
     }
 
     private static List<FleetAgentWire> BuildAgents(FleetFacts f, List<FleetAllocationWire> allocations)

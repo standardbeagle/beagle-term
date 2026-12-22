@@ -86,6 +86,8 @@ export interface FleetMachine {
   answeredAt?: FleetTime | null;
   /** How far its clock is ahead of the daemon's (behind: negative); the daemon corrected its times. Absent when it is right. */
   clockAheadSeconds?: number;
+  /** Why its queue has no cores to give: the machine's other surface has them. Absent when it has some. */
+  noCoresWhy?: string;
   /**
    * The physical host this surface runs on (`hosts[].name`). The first contract draft used `host`
    * for the machine's capacity object; that shape is still accepted (see `machineCapacity`).

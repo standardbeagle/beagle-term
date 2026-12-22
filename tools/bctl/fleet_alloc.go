@@ -45,6 +45,8 @@ type fleetMachineView struct {
 	AnsweredAt int64 `json:"answeredAt"`
 	PolledAt   int64 `json:"polledAt"`
 	// How far its clock is ahead of the daemon's (behind: negative); the daemon corrects its times.
+	// Why its queue has no cores to give: the machine's other surface has them.
+	NoCoresWhy        string           `json:"noCoresWhy"`
 	ClockAheadSeconds int64            `json:"clockAheadSeconds"`
 	Host              string           `json:"host"`
 	Os                string           `json:"os"`
@@ -99,6 +101,9 @@ func renderSilentMachines(w io.Writer, machines []fleetMachineView, now time.Tim
 				s, way = -s, "behind"
 			}
 			fmt.Fprintf(w, "%s: its clock is %s %s; the times here are corrected\n", m.Name, ageText(time.Duration(s)*time.Second), way)
+		}
+		if m.NoCoresWhy != "" {
+			fmt.Fprintf(w, "%s: no cores to give now: %s\n", m.Name, m.NoCoresWhy)
 		}
 		if m.State == "ok" && m.Error != "" {
 			fmt.Fprintf(w, "%s: %s\n", m.Name, m.Error)

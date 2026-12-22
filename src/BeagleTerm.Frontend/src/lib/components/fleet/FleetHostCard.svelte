@@ -140,6 +140,9 @@
         {#if m.error}
           <p class="surface-error" class:calm={m.state === 'asleep'} data-testid="fleet-surface-error">{m.error}</p>
         {/if}
+        {#if m.noCoresWhy}
+          <p class="queue-depth" data-testid="fleet-surface-no-cores">no cores to give now: {m.noCoresWhy}</p>
+        {/if}
         {#if m.clockAheadSeconds}
           <p class="surface-clock" data-testid="fleet-surface-clock">its clock is {ageText(0, Math.abs(m.clockAheadSeconds) * 1000)} {m.clockAheadSeconds > 0 ? 'ahead' : 'behind'}; the times here are corrected</p>
         {/if}
@@ -332,6 +335,7 @@
 
   .queue-depth,
   .lease-line {
+    margin: 0;
     color: var(--text-subtle);
     font-size: var(--fs-meta);
   }
