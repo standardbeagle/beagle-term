@@ -210,10 +210,14 @@ internal sealed class AddonRpcHandler : RpcHandlerBase
                 }
                 else
                 {
-                    var (what, here) = await DescribeSwitchAsync(id!, on, ct).ConfigureAwait(false);
+                    var (what, here, hidden) = await DescribeSwitchAsync(id!, on, ct).ConfigureAwait(false);
+                    if (on && hidden && caller.ProcessId is not null) throw new AddonRefusal(HiddenPart.Reason, HiddenPart.Message);
                     if (await MayChangeAsync(client, request, remote: !here, on ? "Turn this on?" : "Turn this off?",
                             who => $"{who} wants to turn {(on ? "on" : "off")} {what}", ct).ConfigureAwait(false) is { } no)
                     { await RefuseAsync(client, request, no.Reason, no.Message, ct); return; }
+                    // The card stood open a while: what it described must still be what this id names.
+                    if (caller.ProcessId is not null && (await DescribeSwitchAsync(id!, on, ct).ConfigureAwait(false)).What != what)
+                        throw new AddonRefusal("changed", "It changed while the user was asked; nothing was switched");
                     if (on && id!.StartsWith(HookedItems.ActionPrefix, StringComparison.Ordinal) && !_sources.ShowAction(id[HookedItems.ActionPrefix.Length..]))
                         throw new AddonRefusal("failed", "It could not be put back on this host");
                     var agent = id!.StartsWith(HookedItems.AgentPrefix, StringComparison.Ordinal) ? id[HookedItems.AgentPrefix.Length..] : null;
@@ -233,22 +237,23 @@ internal sealed class AddonRpcHandler : RpcHandlerBase
 
     /// <summary>
     /// What switching <paramref name="id"/> does, in words for the user who is asked, and whether it is only for the window on
-    /// their computer (<c>Here</c>: it edits an agent's own settings file). Refused when nothing on this host has that id.
+    /// their computer (<c>Here</c>: it edits an agent's own settings file), and whether part of its command is
+    /// <c>Hidden</c> as a credential. Refused when nothing on this host has that id.
     /// </summary>
-    private async Task<(string What, bool Here)> DescribeSwitchAsync(string id, bool on, CancellationToken ct)
+    private async Task<(string What, bool Here, bool Hidden)> DescribeSwitchAsync(string id, bool on, CancellationToken ct)
     {
         if (id.StartsWith(HookedItems.StatusPrefix, StringComparison.Ordinal)
             && _sources.StatusCommands().Where(c => HookedItems.StatusPrefix + c.Spec.Id == id).Select(c => c.Spec).FirstOrDefault() is { } spec)
             return ("a status-bar command. " + (on
                 ? $"It runs {(spec.IntervalSeconds is { } s ? $"every {s} s" : "when you click it")} on this host:" : "It no longer runs:")
-                + "\n\n" + CommandBlock([AddonRules.ShownLine(spec.Command)]), false);
+                + "\n\n" + CommandBlock([AddonRules.ShownLine(spec.Command)]), false, AddonRules.ShownLine(spec.Command) != spec.Command);
         if (id.StartsWith(HookedItems.AgentPrefix, StringComparison.Ordinal) && _sources.Agents is { } agents
             && (await agents.ListAsync(ct).ConfigureAwait(false)).FirstOrDefault(a => a.Installed && HookedItems.AgentPrefix + a.Agent == id) is { } agent)
             return agent.Agent == ClaudeAgent
-                ? ($"BeagleTerm's skills and tools for {UserConsent.Clean(agent.Title)} sessions started on this host.", false)
-                : ($"BeagleTerm's tools for {UserConsent.Clean(agent.Title)}. This edits its settings file{(agent.File is { } f ? ":\n\n" + CommandBlock([f]) : ".")}", true);
+                ? ($"BeagleTerm's skills and tools for {UserConsent.Clean(agent.Title)} sessions started on this host.", false, false)
+                : ($"BeagleTerm's tools for {UserConsent.Clean(agent.Title)}. This edits its settings file{(agent.File is { } f ? ":\n\n" + CommandBlock([f]) : ".")}", true, false);
         if (_sources.Actions().Where(a => HookedItems.ActionPrefix + a.Action.Id == id).Select(a => a.Action).FirstOrDefault() is { } action)
-            return ($"the action **{UserConsent.Clean(action.Title)}** in your menus." + (on ? " Choosing it runs:\n\n" + CommandBlock(AddonRules.ShownArgs(action.Command)) : ""), false);
+            return ($"the action **{UserConsent.Clean(action.Title)}** in your menus." + (on ? " Choosing it runs:\n\n" + CommandBlock(AddonRules.ShownArgs(action.Command)) : ""), false, !AddonRules.ShownArgs(action.Command).SequenceEqual(action.Command));
         throw new AddonRefusal("not-found", "No such thing on this host");
     }
 
@@ -257,11 +262,28 @@ internal sealed class AddonRpcHandler : RpcHandlerBase
     {
         if (await _addons!.EntryOfAsync(name, ct).ConfigureAwait(false) is not { } entry)
             return (("not-found", $"No add-on named '{name}'"), default);
+        string[] words = [entry.Command, .. entry.Args];
+        // The user cannot approve for a terminal what the card cannot show them.
+        if (on && AsksForATerminal(client, request) && !AddonRules.ShownArgs(words).SequenceEqual(words)) return (HiddenPart, default);
         var no = await MayChangeAsync(client, request, remote: true, on ? "Turn an add-on on?" : "Turn an add-on off?",
-            who => $"{who} wants to turn the add-on **{UserConsent.Clean(name)}** {(on ? $"on: it runs as you on **{UserConsent.Clean(_sources.HostName)}**, now and every time BeagleTerm's session server starts there" : "off")}."
-                + (on ? " It runs:\n\n" + CommandBlock(AddonRules.ShownArgs([entry.Command, .. entry.Args])) + SecretsLine(entry.Secrets) : ""), ct).ConfigureAwait(false);
+            who => $"{who} wants to turn the add-on **{UserConsent.Clean(name)}** {(on ? $"on: it runs as you on **{Where(entry)}**, now and every time BeagleTerm's session server starts there" : "off")}."
+                + (on ? " It runs:\n\n" + CommandBlock(AddonRules.ShownArgs(words)) + ProgramLine(entry) + SecretsLine(entry.Secrets) : ""), ct).ConfigureAwait(false);
         return (no, new AddonExpectation(entry.Stamp));
     }
+
+    private static readonly (string Reason, string Message) HiddenPart =
+        ("literal-secret", "Its command line holds a credential, which cannot be shown to the user who is asked; turn it on in Settings > Add-ons");
+
+    private static bool AsksForATerminal(ServerClient client, JsonRpcRequest request) => CallerIdentity.Of(client, request).ProcessId is not null;
+
+    /// <summary>The host an add-on runs on: one file may be shared across machines, so it need not be this one.</summary>
+    private string Where(AddonEntry entry) => UserConsent.Clean(_addons!.RunsHere(entry) ? _sources.HostName : entry.Host);
+
+    /// <summary>Which file a command names on this host now, when the command does not say it itself.</summary>
+    private string ProgramLine(AddonEntry entry) =>
+        !_addons!.RunsHere(entry) ? "\n\nThat is another computer, where this session server cannot check the command."
+        : _addons.ProgramOf(entry.Command) is not { } file ? "\n\nIts command is not on this host now."
+        : file == entry.Command ? "" : "\n\nThat program is:\n\n" + CommandBlock([file]);
 
     private async Task<bool> UnsupportedAsync(ServerClient client, JsonRpcRequest request, CancellationToken ct)
     {
@@ -303,6 +325,12 @@ internal sealed class AddonRpcHandler : RpcHandlerBase
             return;
         }
         var args = new List<string>();
+        // Counted before any of it is read: nothing here is bounded by what comes after.
+        if (request.GetParam("args") is { ValueKind: JsonValueKind.Array } all && all.GetArrayLength() > AddonEntry.MaxArgs)
+        {
+            await RefuseAsync(client, request, "bad-args", $"At most {AddonEntry.MaxArgs} arguments", ct);
+            return;
+        }
         if (request.GetParam("args") is { ValueKind: JsonValueKind.Array } arr)
             foreach (var a in arr.EnumerateArray())
             {
@@ -313,11 +341,6 @@ internal sealed class AddonRpcHandler : RpcHandlerBase
                 }
                 args.Add(s);
             }
-        if (args.Count > AddonEntry.MaxArgs)
-        {
-            await RefuseAsync(client, request, "bad-args", $"At most {AddonEntry.MaxArgs} arguments", ct);
-            return;
-        }
         var host = request.GetStringParam("host") is { Length: > 0 and <= 255 } h && !h.Any(char.IsControl) ? h : AddonEntry.LocalHost;
         var enabled = request.GetParam("enabled") is not { ValueKind: JsonValueKind.False };
         var service = request.GetParam("service") is not { ValueKind: JsonValueKind.False };
@@ -344,7 +367,7 @@ internal sealed class AddonRpcHandler : RpcHandlerBase
         if (request.GetParam("secrets") is { ValueKind: JsonValueKind.Array } named)
             foreach (var n in named.EnumerateArray())
             {
-                if (n.ValueKind != JsonValueKind.String || !Secrets.SecretRules.IsValidName(n.GetString()) || secrets.Count >= AddonEntry.MaxSecrets)
+                if (named.GetArrayLength() > AddonEntry.MaxSecrets || n.ValueKind != JsonValueKind.String || !Secrets.SecretRules.IsValidName(n.GetString()))
                 {
                     await RefuseAsync(client, request, "bad-secrets", $"Secrets are names from Settings > Secrets, at most {AddonEntry.MaxSecrets}", ct);
                     return;
@@ -376,10 +399,10 @@ internal sealed class AddonRpcHandler : RpcHandlerBase
             entry = entry with { Enabled = enabled = had.Enabled };
         if (await MayChangeAsync(client, request, remote: false, had is null ? "Add an add-on?" : "Replace an add-on?",
                 who => $"{who} wants to {(had is null ? "add" : "replace")} the add-on **{UserConsent.Clean(name!)}**. "
-                    + (enabled ? $"It runs as you on **{UserConsent.Clean(_sources.HostName)}**, now and every time BeagleTerm's session server starts there, and is started again if it crashes:" : $"It is added turned off. Turned on, it runs as you on **{UserConsent.Clean(_sources.HostName)}**:")
-                    + "\n\n" + CommandBlock(words)
+                    + (enabled ? $"It runs as you on **{Where(entry)}**, {(had is null ? "now and " : "")}every time BeagleTerm's session server starts there, and is started again if it crashes:" : $"It is {(had is null ? "added turned" : "")} off. Turned on, it runs as you on **{Where(entry)}**:")
+                    + "\n\n" + CommandBlock(words) + ProgramLine(entry)
                     + SecretsLine(secrets)
-                    + (had is not null ? "\n\nNow it runs:\n\n" + CommandBlock(AddonRules.ShownArgs([had.Command, .. had.Args])) : ""), ct).ConfigureAwait(false) is { } no)
+                    + (had is not null ? "\n\nNow it runs this, until it is restarted:\n\n" + CommandBlock(AddonRules.ShownArgs([had.Command, .. had.Args])) : ""), ct).ConfigureAwait(false) is { } no)
         {
             await RefuseAsync(client, request, no.Reason, no.Message, ct);
             return;

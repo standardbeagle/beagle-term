@@ -62,6 +62,13 @@ public sealed class AddonCatalogTests
     }
 
     [Fact]
+    public void An_offer_with_a_credential_in_its_command_is_not_offered()
+    {
+        Assert.Null(AddonCatalog.Parse("""{"name":"feed","command":"feed","args":["--token","hunter2"]}"""));
+        Assert.NotNull(AddonCatalog.Parse("""{"name":"feed","command":"feed","args":["--status"]}"""));
+    }
+
+    [Fact]
     public async Task A_page_is_never_kept_waiting_by_a_slow_bctl()
     {
         var time = new FakeTimeProvider();

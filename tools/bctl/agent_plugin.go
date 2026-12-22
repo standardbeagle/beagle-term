@@ -280,7 +280,7 @@ type jsonEntry struct {
 // (and reported). The file is backed up before it is rewritten, and comments - which plain JSON
 // cannot round-trip - are refused rather than lost.
 func (a *agentSetup) mergeJSONFile(agent, file string, entries []jsonEntry) error {
-	existing, err := os.ReadFile(file)
+	existing, err := readSettings(file)
 	if err != nil && !os.IsNotExist(err) {
 		return err
 	}
@@ -350,13 +350,40 @@ func jsonEqual(x, y any) bool {
 	return bytes.Equal(bx, by)
 }
 
+// maxSettingsBytes bounds an agent's settings file: a real one is a few KB.
+const maxSettingsBytes = 4 << 20
+
+// readSettings reads an agent's settings file: a regular file (a pipe would never end) of at most maxSettingsBytes.
+func readSettings(file string) ([]byte, error) {
+	info, err := os.Stat(file)
+	if err != nil {
+		return nil, err
+	}
+	if !info.Mode().IsRegular() {
+		return nil, fmt.Errorf("%s is not a regular file", file)
+	}
+	f, err := os.Open(file)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	data, err := io.ReadAll(io.LimitReader(f, maxSettingsBytes+1))
+	if err != nil {
+		return nil, err
+	}
+	if len(data) > maxSettingsBytes {
+		return nil, fmt.Errorf("%s is larger than %d MB", file, maxSettingsBytes>>20)
+	}
+	return data, nil
+}
+
 // writeWithBackup saves a non-empty previous file as <file>.beagle-bak-<time>, then writes.
 func (a *agentSetup) writeWithBackup(file string, existing, data []byte) error {
 	if err := os.MkdirAll(filepath.Dir(file), 0o755); err != nil {
 		return err
 	}
 	// Somebody else's edit since it was read (the agent itself, a second bctl) is never written over.
-	if now, err := os.ReadFile(file); err != nil && !os.IsNotExist(err) {
+	if now, err := readSettings(file); err != nil && !os.IsNotExist(err) {
 		return err
 	} else if !bytes.Equal(now, existing) {
 		return fmt.Errorf("%s changed while it was being edited, so nothing was written; try again", file)
@@ -420,7 +447,7 @@ func (a *agentSetup) setupCodex(scope string) error {
 	} else {
 		a.say("codex: note - Codex reads a project's .codex/config.toml only once the project is trusted.")
 	}
-	existing, err := os.ReadFile(file)
+	existing, err := readSettings(file)
 	if err != nil && !os.IsNotExist(err) {
 		return err
 	}
@@ -493,7 +520,7 @@ func (a *agentSetup) setupOpencode(scope string) error {
 		return map[string]any{"type": "local", "command": []any{cli, "mcp"}, "enabled": true}
 	}
 	var doc map[string]any
-	if raw, err := os.ReadFile(file); err == nil && json.Unmarshal(raw, &doc) == nil {
+	if raw, err := readSettings(file); err == nil && json.Unmarshal(raw, &doc) == nil {
 		if mcp, _ := doc["mcp"].(map[string]any); mcp != nil {
 			if _, nested := mcp["servers"].(map[string]any); nested {
 				keys = []string{"mcp", "servers", mcpServerName}

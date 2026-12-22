@@ -88,7 +88,7 @@ func (a *agentSetup) status() []agentState {
 		_, err := a.lookPath(agent)
 		s.Installed = err == nil
 		file, keys := a.registration(agent)
-		raw, err := os.ReadFile(file)
+		raw, err := readSettings(file)
 		switch {
 		case os.IsNotExist(err):
 		case err != nil:
@@ -229,7 +229,7 @@ func (a *agentSetup) removeClaude() error {
 
 func (a *agentSetup) removeJSONKeys(agent string) error {
 	file, keys := a.registration(agent)
-	existing, err := os.ReadFile(file)
+	existing, err := readSettings(file)
 	if os.IsNotExist(err) {
 		a.say("%s: nothing to remove.", agent)
 		return nil
@@ -274,7 +274,7 @@ func (a *agentSetup) removeJSONKeys(agent string) error {
 
 func (a *agentSetup) removeCodex() error {
 	file := a.codexUserFile()
-	existing, err := os.ReadFile(file)
+	existing, err := readSettings(file)
 	if err != nil && !os.IsNotExist(err) {
 		return err
 	}

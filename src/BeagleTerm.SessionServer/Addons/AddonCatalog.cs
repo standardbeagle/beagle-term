@@ -95,6 +95,9 @@ internal static class AddonCatalog
                 args.Add(s);
             }
         }
+        // Every client may list the offers: one with a credential in its command is not offered at all.
+        string[] words = [command, .. args];
+        if (!AddonRules.ShownArgs(words).SequenceEqual(words)) return null;
         return new AddonOffer(name, command, args, Text("about", AddonEntry.MaxAboutChars), Text("get", 200), null, "offer");
     }
 

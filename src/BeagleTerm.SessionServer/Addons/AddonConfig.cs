@@ -49,12 +49,14 @@ internal sealed record AddonEntry(
     public static string? ShownText(string? text, int max)
     {
         if (string.IsNullOrWhiteSpace(text)) return null;
+        // Bounded before it is taken apart: whoever sent it chose its length.
+        if (text.Length > max * 8) text = text[..(max * 8)];
         var line = string.Join(' ', new string(text.Select(c => char.IsControl(c) ? ' ' : c).ToArray()).Split(' ', StringSplitOptions.RemoveEmptyEntries));
         return line.Length <= max ? line : line[..(max - 1)] + "…";
     }
 
     /// <summary>1-48 letters, digits, '.', '_' or '-', starting with a letter or digit: it becomes a process tag and a tman run name.</summary>
-    private static readonly Regex NamePattern = new(@"^[A-Za-z0-9][A-Za-z0-9._\-]{0,47}$", RegexOptions.CultureInvariant);
+    private static readonly Regex NamePattern = new(@"^[A-Za-z0-9][A-Za-z0-9._\-]{0,47}\z", RegexOptions.CultureInvariant);
 
     public static bool IsValidName(string? name) => name is not null && NamePattern.IsMatch(name);
 

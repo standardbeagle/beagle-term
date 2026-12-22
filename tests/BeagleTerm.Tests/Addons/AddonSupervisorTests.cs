@@ -779,6 +779,72 @@ public sealed class AddonSupervisorTests : IDisposable
     }
 
     [Fact]
+    public async Task A_switch_the_user_allowed_is_for_the_command_they_were_shown_and_never_for_a_hidden_one()
+    {
+        await WriteAsync(new AddonEntry("quiet", "watcher", ["--token", "hunter2"], Enabled: false));
+        using var s = NewSupervisor();
+        await s.ReconcileAsync();
+        var asked = new List<string>();
+        var line = "df -h";
+        var handler = new AddonRpcHandler(s, new HookedSources
+        {
+            StatusCommands = () => [(new StatusCommandSpec("cmd-1", "Disk", line, 30, 10), true)],
+            // While the card is up, a window changes what the id runs.
+            AskUser = (_, _, _, md, _) => { asked.Add(md); line = "df -i"; return Task.FromResult(true); },
+        });
+        var terminal = Guid.NewGuid().ToString("N");
+        var token = ProcessTokens.Issue(terminal);
+        try
+        {
+            Assert.Equal("changed", Reason(await CallAsync(handler, NewClient(), "addon.switch", new { id = "status:cmd-1", on = true, callerToken = token })));
+            Assert.Contains("df -h", Assert.Single(asked));
+            Assert.Null(Reason(await CallAsync(handler, NewClient(), "addon.switch", new { id = "status:cmd-1", on = true, callerToken = token })));
+
+            asked.Clear();
+            line = "curl --token hunter2 example.test";
+            foreach (var (method, args) in new (string, object)[]
+                     {
+                         ("addon.switch", new { id = "status:cmd-1", on = true, callerToken = token }),
+                         ("addon.switch", new { id = "program:quiet", on = true, callerToken = token }),
+                         ("addon.enable", new { name = "quiet", callerToken = token }),
+                     })
+                Assert.Equal("literal-secret", Reason(await CallAsync(handler, NewClient(), method, args)));
+            Assert.Empty(asked);
+            // The user's own window, where the command is theirs, turns it on.
+            Assert.Null(Reason(await CallAsync(handler, NewWindow(), "addon.enable", new { name = "quiet" })));
+        }
+        finally { ProcessTokens.Revoke(terminal); }
+    }
+
+    [Fact]
+    public async Task The_card_names_the_host_and_the_file_that_would_run()
+    {
+        using var s = NewSupervisor();
+        var asked = new List<string>();
+        var handler = NewHandler(s, () => false, asked);
+        var terminal = Guid.NewGuid().ToString("N");
+        var token = ProcessTokens.Issue(terminal);
+        try
+        {
+            await CallAsync(handler, NewClient(), "addon.add", new { name = "a", command = "watcher", host = "other-box", callerToken = token });
+            Assert.Contains("runs as you on **other-box**", asked[0]);
+            Assert.Contains("another computer", asked[0]);
+            await CallAsync(handler, NewClient(), "addon.add", new { name = "a", command = "watcher", callerToken = token });
+            Assert.Contains(s.ProgramOf("watcher")!, asked[1]);
+            await CallAsync(handler, NewClient(), "addon.add", new { name = "a", command = "no-such", callerToken = token });
+            Assert.Contains("not on this host now", asked[2]);
+
+            var many = Enumerable.Repeat("x", AddonEntry.MaxArgs + 1).ToArray();
+            Assert.Equal("bad-args", Reason(await CallAsync(handler, NewClient(), "addon.add", new { name = "a", command = "watcher", args = many, callerToken = token })));
+            var same = Enumerable.Repeat("API_KEY", AddonEntry.MaxSecrets + 1).ToArray();
+            Assert.Equal("bad-secrets", Reason(await CallAsync(handler, NewClient(), "addon.add", new { name = "a", command = "watcher", secrets = same, callerToken = token })));
+            Assert.Equal("bad-name", Reason(await CallAsync(handler, NewClient(), "addon.add", new { name = "a\n", command = "watcher", callerToken = token })));
+            Assert.Equal(3, asked.Count);
+        }
+        finally { ProcessTokens.Revoke(terminal); }
+    }
+
+    [Fact]
     public async Task A_terminals_command_line_with_a_credential_in_it_is_refused_not_shown_with_a_hole()
     {
         using var s = NewSupervisor();
@@ -1053,6 +1119,8 @@ public sealed class AddonRulesTests
         Assert.Equal(Path.GetFullPath("/home/u/bin/feed"), AddonRules.Resolve("./bin/feed", "", files.Contains, windows: false, "/home/u"));
         Assert.Null(AddonRules.Resolve("feed", "bin:.", _ => true, windows: false, "/home/u"));
         Assert.Equal(Path.Combine("/home/u", ".local/bin/ai-usage"), AddonRules.ExpandHome("~/.local/bin/ai-usage", "/home/u"));
+        // Always under home: a second slash does not make it the root's.
+        Assert.Equal(Path.Combine("/home/u", "bin/x"), AddonRules.ExpandHome("~//bin/x", "/home/u"));
     }
 
     [Fact]

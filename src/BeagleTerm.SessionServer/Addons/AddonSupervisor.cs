@@ -422,14 +422,15 @@ internal sealed class AddonSupervisor : IDisposable
             rt.State = AddonStates.Missing;
             rt.RetryAt = null;
             rt.Record.StoppedFingerprint = entry.Fingerprint;
-            SetError(rt, $"{AddonRules.ShownArgs([entry.Command])[0]} is not on this host");
-            ServerLog.Log($"addons: {entry.Name}: {entry.Command} not found; not tried again until its entry changes");
+            var shown = AddonRules.ShownArgs([entry.Command])[0];
+            SetError(rt, $"{shown} is not on this host");
+            ServerLog.Log($"addons: {entry.Name}: {shown} not found; not tried again until its entry changes");
             if (rt.Record.NotifiedFingerprint != entry.Fingerprint || rt.Record.NotifiedState != AddonStates.Missing)
             {
                 rt.Record.NotifiedFingerprint = entry.Fingerprint;
                 rt.Record.NotifiedState = AddonStates.Missing;
                 _host.Notice(entry.Name, $"Add-on {entry.Name} cannot start",
-                    $"Its command `{entry.Command}` is not on this host, so it was not started. It is not tried again until its "
+                    $"Its command `{shown}` is not on this host, so it was not started. It is not tried again until its "
                     + $"entry changes (Settings > Add-ons, or `bctl addon restart {entry.Name}` once it is installed).");
             }
             return;
@@ -479,6 +480,12 @@ internal sealed class AddonSupervisor : IDisposable
             Crashed(rt, ex is InvalidOperationException ? $"could not start: {ex.Message}" : "could not start", null);
         }
     }
+
+    /// <summary>The file <paramref name="command"/> names on this host now, as a start would find it; null when there is none.</summary>
+    public string? ProgramOf(string command) => _host.Resolve(AddonRules.ExpandHome(command, _host.Home));
+
+    /// <summary>Whether this daemon is the one that runs it.</summary>
+    public bool RunsHere(AddonEntry entry) => entry.RunsOn(_host.MachineName);
 
     /// <summary>Any other live process carrying the add-on's tag is a second copy: ended, so there is exactly one.</summary>
     private void EndExtras(Runtime rt)

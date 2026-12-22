@@ -76,7 +76,7 @@ internal static class AddonRules
     /// <summary><c>~</c> and <c>~/…</c> as the user's home: the file is written by hand, as a shell line would be.</summary>
     public static string ExpandHome(string path, string home) =>
         path == "~" ? home
-        : path.StartsWith("~/", StringComparison.Ordinal) || path.StartsWith("~\\", StringComparison.Ordinal) ? Path.Combine(home, path[2..])
+        : path.StartsWith("~/", StringComparison.Ordinal) || path.StartsWith("~\\", StringComparison.Ordinal) ? Path.Combine(home, path[2..].TrimStart('/', '\\'))
         : path;
 
     /// <summary>

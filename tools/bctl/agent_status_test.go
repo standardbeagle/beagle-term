@@ -113,3 +113,21 @@ func TestAgentsStatusSaysWhenSettingsCannotBeChanged(t *testing.T) {
 		t.Fatalf("%+v", s)
 	}
 }
+
+// A settings file is read whole, so what is not one (a pipe, a directory, something huge) is refused, not waited for.
+func TestReadSettingsRefusesWhatIsNotASettingsFile(t *testing.T) {
+	dir := t.TempDir()
+	if _, err := readSettings(dir); err == nil {
+		t.Fatal("a directory was read")
+	}
+	big := filepath.Join(dir, "big.json")
+	if err := os.WriteFile(big, make([]byte, maxSettingsBytes+1), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := readSettings(big); err == nil {
+		t.Fatal("an oversized file was read")
+	}
+	if _, err := readSettings(filepath.Join(dir, "none")); !os.IsNotExist(err) {
+		t.Fatalf("a missing file: %v", err)
+	}
+}

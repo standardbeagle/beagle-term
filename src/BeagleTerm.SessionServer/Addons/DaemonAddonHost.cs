@@ -21,6 +21,8 @@ internal sealed class DaemonAddonHost(
     /// <summary>The session manager the daemon's add-ons are spawned on.</summary>
     internal const string SessionKey = "beagleterm-addons";
 
+    /// <summary>A start holds the supervisor's gate, so it is given up on; one that came up after all is found by its tag.</summary>
+    private static readonly TimeSpan StartWait = TimeSpan.FromSeconds(90);
     private static readonly TimeSpan StopWait = TimeSpan.FromSeconds(10);
     private static readonly TimeSpan LostRecordPoll = TimeSpan.FromSeconds(15);
 
@@ -49,7 +51,7 @@ internal sealed class DaemonAddonHost(
     {
         if (draining()) throw new AddonStartDeferred("the session server is draining for a replace");
         // One daemon client for the connect and the spawn, let go of afterwards (released, not ended).
-        return await withSelfClient(async call =>
+        var start = withSelfClient(async call =>
         {
             var connected = await call("sm.connect", new { connectionKind = "local", sessionKey = SessionKey }).ConfigureAwait(false);
             var sessionManagerId = connected.TryGetProperty("sessionManagerId", out var sm) ? sm.GetString() : null;
@@ -80,7 +82,13 @@ internal sealed class DaemonAddonHost(
             // The daemon's own word for its own terminal: process.rename is for windows and terminals, and refuses it.
             if (processes.TryGetLiveProcess(processId, out var managed)) managed.GivenName = "add-on " + name;
             return processId;
-        }).ConfigureAwait(false);
+        });
+        try { return await start.WaitAsync(StartWait, ct).ConfigureAwait(false); }
+        catch (TimeoutException)
+        {
+            _ = start.ContinueWith(static t => _ = t.Exception, TaskContinuationOptions.OnlyOnFaulted | TaskContinuationOptions.ExecuteSynchronously);
+            throw new AddonStartDeferred($"no answer in {StartWait.TotalSeconds:0} s");
+        }
     }
 
     public async Task<AddonExit> WaitForExitAsync(string processId, CancellationToken ct)
