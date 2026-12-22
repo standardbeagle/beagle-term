@@ -157,6 +157,10 @@ test.describe('a command\'s panel takes its pane; its CLI is a tab', () => {
       await expect(tabBar(page), 'the tab group did not come back').toBeVisible({ timeout: 60_000 });
       await expect(tabOf(page, 'surface')).toHaveCount(1);
       await expect(tabOf(page, 'cli'), 'a reload took the front back from the user').toHaveAttribute('aria-selected', 'true');
+      // Nothing is recorded anew here, and the terminal still has its pane.
+      const pane = (await root.boundingBox())!.height;
+      await expect.poll(async () => (await page.locator(`${active} [data-testid="pane-cli-view"] .execution-block`).boundingBox())?.height ?? 0,
+        { message: 'after a reload the CLI tab does not fill its pane', timeout: 15_000 }).toBeGreaterThan(pane * 0.85);
 
       // ---- 2b. a second window shows the same tabs: the desktop's daemon keeps them ------------------------------
       const second = await page.context().newPage();

@@ -17,6 +17,7 @@
  * pane's or the dock's, so it is recorded with the group. A process is folded into one pane at most.
  */
 import { flushSync } from 'svelte';
+import { SvelteMap } from 'svelte/reactivity';
 import { on } from './messages';
 import { tryRequest } from './rpc';
 import { notificationStore } from './notifications.svelte';
@@ -76,7 +77,9 @@ export function createPaneTabs(deps: PaneTabsDeps = { change: sendChange }) {
   const owner = new Map<string, { seq: number; groups: Groups }>();
   const pending = new Map<string, number>();
   /** What each pane holds right now, as its group last reported it (desktopId → host → keys). Not recorded. */
-  const present = new Map<string, Map<string, string[]>>();
+  // Reactive: what a pane holds decides how its terminal is drawn (hasTabs), also when no record changes.
+  const present = new SvelteMap<string, readonly string[]>();
+  const at = (desktopId: string, host: string) => `${desktopId}\n${host}`;
 
   const recordOf = (desktopId: string, host: string): PaneTabsRecord => byDesktop[desktopId]?.[host] ?? EMPTY_RECORD;
 
@@ -158,7 +161,7 @@ export function createPaneTabs(deps: PaneTabsDeps = { change: sendChange }) {
     },
     /** A process left the desktop: out of the group it was folded into, and its own group (if it held one) goes. */
     processLeft(desktopId: string, processId: string) {
-      present.get(desktopId)?.delete(processId);
+      present.delete(at(desktopId, processId));
       change(desktopId, { type: 'drop', processId });
       flushSync();
     },
@@ -168,15 +171,14 @@ export function createPaneTabs(deps: PaneTabsDeps = { change: sendChange }) {
      */
     see(desktopId: string, host: string, keys: readonly string[]): string {
       subscribe();
-      let byHost = present.get(desktopId);
-      if (!byHost) present.set(desktopId, (byHost = new Map()));
-      byHost.set(host, [...keys]);
+      const held = present.get(at(desktopId, host));
+      if (!held || held.join('\n') !== keys.join('\n')) present.set(at(desktopId, host), [...keys]);
       change(desktopId, { type: 'see', host, keys: [...keys] });
       return activeTab(recordOf(desktopId, host), keys);
     },
     /** The pane's tab row went away (unmounted, or drawn for another pane): it holds nothing anyone can switch to. */
     gone(desktopId: string, host: string) {
-      present.get(desktopId)?.delete(host);
+      present.delete(at(desktopId, host));
     },
     /** The tab a pane shows, given what it holds. */
     active(desktopId: string | null | undefined, host: string | null | undefined, keys: readonly string[]): string {
@@ -189,7 +191,7 @@ export function createPaneTabs(deps: PaneTabsDeps = { change: sendChange }) {
     },
     /** The next (or previous) tab of a pane to the front. False when the pane has no tabs to move between. */
     cycle(desktopId: string, host: string, step: 1 | -1 = 1): boolean {
-      const keys = present.get(desktopId)?.get(host) ?? [];
+      const keys = present.get(at(desktopId, host)) ?? [];
       if (keys.length < 2) return false;
       const to = nextTab(keys, activeTab(recordOf(desktopId, host), keys), step);
       change(desktopId, { type: 'select', host, key: to });
@@ -202,11 +204,11 @@ export function createPaneTabs(deps: PaneTabsDeps = { change: sendChange }) {
     },
     /** Whether a pane is a tab group now: drawn holding a panel, or holding a folded process. */
     hasTabs(desktopId: string, host: string): boolean {
-      return (present.get(desktopId)?.get(host)?.length ?? 0) > 1 || (byDesktop[desktopId]?.[host]?.procs?.length ?? 0) > 0;
+      return (present.get(at(desktopId, host))?.length ?? 0) > 1 || (byDesktop[desktopId]?.[host]?.procs?.length ?? 0) > 0;
     },
     /** The keys a pane holds, as it last reported them. */
     tabsOf(desktopId: string, host: string): readonly string[] {
-      return present.get(desktopId)?.get(host) ?? [];
+      return present.get(at(desktopId, host)) ?? [];
     },
     /** The owner announced a desktop's groups (another window's change, or this one's). */
     announced(desktopId: string, said: PaneTabsState) {
