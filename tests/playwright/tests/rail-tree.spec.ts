@@ -6,6 +6,7 @@
  */
 import type { Page } from '@playwright/test';
 import { test, expect } from '../fixtures/shared';
+import { runLeader } from '../fixtures/leader';
 import {
   resetAppState,
   textarea,
@@ -90,9 +91,9 @@ test('child rows: each desktop expands into what runs on it, and a child opens i
   await expect(textarea(page)).toBeFocused();
 
   // Expansion is the rail's state, not the DOM's: it survives collapsing the rail.
-  await page.keyboard.press('Control+b'); await page.keyboard.press('b'); // prefix, then b: toggle the sidebar
+  await runLeader(page, 'view', 'sidebar:toggle-collapse');
   await expect(childRows(page)).toHaveCount(0);
-  await page.keyboard.press('Control+b'); await page.keyboard.press('b'); // prefix, then b: toggle the sidebar
+  await runLeader(page, 'view', 'sidebar:toggle-collapse');
   await expect(group(page, firstId)).toHaveCount(1);
   await expect(group(page, secondId)).toHaveCount(1);
 });
