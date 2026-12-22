@@ -1,0 +1,193 @@
+// One line the user types into a terminal whose program is about to end: the program reads it, or the window that typed
+// it gets it back, never both and never twice, and typing that did not show on the screen never comes back
+// (UnreadTyping.cs, ManagedProcess.cs, ProcessRpcHandler.UnreadTyping.cs, unread-typing.svelte.ts).
+//
+// The kernel takes a line a moment after it is written, and the program can switch echo at any time, so the two readings
+// of the terminal's mode around the write can both say "visible" for a line the kernel took unseen. What decides is the
+// line's own echo in the output (`collectsText` asks for Shown). The unread line is read back only when nobody holds the
+// terminal any more: a child the program left behind may still read it.
+//
+// Safety: a line that was read is never given back (`read-or-returned`), a line is given back once (`once`), and a line
+// that did not show is told of but never shown (`hidden-stays-hidden`).
+// Unprotected variants: unprotected/unread-typing.kdl trusts the two mode readings without the echo;
+// unprotected/unread-typing-child-reads.kdl reads the terminal when the program ends, not when its last holder does;
+// unprotected/unread-typing-twice.kdl answers a second question with the text again.
+//
+// Checked only: the race is between the kernel, the program and the daemon, which the daemon's driver does not host.
+// UnreadTypingTests, UnreadTypingDaemonTests (a program that keeps switching echo among them), unread-typing.test.ts and
+// second-shell-keys.spec.ts drive the cases.
+model "unread-typing"
+fixture "a-program-that-will-end"
+
+actor "user" role="user"
+actor "program" role="program"
+actor "kernel" role="kernel"
+actor "daemon" role="daemon"
+actor "window" role="window"
+
+machine "Program" {
+    state "Running" initial=#true observe="the program runs and holds its terminal"
+    state "ChildLeft" observe="the program has ended; a child it left behind still holds the terminal"
+    state "Closed" terminal=#true observe="nobody holds the terminal"
+    instance "p"
+
+    action "ends" environment=#true description="the program ends and was the last to hold the terminal; what was written before is taken first" {
+        move from="Running" to="Closed"
+        roles "program"
+        requires "k is Untyped or k is Shown or k is Unshown or k is Read" bound=#true
+    }
+    action "leavesChild" environment=#true description="the program ends and a child of it lives on in the terminal" {
+        move from="Running" to="ChildLeft"
+        roles "program"
+    }
+    action "childEnds" environment=#true description="the last holder closes the terminal" {
+        move from="ChildLeft" to="Closed"
+        roles "program"
+        requires "k is Untyped or k is Shown or k is Unshown or k is Read" bound=#true
+    }
+}
+
+machine "Echo" {
+    state "On" initial=#true terminal=#true observe="what is typed shows on the screen"
+    state "Off" terminal=#true observe="what is typed does not show: a password prompt, a raw screen"
+    instance "e"
+
+    action "hides" environment=#true description="the program switches echo off" {
+        move from="On" to="Off"
+        roles "program"
+        requires "p is Running" bound=#true
+    }
+    action "shows" environment=#true description="the program switches echo back on" {
+        move from="Off" to="On"
+        roles "program"
+        requires "p is Running" bound=#true
+    }
+}
+
+machine "Line" {
+    state "Untyped" initial=#true terminal=#true observe="nothing was typed"
+    state "Sent" observe="the daemon wrote the line; the kernel has not taken it yet"
+    state "Shown" terminal=#true observe="the terminal holds the line and its echo is in the output"
+    state "Unshown" terminal=#true observe="the terminal holds the line and nothing showed"
+    state "Read" terminal=#true observe="the program or its child read the line"
+    state "Refused" terminal=#true observe="the program had already ended when the line came"
+    instance "k"
+
+    action "typesSeen" environment=#true description="the user types a line; the daemon reads the mode as visible and writes it" {
+        move from="Untyped" to="Sent"
+        roles "user"
+        requires "e is On and (p is Running or p is ChildLeft)" bound=#true
+        effect instance="m" from="Unread" to="VisibleBefore"
+    }
+    action "typesUnseen" environment=#true description="the user types a line; the daemon reads the mode as hidden and writes it" {
+        move from="Untyped" to="Sent"
+        roles "user"
+        requires "e is Off and (p is Running or p is ChildLeft)" bound=#true
+        effect instance="m" from="Unread" to="SawHidden"
+    }
+    action "typesTooLate" environment=#true description="the user types a line and the terminal is gone" {
+        move from="Untyped" to="Refused"
+        roles "user"
+        requires "p is Closed" bound=#true
+    }
+    action "echoes" environment=#true description="the kernel takes the line with echo on" {
+        move from="Sent" to="Shown"
+        roles "kernel"
+        requires "e is On" bound=#true
+    }
+    action "takesUnseen" environment=#true description="the kernel takes the line with echo off" {
+        move from="Sent" to="Unshown"
+        roles "kernel"
+        requires "e is Off" bound=#true
+    }
+    action "reads" environment=#true description="the program, or a child it left, reads the line" {
+        move from="Shown" to="Read"
+        move from="Unshown" to="Read"
+        roles "program"
+        requires "p is Running or p is ChildLeft" bound=#true
+    }
+}
+
+machine "Mode" {
+    state "Unread" initial=#true terminal=#true observe="the daemon has not read the terminal's mode for the line"
+    state "VisibleBefore" terminal=#true observe="visible before the write; not read again yet"
+    state "VisibleBoth" terminal=#true observe="visible before and after the write"
+    state "SawHidden" terminal=#true observe="hidden before or after the write"
+    instance "m"
+
+    action "readsVisible" description="after the write the daemon reads the mode again: visible" {
+        move from="VisibleBefore" to="VisibleBoth"
+        roles "daemon"
+        requires "e is On and (p is Running or p is ChildLeft)" bound=#true
+    }
+    action "readsHidden" description="after the write the daemon reads the mode again: hidden" {
+        move from="VisibleBefore" to="SawHidden"
+        roles "daemon"
+        requires "e is Off and (p is Running or p is ChildLeft)" bound=#true
+    }
+}
+
+machine "Record" {
+    state "Open" initial=#true observe="the daemon has not looked at what is left in the terminal"
+    state "Text" terminal=#true observe="the daemon holds the unread line for its window"
+    state "Withheld" terminal=#true observe="the daemon knows only that something was not read"
+    state "Nothing" terminal=#true observe="nothing was left unread"
+    state "Taken" terminal=#true observe="the window has its answer"
+    state "Over" terminal=#true observe="the window asked again and got nothing"
+    instance "r"
+
+    action "collectsText" description="the terminal still holds the line, both readings said visible and its echo was seen" {
+        move from="Open" to="Text"
+        roles "daemon"
+        requires "p is Closed and k is Shown and m is VisibleBoth" bound=#true
+    }
+    action "collectsHidden" description="the terminal still holds the line, and it may have been hidden" {
+        move from="Open" to="Withheld"
+        roles "daemon"
+        requires "p is Closed and (k is Unshown or (k is Shown and (m is VisibleBefore or m is SawHidden)))" bound=#true
+    }
+    action "collectsNothing" description="the terminal holds nothing" {
+        move from="Open" to="Nothing"
+        roles "daemon"
+        requires "p is Closed and (k is Untyped or k is Read)" bound=#true
+    }
+    action "keepsRefused" description="keys that came too late, for a terminal that was not left hiding what is typed" {
+        move from="Open" to="Text"
+        move from="Nothing" to="Text"
+        roles "daemon"
+        requires "k is Refused and e is On" bound=#true
+    }
+    action "withholdsRefused" description="keys that came too late, for a terminal that was left hiding what is typed" {
+        move from="Open" to="Withheld"
+        move from="Nothing" to="Withheld"
+        roles "daemon"
+        requires "k is Refused and e is Off" bound=#true
+    }
+    action "givesText" description="the window that typed it asks and gets the line" {
+        move from="Text" to="Taken"
+        roles "window"
+        effect instance="w" from="Without" to="HasText"
+    }
+    action "tells" description="the window that typed it asks and is told that some typing was not read" {
+        move from="Withheld" to="Taken"
+        roles "window"
+        effect instance="w" from="Without" to="Told"
+    }
+    action "asksAgain" description="a second question, after a reconnect or a second exit report: nothing is left to give" {
+        move from="Taken" to="Over"
+        roles "window"
+    }
+}
+
+machine "Window" {
+    state "Without" initial=#true terminal=#true observe="the window has nothing back"
+    state "HasText" terminal=#true observe="the line is in the command box, or offered in the program's block"
+    state "Told" terminal=#true observe="the block says that some typing was not read"
+    state "HasTwice" terminal=#true observe="the window has the line twice"
+    instance "w"
+}
+
+invariant "read-or-returned" "k is Read => w is Without"
+invariant "once" "w is Without or w is HasText or w is Told"
+invariant "hidden-stays-hidden" "k is Unshown => (w is Without or w is Told)"
+invariant "hidden-refused-stays-hidden" "(k is Refused and e is Off) => (w is Without or w is Told)"
