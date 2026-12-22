@@ -20,9 +20,25 @@ vi.mock('$lib/stores/process-activity.svelte', () => ({ processActivity: {
 vi.mock('$lib/stores/activity-clock.svelte', () => ({ activityClock: { now: 1_000_000, acquire: () => () => {} } }));
 vi.mock('$lib/stores/console-moves.svelte', () => ({ consoleMoves: { undoOffer: null, undoLast: vi.fn() } }));
 
-import { flushSync, mount, unmount } from 'svelte';
+import { flushSync, mount, tick, unmount } from 'svelte';
 import ConsoleHeader from './ConsoleHeader.svelte';
 import type { Execution } from '$lib/types/terminal';
+
+// happy-dom's observer never fires: this one lets a test say the row changed width.
+let resized: (entries: { target: Element }[]) => void = () => {};
+globalThis.ResizeObserver = class {
+  constructor(cb: (entries: { target: Element }[]) => void) { resized = cb; }
+  observe(): void {}
+  unobserve(): void {}
+  disconnect(): void {}
+} as unknown as typeof ResizeObserver;
+async function resizeTo(px: number): Promise<void> {
+  rowWidth = px;
+  resized([{ target: document.querySelector('[data-testid="console-header"]')! }]);
+  flushSync();
+  await tick();
+  await Promise.resolve();
+}
 
 let mounted: ReturnType<typeof mount> | null = null;
 
@@ -116,6 +132,26 @@ describe('the console header', () => {
     expect(document.activeElement).toBe(document.querySelector('.more-needs'));
     key(document.activeElement!, 'Escape');
     expect(onLeave).toHaveBeenCalledOnce();
+  });
+
+  it('in the narrowest row leaves out the machine name and still has every control', () => {
+    rowWidth = 212;
+    for (const id of ['s-e1', 's-e2', 's-e3']) activity.set(id, { state: 'needs-input' });
+    const here = { hostKey: 'local', label: 'buildbox' };
+    show([exec('e1', 'one'), exec('e2', 'two'), exec('e3', 'three')], {}, { machines: [here], target: here, liveOnly: true, finishedHidden: 9 });
+    expect(document.querySelector('.machine')).toBeNull();
+    expect([...document.querySelectorAll('.console-header button')].map((b) => b.getAttribute('aria-label') ?? b.textContent!.replace(/\s+/g, ' ').trim()))
+      .toEqual(['3 live', '! one', expect.stringMatching(/^2 more need you/), 'Show all', 'Console actions']);
+  });
+
+  it('keeps the keyboard when a resize swaps the focused button for +N, and back', async () => {
+    for (const id of ['s-e1', 's-e2', 's-e3']) activity.set(id, { state: 'needs-input' });
+    show([exec('e1', 'one'), exec('e2', 'two'), exec('e3', 'three')]);
+    chips()[2].focus();
+    await resizeTo(500);
+    expect(document.activeElement).toBe(document.querySelector('.more-needs'));
+    await resizeTo(1000);
+    expect(document.activeElement).toBe(chips()[1]);
   });
 
   it('leaves the keyboard alone when nothing needs you', () => {

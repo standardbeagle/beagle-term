@@ -384,7 +384,13 @@ test.describe('the output meets the command bar', () => {
 
   test('the console header keeps every control inside a narrow pane, with terminals asking and the filter on', async ({ page }) => {
     await open(page);
-    for (let i = 0; i < 3; i++) await startLongPty(page);
+    const terminals = page.locator(`${active} .exec-slot:not(.parked) .execution-block`).filter({ has: page.locator('.xterm') });
+    for (let i = 0; i < 3; i++) {
+      await startLongPty(page);
+      // Its own terminal, not the one before it, which already shows the same output.
+      await expect(terminals).toHaveCount(i + 1, { timeout: 30_000 });
+      await expect(terminals.nth(i)).toContainText(/pty-(row-5|tick)/, { timeout: 30_000 });
+    }
     // Held by the page, as an open question about a terminal's host is: each of the three needs you.
     await page.evaluate(async (sel) => {
       const { desktopStore } = (await import('/src/lib/stores/desktop.svelte.ts' as string)) as { desktopStore: { getLiveInlinePtySession(id: string): string } };
@@ -398,17 +404,30 @@ test.describe('the output meets the command bar', () => {
     await header.getByTestId('console-more').click();
     await page.getByTestId('console-filter').click();
     await expect(header.getByRole('button', { name: 'Show all', exact: true })).toBeVisible();
-    for (const width of [1280, 900, 700, 390]) {
+    for (const width of [1280, 900, 700, 390, 260]) {
       await page.setViewportSize({ width, height: 820 });
       await shoot(page, `console-header-${width}`);
-      // Every control is whole and inside the row; polled, because the row is measured after the resize.
+      // Every control is there and whole where the pane is seen, not only inside a row that itself runs past the
+      // pane's edge; polled, because the row is measured after the resize.
       await expect.poll(() => header.evaluate((row) => {
-        const r = row.getBoundingClientRect();
-        return [...row.querySelectorAll('button')].filter((b) => {
+        let left = 0;
+        let right = window.innerWidth;
+        for (let el: Element | null = row; el; el = el.parentElement) {
+          if (el !== row && getComputedStyle(el).overflowX === 'visible') continue;
+          const r = el.getBoundingClientRect();
+          left = Math.max(left, r.left);
+          right = Math.min(right, r.right);
+        }
+        const buttons = [...row.querySelectorAll('button')];
+        const cut = buttons.filter((b) => {
           const q = b.getBoundingClientRect();
-          return q.width < 8 || q.left < r.left - 0.5 || q.right > r.right + 0.5;
-        }).map((b) => `${b.dataset.testid ?? b.textContent?.trim()}`);
-      }), { message: `controls outside the header at ${width}px` }).toEqual([]);
+          return q.width < 8 || q.left < left - 0.5 || q.right > right + 0.5;
+        }).map((b) => b.dataset.testid ?? b.textContent?.trim());
+        const asking = row.querySelectorAll('[data-testid="console-needs-you"]').length
+          + Number(row.querySelector('.more-needs')?.textContent?.trim().slice(1) ?? 0);
+        const has = (sel: string) => !!row.querySelector(sel);
+        return { cut, asking, count: has('[data-testid="console-header-count"]'), filter: has('[aria-label="Show all"]'), more: has('[data-testid="console-more"]') };
+      }), { message: `the header's controls at ${width}px` }).toEqual({ cut: [], asking: 3, count: true, filter: true, more: true });
     }
   });
 

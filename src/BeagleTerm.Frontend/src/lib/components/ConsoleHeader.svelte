@@ -6,6 +6,7 @@
    * runs by where it is (here, docked, moved), so the ⋯ repeats none of it. The ⋯ holds the filter, the last move's undo, Stop all, and (once) the
    * older-daemon notice.
    */
+  import { tick } from 'svelte';
   import ContextMenu, { type ContextMenuItem } from './ContextMenu.svelte';
   import { portal } from '$lib/actions/portal';
   import { consoleMoves } from '$lib/stores/console-moves.svelte';
@@ -54,6 +55,21 @@
     return !!first;
   }
 
+  const chips = () => [...(headerEl?.querySelectorAll<HTMLElement>('[data-chip]') ?? [])];
+
+  // A width change swaps buttons for `+N` and back: one that goes while it has the keyboard hands it to the one now in its place.
+  $effect.pre(() => {
+    void needs;
+    const had = document.activeElement as HTMLElement | null;
+    const at = had ? chips().indexOf(had) : -1;
+    if (at < 0) return;
+    void tick().then(() => {
+      if (had!.isConnected || (document.activeElement && document.activeElement !== document.body)) return;
+      const now = chips();
+      now[Math.min(at, now.length - 1)]?.focus();
+    });
+  });
+
   function onChipKey(e: KeyboardEvent): void {
     if (e.key === 'Escape') {
       e.preventDefault();
@@ -61,7 +77,7 @@
       return;
     }
     if (e.key !== 'ArrowRight' && e.key !== 'ArrowLeft') return;
-    const all = [...(headerEl?.querySelectorAll<HTMLElement>('[data-chip]') ?? [])];
+    const all = chips();
     e.preventDefault();
     all[(all.indexOf(e.currentTarget as HTMLElement) + (e.key === 'ArrowRight' ? 1 : -1) + all.length) % all.length]?.focus();
   }
@@ -92,12 +108,14 @@
   }
 </script>
 
-<div class="console-header" data-testid="console-header" bind:this={headerEl} bind:clientWidth={width}>
+<div class="console-header" class:tiny={room.tiny} data-testid="console-header" bind:this={headerEl} bind:clientWidth={width}>
   <!-- The shell's own header (its title template, #450) names the console; this row carries its machines, counts and ⋯. -->
-  {#each shown().labels as label, i (label)}{#if i > 0}<span class="sep">·</span>{/if}<span class="machine" title={label}>{label}</span>{/each}
-  {#if shown().more > 0}<span class="sep">·</span><span class="machine">+{shown().more} machines</span>{/if}
+  {#if !room.tiny || live === 0}
+    {#each shown().labels as label, i (label)}{#if i > 0}<span class="sep">·</span>{/if}<span class="machine" title={label}>{label}</span>{/each}
+    {#if shown().more > 0}<span class="sep">·</span><span class="machine">+{shown().more} machines</span>{/if}
+    {#if live > 0}<span class="sep">·</span>{/if}
+  {/if}
   {#if live > 0}
-    <span class="sep">·</span>
     <button type="button" class="count" data-testid="console-header-count" title="Everything this console started that is running: here, docked, moved"
       onclick={onOpenLiveList}>
       <!-- In a narrow row the buttons beside it say who needs you: the count says only what runs. -->
@@ -119,9 +137,9 @@
     {/if}
   {/if}
   {#if liveOnly}
-    <span class="sep">·</span>
-    <span class="filtered">{#if !room.short}Live · {finishedHidden} finished hidden · {/if}<button type="button"
-      title={`Only live rows are shown: ${finishedHidden} finished hidden`} onclick={onToggleFilter}>Show all</button></span>
+    {#if !room.tiny}<span class="sep">·</span>{/if}
+    <span class="filtered">{#if !room.short}Live · {finishedHidden} finished hidden · {/if}<button type="button" aria-label="Show all"
+      title={`Only live rows are shown: ${finishedHidden} finished hidden`} onclick={onToggleFilter}>{room.tiny ? 'All' : 'Show all'}</button></span>
   {/if}
   <span class="spacer"></span>
   <button type="button" class="more" bind:this={moreBtn} aria-haspopup="menu" aria-label="Console actions" data-testid="console-more"
@@ -144,6 +162,10 @@
     color: var(--fg-muted, #9aa0a6);
     border-bottom: 1px solid var(--border-color, #3c4043);
     flex-shrink: 0;
+  }
+  .console-header.tiny {
+    gap: 4px;
+    padding: 0 6px;
   }
   .machine {
     min-width: 0;
