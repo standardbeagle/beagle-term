@@ -43,11 +43,15 @@ async function openFileTree(page: Page): Promise<string> {
  * The remote is named for the repository, as a real one is: the window names a project after its remote.
  */
 async function makeRepo(page: Page, root: string, name: string): Promise<string> {
+  // One git step per command: each runCommand waits at most 30s for the prompt, and git on a busy Windows box
+  // (antivirus scanning every new object) has taken longer than that for all four together.
+  const b = `(Join-Path '${root}' '${name}')`;
   await runCommand(page,
-    `$b = Join-Path '${root}' '${name}'; New-Item -ItemType Directory -Path $b | Out-Null; ` +
-    `$r = Join-Path (Join-Path $b 'remote') 'repo.git'; git init --bare -q $r; git clone -q $r (Join-Path $b 'repo') 2>$null; ` +
-    `git -C (Join-Path $b 'repo') -c user.email=e2e@example.invalid -c user.name=e2e commit --allow-empty -qm init; ` +
-    `git -C (Join-Path $b 'repo') push -q origin HEAD 2>$null`);
+    `New-Item -ItemType Directory -Path ${b} | Out-Null; git init --bare -q (Join-Path (Join-Path ${b} 'remote') 'repo.git')`);
+  await runCommand(page, `git clone -q (Join-Path (Join-Path ${b} 'remote') 'repo.git') (Join-Path ${b} 'repo') 2>$null`);
+  await runCommand(page,
+    `git -C (Join-Path ${b} 'repo') -c user.email=e2e@example.invalid -c user.name=e2e commit --allow-empty -qm init`);
+  await runCommand(page, `git -C (Join-Path ${b} 'repo') push -q origin HEAD 2>$null`);
   return path.join(root, name);
 }
 
