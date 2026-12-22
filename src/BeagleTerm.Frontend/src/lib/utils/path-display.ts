@@ -117,6 +117,15 @@ export function formatPlacePath(
 }
 
 /**
+ * A shown path as what leads to the folder and the folder itself with its separator (`~/work`, `/web`), for a place
+ * whose width only the layout knows: it cuts the first part before it touches the folder's own name.
+ */
+export function splitPlacePath(shown: string): { lead: string; name: string } {
+  const at = shown.replace(/[\\/]+$/, '').search(/[\\/][^\\/]*$/);
+  return at > 0 ? { lead: shown.slice(0, at), name: shown.slice(at) } : { lead: '', name: shown };
+}
+
+/**
  * Text elided in its middle to at most `maxCh` characters, keeping its distinguishing end: a branch
  * (`fix/in…onnect`), a name. The whole text when it fits.
  */

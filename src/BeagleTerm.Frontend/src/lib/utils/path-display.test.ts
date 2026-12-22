@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { baseName, collapseHome, formatPlacePath, isCaseInsensitivePlatform, middleElide } from './path-display';
+import { baseName, collapseHome, formatPlacePath, isCaseInsensitivePlatform, middleElide, splitPlacePath } from './path-display';
 
 describe('baseName', () => {
   it('handles both separators', () => {
@@ -94,6 +94,22 @@ describe('formatPlacePath — keep the head and the end', () => {
   it('keeps as many whole trailing segments as fit', () => {
     expect(formatPlacePath('/a/b/c/dd/ee', null, 'linux', 10)).toBe('/…/c/dd/ee');
     expect(formatPlacePath('/a/b/c/dd/ee', null, 'linux', 8)).toBe('/…/dd/ee');
+  });
+});
+
+describe('splitPlacePath', () => {
+  it.each([
+    ['~/work/web', '~/work', '/web'],
+    ['~/web', '~', '/web'],
+    ['~', '', '~'],
+    ['/', '', '/'],
+    ['/srv', '', '/srv'],
+    ['/srv/app/', '/srv', '/app/'],
+    ['C:\\', '', 'C:\\'],
+    ['C:\\repo', 'C:', '\\repo'],
+    ['', '', ''],
+  ])('%s', (shown, lead, name) => {
+    expect(splitPlacePath(shown)).toEqual({ lead, name });
   });
 });
 

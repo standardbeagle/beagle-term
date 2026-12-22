@@ -36,6 +36,9 @@
     entryAtTop?: boolean;
     /** Finger-sized rows and button; by default while the last input was a touch (input-mode). */
     touch?: boolean;
+    /** In a narrow bar: what gives its room to the machine's name (`shell`: `once` too). The tooltip and the dialog
+        have the shell, and the dashed border says "once". */
+    leaveOut?: 'nothing' | 'once' | 'shell';
     /** Applied: the one-shot token (if any) is removed from the line, and the live region says what changed. */
     onApplied?: (announcement: string) => void;
     /** The old toggle, for an older daemon. */
@@ -47,7 +50,7 @@
 
   let {
     cli, oneShot = null, unknownOneShot = null, fallbackBash, psBashLoaded, psBashError = null,
-    entryAtTop = false, touch: touchAsked, onApplied, onToggleBash, onConnectOther, onClosed
+    entryAtTop = false, leaveOut = 'nothing', touch: touchAsked, onApplied, onToggleBash, onConnectOther, onClosed
   }: Props = $props();
 
   // Derived, not a prop's default: a default is read once, and the user changes between mouse and finger.
@@ -241,6 +244,8 @@
   class:unknown={!!unknownOneShot}
   class:touch
   class:flash
+  class:no-once={leaveOut !== 'nothing'}
+  class:no-shell={leaveOut === 'shell'}
   data-testid="console-target"
   data-status={unknownOneShot ? 'unknown' : status}
   aria-haspopup="dialog"
@@ -255,10 +260,10 @@
     {#if status === 'connecting'}<span class="arc" aria-hidden="true"></span>{/if}
     {#if status === 'failed'}<span class="off" aria-hidden="true">⊘</span>{/if}
     <span class="machine">{machineText}</span>
-    <span class="sep">·</span>
-    <span class="shell">{shell}</span>
+    <span class="sep of-shell">·</span>
+    <span class="shell of-shell">{shell}</span>
     {#if bashWarning}<span class="warn" aria-hidden="true">⚠</span>{/if}
-    {#if oneShot}<span class="sep">·</span><span class="shell">once</span>{/if}
+    {#if oneShot}<span class="sep of-once">·</span><span class="shell of-once">once</span>{/if}
   {/if}
   <span class="caret" aria-hidden="true">▾</span>
 </button>
@@ -421,6 +426,8 @@
     overflow: hidden;
     text-overflow: ellipsis;
   }
+  .target-button.no-once .of-once,
+  .target-button.no-shell .of-shell { display: none; }
   .target-button:hover,
   .target-button:focus-visible,
   .target-button.touch {

@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { collapseHome, formatPlacePath, isCaseInsensitivePlatform } from '$lib/utils/path-display';
+  import { collapseHome, formatPlacePath, isCaseInsensitivePlatform, splitPlacePath } from '$lib/utils/path-display';
   import { terminalPlaceOf } from '$lib/stores/process-identity';
   import { processActivity } from '$lib/stores/process-activity.svelte';
   import { onMount, tick, flushSync, getContext, untrack } from 'svelte';
@@ -157,6 +157,7 @@
       isCaseInsensitivePlatform(promptSm?.env?.platform ?? promptEnv?.platform),
     ),
   );
+  const promptFolder = $derived(splitPlacePath(promptCwd));
   const promptGitBranch = $derived(promptEnv?.gitBranch);
   /**
    * The last command run on this session failed — decided by the daemon (`CommandFailureVerdict`) and held on the
@@ -1204,6 +1205,8 @@
   const stacked = $derived(barChars > 0 && barChars < 72);
   /** The machine and the folder each on a line of their own. */
   const stackedTwice = $derived(barChars > 0 && barChars < 40);
+  /** What the machine button leaves out, so that the machine's name is whole: `once` first, then the shell. */
+  const buttonLeavesOut = $derived(barChars === 0 || barChars >= 32 ? 'nothing' : barChars >= 27 ? 'once' : 'shell');
 
   function scrollSelectedIntoView() {
     tick().then(() => {
@@ -1422,6 +1425,7 @@
       {psBashLoaded}
       {psBashError}
       entryAtTop={settingsStore.inputPosition === 'top'}
+      leaveOut={buttonLeavesOut}
       onApplied={onTargetApplied}
       onToggleBash={toggleBashMode}
       onConnectOther={() => consoleUi.connectOther()}
@@ -1458,7 +1462,9 @@
       </span>
     {/if}
     {#if promptCwd}
-      <span class="prompt-cwd" data-testid="prompt-cwd" title={promptRawCwd}>{promptCwd}</span>
+      <span class="prompt-cwd" data-testid="prompt-cwd" title={promptRawCwd}
+        >{#if promptFolder.lead}<span class="cwd-lead" class:short={promptFolder.lead.length < 3}>{promptFolder.lead}</span>{/if}<span
+          class="cwd-name">{promptFolder.name}</span></span>
     {/if}
     {#if promptGitBranch}
       <span class="prompt-git" title={`git branch ${promptGitBranch}`}>&#x2387; {promptGitBranch}</span>
@@ -1816,6 +1822,8 @@
     min-width: 0;
     max-width: 100%;
   }
+  /* Three times the folder's share comes off the branch: the folder is the project's name. */
+  .command-input.stacked-twice .prompt-git { flex-shrink: 3; min-width: 2.5em; }
   /* Its line stays while the folder of a machine named in the line is not known yet. */
   .command-input.stacked-twice .place { min-height: calc(1.4 * 0.9em + var(--spacing-xs)); }
   .bar-entry {
@@ -1999,6 +2007,12 @@
     padding-top: var(--spacing-xs);
     line-height: 1.4;
   }
+  /* A known folder: what leads to it is cut before its own name, which is the project's. */
+  .prompt-cwd:has(.cwd-name) { display: flex; }
+  .cwd-lead, .cwd-name { white-space: pre; overflow: hidden; text-overflow: ellipsis; }
+  .cwd-lead { flex: 0 1000 auto; min-width: 1em; }
+  .cwd-lead.short { flex-shrink: 0; min-width: 0; }
+  .cwd-name { flex: 0 1 auto; min-width: 0; }
 
   .prompt-git {
     color: var(--accent-orange);

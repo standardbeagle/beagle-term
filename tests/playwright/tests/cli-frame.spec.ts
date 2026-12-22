@@ -82,6 +82,15 @@ test('at every pane width the command bar keeps its parts inside, and its height
         const at = `"${line}" in a pane of ${width} px`;
         expect(seen, at).toMatchObject({ pastTheEdge: [], caretInButton: true, caretTakesTheClick: true, promptBesideEntry: true });
         expect(seen.entryWidth, `no room to type: ${at}`).toBeGreaterThan(80);
+        // Two names are never given up: the machine's is as whole as in a wide bar, and the folder's own can be read.
+        const names = await bar.evaluate((el) => {
+          const [machine, folder] = [el.querySelector('.machine')!, el.querySelector('.cwd-name')];
+          const chars = (part: Element) => part.clientWidth / (parseFloat(getComputedStyle(part).fontSize) * 0.6);
+          return { machineCut: machine.scrollWidth - machine.clientWidth, folderChars: folder ? chars(folder) : null };
+        });
+        expect(names.machineCut, `the machine's name is cut: ${at}`).toBeLessThanOrEqual(1);
+        // The folder of a machine still connecting is not known.
+        if (names.folderChars !== null) expect(names.folderChars, `the folder's name: ${at}`).toBeGreaterThan(8);
         heights[line] = seen.rest;
         // These fit: the whole bar holds still, from the empty line on.
         if (line.length < 7) whole[line] = seen.height;
