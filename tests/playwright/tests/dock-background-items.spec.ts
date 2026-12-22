@@ -75,7 +75,7 @@ for (const colorScheme of ['dark', 'light'] as const) {
     const { page, close } = await open(browser, baseURL, { colorScheme, testRun: 'failed' });
     await expect(workItems(page).first()).toHaveAttribute('data-process-id', 'command:b-test');
     // Its column: the agent that needs the user, then this, then the other terminals.
-    const column = sidebar(page).locator('.dock-column', { has: item(page, 'command:b-test') });
+    const column = sidebar(page).locator('.dock-column', { has: page.locator('[data-process-id="command:b-test"]') });
     const cards = column.locator('.dock-card');
     await expect(cards.nth(0)).toContainText('needs you', { ignoreCase: true });
     await expect(cards.nth(1)).toHaveAttribute('data-process-id', 'command:b-test');
@@ -102,6 +102,13 @@ test('each is what it is, project first, a miniature where there is something to
   await expect(item(page, 'terminal:u-htop').getByTestId('dock-work-about')).toHaveText('htop');
   // The end of what it wrote, where it is a miniature.
   await expect(item(page, 'command:b-lint').getByTestId('dock-preview')).toContainText('Watching for changes...');
+  // Lines too long for it end in an ellipsis, not mid-letter; each keeps its height.
+  const lines = await item(page, 'command:b-lint').getByTestId('dock-preview').evaluate((el) =>
+    [...el.children].map((l) => ({ text: l.textContent!, cut: l.scrollWidth > l.clientWidth, end: getComputedStyle(l).textOverflow, height: l.clientHeight })));
+  expect(lines.filter((l) => l.cut).map((l) => l.text.trim())).toEqual([
+    expect.stringContaining('is assigned but never used'), expect.stringContaining('Missing return type on function')]);
+  expect(new Set(lines.map((l) => l.end))).toEqual(new Set(['ellipsis']));
+  expect(new Set(lines.map((l) => l.height)).size).toBe(1);
   // A program's whole screen, not its first rows.
   const htop = item(page, 'terminal:u-htop');
   const [frame, screen] = await Promise.all([htop.getByTestId('dock-view').boundingBox(), htop.getByTestId('dock-mini').boundingBox()]);
