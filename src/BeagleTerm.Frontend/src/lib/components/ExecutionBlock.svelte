@@ -36,7 +36,7 @@
   import { activityClock } from '$lib/stores/activity-clock.svelte';
   import { copyText } from '$lib/utils/terminal-copy';
   import { machineLabel, tileState } from '$lib/utils/tile-header';
-  import { formatTileTitle, programFirst, programOf, tileTitleLabel } from '$lib/utils/tile-title';
+  import { agentTitleFacts, formatTileTitle, programFirst, programOf, tileTitleLabel } from '$lib/utils/tile-title';
   import { settingsStore } from '$lib/stores/settings.svelte';
   import { processActivity } from '$lib/stores/process-activity.svelte';
   import { FEED_ENDED_LABEL, READONLY_KEY_HINT, READONLY_LABEL } from '$lib/utils/readonly-terminal';
@@ -324,7 +324,8 @@
     const template = headerSlot || besidePanels
       ? programFirst(settingsStore.tileTitleTerminal) : settingsStore.tileTitleTerminal;
     const title = formatTileTitle(template, {
-      name: tileName, project: place?.project, branch: place?.branch, host: machine, place,
+      name: tileName, ...agentTitleFacts(activity?.agent, processActivity.nameOf(ptyProcessId)),
+      project: place?.project, branch: place?.branch, host: machine, place,
       process: programOf(pty?.command ?? execution.command), state
     });
     const label = tileTitleLabel(title, { name: tileName, state: state.label, cwd: place?.cwd });
