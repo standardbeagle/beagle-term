@@ -51,6 +51,17 @@ const FACES: Record<string, AgentFace> = {
 /** The chat providers an `agent` process presents, as the agent names the faces are keyed by. */
 const CHAT_AGENT: Record<AgentProcessKind, string> = { claude: 'claude', copilot: 'copilot', acp: 'acp' };
 
+/** Which agent a chat runs: an ACP chat is the agent its command starts, when that is one we know by name. */
+function chatAgent(kind: AgentProcessKind | undefined, command: string | undefined): string {
+  const program = programOf(command);
+  return (!kind || kind === 'acp') && isKnownAgent(program) ? program : kind ? CHAT_AGENT[kind] : 'acp';
+}
+
+/** A chat's label without its place among its kind's chats (`2 · agy --yolo` → `agy --yolo`, desktop-overlay agentChatLabel). */
+export function chatLabelText(name: string): string {
+  return name.replace(/^\d+ · /, '');
+}
+
 function hashHue(name: string): number {
   let h = 0;
   for (const ch of name) h = (h * 31 + ch.codePointAt(0)!) >>> 0;
@@ -115,6 +126,8 @@ export interface DockIdentityInput {
   type: ProcessType;
   /** Agent process only: the chat provider it presents. */
   agentKind?: AgentProcessKind;
+  /** Agent process only: the command its chat runs (`agy --yolo`), which says which agent an ACP chat is. */
+  chatCommand?: string;
   /** The agent the daemon found running in this terminal (`process.activity {agent}`). */
   daemonAgent?: string;
   command: string;
@@ -232,7 +245,7 @@ export function dockIdentity(input: DockIdentityInput): DockIdentity {
   }
   const program = input.type === 'powershell' ? 'powershell' : programOf(input.command);
   const agent = input.type === 'agent'
-    ? (input.agentKind ? CHAT_AGENT[input.agentKind] : 'acp')
+    ? chatAgent(input.agentKind, input.chatCommand)
     : input.daemonAgent ? input.daemonAgent.trim().toLowerCase() : null;
 
   let who: string;

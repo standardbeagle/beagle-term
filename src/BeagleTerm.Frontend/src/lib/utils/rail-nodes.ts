@@ -713,6 +713,12 @@ export function nodeAccessibleName(n: RailNode, age: string | null): string {
   return `${parts.join(', ')}. Enter to open.`;
 }
 
+/** A program row's accessible name, in the order it reads (`line`, process-line.ts): project, what it is about, its state, its machine. */
+export function programAccessibleName(n: RailNode, f: { who?: string | null; lead: string; about?: string | null; branch?: string | null; state?: string | null }): string {
+  const said = [f.lead, f.branch, f.about, f.who ? null : KIND_WORD[n.kind], f.state, ...lastFailurePhrases(n), n.hostLabel ? `on ${n.hostLabel}` : null].filter(Boolean).join(', ');
+  return `${f.who ? `${f.who}: ` : ''}${said}`;
+}
+
 /** A desktop's children, counted for its accessible name: "1 needs you", "2 working". */
 /**
  * What a desktop's terminals are doing, worst first, zeros omitted (core-state UI, Decision 7): disconnected, needs
