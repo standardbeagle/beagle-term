@@ -77,6 +77,12 @@ export function layoutStrip(items: StripItem[], slots: number): StripLayout {
   };
 }
 
+/** What the console header's row has room for at `width` px: how many needs-you buttons, and whether its count and its
+ *  filter say the short form. At 400 px the long forms alone pushed the filter and the ⋯ out of the pane. */
+export function headerRoom(width: number): { needsYou: number; short: boolean } {
+  return { needsYou: width >= 900 ? 3 : width >= 640 ? 2 : 1, short: width < 760 };
+}
+
 /** `5 live · 1 needs you`: the one count vocabulary (live counts every alive item; disconnected apart). */
 export function countText(layout: Pick<StripLayout, 'live' | 'needsYouCount'>): string {
   return layout.needsYouCount > 0 ? `${layout.live} live · ${layout.needsYouCount} needs you` : `${layout.live} live`;

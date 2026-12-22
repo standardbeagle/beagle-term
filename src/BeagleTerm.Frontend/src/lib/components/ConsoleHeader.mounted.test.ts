@@ -1,5 +1,5 @@
 // @vitest-environment happy-dom
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 // Mounts the REAL header; force Svelte's client build (see file-editor.test.ts).
 vi.mock('svelte', async () => {
@@ -26,7 +26,15 @@ import type { Execution } from '$lib/types/terminal';
 
 let mounted: ReturnType<typeof mount> | null = null;
 
+// happy-dom lays nothing out: the row's width is what a test says it is.
+let rowWidth = 1000;
+beforeEach(() => {
+  rowWidth = 1000;
+  vi.spyOn(HTMLElement.prototype, 'clientWidth', 'get').mockImplementation(() => rowWidth);
+});
+
 afterEach(() => {
+  vi.restoreAllMocks();
   if (mounted) void unmount(mounted);
   mounted = null;
   activity.clear();
@@ -37,14 +45,14 @@ const exec = (id: string, command: string) => ({ id, command, startTime: new Dat
 const chips = () => [...document.querySelectorAll<HTMLButtonElement>('[data-testid="console-needs-you"]')];
 const key = (el: Element, name: string) => el.dispatchEvent(new KeyboardEvent('keydown', { key: name, bubbles: true, cancelable: true }));
 
-function show(live: Execution[], more: Record<string, unknown> = {}) {
+function show(live: Execution[], more: Record<string, unknown> = {}, props: Record<string, unknown> = {}) {
   const onGoTo = vi.fn();
   const onOpenLiveList = vi.fn();
   const onLeave = vi.fn();
   mounted = mount(ConsoleHeader, { target: document.body, props: {
     machines: [], target: undefined, liveOnly: false, finishedHidden: 0, olderDaemon: false,
     onToggleFilter: () => {}, onOpenLiveList, onStopAll: () => {}, onLeave,
-    cli: { live, moved: [], machines: [], liveSessionOf: (id: string) => `s-${id}`, onGoTo, ...more }
+    cli: { live, moved: [], machines: [], liveSessionOf: (id: string) => `s-${id}`, onGoTo, ...more }, ...props
   } });
   flushSync();
   return { api: mounted as unknown as { focusNeedsYou(): boolean }, onGoTo, onOpenLiveList, onLeave };
@@ -70,17 +78,36 @@ describe('the console header', () => {
     expect(onGoTo).toHaveBeenCalledWith({ daemonProcessId: 'd2' });
   });
 
-  it('with more than fit, shows the first and +N, which opens the list', () => {
+  it('has a button for each of three in a wide row', () => {
+    for (const id of ['s-e1', 's-e2', 's-e3']) activity.set(id, { state: 'needs-input' });
+    show([exec('e1', 'one'), exec('e2', 'two'), exec('e3', 'three')]);
+    expect(chips()).toHaveLength(3);
+    expect(document.querySelector('.more-needs')).toBeNull();
+  });
+
+  it('in a narrow row the count and the filter say less, and Show all stays', () => {
+    rowWidth = 400;
+    activity.set('s-e1', { state: 'needs-input' });
+    show([exec('e1', 'claude'), exec('e2', 'cargo build')], {}, { liveOnly: true, finishedHidden: 9 });
+    expect(document.querySelector('[data-testid="console-header-count"]')!.textContent!.trim()).toBe('2 live');
+    expect(chips()).toHaveLength(1);
+    expect(document.querySelector('.filtered')!.textContent!.trim()).toBe('Show all');
+  });
+
+  it('with more than fit, shows the first and +N, which says what it counts and opens the list', () => {
+    rowWidth = 500;
     for (const id of ['s-e1', 's-e2', 's-e3']) activity.set(id, { state: 'needs-input' });
     const { onOpenLiveList } = show([exec('e1', 'one'), exec('e2', 'two'), exec('e3', 'three')]);
     expect(chips()).toHaveLength(1);
     const more = document.querySelector<HTMLButtonElement>('.more-needs')!;
     expect(more.textContent!.trim()).toBe('+2');
+    expect(more.getAttribute('aria-label')).toMatch(/^2 more need you/);
     more.click();
     expect(onOpenLiveList).toHaveBeenCalledOnce();
   });
 
   it('takes the keyboard on its first button: arrows move, Esc goes back to the entry', () => {
+    rowWidth = 500;
     for (const id of ['s-e1', 's-e2']) activity.set(id, { state: 'needs-input' });
     const { api, onLeave } = show([exec('e1', 'one'), exec('e2', 'two')]);
     expect(api.focusNeedsYou()).toBe(true);

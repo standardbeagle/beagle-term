@@ -382,6 +382,36 @@ test.describe('the output meets the command bar', () => {
     await expect(textarea(page)).toHaveAttribute('placeholder', /Enter command/, { timeout: 20_000 });
   });
 
+  test('the console header keeps every control inside a narrow pane, with terminals asking and the filter on', async ({ page }) => {
+    await open(page);
+    for (let i = 0; i < 3; i++) await startLongPty(page);
+    // Held by the page, as an open question about a terminal's host is: each of the three needs you.
+    await page.evaluate(async (sel) => {
+      const { desktopStore } = (await import('/src/lib/stores/desktop.svelte.ts' as string)) as { desktopStore: { getLiveInlinePtySession(id: string): string } };
+      const { processActivity } = (await import('/src/lib/stores/process-activity.svelte.ts' as string)) as { processActivity: { hold(id: string, evidence: string): void } };
+      for (const block of document.querySelectorAll(`${sel} .exec-slot:not(.parked) .execution-block:has(.xterm)`)) {
+        processActivity.hold(desktopStore.getLiveInlinePtySession(block.getAttribute('data-execution-id')!), 'Allow it?');
+      }
+    }, active);
+    const header = page.locator(`${active} [data-testid="console-header"]`);
+    await expect(header.locator('[data-testid="console-needs-you"]')).toHaveCount(3);
+    await header.getByTestId('console-more').click();
+    await page.getByTestId('console-filter').click();
+    await expect(header.getByRole('button', { name: 'Show all', exact: true })).toBeVisible();
+    for (const width of [1280, 900, 700, 390]) {
+      await page.setViewportSize({ width, height: 820 });
+      await shoot(page, `console-header-${width}`);
+      // Every control is whole and inside the row; polled, because the row is measured after the resize.
+      await expect.poll(() => header.evaluate((row) => {
+        const r = row.getBoundingClientRect();
+        return [...row.querySelectorAll('button')].filter((b) => {
+          const q = b.getBoundingClientRect();
+          return q.width < 8 || q.left < r.left - 0.5 || q.right > r.right + 0.5;
+        }).map((b) => `${b.dataset.testid ?? b.textContent?.trim()}`);
+      }), { message: `controls outside the header at ${width}px` }).toEqual([]);
+    }
+  });
+
   test('entry at the top: nothing between the entry and the list either', async ({ page }) => {
     await open(page);
     await setEntryAtTop(page, true);

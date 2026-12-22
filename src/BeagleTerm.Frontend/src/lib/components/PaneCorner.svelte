@@ -110,11 +110,13 @@
     return true;
   }
 
-  /** `Ctrl+Alt+L`, when nothing needs you: the corner's first control takes the keyboard; with nothing showing, the live
-   *  list opens. False when the pane has nothing live at all. */
+  /** `Ctrl+Alt+L`, when nothing needs you: the corner's first control takes the keyboard; with no control showing (a
+   *  command waiting for its machine is only text), the live list opens. False when there is nothing to focus. */
   export function focusCorner(): boolean {
-    if (!visible && items.length > 0) listOpen = true;
-    if (!visible) return false;
+    if (focusables().length === 0) {
+      if (items.length === 0) return false;
+      listOpen = true;
+    }
     void tick().then(() => focusables()[0]?.focus());
     return true;
   }

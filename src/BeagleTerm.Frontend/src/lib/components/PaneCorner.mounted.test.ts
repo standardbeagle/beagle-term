@@ -147,6 +147,21 @@ describe('the pane corner', () => {
     expect(api.focusLiveList()).toBe(false);
   });
 
+  it('Ctrl+Alt+L opens the list when all the corner shows is a command waiting for its machine', async () => {
+    activity.set('s1', { state: 'working' });
+    const waiting = [{ machine: 'buildbox', command: 'make test', since: 1 }];
+    const api = show({ cli: { live: [exec('e1', 'cargo build')], moved: [], waiting, machines: [], liveSessionOf: () => 's1', onGoTo: () => {} } });
+    expect(api.focusCorner()).toBe(true);
+    flushSync();
+    await tick();
+    expect(document.activeElement?.closest('[data-testid="live-list"]')).not.toBeNull();
+  });
+
+  it('Ctrl+Alt+L finds nothing to focus when a command waits and nothing runs', () => {
+    const api = show({ cli: { live: [], moved: [], waiting: [{ machine: 'buildbox', command: 'make test', since: 1 }], machines: [], liveSessionOf: () => undefined, onGoTo: () => {} } });
+    expect(api.focusCorner()).toBe(false);
+  });
+
   it('Ctrl+Alt+L finds nothing in a pane with nothing live', () => {
     const api = show({ cli: { live: [], moved: [], machines: [], liveSessionOf: () => undefined, onGoTo: () => {} } });
     expect(api.focusCorner()).toBe(false);

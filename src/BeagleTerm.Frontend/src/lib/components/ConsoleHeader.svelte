@@ -11,7 +11,7 @@
   import { consoleMoves } from '$lib/stores/console-moves.svelte';
   import { activityClock } from '$lib/stores/activity-clock.svelte';
   import { consoleLiveItems, type ConsoleLive } from '$lib/stores/console-live-items';
-  import { countText, distinctNames, layoutStrip } from '$lib/utils/live-strip';
+  import { countText, distinctNames, headerRoom, layoutStrip } from '$lib/utils/live-strip';
   import type { ConsoleMachine } from '$lib/utils/console-target';
 
   interface Props {
@@ -43,7 +43,8 @@
   const live = $derived(running.items.length);
   const names = $derived(distinctNames(running.items));
   // As many buttons as the row has room for; past that, the first and `+N`, which opens the list.
-  const needs = $derived(layoutStrip(running.items, width >= 900 ? 3 : width >= 640 ? 2 : 1));
+  const room = $derived(headerRoom(width));
+  const needs = $derived(layoutStrip(running.items, room.needsYou));
   let headerEl = $state<HTMLDivElement | undefined>(undefined);
 
   /** `Ctrl+Alt+L`: the first item that needs you takes the keyboard. False when nothing does. */
@@ -99,7 +100,8 @@
     <span class="sep">·</span>
     <button type="button" class="count" data-testid="console-header-count" title="Everything this console started that is running: here, docked, moved"
       onclick={onOpenLiveList}>
-      {countText({ live, needsYouCount: needs.needsYouCount })}
+      <!-- In a narrow row the buttons beside it say who needs you: the count says only what runs. -->
+      {countText({ live, needsYouCount: room.short ? 0 : needs.needsYouCount })}
     </button>
     {#each needs.needsYou as item (item.key)}
       <button type="button" class="chip" data-chip data-testid="console-needs-you" title={`Go to ${item.name}`}
@@ -112,12 +114,14 @@
       </button>
     {/each}
     {#if needs.needsYouMore > 0}
-      <button type="button" class="chip more-needs" data-chip title="Show them all in the list of what runs" onclick={onOpenLiveList} onkeydown={onChipKey}>+{needs.needsYouMore}</button>
+      <button type="button" class="chip more-needs" data-chip title="Show them all in the list of what runs"
+        aria-label={`${needs.needsYouMore} more need you. Show them all in the list of what runs`} onclick={onOpenLiveList} onkeydown={onChipKey}>+{needs.needsYouMore}</button>
     {/if}
   {/if}
   {#if liveOnly}
     <span class="sep">·</span>
-    <span class="filtered">Live · {finishedHidden} finished hidden · <button type="button" onclick={onToggleFilter}>Show all</button></span>
+    <span class="filtered">{#if !room.short}Live · {finishedHidden} finished hidden · {/if}<button type="button"
+      title={`Only live rows are shown: ${finishedHidden} finished hidden`} onclick={onToggleFilter}>Show all</button></span>
   {/if}
   <span class="spacer"></span>
   <button type="button" class="more" bind:this={moreBtn} aria-haspopup="menu" aria-label="Console actions" data-testid="console-more"
@@ -142,6 +146,7 @@
     flex-shrink: 0;
   }
   .machine {
+    min-width: 0;
     max-width: 80px;
     overflow: hidden;
     text-overflow: ellipsis;
@@ -152,6 +157,9 @@
   }
   .spacer {
     flex: 1;
+  }
+  .more {
+    flex-shrink: 0;
   }
   button {
     background: transparent;
@@ -169,7 +177,7 @@
     display: inline-flex;
     align-items: center;
     gap: 4px;
-    min-width: 72px;
+    min-width: 48px;
     max-width: 260px;
     height: 24px;
     padding: 0 8px;

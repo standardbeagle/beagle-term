@@ -1,8 +1,19 @@
 import { describe, expect, it } from 'vitest';
-import { countText, distinctNames, layoutStrip, runningFor, type StripItem } from './live-strip';
+import { countText, distinctNames, headerRoom, layoutStrip, runningFor, type StripItem } from './live-strip';
 
 const item = (key: string, state: StripItem['state'], machineNumber = 1, startedAt = 0): StripItem => ({
   key, name: key, state, machineNumber, machineLabel: `m${machineNumber}`, startedAt
+});
+
+describe('headerRoom', () => {
+  it('gives fewer needs-you buttons and the short texts as the row narrows', () => {
+    expect([1200, 900, 899, 760, 759, 640, 639, 400].map(headerRoom)).toEqual([
+      { needsYou: 3, short: false }, { needsYou: 3, short: false },
+      { needsYou: 2, short: false }, { needsYou: 2, short: false },
+      { needsYou: 2, short: true }, { needsYou: 2, short: true },
+      { needsYou: 1, short: true }, { needsYou: 1, short: true }
+    ]);
+  });
 });
 
 describe('layoutStrip', () => {

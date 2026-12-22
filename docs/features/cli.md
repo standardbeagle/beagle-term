@@ -241,9 +241,11 @@ The states are in [console-clear](../states/console-clear.md).
   machine labels, the target first, then `+N machines`. The count opens the full live list. After it
   comes a button for each item that needs you (amber; up to three as the row has room, else the first and `+N`), going to
   its item wherever it moved. With `Live` on it says
-  `Live · 9 finished hidden · Show all`. Its `⋯` holds: the filter, `Undo last move` while it stands, `Stop all…` (asks first), and — against a daemon without console ops — the
+  `Live · 9 finished hidden · Show all`. Under 760 px wide the count says only `4 live` and the filter only `Show all`,
+  so the ⋯ stays in the pane. Its `⋯` holds: the filter, `Undo last move` while it stands, `Stop all…` (asks first), and — against a daemon without console ops — the
   notice `This machine's BeagleTerm is older: commands to other machines open as tabs.`
-- **The full live list** (the header's count, `Ctrl+Alt+L`, or the leader menu's pane group, *Running from console*; it
+- **The full live list** (the header's count, the leader menu's pane group, *Running from console*, or `Ctrl+Alt+L` when
+  nothing needs you and the corner shows no button; it
   opens in the pane's corner and takes the keyboard): everything the console started that is running, grouped by where
   it is — *In this console*, *Docked*, *In another pane or desktop*. Each row has the project, the session's title or
   its agent (never the line that started it: that is the tooltip), its state and last sign of life, `Go to`, `Bring back`
