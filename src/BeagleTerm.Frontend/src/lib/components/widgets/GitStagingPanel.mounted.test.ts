@@ -89,9 +89,10 @@ describe('GitStagingPanel', () => {
 
     expect([...el.querySelectorAll('.zone-badge')].map((b) => b.textContent)).toEqual(['1', '2', '1']);
     expect(el.textContent).toContain('src/a.ts');
-    expect(el.textContent).toContain('Added');
     expect(el.textContent).toContain('src/c.ts');
-    expect(el.textContent).toContain('Deleted');
+    // The column holds one character: git's letter, with the word on hover.
+    expect([...el.querySelectorAll<HTMLElement>('.file-state')].map((s) => [s.textContent, s.title]))
+      .toEqual([['A', 'Added'], ['M', 'Modified'], ['D', 'Deleted'], ['?', '']]);
   });
 
   it('per-file and bulk actions call back with the file path', async () => {
