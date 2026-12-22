@@ -16,7 +16,9 @@ internal sealed record MachinePoll(
     // While it does not answer (stale, unreachable): the first poll in a row that got no report, and the last that got one (null
     // when this daemon never had one). PolledAt is the last time it was ASKED, which says nothing about how long it has been gone.
     DateTimeOffset? DownSince = null,
-    DateTimeOffset? AnsweredAt = null)
+    DateTimeOffset? AnsweredAt = null,
+    // How far the machine's clock is ahead of ours (behind: negative); zero within ClockTolerance. The times above are corrected by it.
+    TimeSpan ClockAhead = default)
 {
     /// <summary>
     /// Whether tman lists a run there that has not ended, running or waiting. A hold is not one: a standing hold (a container's)
@@ -51,6 +53,10 @@ internal sealed class FleetMachinePoller : IDisposable
     private readonly SemaphoreSlim _wake = new(0, 1);
     private readonly object _gate = new();
     private MachinePoll _last = MachinePoll.Never;
+    /// <summary>A machine's clock is called wrong past this: an answer that took ten seconds to arrive is not a wrong clock.</summary>
+    internal static readonly TimeSpan ClockTolerance = TimeSpan.FromSeconds(30);
+    private TimeSpan _clockAhead;
+
     // Polls overlap (the loop, a retry, the spawn gate, a handover's explicit poll): each is numbered when it starts,
     // and one that finishes after a later-started one has landed is not taken as the machine's state.
     private long _pollSeq;
@@ -216,14 +222,15 @@ internal sealed class FleetMachinePoller : IDisposable
         }
         else
         {
-            var report = TmanJson.ParseQueue(queue.Stdout);
+            var report = queue.TooLarge ? null : TmanJson.ParseQueue(queue.Stdout);
             if (report is null)
             {
                 // Cut off or garbled (an ssh line dropped mid-answer): as good as no answer, and treated as one.
-                none = ("unreachable", "tman answered something that is not its queue report");
+                none = ("unreachable", queue.TooLarge ? "its queue report is too large to read" : "tman answered something that is not its queue report");
             }
             else
             {
+                var ahead = ClockAheadBy(report.Now);
                 await _capsGate.WaitAsync(ct).ConfigureAwait(false);
                 try
                 {
@@ -246,9 +253,16 @@ internal sealed class FleetMachinePoller : IDisposable
                 }
                 finally { _capsGate.Release(); }
                 var ls = await ReadAsync(["ls", "--json"], ct).ConfigureAwait(false);
-                var runs = ls.ExitCode == 0 ? TmanJson.ParseLs(ls.Stdout) : null;
+                var runs = ls.ExitCode == 0 && !ls.TooLarge ? TmanJson.ParseLs(ls.Stdout) : null;
+                var unread = runs is not null ? null : "its run list could not be read: " + (ls.TimedOut ? "did not answer in time" : ls.StartFailed ? "could not be reached"
+                    : ls.TooLarge ? "it is too large" : ls.ExitCode != 0 ? ErrorText(ls.Stderr) ?? $"exit {ls.ExitCode}" : "tman answered something that is not one");
+                if (ahead != TimeSpan.Zero)
+                {
+                    report = report.Shifted(-ahead);
+                    runs = runs?.Select(r => r.Shifted(-ahead)).ToList();
+                }
                 var disk = await DiskAsync(now, ct).ConfigureAwait(false);
-                got = new MachinePoll("ok", null, now, report, runs, TmanCaps.From(report, _holdJson, _watch, _holdWait, _holdRunning, _holdTransfer, _runService, _runSize), disk);
+                got = new MachinePoll("ok", unread, now, report, runs, TmanCaps.From(report, _holdJson, _watch, _holdWait, _holdRunning, _holdTransfer, _runService, _runSize), disk, ClockAhead: ahead);
             }
         }
         bool changed;
@@ -282,6 +296,21 @@ internal sealed class FleetMachinePoller : IDisposable
         return state == "unreachable" && prev.State is "ok" or "stale" && prev.PolledAt is { } at && now - at < TimeSpan.FromTicks(keep) * 3
             ? prev with { State = "stale", Error = error, DownSince = since, AnsweredAt = answered }
             : new MachinePoll(state, error, now, null, null, prev.Caps with { State = state }, DownSince: since, AnsweredAt: answered);
+    }
+
+    /// <summary>
+    /// How far the machine's clock is ahead of ours, by the time in its report. Kept until it moves by more than the tolerance:
+    /// how long an answer took differs from poll to poll, and a correction that followed it would move every time on every poll.
+    /// </summary>
+    private TimeSpan ClockAheadBy(DateTimeOffset? theirs)
+    {
+        if (theirs is not { } t) return TimeSpan.Zero;
+        var by = t - _time.GetUtcNow();
+        lock (_gate)
+        {
+            if (by.Duration() <= ClockTolerance) return _clockAhead = TimeSpan.Zero;
+            return (by - _clockAhead).Duration() <= ClockTolerance ? _clockAhead : _clockAhead = by;
+        }
     }
 
     /// <summary>
@@ -389,7 +418,7 @@ internal sealed class FleetMachinePoller : IDisposable
 
     /// <summary>Whether two polls report the same thing (the time of the poll aside).</summary>
     private static bool SameContent(MachinePoll a, MachinePoll b) =>
-        a.State == b.State && a.Error == b.Error && a.Disk == b.Disk
+        a.State == b.State && a.Error == b.Error && a.ClockAhead == b.ClockAhead && a.Disk == b.Disk
         && System.Text.Json.JsonSerializer.Serialize(new { a.Queue, a.Runs }) == System.Text.Json.JsonSerializer.Serialize(new { b.Queue, b.Runs });
 
     public void Dispose()

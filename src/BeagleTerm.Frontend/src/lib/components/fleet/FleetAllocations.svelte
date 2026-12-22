@@ -21,9 +21,11 @@
     onUnreserve: (a: FleetAllocation) => void;
     /** Ids with an action in flight: their buttons wait. */
     busy?: ReadonlySet<string>;
+    /** Bookings the daemon did not send (the list is bounded). */
+    omitted?: number;
   }
 
-  let { allocations, now, onCancel, onUnreserve, busy = new Set() }: Props = $props();
+  let { allocations, now, onCancel, onUnreserve, busy = new Set(), omitted = 0 }: Props = $props();
 
   let kind = $state('');
   let machine = $state('');
@@ -120,7 +122,7 @@
     {/if}
   </div>
 
-  <p class="count" aria-live="polite">{rows.length} of {allocations.length}</p>
+  <p class="count" aria-live="polite">{rows.length} of {allocations.length}{omitted > 0 ? `, and ${omitted} more not listed here` : ''}</p>
 
   {#if rows.length === 0}
     <p class="empty">{allocations.length === 0 ? 'Nothing is booked anywhere.' : 'No allocation matches.'}</p>

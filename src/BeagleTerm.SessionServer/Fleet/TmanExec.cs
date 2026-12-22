@@ -5,7 +5,7 @@ using System.Text;
 namespace BeagleTerm.SessionServer.Fleet;
 
 /// <summary>How a tman command ended. <see cref="Verdict"/> is the one word the machine state is made of.</summary>
-internal sealed record TmanResult(int ExitCode, string Stdout, string Stderr, bool TimedOut, bool StartFailed)
+internal sealed record TmanResult(int ExitCode, string Stdout, string Stderr, bool TimedOut, bool StartFailed, bool TooLarge = false)
 {
     /// <summary><c>ok</c>, <c>no-tman</c> (no tman on that machine) or <c>unreachable</c> (the machine did not answer).</summary>
     public string Verdict(bool viaSsh)
@@ -84,7 +84,8 @@ internal static class TmanExec
         KillNotLive => TmanKillOutcome.NotLive,
         _ => TmanKillOutcome.Failed,
     };
-    internal const int MaxOutputChars = 4 * 1024 * 1024;
+    /// <summary>The most kept of one answer (a machine with thousands of runs answers megabytes). Past it the answer is no answer, and says so.</summary>
+    internal const int MaxOutputChars = 32 * 1024 * 1024;
 
     /// <summary>The executable name of tman on this host.</summary>
     internal static string LocalTman => Environment.GetEnvironmentVariable("BEAGLE_TMAN") is { Length: > 0 } t ? t : "tman";
@@ -238,7 +239,7 @@ internal static class TmanExec
             }
             catch (IOException) { }
             ct.ThrowIfCancellationRequested();
-            return new TmanResult(timedOut ? -1 : process.ExitCode, o, e, timedOut, false);
+            return new TmanResult(timedOut ? -1 : process.ExitCode, o, e, timedOut, false, TooLarge: o.Length >= maxOutputChars);
         }
     }
 

@@ -54,7 +54,14 @@ one kind of allocation in the snapshot, not a parallel system.
 | `ssh "<target>"` | `ssh -T -o BatchMode=yes -o ConnectTimeout=5 -o StrictHostKeyChecking=yes -o UpdateHostKeys=no -o LogLevel=ERROR -- <target> "tman …"` | never writes known_hosts; `BEAGLETERM_SSH_KNOWN_HOSTS` points it at another file; the remote line is plain words or double-quoted text, so cmd, PowerShell and sh read it alike |
 | `wsl "<distro>"` (BeagleTerm extension) | `wsl.exe -d <distro> -- tman …` | Windows only |
 
-Each call is bounded (connect 5s + 10s) and its output capped at 4 MB. Exit 255 or a timeout reads
+Each call is bounded (connect 5s + 10s) and its output capped at 32 MB; an answer past that is no answer, and the machine's
+`error` says so. Every run of a report is read and counted in its host's `runs`; the snapshot lists 2000 allocations at most
+and says how many it left out (`allocationsOmitted`). A run list that could not be read beside a queue that could is an `error`
+on a machine that is `ok`.
+
+**A machine's times are read by its own clock.** Its queue report says what time it is there (`now`). When that is more than
+30 seconds from ours, every time in the report is moved by the difference and the machine carries `clockAheadSeconds`: a
+runner three hours ahead used to show its oldest waiter as just queued, and never as stalled. Exit 255 or a timeout reads
 **unreachable** (the first such answer after a report reads **stale** and keeps that report); exit 127/9009 or a shell
 saying the command is not found reads **no-tman**.
 
@@ -117,7 +124,7 @@ subscriber that does not say `steps` (an older window) is pushed `{rev, snapshot
 The rules: [fleet-snapshot-steps](../states/fleet-snapshot-steps.md).
 
 Timestamps are epoch ms. Fields: `hosts [{name, cores, memMb, userReserve, surfaces, runs}]`; `machines [{name, role, reach,
-state, error, polledAt, downSince, answeredAt, host, os, surface, kind, fit, capacity {cores, memMb}, userReserve, queues,
+state, error, polledAt, downSince, answeredAt, clockAheadSeconds, host, os, surface, kind, fit, capacity {cores, memMb}, userReserve, queues,
 leases, volumes, alerts}]`; `allocations [{id, machine, queue, kind, state, name, program, labels, agentSession,
 agentLabel, parent, owner, cores, memMb, slots, currentCores, overuse, queuedAt, admittedAt, position, source, tmanId,
 reason, actions, group, attention, repo}]`; `agents`. `host` is the physical host's name: a Windows box and its WSL distro

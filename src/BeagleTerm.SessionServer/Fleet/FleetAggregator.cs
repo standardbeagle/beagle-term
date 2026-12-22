@@ -46,7 +46,9 @@ internal sealed record FleetMachineWire(
     // Whether its jobs are losing time now, by tman's own judge (TmanPressure): the over-use check's input.
     [property: System.Text.Json.Serialization.JsonIgnore] TmanPressure? Pressure = null,
     // While it does not answer: since when, and when it last did (absent when it never answered this daemon). Absent while it answers.
-    long? DownSince = null, long? AnsweredAt = null);
+    long? DownSince = null, long? AnsweredAt = null,
+    // How far its clock is ahead of the daemon's (behind: negative); the times it gave are corrected by it. Absent when it is right.
+    long? ClockAheadSeconds = null);
 
 internal sealed record FleetHostWire(string Name, double? Cores, long? MemMb, FleetCostWire? UserReserve, List<string> Surfaces,
     FleetHostRunsWire? Runs = null, FleetSplitWire? Split = null);
@@ -125,7 +127,9 @@ internal sealed record FleetSnapshotWire(
     long Rev, long At, string InstanceId,
     List<FleetHostWire> Hosts, List<FleetMachineWire> Machines,
     List<FleetAllocationWire> Allocations, List<FleetAgentWire> Agents,
-    string? InventoryProblem = null, FleetUsageWire? Usage = null);
+    string? InventoryProblem = null, FleetUsageWire? Usage = null,
+    // Allocations beyond MaxAllocations, not in the list; they are in the hosts' counts. Absent when it is whole.
+    int? AllocationsOmitted = null);
 
 /// <summary>A terminal of this daemon running an agent, as the process index knows it.</summary>
 internal sealed record FleetAgentFact(
@@ -186,7 +190,8 @@ internal static class FleetAggregator
                 capacity, reserve, queues, leases.Count > 0 ? leases : null, spec.AgentSlots, spec.Ssh,
                 volume is null ? null : [volume], diskAlerts is { Count: > 0 } ? diskAlerts : null,
                 q?.Queues.Select(x => x.Measured?.Mode).FirstOrDefault(m => m is not null), q?.Pressure,
-                poll.DownSince?.ToUnixTimeMilliseconds(), poll.AnsweredAt?.ToUnixTimeMilliseconds()));
+                poll.DownSince?.ToUnixTimeMilliseconds(), poll.AnsweredAt?.ToUnixTimeMilliseconds(),
+                poll.ClockAhead == TimeSpan.Zero ? null : (long)poll.ClockAhead.TotalSeconds));
 
             // tman's runs and holds on this machine, the queue report joined with ls (which has the session and pid).
             var byId = new Dictionary<string, TmanEntry>(StringComparer.Ordinal);
@@ -239,14 +244,15 @@ internal static class FleetAggregator
                 l.RequestedAt.ToUnixTimeMilliseconds(), l.GrantedAt?.ToUnixTimeMilliseconds(), l.Position,
                 Hold: false, Service: false, Exclusive: true, "lease", Reason: l.Reason, Actions: ["cancel"]));
         }
-        if (allocations.Count > MaxAllocations) allocations = allocations.Take(MaxAllocations).ToList();
         allocations = FleetEstimates.Apply(allocations, f.At);
 
         // Builds, tests and CI: each run's group and wait state, summed per host (FleetLiveRuns).
         var hostOfMachine = machines.GroupBy(m => m.Name, StringComparer.OrdinalIgnoreCase)
             .ToDictionary(g => g.Key, g => g.First().Host, StringComparer.OrdinalIgnoreCase);
         var (marked, runsByHost) = FleetLiveRuns.Apply(allocations, m => hostOfMachine.GetValueOrDefault(m), f.At, f.StalledAfter ?? FleetLiveRuns.StalledAfter);
-        allocations = marked;
+        // Counted first, cut after: a host's figures are its own however long the list is.
+        var omitted = Math.Max(0, marked.Count - MaxAllocations);
+        allocations = omitted > 0 ? marked.Take(MaxAllocations).ToList() : marked;
 
         var agents = BuildAgents(f, allocations);
         var hosts = machines.GroupBy(m => m.Host, StringComparer.OrdinalIgnoreCase)
@@ -266,7 +272,7 @@ internal static class FleetAggregator
             .ToList();
 
         return new FleetSnapshotWire(rev, f.At.ToUnixTimeMilliseconds(), f.InstanceId, hosts, machines, allocations, agents, f.InventoryProblem,
-            f.Usage?.Wire(f.At, machines, hosts));
+            f.Usage?.Wire(f.At, machines, hosts), omitted > 0 ? omitted : null);
     }
 
     private static List<FleetAgentWire> BuildAgents(FleetFacts f, List<FleetAllocationWire> allocations)

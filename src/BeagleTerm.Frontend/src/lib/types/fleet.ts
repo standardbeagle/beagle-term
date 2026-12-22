@@ -84,6 +84,8 @@ export interface FleetMachine {
   downSince?: FleetTime | null;
   /** While it does not answer: when it last did; absent when it never answered this daemon. */
   answeredAt?: FleetTime | null;
+  /** How far its clock is ahead of the daemon's (behind: negative); the daemon corrected its times. Absent when it is right. */
+  clockAheadSeconds?: number;
   /**
    * The physical host this surface runs on (`hosts[].name`). The first contract draft used `host`
    * for the machine's capacity object; that shape is still accepted (see `machineCapacity`).
@@ -369,6 +371,8 @@ export interface FleetSnapshot {
   agents: FleetAgent[];
   /** Why the daemon could not read the machine inventory (it then shows only itself). */
   inventoryProblem?: string;
+  /** Allocations the daemon left out of the list (it is bounded); the hosts' counts hold them. Absent when it is whole. */
+  allocationsOmitted?: number;
   /** Recent use per host and machine, for the dock's sparklines; absent from an older daemon. */
   usage?: FleetUsage;
 }

@@ -247,7 +247,7 @@
         <div class="split">
           <section aria-labelledby="fleet-allocs" class="allocs-section">
             <h3 id="fleet-allocs" class="section-label">Allocations</h3>
-            <FleetAllocations allocations={snapshot.allocations} {now} {busy} onCancel={cancel} onUnreserve={unreserve} />
+            <FleetAllocations allocations={snapshot.allocations} omitted={snapshot.allocationsOmitted} {now} {busy} onCancel={cancel} onUnreserve={unreserve} />
           </section>
           <section aria-labelledby="fleet-agents-title" class="agents-section">
             <h3 id="fleet-agents-title" class="section-label">Bookings by agent</h3>
