@@ -30,6 +30,8 @@ import { on } from './messages';
 import { tryRequest } from './rpc';
 import { isOwnEdit } from './layout-commands';
 import { desktopStore } from './desktop.svelte';
+import { paneTabs } from './pane-tabs.svelte';
+import type { PaneTabsState } from './pane-tabs.svelte';
 import { dockStore } from './dock.svelte';
 import { attentionStore } from './attention.svelte';
 import { centerFocus } from './center-focus.svelte';
@@ -45,9 +47,14 @@ interface Row {
   id: string;
   name: string;
   detachedAt?: string | null;
-  processes?: Array<{ id: string; placement?: { kind?: string; column?: string | null } | null }>;
+  processes?: Array<{
+    id: string; type?: string | null; name?: string | null; command?: string | null; sessionKey?: string | null;
+    placement?: { kind?: string; column?: string | null } | null;
+  }>;
   /** The desktop's dock columns (dock-columns.ts); absent from a daemon that predates them. */
   dockColumns?: unknown;
+  /** Its attachments: in a listing, never in a change's rows. */
+  attachments?: Array<{ kind: string; payload?: unknown }> | null;
   /** The desktop's home machine (utils/desktop-home.ts); absent from a daemon that predates it. */
   homeHostKey?: string | null;
 }
@@ -64,6 +71,8 @@ export interface DesktopChanged {
   fromDesktopId?: string;
   desktops?: Row[];
   removed?: string[];
+  /** Op `paneTabs`: the desktop's pane tab groups as its owner holds them now. */
+  paneTabs?: PaneTabsState;
 }
 
 /**
@@ -136,6 +145,8 @@ export interface DesktopSyncDeps {
   /** The host's listing on the rail follows every write, this window's own included. */
   listing?: { applyChange(c: DesktopChanged): void; relistHost(host: string | null): void };
   split(req: SplitRequested): string | undefined;
+  /** The desktop's pane tabs: what the owner announced, or what a listing holds. */
+  paneTabs?: Pick<typeof paneTabs, 'announced' | 'restore'>;
   /** Shows a terminal no desktop shows on `desktopId`; a reason when it could not. */
   place(desktopId: string, req: PlaceRequested): string | undefined;
   /** The tile showing a daemon process, once placed: what a `focus` placement brings forward. */
@@ -227,6 +238,7 @@ export function createDesktopSync(deps: DesktopSyncDeps) {
         }
       }
       applyPlacements(rows);
+      for (const row of rows) if (isTab(row.id) && row.attachments) deps.paneTabs?.restore(row.id, row.attachments);
       for (const id of open) {
         if (!isTab(id)) deps.remote.open(id, rows);
       }
@@ -283,6 +295,11 @@ export function createDesktopSync(deps: DesktopSyncDeps) {
     for (const r of c.desktops ?? []) {
       if (typeof r.homeHostKey === 'string' && r.homeHostKey && isTab(r.id)) deps.remote.setHomeHost?.(r.id, r.homeHostKey);
     }
+    // Pane tabs carry their own order (seq), and this window's own change is in what is announced.
+    if (c.op === 'paneTabs') {
+      if (c.desktopId && c.paneTabs) deps.paneTabs?.announced(c.desktopId, c.paneTabs);
+      return;
+    }
     if (isOwn(c)) return;
     const rows = c.desktops ?? [];
     switch (c.op) {
@@ -307,6 +324,13 @@ export function createDesktopSync(deps: DesktopSyncDeps) {
           noteDesktopEdit({ kind: 'gone', id });
           deps.remote.dropTab(id, null);
         }
+        break;
+      // A panel peeled out of (or put back into) its pane's tabs elsewhere: part of how the tabs are grouped.
+      case 'addProcess':
+        for (const r of rows) for (const p of r.processes ?? []) if (p.type === 'panel') deps.remote.addPanel?.(r.id, p);
+        break;
+      case 'removeProcess':
+        if (c.processId) deps.remote.removePanel?.(c.processId);
         break;
       case 'moveProcess':
         // Both desktops are tabs here: the same process, shown on the other tab. Otherwise the
@@ -433,6 +457,7 @@ export function startDesktopSync(): () => void {
       return outcome.ok && outcome.value.status === 'ok' ? outcome.value.desktops ?? [] : null;
     },
     listing: hostDesktopsStore,
+    paneTabs,
     split: (r) =>
       applyWindowCommand(
         { cmd: 'split', process: r.processId ?? r.process, desktop: r.desktop ? r.desktopId : undefined, off: r.off },
