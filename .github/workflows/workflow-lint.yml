@@ -7,6 +7,8 @@ name: workflow lint
 # silently when it cannot find one, so the job brings its own.
 on:
   pull_request:
+  # merge-batch.yml runs this workflow for a batch of pull requests; its event is then that push.
+  workflow_call:
   push:
     branches: [main]
 

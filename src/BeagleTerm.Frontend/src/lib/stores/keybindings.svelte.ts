@@ -52,6 +52,7 @@ export type KeybindingAction =
   | 'goto:blocked'
   | 'questions:open'
   | 'shelf:jump'
+  | 'console:running'
   | 'console:target'
   | 'console:undo-move'
   | 'console:move'

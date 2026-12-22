@@ -269,7 +269,7 @@ public class BashTranspileTests : IClassFixture<SharedPowerShellHostFixture>
         // the Unix temp environment before a transpiled command can run.
         Skip.IfNot(OperatingSystem.IsLinux(), "TEMP is absent only on Unix hosts");
 
-        var path = "/tmp/beagle-cat-tmp-regression.txt";
+        var path = $"/tmp/beagle-cat-tmp-regression-{Guid.NewGuid():N}.txt";
         const string expected = "hello-from-beagle-tmp";
         await File.WriteAllTextAsync(path, expected);
         try

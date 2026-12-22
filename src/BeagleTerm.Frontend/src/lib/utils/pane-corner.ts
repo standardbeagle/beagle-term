@@ -6,6 +6,8 @@
  * What it carries, and why each has no other home:
  * - the console's needs-you items, each a button that goes to it wherever it moved (the header only counts them);
  * - the undo offer for the last move (10 s);
+ * - commands waiting for a machine that is still connecting (or asking before they run): nothing runs, so the list of
+ *   running work does not hold them;
  * - the full live list, opened from the console header's count or `Ctrl+Alt+L`.
  * The busy line ("Running… (N queued)", `Background`, `Stop all`) is not here: the bar's own text already says what
  * runs, and its two controls sit at the bar's end (CommandInput) — floating over the list's top they covered the
@@ -16,12 +18,14 @@
 export interface CornerContent {
   needsYou: number;
   undo: boolean;
+  /** Commands accepted and not started. */
+  waiting?: number;
   listOpen: boolean;
 }
 
 /** Whether the corner shows at all: never as an empty box. */
 export function cornerVisible(c: CornerContent): boolean {
-  return c.needsYou > 0 || c.undo || c.listOpen;
+  return c.needsYou > 0 || c.undo || (c.waiting ?? 0) > 0 || c.listOpen;
 }
 
 /**
