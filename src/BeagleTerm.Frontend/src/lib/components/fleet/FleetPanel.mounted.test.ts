@@ -537,6 +537,18 @@ describe('FleetStats (the efficiency view)', () => {
   });
 });
 
+describe('what the snapshot leaves out', () => {
+  it('says how many bookings were not sent, and whose clock is wrong', async () => {
+    const snap = fixtureSnapshot({ allocationsOmitted: 400 });
+    snap.machines[0].clockAheadSeconds = 3 * 3600;
+    answers['fleet:allocation'] = async () => ({ ok: true, value: snap });
+    render(FleetPanel, { onClose: vi.fn() });
+    await settle();
+    expect(q('[data-testid="fleet-allocations"] .count').textContent).toBe(`${snap.allocations.length} of ${snap.allocations.length}, and 400 more not listed here`);
+    expect(q('[data-machine="hub"] [data-testid="fleet-surface-clock"]').textContent).toBe('its clock is 3h 0m ahead; the times here are corrected');
+  });
+});
+
 describe('a machine that does not answer', () => {
   const MIN = 60_000;
   const down = (over: Record<string, unknown>) => fixtureSnapshot({

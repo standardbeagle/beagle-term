@@ -336,3 +336,17 @@ func TestFleetQueueMCPTools_SendTheRPCs(t *testing.T) {
 		t.Fatalf("fleet_prio required = %v", prio.InputSchema["required"])
 	}
 }
+
+func TestFleetTop_SaysWhatItLeavesOut_AndWhoseClockIsWrong(t *testing.T) {
+	snap := `{"rev":1,"at":1764590400000,"allocationsOmitted":400,"machines":[
+	 {"name":"box","role":"runner","state":"ok","error":"its run list could not be read: did not answer in time","host":"box","os":"linux","clockAheadSeconds":10800,"queues":[]},
+	 {"name":"slow","role":"runner","state":"ok","host":"slow","os":"linux","clockAheadSeconds":-120,"queues":[]}],
+	 "allocations":[{"id":"r1","machine":"box","kind":"test","state":"running"}]}`
+	cli, out, _ := newFleetCLI(&fakeFleet{replies: map[string][]string{"fleet.allocation": {snap}}})
+	code := cli.run([]string{"top"})
+	for _, want := range []string{"400 more not shown", "box: its run list could not be read: did not answer in time", "box: its clock is 3h0m ahead", "slow: its clock is 2m behind"} {
+		if code != 0 || !strings.Contains(out.String(), want) {
+			t.Errorf("exit %d, lacks %q:\n%s", code, want, out)
+		}
+	}
+}
