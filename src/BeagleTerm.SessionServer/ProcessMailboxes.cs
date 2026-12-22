@@ -39,7 +39,8 @@ internal sealed class ProcessMailboxes
     internal const int MaxMailboxes = 1024;
     internal const long MaxTotalChars = 4L * 1024 * 1024;
     internal const int RecentIndexSize = 4096;
-    /// <summary>Text held for processes this daemon has not got; over it the oldest goes, logged.</summary>
+    /// <summary>What may be unread in all, in mailboxes and held; over it a send is refused (<see cref="HasRoomLocked"/>). Only what a file brings
+    /// beyond twice as much goes, the oldest first, logged.</summary>
     internal const long MaxHeldChars = MaxTotalChars;
     internal const int MaxHeldMessages = 5000;
     internal static readonly TimeSpan MaxHeldAge = TimeSpan.FromDays(90);
@@ -246,7 +247,7 @@ internal sealed class ProcessMailboxes
         {
             if (StateLocked(message) is Queued or Read) return EnqueueResult.Duplicate;
             if (_frozen) return EnqueueResult.Upgrading;
-            if (_totalChars + message.Text.Length > MaxTotalChars) return EnqueueResult.StoreFull;
+            if (_totalChars + message.Text.Length > MaxTotalChars || !HasRoomLocked(message)) return EnqueueResult.StoreFull;
             _boxes.TryGetValue(message.To, out var box);
             if (box is null && _boxes.Count >= MaxMailboxes) return EnqueueResult.StoreFull;
             if (box?.Items.Count >= MaxMessagesPerMailbox) return EnqueueResult.MailboxFull;
@@ -266,6 +267,18 @@ internal sealed class ProcessMailboxes
             Wake(box);
             return EnqueueResult.Ok;
         }
+    }
+
+    /// <summary>
+    /// Whether what is unread here, in mailboxes and held, still fits <see cref="MaxHeldMessages"/> and <see cref="MaxHeldChars"/> with
+    /// this one. Every process may end with its mail unread, and then all of it is held: so what is accepted never has to go for want of
+    /// room, and the sender hears of the limit as it sends. BeagleTerm's own notes always fit: telling a sender is what makes room.
+    /// </summary>
+    private bool HasRoomLocked(Message message)
+    {
+        if (message.From is { ProcessId: null, ClientId: MessageRpcHandler.DaemonClientId }) return true;
+        return _boxes.Values.Sum(b => b.Items.Count) + _held.Values.Sum(h => h.Count) < MaxHeldMessages
+            && _totalChars + _held.Values.Sum(h => h.Sum(i => (long)i.Message.Text.Length)) + message.Text.Length <= MaxHeldChars;
     }
 
     private static void Wake(Box box)
@@ -747,6 +760,7 @@ internal sealed class ProcessMailboxes
             if (StateLocked(message) is Queued or Read) return EnqueueResult.Duplicate;
             if (_frozen || _stopping) return EnqueueResult.Upgrading;
             if (_held.TryGetValue(process, out var items) && items.Count >= MaxMessagesPerMailbox) return EnqueueResult.MailboxFull;
+            if (!HasRoomLocked(message)) return EnqueueResult.StoreFull;
             var seq = ++_order;
             if (_store is not null)
             {
@@ -905,7 +919,7 @@ internal sealed class ProcessMailboxes
         List<Message> gone = [];
         foreach (var i in all)
         {
-            if (count <= MaxHeldMessages && chars <= MaxHeldChars && i.Message.SentAt >= oldest) continue;
+            if (count <= 2 * MaxHeldMessages && chars <= 2 * MaxHeldChars && i.Message.SentAt >= oldest) continue;
             var key = MailboxStore.KeyOf(i.Message);
             _held[key].Remove(i);
             if (_held[key].Count == 0) _held.Remove(key);

@@ -113,7 +113,7 @@ Refusals for one recipient appear in `results[].reason` and do not fail the requ
 | `reason` | Means |
 |---|---|
 | `mailbox-full` | that mailbox already holds the maximum |
-| `store-full` | the daemon's total message budget is used up |
+| `store-full` | the host holds as many unread messages as it can: nothing accepted is dropped for want of room, so this one is refused |
 | `not-saved` | the message could not be written to the daemon's disk (full, read-only); nothing was stored, and `server.log` says why |
 | `starting` | `typed` mode to several: this one is still to be taken over |
 | `upgrading` | the daemon is handing over to its successor; send again in a few seconds |
@@ -499,8 +499,8 @@ Limits:
 | `whenReady` messages held | 16 per target, 256 per daemon (`queue-full`); each at most 24 h |
 | messages per mailbox | 256 (`mailbox-full`) |
 | mailboxes | 1 024 |
-| total text held | 4 Mi chars (`store-full`) |
-| mail held for processes this daemon has not got, or whose sender is still to be told | 5 000 messages, 4 Mi chars, 90 days; the oldest is dropped, logged, mail an agent will resume last |
+| unread on a host in all: in mailboxes, held for ended processes, and held until a sender is told | 5 000 messages, 4 Mi chars (`store-full`, said to the sender at once); BeagleTerm's own notes always fit |
+| mail held for processes this daemon has not got, or whose sender is still to be told | 90 days; then it is dropped, logged. A file with more than twice the limit above loses the oldest, mail an agent will resume last |
 | recipients named in one array | 64 |
 | `recv` max | 100 per call |
 | `recv` / `waitFor` / `lock` wait | 600 s |

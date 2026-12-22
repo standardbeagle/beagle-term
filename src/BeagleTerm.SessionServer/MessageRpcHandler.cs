@@ -703,12 +703,14 @@ internal sealed partial class MessageRpcHandler : RpcHandlerBase
         {
             ProcessMailboxes.EnqueueResult.Ok => new(address, processId, true, "mailbox"),
             ProcessMailboxes.EnqueueResult.Duplicate => new(address, processId, true, "mailbox", Duplicate: true),
-            ProcessMailboxes.EnqueueResult.MailboxFull => new(address, processId, false, "mailbox", "mailbox-full"),
+            ProcessMailboxes.EnqueueResult.MailboxFull => new(address, processId, false, "mailbox", "mailbox-full",
+                Note: $"not delivered: their mailbox is full ({ProcessMailboxes.MaxMessagesPerMailbox} unread messages). Send it again once they have read some"),
             ProcessMailboxes.EnqueueResult.NotSaved => new(address, processId, false, "mailbox", "not-saved",
                 Note: "not delivered: this host's session server could not save the message (its disk is full or cannot be written; server.log says which). Send it again once that is fixed"),
             ProcessMailboxes.EnqueueResult.Upgrading => new(address, processId, false, "mailbox", "upgrading",
                 Note: "not delivered: this host's session server is handing over to a newer one. Send it again in a few seconds"),
-            _ => new(address, processId, false, "mailbox", "store-full"),
+            _ => new(address, processId, false, "mailbox", "store-full",
+                Note: "not delivered: this host holds as many unread messages as it can. Send it again once some have been read"),
         };
 
     private static string ReasonSuffix(Delivery d) => d.Delivered || d.Reason is null ? "" : " reason=" + d.Reason;

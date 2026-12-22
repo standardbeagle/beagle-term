@@ -156,4 +156,27 @@ public class ProcessMailboxesTests
         Assert.NotNull(box.Recall("m0"));
         Assert.Null(box.Recall(null));
     }
+
+    /// <summary>
+    /// The limit is said to the sender as it sends. Everything accepted under it is still there when every process ends unread, and
+    /// BeagleTerm's own note, which is what makes room again, is always taken.
+    /// </summary>
+    [Fact]
+    public void WhatIsAcceptedNeverGoesForWantOfRoom_TheSendOverTheLimitIsRefused()
+    {
+        var mail = new ProcessMailboxes { EndedUnread = _ => { } };
+        ProcessMailboxes.Message From(string? sender, string client, int n, string to) =>
+            new($"m{n}", $"m{n}", null, new(sender ?? "beagleterm", sender, null, null, client), to, to, "x", "mailbox", DateTime.UtcNow);
+        for (var i = 0; i < ProcessMailboxes.MaxHeldMessages; i++)
+            Assert.Equal(ProcessMailboxes.EnqueueResult.Ok, mail.Enqueue(From("p-lead", "c1", i, $"p{i / ProcessMailboxes.MaxMessagesPerMailbox}")));
+
+        Assert.Equal(ProcessMailboxes.EnqueueResult.StoreFull, mail.Enqueue(From("p-lead", "c1", 9001, "p-other")));
+        mail.Prune(_ => false); // all of them end
+        Assert.Equal(ProcessMailboxes.MaxHeldMessages, mail.HeldCount);
+        Assert.Equal(ProcessMailboxes.EnqueueResult.StoreFull, mail.Enqueue(From("p-lead", "c1", 9002, "p-other")));
+        Assert.Equal(ProcessMailboxes.EnqueueResult.Ok, mail.Enqueue(From(null, MessageRpcHandler.DaemonClientId, 9003, "p-lead")));
+
+        mail.DropHeld("p0", mail.HeldFor("p0")); // told
+        Assert.Equal(ProcessMailboxes.EnqueueResult.Ok, mail.Enqueue(From("p-lead", "c1", 9004, "p-other")));
+    }
 }
