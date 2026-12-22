@@ -319,9 +319,10 @@ test.describe('the output meets the command bar', () => {
         await dockPrograms(page, 5);
         await endFirstDocked(page);
         await leaveWaiting(page);
-        await runCommand(page, "1..40 | ForEach-Object { \"trail-line-$_\" }");
+        // Before the next command: runCommand counts blocks, and the ended program's hidden one goes with it.
         const count = page.locator(`${active} [data-testid="console-header-count"]`);
         await expect(count, 'running work only: four docked and one moved; the one that ended left by itself').toContainText('5 live', { timeout: 20_000 });
+        await runCommand(page, "1..40 | ForEach-Object { \"trail-line-$_\" }");
         await expectMeets(page, atTop ? 'entry-top-trail' : 'trail');
 
         // All of it is one press away, in the console header's one list.
