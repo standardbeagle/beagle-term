@@ -1,11 +1,11 @@
 // Which tab a reload comes back on. The window's active tab may be a desktop of this computer or of another host, and the
 // backend remembers it for all of them (DaemonDesktopBackend). A restore lists this computer first and then each connected
-// host, and each listing marks the active tab when it holds it.
+// host, and marks the active tab once all of them are listed.
 //
 // Safety: a reload in front of a connected host's desktop comes back on it (`the-tab-in-front-stays`). This computer's first
-// tab stands in only for an active tab nothing will list: it is gone, or its host is not connected. Unprotected, it stands
-// in for any active tab this computer does not have, and statewalk check finds: this computer is listed, its first tab is
-// remembered as the active one, and the host's listing no longer marks its own.
+// tab stands in only for an active tab no listing has, and is then the one remembered (`what-is-shown-is-remembered`).
+// Unprotected, each listing decides, and statewalk check finds: this computer is listed, its first tab is remembered as the
+// active one, and the host's listing no longer marks its own.
 //
 // Check and TLC only: DaemonDesktopBackendTests.Restore_ComesBackOnTheActiveTab_OfAnotherHostToo drives it, and
 // persistence-reload.spec.ts in a real window.
@@ -19,10 +19,10 @@ machine "Far" {
     state "Dropped" terminal=#true observe="it is not connected, so a restore does not list it"
     instance "far"
 
-    action "drop" environment=#true description="the connection ends before the reload" {
+    action "drop" environment=#true description="the connection ends before the host is listed" {
         move from="Connected" to="Dropped"
         roles "host"
-        requires "restore is Asked" bound=#true
+        requires "restore in (Asked, ListedHere)" bound=#true
     }
 }
 
@@ -35,30 +35,35 @@ machine "Active" {
 machine "Restore" {
     state "Asked" initial=#true observe="the window loads and asks for its desktops"
     state "ListedHere" observe="this computer is listed"
-    state "Drawn" terminal=#true observe="every connected host is listed, and the window is drawn"
+    state "ListedBoth" observe="the host is listed too"
+    state "ListedAlone" observe="the host is not connected and was not asked"
+    state "Drawn" terminal=#true observe="the window is drawn"
     instance "restore"
 
-    action "listHereStandIn" environment=#true description="this computer is listed, and its first tab stands in for the active one" {
+    action "listHere" environment=#true description="this computer is listed" {
         move from="Asked" to="ListedHere"
         roles "backend"
-        requires "far is Dropped" bound=#true
-        effect instance="active" from="FarTab" to="NearTab"
     }
-    action "listHereOnly" environment=#true description="this computer is listed; the active tab is the host's to mark" {
-        move from="Asked" to="ListedHere"
-        roles "backend"
-        requires "far is Connected" bound=#true
-    }
-    action "listFar" environment=#true description="the host is listed: it marks the active tab if that is its own" {
-        move from="ListedHere" to="Drawn"
+    action "listFar" environment=#true description="the host is listed" {
+        move from="ListedHere" to="ListedBoth"
         roles "backend"
         requires "far is Connected" bound=#true
     }
     action "leaveFar" environment=#true description="the host is not connected and is not asked" {
-        move from="ListedHere" to="Drawn"
+        move from="ListedHere" to="ListedAlone"
         roles "backend"
         requires "far is Dropped" bound=#true
+    }
+    action "draw" environment=#true description="the remembered tab is among those listed, and is marked active" {
+        move from="ListedBoth" to="Drawn"
+        roles "backend"
+    }
+    action "drawAlone" environment=#true description="the remembered tab was not listed: this computer's first stands in" {
+        move from="ListedAlone" to="Drawn"
+        roles "backend"
+        effect instance="active" from="FarTab" to="NearTab"
     }
 }
 
 invariant "the-tab-in-front-stays" "not (restore is Drawn and far is Connected and active is NearTab)"
+invariant "what-is-shown-is-remembered" "not (restore is Drawn and far is Dropped and active is FarTab)"

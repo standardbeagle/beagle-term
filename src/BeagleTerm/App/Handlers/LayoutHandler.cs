@@ -325,13 +325,18 @@ internal sealed class LayoutHandler : IMessageHandler
             if (_failRestore && Interlocked.Decrement(ref _failuresRemaining) >= 0)
                 throw new InvalidOperationException($"{FailRestoreEnvVar} is set");
             var local = await _layout.GetLayoutAsync(null).ConfigureAwait(false);
-            var (hostDesktops, unreachable, hostsHaveATab) = await ListHostsAsync(p).ConfigureAwait(false);
+            var (hosts, unreachable, hostsHaveATab) = await ListHostsAsync(p).ConfigureAwait(false);
             // The window has a tab if ANY host has an attached desktop; only when none does is one
             // made, on this computer (IDesktopBackend.GetLayoutAsync).
             if (!hostsHaveATab && local.Desktops.All(d => d.DetachedAt is not null))
                 local = await _layout.GetLayoutAsync(null, makeATabIfNone: true).ConfigureAwait(false);
-            payload = LayoutWire.ToRestoredPayload(local);
-            payload["desktops"] = ((object[])payload["desktops"]!).Concat(hostDesktops).ToArray();
+            var active = _layout.SettleActive(local.Desktops.Concat(hosts.SelectMany(h => h.Snapshot.Desktops))
+                .Where(d => d.DetachedAt is null).Select(d => d.Id).ToList());
+            LayoutSnapshot Marked(LayoutSnapshot s) =>
+                new(s.Desktops.Select(d => d with { IsActive = d.Id == active }).ToList(), active);
+            payload = LayoutWire.ToRestoredPayload(Marked(local));
+            payload["desktops"] = ((object[])payload["desktops"]!)
+                .Concat(hosts.SelectMany(h => LayoutWire.ToRestoredPayloadFor(Marked(h.Snapshot), h.Host))).ToArray();
             if (p.TryGetProperty("hosts", out var hostsAsked) && hostsAsked.ValueKind == JsonValueKind.Array)
                 payload["unreachableHosts"] = unreachable.ToArray();
         }
@@ -806,7 +811,7 @@ internal sealed class LayoutHandler : IMessageHandler
     internal const string HostUnreachable = "That host could not be reached";
 
     /// <summary>
-    /// Appends the desktops of other hosts to a restore payload, each stamped with its <c>host</c>: every
+    /// The desktops of other hosts a restore adds, by <c>host</c>: every
     /// host the request names (<c>hosts</c>, connection URIs) and every host this backend holds a live
     /// bridge to (<see cref="IDesktopBackend.ConnectedHosts"/>). The page's own boot names none — it cannot
     /// know which hosts own its tabs before it has them — so without the second half a reload dropped the
@@ -814,9 +819,9 @@ internal sealed class LayoutHandler : IMessageHandler
     /// <c>unreachableHosts</c> and its desktops are simply absent — never deleted, and never a reason to
     /// fail the restore of this computer's own. A desktop two spellings of one host both list is sent once.
     /// </summary>
-    private async Task<(List<object> Desktops, List<object> Unreachable, bool AnyAttached)> ListHostsAsync(JsonElement p)
+    private async Task<(List<(string Host, LayoutSnapshot Snapshot)> Hosts, List<object> Unreachable, bool AnyAttached)> ListHostsAsync(JsonElement p)
     {
-        var desktops = new List<object>();
+        var found = new List<(string Host, LayoutSnapshot Snapshot)>();
         var unreachable = new List<object>();
         var anyAttached = false;
         var seen = new HashSet<string>(StringComparer.Ordinal);
@@ -845,7 +850,7 @@ internal sealed class LayoutHandler : IMessageHandler
             if (snapshot is not null)
             {
                 var fresh = snapshot with { Desktops = snapshot.Desktops.Where(d => listed.Add(d.Id)).ToList() };
-                desktops.AddRange(LayoutWire.ToRestoredPayloadFor(fresh, host));
+                found.Add((host, fresh));
                 anyAttached |= fresh.Desktops.Any(d => d.DetachedAt is null);
             }
             else
@@ -853,7 +858,7 @@ internal sealed class LayoutHandler : IMessageHandler
                 unreachable.Add(new { host, reason = error!.Unsupported ? "unsupported" : "unreachable" });
             }
         }
-        return (desktops, unreachable, anyAttached);
+        return (found, unreachable, anyAttached);
     }
 
     internal const int MaxHosts = 16;

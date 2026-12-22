@@ -58,7 +58,7 @@ internal sealed partial class DaemonDesktopBackend : IDisposable, IAsyncDisposab
     private int _directoryScheduled;
     private bool _disposed;
 
-    /// <summary>The hosts whose bridge is subscribed under every name each goes by.</summary>
+    /// <summary>The hosts whose bridge is subscribed (tests and diagnostics).</summary>
     internal IReadOnlyCollection<string> LiveHosts { get { lock (_liveGate) return _live.Keys.ToArray(); } }
 
     /// <inheritdoc />
