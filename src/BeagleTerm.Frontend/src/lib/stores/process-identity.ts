@@ -176,6 +176,12 @@ export function processWhere(process: DesktopProcess, chat?: AgentChatSlot): Pro
   return { cwd, repo: process.startRepo ?? (cwd ? projectsStore().identityOf(hostKey, cwd) : undefined) };
 }
 
+/** Its host's home folder and platform: from its own session manager, else any on its host; undefined until one says. */
+function homeOf(process: DesktopProcess) {
+  const own = process.sessionManagerId ? sessionManagerStore.getSessionManager(process.sessionManagerId) : undefined;
+  return own?.env?.home ? own.env : sessionManagerStore.managersOn(processConnectionKey(process)).find((m) => m.env?.home)?.env;
+}
+
 /**
  * Where a process runs, as a header shows it: `processWhere`'s directory — for a terminal the one
  * its row records it started in (`startCwd`, kept by the daemon's layout), so it is known for a
@@ -187,9 +193,7 @@ export function processWhere(process: DesktopProcess, chat?: AgentChatSlot): Pro
 export function processCwdDisplay(process: DesktopProcess, chat?: AgentChatSlot): { text: string; raw: string } | null {
   const raw = processWhere(process, chat).cwd;
   if (!raw) return null;
-  const own = process.sessionManagerId ? sessionManagerStore.getSessionManager(process.sessionManagerId) : undefined;
-  const env = own?.env?.home ? own.env
-    : sessionManagerStore.managersOn(processConnectionKey(process)).find((m) => m.env?.home)?.env;
+  const env = homeOf(process);
   return { text: collapseHome(raw, env?.home, isCaseInsensitivePlatform(env?.platform)) || raw, raw };
 }
 
@@ -254,7 +258,12 @@ function chatCommandOf(process: DesktopProcess, chat?: AgentChatSlot): string {
 function listProjectOf(process: DesktopProcess, chat?: AgentChatSlot): string | null {
   // The daemon names a folder that is no repository by its folder, the home folder included.
   const where = processWhere(process, chat);
-  if (where.repo?.state !== 'repo' && processCwdDisplay(process, chat)?.text === '~') return null;
+  if (where.repo?.state !== 'repo') {
+    if (processCwdDisplay(process, chat)?.text === '~') return null;
+    // A shell's home comes a moment after its folder. Until then the folder may be the home one: named as a project it
+    // would take the name back at once, and its row would change height under the pointer.
+    if (process.type === 'powershell' && !homeOf(process)) return null;
+  }
   const said = daemonProjectName(activityIdOf(process));
   if (said) return said;
   return processProjectName(process, chat);

@@ -99,3 +99,10 @@ describe('processLineOf: a command shown beside its panels', () => {
     expect(processLineOf({ ...at, daemonProcessId: 'p-beside' } as DesktopProcess, undefined, { besidePanels: true }).lead).toBe('track');
   });
 });
+
+describe('processLineOf: a shell whose home is not known yet', () => {
+  it('claims no project, so its row does not change height a moment later', () => {
+    const shell = { id: 's', name: 'PowerShell', type: 'powershell', command: 'pwsh', state: 'running', startedAt: '', source: { kind: 'local', cwd: '/home/u' } } as unknown as DesktopProcess;
+    expect(processLineOf(shell)).toMatchObject({ lead: 'PowerShell', leadIsProject: false });
+  });
+});
