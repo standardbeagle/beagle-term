@@ -788,6 +788,21 @@ describe('desktop:restored focus selection', () => {
     expect(desktopStore.activeDesktopId).toBe('d4');
   });
 
+  it('a reopened desktop stays behind when the one in front was closed meanwhile', async () => {
+    emit('desktop:restored', {
+      desktops: [rd('d1', true, 1), rd('d2', false, 1), { ...rd('d3', false, 1), detachedAt: '2026-09-02T00:00:00Z' }]
+    });
+    desktopStore.reattachDesktop('d3');
+    const { correlationId } = mockSend.mock.calls.filter(([type]) => type === 'desktop:reattach').at(-1)![1] as { correlationId?: string };
+    desktopStore.closeDesktop('d1');
+    expect(desktopStore.activeDesktopId).toBe('d2');
+    emit('desktop:reattached', { id: 'd3', correlationId, desktops: [rd('d3', true, 1)] });
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(desktopStore.desktops.map((d) => d.id)).toContain('d3');
+    expect(desktopStore.activeDesktopId).toBe('d2');
+  });
+
   it('a tab opened from a saved profile reconnects through that profile on restore', async () => {
     // Its persisted URI carries no auth method, identity files or alias; reconnecting the URI
     // alone made a restored key-file or password-only profile an agent connect.

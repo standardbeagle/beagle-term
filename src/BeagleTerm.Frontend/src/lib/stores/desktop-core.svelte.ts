@@ -170,6 +170,7 @@ export function createDesktopCore(ctx: DesktopContext) {
       setReattaching(id, true);
     });
     const asked = ++visits;
+    const from = ctx.getActiveDesktopId();
 
     void tryRequest<{ id?: string; desktops?: unknown[] }>('desktop:reattach', { id, ...userOpened() }, {
       resultTypes: ['desktop:reattached'],
@@ -180,7 +181,8 @@ export function createDesktopCore(ctx: DesktopContext) {
         // `desktop:reattached` broadcast, and rendering it in each of them ran the reattach
         // bootstrap once per window. Only the window that asked renders it.
         // It comes to the front unless the user went to a desktop, or asked for another one, while the reply was on its way.
-        const activate = visits === asked;
+        // Closing the one in front brings another forward too, which is no visit.
+        const activate = visits === asked && ctx.getActiveDesktopId() === from;
         ctx.renderReattachedDesktop(id, outcome.value.desktops ?? [], { activate });
         // Back as a tab: its foreground takes the keyboard once it is on screen.
         if (activate) centerFocus.request(id);
