@@ -206,14 +206,16 @@ test.describe('Desktops owned by a host daemon', () => {
 
       const b = await ctxB.newPage();
       await installBackendSocketSeam(b);
-      await waitForSession(b, `/?auto-session=${encodeURIComponent(uri)}`);
+      // A plain load, as a second window or a reload is: `?auto-session` would put a shell of its own in front.
+      await b.goto('/');
+      await waitForRestoreSettled(b, 60_000);
       // The backend is connected to the host, so the host's desktop is a tab here from the start (#489), once,
-      // and is not offered as one that is not open.
+      // is not offered as one that is not open, and is in front, as it was.
       await expect(tabOf(b, desktopId)).toHaveCount(1, { timeout: 60_000 });
       await expect(hostSection(b, fragment).locator(`[data-desktop-id="${desktopId}"]`)).toHaveCount(0);
-      await tabOf(b, desktopId).click();
+      await expect(tabOf(b, desktopId)).toHaveClass(/active/);
 
-      // The attached desktop is the active tab: its transcript came back, and it is the same
+      // Its transcript came back, and it is the same
       // runspace (still in /tmp), not a new one.
       await expect(connLabel(b)).toContainText(fragment, { timeout: 120_000 });
       await expect(b.locator('.desktop-content:not(.hidden) .exec-slot:not(.parked) .execution-block').filter({ hasText: 'host-desktop-marker' }))
