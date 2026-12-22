@@ -42,6 +42,8 @@
 
   interface Props {
     process: DesktopProcess;
+    /** A panel of this command is a tile of its own: the card goes by the program's name (pane-tabs). */
+    besidePanels?: boolean;
     isForeground: boolean;
     executing: boolean;
     hasError?: boolean;
@@ -55,13 +57,14 @@
   }
 
   let {
-    process, isForeground, executing, hasError = false, chat, desktopName, dragging = false,
+    process,
+    besidePanels = false, isForeground, executing, hasError = false, chat, desktopName, dragging = false,
     tabIndex = 0, describedBy, onUndock, menuItems
   }: Props = $props();
 
   // Its launch line (`cdsp -c`) is no name: such a terminal goes by its project, as on its rail row.
   const name = $derived(processListName(process, chat));
-  const identity = $derived(processIdentity(process, chat));
+  const identity = $derived(processIdentity(process, chat, { besidePanels }));
   const ringState = $derived(processRingState(process, { chat, executing }));
   /** Whether the working light turns: while the terminal's activity flows (activity-flow.svelte.ts). */
   const ringFlow = $derived(processRingFlow(process, ringState));
