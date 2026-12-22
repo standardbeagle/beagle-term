@@ -33,6 +33,12 @@
   let cardRef: HTMLDivElement;
 
   $effect(() => { cardRef?.focus(); });
+  // The arrow keys may choose a card outside the part of the list on screen: Enter and Delete act on it, so it is shown.
+  $effect(() => {
+    void selectedDesktopIndex;
+    const chosen = selectedProcessIndex >= 0 ? '.card-process.selected' : '.desktop-card.selected';
+    cardRef?.querySelector(chosen)?.scrollIntoView?.({ block: 'nearest' });
+  });
 
   // Every terminal and agent of a desktop, as Go to lists them; a list of its processes named only the shells.
   const lookups = gotoLookups();
@@ -243,7 +249,12 @@
 
   .overview-grid {
     display: grid;
-    grid-template-columns: repeat(auto-fill, minmax(280px, 1fr));
+    grid-template-columns: repeat(auto-fill, minmax(min(280px, 100%), 1fr));
+    /* As high as its card. The cards clip, so an automatic row may shrink to nothing: ten desktops in a half-width
+       window were ten empty bars, with the list still not scrolling. */
+    grid-auto-rows: max-content;
+    min-height: 0;
+    overflow-wrap: anywhere;
     gap: 16px;
     padding: 20px;
     overflow-y: auto;
