@@ -131,7 +131,7 @@
   >
     <header>
       <strong>BeagleTerm {build?.version ?? update.currentVersion}</strong>
-      <button type="button" class="close" aria-label="Close" onclick={() => buildStatusStore.closePanel()}>×</button>
+      <button data-panel-close type="button" class="close" aria-label="Close" onclick={() => buildStatusStore.closePanel()}>×</button>
     </header>
 
     <section>

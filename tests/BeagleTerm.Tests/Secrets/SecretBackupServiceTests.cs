@@ -14,7 +14,7 @@ namespace BeagleTerm.Tests.Secrets;
 /// </summary>
 public sealed class SecretBackupServiceTests : IDisposable
 {
-    private readonly string _root = Path.Combine(Path.GetTempPath(), "beagle-backup-svc", Guid.NewGuid().ToString("N"));
+    private readonly string _root = TestTemp.NewPath("beagle-backup-svc-");
     private readonly string _vaultDir;
     private readonly string _folder;
     private const string HookSecretValue = "b2-hook-canary-7c4e1a9d";
