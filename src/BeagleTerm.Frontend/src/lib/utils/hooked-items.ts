@@ -126,8 +126,8 @@ export const kindBesideHeading = (item: Pick<HookedItem, 'kind' | 'trouble'>): s
  */
 export function nextStep(item: Pick<HookedItem, 'state' | 'kind' | 'trouble'>, canEdit: boolean): string | null {
   const where = canEdit ? '' : ' on your computer';
-  if (item.state === 'missing') return `Install it, or edit the command${where}. Turning it off clears this.`;
-  if (item.state === 'crash-loop') return `Restarting runs the same command again. If it is wrong, edit it first${where}. Turning it off clears this.`;
+  if (item.state === 'missing') return `Install it, or edit the command${where}. Turn it off to stop trying and clear the mark.`;
+  if (item.state === 'crash-loop') return `Restarting runs the same command again. If it is wrong, edit it first${where}. Turn it off to stop trying and clear the mark.`;
   return null;
 }
 

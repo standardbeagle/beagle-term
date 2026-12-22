@@ -98,8 +98,7 @@
       {#if item.can.keep}
         <button type="button" class="sk-btn" disabled={busy} onclick={onKeep}>Keep it running…</button>
       {/if}
-      <!-- What needs a change offers the change first; the rest, starting it again. -->
-      {#if item.trouble}{@render editButton()}{@render restartButton()}{:else}{@render restartButton()}{@render editButton()}{/if}
+      {@render editButton()}{@render restartButton()}
       {#if open}
         {#if onMove?.earlier}<button type="button" class="sk-btn" onclick={onMove.earlier}>Move left on the bar</button>{/if}
         {#if onMove?.later}<button type="button" class="sk-btn" onclick={onMove.later}>Move right on the bar</button>{/if}

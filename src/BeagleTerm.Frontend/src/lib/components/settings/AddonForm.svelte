@@ -70,7 +70,9 @@
   }
 </script>
 
-{#if !editing}
+{#if d.takeOver}
+  <p class="sk-hint takeover">The terminal this runs in now ends once the add-on runs, so there is never a second copy.</p>
+{:else if !editing}
   <Field label="What to add" group hint={WHAT[d.kind]}>
     {#snippet children({ describedBy })}
       <div class="kinds"><Segmented options={kinds} value={d.kind} {describedBy} onChange={(v) => (d.kind = v)} /></div>
@@ -167,6 +169,7 @@
   .mono { font-family: var(--font-mono, monospace); font-size: 0.92em; }
   .wide { max-width: 100%; }
   .browse { margin-bottom: 14px; }
+  .takeover { margin: 0 0 14px; }
   .found { margin-top: 6px; padding: 8px; border: 1px solid var(--border); border-radius: 6px; background: var(--surface-raised); }
   .found { max-height: 13rem; overflow-y: auto; }
   .found h5 { margin: 8px 8px 2px; font-size: 0.82em; font-weight: 600; color: var(--text-muted); }

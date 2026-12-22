@@ -106,7 +106,6 @@
             {/if}
           </div>
           {#if row.trouble && row.reason}<p class="reason">{row.reason}</p>{/if}
-          {#if nextStep(row, false)}<p class="reason">{nextStep(row, false)}</p>{/if}
           {#if problem?.uid === row.uid}<p class="problem" role="alert">{problem.text}</p>{/if}
           {#if open === row.uid}
             <dl>
@@ -119,6 +118,7 @@
             </dl>
           {/if}
           {#if row.output && (row.trouble || open === row.uid)}<p class="said">Last output{#if whenWords(row.outputAt)}, {whenWords(row.outputAt)}{/if}</p><pre>{row.output}</pre>{/if}
+          {#if nextStep(row, false)}<p class="reason">{nextStep(row, false)}</p>{/if}
           {#if row.can.restart && maySwitch && (row.trouble || open === row.uid)}
             <button type="button" class="restart" disabled={busy !== null} onclick={() => void act(row, { restart: true })}>
               {busy === row.uid ? 'Working…' : restartWords(row)}

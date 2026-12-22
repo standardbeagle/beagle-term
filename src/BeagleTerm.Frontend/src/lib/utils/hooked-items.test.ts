@@ -33,7 +33,7 @@ describe('hooked items', () => {
   });
 
   it('never tells the phone to press what it does not have', () => {
-    expect(nextStep(item({ state: 'missing' }), true)).toBe('Install it, or edit the command. Turning it off clears this.');
+    expect(nextStep(item({ state: 'missing' }), true)).toBe('Install it, or edit the command. Turn it off to stop trying and clear the mark.');
     expect(nextStep(item({ state: 'crash-loop' }), false)).toContain('on your computer');
     expect(nextStep(item({}), true)).toBeNull();
   });

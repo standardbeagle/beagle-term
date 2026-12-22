@@ -128,6 +128,7 @@ describe('Settings → Add-ons', () => {
     await open();
     button(row('build'), /Keep it running/).click();
     await settle();
+    expect(target.querySelector('form')!.textContent).toContain('The terminal this runs in now ends');
     target.querySelector<HTMLFormElement>('form')!.requestSubmit();
     await settle();
     expect(h.calls.find(([m]) => m === 'addon:add')![1]).toMatchObject({ name: 'build-feed', command: '/opt/build feed', args: ['--status'], takeOver: 'p9' });
