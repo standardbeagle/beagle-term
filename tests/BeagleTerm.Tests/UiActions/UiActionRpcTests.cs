@@ -347,7 +347,7 @@ public class UiActionRpcTests : IDisposable
         _allow = false;
         Assert.Contains("\"reason\":\"user-declined\"", await Call(h, NewPeer(), UiActionMethods.Register,
             Register(t, "deploy", ""","install":true""", command: """["sh","-c","make deploy"]""")));
-        Assert.Contains("sh -c make deploy", Assert.Single(_asked));
+        Assert.Contains("\"sh\" \"-c\" \"make deploy\"", Assert.Single(_asked));
         Assert.DoesNotContain(h.Store.List(), x => x.Id == "deploy");
         Assert.False(File.Exists(Path.Combine(_dir, "actions", "deploy.json")));
 
