@@ -256,6 +256,8 @@ public class UiActionRpcTests : IDisposable
         Assert.Equal(repo, env["BEAGLE_ACTION_REPO"]);
         Assert.Equal("main", env["BEAGLE_ACTION_BRANCH"]);
         Assert.Equal("0", env["BEAGLE_ACTION_WORKTREE"]);
+        // The run's terminal is named for the action (what its questions are shown as asked by), without the menu's "…".
+        Assert.Equal("New agent here", env["BEAGLE_ACTION_TITLE"]);
         Assert.Equal(("d1", "p1", "window", ""), (env["BEAGLE_ACTION_DESKTOP"], env["BEAGLE_ACTION_PANE"], env["BEAGLE_ACTION_BY"], env["BEAGLE_ACTION_CALLER"]));
         // A fact with a control character is dropped, never passed on.
         Assert.Contains("\"processId\":null", env["BEAGLE_ACTION_CONTEXT"]);

@@ -170,6 +170,7 @@ internal sealed class UiActionRunner
     {
         ["BEAGLE_ACTION_ID"] = action.Id,
         ["BEAGLE_ACTION_RUN"] = runId,
+        ["BEAGLE_ACTION_TITLE"] = action.Title.TrimEnd('…', '.', ' ') is { Length: > 0 } t ? t : action.Title,
         ["BEAGLE_ACTION_PATH"] = ctx.Path ?? "",
         ["BEAGLE_ACTION_REPO"] = ctx.RepoRoot ?? "",
         ["BEAGLE_ACTION_MAIN_REPO"] = ctx.MainRoot ?? "",
