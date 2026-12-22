@@ -504,6 +504,7 @@ public sealed partial class SessionServer : IAsyncDisposable
         follow.Settled = () => (!AdoptsFromDonor || _hasHandedTerminals) && (!TakesCrashLeftovers || _crashRecoveryOver)
             && NothingLeft && _heldElsewhere.IsEmpty;
         _messageHandler.Settled = follow.Settled;
+        _messageHandler.StillRunning = () => LeftRunning.StillRunning;
         follow.OnSettled = () =>
         {
             _messageHandler.StartDeliveries();
@@ -542,8 +543,25 @@ public sealed partial class SessionServer : IAsyncDisposable
 
     /// <param name="hub">As the daemon of the machine that keeps the turns others take.</param>
     internal static SessionServer CreateIsolatedForTests(bool hub = false) =>
-        new(Path.Combine(Path.GetTempPath(), "beagleterm-test-daemon",
-            $"remote-{Environment.ProcessId}-{Guid.NewGuid().ToString("N")[..8]}"), hub);
+        new(NewTestStateRoot("bt-daemon-remote-"), hub);
+
+    /// <summary>
+    /// Where test daemons' state roots go: the test run's own temp root, which the test assembly sets
+    /// at load (its <c>TestTemp.Root</c>, removed when the run ends); the temp directory otherwise.
+    /// </summary>
+    internal static string? TestStateRootParent { get; set; }
+
+    /// <summary>
+    /// A test daemon's private state root: a new, randomly named directory in the run's temp root, as
+    /// <c>mktemp -d</c> makes one, removed on dispose — and with the run's root if a dispose never ran.
+    /// Never a fixed shared parent: every root used to sit under <c>$TMPDIR/beagleterm-test-daemon/</c>,
+    /// which every run on a machine shared, so each daemon a test failed to dispose stayed there for good.
+    /// </summary>
+    private static string NewTestStateRoot(string prefix)
+    {
+        var parent = TestStateRootParent ?? Path.GetTempPath();
+        return Directory.CreateDirectory(Path.Combine(parent, prefix + Guid.NewGuid().ToString("N")[..12])).FullName;
+    }
 
     /// <summary>
     /// A second test daemon over the SAME isolated root as <paramref name="donor"/>: the same socket
@@ -721,8 +739,7 @@ public sealed partial class SessionServer : IAsyncDisposable
             // Unique per INSTANCE, not per seed: two daemons seeded alike in one process (the
             // live-socket refusal tests do exactly this) must not share a directory that the
             // first one to dispose deletes.
-            _isolatedStateRoot = Path.Combine(Path.GetTempPath(), "beagleterm-test-daemon",
-                $"local-{port}-{Environment.ProcessId}-{Guid.NewGuid().ToString("N")[..8]}");
+            _isolatedStateRoot = NewTestStateRoot($"bt-daemon-local-{port}-");
 #pragma warning disable CS0618
             _registry = new SessionRegistry(Path.Combine(_isolatedStateRoot, "sessions.kdl"));
 #pragma warning restore CS0618
@@ -2829,6 +2846,12 @@ internal sealed class ServerClient : IAsyncDisposable
     // Manual line framing state for ReadLineAsync. Single-consumer: the per-client read loop is
     // the only caller, so no synchronization is needed.
     private readonly Memory<char> _readBuffer = new char[8192];
+    // Bytes are read from the stream and decoded here, never through StreamReader.ReadAsync: that treats a read
+    // that filled its byte buffer as "more is coming" and reads again, so a frame of exactly its buffer's size on
+    // an open connection sat unread until the client gave up waiting for the answer. The char buffer holds every
+    // char one byte read can decode to, plus what the decoder carried over from the read before.
+    private readonly byte[] _readBytes = new byte[4096];
+    private Decoder? _decoder;
     private int _readPos;
     private int _readLen;
 
@@ -3021,7 +3044,7 @@ internal sealed class ServerClient : IAsyncDisposable
             {
                 if (_readPos >= _readLen)
                 {
-                    _readLen = await _reader.ReadAsync(_readBuffer, cancellationToken);
+                    _readLen = await ReadCharsAsync(cancellationToken);
                     _readPos = 0;
                     if (_readLen == 0)
                     {
@@ -3057,6 +3080,21 @@ internal sealed class ServerClient : IAsyncDisposable
         catch (OperationCanceledException) { return null; }
         catch (IOException) { return null; }
         catch (ObjectDisposedException) { return null; } // socket aborted by MarkFaulted()
+    }
+
+    /// <summary>
+    /// Whatever the stream has now, decoded: 0 only at end of stream. A read that decodes to no char (the first byte of
+    /// a character split across two reads) reads again.
+    /// </summary>
+    private async Task<int> ReadCharsAsync(CancellationToken cancellationToken)
+    {
+        _decoder ??= _reader.CurrentEncoding.GetDecoder();
+        while (true)
+        {
+            var n = await _reader.BaseStream.ReadAsync(_readBytes, cancellationToken);
+            var chars = _decoder.GetChars(_readBytes.AsSpan(0, n), _readBuffer.Span, flush: n == 0);
+            if (chars > 0 || n == 0) return chars;
+        }
     }
 
     private static string TrimCr(string line) =>

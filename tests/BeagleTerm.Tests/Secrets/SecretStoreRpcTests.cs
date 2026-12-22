@@ -20,7 +20,7 @@ public sealed class SecretStoreRpcTests : IAsyncDisposable
     private const string Canary = "canary-store-0011223344";
     private static readonly TimeSpan Bound = TestTimeouts.Hang;
 
-    private readonly string _dir = Path.Combine(Path.GetTempPath(), "beagle-secret-store-tests", Guid.NewGuid().ToString("N"));
+    private readonly string _dir = TestTemp.NewPath("beagle-secret-store-tests-");
     private readonly Peer _caller = new();
     private readonly Peer _window = new();
     private readonly Peer _otherWindow = new();

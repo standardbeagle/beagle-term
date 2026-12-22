@@ -23,6 +23,8 @@ const HEAVY_PACKAGES = [/^@codemirror\//, /^codemirror$/, /^@lezer\//, /^katex(\
 /** Modules allowed to import a heavy package, or one another. Everything else must not. */
 const HEAVY_MODULES = new Set([
   '/src/lib/components/FileEditor.svelte',
+  // The phone's file viewer and editor, loaded by FileBrowser.svelte when a file opens.
+  '/src/mobile/components/CodeView.svelte',
   '/src/lib/theme/codemirror-theme.ts',
   '/src/lib/utils/language-detect.ts',
   '/src/lib/utils/markdown.ts',

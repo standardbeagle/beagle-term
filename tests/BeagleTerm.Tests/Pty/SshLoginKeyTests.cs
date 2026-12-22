@@ -12,7 +12,7 @@ namespace BeagleTerm.Tests.Pty;
 /// </summary>
 public sealed class SshLoginKeyTests : IDisposable
 {
-    private readonly string _dir = Path.Combine(Path.GetTempPath(), "beagle-login-key-tests", Guid.NewGuid().ToString("N"));
+    private readonly string _dir = TestTemp.NewPath("beagle-login-key-tests-");
 
     public void Dispose()
     {
