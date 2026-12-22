@@ -98,9 +98,9 @@ public sealed class FleetRunHistoryTests
     {
         var h = new FleetRunHistory();
         h.Ingest("box", "box", 8, Records(
-            Hold("win-ci", cores: 4, hours: 2, cpu: 12, onPeer: true),
+            Hold("win-ci", cores: 4, hours: 2, cpu: 12, peakMb: 10, onPeer: true),   // the process that waits: 10 MB
             Hold("unseen", cores: 1, hours: 1, cpu: 0),
-            Hold("reported", cores: 2, hours: 1, cpu: 3600, peakMb: 2048, reported: true),
+            Hold("reported", cores: 2, hours: 1, cpu: 3600, peakMb: 2048, onPeer: true, reported: true),   // its caller said what the work used
             Run("t1", T0.AddMinutes(-5), kind: "test", wall: 3600, cpu: 7200, cores: 4)), T0);
         var day = FleetRunStats.Build(h.Rows(), 1, T0, TimeZoneInfo.Utc).Fleet.Total;
         Assert.Equal((4, 15.0, 9.0), (day.Runs, day.BookedCoreHours, day.UnmeasuredCoreHours));

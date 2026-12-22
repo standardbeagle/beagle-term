@@ -288,8 +288,8 @@ internal sealed class FleetRunHistory
                     {
                         row.Open[at] = seenBefore with { Split = true };
                         split++;
-                        // It was counted as if its use were known: that is taken back. (A cancelled run booked nothing.)
-                        if (!r.Measured && !r.Cancelled)
+                        // It was counted as if its use were known: that is taken back. (A cancelled run, and one that only wraps another, booked nothing.)
+                        if (!r.Measured && !r.Cancelled && !wrapped.Contains(r.Id))
                         {
                             CountUnmeasured(row, r);
                             row.CpuSeconds = Math.Max(0, row.CpuSeconds - r.CpuSeconds);
