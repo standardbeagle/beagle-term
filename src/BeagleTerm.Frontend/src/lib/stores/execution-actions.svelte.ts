@@ -40,6 +40,8 @@ import { terminalPlaces } from './terminal-places.svelte';
 import { parseRunOutcome, type RunOutcome } from '../utils/run-outcome';
 import { keepsThroughClear, withClearedCommands } from '$lib/utils/console-clear';
 import { launchConfirms, parseLaunchConfirm } from './launch-confirm.svelte';
+import { paneTabs } from './pane-tabs.svelte';
+import { widgetTabKey } from '$lib/utils/pane-tabs';
 
 interface SmOutputPayload {
   sessionId: string;
@@ -1158,7 +1160,7 @@ export function createExecutionActions(ctx: DesktopContext, deps: ExecutionActio
     return { type: 'text', block: { content: `\u2192 ${jump.display}`, stream: 'stdout', timestamp: new Date().toISOString() } };
   }
 
-  function spawnWidgetPanel(sessionId: string, processId: string, object: ObjectData): void {
+  function spawnWidgetPanel(sessionId: string, processId: string, object: ObjectData, executionId?: string | null): void {
     const kind = object.widget;
     if (!kind) return;
 
@@ -1171,7 +1173,7 @@ export function createExecutionActions(ctx: DesktopContext, deps: ExecutionActio
     const owner = ctx.ownerOf(processId);
     if (!owner) return;
 
-    widgetPanelStore.spawnOrRefresh(
+    const panel = widgetPanelStore.spawnOrRefresh(
       owner.desktopId,
       kind,
       { sessionManagerId: sessionId, repoPath },
@@ -1180,6 +1182,9 @@ export function createExecutionActions(ctx: DesktopContext, deps: ExecutionActio
       // id is persisted by the layout, so restore re-derives the session from the process.
       processId
     );
+    // The view the user's own line opened: in front also when the pane has shown this panel before.
+    const asked = executionId && ctx.getProcessState(processId)?.executions.find((e) => e.id === executionId)?.enhanced;
+    if (asked) paneTabs.select(owner.desktopId, processId, widgetTabKey(panel.id));
   }
 
   /**
@@ -1560,7 +1565,7 @@ export function createExecutionActions(ctx: DesktopContext, deps: ExecutionActio
         const processId = ctx.getExecutionProcess(payload.executionId);
         if (!processId) return void earlyEvents.hold(payload.executionId, () => onSmObject(payload));
         bufferOutput(processId, payload.executionId, [rowOrJump(processId, payload.data)]);
-        spawnWidgetPanel(payload.sessionId, processId, payload.data);
+        spawnWidgetPanel(payload.sessionId, processId, payload.data, payload.executionId);
       })
     );
 
@@ -1577,7 +1582,7 @@ export function createExecutionActions(ctx: DesktopContext, deps: ExecutionActio
         if (!processId) return void earlyEvents.hold(payload.executionId, () => onSmObjects(payload));
         const rows = expandObjectsBatch(payload);
         bufferOutput(processId, payload.executionId, rows.map((data) => rowOrJump(processId, data)));
-        for (const data of rows) spawnWidgetPanel(payload.sessionId, processId, data);
+        for (const data of rows) spawnWidgetPanel(payload.sessionId, processId, data, payload.executionId);
       })
     );
 

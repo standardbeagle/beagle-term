@@ -44,6 +44,8 @@
   import { onSmartCdJump, cdLineFor, retargetForJump, type SmartCdJump } from '$lib/stores/smart-cd-jumps';
   import { sessionStore } from '$lib/stores/session.svelte';
   import { splitOptionsFor } from '$lib/stores/pane-actions';
+  import { paneTabs } from '$lib/stores/pane-tabs.svelte';
+  import { CLI_TAB } from '$lib/utils/pane-tabs';
   import { sessionManagerStore as smStore } from '$lib/stores/session-manager.svelte';
   import { launchConfirms, launchConfirmText } from '$lib/stores/launch-confirm.svelte';
   import { managerConnectionKey } from '$lib/utils/connection';
@@ -311,6 +313,9 @@
         return;
       }
     }
+
+    // A panel in front of this pane (the view the last line opened) would hide what this line prints.
+    if (target) paneTabs.select(target.desktopId, target.processId, CLI_TAB);
 
     // The CLI: the command runs on its target machine (or the line's `@machine`), in that machine's shell, in
     // the order the desktop's daemon hands out.

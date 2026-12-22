@@ -17,6 +17,9 @@ The block says which view opened and keeps the command as you typed it, in the h
 runs the command itself. If a view cannot open, for example outside a repository, the standard command runs and the block
 says why.
 
+A view opens as a tab in front of the pane. The next line you run brings the shell back to the front, with its output, and
+the view stays one tab away.
+
 ## Built-in rules
 
 | You type | What opens |
