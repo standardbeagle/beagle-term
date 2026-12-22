@@ -13,7 +13,7 @@ namespace BeagleTerm.Tests.Secrets;
 /// </summary>
 public sealed class SecretVaultTests : IDisposable
 {
-    private readonly string _dir = Path.Combine(Path.GetTempPath(), "beagle-secret-tests", Guid.NewGuid().ToString("N"));
+    private readonly string _dir = TestTemp.NewPath("beagle-secret-tests-");
     private const string Canary = "canary-7f3e9a1b2c4d5e6f";
 
     public void Dispose()
