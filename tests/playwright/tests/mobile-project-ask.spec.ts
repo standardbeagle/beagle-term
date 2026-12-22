@@ -82,6 +82,8 @@ for (const colorScheme of ['light', 'dark'] as const) {
       expect(await top('mobile-summary-waiting')).toBeLessThan(await top('mobile-summary-timing'));
       // A thumb's target.
       expect((await asks.nth(0).boundingBox())!.height).toBeGreaterThanOrEqual(44);
+      // The pages slide: the Summary has arrived when the whole row is on screen.
+      await expect(asks.nth(0)).toBeInViewport({ ratio: 1 });
       const shot = testInfo.outputPath(`phone-summary-${colorScheme}.png`);
       await page.screenshot({ path: shot });
       await testInfo.attach(`phone-summary-${colorScheme}`, { path: shot, contentType: 'image/png' });
