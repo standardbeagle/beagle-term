@@ -297,6 +297,36 @@ public sealed class FleetPairsTests
         Assert.Equal(98, snap.Usage.Machines.Single(u => u.Name == "box").CpuNow);                    // 5.87 of the distro's 6
     }
 
+    /// <summary>A minute in which only some polls had Windows' reading: its peak is the largest of them all, and "now" is as old as what it says.</summary>
+    [Fact]
+    public void AMinuteWithAndWithoutTheWholeReading_KeepsItsPeak_AndNowIsAsOldAsItsReading()
+    {
+        FleetMachineSpec Spec(string n) => Specs().Single(s => s.Name == n);
+        MachinePoll At(string json, int second) => Ok(json) with { PolledAt = Now.AddSeconds(second - 60) };
+        var usage = new FleetUsageHistory();
+        usage.Record("box", At(BookedOverUse.Replace("\"hostCores\":7.92", "\"hostCores\":2").Replace("\"busyCores\":4.87", "\"busyCores\":0.5"), 1));
+        usage.Record("box", At(BookedOverUse.Replace("\"reading\":\"fresh\"", "\"reading\":\"stale\"").Replace("\"busyCores\":4.87", "\"busyCores\":5"), 10));
+        usage.Record("box", At(BookedOverUse, 20));
+        usage.Record("box-win", At(UnmeasuredWindows, 40));
+        var machines = new[] { (Spec("box"), At(BookedOverUse, 20)), (Spec("box-win"), At(UnmeasuredWindows, 40)) };
+        var box = FleetAggregator.Build(new FleetFacts("inst", Now, "elsewhere", machines, [], [], [], [], new Dictionary<string, string>(), Usage: usage), 1).Usage!.Hosts.Single();
+        Assert.Equal(99, box.Cpu.Max());
+        Assert.Equal((99, Now.AddSeconds(-40).ToUnixTimeMilliseconds()), (box.CpuNow, box.NowAt!.Value));
+
+        var lone = new FleetUsageHistory();
+        lone.Record("box", At(BookedOverUse.Replace("\"hostCores\":7.92", "\"hostCores\":2").Replace("\"busyCores\":4.87", "\"busyCores\":0.5"), 1));
+        lone.Record("box", At(BookedOverUse.Replace("\"reading\":\"fresh\"", "\"reading\":\"stale\"").Replace("\"busyCores\":4.87", "\"busyCores\":5"), 10));
+        Assert.Equal(75, FleetAggregator.Build(new FleetFacts("inst", Now, "elsewhere", machines, [], [], [], [], new Dictionary<string, string>(), Usage: lone), 1).Usage!.Hosts.Single().Cpu.Max());   // 6 of 8, not the 2 the first poll read
+    }
+
+    [Fact]
+    public void AQueueWithNoSiblingInTheInventory_KeepsItsWholeBooking()
+    {
+        var spec = Specs().Single(s => s.Name == "box");
+        var q = FleetAggregator.Build(new FleetFacts("inst", Now, "elsewhere", [(spec, Ok(BookedOverUse))], [], [], [], [], new Dictionary<string, string>()), 1).Machines.Single().Queues.Single();
+        Assert.Equal((12.0, null), (q.Booked.Cores, q.ForPeer));
+    }
+
     [Fact]
     public void AnOlderTman_WithoutTheMeasure_IsStillReadByItsBookingsAndTheLoadBesideThem()
     {
