@@ -186,6 +186,9 @@ test.describe('a command\'s panel takes its pane; its CLI is a tab', () => {
         .toContainText('usage-fake');
       await expect.poll(async () => (await page.locator(`${active} [data-testid="layout-pane"]:has-text("usage-cli-${token}") [data-block-header]`)
         .boundingBox())?.height ?? 0, { message: 'the command\'s header wrapped onto a second row' }).toBeLessThan(36);
+      // Nothing sits under the output: no black strip in the pixels below the terminal's last row.
+      expect(await page.locator(`${active} [data-testid="layout-pane"]:has-text("usage-cli-${token}") .xterm-viewport`)
+        .evaluate((v) => getComputedStyle(v).backgroundColor)).toBe('rgba(0, 0, 0, 0)');
       await shoot('3-peeled-out');
       await page.reload();
       await expect(panelHost(page), 'the peeled panel did not survive a reload').toBeVisible({ timeout: 60_000 });
