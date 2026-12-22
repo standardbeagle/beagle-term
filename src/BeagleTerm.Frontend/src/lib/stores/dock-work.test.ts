@@ -1,13 +1,17 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+
+const { sent } = vi.hoisted(() => ({ sent: vi.fn() }));
+vi.mock('./background-commands.svelte', () => ({ backgroundCommands: { markSeen: (ref: string) => sent('command', ref) } }));
+vi.mock('./background-jobs.svelte', () => ({ backgroundJobs: { markSeen: (ref: string) => sent('job', ref) } }));
 import { dockWork, WORK_SETTLE_MS } from './dock-work.svelte';
 import { SEEN_MS } from './ended-leave';
 import type { WorkEntry } from './work-items.svelte';
 
 const entry = (id: string, item: Partial<WorkEntry['item']> = {}): WorkEntry => ({
   source: 'command', command: {} as never,
-  item: { id, source: 'command', ref: id, running: true, failed: false, endedAt: null, ...item } as WorkEntry['item']
+  item: { id, source: 'command', ref: id, running: true, failed: false, seen: false, endedAt: null, ...item } as WorkEntry['item']
 });
-const failed = (id: string) => entry(id, { running: false, failed: true, endedAt: 1 });
+const failed = (id: string, item: Partial<WorkEntry['item']> = {}) => entry(id, { running: false, failed: true, endedAt: 1, ...item });
 const ended = (id: string, endedAt = 1) => entry(id, { running: false, endedAt });
 const ids = (es: WorkEntry[]) => es.map((e) => e.item.id);
 
@@ -19,7 +23,7 @@ function show(entries: WorkEntry[], watched: boolean, open: string | null = null
   dockWork.look({ drawn: new Set(ids(dockWork.drawn(entries))), open, watched });
 }
 
-beforeEach(() => { vi.useFakeTimers(); dockWork.reset(); });
+beforeEach(() => { vi.useFakeTimers(); sent.mockClear(); dockWork.reset(); });
 afterEach(() => { dockWork.reset(); vi.useRealTimers(); });
 
 describe('dockWork', () => {
@@ -49,10 +53,19 @@ describe('dockWork', () => {
     show(now, false);
     vi.advanceTimersByTime(SEEN_MS * 10);
     expect(ids(dockWork.drawn(now))).toEqual(['a']);
+    expect(sent).not.toHaveBeenCalled();
     dockWork.look({ drawn: new Set(['a']), open: null, watched: true });
     vi.advanceTimersByTime(SEEN_MS);
-    expect(dockWork.drawn(now)).toEqual([]);
+    expect(sent.mock.calls).toEqual([['command', 'a']]);
+  });
+
+  it('a failure its record says was seen is never drawn, only listed as finished', () => {
+    const now = [failed('a', { seen: true }), failed('b')];
+    show(now, true);
+    expect(ids(dockWork.drawn(now))).toEqual(['b']);
     expect(ids(dockWork.finished(now))).toEqual(['a']);
+    vi.advanceTimersByTime(SEEN_MS);
+    expect(sent.mock.calls).toEqual([['command', 'b']]);
   });
 
   it('a failed item in a column that is not drawn was not seen', () => {
@@ -68,16 +81,12 @@ describe('dockWork', () => {
     show(now, true, 'a');
     vi.advanceTimersByTime(SEEN_MS * 10);
     expect(ids(dockWork.drawn(now))).toEqual(['a']);
-    dockWork.markSeen('a');
-    expect(dockWork.drawn(now)).toEqual([]);
+    expect(sent).not.toHaveBeenCalled();
   });
 
-  it('forgets what its host dropped: the same id coming back is new', () => {
-    const now = [failed('a')];
-    show(now, false);
-    dockWork.markSeen('a');
-    dockWork.note([]);
-    show(now, false);
-    expect(ids(dockWork.drawn(now))).toEqual(['a']);
+  it('seen is told to whoever holds the record', () => {
+    dockWork.markSeen(failed('a').item);
+    dockWork.markSeen(failed('j', { source: 'job' }).item);
+    expect(sent.mock.calls).toEqual([['command', 'a'], ['job', 'j']]);
   });
 });

@@ -54,6 +54,16 @@ describe('background jobs', () => {
     expect(backgroundJobs.jobs.map((j) => [j.instanceId, j.state])).toEqual([['a', 'Running'], ['c', 'Completed']]);
   });
 
+  it('seen is kept with the job by its manager, and shown at once', () => {
+    deliver('job:list', { sessionManagerId: 'sm-1', jobs: [job('a', 'sm-1', 'Failed'), job('b', 'sm-1', 'Failed')] });
+    backgroundJobs.markSeen('a');
+    expect(mockSend).toHaveBeenCalledWith('job:markSeen', { instanceId: 'a', sessionManagerId: 'sm-1' });
+    expect(backgroundJobs.jobs.map((j) => !!j.seen)).toEqual([true, false]);
+    // Another window saw the other one.
+    deliver('job:seen', { instanceId: 'b' });
+    expect(backgroundJobs.jobs.map((j) => !!j.seen)).toEqual([true, true]);
+  });
+
   it('two holders subscribe once, and the first to leave does not silence the other', () => {
     const second = backgroundJobs.start();
     second();

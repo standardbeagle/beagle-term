@@ -208,6 +208,52 @@ public class SmRuntimeRpcTests : IAsyncLifetime
         Assert.True(missing.IsError);
     }
 
+    /// <summary>
+    /// The dock keeps a failed job until the user has seen it, and a window that reloads learns from the list
+    /// whether they had: seen is the job's own, told to every client.
+    /// </summary>
+    [Fact]
+    public async Task Jobs_SeenIsKeptWithTheEndedJob_AndAnnounced()
+    {
+        var smId = await ConnectAsync("rt-jobs-seen");
+        await ExecAndWaitAsync(smId, "Start-Job { Start-Sleep 60 } | Out-Null");
+        async Task<JsonElement> JobWhen(Func<JsonElement, bool> ready)
+        {
+            for (var i = 0; i < 100; i++)
+            {
+                var list = await _bridge.SendRequestAsync("sm.jobs.list", new { sessionManagerId = smId });
+                Assert.False(list.IsError, list.Error?.Message);
+                var jobs = list.Result!.Value.GetProperty("jobs");
+                if (jobs.GetArrayLength() > 0 && ready(jobs[0])) return jobs[0].Clone();
+                await Task.Delay(100);
+            }
+            throw new Xunit.Sdk.XunitException("the job never got there");
+        }
+        var instanceId = (await JobWhen(_ => true)).GetProperty("instanceId").GetString()!;
+        var announced = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
+        _bridge.NotificationReceived += (_, e) =>
+        {
+            if (e.Method == "job.seen" && e.Params is { } p) announced.TrySetResult(p.GetProperty("instanceId").GetString()!);
+        };
+
+        // Nothing has ended yet: there is no end to have seen.
+        var early = await _bridge.SendRequestAsync("sm.jobs.seen", new { sessionManagerId = smId, instanceId });
+        Assert.False(early.IsError, early.Error?.Message);
+        Assert.False(early.Result!.Value.GetProperty("success").GetBoolean());
+
+        await _bridge.SendRequestAsync("sm.jobs.stop", new { sessionManagerId = smId, instanceId });
+        Assert.False((await JobWhen(j => j.GetProperty("state").GetString() != "Running")).GetProperty("seen").GetBoolean());
+
+        var seen = await _bridge.SendRequestAsync("sm.jobs.seen", new { sessionManagerId = smId, instanceId });
+        Assert.True(seen.Result!.Value.GetProperty("success").GetBoolean());
+        Assert.Equal(instanceId, await announced.Task.WaitAsync(TestTimeouts.Hang));
+        Assert.True((await JobWhen(_ => true)).GetProperty("seen").GetBoolean());
+
+        var missing = await _bridge.SendRequestAsync("sm.jobs.seen",
+            new { sessionManagerId = smId, instanceId = Guid.NewGuid().ToString() });
+        Assert.True(missing.IsError);
+    }
+
     [Fact]
     public async Task Status_ReportsRunning_WhileACommandHoldsTheRunspace()
     {

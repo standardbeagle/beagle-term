@@ -172,6 +172,33 @@ test('tests that fail stay, first and counted, until they are seen', async ({ br
   await close();
 });
 
+test('a failure the user has seen is not drawn again after a reload; one they have not seen is', async ({ browser, baseURL }) => {
+  const { page, close } = await open(browser, baseURL, { testRun: 'failed' });
+  const run = item(page, 'command:b-test');
+  // Every frame from here on: a failure drawn for a moment and taken away again is what this is about.
+  await page.addInitScript(() => {
+    const w = window as unknown as { drewFailedRun?: boolean };
+    new MutationObserver(() => { if (document.querySelector('[data-process-id="command:b-test"]')) w.drewFailedRun = true; })
+      .observe(document, { childList: true, subtree: true, attributes: true, attributeFilter: ['data-process-id'] });
+  });
+  const drewIt = () => page.evaluate(() => !!(window as unknown as { drewFailedRun?: boolean }).drewFailedRun);
+
+  await page.reload();
+  await expect(run).toHaveAttribute('data-state', 'failed', { timeout: 20_000 });
+  expect(await drewIt()).toBe(true);
+  await run.click();
+  await page.getByTestId('work-output-close').click();
+  await expect(run).toHaveCount(0);
+
+  await page.reload();
+  // The rest of the same list is drawn, so the failure's time to appear has come and gone.
+  await expect(workItems(page)).toHaveCount(5, { timeout: 20_000 });
+  expect(await drewIt()).toBe(false);
+  await sidebar(page).getByTestId('dock-view-menu').click();
+  await expect(page.getByTestId('dock-menu-finished')).toHaveCount(1);
+  await close();
+});
+
 test('a run that broke is red; a clean finish is not drawn', async ({ browser, baseURL }) => {
   const { page, host, close } = await open(browser, baseURL);
   await host.push!('background:completed', { processId: 'b-script', exitCode: 127, cancelled: false, outcome: { outcome: 'infra-failed', cause: 'tool-missing', alerts: true } });

@@ -231,6 +231,13 @@ function announced(host: FixedHost, type: string, payload: Record<string, unknow
       const c = commands.find((c) => c.id === payload.processId);
       return c ? [{ type: 'background:output', payload: { processId: c.id, command: c.command, isRunning: c.isRunning, outputs: (c.output ?? []).map(textOutput) } }] : [];
     }
+    // Kept with the record, so the next listing (a window that reloaded) says it too.
+    case 'background:markSeen': {
+      const c = commands.find((c) => c.id === payload.processId);
+      if (!c) return [];
+      c.seen = true;
+      return [{ type: 'background:seen', payload: { processId: c.id } }];
+    }
     default: return [];
   }
 }
