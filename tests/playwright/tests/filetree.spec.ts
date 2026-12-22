@@ -102,6 +102,33 @@ test("a row's menu is over a panel in front of the tree, not under it", async ({
   await expect(items).toHaveCount(0);
 });
 
+test('the panel opened last is in front: the ports, then the file tree opened over them', async ({ page }) => {
+  await page.setViewportSize({ width: 600, height: 800 });
+  const ports = page.locator('.desktop-content:not(.hidden) .ports-panel');
+  const tree = page.locator('.desktop-content:not(.hidden) .filetree-panel');
+  await statusMenu(page, 'ports');
+  await expect(ports).toBeVisible();
+  await openFileTree(page);
+  /** Which of the two has the point in the middle of what they share. */
+  const inFront = async () => {
+    const a = (await ports.boundingBox())!;
+    const b = (await tree.boundingBox())!;
+    const left = Math.max(a.x, b.x);
+    const right = Math.min(a.x + a.width, b.x + b.width);
+    expect(right - left, 'the panels do not overlap').toBeGreaterThan(20);
+    return page.evaluate(([x, y]) => {
+      const at = document.elementFromPoint(x, y);
+      return at?.closest('.ports-panel') ? 'ports' : at?.closest('.filetree-panel') ? 'files' : 'neither';
+    }, [(left + right) / 2, a.y + a.height / 2]);
+  };
+  await expect.poll(inFront).toBe('files');
+  await statusMenu(page, 'ports');
+  await expect(ports).toHaveCount(0);
+  await statusMenu(page, 'ports');
+  await expect(ports).toBeVisible();
+  await expect.poll(inFront).toBe('ports');
+});
+
 /** Absolute root path shown in the tree header. */
 async function treeRootPath(page: Page): Promise<string> {
   const rootPath = (await fileTree(page).locator('.header .root-label').getAttribute('title'))?.trim();

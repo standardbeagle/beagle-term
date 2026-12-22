@@ -169,12 +169,16 @@
 
   // --- Panel toggles (the right rail's visibility is dockStore's) ---
   let showEnvVars = $state(false);
-  /** The right-hand panel opened last: in a narrow window they share one place, and it is the one in front. */
-  let frontPanel = $state<'env' | 'modules' | 'plugins' | 'ports'>('env');
-  $effect(() => { if (showEnvVars) frontPanel = 'env'; });
-  $effect(() => { if (showModules) frontPanel = 'modules'; });
-  $effect(() => { if (showPlugins) frontPanel = 'plugins'; });
-  $effect(() => { if (showPorts) frontPanel = 'ports'; });
+  /** The side panels in the order they were opened: in a narrow window they lie over each other, the last one in front. */
+  type SidePanel = 'files' | 'env' | 'modules' | 'plugins' | 'ports';
+  let panelOrder = $state<SidePanel[]>([]);
+  const raisePanel = (p: SidePanel) => { panelOrder = [...untrack(() => panelOrder).filter((x) => x !== p), p]; };
+  const panelLayer = (p: SidePanel) => Math.max(0, panelOrder.indexOf(p));
+  $effect(() => { if (showFileTree) raisePanel('files'); });
+  $effect(() => { if (showEnvVars) raisePanel('env'); });
+  $effect(() => { if (showModules) raisePanel('modules'); });
+  $effect(() => { if (showPlugins) raisePanel('plugins'); });
+  $effect(() => { if (showPorts) raisePanel('ports'); });
   let showModules = $state(false);
   let showPlugins = $state(false);
   let showFileTree = $state(false);
@@ -1205,7 +1209,7 @@
           : fgProc?.type === 'pty' ? daemonFolderOf(fgProc) : undefined}
         <div class="desktop-content" class:hidden={!isActive} data-desktop-id={desktop.id}>
           {#if showFileTree}
-            <div class="filetree-panel">
+            <div class="filetree-panel" style:--layer={panelLayer('files')}>
               <!-- Over every state of the tree, waiting and unavailable ones too. -->
               <button data-panel-close type="button" class="filetree-close" data-testid="filetree-close"
                 title="Close the file tree" aria-label="Close the file tree" onclick={() => (showFileTree = false)}>×</button>
@@ -1254,7 +1258,7 @@
           {#if showPorts}
             <!-- Right-edge sibling of .filetree-panel: one drawer per desktop, scoped to that
                  desktop's foreground session, so a port always names a host you are attached to. -->
-            <div class="ports-panel" class:front={frontPanel === 'ports'}>
+            <div class="ports-panel" style:--layer={panelLayer('ports')}>
               <PortsDrawer sessionManagerId={ftSmId} onClose={() => (showPorts = false)} />
             </div>
           {/if}
@@ -1273,18 +1277,18 @@
     </main>
     <ProcessDragGhost />
     {#if showEnvVars}
-      <div class="env-panel-container" class:front={frontPanel === 'env'}>
+      <div class="env-panel-container" style:--layer={panelLayer('env')}>
         <EnvVarsPanel onClose={() => (showEnvVars = false)} />
       </div>
     {/if}
     {#if showModules}
-      <div class="modules-panel-container" class:front={frontPanel === 'modules'}>
+      <div class="modules-panel-container" style:--layer={panelLayer('modules')}>
         <!-- Scoped like the file tree and the ports drawer: the active desktop's foreground session. -->
         <ModulesPanel sessionManagerId={modulesSessionManagerId} onClose={() => (showModules = false)} />
       </div>
     {/if}
     {#if showPlugins}
-      <div class="plugins-panel-container" class:front={frontPanel === 'plugins'}>
+      <div class="plugins-panel-container" style:--layer={panelLayer('plugins')}>
         <PluginsPanel onClose={() => (showPlugins = false)} />
       </div>
     {/if}
@@ -1756,13 +1760,10 @@
       top: 0;
       right: 0;
       bottom: 0;
-      z-index: 35; /* under the opened rail (40) */
+      z-index: calc(35 + var(--layer)); /* five panels: under the opened rail (40) */
       max-width: calc(100% - 48px);
       box-shadow: -8px 0 24px var(--scrim-overlay);
     }
-    .env-panel-container.front,
-    .modules-panel-container.front,
-    .plugins-panel-container.front { z-index: 36; }
   }
   /* The file tree and the ports list likewise, from the width where the rail, one of them and the dock leave the work
      under about 200 px: beside it, half a 1920 px screen had a 76 px console. */
@@ -1773,13 +1774,12 @@
       position: absolute;
       top: 0;
       bottom: 0;
-      z-index: 35; /* under the opened rail (40) */
+      z-index: calc(35 + var(--layer)); /* five panels: under the opened rail (40) */
       max-width: calc(100% - 48px);
       box-shadow: 0 0 24px var(--scrim-overlay);
     }
     .filetree-panel { left: 0; }
     .ports-panel { right: 0; }
-    .ports-panel.front { z-index: 36; }
   }
 
   .power-wrap { position: relative; display: inline-block; }
