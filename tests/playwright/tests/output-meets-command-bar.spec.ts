@@ -77,7 +77,7 @@ let n = 0; setInterval(() => process.stdout.write('pty-tick-' + (++n) + '\\r\\n'
  *
  * - the band between the scroller's edge and the bar's edge is at most the bar's own margin, and no in-flow element
  *   outside the two is drawn in it;
- * - scrolled to its end, the scroller's last in-flow child is list content, not a status row.
+ * - scrolled to its end, the scroller's last in-flow child is a command's own output, and no other row is past it.
  */
 async function between(page: Page): Promise<string[]> {
   return page.evaluate((sel) => {
@@ -129,13 +129,26 @@ async function between(page: Page): Promise<string[]> {
       }
     };
     flat(out);
-    if (!out.classList.contains('split') && kids.length > 0) {
-      const edge = atTop
-        ? kids.reduce((a, c) => (c.getBoundingClientRect().top < a.getBoundingClientRect().top ? c : a))
-        : kids.reduce((a, c) => (c.getBoundingClientRect().bottom > a.getBoundingClientRect().bottom ? c : a));
-      const content = edge.matches('.execution-block, .stub-row, .waiting-row, .earlier-fold, .pane-interruption')
-        || !!edge.querySelector('.execution-block');
-      if (!content) problems.push(`the output ends with ${name(edge)}, not with its content`);
+    // Only what a command printed is content. A row about a command (moved, waiting, folded, interrupted) is not, however
+    // it is styled: such rows were once let through here, and they piled up between the output and the bar.
+    const isOutput = (el: Element) => el.matches('.execution-block') || !!el.querySelector('.execution-block');
+    if (!out.classList.contains('split') && kids.some(isOutput)) {
+      const box = (el: Element) => el.getBoundingClientRect();
+      const edge = kids.reduce((a, c) => ((atTop ? box(c).top < box(a).top : box(c).bottom > box(a).bottom) ? c : a));
+      if (!isOutput(edge)) problems.push(`the output ends with ${name(edge)}, not with its content`);
+      // Every row past the last output, not only the outermost: one report names them all.
+      const blocks = kids.filter(isOutput).map(box);
+      const end = atTop ? Math.min(...blocks.map((r) => r.top)) : Math.max(...blocks.map((r) => r.bottom));
+      for (const el of kids) {
+        if (isOutput(el)) continue;
+        if (atTop ? box(el).bottom <= end + 0.5 : box(el).top >= end - 0.5) problems.push(`past the last output: ${name(el)}`);
+      }
+      // A list longer than its view, scrolled to its end: the last output itself touches the bar.
+      if (out.scrollHeight > out.clientHeight + 1) {
+        const barEdge = bar.getBoundingClientRect();
+        const gap = atTop ? end - barEdge.bottom : barEdge.top - end;
+        if (gap > 16) problems.push(`${Math.round(gap)}px between the last output and the command bar`);
+      }
     }
     return problems;
   }, active);
@@ -187,6 +200,69 @@ async function open(page: Page, width = 1280, height = 820): Promise<void> {
   if (width < 600 && (await rail.getAttribute('aria-label')) === 'Collapse sidebar') await rail.click();
 }
 
+/** Runs `n` programs in the console and docks each from its own header, as a user puts running work away. */
+async function dockPrograms(page: Page, n: number): Promise<void> {
+  const cards = page.locator('aside.dock-sidebar .dock-card');
+  for (let i = 0; i < n; i++) {
+    const before = await cards.count();
+    await startLongPty(page);
+    const block = page.locator(`${active} .exec-slot:not(.parked) .execution-block`).filter({ has: page.locator('.xterm') }).last();
+    await block.hover();
+    await block.locator('[data-testid="pane-dock"]').click();
+    await expect(cards).toHaveCount(before + 1, { timeout: 15_000 });
+  }
+  await textarea(page).focus();
+}
+
+/** Moves the console's last live terminal to a new desktop, as its Move menu does, and says which program it was. */
+async function moveLastToNewDesktop(page: Page): Promise<void> {
+  const block = page.locator(`${active} .exec-slot:not(.parked) .execution-block`).filter({ has: page.locator('.xterm') }).last();
+  const executionId = await block.getAttribute('data-execution-id');
+  await page.evaluate(async (id) => {
+    const { desktopStore } = (await import('/src/lib/stores/desktop.svelte.ts' as string)) as { desktopStore: {
+      activeDesktopId: string; activeForegroundProcess?: { id: string }; createDesktop(): string; setActiveDesktop(id: string): void;
+      getLiveInlinePtySession(id: string): string; moveTerminal(id: string, to: string): { ok: boolean; reason?: string };
+    } };
+    const { consoleMoves } = (await import('/src/lib/stores/console-moves.svelte.ts' as string)) as { consoleMoves: { record(s: unknown, undo: () => void): void; dismissOffer(): void } };
+    const here = desktopStore.activeDesktopId;
+    const consoleId = desktopStore.activeForegroundProcess!.id;
+    const daemonProcessId = desktopStore.getLiveInlinePtySession(id!);
+    const to = desktopStore.createDesktop();
+    desktopStore.setActiveDesktop(here);
+    const moved = desktopStore.moveTerminal(id!, to);
+    if (!moved.ok) throw new Error(moved.reason);
+    desktopStore.setActiveDesktop(here);
+    consoleMoves.record({ daemonProcessId, consoleId, name: 'longrun', place: { kind: 'desktop', desktopId: to } }, () => {});
+    consoleMoves.dismissOffer();
+  }, executionId);
+}
+
+/** Ends the program on the first dock card, as its own exit would (the daemon says so to every window). */
+async function endFirstDocked(page: Page): Promise<void> {
+  const processId = await page.locator('aside.dock-sidebar .dock-card').first().getAttribute('data-process-id');
+  await page.evaluate(async (id) => {
+    const { desktopStore } = (await import('/src/lib/stores/desktop.svelte.ts' as string)) as { desktopStore: {
+      desktops: { processes: { id: string; daemonProcessId?: string; sessionManagerId?: string }[] }[];
+    } };
+    const { send } = (await import('/src/lib/stores/messages.ts' as string)) as { send(t: string, p: unknown): void };
+    const p = desktopStore.desktops.flatMap((d) => d.processes).find((x) => x.id === id)!;
+    send('process:kill', { processId: p.daemonProcessId, sessionManagerId: p.sessionManagerId });
+  }, processId);
+}
+
+/** A command accepted for a machine that is still connecting. */
+async function leaveWaiting(page: Page): Promise<void> {
+  await page.evaluate(async () => {
+    const { consoleUi } = (await import('/src/lib/stores/console-ui.svelte.ts' as string)) as {
+      consoleUi: { noteWaiting(cliId: string, machine: string, command: string): void };
+    };
+    const { desktopStore } = (await import('/src/lib/stores/desktop.svelte.ts' as string)) as {
+      desktopStore: { activeForegroundProcess?: { id: string } };
+    };
+    consoleUi.noteWaiting(desktopStore.activeForegroundProcess!.id, 'buildbox', 'make test');
+  });
+}
+
 /** Two sleeps: one running, one queued behind it, so the pane is busy with a queue to stop. */
 async function startBusy(page: Page): Promise<void> {
   for (const cmd of ['Start-Sleep -Seconds 60', 'Start-Sleep -Seconds 61']) {
@@ -206,7 +282,7 @@ async function startLongPty(page: Page): Promise<void> {
 }
 
 test.describe('the output meets the command bar', () => {
-  test.setTimeout(150_000);
+  test.setTimeout(240_000);
   test.afterEach(async () => {
     await closeAllSessions().catch(() => {});
     for (const d of programDirs.splice(0)) {
@@ -243,6 +319,42 @@ test.describe('the output meets the command bar', () => {
     // Over the terminal's sticky header, not under it.
     expect(await onTop(page, 'live-list'), 'the live list is drawn under the terminal it lists').toBe(true);
   });
+
+  for (const atTop of [false, true]) {
+    test(`work docked, moved, ended and waiting leaves nothing in the band (entry at the ${atTop ? 'top' : 'bottom'})`, async ({ page }) => {
+      await open(page);
+      await setEntryAtTop(page, atTop);
+      try {
+        await startLongPty(page);
+        await moveLastToNewDesktop(page);
+        await dockPrograms(page, 5);
+        await endFirstDocked(page);
+        await leaveWaiting(page);
+        // Before the next command: runCommand counts blocks, and the ended program's hidden one goes with it.
+        const count = page.locator(`${active} [data-testid="console-header-count"]`);
+        await expect(count, 'running work only: four docked and one moved; the one that ended left by itself').toContainText('5 live', { timeout: 20_000 });
+        await runCommand(page, "1..40 | ForEach-Object { \"trail-line-$_\" }");
+        await expectMeets(page, atTop ? 'entry-top-trail' : 'trail');
+
+        // All of it is one press away, in the console header's one list.
+        await count.click();
+        const list = page.locator(`${active} [data-testid="live-list"]`);
+        await expect(list.locator('[data-group="docked"] [data-testid="live-row"]')).toHaveCount(4);
+        await expect(list.locator('[data-group="moved"] [data-testid="live-row"]')).toHaveCount(1);
+        await expect(list.locator('[data-testid="live-row"]')).toHaveCount(5);
+        // A command waiting for its machine runs nothing yet: it floats in the pane's corner, over the output.
+        await expect(page.locator(`${active} [data-testid="pane-corner"] [data-testid="waiting-row"]`)).toContainText('make test');
+        await shoot(page, atTop ? 'entry-top-trail-list' : 'trail-list');
+
+        // Bring back, from the list: the program is in the console again, and the list says so.
+        await list.locator('[data-group="docked"] [data-testid="live-bring-back"]').first().click();
+        await expect(list.locator('[data-group="docked"] [data-testid="live-row"]')).toHaveCount(3, { timeout: 15_000 });
+        await expect(list.locator('[data-group="here"] [data-testid="live-row"]')).toHaveCount(1);
+      } finally {
+        await setEntryAtTop(page, false);
+      }
+    });
+  }
 
   test('a failed folder change tints the bar instead of adding a row', async ({ page }) => {
     await open(page);

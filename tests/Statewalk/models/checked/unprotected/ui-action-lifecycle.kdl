@@ -1,0 +1,98 @@
+// UNPROTECTED VARIANT of ../ui-action-lifecycle.kdl, for evidence only: the store keeps an action whose owner ended
+// between the identity check and the store (no second sweep). `statewalk check` on it must report the invariant violation;
+// testwalk does not run it.
+model "unprotected-ui-action-lifecycle"
+fixture "one-terminal-one-window"
+
+actor "terminal" role="terminal"
+actor "window" role="window"
+actor "daemon" role="daemon"
+
+machine "Owner" {
+    state "Running" initial=#true observe="its token names a live terminal"
+    state "Ended" terminal=#true observe="it exited; ProcessGone ran"
+    instance "o"
+
+    action "exit" environment=#true description="the terminal exits; ProcessGone removes its actions" {
+        move from="Running" to="Ended"
+        roles "daemon"
+        effect instance="a" from="Offered" to="Gone"
+    }
+}
+
+machine "Daemon" {
+    state "Up" initial=#true terminal=#true observe="the daemon that read the actions directory at start"
+    state "Restarted" terminal=#true observe="a new daemon over the same actions directory"
+    instance "d"
+
+    action "restart" environment=#true description="the daemon restarts: terminals' actions are in memory only; installed ones are read back" {
+        move from="Up" to="Restarted"
+        roles "daemon"
+        effect instance="a" from="Offered" to="Gone"
+        effect instance="a" from="Registering" to="Gone"
+    }
+}
+
+machine "Action" {
+    state "Unregistered" initial=#true terminal=#true observe="action.list does not have it"
+    state "Registering" observe="action.register passed the identity check and is not stored yet"
+    state "Offered" terminal=#true observe="action.list has it, source terminal, owner o"
+    state "Gone" terminal=#true observe="action.list does not have it"
+    state "Stranded" terminal=#true observe="action.list has it, and its owner has ended"
+    instance "a"
+
+    action "begin" description="action.register {id}: the token names o, which is running" {
+        move from="Unregistered" to="Registering"
+        roles "terminal"
+        requires "o is Running and d is Up" bound=#true
+    }
+    action "store" description="the store takes it while o still runs" {
+        move from="Registering" to="Offered"
+        roles "daemon"
+        requires "o is Running" bound=#true
+    }
+    action "storeAfterOwnerEnded" description="the store takes it after o's ProcessGone ran, and nothing sweeps it" {
+        move from="Registering" to="Stranded"
+        roles "daemon"
+        requires "o is Ended" bound=#true
+    }
+}
+
+machine "Installed" {
+    state "Absent" initial=#true terminal=#true observe="no file, not listed"
+    state "Listed" terminal=#true observe="<id>.json is written and action.list has it, source installed"
+    state "Missing" terminal=#true observe="it was listed, and the daemon after a restart does not have it"
+    instance "i"
+
+    action "install" description="action.register {install: true}: the file is written whole, then it is listed" {
+        move from="Absent" to="Listed"
+        roles "terminal"
+        requires "o is Running and d is Up" bound=#true
+    }
+}
+
+machine "Run" {
+    state "Idle" initial=#true terminal=#true observe="no run"
+    state "Running" observe="action.run answered a runId; its command runs, unplaced"
+    state "Resulted" observe="action.result opened a terminal; the window that ran it was told"
+    state "Ended" terminal=#true observe="action.get says done or failed"
+    instance "r"
+
+    action "run" description="the user chooses the action in the window" {
+        move from="Idle" to="Running"
+        roles "window"
+        requires "a is Offered" bound=#true
+    }
+    action "result" description="the run's own command reports its result" {
+        move from="Running" to="Resulted"
+        roles "terminal"
+    }
+    action "end" environment=#true description="the run's command exits" {
+        move from="Running" to="Ended"
+        move from="Resulted" to="Ended"
+        roles "daemon"
+    }
+}
+
+invariant "no-action-of-an-ended-terminal" "not (a is Offered and o is Ended) and not (a is Stranded)"
+invariant "installed-survives-a-restart" "not (i is Missing)"
