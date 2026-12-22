@@ -459,7 +459,7 @@ import type { Execution } from '$lib/types';
         // The console the command was typed in, held across the wait for the host's answer.
         const target = desktopStore.captureExecutionTarget();
         void missingFileLine(arg.path, getActiveContext().sessionManagerId).then((missing) => {
-          if (missing) desktopStore.addSystemError(command, missing, target);
+          if (missing) desktopStore.addSystemError(command, missing, target ?? undefined);
           else onViewRequest?.(arg.path, target?.processId);
           flushSync();
         });
