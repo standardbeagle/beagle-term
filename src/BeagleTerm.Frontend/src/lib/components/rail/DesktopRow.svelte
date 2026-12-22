@@ -341,6 +341,7 @@
   class:narrow
   class:two-names={twoNames}
   class:own-two={twoNames && ownLines === 2}
+  class:short-line={ownLines === 2}
   class:tall={narrow && room === 'tall'}
   class:dragging
   class:drop-target={dropTarget}
@@ -661,6 +662,8 @@
   }
   .card.narrow.two-names .pair { height: calc(2.7 * var(--fs-title) + 1.35 * var(--fs-meta) + 1px); }
   .card.narrow.own-two .pair { height: calc(2.7 * var(--fs-title) + 2.7 * var(--fs-meta) + 1px); }
+  /* Its colour says it; bold letters would cost `needs you` its last two. */
+  .card.short-line :global(.sg.needs) { font-weight: 400; }
   .card.narrow .l1 { flex: none; }
   .card.narrow .lead { flex-flow: column nowrap; align-items: stretch; }
   /* Two lines of the project at most: how many more there are gives way first. */

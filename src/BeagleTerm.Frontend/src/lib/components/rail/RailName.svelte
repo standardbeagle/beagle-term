@@ -15,11 +15,11 @@
 <style>
   .rn { display: flex; min-width: 0; white-space: nowrap; }
   /* The space a part ends with is not drawn: it must not cost a name its last letter at a line's end. */
-  .spaced { column-gap: var(--word-gap, 0.3em); }
+  .spaced { column-gap: var(--word-gap); }
   .ph, .pt { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
   .ph { flex: 1 1 40%; max-width: max-content; }
   .pt { flex: 1 1 60%; max-width: max-content; direction: rtl; text-align: left; }
-  .pm { flex: none; margin-left: var(--word-gap, 0.3em); }
+  .pm { flex: none; margin-left: var(--word-gap); }
   .spaced .pm { margin-left: 0; }
   .wrap { flex-wrap: wrap; }
   .wrap .ph, .wrap .pt { flex: 0 1 auto; max-width: 100%; }
