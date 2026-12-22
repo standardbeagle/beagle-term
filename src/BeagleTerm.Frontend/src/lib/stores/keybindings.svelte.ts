@@ -153,9 +153,12 @@ export type DockAction =
   | 'dock:shutdown'
   | 'dock:leave';
 
-export type KeyContext = 'global' | 'tree' | 'blocks' | 'rail' | 'git' | 'dock';
+/** The command line's own keys while a line is typed (context: `command`). Dispatched by CommandInput. */
+export type CommandAction = 'command:alternate';
 
-export interface KeyBinding<A = KeybindingAction | TreeAction | BlockAction | RailAction | GitAction | DockAction> {
+export type KeyContext = 'global' | 'command' | 'tree' | 'blocks' | 'rail' | 'git' | 'dock';
+
+export interface KeyBinding<A = KeybindingAction | TreeAction | BlockAction | RailAction | GitAction | DockAction | CommandAction> {
   /** Human-readable combo, e.g. `Ctrl+Shift+Tab`. Also the parsed source. */
   keys: string;
   action: A;
@@ -343,6 +346,14 @@ const DOCK_BINDINGS: KeyBinding<DockAction>[] = [
   { keys: 'Esc', action: 'dock:leave', description: 'Back to where you were', context: 'dock' },
 ];
 
+/**
+ * What Enter does not do. For a line with an enhanced view (docs/features/enhanced-commands.md) this runs the other
+ * of the two; for any other line the CLI opens it as a terminal in a new pane.
+ */
+const COMMAND_BINDINGS: KeyBinding<CommandAction>[] = [
+  { keys: 'Ctrl+Enter', action: 'command:alternate', description: 'Run the standard command instead of its enhanced view (or the other way round); any other line runs in a new pane', context: 'command' },
+];
+
 /** All bindings, by context. */
 export const KEYMAP: {
   global: KeyBinding<KeybindingAction>[];
@@ -351,6 +362,7 @@ export const KEYMAP: {
   rail: KeyBinding<RailAction>[];
   git: KeyBinding<GitAction>[];
   dock: KeyBinding<DockAction>[];
+  command: KeyBinding<CommandAction>[];
 } = {
   global: GLOBAL_BINDINGS,
   tree: TREE_BINDINGS,
@@ -358,6 +370,7 @@ export const KEYMAP: {
   rail: RAIL_BINDINGS,
   git: GIT_BINDINGS,
   dock: DOCK_BINDINGS,
+  command: COMMAND_BINDINGS,
 };
 
 // ---------------------------------------------------------------------------
@@ -420,13 +433,14 @@ function eventSignature(event: KeyboardEvent): string {
 }
 
 /** Pre-compiled signature → action tables, one per context. */
-const COMPILED: Record<KeyContext, Map<string, KeybindingAction | TreeAction | BlockAction | RailAction | GitAction | DockAction>> = {
+const COMPILED: Record<KeyContext, Map<string, KeybindingAction | TreeAction | BlockAction | RailAction | GitAction | DockAction | CommandAction>> = {
   global: new Map(GLOBAL_BINDINGS.map((b) => [parseBinding(b.keys), b.action])),
   tree: new Map(TREE_BINDINGS.map((b) => [parseBinding(b.keys), b.action])),
   blocks: new Map(BLOCK_BINDINGS.map((b) => [parseBinding(b.keys), b.action])),
   rail: new Map(RAIL_BINDINGS.map((b) => [parseBinding(b.keys), b.action])),
   git: new Map(GIT_BINDINGS.map((b) => [parseBinding(b.keys), b.action])),
   dock: new Map(DOCK_BINDINGS.map((b) => [parseBinding(b.keys), b.action])),
+  command: new Map(COMMAND_BINDINGS.map((b) => [parseBinding(b.keys), b.action])),
 };
 
 /** Focus is somewhere typing goes: a key there is a character, never a command. */
@@ -478,6 +492,15 @@ function createKeybindingsStore() {
     return (COMPILED.dock.get(eventSignature(event)) as DockAction) ?? null;
   }
 
+  /** Match a keyboard event against the `command` context (the command line has the keyboard). */
+  function matchCommandAction(event: KeyboardEvent): CommandAction | null {
+    return (COMPILED.command.get(eventSignature(event)) as CommandAction) ?? null;
+  }
+
+  function getCommandBindings(): KeyBinding<CommandAction>[] {
+    return COMMAND_BINDINGS;
+  }
+
   function getDockBindings(): KeyBinding<DockAction>[] {
     return DOCK_BINDINGS;
   }
@@ -508,10 +531,11 @@ function createKeybindingsStore() {
   }
 
   /** Look up the display combo (e.g. `Ctrl+/`) bound to an action, if any. */
-  function getKeysForAction(action: KeybindingAction | TreeAction): string | null {
+  function getKeysForAction(action: KeybindingAction | TreeAction | CommandAction): string | null {
     return (
       GLOBAL_BINDINGS.find((b) => b.action === action)?.keys ??
       TREE_BINDINGS.find((b) => b.action === action)?.keys ??
+      COMMAND_BINDINGS.find((b) => b.action === action)?.keys ??
       null
     );
   }
@@ -523,6 +547,8 @@ function createKeybindingsStore() {
     matchBlockAction,
     matchGitAction,
     matchDockAction,
+    matchCommandAction,
+    getCommandBindings,
     getDockBindings,
     getGitBindings,
     getBlockBindings,

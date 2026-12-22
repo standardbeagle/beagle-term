@@ -249,9 +249,18 @@ export interface ExecutionRenderState {
   title?: string;
 }
 
+/** What ran instead of the typed command (docs/features/enhanced-commands.md): a BeagleTerm view, or another command. */
+export interface EnhancedRun {
+  title: string;
+  /** Absent for a block read back from history, which keeps the title only. */
+  view?: boolean;
+}
+
 export interface Execution {
   id: string;
   command: string;
+  /** Set when a rule ran an enhanced command for `command`, which stays as typed. */
+  enhanced?: EnhancedRun;
   sessionId: string;
   /**
    * The CLI's machine this ran on, when it ran in one of the CLI's machine shells (docs/features/cli.md); absent

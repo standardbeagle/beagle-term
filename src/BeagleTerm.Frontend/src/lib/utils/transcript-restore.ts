@@ -26,6 +26,8 @@ export interface HistoryEntryWire {
   executionId?: string | null;
   /** On a CLI command: its place in the CLI's order (docs/features/cli.md). */
   consoleSeq?: number | null;
+  /** On a command: the title of the enhanced view that ran instead of it (docs/features/enhanced-commands.md). */
+  enhanced?: string | null;
 }
 
 /**
@@ -107,7 +109,8 @@ export function rebuildExecutionsFromHistory(
         sessionManagerId,
         startTime: new Date(entry.timestamp),
         outputs: [],
-        ...(typeof entry.consoleSeq === 'number' && entry.consoleSeq > 0 ? { consoleSeq: entry.consoleSeq } : {})
+        ...(typeof entry.consoleSeq === 'number' && entry.consoleSeq > 0 ? { consoleSeq: entry.consoleSeq } : {}),
+        ...(entry.enhanced ? { enhanced: { title: entry.enhanced } } : {})
       };
       // Marked at the command, which is what the user reads: the daemon that ran this is gone,
       // and its outputs below are a record, not a live stream.
