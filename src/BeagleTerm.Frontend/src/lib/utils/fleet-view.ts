@@ -172,9 +172,13 @@ function sum(values: Array<number | undefined>): number {
   return values.reduce<number>((a, v) => a + (typeof v === 'number' && Number.isFinite(v) ? v : 0), 0);
 }
 
-/** What a surface's queues have booked of one resource. */
+/**
+ * What is booked of one resource for work on this surface: its queues' bookings, less what they hold for work on the machine's
+ * other surface, plus what that one's queues hold for work here (a WSL queue books a Windows CI job).
+ */
 export function surfaceBooked(m: FleetMachine, r: BarResource): number {
-  return sum((m.queues ?? []).map((q) => q.booked?.[r]));
+  const own = sum((m.queues ?? []).map((q) => q.booked?.[r]));
+  return r === 'slots' ? own : own - sum((m.queues ?? []).map((q) => q.forPeer?.[r])) + (m.fromPeer?.[r] ?? 0);
 }
 
 /** The surface's budget of one resource, summed over its queues. */
