@@ -31,7 +31,8 @@ internal sealed record TmanRunRecord(
     bool IsTestwalk = false,
     RunOutcome? RecordedOutcome = null,
     double? AdmittedMemMb = null,
-    double? PeakMemMb = null)
+    double? PeakMemMb = null,
+    string? ExitHint = null)
 {
     /// <summary>How it ended, in the fleet's vocabulary (<see cref="FleetRunOutcome"/>).</summary>
     public RunOutcome Outcome => FleetRunOutcome.Of(this);
@@ -61,38 +62,8 @@ internal sealed record TmanRunListing(IReadOnlyList<TmanRunRecord> Finished, IRe
 /// <summary>Reads <c>tman ls --all --json</c> (schema 1, camelCase) — and tman's own record files (Schema 2, PascalCase) alike.</summary>
 internal static class TmanRunRecords
 {
-    /// <summary>Records read from one listing; a listing larger than this is not one machine's day.</summary>
-    internal const int MaxRecords = 50_000;
-
     /// <summary>The finished runs of a listing, or null when the text is not one (an older tman, an error page).</summary>
-    public static IReadOnlyList<TmanRunRecord>? Parse(string json) => ParseListing(json)?.Finished;
-
-    /// <summary>A listing's finished runs and the wrappers its live runs name, or null when the text is not one.</summary>
-    public static TmanRunListing? ParseListing(string json)
-    {
-        if (string.IsNullOrWhiteSpace(json)) return null;
-        JsonDocument doc;
-        try { doc = JsonDocument.Parse(json, new JsonDocumentOptions { MaxDepth = 32 }); }
-        catch (JsonException) { return null; }
-        using (doc)
-        {
-            var root = doc.RootElement;
-            JsonElement runs;
-            if (root.ValueKind == JsonValueKind.Array) runs = root;
-            else if (root.ValueKind == JsonValueKind.Object && Prop(root, "runs") is { ValueKind: JsonValueKind.Array } r) runs = r;
-            else return null;
-            var list = new List<TmanRunRecord>();
-            var liveWrappers = new HashSet<string>(StringComparer.Ordinal);
-            var read = 0;
-            foreach (var e in runs.EnumerateArray())
-            {
-                if (read++ >= MaxRecords) break;
-                if (Record(e) is { } rec) list.Add(rec);
-                else if (e.ValueKind == JsonValueKind.Object && WrapperOf(e) is { } w) liveWrappers.Add(w);
-            }
-            return new TmanRunListing(list, liveWrappers);
-        }
-    }
+    public static IReadOnlyList<TmanRunRecord>? Parse(string json) => TmanListingReader.Read(json)?.Finished;
 
     /// <summary>One run, when it is finished and has an id and an end; null otherwise.</summary>
     internal static TmanRunRecord? Record(JsonElement e)
@@ -132,7 +103,8 @@ internal static class TmanRunRecords
             IsTestwalkProgram(Str(e, "command")),
             FleetRunOutcome.Recorded(Word(Str(e, "outcome")), Word(Str(e, "outcomeCause")), Word(Str(e, "cancelledBy"))),
             Num(e, "admittedMemMb") is { } am and > 0 ? am : null,
-            Num(e, "peakMemMb") is { } pm and > 0 ? pm : null);
+            Num(e, "peakMemMb") is { } pm and > 0 ? pm : null,
+            Word(Str(e, "exitHint")));
     }
 
     /// <summary>
@@ -162,7 +134,7 @@ internal static class TmanRunRecords
            && e.TryGetProperty("startedAt", out var started) && started.ValueKind == JsonValueKind.Null;
 
     /// <summary>The run that wraps this one un-nested (tman's <c>wrapperId</c>, from <c>TMAN_WRAPPER_RUN</c>), or null.</summary>
-    private static string? WrapperOf(JsonElement e) => Str(e, "wrapperId") is { Length: > 0 and <= 128 } w ? w : null;
+    internal static string? WrapperOf(JsonElement e) => Str(e, "wrapperId") is { Length: > 0 and <= 128 } w ? w : null;
 
     // camelCase first (ls --json), then PascalCase (the record files).
     private static JsonElement? Prop(JsonElement o, string camel)

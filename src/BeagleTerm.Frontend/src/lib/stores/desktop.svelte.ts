@@ -8,7 +8,6 @@
  * lost on every switch. Use updateExecutionRenderState() / getExecutionRenderState()
  * to persist and restore visual state like shrunk heights, scroll positions, etc.
  */
-import { clearedCount } from '$lib/utils/console-clear';
 import { liveUpgradeStore } from './live-upgrade.svelte';
 import { flushSync } from 'svelte';
 import { reportedExitCode, type ExitReport } from '$lib/utils/exit-status';
@@ -23,7 +22,7 @@ import { summarizeLost, summarizeReconnected } from '$lib/utils/restart-messages
 import { hostLabelOf } from '$lib/utils/host-name';
 import type { Desktop, DesktopProcess } from '$lib/types/desktop';
 import { isViewProcess } from '$lib/types/desktop';
-import type { RepoIdentity } from '$lib/types/terminal';
+import type { RepoIdentity, TileStart } from '$lib/types/terminal';
 import type { TerminalOutput, PtyCreatedPayload, PtyExitedPayload, PtyBackgroundedPayload, PtyForegroundedPayload } from '$lib/types';
 import { frontKindOf, type FrontKind } from '$lib/utils/placeholder';
 import { createDefaultTabState, type DesktopContext, type PendingAgentRestore,
@@ -72,6 +71,7 @@ import { createRecoveredTerminals } from './recovered-terminals';
 import { spawnedLaunch, type SpawnedLaunch } from './launch';
 import { settingsStore } from './settings.svelte';
 import { dockStore } from './dock.svelte';
+import { consoleStore } from '$lib/stores/console.svelte';
 import { paneTabs } from './pane-tabs.svelte';
 import { processTabKey } from '$lib/utils/pane-tabs';
 import { taskOrderStore } from './task-order.svelte';
@@ -109,6 +109,9 @@ const SESSION_MANAGER_GONE = 'session-manager-gone';
 const SLOT_CANCELLED = 'slot-cancelled';
 
 const inlinePtyCorrelations = new Set<string>();
+
+/** The note on a terminal that another window started, and that was over before this window asked. */
+const ENDED_ELSEWHERE_NOTE = 'Another window started this, and it has ended.';
 
 /** The note a block ends with when its agent-slot wait ended without starting, by how it ended. */
 export function slotCancelledNote(why: string | undefined, program: string): string {
@@ -903,7 +906,8 @@ function createDesktopStore() {
   ctx.persistDesktops = core.persistDesktops;
   const exec = createExecutionActions(ctx, {
     // A clear only ever docks: nothing that follows from it may take another process off the dock.
-    dockTerminal: (executionId) => dockStore.onlyDocking(() => ptyDock.dockTerminal(executionId).ok)
+    dockTerminal: (executionId) => dockStore.onlyDocking(() => ptyDock.dockTerminal(executionId).ok),
+    machineShells: (processId) => consoleStore.machineShellsOf(processId)
   });
   // A new PTY tile's terminal is made by the same renderer restore uses — see createPtyProcess.
   const proc = createProcessState(ctx, {
@@ -1326,7 +1330,8 @@ function createDesktopStore() {
       ...(request.cwd ? { cwd: request.cwd } : {}), continueOf: request.continueOf
     };
     const correlationId = processStore.spawnProcess(request.sessionManagerId, spawn.command, spawn.cols, spawn.rows,
-      spawn.args, true, spawn.cwd, undefined, inlineSpawnPlacement(executionId), spawn.continueOf);
+      spawn.args, true, spawn.cwd, undefined, inlineSpawnPlacement(executionId), spawn.continueOf, undefined, undefined, undefined,
+      tileStartOf(executionId));
     registerInlineSpawn(executionId, correlationId, spawn);
   }
 
@@ -1376,7 +1381,9 @@ function createDesktopStore() {
         // A cancelled agent-slot wait carries the id the daemon kept its request under: "Start again".
         e.outputs = [...e.outputs, cancelled
           ? { type: 'info', message, ...(respawnId ? { startAgain: { respawnId } } : {}) }
-          : { type: 'error', message }];
+          : { type: 'error', message },
+          // A tile can be started again whatever went wrong: if it did start after all, the daemon gives that process.
+          ...(!cancelled && tileStartOf(executionId) ? [{ type: 'info' as const, message: 'Not started in this window.', startAgain: {} }] : [])];
         endExecution(e, { exit: -1, reason: cancelled ? 'stopped' : 'failed-start' });
       });
     }
@@ -1459,11 +1466,55 @@ function createDesktopStore() {
       });
       const correlationId = processStore.spawnProcess(
         sessionManagerId, request.command, request.cols, request.rows, request.args, true, request.cwd, request.respawnOf,
-        inlineSpawnPlacement(executionId), request.continueOf, undefined, request.cwdOf);
+        inlineSpawnPlacement(executionId), request.continueOf, undefined, request.cwdOf, undefined, tileStartOf(executionId));
       registerInlineSpawn(executionId, correlationId, request);
       for (const listener of [...(inlineSpawnResendListeners.get(executionId) ?? [])]) listener(correlationId);
       flushSync();
     });
+  }
+
+  /**
+   * A tile whose command did run, on a server that has stopped since: it is brought back as any tile a restart cut off
+   * (the daemon's verdict, a tombstone, Restart), not started by this window and not called finished.
+   */
+  function bringBackLostTile(executionId: string, daemonProcessId: string, daemonInstanceId: string): boolean {
+    const tileId = tileStartOf(executionId)?.startOf;
+    const owner = tileId ? membership.ownerOf(tileId) : undefined;
+    if (!tileId || !owner) return false;
+    const sessionKey = owner.process.sessionKey ?? tileId;
+    const bind = (p: DesktopProcess) => ({ ...p, daemonProcessId, daemonInstanceId, sessionKey });
+    // A detached desktop's tile is verified when it is reattached.
+    if (owner.detached) membership.updateDetached(owner.desktopId, tileId, bind);
+    else updateProcess(owner.desktopId, tileId, bind);
+    send('desktop:updateProcess', { processId: tileId, daemonProcessId, daemonInstanceId, sessionKey });
+    exec.removeExecutions(tileId, (e) => e.id !== executionId);
+    if (!owner.detached) void restore.bringBackDesktopPty(owner.desktopId, tileId);
+    return true;
+  }
+
+  /** A tile whose spawn was answered after its block gave up on it: a block on that process takes the failed one's place. */
+  function showLateTile(executionId: string, p: { processId: string; sessionManagerId?: string; command?: string; args?: string[]; cwd?: string;
+    ended?: { lostWith?: string | null } }): boolean {
+    const tileId = tileStartOf(executionId)?.startOf;
+    const tile = tileId && membership.ownerOf(tileId)?.process;
+    const sessionManagerId = p.sessionManagerId ?? (tile ? tile.sessionManagerId : undefined);
+    if (!tile || !sessionManagerId) return false;
+    if (p.ended?.lostWith) return bringBackLostTile(executionId, p.processId, p.ended.lostWith);
+    if (p.ended) return true;
+    processStore.adoptProcess(p.processId, sessionManagerId, p.command ?? tile.command ?? '');
+    const shown = exec.createDesktopPtyTerminal(tile.id, { command: tile.command, args: tile.args }, { sessionManagerId, attachSessionId: p.processId });
+    if (!shown) return false;
+    recordInlinePtySession(shown, p.processId, spawnedLaunch(p));
+    exec.removeExecutions(tile.id, (e) => e.id !== executionId);
+    flushSync();
+    return true;
+  }
+
+  /** The tile a block's spawn starts (execution-actions createDesktopPtyTerminal); undefined for a block in a shell's console. */
+  function tileStartOf(executionId: string): TileStart | undefined {
+    const processId = ctx.getExecutionProcess(executionId);
+    const pty = processId && ctx.getProcessState(processId)?.executions.find((e) => e.id === executionId)?.outputs.find((o) => o.type === 'pty');
+    return pty && pty.type === 'pty' && pty.tileStart ? { ...pty.tileStart } : undefined;
   }
 
   /**
@@ -1539,7 +1590,8 @@ function createDesktopStore() {
       args: pty?.args ?? [],
       sessionManagerId,
       cwd: pty?.cwd,
-      respawnOf: note.startAgain.respawnId
+      ...(note.startAgain.respawnId ? { respawnOf: note.startAgain.respawnId } : { cwdOf: pty?.cwdOf, continueOf: pty?.continueOf }),
+      ...(pty?.tileStart ? { tileStart: pty.tileStart } : {})
     });
     if (!id) return { ok: false, message: 'Not started: the tab this terminal belonged to is no longer open.' };
     exec.removeExecutions(owner, (e) => e.id !== executionId);
@@ -1585,11 +1637,14 @@ function createDesktopStore() {
       on<{ processId?: string; sessionManagerId?: string; ownerProcessId?: string; executionId?: string; command?: string; args?: string[]; cwd?: string }>('process:drainContinued', (payload) => {
         if (adoptContinuedSpawn(payload ?? {})) flushSync();
       }),
-      on<{ correlationId?: string; processId: string; sessionManagerId?: string; command?: string; args?: string[]; cwd?: string }>('process:spawned', (payload) => {
+      on<{ correlationId?: string; processId: string; sessionManagerId?: string; command?: string; args?: string[]; cwd?: string;
+        existing?: boolean; ended?: { exitCode?: number | null; lostWith?: string | null } }>('process:spawned', (payload) => {
         if (!payload.correlationId) return;
         const abandoned = abandonedInlineSpawns.get(payload.correlationId);
         if (abandoned !== undefined) {
           abandonedInlineSpawns.delete(payload.correlationId);
+          // A tile that is still here started after all: it is shown, not killed. Another window may show it by now.
+          if (showLateTile(abandoned, payload) || payload.existing) return;
           send('process:kill', payload.sessionManagerId
             ? { processId: payload.processId, sessionManagerId: payload.sessionManagerId }
             : { processId: payload.processId });
@@ -1598,10 +1653,22 @@ function createDesktopStore() {
         for (const [executionId, correlationId] of pendingInlineSpawns) {
           if (correlationId !== payload.correlationId) continue;
           clearInlineSpawn(executionId);
+          if (payload.ended?.lostWith && bringBackLostTile(executionId, payload.processId, payload.ended.lostWith)) {
+            flushSync();
+            return;
+          }
           // A desktop-level PTY tile's terminal is one of these blocks too (createPtyProcess →
           // createDesktopPtyTerminal), so this is also how a new tile learns its daemon process:
           // recordInlinePtySession binds it onto the tile's desktop process record.
           recordInlinePtySession(executionId, payload.processId, spawnedLaunch(payload));
+          if (payload.ended) {
+            const owner = ctx.getExecutionProcess(executionId);
+            if (owner) updateProcessStateFn(owner, (s) => {
+              const e = s.executions.find((x) => x.id === executionId);
+              if (e) e.outputs = [...e.outputs, { type: 'info', message: ENDED_ELSEWHERE_NOTE }];
+            });
+            settleExitedInlinePty(payload.processId, payload.ended.exitCode ?? null);
+          }
           flushSync();
           return;
         }
@@ -2458,8 +2525,11 @@ function createDesktopStore() {
     get executions() { return executions; },
     executionsForDesktop,
     renderableExecutionsForDesktop,
-    /** How many of a process's blocks a clear folded away (utils/console-clear.ts); `showCleared` brings them back. */
-    clearedCountOf: (processId: string) => clearedCount(processStates.get(processId)?.executions ?? []),
+    /** Commands whose output was cleared from a desktop's front list, for recall (utils/console-clear.ts). */
+    clearedCommandsForDesktop: (desktopId: string) => {
+      const fg = desktops.find((d) => d.id === desktopId)?.foregroundProcessId;
+      return (fg ? processStates.get(fg)?.clearedCommands : undefined) ?? [];
+    },
     splitWith,
     tileProcess,
     foldShellIntoCli,
@@ -2583,6 +2653,33 @@ function createDesktopStore() {
           const others = detachedDesktops.filter((d) => d.id !== id);
           detachedDesktops = detached ? [...others, { id, ...detached, closeSummary: null }] : others;
         });
+      },
+      /**
+       * A panel another window peeled out of its pane's tabs: the same view tile here, so both windows show the
+       * same tabs. The front and the keyboard stay as they are.
+       */
+      addPanel(desktopId: string, row: { id: string; name?: string | null; command?: string | null; sessionKey?: string | null }) {
+        if (!row.command || desktops.some((d) => d.processes.some((p) => p.id === row.id))) return;
+        flushSync(() => updateDesktop(desktopId, (d) => ({
+          ...d,
+          processes: [...d.processes, {
+            id: row.id, sessionId: undefined, type: 'panel' as const, name: row.name ?? 'Panel', command: row.command!,
+            state: 'running' as const, startedAt: new Date().toISOString(),
+            ...(row.sessionKey ? { panelHostProcessId: row.sessionKey } : {})
+          }]
+        })));
+      },
+      /** A panel tile another window put back or closed: gone here too. Nothing it showed is touched. */
+      removePanel(processId: string) {
+        const at = desktops.find((d) => d.processes.some((p) => p.id === processId && p.type === 'panel'));
+        if (!at) return;
+        panes.forgetProcess(at.id, processId);
+        flushSync(() => updateDesktop(at.id, (d) => {
+          const processes = d.processes.filter((p) => p.id !== processId);
+          const foregroundProcessId = d.foregroundProcessId === processId
+            ? fallbackForegroundProcessId(processes, dockedOn(d.id)) : d.foregroundProcessId;
+          return { ...d, processes, foregroundProcessId };
+        }));
       },
       /** A process moved to another desktop: the same process (same session), another tab. */
       relocateProcess(processId: string, toDesktopId: string): boolean {
@@ -2715,8 +2812,7 @@ function createDesktopStore() {
     navigateHistory: hist.navigateHistory,
     resetHistoryNavigation: hist.resetHistoryNavigation,
     clear: exec.clear,
-    showCleared: exec.showCleared,
-    /** Clears one finished block from a shell's view (its Clear button), or every finished one. */
+    /** Removes one finished block for good (its Clear button), or every finished one. */
     clearFinishedOutput: exec.clearFinishedOutput,
     setInput: exec.setInput,
     markBackgrounded: exec.markBackgrounded,
@@ -2747,6 +2843,7 @@ function createDesktopStore() {
     getPendingInlineSpawn,
     /** Where an inline block lives, sent with its spawn (a held spawn is brought back there after a reload). */
     inlineSpawnPlacement,
+    tileStartOf,
     /** Marks a block "continued after the server update" (the replace flow's Continue). */
     noteContinued,
     startAgainAfterSlotWait,

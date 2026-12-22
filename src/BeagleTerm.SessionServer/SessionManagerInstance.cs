@@ -777,7 +777,9 @@ internal sealed class SessionManagerInstance : IDisposable
                 // Bash status is read from $LASTEXITCODE, which ps-bash sets and PowerShell's $? does not
                 // see (BashExitStatus). Only a local runspace: a remote one has no ps-bash and no transpile.
                 var bashMark = bashMode && _remote is null ? BashExitStatus.Mark(_host) : null;
-                await _host.ExecuteAsync(command + ExitCaptureSuffix, onOutput, onObject, onError, cancellationToken, onXray, prompts);
+                if (await _host.RunInOwnFolderAsync(command, bashMode, () => _host.ExecuteAsync(command + ExitCaptureSuffix,
+                        onOutput, onObject, onError, cancellationToken, onXray, prompts)) is { } why)
+                    throw new CwdSyncException(Cwd, why);
                 var snapshot = _host.GetVariable(ExitCaptureVar) as System.Management.Automation.PSObject;
                 LastExitCode = bashMark is not null
                     ? BashExitStatus.Settle(_host, bashMark, CapturedSucceeded(snapshot))
@@ -1638,6 +1640,9 @@ internal sealed class SessionManagerInstance : IDisposable
     /// <summary>This host's Windows side (a seam for tests, like <see cref="JobControlBash"/>).</summary>
     internal WindowsShellHost WindowsHost { get; set; } = WindowsShellHost.Current;
 
+    /// <summary>An id for a process that is about to be started, for a caller that records it first (<see cref="TileStarts"/>).</summary>
+    internal static string NewProcessId() => Guid.NewGuid().ToString("N");
+
     public async Task<ManagedProcess> SpawnProcessAsync(
         string command, string[]? args, int cols, int rows,
         Action<string, string, int>? onExited,
@@ -1646,7 +1651,8 @@ internal sealed class SessionManagerInstance : IDisposable
         string? cwdOverride = null,
         IReadOnlyDictionary<string, string>? extraEnv = null,
         string? tmuxPane = null,
-        bool jobControl = true)
+        bool jobControl = true,
+        string? processId = null)
     {
         // A terminal for a remote session would start on THIS computer: refuse, naming the way to
         // run it on the host (PsRemoteTerminalPolicy).
@@ -1667,7 +1673,7 @@ internal sealed class SessionManagerInstance : IDisposable
         try
         {
             return await SpawnProcessAdmittedAsync(command, args, cols, rows, onExited, cancellationToken,
-                usePty, cwdOverride, extraEnv, tmuxPane, jobControl);
+                usePty, cwdOverride, extraEnv, tmuxPane, jobControl, processId ?? NewProcessId());
         }
         finally { lock (_processAdmission) _spawnsInFlight--; }
     }
@@ -1680,7 +1686,8 @@ internal sealed class SessionManagerInstance : IDisposable
         string? cwdOverride,
         IReadOnlyDictionary<string, string>? extraEnv,
         string? tmuxPane,
-        bool jobControl)
+        bool jobControl,
+        string processId)
     {
         await _processGate.WaitAsync(cancellationToken);
         ManagedProcess? managed = null;
@@ -1697,7 +1704,6 @@ internal sealed class SessionManagerInstance : IDisposable
             // The session's cwd unless the spawner named one (a task in its own worktree). Validated by
             // the caller; this is a location, not a containment boundary, like every file.* path.
             var cwd = cwdOverride ?? Cwd;
-            var processId = Guid.NewGuid().ToString("N");
             var env = BuildProcessEnvironment(cols, rows, autoSecrets: usePty);
             // Lets an agent's own hook say "I am waiting for you" without guessing which process it is
             // (bctl activity report). Set after the session's overlay so a user variable cannot shadow it.
@@ -2908,21 +2914,132 @@ internal sealed class ConsoleProcess
     /// </summary>
     public long EvictedThroughSeq { get { lock (_lock) return _evictedThroughSeq; } }
 
-    /// <summary>The <c>event</c> of the System entry that records the user's "clear" (<see cref="MarkViewCleared"/>).</summary>
+    /// <summary>The <c>event</c> of the System entry that keeps the commands whose output was cleared (<see cref="ClearOutput"/>).</summary>
+    internal const string CommandsClearedEvent = "commands-cleared";
+
+    /// <summary>The cleared commands kept for recall, and the longest one: the shell's own history file has them all.</summary>
+    internal const int MaxClearedCommands = 500, MaxClearedCommandChars = 2000;
+
+    /// <summary>Running executions whose output is cleared as it comes: the <c>clear</c> that asked. Guarded by <see cref="_lock"/>.</summary>
+    private readonly HashSet<string> _discard = new(StringComparer.Ordinal);
+
+    /// <param name="ExecutionIds">What was removed.</param>
+    /// <param name="Running">What was kept because it still runs.</param>
+    /// <param name="Persisted">Completes once the transcript on disk no longer holds it; faults if that failed.</param>
+    internal sealed record ClearedOutput(IReadOnlyList<string> ExecutionIds, IReadOnlyList<string> Running, Task Persisted);
+
+    /// <summary>
+    /// The user's clear: finished output is deleted, here and in the transcript (live file and archive), so nothing — a
+    /// reload, a reattach, a daemon restart, another window — brings it back. It is the user's own act, which is the one
+    /// thing that deletes transcript entries. What still runs is never touched, whatever is named. The commands are kept
+    /// (<see cref="ClearedCommands"/>): recall is about what was typed, not what it printed.
+    /// </summary>
+    /// <param name="only">The executions to clear; null for all finished output.</param>
+    /// <param name="clearing">The <c>clear</c> command asking, while it runs: it goes too, and so does what it still writes.</param>
+    /// <param name="isRunning">Whether the daemon runs an execution now; the timeline's own open commands count as running as well.</param>
+    /// <exception cref="InvalidOperationException">The transcript writer cannot take the delete: nothing was removed.</exception>
+    public ClearedOutput ClearOutput(IReadOnlyCollection<string>? only, string? clearing, Func<string, bool> isRunning)
+    {
+        lock (_lock)
+        {
+            var open = new HashSet<string>(StringComparer.Ordinal);
+            var seen = new List<string>();
+            var known = new HashSet<string>(StringComparer.Ordinal);
+            foreach (var (e, _) in _history)
+            {
+                if (e.ExecutionId is not { } id) continue;
+                if (known.Add(id)) seen.Add(id);
+                if (e.Kind == HistoryEntryKind.Command) open.Add(id);
+                else if (e.Kind == HistoryEntryKind.Complete) open.Remove(id);
+            }
+            // Cut off by a restart: its Command has no Complete and never will.
+            foreach (var (id, _) in Recovery?.Interrupted ?? []) open.Remove(id);
+            bool Runs(string id) => id != clearing && (open.Contains(id) || isRunning(id));
+
+            var running = seen.Where(Runs).ToHashSet(StringComparer.Ordinal);
+            var named = only?.ToHashSet(StringComparer.Ordinal);
+            // Decided per id, not from the ids seen here: the file also holds what the memory caps evicted.
+            bool Goes(string? id) => id is null ? named is null
+                : !running.Contains(id) && !(id != clearing && isRunning(id)) && (named is null || named.Contains(id) || id == clearing);
+
+            var removed = seen.Where(id => Goes(id)).ToList();
+            var commands = ClearedCommands(_history.Select(h => h.Entry)).ToList();
+            var kept = new List<(HistoryEntryModel Entry, long Bytes)>(_history.Count);
+            foreach (var item in _history)
+            {
+                var e = item.Entry;
+                var isList = e.Kind == HistoryEntryKind.System && IsMarker(e.Data, CommandsClearedEvent);
+                if (!isList && !Goes(e.ExecutionId)) { kept.Add(item); continue; }
+                if (e.Kind == HistoryEntryKind.Command && TextOf(e.Data) is { Length: > 0 and <= MaxClearedCommandChars } typed && commands.LastOrDefault() != typed)
+                    commands.Add(typed);
+            }
+            if (commands.Count > MaxClearedCommands) commands.RemoveRange(0, commands.Count - MaxClearedCommands);
+
+            // The delete takes its place in the writer's queue before memory changes: refused, nothing is cleared at all,
+            // and everything appended after this line is after it in the file too.
+            var persisted = _store is { } store && _storeKey is { } key
+                ? store.RemoveLinesAsync(TranscriptKind, key, line => KeepsLine(line, named is null, Goes))
+                : Task.CompletedTask;
+
+            _history.Clear();
+            _bytes = 0;
+            foreach (var item in kept) { _history.Enqueue(item); _bytes += item.Bytes; }
+            if (clearing is not null && isRunning(clearing)) _discard.Add(clearing);
+            if (commands.Count > 0)
+            {
+                var data = new Dictionary<string, object?> { ["event"] = CommandsClearedEvent, ["commands"] = commands };
+                var entry = AppendLocked(HistoryEntryKind.System, data);
+                if (_store is { } s && _storeKey is { } k)
+                {
+                    try { s.Append(TranscriptKind, k, Serialize(entry)); }
+                    catch (Exception ex) { ServerLog.Log($"Console transcript append failed: {ex.GetType().Name}: {ex.Message}"); }
+                }
+            }
+            return new ClearedOutput(removed, running.ToList(), persisted);
+        }
+    }
+
+    /// <summary>Whether a persisted line survives a clear. One that cannot be read is no running command's: it goes with a whole clear only.</summary>
+    private static bool KeepsLine(string line, bool all, Func<string?, bool> goes)
+    {
+        try
+        {
+            var p = JsonSerializer.Deserialize<PersistedEntry>(line, PersistJson);
+            if (p is null) return !all;
+            if (p.ExecutionId is null && p.Data is { } data && IsMarker(data, CommandsClearedEvent)) return false; // rewritten after
+            return !goes(p.ExecutionId);
+        }
+        catch (JsonException) { return !all; }
+    }
+
+    private static string? TextOf(object? data) => data as string
+        ?? (data is JsonElement { ValueKind: JsonValueKind.String } j ? j.GetString() : null);
+
+    /// <summary>The commands whose output the user cleared, oldest first (see <see cref="ClearOutput"/>), live or seeded from a file.</summary>
+    public static IReadOnlyList<string> ClearedCommands(IEnumerable<HistoryEntryModel> entries)
+    {
+        IReadOnlyList<string> commands = [];
+        foreach (var e in entries)
+        {
+            if (e.Kind != HistoryEntryKind.System || !IsMarker(e.Data, CommandsClearedEvent)) continue;
+            if (e.Data is IReadOnlyDictionary<string, object?> d && d.TryGetValue("commands", out var live) && live is IEnumerable<string> list)
+                commands = list.ToList();
+            else if (e.Data is JsonElement j && j.TryGetProperty("commands", out var seeded) && seeded.ValueKind == JsonValueKind.Array)
+                commands = seeded.EnumerateArray().Where(c => c.ValueKind == JsonValueKind.String).Select(c => c.GetString()!).ToList();
+        }
+        return commands;
+    }
+
+    /// <summary>The <c>event</c> of the System entry that records an older window's "clear" (<see cref="MarkViewCleared"/>).</summary>
     internal const string ViewClearedEvent = "view-cleared";
 
     /// <summary>
-    /// The user's "clear": a line drawn under the view, never a deletion. Appends a System entry
+    /// An older window's "clear", which promised its user a fold and deletes nothing; a current one deletes
+    /// (<see cref="ClearOutput"/>) and shows nothing from before this line. Appends a System entry
     /// (<c>{ event: "view-cleared" }</c>) through the normal path, so it is persisted with the rest of
     /// the timeline and survives a restart in its place. Every entry before it is still here and
     /// still in the transcript; <c>sm.getHistory</c> names the line (<see cref="ViewClearedThroughSeq"/>)
-    /// and the window folds what lies above it away, where the user can open it again.
-    ///
-    /// <para>
-    /// It used to rewrite the transcript to the running executions alone, so a reflex Ctrl+L deleted
-    /// the record of everything that had run — the one thing AGENTS.md says only the user's own end of
-    /// a session may delete.
-    /// </para>
+    /// and the window leaves out what lies above it.
     /// </summary>
     /// <returns>The marker entry; its seq is the line.</returns>
     public HistoryEntryModel MarkViewCleared()
@@ -3023,6 +3140,12 @@ internal sealed class ConsoleProcess
 
         lock (_lock)
         {
+            // The clear that asked is still ending: what it writes was cleared with it.
+            if (executionId is not null && _discard.Contains(executionId))
+            {
+                if (kind == HistoryEntryKind.Complete) _discard.Remove(executionId);
+                return new HistoryEntryModel { Id = Guid.NewGuid().ToString("N"), Seq = _nextSeq - 1, Timestamp = DateTime.UtcNow, Kind = kind, Data = data, ExecutionId = executionId };
+            }
             var entry = AppendLocked(kind, data, executionId, bytes, consoleOrder);
             // Ordered against a whole-file rewrite too: an entry the rewrite already covers — or
             // dropped — must not be appended after it. See _persistedThroughSeq. The enqueue never

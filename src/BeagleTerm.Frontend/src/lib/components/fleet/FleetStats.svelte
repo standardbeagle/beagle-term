@@ -11,7 +11,7 @@
   import { onMount } from 'svelte';
   import { tryRequest } from '$lib/stores/rpc';
   import type { FleetRunStats } from '$lib/types/fleet';
-  import { TREND_TEXT, causesText, faultsText, ratioText, shareText, statsChart, waitText } from '$lib/utils/fleet-view';
+  import { TREND_TEXT, ageText, causesText, faultsText, ratioText, shareText, statsChart, waitText } from '$lib/utils/fleet-view';
 
   interface Props {
     /** Days to show, ending today. */
@@ -50,7 +50,11 @@
   });
 
   const chart = $derived(stats ? statsChart(stats.fleet.days, WIDTH, HEIGHT) : null);
-  const problems = $derived((stats?.collection ?? []).filter((c) => c.error).map((c) => `${c.machine}: ${c.error}`));
+  /** The machines whose latest runs may not be in the figures: why, when the daemon knows, and how old what is counted is. */
+  const missing = $derived((stats?.collection ?? []).filter((c) => c.behind || c.error).map((c) => {
+    const age = c.collectedAt ? `last read ${ageText(c.collectedAt, stats!.at)} ago` : 'never read';
+    return `${c.machine} (${c.error ? `${c.error}; ` : ''}${age})`;
+  }));
 
   function perDay(n: number, of: number): string {
     return of > 0 ? String(Math.round((n / of) * 10) / 10) : '0';
@@ -68,6 +72,9 @@
   {:else if !stats}
     <p class="note">Reading the run history…</p>
   {:else}
+    {#if missing.length > 0}
+      <p class="missing" role="status" data-testid="fleet-stats-missing">Missing recent work: {missing.join('; ')}</p>
+    {/if}
     <p class="trend" data-testid="fleet-stats-trend" data-verdict={stats.trend.verdict}>
       {TREND_TEXT[stats.trend.verdict] ?? stats.trend.verdict}
       {#if stats.trend.runsPerDayBefore !== undefined && stats.trend.runsPerDayRecent !== undefined}
@@ -108,7 +115,7 @@
         {/each}
       </tbody>
     </table>
-    <p class="note">{stats.storedHours} hours of history, kept {stats.retentionDays} days.{#if problems.length > 0} Not read: {problems.join('; ')}.{/if}</p>
+    <p class="note">{stats.storedHours} hours of history, kept {stats.retentionDays} days.</p>
   {/if}
 </section>
 
@@ -127,6 +134,7 @@
     padding: 1px 6px;
   }
   .trend { margin: 4px 0; }
+  .missing { margin: 4px 0; color: var(--tx-warn, #d4a017); overflow-wrap: anywhere; }
   .detail { color: var(--fg-muted); }
   .chart { display: block; max-width: 100%; }
   .bar { fill: color-mix(in srgb, var(--accent-blue, #4a8fe7) 60%, transparent); }

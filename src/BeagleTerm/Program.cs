@@ -142,6 +142,9 @@ public static class Program
         // running the same PowerShell. The SDK next to this binary is the only correct answer.
         Environment.SetEnvironmentVariable("PSHOME", AppContext.BaseDirectory);
 
+        // What the SDK writes to syslog, decided before the SDK reads its config (PowerShellLogging says the rule).
+        DiagnosticLog.Log($"[PowerShellLogging] {BeagleTerm.Core.PowerShell.PowerShellLogging.ApplyForThisProcess()}");
+
         // `--crash-test <kind>`: raises the failure the crash dialog explains, so the dialog can be
         // seen and checked without breaking an install. Not documented to users; harmless if found.
         if (GetStringArg(args, "--crash-test") is { } crashTest)

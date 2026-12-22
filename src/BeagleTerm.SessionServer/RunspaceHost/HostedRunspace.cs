@@ -454,6 +454,7 @@ internal sealed class HostedRunspace : IAsyncDisposable
         catch (Exception ex) when (ex is RunspaceHostLostException or RunspaceHostCallException) { }
         await _client.DisposeAsync().ConfigureAwait(false);
         await EnsureExitedAsync(TimeSpan.FromSeconds(10)).ConfigureAwait(false);
+        BeagleTerm.Utilities.HostPipeEndpoint.Remove(PipeName);
         FailOpenExecutions("the PowerShell session was stopped");
         Ended();
     }
@@ -468,6 +469,7 @@ internal sealed class HostedRunspace : IAsyncDisposable
         _client.OnClosed = null;
         var process = _process ?? TryGetProcess(HostPid);
         try { if (process is { HasExited: false }) process.Kill(entireProcessTree: true); } catch { }
+        BeagleTerm.Utilities.HostPipeEndpoint.Remove(PipeName);
         _ = _client.DisposeAsync().AsTask();
         FailOpenExecutions("the PowerShell session was stopped while a command would not stop");
         Ended();
@@ -535,6 +537,7 @@ internal sealed class HostedRunspace : IAsyncDisposable
         {
             try { own.Kill(entireProcessTree: true); } catch { }
         }
+        BeagleTerm.Utilities.HostPipeEndpoint.Remove(PipeName);
     }
 
     private void FailOpenExecutions(string reason)
