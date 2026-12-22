@@ -648,7 +648,7 @@ public sealed class BacklogServiceTests : IDisposable
         // Named outright, a folder where an agent still works is taken as well.
         // So is a folder inside it, and whichever project it was added for.
         var inside = Directory.CreateDirectory(Path.Combine(folders[1], "src")).FullName;
-        foreach (var (project, cwd) in new[] { ("a", folders[1]), ("a", inside), ("b", inside) })
+        foreach (var (project, cwd) in new[] { ("a", folders[1]), ("a", inside), ("b", inside), ("a", Path.Combine(folders[1], ".")) })
         {
             var named = s.Add(new BacklogService.AddRequest(project, project, BacklogAgents.Claude, "do it", null, cwd, BacklogPriority.Normal, null, null, null))!;
             await s.TickAsync(CancellationToken.None);

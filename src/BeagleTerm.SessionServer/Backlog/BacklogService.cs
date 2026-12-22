@@ -553,7 +553,8 @@ internal sealed class BacklogService : IDisposable
         for (var i = 0; root is not null && i <= items.Count; i++)
         {
             if (items.FirstOrDefault(x => x.Worktree is { } w && SamePath(w.Path, root)) is not { } owner) break;
-            root = owner.Worktree!.Checkout;
+            if (!Directory.Exists(owner.Worktree!.Checkout)) break;
+            root = owner.Worktree.Checkout;
         }
         return root;
     }
@@ -561,7 +562,11 @@ internal sealed class BacklogService : IDisposable
     /// <summary>The working tree a folder is in, so an item naming a folder inside it counts as in it. The folder itself outside git.</summary>
     private static string TreeOf(string folder)
     {
-        try { return RepoIdentityResolver.Locate(folder)?.Root ?? folder; }
+        try
+        {
+            folder = Path.GetFullPath(folder); // `/repo/.` is `/repo`
+            return RepoIdentityResolver.Locate(folder)?.Root ?? folder;
+        }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException) { return folder; }
     }
 
