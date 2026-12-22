@@ -36,6 +36,7 @@ import ProjectResourcesSection from './ProjectResourcesSection.svelte';
 import { fixtureReply, NOW } from './project-fixtures';
 import { projectSummaryStore, projectPanel } from '$lib/stores/project-summary.svelte';
 import { mergeProjects, parseSummaryHosts } from '$lib/utils/project-summary';
+import { uiActionsStore } from '$lib/stores/ui-actions.svelte';
 
 let host: HTMLElement | null = null;
 let mounted: Record<string, unknown> | null = null;
@@ -131,6 +132,37 @@ describe('ProjectPanel', () => {
     expect(all('[data-testid="project-feature"]').map((f) => f.textContent)).toEqual(
       [expect.stringContaining('fix login'), expect.stringContaining('worktree')]);
     expect(all('[data-testid="project-turn"]').map((t) => t.dataset.turnId)).toEqual(['turn-2', 'turn-1']);
+  });
+
+  it('offers the project\'s actions at its root and a linked worktree\'s on its row, as each host says, and runs one there', async () => {
+    uiActionsStore.reset();
+    const newAgent = { id: 'new-agent', title: 'New agent here', targets: ['project', 'folder'], when: 'any', source: 'bundled' };
+    const removeWt = { id: 'remove-worktree', title: 'Remove this worktree', targets: ['worktree'], when: 'worktree', source: 'bundled' };
+    uiActionsStore.changed({ sessionManagerId: 'host:local', daemonInstanceId: 'd1', actions: [newAgent, removeWt] });
+    uiActionsStore.changed({ sessionManagerId: 'host:wsl:Ubuntu', daemonInstanceId: 'd2', actions: [newAgent, removeWt] });
+    answers['action:list'] = async (p) => ({ ok: true, value: { daemonInstanceId: 'x', actions: [
+      { ...newAgent, applicable: p.target === 'project' }, { ...removeWt, applicable: p.target === 'worktree' }
+    ] } });
+    answers['action:run'] = async () => ({ ok: true, value: { runId: 'r1', processId: 'p1' } });
+    projectSummaryStore.apply(parseSummaryHosts(fixtureReply()));
+    render(ProjectPanel, { projectKey: 'origin:github.com/acme/web', onClose: vi.fn() });
+    await settle();
+
+    const lists = asked.filter((a) => a.type === 'action:list').map((a) => [a.payload.sessionManagerId, a.payload.target, a.payload.path]);
+    // This computer's part is rooted at its main tree; the WSL part stands only in a linked worktree, so it has no root.
+    expect(lists).toEqual(expect.arrayContaining([['host:local', 'project', '/w/web'], ['host:wsl:Ubuntu', 'worktree', '/home/u/web-wt']]));
+    expect(lists).toHaveLength(2);
+    expect(all('[data-testid="project-panel-actions"] [data-testid="ui-action-button"]').map((b) => b.textContent)).toEqual(['New agent here']);
+    const rows = all('[data-testid="project-feature"]');
+    expect(rows[0].querySelector('[data-testid="ui-action-button"]')).toBeNull();
+    const remove = rows[1].querySelector<HTMLButtonElement>('[data-testid="ui-action-button"]')!;
+    expect(remove.textContent).toBe('Remove this worktree');
+    remove.click();
+    await settle();
+    expect(asked.filter((a) => a.type === 'action:run').map((a) => a.payload)).toEqual([
+      expect.objectContaining({ sessionManagerId: 'host:wsl:Ubuntu', id: 'remove-worktree', context: expect.objectContaining({ path: '/home/u/web-wt' }) })
+    ]);
+    uiActionsStore.reset();
   });
 
   it('closes on Esc and on the backdrop', async () => {
