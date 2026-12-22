@@ -176,3 +176,5 @@ jobs:
       # WSL: bt-e2e sends each tier to its machines by that line. Node only, no install.
       - name: E2E spec platforms
         run: node tests/playwright/scripts/check-e2e-platforms.mjs
+      - name: E2E spec platforms check, its own tests
+        run: node --test tests/playwright/scripts/check-e2e-platforms.test.mjs

@@ -11,10 +11,12 @@
 //   node tests/playwright/scripts/check-e2e-platforms.mjs [tests dir]     (Fast Checks; no install needed)
 //
 // Fails when a spec has no such line, the line is neither "linux" nor "windows: <why>", or a linux spec drives WSL:
-// a wsl:// URI or one of the WSL helpers cannot run on a Linux runner. The rest of a spec's tier is judgement (a win32
-// branch, the local shell), confirmed by running it on Linux.
-import { readFileSync, readdirSync } from 'node:fs';
-import { dirname, join } from 'node:path';
+// a wsl:// URI or one of the WSL helpers cannot run on a Linux runner. It also fails when e2e-platforms.json, the list
+// these lines replaced, is back: a branch from before the change brings it in by keeping its side of the merge
+// conflict, and nothing reads it. Each message says what to do, because the reader may never have seen the change.
+// The rest of a spec's tier is judgement (a win32 branch, the local shell), confirmed by running it on Linux.
+import { existsSync, readFileSync, readdirSync } from 'node:fs';
+import { dirname, join, posix } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const tests = process.argv[2] ?? join(dirname(fileURLToPath(import.meta.url)), '..', 'tests');
@@ -28,7 +30,7 @@ for (const spec of specs) {
   const [first, ...rest] = readFileSync(join(tests, spec), 'utf8').replace(/^\ufeff/, '').split(/\r?\n/);
   const value = first.match(/^\/\/ e2e: (.*)$/)?.[1].trim();
   if (value === undefined) {
-    problems.push([spec, `its first line does not say where it runs. Make it ${FORMS}.`]);
+    problems.push([spec, `line 1 does not say where it runs. Add a line 1: ${FORMS}.`]);
   } else if (value === 'linux') {
     linux++;
     const drives = rest.join('\n').match(WSL);
@@ -39,9 +41,13 @@ for (const spec of specs) {
 }
 
 if (specs.length === 0) problems.push(['tests', `no spec files in ${tests}`]);
+const OLD = '../e2e-platforms.json';
+if (existsSync(join(tests, OLD))) {
+  problems.push([OLD, 'this list is gone; each spec says where it runs on its own line 1. Delete the file (git rm tests/playwright/e2e-platforms.json) and move the value of each spec you added to its line 1, as "// e2e: <value>".']);
+}
 if (problems.length) {
   // `::error::` is a GitHub Actions annotation: it shows on the pull request, on the file.
-  if (process.env.GITHUB_ACTIONS === 'true') for (const [f, p] of problems) console.log(`::error file=tests/playwright/tests/${f},line=1::${p}`);
+  if (process.env.GITHUB_ACTIONS === 'true') for (const [f, p] of problems) console.log(`::error file=${posix.join('tests/playwright/tests', f)},line=1::${p}`);
   console.error(`e2e platforms: ${problems.length} problem(s)\n${problems.map(([f, p]) => `  ${f}: ${p}`).join('\n')}`);
   process.exit(1);
 }
