@@ -223,7 +223,7 @@ describe('inline PTY lifecycle', () => {
     const chord = () => desktopStore.sendToDock({ cardProcessId: null, executionId: null });
 
     expect(chord()).toMatchObject({ cleared: true });
-    expect(desktopStore.executionsForDesktop('d1').every((e) => e.clearedFromView)).toBe(true);
+    expect(desktopStore.executionsForDesktop('d1')).toEqual([]);
     expect(dockStore.isDocked('d1', 'd1-p0')).toBe(false);
 
     expect(chord()).toMatchObject({ docked: true });
@@ -238,8 +238,8 @@ describe('inline PTY lifecycle', () => {
 
     expect(desktopStore.sendToDock({ cardProcessId: null, executionId: live, blockId: block.id })).toMatchObject({ cleared: true });
 
-    expect(desktopStore.executionsForDesktop('d1').find((e) => e.id === block.id)!.clearedFromView).toBe(true);
-    expect(sent('sm:mark-cleared'), 'one block is not a line across the history').toEqual([]);
+    expect(desktopStore.executionsForDesktop('d1').find((e) => e.id === block.id)).toBeUndefined();
+    expect(sent('sm:clear-output'), 'one block is not the whole output').toEqual([expect.objectContaining({ executionIds: [block.id] })]);
     expect(desktopStore.getLiveInlinePtySession(live)).toBe('process:htop');
   });
 
