@@ -95,7 +95,7 @@
       const id = cli.liveSessionOf(e.id);
       const m = machineOf(e.hostKey);
       // A terminal has a name of its own; a command is what was typed.
-      const label = id ? labelOf(id, e.command) : { title: cleanLine(e.command, 40) || 'command', project: null, detail: e.command };
+      const label = id ? labelOf(id, e.command) : { title: cleanLine(e.command.replace(/^\/x\s+/, ''), 40) || 'command', project: null, detail: e.command };
       out.push({
         key: `x:${e.id}`, group: 'here', name: label.title, project: label.project, detail: label.detail, activityId: id,
         state: executionShelfState(e, processActivity.get(id), undefined, now),
