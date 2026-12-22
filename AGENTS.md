@@ -122,18 +122,17 @@ separates **stopped** from **failed**: exit 2 means the infrastructure ended the
 verdict was reached; a failing batch that ends with a server down is recorded as void and run
 again, never counted. `tman e2e detach` starts the run under its own tman name so its lifetime
 is not its launcher's — from an agent, use that rather than a backgrounded shell.
-`BEAGLE_E2E_SPECS='wsl-*,stale-*'` runs a supervised subset; `BEAGLE_E2E_TIER=windows|linux` keeps only that tier of `tests/playwright/e2e-platforms.json`.
+`BEAGLE_E2E_SPECS='wsl-*,stale-*'` runs a supervised subset; `BEAGLE_E2E_TIER=windows|linux` keeps only that tier (each
+spec's first line says which it is in).
 
-**Every spec says where it runs: `tests/playwright/e2e-platforms.json`.** `linux` specs (platform-neutral UI
-and daemon behaviour, and the SSH/Docker specs, whose fixtures are Linux containers) run per change on the
-Linux fleet runners; `windows: <why>` specs (WSL, ConPTY, a `win32` branch, the local Windows shell) run on the
-Windows E2E boxes, which can run everything and do nightly. Off Windows, `tman e2e` hands over to
+**Every spec says where it runs, on its own first line.** `// e2e: linux` specs (platform-neutral UI and
+daemon behaviour, and the SSH/Docker specs, whose fixtures are Linux containers) run per change on the Linux
+fleet runners; `// e2e: windows: <why>` specs (WSL, ConPTY, a `win32` branch, the local Windows shell) run on
+the Windows E2E boxes, which can run everything and do nightly. Off Windows, `tman e2e` hands over to
 `scripts/run-e2e-linux.ps1`, which runs only the linux tier, on its own ports and app directories, one stack
-per machine. Give a new spec an entry. One without an entry runs on Windows only, and Fast Checks
-(`node tests/playwright/scripts/check-e2e-platforms.mjs`) warns about it and about an entry whose spec is
-gone. It fails a malformed value or a `linux` spec that drives WSL. The first two used to fail, which turned
-main red after merges (#309, #320): a PR whose checks ran on an older base was green, then red beside the next.
-dev-setup's `bt-e2e --where auto` splits a run by this file.
+per machine. Give a new spec that line. Fast Checks (`node tests/playwright/scripts/check-e2e-platforms.mjs`)
+fails a spec without it, a malformed one, or a `linux` spec that drives WSL. dev-setup's
+`bt-e2e --where auto` splits a run by these lines.
 **A green run whose fixtures were not up is not a full verdict.** When Docker does not answer in WSL the SSH and
 Docker-PTY specs skip, and the run can still exit 0: that was 134 of 148 runs on the Windows E2E boxes in one week
 (2026-12-05..12). `run.json` records `fixtures`, and the run's last line says `FIXTURES <state>` unless they were
