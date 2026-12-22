@@ -223,6 +223,11 @@
   const leadCount = $derived((folder ? 1 : 0) + counts.length);
   /** Open, the row that waits is right below and says so itself: said twice, neither is the one to look at. */
   const saidBelow = $derived(expanded && aggregate.needs > 0);
+  /**
+   * On a row that waits for the user, the own name's second line says so instead. The row's height counts both lines
+   * whatever is on them (`own-two`), so nothing moves when it starts or stops waiting.
+   */
+  const ownWraps = $derived(ownLines === 2 && !(aggregate.needs > 0 && !saidBelow));
   const phrases = $derived.by<MetaPhrase[]>(() => {
     const out: MetaPhrase[] = [];
     // No project anywhere: the folder says where, before the counts and the host.
@@ -402,7 +407,7 @@
           <span class="lead" title={narrow ? hover : undefined}>
             {#if names && twoNames}
               <span class="p" data-testid="desktop-project"><RailName name={names[0]} more={inProject?.more} wrap /></span>
-              <span class="t tab-name beside"><RailName name={names[1]} wrap={ownLines === 2} /></span>
+              <span class="t tab-name beside"><RailName name={names[1]} wrap={ownWraps} /></span>
             {:else if narrow}
               <span class="t tab-name"><RailName name={desktop.name} more={inProject?.more} wrap /></span>
             {:else}

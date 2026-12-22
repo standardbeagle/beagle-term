@@ -139,6 +139,15 @@ for (const text of [32, 20, 14]) {
       // The hover has every word the row left out.
       await expect(row(page, 'desk-2').locator('.lead')).toHaveAttribute('title', /^standardbeagle-tools · Checkout rewrite — 1 needs you · 1 working/);
 
+      // The words of the row that waits: on it, not under its cut-off edge.
+      const waits = (id: string) => row(page, id).evaluate((el) => {
+        const words = [...el.querySelectorAll<HTMLElement>('.pair *')].find((e) => e.children.length === 0 && /^1 needs you$/.test(e.textContent!.trim()));
+        const [box, edge] = [words?.getBoundingClientRect(), el.querySelector('.pair')!.getBoundingClientRect()];
+        // A line has some empty space under its letters.
+        return !!box && box.height > 0 && box.bottom - 0.16 * parseFloat(getComputedStyle(words!).fontSize) <= edge.bottom;
+      });
+      if (text === 32) expect(await waits('desk-2'), 'a row that waits says so').toBe(true);
+
       const heights = () => cards.evaluateAll((els) => els.map((e) => Math.round(e.getBoundingClientRect().height)));
       const before = await heights();
       const was = host.desktops!.find((d) => d.id === 'desk-4')!.terminals[0];
@@ -147,6 +156,7 @@ for (const text of [32, 20, 14]) {
       await expect(row(page, 'desk-4').locator('.lead')).toHaveAttribute('title', /1 needs you/);
       await page.waitForTimeout(400);
       expect(await heights()).toEqual(before);
+      if (text === 32) expect(await waits('desk-4'), 'a row that starts to wait says so').toBe(true);
     } finally { await close(); }
   });
 }

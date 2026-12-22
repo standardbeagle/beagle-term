@@ -120,6 +120,20 @@ describe('a desktop row carries one badge on its monogram (spec §2.4, §7.5)', 
     expect((await rowFor({ room: 'tall', project, ownLines: 2 })).classList).toContain('own-two');
   });
 
+  it('at the largest text says "needs you" on the line of its own name\'s second part, and keeps its height', async () => {
+    const project = { text: 'standardbeagle-tools', title: 'standardbeagle-tools', kind: 'project', name: 'standardbeagle-tools', more: 0 };
+    const ownName = (row: HTMLElement) => row.querySelector('.tab-name .rn')!.classList;
+    const [quiet, waits] = [agg({ total: 2, quiet: 2 }), agg({ total: 2, quiet: 1, needs: 1 })];
+    for (const [aggregate, expanded, wraps] of [[quiet, false, true], [waits, false, false], [waits, true, true]] as const) {
+      const row = await rowFor({ room: 'tall', project, ownLines: 2, aggregate, expanded });
+      expect(ownName(row).contains('wrap'), `needs ${aggregate.needs}, expanded ${expanded}`).toBe(wraps);
+      expect(row.classList).toContain('own-two');
+      unmount(mounted!);
+      mounted = null;
+      host?.remove();
+    }
+  });
+
   it('in a narrow list cuts a name that says the project after it, and still counts the others', async () => {
     const named = (name: string) => ({ id: 'd1', name, processes: [{ id: 'p1' }] });
     const project = { text: 'standardbeagle-tools +2', title: 'standardbeagle-tools, agnt, track', kind: 'project', name: 'standardbeagle-tools', more: 2 };
