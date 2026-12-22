@@ -215,62 +215,56 @@ public sealed class StdioBridgeAttachTests : IDisposable
         Skip.IfNot(File.Exists(ServerDll), "the session server was not built beside the tests");
 
         // The relay finds the socket where its instance's runtime directory puts it.
-        var runtime = Directory.CreateTempSubdirectory("bt-rl-").FullName;
+        using var temp = ShortSocketDir.Create("rl");
+        var runtime = temp.Path;
+        var socketPath = Path.Combine(runtime, "session-server.sock");
+        await File.WriteAllTextAsync(socketPath + ".key", "k");
+        using var listener = new Socket(AddressFamily.Unix, SocketType.Stream, ProtocolType.Unspecified);
+        listener.Bind(new UnixDomainSocketEndPoint(socketPath));
+        listener.Listen(1);
+
+        var home = Directory.CreateDirectory(Path.Combine(runtime, "home")).FullName;
+        var psi = new ProcessStartInfo("dotnet")
+        {
+            ArgumentList = { ServerDll, "--attach" },
+            RedirectStandardInput = true,
+            RedirectStandardOutput = true,
+            RedirectStandardError = true,
+            UseShellExecute = false,
+        };
+        foreach (var setting in BeagleTerm.Utilities.PathSettings.All)
+            psi.Environment.Remove(setting.Variable);
+        psi.Environment["HOME"] = home;
+        psi.Environment["TMPDIR"] = home;
+        psi.Environment["BEAGLE_RUNTIME_DIR"] = runtime;
+        psi.Environment["BEAGLE_SERVER_LOG"] = Path.Combine(runtime, "server.log");
+        psi.Environment.Remove("BEAGLETERM_INSTANCE");
+        foreach (var xdg in new[] { "XDG_RUNTIME_DIR", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME", "XDG_CACHE_HOME" })
+            psi.Environment.Remove(xdg);
+
+        using var relay = Process.Start(psi)!;
+        var stderr = relay.StandardError.ReadToEndAsync();
+        _ = relay.StandardOutput.ReadToEndAsync();
         try
         {
-            var socketPath = Path.Combine(runtime, "session-server.sock");
-            await File.WriteAllTextAsync(socketPath + ".key", "k");
-            using var listener = new Socket(AddressFamily.Unix, SocketType.Stream, ProtocolType.Unspecified);
-            listener.Bind(new UnixDomainSocketEndPoint(socketPath));
-            listener.Listen(1);
-
-            var home = Directory.CreateDirectory(Path.Combine(runtime, "home")).FullName;
-            var psi = new ProcessStartInfo("dotnet")
+            using var cts = TestTimeouts.HangToken();
+            var accepted = await listener.AcceptAsync(cts.Token);
+            while (accepted.Available == 0)
             {
-                ArgumentList = { ServerDll, "--attach" },
-                RedirectStandardInput = true,
-                RedirectStandardOutput = true,
-                RedirectStandardError = true,
-                UseShellExecute = false,
-            };
-            foreach (var setting in BeagleTerm.Utilities.PathSettings.All)
-                psi.Environment.Remove(setting.Variable);
-            psi.Environment["HOME"] = home;
-            psi.Environment["TMPDIR"] = home;
-            psi.Environment["BEAGLE_RUNTIME_DIR"] = runtime;
-            psi.Environment["BEAGLE_SERVER_LOG"] = Path.Combine(runtime, "server.log");
-            psi.Environment.Remove("BEAGLETERM_INSTANCE");
-            foreach (var xdg in new[] { "XDG_RUNTIME_DIR", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME", "XDG_CACHE_HOME" })
-                psi.Environment.Remove(xdg);
-
-            using var relay = Process.Start(psi)!;
-            var stderr = relay.StandardError.ReadToEndAsync();
-            _ = relay.StandardOutput.ReadToEndAsync();
-            try
-            {
-                using var cts = TestTimeouts.HangToken();
-                var accepted = await listener.AcceptAsync(cts.Token);
-                while (accepted.Available == 0)
-                {
-                    cts.Token.ThrowIfCancellationRequested();
-                    accepted.Poll(TimeSpan.FromMilliseconds(100), SelectMode.SelectRead);
-                }
-                accepted.Dispose();
-
-                await relay.WaitForExitAsync(cts.Token);
-                var err = await stderr.WaitAsync(TestTimeouts.Hang);
-                Assert.DoesNotContain("Unhandled exception", err);
-                Assert.Equal(1, relay.ExitCode);
+                cts.Token.ThrowIfCancellationRequested();
+                accepted.Poll(TimeSpan.FromMilliseconds(100), SelectMode.SelectRead);
             }
-            finally
-            {
-                try { if (!relay.HasExited) relay.Kill(entireProcessTree: true); }
-                catch (InvalidOperationException) { }
-            }
+            accepted.Dispose();
+
+            await relay.WaitForExitAsync(cts.Token);
+            var err = await stderr.WaitAsync(TestTimeouts.Hang);
+            Assert.DoesNotContain("Unhandled exception", err);
+            Assert.Equal(1, relay.ExitCode);
         }
         finally
         {
-            try { Directory.Delete(runtime, recursive: true); } catch (IOException) { }
+            try { if (!relay.HasExited) relay.Kill(entireProcessTree: true); }
+            catch (InvalidOperationException) { }
         }
     }
 

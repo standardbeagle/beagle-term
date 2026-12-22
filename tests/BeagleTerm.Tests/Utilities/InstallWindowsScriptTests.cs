@@ -114,7 +114,7 @@ public abstract class InstallWindowsScriptTestBase : IDisposable
             CreateNoWindow = true,
             RedirectStandardInput = true, // never written: cmd /k waits on it for as long as it lives
             RedirectStandardOutput = true,
-            WorkingDirectory = Path.GetTempPath(),
+            WorkingDirectory = _root,
         };
         var p = Process.Start(psi)!;
         p.StandardOutput.ReadToEndAsync();
@@ -229,7 +229,7 @@ public abstract class InstallWindowsScriptTestBase : IDisposable
             CreateNoWindow = true,
             RedirectStandardInput = true,
             RedirectStandardOutput = true,
-            WorkingDirectory = Path.GetTempPath(),
+            WorkingDirectory = _root,
         };
         var p = Process.Start(psi)!;
         p.StandardOutput.ReadToEndAsync();

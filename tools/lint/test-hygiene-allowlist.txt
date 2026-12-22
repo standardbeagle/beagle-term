@@ -352,6 +352,7 @@ R9::tests/BeagleTerm.Tests/SessionServer/PaneRpcTests.cs::class PaneRpcTests  # 
 R9::tests/BeagleTerm.Tests/SessionServer/PipesTranscriptRedactionTests.cs::class PipesTranscriptRedactionTests  # debt: R9 migration — move to TestTempDir (written before the rule)
 R9::tests/BeagleTerm.Tests/SessionServer/PortaPtySpawnTests.cs::class PortaPtySpawnTests  # debt: R9 migration — move to TestTempDir (written before the rule)
 R9::tests/BeagleTerm.Tests/SessionServer/PrintedPathResolverTests.cs::class PrintedPathResolverTests  # debt: R9 migration — move to TestTempDir (written before the rule)
+R9::tests/BeagleTerm.Tests/SessionServer/RuntimeTempPrivateTests.cs::class RuntimeTempPrivateTests  # not debt: names the shared temp directory only to assert the sweep never lists it; reads and writes nothing there
 R9::tests/BeagleTerm.Tests/SessionServer/ProcTableReaderTests.cs::class ProcTableReaderTests  # debt: R9 migration — move to TestTempDir (written before the rule)
 R9::tests/BeagleTerm.Tests/SessionServer/ProcessCwdTests.cs::class ProcessCwdTests  # debt: R9 migration — move to TestTempDir (written before the rule)
 R9::tests/BeagleTerm.Tests/SessionServer/ProcessSpawnTests.cs::class ProcessSpawnTests  # debt: R9 migration — move to TestTempDir (written before the rule)
@@ -411,7 +412,6 @@ R9::tests/BeagleTerm.Tests/Terminal/ControlSocketTests.cs::class ControlSocketTe
 R9::tests/BeagleTerm.Tests/Terminal/TerminalEventHubTests.cs::class TerminalEventHubTests  # debt: R9 migration — move to TestTempDir (written before the rule)
 R9::tests/BeagleTerm.Tests/Updates/ReleaseListUpdateEngineTests.cs::class ReleaseListUpdateEngineTests  # debt: R9 migration — move to TestTempDir (written before the rule)
 R9::tests/BeagleTerm.Tests/Utilities/AtomicFileTests.cs::class AtomicFileTests  # debt: R9 migration — move to TestTempDir (written before the rule)
-R9::tests/BeagleTerm.Tests/Utilities/InstallWindowsScriptTests.cs::class InstallWindowsScriptTests  # debt: R9 migration — move to TestTempDir (written before the rule)
 R9::tests/BeagleTerm.Tests/Utilities/LaunchDirectoryTests.cs::class LaunchDirectoryTests  # debt: R9 migration — move to TestTempDir (written before the rule)
 R9::tests/BeagleTerm.Tests/Utilities/ModulePackageInstallerTests.cs::class ModulePackageInstallerTests  # debt: R9 migration — move to TestTempDir (written before the rule)
 R9::tests/BeagleTerm.Tests/Utilities/OwnerOnlyFileTests.cs::class OwnerOnlyFileTests  # debt: R9 migration — move to TestTempDir (written before the rule)
