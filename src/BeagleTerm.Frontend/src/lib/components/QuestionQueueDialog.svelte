@@ -250,7 +250,7 @@
         <span class="spacer"></span>
         <button type="button" class="help" data-testid="question-queue-help" aria-expanded={helpOpen}
           aria-keyshortcuts="?" aria-label="Keyboard keys" title="Keyboard keys (?)" onclick={() => (helpOpen = !helpOpen)}>?</button>
-        <button type="button" class="close" data-testid="question-queue-close" onclick={close}
+        <button data-panel-close type="button" class="close" data-testid="question-queue-close" onclick={close}
           aria-label="Close (the questions stay)" aria-keyshortcuts="Escape" title="Close (Esc): the questions stay, answer later">&#x2715;</button>
       </header>
       {#if helpOpen}

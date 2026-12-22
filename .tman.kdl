@@ -46,7 +46,9 @@ defaults {
     max-time "20m"
     stall "6m"
     max-mem 8192
-    max-cpu 98
+    // No max-cpu here: where tman cannot set a kernel quota (nested in fleet-run's scope) it culls the
+    // tree instead, so a build that filled a small runner was killed. Admission and the per-booking
+    // compiler cap bound CPU; TmanDefaultsInvariantTests keeps it out.
     // Long-lived dev servers occupy slots; keep headroom for a concurrent test.
     max-parallel 4
 }

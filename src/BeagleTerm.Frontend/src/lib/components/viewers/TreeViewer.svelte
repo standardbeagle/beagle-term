@@ -238,7 +238,7 @@
         Search
       </button>
       {#if onSave}<button type="button" class="viewer-btn" data-testid="viewer-save" title="Save a copy of this file to this computer's Downloads folder" onclick={onSave}>Save to computer</button>{/if}
-      <button
+      <button data-panel-close
         type="button"
         class="viewer-btn close-btn"
         onclick={closeViewer}

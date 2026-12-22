@@ -1,5 +1,5 @@
 /**
- * A `frame` panel above a terminal scrolls as ONE region and nothing jumps when it refreshes.
+ * A `frame` panel scrolls as ONE region and nothing jumps when it refreshes.
  *
  * The user's screenshot: a status page (a `frame` surface, placement `panel`) re-posted every 15s by a watch
  * tool, above a terminal running an agent. It had three scrollbars nested in the one panel — the page's own
@@ -9,10 +9,10 @@
  *
  * A fake program posts a tall page and re-posts it twice when told to: once as plain HTML (swapped into the
  * running page) and once with a script (the frame reloads, and is put back where the user had scrolled it).
- * Two programs: one named `claude` (an agent, so the panel is drawn in the agent carousel over a stretched
- * terminal) and one that is not (the panel is in the terminal's surface strip). For each:
+ * Two programs: one named `claude` (an agent, its terminal stretched) and one that is not. Either way the panel is
+ * its pane's tab (model `pane-tabs`): it takes the pane, the terminal kept laid out behind it. For each:
  *
- *   1. the panel has no scroller of its own besides the page; the page scrolls;
+ *   1. the panel fills the pane and has no scroller of its own besides the page; the page scrolls;
  *   2. a wheel that runs past the end of the page moves neither the transcript nor the terminal;
  *   3. a plain re-post keeps the page (no reload) and its scroll position, and the frame's height;
  *   4. a re-post with a script reloads it, back at the same scroll position;
@@ -68,7 +68,7 @@ function writeFake(dir: string, name: string, bc: string, id: string): string {
 async function layout(page: Page, id: string) {
   return page.evaluate(([sel, surfaceId]) => {
     const card = document.querySelector<HTMLElement>(`${sel} [data-testid="surface-${surfaceId}"]`);
-    const panel = card?.closest<HTMLElement>('[data-testid="agent-carousel"], [data-testid="surface-strip"]') ?? null;
+    const panel = card?.closest<HTMLElement>('[data-testid="pane-panel-view"], [data-testid="agent-carousel"], [data-testid="surface-strip"]') ?? null;
     const iframe = card?.querySelector('iframe') ?? null;
     const scroller = document.querySelector<HTMLElement>(`${sel} .output-container`);
     // Every box in the panel (the panel included) that scrolls: overflow auto/scroll AND more content than room.
@@ -97,7 +97,19 @@ async function layout(page: Page, id: string) {
   }, [active, id] as const);
 }
 
-const pageState = (frame: Frame) => frame.evaluate(() => ({
+/** The page's state; read again when a reload (step 4's, by design) lands between the read and its answer. */
+const pageState = async (frame: Frame): Promise<Awaited<ReturnType<typeof readPage>>> => {
+  for (let i = 0; ; i++) {
+    try {
+      return await readPage(frame);
+    } catch (e) {
+      if (i >= 20 || !/Execution context was destroyed|navigat/i.test(String(e))) throw e;
+      await new Promise((r) => setTimeout(r, 100));
+    }
+  }
+};
+
+const readPage = (frame: Frame) => frame.evaluate(() => ({
   top: Math.round(scrollY),
   scrollable: document.documentElement.scrollHeight > innerHeight + 1,
   version: document.getElementById('v')?.textContent ?? '',
@@ -106,10 +118,10 @@ const pageState = (frame: Frame) => frame.evaluate(() => ({
 }));
 
 for (const program of [
-  { name: 'claude', panel: 'agent-carousel', cap: 0.33 },
-  { name: 'fleetq', panel: 'surface-strip', cap: 0.5 },
+  { name: 'claude', agent: true },
+  { name: 'fleetq', agent: false },
 ] as const) {
-  test.describe(`frame panel above a terminal (${program.panel})`, () => {
+  test.describe(`frame panel as its pane's tab (${program.name})`, () => {
     test.setTimeout(300_000);
 
     test('scrolls as one region, never chains out, and keeps its place across re-posts', async ({ page }, testInfo) => {
@@ -122,7 +134,7 @@ for (const program of [
       execFileSync('git', ['init', '-q', dir], { stdio: 'pipe' });
       const fake = writeFake(dir, program.name, bc, id);
       const shoot = async (name: string) => {
-        const path = join(SHOTS, `${program.panel}-${name}.png`);
+        const path = join(SHOTS, `${program.name}-${name}.png`);
         await page.screenshot({ path }).catch(() => {});
         await testInfo.attach(name, { path, contentType: 'image/png' }).catch(() => {});
       };
@@ -138,16 +150,16 @@ for (const program of [
 
         const card = page.locator(`${active} [data-testid="surface-${id}"]`);
         await expect(card, 'the panel was not drawn').toBeVisible({ timeout: 45_000 });
-        // Where it is drawn: the carousel over an agent, the strip over anything else.
+        // Where it is drawn: its pane's tab in front, over an agent or not — never squeezed above the output.
         await expect.poll(() => card.evaluate((el) =>
-          el.closest<HTMLElement>('[data-testid="agent-carousel"], [data-testid="surface-strip"]')?.dataset.testid ?? 'elsewhere'),
-        { timeout: 30_000 }).toBe(program.panel);
+          el.closest<HTMLElement>('[data-testid="pane-panel-view"], [data-testid="agent-carousel"], [data-testid="surface-strip"]')?.dataset.testid ?? 'elsewhere'),
+        { timeout: 30_000 }).toBe('pane-panel-view');
         const frame = (await card.locator('iframe').elementHandle().then((h) => h?.contentFrame()))!;
         expect(frame, 'no frame in the panel').toBeTruthy();
         await expect.poll(async () => (await pageState(frame)).version, { timeout: 15_000 }).toBe('Fleet queue v1');
 
         // An agent's terminal is stretched to its pane once the daemon names it an agent: measure after that.
-        if (program.panel === 'agent-carousel')
+        if (program.agent)
           await expect(page.locator(`${active} .exec-slot:not(.parked) .execution-block.stretched`), 'the agent terminal is not stretched')
             .toHaveCount(1, { timeout: 30_000 });
         // Let the panel and the terminal settle (the frame reports its height after it loads).
@@ -163,10 +175,11 @@ for (const program of [
         await shoot('posted');
 
         // ---- 1. one scroller: the page --------------------------------------------------------------
-        expect(before.kind).toBe(program.panel);
+        expect(before.kind).toBe('pane-panel-view');
         expect(before.scrollers, 'the panel scrolls around its page').toEqual([]);
         expect((await pageState(frame)).scrollable, 'the tall page does not scroll').toBe(true);
-        expect(before.panelHeight, 'the panel is taller than its cap').toBeLessThanOrEqual(before.viewport * program.cap + 2);
+        expect(before.panelHeight, 'the panel did not get the pane').toBeGreaterThan(before.viewport * 0.5);
+        expect(before.frameHeight, 'the page does not fill its panel').toBeGreaterThan(before.panelHeight - 4);
 
         // ---- 2. wheel inside the page, then past its end --------------------------------------------
         const box = (await card.locator('iframe').boundingBox())!;
