@@ -702,6 +702,24 @@ describe('desktop:restored focus selection', () => {
     await Promise.resolve();
   }
 
+  it('a page recorded as a pane\'s tab never takes the front: its pane does', () => {
+    emit('desktop:restored', {
+      desktops: [{
+        id: 'd1', name: 'd1', sortOrder: 0, isActive: true,
+        processes: [
+          { id: 'page', type: 'browser', name: 'report', command: 'http://127.0.0.1:1/', isForeground: true },
+          { id: 'shell', type: 'powershell', name: 'PowerShell' }
+        ],
+        attachments: [{
+          id: 'pane-tabs:d1', kind: 'pane-tabs',
+          payload: { seq: 1, groups: { shell: { active: 'process:page', known: ['process:page'], procs: ['page'] } } }
+        }]
+      }]
+    });
+
+    expect(desktopStore.desktops[0].foregroundProcessId).toBe('shell');
+  });
+
   it('renders a desktop:reattached reply as a new tab without disturbing the others', async () => {
     emit('desktop:restored', {
       desktops: [
@@ -1395,6 +1413,31 @@ describe('a browser, viewer or agent folded into a pane as a tab', () => {
     peel.foldIntoTabs(desktopId, page, host);
     desktopStore.removeProcess(desktopId, page);
     expect(paneTabs.foldedOf(desktopId, host)).toEqual([]);
+  });
+
+  it('a peeled-out panel can be moved straight to the dock or another desktop', async () => {
+    const { peel, desktopId, host } = await setup();
+    const panel = desktopStore.addPanelProcess(desktopId, { key: 'widget:w', name: 'Usage', host }, { beside: host })!;
+    desktopStore.createDesktop();
+    const other = desktopStore.activeDesktopId!;
+    desktopStore.setActiveDesktop(desktopId);
+    expect(peel.moveTargets(panel).map((t) => t.id)).toEqual(['dock', `desktop:${other}`, 'new-desktop']);
+    peel.moveTo(panel, `desktop:${other}`);
+    expect(desktopStore.desktops.find((d) => d.id === other)!.processes.map((p) => p.id)).toContain(panel);
+  });
+
+  it('two windows that peel the same panel make one tile: its id is the panel\'s, not the window\'s', async () => {
+    const { desktopId, host } = await setup();
+    const peelIt = () => desktopStore.addPanelProcess(desktopId, { key: 'widget:w', name: 'Usage', host }, { beside: host })!;
+    const first = peelIt();
+    // The second window has not heard of the first's tile when it makes its own.
+    desktopStore.removeProcess(desktopId, first);
+    const second = peelIt();
+    expect(second).toBe(first);
+    desktopStore.remote.addPanel(desktopId, { id: first, name: 'Usage', command: 'widget:w', sessionKey: host });
+    const tiles = desktopStore.desktops.flatMap((d) => d.processes).filter((p) => p.type === 'panel');
+    expect(tiles).toHaveLength(1);
+    expect(desktopStore.addPanelProcess(desktopId, { key: 'widget:other', name: 'Other', host }, { beside: host })).not.toBe(first);
   });
 
   it('refuses what cannot be a tab: a terminal, itself, a page into another page', async () => {
