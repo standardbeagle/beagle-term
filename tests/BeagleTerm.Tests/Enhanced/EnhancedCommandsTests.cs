@@ -14,8 +14,11 @@ public sealed class EnhancedCommandsTests
     private static EnhancedMatch? Match(string line, bool bash = true, string? rules = null, bool windows = false) =>
         EnhancedCommands.Match(line, bash, EnhancedRules.Read(rules), () => Aliases, windows);
 
-    /// <summary>The line that would run, from <c>/work</c>.</summary>
-    private static string? Runs(string line, bool bash, string? rules = null) => Match(line, bash, rules)?.LineIn("/work", bash).Line;
+    /// <summary>A session's folder, always a full path: on Windows <c>/work</c> alone names no drive.</summary>
+    private static readonly string Work = Path.GetFullPath("/work");
+
+    /// <summary>The line that would run, from <see cref="Work"/>.</summary>
+    private static string? Runs(string line, bool bash, string? rules = null) => Match(line, bash, rules)?.LineIn(Work, bash).Line;
 
     [Theory]
     [InlineData("git status", "Get-GitStatus")]
@@ -54,7 +57,7 @@ public sealed class EnhancedCommandsTests
     public void DashC_OpensTheViewThere(string status, bool bash)
     {
         var line = status.Replace("git", "git -C ../other -C sub");
-        var root = Path.GetPathRoot(Path.GetFullPath("/work"))!;
+        var root = Path.GetPathRoot(Work)!;
         var there = Path.Combine(root, "other", "sub");
         Assert.Equal($"Get-GitStatus -Directory '{there}'", Runs(line, bash));
     }
