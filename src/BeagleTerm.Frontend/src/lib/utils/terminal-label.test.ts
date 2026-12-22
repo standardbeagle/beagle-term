@@ -18,6 +18,7 @@ describe('terminalLabel', () => {
   it('never shows options: not of a command the daemon named, nor of one it has said nothing about', () => {
     expect(terminalLabel({ name: 'ai-usage --open', nameSource: 'command', commandLine: 'ai-usage --open' }).title).toBe('ai-usage');
     expect(terminalLabel({ fallback: `${CLAUDE} -c` })).toEqual({ title: 'Claude Code', project: null, detail: `${CLAUDE} -c` });
+    expect(terminalLabel({ fallback: `/x ${CLAUDE}` }).title).toBe('Claude Code');
     expect(terminalLabel({ fallback: `agy -c ${CLAUDE.split(' ')[1]}` }).title).toBe('Antigravity');
   });
 

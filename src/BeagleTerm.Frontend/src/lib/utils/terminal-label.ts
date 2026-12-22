@@ -43,7 +43,8 @@ export function shortCommand(line: string): string {
 
 export function terminalLabel(f: TerminalLabelFacts): TerminalLabel {
   const project = f.project?.trim() || null;
-  const line = (f.commandLine ?? f.fallback ?? '').trim();
+  // `/x` is how the console was asked for a terminal, not what runs in it.
+  const line = (f.commandLine ?? f.fallback ?? '').trim().replace(/^\/x\s+/, '');
   const named = f.name?.trim() || null;
   const program = programOf(line);
   const agent = f.agent?.trim().toLowerCase() || (isKnownAgent(program) ? program : null);
