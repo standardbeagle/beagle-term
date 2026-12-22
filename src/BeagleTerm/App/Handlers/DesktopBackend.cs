@@ -78,6 +78,8 @@ internal interface IDesktopBackend
     Task ForgetAttachmentAsync(string id);
     /// <summary>Moves a process to another desktop in one write (two when the desktops have different owners).</summary>
     Task MoveProcessAsync(string processId, string toDesktopId);
+    /// <summary>A change to a desktop's pane tabs, applied by its owner; answers <c>{seq, groups}</c>.</summary>
+    Task<JsonElement> ChangePaneTabsAsync(string desktopId, JsonElement change);
     /// <summary>Pane or drawer, a pinned size, and the dock column; null leaves a field as it was.</summary>
     Task SetPlacementAsync(string processId, string? placement, int? size, bool? pinned, string? column = null);
     /// <summary>A desktop's dock columns, in order (validated by the caller, <see cref="DockColumns.Validate"/>).</summary>
@@ -179,6 +181,8 @@ internal sealed class LocalDesktopBackend(LayoutService layout) : IDesktopBacken
 
     public Task ForgetAttachmentAsync(string id) { layout.ForgetAttachment(id); return Task.CompletedTask; }
     public Task MoveProcessAsync(string processId, string toDesktopId) { layout.MoveProcess(processId, toDesktopId); return Task.CompletedTask; }
+    public Task<JsonElement> ChangePaneTabsAsync(string desktopId, JsonElement change) =>
+        Task.FromResult(JsonSerializer.SerializeToElement(layout.ChangePaneTabs(desktopId, change), ConsoleJson));
     public Task SetPlacementAsync(string processId, string? placement, int? size, bool? pinned, string? column = null)
     {
         if (column is not null)
@@ -572,6 +576,12 @@ internal sealed partial class DaemonDesktopBackend : IDesktopBackend
         await CallAsync(host, "desktop.forgetAttachment", new { id }).ConfigureAwait(false);
         _attachmentHost.TryRemove(id, out _);
         _attachmentDesktop.TryRemove(id, out _);
+    }
+
+    public async Task<JsonElement> ChangePaneTabsAsync(string desktopId, JsonElement change)
+    {
+        var reply = await CallAsync(OwnerOfDesktop(desktopId), "desktop.changePaneTabs", new { desktopId, change }).ConfigureAwait(false);
+        return reply.ValueKind == JsonValueKind.Object && reply.TryGetProperty("result", out var r) ? r.Clone() : reply;
     }
 
     public async Task MoveProcessAsync(string processId, string toDesktopId)
