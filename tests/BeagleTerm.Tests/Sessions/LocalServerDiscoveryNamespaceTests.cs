@@ -61,6 +61,26 @@ public class LocalServerDiscoveryNamespaceTests : IDisposable
         Assert.Contains(LocalServerDiscovery.FindAll(), d => d.Namespace == legacy); // --stop-local reaches it too
     }
 
+    /// <summary>
+    /// A live upgrade's successor serves where its donor did. Every open terminal was given that socket's path, and the
+    /// donor's own forwarding goes there: a successor that moved left both with a path nobody listens on.
+    /// </summary>
+    [Fact]
+    public void ASuccessorOfADaemonUnderAnExportedUidsDirectory_StaysThere()
+    {
+        Environment.SetEnvironmentVariable("UID", "4242");
+        var legacy = Path.Combine(_ns.Temp, "beagle-term-4242");
+        var own = OwnDirectory;
+
+        Assert.False(SocketPathBuilder.StayWithDonor(own)); // the ordinary donor: nothing to do
+        Assert.False(SocketPathBuilder.StayWithDonor(Path.Combine(_ns.Temp, "beagle-term-someone"))); // no directory of ours
+        Assert.Equal(own, OwnDirectory);
+
+        Assert.True(SocketPathBuilder.StayWithDonor(legacy));
+        Assert.Equal(legacy, Path.GetDirectoryName(LocalServerDiscovery.SocketPath));
+        Assert.Equal(legacy, OwnDirectory); // and is published there, where a client of either build looks
+    }
+
     /// <summary>The daemon this build started is the one used, whatever an earlier one left.</summary>
     [Fact]
     public void ThisBuildsOwnDaemon_ComesBeforeAnEarlierBuilds()

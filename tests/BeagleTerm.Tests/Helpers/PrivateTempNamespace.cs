@@ -30,6 +30,7 @@ internal sealed class PrivateTempNamespace : IDisposable
 
     public void Dispose()
     {
+        SocketPathBuilder.ForgetDonorForTests();
         foreach (var (k, v) in _prior) Environment.SetEnvironmentVariable(k, v);
         try { Directory.Delete(Temp, recursive: true); } catch (IOException) { } catch (UnauthorizedAccessException) { }
     }

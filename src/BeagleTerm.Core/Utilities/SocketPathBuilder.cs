@@ -116,6 +116,10 @@ public static class SocketPathBuilder
         return CandidateDirectories(inputs with { UserTag = exportedUid }).Except(CandidateDirectories(inputs), StringComparer.Ordinal).ToList();
     }
 
+    internal static bool StayWithDonor(string? donorDirectory) => false;
+
+    internal static void ForgetDonorForTests() { }
+
     /// <summary><see cref="LegacyUidDirectories(SocketInputs, string?)"/> for this process's exported <c>UID</c>.</summary>
     internal static IReadOnlyList<string> LegacyUidDirectories(SocketInputs inputs) =>
         LegacyUidDirectories(inputs, Environment.GetEnvironmentVariable("UID"));
