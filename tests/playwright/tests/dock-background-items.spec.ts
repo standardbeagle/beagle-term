@@ -173,6 +173,7 @@ test('tests that fail stay, first and counted, until they are seen', async ({ br
 });
 
 test('a failure the user has seen is not drawn again after a reload; one they have not seen is', async ({ browser, baseURL }) => {
+  test.setTimeout(90_000); // Three page loads, each drawn before the next.
   const { page, close } = await open(browser, baseURL, { testRun: 'failed' });
   const run = item(page, 'command:b-test');
   // Every frame from here on: a failure drawn for a moment and taken away again is what this is about.
