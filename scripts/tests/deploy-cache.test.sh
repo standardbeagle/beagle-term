@@ -61,6 +61,15 @@ check "only the newest entries are kept" test "$(ls "$T/cache/k" | wc -l)" -le 3
 check "including the last one stored" test -d "$T/cache/k/key7"
 check "with no cache configured there is never a hit" bash -c '. "$1"; unset BEAGLE_BUILD_CACHE; ! deploy_cache_restore k key7 "$2"' _ "$REPO/scripts/deploy-cache.sh" "$T/r4"
 
+# ---- file times made from content, so the push can compare by size and time -----------
+mkdir -p "$T/m1" "$T/m2"
+echo same > "$T/m1/f"; echo same > "$T/m2/f"; echo aaaa > "$T/m1/g"; echo bbbb > "$T/m2/g"
+touch -d @1000 "$T/m1/f"; touch -d @2000 "$T/m2/f"
+deploy_stamp_content_times "$T/m1"; deploy_stamp_content_times "$T/m2"
+mtime() { stat -c %Y "$1"; }
+check "the same content gets the same time" test "$(mtime "$T/m1/f")" = "$(mtime "$T/m2/f")"
+check "different content of one size gets another" test "$(mtime "$T/m1/g")" != "$(mtime "$T/m2/g")"
+
 # ---- the session server payload's inputs cover what its projects read ------------------
 covered() { # <repo-relative path>
     local input
