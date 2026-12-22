@@ -127,6 +127,15 @@ test('the panel opened last is in front: the ports, then the file tree opened ov
   await statusMenu(page, 'ports');
   await expect(ports).toBeVisible();
   await expect.poll(inFront).toBe('ports');
+
+  // Between 1100 and 1400 px the tree is beside the work, and with a wide rail and the dock out they still meet.
+  await page.setViewportSize({ width: 1200, height: 800 });
+  const work = (await page.locator('.desktop-content:not(.hidden)').boundingBox())!.width;
+  await page.addStyleTag({ content: `.filetree-panel { width: ${Math.round(work) - 200}px !important; }` });
+  await expect.poll(inFront).toBe('ports');
+  await tree.getByTestId('filetree-close').evaluate((el) => (el as HTMLElement).click());
+  await openFileTree(page);
+  await expect.poll(inFront).toBe('files');
 });
 
 test('the ports list lies over the work beside another panel, and in front when it is opened last or a port asks', async ({ page }) => {

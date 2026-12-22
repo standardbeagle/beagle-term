@@ -1210,7 +1210,7 @@
           : fgProc?.type === 'pty' ? daemonFolderOf(fgProc) : undefined}
         <div class="desktop-content" class:hidden={!isActive} data-desktop-id={desktop.id}>
           {#if showFileTree}
-            <div class="filetree-panel" style:--layer={panelLayer('files')}>
+            <div class="filetree-panel" class:among-panels={showPorts || showEnvVars || showModules || showPlugins} style:--layer={panelLayer('files')}>
               <!-- Over every state of the tree, waiting and unavailable ones too. -->
               <button data-panel-close type="button" class="filetree-close" data-testid="filetree-close"
                 title="Close the file tree" aria-label="Close the file tree" onclick={() => (showFileTree = false)}>×</button>
@@ -1755,6 +1755,8 @@
      panel left a 960 px window under 250 px of work, and pushed half of itself out of a 683 px one. Its × puts it away. */
   @media (max-width: 1400px) {
     .desktop-content { position: relative; }
+    /* Beside the work, but in the panels' order: with a wide rail and the dock out, one of them reaches over it. */
+    .filetree-panel.among-panels { z-index: calc(35 + var(--layer)); }
     .ports-panel, /* on the same edge as the others: beside the work, one of them would cover it whole */
     .env-panel-container,
     .modules-panel-container,
