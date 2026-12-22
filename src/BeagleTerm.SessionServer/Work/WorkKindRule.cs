@@ -164,8 +164,8 @@ internal static class WorkKindRule
     }
 
     /// <summary>
-    /// The command inside its wrappers: assignments, <c>sudo</c> and its like, <c>sh -c "…"</c>, <c>fleet-run … --</c>,
-    /// <c>npx</c>, and <c>uv run</c>.
+    /// The command inside its wrappers: assignments, <c>sudo</c> and its like, <c>sh -c "…"</c>, <c>npx</c>,
+    /// <c>uv run</c>, and an unknown launcher's <c>--</c>.
     /// </summary>
     internal static List<string> Unwrap(List<string> words, int depth = 0)
     {
@@ -192,20 +192,30 @@ internal static class WorkKindRule
             }
             return rest;
         }
-        if (program is "fleet-run")
-        {
-            var dashes = rest.IndexOf("--");
-            if (dashes <= 0 || dashes + 1 >= rest.Count) return rest;
-            // The command may be one quoted word after the dashes.
-            var inner = rest.Skip(dashes + 1).ToList();
-            return Unwrap(inner.Count == 1 ? SplitLine(inner[0]) : inner, depth + 1);
-        }
         if (program is "npx" or "pnpx" or "bunx" || (program is "uv" or "poetry" or "pipenv" && rest.Count > 2 && rest[1] == "run"))
         {
             var inner = rest.Skip(program is "npx" or "pnpx" or "bunx" ? 1 : 2).SkipWhile(w => w.StartsWith('-')).ToList();
             return inner.Count == 0 ? rest : Unwrap(inner, depth + 1);
         }
+        // A launcher nothing here knows, whose command follows the dashes: run-elsewhere --name t -- dotnet test.
+        // Only for a command that says what it is, so git log -- notes.sh stays git.
+        var dashes = rest.IndexOf("--");
+        if (dashes > 0 && dashes + 1 < rest.Count && !SaysWhatItIs(rest))
+        {
+            // The command may be one quoted word after the dashes.
+            var inner = rest.Skip(dashes + 1).ToList();
+            inner = Unwrap(inner.Count == 1 ? SplitLine(inner[0]) : inner, depth + 1);
+            if (SaysWhatItIs(inner)) return inner;
+        }
         return rest;
+    }
+
+    private static bool SaysWhatItIs(List<string> words)
+    {
+        if (words.Count == 0) return false;
+        var program = CheckRecognizer.ProgramName(words[0]);
+        return CheckRecognizer.Recognize(words[0], words.Skip(1).ToList(), null) is not null
+            || IsServer(program, words) || Monitors.Contains(program) || Follows(program, words);
     }
 
     private static bool IsCommandFlag(string shell, string word) => shell switch

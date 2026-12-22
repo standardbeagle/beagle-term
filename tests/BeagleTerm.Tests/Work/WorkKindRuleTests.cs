@@ -60,7 +60,11 @@ public sealed class WorkKindRuleTests
     [InlineData("pwsh -NoProfile -Command dotnet test", "test")]
     [InlineData("npx --yes vite", "server")]
     [InlineData("sudo htop", "monitor")]
-    [InlineData("fleet-run --kind test --name t -- 'dotnet test'", "test")]
+    // A launcher nobody listed, by the command after its dashes; other uses of the dashes stay what they are.
+    [InlineData("run-elsewhere --kind test --name t -- 'dotnet test'", "test")]
+    [InlineData("run-elsewhere -- pnpm dev", "server")]
+    [InlineData("pnpm dev -- --port 3000", "server")]
+    [InlineData("git log -- notes.sh", "command")]
     public void Wrappers_are_looked_through(string line, string kind) => Assert.Equal(kind, Describe(line).Kind);
 
     [Fact]
