@@ -12,7 +12,7 @@ import (
 const allocSnapshot = `{"rev":4,"at":1764590400000,"machines":[
  {"name":"hub","role":"hub","reach":"local","state":"ok","host":"hub","os":"linux","surface":"native",
   "queues":[{"name":"agents","budget":{"cores":4,"memMb":4096,"slots":4},"booked":{"cores":1,"memMb":1024,"slots":2},"free":{"cores":3,"memMb":3072,"slots":2},"waitingCount":1}]},
- {"name":"buildhost3","role":"runner","reach":"ssh","state":"unreachable","error":"did not answer in time","host":"buildhost3","os":"linux","surface":"native","queues":[]}],
+ {"name":"buildhost3","role":"runner","reach":"ssh","state":"unreachable","error":"ssh: connect to host buildhost3 port 22: Connection timed out","polledAt":1764590395000,"downSince":1764586680000,"answeredAt":1764586620000,"host":"buildhost3","os":"linux","surface":"native","queues":[]}],
  "allocations":[{"id":"fa-1","machine":"hub","queue":"agents","kind":"agent","state":"waiting","agentLabel":"lead","position":1,
    "owner":{"host":"hub","processId":"p1","name":"claude"},"slots":1,"queuedAt":1764590390000,"source":"beagleterm","actions":["unreserve","cancel"]}]}`
 
@@ -24,10 +24,27 @@ func TestFleetTop_ShowsMachinesQueuesAndAllocations(t *testing.T) {
 		t.Fatalf("exit %d: %s", code, errOut)
 	}
 	s := out.String()
-	for _, want := range []string{"agents 2/4 slots +1", "unreachable (did not answer in time)", "fa-1", "wait#1", "lead", "claude@hub 10s"} {
+	for _, want := range []string{"agents 2/4 slots +1", "fa-1", "wait#1", "lead", "claude@hub 10s"} {
 		if !strings.Contains(s, want) {
 			t.Errorf("top lacks %q:\n%s", want, s)
 		}
+	}
+	// The table keeps its columns whatever the error says; the error has its own line, with since when.
+	since := time.UnixMilli(1764586680000).Format("15:04")
+	for _, want := range []string{"buildhost3           runner   offline 1h2m  buildhost3", "buildhost3 offline since " + since + " (1h2m): ssh: connect to host buildhost3 port 22: Connection timed out"} {
+		if !strings.Contains(s, want) {
+			t.Errorf("top lacks %q:\n%s", want, s)
+		}
+	}
+}
+
+func TestFleetTop_RoundsWhatItPrints(t *testing.T) {
+	snap := `{"rev":1,"at":1764590400000,"machines":[{"name":"hub","role":"hub","state":"ok","host":"hub",
+	  "queues":[{"name":"default","budget":{"cores":5.9507068776808,"memMb":1},"booked":{"cores":1.9000000000000008,"memMb":1},"free":{"cores":3,"memMb":1}}]}],
+	  "allocations":[{"id":"r1","machine":"hub","kind":"test","state":"running","cores":0.30000000000000004,"memMb":100}]}`
+	cli, out, _ := newFleetCLI(&fakeFleet{replies: map[string][]string{"fleet.allocation": {snap}}})
+	if code := cli.run([]string{"top"}); code != 0 || !strings.Contains(out.String(), "default 1.9/6") || !strings.Contains(out.String(), "0.3c 100M") {
+		t.Fatalf("exit %d:\n%s", code, out)
 	}
 }
 
