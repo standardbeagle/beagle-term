@@ -188,6 +188,10 @@ func TestAgentHereNewOutsideARepositoryAsksOnce(t *testing.T) {
 	if !strings.Contains(string(q), "Start here without a worktree") || !strings.Contains(string(q), "Cancel") {
 		t.Fatalf("question %s", q)
 	}
+	// It says what starting there means: no isolation, the folder's own files.
+	if body, _ := posts[0].Params["body"].(string); !strings.Contains(body, "works directly on the files in this folder") {
+		t.Fatalf("body %q", body)
+	}
 	if len(callsOf(c.calls, "action.result")) != 0 || len(callsOf(c.calls, "surface.post")) != 0 {
 		t.Fatal("a cancel starts nothing")
 	}
@@ -240,7 +244,9 @@ func TestAgentHereNewOffersTheDefaultsAndMakesTheWorktree(t *testing.T) {
 		t.Errorf("field types %v", fields)
 	}
 	wt := filepath.Join(root, "src", "app-wt", "app-20261221-1030")
-	if !strings.Contains(md, wt) || strings.Contains(md, "uncommitted") {
+	// The place leads, on a line of its own; Cancel is said to make nothing.
+	if !strings.HasPrefix(md, "**New worktree:** `"+wt+"`") || !strings.Contains(md, "Cancel makes nothing") ||
+		strings.Contains(md, "uncommitted") {
 		t.Errorf("form text:\n%s", md)
 	}
 
@@ -249,7 +255,7 @@ func TestAgentHereNewOffersTheDefaultsAndMakesTheWorktree(t *testing.T) {
 	}
 	res := callsOf(c.calls, "action.result")
 	wantRes := `{"open":{"argv":["claude","fix the bug"],"cwd":"` + wt + `","placement":"tile","title":"claude · app-20261221-1030"},` +
-		`"toast":"Worktree ` + wt + ` on agent/app-20261221-1030","tone":"ok"}`
+		`"toast":"claude on agent/app-20261221-1030 · ` + filepath.Join("app-wt", "app-20261221-1030") + `","tone":"ok"}`
 	if len(res) != 1 || paramsJSON(t, res[0].Params) != wantRes {
 		t.Fatalf("result\n got %v\nwant %s", res, wantRes)
 	}
