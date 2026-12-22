@@ -143,6 +143,7 @@ internal sealed class FleetMachinePoller : IDisposable
     private readonly object _chainGate = new();
     private readonly Dictionary<int, IReadOnlyList<ProcStep>> _chains = [];
     private Dictionary<int, HashSet<string>> _runPids = [];
+    private long _runPidsSeq;
 
     public string Machine => _transport.Machine;
     public ITmanTransport Transport => _transport;
@@ -319,7 +320,7 @@ internal sealed class FleetMachinePoller : IDisposable
         // chains not known yet are read AFTER it is published, so the over-use check, a waiter's notice and the panel do not wait
         // up to ChainReadTimeout for an ssh they do not need.
         // Only a poll that got a report lists anything: a stale machine's old runs are not looked up on a machine that does not answer.
-        var unread = next is { State: "ok", Runs: { } listed } ? NoteListedRuns(listed) : [];
+        var unread = next is { State: "ok", Runs: { } listed } ? NoteListedRuns(listed, seq) : [];
         Polled?.Invoke(next);
         if (changed) Changed?.Invoke();
         if (unread.Count > 0) await ReadNewChainsAsync(unread, ct).ConfigureAwait(false);
@@ -393,7 +394,6 @@ internal sealed class FleetMachinePoller : IDisposable
         {
             if (await ReadChainsAsync(missing, ct).ConfigureAwait(false) is not { } read) return null;
             foreach (var (pid, chain) in read) known[pid] = chain;
-            Keep(read);
         }
         return wanted.Select(p => known.GetValueOrDefault(p) ?? []).ToList();
     }
@@ -402,7 +402,7 @@ internal sealed class FleetMachinePoller : IDisposable
     /// The poll's half, before it is published: records the pids of the runs it lists, forgets the chains of pids no longer listed
     /// or listed now by other runs than before (a reused pid), and returns the pids whose chains are not known.
     /// </summary>
-    private List<int> NoteListedRuns(IReadOnlyList<TmanEntry> runs)
+    private List<int> NoteListedRuns(IReadOnlyList<TmanEntry> runs, long seq)
     {
         if (!ReadsChains || !_transport.ViaSsh) return [];
         var listed = new Dictionary<int, HashSet<string>>();
@@ -420,6 +420,9 @@ internal sealed class FleetMachinePoller : IDisposable
         }
         lock (_chainGate)
         {
+            // A poll that started later has noted its list already: this one's would bring back runs that have ended.
+            if (seq < _runPidsSeq) return [];
+            _runPidsSeq = seq;
             foreach (var pid in _chains.Keys.ToList())
                 if (!listed.TryGetValue(pid, out var now) || !_runPids.TryGetValue(pid, out var before) || !now.Overlaps(before))
                     _chains.Remove(pid);
@@ -435,7 +438,7 @@ internal sealed class FleetMachinePoller : IDisposable
         // A consumer of the published poll may have read some meanwhile.
         lock (_chainGate) missing = unread.Where(p => _runPids.ContainsKey(p) && !_chains.ContainsKey(p)).ToList();
         if (missing.Count == 0) return;
-        try { if (await ReadChainsAsync(missing, ct).ConfigureAwait(false) is { } read) Keep(read); }
+        try { await ReadChainsAsync(missing, ct).ConfigureAwait(false); }
         catch (Exception ex) when (ex is not OperationCanceledException || !ct.IsCancellationRequested)
         {
             // Not this poll's report: a run whose chain could not be read now is read when it is asked for.
@@ -443,18 +446,23 @@ internal sealed class FleetMachinePoller : IDisposable
         }
     }
 
-    /// <summary>Keeps the chains of the listed runs' pids, on a machine where a read is an ssh start.</summary>
-    private void Keep(IReadOnlyDictionary<int, IReadOnlyList<ProcStep>> read)
+    /// <summary>
+    /// Keeps what was read of the listed runs' pids, on a machine where a read is an ssh start: only of a pid one of the runs that
+    /// listed it when the read began (<paramref name="asked"/>) still lists. A read can outlast its run, and the pid be another's by then.
+    /// </summary>
+    private void Keep(IReadOnlyDictionary<int, IReadOnlyList<ProcStep>> read, IReadOnlyDictionary<int, HashSet<string>> asked)
     {
         if (!_transport.ViaSsh) return;
         lock (_chainGate)
             foreach (var (pid, chain) in read)
-                if (_runPids.ContainsKey(pid)) _chains[pid] = chain;
+                if (_runPids.TryGetValue(pid, out var now) && asked.TryGetValue(pid, out var then) && now.Overlaps(then)) _chains[pid] = chain;
     }
 
     /// <summary>One probe of <paramref name="pids"/>: over the held connection when it answers, else by starting the shell there.</summary>
     private async Task<IReadOnlyDictionary<int, IReadOnlyList<ProcStep>>?> ReadChainsAsync(IReadOnlyList<int> pids, CancellationToken ct)
     {
+        Dictionary<int, HashSet<string>> asked;
+        lock (_chainGate) asked = pids.Where(_runPids.ContainsKey).ToDictionary(p => p, p => _runPids[p]);
         var output = Held is { } held ? await held.ProcAsync(pids, ct).ConfigureAwait(false) : null;
         if (output is null)
         {
@@ -466,7 +474,9 @@ internal sealed class FleetMachinePoller : IDisposable
         }
         var byStart = ProcChain.ParseByStart(output);
         // A pid the probe printed nothing for (not all digits never reaches it) is a process that is gone.
-        return pids.ToDictionary(p => p, p => byStart.GetValueOrDefault(p) ?? (IReadOnlyList<ProcStep>)[]);
+        var read = pids.ToDictionary(p => p, p => byStart.GetValueOrDefault(p) ?? (IReadOnlyList<ProcStep>)[]);
+        Keep(read, asked);
+        return read;
     }
 
     /// <summary>One tman read: over a connection a window holds to the machine when it gives one, else by starting tman there.</summary>
