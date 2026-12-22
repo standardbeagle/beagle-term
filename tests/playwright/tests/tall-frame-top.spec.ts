@@ -21,10 +21,10 @@
  */
 
 import { test, expect, type Page } from '@playwright/test';
-import { chmodSync, mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
+import { chmodSync, mkdirSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { closeAllSessions, isWindows, runCommand, waitForSession } from '../fixtures';
-import { e2eTmpdir } from '../fixtures/temp';
+import { testTempDir, type TestTempDir } from '../fixtures/temp';
 
 const active = '.desktop-content:not(.hidden)';
 const SHOTS = resolve(__dirname, '../../../test-results/tall-frame-shots');
@@ -32,18 +32,23 @@ const REPLAY = resolve(__dirname, '../fixtures/mock-usage-replay.js');
 /** Rows the recorded frame fills. */
 const FRAME_ROWS = 28;
 
+const tmps: TestTempDir[] = [];
+const freshDir = (prefix: string): TestTempDir => {
+  const dir = testTempDir(prefix);
+  tmps.push(dir);
+  return dir;
+};
+
 /** An executable named `name` in a fresh directory that runs `node <args>`; returns its path. */
 function launcher(name: string, args: string): string {
-  const dir = mkdtempSync(join(e2eTmpdir(), 'beagle-tall-frame-'));
-  const path = join(dir, isWindows ? `${name}.cmd` : name);
+  const path = freshDir('tall-frame').file(isWindows ? `${name}.cmd` : name);
   writeFileSync(path, isWindows ? `@node ${args}\r\n` : `#!/bin/sh\nexec node ${args}\n`);
   if (!isWindows) chmodSync(path, 0o755);
   return path.replace(/\\/g, '/');
 }
 
 function quietProgram(): string {
-  const dir = mkdtempSync(join(e2eTmpdir(), 'beagle-tall-frame-quiet-'));
-  const js = join(dir, 'quiet.js');
+  const js = freshDir('tall-quiet').file('quiet.js');
   writeFileSync(js, `process.stdout.write('quiet-ready\\r\\n'); setInterval(() => {}, 60000);\n`);
   return launcher('quiet', `"${js}"`);
 }
@@ -95,7 +100,10 @@ async function shoot(page: Page, name: string) {
 
 test.describe('a full-screen frame taller than its card', () => {
   test.setTimeout(180_000);
-  test.afterEach(async () => { await closeAllSessions().catch(() => {}); });
+  test.afterEach(async () => {
+    await closeAllSessions().catch(() => {});
+    for (const dir of tmps.splice(0)) dir.dispose();
+  });
 
   test('the focused card shows the frame from its top row (Claude Code /usage)', async ({ page }) => {
     await closeAllSessions();

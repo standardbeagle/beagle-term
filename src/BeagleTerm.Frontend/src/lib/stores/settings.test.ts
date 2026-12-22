@@ -142,7 +142,7 @@ describe('settingsStore initial load', () => {
     settingsStore.setTileTitle('terminal', '');
     settingsStore.setTileTitle('shell', '');
     settingsStore.initialize();
-    expect(settingsStore.tileTitleTerminal).toBe('{project} {branch} {host}');
+    expect(settingsStore.tileTitleTerminal).toBe('{project} {title} {agent} {branch} {host}');
     expect(settingsStore.tileTitleShell).toBe('{name} {host}');
     const stored: Record<string, string> = {
       'settings.tileTitle.terminal': '{*branch} · {project}',
@@ -156,8 +156,8 @@ describe('settingsStore initial load', () => {
     settingsStore.setTileTitle('shell', '{name} {cwd} {host}');
     expect(mockSend).toHaveBeenCalledWith('ui:pref:set', { key: 'settings.tileTitle.shell', value: '{name} {cwd} {host}' });
     settingsStore.setTileTitle('terminal', '');
-    expect(settingsStore.tileTitleTerminal).toBe('{project} {branch} {host}');
-    expect(mockSend).toHaveBeenCalledWith('ui:pref:set', { key: 'settings.tileTitle.terminal', value: '{project} {branch} {host}' });
+    expect(settingsStore.tileTitleTerminal).toBe('{project} {title} {agent} {branch} {host}');
+    expect(mockSend).toHaveBeenCalledWith('ui:pref:set', { key: 'settings.tileTitle.terminal', value: '{project} {title} {agent} {branch} {host}' });
     settingsStore.setTileTitle('shell', '');
   });
 

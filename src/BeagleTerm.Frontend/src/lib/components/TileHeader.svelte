@@ -42,6 +42,8 @@
     hover?: Snippet;
     /** `⋯` and `✕`, always drawn. */
     trailing?: Snippet;
+    /** The header has no `⋯` that holds the hover row's acts, so a narrow one keeps its buttons (a console's pane). */
+    keepButtons?: boolean;
     /**
      * Say where it runs after the title — "in ~/work/core/agnt" — when the title template shows no directory: a program
      * launched from the bar must never start somewhere the user cannot see (a failed `cd` before `claude`).
@@ -56,7 +58,7 @@
 
   let {
     title, nameTitle, headerState, glyph, place = null, machine = null,
-    desktopId = null, ownerProcessId = null, cwdTestId = 'pty-cwd', badges, mail, status, hover, trailing, showWhere = false, flow
+    desktopId = null, ownerProcessId = null, cwdTestId = 'pty-cwd', badges, mail, status, hover, trailing, keepButtons = false, showWhere = false, flow
   }: Props = $props();
 
   let cwdSlot: { showCard(): void } | undefined = $state();
@@ -66,7 +68,7 @@
   }
 
   const TEST_IDS: Partial<Record<TileTitlePiece['key'], string>> = {
-    name: 'pane-name', project: 'pane-project', branch: 'pane-branch', dir: 'pane-dir', process: 'pane-process', host: 'pty-host'
+    name: 'pane-name', title: 'pane-title', agent: 'pane-agent', project: 'pane-project', branch: 'pane-branch', dir: 'pane-dir', process: 'pane-process', host: 'pty-host'
   };
   const testIdOf = (p: TileTitlePiece) => (p.key === 'cwd' ? cwdTestId : TEST_IDS[p.key]);
   /**
@@ -138,7 +140,7 @@
   {@render badges?.()}
   {@render mail?.()}
 </div>
-<div class="th-controls">
+<div class="th-controls" class:folds={!keepButtons}>
   {@render status?.()}
   {#if hover}<span class="hover-row pane-reveal">{@render hover()}</span>{/if}
   {@render trailing?.()}
@@ -149,14 +151,17 @@
     display: flex;
     align-items: center;
     gap: 8px;
+    /* Its room is what the controls leave, and the title shortens into it: a tile's header is one row at every width,
+       since a second one is a line taken from the terminal. */
     min-width: 0;
-    flex: 1 1 auto;
+    flex: 1 1 0;
+    overflow: hidden;
   }
   /* Where it runs: muted, after the title, and the first thing to give up room (its path elides from the middle). */
   .th-where { display: inline-flex; flex: 0 1 auto; min-width: 6ch; overflow: hidden; }
   .th-where :global(.place-slot) { flex: 0 1 auto; min-width: 0; justify-content: flex-start; }
   .orb-slot { display: inline-flex; align-items: center; justify-content: center; width: 14px; flex: none; }
-  .glyph { font-size: 12px; color: var(--fg-faint); }
+  .glyph { font-size: calc(12 * var(--px)); color: var(--fg-faint); }
 
   /* The title: one line, 16px tall. The lead (up to the primary piece) holds its room — only when it alone is wider
      than the row does its primary piece truncate, and pieces before a starred primary give way before it. The rest
@@ -165,13 +170,13 @@
   .th-title {
     display: flex;
     align-items: flex-start;
-    height: 18px;
+    height: calc(18 * var(--px));
     min-width: 0;
     flex: 0 1 auto;
     overflow: hidden;
     white-space: nowrap;
-    font-size: 12px;
-    line-height: 18px;
+    font-size: calc(12 * var(--px));
+    line-height: calc(18 * var(--px));
     color: var(--fg-muted);
   }
   .th-lead { display: flex; align-items: flex-start; flex: none; max-width: 100%; min-width: 0; overflow: hidden; }
@@ -181,19 +186,21 @@
     align-items: flex-start;
     flex: 0 1 auto;
     min-width: 0;
-    height: 18px;
+    height: calc(18 * var(--px));
+    /* Over the 18 px a pane's tab gives it (PaneTabs), which its text outgrows with the interface size. */
+    min-height: calc(18 * var(--px));
     overflow: hidden;
   }
   /* A zero-width first item a line tall: the first segment can then wrap off too, instead of being clipped mid-word. */
-  .th-rest::before { content: ''; width: 0; height: 18px; }
-  .seg { display: flex; align-items: center; height: 18px; min-width: 0; white-space: nowrap; }
+  .th-rest::before { content: ''; width: 0; height: calc(18 * var(--px)); }
+  .seg { display: flex; align-items: center; height: calc(18 * var(--px)); min-width: 0; white-space: nowrap; }
   .th-lead .seg { flex: 0 1 auto; overflow: hidden; }
   .th-lead .seg.primary { flex: none; max-width: 100%; }
   .th-rest .seg { flex: none; }
   .piece { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex: 0 1 auto; }
   /* The one strong word on the row: full contrast, a step up in size and weight; everything after it is quieter. */
   .piece.primary {
-    font-size: 13px;
+    font-size: calc(13 * var(--px));
     font-weight: 600;
     color: var(--fg-primary);
   }
@@ -205,18 +212,18 @@
   .piece.place :global(.place-slot) { flex: 0 1 auto; min-width: 0; }
   .piece.place.primary :global(.place-cwd) { color: var(--fg-primary); }
 
-  .state-word { font-size: 11.5px; white-space: nowrap; color: var(--fg-muted); flex: none; }
+  .state-word { font-size: calc(11.5 * var(--px)); white-space: nowrap; color: var(--fg-muted); flex: none; }
   .state-word[data-tone='needs'] { color: var(--state-needs); font-weight: 600; }
   .state-word[data-tone='fail'] { color: var(--state-fail); }
   .state-word[data-tone='off'] { color: var(--state-off); }
 
-  .machine { font-size: 11px; color: var(--fg-muted); white-space: nowrap; flex: none; }
+  .machine { font-size: calc(11 * var(--px)); color: var(--fg-muted); white-space: nowrap; flex: none; }
   .machine.chip {
     color: var(--fg-secondary);
     border: 1px solid var(--border-strong);
     border-radius: 3px;
     padding: 0 4px;
-    line-height: 14px; /* + its border, inside the title's 18px line */
+    line-height: calc(14 * var(--px)); /* + its border, inside the title's 18px line */
   }
 
   .th-controls { display: flex; align-items: center; gap: 4px; flex: none; }
@@ -230,6 +237,16 @@
   :global([data-input-mode='touch']) .th-controls { gap: 12px; }
   :global([data-input-mode='touch']) .th-controls :global(.header-icon) { opacity: 1; min-width: 36px; min-height: 28px; }
 
+  /* A narrow tile (the row is the container, global.css): the name, ⋯ and ✕. What the other buttons do is in ⋯. */
+  @container (max-width: 440px) {
+    .folds .hover-row,
+    .folds :global(.pane-reveal) { display: none; }
+  }
+  /* Finger-sized, they need more room before they leave the name any. */
+  @container (max-width: 640px) {
+    :global([data-input-mode='touch']) .folds .hover-row,
+    :global([data-input-mode='touch']) .folds :global(.pane-reveal) { display: none; }
+  }
   .visually-hidden {
     position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden;
     clip: rect(0, 0, 0, 0); white-space: nowrap; border: 0;

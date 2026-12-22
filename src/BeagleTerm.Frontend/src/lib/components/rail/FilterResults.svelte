@@ -266,7 +266,7 @@
         >
           <span class="lead">
             {#if orb}
-              <StateOrb state={orb} halo={orb === 'needs'} />
+              <StateOrb state={orb} flow={orb === 'working'} halo={orb === 'needs'} />
             {:else}
               <span class="glyph"><RailIcon name={glyphOf(r)} /></span>
             {/if}

@@ -49,9 +49,9 @@ const previewText = (kind: string) =>
 describe('tile title settings', () => {
   it('shows each default and previews it on the sample terminal', async () => {
     await render();
-    expect(q<HTMLInputElement>('[data-testid="tile-title-terminal"]')?.value).toBe('{project} {branch} {host}');
+    expect(q<HTMLInputElement>('[data-testid="tile-title-terminal"]')?.value).toBe('{project} {title} {agent} {branch} {host}');
     expect(q<HTMLInputElement>('[data-testid="tile-title-shell"]')?.value).toBe('{name} {host}');
-    expect(previewText('terminal')).toBe('beagle-term ⎇ fix/inbox-reconnect devbox');
+    expect(previewText('terminal')).toBe('beagle-term Deploy panel fix Claude Code ⎇ fix/inbox-reconnect devbox');
     expect(previewText('shell')).toBe('pwsh devbox');
     // The project is the primary piece of the terminal's preview.
     expect(q('[data-testid="tile-title-preview-terminal"] [data-primary]')?.dataset.piece).toBe('project');
@@ -69,7 +69,7 @@ describe('tile title settings', () => {
     expect(reset).toBeTruthy();
     reset.click();
     await tick();
-    expect(settingsStore.tileTitleTerminal).toBe('{project} {branch} {host}');
-    expect(previewText('terminal')).toBe('beagle-term ⎇ fix/inbox-reconnect devbox');
+    expect(settingsStore.tileTitleTerminal).toBe('{project} {title} {agent} {branch} {host}');
+    expect(previewText('terminal')).toBe('beagle-term Deploy panel fix Claude Code ⎇ fix/inbox-reconnect devbox');
   });
 });

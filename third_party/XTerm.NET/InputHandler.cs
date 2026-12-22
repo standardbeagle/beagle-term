@@ -651,7 +651,7 @@ public class InputHandler
 
             case CsiCommand.Unknown:
                 // Log unknown sequence for debugging
-                System.Diagnostics.Debug.WriteLine($"Unknown CSI sequence: {identifier}");
+                XTermTrace.Sink?.Invoke($"Unknown CSI sequence: {identifier}");
                 break;
         }
     }
@@ -891,14 +891,14 @@ public class InputHandler
 
                 default:
                     // Known but unhandled command
-                    System.Diagnostics.Debug.WriteLine($"Unhandled OSC command: {command}");
+                    XTermTrace.Sink?.Invoke($"Unhandled OSC command: {command}");
                     break;
             }
         }
         else
         {
             // Unknown or unsupported OSC sequence
-            System.Diagnostics.Debug.WriteLine($"Unknown OSC sequence: {parts[0]}");
+            XTermTrace.Sink?.Invoke($"Unknown OSC sequence: {parts[0]}");
         }
     }
 
@@ -2027,7 +2027,7 @@ public class InputHandler
             // Convert int to TerminalMode enum
             if (!Enum.IsDefined((TerminalMode)mode) /* generic: no boxing per mode */)
             {
-                System.Diagnostics.Debug.WriteLine($"Unknown CSI private terminal mode: {mode}");
+                XTermTrace.Sink?.Invoke($"Unknown CSI private terminal mode: {mode}");
                 return;
             }
 
@@ -2159,7 +2159,7 @@ public class InputHandler
                     break;
 
                 case TerminalMode.MetaSendsEscape:
-                    System.Diagnostics.Debug.WriteLine($">>> Mode {mode} MetaSendsEscape ENABLED (disabling Win32InputMode)");
+                    XTermTrace.Sink?.Invoke($">>> Mode {mode} MetaSendsEscape ENABLED (disabling Win32InputMode)");
                     _terminal.MetaSendsEscape = true;
                     // MetaSendsEscape is incompatible with Win32InputMode for Alt key handling
                     // When explicitly requesting ESC+char for meta keys, disable Win32 input
@@ -2167,7 +2167,7 @@ public class InputHandler
                     break;
 
                 case TerminalMode.AltSendsEscape:
-                    System.Diagnostics.Debug.WriteLine($">>> Mode {mode} AltSendsEscape ENABLED (disabling Win32InputMode)");
+                    XTermTrace.Sink?.Invoke($">>> Mode {mode} AltSendsEscape ENABLED (disabling Win32InputMode)");
                     _terminal.AltSendsEscape = true;
                     // AltSendsEscape is incompatible with Win32InputMode for Alt key handling
                     // When explicitly requesting ESC+char for Alt keys, disable Win32 input
@@ -2175,7 +2175,7 @@ public class InputHandler
                     break;
 
                 case TerminalMode.Win32InputMode:
-                    System.Diagnostics.Debug.WriteLine($">>> Mode {mode} Win32InputMode ENABLED (disabling MetaSendsEscape and AltSendsEscape)");
+                    XTermTrace.Sink?.Invoke($">>> Mode {mode} Win32InputMode ENABLED (disabling MetaSendsEscape and AltSendsEscape)");
                     _terminal.Win32InputMode = true;
                     // Win32InputMode is incompatible with MetaSendsEscape/AltSendsEscape
                     // When enabling Win32 input mode, disable ESC+char modes
@@ -2184,7 +2184,7 @@ public class InputHandler
                     break;
 
                 default:
-                    System.Diagnostics.Debug.WriteLine($"Unhandled CSI private terminal mode: {terminalMode}");
+                    XTermTrace.Sink?.Invoke($"Unhandled CSI private terminal mode: {terminalMode}");
                     break;
             }
         }
@@ -2193,7 +2193,7 @@ public class InputHandler
             // ANSI Modes (SM)
             if (!Enum.IsDefined((TerminalMode)mode) /* generic: no boxing per mode */)
             {
-                System.Diagnostics.Debug.WriteLine($"Unknown CSI terminal mode: {mode}");
+                XTermTrace.Sink?.Invoke($"Unknown CSI terminal mode: {mode}");
                 return;
             }
 
@@ -2210,7 +2210,7 @@ public class InputHandler
                     break;
 
                 default:
-                    System.Diagnostics.Debug.WriteLine($"Unhandled CSI terminal mode: {terminalMode}");
+                    XTermTrace.Sink?.Invoke($"Unhandled CSI terminal mode: {terminalMode}");
                     break;
             }
         }
@@ -2237,7 +2237,7 @@ public class InputHandler
             }
             if (!Enum.IsDefined((TerminalMode)mode) /* generic: no boxing per mode */)
             {
-                System.Diagnostics.Debug.WriteLine($"Unknown private reset terminal mode: {mode}");
+                XTermTrace.Sink?.Invoke($"Unknown private reset terminal mode: {mode}");
                 return;
             }
 
@@ -2354,22 +2354,22 @@ public class InputHandler
                     break;
 
                 case TerminalMode.MetaSendsEscape:
-                    System.Diagnostics.Debug.WriteLine($">>> Mode {mode} MetaSendsEscape DISABLED");
+                    XTermTrace.Sink?.Invoke($">>> Mode {mode} MetaSendsEscape DISABLED");
                     _terminal.MetaSendsEscape = false;
                     break;
 
                 case TerminalMode.AltSendsEscape:
-                    System.Diagnostics.Debug.WriteLine($">>> Mode {mode} AltSendsEscape DISABLED");
+                    XTermTrace.Sink?.Invoke($">>> Mode {mode} AltSendsEscape DISABLED");
                     _terminal.AltSendsEscape = false;
                     break;
 
                 case TerminalMode.Win32InputMode:
-                    System.Diagnostics.Debug.WriteLine($">>> Mode {mode} Win32InputMode DISABLED");
+                    XTermTrace.Sink?.Invoke($">>> Mode {mode} Win32InputMode DISABLED");
                     _terminal.Win32InputMode = false;
                     break;
 
                 default:
-                    System.Diagnostics.Debug.WriteLine($"Unhandled terminal mode: {terminalMode}");
+                    XTermTrace.Sink?.Invoke($"Unhandled terminal mode: {terminalMode}");
                     break;
             }
         }
@@ -2378,7 +2378,7 @@ public class InputHandler
             // ANSI Modes (RM)
             if (!Enum.IsDefined((TerminalMode)mode) /* generic: no boxing per mode */)
             {
-                System.Diagnostics.Debug.WriteLine($"Unknown CSI reset terminal mode: {mode}");
+                XTermTrace.Sink?.Invoke($"Unknown CSI reset terminal mode: {mode}");
                 return;
             }
 
@@ -2395,7 +2395,7 @@ public class InputHandler
                     break;
 
                 default:
-                    System.Diagnostics.Debug.WriteLine($"Unhandled CSI reset terminal mode: {terminalMode}");
+                    XTermTrace.Sink?.Invoke($"Unhandled CSI reset terminal mode: {terminalMode}");
                     break;
             }
         }

@@ -19,7 +19,7 @@
   /** The sample the preview draws: a terminal running claude in a repository, on another machine. */
   const SAMPLE: Record<TileTitleKind, TileTitleFacts & { state: TileState }> = {
     terminal: {
-      name: 'Deploy panel fix', project: 'beagle-term', branch: 'fix/inbox-reconnect', process: 'claude',
+      name: 'Deploy panel fix', title: 'Deploy panel fix', agent: 'Claude Code', project: 'beagle-term', branch: 'fix/inbox-reconnect', process: 'claude',
       host: { text: 'devbox', chip: true, title: 'devbox' },
       place: {
         cwd: '/home/dev/work/core/beagle-term/src', project: 'beagle-term', branch: 'fix/inbox-reconnect',

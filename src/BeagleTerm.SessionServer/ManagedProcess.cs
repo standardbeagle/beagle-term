@@ -642,10 +642,18 @@ internal sealed class ManagedProcess : IExitedPtyHolder
     // Output within this long of a report is the program drawing the very prompt it reported.
     private static readonly TimeSpan ReportGrace = TimeSpan.FromSeconds(1);
     private (string State, string? Evidence, DateTime At)? _reported;
+    // The last input that answered nothing (an arrow, a focus event). What the program prints right after it is that
+    // key's effect — the choice redrawn one line down — not the program moving on from what it reported.
+    private DateTime? _movedAt;
+
+    /// <summary>Whether output at <paramref name="output"/> says the program went on after what it stated at <paramref name="said"/>. Under _activityLock.</summary>
+    private bool PrintedPastLocked(DateTime said, DateTime output) =>
+        output > said + ReportGrace && !(_movedAt is { } moved && moved > said && output <= moved + ReportGrace);
 
     /// <summary>
     /// An explicit statement from the program (via its hook) of what it is doing. Wins over the
-    /// screen classifier until the user types, or it prints something after the report.
+    /// screen classifier until someone presses a key that can answer it (<see cref="UserDraft.AnswerSeq"/>), or it
+    /// prints something after the report that is not the redraw of an arrow key.
     /// </summary>
     internal void ReportActivity(string state, string? evidence, DateTime now)
     {
@@ -684,7 +692,7 @@ internal sealed class ManagedProcess : IExitedPtyHolder
                 ServerLog.Log($"activity: {Model.Id} ignored {state} ({source}): it fired before the report in force ({had?.Source ?? "session end"})");
             return;
         }
-        _lifecycle = new LifecycleReport(state, source, evidence, now, InputCount, fired);
+        _lifecycle = new LifecycleReport(state, source, evidence, now, InputCount, fired, Draft.AnswerSeq);
         if (had?.State != state || had.Source != source)
             ServerLog.Log($"activity: {Model.Id} reported {state} ({source}{(evidence is null ? "" : ": " + Trim(evidence))})");
     }
@@ -1107,7 +1115,7 @@ internal sealed class ManagedProcess : IExitedPtyHolder
             }
             if (_reported is { } r)
             {
-                if (last is { } l && l > r.At + ReportGrace) _reported = null;
+                if (last is { } l && PrintedPastLocked(r.At, l)) _reported = null;
                 else if (spoken is null || r.At >= spoken.Value.At) { spoken = (new ActivityClassifier.Verdict(r.State, r.Evidence), r.At); source = "report"; turnAtRest = false; }
             }
             // The agent's lifecycle report, newer than any other statement, decides with the screen below.
@@ -1131,7 +1139,7 @@ internal sealed class ManagedProcess : IExitedPtyHolder
             lock (_activityLock)
             {
                 var (v, src) = AgentLifecycle.Decide(lifecycle, ActivityClassifier.Verdict.UnknownVerdict,
-                    last is null ? null : utcNow - last.Value, InputCount != lifecycle.InputMark, utcNow);
+                    last is null ? null : utcNow - last.Value, InputCount != lifecycle.InputMark, Draft.AnswerSeq != lifecycle.AnswerMark, utcNow);
                 v = OverUserWait(WithBackground(v, utcNow));
                 LogTransitionLocked(v, src);
                 return Handed(v);
@@ -1183,7 +1191,7 @@ internal sealed class ManagedProcess : IExitedPtyHolder
             _lastClassified = verdict;
             var source = "screen";
             if (lifecycle is not null)
-                (verdict, source) = AgentLifecycle.Decide(lifecycle, verdict, sinceOutput, InputCount != lifecycle.InputMark, utcNow);
+                (verdict, source) = AgentLifecycle.Decide(lifecycle, verdict, sinceOutput, InputCount != lifecycle.InputMark, Draft.AnswerSeq != lifecycle.AnswerMark, utcNow);
             verdict = OverUserWait(WithBackground(verdict, utcNow));
             LogTransitionLocked(verdict, source);
             return Handed(verdict);
@@ -1302,6 +1310,7 @@ internal sealed class ManagedProcess : IExitedPtyHolder
             throw;
         }
 
+        var said = ReportedNow();
         try
         {
             WriteBytes(bytes);
@@ -1313,6 +1322,8 @@ internal sealed class ManagedProcess : IExitedPtyHolder
         }
 
         _turns.CommitTurnStart(overlapped, _turnSink);
+        // A prompt is an answer to whatever the program had asked.
+        SettleReported(said.Reported, said.Records, answered: true);
     }
 
     /// <summary>
@@ -1554,7 +1565,7 @@ internal sealed class ManagedProcess : IExitedPtyHolder
 
     /// <summary>A BeagleState alias record holds until the program prints after it (that sequence's contract). Under _activityLock.</summary>
     private void ExpireLegacyStateLocked(DateTime lastOutputAt) =>
-        _programStatus.RemoveWhere(r => r.Source == ProgramStatusProtocol.SourceBeagleState && lastOutputAt > r.UpdatedAt + ReportGrace);
+        _programStatus.RemoveWhere(r => r.Source == ProgramStatusProtocol.SourceBeagleState && PrintedPastLocked(r.UpdatedAt, lastOutputAt));
 
     /// <summary>The program's status records, root first, with inherited apps; empty when none.</summary>
     internal IReadOnlyList<ProgramStatusView> ProgramStatus
@@ -1881,18 +1892,50 @@ internal sealed class ManagedProcess : IExitedPtyHolder
     public void WriteInput(string base64Data, bool fromUser = false)
     {
         var bytes = DecodeInput(base64Data);
+        // What was in force before the key: a question the program asks in reply to it is a new one, and stays.
+        var (reported, records) = ReportedNow();
         WriteBytes(bytes);
-        if (!_pump.HasScreen) return;
+        if (!_pump.HasScreen)
+        {
+            // No screen, so no keys to tell apart: whatever is written answers.
+            SettleReported(reported, records, answered: true);
+            return;
+        }
+        var answers = Draft.AnswerSeq;
         if (!fromUser)
         {
             Draft.ObserveOther(bytes);
+            SettleReported(reported, records, Draft.AnswerSeq != answers);
             return;
         }
         var before = Draft.UserInputSeq;
         Draft.ObserveUser(bytes);
+        SettleReported(reported, records, Draft.AnswerSeq != answers);
         if (Draft.UserInputSeq == before || UserTyped is not { } typed) return;
         try { typed(this); }
         catch (Exception ex) { ServerLog.Log($"Process {Model.Id} user-typed observer failed: {ex.GetType().Name}"); }
+    }
+
+    private ((string, string?, DateTime)? Reported, IReadOnlyList<ProgramStatusView> Records) ReportedNow()
+    {
+        lock (_activityLock) return (_reported, _programStatus.Snapshot);
+    }
+
+    /// <summary>
+    /// Input reached the program. A key that can answer (<see cref="UserDraft.AnswerSeq"/>) ends what it had reported
+    /// before that key: the RPC report, and a BeagleState alias record, which lives under that sequence's own contract.
+    /// An OSC 7501 record does not: the program that set it replaces it. Any other input — an arrow that moves the
+    /// choice, a focus event, a terminal's reply — leaves the question asked, and so does the redraw it causes.
+    /// </summary>
+    private void SettleReported((string, string?, DateTime)? reported, IReadOnlyList<ProgramStatusView> records, bool answered)
+    {
+        lock (_activityLock)
+        {
+            if (!answered) { _movedAt = StatusClock.GetUtcNow().UtcDateTime; return; }
+            if (_reported == reported) _reported = null;
+            _programStatus.RemoveWhere(rec => rec.Source == ProgramStatusProtocol.SourceBeagleState
+                && records.Any(had => ReferenceEquals(had.Record, rec)));
+        }
     }
 
     /// <summary>
@@ -1909,15 +1952,6 @@ internal sealed class ManagedProcess : IExitedPtyHolder
     {
         // A read-only terminal takes nothing, from anyone (TerminalInputWriter refuses it first).
         if (IsReadOnly) throw new ReadOnlyTerminalException();
-
-        // The user answered: whatever the program reported it was waiting for is over. A BeagleState alias
-        // record lives under that sequence's own contract (until the user types), an OSC 7501 record does not:
-        // the program that set it replaces it.
-        lock (_activityLock)
-        {
-            _reported = null;
-            _programStatus.RemoveWhere(rec => rec.Source == ProgramStatusProtocol.SourceBeagleState);
-        }
 
         if (Model.State == ProcessModelState.Exited)
             throw new InvalidOperationException("Process has exited");
@@ -2553,9 +2587,9 @@ internal sealed class ManagedProcess : IExitedPtyHolder
             var activity = new LiveUpgrade.HandedActivity
             {
                 Lifecycle = _lifecycle is { } lc
-                    ? new LiveUpgrade.HandedLifecycle(lc.State, lc.Source, lc.Evidence, lc.At, Math.Max(0, InputCount - lc.InputMark), lc.Fired)
+                    ? new LiveUpgrade.HandedLifecycle(lc.State, lc.Source, lc.Evidence, lc.At, Math.Max(0, InputCount - lc.InputMark), lc.Fired, Math.Max(0, Draft.AnswerSeq - lc.AnswerMark))
                     : null,
-                Reported = _reported is { } r ? new LiveUpgrade.HandedReport(r.State, r.Evidence, r.At) : null,
+                Reported = _reported is { } r ? new LiveUpgrade.HandedReport(r.State, r.Evidence, r.At, _movedAt) : null,
                 HasReportedBackground = _hasReportedBackground,
                 ReportedBackground = _reportedBackground,
                 TurnOverSinceReport = _turnOverSinceReport,
@@ -2591,11 +2625,12 @@ internal sealed class ManagedProcess : IExitedPtyHolder
         lock (_activityLock)
         {
             if (state.Lifecycle is { } lc && !string.IsNullOrEmpty(lc.State))
-                _lifecycle = new LifecycleReport(lc.State, lc.Source ?? "handover", Clip(lc.Evidence), lc.At, InputCount - Math.Max(0, lc.InputSinceMark), lc.Fired);
+                _lifecycle = new LifecycleReport(lc.State, lc.Source ?? "handover", Clip(lc.Evidence), lc.At, InputCount - Math.Max(0, lc.InputSinceMark), lc.Fired,
+                    Draft.AnswerSeq - Math.Max(0, lc.AnswersSinceMark ?? lc.InputSinceMark));
             _work.Restore(state.Tools?.Select(t => (t.Id, t.What, t.Since)), state.Subagents?.Select(t => (t.Id, t.What, t.Since)),
                 state.LastHookAt, state.TurnEndedAt, state.Announced);
             if (state.SessionEndedAt is { } ended) _sessionEndedAt = ended;
-            if (state.Reported is { } r && !string.IsNullOrEmpty(r.State)) _reported = (r.State, Clip(r.Evidence), r.At);
+            if (state.Reported is { } r && !string.IsNullOrEmpty(r.State)) (_reported, _movedAt) = ((r.State, Clip(r.Evidence), r.At), r.MovedAt);
             _hasReportedBackground = state.HasReportedBackground;
             _reportedBackground = state.ReportedBackground is { Any: true } work ? work : null;
             _turnOverSinceReport = state.TurnOverSinceReport;

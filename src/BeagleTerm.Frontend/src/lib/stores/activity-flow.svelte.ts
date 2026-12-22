@@ -1,4 +1,8 @@
 /**
+ * No ring or orb reads this any more: a working ring turns for as long as the turn is open (processRingFlow), because
+ * holding it still 4 s after the last output made an agent that was thinking look stopped. Kept as the daemon's fact
+ * for whatever needs to know whether output is arriving right now.
+ *
  * Which working terminals' activity is flowing right now — the daemon's word (`ActivityFlow.cs`), pushed as
  * `process:flow {flowing, stopped}` on change and listed as `process:listActivity {flowing}`. A working ring turns for
  * these and holds still, lit where it stopped, for every other working terminal: it turns while output or tool calls

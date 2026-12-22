@@ -307,7 +307,7 @@
     background: var(--bg-secondary);
   }
   .form-btn { margin-left: auto; display: inline-flex; align-items: baseline; gap: 6px; background: none;
-    border: 1px solid var(--border-color, #555); border-radius: 3px; color: inherit; font-size: 11px; padding: 1px 6px;
+    border: 1px solid var(--border-color, #555); border-radius: 3px; color: inherit; font-size: calc(11 * var(--px)); padding: 1px 6px;
     cursor: pointer; white-space: nowrap; }
   .form-btn:hover { border-color: var(--accent-blue, #4a9eff); }
   .form-btn kbd { font-family: var(--font-mono); font-size: 0.9em; color: var(--fg-muted); }
