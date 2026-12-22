@@ -48,7 +48,7 @@ const WAITING: Record<string, number> = {
   'lib/components/project/ProjectPanel.svelte': 1,
   'lib/components/rail/BacklogLens.svelte': 3,
   'lib/components/rail/DesktopRow.svelte': 1,
-  'lib/components/rail/NodeRow.svelte': 1,
+  'lib/components/rail/NodeRow.svelte': 3,  // two of them from the redesigned list rows, open at the same time
   'lib/components/rail/ProjectNotices.svelte': 1,
   'lib/components/rail/ProjectsLens.svelte': 1,
   'lib/components/rail/ReviewsSection.svelte': 3,
