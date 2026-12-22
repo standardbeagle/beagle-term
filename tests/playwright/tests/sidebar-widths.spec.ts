@@ -11,6 +11,7 @@
  */
 import type { Page } from '@playwright/test';
 import { test, expect } from '../fixtures/shared';
+import { runLeader } from '../fixtures/leader';
 import { AxeBuilder } from '@axe-core/playwright';
 import { clickNewDesktop, desktopSidebar, resetAppState, sessionsList, tabs } from '../fixtures';
 
@@ -173,13 +174,13 @@ test.describe('rail widths', () => {
     await setRailWidth(page, RAIL_DEFAULT);
     const expanded = await railAxe(page).analyze();
     expect(expanded.violations.map(axeFinding)).toEqual([]);
-    await page.keyboard.press('Control+b'); await page.keyboard.press('b'); // prefix, then b: toggle the sidebar
+    await runLeader(page, 'view', 'sidebar:toggle-collapse');
     await expect(desktopSidebar(page)).toHaveClass(/collapsed/, { timeout: 3_000 });
     try {
       const collapsed = await railAxe(page).analyze();
       expect(collapsed.violations.map(axeFinding)).toEqual([]);
     } finally {
-      await page.keyboard.press('Control+b'); await page.keyboard.press('b'); // prefix, then b: toggle the sidebar
+      await runLeader(page, 'view', 'sidebar:toggle-collapse');
       await expect(desktopSidebar(page)).not.toHaveClass(/collapsed/, { timeout: 3_000 });
     }
   });
