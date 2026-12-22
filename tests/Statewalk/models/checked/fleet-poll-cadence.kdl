@@ -15,7 +15,8 @@
 //  - A machine whose last poll got no report (unreachable, timed out, no tman) backs off, whoever looks: 30 s doubling to five minutes
 //    (FleetMachinePoller.FailingWait). Each failing read is an ssh start that often waits out its connect timeout; asked at the open
 //    fleet's pace, a machine that is down would cost the most of all (unprotected/fleet-poll-cadence-no-backoff.kdl). A wake still asks
-//    at once. Known work on a machine that does not answer is not readable anyway: the checks see it as silent.
+//    at once. The first failure is always followed after 30 s, never the longer wait of a machine nobody looks at: it takes a second
+//    one to tell a machine that is gone from an answer that was lost. Known work on a machine that does not answer is not readable anyway: the checks see it as silent.
 //    While the fleet is open the back-off stops at a minute (FailingWatchedWait): someone waiting for a machine to come back would
 //    otherwise read "unreachable" for up to five minutes after it had (unprotected/fleet-poll-cadence-long-back-off.kdl).
 // Work is a run, running or waiting, or a hold this daemon took. A standing hold tman lists (a container's) is not: it would keep
