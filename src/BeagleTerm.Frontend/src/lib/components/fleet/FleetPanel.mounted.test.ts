@@ -503,7 +503,7 @@ describe('FleetStats (the efficiency view)', () => {
   // cancelled: ended while queued; its own column. The fleet's faults apart from verdicts (failing tests, the work's
   // result), with failures from before runs were classified shown as "+N?", never as fleet faults.
   const total = { ...day('', 30, 600), date: '', failures: 3, cancelled: 4, fleetFaults: 1, infraFailureRate: 0.05,
-    infraCauses: { 'queue-timeout': 1 }, verdicts: 6, unclassifiedFailures: 2, bookedOverUsedCores: 2.04 };
+    infraCauses: { 'queue-timeout': 1 }, verdicts: 6, unclassifiedFailures: 2, bookedOverUsedCores: 2.04, unknown: 7, unmeasuredCoreHours: 9.5, unmeasuredRuns: 3 };
 
   it("asks the daemon for its days and draws its answer: the trend, the chart and a row per host", async () => {
     answers['fleet:stats'] = async () => ({ ok: true, value: {
@@ -511,7 +511,9 @@ describe('FleetStats (the efficiency view)', () => {
       hosts: [{ host: 'buildhost3', machines: ['buildhost3'], capacityCores: 32, days: [day('2026-12-03', 10, 60), day('2026-12-04', 20, 600)], total }],
       fleet: { host: 'fleet', machines: ['buildhost3'], capacityCores: 32, days: [day('2026-12-03', 10, 60), day('2026-12-04', 20, 600)], total },
       trend: { verdict: 'not-enough-data', windowDays: 0 },
-      collection: [{ machine: 'buildhost3', attemptedAt: NOW, error: 'tman: unknown flag --all', counted: 0 }],
+      collection: [{ machine: 'buildhost3', attemptedAt: NOW, error: 'tman: unknown flag --all', counted: 0, behind: true },
+        { machine: 'mac', collectedAt: NOW - 3 * 3_600_000, attemptedAt: NOW - 3 * 3_600_000, counted: 9, behind: true },
+        { machine: 'fine', collectedAt: NOW, attemptedAt: NOW, counted: 9 }],
       storedHours: 12, retentionDays: 400
     } });
     render(FleetStats, { days: 2 });
@@ -524,10 +526,17 @@ describe('FleetStats (the efficiency view)', () => {
       ['buildhost3', '15', '30', '0s', '10m', '25%', '2x', '1+2? (5%)', '6', '4'],
       ['All hosts', '15', '30', '0s', '10m', '25%', '2x', '1+2? (5%)', '6', '4']
     ]);
+    expect(q('[data-testid="fleet-stats-unknown"]').textContent!.trim()).toBe('7 runs ended without an exit status anybody saw: neither passed nor failed.');
+    expect(q('[data-testid="fleet-stats-unmeasured"]').textContent!.replace(/\s+/g, ' ').trim())
+      .toBe('9.5 of the 60 booked core-hours are 3 runs whose CPU tman cannot see (Windows jobs booked from WSL): not in Used or Booked.');
     const faults = q('[data-testid="fleet-stats-faults"]');
     expect(faults.title).toBe('queue-timeout 1');
     expect(faults.classList.contains('has-faults')).toBe(true);
-    expect(host!.textContent).toContain('Not read: buildhost3: tman: unknown flag --all');
+    // Before the figures, not after them: a total that leaves machines out is read as the fleet's.
+    const missing = q('[data-testid="fleet-stats-missing"]');
+    expect(missing.textContent!.replace(/\s+/g, ' ').trim())
+      .toBe('Missing recent work: buildhost3 (tman: unknown flag --all; never read); mac (last read 3h 0m ago)');
+    expect(missing.compareDocumentPosition(q('[data-testid="fleet-stats-hosts"]')) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   });
 
   it('says so when the answer carries no history (an older daemon)', async () => {
@@ -583,6 +592,24 @@ describe('a machine that does not answer', () => {
   it('keeps the plain word for a daemon that does not say since when', async () => {
     const el = await show({});
     expect(el.querySelector('[data-testid="fleet-surface-state"]')!.textContent).toBe('unreachable');
+  });
+});
+
+describe('a session server that stopped answering', () => {
+  it('says the view is not current, since when and why, in the panel and in the dock', async () => {
+    render(FleetPanel, { onClose: vi.fn() });
+    await settle();
+    expect(host!.querySelector('[data-testid="fleet-not-current"]')).toBeNull();
+    answers['fleet:allocation'] = async () => ({ ok: false, error: new Error('the session server did not answer') });
+    q<HTMLButtonElement>('button[aria-label="Refresh"]').click();
+    await settle();
+    expect(q('[data-testid="fleet-not-current"]').textContent!.replace(/\s+/g, ' ').trim())
+      .toMatch(/^Not current: the session server has not answered for \d+s \(the session server did not answer\)\. Below is what it said last\.$/);
+    unmount(mounted!);
+    host!.remove();
+    render(FleetDockLines, { snapshot: fleetAllocationStore.snapshot, onOpen: vi.fn() });
+    await settle();
+    expect(q('[data-testid="dock-fleet-not-current"]').textContent).toContain('not current');
   });
 });
 

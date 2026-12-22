@@ -83,7 +83,9 @@ internal sealed record TmanQueueing(
 internal sealed record TmanQueueMeasured(
     string? Mode, double? FreeCores, long? FreeMemMb, long? InUseMb, double? BusyCores, long? ToComeMb, double? ToComeCores,
     long? MarginMb, double? Margin, string? Closed,
-    bool? BookedAdmitsNow = null, bool? MeasuredAdmitsNow = null, bool? AdmitsNow = null);
+    bool? BookedAdmitsNow = null, bool? MeasuredAdmitsNow = null, bool? AdmitsNow = null,
+    // The part of the host's use the user's reserve covers, left out of BusyCores and InUseMb (tman 0.26+): the host uses the two together.
+    double? ReserveCores = null, long? ReserveMb = null);
 
 internal sealed record TmanQueue(
     string Name,
@@ -376,7 +378,9 @@ internal static class TmanJson
             m is { } i ? Long(i, "marginMb") : null,
             m is { } j ? Num(j, "margin") : null,
             m is { } k ? Bound(Str(k, "closed"), 200) : null,
-            B(probe, "bookedAdmitsNow"), B(probe, "measuredAdmitsNow"), B(probe, "admitsNow"));
+            B(probe, "bookedAdmitsNow"), B(probe, "measuredAdmitsNow"), B(probe, "admitsNow"),
+            m is { } l ? Num(l, "reserveCores") : null,
+            m is { } n2 ? Long(n2, "reserveMb") : null);
     }
 
     /// <summary>A time tman writes as ISO 8601 (or, tolerated, epoch seconds or milliseconds).</summary>
