@@ -55,7 +55,6 @@ internal sealed class FleetMachinePoller : IDisposable
     private MachinePoll _last = MachinePoll.Never;
     /// <summary>A machine's clock is called wrong past this: an answer that took ten seconds to arrive is not a wrong clock.</summary>
     internal static readonly TimeSpan ClockTolerance = TimeSpan.FromSeconds(30);
-    private TimeSpan _clockAhead;
 
     // Polls overlap (the loop, a retry, the spawn gate, a handover's explicit poll): each is numbered when it starts,
     // and one that finishes after a later-started one has landed is not taken as the machine's state.
@@ -185,7 +184,8 @@ internal sealed class FleetMachinePoller : IDisposable
         // Reads that keep failing over ssh back off, whoever looks, but to a minute at most while the fleet is open.
         var failing = _transport.ViaSsh ? FailingWait(_failures) : TimeSpan.Zero;
         if (failing > FailingWatchedWait && Watched?.Invoke() == true) failing = FailingWatchedWait;
-        if (failing > wait) wait = failing;
+        // The first failure is followed soon, however long the wait would be: it takes a second to tell a machine that is gone from an answer that was lost.
+        if (failing > wait || _failures == 1 && _transport.ViaSsh) wait = failing;
         Interlocked.Exchange(ref _waitTicks, wait.Ticks);
         return wait;
     }
@@ -264,6 +264,7 @@ internal sealed class FleetMachinePoller : IDisposable
                 var runs = ls.ExitCode == 0 && !ls.TooLarge ? TmanJson.ParseLs(ls.Stdout) : null;
                 var unread = runs is not null ? null : "its run list could not be read: " + (ls.TimedOut ? "did not answer in time" : ls.StartFailed ? "could not be reached"
                     : ls.TooLarge ? "it is too large" : ls.ExitCode != 0 ? ErrorText(ls.Stderr) ?? $"exit {ls.ExitCode}" : "tman answered something that is not one");
+                report = report with { Now = null };   // read; it moves on every poll, and says nothing of what the machine runs
                 if (ahead != TimeSpan.Zero)
                 {
                     report = report.Shifted(-ahead);
@@ -303,7 +304,7 @@ internal sealed class FleetMachinePoller : IDisposable
 
     /// <summary>
     /// A poll that brought no report. The first one in a row keeps the machine's last report, marked <c>stale</c>: one lost or
-    /// garbled answer must not blank what it runs. A second one keeps it only within three plain intervals of the report; past
+    /// garbled answer must not blank what it runs. A second one keeps it only within two plain intervals of the report; past
     /// that the machine is what the poll says, however long the wait between the two was. Under the gate. Model:
     /// tests/Statewalk/models/checked/fleet-machine-contact.kdl.
     /// </summary>
@@ -311,9 +312,9 @@ internal sealed class FleetMachinePoller : IDisposable
     {
         var prev = _last;
         var since = prev.DownSince ?? now;
-        var answered = prev.State == "ok" ? prev.PolledAt : prev.AnsweredAt;
-        var keep = prev.State == "ok" ? Math.Max(_interval.Ticks, Interlocked.Read(ref _reportedWaitTicks)) : _interval.Ticks;
-        return state == "unreachable" && prev.State is "ok" or "stale" && prev.PolledAt is { } at && now - at < TimeSpan.FromTicks(keep) * 3
+        var answered = prev.State is "ok" or "no-tman" ? prev.PolledAt : prev.AnsweredAt;
+        var keep = prev.State == "ok" ? Math.Max(_interval.Ticks, Interlocked.Read(ref _reportedWaitTicks)) * 3 : _interval.Ticks * 2;
+        return state == "unreachable" && prev.State is "ok" or "stale" && prev.PolledAt is { } at && now - at < TimeSpan.FromTicks(keep)
             ? prev with { State = "stale", Error = error, DownSince = since, AnsweredAt = answered }
             : new MachinePoll(state, error, now, null, null, prev.Caps with { State = state }, DownSince: since, AnsweredAt: answered);
     }
@@ -326,11 +327,9 @@ internal sealed class FleetMachinePoller : IDisposable
     {
         if (theirs is not { } t) return TimeSpan.Zero;
         var by = t - _time.GetUtcNow();
-        lock (_gate)
-        {
-            if (by.Duration() <= ClockTolerance) return _clockAhead = TimeSpan.Zero;
-            return (by - _clockAhead).Duration() <= ClockTolerance ? _clockAhead : _clockAhead = by;
-        }
+        var held = Last.ClockAhead;
+        if (by.Duration() <= ClockTolerance) return TimeSpan.Zero;
+        return held != TimeSpan.Zero && (by - held).Duration() <= ClockTolerance ? held : by;
     }
 
     /// <summary>

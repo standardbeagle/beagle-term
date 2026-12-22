@@ -73,6 +73,14 @@ func ageText(d time.Duration) string {
 	return fmt.Sprintf("%dd%dh", int(d.Hours())/24, int(d.Hours())%24)
 }
 
+// clockText is a time of day, with its date on another day.
+func clockText(t, now time.Time) string {
+	if t.Format("20060102") == now.Format("20060102") {
+		return t.Format("15:04")
+	}
+	return t.Format("Jan 2 15:04")
+}
+
 // stateCell is a machine's state for a table's column: how long it has been gone where the daemon says.
 func stateCell(m fleetMachineView, now time.Time) string {
 	if m.State == "unreachable" && m.DownSince > 0 {
@@ -95,16 +103,13 @@ func renderSilentMachines(w io.Writer, machines []fleetMachineView, now time.Tim
 		if m.State == "ok" && m.Error != "" {
 			fmt.Fprintf(w, "%s: %s\n", m.Name, m.Error)
 		}
-		if m.State == "ok" || m.State == "unknown" {
+		if m.State == "ok" || m.State == "unknown" && m.Error == "" {
 			continue
 		}
 		line := m.Name + " " + m.State
 		if m.DownSince > 0 {
-			since, age := time.UnixMilli(m.DownSince), ageText(now.Sub(time.UnixMilli(m.DownSince)))
-			clock := since.Format("15:04")
-			if since.Format("20060102") != now.Format("20060102") {
-				clock = since.Format("Jan 2 15:04")
-			}
+			since := time.UnixMilli(m.DownSince)
+			clock, age := clockText(since, now), ageText(now.Sub(since))
 			switch {
 			case m.State == "stale":
 				line = fmt.Sprintf("%s not answering for %s; shown as of %s ago", m.Name, age, ageText(now.Sub(time.UnixMilli(m.AnsweredAt))))
@@ -348,7 +353,13 @@ func renderFleetTop(w io.Writer, s fleetSnapshot, now time.Time) {
 }
 
 // coresText is a count of cores as the window writes it: one decimal at most, so a sum of tenths is not 1.9000000000000008.
-func coresText(v float64) string { return trimFloat(math.Round(v*10) / 10) }
+// Under a tenth it keeps two: a server booked at 0.04 is not booked at nothing.
+func coresText(v float64) string {
+	if v > 0 && v < 0.1 {
+		return trimFloat(math.Round(v*100) / 100)
+	}
+	return trimFloat(math.Round(v*10) / 10)
+}
 
 func trimFloat(v float64) string { return strconv.FormatFloat(v, 'f', -1, 64) }
 

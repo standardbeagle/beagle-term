@@ -40,12 +40,12 @@ internal sealed record TmanEntry(
 {
     public TmanEntry Shifted(TimeSpan by) => this with
     {
-        QueuedAt = QueuedAt + by,
-        AdmittedAt = AdmittedAt + by,
+        QueuedAt = TmanJson.Moved(QueuedAt, by),
+        AdmittedAt = TmanJson.Moved(AdmittedAt, by),
         Queueing = Queueing is { } q ? q with
         {
-            MeasuredSince = q.MeasuredSince + by, StartNowAt = q.StartNowAt + by,
-            PredictedStartAt = q.PredictedStartAt + by, PredictedEndAt = q.PredictedEndAt + by,
+            MeasuredSince = TmanJson.Moved(q.MeasuredSince, by), StartNowAt = TmanJson.Moved(q.StartNowAt, by),
+            PredictedStartAt = TmanJson.Moved(q.PredictedStartAt, by), PredictedEndAt = TmanJson.Moved(q.PredictedEndAt, by),
         } : null,
     };
 }
@@ -142,10 +142,10 @@ internal sealed record TmanQueueReport(
     /// <summary>The report with every time in it moved by <paramref name="by"/>: a machine whose clock is wrong wrote them all by it.</summary>
     public TmanQueueReport Shifted(TimeSpan by) => this with
     {
-        Now = Now + by,
+        Now = TmanJson.Moved(Now, by),
         Queues = Queues.Select(q => q with { Entries = q.Entries.Select(e => e.Shifted(by)).ToList() }).ToList(),
         Physical = Physical is { Peer: { } peer } p
-            ? p with { Peer = peer with { LoadAt = peer.LoadAt + by, Measured = peer.Measured is { } m ? m with { At = m.At + by } : null } }
+            ? p with { Peer = peer with { LoadAt = TmanJson.Moved(peer.LoadAt, by), Measured = peer.Measured is { } m ? m with { At = TmanJson.Moved(m.At, by) } : null } }
             : Physical,
     };
 
@@ -163,6 +163,9 @@ internal sealed record TmanQueueReport(
 /// </summary>
 internal static class TmanJson
 {
+    /// <summary>A time moved by <paramref name="by"/>; one at the edge of the calendar (a date never set) as it is.</summary>
+    internal static DateTimeOffset? Moved(DateTimeOffset? t, TimeSpan by) => t is not { Year: > 2000 and < 9000 } at ? t : at + by;
+
     public static TmanQueueReport? ParseQueue(string json)
     {
         using var doc = TryParse(json);
@@ -246,6 +249,7 @@ internal static class TmanJson
         using var doc = TryParse(json);
         if (doc is null || doc.RootElement.ValueKind != JsonValueKind.Object) return null;
         var list = new List<TmanEntry>();
+        if (Prop(doc.RootElement, "runs") is not { ValueKind: JsonValueKind.Array } && Prop(doc.RootElement, "holds") is not { ValueKind: JsonValueKind.Array }) return null;
         var ids = new HashSet<string>(StringComparer.Ordinal);
         void AddAll(string prop)
         {

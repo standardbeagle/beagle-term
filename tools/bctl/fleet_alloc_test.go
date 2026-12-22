@@ -30,7 +30,7 @@ func TestFleetTop_ShowsMachinesQueuesAndAllocations(t *testing.T) {
 		}
 	}
 	// The table keeps its columns whatever the error says; the error has its own line, with since when.
-	since := time.UnixMilli(1764586680000).Format("15:04")
+	since := clockText(time.UnixMilli(1764586680000), time.UnixMilli(1764590400000))
 	for _, want := range []string{"buildhost3           runner   offline 1h2m  buildhost3", "buildhost3 offline since " + since + " (1h2m): ssh: connect to host buildhost3 port 22: Connection timed out"} {
 		if !strings.Contains(s, want) {
 			t.Errorf("top lacks %q:\n%s", want, s)
@@ -41,9 +41,9 @@ func TestFleetTop_ShowsMachinesQueuesAndAllocations(t *testing.T) {
 func TestFleetTop_RoundsWhatItPrints(t *testing.T) {
 	snap := `{"rev":1,"at":1764590400000,"machines":[{"name":"hub","role":"hub","state":"ok","host":"hub",
 	  "queues":[{"name":"default","budget":{"cores":5.9507068776808,"memMb":1},"booked":{"cores":1.9000000000000008,"memMb":1},"free":{"cores":3,"memMb":1}}]}],
-	  "allocations":[{"id":"r1","machine":"hub","kind":"test","state":"running","cores":0.30000000000000004,"memMb":100}]}`
+	  "allocations":[{"id":"r1","machine":"hub","kind":"test","state":"running","cores":0.30000000000000004,"memMb":100},{"id":"s1","machine":"hub","kind":"other","state":"running","cores":0.04,"memMb":64}]}`
 	cli, out, _ := newFleetCLI(&fakeFleet{replies: map[string][]string{"fleet.allocation": {snap}}})
-	if code := cli.run([]string{"top"}); code != 0 || !strings.Contains(out.String(), "default 1.9/6") || !strings.Contains(out.String(), "0.3c 100M") {
+	if code := cli.run([]string{"top"}); code != 0 || !strings.Contains(out.String(), "default 1.9/6") || !strings.Contains(out.String(), "0.3c 100M") || !strings.Contains(out.String(), "0.04c 64M") {
 		t.Fatalf("exit %d:\n%s", code, out)
 	}
 }
