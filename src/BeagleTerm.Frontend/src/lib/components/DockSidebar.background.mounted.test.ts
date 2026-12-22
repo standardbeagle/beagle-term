@@ -197,7 +197,9 @@ describe('DockSidebar — background work among the docked terminals', () => {
       await pass(WORK_SETTLE_MS);
       items()[0].dispatchEvent(new PointerEvent('pointerenter'));
       await pass(1000);
-      expect(document.querySelector('[data-testid="dock-hover"]')?.textContent).toContain('Trust this folder?');
+      const card = document.querySelector('[data-testid="dock-hover"]')?.textContent;
+      expect(card).toContain('needs you');
+      expect(card).toContain('Trust this folder?');
     } finally {
       hosts.mockRestore();
     }
