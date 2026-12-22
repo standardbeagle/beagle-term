@@ -410,7 +410,7 @@ internal sealed partial class DaemonDesktopBackend : IDesktopBackend
 
     /// <summary>A restore lists the desktops of every connected host, so an active tab there is found in its listing.</summary>
     private bool ActiveIsOnAConnectedHost() =>
-        _activeId is { } id && _desktopHost.TryGetValue(id, out var host) && host is not null && ConnectedHosts.Contains(host);
+        _activeId is { } id && _desktopHost.TryGetValue(id, out var host) && host is not null && LiveHosts.Contains(host);
 
     public async Task<DesktopSnapshot?> FindDesktopAsync(string id, string? hostHint = null)
     {
