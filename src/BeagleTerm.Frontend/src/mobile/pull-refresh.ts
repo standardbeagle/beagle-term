@@ -35,8 +35,16 @@ export function pullToRefresh(node: HTMLElement, options: PullOptions) {
   let distance = 0;
   let busy = false;
 
+  /** The finger is on a box inside the list that is itself scrolled down: the drag scrolls that box back. */
+  const insideScrolled = (target: EventTarget | null) => {
+    for (let el = target instanceof Element ? target : null; el && el !== node; el = el.parentElement) {
+      if (el.scrollTop > 0) return true;
+    }
+    return false;
+  };
+
   const start = (e: TouchEvent) => {
-    if (busy || e.touches.length !== 1 || node.scrollTop > 0) return;
+    if (busy || e.touches.length !== 1 || node.scrollTop > 0 || insideScrolled(e.target)) return;
     startY = e.touches[0].clientY;
     distance = 0;
   };
