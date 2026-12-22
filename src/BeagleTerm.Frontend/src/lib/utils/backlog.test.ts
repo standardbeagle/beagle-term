@@ -191,10 +191,10 @@ describe('labels', () => {
   });
 
   it('says what a running agent asks, never the state a second time', () => {
-    const why = { level: 'needs-you' as const, rank: 0, headline: 'Waiting on you', detail: 'Permission: trust this folder' };
+    const why = { level: 'needs-you' as const, rank: 0, headline: 'Waiting on you', detail: 'Trust this folder?' };
     const asks = item('r', { state: 'running', activity: 'needs-input', why });
-    expect(backlogAsk(asks)).toBe('Permission: trust this folder');
-    expect(backlogDetail(asks)).toBe('Permission: trust this folder');
+    expect(backlogAsk(asks)).toBe('Trust this folder?');
+    expect(backlogDetail(asks)).toBe('Trust this folder?');
     expect(backlogItemLabel(asks)).toContain('needs you');
     // An older daemon says only that it waits: the state word stands alone.
     expect(backlogDetail(item('o', { state: 'running', activity: 'needs-input' }))).toBeNull();

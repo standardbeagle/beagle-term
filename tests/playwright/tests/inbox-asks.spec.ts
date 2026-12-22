@@ -15,7 +15,7 @@ import { test, expect } from '../fixtures/shared';
 import { closeDockedProcesses, desktopSidebar, isWindows, resetAppState } from '../fixtures/index';
 import { e2eTmpdir } from '../fixtures/temp';
 
-const ASK = 'Permission: use the test folder';
+const ASK = 'Use the test folder?';
 const ACTIVE = '.desktop-content:not(.hidden)';
 
 test.afterEach(async ({ localPage }) => {

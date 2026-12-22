@@ -204,7 +204,7 @@ public sealed class BacklogRpcTests : IDisposable
         service.IsLive = _ => true;
         service.ActivityOf = _ => "needs-input";
         service.WhyOf = pid => pid == "p-1"
-            ? new ActivityWhy.Why(ActivityWhy.NeedsYou, "Waiting on you", "Permission: trust this folder", null, null, null) : null;
+            ? new ActivityWhy.Why(ActivityWhy.NeedsYou, "Waiting on you", "Trust this folder?", null, null, null) : null;
         service.Start = (_, _, _, _) => Task.FromResult(BacklogStartResult.Started("p-1"));
         var peer = NewPeer();
         var queued = (await CallAsync(peer, "backlog.add", new { project = "beagle-term", prompt = "x" })).GetProperty("result").GetProperty("item");
@@ -214,7 +214,7 @@ public sealed class BacklogRpcTests : IDisposable
 
         var item = (await CallAsync(peer, "backlog.list", new { })).GetProperty("result").GetProperty("items")[0];
         Assert.Equal("running", item.GetProperty("state").GetString());
-        Assert.Equal("Permission: trust this folder", item.GetProperty("why").GetProperty("detail").GetString());
+        Assert.Equal("Trust this folder?", item.GetProperty("why").GetProperty("detail").GetString());
         Assert.Equal("needs-you", item.GetProperty("why").GetProperty("level").GetString());
     }
 }

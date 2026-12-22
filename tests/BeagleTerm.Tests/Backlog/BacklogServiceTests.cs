@@ -506,14 +506,14 @@ public sealed class BacklogServiceTests : IDisposable
         Assert.Empty(said);
 
         activity = "needs-input";
-        why = new ActivityWhy.Why(ActivityWhy.NeedsYou, "Waiting on you", "Permission: trust this folder", null, _time.GetUtcNow().UtcDateTime, null);
+        why = new ActivityWhy.Why(ActivityWhy.NeedsYou, "Waiting on you", "Trust this folder?", null, _time.GetUtcNow().UtcDateTime, null);
         await s.TickAsync(CancellationToken.None);
         await s.TickAsync(CancellationToken.None);
-        Assert.Equal(["Permission: trust this folder"], said);
+        Assert.Equal(["Trust this folder?"], said);
 
-        why = why with { Detail = "Permission: run a command" };
+        why = why with { Detail = "Run a command?" };
         await s.TickAsync(CancellationToken.None);
-        Assert.Equal(["Permission: trust this folder", "Permission: run a command"], said);
+        Assert.Equal(["Trust this folder?", "Run a command?"], said);
 
         // A later age alone is not news: windows count it themselves.
         why = why with { AgeFrom = why.AgeFrom!.Value.AddMinutes(1) };
@@ -523,6 +523,6 @@ public sealed class BacklogServiceTests : IDisposable
         activity = "working";
         why = null;
         await s.TickAsync(CancellationToken.None);
-        Assert.Equal(["Permission: trust this folder", "Permission: run a command", null], said);
+        Assert.Equal(["Trust this folder?", "Run a command?", null], said);
     }
 }

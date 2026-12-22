@@ -195,11 +195,11 @@ describe('BacklogLens', () => {
   });
 
   it('says what a running item asks, and names its button for it', async () => {
-    const why = { level: 'needs-you', rank: 0, headline: 'Waiting on you', detail: 'Permission: trust this folder', ageStyle: 'headline', ageFrom: Date.now() - 6 * 60_000 };
+    const why = { level: 'needs-you', rank: 0, headline: 'Waiting on you', detail: 'Trust this folder?', ageStyle: 'headline', ageFrom: Date.now() - 6 * 60_000 };
     await seed([wire('bl_run', { state: 'running', activity: 'needs-input', processId: 'p9', why })]);
     await render();
     const r = row('bl_run');
-    expect(r.querySelector('[data-testid="backlog-ask"]')!.textContent).toBe('Permission: trust this folder · 6m');
+    expect(r.querySelector('[data-testid="backlog-ask"]')!.textContent).toBe('Trust this folder? · 6m');
     expect(r.textContent!.match(/needs you/gi)).toHaveLength(1);
     expect(r.querySelector('[data-testid="backlog-open-terminal"]')!.textContent).toContain('Answer in its terminal');
   });
