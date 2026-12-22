@@ -147,7 +147,7 @@ internal static class FleetPairs
     private static FleetCostWire BookedHere(int side, IReadOnlyList<(FleetMachineSpec Spec, MachinePoll Poll)> members)
     {
         var queues = members[side].Poll.Queue?.Queues ?? [];
-        var away = queues.Select(ForPeer).Where(c => c is not null).ToList();
+        var away = members.All(m => m.Spec.Os == members[side].Spec.Os) ? [] : queues.Select(ForPeer).Where(c => c is not null).ToList();
         var from = FromPeers(side, members);
         return new FleetCostWire(Math.Round(queues.Sum(q => q.Booked.Cores) - away.Sum(c => c!.Cores) + (from?.Cores ?? 0), 2),
             queues.Sum(q => q.Booked.MemMb) - away.Sum(c => c!.MemMb) + (from?.MemMb ?? 0));

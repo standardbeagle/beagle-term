@@ -172,16 +172,18 @@ internal static class FleetAggregator
             var q = poll.Queue;
             FleetCostWire? capacity = q?.HostCores is { } c ? new FleetCostWire(c, q.HostMemMb ?? 0) : null;
             var reserve = q?.UserReserve is { } r ? new FleetCostWire(r.Cores, r.MemMb) : ResolveReserve(spec.UserReserve, capacity);
+            var onHost = f.Machines.Where(m => string.Equals(m.Spec.Host, spec.Host, StringComparison.OrdinalIgnoreCase)).ToList();
+            // Told apart only where the other surface is in the inventory to be given it: elsewhere a booking would leave the picture.
+            var paired = onHost.Any(m => m.Spec.Os != spec.Os);
             var queues = q?.Queues.Select(x => new FleetQueueWire(x.Name, Cost(x.Budget), Cost(x.Booked), Cost(x.Free),
                 x.Unattributed is { } u ? new FleetCostWire(u.Cores, u.MemMb) : null,
-                x.ExclusiveHeld, x.AdmittedCount, x.WaitingCount, FleetQueueMeasuredWire.Of(x.Measured), FleetPairs.ForPeer(x))).ToList() ?? [];
+                x.ExclusiveHeld, x.AdmittedCount, x.WaitingCount, FleetQueueMeasuredWire.Of(x.Measured), paired ? FleetPairs.ForPeer(x) : null)).ToList() ?? [];
             var leases = f.Resources.Where(res => string.Equals(res.Name, spec.Name, StringComparison.OrdinalIgnoreCase))
                 .Select(res => new FleetLeaseResourceWire(res.Name, res.Kind, res.Capacity,
                     f.Leases.Where(l => Same(l.Resource, res.Name) && l.State == "held").Select(l => l.Id).ToList(),
                     f.Leases.Where(l => l.State == "queued" && (Same(l.Resource, res.Name) || Same(l.Target, res.Name) || Same(l.Target, res.Kind)))
                         .Select(l => l.Id).ToList()))
                 .ToList();
-            var onHost = f.Machines.Where(m => string.Equals(m.Spec.Host, spec.Host, StringComparison.OrdinalIgnoreCase)).ToList();
             var volume = poll.Disk is { } disk ? FleetDisk.Volume(disk, diskBars) : null;
             var diskAlerts = volume is null ? null : FleetDisk.Alerts(volume, diskBars);
             machines.Add(new FleetMachineWire(spec.Name, spec.Role, spec.Reach == "wsl" ? "local" : spec.Reach, poll.State, poll.Error,

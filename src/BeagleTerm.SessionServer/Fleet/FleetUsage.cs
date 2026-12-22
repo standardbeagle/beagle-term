@@ -170,14 +170,16 @@ internal sealed class FleetUsageHistory
         var mem = new List<int?>(Buckets);
         for (var i = 0; i < Buckets; i++)
         {
+            // A minute may hold polls with the whole reading and polls without: what one surface measured then is part of its peak.
             var (c, m) = surfaces.Any(s => s.WholeCores[i] is not null)
-                ? (surfaces.Max(s => s.WholeCores[i]), surfaces.Max(s => s.WholeMem[i]))
+                ? (surfaces.Max(s => Largest(s.WholeCores[i], s.Measured ? s.Cores[i] : null)), surfaces.Max(s => Largest(s.WholeMem[i], s.Measured ? s.Mem[i] : null)))
                 : Combine(surfaces.Select(s => (s.Cores[i], s.Mem[i], s.Measured)));
             cpu.Add(Percent(c, capCores));
             mem.Add(Percent(m, capMem));
         }
         var latest = surfaces.Where(s => s.Latest is not null).Select(s => s.Latest!.Value).ToList();
-        var whole = latest.Where(l => l.Whole is not null).OrderBy(l => l.At).Select(l => l.Whole).LastOrDefault();
+        var wholeAt = latest.Where(l => l.Whole is not null).OrderBy(l => l.At).Select(l => (FleetUsageSample?)l).LastOrDefault();
+        var whole = wholeAt?.Whole;
         var (nc, nm) = whole is not null ? (whole.Cores, whole.MemMb)
             : Combine(latest.Select(l => ((double?)l.Cores, (double?)l.MemMb, l.Measured)));
         // Bookings alone on every surface, or on some (a Windows box beside its measured WSL distro): the
@@ -187,8 +189,10 @@ internal sealed class FleetUsageHistory
         var someBooked = whole is null && !allBooked && surfaces.Any(s => !s.Measured);
         return new FleetUsageSeriesWire(h.Name, cpu, mem,
             latest.Count > 0 ? Percent(nc, capCores) : null, latest.Count > 0 ? Percent(nm, capMem) : null,
-            latest.Count > 0 ? latest.Max(l => l.At).ToUnixTimeMilliseconds() : null, allBooked ? true : null, someBooked ? true : null);
+            latest.Count > 0 ? (wholeAt?.At ?? latest.Max(l => l.At)).ToUnixTimeMilliseconds() : null, allBooked ? true : null, someBooked ? true : null);
     }
+
+    private static double? Largest(double? a, double? b) => a is null ? b : b is null ? a : Math.Max(a.Value, b.Value);
 
     private static (double? Cores, double? Mem) Combine(IEnumerable<(double? Cores, double? Mem, bool Measured)> parts)
     {

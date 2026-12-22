@@ -215,9 +215,10 @@ func renderFleetTop(w io.Writer, s fleetSnapshot, now time.Time) {
 			}
 			part := fmt.Sprintf("%s %s/%s", q.Name, trimFloat(booked), trimFloat(q.Budget.Cores))
 			if q.ForPeer != nil {
-				part += fmt.Sprintf(" (+%s for %s)", trimFloat(q.ForPeer.Cores), siblingOf(s.Machines, m))
-			} else if i == 0 && m.FromPeer != nil {
-				part += fmt.Sprintf(" (+%s booked by %s)", trimFloat(m.FromPeer.Cores), siblingOf(s.Machines, m))
+				part += fmt.Sprintf(" (+%s for %s)", trimFloat(q.ForPeer.Cores), siblingOf(s.Machines, m, false))
+			}
+			if i == 0 && m.FromPeer != nil {
+				part += fmt.Sprintf(" (+%s booked by %s)", trimFloat(m.FromPeer.Cores), siblingOf(s.Machines, m, true))
 			}
 			if q.Budget.Slots != nil {
 				booked := 0
@@ -288,14 +289,28 @@ func renderFleetTop(w io.Writer, s fleetSnapshot, now time.Time) {
 	}
 }
 
-// siblingOf names the machine's other surface: the first on its host under the other OS.
-func siblingOf(machines []fleetMachineView, m fleetMachineView) string {
+// siblingOf names the machine's other surface, under the other OS: the first on its host, or with booker the ones whose queues
+// hold bookings for it.
+func siblingOf(machines []fleetMachineView, m fleetMachineView, booker bool) string {
+	var names []string
 	for _, x := range machines {
-		if x.Host == m.Host && x.Name != m.Name && x.Os != m.Os {
+		if x.Host != m.Host || x.Os == m.Os {
+			continue
+		}
+		if !booker {
 			return x.Name
 		}
+		for _, q := range x.Queues {
+			if q.ForPeer != nil {
+				names = append(names, x.Name)
+				break
+			}
+		}
 	}
-	return "its other side"
+	if len(names) == 0 {
+		return "its other side"
+	}
+	return strings.Join(names, ", ")
 }
 
 func trimFloat(v float64) string { return strconv.FormatFloat(v, 'f', -1, 64) }
