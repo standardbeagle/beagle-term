@@ -442,6 +442,13 @@ describe('a host whose session server is upgraded live shows it on its tag, and 
     }
   });
 
+  it('at the largest text "needs you" comes before this computer\'s own upgrade, and a screen reader hears how many', async () => {
+    const localUpgrade = { phase: 'pending', connectionKey: 'local', since: Date.now() };
+    const row = await rowFor({ room: 'tall', ownLines: 2, localUpgrade, aggregate: agg({ total: 2, needs: 2 }) });
+    expect([...row.querySelectorAll('.sg')].map((e) => e.textContent?.trim())).toEqual(['needs you', 'upgrade pending']);
+    expect(row.getAttribute('aria-label')).toContain('2 need you');
+  });
+
   it('offers no Upgrade now on an upgrade that is already running', async () => {
     await rowFor({ host: { ...remote, upgrade: { phase: 'upgrading', since: Date.now() } } });
     expect(host!.querySelector('[data-testid="upgrade-now"]')).toBeNull();

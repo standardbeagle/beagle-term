@@ -232,7 +232,8 @@
    * On a row that waits for the user, the own name's second line says `needs you` instead. The row's height counts both lines
    * whatever is on them (`own-two`), so nothing moves when it starts or stops waiting.
    */
-  const ownWraps = $derived(ownLines === 2 && !(aggregate.needs > 0 && !saidBelow));
+  const needsLine = $derived(ownLines === 2 && aggregate.needs > 0 && !saidBelow);
+  const ownWraps = $derived(ownLines === 2 && !needsLine);
   const phrases = $derived.by<MetaPhrase[]>(() => {
     const out: MetaPhrase[] = [];
     // No project anywhere: the folder says where, before the counts and the host.
@@ -277,7 +278,8 @@
       // label-in-name check (WCAG 2.5.3) wants the visible words as one unbroken run of the name, so
       // "on devbox" for a tag reading "devbox" fails it. A branch or path is also how two same-named
       // desktops differ.
-      ...phrases.slice(0, leadCount).map((p) => p.text),
+      folder?.text,
+      ...counts,
       host ? host.label : home ? home.label : null,
       ...phrases.slice(leadCount).map((p) => p.text),
       badgeLabel && !((badge === 'needs' && aggregate.needs > 0) || (badge === 'working' && aggregate.working > 0)) ? badgeLabel : null,
@@ -431,8 +433,8 @@
         {/if}
         {@render mailMark()}
       </span>
-      <MetaLine {phrases} lead={!host && localUpgrade ? hostLead : undefined}
-        tail={host || home ? hostTail : undefined} tailAt={leadCount} />
+      <MetaLine {phrases} lead={!host && localUpgrade && !needsLine ? hostLead : undefined}
+        tail={host || home ? hostTail : needsLine && localUpgrade ? hostLead : undefined} tailAt={leadCount} />
       </span>
       {#if badges.length > 0 && !narrow}
         <ActivityBadges {badges} inert />
