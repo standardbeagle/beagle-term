@@ -182,7 +182,8 @@ test.describe('a command\'s panel takes its pane; its CLI is a tab', () => {
       await tabOf(page, 'process').getByTestId('pane-tab-close').click();
       await expect(tabOf(page, 'process'), 'the page took more than one press to close').toHaveCount(0, { timeout: 10_000 });
       await expect(tabOf(page, 'surface')).toHaveCount(1);
-      await tabOf(page, 'surface').click();
+      // Its name, not its middle: a hovered tab draws its Move there.
+      await tabOf(page, 'surface').locator('.label').click();
 
       // ---- 4. phone size: a segmented switch, nothing to peel or close ------------------------------------------
       await page.setViewportSize({ width: 390, height: 844 });
