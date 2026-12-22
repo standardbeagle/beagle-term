@@ -694,6 +694,7 @@ func (f *fleetCLI) statusMachines() {
 		return
 	}
 	if len(s.Machines) == 0 {
+		fmt.Fprintln(f.out, "\nMachines: the session server named none")
 		return
 	}
 	fmt.Fprintf(f.out, "\n%-20s %-12s %s\n", "MACHINE", "STATE", "DISK FREE")

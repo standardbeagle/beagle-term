@@ -64,12 +64,14 @@ describe('fleetAllocationStore', () => {
     const first = fleetAllocationStore.unanswered!;
     expect(first.error).toBe('the session server did not answer');
     expect(first.since).toBeGreaterThanOrEqual(before);
+    vi.setSystemTime(before + 60_000);
     await fleetAllocationStore.refresh();
     expect(fleetAllocationStore.unanswered!.since).toBe(first.since);   // since the first, not the last
     expect(fleetAllocationStore.snapshot).not.toBeNull();               // what it had stays on show
     answers['fleet:allocation'] = async () => ({ ok: true, value: fleetAllocationStore.snapshot });
     await fleetAllocationStore.refresh();
     expect(fleetAllocationStore.unanswered).toBeNull();
+    vi.useRealTimers();
     stop();
   });
 
