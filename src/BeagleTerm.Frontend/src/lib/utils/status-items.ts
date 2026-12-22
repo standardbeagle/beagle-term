@@ -21,6 +21,34 @@ export interface StatusItem {
   clickAction: StatusClickAction;
   ownerProcessId: string | null;
   running: boolean;
+  /** What a rich item carries beyond its text (status.items.rich); absent for a plain one. */
+  rich?: StatusRich;
+}
+
+/** A value out of a maximum, drawn as a small bar. */
+export interface StatusMeter { value: number; max: number }
+
+/** One part of a segmented item: its own tone, tooltip and click. */
+export interface StatusSegment {
+  text: string;
+  tone: StatusTone | null;
+  title: string | null;
+  click: string | null;
+  icon: string | null;
+  meter: StatusMeter | null;
+}
+
+export interface StatusTooltipRow { label: string; value: string | null; tone: StatusTone | null; meter: StatusMeter | null }
+export interface StatusTooltipSection { heading: string | null; rows: StatusTooltipRow[]; note: string | null }
+
+/** The rich parts of an item (docs/features/status-items.md, "Rich items"); the daemon checked and bounded each. */
+export interface StatusRich {
+  icon?: string | null;
+  short?: string | null;
+  long?: string | null;
+  meter?: StatusMeter | null;
+  segments: StatusSegment[];
+  tooltip: StatusTooltipSection[];
 }
 
 /** An item as the bar shows it: which host it is on, and a key unique across hosts. */
@@ -39,6 +67,65 @@ export const MAX_ITEMS_PER_HOST = 100;
 const str = (v: unknown, max: number): string | null =>
   typeof v === 'string' && v.length > 0 ? v.slice(0, max) : null;
 
+const toneOf = (v: unknown): StatusTone | null => (typeof v === 'string' && TONES.has(v) ? (v as StatusTone) : null);
+const objectOf = (v: unknown): Record<string, unknown> | null =>
+  v && typeof v === 'object' && !Array.isArray(v) ? (v as Record<string, unknown>) : null;
+
+function meterOf(v: unknown): StatusMeter | null {
+  const m = objectOf(v);
+  if (!m || typeof m.value !== 'number' || !Number.isFinite(m.value)) return null;
+  const max = typeof m.max === 'number' && Number.isFinite(m.max) && m.max > 0 ? m.max : 1;
+  return { value: m.value, max };
+}
+
+/** How full a meter is, 0..1, whatever the daemon sent. */
+export function meterFraction(m: StatusMeter): number {
+  if (!(m.max > 0) || !Number.isFinite(m.value)) return 0;
+  return Math.min(1, Math.max(0, m.value / m.max));
+}
+
+/** The rich parts the daemon sent, read defensively (it bounds them; this guards a misbehaving one). */
+function parseRich(r: Record<string, unknown>): StatusRich | undefined {
+  const segments: StatusSegment[] = [];
+  if (Array.isArray(r.segments)) {
+    for (const raw of r.segments.slice(0, 6)) {
+      const s = objectOf(raw);
+      const text = s ? str(s.text, 80) : null;
+      if (!s || !text) continue;
+      segments.push({ text, tone: toneOf(s.tone), title: str(s.title, 1000), click: str(s.click, 1000), icon: str(s.icon, 16), meter: meterOf(s.meter) });
+    }
+  }
+  const tooltip: StatusTooltipSection[] = [];
+  if (Array.isArray(r.tooltip)) {
+    for (const raw of r.tooltip.slice(0, 8)) {
+      const t = objectOf(raw);
+      if (!t) continue;
+      const rows: StatusTooltipRow[] = [];
+      if (Array.isArray(t.rows)) {
+        for (const rr of t.rows.slice(0, 12)) {
+          const row = objectOf(rr);
+          const label = row ? str(row.label, 80) : null;
+          if (!row || !label) continue;
+          rows.push({ label, value: str(row.value, 200), tone: toneOf(row.tone), meter: meterOf(row.meter) });
+        }
+      }
+      const heading = str(t.heading, 160);
+      const note = str(t.note, 400);
+      if (heading || note || rows.length > 0) tooltip.push({ heading, rows, note });
+    }
+  }
+  const rich: StatusRich = { segments, tooltip };
+  const icon = str(r.icon, 16);
+  const short = str(r.short, 48);
+  const long = str(r.long, 200);
+  const meter = meterOf(r.meter);
+  if (icon) rich.icon = icon;
+  if (short) rich.short = short;
+  if (long) rich.long = long;
+  if (meter) rich.meter = meter;
+  return icon || short || long || meter || segments.length > 0 || tooltip.length > 0 ? rich : undefined;
+}
+
 export function parseStatusItem(raw: unknown): StatusItem | null {
   if (!raw || typeof raw !== 'object') return null;
   const r = raw as Record<string, unknown>;
@@ -49,6 +136,7 @@ export function parseStatusItem(raw: unknown): StatusItem | null {
   const clickAction = typeof r.clickAction === 'string' && CLICKS.has(r.clickAction)
     ? (r.clickAction as StatusClickAction)
     : source === 'configured' ? 'rerun' : 'focus';
+  const rich = source === 'pushed' ? parseRich(r) : undefined;
   return {
     id,
     source,
@@ -60,7 +148,8 @@ export function parseStatusItem(raw: unknown): StatusItem | null {
     click: str(r.click, 1000),
     clickAction,
     ownerProcessId: str(r.ownerProcessId, 100),
-    running: r.running === true
+    running: r.running === true,
+    ...(rich ? { rich } : {})
   };
 }
 
@@ -75,22 +164,83 @@ export function parseStatusItems(raw: unknown): StatusItem[] {
   return out;
 }
 
-/** The one line the bar shows, and its tooltip (which always holds the whole text). */
-export function itemDisplay(item: HostedStatusItem, withHost: boolean): { text: string; title: string } {
-  const body = item.label ? (item.text ? `${item.label}: ${item.text}` : item.label) : item.text;
-  const host = withHost ? `${item.hostLabel} · ` : '';
-  const what = item.clickAction === 'rerun'
+/** Roughly how wide a character of the bar's text is, and what an item takes besides its text (padding, dot, icon). */
+export const CHAR_PX = 6.5;
+const ITEM_CHROME_PX = 24;
+const ICON_PX = 14;
+
+/** What a structured tooltip shows: the item's own line, its sections, and what a click does. */
+export interface StatusCard {
+  lead: string;
+  sections: StatusTooltipSection[];
+  running: boolean;
+  click: string;
+}
+
+export interface StatusItemDisplay {
+  /** The line the bar shows. */
+  text: string;
+  /** The native tooltip; empty when the item has a structured one (`card`). */
+  title: string;
+  /** What a screen reader says: the whole text, the detail and what a click does, always. */
+  label: string;
+  /** What goes before a segmented item's segments: "<host> · " when items come from several hosts (the same prefix
+   * `text` carries for a plain item, named by the store through the host-name rule), else empty. */
+  prefix: string;
+  card?: StatusCard;
+}
+
+function clickText(item: Pick<StatusItem, 'clickAction' | 'click'>): string {
+  return item.clickAction === 'rerun'
     ? 'Click to run it again'
     : item.clickAction === 'addons'
       ? 'Click to open Settings → Add-ons'
     : item.clickAction === 'run' && item.click
       ? `Click to run in a new terminal: ${item.click}`
       : 'Click to show the terminal that set it';
-  const lines = [`${host}${body || item.key || ''}`];
+}
+
+/** The text a rich item shows in `roomPx`: its long variant if that fits, else its text, else its short one. */
+function variantFor(item: HostedStatusItem, roomPx: number | undefined): string {
+  const rich = item.rich;
+  if (!rich || roomPx === undefined || !Number.isFinite(roomPx) || roomPx <= 0) return item.text;
+  const chrome = ITEM_CHROME_PX + (rich.icon ? ICON_PX : 0) + (rich.meter ? 28 : 0);
+  const fits = (t: string) => t.length * CHAR_PX + chrome <= roomPx;
+  if (rich.long && fits(rich.long)) return rich.long;
+  if (fits(item.text) || !rich.short) return item.text;
+  return rich.short;
+}
+
+/**
+ * The line the bar shows, and its tooltip (which always holds the whole text). `roomPx` is the room the item has, so
+ * a rich item can show its long or short variant; without it, the normal text.
+ */
+export function itemDisplay(item: HostedStatusItem, withHost: boolean, roomPx?: number): StatusItemDisplay {
+  const shown = variantFor(item, roomPx);
+  const body = item.label ? (shown ? `${item.label}: ${shown}` : item.label) : shown;
+  const whole = item.label ? (item.text ? `${item.label}: ${item.text}` : item.label) : item.text;
+  const host = withHost ? `${item.hostLabel} · ` : '';
+  const what = clickText(item);
+  const lines = [`${host}${(item.rich?.long ?? whole) || item.key || ''}`];
   if (item.title) lines.push(item.title);
   if (item.running) lines.push('Running…');
   lines.push(what);
-  return { text: `${host}${body || item.key || ''}`, title: lines.join('\n') };
+  const label = lines.join('\n');
+  const text = `${host}${body || item.key || ''}`;
+  if (item.rich && item.rich.tooltip.length > 0) {
+    return { text, title: '', label, prefix: host, card: { lead: lines[0], sections: item.rich.tooltip, running: item.running, click: what } };
+  }
+  return { text, title: label, label, prefix: host };
+}
+
+/** What a click on one segment does: its own command in a new terminal, or (without one) what the item does. */
+export function segmentClick(item: HostedStatusItem, segment: StatusSegment): HostedStatusItem {
+  return segment.click ? { ...item, clickAction: 'run', click: segment.click } : item;
+}
+
+/** A segment's native tooltip: its own title, and what clicking it does. */
+export function segmentTitle(item: HostedStatusItem, segment: StatusSegment): string {
+  return [segment.title, clickText(segmentClick(item, segment))].filter(Boolean).join('\n');
 }
 
 /** How many items fit in `width` pixels, each needing at least `minItem`, leaving room for the "+N" button. */

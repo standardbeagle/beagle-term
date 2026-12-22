@@ -37,28 +37,36 @@ internal sealed record StatusItem(
     string? OwnerProcessId,
     bool Running,
     DateTimeOffset UpdatedAt,
-    long Order)
+    long Order,
+    StatusItemRich? Rich = null)
 {
-    public object Wire() => new
+    public object Wire()
     {
-        id = Id,
-        source = Source,
-        key = Key,
-        label = Label,
-        text = Text,
-        title = Title,
-        tone = Tone,
-        click = Click,
-        clickAction = ClickAction,
-        ownerProcessId = OwnerProcessId,
-        running = Running,
-        updatedAt = UpdatedAt,
-    };
+        var wire = new Dictionary<string, object?>
+        {
+            ["id"] = Id,
+            ["source"] = Source,
+            ["key"] = Key,
+            ["label"] = Label,
+            ["text"] = Text,
+            ["title"] = Title,
+            ["tone"] = Tone,
+            ["click"] = Click,
+            ["clickAction"] = ClickAction,
+            ["ownerProcessId"] = OwnerProcessId,
+            ["running"] = Running,
+            ["updatedAt"] = UpdatedAt,
+        };
+        if (Rich is null) new StatusItemRich(null, null, null, null, [], []).WriteInto(wire);
+        else Rich.WriteInto(wire);
+        return wire;
+    }
 
     /// <summary>Same as <paramref name="other"/> in everything a window shows (a watch loop re-setting one text changes nothing).</summary>
     public bool ShowsSameAs(StatusItem other) =>
         Text == other.Text && Title == other.Title && Tone == other.Tone && Click == other.Click
-        && Label == other.Label && Running == other.Running && ClickAction == other.ClickAction;
+        && Label == other.Label && Running == other.Running && ClickAction == other.ClickAction
+        && (Rich?.Fingerprint() ?? "") == (other.Rich?.Fingerprint() ?? "");
 }
 
 /// <summary>
@@ -86,7 +94,8 @@ internal sealed class StatusItemStore
     public static string ConfiguredId(string configId) => $"c:{configId}";
 
     /// <summary>Why a set was refused, or null.</summary>
-    public string? SetPushed(string owner, string key, string text, string? title, string? tone, string? click, out StatusItem? item)
+    public string? SetPushed(string owner, string key, string text, string? title, string? tone, string? click, out StatusItem? item,
+        StatusItemRich? rich = null)
     {
         var id = PushedId(owner, key);
         bool changed;
@@ -101,7 +110,7 @@ internal sealed class StatusItemStore
             }
             item = new StatusItem(id, StatusItemSources.Pushed, key, null, text, NullIfEmpty(title), tone, NullIfEmpty(click),
                 string.IsNullOrEmpty(click) ? StatusClickActions.Focus : StatusClickActions.Run,
-                owner, false, _time.GetUtcNow(), prior?.Order ?? ++_order);
+                owner, false, _time.GetUtcNow(), prior?.Order ?? ++_order, rich);
             changed = prior is null || !prior.ShowsSameAs(item);
             _items[id] = changed ? item : prior! with { UpdatedAt = item.UpdatedAt };
         }

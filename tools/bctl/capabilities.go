@@ -58,6 +58,8 @@ var cliFeatures = []cliFeature{
 		desc: "bctl events watch: the daemon's event stream (terminals, messages, operations, desktops)"},
 	{name: "status.items", verb: "status", method: "status.set",
 		desc: "bctl status set <key> <text> [--title T] [--tone ok|warn|bad|info] [--click CMD], status clear <key>, status list: this terminal's items on the window's status bar"},
+	{name: "status.items.rich", verb: "status", method: "status.set", daemonFeature: "status.items.rich",
+		desc: "bctl status set --icon/--short/--long/--meter/--rich: icons, meters, short and long text, segments with their own tone, tooltip and click, and a formatted tooltip"},
 	{name: "ui.actions", verb: "action", method: "action.register",
 		desc: "bctl action register|list|run|get|remove|result: commands in the window's folder, project, worktree, host menus and palette, run on this host with the folder's context (docs/features/ui-actions.md)"},
 	{name: "shutdown.status", verb: "shutdown", method: "server.shutdownStatus",
