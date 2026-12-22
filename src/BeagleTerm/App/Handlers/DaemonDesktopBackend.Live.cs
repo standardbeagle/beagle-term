@@ -282,6 +282,12 @@ internal sealed partial class DaemonDesktopBackend : IDisposable, IAsyncDisposab
         }, TaskScheduler.Default);
     }
 
+    /// <summary>The "Claude account is running out" notice was pressed, here or on a phone; set by the router.</summary>
+    internal Action? ClaudeSwitchRequested { get; set; }
+
+    /// <summary>Answers <c>bctl claude</c>; set by the router.</summary>
+    internal Func<string, JsonElement?, Task<WindowHub.Answer>>? ClaudeCall { get; set; }
+
     /// <summary>What changed is told under every name the host goes by here; what the daemon asks of this window is done once.</summary>
     private void OnBridgeNotification(Subscription sub, WorkspaceNotificationEventArgs e)
     {
@@ -325,6 +331,10 @@ internal sealed partial class DaemonDesktopBackend : IDisposable, IAsyncDisposab
                     break;
                 case "window.callRequested" when e.Params is { ValueKind: JsonValueKind.Object } p:
                     _ = PerformWindowCallAsync(host, bridge, p.Clone());
+                    break;
+                // The notice is this computer's own daemon's, so its press is too: another host saying so is that host, not the user.
+                case BeagleTerm.Capabilities.ClaudeAccountMethods.SwitchRequested when host is null || host == LocalKey:
+                    ClaudeSwitchRequested?.Invoke();
                     break;
                 case "delivery.changed" when e.Params is { ValueKind: JsonValueKind.Object } p:
                     _courier?.Changed(host == LocalKey ? null : host, p);
@@ -595,6 +605,8 @@ internal sealed partial class DaemonDesktopBackend : IDisposable, IAsyncDisposab
                 // The host is the one whose daemon asked: a program brings its own host's port here and no other's.
                 else if (domain == "window" && cmd is "forwardPort" or "releasePort" && Ports is { } ports)
                     answer = ports.Answer(cmd, WindowHostKey(host), args);
+                else if (domain == "window" && cmd!.StartsWith("claude.", StringComparison.Ordinal) && ClaudeCall is { } claude)
+                    answer = await claude(cmd, args).ConfigureAwait(false);
                 else
                     answer = await _windows.CallAsync(domain, cmd!, args, Str(p, "callerProcessId"), WindowHostKey(host), timeout, CancellationToken.None)
                         .ConfigureAwait(false);

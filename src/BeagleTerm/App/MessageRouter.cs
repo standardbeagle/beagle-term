@@ -26,6 +26,7 @@ public sealed class MessageRouter : IDisposable, IAsyncDisposable
     private UpdateHandler? _updateHandler;
     private MotionMessageHandler? _motionHandler;
     private PortLeases? _portLeases;
+    private ClaudeAccounts.ClaudeAccountSwitcher? _claudeAccounts;
     private Telemetry.TelemetryMessageHandler? _telemetryHandler;
     private readonly PtyEventCoordinator _ptyCoordinator;
     private readonly EventBridge _eventBridge;
@@ -534,6 +535,13 @@ public sealed class MessageRouter : IDisposable, IAsyncDisposable
                 _dispatcher.Sender, _sessionTransportRegistry, WorkspaceConnectionManager.Default,
                 new SessionStoreForwardPolicyStore(_services.SessionStore)),
 
+            // Switching Claude accounts opens a page in a browser on this computer: the desktop window's only.
+            _claudeAccounts = _options.RemoteWindow ? null : new ClaudeAccounts.ClaudeAccountSwitcher(_dispatcher.Sender,
+                () => ClaudeAccounts.ClaudeAccountHost.Connected(VaultBridgeAsync, runtimeResolver, () => _portLeases),
+                new ClaudeAccounts.ProfileBrowsers(),
+                () => _services.SessionStore.GetUiPreference(ClaudeAccounts.ClaudeAccountSwitcher.PreferenceKey),
+                json => _services.SessionStore.SetUiPreference(ClaudeAccounts.ClaudeAccountSwitcher.PreferenceKey, json)),
+
             _terminalHandler,
 
             // Settings → Remote access and the new-device approval card are the desktop window's: the web
@@ -563,6 +571,12 @@ public sealed class MessageRouter : IDisposable, IAsyncDisposable
         _remoteHosts?.Start();
         // A remote window (the web host) is never handed a window.call, so it holds no ports for one.
         if (!_options.RemoteWindow) desktopBackend.Ports = _portLeases = new PortLeases(_portForwardHandler);
+        desktopBackend.ClaudeSwitchRequested = () => _claudeAccounts?.SwitchRequested();
+        if (_claudeAccounts is { } accounts)
+        {
+            desktopBackend.ClaudeCall = accounts.AnswerAsync;
+            accounts.Start();
+        }
 
         _dispatcher.SetFallbackHandler(async (type, payload) =>
         {
@@ -717,6 +731,7 @@ public sealed class MessageRouter : IDisposable, IAsyncDisposable
         _updateHandler?.Dispose();
         _motionHandler?.Dispose();
         _portLeases?.Dispose();
+        _claudeAccounts?.Dispose();
         _telemetryHandler?.Dispose();
         _dispatcher?.Dispose();
         _ptyCoordinator?.Dispose();
