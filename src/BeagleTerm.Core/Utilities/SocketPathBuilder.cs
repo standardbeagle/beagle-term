@@ -82,7 +82,7 @@ public static class SocketPathBuilder
             BeagleTermPaths.InstanceName);
     }
 
-    private static string UserTag() => UserTagFrom(Environment.GetEnvironmentVariable, Environment.UserName,
+    private static string UserTag() => Volatile.Read(ref _donorsUserTag) ?? UserTagFrom(Environment.GetEnvironmentVariable, Environment.UserName,
         OperatingSystem.IsWindows() ? null : LocalDaemonProof.EffectiveUid);
 
     /// <summary>
@@ -116,9 +116,21 @@ public static class SocketPathBuilder
         return CandidateDirectories(inputs with { UserTag = exportedUid }).Except(CandidateDirectories(inputs), StringComparer.Ordinal).ToList();
     }
 
-    internal static bool StayWithDonor(string? donorDirectory) => false;
+    /// <summary>
+    /// For a live upgrade's successor, before it makes any path: when the donor serves in one of
+    /// <see cref="LegacyUidDirectories(SocketInputs)"/>, this process keeps to that name too. Every open terminal holds the
+    /// path of its daemon's socket, so a successor may not move it. The next daemon started afresh does. True when it stays.
+    /// </summary>
+    internal static bool StayWithDonor(string? donorDirectory)
+    {
+        if (donorDirectory is null || !LegacyUidDirectories(CurrentInputs(PathSettings.Current)).Contains(donorDirectory, StringComparer.Ordinal)) return false;
+        Volatile.Write(ref _donorsUserTag, Environment.GetEnvironmentVariable("UID"));
+        return true;
+    }
 
-    internal static void ForgetDonorForTests() { }
+    private static string? _donorsUserTag;
+
+    internal static void ForgetDonorForTests() => Volatile.Write(ref _donorsUserTag, null);
 
     /// <summary><see cref="LegacyUidDirectories(SocketInputs, string?)"/> for this process's exported <c>UID</c>.</summary>
     internal static IReadOnlyList<string> LegacyUidDirectories(SocketInputs inputs) =>
