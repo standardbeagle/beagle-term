@@ -14,8 +14,10 @@
 // server binds between the look and the restart, and the restart ends it.
 //
 // The wait has a bound, and the model takes the new server to bind within it: one that takes longer is restarted as a
-// dead one would be. Check and TLC only: the servers are processes on a host. RemoteConnectionGuardTests drives the
-// window's side and StdioBridgeAttachTests the attach's, with a socket that closes at each step.
+// dead one would be.
+//
+// Check and TLC only: the servers are processes on a host. RemoteConnectionGuardTests drives the window's side and
+// StdioBridgeAttachTests the attach's, with a socket that closes at each step.
 model "attach-replaced-race"
 
 actor "window" role="window"
