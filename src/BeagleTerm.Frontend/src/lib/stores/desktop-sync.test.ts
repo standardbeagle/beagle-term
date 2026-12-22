@@ -21,7 +21,7 @@ vi.mock('svelte', async () => {
 });
 
 import { createDesktopSync, type DesktopChanged, type DesktopSyncDeps } from './desktop-sync';
-import { noteDesktopEdit, resetGoneDesktops } from './desktop-edits';
+import { noteDesktopEdit, noteDesktopsRestored, resetGoneDesktops } from './desktop-edits';
 import { sendLayoutCommand, resetOwnEdits } from './layout-commands';
 import { tryRequest } from './rpc';
 import type { Desktop } from '$lib/types/desktop';
@@ -65,7 +65,11 @@ function make(initial: Desktop[], opts: { focused?: boolean; listing?: any[] } =
     split: () => undefined,
     place: (desktopId, r) => { calls.placed.push([desktopId, r.process ?? '']); return undefined; }
   };
-  return { sync: createDesktopSync(deps), calls, tabs: () => tabs };
+  return {
+    sync: createDesktopSync(deps), deps, calls, tabs: () => tabs,
+    close: (id: string) => { tabs = tabs.filter((d) => d.id !== id); },
+    show: (...ds: Desktop[]) => { tabs = [...tabs, ...ds]; }
+  };
 }
 
 const change = (rev: number, extra: Partial<DesktopChanged>): DesktopChanged => ({
@@ -268,5 +272,125 @@ describe('desktop-sync', () => {
     expect(calls.list).toBe(0);
     sync.onSubscribed({ host: null, daemonInstanceId: 'd1', rev: 9 });
     expect(calls.list).toBe(1);
+  });
+});
+
+/**
+ * A host's answer and what it announces reach the page by two ways nothing orders, and an answer can take seconds
+ * (model `listing-older-than-a-change`). An answer from before a change must not stand in for one from after it.
+ */
+describe('a listing older than a change', () => {
+  beforeEach(() => {
+    resetOwnEdits();
+    resetGoneDesktops();
+  });
+
+  /** A window whose listings the test answers one by one. */
+  function slow(initial: Desktop[], opts: { awaitsRestore?: boolean } = {}) {
+    const asked: Array<(rows: any[] | null) => void> = [];
+    const base = make(initial);
+    const sync = createDesktopSync({
+      ...base.deps,
+      list: () => new Promise((resolve) => { asked.push(resolve); }),
+      ...opts
+    });
+    return { ...base, sync, asked };
+  }
+  const settle = async () => { for (let i = 0; i < 10; i++) await Promise.resolve(); };
+  const row = (id: string, name = id, extra: Record<string, unknown> = {}) => ({ id, name, detachedAt: null, processes: [], ...extra });
+
+  it('a second gap while the host is being listed asks again: the answer on its way is from before it', async () => {
+    const { sync, asked, tabs } = slow([desktop('main')]);
+    await sync.onChanged(change(1, { op: 'rename', desktops: [row('main')] }));
+    void sync.onChanged(change(3, { op: 'rename', desktops: [row('main')] }));   // 2 was lost
+    expect(asked).toHaveLength(1);
+    void sync.onChanged(change(5, { op: 'rename', desktops: [row('main')] }));   // 4 was lost: it made `new`
+    asked[0]([row('main')]);
+    await settle();
+    expect(asked).toHaveLength(2);
+    asked[1]([row('main'), row('new')]);
+    await settle();
+    expect(tabs().map((d) => d.id)).toEqual(['main', 'new']);
+  });
+
+  it('a host that comes back is listed, even when the listing asked of its last connection is still out', async () => {
+    const { sync, asked, tabs } = slow([desktop('main')]);
+    sync.onSubscribed({ host: 'wsl://box', daemonInstanceId: 'd1', rev: 1 });
+    void sync.onChanged(change(4, { host: 'wsl://box', op: 'rename', desktops: [] }));
+    sync.onSubscribed({ host: 'wsl://box', daemonInstanceId: 'd2', rev: 0 });    // the host restarted meanwhile
+    asked[0](null);                                                              // and the first question died with it
+    await settle();
+    expect(asked).toHaveLength(2);
+    asked[1]([row('main'), row('made-there')]);
+    await settle();
+    expect(tabs().map((d) => d.id)).toContain('made-there');
+  });
+
+  it('a desktop closed in another window while it is being opened here is not opened', async () => {
+    const { sync, asked, calls } = slow([desktop('main')]);
+    await sync.onChanged(change(1, { op: 'rename', desktops: [row('main')] }));
+    void sync.onChanged(change(2, { op: 'create', desktopId: 'n', desktops: [row('n')] }));
+    void sync.onChanged(change(3, { op: 'detach', desktopId: 'n', desktops: [row('n', 'n', { detachedAt: 'x' })] }));
+    asked[0]([row('main'), row('n')]);
+    await settle();
+    asked[1]?.([row('main'), row('n', 'n', { detachedAt: 'x' })]);
+    await settle();
+    expect(calls.open).toEqual([]);
+  });
+
+  it('what a change placed is not undone by the older rows of the one before it', async () => {
+    const { sync, asked, calls } = slow([desktop('main')]);
+    await sync.onChanged(change(1, { op: 'rename', desktops: [row('main')] }));
+    const at = (kind: string) => [row('n', 'n', { processes: [{ id: 'p', placement: { kind } }] })];
+    void sync.onChanged(change(2, { op: 'create', desktopId: 'n', desktops: at('pane') }));
+    void sync.onChanged(change(3, { op: 'setPlacement', desktopId: 'n', desktops: at('drawer') }));
+    asked[0](at('pane'));
+    await settle();
+    asked[1]?.(at('drawer'));
+    await settle();
+    expect(calls.placement.filter(([d]) => d === 'n').at(-1)).toEqual(['n', 'p', 'drawer']);
+  });
+
+  it('a tab this window closed is not opened again by a listing that has not heard of it', async () => {
+    const { sync, asked, calls, close } = slow([desktop('main'), desktop('mine')]);
+    await sync.onChanged(change(1, { op: 'rename', desktops: [row('main')] }));
+    void sync.onChanged(change(3, { op: 'rename', desktops: [row('main')] }));
+    close('mine');
+    noteDesktopEdit({ kind: 'closed', id: 'mine', at: 'now' });
+    asked[0]([row('main'), row('mine')]);
+    await settle();
+    expect(calls.open).toEqual([]);
+
+    // Its owner has it closed now; somebody opening it again is news.
+    await sync.onChanged(change(4, { op: 'detach', self: true, desktops: [row('mine', 'mine', { detachedAt: 'x' })] }));
+    void sync.onChanged(change(5, { op: 'reattach', desktopId: 'mine', desktops: [row('mine')] }));
+    asked.at(-1)!([row('main'), row('mine')]);
+    await settle();
+    expect(calls.open).toEqual(['mine']);
+  });
+
+  it('what others did while this window was restoring is not lost: the restored desktops are listed again', async () => {
+    // A restore waits for every host, so a rename on this computer can be seconds older than what is drawn.
+    const { sync, asked, calls, tabs, show } = slow([], { awaitsRestore: true });
+    await sync.onChanged(change(7, { op: 'rename', desktops: [row('main', 'after')] }));
+    await sync.onChanged(change(8, { op: 'shutdown', removed: ['ended'] }));
+    expect(asked).toHaveLength(0);
+    show(desktop('main', 'before'), desktop('ended'));
+    noteDesktopsRestored([{ id: 'main', host: null }, { id: 'ended', host: null }]);
+    asked[0]([row('main', 'after')]);
+    await settle();
+    expect(tabs().map((d) => [d.id, d.name])).toEqual([['main', 'after']]);
+    expect(calls.drop).toEqual(['ended']);
+  });
+
+  it('a restored tab whose desktop was shut down while its host was away goes when the host is back', async () => {
+    const { sync, asked, tabs, show } = slow([], { awaitsRestore: true });
+    show(desktop('main'), desktop('there'), desktop('here'));
+    noteDesktopsRestored([{ id: 'main', host: null }, { id: 'there', host: 'wsl://box' }, { id: 'here', host: null }]);
+    sync.onSubscribed({ host: 'wsl://box', daemonInstanceId: 'd1', rev: 4 });
+    sync.onSubscribed({ host: 'wsl://box', daemonInstanceId: 'd1', rev: 6 });
+    asked[0]([]);
+    await settle();
+    expect(tabs().map((d) => d.id)).toEqual(['main', 'here']);   // another host's are not this one's to end
   });
 });

@@ -214,4 +214,22 @@ describe('parseSurface', () => {
     const s = parseSurface(wire('x', { actions: [null, { id: 'a' }, { id: 'b', label: 'B' }] }), 'sm1');
     expect(s?.actions.map((a) => a.id)).toEqual(['b']);
   });
+
+  it('what is posted or closed while a host is being listed stands: the listing may be from before it', async () => {
+    surfaces.changed({ sessionId: 'sm1', surface: wire('closed-meanwhile') });
+    let answer!: (v: unknown) => void;
+    mockTryRequest.mockReturnValueOnce(new Promise((r) => { answer = r; }));
+    const listing = surfaces.refresh('sm1');
+    surfaces.changed({ sessionId: 'sm1', surface: wire('posted-meanwhile', { seq: 2 }) });
+    surfaces.removed({ sessionId: 'sm1', ownerProcessId: 'p1', id: 'closed-meanwhile' });
+    surfaces.removed({ sessionId: 'sm1', ownerProcessId: 'p1', id: 'never-seen-here' });
+    answer({ ok: true, value: { surfaces: [wire('closed-meanwhile'), wire('never-seen-here'), wire('listed')] } });
+    await listing;
+    expect(surfaces.forProcess('p1').map((s) => s.id).sort()).toEqual(['listed', 'posted-meanwhile']);
+
+    // And only while it was out: the next listing is the host's word again.
+    mockTryRequest.mockResolvedValueOnce({ ok: true, value: { surfaces: [wire('listed')] } });
+    await surfaces.refresh('sm1');
+    expect(surfaces.forProcess('p1').map((s) => s.id)).toEqual(['listed']);
+  });
 });
