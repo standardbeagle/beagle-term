@@ -19,6 +19,7 @@
     "addon-startup.spec.ts": "windows: a daemon restart of the local Windows session server",
     "addons-page.spec.ts": "windows: bctl from a local ConPTY terminal",
     "agent-detail.spec.ts": "windows: local shell or ConPTY terminal",
+    "agent-guard.spec.ts": "linux",
     "agent-stats.spec.ts": "linux",
     "alias-pty-routing.spec.ts": "windows: drives WSL",
     "answer-away-host.spec.ts": "windows: types at an SSH prompt, whose session never binds its foreground process on a Linux backend (see ssh-output-routing)",

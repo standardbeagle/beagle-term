@@ -2,7 +2,9 @@ import { defineConfig, devices } from '@playwright/test';
 import fs from 'node:fs';
 import path from 'node:path';
 import { getPlaywrightBuildLayout, seedPlaywrightBuildRoot } from './fixtures/build-layout';
+import { agentRefusalsLog } from './fixtures/agent-refusals-reporter';
 import { applyLane, laneCount } from './fixtures/lanes';
+import { tempRoots } from './fixtures/temp';
 
 seedPlaywrightBuildRoot(process.pid);
 const buildLayout = getPlaywrightBuildLayout();
@@ -93,6 +95,16 @@ const isolatedRuntimeEnvironment = {
 // fleet allocation, and fleet-allocation.spec drives it through a state directory per instance.
 const fakeTmanDir = path.resolve(__dirname, 'fixtures', 'fake-tman');
 const fakeTmanState = path.resolve(__dirname, '.fake-tman', isolatedRuntimeEnvironment.BEAGLETERM_INSTANCE);
+// No browser test starts a real agent CLI (AgentStandIns): the daemon resolves those names only to files in
+// these directories, and refuses the rest into a log agent-refusals-reporter.ts fails the test on.
+// scripts/start-backend.ps1 -AcpMock sets the same for backend-e2e.
+const agentGuardDir = path.resolve(__dirname, 'fixtures', 'agent-guard');
+const agentGuardEnvironment = {
+  BEAGLE_E2E_AGENT_GUARD: agentGuardDir,
+  BEAGLE_E2E_AGENT_SHIMS: agentShimsDir,
+  BEAGLE_E2E_AGENT_STANDINS: tempRoots().join(path.delimiter),
+  BEAGLE_E2E_AGENT_REFUSALS: agentRefusalsLog(isolatedRuntimeEnvironment.BEAGLETERM_INSTANCE),
+};
 const fakeTmanEnvironment = {
   BEAGLE_TMAN: path.join(fakeTmanDir, process.platform === 'win32' ? 'tman.cmd' : 'tman'),
   FLEET_MACHINES_FILE: path.join(fakeTmanDir, 'fleet-machines.e2e.kdl'),
@@ -126,7 +138,8 @@ export default defineConfig({
   // its own stack would share another's, and the shared resets are why this was 1.
   workers: lanes,
   retries: process.env.CI ? 1 : 0,
-  reporter: [['html'], ['list']],
+  // The agent guard first: it marks the result the others then read.
+  reporter: [['./fixtures/agent-refusals-reporter.ts'], ['html'], ['list']],
   globalSetup: './global-setup.ts',
 
   use: {
@@ -163,6 +176,7 @@ export default defineConfig({
           ...isolatedRuntimeEnvironment,
           ...claudeMockEnvironment,
           ...fakeTmanEnvironment,
+          ...agentGuardEnvironment,
           // The backend accepts a WebSocket Origin only from the frontend's port
           // (WebSocketTransport.IsAllowedOrigin: 5273 plus BEAGLE_FRONTEND_PORT), so a run whose
           // frontend is not on 5273 must name it, or every session is refused at the upgrade.
@@ -170,7 +184,7 @@ export default defineConfig({
             .filter((p) => p && p.trim())
             .join(','),
           // Agent shims first, so `/acp copilot` reaches the mock and never a real Copilot CLI.
-          [pathKey]: [agentShimsDir, process.env[pathKey] ?? ''].join(path.delimiter),
+          [pathKey]: [agentShimsDir, agentGuardDir, process.env[pathKey] ?? ''].join(path.delimiter),
           // The dev token file, where fixtures/dev-token.ts and Vite's proxy look for it (scripts/start-backend.* set
           // the same name for a hand-started backend).
           BEAGLE_DEV_TOKEN_FILE: devTokenFile,
