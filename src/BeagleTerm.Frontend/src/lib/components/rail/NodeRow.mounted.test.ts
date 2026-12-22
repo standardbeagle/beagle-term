@@ -202,6 +202,37 @@ describe('NodeRow identity', () => {
     expect(row().textContent).toContain('acme-web ⎇ main');
   });
 
+  it('a row that will lead with its project keeps the second line until the project is known', async () => {
+    const shell = { ...claude, name: 'pwsh', command: 'pwsh', startRepo: undefined, startCwd: undefined };
+    const n = { ...node, title: 'pwsh', detail: 'pwsh' } as Record<string, unknown>;
+    render({ process: shell, node: n, line: { lead: 'pwsh', leadIsProject: false, about: null, branch: null } });
+    await settle();
+    expect(row().classList.contains('two')).toBe(true);
+    expect(row().querySelector('[data-testid="meta-skeleton"]')).not.toBeNull();
+    unmount(mounted!);
+    host!.remove();
+    h.places.set(String(n.activityId), { project: { key: 'k', name: 'acme-web', branch: 'main' }, folder: null });
+    render({ process: shell, node: n, line: { lead: 'acme-web', leadIsProject: true, about: 'pwsh', branch: 'main' } });
+    await settle();
+    expect(row().classList.contains('two')).toBe(true);
+    expect(row().querySelector('[data-testid="meta-skeleton"]')).toBeNull();
+    expect(row().querySelector('[data-testid="rail-about"]')?.textContent).toBe('pwsh');
+  });
+
+  it('a row that already leads with its project, or has one line only, keeps nothing', async () => {
+    const shell = { ...claude, name: 'pwsh', command: 'pwsh', startRepo: undefined, startCwd: undefined };
+    const n = { ...node, title: 'pwsh', detail: 'pwsh' } as Record<string, unknown>;
+    render({ process: shell, node: n, line: { lead: 'acme-web', leadIsProject: true, about: 'pwsh', branch: null } });
+    await settle();
+    expect(row().querySelector('[data-testid="meta-skeleton"]')).toBeNull();
+    unmount(mounted!);
+    host!.remove();
+    render({ process: shell, node: n, oneLine: true, line: { lead: 'pwsh', leadIsProject: false, about: null, branch: null } });
+    await settle();
+    expect(row().classList.contains('two')).toBe(false);
+    expect(row().querySelector('[data-testid="meta-skeleton"]')).toBeNull();
+  });
+
   it('gives the line back when no place comes, and never reserves one for a terminal that is not running', async () => {
     vi.useFakeTimers();
     const shell = { ...claude, name: 'build-watch', command: 'npm', startRepo: undefined, startCwd: undefined };
