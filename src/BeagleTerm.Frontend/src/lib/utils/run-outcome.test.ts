@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { causeWords, outcomeAlerts, outcomeTone, parseRunOutcome } from './run-outcome';
+import { causeWords, exitWords, outcomeAlerts, outcomeTone, parseRunOutcome } from './run-outcome';
 
 describe('the daemon\'s run outcome', () => {
   it('is read off the wire, and anything else is no outcome', () => {
@@ -35,5 +35,17 @@ describe('the daemon\'s run outcome', () => {
     expect(causeWords({ outcome: 'failed-verdict', cause: 'exit-3', alerts: false })).toBe('exit 3');
     expect(causeWords({ outcome: 'unknown', cause: 'signal-6', alerts: false })).toBe('signal 6');
     expect(causeWords({ outcome: 'passed', alerts: false })).toBeNull();
+  });
+});
+
+describe('exitWords', () => {
+  it('calls only the machinery\'s own fault a failure; a verdict is said plainly', () => {
+    expect(exitWords(0)).toBe('done');
+    expect(exitWords(null)).toBe('ended');
+    expect(exitWords(-1)).toBe('ended');
+    expect(exitWords(1, { outcome: 'failed-verdict', cause: 'tests-failed', alerts: false })).toBe('tests failed');
+    expect(exitWords(2)).toBe('exit 2');
+    expect(exitWords(127, { outcome: 'infra-failed', cause: 'tool-missing', alerts: true })).toBe('failed · exit 127');
+    expect(exitWords(null, { outcome: 'infra-failed', cause: 'lost', alerts: true })).toBe('failed · lost');
   });
 });

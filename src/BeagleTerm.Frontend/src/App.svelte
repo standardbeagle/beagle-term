@@ -13,6 +13,7 @@
   import { startInputMode } from '$lib/stores/input-mode.svelte';
   import type { ExecutionTarget } from '$lib/stores/execution-actions.svelte';
   import { setFocusTrapFallback } from '$lib/utils/focus-trap';
+  import { menuKeys } from '$lib/utils/menu-keys';
   import { centerFocus } from '$lib/stores/center-focus.svelte';
   import { paneTabs } from '$lib/stores/pane-tabs.svelte';
   import { isTerminalEscapeChord, isTerminalFocused, shouldYieldToTerminal } from '$lib/utils/terminal-focus';
@@ -40,6 +41,8 @@
   import DockSidebar from '$lib/components/DockSidebar.svelte';
   import ProcessDragGhost from '$lib/components/ProcessDragGhost.svelte';
   import { dockStore } from '$lib/stores/dock.svelte';
+  import { createEndedLeave } from '$lib/stores/ended-leave';
+  import { userPresent } from '$lib/stores/user-present.svelte';
   import { DOCK_VIEWS, DOCK_VIEW_LABEL } from '$lib/utils/dock-columns';
   import { entrySelection } from '$lib/utils/dock-nav';
   import { leaderStore } from '$lib/stores/leader.svelte';
@@ -52,6 +55,7 @@
   import { assistTourControl } from '$lib/components/assist/assist-tour.svelte';
   import { xrayEnabled } from '$lib/stores/object-preferences.svelte';
   import { processTitle } from '$lib/stores/process-title';
+  import { daemonFolderOf } from '$lib/stores/process-identity';
   import { slotWaitStore } from '$lib/stores/slot-waits.svelte';
   import { replaceFlows } from '$lib/stores/replace-flows.svelte';
   import { taskOrderStore } from '$lib/stores/task-order.svelte';
@@ -167,6 +171,12 @@
 
   // --- Panel toggles (the right rail's visibility is dockStore's) ---
   let showEnvVars = $state(false);
+  /** The right-hand panel opened last: in a narrow window they share one place, and it is the one in front. */
+  let frontPanel = $state<'env' | 'modules' | 'plugins' | 'ports'>('env');
+  $effect(() => { if (showEnvVars) frontPanel = 'env'; });
+  $effect(() => { if (showModules) frontPanel = 'modules'; });
+  $effect(() => { if (showPlugins) frontPanel = 'plugins'; });
+  $effect(() => { if (showPorts) frontPanel = 'ports'; });
   let showModules = $state(false);
   let showPlugins = $state(false);
   let showFileTree = $state(false);
@@ -189,6 +199,18 @@
 
   // --- Overlay manager (provides context to OverlayStack and descendants) ---
   // A chat sent to the background lands on the dock, so bring the dock out of hiding.
+  // Ended programs leave the dock and the rail by themselves; a failed one once the user has seen it (ended-leave.ts).
+  const endedLeave = createEndedLeave({
+    desktops: () => desktopStore.desktops,
+    onScreen: (desktopId, processId) => !dockStore.isDocked(desktopId, processId)
+      && (desktopStore.desktops.find((d) => d.id === desktopId)?.foregroundProcessId === processId || desktopStore.isPaneOf(desktopId, processId)),
+    watched: (desktopId) => userPresent.present && desktopStore.activeDesktopId === desktopId,
+    dismiss: (desktopId, processId) => { desktopStore.dismissProcess(desktopId, processId); }
+  });
+  $effect(() => userPresent.start());
+  $effect(() => { endedLeave.sync(); });
+  $effect(() => () => endedLeave.stop());
+
   const overlayManager = createOverlayManager(() => { dockStore.reveal(); });
   /** Every question waiting on the user, from every source: the pill and the queue read it. */
   const questions = questionsStore();
@@ -233,6 +255,7 @@
   let showKeybindingsHelp = $state(false);
   /** The status bar's ⋯ menu: what the bar carried before it was pared down to state and the main entries. */
   let showMoreMenu = $state(false);
+  let moreButton: HTMLButtonElement | undefined = $state();
   /** The foreground process's PowerShell, for the ⋯ menu's version line. */
   const foregroundEnv = $derived(environmentStore.getInfo(desktopStore.activeForegroundProcess?.sessionId));
 
@@ -1191,11 +1214,18 @@
         {@const ftSmId = fgProc?.sessionManagerId}
         <!-- Session-scoped cwd ONLY (no latestInfo fallback): a fallback would root a real tree on
              another session's cwd — the wrong path, possibly the wrong host — and issue list/watch
-             RPCs there. Until this session's own env arrives, show the placeholder instead. -->
-        {@const ftRoot = environmentStore.getSessionInfo(fgProc?.sessionId)?.cwd}
+             RPCs there. Until this session's own env arrives, show the placeholder instead. A terminal has no
+             PowerShell session to report one: its folder is where its own daemon saw it (daemonFolderOf:
+             none for a terminal that went on to another host over ssh). -->
+        {@const ftWaits = !!fgProc && fgProc.type === 'powershell'}
+        {@const ftRoot = ftWaits ? environmentStore.getSessionInfo(fgProc?.sessionId)?.cwd
+          : fgProc?.type === 'pty' ? daemonFolderOf(fgProc) : undefined}
         <div class="desktop-content" class:hidden={!isActive} data-desktop-id={desktop.id}>
           {#if showFileTree}
             <div class="filetree-panel">
+              <!-- Over every state of the tree, waiting and unavailable ones too. -->
+              <button data-panel-close type="button" class="filetree-close" data-testid="filetree-close"
+                title="Close the file tree" aria-label="Close the file tree" onclick={() => (showFileTree = false)}>×</button>
               {#if ftSmId && ftRoot}
                 <!-- Keyed remount: FileTree treats (sessionManagerId, rootPath) as its identity;
                      a foreground switch or cd re-roots the tree via a clean unwatch/rewatch. -->
@@ -1206,11 +1236,11 @@
                 <!-- Same .filetree/.status shape as the real tree so E2E/openFileTree can wait on
                      one selector across the session-still-connecting window. -->
                 <div class="filetree">
-                  <div class="status">Waiting for session…</div>
+                  <div class="status">{ftWaits || !fgProc ? 'Waiting for session…' : 'What is in front has no folder to show. Bring the console or a terminal to the front.'}</div>
                   <!-- The session exists but its environment (the tree's root) never arrived: ask
                        for it again rather than wait on a report that may not come. A session that
                        is still connecting is governed by its tab's own connect deadline. -->
-                  {#if fgProc?.sessionId}
+                  {#if ftWaits && fgProc?.sessionId}
                     <button type="button" class="filetree-ask-again" data-testid="filetree-ask-again"
                       onclick={() => environmentStore.refresh(fgProc?.sessionId)}>Ask again</button>
                   {/if}
@@ -1241,7 +1271,7 @@
           {#if showPorts}
             <!-- Right-edge sibling of .filetree-panel: one drawer per desktop, scoped to that
                  desktop's foreground session, so a port always names a host you are attached to. -->
-            <div class="ports-panel">
+            <div class="ports-panel" class:front={frontPanel === 'ports'}>
               <PortsDrawer sessionManagerId={ftSmId} onClose={() => (showPorts = false)} />
             </div>
           {/if}
@@ -1260,18 +1290,18 @@
     </main>
     <ProcessDragGhost />
     {#if showEnvVars}
-      <div class="env-panel-container">
+      <div class="env-panel-container" class:front={frontPanel === 'env'}>
         <EnvVarsPanel onClose={() => (showEnvVars = false)} />
       </div>
     {/if}
     {#if showModules}
-      <div class="modules-panel-container">
+      <div class="modules-panel-container" class:front={frontPanel === 'modules'}>
         <!-- Scoped like the file tree and the ports drawer: the active desktop's foreground session. -->
         <ModulesPanel sessionManagerId={modulesSessionManagerId} onClose={() => (showModules = false)} />
       </div>
     {/if}
     {#if showPlugins}
-      <div class="plugins-panel-container">
+      <div class="plugins-panel-container" class:front={frontPanel === 'plugins'}>
         <PluginsPanel onClose={() => (showPlugins = false)} />
       </div>
     {/if}
@@ -1321,6 +1351,7 @@
           class="status-btn more-btn"
           class:active={showMoreMenu || showFileTree || showPlugins || showModules || showEnvVars}
           data-testid="status-more"
+          bind:this={moreButton}
           onclick={() => { showMoreMenu = !showMoreMenu; }}
           title="More: new session, switch process, ports, projects, file tree, dock, plugins, modules, environment"
           aria-label="More"
@@ -1333,7 +1364,8 @@
           {/if}
         </button>
         {#if showMoreMenu}
-          <div class="power-menu more-menu" role="menu" data-testid="status-more-menu">
+          <div class="power-menu more-menu" role="menu" tabindex="-1" aria-label="More" data-testid="status-more-menu"
+            use:menuKeys={{ close: () => { showMoreMenu = false; moreButton?.focus(); } }}>
             <button type="button" role="menuitem" class="new-session-btn" data-testid="status-menu-new"
               onclick={() => { showMoreMenu = false; showConnectionPopup = true; }}>
               New session… <small>a terminal on this computer, WSL or SSH</small>
@@ -1640,7 +1672,29 @@
     flex-direction: column;
     border-right: 1px solid var(--border);
     background: var(--surface-base);
+    position: relative;
   }
+
+  .filetree-close {
+    position: absolute;
+    top: 3px;
+    right: 4px;
+    z-index: 1;
+    width: 26px;
+    height: 26px;
+    border: none;
+    border-radius: 4px;
+    background: transparent;
+    color: var(--text-muted);
+    font-size: calc(var(--font-size) * 1.15);
+    line-height: 1;
+    cursor: pointer;
+  }
+  .filetree-close:hover { background: var(--surface-hover); color: var(--text-primary); }
+  :global([data-input-mode='touch']) .filetree-close { width: 40px; height: 32px; top: 0; }
+  /* The path in the tree's own header ends before the ×. */
+  .filetree-panel :global(.filetree > .header) { padding-right: 34px; }
+  :global([data-input-mode='touch']) .filetree-panel :global(.filetree > .header) { padding-right: 48px; }
 
   .filetree-ask-again {
     margin: 0 12px;
@@ -1708,6 +1762,41 @@
     overflow: hidden;
   }
 
+  /* A window too narrow for the panel beside the work: it lies over the work's edge, as the opened rail does
+     (DesktopSidebar .overlaid), and the work keeps its width, so its terminals are not resized. Beside it, a 450 px
+     panel left a 960 px window under 250 px of work, and pushed half of itself out of a 683 px one. Its × puts it away. */
+  @media (max-width: 1400px) {
+    .env-panel-container,
+    .modules-panel-container,
+    .plugins-panel-container {
+      position: absolute;
+      top: 0;
+      right: 0;
+      bottom: 0;
+      z-index: 35; /* under the opened rail (40) */
+      max-width: calc(100% - 48px);
+      box-shadow: -8px 0 24px var(--scrim-overlay);
+    }
+    .env-panel-container.front,
+    .modules-panel-container.front,
+    .plugins-panel-container.front { z-index: 36; }
+  }
+  @media (max-width: 760px) {
+    .desktop-content { position: relative; }
+    .filetree-panel,
+    .ports-panel {
+      position: absolute;
+      top: 0;
+      bottom: 0;
+      z-index: 35; /* under the opened rail (40) */
+      max-width: calc(100% - 48px);
+      box-shadow: 0 0 24px var(--scrim-overlay);
+    }
+    .filetree-panel { left: 0; }
+    .ports-panel { right: 0; }
+    .ports-panel.front { z-index: 36; }
+  }
+
   .power-wrap { position: relative; display: inline-block; }
   .power-menu {
     position: absolute;
@@ -1715,6 +1804,10 @@
     bottom: calc(100% + 6px);
     z-index: 50;
     min-width: 230px;
+    max-width: calc(100vw - 16px);
+    /* Its 15 rows are taller than a laptop's window at 200 % or a phone on its side: it scrolls, never leaves the top. */
+    max-height: calc(100vh - 56px);
+    overflow-y: auto;
     display: flex;
     flex-direction: column;
     background: var(--bg-secondary, #252526);
@@ -1724,6 +1817,7 @@
     padding: 4px;
   }
   .power-menu button {
+    flex: none;
     display: flex;
     flex-direction: column;
     align-items: flex-start;

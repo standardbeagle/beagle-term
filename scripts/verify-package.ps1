@@ -119,11 +119,12 @@ foreach ($dll in $seamed) { $problems += "$dll was built with the statewalk paus
 # The quiet PowerShell logging config beside every SDK the package carries (PowerShellLogging.props): without it the hosted
 # SDK logs each script block it judges suspicious to syslog, the user's commands included, wherever the daemon cannot write
 # its own (a read-only install, a signed macOS bundle, which a runtime write would break).
-foreach ($dir in @('', 'session-server/linux-x64', 'session-server/linux-x64-fd')) {
+# '.' and not '': Join-Path refuses an empty -Path, which failed every package here.
+foreach ($dir in @('.', 'session-server/linux-x64', 'session-server/linux-x64-fd')) {
     $sdk = Join-Path $Path (Join-Path $dir 'System.Management.Automation.dll')
     if (-not (Test-Path $sdk)) { continue }
     $config = Join-Path $Path (Join-Path $dir 'powershell.config.json')
-    $where = if ($dir) { $dir } else { 'the app directory' }
+    $where = if ($dir -ne '.') { $dir } else { 'the app directory' }
     if (-not (Test-Path $config)) { $problems += "missing powershell.config.json beside the PowerShell SDK in $where (the SDK would log script blocks to syslog)" }
     elseif (((Get-Content $config -Raw | ConvertFrom-Json).LogLevel) -ne 'Error') { $problems += "powershell.config.json in $where does not set LogLevel Error" }
 }

@@ -40,7 +40,7 @@ public class KeyConfigHandlerTests
     [Fact]
     public void Load_AMissingFile_IsNoBindingsAndNoProblem()
     {
-        var config = KeyConfigHandler.Load(Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString("N"), "keys.kdl"));
+        var config = KeyConfigHandler.Load(Path.Combine(TestTemp.NewPath("no-keys-"), "keys.kdl"));
 
         Assert.Null(config.Leader);
         Assert.Empty(config.Binds);
