@@ -322,6 +322,11 @@ public sealed class RunspaceHostTests(ITestOutputHelper output) : IAsyncLifetime
                 older!.CallAsync("children", new JsonObject { ["path"] = dir.FullName }, Timeout.InfiniteTimeSpan, CancellationToken.None)
                     .WaitAsync(TestTimeouts.Hang));
             Assert.Equal(RunspaceHostProtocol.Errors.TooLarge, ex.Code);
+            // The daemon reads it as a refusal it can show: typed, so sm.getChildren answers with it instead of the
+            // dispatcher's "Internal error", and naming the limit.
+            var shown = Assert.IsType<RunspaceAnswerTooLargeException>(HostedRunspace.MapCallError(ex));
+            Assert.Contains("too large to send", shown.Message);
+            Assert.Contains($"{RunspaceHostProtocol.MaxReplyBytes / (1024 * 1024)} MB", shown.Message);
             // This client took the host from its HostedRunspace, so it is the one to end it.
             try { await older!.CallAsync("stop", null, HostedRunspace.StopDeadline, CancellationToken.None); } catch { }
         }

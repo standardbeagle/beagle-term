@@ -16,6 +16,43 @@ internal sealed class UiActionStore
     private readonly Dictionary<string, UiAction> _bundled = new(StringComparer.Ordinal);
     private readonly UiActionFiles? _files;
 
+    /// <summary>Switched off in Settings > Add-ons: kept, and in no menu. A hidden bundled one (<see cref="_hidden"/>) reads the same there.</summary>
+    private IReadOnlySet<string> _off = new HashSet<string>();
+
+    /// <summary>Every action, those switched off included, as Settings lists them.</summary>
+    internal IReadOnlyList<(UiAction Action, bool Off)> All()
+    {
+        lock (_gate)
+            return _actions.Values.Select(a => (a, _off.Contains(a.Id)))
+                .Concat(_bundled.Values.Where(b => _hidden.Contains(b.Id)).Select(b => (b, true)))
+                .OrderBy(a => a.Item1.Title, StringComparer.OrdinalIgnoreCase).ToArray();
+    }
+
+    /// <summary>The ids switched off on this host; every window's menus follow.</summary>
+    internal void SetOff(IReadOnlySet<string> ids)
+    {
+        lock (_gate)
+        {
+            if (_off.SetEquals(ids)) return;
+            _off = ids;
+        }
+        Changed?.Invoke();
+    }
+
+    /// <summary>Puts a hidden bundled action back in the menus; false when its marker could not be removed.</summary>
+    internal bool Show(string id)
+    {
+        lock (_gate)
+        {
+            if (!_hidden.Contains(id)) return true;
+            if (_files is null || !_files.Delete(id)) return false;
+            _hidden.Remove(id);
+            _actions[id] = _bundled[id];
+        }
+        Changed?.Invoke();
+        return true;
+    }
+
     /// <summary>Raised after any change, outside the lock.</summary>
     internal Action? Changed { get; set; }
 
@@ -44,7 +81,7 @@ internal sealed class UiActionStore
         lock (_gate)
         {
             // Bundled first, then installed, then terminals' — each by title: a stable order for every window.
-            return _actions.Values
+            return _actions.Values.Where(a => !_off.Contains(a.Id))
                 .OrderBy(a => a.Source switch { UiActionRules.SourceBundled => 0, UiActionRules.SourceInstalled => 1, _ => 2 })
                 .ThenBy(a => a.Title, StringComparer.OrdinalIgnoreCase)
                 .ThenBy(a => a.Id, StringComparer.Ordinal)

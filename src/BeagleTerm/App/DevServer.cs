@@ -14,12 +14,18 @@ public sealed class DevServer : IDisposable, IAsyncDisposable
     private readonly WebSocketTransport _transport;
     private readonly MessageRouter _router;
     private readonly SessionManager _sessionManager;
+    private readonly DevServerToken _token;
     private bool _disposed;
 
     public DevServer(int port = 5280)
     {
         _sessionManager = new SessionManager();
         _transport = new WebSocketTransport(port);
+        _token = DevServerToken.New(DevServerToken.FileFor(port, Environment.GetEnvironmentVariable, BeagleTerm.Utilities.PathSettings.Current),
+            chosen: Environment.GetEnvironmentVariable(DevServerToken.FileVariable) is { Length: > 0 });
+        _transport.RequiredToken = _token;
+        // The path, never the token.
+        Console.WriteLine($"[DevServer] clients need {DevServerToken.HeaderName}: the token is in {_token.FilePath}");
         _router = new MessageRouter(_transport, _sessionManager);
 
         _transport.HttpRequestHandler = HandleHttpRequestAsync;
@@ -157,9 +163,16 @@ public sealed class DevServer : IDisposable, IAsyncDisposable
         return true;
     }
 
+    /// <summary>Takes the port, and only then writes the token: a backend that loses the port leaves the serving one's alone.</summary>
+    internal static async Task ListenAsync(WebSocketTransport transport, DevServerToken token, CancellationToken cancellationToken)
+    {
+        await transport.StartAsync(cancellationToken);
+        token.Publish();
+    }
+
     public async Task RunAsync(CancellationToken cancellationToken = default)
     {
-        await _transport.StartAsync(cancellationToken);
+        await ListenAsync(_transport, _token, cancellationToken);
 
         Console.WriteLine();
         Console.WriteLine("Dev server running. Usage:");
@@ -177,6 +190,7 @@ public sealed class DevServer : IDisposable, IAsyncDisposable
             // Expected
         }
 
+        _token.Dispose(); // before the port is free for another backend (DevServerToken.Dispose)
         await _transport.StopAsync();
     }
 
@@ -185,6 +199,7 @@ public sealed class DevServer : IDisposable, IAsyncDisposable
         if (_disposed) return;
         _disposed = true;
 
+        _token.Dispose();
         _router.Dispose();
         _transport.Dispose();
         _sessionManager.Dispose();
