@@ -55,9 +55,14 @@ The `runs-on:` expressions in `.github/workflows/` send an honest fork pull requ
 runners so it works. They do not stop a dishonest one.
 
 Self-hosted Linux jobs ask for the `buildhost3` label only when they need what those runners have:
-the shared test services, or speed measured there (svelte-check took 15 minutes elsewhere). The
-seconds-long jobs (`changes`, the lint, the no-op gate jobs) ask for any self-hosted Linux runner,
-so they never queue behind a long job on `buildhost3`.
+the shared test services. A job that needs the build toolchain and a runner of its own asks for
+`linux-build` (buildhost3's runners and the general pool's, never the shared WSL runner where
+svelte-check took 15 minutes).
+
+The seconds-long jobs (the `changes` jobs, the lints, the installer checks and the no-op gate jobs)
+run on `ubuntu-latest` for every event. They need no machine of ours, a public repository's hosted
+minutes are free, and a hosted runner starts in seconds. On self-hosted Linux they queued behind
+long jobs and the job-started hook's admission wait: `changes` waited up to 47 minutes.
 
 Releases (`release.yml`) run only for a `v*` tag pushed to this repository, in the `release`
 environment, which holds the update-signing key and the releases-repo token and requires a
