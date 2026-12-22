@@ -478,6 +478,9 @@ internal sealed class DeviceSocketHub : IMessageTransport, IDisposable
         }
     }
 
+    /// <summary>Frames kept for a reply on its way (tests).</summary>
+    internal int EarlyFrames => 0;
+
     /// <summary>File transfer requests in flight (tests).</summary>
     internal int PrivatePending { get { lock (_watchLock) return _pendingPrivate.Count; } }
 
