@@ -401,8 +401,9 @@ It is additive: an older daemon ignores it. Commits are synced before the sender
   fails, the old daemon carries on with the same mail and serves what waited.
 - **Restart**: mail whose process the new daemon does not have is held, not pruned: its fate is unknown.
 - **Exit**: a process that the running daemon saw end loses its unread mail (`dropped` in `msg.status`), and each sender
-  that is a terminal or chat on this host gets a message that says so. The mail is held until the sender has been told, so
-  a full mailbox or a restart in between only delays it. A sender on another host sees `dropped`. If the process ran an
+  that is a terminal or chat gets a message that says so. The mail is held until the sender has been told, so a full
+  mailbox or a restart in between only delays it. A sender on another host is told through the outbox
+  ([Across hosts](#across-hosts)): when its host is away, once it is back. If the process ran an
   agent whose conversation is known, the mail waits for the process that resumes it instead, and nobody is told anything.
 
 ## Answers reach the asker

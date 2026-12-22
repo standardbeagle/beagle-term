@@ -587,7 +587,7 @@ internal sealed class ProcessMailboxes
     /// mailbox, in order and ahead of anything that arrived there since; the count cap may be exceeded
     /// by that one move rather than lose a message, and the total-size bound is unchanged.</item>
     /// <item>Null: the process exited. Dropped, with what it held, and logged; what <see cref="Keeps"/> names is held, and what
-    /// another process here sent until that one is told (<see cref="EndedUnread"/>).</item>
+    /// another process sent, here or on another host, until that one is told (<see cref="EndedUnread"/>).</item>
     /// </list>
     /// Mail held from disk is only ever claimed here, by a process this daemon now has: "no such process" proves
     /// nothing about one it never had. While handing over or going down nothing is pruned at all.
@@ -632,7 +632,7 @@ internal sealed class ProcessMailboxes
                     var process = MailboxStore.KeyOf(i.Message);
                     if (!Keeps(process))
                     {
-                        if (EndedUnread is null || i.Message.From is not { Host: null, ProcessId: { } from } || from == process) continue;
+                        if (EndedUnread is null || i.Message.From is not { ProcessId: { } from } sender || (sender.Host is null && from == process)) continue;
                         owed.Add(process);
                     }
                     box.Items.Remove(i);

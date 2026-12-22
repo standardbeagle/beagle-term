@@ -343,6 +343,26 @@ internal sealed partial class MessageRpcHandler
         return ended == DeliveryStore.Delivered;
     }
 
+    /// <summary>
+    /// Tells a sender on another host that <paramref name="process"/> ended with its message unread: a message of BeagleTerm's in the
+    /// outbox, which waits for that host as any other does. Null once it is there, and the message can go; else why it is not, and it is
+    /// tried again. Its id is made from the message's, so a daemon that goes down in between puts it there once.
+    /// </summary>
+    private string? TellSenderElsewhere(string process, ProcessMailboxes.Message m, string sender)
+    {
+        if (Deliveries is not { } store) return "not-saved";
+        if (Mailboxes.IsFrozen) return "upgrading";
+        // The host it came from, by its id. One too old to have said has only the name it was relayed under.
+        var host = m.From!.HostId is { } id ? store.PeerOf(id) : HostNamed(store, m.From.Host!).Host;
+        if (host is null) return "no-host";
+        var (item, refused) = store.Accept(host.HostId, new(sender, UnreadNote(m, process), m.Thread, null),
+            new("beagleterm", null, null, "BeagleTerm", null, Verified: true), id: DeliveryStore.IdFor($"unread\n{m.Id}\n{process}"));
+        if (item is null) return refused;
+        ServerLog.Log($"delivery: {item.Id} tells {host.Label}/{sender} that {m.Id} was not read");
+        NotifyCouriers(host.HostId);
+        return null;
+    }
+
     private async Task<string> NowOrNeverAsync(DeliveryStore store, DeliveryStore.Item item, CancellationToken ct)
     {
         var settled = new TaskCompletionSource<DeliveryStore.Item>(TaskCreationOptions.RunContinuationsAsynchronously);

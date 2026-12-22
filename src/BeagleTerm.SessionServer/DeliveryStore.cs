@@ -198,6 +198,10 @@ internal sealed partial class DeliveryStore(MailboxStore file, TimeProvider? tim
 
     private static string RandomHex() => Convert.ToHexStringLower(System.Security.Cryptography.RandomNumberGenerator.GetBytes(16));
 
+    /// <summary>The id of the one item that says something of <paramref name="about"/>, whose own id is random: so is this one, to anybody else.</summary>
+    internal static string IdFor(string about) =>
+        "d-" + Convert.ToHexStringLower(System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(about)).AsSpan(0, 16));
+
     // ---- sending ------------------------------------------------------------------------------
 
     /// <summary>
@@ -208,7 +212,8 @@ internal sealed partial class DeliveryStore(MailboxStore file, TimeProvider? tim
     /// The daemon whose caller waits for the answer and wants it now or not at all. Only that daemon offers the item, a courier must
     /// claim it, and the caller withdraws it (<see cref="Withdraw"/>) when it stops waiting.
     /// </param>
-    internal (Item? Item, string? Reason) Accept(string toHost, Body body, Actor actor, string? liveFor = null)
+    /// <param name="id">Of an item that may be put here twice and must go once: a repeat is answered with the item as it stands.</param>
+    internal (Item? Item, string? Reason) Accept(string toHost, Body body, Actor actor, string? liveFor = null, string? id = null)
     {
         if (!file.HasRoom()) return (null, "not-saved");
         if (Secrets.SecretText.Redact(body.Text) is var clean && clean != body.Text) body = body with { Text = RemovedMark + clean, Redacted = true };
@@ -221,9 +226,10 @@ internal sealed partial class DeliveryStore(MailboxStore file, TimeProvider? tim
         {
             return Do<(Item?, string?)>("an item for another host", (null, "not-saved"), db =>
             {
+                if (id is not null && One(db, id) is { } earlier) return (earlier, null);
                 using var tx = db.BeginTransaction();
                 if (Full(db, tx, toHost, body.Text.Length) is { } full) return (null, full);
-                var item = Insert(db, tx, "d-" + RandomHex(), toHost, stream, KindMessage, body, actor, now, liveFor);
+                var item = Insert(db, tx, id ?? "d-" + RandomHex(), toHost, stream, KindMessage, body, actor, now, liveFor);
                 tx.Commit();
                 return (item, null);
             });

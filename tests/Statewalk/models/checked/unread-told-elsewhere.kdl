@@ -1,0 +1,64 @@
+// A terminal ends with a message unread that a sender on another host wrote (MessageRpcHandler.TellSenderElsewhere). The sender is
+// told by a note in this daemon's outbox, which waits for that host as any message does (outbox-courier.kdl), and only then is the
+// message dropped. The daemon may end between the two; the next one holds the message again and starts over.
+//
+// Safety: the message is never dropped before the note is stored (`never-dropped-untold`), and the sender is told once
+// (`told-once`): the note's id is made from the message's, so storing it again changes nothing. Unprotected, each try makes a note
+// of its own, and statewalk check finds: store, the daemon ends, the note is carried, store again, carried again.
+//
+// Check and TLC only: MessageRpcTests.Delivery drives it, over two daemons' files and the window's courier.
+model "unread-told-elsewhere"
+
+actor "daemon" role="daemon"
+
+machine "Mail" {
+    state "Held" initial=#true observe="msg.status: queued; its terminal has ended without reading it"
+    state "Dropped" terminal=#true observe="msg.status: dropped"
+    instance "mail"
+}
+
+machine "Telling" {
+    state "Idle" initial=#true terminal=#true observe="nothing is being told"
+    state "Stored" observe="the note is in the outbox, and the message still held"
+    instance "telling"
+
+    action "store" environment=#true description="a sweep puts the note to the sender in the outbox, under the id made from the message; one that is there stays as it is" {
+        move from="Idle" to="Stored"
+        roles "daemon"
+        requires "mail is Held" bound=#true
+        effect instance="note" from="None" to="Waiting"
+    }
+    action "drop" environment=#true description="the message is dropped" {
+        move from="Stored" to="Idle"
+        roles "daemon"
+        effect instance="mail" from="Held" to="Dropped"
+    }
+    action "goDown" environment=#true description="the daemon ends before it drops the message; the next one holds it" {
+        move from="Stored" to="Idle"
+        roles "daemon"
+    }
+}
+
+machine "Note" {
+    state "None" initial=#true terminal=#true observe="no note was made"
+    state "Waiting" observe="it is offered to the sender's host"
+    state "Arrived" terminal=#true observe="the sender's host has taken it"
+    instance "note"
+
+    action "carry" environment=#true description="a window connected to both hosts hands it over" {
+        move from="Waiting" to="Arrived"
+        roles "daemon"
+        effect instance="sender" from="ToldOnce" to="ToldTwice"
+        effect instance="sender" from="Untold" to="ToldOnce"
+    }
+}
+
+machine "Sender" {
+    state "Untold" initial=#true terminal=#true observe="msg.recv of the sender lists nothing of it"
+    state "ToldOnce" terminal=#true observe="it lists the note"
+    state "ToldTwice" terminal=#true observe="it lists the note twice"
+    instance "sender"
+}
+
+invariant "never-dropped-untold" "not (mail is Dropped and note is None)"
+invariant "told-once" "not (sender is ToldTwice)"
