@@ -1,7 +1,8 @@
 /**
  * The CLI's move trail (docs/features/cli.md, Decision 4): an item the CLI started that was moved out of its list (a
- * pane, the dock, another desktop) leaves a stub where it was, its row stays in the live list, and `Undo` is offered (in the pane's corner)
- * for 10 s (`Ctrl+Alt+Z`). The desktop owner's daemon holds the records (`desktop:recordConsoleMove`); this keeps
+ * pane, the dock, another desktop) stays in the console's live list, saying where it is, while it runs, and `Undo` is
+ * offered (in the pane's corner) for 10 s (`Ctrl+Alt+Z`). It draws nothing in the output, and an item that ends is
+ * gone from the list by itself. The desktop owner's daemon holds the records (`desktop:recordConsoleMove`); this keeps
  * the window's copy and the undo offer.
  */
 import { SvelteMap } from 'svelte/reactivity';
@@ -16,7 +17,6 @@ export interface MoveStub {
   seq?: number;
   /** Where it is now: `pane`, `dock`, `desktop` (with its desktop). */
   place: { kind: string; desktopId?: string; desktopName?: string };
-  endedAt?: number;
 }
 
 export const UNDO_MS = 10_000;
@@ -50,7 +50,7 @@ function createConsoleMoves() {
     },
 
     /**
-     * Records a move: the stub is drawn at once and the daemon is told. `undo` is what the offer's Undo (and
+     * Records a move: the item is listed at once and the daemon is told. `undo` is what the offer's Undo (and
      * `Ctrl+Alt+Z` within 10 s) does.
      */
     record(stub: MoveStub, undo: () => void): void {
@@ -80,24 +80,22 @@ function createConsoleMoves() {
 
     dismissOffer: clearOffer,
 
-    /** The records the daemon kept (a reload, a second window): drawn as stubs, no undo offered. */
+    /** The records the daemon kept (a reload, a second window): listed, no undo offered. */
     restore(records: MoveStub[]): void {
       for (const r of records) if (!stubs.has(r.daemonProcessId)) stubs.set(r.daemonProcessId, r);
     },
 
-    /** The item came back (Bring back, Undo) or the user dismissed its ended stub: the record goes. */
+    /** The item came back (Bring back, Undo), or it ended: the record goes. */
     forget(daemonProcessId: string): void {
       const stub = stubs.get(daemonProcessId);
       stubs.delete(daemonProcessId);
       if (stub) void tryRequest('desktop:forgetConsoleMove', { daemonProcessId, consoleId: stub.consoleId });
     },
 
-    /** The item ended where it went: its stub says so and stays until dismissed. */
+    /** The item ended where it went: only running work is listed, so its record goes, here and on the daemon. */
     ended(daemonProcessId: string): void {
-      const stub = stubs.get(daemonProcessId);
-      if (!stub || stub.endedAt) return;
-      stubs.set(daemonProcessId, { ...stub, endedAt: Date.now() });
-      void tryRequest('desktop:endConsoleMove', { daemonProcessId, consoleId: stub.consoleId, how: 'exited' });
+      if (offer?.stub.daemonProcessId === daemonProcessId) clearOffer();
+      this.forget(daemonProcessId);
     },
 
     _reset(): void {

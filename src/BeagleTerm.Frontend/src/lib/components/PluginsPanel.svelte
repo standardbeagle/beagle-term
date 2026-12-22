@@ -199,7 +199,7 @@
       <button type="button" class="btn-icon" onclick={refreshPlugins} title="Refresh plugins">
         ↻
       </button>
-      <button type="button" class="btn-icon close-btn" onclick={onClose} title="Close (Esc)">
+      <button data-panel-close type="button" class="btn-icon close-btn" onclick={onClose} title="Close (Esc)">
         ×
       </button>
     </div>

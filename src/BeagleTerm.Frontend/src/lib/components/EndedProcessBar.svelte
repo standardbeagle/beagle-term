@@ -33,7 +33,7 @@
       {resume.label}
     </button>
   {/if}
-  <button type="button" class="close-btn" class:after-resume={!!resume} data-testid="ended-process-close" title={action.label} onclick={action.run}>
+  <button data-panel-close type="button" class="close-btn" class:after-resume={!!resume} data-testid="ended-process-close" title={action.label} onclick={action.run}>
     Close
   </button>
 </div>

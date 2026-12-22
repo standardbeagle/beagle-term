@@ -33,7 +33,7 @@ public class ClientDisconnectCleanupTests
     [Fact]
     public async Task Cleanup_WhenAStepThrows_StillCompletesRemainingSteps()
     {
-        var server = BeagleTerm.SessionServer.SessionServer.CreateIsolatedForTests();
+        await using var server = BeagleTerm.SessionServer.SessionServer.CreateIsolatedForTests();
         var client = MemoryClient();
 
         server.ClientCleanupFaultHookForTest =
@@ -50,7 +50,7 @@ public class ClientDisconnectCleanupTests
     [Fact]
     public async Task Cleanup_WithoutFault_DisposesClient()
     {
-        var server = BeagleTerm.SessionServer.SessionServer.CreateIsolatedForTests();
+        await using var server = BeagleTerm.SessionServer.SessionServer.CreateIsolatedForTests();
         var client = MemoryClient();
 
         await server.CleanupDisconnectedClientAsync(client);
