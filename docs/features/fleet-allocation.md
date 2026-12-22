@@ -230,6 +230,12 @@ is the fleet's faults only: `infraFailures` + `cancelledBySystem`. An hour recor
 fact. The hour also sums booked × wall and peak × wall memory for runs that report both, so a day can say
 how far memory bookings overstate use.
 
+**A booking is compared with a use only where there is one.** A Windows CI job is booked by a hold on the WSL queue
+(`on=peer`), whose tman sees the process that waits, not the job; a hold with no owner process shows nothing at all
+(`TmanRunRecord.Measured`). Their booked core-hours are counted, and also apart (`unmeasuredCoreHours`, `unmeasuredRuns`),
+and are left out of the cpu, the utilisation and both `bookedOver…` ratios: with them in, a Windows CI box's bookings read
+as 62 times its use. An hour saved before this was split is put right by the next listing that still has its runs.
+
 **Cancelled is not failed.** A run that ended while still queued, before anything started for it —
 fleet-run moving or withdrawing it with `tman kill`, its caller gone, "runner died while queued" — ran
 nothing. tman 0.23 reports it as `endReason: cancelled`; an older tman said `killed`, which with no
@@ -267,7 +273,8 @@ days [...], total}]` and the same for the whole `fleet`, each day `{date, runs, 
 wallHours, bookedCoreHours, waited, waitP50Seconds, waitP90Seconds, waitMaxSeconds, capacityCores,
 usedCores, utilisation, passed, verdicts, infraFailures, infraCauses, cancelledByOwner, cancelledBySystem,
 relocated, unknown, fleetFaults, infraFailureRate, unclassifiedRuns, unclassifiedFailures,
-bookedOverUsedCores, bookedOverPeakMem}` (fleet health is `fleetFaults` and `infraFailureRate` — over the
+bookedOverUsedCores, bookedOverPeakMem,
+unmeasuredCoreHours, unmeasuredRuns}` (fleet health is `fleetFaults` and `infraFailureRate` — over the
 classified runs, cancelled ones included; `verdicts` are the work's result; `failures` = `fleetFaults` +
 `unclassifiedFailures`, for older readers; the two `bookedOver…` ratios are booked over used, 1 = exact) (`usedCores` = cpu-hours over the hours of the day so far; `utilisation` = that
 over the host's cores, the largest any of its machines reported); `trend {verdict, windowDays,

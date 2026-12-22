@@ -5,7 +5,9 @@ namespace BeagleTerm.SessionServer.Fleet;
 /// A run counted into an hour, kept while that hour can still gain runs: the dedupe key and its wait. A cancelled run
 /// and a wrapper counted under its inner run are listed too (with no wait), so a re-read counts them nothing either.
 /// </summary>
-internal sealed record FleetRunSeen(string Id, double? Wait);
+/// <param name="Split">Whether what the run booked was sorted into measured and not (<see cref="FleetRunHour.UnmeasuredCoreSeconds"/>);
+/// null in an hour saved before that was done, which the next listing that still has the run puts right.</param>
+internal sealed record FleetRunSeen(string Id, double? Wait, bool? Split = null);
 
 /// <summary>
 /// One machine's finished runs in one hour (UTC, by when each run ENDED): the history's unit. Everything a
@@ -60,6 +62,13 @@ internal sealed class FleetRunHour
     public double WallSeconds { get; set; }
     /// <summary>Σ booked cores × wall: what the runs held, against <see cref="CpuSeconds"/>, what they used.</summary>
     public double BookedCoreSeconds { get; set; }
+    /// <summary>
+    /// The part of <see cref="BookedCoreSeconds"/> booked for work whose use tman could not see (<see cref="TmanRunRecord.Measured"/>),
+    /// and how many runs that is. Their CPU is not in <see cref="CpuSeconds"/>, nor their memory in the two memory sums: a booking is
+    /// compared with a use only where there is one.
+    /// </summary>
+    public double UnmeasuredCoreSeconds { get; set; }
+    public int UnmeasuredRuns { get; set; }
     /// <summary>The machine's cores when it was last read (tman's <c>host.cores</c>).</summary>
     public double? CapacityCores { get; set; }
     /// <summary>Runs that queued (have a wait); the percentiles are over these.</summary>
@@ -183,9 +192,9 @@ internal sealed class FleetRunHistory
     private readonly Dictionary<string, FleetRunHour> _rows = new(StringComparer.Ordinal);
 
     /// <summary>What one <see cref="Ingest"/> did.</summary>
-    internal readonly record struct IngestResult(int Added, int AlreadyCounted, int TooOld, int Skipped, int Cancelled = 0, int Wrapped = 0)
+    internal readonly record struct IngestResult(int Added, int AlreadyCounted, int TooOld, int Skipped, int Cancelled = 0, int Wrapped = 0, int Split = 0)
     {
-        public bool Changed => Added > 0 || Cancelled > 0 || Wrapped > 0;
+        public bool Changed => Added > 0 || Cancelled > 0 || Wrapped > 0 || Split > 0;
     }
 
     private static string Key(string machine, long hour) => machine.ToLowerInvariant() + "|" + hour;
@@ -254,11 +263,11 @@ internal sealed class FleetRunHistory
     {
         var horizon = now - AcceptWindow;
         var wrapped = WrappersOf(records);
-        int added = 0, already = 0, old = 0, skipped = 0, cancelled = 0, wrappers = 0;
+        int added = 0, already = 0, old = 0, skipped = 0, cancelled = 0, wrappers = 0, split = 0;
         lock (_gate)
         {
             var touched = new HashSet<FleetRunHour>();
-            var seen = new Dictionary<FleetRunHour, HashSet<string>>();
+            var seen = new Dictionary<FleetRunHour, Dictionary<string, int>>();   // each listed run's place in the hour's list
             foreach (var r in records)
             {
                 if (!Counts(r)) continue;
@@ -271,18 +280,38 @@ internal sealed class FleetRunHistory
                     _rows[key] = row;
                 }
                 if (row.Open is null) { old++; continue; }
-                if (!seen.TryGetValue(row, out var ids)) seen[row] = ids = new HashSet<string>(row.Open.Select(o => o.Id), StringComparer.Ordinal);
-                if (ids.Contains(r.Id)) { already++; continue; }
+                if (!seen.TryGetValue(row, out var ids)) seen[row] = ids = row.Open.Select((o, i) => (o.Id, i)).DistinctBy(x => x.Id).ToDictionary(x => x.Id, x => x.i, StringComparer.Ordinal);
+                if (ids.TryGetValue(r.Id, out var at))
+                {
+                    already++;
+                    if (row.Open[at] is { Split: null } seenBefore)
+                    {
+                        row.Open[at] = seenBefore with { Split = true };
+                        split++;
+                        // It was counted as if its use were known: that is taken back. (A cancelled run booked nothing.)
+                        if (!r.Measured && !r.Cancelled)
+                        {
+                            CountUnmeasured(row, r);
+                            row.CpuSeconds = Math.Max(0, row.CpuSeconds - r.CpuSeconds);
+                            if (r.AdmittedMemMb is { } b && r.PeakMemMb is { } p)
+                            {
+                                row.BookedMemMbSeconds = Math.Max(0, row.BookedMemMbSeconds - b * r.Wall);
+                                row.PeakMemMbSeconds = Math.Max(0, row.PeakMemMbSeconds - p * r.Wall);
+                            }
+                        }
+                    }
+                    continue;
+                }
                 var isWrapper = wrapped.Contains(r.Id);
                 // its work is still running: counted (as that work) once it ends, so nothing is decided yet
                 if (!isWrapper && wrappersOfLiveRuns?.Contains(r.Id) == true) continue;
                 if (row.Open.Count >= MaxRunsPerHour) { skipped++; continue; }
 
-                ids.Add(r.Id);
+                ids[r.Id] = row.Open.Count;
                 if (isWrapper || r.Cancelled)
                 {
                     // listed so a re-read finds it counted; no wait — neither is a run of its own that queued
-                    row.Open.Add(new FleetRunSeen(r.Id, null));
+                    row.Open.Add(new FleetRunSeen(r.Id, null, true));
                     if (isWrapper) wrappers++;
                     else
                     {
@@ -297,20 +326,21 @@ internal sealed class FleetRunHistory
                     continue;
                 }
                 var wait = r.WaitSeconds;
-                row.Open.Add(new FleetRunSeen(r.Id, wait is { } w ? Math.Round(w, 3) : null));
+                row.Open.Add(new FleetRunSeen(r.Id, wait is { } w ? Math.Round(w, 3) : null, true));
                 row.Runs++;
                 var kind = KindKey(r);
                 row.Kinds[kind] = row.Kinds.GetValueOrDefault(kind) + 1;
                 CountOutcome(row, r.Outcome);
                 var wall = r.Wall;
-                if (r.AdmittedMemMb is { } bm && r.PeakMemMb is { } pm && wall > 0)
+                if (!r.Measured) CountUnmeasured(row, r);
+                if (r.Measured && r.AdmittedMemMb is { } bm && r.PeakMemMb is { } pm && wall > 0)
                 {
                     row.BookedMemMbSeconds = row.BookedMemMbSeconds + bm * wall;
                     row.PeakMemMbSeconds = row.PeakMemMbSeconds + pm * wall;
                 }
-                row.CpuSeconds = row.CpuSeconds + r.CpuSeconds;
+                if (r.Measured) row.CpuSeconds = row.CpuSeconds + r.CpuSeconds;
                 row.WallSeconds = row.WallSeconds + wall;
-                row.BookedCoreSeconds = row.BookedCoreSeconds + (r.AdmittedCores is { } c && c > 0 ? c : 0) * wall;
+                row.BookedCoreSeconds = row.BookedCoreSeconds + BookedSeconds(r);
                 if (wait is { } wv)
                 {
                     row.Waited++;
@@ -328,7 +358,15 @@ internal sealed class FleetRunHistory
                 _rows.Remove(key);
             MaintainLocked(now);
         }
-        return new IngestResult(added, already, old, skipped, cancelled, wrappers);
+        return new IngestResult(added, already, old, skipped, cancelled, wrappers, split);
+    }
+
+    private static double BookedSeconds(TmanRunRecord r) => (r.AdmittedCores is { } c && c > 0 ? c : 0) * r.Wall;
+
+    private static void CountUnmeasured(FleetRunHour row, TmanRunRecord r)
+    {
+        row.UnmeasuredRuns++;
+        row.UnmeasuredCoreSeconds = row.UnmeasuredCoreSeconds + BookedSeconds(r);
     }
 
     // The exact percentiles of an hour, from the waits it still lists; an hour that dropped its list keeps what it had.

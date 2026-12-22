@@ -430,6 +430,9 @@ export interface FleetRunDay {
   /** Booked core-hours over cpu-hours, and booked over peak memory: how far bookings overstate use (1 = exact). */
   bookedOverUsedCores?: number;
   bookedOverPeakMem?: number;
+  /** Of `bookedCoreHours`: work whose CPU tman could not see, in how many runs. Not in `cpuHours`, the ratios or `utilisation`. */
+  unmeasuredCoreHours?: number;
+  unmeasuredRuns?: number;
 }
 
 export interface FleetRunHostStats {

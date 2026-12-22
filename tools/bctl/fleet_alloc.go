@@ -743,6 +743,9 @@ type fleetRunDay struct {
 	UnclassifiedFailures int            `json:"unclassifiedFailures"`
 	BookedOverUsedCores  *float64       `json:"bookedOverUsedCores"`
 	BookedOverPeakMem    *float64       `json:"bookedOverPeakMem"`
+	// Of BookedCoreHours: work whose CPU tman could not see, in how many runs. Not in CPUHours, the ratios or the utilisation.
+	UnmeasuredCoreHours float64 `json:"unmeasuredCoreHours"`
+	UnmeasuredRuns      int     `json:"unmeasuredRuns"`
 }
 
 // faults is the fleet's own failures, and the failures it cannot split (from hours recorded before outcomes, or a
@@ -902,6 +905,10 @@ func renderStatsDays(w io.Writer, title string, h fleetRunHostStats) {
 	row("total", h.Total)
 	if len(h.Total.InfraCauses) > 0 {
 		fmt.Fprintf(w, "  fleet faults by cause: %s\n", statsKinds(h.Total.InfraCauses))
+	}
+	if h.Total.UnmeasuredRuns > 0 {
+		fmt.Fprintf(w, "  %s of the booked hours are %d runs whose CPU tman cannot see (Windows jobs booked from WSL): not in BK/CPU or UTIL\n",
+			trimFloat(h.Total.UnmeasuredCoreHours), h.Total.UnmeasuredRuns)
 	}
 	if unsplit {
 		fmt.Fprintln(w, "  +N?: failures recorded before runs were classified (failing tests and fleet faults together, not split)")
