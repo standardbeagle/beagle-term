@@ -1,0 +1,4 @@
+{
+  "LogLevel": "Error",
+  "BeagleTerm.Logging": "PowerShell logging quiet (LogLevel Error): no logging configured for the pwsh installed here"
+}

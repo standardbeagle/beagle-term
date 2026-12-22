@@ -56,14 +56,16 @@ public sealed class LiveUpgradeTwoProcessTests : IDisposable
         {
             string working, finished;
             Dictionary<string, string> workingBefore, finishedBefore;
+            Stopwatch workingReported;
             await using (var client = await ConnectAsync(first))
             {
                 var smId = LiveUpgradeTests.Result(await client.RequestAsync("sm.connect", new { connectionKind = "local" }), "sm.connect")
                     .GetProperty("sessionManagerId").GetString()!;
-                (working, var workingToken) = await StartAgentAsync(client, smId, "working");
-                (finished, var finishedToken) = await StartAgentAsync(client, smId, "finished");
+                (working, var workingToken) = await StartAgentAsync(client, smId, "working", busy: true);
+                (finished, var finishedToken) = await StartAgentAsync(client, smId, "finished", busy: false);
 
                 await HookAsync(client, working, workingToken, "UserPromptSubmit", ActivityClassifier.Working, null);
+                workingReported = Stopwatch.StartNew();
                 await HookAsync(client, finished, finishedToken, "UserPromptSubmit", ActivityClassifier.Working, null);
                 LiveUpgradeTests.Result(await client.RequestAsync("process.reportActivity",
                     new { processId = working, callerToken = workingToken, status = "Running the tests", progressState = "normal" }), "status");
@@ -94,11 +96,15 @@ public sealed class LiveUpgradeTwoProcessTests : IDisposable
             {
                 var health = LiveUpgradeTests.Result(await client.RequestAsync("health", new { }), "health");
                 Assert.NotEmpty(health.GetProperty("predecessorInstanceIds").EnumerateArray());
+                // Compared once the working report is older than AgentLifecycle.StaleAfter, as it is on a machine slow
+                // enough that the upgrade ends after it: a turn that still holds then holds by its screen, not by its age.
+                var stale = AgentLifecycle.StaleAfter + TimeSpan.FromSeconds(1) - workingReported.Elapsed;
+                if (stale > TimeSpan.Zero) await Task.Delay(stale);
                 // Twice: what it was handed, and what its own ticks make of it.
                 for (var round = 0; round < 2; round++)
                 {
-                    Assert.Equal(workingBefore, await RowAsync(client, working));
-                    Assert.Equal(finishedBefore, await RowAsync(client, finished));
+                    Assert.Equal(Show(workingBefore), Show(await RowAsync(client, working)));
+                    Assert.Equal(Show(finishedBefore), Show(await RowAsync(client, finished)));
                     await Task.Delay(ActivityPublisher.PollInterval * 2);
                 }
                 foreach (var id in new[] { working, finished })
@@ -112,13 +118,19 @@ public sealed class LiveUpgradeTwoProcessTests : IDisposable
         }
     }
 
-    /// <summary>A program called <c>claude</c> that draws once and waits, and the token the daemon gave its terminal.</summary>
-    private async Task<(string ProcessId, string Token)> StartAgentAsync(DaemonWireClient client, string smId, string name)
+    /// <summary>
+    /// A program called <c>claude</c> that draws once and waits, and the token the daemon gave its terminal. One that is
+    /// <paramref name="busy"/> draws Claude Code's busy marker, as a real one does for as long as its turn runs: without it
+    /// the screen is a settled idle prompt, which ends a working report after <see cref="AgentLifecycle.StaleAfter"/>
+    /// (an Esc ends a turn with no Stop), and the turn read as finished on any machine slow enough to compare after that.
+    /// </summary>
+    private async Task<(string ProcessId, string Token)> StartAgentAsync(DaemonWireClient client, string smId, string name, bool busy)
     {
         var dir = _root.CreateSubdirectory(name).FullName;
         var (program, tokenFile) = (Path.Combine(dir, "claude"), Path.Combine(dir, "token"));
+        var marker = busy ? "* Working... (esc to interrupt)\\r\\n" : "";
         await File.WriteAllTextAsync(program,
-            $"#!/bin/bash\nprintf '\\033]0;{name} session\\007{name} is here\\r\\n'\nprintf '%s' \"$BEAGLE_PROCESS_TOKEN\" > '{tokenFile}.new' && mv '{tokenFile}.new' '{tokenFile}'\ncat > /dev/null\n");
+            $"#!/bin/bash\nprintf '\\033]0;{name} session\\007{name} is here\\r\\n{marker}'\nprintf '%s' \"$BEAGLE_PROCESS_TOKEN\" > '{tokenFile}.new' && mv '{tokenFile}.new' '{tokenFile}'\ncat > /dev/null\n");
         if (OperatingSystem.IsLinux()) File.SetUnixFileMode(program, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
         var spawned = LiveUpgradeTests.Result(await client.RequestAsync("process.spawn",
             new { sessionManagerId = smId, command = program, args = Array.Empty<string>(), cols = 80, rows = 24 }), "process.spawn");
@@ -136,6 +148,9 @@ public sealed class LiveUpgradeTwoProcessTests : IDisposable
         }), hook);
         Assert.False(reply.TryGetProperty("ignored", out var ignored), $"{hook} was ignored: {ignored}");
     }
+
+    /// <summary>Every compared field, so a failure names the one that differs (a dictionary's message shows five).</summary>
+    private static string Show(Dictionary<string, string> row) => string.Join("\n", row.Select(f => $"{f.Key}={f.Value}"));
 
     private static async Task<Dictionary<string, string>> RowAsync(DaemonWireClient client, string processId)
     {
