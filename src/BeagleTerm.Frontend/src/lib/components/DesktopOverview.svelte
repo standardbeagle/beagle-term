@@ -134,7 +134,8 @@
       <span class="overview-title">Desktop Overview</span>
       <button class="overview-close" onclick={onClose}>Esc</button>
     </div>
-    <div class="overview-grid">
+    <!-- One stop in the tab order; the arrow keys move between the cards (handleKeydown). -->
+    <div class="overview-grid" data-roving>
       {#each desktops as desktop, i (desktop.id)}
         {@const fgProc = desktop.processes.find(p => p.id === desktop.foregroundProcessId)}
         {@const fgSmCwd = fgProc?.sessionManagerId ? sessionManagerStore.getSessionManager(fgProc.sessionManagerId)?.cwd : undefined}
