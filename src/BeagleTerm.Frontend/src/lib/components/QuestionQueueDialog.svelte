@@ -32,7 +32,7 @@
 
   interface Props {
     /** Brings the work forward after a Go to (the shell's focusWork). */
-    onFocusWork?: () => void;
+    onFocusWork?: (opts?: { executionId?: string }) => void;
   }
 
   let { onFocusWork }: Props = $props();

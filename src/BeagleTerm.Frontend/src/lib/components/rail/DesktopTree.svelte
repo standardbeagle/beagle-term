@@ -39,7 +39,7 @@
   import PlaceCard from '../PlaceCard.svelte';
   import { collapseHome, isCaseInsensitivePlatform } from '$lib/utils/path-display';
   import { desktopConnectionIndicator } from '$lib/utils/desktop-aggregate';
-  import { nodeProcessId, visibleChildren, type RailNode } from '$lib/utils/rail-nodes';
+  import { nodeProcessId, visibleChildren, workFocusOf, type RailNode } from '$lib/utils/rail-nodes';
   import { RAIL_KEYS_ATTR, isTextEntry, recoverFocus } from '$lib/utils/rail-keys';
   import type { Desktop, DesktopProcess } from '$lib/types/desktop';
   import DesktopRow, { type DesktopRowHost } from './DesktopRow.svelte';
@@ -74,7 +74,7 @@
     onDesktopMenu: (e: MouseEvent, desktopId: string) => void;
     /** Put focus on the work surface of the desktop just opened (Rule 3). */
     /** `restore`: a desktop was opened (not one of its processes): back to where focus was on it. */
-    onFocusWork?: (opts?: { restore?: boolean }) => void;
+    onFocusWork?: (opts?: { restore?: boolean; executionId?: string }) => void;
     /** Esc: back to where the user came from. */
     onLeave?: () => void;
     /** Opens a menu of plain items at a point (a host note's acts). */
@@ -239,7 +239,7 @@
     // A chat asks for focus as it is selected; open-and-stay takes it straight back below.
     openNode(node.activate, overlayManager);
     if (go) {
-      if (node.activate.to !== 'chat') onFocusWork?.();
+      if (node.activate.to !== 'chat') onFocusWork?.(workFocusOf(node.activate));
     } else {
       const key = node.key;
       void tick().then(() => rowEl(key)?.focus());

@@ -2291,12 +2291,12 @@ import type { Execution } from '$lib/types';
   // settled, and only for that click (reveal-latest.ts). It resumes following there.
   $effect(() => {
     let cancel: (() => void) | null = null;
-    const off = onRevealLatest(({ desktopId: target, processId }) => {
+    const off = onRevealLatest(({ desktopId: target, processId, executionId }) => {
       if (target !== (desktopId ?? desktopStore.activeDesktopId)) return;
       cancel?.();
       cancel = revealLatestAfterLayout(
         () => (splitActive ? paneEls[processId] : null) ?? outputContainer,
-        (el) => sticks.get(el)?.jumpToEnd());
+        (el) => sticks.get(el)?.jumpToEnd(), undefined, undefined, executionId);
     });
     return () => { off(); cancel?.(); };
   });

@@ -38,7 +38,7 @@ export function openNode(a: ActivateRef, chats?: ChatSelector): void {
     desktopStore.foregroundProcess(a.desktopId, a.processId);
     // A CLI (a shell's console, or a terminal tile) opens at its latest output, not wherever it
     // was last scrolled — once, after the panel is laid out (reveal-latest.ts).
-    if (isCli(a.desktopId, a.processId)) requestRevealLatest(a.desktopId, a.processId);
+    if (isCli(a.desktopId, a.processId)) requestRevealLatest(a.desktopId, a.processId, a.executionId);
   } else if (a.to === 'task') {
     if (owns(a.ownerProcessId)) desktopStore.foregroundProcess(a.desktopId, a.ownerProcessId);
   } else {
