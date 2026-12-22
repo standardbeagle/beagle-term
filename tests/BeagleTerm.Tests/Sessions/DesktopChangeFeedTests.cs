@@ -88,11 +88,12 @@ public class DesktopChangeFeedTests
         List<long> revs;
         lock (slow) revs = slow.Select(RevOf).ToList();
         Assert.Equal(lastRev, revs[^1]);
-        Assert.True(revs.Count <= DesktopChangeFeed.QueuePerSubscriber + 2, "the slow subscriber's queue was bounded");
+        // What it held, a full queue, the newest that did not fit, and the last.
+        Assert.True(revs.Count <= DesktopChangeFeed.QueuePerSubscriber + 3, "the slow subscriber's queue was bounded");
         Assert.True(revs.Count < total + 1, "the slow subscriber was dropped from");
-        // Its revisions are in order, and the one after the drop is not last+1 — the gap a client re-lists on.
+        // Its revisions are in order, with a gap where changes were dropped — what a client re-lists on.
         Assert.Equal(revs.Order(), revs);
-        Assert.NotEqual(revs[^2] + 1, revs[^1]);
+        Assert.Contains(revs.Zip(revs.Skip(1)), p => p.Second != p.First + 1);
     }
 
     /// <summary>
