@@ -210,6 +210,14 @@ public partial class MessageRpcTests
 
     // ---- who may call -------------------------------------------------------------------------
 
+    /// <summary>The mate ends, and an act after that looks who is gone (here nothing says so by itself).</summary>
+    private static async Task EndMateAsync(Host host)
+    {
+        host.Rig.MatePty.Kill();
+        await Eventually(() => host.Rig.Handler.Resolve("p-mate") is null, "the mate ended");
+        await CallAsync(host.Rig, "msg.directory", new { });
+    }
+
     /// <summary>The far mate ends with one message of the near lead's unread, while the near host is away.</summary>
     private static async Task<string> EndsUnreadAsync(Host near, Host far, DeliveryCourier courier, Link a)
     {
@@ -217,7 +225,7 @@ public partial class MessageRpcTests
         var id = IdOf(await SendFarAsync(near, "run the tests"));
         await Eventually(() => far.Rig.Handler.Mailboxes.Count(far.Rig.MatePane) == 1, "the message is there");
         Part(courier, null, a);
-        far.Rig.MatePty.Kill();
+        await EndMateAsync(far);
         await Eventually(() => far.Store.Pending(near.Id).Items.Count == 1, "the note waits");
         return id;
     }
@@ -243,7 +251,7 @@ public partial class MessageRpcTests
             far.Restart(); // over its files, with the terminal: the message is that one's again, and unread again when it ends
             await Eventually(() => far.Rig.Handler.Mailboxes.Prune(_ => true) == 0 && far.Rig.Handler.Mailboxes.HeldCount == 1, "the message was kept");
             await CallAsync(far.Rig, "msg.directory", new { });
-            far.Rig.MatePty.Kill();
+            await EndMateAsync(far);
             await far.Rig.Handler.SweepNeverTakenOverAsync();
             Join(courier, Far, new Link(far));
         }
