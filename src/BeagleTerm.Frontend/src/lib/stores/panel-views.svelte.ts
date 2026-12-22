@@ -104,17 +104,15 @@ export function resolvePanelView(key: string, desktopIds: readonly string[]): Pa
 }
 
 /**
- * Closes the panel a tab key shows, for good: a surface is dismissed (its program is told), a widget panel is
- * closed. Closing a panel ends nothing else — its command keeps running.
- */
-/**
- * Closes what a tab key shows. Resolves to null once it is closed (or was gone already), or to why its host
+ * Closes what a tab key shows, for good: a surface is dismissed (its program is told), a widget panel is closed;
+ * nothing else ends (its command keeps running). A folded process is closed by its own Close, never here. Resolves to null once it is closed (or was gone already), or to why its host
  * refused or did not answer — then the panel is still there, and the caller keeps it where it was.
  */
 export async function closePanelView(key: string, desktopIds: readonly string[]): Promise<string | null> {
   const view = resolvePanelView(key, desktopIds);
   if (!view) return null;
   if (view.kind === 'surface') return surfaces.dismiss(view.surface);
+  if (view.kind !== 'widget') return null;
   widgetPanelStore.close(view.desktopId, view.panel.id);
   return null;
 }
