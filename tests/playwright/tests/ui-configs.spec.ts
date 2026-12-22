@@ -85,10 +85,17 @@ const DOCK = '/src/lib/stores/dock.svelte.ts';
 
 interface Screen { id: string; in: ('main' | 'tight' | 'all')[]; open: (page: Page) => Promise<unknown>; close?: (page: Page) => Promise<unknown> }
 
+/** A window this narrow draws the rail folded, and an opened one over the work (rail-width.ts railCrowdsWork). */
+const narrowWindow = (p: Page) => (p.viewportSize()?.width ?? 0) < 664;
+async function setRail(page: Page, open: boolean): Promise<void> {
+  const toggle = page.getByTestId('rail-collapse');
+  if ((await toggle.getAttribute('aria-label')) !== (open ? 'Collapse sidebar' : 'Expand sidebar')) await toggle.click();
+}
+const showSessions = (p: Page) => withStore(p, '/src/lib/stores/rail.svelte.ts', (m) => m.railStore.showLens('sessions'));
 const lens = (id: string): Screen => ({
   id: `rail-${id}`, in: id === 'sessions' || id === 'inbox' ? ['main', 'tight', 'all'] : ['tight', 'all'],
   open: (p) => withStore(p, '/src/lib/stores/rail.svelte.ts', (m, l) => m.railStore.showLens(l), id),
-  close: async () => undefined,
+  close: async (p) => { if (narrowWindow(p)) await setRail(p, false); },
 });
 const settings = (category: string, tight = false): Screen => ({
   id: `settings-${category}`, in: tight ? ['tight', 'all'] : ['all'],
@@ -104,7 +111,12 @@ const toggled = (id: string, group: string, action: string, tight = false): Scre
   close: (p) => runLeader(p, group, action),
 });
 const dialog = (id: string, group: string, action: string, tight = false): Screen => ({
-  id, in: tight ? ['tight', 'all'] : ['all'], open: (p) => runLeader(p, group, action),
+  id, in: tight ? ['tight', 'all'] : ['all'],
+  open: async (p) => {
+    await runLeader(p, group, action);
+    // Some ask their host first (what a shutdown would end), so the dialog follows the key.
+    await expect(p.locator('[aria-modal="true"], [role="dialog"], .goto, .goto-card').last()).toBeVisible({ timeout: 8_000 });
+  },
 });
 const replaceQuestion = (n: number) => ({
   requestId: `ui-sweep-replace-${n}`, connectionKey: n ? `ops-${n}@staging-database-replica-0${n}.example.invalid:22` : `${LONG_HOST}:22`,
@@ -119,7 +131,7 @@ const SCREENS: readonly Screen[] = [
   { id: 'app-menu', in: ['tight', 'all'], open: (p) => p.getByTestId('app-menu').click() },
   { id: 'run-on', in: ['tight', 'all'], open: (p) => p.locator('.desktop-content:not(.hidden) [data-testid="console-target"]').click() },
   { id: 'terminal-menu', in: ['tight', 'all'], open: (p) => p.locator('.desktop-content:not(.hidden) .execution-block').first().click({ button: 'right', position: { x: 60, y: 10 } }) },
-  { id: 'desktop-menu', in: ['tight', 'all'], open: (p) => tabs(p).first().click({ button: 'right' }) },
+  { id: 'desktop-menu', in: ['tight', 'all'], open: async (p) => { await showSessions(p); await tabs(p).first().click({ button: 'right' }); } },
   settings('general', true), settings('appearance', true), settings('privacy'), settings('secrets'), settings('agents'),
   settings('remote'), settings('shell'), settings('objects'), settings('statusbar'), settings('commands', true),
   dialog('goto', 'view', 'goto:open', true),
@@ -215,10 +227,7 @@ async function applyPrefs(page: Page, prefs: Prefs): Promise<void> {
       for (const c of dockStore.columnsFor(id)) dockStore.setColumnType(id, c.id, type);
     }, [DESKTOP, DOCK, prefs.dock] as const);
   }
-  const toggle = page.getByTestId('rail-collapse');
-  const wanted = prefs.rail === 'folded' ? 'Expand sidebar' : 'Collapse sidebar';
-  const narrow = (page.viewportSize()?.width ?? 0) < 700;
-  if (!narrow && (await toggle.getAttribute('aria-label')) !== wanted) await toggle.click();
+  await setRail(page, prefs.rail !== 'folded' && !narrowWindow(page));
 }
 
 async function openWindow(browser: Browser, baseURL: string | undefined, context: BrowserContextOptions, url = '/'): Promise<Page> {
@@ -230,9 +239,13 @@ async function openWindow(browser: Browser, baseURL: string | undefined, context
   else {
     // The restored consoles are busy (that is the point of the content), so none of them says "Enter command".
     await page.goto(url);
+    await expect(page.locator('nav.sidebar')).toBeVisible({ timeout: 30_000 });
+    await showSessions(page); // the window remembers the view it was left on
     await expect(tabs(page).first()).toBeVisible({ timeout: 30_000 });
+    if (narrowWindow(page)) await setRail(page, false);
   }
-  await waitForRestoreSettled(page);
+  // A picture is worth taking of a restore that is slow, too.
+  await waitForRestoreSettled(page).catch(() => undefined);
   return page;
 }
 
@@ -342,7 +355,9 @@ test.describe('ui configurations', () => {
         continue;
       }
       const forced = config.context.forcedColors === 'active';
-      for (const screen of SCREENS.filter((x) => x.in.includes(config.screens))) {
+      for (const screen of SCREENS.filter((x) => x.in.includes(config.screens)
+        // Showing a view opens the rail, which is what this configuration has folded.
+        && !(config.prefs?.rail === 'folded' && (x.id.startsWith('rail-') || x.id === 'desktop-menu')))) {
         await test.step(`${config.id}: ${screen.id}`, async () => {
           try {
             await screen.open(page);
