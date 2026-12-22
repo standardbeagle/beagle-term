@@ -1,4 +1,6 @@
 <Project>
+  <!-- A fleet runner's core booking, applied to each C# compiler (nothing without one): see the file. -->
+  <Import Project="$(MSBuildThisFileDirectory)scripts/fleet-cores.props" />
   <PropertyGroup>
     <RestorePackagesWithLockFile>true</RestorePackagesWithLockFile>
     <NuGetAuditMode>direct</NuGetAuditMode>

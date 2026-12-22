@@ -44,6 +44,15 @@ public sealed class WebSocketTransport : IMessageTransport, IDisposable
     /// </summary>
     public Func<HttpListenerContext, CancellationToken, Task<bool>>? HttpRequestHandler { get; set; }
 
+    /// <summary>
+    /// The dev server's token (<see cref="DevServerToken"/>): when set, a WebSocket upgrade and every HTTP route but
+    /// the health answers must carry it in <see cref="DevServerToken.HeaderName"/>, or get 401.
+    /// </summary>
+    internal DevServerToken? RequiredToken { get; set; }
+
+    private bool Authorized(HttpListenerRequest request) =>
+        RequiredToken is not { } token || token.Matches(request.Headers[DevServerToken.HeaderName]);
+
     public WebSocketTransport(int port = 5280)
     {
         _port = port;
@@ -155,6 +164,13 @@ public sealed class WebSocketTransport : IMessageTransport, IDisposable
 
     private async Task HandleHttpAsync(HttpListenerContext context, CancellationToken cancellationToken)
     {
+        if (!DevServerToken.IsOpenPath(context.Request.Url?.AbsolutePath ?? "") && !Authorized(context.Request))
+        {
+            context.Response.StatusCode = 401;
+            context.Response.Close();
+            return;
+        }
+
         // Try custom HTTP handler first (e.g., plugin asset serving)
         var handled = false;
         if (HttpRequestHandler is not null)
@@ -249,6 +265,16 @@ public sealed class WebSocketTransport : IMessageTransport, IDisposable
         {
             Console.WriteLine($"[WebSocketTransport] Rejected cross-origin WS upgrade from Origin='{origin}'");
             context.Response.StatusCode = 403;
+            context.Response.Close();
+            return;
+        }
+
+        // After the Origin check: a browser page is refused for where it comes from; anything else must prove it
+        // was given the token (a missing Origin no longer suffices: any local process sends none).
+        if (!Authorized(context.Request))
+        {
+            Console.WriteLine("[WebSocketTransport] Rejected a WS upgrade without the dev token");
+            context.Response.StatusCode = 401;
             context.Response.Close();
             return;
         }

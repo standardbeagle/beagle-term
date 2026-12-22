@@ -145,6 +145,9 @@ public static class Program
         // Core's failure notes (CoreLog) go to this process's log; they were Debug.WriteLine, gone in Release.
         BeagleTerm.Core.Utilities.CoreLog.Sink = (category, message) => DiagnosticLog.Log($"[{category}] {message}");
 
+        // What the SDK writes to syslog, decided before the SDK reads its config (PowerShellLogging says the rule).
+        DiagnosticLog.Log($"[PowerShellLogging] {BeagleTerm.Core.PowerShell.PowerShellLogging.ApplyForThisProcess()}");
+
         // `--crash-test <kind>`: raises the failure the crash dialog explains, so the dialog can be
         // seen and checked without breaking an install. Not documented to users; harmless if found.
         if (GetStringArg(args, "--crash-test") is { } crashTest)
