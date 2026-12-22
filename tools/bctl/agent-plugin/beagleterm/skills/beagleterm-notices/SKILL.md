@@ -137,6 +137,14 @@ without it a click brings your terminal forward. A watch loop is fine:
 `while :; do bctl status set usage "$(ai-usage)"; sleep 10; done`. Anything the user must act on is
 still a notice or a question.
 
+When `bctl capabilities` reports `status.items.rich`, an item can carry more than its line (an older
+window shows the line alone): `--icon`, `--meter 3/4`, `--short` / `--long` (the bar picks by its room),
+and `--rich '<json>'` with `segments` (each part its own tone, tooltip and click) and `tooltip` (a
+formatted card: `[{heading, rows: [{label, value, tone, meter}], note}]`) - use that instead of a long
+multi-line `--title`:
+
+    bctl status set usage '✻ 0% ◎ 86%' --rich '{"segments":[{"text":"✻ 0%","tone":"bad","click":"ai-usage --open"},{"text":"◎ 86%"}],"tooltip":[{"heading":"Claude · alice","rows":[{"label":"week","value":"0% left","meter":{"value":100,"max":100}}]}]}'
+
 ## A full report
 
 `body` is markdown, up to 64 KB: headings, lists, tables, task lists, code, math (`$x^2$`, `$$...$$`)

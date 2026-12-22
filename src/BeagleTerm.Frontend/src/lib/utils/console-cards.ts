@@ -49,3 +49,26 @@ export function focusCeilingPx(viewHeightPx: number): number {
 /** Rows a glance shows, and the focused card's floor, in rows. */
 export const GLANCE_ROWS = 3;
 export const FOCUS_MIN_ROWS = 12;
+
+/**
+ * How tall a card's window onto its terminal may be, in px (`cardWindow` slides the terminal under it).
+ *
+ * A glance is its last 3 rows; the focused card is `focusPx`, never under 12 rows. A full-screen program (the
+ * alternate screen) is the exception for the focused card: what it shows is ONE frame, drawn from its top row, so a
+ * window onto its bottom 60 % cut off the frame's title, with nothing to scroll back to (the alternate screen has no
+ * scrollback). Claude Code's /usage was the report: its dialog fills the terminal, the title and tabs on its first
+ * rows. The focused card of such a program is its whole screen, as a native terminal shows it. Still a window, never
+ * a resize: the program keeps its rows.
+ *
+ * @param screen  the terminal's row count and whether it is on the alternate screen now
+ */
+export function cardCeilingPx(
+  size: 'focus' | 'glance',
+  focusPx: number,
+  cellHeight: number,
+  screen: { rows: number; alternate: boolean },
+): number {
+  if (size === 'glance') return GLANCE_ROWS * cellHeight;
+  if (screen.alternate) return Math.max(screen.rows, FOCUS_MIN_ROWS) * cellHeight;
+  return Math.max(focusPx, FOCUS_MIN_ROWS * cellHeight);
+}

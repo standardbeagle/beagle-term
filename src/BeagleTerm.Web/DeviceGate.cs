@@ -139,6 +139,20 @@ internal static partial class DeviceGate
 
     // ------------------------------------------------------------------------------------------------------------
 
+    // --- Add-ons (docs/features/addons.md, "On the phone") -----------------------------------------------------------
+
+    /// <summary>Observe: what is hooked up to each host, how it is doing and why. Command lines come with credentials replaced.</summary>
+    private static readonly string[] AddonReads = ["addon:hooked"];
+
+    /// <summary>
+    /// Start agents, or Full terminal: turn something already hooked up on or off, or run it again. It starts a program as the
+    /// user, as either scope does already, and can name none that is not on the host's own list. Adding, changing and
+    /// removing are on no list, and the session server refuses them from a remote window as well.
+    /// </summary>
+    private static readonly string[] AddonSwitch = ["addon:switch"];
+
+    // ------------------------------------------------------------------------------------------------------------
+
     // --- Files (docs/design/web-client/DESIGN.md, "Files") ---------------------------------------------------------
 
     /// <summary>
@@ -196,6 +210,7 @@ internal static partial class DeviceGate
     /// </summary>
     public static bool IsPrivateReply(string type) =>
         type.StartsWith("files:", StringComparison.Ordinal) || type.StartsWith("process:messages", StringComparison.Ordinal) || type.StartsWith("screen:commands", StringComparison.Ordinal)
+        || type.StartsWith("addon:", StringComparison.Ordinal)
         || (type.StartsWith("chat:", StringComparison.Ordinal)
             && !type.StartsWith("chat:watch", StringComparison.Ordinal) && !type.StartsWith("chat:event", StringComparison.Ordinal));
 
@@ -221,7 +236,7 @@ internal static partial class DeviceGate
             "project:summary",
             // What the user gave for a host that is away, and what became of it (answers only: the daemon gives a phone no settings).
             "delivery:given",
-        }.Concat(RemoteHostReads).Concat(TerminalViewReads).Concat(BacklogReads).Concat(PromptReads)
+        }.Concat(RemoteHostReads).Concat(TerminalViewReads).Concat(BacklogReads).Concat(PromptReads).Concat(AddonReads)
             .ToFrozenSet(StringComparer.Ordinal),
         [Respond] = new[]
         {
@@ -236,8 +251,8 @@ internal static partial class DeviceGate
             "process:settle-outcome",
         }.Concat(AgentInput).ToFrozenSet(StringComparer.Ordinal),
         [Approve] = FrozenSet<string>.Empty,
-        [Terminal] = AnyTerminalInput.Concat(NewTerminal).ToFrozenSet(StringComparer.Ordinal),
-        [Agents] = AgentStart.ToFrozenSet(StringComparer.Ordinal),
+        [Terminal] = AnyTerminalInput.Concat(NewTerminal).Concat(AddonSwitch).ToFrozenSet(StringComparer.Ordinal),
+        [Agents] = AgentStart.Concat(AddonSwitch).ToFrozenSet(StringComparer.Ordinal),
         [Files] = FileTransfer.Concat(FileBrowse).Concat(FileEdit).ToFrozenSet(StringComparer.Ordinal),
         [Chats] = ChatTypes.ToFrozenSet(StringComparer.Ordinal),
     }.ToFrozenDictionary(StringComparer.Ordinal);
