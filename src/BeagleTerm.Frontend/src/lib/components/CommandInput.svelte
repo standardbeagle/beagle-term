@@ -1813,7 +1813,7 @@
   .link-note {
     align-self: center;
     flex-shrink: 0;
-    font-size: 12px;
+    font-size: calc(12 * var(--px, 1px));
     color: var(--fg-secondary);
     white-space: nowrap;
   }
