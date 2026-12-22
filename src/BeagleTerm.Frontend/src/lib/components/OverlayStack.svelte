@@ -646,7 +646,7 @@
       {overlay}
       layerHidden={hasOverlay}
       onPtyRequest={(event) => overlayManager.handlePtyRequest(overlay, event)}
-      onViewRequest={(filePath) => overlayManager.openViewer(overlay, filePath)}
+      onViewRequest={(filePath, ownerProcessId) => overlayManager.openViewer(overlay, filePath, { ownerProcessId })}
       onDatabaseRequest={(path, sessionManagerId, ownerProcessId) =>
         overlayManager.openDatabase(overlay, path, { sessionManagerId, ownerProcessId })}
     />
