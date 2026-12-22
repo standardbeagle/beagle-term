@@ -13,6 +13,8 @@ on:
   # `labeled`: labelling a pull request merge-ready is what runs the Windows smoke for it.
   pull_request:
     types: [opened, synchronize, reopened, labeled]
+  # merge-batch.yml runs this workflow for a batch of pull requests; its event is then that push.
+  workflow_call:
   workflow_dispatch:
     inputs:
       specs:
@@ -29,7 +31,8 @@ concurrency:
   # A newer push to the same pull request or branch makes this run's result moot: cancel it rather
   # than spend a Windows runner on it (merging five PRs used to queue fifteen Windows jobs, of which
   # only the last three meant anything). A manual dispatch is its own group and is never cancelled.
-  group: ${{ github.workflow }}-${{ github.event_name == 'workflow_dispatch' && github.run_id || github.event.pull_request.number || github.ref }}
+  # A name of its own: called from merge-batch.yml, github.workflow is the caller's name, and one group for all would cancel all but one.
+  group: e2e-${{ github.event_name == 'workflow_dispatch' && github.run_id || github.event.pull_request.number || github.ref }}
   cancel-in-progress: true
 
 jobs:
@@ -46,19 +49,38 @@ jobs:
     permissions:
       contents: read
       pull-requests: read
+      actions: read
     outputs:
       relevant: ${{ steps.files.outputs.relevant }}
       windows: ${{ steps.windows.outputs.windows }}
       matrix: ${{ steps.windows.outputs.matrix }}
     steps:
+      # The merge batch moves main to the commit it tested (merge-batch.yml), so that push has nothing left to test.
+      # Any doubt runs the checks.
+      - id: batch
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ON_MAIN: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+        run: |
+          tested=false
+          if [ "$ON_MAIN" = true ]; then
+            passed=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/merge-batch.yml/runs?head_sha=$GITHUB_SHA&status=success&per_page=1" --jq .total_count) || passed=0
+            [ "$passed" -gt 0 ] 2>/dev/null && tested=true
+          fi
+          echo "tested=$tested" >> "$GITHUB_OUTPUT"
+          echo "tested by the merge batch: $tested"
+
       - id: files
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
           EVENT: ${{ github.event_name }}
+          TESTED: ${{ steps.batch.outputs.tested }}
           PR: ${{ github.event.pull_request.number }}
         run: |
           relevant=true
+          [ "$TESTED" = true ] && relevant=false
           if [ "$EVENT" = pull_request ] && files=$(gh api --paginate "repos/$GITHUB_REPOSITORY/pulls/$PR/files" --jq '.[].filename') \
              && [ "$(printf '%s\n' "$files" | grep -c .)" -lt 3000 ]; then
             relevant=false
