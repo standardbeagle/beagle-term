@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"os"
 	"strings"
 	"testing"
 )
@@ -197,5 +198,22 @@ func TestOpenDefaultPrintsNothingUnlessAskedForJSON(t *testing.T) {
 	}
 	if _, has := m["panelId"]; has {
 		t.Errorf("a system open has no panel keys: %v", m)
+	}
+}
+
+func TestHandURLToFile_WritesTheWholeAddressOrNothing(t *testing.T) {
+	path := t.TempDir() + "/link"
+	if err := handURLToFile("file:///etc/passwd", path); err == nil {
+		t.Error("a file address was accepted")
+	}
+	if _, err := os.Stat(path); err == nil {
+		t.Error("a refused address left a file")
+	}
+	const page = "https://claude.ai/oauth/authorize?state=x"
+	if err := handURLToFile(page, path); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := os.ReadFile(path); string(got) != page {
+		t.Errorf("wrote %q, want %q", got, page)
 	}
 }

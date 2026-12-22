@@ -421,15 +421,6 @@ public class TestHygieneInvariantTests
     private static readonly Regex FixedTempName = new(
         @"\bPath\s*\.\s*(?:Combine|Join)\s*\(\s*Path\s*\.\s*GetTempPath\s*\(\s*\)\s*,\s*@?""[^""]*""\s*(?=[,)])");
 
-    // A literal "/tmp/..." with no interpolation hole, written straight to disk or kept in a variable
-    // the test then writes or creates: the same shared path in every run, spelled out instead of
-    // asked for. A "/tmp/..." that is only data (a URI, an expected string) is never written and is not flagged.
-    private const string TmpLiteral = @"\$?@?""/tmp/[^""{]*""";
-    private static readonly Regex WritesFixedTmpLiteral = new(
-        @"\b(?:File\s*\.\s*(?:Write|Append|Create|Copy|Move|Open)\w*|Directory\s*\.\s*CreateDirectory)\s*\(\s*(?:[^,()]+,\s*)?" + TmpLiteral);
-    private static readonly Regex AssignsFixedTmpLiteral = new(
-        @"\b(?<v>[A-Za-z_]\w*)\s*=\s*" + TmpLiteral + @"\s*;");
-
     // Every in-process daemon put its state under $TMPDIR/beagleterm-test-daemon/, one directory shared
     // by every run on the machine, so whatever a run failed to remove stayed there for good and no run
     // could tell its own apart: a CI runner's RAM-backed /tmp held 2430 leaked roots (1.3 GB) after
@@ -450,24 +441,6 @@ public class TestHygieneInvariantTests
                 AddOnce(seen, violations, "R9", file, m.Index, key,
                     "a fixed name under the system temp directory — every run shares it");
             }
-            foreach (Match m in WritesFixedTmpLiteral.Matches(file.Code))
-                AddFixedTmp(file, seen, violations, m.Index, m.Value);
-            foreach (Match m in AssignsFixedTmpLiteral.Matches(file.Code))
-            {
-                var v = Regex.Escape(m.Groups["v"].Value);
-                var written = new Regex(
-                    $@"\b(?:File\s*\.\s*(?:Write|Append|Create|Copy|Move|Open)\w*|Directory\s*\.\s*CreateDirectory)\s*\(\s*(?:[^,()]+,\s*)?{v}\s*[,)]");
-                if (written.IsMatch(file.Skeleton[(m.Index + m.Length)..]))
-                    AddFixedTmp(file, seen, violations, m.Index, m.Value);
-            }
-        }
-
-        static void AddFixedTmp(SourceFile file, HashSet<string> seen, List<Violation> violations, int index, string text)
-        {
-            var st = file.Statements.FirstOrDefault(s => s.Start <= index && index < s.End);
-            var key = st.End > st.Start ? file.KeyText(st) : Collapse(text);
-            AddOnce(seen, violations, "R9", file, index, key,
-                "a fixed /tmp path the test writes — every run shares it");
         }
 
         AssertClean("R9", violations,

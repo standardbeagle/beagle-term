@@ -1,0 +1,57 @@
+// Two BeagleTerm windows and one Claude folder (ClaudeLogins.StartAsync). Both show the card, and a press on the phone's notice can
+// reach either, so both can ask for the same switch. A folder holds one sign-in: with two logins running, the one that finishes
+// last wins, and the user has two pages to press.
+//
+// Safety: a folder has one login and one page (`one-page-per-folder`), and both windows hear how it ended
+// (`nobody-waits-on-an-ended-login`). The daemon finds the login under way and the second window joins it. In the unprotected variant
+// (unprotected/claude-account-two-windows.kdl) each window starts its own: statewalk check finds two pages.
+//
+// Check and TLC only: ClaudeLoginsTests drives the daemon with two callers.
+model "claude-account-two-windows"
+
+actor "window" role="window"
+actor "daemon" role="daemon"
+
+machine "Login" {
+    state "None" initial=#true observe="claudeacct.state: no loginId on the folder"
+    state "Active" observe="claudeacct.state: the folder's loginId"
+    state "Ended" terminal=#true observe="claudeacct.loginWait: the outcome"
+    instance "login"
+
+    action "end" environment=#true description="authorized, given up or out of time: every window waiting is told, and the page is done with" {
+        move from="Active" to="Ended"
+        roles "daemon"
+        effect machine="Window" from="Waiting" to="Told"
+    }
+}
+
+machine "Pages" {
+    state "None" initial=#true observe="no sign-in page"
+    state "One" terminal=#true observe="one sign-in page"
+    state "Two" terminal=#true observe="two sign-in pages for one folder, and only the last can finish"
+    instance "pages"
+}
+
+machine "Window" {
+    state "Idle" initial=#true terminal=#true observe="the card offers the host"
+    state "Waiting" observe="the card says: press Authorize in the page"
+    state "Told" terminal=#true observe="the card says how it ended"
+    instance "w1"
+    instance "w2"
+
+    action "start" environment=#true description="claudeacct.login with none under way: it starts, and this window opens the page" {
+        move from="Idle" to="Waiting"
+        roles "window"
+        requires "login is None" bound=#true
+        effect instance="login" from="None" to="Active"
+        effect instance="pages" from="None" to="One"
+    }
+    action "join" environment=#true description="claudeacct.login finds the folder's login: joined, no page of its own" {
+        move from="Idle" to="Waiting"
+        roles "window"
+        requires "login is Active" bound=#true
+    }
+}
+
+invariant "one-page-per-folder" "not (pages is Two)"
+invariant "nobody-waits-on-an-ended-login" "login is Ended => count(Window, Waiting) == 0"
