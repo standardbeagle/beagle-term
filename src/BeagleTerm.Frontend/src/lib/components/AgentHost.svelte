@@ -61,7 +61,7 @@
     margin: auto;
     text-align: center;
     color: var(--fg-muted);
-    font-size: 12px;
+    font-size: calc(12 * var(--px));
   }
 
   .agent-missing p {
@@ -69,7 +69,7 @@
   }
 
   .agent-missing .hint {
-    font-size: 11px;
+    font-size: calc(11 * var(--px));
     opacity: 0.8;
   }
 
@@ -80,7 +80,7 @@
     border-radius: 3px;
     color: inherit;
     cursor: pointer;
-    font-size: 11px;
+    font-size: calc(11 * var(--px));
     padding: 2px 10px;
   }
 </style>

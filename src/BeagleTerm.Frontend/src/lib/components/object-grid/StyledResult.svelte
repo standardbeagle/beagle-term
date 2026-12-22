@@ -81,7 +81,7 @@
 </div>
 
 <style>
-  .styled-result { font-family: var(--font-mono, monospace); font-size: 12px; }
+  .styled-result { font-family: var(--font-mono, monospace); font-size: calc(12 * var(--px)); }
   .styled-html { overflow-x: auto; }
   .styled-html :global(table.strata-result) { border-collapse: collapse; }
   .styled-html :global(table.strata-result th) {
@@ -91,6 +91,6 @@
   .styled-html :global(table.strata-result td) { padding: 1px 12px 1px 4px; vertical-align: top; }
   .styled-error { color: var(--ansi-red, #f44); padding: 4px; }
   .styled-loading { opacity: 0.6; padding: 4px; }
-  .styled-foot { display: flex; gap: 12px; padding: 4px; font-size: 11px; opacity: 0.8; }
+  .styled-foot { display: flex; gap: 12px; padding: 4px; font-size: calc(11 * var(--px)); opacity: 0.8; }
   .styled-diag { background: none; border: none; color: var(--ansi-yellow, #dd8); cursor: pointer; padding: 0; font: inherit; text-decoration: underline; }
 </style>
