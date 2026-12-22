@@ -632,8 +632,12 @@ test.describe('user-started port forward survives a reload', () => {
       ).toBeVisible({ timeout: 15_000 });
       await page.waitForTimeout(800);
 
+      const front = page.locator('.tab-bar .tab.active');
+      const inFront = await front.getAttribute('data-row-key');
       await page.goto('/');
       await expect(textarea(page)).toHaveAttribute('placeholder', /Enter command/, { timeout: 60_000 });
+      // On the host's own desktop, which was in front: the drawer shows the ports of the desktop in front.
+      await expect(front).toHaveAttribute('data-row-key', inFront!, { timeout: 30_000 });
 
       // Back without asking: re-detection finds the listener, the started record re-forwards.
       await statusMenu(page, 'ports');
