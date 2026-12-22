@@ -1,0 +1,220 @@
+// UNPROTECTED variant of addon-lifecycle.kdl, never run: a supervisor that says an add-on is off, or removed, as soon as it is
+// asked, whatever still runs - what it did before a stop that ran out of time was shown as stopping, and before a new daemon
+// looked for the copies of add-ons that are off or gone. `statewalk check` must find off-means-ended violated.
+model "addon-lifecycle-off-unprotected"
+fixture "one-enabled-addon-two-process-slots"
+
+actor "daemon" role="daemon"
+actor "user" role="user"
+actor "os" role="os"
+
+machine "Daemon" {
+    state "Serving" initial=#true terminal=#true observe="health answers and the supervisor has made a pass"
+    state "Gone" observe="no session server answers on the socket"
+    state "Fresh" observe="a new daemon answers; addon.list has not yet shown its first pass"
+    instance "daemon"
+
+    action "daemonGoes" environment=#true description="a crash, a stop, or a live upgrade's hand-over" {
+        move from="Serving" to="Gone"
+        roles "os"
+    }
+    action "nextDaemonServes" environment=#true description="the next daemon starts, after a live upgrade's terminals are taken" {
+        move from="Gone" to="Fresh"
+        roles "os"
+        requires "not (addon is Due or addon is Tracking or addon is Backoff or addon is Restarting)"
+    }
+    action "reconciled" description="StartAddons: the supervisor's first pass has decided the add-on" {
+        move from="Fresh" to="Serving"
+        roles "daemon"
+        requires "not (addon is Lost)"
+    }
+}
+
+machine "Addon" {
+    state "Due" initial=#true observe="addon.list says pending"
+    state "Tracking" terminal=#true observe="addon.list says running, with the process id of a live copy"
+    state "Backoff" observe="addon.list says backoff, with retryAt"
+    state "Looped" terminal=#true observe="addon.list says crash-loop; a host notice names it with its last output"
+    state "Missing" terminal=#true observe="addon.list says missing; a host notice said so once"
+    state "Stopping" observe="addon.list says stopping; enabled #false in addons.kdl, and a copy has not ended yet"
+    state "Disabled" terminal=#true observe="addon.list says disabled; enabled #false in addons.kdl, and no copy runs"
+    state "Removing" observe="its entry is out of addons.kdl; a copy may still run"
+    state "Removed" terminal=#true observe="addon.list does not name it, and no copy runs"
+    state "Restarting" observe="addon.restart was asked of a running copy; the supervisor is ending it"
+    state "Lost" observe="a daemon that went had it running, due or waiting; nothing remembers which"
+    instance "addon"
+
+    action "forgetDue" environment=#true description="the daemon that knew it went" {
+        move from="Due" to="Lost"
+        roles "os"
+        requires "daemon is Gone"
+    }
+    action "forgetTracking" environment=#true description="the daemon that knew it went" {
+        move from="Tracking" to="Lost"
+        roles "os"
+        requires "daemon is Gone"
+    }
+    action "forgetBackoff" environment=#true description="the daemon that knew it went" {
+        move from="Backoff" to="Lost"
+        roles "os"
+        requires "daemon is Gone"
+    }
+    action "forgetRestarting" environment=#true description="the daemon that knew it went" {
+        move from="Restarting" to="Lost"
+        roles "os"
+        requires "daemon is Gone"
+    }
+    action "reconsider" description="the new daemon's first pass reads addons.kdl and the state file" {
+        move from="Lost" to="Due"
+        roles "daemon"
+        requires "daemon is Fresh"
+    }
+    action "tracks" description="StartOrAdopt finds a live copy tagged addon:<name> (one it spawned, or one still running)" {
+        move from="Due" to="Tracking"
+        roles "daemon"
+        requires "first is Running or second is Running"
+    }
+    action "sawExit" description="the tracked copy exited: start again after 5 s, 10 s, ... 5 min" {
+        move from="Tracking" to="Backoff"
+        roles "daemon"
+        requires "not (first is Running) and not (second is Running)"
+    }
+    action "thirdCrash" description="the third crash in ten minutes: stop, and raise a notice with its last output" {
+        move from="Tracking" to="Looped"
+        roles "daemon"
+        requires "not (first is Running) and not (second is Running)"
+    }
+    action "backoffElapses" environment=#true description="its wait has passed" {
+        move from="Backoff" to="Due"
+        roles "daemon"
+    }
+    action "commandMissing" description="the command is not on this host: say so once" {
+        move from="Due" to="Missing"
+        roles "daemon"
+        requires "daemon is Serving and not (first is Running) and not (second is Running)"
+    }
+    action "configChanged" description="its entry in addons.kdl changes (bctl addon add --replace, an edit)" {
+        move from="Missing" to="Due"
+        roles "user"
+    }
+    action "userRestarts" description="Settings' Restart, or bctl addon restart" {
+        move from="Looped" to="Due"
+        roles "user"
+    }
+    action "userRestartsRunning" description="Settings' Restart, or bctl addon restart, of a running copy" {
+        move from="Tracking" to="Restarting"
+        roles "user"
+    }
+    action "oldCopyLetGo" description="RestartAsync: the stop asked and waited (at most 10 s); it starts over" {
+        move from="Restarting" to="Due"
+        roles "daemon"
+        requires "not (first is Running) and not (second is Running)"
+    }
+    action "disable" description="the switch in Settings or on the phone, or bctl addon disable" {
+        move from="Tracking" to="Stopping"
+        roles "user"
+    }
+    action "disableWhileStarting" description="turned off before its copy was started, or while it was" {
+        move from="Due" to="Stopping"
+        roles "user"
+    }
+    action "disableWaiting" description="turned off during its wait after a crash" {
+        move from="Backoff" to="Stopping"
+        roles "user"
+    }
+    action "disabledNow" description="EndAllAsync: no process carries its tag any more" {
+        move from="Stopping" to="Disabled"
+        roles "daemon"
+        requires "daemon is Serving"
+    }
+    action "remove" description="Settings' Remove, or bctl addon remove" {
+        move from="Tracking" to="Removing"
+        roles "user"
+    }
+    action "removeWhileStarting" description="removed before its copy was started, or while it was" {
+        move from="Due" to="Removing"
+        roles "user"
+    }
+    action "removeStopped" description="removed after a crash loop" {
+        move from="Looped" to="Removing"
+        roles "user"
+    }
+    action "removeOff" description="removed while off" {
+        move from="Disabled" to="Removing"
+        roles "user"
+    }
+    action "removedNow" description="the pass finds no process with the tag of an add-on the file does not name" {
+        move from="Removing" to="Removed"
+        roles "daemon"
+        requires "daemon is Serving"
+    }
+    action "enable" description="Settings' switch, or bctl addon enable" {
+        move from="Disabled" to="Due"
+        roles "user"
+    }
+}
+
+machine "First" {
+    state "Absent" initial=#true terminal=#true observe="no live process is tagged addon:<name> in this slot"
+    state "Ending" observe="asked to end and still alive; still tagged, never taken back"
+    state "Running" terminal=#true observe="a live process tagged addon:<name>; its status item is on the bar"
+    instance "first"
+
+    action "spawnFirst" description="process.spawn with the tag, under tman run --service where tman runs work" {
+        move from="Absent" to="Running"
+        roles "daemon"
+        requires "addon is Due and daemon is Serving and not (second is Running) and not (second is Ending)"
+    }
+    action "firstCrashes" environment=#true description="it exits on its own" {
+        move from="Running" to="Absent"
+        roles "os"
+    }
+    action "firstAskedToEnd" description="a restart: the supervisor asks it to end" {
+        move from="Running" to="Ending"
+        roles "daemon"
+        requires "addon is Restarting"
+    }
+    action "firstEnds" environment=#true description="it has gone, within the stop's wait or after it" {
+        move from="Ending" to="Absent"
+        roles "os"
+    }
+    action "firstStopped" description="off or removed: the supervisor asks it to end, and again every 30 s until it has" {
+        move from="Running" to="Ending"
+        roles "daemon"
+        requires "daemon is Serving and (addon is Stopping or addon is Removing)"
+    }
+}
+
+machine "Second" {
+    state "Absent" initial=#true terminal=#true observe="no second live process is tagged addon:<name>"
+    state "Ending" observe="asked to end and still alive; still tagged, never taken back"
+    state "Running" terminal=#true observe="a second live process tagged addon:<name>; a second status item"
+    instance "second"
+
+    action "spawnSecond" description="process.spawn with the tag, under tman run --service where tman runs work" {
+        move from="Absent" to="Running"
+        roles "daemon"
+        requires "addon is Due and daemon is Serving and not (first is Running) and not (first is Ending)"
+    }
+    action "secondCrashes" environment=#true description="it exits on its own" {
+        move from="Running" to="Absent"
+        roles "os"
+    }
+    action "secondAskedToEnd" description="a restart: the supervisor asks it to end" {
+        move from="Running" to="Ending"
+        roles "daemon"
+        requires "addon is Restarting"
+    }
+    action "secondEnds" environment=#true description="it has gone, within the stop's wait or after it" {
+        move from="Ending" to="Absent"
+        roles "os"
+    }
+    action "secondStopped" description="off or removed: the supervisor asks it to end, and again every 30 s until it has" {
+        move from="Running" to="Ending"
+        roles "daemon"
+        requires "daemon is Serving and (addon is Stopping or addon is Removing)"
+    }
+}
+
+invariant "one-copy" "not ((first is Running or first is Ending) and (second is Running or second is Ending))"
+invariant "off-means-ended" "not ((addon is Disabled or addon is Removed) and (first is Running or first is Ending or second is Running or second is Ending))"

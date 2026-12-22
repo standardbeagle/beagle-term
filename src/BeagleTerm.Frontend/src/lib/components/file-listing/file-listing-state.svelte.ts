@@ -51,12 +51,21 @@ export class FileListingState {
   constructor(
     getObjects: () => ObjectData[],
     getSessionManagerId: () => string | undefined,
-    getMarked: () => { ids?: ReadonlySet<string>; label?: string } = () => ({})
+    getMarked: () => { ids?: ReadonlySet<string>; label?: string } = () => ({}),
+    /**
+     * `'listing'` asks the host for trimmed child rows (ListingRows: no duplicate timestamps or repeated paths, about
+     * half the bytes of a full row). The viewer's file tree asks for them; a `Get-ChildItem` listing in a block keeps
+     * full rows, because its info panel shows every member.
+     */
+    getChildRows: () => 'listing' | undefined = () => undefined
   ) {
     this.#getObjects = getObjects;
     this.#getSessionManagerId = getSessionManagerId;
     this.#getMarked = getMarked;
+    this.#getChildRows = getChildRows;
   }
+
+  readonly #getChildRows: () => 'listing' | undefined;
 
   /**
    * A row drawn struck through (an X-ray stage's samples the next stage dropped), in every mode: the listing
@@ -154,11 +163,16 @@ export class FileListingState {
 
     this.loading = new Set(this.loading).add(entry.id);
     const smId = this.#getSessionManagerId();
+    const rows = this.#getChildRows();
     // Route to the session that PRODUCED the listing: the backend defaults a missing id to the
     // LOCAL session, which listed a WSL/SSH folder's children on this machine.
     const outcome = await tryRequest<ChildrenResultPayload>(
       'sm:children',
-      { path: entry.listPath, ...(smId ? { sessionManagerId: smId } : {}) },
+      {
+        path: entry.listPath,
+        ...(smId ? { sessionManagerId: smId } : {}),
+        ...(rows ? { rows } : {})
+      },
       { resultTypes: ['children:result'] }
     );
     if (this.#destroyed) return null;

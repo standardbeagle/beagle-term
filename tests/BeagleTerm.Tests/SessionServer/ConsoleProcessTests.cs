@@ -505,6 +505,15 @@ public class SmExecIntegrationTests : IClassFixture<InProcessServerClassFixture>
         }
     }
 
+    /// <summary>A session no other test of this class uses.</summary>
+    private async Task<string> ConnectOwnSession()
+    {
+        var connect = await _bridge.SendRequestAsync("sm.connect",
+            new { connectionKind = "local", sessionKey = $"sm-exec-own-{Guid.NewGuid():N}" });
+        Assert.False(connect.IsError, $"sm.connect failed: {connect.Error?.Message}");
+        return connect.Result!.Value.GetProperty("sessionManagerId").GetString()!;
+    }
+
     [Fact]
     public async Task SessionManager_HasConsoleProcessOnCreation()
     {
@@ -617,6 +626,69 @@ public class SmExecIntegrationTests : IClassFixture<InProcessServerClassFixture>
         Assert.Equal(0, history.Result!.Value.GetProperty("clearedThroughSeq").GetInt64());
         Assert.Contains(history.Result!.Value.GetProperty("entries").EnumerateArray(),
             e => e.GetRawText().Contains("keep-me-shared"));
+    }
+
+    /// <summary>
+    /// The user's clear removes finished output for good: gone from the history every window restores from. The
+    /// commands stay, for recall; a command still running, and the shell itself, are untouched.
+    /// </summary>
+    [Fact]
+    public async Task SmClearOutput_RemovesFinishedOutput_KeepsTheCommands_AndTheSessionGoesOn()
+    {
+        // A session of its own: without a sessionId every test here runs in the client's one default session, where the
+        // clear also takes, and counts, what the tests before this one printed.
+        var sessionId = await ConnectOwnSession();
+        var other = (await SmExecAndWait("'other-' + 'session'")).ExecResponse!.Value.GetProperty("sessionId").GetString()!;
+        Assert.NotEqual(other, sessionId);
+        await SmExecAndWait("'clear-' + 'me-out'", sessionId);
+
+        var clear = await _bridge.SendRequestAsync("sm.clearOutput", new { sessionId, processIds = new[] { sessionId } });
+        Assert.False(clear.IsError, $"sm.clearOutput failed: {clear.Error?.Message}");
+        Assert.Equal(1, clear.Result!.Value.GetProperty("cleared").GetInt32());
+
+        var history = (await _bridge.SendRequestAsync("sm.getHistory", new { sessionId })).Result!.Value;
+        Assert.DoesNotContain("clear-me-out", history.GetProperty("entries").GetRawText());
+        Assert.DoesNotContain(history.GetProperty("entries").EnumerateArray(), e => e.GetProperty("kind").GetString() == "command");
+        Assert.Equal("'clear-' + 'me-out'", Assert.Single(history.GetProperty("clearedCommands").EnumerateArray()).GetString());
+
+        await SmExecAndWait("'after-clear'", sessionId);
+        history = (await _bridge.SendRequestAsync("sm.getHistory", new { sessionId })).Result!.Value;
+        Assert.Contains("after-clear", history.GetProperty("entries").GetRawText());
+
+        // Another session's output is not this clear's to take.
+        var untouched = (await _bridge.SendRequestAsync("sm.getHistory", new { sessionId = other })).Result!.Value;
+        Assert.Contains("other-session", untouched.GetProperty("entries").GetRawText());
+    }
+
+    [Fact]
+    public async Task SmClearOutput_OfOneOutput_LeavesTheOthers()
+    {
+        var first = await SmExecAndWait("'drop-' + 'this'");
+        var sessionId = first.ExecResponse!.Value.GetProperty("sessionId").GetString()!;
+        var executionId = first.ExecResponse!.Value.GetProperty("executionId").GetString()!;
+        await SmExecAndWait("'keep-' + 'this'", sessionId);
+
+        var clear = await _bridge.SendRequestAsync("sm.clearOutput",
+            new { sessionId, processIds = new[] { sessionId }, executionIds = new[] { executionId } });
+        Assert.False(clear.IsError, $"sm.clearOutput failed: {clear.Error?.Message}");
+
+        var entries = (await _bridge.SendRequestAsync("sm.getHistory", new { sessionId })).Result!.Value.GetProperty("entries").GetRawText();
+        Assert.DoesNotContain("drop-this", entries);
+        Assert.Contains("keep-this", entries);
+    }
+
+    /// <summary>A pane that rides another tab's shell must not delete that tab's output.</summary>
+    [Fact]
+    public async Task SmClearOutput_ThatDoesNotNameTheShell_IsRefusedAndRemovesNothing()
+    {
+        var result = await SmExecAndWait("'keep-' + 'shared'");
+        var sessionId = result.ExecResponse!.Value.GetProperty("sessionId").GetString()!;
+
+        var clear = await _bridge.SendRequestAsync("sm.clearOutput", new { sessionId, processIds = new[] { "some-pane-process" } });
+        Assert.Equal("shell-not-named", clear.Error!.Data!.Value.GetProperty("reason").GetString());
+
+        var history = await _bridge.SendRequestAsync("sm.getHistory", new { sessionId });
+        Assert.Contains("keep-shared", history.Result!.Value.GetRawText());
     }
 
     [Fact]

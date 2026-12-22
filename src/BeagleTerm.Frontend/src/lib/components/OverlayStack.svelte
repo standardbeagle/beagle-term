@@ -1008,7 +1008,7 @@
     padding: 2px 6px;
     border-bottom: 1px solid var(--border-color);
     background: var(--bg-secondary);
-    font-size: 12px;
+    font-size: calc(12 * var(--px));
     flex-shrink: 0;
   }
   .viewer-panel-name {

@@ -32,6 +32,9 @@ internal sealed class LiveUpgradeLaunch : IDisposable
     {
         if (SocketArg(args) is not { } socket) return null;
         ServerLog.Log($"live-upgrade: adopting from {socket}");
+        // The handover socket is made beside the donor's own (SessionServer.UpgradeCoreAsync).
+        if (Path.IsPathRooted(socket) && BeagleTerm.Utilities.SocketPathBuilder.StayWithDonor(Path.GetDirectoryName(socket)))
+            ServerLog.Log("live-upgrade: serving where the donor did, under the directory name of an earlier build");
         var (adopter, package) = await LiveUpgradeAdopter.ReceiveAsync(socket, CancellationToken.None).ConfigureAwait(false);
         ServerLog.Log($"live-upgrade: received {package.Manifest.Processes.Count} terminal(s), {package.Manifest.Sessions.Count} session(s), {package.Manifest.Pipes?.Count ?? 0} pipes process(es) from pid {package.Manifest.DonorPid}");
         return new LiveUpgradeLaunch(adopter, package);

@@ -903,7 +903,7 @@ public class DaemonStartSnippetTests
         var script = Start();
         Assert.Contains("[ -S \"$SOCK\" ] && break", script);
         Assert.EndsWith(
-            $"echo \"{RemoteConnectionBase.DaemonStartFailedMarker}$_NOTE$(head -5 \"{RemoteConnectionBase.DaemonLogPath}\" 2>/dev/null)\"; fi",
+            $"echo \"{RemoteConnectionBase.DaemonStartFailedMarker}$_NOTE$(head -5 \"$_OUT\" 2>/dev/null)\"; fi",
             script);
         // A daemon that announced a live socket elsewhere is reported running, never stopped.
         Assert.Contains(

@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { produce } from './copy-on-write';
+import { produce, recordOf } from './copy-on-write';
 
 interface Exec { id: string; endTime?: Date; outputs: { type: string; message?: string; attachSessionId?: string }[] }
 interface Tab { executions: Exec[]; activeExecutionIds: string[]; pendingCommandQueue: string[]; inputBuffer: string }
@@ -100,5 +100,16 @@ describe('produce', () => {
     const next = produce(base, (d) => { expect(d.e.endTime).toBeInstanceOf(Date); d.e.endTime = new Date(6); });
     expect(next.e.endTime).toEqual(new Date(6));
     expect(base.e.endTime).toEqual(new Date(5));
+  });
+
+  it('every version of a record is the same record; a new object is a new one', () => {
+    const base = tab();
+    const once = produce(base, (d) => { d.executions[1].endTime = new Date(1); });
+    const twice = produce(once, (d) => { d.executions[1].endTime = new Date(2); });
+
+    expect(twice.executions[1]).not.toBe(base.executions[1]);
+    expect(recordOf(twice.executions[1])).toBe(recordOf(base.executions[1]));
+    expect(recordOf(twice.executions[1])).not.toBe(recordOf(twice.executions[0]));
+    expect(recordOf({ ...twice.executions[1] })).not.toBe(recordOf(twice.executions[1]));
   });
 });

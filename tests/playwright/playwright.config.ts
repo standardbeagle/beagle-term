@@ -15,6 +15,9 @@ applyLane();
 
 const BASE_URL = process.env.BASE_URL || 'http://localhost:5273';
 const backendPort = parseInt(process.env.BACKEND_PORT || '5280', 10);
+// The backend's per-launch token file (DevServerToken), one per port, named as scripts/start-backend.* name it.
+const devTokenFile = process.env.BEAGLE_DEV_TOKEN_FILE
+  || path.resolve(__dirname, '..', '..', '.beagle-dev', `devserver-${backendPort}.token`);
 const frontendPort = parseInt(new URL(BASE_URL).port || '5273', 10);
 const sshStateDir = path.resolve(__dirname, '.ssh-test-state');
 const isolatedSshEnvironment = {
@@ -159,6 +162,9 @@ export default defineConfig({
             .join(','),
           // Agent shims first, so `/acp copilot` reaches the mock and never a real Copilot CLI.
           [pathKey]: [agentShimsDir, process.env[pathKey] ?? ''].join(path.delimiter),
+          // The dev token file, where fixtures/dev-token.ts and Vite's proxy look for it (scripts/start-backend.* set
+          // the same name for a hand-started backend).
+          BEAGLE_DEV_TOKEN_FILE: devTokenFile,
           NUGET_PACKAGES: buildLayout.packages,
           DOTNET_CLI_USE_MSBUILD_SERVER: '0',
         },
@@ -167,6 +173,7 @@ export default defineConfig({
         command: `pnpm --dir ../../src/BeagleTerm.Frontend dev --host 127.0.0.1 --port ${frontendPort}`,
         port: frontendPort,
         reuseExistingServer: false,
+        env: { ...process.env, BACKEND_PORT: String(backendPort), BEAGLE_DEV_TOKEN_FILE: devTokenFile } as Record<string, string>,
         stdout: 'pipe',
         stderr: 'pipe',
       },

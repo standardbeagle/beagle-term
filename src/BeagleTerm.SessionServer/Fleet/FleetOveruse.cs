@@ -1,4 +1,5 @@
 using System.Globalization;
+using BeagleTerm.Utilities;
 
 namespace BeagleTerm.SessionServer.Fleet;
 
@@ -69,6 +70,12 @@ internal interface IFleetOveruseHost
     /// Null when the machine's processes cannot be read (Windows, unreachable).
     /// </summary>
     Task<IReadOnlyDictionary<int, IReadOnlyList<int>>?> AncestorsAsync(string machine, IReadOnlyList<int> pids, CancellationToken ct);
+
+    /// <summary>
+    /// How a run that is no longer listed ended: tman's record of it (<c>tman status &lt;id&gt; --json</c>). Null when it cannot be
+    /// read (unreachable, an older tman, no record), and then nothing is concluded from the end.
+    /// </summary>
+    Task<TmanRunRecord?> EndOfAsync(string machine, string runId, CancellationToken ct) => Task.FromResult<TmanRunRecord?>(null);
 }
 
 /// <summary>
@@ -149,6 +156,56 @@ internal static class OveruseRule
 
     public static double Threshold(double booked) => Math.Max(Math.Max(booked, 0) * Factor, Math.Max(booked, 0) + Slack);
 
+    // ---- a service booking --------------------------------------------------------------------------
+    // tman run --service skips the queue at a floor near nothing (LaunchBooking): right for a server or a watcher, which
+    // runs and waits, and a way to jump the queue for anything else. A service is therefore held to what a service is,
+    // here rather than in a skill: no slack over its floor, a small absolute limit, and a short life with a build's cpu
+    // flagged when it ends.
+
+    /// <summary>Somebody has to step in: a service has used more than a service may for <see cref="ServiceOverFor"/>.</summary>
+    internal const string ServiceOver = "service-over";
+    /// <summary>The state review's list (<see cref="FleetServiceFlagWire.Kind"/>): over what a service may use, sustained.</summary>
+    internal const string ServiceOverLimit = "over-limit";
+    /// <summary>The state review's list: exited on its own within minutes, having done a build's work.</summary>
+    internal const string ServiceBuildShaped = "build-shaped";
+    /// <summary>What a service may use whatever it booked below it: a server answering requests stays well under.</summary>
+    internal const double ServiceCoresLimit = 0.5;
+    internal const long ServiceMemLimitMb = 512;
+    /// <summary>How long over before somebody is told: a server's start-up, a cache warming, a burst of requests are shorter.</summary>
+    internal static readonly TimeSpan ServiceOverFor = TimeSpan.FromMinutes(2);
+    /// <summary>A service that ends within this of being seen first is short-lived; a server runs for hours.</summary>
+    internal static readonly TimeSpan ServiceShortLife = TimeSpan.FromMinutes(10);
+    /// <summary>The cpu that makes a short-lived service a build: a quarter of a core on average, and more than a server's start-up.</summary>
+    internal const double BuildShapedMeanCores = 0.25;
+    internal const double BuildShapedCpuSeconds = 5;
+
+    /// <summary>The cores a service is over at: its floor when it booked more, else <see cref="ServiceCoresLimit"/>.</summary>
+    public static double ServiceThreshold(double booked) => Math.Max(Math.Max(booked, 0), ServiceCoresLimit);
+
+    /// <summary>The memory a service is over at: its floor when it booked more, else <see cref="ServiceMemLimitMb"/>.</summary>
+    public static double ServiceMemThreshold(long? bookedMb) => Math.Max(bookedMb ?? 0, ServiceMemLimitMb);
+
+    /// <summary>
+    /// Whether a run ended ON ITS OWN, as tman recorded it: it exited, and nobody ended it — not its owner (<c>tman kill</c>, a
+    /// Ctrl+C, a SIGTERM or SIGKILL from the agent that started it), not tman (a limit, a reap), not a move. A dev server
+    /// booked with --service that its agent stops after a test run did a service's job; only one that finishes by itself was
+    /// work that ends. Unknown (no record) is not on its own.
+    /// </summary>
+    public static bool EndedOnItsOwn(TmanRunRecord? end) =>
+        end is not null
+        && end.Outcome.Outcome != RunOutcome.Cancelled
+        && end.EndReason is null or "exit"
+        && string.IsNullOrEmpty(end.KillReason)
+        && end.ExitCode is { } code && !StoppedBySignal(code);
+
+    /// <summary>An exit that says the process was stopped: SIGINT, SIGKILL, SIGTERM (128 + n, or tman's -n), or a Windows Ctrl+C.</summary>
+    private static bool StoppedBySignal(int code) => code is 130 or 137 or 143 or -2 or -9 or -15 or RunOutcome.WindowsControlCExit;
+
+    /// <summary>A service that ended after <paramref name="life"/> having used <paramref name="cpuSeconds"/>: was it a build?</summary>
+    public static bool BuildShapedService(TimeSpan life, double? cpuSeconds) =>
+        life > TimeSpan.Zero && life <= ServiceShortLife && cpuSeconds is { } cpu
+        && cpu >= BuildShapedCpuSeconds && cpu / life.TotalSeconds >= BuildShapedMeanCores;
+
     /// <summary>The memory over which a run is over its booking; null when it booked none (nothing to be over).</summary>
     public static double? MemThreshold(long? bookedMb) =>
         bookedMb is > 0 and { } b ? Math.Max(b * MemFactor, b + MemSlackMb) : null;
@@ -195,14 +252,18 @@ internal static class OveruseRule
     }
 
     /// <summary>
-    /// Why somebody has to step in, or null: the one place that decides it. The worst first. <paramref name="keptOutFor"/> is
+    /// Why somebody has to step in, or null: the one place that decides it. The worst first. A service over what a service may
+    /// use (<paramref name="serviceOverFor"/>, how long it has been) needs somebody by itself: it took room without queueing for it.
+    /// <paramref name="keptOutFor"/> is
     /// how long the waiter kept out longest has been; <paramref name="memSlowFor"/> and <paramref name="cpuSlowFor"/> how long
     /// the machine's tman has reported that pressure without a break.
     /// </summary>
-    public static string? NeedOf(bool oomRisk, TimeSpan? memSlowFor, TimeSpan? cpuSlowFor, TimeSpan? keptOutFor, bool coresOver, bool memOver) =>
+    public static string? NeedOf(bool oomRisk, TimeSpan? memSlowFor, TimeSpan? cpuSlowFor, TimeSpan? keptOutFor, bool coresOver, bool memOver,
+        TimeSpan? serviceOverFor = null) =>
         oomRisk ? OomRisk
         : (memOver && memSlowFor >= SlowedFor) || (coresOver && cpuSlowFor >= SlowedFor) ? Slowed
         : keptOutFor >= WaitLimit ? Waiting
+        : serviceOverFor >= ServiceOverFor ? ServiceOver
         : null;
 
     public static double UnattributedThreshold(double? capacityCores) =>
@@ -405,6 +466,8 @@ internal sealed class OveruseMeter
     public bool MemOver { get; private set; }
     /// <summary>A streak over the threshold is open (the machine is worth polling at full rate).</summary>
     public bool Suspect => _overSince is not null;
+    /// <summary>Since when it has been over without a break, or null.</summary>
+    public DateTimeOffset? OverSince => _overSince;
 
     /// <summary>
     /// One poll's reading at <paramref name="at"/>. A poll already seen changes nothing. Over is cores over
@@ -520,6 +583,14 @@ internal sealed class FleetOveruse : IDisposable
     private readonly Dictionary<string, (string Machine, DateTimeOffset At)> _released = new(StringComparer.Ordinal);
     private readonly Dictionary<string, DateTimeOffset> _releaseRetry = new(StringComparer.Ordinal);
     private readonly Queue<string> _ended = new();
+    /// <summary>machine/run → each running service as last seen, to judge it when it ends (<see cref="OveruseRule.BuildShapedService"/>).</summary>
+    private readonly Dictionary<string, ServiceSeen> _services = new(StringComparer.OrdinalIgnoreCase);
+    /// <summary>The state review's list: services flagged, newest last, bounded by count and age.</summary>
+    private readonly List<FleetServiceFlagWire> _serviceFlags = [];
+    internal const int ServiceFlagsKept = 64;
+    internal static readonly TimeSpan ServiceFlagsFor = TimeSpan.FromHours(24);
+
+    internal sealed record ServiceSeen(string Key, string Machine, FleetAllocationWire Run, DateTimeOffset FirstAt, DateTimeOffset LastAt, double? CpuSeconds);
     private readonly SemaphoreSlim _ticking = new(1, 1);
     private readonly ITimer? _timer;
 
@@ -535,6 +606,9 @@ internal sealed class FleetOveruse : IDisposable
         public string? Queue { get; init; }
         public int? Pid { get; set; }
         public bool Hold { get; init; }              // the booking judged is a hold (its work runs nested under it)
+        public bool Service { get; init; }           // booked as a service (it skipped the queue): held to OveruseRule.ServiceThreshold
+        public DateTimeOffset? OverSince { get; set; } // since when it has been over without a break
+        public bool Flagged { get; set; }            // on the state review's list already
         public bool LoadMeasured { get; set; } = true; // tman measures the host's load, so it charges what the run uses
         public double Booked { get; init; }
         public long? BookedMemMb { get; init; }
@@ -679,11 +753,13 @@ internal sealed class FleetOveruse : IDisposable
             var ended = new List<Episode>();
             var wake = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             var resolve = new Dictionary<string, List<FleetAllocationWire>>(StringComparer.OrdinalIgnoreCase);
-            lock (_gate) Observe(snap, now, started, ended, wake, resolve);
+            var exitedServices = new List<ServiceSeen>();
+            lock (_gate) Observe(snap, now, started, ended, wake, resolve, exitedServices);
             foreach (var m in wake) _host.Wake(m);
             foreach (var (machine, runs) in resolve) await ResolveAsync(snap, machine, runs, ct).ConfigureAwait(false);
             foreach (var ep in ended) End(ep);
             foreach (var ep in started) Begin(ep, snap);
+            foreach (var svc in exitedServices) await FlagBuildShapedAsync(svc, snap, now, ct).ConfigureAwait(false);
             List<Episode> open;
             lock (_gate) open = _episodes.Values.ToList();
             foreach (var ep in open) await AdvanceAsync(ep, snap, now, ct).ConfigureAwait(false);
@@ -694,7 +770,7 @@ internal sealed class FleetOveruse : IDisposable
 
     // Under _gate.
     private void Observe(FleetSnapshotWire snap, DateTimeOffset now, List<Episode> started, List<Episode> ended, HashSet<string> wake,
-        Dictionary<string, List<FleetAllocationWire>> resolve)
+        Dictionary<string, List<FleetAllocationWire>> resolve, List<ServiceSeen> exitedServices)
     {
         var seen = new HashSet<string>(StringComparer.Ordinal);
         var listed = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
@@ -703,7 +779,7 @@ internal sealed class FleetOveruse : IDisposable
             // A machine that did not answer says nothing about its runs: keep what is known.
             if (machine.State != "ok" || machine.PolledAt is not { } polledMs)
             {
-                foreach (var k in _meters.Keys.Where(k => k.StartsWith(machine.Name + "/", StringComparison.OrdinalIgnoreCase)
+                foreach (var k in _meters.Keys.Concat(_services.Keys).Where(k => k.StartsWith(machine.Name + "/", StringComparison.OrdinalIgnoreCase)
                     || k == "machine:" + machine.Name)) seen.Add(k);
                 continue;
             }
@@ -731,11 +807,12 @@ internal sealed class FleetOveruse : IDisposable
                 seen.Add(key);
                 var meter = _meters.TryGetValue(key, out var mt) ? mt : _meters[key] = new OveruseMeter();
                 var booked = run.Cores ?? 0;
-                var threshold = OveruseRule.Threshold(booked);
+                var threshold = run.Service ? OveruseRule.ServiceThreshold(booked) : OveruseRule.Threshold(booked);
+                if (run.Service) NoteService(key, machine.Name, run, subject, at);
                 _episodes.TryGetValue(key, out var ep);
                 var fresh = meter.LastAt is not { } seenAt || at > seenAt;
                 var change = meter.Observe(at, subject.CpuSeconds, subject.CurrentCores, threshold, ep is not null,
-                    subject.CurrentMemMb, OveruseRule.MemThreshold(run.MemMb),
+                    subject.CurrentMemMb, run.Service ? OveruseRule.ServiceMemThreshold(run.MemMb) : OveruseRule.MemThreshold(run.MemMb),
                     spike: OveruseRule.RisksOom(subject.CurrentMemMb, run.MemMb, machine.Capacity?.MemMb, available));
                 // A suspect is worth the read; until it is done no run here starts an incident: judging one before
                 // knowing whose tree it runs in is how a wrapper was asked about its child's cores.
@@ -747,7 +824,7 @@ internal sealed class FleetOveruse : IDisposable
                     {
                         Key = key, Incident = NewIncident(), Machine = machine.Name, RunId = run.Id, Name = run.Name ?? run.Program ?? run.Id,
                         Queue = run.Queue, Booked = booked, BookedMemMb = run.MemMb, Threshold = threshold, Since = now,
-                        AdmittedAt = run.AdmittedAt, Nested = subject.Nested, Hold = run.Hold,
+                        AdmittedAt = run.AdmittedAt, Nested = subject.Nested, Hold = run.Hold, Service = run.Service,
                     };
                     _episodes[key] = ep;
                     started.Add(ep);
@@ -762,6 +839,7 @@ internal sealed class FleetOveruse : IDisposable
                 {
                     ep.Measured = meter.Measured ?? ep.Measured;
                     ep.MemMb = meter.MemMb ?? ep.MemMb;
+                    ep.OverSince = meter.OverSince;
                     if (meter.CoresOver || meter.MemOver) (ep.CoresOver, ep.MemOver) = (meter.CoresOver, meter.MemOver);
                     ep.Pid = run.Pid ?? ep.Pid;
                     ep.LoadMeasured = machine.Queues.Any(q => q.Unattributed is not null);
@@ -806,6 +884,15 @@ internal sealed class FleetOveruse : IDisposable
             _meters.Remove(key);
             if (_episodes.Remove(key, out var ep)) ended.Add(ep);
         }
+        // A service a machine that answered no longer lists has ended: one that lived minutes and did a build's work is flagged.
+        foreach (var (key, svc) in _services.Where(kv => !seen.Contains(kv.Key)).ToList())
+        {
+            _services.Remove(key);
+            // One already flagged for its use was told then; its end is the same story.
+            if (OveruseRule.BuildShapedService(svc.LastAt - svc.FirstAt, svc.CpuSeconds)
+                && !_serviceFlags.Any(f => f.RunId == svc.Run.Id && string.Equals(f.Machine, svc.Machine, StringComparison.OrdinalIgnoreCase)))
+                exitedServices.Add(svc);
+        }
         // Whose tree a run is in goes with the run; an unreachable machine's are kept, as its meters are.
         var answered = snap.Machines.Where(m => m.State == "ok" && m.PolledAt is not null).Select(m => m.Name + "/").ToList();
         foreach (var key in _enclosure.Keys.Where(k => !listed.Contains(k) && answered.Any(m => k.StartsWith(m, StringComparison.OrdinalIgnoreCase))).ToList())
@@ -847,7 +934,13 @@ internal sealed class FleetOveruse : IDisposable
             var longest = ep.KeptOut.Count == 0 ? null : For(ep.KeptOut.Values.Min(v => v.Since));
             var (memSlow, cpuSlow) = (For(slow.Memory), For(slow.Cpu));
             var need = OveruseRule.NeedOf(OveruseRule.RisksOom(ep.MemMb, ep.BookedMemMb, machine.Capacity?.MemMb, available),
-                memSlow, cpuSlow, longest, ep.CoresOver, ep.MemOver);
+                memSlow, cpuSlow, longest, ep.CoresOver, ep.MemOver, ep.Service ? For(ep.OverSince) : null);
+            if (need == OveruseRule.ServiceOver && !ep.Flagged)
+            {
+                ep.Flagged = true;
+                AddServiceFlag(new FleetServiceFlagWire(OveruseRule.ServiceOverLimit, machine.Name, ep.RunId!, ep.Name, at.ToUnixTimeMilliseconds(),
+                    ep.Measured, ep.MemMb, null, null, ep.Incident));
+            }
             if (need is not null && need != ep.Need) ServerLog.Log($"fleet.overuse: {ep.Incident} {machine.Name}/{ep.RunId} needs somebody: {need}");
             if (need is not null && ep.Need is null)
             {
@@ -867,10 +960,78 @@ internal sealed class FleetOveruse : IDisposable
                     ? $"{machine.Name} is slowed: jobs there have been losing time waiting for memory for {MinutesOf(memSlow!.Value)}"
                     : $"{machine.Name} is slowed: more threads than its CPUs can run have been queued for {MinutesOf(cpuSlow!.Value)}",
                 OveruseRule.Waiting => $"other work waits because of it: {ep.KeptOut.Count} run{(ep.KeptOut.Count == 1 ? "" : "s")} on {machine.Name} kept out, the longest for {MinutesOf(longest!.Value)}",
+                OveruseRule.ServiceOver => $"it was booked as a service (tman run --service, which skips the queue) and has used more than a service may "
+                    + $"({Cores(OveruseRule.ServiceThreshold(ep.Booked))} cores / {Mem((long)OveruseRule.ServiceMemThreshold(ep.BookedMemMb))}) for {MinutesOf(For(ep.OverSince)!.Value)}",
                 _ => null,
             };
         }
     }
+
+    // Under _gate.
+    private void NoteService(string key, string machine, FleetAllocationWire run, OveruseSubject subject, DateTimeOffset at)
+    {
+        var first = _services.TryGetValue(key, out var was) ? was.FirstAt
+            : run.AdmittedAt is { } a ? DateTimeOffset.FromUnixTimeMilliseconds(a) : at;
+        _services[key] = new ServiceSeen(key, machine, run, first, at, subject.CpuSeconds ?? was?.CpuSeconds);
+    }
+
+    // Under _gate.
+    private void AddServiceFlag(FleetServiceFlagWire flag)
+    {
+        _serviceFlags.Add(flag);
+        var oldest = (_time.GetUtcNow() - ServiceFlagsFor).ToUnixTimeMilliseconds();
+        _serviceFlags.RemoveAll(f => f.At < oldest);
+        if (_serviceFlags.Count > ServiceFlagsKept) _serviceFlags.RemoveRange(0, _serviceFlags.Count - ServiceFlagsKept);
+        ServerLog.Log($"fleet.overuse: service {flag.Machine}/{flag.RunId} ({flag.Name}) flagged: {flag.Kind}");
+    }
+
+    /// <summary>
+    /// A service that ended within minutes having done a build's work: on the state review's list, announced, and its agent told
+    /// once (its mailbox; there is nothing left to stop, so nobody is asked).
+    /// </summary>
+    private async Task FlagBuildShapedAsync(ServiceSeen svc, FleetSnapshotWire snap, DateTimeOffset now, CancellationToken ct)
+    {
+        var life = svc.LastAt - svc.FirstAt;
+        var run = svc.Run;
+        var name = run.Name ?? run.Program ?? run.Id;
+        // Only a service that finished by itself: one its owner stopped (a dev server killed after the tests it served) or
+        // tman ended did not "exit on its own", and is not told it ran a build.
+        TmanRunRecord? end;
+        try { end = await _host.EndOfAsync(svc.Machine, run.TmanId ?? run.Id, ct).ConfigureAwait(false); }
+        catch (Exception ex) when (ex is not OperationCanceledException || !ct.IsCancellationRequested) { end = null; }
+        if (!OveruseRule.EndedOnItsOwn(end))
+        {
+            ServerLog.Log($"fleet.overuse: service {svc.Machine}/{run.Id} ({name}) ended after {(long)life.TotalSeconds}s, "
+                + (end is null ? "and how it ended could not be read: not flagged" : "stopped, not exited on its own: not flagged"));
+            return;
+        }
+        var (owner, how) = ResolveOwner(run, snap.Agents, LocalMachineOf(snap), pid => _host.ActivityOf(pid) is not null);
+        lock (_gate)
+            AddServiceFlag(new FleetServiceFlagWire(OveruseRule.ServiceBuildShaped, svc.Machine, run.Id, name, now.ToUnixTimeMilliseconds(),
+                null, null, svc.CpuSeconds, (long)life.TotalSeconds, null));
+        var told = owner is not null
+            && await _host.SendAsync(owner, ServiceBuildNote(svc.Machine, run.Id, name, life, svc.CpuSeconds ?? 0), typed: false, ct).ConfigureAwait(false);
+        _host.Emit(EventType, owner, new
+        {
+            state = "service-flagged",
+            kind = OveruseRule.ServiceBuildShaped,
+            machine = svc.Machine,
+            runId = run.Id,
+            name,
+            lifeSeconds = (long)life.TotalSeconds,
+            cpuSeconds = svc.CpuSeconds,
+            owner,
+            ownerHow = how,
+            told,
+        });
+    }
+
+    internal static string ServiceBuildNote(string machine, string runId, string name, TimeSpan life, double cpuSeconds) =>
+        $"BeagleTerm: your tman run '{name}' ({runId}) on {machine} was booked as a service (tman run --service, op start --service, "
+        + $"a serve entry or an add-on), which skips the queue, and it exited on its own after {MinutesOf(life)} having used {cpuSeconds:0} cpu-seconds: "
+        + "that is a build or a test, not a service. A service is for what runs and waits (a server, a watcher). Run builds and tests "
+        + "without --service (fleet-run, or bctl op start without it) so they queue for their room. If it was a server that crashed, "
+        + "this is its crash. It is on the fleet state review's list.";
 
     /// <summary>How many runs' ancestry one read asks for.</summary>
     internal const int MaxAncestryReads = 64;
@@ -1534,6 +1695,15 @@ internal sealed class FleetOveruse : IDisposable
     /// </summary>
     internal static string AgentNote(Episode ep, DateTimeOffset now)
     {
+        if (ep.Need == OveruseRule.ServiceOver)
+            return $"BeagleTerm over-use incident {ep.Incident}: your tman run '{ep.Name}' ({ep.RunId}) on {ep.Machine} was booked with --service "
+                + $"(op start --service, a serve entry or an add-on), which skips the queue at a floor of {ep.Booked.ToString("0.##", CultureInfo.InvariantCulture)} cores. Why this needs you: {ep.NeedText}. "
+                + "A service is for what runs and waits (a server, a watcher); a build or a test must queue for its room. "
+                + $"Options: (1) kill it (tman kill {ep.RunId} on {ep.Machine}, or bctl fleet cancel {ep.RunId} --machine {ep.Machine}) and run it again "
+                + "without --service (fleet-run, or bctl op start without it); (2) let it finish, if it is nearly done; (3) if it really is a server that "
+                + "needs this much, restart it with a floor that says so (tman run --service --cores N --mem M; an add-on's service cores=/mem=). "
+                + $"Answer with: bctl fleet overuse reply {ep.Incident} --action killed|finishing|fixed-future|restarting|needs-user --note \"...\" "
+                + $"(MCP: fleet_overuse_reply). With no answer in {MinutesOf(EscalateAfter)} while that lasts, the user is asked.";
         var n = CapOf(ep.Booked);
         var m = Math.Max(n + 1, (int)Math.Ceiling(ep.Measured));
         var memFix = ep.MemOver && ep.MemMb is { } used ? $" --mem {Math.Max(1, (int)Math.Ceiling(used / 1024.0 * 1.25))}G" : "";
@@ -1650,8 +1820,12 @@ internal sealed class FleetOveruse : IDisposable
     public FleetSnapshotWire Annotate(FleetSnapshotWire snap)
     {
         Dictionary<string, FleetOveruseWire> marks;
+        List<FleetServiceFlagWire>? flags;
         lock (_gate)
         {
+            var oldest = (_time.GetUtcNow() - ServiceFlagsFor).ToUnixTimeMilliseconds();
+            flags = _serviceFlags.Any(f => f.At >= oldest) ? _serviceFlags.Where(f => f.At >= oldest).ToList() : null;
+            if (flags is not null) snap = snap with { ServiceFlags = flags };
             if (_episodes.Count == 0) return snap;
             marks = _episodes.Values.Where(e => e.RunId is not null).ToDictionary(
                 e => e.Key, e => new FleetOveruseWire(e.Since.ToUnixTimeMilliseconds(), e.Booked, e.Measured, e.Stage, e.Owner,

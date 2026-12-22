@@ -83,7 +83,8 @@ internal sealed record RecoveredTranscript(
 /// (<c>&lt;hash&gt;.archive</c>, appended to and never truncated) and the live file is rewritten
 /// holding the newer half. Archive plus live is every line ever written, in order. Nothing is
 /// deleted by age. A transcript goes only when the user ends the thing it describes (a closed
-/// chat, a killed process, a shut-down desktop), and that delete takes the archive with it. The
+/// chat, a killed process, a shut-down desktop), and that delete takes the archive with it; and
+/// lines of one go only when the user clears the output they hold (<see cref="RemoveLinesAsync"/>). The
 /// only line refused is one over <see cref="MaxLineBytes"/> — a framing bound, not a storage one.
 /// </para>
 /// <para>
@@ -201,6 +202,8 @@ internal sealed class TranscriptStore : IAsyncDisposable
     private sealed record ResetOp(string Path, string Header, IReadOnlyList<string> Lines, int ArchiveHead = 0,
         bool Continue = false) : Op;
     private sealed record DeleteOp(string Path) : Op;
+    /// <summary>Removes the lines <paramref name="Keep"/> refuses, from the live file and its archive.</summary>
+    private sealed record RemoveLinesOp(string Path, Func<string, bool> Keep) : Op;
     private sealed record UpdateHeaderOp(string Path, Func<TranscriptHeader, TranscriptHeader> Mutate) : Op;
     private sealed record FlushOp(TaskCompletionSource Done) : Op;
     private sealed record ReadOp(string Path, TaskCompletionSource<RecoveredTranscript?> Done, bool IncludeArchive = false) : Op;
@@ -363,6 +366,20 @@ internal sealed class TranscriptStore : IAsyncDisposable
     /// </summary>
     public Task DeleteAsync(string kind, string key, CancellationToken ct = default)
         => EnqueueAcknowledged(new DeleteOp(PathFor(kind, key)), ct);
+
+    /// <summary>
+    /// Deletes the lines <paramref name="keep"/> answers false for, from the live file and its archive: the user cleared
+    /// the output they hold. Completes when both are rewritten on disk, and faults with the I/O failure if one could not
+    /// be (asking again removes what is left). In queue order, so lines appended before this call are covered and later
+    /// ones are not. A refused enqueue throws here, synchronously, as <see cref="ResetAsync"/>'s does.
+    /// <paramref name="keep"/> runs on the writer task.
+    /// </summary>
+    public Task RemoveLinesAsync(string kind, string key, Func<string, bool> keep)
+    {
+        var ack = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        Enqueue(new RemoveLinesOp(PathFor(kind, key), keep) { Ack = ack });
+        return ack.Task;
+    }
 
     /// <summary>
     /// Rewrites a transcript's header, keeping its lines. For facts learned after Begin — an
@@ -754,7 +771,7 @@ internal sealed class TranscriptStore : IAsyncDisposable
                         case ReadOp read: read.Done.TrySetException(ex); break;
                         case ReadAllOp readAll: readAll.Done.TrySetException(ex); break;
                         case FlushOp flush: flush.Done.TrySetException(ex); break;
-                        case ResetOp or DeleteOp or UpdateHeaderOp: _controlFailure ??= ex; break;
+                        case ResetOp or DeleteOp or UpdateHeaderOp or RemoveLinesOp: _controlFailure ??= ex; break;
                     }
                     op.Ack?.TrySetException(ex);
                     ServerLog.Log($"Transcript operation failed: {ex.GetType().Name}: {ex.Message}");
@@ -795,6 +812,13 @@ internal sealed class TranscriptStore : IAsyncDisposable
                 // on either faults the delete, and a retry finds the other already gone.
                 DeleteIfPresent(del.Path);
                 DeleteIfPresent(ArchivePathOf(del.Path));
+                break;
+
+            case RemoveLinesOp remove:
+                // The archive first: it is the older part, and a failure leaves the live file, which a retry reads again.
+                RemoveLines(ArchivePathOf(remove.Path), remove.Keep, deleteWhenEmpty: true);
+                RemoveLines(remove.Path, remove.Keep, deleteWhenEmpty: false);
+                _sizes.Remove(remove.Path);
                 break;
 
             case ResetOp { Continue: true } carry:
@@ -1092,6 +1116,48 @@ internal sealed class TranscriptStore : IAsyncDisposable
             // Logged by WriteWhole when the archive failed; the live file is as it was.
             if (_archiveRetryAt.Count >= _maxTrackedSizes) _archiveRetryAt.Clear();
             _archiveRetryAt[path] = DateTime.UtcNow + ArchiveRetryDelay;
+        }
+    }
+
+    /// <summary>
+    /// Rewrites one file without the lines <paramref name="keep"/> refuses: its header line and every kept line as they
+    /// are, streamed (an archive has no size bound) into a temp file that is flushed and renamed over it. Nothing is
+    /// written when nothing goes. A torn last line of an archive is a fragment the live file holds whole, and is dropped.
+    /// </summary>
+    private void RemoveLines(string path, Func<string, bool> keep, bool deleteWhenEmpty)
+    {
+        Stream stream;
+        try { stream = _openRead(path); }
+        catch (FileNotFoundException) { return; }
+        catch (DirectoryNotFoundException) { return; }
+        var temp = path + ".tmp";
+        long kept = 0, removed = 0;
+        try
+        {
+            using (var reader = new StreamReader(stream, Encoding.UTF8))
+            using (var fs = new FileStream(temp, FileMode.Create, FileAccess.Write, FileShare.None))
+            using (var w = new StreamWriter(fs, new UTF8Encoding(false)) { NewLine = "\n" })
+            {
+                RestrictMode(temp);
+                if (reader.ReadLine() is not { } header) return;
+                w.WriteLine(header);
+                while (reader.ReadLine() is { } line)
+                {
+                    if (line.Length == 0) continue;
+                    if (!keep(Unescape(line))) { removed++; continue; }
+                    w.WriteLine(line);
+                    kept++;
+                }
+                w.Flush();
+                fs.Flush(flushToDisk: true);
+            }
+            if (removed == 0) return;
+            if (kept == 0 && deleteWhenEmpty) DeleteIfPresent(path);
+            else SharedFile.Replace(temp, path);
+        }
+        finally
+        {
+            try { File.Delete(temp); } catch (Exception) { /* a leftover temp is swept at start-up */ }
         }
     }
 

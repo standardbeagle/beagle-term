@@ -260,25 +260,17 @@ internal static class InstanceDirSweeper
 
     /// <summary>
     /// Where <paramref name="instance"/>'s daemon could have put its socket and pid file: the
-    /// runtime directory and the temp fallback, each with the full and the compacted instance
-    /// suffix (<see cref="SocketPathBuilder"/>'s rule; never a second copy of it).
+    /// runtime directory and the temp fallback, by <see cref="SocketPathBuilder"/>'s rule and never a copy of it: a copy
+    /// here went on reading <c>UID</c> after the rule stopped.
     /// </summary>
     internal static IEnumerable<string> SocketDirectoriesFor(string instance)
     {
-        var suffixes = new[]
-        {
-            SocketPathBuilder.InstanceSuffixFor(instance),
-            SocketPathBuilder.CompactInstanceSuffixFor(instance),
-        };
-        var xdg = Environment.GetEnvironmentVariable("XDG_RUNTIME_DIR");
-        var user = Environment.GetEnvironmentVariable("UID") ?? Environment.UserName;
-        foreach (var suffix in suffixes.Distinct())
-        {
-            if (!string.IsNullOrEmpty(xdg)) yield return Path.Combine(xdg, $"beagle-term{suffix}");
-            yield return Path.Combine(Path.GetTempPath(), $"beagle-term-{user}{suffix}");
-            // A remote start's prologue always uses /tmp, whatever TMPDIR says.
-            yield return $"/tmp/beagle-term-{user}{suffix}";
-        }
+        var inputs = SocketPathBuilder.CurrentInputs(PathSettings.Current) with { Instance = instance };
+        // As this process sees the host, and as a daemon started without its XDG_RUNTIME_DIR, or whose start had no
+        // TMPDIR, did. Each with what an earlier build bound under an exported UID.
+        SocketPathBuilder.SocketInputs[] views = [inputs, inputs with { XdgRuntimeDir = null }, inputs with { XdgRuntimeDir = null, TempDir = "/tmp" }];
+        return views.SelectMany(v => SocketPathBuilder.CandidateDirectories(v).Concat(SocketPathBuilder.LegacyUidDirectories(v)))
+            .Distinct(StringComparer.Ordinal);
     }
 
     /// <summary>
@@ -298,6 +290,8 @@ internal static class InstanceDirSweeper
         var lockDir = Path.Combine(home, dirName + ".deploy.lock");
         if (Directory.Exists(lockDir)) Try(lockDir, () => Directory.Delete(lockDir, recursive: true));
 
+        // The startup log now lives in the install directory and goes with it; these are where builds before that kept
+        // it, left behind on hosts they deployed to.
         var uid = new LinuxRuntimeTempHost().EffectiveUid.ToString(CultureInfo.InvariantCulture);
         foreach (var log1 in new[] { $"/tmp/beagle-term-daemon-{uid}-{instance}.log", $"/tmp/beagle-term-daemon-{uid}-{instance}.log.1" })
             if (File.Exists(log1)) Try(log1, () => File.Delete(log1));

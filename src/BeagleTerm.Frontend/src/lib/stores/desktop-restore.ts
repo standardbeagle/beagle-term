@@ -25,6 +25,7 @@ import { flushSync } from 'svelte';
 import { send, on, onConnectionChange } from '$lib/stores/messages';
 import { correlationOf, tryRequest } from '$lib/stores/rpc';
 import { restoreSettled } from '$lib/stores/restore-settled';
+import { withClearedCommands } from '$lib/utils/console-clear';
 import { processConnectionKey } from '$lib/stores/connection.svelte';
 import { connectionKindFromString } from '$lib/utils/connection';
 import { sessionManagerStore } from '$lib/stores/session-manager.svelte';
@@ -68,12 +69,14 @@ import { followBackgroundRefusal, restartInlinePty, resumeInlinePty } from './in
 import { createDetachedRestart, type DetachedDesktopWire, type DetachedProcessWire } from './detached-restart';
 import { agentProcesses } from './agent-processes.svelte';
 import { consoleStore } from './console.svelte';
+import { noteDesktopsRestored } from './desktop-edits';
 import { dockStore } from './dock.svelte';
 import { paneTabs } from './pane-tabs.svelte';
 import {
   rebuildExecutionsFromHistory,
   rerunsOf,
   isStillRunning,
+  clearedCommandsOf,
   clearedExecutionsOf,
   clearedThroughOf,
   type HistoryEntryWire,
@@ -1115,6 +1118,7 @@ export function createDesktopRestore(deps: RestoreDeps) {
     bootSettled = true;
     restoreStatus.bootstrapSucceeded();
     renderRestoredLayout(payload);
+    noteDesktopsRestored((payload.desktops ?? []).map((d: any) => ({ id: d.id, host: d.host ?? null })));
     // A legacy broadcast can settle the boot while the correlated request still waits out its
     // deadline; the layout is here, so the boot is over either way.
     restoreSettled.endBootstrap();
@@ -1972,9 +1976,11 @@ export function createDesktopRestore(deps: RestoreDeps) {
     const info = consoleStore.shellInfo(shellId);
     if (!info?.sessionManagerId) return;
     const sessionManagerId = info.sessionManagerId;
-    listRequest<{ entries: HistoryEntryWire[] | null; recovered?: HistoryRecoveryWire | null; clearedThroughSeq?: number | null; clearedExecutionIds?: string[] | null }>(
+    listRequest<{ entries: HistoryEntryWire[] | null; recovered?: HistoryRecoveryWire | null; clearedThroughSeq?: number | null; clearedExecutionIds?: string[] | null; clearedCommands?: string[] | null }>(
       'sm:get-history', 'sm:history', ['sm:error'], { sessionManagerId }, sessionManagerId, (outcome) => {
-        if (!outcome.ok || !Array.isArray(outcome.value.entries) || outcome.value.entries.length === 0) return;
+        if (!outcome.ok) return;
+        recallCleared(info.cliId, clearedCommandsOf(outcome.value), info.hostKey);
+        if (!Array.isArray(outcome.value.entries) || outcome.value.entries.length === 0) return;
         const rebuilt = rebuildExecutionsFromHistory(outcome.value.entries, sessionManagerId, sessionManagerId,
           outcome.value.recovered, clearedThroughOf(outcome.value), clearedExecutionsOf(outcome.value));
         ctx.updateProcessState(info.cliId, (state) => {
@@ -1986,6 +1992,17 @@ export function createDesktopRestore(deps: RestoreDeps) {
         });
       });
   });
+
+  /** Commands whose output was cleared come back for recall only, ahead of what the page has cleared since. */
+  function recallCleared(processId: string, commands: string[], hostKey?: string) {
+    if (commands.length === 0) return;
+    ctx.updateProcessState(processId, (state) => {
+      const here = state.clearedCommands ?? [];
+      const mine = here.filter((c) => c.hostKey === hostKey);
+      const known = new Set(mine.map((c) => c.command));
+      state.clearedCommands = withClearedCommands(commands.filter((c) => !known.has(c)).map((command) => ({ command, ...(hostKey ? { hostKey } : {}) })), here);
+    });
+  }
 
   function restoreTranscript(processId: string, sessionManagerId: string) {
     // A command still running when the history was read comes back open (see `isStillRunning`).
@@ -2037,8 +2054,8 @@ export function createDesktopRestore(deps: RestoreDeps) {
       }
 
       // `recovered` names the entries a previous daemon persisted; the executions rebuilt from
-      // those are marked so the transcript shows where the restart fell. `clearedThroughSeq` is the
-      // user's last clear: what ran before it opens folded, as it was left (console-clear.ts).
+      // those are marked so the transcript shows where the restart fell. What an older window or
+      // daemon only marked as cleared is left out here (console-clear.ts).
       const rebuilt = rebuildExecutionsFromHistory(
         payload.entries, sessionManagerId, sessionManagerId, payload.recovered, clearedThroughOf(payload),
         clearedExecutionsOf(payload));
@@ -2931,6 +2948,7 @@ export function createDesktopRestore(deps: RestoreDeps) {
 
   return {
     renderRestoredLayout,
+    bringBackDesktopPty,
     rememberDetached,
     forgetDetached,
     forgetDesktop,

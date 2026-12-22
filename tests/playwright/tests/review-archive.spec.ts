@@ -85,8 +85,12 @@ test.describe('review panels', () => {
     await typeIn(page, asker, `& $bc surface ask ${id} 'Ship the migration ${token}?' --title 'Review ${token}' `
       + `--wait 180 | Set-Content ${psQuote(out)}`);
 
-    const card = page.locator(`${active} [data-testid="surface-${id}"]`);
-    await expect(card, 'the panel was not drawn on the tile that asked').toBeVisible({ timeout: 45_000 });
+    // A question is a post (post-placement.ts): it never renders among the terminals. The tile that asked carries
+    // only a marker; the card itself lives in the desktop's post column, opened by a click (marker, Inbox, rail).
+    const marker = page.locator(`${active} [data-testid="post-marker"]`);
+    await expect(marker, 'the tile that asked shows no marker').toContainText('Asks you something', { timeout: 45_000 });
+    const card = page.locator(`${active} [data-testid="notice-column"] [data-testid="surface-${id}"]`);
+    await expect(page.locator(`${active} [data-testid="surface-${id}"]`), 'the panel was drawn among the terminals').toHaveCount(0);
 
     // ---- listed: the Inbox's To review, and the Projects lens's Reviews ----------------------------
     await lens(page, 'inbox');
@@ -99,17 +103,18 @@ test.describe('review panels', () => {
     const pending = desktopSidebar(page).locator(`[data-testid="review-pending"][data-surface-id="${id}"]`);
     await expect(pending, 'the waiting panel never reached the Projects list').toBeVisible({ timeout: 15_000 });
 
-    // ---- opened from the list, from another desktop: it brings the asking desktop forward --------
-    // (The desktop tabs are the Sessions lens's panel, so each switch goes through it.)
+    // ---- opened from the list, from another desktop: in THAT desktop's column, which stays in front -----
+    // (post-open.ts: a post opens on the desktop the user is looking at; the card's owner link brings the tile
+    // forward when they want it. The desktop tabs are the Sessions lens's panel, so each switch goes through it.)
     await lens(page, 'sessions');
     await tabs(page).nth(otherTab).click();
     await expect(tabs(page).nth(otherTab)).toHaveClass(/active/, { timeout: 10_000 });
     await expect(page.locator(`${active} [data-testid="surface-${id}"]`)).toHaveCount(0);
     await lens(page, 'projects');
     await pending.click();
-    await expect(card).toBeVisible({ timeout: 15_000 });
+    await expect(card, 'the list did not open the panel in the post column').toBeVisible({ timeout: 15_000 });
     await lens(page, 'sessions');
-    await expect(tabs(page).nth(askTab)).toHaveClass(/active/, { timeout: 15_000 });
+    await expect(tabs(page).nth(otherTab)).toHaveClass(/active/);
     await lens(page, 'projects');
 
     // ---- answered: the command gets exactly what it always got ---------------------------------
@@ -118,7 +123,8 @@ test.describe('review panels', () => {
 
     // ---- off the active list and the strip; into the archive -----------------------------------
     await expect(pending).toHaveCount(0, { timeout: 15_000 });
-    await expect(card).toHaveCount(0, { timeout: 15_000 });
+    // The column keeps the answered post (it says what was answered), and its card takes no second answer.
+    await expect(card.getByRole('button', { name: 'Approve' }), 'an answered panel still takes an answer').toHaveCount(0, { timeout: 15_000 });
     const archivedRow = (p: Page) => desktopSidebar(p).locator(`[data-testid="review-archived"][data-surface-id="${id}"]`);
     // Earlier runs' reviews are archived too (the daemon keeps them), so unfold every project's.
     const openArchive = async (p: Page) => {
@@ -138,7 +144,11 @@ test.describe('review panels', () => {
     await openArchive(page);
     await expect(archivedRow(page)).toHaveAttribute('data-outcome', 'submitted');
     await expect(desktopSidebar(page).locator(`[data-testid="review-pending"][data-surface-id="${id}"]`)).toHaveCount(0);
-    await expect(page.locator(`[data-testid="surface-${id}"]`)).toHaveCount(0);
+    // Not back among the terminals, and nothing takes a second answer. (The post column, if it was left open,
+    // still shows the answered post: "You answered … Approve".)
+    const surfaceAnywhere = page.locator(`[data-testid="surface-${id}"]`);
+    await expect(page.locator(`[data-testid="surface-${id}"]:not([data-testid="notice-column"] *)`)).toHaveCount(0);
+    await expect(surfaceAnywhere.getByRole('button', { name: 'Approve' })).toHaveCount(0);
 
     // ---- read-only: what was asked, and what was answered --------------------------------------
     await archivedRow(page).click();

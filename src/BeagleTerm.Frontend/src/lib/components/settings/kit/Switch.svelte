@@ -10,9 +10,11 @@
     labelledBy?: string;
     describedBy?: string;
     label?: string;
+    /** The state is said beside it already: the switch alone. */
+    bare?: boolean;
   }
 
-  let { checked, onChange, labelledBy, describedBy, label }: Props = $props();
+  let { checked, onChange, labelledBy, describedBy, label, bare = false }: Props = $props();
 </script>
 
 <button
@@ -26,7 +28,7 @@
   onclick={() => onChange(!checked)}
 >
   <span class="track" aria-hidden="true"><span class="thumb"></span></span>
-  <span class="state" aria-hidden="true">{checked ? 'On' : 'Off'}</span>
+  {#if !bare}<span class="state" aria-hidden="true">{checked ? 'On' : 'Off'}</span>{/if}
 </button>
 
 <style>

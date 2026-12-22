@@ -16,7 +16,9 @@ namespace BeagleTerm.SessionServer.Fleet;
 /// and their generic failures (test failures among them) <c>unclassifiedFailures</c>, never re-labelled. <c>failures</c>
 /// is the two together, for older readers. <c>bookedOverUsedCores</c> is booked core-hours over cpu-hours, and
 /// <c>bookedOverPeakMem</c> booked memory over peak memory (wall-weighted, runs reporting both): how far bookings
-/// overstate use (1 = exact).
+/// overstate use (1 = exact). Both are over the runs tman could measure: <c>unmeasuredCoreHours</c> of the booked hours, in
+/// <c>unmeasuredRuns</c> runs, are for work it could not see (a Windows job booked from WSL), whose CPU is not in
+/// <c>cpuHours</c> or <c>utilisation</c> either.
 /// </para>
 /// </summary>
 internal sealed record FleetRunDayWire(
@@ -27,7 +29,8 @@ internal sealed record FleetRunDayWire(
     int Passed = 0, int Verdicts = 0, int InfraFailures = 0, Dictionary<string, int>? InfraCauses = null,
     int CancelledByOwner = 0, int CancelledBySystem = 0, int Relocated = 0, int Unknown = 0,
     int FleetFaults = 0, double? InfraFailureRate = null, int UnclassifiedRuns = 0, int UnclassifiedFailures = 0,
-    double? BookedOverUsedCores = null, double? BookedOverPeakMem = null);
+    double? BookedOverUsedCores = null, double? BookedOverPeakMem = null,
+    double UnmeasuredCoreHours = 0, int UnmeasuredRuns = 0);
 
 internal sealed record FleetRunHostStatsWire(string Host, List<string> Machines, double? CapacityCores, List<FleetRunDayWire> Days, FleetRunDayWire Total);
 
@@ -44,8 +47,8 @@ internal sealed record FleetRunTrendWire(
     double? CpuHoursPerDayBefore, double? CpuHoursPerDayRecent,
     double? WaitP90Before, double? WaitP90Recent);
 
-/// <summary>When each machine's tman records were last read, and why the last read failed if it did.</summary>
-internal sealed record FleetRunCollectionWire(string Machine, long? CollectedAt, long? AttemptedAt, string? Error, int Counted);
+/// <summary>When each machine's tman records were last read, why the last read failed if it did, and whether its latest work may be missing (<c>behind</c>).</summary>
+internal sealed record FleetRunCollectionWire(string Machine, long? CollectedAt, long? AttemptedAt, string? Error, int Counted, bool? Behind = null);
 
 internal sealed record FleetRunStatsWire(
     int Days, string From, string To, string TimeZone, long At,
@@ -175,7 +178,8 @@ internal static class FleetRunStats
         public int Runs, Failures, Cancelled, Waited;
         public int Passed, Verdicts, Infra, ByOwner, BySystem, Relocated, Unknown, ClassifiedCount, UnclassifiedRuns, UnclassifiedFailures;
         public readonly Dictionary<string, int> Causes = new(StringComparer.Ordinal);
-        public double Cpu, Wall, Booked, WaitMax, BookedMem, PeakMem;
+        public int UnmeasuredRuns;
+        public double Cpu, Wall, Booked, Unmeasured, WaitMax, BookedMem, PeakMem;
         public readonly int[] Hist = new int[FleetRunWaits.Buckets];
         public readonly Dictionary<string, int> Kinds = new(StringComparer.Ordinal);
         public double? Capacity;
@@ -191,6 +195,8 @@ internal static class FleetRunStats
             Cpu += r.CpuSeconds;
             Wall += r.WallSeconds;
             Booked += r.BookedCoreSeconds;
+            Unmeasured += r.UnmeasuredCoreSeconds;
+            UnmeasuredRuns += r.UnmeasuredRuns;
             BookedMem += r.BookedMemMbSeconds;
             PeakMem += r.PeakMemMbSeconds;
             if (r.OutcomeVersion >= 1)
@@ -225,6 +231,8 @@ internal static class FleetRunStats
             Cpu += a.Cpu;
             Wall += a.Wall;
             Booked += a.Booked;
+            Unmeasured += a.Unmeasured;
+            UnmeasuredRuns += a.UnmeasuredRuns;
             BookedMem += a.BookedMem;
             PeakMem += a.PeakMem;
             Passed += a.Passed;
@@ -262,8 +270,9 @@ internal static class FleetRunStats
                 ByOwner, BySystem, Relocated, Unknown,
                 Infra + BySystem, ClassifiedCount > 0 ? Math.Round((double)(Infra + BySystem) / ClassifiedCount, 4) : null,
                 UnclassifiedRuns, UnclassifiedFailures,
-                Cpu > 0 ? R(Booked / Cpu) : null,
-                PeakMem > 0 ? R(BookedMem / PeakMem) : null);
+                Cpu > 0 ? R(Math.Max(0, Booked - Unmeasured) / Cpu) : null,
+                PeakMem > 0 ? R(BookedMem / PeakMem) : null,
+                R(Unmeasured / 3600), UnmeasuredRuns);
         }
     }
 }

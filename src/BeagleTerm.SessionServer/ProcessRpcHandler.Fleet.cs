@@ -22,7 +22,9 @@ internal sealed partial class ProcessRpcHandler
     /// <summary>Spawns refused because their slot wait ended, kept for "Start again" (<c>respawnOf</c>).</summary>
     internal RefusedSpawns RefusedSpawns { get; } = new();
 
-    internal static readonly IReadOnlySet<string> Launchers = new HashSet<string>(StringComparer.Ordinal) { "operation", "template", "rerun" };
+    internal static readonly IReadOnlySet<string> Launchers = new HashSet<string>(StringComparer.Ordinal) { "operation", "template", "rerun", "addon" };
+
+    private const string SlotCancelled = "Cancelled while waiting for an agent slot";
 
     /// <summary>What the fleet decided for one spawn.</summary>
     internal sealed class FleetAdmission
@@ -32,6 +34,8 @@ internal sealed partial class ProcessRpcHandler
         public required string Command { get; init; }
         public string[]? Args { get; init; }
         public bool Refused { get; init; }
+        /// <summary>What a request that waited for this one is told (<see cref="TileStarts"/>).</summary>
+        public (string Reason, string? Why, string Message)? Refusal { get; init; }
         public bool Wrapped { get; init; }
         public object? Wire { get; init; }
         internal FleetHold? Slot { get; init; }
@@ -96,13 +100,13 @@ internal sealed partial class ProcessRpcHandler
                 // What it asked for is kept, so the window can start it again exactly (respawnOf).
                 if (!ct.IsCancellationRequested)
                     await client.ReplyErrorAsync(request, JsonRpcProtocol.InvalidParams,
-                        "Cancelled while waiting for an agent slot", new
+                        SlotCancelled, new
                         {
                             reason = "slot-cancelled",
                             why = outcome.Why,
                             respawnId = RefusedSpawns.Remember(client.Id, request.Params),
                         }, CancellationToken.None);
-                return new FleetAdmission { Command = command, Args = args, Refused = true };
+                return new FleetAdmission { Command = command, Args = args, Refused = true, Refusal = ("slot-cancelled", outcome.Why, SlotCancelled) };
             }
             return new FleetAdmission
             {
@@ -120,9 +124,13 @@ internal sealed partial class ProcessRpcHandler
         if (launch is not null && Launchers.Contains(launch) && !WindowsShells.WindowsShellCommand.Is(command))
         {
             var token = Guid.NewGuid().ToString("N")[..12];
-            var longLived = LaunchBooking.IsLongLived(request.GetParam("longLived") is { ValueKind: JsonValueKind.True },
+            // An add-on (Addons/AddonSupervisor) is long-lived by definition, and the only launch with a booking of its own.
+            // Only the daemon's own: its run name replaces the copy under that name, which no client may do to an add-on.
+            var addon = launch == "addon" && client.IsDaemonSelf;
+            var longLived = LaunchBooking.IsLongLived(addon || request.GetParam("longLived") is { ValueKind: JsonValueKind.True },
                 request.GetStringParam("cwd"), program, args, Capabilities.Serve.ServeHost.Current);
-            if (fleet.WrapForQueue(command, args, request.GetStringParam("kind"), request.GetStringParam("name"), token, longLived) is { } w)
+            var service = addon ? LaunchBooking.Service.From(request.GetParam("service")) : null;
+            if (fleet.WrapForQueue(command, args, request.GetStringParam("kind"), request.GetStringParam("name"), token, longLived, service) is { } w)
                 return new FleetAdmission
                 {
                     Command = w.Command,

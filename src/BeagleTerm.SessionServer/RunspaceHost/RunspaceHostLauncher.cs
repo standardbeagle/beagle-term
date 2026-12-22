@@ -108,7 +108,7 @@ internal sealed class RunspaceHostLauncher
                 m => ServerLog.Log(m, "shell-env")), ct).ConfigureAwait(false);
             var sessionId = Guid.NewGuid().ToString("N");
             var hostId = RunspaceHostProtocol.NewHostId();
-            var pipe = RunspaceHostProtocol.PipeName(BeagleTermPaths.InstanceName, Environment.UserName, hostId);
+            var pipe = HostPipeEndpoint.For(RunspaceHostProtocol.PipeName(BeagleTermPaths.InstanceName, Environment.UserName, hostId));
             var process = Start(dir, pipe, sessionId, hostId, spec, shell);
             var started = sw.ElapsedMilliseconds;
             RunspaceHostClient? client = null;
@@ -119,6 +119,7 @@ internal sealed class RunspaceHostLauncher
             catch
             {
                 try { if (!process.HasExited) process.Kill(entireProcessTree: true); } catch { }
+                HostPipeEndpoint.Remove(pipe);
                 throw;
             }
             var hosted = new HostedRunspace(client, process) { OnEnded = Forget };
@@ -210,6 +211,9 @@ internal sealed class RunspaceHostLauncher
         if (spec.Environment is { } extra)
             foreach (var (k, v) in extra) env[k] = v;
         GlobalizationFallback.ApplyTo(env);
+        // Its runtime endpoints in the private runtime temp directory, not the shared $TMPDIR; it gives the
+        // session the user's TMPDIR back at startup (RuntimeTempAdoption).
+        RuntimeTempDirectory.ApplyTo(env, PathSettings.Current);
 
         var process = System.Diagnostics.Process.Start(psi) ?? throw new InvalidOperationException("the runspace host did not start");
         try { process.StandardInput.Close(); process.StandardOutput.Close(); process.StandardError.Close(); } catch { }

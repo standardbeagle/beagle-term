@@ -1,13 +1,23 @@
 namespace BeagleTerm.SessionServer.Fleet;
 
 /// <summary>
-/// What a machine had in use at one poll, from its <c>tman queue --json</c>: what its queues have booked plus
-/// the load tman did not start (<c>unattributed</c>), against its capacity. tman measures that load on Linux
-/// only; elsewhere <see cref="Measured"/> is false and the sample is the bookings alone.
+/// What a machine had in use at one poll, from its <c>tman queue --json</c>, against its capacity: the host's use as tman
+/// measured it (<c>measured</c>, tman 0.24+). An older tman says only what its queues have booked and the load it did not start
+/// (<c>unattributed</c>), and the two are summed. That sum is no measure: a run using a tenth of its booking counts whole, and
+/// read as one it drew a machine at 5.9 of 8 cores as 160% busy (2026-12-22). tman measures on Linux only; elsewhere
+/// <see cref="Measured"/> is false and the sample is the bookings alone.
 /// </summary>
+/// <param name="Whole">What the whole physical machine uses, when this surface read it from its Windows sibling (<see cref="WholeOf"/>).</param>
 internal readonly record struct FleetUsageSample(
-    DateTimeOffset At, double Cores, long MemMb, double? CapacityCores, long? CapacityMemMb, bool Measured)
+    DateTimeOffset At, double Cores, long MemMb, double? CapacityCores, long? CapacityMemMb, bool Measured, TmanCost? Whole = null)
 {
+    /// <summary>
+    /// The physical machine's use by Windows' own counters, which hold the WSL VM, as the WSL surface read them
+    /// (<c>physical.peer.measured</c>); null when it read none that is fresh.
+    /// </summary>
+    public static TmanCost? WholeOf(TmanQueueReport report) =>
+        report.Physical?.Peer is { Reading: "fresh", Measured: { Os: "windows", HostCores: { } c, HostMemMb: { } m } } ? new TmanCost(c, m) : null;
+
     /// <summary>
     /// The sample a queue report gives, or null when it says nothing usable. tman reports <c>unattributed</c>
     /// per queue as the host's load less THAT queue's admissions, so booked + unattributed of any one queue is
@@ -20,7 +30,13 @@ internal readonly record struct FleetUsageSample(
         var measured = report.Queues.Any(q => q.Unattributed is not null);
         double cores;
         long mem;
-        if (measured)
+        // A host tman does not measure (Windows) reports zeros there, and no unattributed load: zeros are not a reading.
+        if (measured && report.Queues.Select(q => q.Measured).FirstOrDefault(m => m is { BusyCores: not null, InUseMb: not null }) is { } real)
+        {
+            cores = real.BusyCores!.Value + (real.ReserveCores ?? 0);
+            mem = real.InUseMb!.Value + (real.ReserveMb ?? 0);
+        }
+        else if (measured)
         {
             cores = report.Queues.Max(q => q.Booked.Cores + (q.Unattributed?.Cores ?? 0));
             mem = report.Queues.Max(q => q.Booked.MemMb + (q.Unattributed?.MemMb ?? 0));
@@ -30,7 +46,7 @@ internal readonly record struct FleetUsageSample(
             cores = report.Queues.Sum(q => q.Booked.Cores);
             mem = report.Queues.Sum(q => q.Booked.MemMb);
         }
-        return new FleetUsageSample(at, Math.Max(0, cores), Math.Max(0, mem), report.HostCores, report.HostMemMb, measured);
+        return new FleetUsageSample(at, Math.Max(0, cores), Math.Max(0, mem), report.HostCores, report.HostMemMb, measured, WholeOf(report));
     }
 }
 
@@ -140,7 +156,8 @@ internal sealed class FleetUsageHistory
     }
 
     /// <summary>
-    /// A host's series from its surfaces', per bucket. A surface tman measured sees everything on the
+    /// A host's series from its surfaces', per bucket: Windows' own counters for the whole machine where a surface read them
+    /// (<see cref="FleetUsageSample.WholeOf"/>), else put together. A surface tman measured sees everything on the
     /// machine it measures — a Windows surface's measure would include its WSL VM — so the host's load is
     /// the LARGEST measured surface's, plus the bookings of the surfaces tman cannot measure (today a Windows
     /// surface, whose bookings run beside a measured WSL distro). A bucket no surface answered in stays null.
@@ -153,21 +170,29 @@ internal sealed class FleetUsageHistory
         var mem = new List<int?>(Buckets);
         for (var i = 0; i < Buckets; i++)
         {
-            var (c, m) = Combine(surfaces.Select(s => (s.Cores[i], s.Mem[i], s.Measured)));
+            // A minute may hold polls with the whole reading and polls without: what one surface measured then is part of its peak.
+            var (c, m) = surfaces.Any(s => s.WholeCores[i] is not null)
+                ? (surfaces.Max(s => Largest(s.WholeCores[i], s.Measured ? s.Cores[i] : null)), surfaces.Max(s => Largest(s.WholeMem[i], s.Measured ? s.Mem[i] : null)))
+                : Combine(surfaces.Select(s => (s.Cores[i], s.Mem[i], s.Measured)));
             cpu.Add(Percent(c, capCores));
             mem.Add(Percent(m, capMem));
         }
         var latest = surfaces.Where(s => s.Latest is not null).Select(s => s.Latest!.Value).ToList();
-        var (nc, nm) = Combine(latest.Select(l => ((double?)l.Cores, (double?)l.MemMb, l.Measured)));
+        var wholeAt = latest.Where(l => l.Whole is not null).OrderBy(l => l.At).Select(l => (FleetUsageSample?)l).LastOrDefault();
+        var whole = wholeAt?.Whole;
+        var (nc, nm) = whole is not null ? (whole.Cores, whole.MemMb)
+            : Combine(latest.Select(l => ((double?)l.Cores, (double?)l.MemMb, l.Measured)));
         // Bookings alone on every surface, or on some (a Windows box beside its measured WSL distro): the
         // load nobody booked there — CI runners, browsers, a site's jobs — is not in the figure, and the
         // window must say so rather than show such a host as idler than it is.
-        var allBooked = surfaces.All(s => !s.Measured);
-        var someBooked = !allBooked && surfaces.Any(s => !s.Measured);
+        var allBooked = whole is null && surfaces.All(s => !s.Measured);
+        var someBooked = whole is null && !allBooked && surfaces.Any(s => !s.Measured);
         return new FleetUsageSeriesWire(h.Name, cpu, mem,
             latest.Count > 0 ? Percent(nc, capCores) : null, latest.Count > 0 ? Percent(nm, capMem) : null,
-            latest.Count > 0 ? latest.Max(l => l.At).ToUnixTimeMilliseconds() : null, allBooked ? true : null, someBooked ? true : null);
+            latest.Count > 0 ? (wholeAt?.At ?? latest.Max(l => l.At)).ToUnixTimeMilliseconds() : null, allBooked ? true : null, someBooked ? true : null);
     }
+
+    private static double? Largest(double? a, double? b) => a is null ? b : b is null ? a : Math.Max(a.Value, b.Value);
 
     private static (double? Cores, double? Mem) Combine(IEnumerable<(double? Cores, double? Mem, bool Measured)> parts)
     {
@@ -197,6 +222,8 @@ internal sealed class FleetUsageHistory
     {
         public double?[] Cores { get; } = new double?[Buckets];
         public double?[] Mem { get; } = new double?[Buckets];
+        public double?[] WholeCores { get; } = new double?[Buckets];
+        public double?[] WholeMem { get; } = new double?[Buckets];
         public double? CapCores { get; private set; }
         public double? CapMem { get; private set; }
         public bool Measured { get; private set; }
@@ -211,6 +238,11 @@ internal sealed class FleetUsageHistory
                 if (i < 0 || i >= Buckets) continue;
                 s.Cores[i] = Math.Max(s.Cores[i] ?? 0, x.Cores);
                 s.Mem[i] = Math.Max(s.Mem[i] ?? 0, x.MemMb);
+                if (x.Whole is { } w)
+                {
+                    s.WholeCores[i] = Math.Max(s.WholeCores[i] ?? 0, w.Cores);
+                    s.WholeMem[i] = Math.Max(s.WholeMem[i] ?? 0, w.MemMb);
+                }
                 s.Measured |= x.Measured;
                 s.Latest = x;
                 s.CapCores = x.CapacityCores ?? s.CapCores;

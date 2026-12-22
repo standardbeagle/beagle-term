@@ -248,6 +248,14 @@ public sealed partial class SessionServer
     /// <summary>Starts the successor in its own session (setsid, when the host has it) so nothing of the donor's ends it.</summary>
     private static int StartAdopterProcess(string[] command, string socketPath)
     {
+        var psi = AdopterStartInfo(command, socketPath, BeagleTerm.Utilities.PathSettings.Current);
+        using var process = Process.Start(psi) ?? throw new InvalidOperationException("the successor did not start");
+        return process.Id;
+    }
+
+    /// <summary>How the successor is started.</summary>
+    internal static ProcessStartInfo AdopterStartInfo(string[] command, string socketPath, BeagleTerm.Utilities.PathSettings settings)
+    {
         // Never in an install directory: a working directory pins the directory it is in, so a successor
         // in the donor's would hold the old install open (an installer renames, then deletes it), and one
         // in its own would block the NEXT install's swap. Nor under ~: it is the daemon, and goes where
@@ -271,8 +279,10 @@ public sealed partial class SessionServer
         }
         // This server started again: on a host without ICU it needs the same fallback to start at all.
         GlobalizationFallback.ApplyTo(psi.Environment);
-        using var process = Process.Start(psi) ?? throw new InvalidOperationException("the successor did not start");
-        return process.Id;
+        // Its runtime endpoints go where every launch's do. Not for a build that would keep the redirect: its terminals
+        // would get the private TMPDIR, and without XDG_RUNTIME_DIR it would bind its socket inside it.
+        if (BeagleTerm.Utilities.RuntimeTempDirectory.IsKnownTo(command)) BeagleTerm.Utilities.RuntimeTempDirectory.ApplyTo(psi.Environment, settings);
+        return psi;
     }
 
     /// <summary>
@@ -531,6 +541,7 @@ public sealed partial class SessionServer
                 Pipes = handedPipes.Count > 0 ? handedPipes : null,
                 Surfaces = surfaces.Count > 0 ? surfaces : null,
                 AnswersOnDisk = true,
+                Starts = _processHandler.TileStarts.Export() is { Count: > 0 } starts ? starts : null,
             };
 
             await channel.SendAsync("manifest", manifest, step.Token).ConfigureAwait(false);
@@ -810,6 +821,12 @@ public sealed partial class SessionServer
         if (!manifest.AnswersOnDisk)
             _surfaceHandler.Store.ForgetSaved(manifest.Processes.Concat(manifest.Pipes ?? []).Select(p => p.Id));
         foreach (var owner in manifest.Surfaces ?? []) _surfaceHandler.Store.ImportOwner(owner);
+        _processHandler.TileStarts.Import(manifest.Starts);
+        _processHandler.TileStarts.Load();
+        // From a donor that kept no such record: the first terminal of each session, which for a tile's own session is the tile.
+        foreach (var p in manifest.Processes.OrderBy(p => p.StartedAt))
+            _processHandler.TileStarts.Unnamed(SessionManagerRegistry.SessionKeyOf(manifest.Managers.Find(m => m.Id == p.SessionManagerId)?.IndexKey),
+                p.Id, TileStarts.DigestOf(p.Command, p.Args));
         _messageHandler.OnProcessesAdopted();
         _hasHandedTerminals = true;
         _follow.OnProcessesAdopted();

@@ -1,5 +1,5 @@
 /**
- * What a chat says when an MCP server listed in Settings → Agent tools was not given to its agent: the daemon
+ * What a chat says when an MCP server listed in Settings → Add-ons was not given to its agent: the daemon
  * reports it on `acp:created` as `mcp.withheld` (names and reasons only — never a value).
  */
 export interface McpWithheld { name: string; reason: string }

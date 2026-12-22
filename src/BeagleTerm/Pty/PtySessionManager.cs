@@ -212,7 +212,7 @@ public sealed class PtySessionManager : IDisposable
         try { SessionClosed?.Invoke(sessionId); }
         catch (Exception ex)
         {
-            System.Diagnostics.Debug.WriteLine($"Exception in SessionClosed handler for session {sessionId}: {ex.Message}");
+            BeagleTerm.App.DiagnosticLog.Log($"Exception in SessionClosed handler for session {sessionId}: {ex.Message}");
         }
     }
 
@@ -266,7 +266,7 @@ public sealed class PtySessionManager : IDisposable
         }
         catch (Exception ex)
         {
-            System.Diagnostics.Debug.WriteLine($"Exception in SessionDetached handler for session {sessionId}: {ex.Message}");
+            BeagleTerm.App.DiagnosticLog.Log($"Exception in SessionDetached handler for session {sessionId}: {ex.Message}");
         }
 
         return true;
@@ -292,7 +292,7 @@ public sealed class PtySessionManager : IDisposable
                 }
                 catch (Exception ex)
                 {
-                    System.Diagnostics.Debug.WriteLine($"Exception in SessionDetached handler for session {session.Id}: {ex.Message}");
+                    BeagleTerm.App.DiagnosticLog.Log($"Exception in SessionDetached handler for session {session.Id}: {ex.Message}");
                 }
             }
         }
@@ -418,7 +418,7 @@ public sealed class PtySessionManager : IDisposable
         }
         catch (Exception ex)
         {
-            System.Diagnostics.Debug.WriteLine($"Exception in OutputReceived handler for session {e.SessionId}: {ex.Message}");
+            BeagleTerm.App.DiagnosticLog.Log($"Exception in OutputReceived handler for session {e.SessionId}: {ex.Message}");
         }
     }
 
@@ -430,7 +430,7 @@ public sealed class PtySessionManager : IDisposable
         }
         catch (Exception ex)
         {
-            System.Diagnostics.Debug.WriteLine($"Exception in RichOutputReceived handler for session {e.SessionId}: {ex.Message}");
+            BeagleTerm.App.DiagnosticLog.Log($"Exception in RichOutputReceived handler for session {e.SessionId}: {ex.Message}");
         }
     }
 
@@ -442,7 +442,7 @@ public sealed class PtySessionManager : IDisposable
         }
         catch (Exception ex)
         {
-            System.Diagnostics.Debug.WriteLine($"Exception in ModeChanged handler for session {e.SessionId}: {ex.Message}");
+            BeagleTerm.App.DiagnosticLog.Log($"Exception in ModeChanged handler for session {e.SessionId}: {ex.Message}");
         }
     }
 
@@ -464,7 +464,7 @@ public sealed class PtySessionManager : IDisposable
         }
         catch (Exception ex)
         {
-            System.Diagnostics.Debug.WriteLine($"Exception in SessionExited handler for session {e.SessionId}: {ex.Message}");
+            BeagleTerm.App.DiagnosticLog.Log($"Exception in SessionExited handler for session {e.SessionId}: {ex.Message}");
         }
 
         // Remove the session from our collection (it's already exited)
@@ -500,7 +500,7 @@ public sealed class PtySessionManager : IDisposable
         }
         catch (Exception ex)
         {
-            System.Diagnostics.Debug.WriteLine(
+            BeagleTerm.App.DiagnosticLog.Log(
                 $"Exception in SessionUnverified handler for session {e.SessionId}: {ex.Message}");
         }
     }
@@ -514,25 +514,25 @@ public sealed class PtySessionManager : IDisposable
     private void OnSocketIframeRequested(object? sender, IframeRequestEventArgs e)
     {
         try { IframeRequested?.Invoke(this, e); }
-        catch (Exception ex) { System.Diagnostics.Debug.WriteLine($"Exception in IframeRequested handler: {ex.Message}"); }
+        catch (Exception ex) { BeagleTerm.App.DiagnosticLog.Log($"Exception in IframeRequested handler: {ex.Message}"); }
     }
 
     private void OnSocketIframeReleased(object? sender, IframeReleaseEventArgs e)
     {
         try { IframeReleased?.Invoke(this, e); }
-        catch (Exception ex) { System.Diagnostics.Debug.WriteLine($"Exception in IframeReleased handler: {ex.Message}"); }
+        catch (Exception ex) { BeagleTerm.App.DiagnosticLog.Log($"Exception in IframeReleased handler: {ex.Message}"); }
     }
 
     private void OnSocketIframePostMessageReceived(object? sender, IframePostMessageEventArgs e)
     {
         try { IframePostMessageReceived?.Invoke(this, e); }
-        catch (Exception ex) { System.Diagnostics.Debug.WriteLine($"Exception in IframePostMessageReceived handler: {ex.Message}"); }
+        catch (Exception ex) { BeagleTerm.App.DiagnosticLog.Log($"Exception in IframePostMessageReceived handler: {ex.Message}"); }
     }
 
     private void OnSocketBackgroundStartRequested(object? sender, BackgroundStartRequestEventArgs e)
     {
         try { BackgroundStartRequested?.Invoke(this, e); }
-        catch (Exception ex) { System.Diagnostics.Debug.WriteLine($"Exception in BackgroundStartRequested handler: {ex.Message}"); }
+        catch (Exception ex) { BeagleTerm.App.DiagnosticLog.Log($"Exception in BackgroundStartRequested handler: {ex.Message}"); }
     }
 
     private void UnsubscribeEvents(PtySession session)

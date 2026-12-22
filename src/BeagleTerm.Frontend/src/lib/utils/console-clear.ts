@@ -1,23 +1,17 @@
 /**
- * What `clear`, `cls`, `Clear-Host` and Ctrl+L do to a console: clear the VIEW, as a shell does.
+ * What `clear`, `cls`, `Clear-Host`, Ctrl+L and one block's Clear do to a console: finished output is removed for good.
  *
- * They used to remove every block, end the inline terminal any of them still ran, and rewrite the
- * daemon's console transcript to the running commands alone — so a reflex Ctrl+L killed a running
- * claude and deleted the record of everything that had run. A shell's `clear` does none of that:
- * the programs keep running and the scrollback is still there.
- *
- * Now a clear FOLDS blocks (`Execution.clearedFromView`) and removes nothing. What is still going
- * is never hidden: a live inline terminal (a `top`, a `claude`) goes to the dock first, as Ctrl+Shift+D
- * sends it (execution-actions `clearTranscript`), and what cannot be docked — a command running or queued
- * on the shell, a terminal that has not started — stays where it is. The
- * folded blocks come back from the "earlier" fold above the list. The daemon is told where the line
- * is (`sm:mark-cleared`) so a reload opens folded at the same place; its transcript keeps every entry.
+ * It is gone from the page and from its host (`sm:clear-output`: the daemon deletes it from its history and transcript),
+ * so no reload, reattach, restart or other window shows it again. Only output goes: the commands stay for recall (the
+ * shell's own history file, and `clearedCommands` for another machine's), and what still runs is never touched. A live
+ * inline terminal goes to the dock first, still running (execution-actions `clearTranscript`); a command running or
+ * queued on the shell, or a terminal that has not started, stays where it is.
  *
  * Pure: the store decides when, and owns the state it changes.
  */
 import type { Execution } from '$lib/types';
 
-/** Whether a block stays on screen through a clear. */
+/** Whether a block stays through a clear. */
 export function keepsThroughClear(
   execution: Execution,
   facts: { holdsLiveInlinePty: boolean; clearBlockId?: string }
@@ -25,44 +19,28 @@ export function keepsThroughClear(
   // The `clear` block itself goes even though it has not finished yet: the clear is what it does.
   if (facts.clearBlockId && execution.id === facts.clearBlockId) return false;
   // Running, or queued and not yet started: work the user may still need to see or stop.
-  if (!execution.endTime) return true;
+  // One a restart or a cancel cut off has no end time and never will: it is finished.
+  if (!execution.endTime && !execution.cancelled) return true;
   // An ended block can still be holding a live terminal (a restored one not yet re-bound).
   return facts.holdsLiveInlinePty;
 }
 
-/**
- * Folds the blocks a clear takes away, in place. Returns how many it folded. A block already folded
- * stays folded; a block kept now is folded by a later clear once it has ended.
- */
-export function foldForClear(
-  executions: Execution[],
-  holdsLiveInlinePty: (executionId: string) => boolean,
-  clearBlockId?: string
-): number {
-  let folded = 0;
-  for (const execution of executions) {
-    if (execution.clearedFromView) continue;
-    if (keepsThroughClear(execution, { holdsLiveInlinePty: holdsLiveInlinePty(execution.id), clearBlockId })) continue;
-    execution.clearedFromView = true;
-    folded++;
-  }
-  return folded;
+/** A command whose output was cleared, on the machine it ran on (absent: the console's own). */
+export interface ClearedCommand {
+  command: string;
+  hostKey?: string;
 }
 
-/** Opens the fold: every block a clear took away is shown again. Returns how many came back. */
-export function unfoldCleared(executions: Execution[]): number {
-  let shown = 0;
-  for (const execution of executions) {
-    if (!execution.clearedFromView) continue;
-    delete execution.clearedFromView;
-    shown++;
-  }
-  return shown;
-}
+/** The most cleared commands a console keeps for recall; its daemon keeps as many (`MaxClearedCommands`). */
+export const MAX_CLEARED_COMMANDS = 500;
 
-/** How many blocks a clear has folded away. */
-export function clearedCount(executions: readonly Execution[]): number {
-  let n = 0;
-  for (const execution of executions) if (execution.clearedFromView) n++;
-  return n;
+/** `kept` with the commands of `removed` blocks after it: no repeats of the one before, oldest dropped past the bound. */
+export function withClearedCommands(kept: readonly ClearedCommand[], removed: readonly ClearedCommand[]): ClearedCommand[] {
+  const out = [...kept];
+  for (const { command, hostKey } of removed) {
+    const last = out.at(-1);
+    if (!command.trim() || (last?.command === command && last.hostKey === hostKey)) continue;
+    out.push(hostKey ? { command, hostKey } : { command });
+  }
+  return out.slice(-MAX_CLEARED_COMMANDS);
 }

@@ -40,9 +40,10 @@ internal static class TransportStartupHelpers
     /// Drains <paramref name="stream"/> until EOF or timeout, discarding data.
     /// Used to prevent pipe backpressure from blocking exit.
     /// </summary>
-    public static async Task DrainAsync(Stream stream, TimeSpan timeout)
+    public static async Task DrainAsync(Stream stream, TimeSpan timeout, CancellationToken stop = default)
     {
-        using var cts = new CancellationTokenSource(timeout);
+        using var cts = CancellationTokenSource.CreateLinkedTokenSource(stop);
+        cts.CancelAfter(timeout);
         var buffer = new byte[4096];
         try
         {

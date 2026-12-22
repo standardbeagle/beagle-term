@@ -18,11 +18,18 @@ namespace BeagleTerm.Tests.InstallerScript;
 /// the real GUI is, but has no window and no exit event, so the close falls
 /// through to the kill — the polite routes are exercised against the real app on a Windows box.
 /// </para>
+///
+/// <para>
+/// The tests are five classes over this base, grouped by what they exercise. A class is one xUnit collection, so
+/// its tests run one after another: as one class, these 21 tests (about 14 s each, mostly waiting on stand-in
+/// processes, retries and relaunches) were a 5-minute serial chain under the rest of the suite. The installer
+/// finds processes by install directory and each test has its own temp root, so the classes run side by side.
+/// </para>
 /// </summary>
-public class InstallWindowsScriptTests : IDisposable
+public abstract class InstallWindowsScriptTestBase : IDisposable
 {
-    private readonly string _root = Directory.CreateTempSubdirectory("beagle-install-test-").FullName;
-    private readonly List<Process> _guis = [];
+    private protected readonly string _root = Directory.CreateTempSubdirectory("beagle-install-test-").FullName;
+    private protected readonly List<Process> _guis = [];
 
     public void Dispose()
     {
@@ -38,7 +45,7 @@ public class InstallWindowsScriptTests : IDisposable
         try { Directory.Delete(_root, true); } catch (IOException) { } catch (UnauthorizedAccessException) { }
     }
 
-    private static string FindScript(string name)
+    private protected static string FindScript(string name)
     {
         for (var dir = new DirectoryInfo(AppContext.BaseDirectory); dir is not null; dir = dir.Parent)
         {
@@ -48,7 +55,7 @@ public class InstallWindowsScriptTests : IDisposable
         throw new FileNotFoundException($"scripts/{name} not found above the test directory");
     }
 
-    private (string Home, string App, string Source) Lay()
+    private protected (string Home, string App, string Source) Lay()
     {
         var home = Path.Combine(_root, "home");
         var app = Path.Combine(home, ".local", "opt", "beagle-term");
@@ -63,7 +70,7 @@ public class InstallWindowsScriptTests : IDisposable
         return (home, app, source);
     }
 
-    private static (int Code, string Output) Run(string shell, string script, string home, params string[] args)
+    private protected static (int Code, string Output) Run(string shell, string script, string home, params string[] args)
     {
         var psi = new ProcessStartInfo(shell)
         {
@@ -83,14 +90,14 @@ public class InstallWindowsScriptTests : IDisposable
         return (process.ExitCode, stdout.Result + stderr.Result);
     }
 
-    private static (int Code, string Output) RunInstaller(string home, string source, params string[] extra) =>
+    private protected static (int Code, string Output) RunInstaller(string home, string source, params string[] extra) =>
         Run("pwsh", FindScript("install-windows.ps1"), home,
             new[] { "-Source", source, "-NoShortcut", "-SkipVerify" }.Concat(extra).ToArray());
 
     /// <summary>
     /// Makes the install directory's BeagleTerm.exe a runnable stand-in and starts <paramref name="copies"/> of it.
     /// </summary>
-    private void StartStandInGui(string app, int copies = 1)
+    private protected void StartStandInGui(string app, int copies = 1)
     {
         var exe = Path.Combine(app, "BeagleTerm.exe");
         if (!File.Exists(exe) || new FileInfo(exe).Length < 1024)
@@ -98,7 +105,7 @@ public class InstallWindowsScriptTests : IDisposable
         for (var i = 0; i < copies; i++) LaunchGui(exe);
     }
 
-    private void LaunchGui(string exe)
+    private protected void LaunchGui(string exe)
     {
         var psi = new ProcessStartInfo(exe, "/k")
         {
@@ -119,7 +126,7 @@ public class InstallWindowsScriptTests : IDisposable
     /// on the tablet (4-17s after each close), placed exactly where it hurts. Started by the install
     /// itself, so the swap always meets it: a relaunch the test timed raced the swap and lost.
     /// </summary>
-    private string WriteRelaunchHook(string app, int relaunches)
+    private protected string WriteRelaunchHook(string app, int relaunches)
     {
         var budget = Path.Combine(_root, "relaunch-budget.txt");
         File.WriteAllText(budget, relaunches.ToString());
@@ -143,9 +150,9 @@ public class InstallWindowsScriptTests : IDisposable
         return hook;
     }
 
-    private string RelaunchedPids => Path.Combine(_root, "relaunched-pids.txt");
+    private protected string RelaunchedPids => Path.Combine(_root, "relaunched-pids.txt");
 
-    private void KillRelaunched()
+    private protected void KillRelaunched()
     {
         if (!File.Exists(RelaunchedPids)) return;
         foreach (var line in File.ReadAllLines(RelaunchedPids))
@@ -161,9 +168,228 @@ public class InstallWindowsScriptTests : IDisposable
         }
     }
 
-    private bool AnyGuiAlive()
+    private protected bool AnyGuiAlive()
     {
         lock (_guis) return _guis.Any(p => !p.HasExited);
+    }
+
+    // ── The directory itself held ─────────────────────────────────────────────────────────────────────
+    //
+    // On a tablet the top-level move failed on four deploys in a row with every process of the install stopped, while
+    // every subdirectory could be renamed and no file had a holder: a handle on the directory ITSELF, by something the
+    // installing account cannot see. These tests hold one the same way — the directory opened with
+    // FILE_FLAG_BACKUP_SEMANTICS, sharing read and write but not delete — which refuses the rename and nothing inside.
+
+    private protected const uint GenericRead = 0x80000000;
+    private protected const uint FileShareRead = 0x1, FileShareWrite = 0x2;
+    private protected const uint OpenExisting = 3;
+    private protected const uint FileFlagBackupSemantics = 0x02000000;
+
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    private protected static extern SafeFileHandle CreateFileW(string name, uint access, uint share, IntPtr security,
+        uint disposition, uint flags, IntPtr template);
+
+    private protected static SafeFileHandle HoldDirectory(string dir)
+    {
+        var handle = CreateFileW(dir, GenericRead, FileShareRead | FileShareWrite, IntPtr.Zero, OpenExisting,
+            FileFlagBackupSemantics, IntPtr.Zero);
+        if (handle.IsInvalid) throw new IOException($"could not open {dir}: error {Marshal.GetLastWin32Error()}");
+        return handle;
+    }
+
+    private protected static string[] RollbackDirs(string app) =>
+        Directory.GetDirectories(Path.GetDirectoryName(app)!, Path.GetFileName(app) + ".rollback-*");
+
+    /// <summary>
+    /// A stand-in session daemon running from one of the install's server images (ServerImage.cs): an exe named
+    /// BeagleTerm.SessionServer.exe in <c>&lt;home&gt;\.config\beagleterm\server-images\&lt;id&gt;</c>, whose
+    /// <c>.image-source</c> names <paramref name="app"/> — what the installer keeps for a live upgrade.
+    /// </summary>
+    private protected Process StartStandInImageDaemon(string home, string app)
+    {
+        var image = Path.Combine(home, ".config", "beagleterm", "server-images", "0123456789abcdef");
+        Directory.CreateDirectory(image);
+        File.WriteAllText(Path.Combine(image, ".image-source"), app);
+        return StartStandIn(Path.Combine(image, "BeagleTerm.SessionServer.exe"), "--local");
+    }
+
+    /// <summary>
+    /// Starts a stand-in at <paramref name="exe"/> (a copy of cmd.exe that waits on a stdin that never closes) with
+    /// <paramref name="args"/> after <c>/k rem</c>, so its command line carries them and cmd ignores them.
+    /// </summary>
+    private protected Process StartStandIn(string exe, string args)
+    {
+        Directory.CreateDirectory(Path.GetDirectoryName(exe)!);
+        if (!File.Exists(exe) || new FileInfo(exe).Length < 1024)
+            File.Copy(Path.Combine(Environment.SystemDirectory, "cmd.exe"), exe, overwrite: true);
+        var psi = new ProcessStartInfo(exe, "/k rem " + args)
+        {
+            UseShellExecute = false,
+            CreateNoWindow = true,
+            RedirectStandardInput = true,
+            RedirectStandardOutput = true,
+            WorkingDirectory = Path.GetTempPath(),
+        };
+        var p = Process.Start(psi)!;
+        p.StandardOutput.ReadToEndAsync();
+        lock (_guis) _guis.Add(p);
+        return p;
+    }
+
+    private protected static string? SafePath(Process p)
+    {
+        try { return p.MainModule?.FileName; }
+        catch (Exception ex) when (ex is System.ComponentModel.Win32Exception or InvalidOperationException) { return null; }
+    }
+
+    /// <summary>An install script that records each call and exits 3 the first <paramref name="refusals"/> times.</summary>
+    private protected (string Count, string Script) FakeInstall(int refusals, string? path = null)
+    {
+        var count = Path.Combine(_root, "install-calls.txt");
+        var script = path ?? Path.Combine(_root, "fake-install.ps1");
+        File.WriteAllText(script, $$"""
+            param([string]$Source, [switch]$CloseGui, [string]$Instance)
+            Add-Content -LiteralPath '{{count}}' -Value "call -Source $Source $(if ($CloseGui) { '-CloseGui' })"
+            if (@(Get-Content -LiteralPath '{{count}}').Count -le {{refusals}}) { [Console]::Error.WriteLine('ERROR: BeagleTerm is running'); exit 3 }
+            exit 0
+            """);
+        return (count, script);
+    }
+}
+
+public sealed class InstallGuiRelaunchTests : InstallWindowsScriptTestBase
+{
+    [SkippableFact]
+    public void AGuiRelaunchedDuringTheInstallIsClosedAgainAndTheInstallLands()
+    {
+        Skip.IfNot(OperatingSystem.IsWindows(), "the installer is Windows-only");
+        var (home, app, source) = Lay();
+        StartStandInGui(app);
+        var hook = WriteRelaunchHook(app, relaunches: 2);
+
+        var (code, output) = RunInstaller(home, source, "-CloseGui", "-BeforeSwapHook", hook);
+
+        Assert.True(code == 0, output);
+        Assert.Contains("started again during the install", output);
+        Assert.Equal("new-version", File.ReadAllText(Path.Combine(app, "BeagleTerm.exe")).Trim());
+        Assert.False(Directory.Exists(app + ".new"));
+        Assert.False(Directory.Exists(app + ".old"));
+    }
+
+    [SkippableFact]
+    public void AGuiThatKeepsComingBackEndsTheInstallBoundedWithTheOldVersionIntact()
+    {
+        Skip.IfNot(OperatingSystem.IsWindows(), "the installer is Windows-only");
+        var (home, app, source) = Lay();
+        StartStandInGui(app);
+        var hook = WriteRelaunchHook(app, relaunches: 1000);
+
+        var (code, output) = RunInstaller(home, source, "-CloseGui", "-GuiCloseAttempts", "2", "-BeforeSwapHook", hook);
+
+        Assert.True(code == 3, output);
+        Assert.True(File.Exists(Path.Combine(app, "old-sentinel.txt")), output);
+        Assert.False(Directory.Exists(app + ".new"));
+        Assert.False(Directory.Exists(app + ".old"));
+    }
+}
+
+
+public sealed class InstallGuiCloseTests : InstallWindowsScriptTestBase
+{
+    [SkippableFact]
+    public void ARunningGuiIsRefusedWithItsOwnExitCodeWhenTheCallerDidNotAskToCloseIt()
+    {
+        Skip.IfNot(OperatingSystem.IsWindows(), "the installer is Windows-only");
+        var (home, app, source) = Lay();
+        StartStandInGui(app);
+
+        var (code, output) = RunInstaller(home, source);
+
+        // Says which it was when it fails: the stand-in died by itself, or the install did not see a live one.
+        Assert.True(code == 3, $"exit {code}, stand-in {(AnyGuiAlive() ? "alive" : "gone")}\n{output}");
+        Assert.True(AnyGuiAlive(), "the install closed a GUI it was not asked to close");
+        Assert.True(File.Exists(Path.Combine(app, "old-sentinel.txt")));
+        Assert.False(Directory.Exists(app + ".new"));
+    }
+
+    [SkippableFact]
+    public void CloseGuiClosesTheRunningGuiRightBeforeTheSwapAndSaysHow()
+    {
+        Skip.IfNot(OperatingSystem.IsWindows(), "the installer is Windows-only");
+        var (home, app, source) = Lay();
+        StartStandInGui(app);
+
+        var (code, output) = RunInstaller(home, source, "-CloseGui");
+
+        Assert.True(code == 0, output);
+        Assert.False(AnyGuiAlive());
+        // The stand-in has neither an exit event nor a window, so the log must say it was killed.
+        Assert.Contains("KILLED", output);
+        Assert.Equal("new-version", File.ReadAllText(Path.Combine(app, "BeagleTerm.exe")).Trim());
+        Assert.False(Directory.Exists(app + ".new"));
+        Assert.False(Directory.Exists(app + ".old"));
+    }
+}
+
+
+public sealed class InstallSwapRecoveryTests : InstallWindowsScriptTestBase
+{
+    [SkippableFact]
+    public void AFailurePartWayThroughTheInPlaceReplacementPutsEveryTouchedFileBack()
+    {
+        Skip.IfNot(OperatingSystem.IsWindows(), "the installer is Windows-only");
+        var (home, app, source) = Lay();
+        var hook = Path.Combine(_root, "fail-hook.ps1");
+        // Files are written in sorted order: BeagleTerm.exe (replaced) and locked.dll (added) land before this one fails.
+        File.WriteAllText(hook, "param($rel) if ($rel -like 'wwwroot*') { throw 'simulated failure writing ' + $rel }");
+
+        int code; string output;
+        using (HoldDirectory(app))
+            (code, output) = RunInstaller(home, source, "-InPlaceFileHook", hook);
+
+        Assert.True(code != 0, output);
+        Assert.Contains("moving it aside failed (System.IO.IOException", output);
+        Assert.Contains("simulated failure writing", output);
+        Assert.Contains("Every file it touched was put back", output);
+        Assert.Equal("old-version", File.ReadAllText(Path.Combine(app, "BeagleTerm.exe")).Trim());
+        Assert.True(File.Exists(Path.Combine(app, "old-sentinel.txt")));
+        Assert.False(File.Exists(Path.Combine(app, "locked.dll")), "a file only the new version has was left behind");
+        Assert.False(Directory.Exists(Path.Combine(app, "wwwroot")), "a directory only the new version has was left behind");
+        Assert.Equal(2, Directory.GetFiles(app, "*", SearchOption.AllDirectories).Length);
+        Assert.False(Directory.Exists(app + ".new"));
+        Assert.Empty(RollbackDirs(app));
+    }
+
+    /// <summary>
+    /// A replacement killed part-way leaves its rollback directory marked in progress and the install a mix of two
+    /// versions. The next install restores it first, so a failure of its own would fall back to a working version.
+    /// </summary>
+    [SkippableFact]
+    public void AnInterruptedInPlaceReplacementIsRestoredBeforeTheNextInstall()
+    {
+        Skip.IfNot(OperatingSystem.IsWindows(), "the installer is Windows-only");
+        var (home, app, source) = Lay();
+        File.WriteAllText(Path.Combine(app, "BeagleTerm.exe"), "half-replaced");
+        File.WriteAllText(Path.Combine(app, "added-by-the-new.dll"), "n");
+        var interrupted = app + ".rollback-20260101-000000";
+        Directory.CreateDirectory(Path.Combine(interrupted, "files"));
+        File.WriteAllText(Path.Combine(interrupted, "files", "BeagleTerm.exe"), "old-version");
+        File.WriteAllText(Path.Combine(interrupted, "journal.txt"), "saved\tBeagleTerm.exe\r\nadded\tadded-by-the-new.dll\r\n");
+        File.WriteAllText(Path.Combine(interrupted, "in-progress"), app);
+        // The install that follows fails before it changes anything, so what is left is what the restore made.
+        var hook = Path.Combine(_root, "fail-hook.ps1");
+        File.WriteAllText(hook, "param($rel) throw 'stop here'");
+
+        int code; string output;
+        using (HoldDirectory(app))
+            (code, output) = RunInstaller(home, source, "-InPlaceFileHook", hook);
+
+        Assert.True(code != 0, output);
+        Assert.Contains("Restoring the files an interrupted in-place install replaced", output);
+        Assert.Equal("old-version", File.ReadAllText(Path.Combine(app, "BeagleTerm.exe")).Trim());
+        Assert.False(File.Exists(Path.Combine(app, "added-by-the-new.dll")));
+        Assert.True(File.Exists(Path.Combine(app, "old-sentinel.txt")));
+        Assert.Empty(RollbackDirs(app));
     }
 
     [SkippableFact]
@@ -220,100 +446,44 @@ public class InstallWindowsScriptTests : IDisposable
         Assert.False(Directory.Exists(app + ".new"));
         Assert.False(Directory.Exists(app + ".old"));
     }
+}
 
+
+public sealed class InstallHeldDirectoryTests : InstallWindowsScriptTestBase
+{
     [SkippableFact]
-    public void ARunningGuiIsRefusedWithItsOwnExitCodeWhenTheCallerDidNotAskToCloseIt()
+    public void AHeldDirectoryWithAFileInUseIsNotReplacedInPlace()
     {
         Skip.IfNot(OperatingSystem.IsWindows(), "the installer is Windows-only");
         var (home, app, source) = Lay();
-        StartStandInGui(app);
+
+        int code; string output;
+        using (HoldDirectory(app))
+        using (new FileStream(Path.Combine(app, "old-sentinel.txt"), FileMode.Open, FileAccess.Read, FileShare.Read))
+            (code, output) = RunInstaller(home, source);
+
+        Assert.True(code != 0, output);
+        Assert.Contains("open in another process (old-sentinel.txt)", output);
+        Assert.Equal("old-version", File.ReadAllText(Path.Combine(app, "BeagleTerm.exe")).Trim());
+        Assert.False(Directory.Exists(app + ".new"));
+        Assert.Empty(RollbackDirs(app));
+    }
+
+    [SkippableFact]
+    public void ALeftoverRollbackDirectoryIsRemoved()
+    {
+        Skip.IfNot(OperatingSystem.IsWindows(), "the installer is Windows-only");
+        var (home, app, source) = Lay();
+        var stale = app + ".rollback-20260101-000000";
+        Directory.CreateDirectory(Path.Combine(stale, "files"));
+        File.WriteAllText(Path.Combine(stale, "files", "BeagleTerm.exe"), "older-version");
 
         var (code, output) = RunInstaller(home, source);
 
-        // Says which it was when it fails: the stand-in died by itself, or the install did not see a live one.
-        Assert.True(code == 3, $"exit {code}, stand-in {(AnyGuiAlive() ? "alive" : "gone")}\n{output}");
-        Assert.True(AnyGuiAlive(), "the install closed a GUI it was not asked to close");
-        Assert.True(File.Exists(Path.Combine(app, "old-sentinel.txt")));
-        Assert.False(Directory.Exists(app + ".new"));
-    }
-
-    [SkippableFact]
-    public void CloseGuiClosesTheRunningGuiRightBeforeTheSwapAndSaysHow()
-    {
-        Skip.IfNot(OperatingSystem.IsWindows(), "the installer is Windows-only");
-        var (home, app, source) = Lay();
-        StartStandInGui(app);
-
-        var (code, output) = RunInstaller(home, source, "-CloseGui");
-
         Assert.True(code == 0, output);
-        Assert.False(AnyGuiAlive());
-        // The stand-in has neither an exit event nor a window, so the log must say it was killed.
-        Assert.Contains("KILLED", output);
+        Assert.Empty(RollbackDirs(app));
         Assert.Equal("new-version", File.ReadAllText(Path.Combine(app, "BeagleTerm.exe")).Trim());
-        Assert.False(Directory.Exists(app + ".new"));
-        Assert.False(Directory.Exists(app + ".old"));
     }
-
-    [SkippableFact]
-    public void AGuiRelaunchedDuringTheInstallIsClosedAgainAndTheInstallLands()
-    {
-        Skip.IfNot(OperatingSystem.IsWindows(), "the installer is Windows-only");
-        var (home, app, source) = Lay();
-        StartStandInGui(app);
-        var hook = WriteRelaunchHook(app, relaunches: 2);
-
-        var (code, output) = RunInstaller(home, source, "-CloseGui", "-BeforeSwapHook", hook);
-
-        Assert.True(code == 0, output);
-        Assert.Contains("started again during the install", output);
-        Assert.Equal("new-version", File.ReadAllText(Path.Combine(app, "BeagleTerm.exe")).Trim());
-        Assert.False(Directory.Exists(app + ".new"));
-        Assert.False(Directory.Exists(app + ".old"));
-    }
-
-    [SkippableFact]
-    public void AGuiThatKeepsComingBackEndsTheInstallBoundedWithTheOldVersionIntact()
-    {
-        Skip.IfNot(OperatingSystem.IsWindows(), "the installer is Windows-only");
-        var (home, app, source) = Lay();
-        StartStandInGui(app);
-        var hook = WriteRelaunchHook(app, relaunches: 1000);
-
-        var (code, output) = RunInstaller(home, source, "-CloseGui", "-GuiCloseAttempts", "2", "-BeforeSwapHook", hook);
-
-        Assert.True(code == 3, output);
-        Assert.True(File.Exists(Path.Combine(app, "old-sentinel.txt")), output);
-        Assert.False(Directory.Exists(app + ".new"));
-        Assert.False(Directory.Exists(app + ".old"));
-    }
-
-    // ── The directory itself held ─────────────────────────────────────────────────────────────────────
-    //
-    // On a tablet the top-level move failed on four deploys in a row with every process of the install stopped, while
-    // every subdirectory could be renamed and no file had a holder: a handle on the directory ITSELF, by something the
-    // installing account cannot see. These tests hold one the same way — the directory opened with
-    // FILE_FLAG_BACKUP_SEMANTICS, sharing read and write but not delete — which refuses the rename and nothing inside.
-
-    private const uint GenericRead = 0x80000000;
-    private const uint FileShareRead = 0x1, FileShareWrite = 0x2;
-    private const uint OpenExisting = 3;
-    private const uint FileFlagBackupSemantics = 0x02000000;
-
-    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
-    private static extern SafeFileHandle CreateFileW(string name, uint access, uint share, IntPtr security,
-        uint disposition, uint flags, IntPtr template);
-
-    private static SafeFileHandle HoldDirectory(string dir)
-    {
-        var handle = CreateFileW(dir, GenericRead, FileShareRead | FileShareWrite, IntPtr.Zero, OpenExisting,
-            FileFlagBackupSemantics, IntPtr.Zero);
-        if (handle.IsInvalid) throw new IOException($"could not open {dir}: error {Marshal.GetLastWin32Error()}");
-        return handle;
-    }
-
-    private static string[] RollbackDirs(string app) =>
-        Directory.GetDirectories(Path.GetDirectoryName(app)!, Path.GetFileName(app) + ".rollback-*");
 
     [SkippableFact]
     public void ADirectoryHeldByAnUnseenProcessIsReplacedInPlace_AndTheOutputNamesTheRealErrorAndThePath()
@@ -344,6 +514,23 @@ public class InstallWindowsScriptTests : IDisposable
         Assert.Empty(RollbackDirs(app));
     }
 
+    [SkippableFact]
+    public void AnUnheldDirectoryIsStillSwapped()
+    {
+        Skip.IfNot(OperatingSystem.IsWindows(), "the installer is Windows-only");
+        var (home, _, source) = Lay();
+
+        var (code, output) = RunInstaller(home, source);
+
+        Assert.True(code == 0, output);
+        Assert.Contains("Installed by swapping the directory", output);
+        Assert.DoesNotContain("in place", output);
+    }
+}
+
+
+public sealed class InstallDaemonAndDeployTests : InstallWindowsScriptTestBase
+{
     /// <summary>
     /// The daemons a live upgrade keeps are handed to the new build after EITHER way of installing. The in-place
     /// path used to skip it, so on the tablet (whose directory is always held) every deploy left the old daemon
@@ -370,19 +557,6 @@ public class InstallWindowsScriptTests : IDisposable
         var inPlaceDone = After(script, "Installed by replacing files in place", inPlace);
         var inPlaceHandover = After(script, "Complete-LiveUpgrade", inPlace);
         Assert.True(inPlaceHandover < inPlaceDone, "the in-place path never hands the kept daemons over");
-    }
-
-    /// <summary>
-    /// A stand-in session daemon running from one of the install's server images (ServerImage.cs): an exe named
-    /// BeagleTerm.SessionServer.exe in <c>&lt;home&gt;\.config\beagleterm\server-images\&lt;id&gt;</c>, whose
-    /// <c>.image-source</c> names <paramref name="app"/> — what the installer keeps for a live upgrade.
-    /// </summary>
-    private Process StartStandInImageDaemon(string home, string app)
-    {
-        var image = Path.Combine(home, ".config", "beagleterm", "server-images", "0123456789abcdef");
-        Directory.CreateDirectory(image);
-        File.WriteAllText(Path.Combine(image, ".image-source"), app);
-        return StartStandIn(Path.Combine(image, "BeagleTerm.SessionServer.exe"), "--local");
     }
 
     /// <summary>
@@ -422,134 +596,6 @@ public class InstallWindowsScriptTests : IDisposable
         Assert.True(code == 0, output);
         Assert.DoesNotContain("Leaving", output);
         Assert.True(daemon.WaitForExit(TestTimeouts.Hang), "-NoLiveUpgrade left the daemon running");
-    }
-
-    [SkippableFact]
-    public void AnUnheldDirectoryIsStillSwapped()
-    {
-        Skip.IfNot(OperatingSystem.IsWindows(), "the installer is Windows-only");
-        var (home, _, source) = Lay();
-
-        var (code, output) = RunInstaller(home, source);
-
-        Assert.True(code == 0, output);
-        Assert.Contains("Installed by swapping the directory", output);
-        Assert.DoesNotContain("in place", output);
-    }
-
-    [SkippableFact]
-    public void AFailurePartWayThroughTheInPlaceReplacementPutsEveryTouchedFileBack()
-    {
-        Skip.IfNot(OperatingSystem.IsWindows(), "the installer is Windows-only");
-        var (home, app, source) = Lay();
-        var hook = Path.Combine(_root, "fail-hook.ps1");
-        // Files are written in sorted order: BeagleTerm.exe (replaced) and locked.dll (added) land before this one fails.
-        File.WriteAllText(hook, "param($rel) if ($rel -like 'wwwroot*') { throw 'simulated failure writing ' + $rel }");
-
-        int code; string output;
-        using (HoldDirectory(app))
-            (code, output) = RunInstaller(home, source, "-InPlaceFileHook", hook);
-
-        Assert.True(code != 0, output);
-        Assert.Contains("moving it aside failed (System.IO.IOException", output);
-        Assert.Contains("simulated failure writing", output);
-        Assert.Contains("Every file it touched was put back", output);
-        Assert.Equal("old-version", File.ReadAllText(Path.Combine(app, "BeagleTerm.exe")).Trim());
-        Assert.True(File.Exists(Path.Combine(app, "old-sentinel.txt")));
-        Assert.False(File.Exists(Path.Combine(app, "locked.dll")), "a file only the new version has was left behind");
-        Assert.False(Directory.Exists(Path.Combine(app, "wwwroot")), "a directory only the new version has was left behind");
-        Assert.Equal(2, Directory.GetFiles(app, "*", SearchOption.AllDirectories).Length);
-        Assert.False(Directory.Exists(app + ".new"));
-        Assert.Empty(RollbackDirs(app));
-    }
-
-    [SkippableFact]
-    public void AHeldDirectoryWithAFileInUseIsNotReplacedInPlace()
-    {
-        Skip.IfNot(OperatingSystem.IsWindows(), "the installer is Windows-only");
-        var (home, app, source) = Lay();
-
-        int code; string output;
-        using (HoldDirectory(app))
-        using (new FileStream(Path.Combine(app, "old-sentinel.txt"), FileMode.Open, FileAccess.Read, FileShare.Read))
-            (code, output) = RunInstaller(home, source);
-
-        Assert.True(code != 0, output);
-        Assert.Contains("open in another process (old-sentinel.txt)", output);
-        Assert.Equal("old-version", File.ReadAllText(Path.Combine(app, "BeagleTerm.exe")).Trim());
-        Assert.False(Directory.Exists(app + ".new"));
-        Assert.Empty(RollbackDirs(app));
-    }
-
-    [SkippableFact]
-    public void ALeftoverRollbackDirectoryIsRemoved()
-    {
-        Skip.IfNot(OperatingSystem.IsWindows(), "the installer is Windows-only");
-        var (home, app, source) = Lay();
-        var stale = app + ".rollback-20260101-000000";
-        Directory.CreateDirectory(Path.Combine(stale, "files"));
-        File.WriteAllText(Path.Combine(stale, "files", "BeagleTerm.exe"), "older-version");
-
-        var (code, output) = RunInstaller(home, source);
-
-        Assert.True(code == 0, output);
-        Assert.Empty(RollbackDirs(app));
-        Assert.Equal("new-version", File.ReadAllText(Path.Combine(app, "BeagleTerm.exe")).Trim());
-    }
-
-    /// <summary>
-    /// A replacement killed part-way leaves its rollback directory marked in progress and the install a mix of two
-    /// versions. The next install restores it first, so a failure of its own would fall back to a working version.
-    /// </summary>
-    [SkippableFact]
-    public void AnInterruptedInPlaceReplacementIsRestoredBeforeTheNextInstall()
-    {
-        Skip.IfNot(OperatingSystem.IsWindows(), "the installer is Windows-only");
-        var (home, app, source) = Lay();
-        File.WriteAllText(Path.Combine(app, "BeagleTerm.exe"), "half-replaced");
-        File.WriteAllText(Path.Combine(app, "added-by-the-new.dll"), "n");
-        var interrupted = app + ".rollback-20260101-000000";
-        Directory.CreateDirectory(Path.Combine(interrupted, "files"));
-        File.WriteAllText(Path.Combine(interrupted, "files", "BeagleTerm.exe"), "old-version");
-        File.WriteAllText(Path.Combine(interrupted, "journal.txt"), "saved\tBeagleTerm.exe\r\nadded\tadded-by-the-new.dll\r\n");
-        File.WriteAllText(Path.Combine(interrupted, "in-progress"), app);
-        // The install that follows fails before it changes anything, so what is left is what the restore made.
-        var hook = Path.Combine(_root, "fail-hook.ps1");
-        File.WriteAllText(hook, "param($rel) throw 'stop here'");
-
-        int code; string output;
-        using (HoldDirectory(app))
-            (code, output) = RunInstaller(home, source, "-InPlaceFileHook", hook);
-
-        Assert.True(code != 0, output);
-        Assert.Contains("Restoring the files an interrupted in-place install replaced", output);
-        Assert.Equal("old-version", File.ReadAllText(Path.Combine(app, "BeagleTerm.exe")).Trim());
-        Assert.False(File.Exists(Path.Combine(app, "added-by-the-new.dll")));
-        Assert.True(File.Exists(Path.Combine(app, "old-sentinel.txt")));
-        Assert.Empty(RollbackDirs(app));
-    }
-
-    /// <summary>
-    /// Starts a stand-in at <paramref name="exe"/> (a copy of cmd.exe that waits on a stdin that never closes) with
-    /// <paramref name="args"/> after <c>/k rem</c>, so its command line carries them and cmd ignores them.
-    /// </summary>
-    private Process StartStandIn(string exe, string args)
-    {
-        Directory.CreateDirectory(Path.GetDirectoryName(exe)!);
-        if (!File.Exists(exe) || new FileInfo(exe).Length < 1024)
-            File.Copy(Path.Combine(Environment.SystemDirectory, "cmd.exe"), exe, overwrite: true);
-        var psi = new ProcessStartInfo(exe, "/k rem " + args)
-        {
-            UseShellExecute = false,
-            CreateNoWindow = true,
-            RedirectStandardInput = true,
-            RedirectStandardOutput = true,
-            WorkingDirectory = Path.GetTempPath(),
-        };
-        var p = Process.Start(psi)!;
-        p.StandardOutput.ReadToEndAsync();
-        lock (_guis) _guis.Add(p);
-        return p;
     }
 
     /// <summary>
@@ -618,12 +664,6 @@ public class InstallWindowsScriptTests : IDisposable
         Assert.False(File.Exists(Path.Combine(app, "web-restart.json")));
     }
 
-    private static string? SafePath(Process p)
-    {
-        try { return p.MainModule?.FileName; }
-        catch (Exception ex) when (ex is System.ComponentModel.Win32Exception or InvalidOperationException) { return null; }
-    }
-
     /// <summary>
     /// push-windows-apply.ps1's own retry: an install refused because a GUI is running (exit 3) is
     /// run again after another close, a bounded number of times. Runs under Windows PowerShell, as the
@@ -682,19 +722,5 @@ public class InstallWindowsScriptTests : IDisposable
 
         Assert.True(code == 0, output);
         Assert.Single(File.ReadAllLines(count));
-    }
-
-    /// <summary>An install script that records each call and exits 3 the first <paramref name="refusals"/> times.</summary>
-    private (string Count, string Script) FakeInstall(int refusals, string? path = null)
-    {
-        var count = Path.Combine(_root, "install-calls.txt");
-        var script = path ?? Path.Combine(_root, "fake-install.ps1");
-        File.WriteAllText(script, $$"""
-            param([string]$Source, [switch]$CloseGui, [string]$Instance)
-            Add-Content -LiteralPath '{{count}}' -Value "call -Source $Source $(if ($CloseGui) { '-CloseGui' })"
-            if (@(Get-Content -LiteralPath '{{count}}').Count -le {{refusals}}) { [Console]::Error.WriteLine('ERROR: BeagleTerm is running'); exit 3 }
-            exit 0
-            """);
-        return (count, script);
     }
 }

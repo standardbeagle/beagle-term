@@ -30,6 +30,7 @@ import {
   isWindows,
 } from '../fixtures';
 import { installBackendSocketSeam, waitForLayoutPersisted } from '../fixtures/layout-signals';
+import { backendWsOptions } from '../fixtures/dev-token';
 
 const repo = resolve(__dirname, '../../..');
 const backendPort = Number(process.env.BACKEND_PORT || '5280');
@@ -75,7 +76,7 @@ type BackendSocket = Awaited<ReturnType<typeof backendSocket>>;
 /** A backend's socket, spoken to as a page speaks to it: `{type, payload}` frames. */
 async function backendSocket(port: number) {
   const { WebSocket: WS } = await import('ws');
-  const ws = new WS(`ws://127.0.0.1:${port}`);
+  const ws = new WS(`ws://127.0.0.1:${port}`, backendWsOptions(String(port)));
   const frames: Frame[] = [];
   ws.on('message', (data) => {
     try { frames.push(JSON.parse(data.toString()) as Frame); } catch { /* not a frame */ }

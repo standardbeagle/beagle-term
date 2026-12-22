@@ -828,7 +828,9 @@ internal sealed class LayoutHandler : IMessageHandler
         var asked = new List<string>();
         void Ask(string? host)
         {
-            if (asked.Count >= MaxHosts || string.IsNullOrWhiteSpace(host) || host.Length > 512 || !seen.Add(host)) return;
+            // This computer is listed already.
+            if (asked.Count >= MaxHosts || string.IsNullOrWhiteSpace(host) || host.Length > 512
+                || host.Equals("local", StringComparison.OrdinalIgnoreCase) || !seen.Add(host)) return;
             asked.Add(host);
         }
         if (p.TryGetProperty("hosts", out var hosts) && hosts.ValueKind == JsonValueKind.Array)
