@@ -15,14 +15,16 @@ internal sealed class SmQueryRelay : IMessageHandler
     private readonly SessionTransportRegistry _registry;
     private readonly BridgeRequestPipeline _pipeline;
     private readonly Func<JsonElement, Task<List<string>?>> _nameEnding;
+    private readonly StoredEnhancedRules _enhancedRules;
 
     /// <param name="nameEnding">
     /// What a request's <c>ending</c> facts name (SmHandler's DesktopStopNames path, the one rule
     /// <c>sm:disconnect</c> and the daemon's shutdown use); null when the request carries none.
     /// </param>
     public SmQueryRelay(MessageSender sender, SessionTransportRegistry registry, BridgeRequestPipeline pipeline,
-        Func<JsonElement, Task<List<string>?>> nameEnding)
+        Func<JsonElement, Task<List<string>?>> nameEnding, StoredEnhancedRules enhancedRules)
     {
+        _enhancedRules = enhancedRules;
         _sender = sender;
         _registry = registry;
         _pipeline = pipeline;
@@ -52,6 +54,12 @@ internal sealed class SmQueryRelay : IMessageHandler
         register("sm:history-search", p => RelayGridAsync(p, "sm:history-search", "sm.historySearch", "mode", "query", "from", "direction", "shown"));
         // Whether a launch that is no command line (/claude, /acp, /x, /tile) is asked about first (LaunchAfterFailedCd).
         register("sm:launch-check", p => RelayGridAsync(p, "sm:launch-check", "sm.launchCheck", "launchConfirmed"));
+        // What Enter and the other key would do with the line being typed, and the rules behind it (docs/features/enhanced-commands.md).
+        register("sm:enhance-preview", p => RelayAsync(p, "sm:enhance-preview", "sm.enhancePreview", ["command", "bashMode", "cwd"],
+            ("enhance", new { rules = _enhancedRules.Text })));
+        // The settings page sends the text it is editing, so it is checked before it is stored.
+        register("sm:enhance-rules", p => RelayAsync(p, "sm:enhance-rules", "sm.enhanceRules", ["rules"],
+            p.TryGetProperty("rules", out _) ? null : ("rules", _enhancedRules.Text)));
         register("sm:list-active", HandleSmListActiveAsync);
     }
 
@@ -405,7 +413,11 @@ internal sealed class SmQueryRelay : IMessageHandler
     /// everything — what <c>$sel</c> holds, which cells can be edited and with which command. This hop carries the
     /// named fields as they came and answers <c>{method}:result</c> / <c>:error</c> with the request's ids.
     /// </summary>
-    private async Task RelayGridAsync(JsonElement payload, string method, string rpcMethod, params string[] fields)
+    private Task RelayGridAsync(JsonElement payload, string method, string rpcMethod, params string[] fields) =>
+        RelayAsync(payload, method, rpcMethod, fields, null);
+
+    /// <param name="added">A parameter this process adds to the page's own fields.</param>
+    private async Task RelayAsync(JsonElement payload, string method, string rpcMethod, string[] fields, (string Name, object? Value)? added)
     {
         var ids = RequestIds.From(payload);
         var sessionManagerId = ResolveSessionManagerId(ids);
@@ -414,8 +426,9 @@ internal sealed class SmQueryRelay : IMessageHandler
         var rpcParams = SessionParams(sessionManagerId, "sessionManagerId");
         foreach (var field in fields)
             if (payload.TryGetProperty(field, out var value)) rpcParams[field] = value.Clone();
+        if (added is { } extra) rpcParams[extra.Name] = extra.Value;
 
-        var reply = await _pipeline.SendAsync(sessionManagerId, rpcMethod, rpcParams, scope);
+        var reply = await _pipeline.SendAsync(sessionManagerId, rpcMethod, rpcParams, scope, GuiRequestCancellation.Token);
         if (reply.Answered) return;
         if (reply.IsRefused)
         {

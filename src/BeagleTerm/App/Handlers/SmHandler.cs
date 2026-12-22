@@ -31,6 +31,7 @@ internal sealed class SmHandler : IMessageHandler, IDisposable
     private readonly SmConnectHandler _connect;
     private readonly SmReconnectHandler _reconnect;
     private readonly SmQueryRelay _queries;
+    private readonly StoredEnhancedRules _enhancedRules;
     private readonly PsRemoteSessionsRelay _remoteSessions;
     private readonly ShutdownRelay _shutdowns;
 
@@ -153,7 +154,8 @@ internal sealed class SmHandler : IMessageHandler, IDisposable
         _pipeline = new BridgeRequestPipeline(routes, wire, nameof(SmHandler));
         _connect = new SmConnectHandler(sender, transportResolver, _registry, routes, store, wire);
         _reconnect = new SmReconnectHandler(sender, transportResolver, _registry, wire);
-        _queries = new SmQueryRelay(sender, _registry, _pipeline, NameEndingAsync);
+        _enhancedRules = new StoredEnhancedRules(store);
+        _queries = new SmQueryRelay(sender, _registry, _pipeline, NameEndingAsync, _enhancedRules);
         _remoteSessions = new PsRemoteSessionsRelay(sender, _pipeline);
         _shutdowns = new ShutdownRelay(sender, _pipeline);
     }
@@ -337,6 +339,8 @@ internal sealed class SmHandler : IMessageHandler, IDisposable
         // program without asking again. This hop only carries it.
         if (payload.TryGetProperty("launchConfirmed", out var confirmedEl) && confirmedEl.ValueKind == JsonValueKind.True)
             rpcParams["launchConfirmed"] = true;
+        // A line typed in the command bar: the host decides whether one of the user's rules takes it, and what it then runs.
+        if (_enhancedRules.ForExec(payload) is { } enhance) rpcParams["enhance"] = enhance;
 
         // `routePty: true` — the caller has not decided whether this command needs a terminal and
         // wants it decided here, in the same request (see ExecRouteAsync). Without it the command
@@ -394,7 +398,8 @@ internal sealed class SmHandler : IMessageHandler, IDisposable
             // The line a bash history reference expanded to (`!!` → `vim notes`): the block shows what ran.
             var expandedCommand = result.TryGetProperty("expandedCommand", out var expandedEl)
                 && expandedEl.ValueKind == JsonValueKind.String ? expandedEl.GetString() : null;
-            ReplyRoutedToPty(scope, sessionManagerId, executionId, resolved, LaunchArgv.From(result), expandedCommand);
+            ReplyRoutedToPty(scope, sessionManagerId, executionId, resolved, LaunchArgv.From(result), expandedCommand,
+                result.TryGetProperty("enhanced", out var enhancedEl) && enhancedEl.ValueKind == JsonValueKind.Object ? enhancedEl.Clone() : null);
             return;
         }
 
@@ -467,7 +472,8 @@ internal sealed class SmHandler : IMessageHandler, IDisposable
     private async Task<BridgeReply?> ExecRouteAsync(ISessionBridge bridge, string command,
         string? sessionManagerId, Dictionary<string, object?> rpcParams, ReplyScope scope)
     {
-        var fast = CommandAliasResolver.TryResolveWithoutRunspace(command);
+        // The typed line does not say what a rule would run instead, so a line that may match one is routed by the host.
+        var fast = rpcParams.ContainsKey("enhance") ? null : CommandAliasResolver.TryResolveWithoutRunspace(command);
         if (fast == false)
             return await _pipeline.CallAsync(bridge, "sm.exec", rpcParams, scope);
 
@@ -512,7 +518,7 @@ internal sealed class SmHandler : IMessageHandler, IDisposable
     /// it answers as <c>clientExecutionId</c> — the same field <c>sm:exec:started</c> names it by.
     /// </summary>
     private static void ReplyRoutedToPty(ReplyScope scope, string? sessionManagerId, string? executionId,
-        string? resolvedCommand, string[]? argv, string? expandedCommand = null)
+        string? resolvedCommand, string[]? argv, string? expandedCommand = null, JsonElement? enhanced = null)
     {
         var fields = new Dictionary<string, object?>(StringComparer.Ordinal)
         {
@@ -522,6 +528,8 @@ internal sealed class SmHandler : IMessageHandler, IDisposable
             ["sessionId"] = sessionManagerId,
         };
         if (expandedCommand is not null) fields["expandedCommand"] = expandedCommand;
+        // The rule whose command this is, when it is not the typed one (sm.execRouted `enhanced`).
+        if (enhanced is not null) fields["enhanced"] = enhanced;
         if (executionId is not null) fields["clientExecutionId"] = executionId;
         scope.ResultAs("sm:exec:routed", fields);
     }
