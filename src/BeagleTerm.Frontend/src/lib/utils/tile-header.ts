@@ -40,6 +40,9 @@ export interface TileState {
 /** The orb's words for a turn that is over with its agent's background work still running. */
 export const BACKGROUND_LABEL = 'working in background';
 
+/** An agent whose state the daemon does not know: said in words, as the Inbox and the phone say it. */
+const NO_STATUS: TileState = { orb: 'pending', word: 'no status', label: 'no status', tone: 'muted' };
+
 /** Minutes, at the precision a header shows (`quiet 4m`). */
 function minutes(since: number, now: number): string {
   const m = Math.max(1, Math.floor((now - since) / 60_000));
@@ -72,6 +75,7 @@ export function tileState(f: TileStateFacts): TileState {
   if (f.daemon === 'idle') return f.agent
     ? { orb: 'idle', word: null, label: 'idle', tone: null }
     : { orb: 'shell', word: null, label: 'at its prompt', tone: null };
+  if (f.agent) return NO_STATUS;
   return { orb: 'pending', word: null, label: 'not reported yet', tone: null };
 }
 
@@ -110,6 +114,6 @@ export function paneTileState(
     case 'ready': return kind === 'agent'
       ? { orb: 'idle', word: null, label: 'idle', tone: null }
       : { orb: 'shell', word: null, label: 'at its prompt', tone: null };
-    default: return { orb: kind === 'shell' ? 'shell' : 'pending', word: null, label: 'not reported yet', tone: null };
+    default: return kind === 'agent' ? NO_STATUS : { orb: kind === 'shell' ? 'shell' : 'pending', word: null, label: 'not reported yet', tone: null };
   }
 }

@@ -728,3 +728,30 @@ describe('a terminal held in another window', () => {
     expect(card.dismiss).toEqual({ act: 'dismiss', interruptionId: 'h1' });
   });
 });
+
+describe('an agent whose state the daemon does not know', () => {
+  // The daemon's word for it is "No status" (ActivityWhy.cs). The Inbox listed it under Working as "running" while the
+  // phone counted the same terminal as idle.
+  const agent = (over: Partial<RailNode> = {}) => node({
+    key: 'terminal:e1', kind: 'terminal', pty: true, activityId: 'pty-1', startedAt: NOW - 60 * 60_000, ...over
+  } as Partial<RailNode> & { key: string; kind: 'terminal' });
+  const noStatusOf = (id: string) => (id === 'pty-1' ? 'No status' : null);
+
+  it('is under No status, never Working', () => {
+    const lists = buildInbox(sources({ nodes: { d1: [agent()] }, noStatusOf }));
+    expect(lists.working).toEqual([]);
+    expect(lists.noStatus.map((e) => [e.section, e.orb, e.phrases[0]])).toEqual([['no-status', 'pending', 'No status']]);
+  });
+
+  it('keeps a dev server the daemon has no word for in Working', () => {
+    const lists = buildInbox(sources({ nodes: { d1: [agent({ activityId: 'pty-2' } as Partial<RailNode>)] }, noStatusOf }));
+    expect(lists.working).toHaveLength(1);
+    expect(lists.noStatus).toEqual([]);
+  });
+
+  it('still needs you when it is asking', () => {
+    const lists = buildInbox(sources({ nodes: { d1: [agent({ status: 'needs', blockedSince: NOW - 1000 })] }, noStatusOf }));
+    expect(lists.needs).toHaveLength(1);
+    expect(lists.noStatus).toEqual([]);
+  });
+});

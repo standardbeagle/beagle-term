@@ -48,6 +48,17 @@ function memStore(): Storage {
 const ids = (cards: TerminalCard[]) => sectionsOf(nextOrder(null, cards, NOW), cards).map((s) => [s.id, s.cards.map((c) => c.processId)]);
 
 describe('Terminals sections', () => {
+  it('puts an agent the daemon has no state for under No status, not Idle', () => {
+    const cards = [
+      card({ processId: 'p-unknown', agent: 'claude', state: 'unknown' }),
+      card({ processId: 'p-idle', agent: 'claude' }),
+      card({ processId: 'p-shell', state: 'unknown' })
+    ];
+    const at = new Map(ids(cards) as [string, string[]][]);
+    expect(at.get('no-status')).toEqual(['p-unknown']);
+    expect([...at.get('idle')!].sort()).toEqual(['p-idle', 'p-shell']);
+  });
+
   it('sections by the shared activity vocabulary', () => {
     expect(sectionOf('needs-input')).toBe('needs-you');
     expect(sectionOf('working')).toBe('working');
@@ -151,7 +162,7 @@ describe('collapsed sections and the view are remembered on this device', () => 
   it('remembers what the user opened and closed', () => {
     const store = memStore();
     saveCollapsed({ ...DEFAULT_COLLAPSED, ended: false, idle: true }, store);
-    expect(loadCollapsed(store)).toEqual({ 'needs-you': false, working: false, idle: true, ended: false });
+    expect(loadCollapsed(store)).toEqual({ ...DEFAULT_COLLAPSED, ended: false, idle: true });
   });
 
   it('reads a damaged value as the defaults', () => {

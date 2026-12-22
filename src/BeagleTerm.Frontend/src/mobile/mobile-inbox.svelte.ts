@@ -835,7 +835,7 @@ export function createMobileInbox(transport: MobileTransport, options: MobileInb
     // A swiped-away row is gone from view while its Undo is offered.
     const hidden = new Set(pending.map((p) => p.key));
     const keep = (rows: InboxRow[]) => rows.filter((r) => !hidden.has(r.key));
-    return { ...built, needs: keep(built.needs), done: keep(built.done), working: keep(built.working), idle: keep(built.idle) };
+    return { ...built, needs: keep(built.needs), done: keep(built.done), working: keep(built.working), noStatus: keep(built.noStatus), idle: keep(built.idle) };
   }
 
   /** Clears a swiped row once its Undo window has passed (or at once, when the store stops). */

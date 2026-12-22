@@ -22,6 +22,7 @@ import { shutdownAlerts } from './shutdown-alerts.svelte';
 import { railClock, railGraph } from './rail.svelte';
 import { turnOutcomes } from './turn-outcomes.svelte';
 import { processActivity } from './process-activity.svelte';
+import { noStatusWord } from '$lib/utils/activity-why';
 import type { ProgramStatusRecord } from '$lib/terminal/program-status';
 import { reviews } from './reviews.svelte';
 import { notices } from './posts.svelte';
@@ -154,6 +155,10 @@ export function appInboxSources(returnedAt: InboxSources['returnedAt']): InboxSo
     describe: describeTerminal,
     backgroundOf: (id) => processActivity.telemetryCell(id)?.background,
     inBackground: (id) => processActivity.telemetryCell(id)?.phase === 'background',
+    noStatusOf: (id) => {
+      const cell = processActivity.telemetryCell(id);
+      return noStatusWord(cell?.agent, processActivity.statusCell(id)?.state, cell?.why);
+    },
     returnedAt,
     now: railClock.now
   };

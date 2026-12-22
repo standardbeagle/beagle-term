@@ -86,6 +86,8 @@ internal static class ActivityWhy
     /// <param name="Waits">What other parts report it waits on.</param>
     /// <param name="Now">The moment of the decision: only to tell "active" (a sign of life within the quiet
     /// threshold) from "silent". Default: never active.</param>
+    /// <param name="Agent">An agent CLI runs in it. One the daemon can say nothing about is "No status", never silence:
+    /// each view used to fill that gap with its own word (running, idle, not reported yet).</param>
     internal sealed record Facts(
         ActivityClassifier.Verdict? Verdict,
         ActivityQuiet.Quiet? Quiet,
@@ -97,7 +99,8 @@ internal static class ActivityWhy
         bool ChildBusy = false,
         IReadOnlyList<Wait>? Waits = null,
         DateTime Now = default,
-        (int Done, int Total)? Steps = null);
+        (int Done, int Total)? Steps = null,
+        bool Agent = false);
 
     /// <summary>The answer. <see cref="Text"/> renders it the way every surface does.</summary>
     internal sealed record Why(string Level, string Headline, string? Detail, string? AgeStyle, DateTime? AgeFrom, long? QuietAfterMs,
@@ -139,6 +142,9 @@ internal static class ActivityWhy
     }
 
     internal const string NowText = "now";
+
+    /// <summary>The word for an agent whose state nothing has reported and no screen rule reads.</summary>
+    internal const string NoStatus = "No status";
 
     /// <summary>"next run starts in ~15m" / "runs done in ~6m" at <paramref name="now"/>; null once the time has passed
     /// (an estimate that has run out says nothing, rather than "any moment" forever).</summary>
@@ -202,7 +208,8 @@ internal static class ActivityWhy
 
     private static long Ms(DateTime at) => new DateTimeOffset(DateTime.SpecifyKind(at, DateTimeKind.Utc)).ToUnixTimeMilliseconds();
 
-    /// <summary>The decision (see the class remarks). Null when there is nothing to say (a plain shell with no verdict).</summary>
+    /// <summary>The decision (see the class remarks). Null when there is nothing to say (a plain shell with no verdict);
+    /// an agent always gets an answer, <see cref="NoStatus"/> when its state is not known.</summary>
     internal static Why? Decide(Facts f)
     {
         var v = f.Verdict;
@@ -220,8 +227,10 @@ internal static class ActivityWhy
         if (v is null || v.State == ActivityClassifier.Unknown)
         {
             // A terminal the classifier says nothing about can still be waiting on something it started.
+            var level = anyQueued ? Waiting : anyOpen ? Working : Unknown;
+            if (f.Agent) return new Why(level, NoStatus, Join(waitPhrase, flags), trail, since, null);
             if (!anyOpen) return null;
-            return new Why(anyQueued ? Waiting : Working, "Running", Join(waitPhrase, flags), trail, since, null);
+            return new Why(level, "Running", Join(waitPhrase, flags), trail, since, null);
         }
 
         if (v.State == ActivityClassifier.NeedsInput)

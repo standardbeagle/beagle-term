@@ -40,7 +40,7 @@ export type InboxItem =
   /** An unread notice an agent posted to a project's queue (`posts.svelte.ts`). */
   | { kind: 'project-notice'; key: string; noticeId: string; windowKey: string; action: boolean };
 
-export type InboxSection = 'needs' | 'review' | 'working';
+export type InboxSection = 'needs' | 'review' | 'working' | 'no-status';
 
 /** What a card's or row's one button does. Answering is never one of them in 2a (§3.6). */
 export type InboxAct =
@@ -66,7 +66,7 @@ export type InboxAct =
   /** Put a return record away (the pane marker's Dismiss). */
   | { act: 'dismiss'; interruptionId: string };
 
-export type InboxOrb = 'needs' | 'working' | 'running' | 'off' | 'unv' | 'fail' | 'exit' | 'done';
+export type InboxOrb = 'needs' | 'working' | 'running' | 'pending' | 'off' | 'unv' | 'fail' | 'exit' | 'done';
 
 export interface InboxEntry {
   key: string;
@@ -110,6 +110,8 @@ export interface InboxLists {
   needs: InboxEntry[];
   review: InboxEntry[];
   working: InboxEntry[];
+  /** Agents whose state the daemon does not know: neither working nor idle, and never counted as either. */
+  noStatus: InboxEntry[];
 }
 
 // --- Inputs -------------------------------------------------------------------------------------
@@ -256,6 +258,8 @@ export interface InboxSources {
    * turn is over, and the work it started will wake it. Listed under Working as such, never as finished.
    */
   inBackground?(activityId: string): boolean;
+  /** The daemon's word for a terminal whose agent's state it does not know ({@link noStatusWord}); null otherwise. */
+  noStatusOf?(activityId: string): string | null;
   /**
    * What the daemon says about a terminal, by daemon id: its resolved name, command line, agent, project, its own
    * words and when its turn began. Absent → the row is named as before (the rail's title).
@@ -368,6 +372,9 @@ export function buildInbox(src: InboxSources): InboxLists {
   const needs: InboxEntry[] = [];
   const review: InboxEntry[] = [];
   const working: InboxEntry[] = [];
+  const noStatus: InboxEntry[] = [];
+  /** Ended turns with a row of their own below: the terminal is not listed a second time. */
+  const ended = new Set((src.outcomes ?? []).map((o) => o.daemonProcessId));
 
   const hostByKey = new Map(src.hosts.map((h) => [h.key, h]));
   // `local` is a key, never a label (docs/design/terminal-names.md, Decision 3): a label that says it names this computer.
@@ -435,7 +442,9 @@ export function buildInbox(src: InboxSources): InboxLists {
       }
       const host = n.hostKey && n.hostKey !== 'local' ? labelOf(n.hostKey, n.hostLabel) : null;
       const where = [d.name, ...(host ? [host] : [])];
-      const firstPhrase = threadPhrases(n)[0] ?? STATUS_WORD[n.status];
+      const activityId = activityIdOf(n);
+      const unknown = n.status === 'quiet' && activityId ? src.noStatusOf?.(activityId) ?? null : null;
+      const firstPhrase = unknown ?? threadPhrases(n)[0] ?? STATUS_WORD[n.status];
       const base = {
         key: `thread:${n.key}`,
         item: { kind: 'thread' as const, key: n.key, node: n },
@@ -463,11 +472,22 @@ export function buildInbox(src: InboxSources): InboxLists {
           since: src.returnedAt(key, src.now),
           act: { act: 'open', ref: n.activate }
         });
+      } else if (unknown) {
+        // One that just started has had no time to say anything: not news for its first seconds.
+        if (ended.has(activityId!) || (n.startedAt !== undefined && src.now - n.startedAt < MIN_TURN_MS)) continue;
+        noStatus.push({
+          ...base,
+          section: 'no-status',
+          orb: 'pending',
+          phrases: [unknown, ...detailOf(n), ...backgroundOfNode(n)],
+          since: n.startedAt,
+          act: null,
+          ...subagentsOf(activityId)
+        });
       } else if (n.status === 'working' || isRunningPty(n)) {
         // A shell is working because a turn runs in it, and the turn is its own row.
         if (n.kind === 'process' && !n.tile) continue;
         if (n.kind === 'terminal' && (!n.pty || n.status !== 'working') && n.startedAt !== undefined && src.now - n.startedAt < MIN_TURN_MS) continue;
-        const activityId = activityIdOf(n);
         // Its turn is over and it waits on work it started: said as such, with the calm orb, and never
         // with the live turn's spinning one — the user can tell "paused on its own work" from "busy".
         const waiting = n.status === 'working' && !!activityId && !!src.inBackground?.(activityId);
@@ -491,7 +511,7 @@ export function buildInbox(src: InboxSources): InboxLists {
           phrases: [...(n.status === 'working' ? threadPhrases(n) : ['running', ...detailOf(n)]), ...backgroundOfNode(n)],
           since: n.startedAt,
           act: null,
-          ...subagentsOf(activityIdOf(n))
+          ...subagentsOf(activityId)
         });
       }
     }
@@ -874,9 +894,11 @@ export function buildInbox(src: InboxSources): InboxLists {
 
   needs.sort((a, b) => needsRank(a) - needsRank(b) || (a.since ?? Infinity) - (b.since ?? Infinity) || cmp(a.key, b.key));
   review.sort((a, b) => (b.since ?? 0) - (a.since ?? 0) || cmp(a.key, b.key));
-  working.sort((a, b) => (a.since ?? Infinity) - (b.since ?? Infinity) || cmp(a.key, b.key));
+  const oldestFirst = (a: InboxEntry, b: InboxEntry) => (a.since ?? Infinity) - (b.since ?? Infinity) || cmp(a.key, b.key);
+  working.sort(oldestFirst);
+  noStatus.sort(oldestFirst);
 
-  return { needs, review, working };
+  return { needs, review, working, noStatus };
 
   function hostLineOf(key: string): string[] | undefined {
     const h = hostByKey.get(key);

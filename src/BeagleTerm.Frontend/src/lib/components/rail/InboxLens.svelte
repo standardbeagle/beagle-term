@@ -22,12 +22,13 @@
     }
   }
 
-  /** Every focusable row in Inbox order: Needs you, To review, then Working when unfolded. */
+  /** Every focusable row in Inbox order: Needs you, To review, then Working and No status when unfolded. */
   export function inboxOrder(
-    lists: { needs: InboxEntry[]; review: InboxEntry[]; working: InboxEntry[] },
-    workingOpen: boolean
+    lists: { needs: InboxEntry[]; review: InboxEntry[]; working: InboxEntry[]; noStatus?: InboxEntry[] },
+    workingOpen: boolean,
+    noStatusOpen = true
   ): InboxEntry[] {
-    return [...lists.needs, ...lists.review, ...(workingOpen ? lists.working : [])];
+    return [...lists.needs, ...lists.review, ...(workingOpen ? lists.working : []), ...(noStatusOpen ? lists.noStatus ?? [] : [])];
   }
 </script>
 
@@ -58,6 +59,7 @@
   import { actGoes, performInboxAct } from '$lib/utils/inbox-open';
   import { isStalled, LEAF_TONE, shortAge, stalledWord, type LeafStatus, type Quiet } from '$lib/utils/rail-nodes';
   import { quietOf } from '$lib/stores/rail.svelte';
+  import { NO_STATUS_WORD } from '$lib/utils/activity-why';
   import type { OrbState } from './StateOrb.svelte';
   import StateOrb from './StateOrb.svelte';
   import CountMark from '../marks/CountMark.svelte';
@@ -81,7 +83,8 @@
   const lists = $derived(inbox.lists);
   // Open by default: what is running is the first thing worth a glance; the header still folds it.
   let workingOpen = $state(true);
-  const order = $derived(inboxOrder(lists, workingOpen));
+  let noStatusOpen = $state(true);
+  const order = $derived(inboxOrder(lists, workingOpen, noStatusOpen));
   const empty = $derived(lists.needs.length === 0 && lists.review.length === 0);
 
   // The clock runs only while the lens is mounted (ages, countdowns).
@@ -119,9 +122,10 @@
     return true;
   }
 
-  /** Put focus on one entry, opening Working if it is folded there. */
+  /** Put focus on one entry, opening the section it is folded in. */
   export async function reveal(key: string): Promise<boolean> {
     if (lists.working.some((e) => e.key === key)) workingOpen = true;
+    if (lists.noStatus.some((e) => e.key === key)) noStatusOpen = true;
     await tick();
     if (!rowEl(key)) return false;
     await focusKey(key);
@@ -461,6 +465,32 @@
       {#if workingOpen}
         <ul>
           {#each lists.working as entry (entry.key)}
+            {@render row(entry)}
+          {/each}
+        </ul>
+      {/if}
+    </section>
+  {/if}
+
+  {#if lists.noStatus.length > 0}
+    <section aria-labelledby="inbox-sec-no-status" data-testid="inbox-no-status">
+      <h3 class="sec">
+        <button
+          type="button"
+          class="fold"
+          id="inbox-sec-no-status"
+          title="Agents that have not said whether they are working or done"
+          aria-expanded={noStatusOpen}
+          onclick={() => { noStatusOpen = !noStatusOpen; }}
+        >
+          <span class="chev" class:open={noStatusOpen}><RailIcon name="chev" /></span>
+          <span>{NO_STATUS_WORD}</span><span class="n">{lists.noStatus.length}</span>
+        </button>
+        <span class="line"></span>
+      </h3>
+      {#if noStatusOpen}
+        <ul>
+          {#each lists.noStatus as entry (entry.key)}
             {@render row(entry)}
           {/each}
         </ul>

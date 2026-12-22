@@ -60,7 +60,7 @@
   <StateRing state={card.state} announce={false} />
   <CardHeader {identity} disambiguator={tell} {hideHost} />
   <span class="top">
-    <span class="pill" data-state={card.state} data-testid="mobile-terminal-state"><span class="dot" aria-hidden="true"></span>{card.label}</span>
+    <span class="pill" data-state={card.noStatus ? 'no-status' : card.state} data-testid="mobile-terminal-state"><span class="dot" aria-hidden="true"></span>{card.label}</span>
     <span class="when" title="Time in this state">{when}{#if lastActive} · active {lastActive}{/if}</span>
     <!-- The card is one button, so this is a pointer's shortcut; opened, the terminal's header has it as a button. -->
     <CountMark kind="message" size="touch" inert count={unread} label={unreadWords(unread)} onopen={() => onmessages?.(card.processId)} />
@@ -138,6 +138,7 @@
     --state: var(--intent-warning, #b26a00);
   }
 
+  .pill[data-state='no-status'],
   .pill[data-state='disconnected'] {
     --state: var(--text-muted, #757575);
   }
