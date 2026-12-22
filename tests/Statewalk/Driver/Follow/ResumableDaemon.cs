@@ -62,7 +62,7 @@ sealed class ResumableDaemon : IDisposable
         };
         Processes.ProcessGone = pid =>
         {
-            Messages.OnProcessGone();
+            Messages.OnProcessGone(pid);
             Surfaces.OnProcessGone(pid);
             Follow.Changed(pid);
         };
