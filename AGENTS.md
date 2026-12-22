@@ -545,8 +545,11 @@ join gets a comment or a notice with the reason. To run the slow jobs on a branc
 merged by a maintainer. `scripts/ci/windows-checks-needed.sh` holds the rule. On a pull request no check is then named `test`, so the
 required `test` stays pending: that is how a merge past the batch shows. A new check goes in a workflow `merge-batch.yml` calls, and
 its job name in the service's list of jobs a batch must have run.
+**A draft runs the GitHub-hosted lints only.** `frontend`, `models` and the tree scans start when it is marked ready
+(`ready_for_review`), so keep a stack in draft until it is meant to merge. A job a draft skips has an expression for a name: a
+skipped required check counts as passed under a fixed one (`WorkflowDraftInvariantTests`).
 **A pull request that touches only frontend or E2E files no test reads skips the Windows .NET job.**
-`scripts/ci/dotnet-checks-needed.sh` (base commit) matches paths by prefix: under `src/BeagleTerm.Frontend/` or
+`scripts/ci/dotnet-checks-needed.sh` (base branch) matches paths by prefix: under `src/BeagleTerm.Frontend/` or
 `tests/playwright/`, a file is an input of `test` only if `scripts/ci/dotnet-suite-reads.txt` has a `read` line for
 it; otherwise only the tests that scan those trees as text (`scan` lines) run, on Linux, as the job `test-scanners`
 under the name `test`. `DotnetSuiteReadsTests` fails when a test file names either tree and the list does not

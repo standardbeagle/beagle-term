@@ -13,9 +13,11 @@ namespace BeagleTerm.SessionServer.Fleet;
 internal sealed class FleetRunCollector : IDisposable
 {
     internal static readonly TimeSpan Every = TimeSpan.FromMinutes(10);
-    internal static readonly TimeSpan CallTimeout = TimeSpan.FromSeconds(60);
-    /// <summary>A day of a busy runner is ~1 MB of listing; this is far past any machine's day.</summary>
-    internal const int MaxOutputChars = 32 * 1024 * 1024;
+    /// <summary>How long a listing may say nothing, and how long it may take in all (tens of megabytes over a slow line).</summary>
+    internal static readonly TimeSpan Silence = TimeSpan.FromSeconds(60);
+    internal static readonly TimeSpan AtMost = TimeSpan.FromMinutes(8);
+    /// <summary>A machine whose runs were last read longer ago than this is missing work from the figures, and is said to be.</summary>
+    internal static readonly TimeSpan BehindAfter = Every * 3;
 
     private sealed class MachineState
     {
@@ -34,9 +36,12 @@ internal sealed class FleetRunCollector : IDisposable
 
     public FleetRunHistory History { get; } = new();
 
-    /// <summary>Test seam: how a tman command runs.</summary>
-    internal Func<ITmanTransport, IReadOnlyList<string>, TimeSpan, CancellationToken, Task<TmanResult>> Run { get; set; } =
-        (t, args, timeout, ct) => TmanExec.RunAsync(t, args, timeout, ct, MaxOutputChars);
+    /// <summary>Test seam: how a tman command runs, its output handed to the reader as it arrives.</summary>
+    internal Func<ITmanTransport, IReadOnlyList<string>, Func<Stream, CancellationToken, Task>, CancellationToken, Task<TmanResult>> Run { get; set; } =
+        (t, args, read, ct) => TmanExec.StreamAsync(t, args, read, Silence, AtMost, ct);
+
+    /// <summary>The machines whose runs belong in the figures; null counts only the ones read so far.</summary>
+    internal Func<IReadOnlyList<string>>? Expected { get; set; }
 
     private readonly Lazy<bool> _loaded;
 
@@ -80,14 +85,14 @@ internal sealed class FleetRunCollector : IDisposable
         EnsureLoaded();
         var state = _machines.GetOrAdd(machine, _ => new MachineState());
         state.AttemptedAt = _time.GetUtcNow();
-        var r = await Run(transport, ["ls", "--all", "--json"], CallTimeout, ct).ConfigureAwait(false);
-        string? error = null;
         TmanRunListing? listing = null;
+        var r = await Run(transport, ["ls", "--all", "--json"], async (stdout, c) => listing = await TmanListingReader.ReadAsync(stdout, c).ConfigureAwait(false), ct)
+            .ConfigureAwait(false);
+        string? error = null;
         if (r.TimedOut) error = "did not answer in time";
         else if (r.StartFailed) error = "could not be reached";
         else if (r.ExitCode != 0) error = FleetMachinePoller.ErrorText(r.Stderr) ?? $"exit {r.ExitCode}";
-        else if (r.Stdout.Length >= MaxOutputChars) error = "its run listing is too large to read";
-        else if ((listing = TmanRunRecords.ParseListing(r.Stdout)) is null) error = "tman answered something that is not a run listing";
+        else if (listing is null) error = "tman answered something that is not a run listing";
         if (error is not null)
         {
             if (state.Error != error) ServerLog.Log($"fleet: could not read {machine}'s tman runs: {error}");
@@ -112,12 +117,26 @@ internal sealed class FleetRunCollector : IDisposable
         lock (_saveGate) return _file.Save(History.Rows());
     }
 
-    /// <summary>When each machine was last read, for <c>fleet.stats</c>.</summary>
-    public List<FleetRunCollectionWire> Collection() => _machines
-        .OrderBy(kv => kv.Key, StringComparer.OrdinalIgnoreCase)
-        .Select(kv => new FleetRunCollectionWire(kv.Key, kv.Value.CollectedAt?.ToUnixTimeMilliseconds(),
-            kv.Value.AttemptedAt == DateTimeOffset.MinValue ? null : kv.Value.AttemptedAt.ToUnixTimeMilliseconds(), kv.Value.Error, kv.Value.Counted))
-        .ToList();
+    /// <summary>
+    /// When each machine was last read, for <c>fleet.stats</c>: every machine expected, one that never answered included.
+    /// <c>behind</c> says that its latest work may be missing from the figures (<see cref="BehindAfter"/>): a machine that does not
+    /// answer its polls is never asked for its runs, so nothing else would say so.
+    /// </summary>
+    public List<FleetRunCollectionWire> Collection()
+    {
+        var now = _time.GetUtcNow();
+        return (Expected?.Invoke() ?? _machines.Keys.ToList())
+            .Distinct(StringComparer.OrdinalIgnoreCase).Order(StringComparer.OrdinalIgnoreCase)
+            .Select(name =>
+            {
+                var s = _machines.GetValueOrDefault(name);
+                var attempted = s is null || s.AttemptedAt == DateTimeOffset.MinValue ? (long?)null : s.AttemptedAt.ToUnixTimeMilliseconds();
+                var collected = s?.CollectedAt;   // read once: a collection may finish between two looks
+                bool? behind = collected is not { } at || now - at > BehindAfter ? true : null;
+                return new FleetRunCollectionWire(name, collected?.ToUnixTimeMilliseconds(), attempted, s?.Error, s?.Counted ?? 0, behind);
+            })
+            .ToList();
+    }
 
     /// <summary>The efficiency view over the last <paramref name="days"/> days, in this daemon's time zone.</summary>
     public FleetRunStatsWire Stats(int days, TimeZoneInfo? zone = null)
