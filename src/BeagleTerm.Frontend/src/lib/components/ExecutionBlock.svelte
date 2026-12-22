@@ -1002,7 +1002,7 @@
   }
 
   .last-line {
-    flex: 1 1 auto;
+    flex: 1 1000 auto;
     min-width: 0;
     overflow: hidden;
     text-overflow: ellipsis;
@@ -1096,7 +1096,9 @@
     font-weight: bold;
   }
 
+  /* The long texts give way first; "exit 1" goes onto two lines only once they have nothing left. */
   .command {
+    flex-shrink: 1000;
     color: var(--fg-primary);
     position: relative; /* anchors the help card */
     min-width: 0;
@@ -1122,7 +1124,7 @@
     align-items: center;
     gap: var(--spacing-xs);
     min-width: 0;
-    flex: 1 1 auto;
+    flex: 1 1000 auto;
     overflow: hidden;
     font-size: 0.8em;
     color: var(--fg-muted);
@@ -1160,12 +1162,6 @@
 
   .badge.success {
     color: var(--accent-green);
-  }
-
-  .badge.exit-code,
-  .badge.exit-finding {
-    flex-shrink: 0;
-    white-space: nowrap;
   }
 
   .badge.exit-code {

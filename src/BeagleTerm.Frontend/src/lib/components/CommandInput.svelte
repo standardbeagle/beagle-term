@@ -1806,6 +1806,9 @@
   .command-input.busy .bar-context, .command-input.connect-failed .bar-context, .command-input.searching .bar-context { max-width: calc(100% - 44ch); }
   .command-input.stacked .bar-context { flex: 1 0 100%; max-width: 100%; }
   .command-input.stacked-twice .bar-context { flex-direction: column; gap: 0; }
+  /* A finger's machine button reaches past its line; with other rows above or below, it gets its whole height. */
+  .command-input.stacked :global(.target-button.touch) { margin: 0; }
+  .command-input.stacked:not(.stacked-twice) .bar-context:has(:global(.target-button.touch)) { align-items: center; }
   .place {
     display: flex;
     align-items: flex-start;
