@@ -139,12 +139,13 @@ for (const text of [32, 20, 14]) {
       // The hover has every word the row left out.
       await expect(row(page, 'desk-2').locator('.lead')).toHaveAttribute('title', /^standardbeagle-tools · Checkout rewrite — 1 needs you · 1 working/);
 
-      // The words of the row that waits: on it, not under its cut-off edge.
+      // The words of the row that waits: on it, not past its cut-off edges.
       const waits = (id: string) => row(page, id).evaluate((el) => {
-        const words = [...el.querySelectorAll<HTMLElement>('.pair *')].find((e) => e.children.length === 0 && /^1 needs you$/.test(e.textContent!.trim()));
+        const words = [...el.querySelectorAll<HTMLElement>('.pair *')].find((e) => e.children.length === 0 && /^needs you$/.test(e.textContent!.trim()));
         const [box, edge] = [words?.getBoundingClientRect(), el.querySelector('.pair')!.getBoundingClientRect()];
         // A line has some empty space under its letters.
-        return !!box && box.height > 0 && box.bottom - 0.16 * parseFloat(getComputedStyle(words!).fontSize) <= edge.bottom;
+        const whole = !!words && (words.scrollWidth <= words.clientWidth || getComputedStyle(words).textOverflow === 'ellipsis');
+        return !!box && whole && box.height > 0 && box.right <= edge.right + 1 && box.bottom - 0.16 * parseFloat(getComputedStyle(words!).fontSize) <= edge.bottom;
       });
       if (text === 32) expect(await waits('desk-2'), 'a row that waits says so').toBe(true);
 

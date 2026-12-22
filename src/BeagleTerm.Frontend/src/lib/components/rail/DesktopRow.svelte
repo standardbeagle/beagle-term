@@ -224,7 +224,7 @@
   /** Open, the row that waits is right below and says so itself: said twice, neither is the one to look at. */
   const saidBelow = $derived(expanded && aggregate.needs > 0);
   /**
-   * On a row that waits for the user, the own name's second line says so instead. The row's height counts both lines
+   * On a row that waits for the user, the own name's second line says `needs you` instead. The row's height counts both lines
    * whatever is on them (`own-two`), so nothing moves when it starts or stops waiting.
    */
   const ownWraps = $derived(ownLines === 2 && !(aggregate.needs > 0 && !saidBelow));
@@ -235,7 +235,10 @@
     // Then state, always (Decision 7): `1 needs you · 3 working`, else `idle` — a quiet desktop and an unknown one no
     // longer read the same. One terminal's desktop adds its branch and path after the host.
     for (const text of counts) {
-      out.push({ key: text, text, tone: / needs? you$/.test(text) ? (saidBelow ? undefined : 'needs') : / (failed|lost)$/.test(text) ? 'err' : undefined });
+      const waits = / needs? you$/.test(text);
+      const tone = waits ? (saidBelow ? undefined : 'needs') : / (failed|lost)$/.test(text) ? 'err' : undefined;
+      // Where a line holds fewer than eleven letters (`ownNameLines`), the words come before the count, which the hover has.
+      out.push(ownLines === 2 ? { key: text, text: waits ? 'needs you' : text, title: text, tone, elide: true } : { key: text, text, tone });
     }
     if (several) return out;
     if (gitBranch) out.push({ key: 'branch', text: gitBranch, title: gitBranch, elide: true });
