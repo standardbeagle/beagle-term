@@ -303,7 +303,7 @@ func TestDiscoverDaemonFindsAnEarlierBuildsDaemonUnderItsUid(t *testing.T) {
 
 func TestAUidThatIsNotANameIsIgnored(t *testing.T) {
 	for _, uid := range []string{"", "..", "x/../../elsewhere", `x\y`} {
-		if got := legacyUIDDirs(socketInputs{TempDir: "/tmp", UserTag: "u"}, uid); len(got) != 0 {
+		if got := legacyUIDDirs(socketInputs{TempDir: "/nowhere", UserTag: "u"}, uid); len(got) != 0 {
 			t.Errorf("%q: %v", uid, got)
 		}
 	}
