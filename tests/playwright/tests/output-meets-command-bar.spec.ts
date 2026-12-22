@@ -486,6 +486,14 @@ test.describe('the output meets the command bar', () => {
     await ask(false);
     await expect(chip).toHaveCount(0);
     await expect.poll(() => page.evaluate(() => !!document.activeElement?.closest('.xterm'))).toBe(true);
+
+    // The shortcut leaves full screen: the button, and the block it goes to, lie under it.
+    await ask(true);
+    await expect(chip).toHaveCount(1);
+    await page.keyboard.press('Control+Alt+l');
+    await expect(block).not.toHaveClass(/fullscreen/);
+    await expect(chip).toBeFocused();
+    await ask(false);
   });
 
   test('entry at the top: nothing between the entry and the list either', async ({ page }) => {

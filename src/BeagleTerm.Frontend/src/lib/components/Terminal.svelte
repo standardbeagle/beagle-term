@@ -2470,7 +2470,12 @@ import type { Execution } from '$lib/types';
   export function jumpToLive(): boolean {
     // With the CLI in front, Ctrl+Alt+L focuses the pane's corner (it carries what the live strip did that has no
     // other home: needs-you items, the undo offer, the live list).
-    if (cliInFront && !splitActive) return consoleHeader?.focusNeedsYou() || (paneCorner?.focusCorner() ?? false);
+    if (cliInFront && !splitActive) {
+      const went = consoleHeader?.focusNeedsYou() || (paneCorner?.focusCorner() ?? false);
+      // Both lie under a full-screen terminal, and so does what they go to.
+      if (went && fullscreenExecutionId !== null) toggleFullscreen(fullscreenExecutionId);
+      return went;
+    }
     if (!shelfActive) return false;
     const shelf = splitActive && foregroundId ? paneShelves[foregroundId] : mainShelf;
     return shelf?.jumpFirst() ?? false;
