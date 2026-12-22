@@ -86,25 +86,39 @@ public static class SocketPathBuilder
         OperatingSystem.IsWindows() ? null : LocalDaemonProof.EffectiveUid);
 
     /// <summary>
-    /// The user part of a fallback socket directory: the account name the OS reports for this process
-    /// (<paramref name="account"/>, a <c>DOMAIN\user</c> taken as <c>user</c>), the same name the host prologue
-    /// gets from <c>id -un</c>. The environment is read only when there is no account name. An exported
-    /// <c>UID</c> used to come first, so with it exported the daemon bound one directory while the prologue
-    /// and discovery looked in another. Held to <c>tests/fixtures/paths-vectors.json</c> ("userTags").
+    /// The user part of a fallback socket directory: what the host prologue gets from <c>id -un</c>. The account name the
+    /// OS reports for this process (<paramref name="account"/>), whole on Unix, where a domain account can be
+    /// <c>CORP\user</c>, and without its domain on Windows. A Unix user with no account is its uid's number, as
+    /// <c>id -un</c> prints it; Windows then falls back to <c>USERNAME</c>. An exported <c>UID</c> used to come first, so
+    /// the daemon bound one directory while the prologue and discovery looked in another
+    /// (<see cref="LegacyUidDirectories"/>). Held to <c>tests/fixtures/paths-vectors.json</c> ("userTags").
     /// </summary>
+    /// <param name="unixUid">The effective uid; null on Windows.</param>
     internal static string UserTagFrom(Func<string, string?> environment, string? account, uint? unixUid)
     {
-        if (!string.IsNullOrEmpty(account)) return account[(account.LastIndexOf('\\') + 1)..];
-        return environment("USERNAME") is { Length: > 0 } windows ? windows
-            : environment("USER") is { Length: > 0 } unix ? unix
-            : "";
+        if (unixUid is { } uid)
+            return string.IsNullOrEmpty(account) ? uid.ToString(System.Globalization.CultureInfo.InvariantCulture) : account;
+        if (string.IsNullOrEmpty(account)) account = environment("USERNAME") ?? "";
+        return account[(account.LastIndexOf('\\') + 1)..];
     }
 
     /// <summary>
     /// Where a daemon of a build that named its directory after an exported <c>UID</c> may still be serving: the
-    /// directories <see cref="CandidateDirectories(SocketInputs)"/> gives for that name and not for the account's.
+    /// directories <see cref="CandidateDirectories(SocketInputs)"/> gives for that name and not for the account's. Only
+    /// for LOOKING (discovery, the install sweep), after this build's own: nothing binds there any more. The variable is
+    /// anybody's to set, so it must be a plain name; what is found there is trusted only as anything in a runtime
+    /// directory is (<see cref="LocalDaemonProof"/>).
     /// </summary>
-    internal static IReadOnlyList<string> LegacyUidDirectories(SocketInputs inputs, string? exportedUid) => [];
+    internal static IReadOnlyList<string> LegacyUidDirectories(SocketInputs inputs, string? exportedUid)
+    {
+        if (string.IsNullOrEmpty(exportedUid) || exportedUid.Length > 64 || exportedUid.Trim('.').Length == 0
+            || !exportedUid.All(c => char.IsAsciiLetterOrDigit(c) || c is '.' or '_' or '-')) return [];
+        return CandidateDirectories(inputs with { UserTag = exportedUid }).Except(CandidateDirectories(inputs), StringComparer.Ordinal).ToList();
+    }
+
+    /// <summary><see cref="LegacyUidDirectories(SocketInputs, string?)"/> for this process's exported <c>UID</c>.</summary>
+    internal static IReadOnlyList<string> LegacyUidDirectories(SocketInputs inputs) =>
+        LegacyUidDirectories(inputs, Environment.GetEnvironmentVariable("UID"));
 
     /// <summary>
     /// The last resort before giving up: <c>bt-&lt;8 hex&gt;</c> beside the default directory, the
