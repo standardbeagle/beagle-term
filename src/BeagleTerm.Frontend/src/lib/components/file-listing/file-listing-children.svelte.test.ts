@@ -26,10 +26,10 @@ const folder = {
   typeName: 'System.IO.DirectoryInfo',
   displayName: 'src',
   kind: 'directoryInfo',
-  path: '/tmp/x/src',
+  path: '/srv/x/src',
   isExpandable: true,
   columns: [{ name: 'Name' }],
-  properties: { Name: 'src', FullName: '/tmp/x/src' }
+  properties: { Name: 'src', FullName: '/srv/x/src' }
 } as unknown as ObjectData;
 
 describe('FileListingState.loadChildren', () => {
@@ -42,13 +42,13 @@ describe('FileListingState.loadChildren', () => {
     const ls = new FileListingState(() => [folder], () => 'sm-1', () => ({}), () => 'listing');
     await ls.loadChildren(toFileEntry(folder, 0));
     expect(tryRequest).toHaveBeenCalledWith('sm:children',
-      { path: '/tmp/x/src', sessionManagerId: 'sm-1', rows: 'listing' }, expect.anything());
+      { path: '/srv/x/src', sessionManagerId: 'sm-1', rows: 'listing' }, expect.anything());
   });
 
   it('asks for full rows otherwise', async () => {
     const ls = new FileListingState(() => [folder], () => 'sm-1');
     await ls.loadChildren(toFileEntry(folder, 0));
     expect(tryRequest).toHaveBeenCalledWith('sm:children',
-      { path: '/tmp/x/src', sessionManagerId: 'sm-1' }, expect.anything());
+      { path: '/srv/x/src', sessionManagerId: 'sm-1' }, expect.anything());
   });
 });
