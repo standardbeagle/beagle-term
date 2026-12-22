@@ -1,7 +1,7 @@
 /**
  * The fleet snapshot's steps, as the daemon makes them (FleetSnapshotLog): what changed from one revision to the next, so a page
  * is sent one value in a hundred and not the whole snapshot. A step holds only onto the revision it was made from; `takeSteps`
- * says when the page has missed one, and the store asks then. Model: tests/Statewalk/models/fleet-snapshot-steps.kdl; both ends are held to
+ * says when the page has missed one, and the store asks then. Model: tests/Statewalk/models/checked/fleet-snapshot-steps.kdl; both ends are held to
  * tests/fixtures/fleet-steps-vectors.json.
  */
 import type { FleetSnapshot, FleetStepOp, FleetSteps } from '$lib/types/fleet';
