@@ -30,15 +30,37 @@ async function cuttableLink(page: Page) {
   };
 }
 
-/** In a narrow pane too, what the bar says about the link (and Run) is whole inside it, and the entry keeps its room. */
-async function noteFitsNarrowPanes(page: Page, at: string) {
+/**
+ * In a narrow pane too, what the bar says about the link (and Run) is whole inside it, the entry keeps its room, and
+ * nothing lies over the note or Run, with the keyboard in the entry or out of it. `line` is what the entry holds.
+ */
+async function noteFitsNarrowPanes(page: Page, at: string, line: string) {
+  const entryBox = textarea(page);
   const active = '.desktop-content:not(.hidden)';
   const style = await page.addStyleTag({ content: '/* the pane width, set below */' });
   try {
-    for (const width of [600, 340, 150]) {
+    for (const width of [900, 700, 600, 340, 150]) {
       await style.evaluate((el, css) => { el.textContent = css; }, `${active} { max-width: ${width}px !important; }`);
       await page.evaluate(() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))));
-      const seen = await page.locator(`${active} .command-input`).evaluate((bar) => {
+      const bar = page.locator(`${active} .command-input`);
+      const height = async () => Math.round((await bar.boundingBox())!.height);
+      if (!line) {
+        const empty = await height();
+        await entryBox.fill('x');
+        expect(await height(), `the bar moved at the first key: ${at}, a pane of ${width} px`).toBe(empty);
+        await entryBox.fill('');
+        expect(await height(), `the bar moved as the line was cleared: ${at}, a pane of ${width} px`).toBe(empty);
+      }
+      for (const inEntry of [true, false]) {
+        await entryBox.evaluate((el, on) => { if (on) el.focus(); else (el as HTMLElement).blur(); }, inEntry);
+        await page.evaluate(() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))));
+        const covered = await bar.evaluate((el) => [...el.querySelectorAll('.link-note, .connect-retry')].filter((part) => {
+          const r = part.getBoundingClientRect();
+          return [r.left + 3, (r.left + r.right) / 2, r.right - 3].some((x) => !part.contains(document.elementFromPoint(x, (r.top + r.bottom) / 2)));
+        }).map((part) => part.className));
+        expect(covered, `covered ${at}, a pane of ${width} px, keyboard ${inEntry ? 'in' : 'out of'} the entry`).toEqual([]);
+      }
+      const seen = await bar.evaluate((bar) => {
         const box = bar.getBoundingClientRect();
         const entry = bar.querySelector('textarea')!.getBoundingClientRect();
         const parts = [...bar.querySelectorAll('.link-note, .connect-retry')].map((el) => ({ el, r: el.getBoundingClientRect() }));
@@ -76,6 +98,7 @@ test('a lost backend is said, keeps the typed command, and never runs it by itse
     await expect(strip).toContainText('reconnecting', { timeout: 15_000 });
     await expect(strip).not.toContainText(/\bconnected\b/);
 
+    await noteFitsNarrowPanes(page, 'while the link is down and nothing is typed', '');
     const line = "Write-Output ('lost-' + 'backend')";
     await input.fill(line);
     await input.press('Enter');
@@ -87,7 +110,7 @@ test('a lost backend is said, keeps the typed command, and never runs it by itse
     await expect(page.getByTestId('link-note')).toContainText('Not run');
     await expect(input).toHaveValue(line);
     await expect(blocks(page)).toHaveCount(before);
-    await noteFitsNarrowPanes(page, 'while the link is down');
+    await noteFitsNarrowPanes(page, 'while the link is down', line);
     // Only the user's words: no message names, no exception text.
     await expect(page.locator('body')).not.toContainText(/desktop:console|sm:exec|not sent:/);
 
@@ -97,7 +120,7 @@ test('a lost backend is said, keeps the typed command, and never runs it by itse
     await expect(input).toHaveValue(line);
     expect(link.execs('lost-'), 'the line ran by itself after the reconnect').toBe(0);
 
-    await noteFitsNarrowPanes(page, 'once it is back');
+    await noteFitsNarrowPanes(page, 'once it is back', line);
     await page.getByTestId('link-run-again').click();
     await expect(blocks(page).filter({ hasText: 'lost-backend' })).toHaveCount(1, { timeout: 30_000 });
     expect(link.execs('lost-')).toBe(1);

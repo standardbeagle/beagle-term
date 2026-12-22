@@ -8,7 +8,7 @@
   import { restoreStatus } from '$lib/stores/restore-status.svelte';
   import { tryRequest } from '$lib/stores/rpc';
   import type { CompletionResult, CompletionItem, CompletionsResultPayload } from '$lib/types';
-  import { getPlaceholder, withConnectElapsed } from '$lib/utils/placeholder';
+  import { getPlaceholder, LINK_DOWN_PLACEHOLDER, withConnectElapsed } from '$lib/utils/placeholder';
   import { whileVisible } from '$lib/stores/page-visibility.svelte';
   import { resolveDropdownPlacement, DEFAULT_PLACEMENT_LIMITS, HELP_PLACEMENT_LIMITS } from '$lib/utils/dropdown-placement';
   import { getSlashCommandCompletions } from '$lib/utils/ai-commands';
@@ -277,8 +277,11 @@
   /** The line that was submitted while the link was down. It stays in the entry; only the user runs it. */
   let heldLine = $state<string | null>(null);
   const heldShown = $derived(heldLine !== null && heldLine === desktopStore.inputBuffer);
-  /** The bar says something about the link: that, and its Run button, take the right end from the parameter hints. */
-  const linkNoteShown = $derived(heldShown || (linkDown && !!desktopStore.inputBuffer));
+  /**
+   * The bar says something about the link: that, and its Run button, take the bar's end from every hint. While the link
+   * is down it stays, line or no line: coming with the first key, it made a narrow bar a line higher under the typing.
+   */
+  const linkNoteShown = $derived(heldShown || (linkDown && desktopStore.isSessionReady));
 
   /**
    * Puts a line that did not run back where it was typed, unless something else is being typed there. By tab: another
@@ -1513,8 +1516,8 @@
   const placeholder = $derived(connecting
     ? withConnectElapsed(desktopStore.connectionStatus ?? '', connectElapsedMs)
     : getPlaceholder(desktopStore.isSessionReady, desktopStore.connectionStatus, desktopStore.activeExecutionIds.length, desktopStore.foregroundKind, linkDown));
-  /** In a narrow bar only the first of its words fit: "Running...", not "Running... (ty…". */
-  const drawnPlaceholder = $derived(stackedTwice ? placeholder.replace(/ \(.*\)$/, '') : placeholder);
+  /** In a narrow bar only the first of its words fit: "Running...", not "Running... (ty…". A lost link is said whole beside it. */
+  const drawnPlaceholder = $derived(placeholder === LINK_DOWN_PLACEHOLDER ? 'Reconnecting...' : stackedTwice ? placeholder.replace(/ \(.*\)$/, '') : placeholder);
 </script>
 
 <!-- A host that needs setup shows its card in the output area (Terminal.svelte); the bar is tinted meanwhile. -->
@@ -1669,11 +1672,10 @@
   </div>
 
   <!-- In the bar itself: nothing goes between the output and the command bar. -->
-  {#if linkDown && desktopStore.inputBuffer}
+  {#if linkDown && linkNoteShown}
     <span class="link-note" role="status" data-testid="link-note">{heldShown ? 'Not run. Kept here while BeagleTerm reconnects.' : 'Reconnecting. Commands will not run yet.'}</span>
   {:else if heldShown && heldLine !== null}
     <span class="link-note" role="status" data-testid="link-note">BeagleTerm is back. This has not run.</span>
-    <!-- Focus stays in the line: leaving it shows the focus hint, which moved this button from under the press. -->
     <button type="button" class="connect-retry" data-testid="link-run-again" onmousedown={(e) => e.preventDefault()}
       onclick={() => { const line = heldLine; if (line) void handleExecute(line); }}>Run</button>
   {/if}
@@ -1714,7 +1716,7 @@
         >{stopControlLabel(busy.control, true)}</button>
       {/if}
     </span>
-  {:else if !inputFocused && hintCombo && desktopStore.isSessionReady}
+  {:else if !inputFocused && hintCombo && desktopStore.isSessionReady && !linkNoteShown}
     <button
       type="button"
       class="focus-hint"
@@ -1727,7 +1729,7 @@
     </button>
   {/if}
 
-  {#if !busy && inputFocused && !desktopStore.inputBuffer && desktopStore.isSessionReady}
+  {#if !busy && inputFocused && !desktopStore.inputBuffer && desktopStore.isSessionReady && !linkNoteShown}
     <!-- Idle hint: what the keyboard can do from an empty prompt. Gone as soon as you type. -->
     <button type="button" class="focus-hint idle-hint" title="Open the keyboard help (F1)"
       onclick={() => window.dispatchEvent(new CustomEvent('beagle:open-help'))}>
