@@ -125,9 +125,11 @@ events are returned (default 200, at most 1000), oldest first.
   subscriber and the log see events in sequence order. A client resuming from the last id it saw
   cannot skip one that overtook it.
 - **The ring** holds the last 4096 events per daemon, in memory.
-- **A slow subscriber never slows the daemon.** Each subscription has a queue of 1024 events
-  (`DropWrite`). An event it cannot take is counted. After the next successful write the subscriber
-  is told `events.gap {reason: "overflow", lost}`, and it may re-query or resubscribe with `sinceId`.
+- **A slow subscriber never slows the daemon.** Each subscription has a queue of 1024 events. An event
+  it cannot take is lost and counted, and so is every later one until the subscriber has been told.
+  Once the queued events are written, the subscriber gets `events.gap {reason: "overflow", fromId,
+  lost}` where the hole is, and may re-query or resubscribe with `sinceId`. A replay (`sinceId`) longer
+  than the queue ends the same way.
 - **`Emit` never throws and never blocks** on I/O. A failing log sink is logged and skipped.
 - `health` reports `events {subscriptions, droppedDeliveries, log, droppedLogWrites}`.
 

@@ -191,6 +191,8 @@
   const several = $derived(processCount > 1);
   /** The phrases before the host: the project, then the counts. */
   const leadCount = $derived((project ? 1 : 0) + counts.length);
+  /** Open, the row that waits is right below and says so itself: said twice, neither is the one to look at. */
+  const saidBelow = $derived(expanded && aggregate.needs > 0);
   const phrases = $derived.by<MetaPhrase[]>(() => {
     const out: MetaPhrase[] = [];
     // The project leads, never buried behind the counts or the host: `agnt · 3 working · buildhost2`.
@@ -198,7 +200,7 @@
     // Then state, always (Decision 7): `1 needs you · 3 working`, else `idle` — a quiet desktop and an unknown one no
     // longer read the same. One terminal's desktop adds its branch and path after the host.
     for (const text of counts) {
-      out.push({ key: text, text, tone: / needs? you$/.test(text) ? 'needs' : / (failed|lost)$/.test(text) ? 'err' : undefined });
+      out.push({ key: text, text, tone: / needs? you$/.test(text) ? (saidBelow ? undefined : 'needs') : / (failed|lost)$/.test(text) ? 'err' : undefined });
     }
     if (several) return out;
     if (gitBranch) out.push({ key: 'branch', text: gitBranch, title: gitBranch, elide: true });
@@ -323,7 +325,7 @@
     text={initials}
     tint={profileColor}
     active={isActive}
-    {badge}
+    badge={saidBelow && badge === 'needs' ? null : badge}
     {indicator}
     {badgeLabel}
   />

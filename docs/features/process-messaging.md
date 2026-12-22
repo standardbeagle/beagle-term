@@ -400,8 +400,10 @@ It is additive: an older daemon ignores it. Commits are synced before the sender
   daemon ([requests during the hand-over](../design/live-upgrade.md#56-requests-during-the-hand-over)). If the hand-over
   fails, the old daemon carries on with the same mail and serves what waited.
 - **Restart**: mail whose process the new daemon does not have is held, not pruned: its fate is unknown.
-- **Exit**: a process that the running daemon saw end loses its unread mail (`dropped` in `msg.status`), unless it ran
-  an agent whose conversation is known: then the mail waits for the process that resumes it.
+- **Exit**: a process that the running daemon saw end loses its unread mail (`dropped` in `msg.status`), and each sender
+  that is a terminal or chat on this host gets a message that says so. The mail is held until the sender has been told, so
+  a full mailbox or a restart in between only delays it. A sender on another host sees `dropped`. If the process ran an
+  agent whose conversation is known, the mail waits for the process that resumes it instead, and nobody is told anything.
 
 ## Answers reach the asker
 
@@ -476,7 +478,7 @@ Limits:
 - **A session server that runs elevated, or as root, follows no agent.** It keeps no resume records unless
   `BEAGLE_RESUME_ALLOW_ELEVATED=1` ([AI CLI hooks](../guides/ai-cli-hooks.md)), so it knows no conversation.
 - When an agent that is not followed ends, its open questions are closed ("Its terminal ended, so nobody is left to hear
-  an answer") and can no longer be answered. Its unread mail is dropped, and the sender's `msg.status` says `dropped`. An
+  an answer") and can no longer be answered. Its unread mail is dropped, and its senders are told ([Exit](#mail-on-disk)). An
   answer it had not heard stays on disk under its old id, where nobody reads it; the Inbox still shows the question as
   answered.
 - A question that a script of the agent's asks over the open question protocol, with the script's own pid or its connection,
@@ -496,7 +498,7 @@ Limits:
 | messages per mailbox | 256 (`mailbox-full`) |
 | mailboxes | 1 024 |
 | total text held | 4 Mi chars (`store-full`) |
-| mail held for processes this daemon has not got | 5 000 messages, 4 Mi chars, 90 days; the oldest is dropped, logged |
+| mail held for processes this daemon has not got, or whose sender is still to be told | 5 000 messages, 4 Mi chars, 90 days; the oldest is dropped, logged, mail an agent will resume last |
 | recipients named in one array | 64 |
 | `recv` max | 100 per call |
 | `recv` / `waitFor` / `lock` wait | 600 s |

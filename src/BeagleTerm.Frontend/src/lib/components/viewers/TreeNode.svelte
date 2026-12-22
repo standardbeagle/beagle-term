@@ -152,7 +152,7 @@
 <style>
   .tree-node {
     font-family: var(--font-mono);
-    font-size: 13px;
+    font-size: calc(13 * var(--px));
     line-height: 1.6;
   }
 

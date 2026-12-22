@@ -73,7 +73,26 @@ class Daemon {
   rev = 0;
 
   constructor() {
-    mockSend.mockImplementation((type: string, payload: Record<string, unknown>) => this.receive(type, payload));
+    mockSend.mockImplementation((type: string, payload: Record<string, unknown>) => {
+      const before = this.wire();
+      this.receive(type, payload);
+      if (typeof payload?.originRequestId === 'string') this.confirm(type, payload, before);
+    });
+  }
+
+  /**
+   * What the real daemon sends back for a window's write: the answer, and the announcement with the window's own origin.
+   * Ahead of it goes one about something else, made just before the write reached the daemon: its rows are the old ones,
+   * and they arrive after the user's act (desktop-sync.ts, "your own edit wins over anything older").
+   */
+  confirm(type: string, payload: Record<string, unknown>, before: ReturnType<Daemon['wire']>): void {
+    const older = { host: null, daemonInstanceId: 'daemon-A', rev: ++this.rev, op: 'updateProcess', origin: { clientId: null, requestId: null }, self: false, desktops: before };
+    const echo = { host: null, daemonInstanceId: 'daemon-A', rev: ++this.rev, op: type.slice('desktop:'.length), origin: { clientId: 'gui', requestId: payload.originRequestId }, self: true, desktops: this.wire() };
+    queueMicrotask(() => {
+      emit('desktop:changed', older);
+      emit(`${type}:result`, { correlationId: payload.correlationId, requestId: payload.requestId });
+      emit('desktop:changed', echo);
+    });
   }
 
   row(id: string): Row | undefined { return this.desktops.flatMap((d) => d.rows).find((r) => r.id === id); }
@@ -124,7 +143,7 @@ class Daemon {
     }
   }
 
-  wire(activeId = this.desktops[0].id) {
+  wire(activeId = this.desktops[0]?.id) {
     return this.desktops.map((d, sortOrder) => ({
       id: d.id, name: d.name, sortOrder, isActive: d.id === activeId, foregroundProcessId: d.fg, detachedAt: d.detachedAt,
       dockColumns: d.columns, attachments: [],
@@ -141,10 +160,12 @@ class Daemon {
   }
 
   async announce(op: string, desktopId: string, processId: string): Promise<void> {
-    emit('desktop:changed', {
+    const change = {
       host: null, daemonInstanceId: 'daemon-A', rev: ++this.rev, op, origin: { clientId: 'other', requestId: null }, self: false,
       desktopId, processId, desktops: this.wire().filter((d) => d.id === desktopId)
-    });
+    };
+    // Behind what was announced before it: the feed is one queue, in revision order (DesktopChangeFeed).
+    queueMicrotask(() => emit('desktop:changed', change));
     await settle();
   }
 }

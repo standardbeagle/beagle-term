@@ -8,6 +8,7 @@
  * Keyed by the id the host is reached by, owner process and the emitter's id: two hosts' process ids never
  * collide here even if their spellings do.
  */
+import { createPushedMeanwhile } from '$lib/utils/pushed-meanwhile';
 import { flushSync } from 'svelte';
 import { on } from './messages';
 import { hostLinks } from './host-links.svelte';
@@ -183,6 +184,9 @@ function createSurfacesStore() {
   let answerer: SurfaceAnswerer | null = null;
   let unsubs: Array<() => void> = [];
 
+  /** A listing may be from before a frame that came while it was out. */
+  const meanwhile = createPushedMeanwhile();
+
   function put(s: Surface) {
     const key = surfaceKey(s.sessionManagerId, s.ownerProcessId, s.id);
     const prior = byKey[key];
@@ -196,6 +200,7 @@ function createSurfacesStore() {
     if (!host) return;
     const s = parseSurface(p.surface, host);
     if (!s) return;
+    meanwhile.heard(surfaceKey(host, s.ownerProcessId, s.id));
     put(s);
     flushSync();
   }
@@ -204,20 +209,21 @@ function createSurfacesStore() {
     const host = hostOf(p);
     if (!host || !p.ownerProcessId || !p.id) return;
     const key = surfaceKey(host, p.ownerProcessId, p.id);
+    meanwhile.heard(key);
     if (!(key in byKey)) return;
     const { [key]: _gone, ...rest } = byKey;
     byKey = rest;
     flushSync();
   }
 
-  /** Replaces a host's set with what its daemon holds now. */
-  function replaceHost(host: string, list: unknown[]) {
+  /** Replaces a host's set with what its daemon listed, less what was `pushed` since it was asked. */
+  function replaceHost(host: string, list: unknown[], pushed: ReadonlySet<string>) {
     const kept: Record<string, Surface> = {};
-    for (const [k, v] of Object.entries(byKey)) if (v.sessionManagerId !== host) kept[k] = v;
+    for (const [k, v] of Object.entries(byKey)) if (v.sessionManagerId !== host || pushed.has(k)) kept[k] = v;
     byKey = kept;
     for (const raw of list) {
       const s = parseSurface(raw, host);
-      if (s) put(s);
+      if (s && !pushed.has(surfaceKey(host, s.ownerProcessId, s.id))) put(s);
     }
     flushSync();
   }
@@ -249,9 +255,11 @@ function createSurfacesStore() {
   }
 
   async function refresh(sessionManagerId: string): Promise<void> {
+    const answered = meanwhile.asking();
     const outcome = await tryRequest<ListResult>('surface:list', { sessionManagerId });
+    const pushed = answered();
     // A host without surfaces (an older daemon) simply has none: not an error to show.
-    if (outcome.ok) replaceHost(sessionManagerId, outcome.value.surfaces ?? []);
+    if (outcome.ok) replaceHost(sessionManagerId, outcome.value.surfaces ?? [], pushed);
   }
 
   return {
