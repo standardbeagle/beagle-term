@@ -428,7 +428,9 @@
     text-overflow: ellipsis;
   }
   .target-button.no-once .of-once,
-  .target-button.no-shell .of-shell { display: none; }
+  .target-button.no-shell .of-shell,
+  /* The bar's folder line says "connecting…" there; the ring would cut the machine's name. */
+  .target-button.no-shell .arc { display: none; }
   .target-button:hover,
   .target-button:focus-visible,
   .target-button.touch {
