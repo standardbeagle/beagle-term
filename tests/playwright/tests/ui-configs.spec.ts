@@ -220,7 +220,12 @@ async function openWindow(browser: Browser, baseURL: string | undefined, context
   const page = await ctx.newPage();
   page.setDefaultTimeout(10_000);
   await installBackendSocketSeam(page);
-  await waitForSession(page, url);
+  if (url.includes('auto-session')) await waitForSession(page, url);
+  else {
+    // The restored consoles are busy (that is the point of the content), so none of them says "Enter command".
+    await page.goto(url);
+    await expect(tabs(page).first()).toBeVisible({ timeout: 30_000 });
+  }
   await waitForRestoreSettled(page);
   return page;
 }
@@ -248,7 +253,7 @@ function scripts(work: string, bc: string) {
       `printf '\\033[1;33m?\\033[0m Allow Bash: pnpm prisma migrate reset --force --schema=services/reconciliation/prisma/schema.prisma?\\n'\n"${bc}" activity report --state needs-input --evidence "Allow Bash: pnpm prisma migrate reset --force --schema=services/reconciliation/prisma/schema.prisma?" >/dev/null 2>&1`),
     quiet: (i: number) => script(`claude-quiet-${i}`, `orders-migration-${i}`, `"${bc}" activity report --state idle >/dev/null 2>&1\nprintf 'Done. 14 files changed.\\n'`),
     notices: () => script('claude-notices', 'Release checklist', `
-"${bc}" notice post --key ui-q1 --title "Which database should the quarterly reconciliation job read from while the primary is being migrated?" --summary "The replica lags by 40 s; the primary is locked for writes." --body "The job reads **2.1 M rows**. \`services/reconciliation/src/ledger/quarterly/close-books.ts\` opens one connection." --option "replica=The read replica in eu-central-1b:Lags by up to 40 seconds" --option "primary=The primary, after the migration window closes at 02:00" --option "none=Skip this quarter" --recommend replica
+"${bc}" notice post --key ui-q1 --title "Which database should the quarterly reconciliation job read from while the primary is being migrated?" --summary "The replica lags by 40 s; the primary is locked for writes." --body "The job reads **2.1 M rows**. close-books.ts opens one connection." --option "replica=The read replica in eu-central-1b:Lags by up to 40 seconds" --option "primary=The primary, after the migration window closes at 2 am" --option "none=Skip this quarter" --recommend replica
 "${bc}" notice post --key ui-q2 --title "Merge #1482?" --option yes=Merge --option no="Leave it open" --recommend yes
 "${bc}" notice post --key ui-err --severity error --title "Deploy failed: connection to build-farm-eu-central-1b-runner-07 lost" --body "ssh: handshake timeout"
 "${bc}" notice post --key ui-ok --title "All 4,012 tests passed" --summary "1m 12s on 3 machines"`),
@@ -390,9 +395,11 @@ test.describe('ui configurations', () => {
       try {
         await page.goto('/');
         await expect(page.locator('nav.sidebar')).toBeVisible({ timeout: 30_000 });
-        await page.waitForTimeout(1_500);
+        await waitForRestoreSettled(page);
+        await applyPrefs(page, c.prefs ?? {});
         await look(page, c.id, 'first-run', c.touch === true, found, c.context.forcedColors === 'active');
       } catch (e) { notes.push(`${c.id} first-run: ${String(e).split('\n')[0]}`); }
+      await applyPrefs(page, {}).catch(() => undefined);
       await ctx.close();
     }
     settle('first-run', found, notes);
