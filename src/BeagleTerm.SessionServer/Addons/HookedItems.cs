@@ -139,8 +139,8 @@ internal static partial class HookedItems
         var on = sessionOnly ? !off && !switchedOff : a.SetUp;
         return new HookedItem(AgentPrefix + a.Agent, HookedKinds.Agent, a.Title,
             sessionOnly
-                ? "BeagleTerm's skills and tools, given to each session started in a BeagleTerm terminal; nothing is written to its settings"
-                : "BeagleTerm's tools and skills, registered in its own settings",
+                ? "BeagleTerm's skills and tools, in every session started in a terminal here"
+                : "BeagleTerm's skills and tools, registered in its own settings",
             [InAgents], null, on, on ? "set-up" : "disabled", a.Problem is not null,
             a.Problem ?? (sessionOnly && switchedOff ? "BEAGLE_AGENT_PLUGIN=off is set on this host"
                 : sessionOnly && off && a.SetUp ? "Also installed in Claude Code's own settings: /plugin there turns that copy off" : null), null, null, null, null, null,

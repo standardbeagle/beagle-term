@@ -29,6 +29,8 @@
   let open = $state<string | null>(null);
   let problem = $state<{ uid: string; text: string } | null>(null);
   let gone = false;
+  /** What the user's computer calls itself: from a phone, "this PC" would be the wrong one. */
+  let computer = $state<string | null>(null);
 
   const maySwitch = $derived(scopes.includes('agents') || scopes.includes('terminal'));
   const manyHosts = $derived(remote.length > 0);
@@ -42,11 +44,12 @@
     const places = [{ via: null as string | null, key: 'local', label: null as string | null }, ...remote.map((r) => ({ via: r.via, key: r.key, label: r.label ?? null }))];
     const failed: string[] = [];
     const lists = await Promise.all(places.map(async (p): Promise<Row[]> => {
-      const r = await transport.request<{ items?: unknown }>('addon:hooked', p.via ? { sessionManagerId: p.via } : {});
+      const r = await transport.request<{ items?: unknown; host?: unknown }>('addon:hooked', p.via ? { sessionManagerId: p.via } : {});
       if (!r.ok) {
         failed.push(`${hostLabelOf(p.key, p.label)}: ${r.error.message}`);
         return rows.filter((x) => x.via === p.via);
       }
+      if (!p.via && typeof r.value.host === 'string') computer = r.value.host.toLowerCase();
       return parseHooked(r.value.items).map((i) => ({ ...i, uid: `${p.via ?? ''}/${i.id}`, via: p.via, hostKey: p.key, hostLabel: p.label }));
     }));
     if (gone) return;
@@ -77,7 +80,7 @@
 
 <BottomSheet title="Add-ons" {onclose} testid="mobile-addons">
   <div class="scroll">
-    {#if !manyHosts}<p class="note where">On {hostLabelOf('local')}</p>{/if}
+    {#if !manyHosts && computer}<p class="note where">On {computer}</p>{/if}
     {#each errors as e (e)}<p class="note" role="alert">{e}</p>{/each}
     {#if !loaded}
       <p class="note">Loading…</p>

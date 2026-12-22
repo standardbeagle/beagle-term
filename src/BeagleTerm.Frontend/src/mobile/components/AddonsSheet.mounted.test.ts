@@ -16,18 +16,18 @@ afterEach(async () => { if (mounted) await unmount(mounted); mounted = null; doc
 const settle = async () => { for (let i = 0; i < 12; i++) { await Promise.resolve(); await tick(); } };
 const can = { switch: true, restart: true, remove: true, edit: false, keep: false };
 
-function open(scopes: string[]) {
+function open(scopes: string[], remote = [{ via: 'host:b', key: 'b', label: 'box' }]) {
   const calls: [string, any][] = [];
   const request = async (method: string, args: any) => {
     calls.push([method, args]);
     if (method === 'addon:switch') return { ok: true, value: {} };
-    return { ok: true, value: { items: args.sessionManagerId
+    return { ok: true, value: { host: 'BASEBOX', items: args.sessionManagerId
       ? [{ id: 'program:feed', kind: 'program', name: 'feed', shows: [], on: true, state: 'missing', trouble: true, reason: 'feed is not on this host', can }]
       : [{ id: 'program:ai-usage', kind: 'program', name: 'ai-usage', shows: ['Status bar'], on: true, state: 'running', trouble: false, can }] } };
   };
   const target = document.body.appendChild(document.createElement('div'));
   mounted = mount(AddonsSheet, { target, props: {
-    transport: { request } as any, scopes, remote: [{ via: 'host:b', key: 'b', label: 'box' }], onclose: () => {},
+    transport: { request } as any, scopes, remote, onclose: () => {},
   } });
   return { calls, items: () => [...target.querySelectorAll<HTMLElement>('[data-testid="mobile-addon"]')], target };
 }
@@ -44,6 +44,13 @@ describe('Add-ons on the phone', () => {
     items()[1].querySelector<HTMLButtonElement>('[role="switch"]')!.click();
     await settle();
     expect(calls.filter(([m]) => m === 'addon:switch')[1][1]).toEqual({ id: 'program:ai-usage', on: false });
+  });
+
+  it('names the computer it lists, never "this PC", which from a phone is another one', async () => {
+    const { target } = open(['observe'], []);
+    await settle();
+    expect(target.textContent).toContain('On basebox');
+    expect(target.textContent).not.toContain('This PC');
   });
 
   it('reads, and says how to allow the rest, on a phone that may not start programs', async () => {
