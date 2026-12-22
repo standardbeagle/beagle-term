@@ -80,7 +80,11 @@ function Invoke-Install {
         "catch { `$_ | Out-File -Append -LiteralPath $(& $q $log) } finally { Set-Content -LiteralPath $(& $q $done) -Value `$code }"
     $encoded = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($body))
     $task = 'BeagleTermInstall'
-    $action = New-ScheduledTaskAction -Execute $pwsh -Argument "-NoProfile -ExecutionPolicy Bypass -EncodedCommand $encoded"
+    # This runs on the user's desktop, so pwsh gets no window: a console program started by a task opens a
+    # terminal there for the whole install. conhost's headless console has none (-WindowStyle Hidden still
+    # flashes one), and everything the install starts from it inherits that console.
+    $conhost = Join-Path $env:SystemRoot 'System32\conhost.exe'
+    $action = New-ScheduledTaskAction -Execute $conhost -Argument "--headless `"$pwsh`" -NoProfile -ExecutionPolicy Bypass -EncodedCommand $encoded"
     $principal = New-ScheduledTaskPrincipal -UserId "$env:USERDOMAIN\$env:USERNAME" -LogonType Interactive -RunLevel Limited
     $settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries
     Register-ScheduledTask -TaskName $task -Action $action -Principal $principal -Settings $settings -Force | Out-Null
