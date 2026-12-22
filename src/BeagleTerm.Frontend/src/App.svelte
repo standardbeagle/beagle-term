@@ -35,6 +35,7 @@
   import ModulesPanel from '$lib/components/ModulesPanel.svelte';
   import PluginsPanel from '$lib/components/PluginsPanel.svelte';
   import NotificationToast from '$lib/components/NotificationToast.svelte';
+  import ClaudeAccountCard from '$lib/components/ClaudeAccountCard.svelte';
   import LinkMenu from '$lib/components/LinkMenu.svelte';
   import { fileTreeReveal } from '$lib/stores/file-tree-reveal.svelte';
   import { installLinkHandling } from '$lib/stores/link-open.svelte';
@@ -81,6 +82,7 @@
   import ShutdownDesktopDialog from '$lib/components/ShutdownDesktopDialog.svelte';
   import ReplaceServerChoiceDialog from '$lib/components/ReplaceServerChoiceDialog.svelte';
   import { replaceChoice } from '$lib/stores/replace-choice.svelte';
+  import { claudeAccounts } from '$lib/stores/claude-accounts.svelte';
   import { localHolder } from '$lib/stores/local-holder.svelte';
   import { localServer } from '$lib/stores/local-server.svelte';
   import { liveUpgradeStore } from '$lib/stores/live-upgrade.svelte';
@@ -940,6 +942,8 @@
     const stopReplaceFlows = replaceFlows.initialize();
     // This computer's session socket held by a daemon the window will not use (elevated / another session): say so.
     const stopLocalHolder = localHolder.initialize();
+    // A Claude account running out: the card that offers the next one.
+    const stopClaudeAccounts = claudeAccounts.initialize();
     const stopLocalServer = localServer.initialize();
     // A host's session server upgraded live with nothing cut off: a status on its badge, never a message.
     const stopLiveUpgrades = liveUpgradeStore.initialize();
@@ -1155,6 +1159,7 @@
       stopSlotWaits();
       stopReplaceFlows();
       stopLocalHolder();
+      stopClaudeAccounts();
       stopLocalServer();
       stopLiveUpgrades();
       stopProcessLook();
@@ -1439,6 +1444,7 @@
     {/snippet}
   </StatusBar>
   </IsolatedRegion>
+  <IsolatedRegion name="claude account"><ClaudeAccountCard /></IsolatedRegion>
   <IsolatedRegion name="notifications"><NotificationToast /></IsolatedRegion>
   <LinkMenu />
   {#if leaderStore.state.shown}
