@@ -77,6 +77,8 @@ describe('theme import', () => {
     expect(themed('')['term-selection-fg']).toBe('#abb2bf');
     expect(contrast(themed('')['term-selection-fg'], '#3e4451')).toBeGreaterThanOrEqual(4.5);
     expect(themed('selection-background = d0d0d0\n')['term-selection-fg']).toBe('#282c34');
+    // Neither the scheme's text nor its background reads on a mid grey.
+    expect(themed('selection-background = 777777\n')['term-selection-fg']).toBe('#000000');
     expect(themed('selection-foreground = 112233\n')['term-selection-fg']).toBe('#112233');
   });
 
