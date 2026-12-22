@@ -18,8 +18,7 @@ bctl addon disable usage | enable usage | restart usage
 bctl addon remove usage
 ```
 
-Every command takes `--host wsl://… | ssh://…`, and Settings › Add-ons shows each connected host's list with a switch,
-its state, its last error and, after a crash, its last output lines. The list lives in the host's data directory
+Every command takes `--host wsl://… | ssh://…`, and Settings › Add-ons shows the same ([below](#one-page-for-everything-hooked-up)). The list lives in the host's data directory
 (`addons.kdl` beside `sessions.db`; `bctl paths` and `BeagleTerm.SessionServer --paths` print where), one file per
 instance, so a development or E2E build never starts the installed app's add-ons. It can be edited by hand:
 
@@ -32,6 +31,8 @@ addon "usage" {
     // service cores=0.1 mem=256   the service booking's floor where tman runs work (default 0.05 cores, 128 MB;
     //                             0.01-4 cores, 16-4096 MB — a value outside is reported and the default used)
     // service #false          start it as is, never under tman
+    // secrets "OPENAI_API_KEY"   BeagleTerm secrets it is given as variables, by name; it waits for one the host lacks
+    // about "What it does"    shown on the page
 }
 ```
 
@@ -72,6 +73,9 @@ The session server owns each add-on (`Addons/AddonSupervisor.cs`); Settings and 
   The file itself holds what you wrote.
 - **Stopped after a crash loop.** Three crashes within ten minutes stop it (`crash-loop`) and raise an Inbox notice naming
   it with its last output lines. It stays stopped until Restart, Enable, or a change to its entry.
+- **Marked on the status bar.** One that crashed, was stopped for crashing or is not installed is marked on every
+  window's status bar until it runs again, is turned off or is removed; a click opens the page at it. The Inbox names a
+  stopped or missing one once.
 - **Missing command.** A command that is not on the host is reported in Settings and once in the Inbox, and not tried
   again until its entry changes (or Restart). A restarted server does not report it a second time.
 
@@ -81,12 +85,66 @@ another machine). The last error, its time and the notices already raised are ke
 file, so a restart keeps them.
 
 The lifecycle is modelled in `tests/Statewalk/models/checked/addon-lifecycle.kdl` ([docs/states/addon-lifecycle.md](../states/addon-lifecycle.md)):
-never two copies, whichever way the server went.
+never two copies, whichever way the server went, and never one running under an add-on that reads as off or gone. Two
+windows and a host whose connection goes are in `addon-page` ([docs/states/addon-page.md](../states/addon-page.md)).
+
+## Who may change what starts with your server
+
+An add-on runs as you, with every server from now on, so the list is yours to change.
+
+| Who | May |
+|---|---|
+| The BeagleTerm window on your computer | everything |
+| A terminal, or an agent in one (`bctl addon add/remove/enable/disable`) | ask: a card on that terminal shows every word that would run (and, for a replacement, what runs now). Allow does it. Deny, dismissing it or 60 s of silence refuses with `user-declined`. It may restart what is on without asking: that runs what you already chose |
+| A paired phone | turn on and off, and restart, what is already there, with its "Start agents" or "Full terminal" permission; never add, change or remove, or edit an agent's own settings |
+| A client that proves no terminal | list (`no-identity` for the rest) |
+
+- A terminal's command line that holds a credential is refused (`literal-secret`): the card could not show it to you
+  whole. Store the key in Settings › Secrets and name it with `--secret`.
+- An entry that changed while you were reading the card is not replaced (`changed`).
+- `addons.kdl` is a file of yours, so any program of yours can write it. An entry that appears or changes there without
+  the daemon being asked is said once in the Inbox, naming the command.
+
+## One page for everything hooked up
+
+Settings › Add-ons lists everything connected to BeagleTerm, on every connected host. It is a view: each kind stays with
+the store that owns it (`Addons/HookedItems.cs` for the host's, `stores/hooked.svelte.ts` for the window's).
+
+| Kind | From | On/off | Restart | Remove |
+|---|---|---|---|---|
+| Program kept running | `addons.kdl` | yes | yes | yes |
+| Status-bar command | the window's settings; run by the host | yes, kept by the host | Run again | yes |
+| Status-bar item of a terminal | `bctl status set` | no: it goes with its terminal | no | no |
+| Agent given BeagleTerm's tools | Claude Code: each session's environment. Codex, opencode, Gemini CLI, Copilot CLI: their own settings, through `bctl agents setup` / `agents remove` | yes | no | no |
+| MCP server for agent chats | the window's settings | yes | no | yours: yes |
+| Window plugin | the plugins folder | yes | no | no |
+
+Each row says how it is doing, what it does and where it shows up. Details adds the command, who added it, its secrets by
+name and its last output. What needs you comes first, with the reason and the last output in sight. A host that is not
+connected keeps its rows as last seen, with nothing to press.
+
+**Adding one** is a short form: a program, a status-bar command or an MCP server. *Browse installed* lists what the chosen
+host has: the add-ons BeagleTerm knows (`ai-usage`; off until you choose it, and said so when it is not installed), what a
+program's installer described, and the programs in `~/.local/bin` and `~/bin`. Nothing listed is ever run by looking.
+An installer describes its program with a file in `<plugins>/addon-offers/`:
+
+```json
+{ "name": "queue", "command": "queue", "args": ["--status"], "about": "What waits, on the status bar" }
+```
+
+**Keep it running…** is offered on an item a program started by hand put on the status bar (`bctl op start -- ai-usage
+--status`): it becomes an add-on with the same command, and the terminal it ran in ends once the add-on runs.
+
+**On the phone**, the menu's Add-ons lists the same, with the switch and Restart.
+
+`bctl addon list --all` prints the page's list; `bctl agents status` the agents' half.
 
 ## Wire
 
 `addon.list` → `{addons: [...], problems: [...], path, host}`; `addon.add {name, command, args?, host?, enabled?,
-service?, cores?, mem?, replace?}`, `addon.enable|disable|restart {name}` → `{addon}`; `addon.remove {name}`. A refusal
-carries `data.reason`: `bad-name`, `bad-command`, `bad-args`, `bad-booking`, `exists`, `too-many`, `too-large`, `not-found`, `disabled`, `unreadable`, `unsupported`. The window
-relays them as `addon:*`. An add-on added by anything but the window — a terminal, or a client that presented no identity
-— raises an Inbox notice, so the user sees what now starts with their server.
+service?, cores?, mem?, secrets?, about?, replace?, takeOver?}`, `addon.enable|disable|restart {name}` → `{addon}`;
+`addon.remove {name}`; `addon.hooked` → `{items, problems, path, host}`, the page's list; `addon.switch {id, on | restart}`
+for anything on it; `addon.offers` → `{offers, secrets}`. A refusal
+carries `data.reason`: `bad-name`, `bad-command`, `bad-args`, `bad-booking`, `exists`, `too-many`, `too-large`, `not-found`, `disabled`, `unreadable`, `unsupported`,
+`user-declined`, `no-identity`, `not-here` (a phone), `literal-secret`, `bad-secrets`, `changed`. The window relays them as
+`addon:*`.

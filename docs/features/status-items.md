@@ -4,7 +4,7 @@ The status bar can carry your own items beside the built-in ones. They come from
 
 - **Pushed from a terminal.** Any program in a BeagleTerm terminal, on any host (this computer, WSL, SSH), puts a
   short line there with `bctl status set` and updates it as often as it likes.
-- **Configured in Settings.** Settings › Status bar lists commands that a host runs for you, on a timer or when you
+- **Configured in Settings.** Settings › Add-ons lists commands that a host runs for you, on a timer or when you
   click the item. The item shows the last line the command printed.
 
 ```sh
@@ -43,7 +43,7 @@ with `too-many`.
 `bctl mcp`). **Capability:** `bctl capabilities` reports the `status.items` feature when the host's
 session server supports it.
 
-## Configured items: Settings › Status bar
+## Configured items: Settings › Add-ons
 
 Each configured command has:
 
@@ -53,12 +53,15 @@ Each configured command has:
 - when it runs: every N seconds (at least 2), or only when you click the item;
 - a timeout in seconds. The default is 10 and the maximum is 120.
 
+A command's switch turns it off on its host without forgetting it: the host keeps that (the `off` line of `addons.kdl`,
+[add-ons](addons.md)), so every window and the phone agree.
+
 The list is stored in the settings the app already keeps (the `ui:pref` key `statusBar.commands`), so it is still
 there after a reload. A configured item's id stays the same when you edit it, so an edit replaces the item where it
 is on the bar.
 
-The bar shows configured items in the order of the list. To change it, drag a command by its handle, or use its
-**↑** / **↓** buttons (or Alt+↑ / Alt+↓ while focus is anywhere in its row). The new order is saved with the list. The
+The bar shows configured items in the order of the list. To change it, open a command's row and use **Move left on the
+bar** / **Move right on the bar**. The new order is saved with the list. The
 host takes each item's place from the list it is sent, so reordering moves the items without running any command
 again.
 
@@ -101,7 +104,7 @@ do not fit go into a **+N** menu at the end.
 | The window's copy of every host's items, and sending the configured commands | `lib/stores/status-items.svelte.ts`, `status-items-wiring.ts` |
 | The configured list (persisted) | `lib/stores/status-commands.svelte.ts` |
 | The bar and the +N menu | `lib/components/StatusItems.svelte` (in `StatusBar.svelte`) |
-| Settings page | `lib/components/settings/StatusBarSettings.svelte` |
+| Settings page | `lib/components/settings/AddonsSettings.svelte` (form: `StatusCommandFields.svelte`) |
 | CLI and MCP | `tools/bctl/status_items.go` |
 
 The session server makes every decision: whose item it is, what its text is, whether a run happened and what it
