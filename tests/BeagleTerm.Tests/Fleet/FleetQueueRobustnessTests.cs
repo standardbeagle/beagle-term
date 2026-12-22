@@ -112,7 +112,7 @@ public sealed class FleetQueueRobustnessTests
         var time = T0;
         var (alloc, poller, clock) = Rig(() => Ok($$"""
             {"schema":1,"now":"{{At(time)}}","queues":[{"name":"default","budget":{"cores":8,"memMb":1},"booked":{"cores":0,"memMb":0},"free":{"cores":8,"memMb":1},
-             "waiting":[{"id":"w1","name":"suite","cores":9,"memMb":1,"queuedAt":"{{At(T0.AddMinutes(-20))}}","labels":{"kind":"test"}}]}]}
+             "waiting":[{"id":"w1","name":"suite","cores":9,"memMb":1,"queuedAt":"{{At(T0.AddMinutes(-20))}}","labels":{"kind":"test"} }]}]}
             """));
         using var _a = alloc;
         await poller.PollOnceAsync(CancellationToken.None);
