@@ -13,13 +13,15 @@ namespace BeagleTerm.Tests.Addons;
 [Trait("Category", "Integration")]
 public sealed class AddonDaemonTests
 {
-    [SkippableFact]
+    [Fact]
     public async Task A_real_addon_runs_named_and_once_and_ends_when_removed()
     {
-        Skip.If(OperatingSystem.IsWindows(), "runs /bin/sh");
+        // By name on Windows, so the lookup there is the real one too.
+        var (command, args) = OperatingSystem.IsWindows() ? ("ping", new[] { "-n", "600", "127.0.0.1" })
+            : ("/bin/sh", new[] { "-c", "echo watching; exec sleep 600" });
         await using var server = Daemon.CreateIsolatedForTests();
         var addons = server.AddonsForTests!;
-        var added = await addons.AddAsync(new AddonEntry("Feed", "/bin/sh", ["-c", "echo watching; exec sleep 600"], Service: false), replace: false)
+        var added = await addons.AddAsync(new AddonEntry("Feed", command, args, Service: false), replace: false)
             .WaitAsync(TestTimeouts.Hang);
         Assert.Equal(AddonStates.Running, added.State);
 

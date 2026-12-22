@@ -38,9 +38,9 @@ public sealed class AddonCatalogTests
         Assert.Equal("program", list[2].Source);
 
         // In the user's own directory but not on the server's PATH: offered by its path, or it would be added and not found.
-        File.WriteAllText(Path.Combine(bin, "ai-usage"), "x");
+        File.WriteAllText(Path.Combine(bin, "ai-usage" + ext), "x");
         var usage = AddonCatalog.List(offers, [bin], _ => null)[0];
-        Assert.Equal(Path.Combine(bin, "ai-usage"), usage.Command);
+        Assert.Equal(Path.Combine(bin, "ai-usage" + ext), usage.Command, ignoreCase: OperatingSystem.IsWindows());
     }
 
     [Fact]

@@ -56,7 +56,8 @@ internal static class AddonCatalog
 
     private static string? InDirectories(string command, IReadOnlyList<string> directories) =>
         command.Contains('/') || command.Contains('\\') ? null
-        : directories.Select(d => System.IO.Path.Combine(d, command)).FirstOrDefault(File.Exists);
+        : AddonRules.Resolve(command, string.Join(System.IO.Path.PathSeparator, directories), File.Exists, OperatingSystem.IsWindows(),
+            home: "", Environment.GetEnvironmentVariable("PATHEXT"));
 
     private static IEnumerable<AddonOffer> Described(string directory)
     {

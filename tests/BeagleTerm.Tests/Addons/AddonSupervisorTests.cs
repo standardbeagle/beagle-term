@@ -1140,22 +1140,45 @@ public sealed class AddonRulesTests
         Assert.True(AddonRules.IsLoop(AddonRules.InWindow([now.AddMinutes(-9), now.AddMinutes(-5), now], now)));
     }
 
+    /// <summary>Under this system's own rules, as the daemon asks: a full path has a drive on Windows, and PATH splits on ';'.</summary>
     [Fact]
     public void A_command_is_found_as_a_path_or_on_PATH()
     {
-        var node = Path.Combine("/usr/bin", "node");
-        var files = new HashSet<string> { node, "/opt/x/ai-usage" };
-        Assert.Equal(node, AddonRules.Resolve("node", "/bin:/usr/bin", files.Contains, windows: false, "/home/u"));
-        Assert.Null(AddonRules.Resolve("nope", "/bin:/usr/bin", files.Contains, windows: false, "/home/u"));
-        Assert.Equal("/opt/x/ai-usage", AddonRules.Resolve("/opt/x/ai-usage", "", files.Contains, windows: false, "/home/u"));
-        Assert.Null(AddonRules.Resolve("/opt/y/ai-usage", "/opt/x", files.Contains, windows: false, "/home/u"));
+        var windows = OperatingSystem.IsWindows();
+        var ext = windows ? ".EXE" : "";
+        string At(string path) => Path.GetFullPath(path);
+        string? Find(string command, string path, Func<string, bool> exists) => AddonRules.Resolve(command, path, exists, windows, At("/home/u"), ".COM;.EXE");
+        var node = Path.Combine(At("/usr/bin"), "node" + ext);
+        var usage = At("/opt/x/ai-usage") + ext;
+        var files = new HashSet<string> { node, usage };
+        var path = string.Join(Path.PathSeparator, At("/bin"), At("/usr/bin"));
+        Assert.Equal(node, Find("node", path, files.Contains));
+        Assert.Null(Find("nope", path, files.Contains));
+        Assert.Equal(usage, Find(At("/opt/x/ai-usage"), "", files.Contains));
+        Assert.Null(Find(At("/opt/y/ai-usage"), At("/opt/x"), files.Contains));
         // Relative to the home directory, where it is started; a relative PATH entry names no fixed program.
-        files.Add(Path.GetFullPath("/home/u/bin/feed"));
-        Assert.Equal(Path.GetFullPath("/home/u/bin/feed"), AddonRules.Resolve("./bin/feed", "", files.Contains, windows: false, "/home/u"));
-        Assert.Null(AddonRules.Resolve("feed", "bin:.", _ => true, windows: false, "/home/u"));
+        files.Add(At("/home/u/bin/feed") + ext);
+        Assert.Equal(At("/home/u/bin/feed") + ext, Find("./bin/feed", "", files.Contains));
+        Assert.Null(Find("feed", $"bin{Path.PathSeparator}.", _ => true));
         Assert.Equal(Path.Combine("/home/u", ".local/bin/ai-usage"), AddonRules.ExpandHome("~/.local/bin/ai-usage", "/home/u"));
         // Always under home: a second slash does not make it the root's.
         Assert.Equal(Path.Combine("/home/u", "bin/x"), AddonRules.ExpandHome("~//bin/x", "/home/u"));
+    }
+
+    [Fact]
+    public void On_Windows_what_has_no_extension_is_not_a_program()
+    {
+        var npm = Path.GetFullPath("/npm");
+        string In(string file) => Path.Combine(npm, file);
+        string? Find(string command, params string[] there) =>
+            AddonRules.Resolve(command, $"\"{npm}\"", there.Select(In).Contains, windows: true, Path.GetFullPath("/home/u"), ".COM;.EXE;.CMD");
+        // npm's pair: the sh script cannot be started, the shim beside it can.
+        Assert.Equal(In("claude.CMD"), Find("claude", "claude", "claude.CMD"));
+        Assert.Null(Find("claude", "claude"));
+        Assert.Equal(In("claude.CMD"), Find(In("claude"), "claude", "claude.CMD"));
+        // Named with its extension it is that file; a dot in a name is not always one.
+        Assert.Equal(In("node.exe"), Find("node.exe", "node.exe"));
+        Assert.Equal(In("python3.12.EXE"), Find("python3.12", "python3.12.EXE"));
     }
 
     [Fact]

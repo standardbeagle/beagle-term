@@ -86,19 +86,27 @@ internal static class AddonRules
     /// <paramref name="pathExt"/> on Windows; a relative PATH entry names no fixed program and is skipped). Null when
     /// nothing is there: the add-on's command is missing.
     /// </summary>
+    /// <remarks>
+    /// On Windows a file without an extension is no program: npm puts an sh script <c>claude</c> beside the <c>claude.cmd</c>
+    /// that runs (the rule of <see cref="BeagleTerm.Acp.AgentExecutableResolver"/>), and counting it would say "installed" of
+    /// something that cannot start. <paramref name="windows"/> is the host's own system: paths are judged by its rules.
+    /// </remarks>
     public static string? Resolve(string command, string? pathVariable, Func<string, bool> fileExists, bool windows, string home, string? pathExt = null)
     {
         if (command.Length == 0) return null;
         var exts = windows
-            ? new[] { "" }.Concat((pathExt ?? ".COM;.EXE;.BAT;.CMD").Split(';', StringSplitOptions.RemoveEmptyEntries)).ToArray()
+            ? (Path.HasExtension(command) ? new[] { "" } : [])
+                .Concat((string.IsNullOrWhiteSpace(pathExt) ? ".COM;.EXE;.BAT;.CMD" : pathExt)
+                    .Split(';', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)).ToArray()
             : [""];
-        if (command.Contains('/') || (windows && command.Contains('\\')))
+        if (command.Contains('/') || (windows && command.AsSpan().ContainsAny('\\', ':')))
         {
             var path = Path.IsPathFullyQualified(command) ? command : Path.GetFullPath(command, home);
             return exts.Select(e => path + e).FirstOrDefault(fileExists);
         }
-        foreach (var dir in (pathVariable ?? "").Split(windows ? ';' : ':', StringSplitOptions.RemoveEmptyEntries))
+        foreach (var listed in (pathVariable ?? "").Split(windows ? ';' : ':', StringSplitOptions.RemoveEmptyEntries))
         {
+            var dir = windows ? listed.Trim().Trim('"') : listed; // an entry with a ';' in it is quoted there
             if (!Path.IsPathFullyQualified(dir)) continue; // "C:tools" is rooted, and still relative
             foreach (var e in exts)
             {
