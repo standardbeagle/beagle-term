@@ -78,6 +78,15 @@ sent once it does. A request for another desktop discards the buffer, so keys ne
 target. An Enter typed into the input before the terminal exists submits what was typed as a
 queued command (command queueing, by design), not as input to the program being started.
 
+**i. Going to one terminal.** A console can show several terminals at once. When the user goes to
+one of them ("What needs me", the needs-you count, a rail, Inbox, project or fleet row), the request
+names its block (`executionId`) and only that terminal takes the keyboard. Until it is on screen,
+whatever had the keyboard gives it up and typed keys are held for the asking terminal, so an answer
+cannot reach another agent. A terminal that focuses itself meanwhile does not keep the keyboard, and
+the desktop switch the act caused does not restore an older place. A click on something else ends
+the wait. If the terminal does not come within the 10s, the held keys are dropped, not typed
+elsewhere. The block's end is scrolled into view with it (`requestRevealLatest`).
+
 ## Adding something that focuses
 
 Do not call `.focus()`. Decide which fact you have:
@@ -85,6 +94,7 @@ Do not call `.focus()`. Decide which fact you have:
 | You have | Call |
 |---|---|
 | The user asked to go somewhere | `centerFocus.request(desktopId)` |
+| The user asked for one terminal of a console | `centerFocus.request(desktopId, { executionId })` |
 | Something finished or appeared on its own | `centerFocus.offer(desktopId, ...)` |
 | A layer the user opened is mounting | `noteOpen` where it is opened, `claimOpen` where it mounts |
 | A dialog appeared | `claimDialog(el)`, `releaseDialog()` on destroy |

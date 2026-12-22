@@ -21,10 +21,11 @@
   import { openNode } from '$lib/utils/rail-open';
   import StateOrb from './rail/StateOrb.svelte';
   import { needsYouCountText, needsYouLine, needsYouTarget, nextNeedsYou } from '$lib/utils/needs-you';
+  import { workFocusOf } from '$lib/utils/rail-nodes';
 
   interface Props {
     /** Brings the work forward after going to a tile (the shell's focusWork). */
-    onFocusWork?: () => void;
+    onFocusWork?: (opts?: { executionId?: string }) => void;
   }
 
   let { onFocusWork }: Props = $props();
@@ -54,7 +55,7 @@
       return;
     }
     openNode(ref, overlays);
-    onFocusWork?.();
+    onFocusWork?.(workFocusOf(ref));
   }
 </script>
 

@@ -18,7 +18,8 @@ namespace BeagleTerm.Tests.App.Web;
 /// </summary>
 public sealed class WebHostPairingFlowTests : IAsyncLifetime
 {
-    private readonly string _dir = Path.Combine(Path.GetTempPath(), "bt-webflow-" + Guid.NewGuid().ToString("N"));
+    private readonly TestTempDir _dirTmp = TestTempDir.Create("webflow");
+    private string _dir => _dirTmp.Path;
     private readonly SessionStore _store = TempStore.Create();
     private readonly FakeApprover _approver = new() { Fixed = "allowed" };
     private readonly HttpClient _http = new(new SocketsHttpHandler { UseCookies = false, AllowAutoRedirect = false });
@@ -41,7 +42,7 @@ public sealed class WebHostPairingFlowTests : IAsyncLifetime
         _http.Dispose();
         if (_host is not null) await _host.DisposeAsync();
         _store.Dispose();
-        try { Directory.Delete(_dir, recursive: true); } catch (IOException) { }
+        _dirTmp.Dispose();
     }
 
     private async Task<(HttpStatusCode Status, JsonElement Body, HttpResponseMessage Response)> PostAsync(string path, object body, string? origin = null, string? cookie = null)

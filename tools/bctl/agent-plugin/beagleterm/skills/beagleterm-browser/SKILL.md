@@ -63,6 +63,9 @@ point the panel you already have at it by id, forwarded the same way and answere
 
 Linux-host terminals get `BROWSER` pointing at bctl, so `xdg-open`, a dev server's `--open`,
 Python's `webbrowser` and CLI login flows already land where the user's setting says;
+`bctl port forward 4000` holds this host's port 4000 at localhost:4000 on the window's machine while it runs, for a page something
+else opens. `bctl open` forwards by itself; do not use both.
+
 `bctl <url>` is the same as `bctl open <url>`. Do not tell the user to copy a URL from a remote host by hand.
 
 ## Drive a browser panel

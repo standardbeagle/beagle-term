@@ -116,7 +116,7 @@ test.describe('two /acp chats on one desktop', () => {
   // each. Every step has its own tight timeout; this only bounds the sum.
   test.setTimeout(300_000);
 
-  test('each chat is its own process: front, split, dock, survives reload, closes alone', async ({ browser }) => {
+  test('each chat is its own process: front, split, dock, survives reload, ends alone', async ({ browser }) => {
     await closeAllSessions();
     const ctx = await browser.newContext();
     const page = await ctx.newPage();
@@ -245,21 +245,28 @@ test.describe('two /acp chats on one desktop', () => {
       await tabs(page).nth(0).click();
       await expect(agentTabs(page)).toHaveCount(2, { timeout: 5_000 });
 
-      // ── Closing one leaves the other ──────────────────────────────────────────────────
+      // ── Ending one leaves the other ───────────────────────────────────────────────────
       await tabOf(page, pidB).click();
       await expect(shownMessages(page)).toContainText(markerB);
       const recorded = countAttachments(await waitForLayoutPersisted(page), 'acp');
+      // The x closes the view and leaves the agent running, on the dock (panel-close.ts)...
       await shown(page).locator('.ai-chat .close-btn').click();
+      const cardB = sidebar(page).locator(`[data-testid="dock-card"][data-process-id="${pidB}"]`);
+      await expect(cardB, 'the closed chat did not go to the dock').toHaveCount(1, { timeout: 5_000 });
+      await expect(agentTabs(page), 'closing the view ended the agent').toHaveCount(2);
 
-      await expect(agentTabs(page), 'closing the chat left its process behind').toHaveCount(1, { timeout: 5_000 });
-      await expect(tabOf(page, pidA), 'closing B took A with it').toHaveCount(1);
-      await expect(agentCards(page), 'the closed chat left its dock card behind').toHaveCount(0);
+      // ...and its dock card's Shut down, after one question, is what ends it.
+      page.once('dialog', (d) => void d.accept());
+      await cardB.getByTestId('dock-shutdown').click();
+      await expect(agentTabs(page), 'shutting the chat down left its process behind').toHaveCount(1, { timeout: 5_000 });
+      await expect(tabOf(page, pidA), 'ending B took A with it').toHaveCount(1);
+      await expect(cardB, 'the ended chat left its dock card behind').toHaveCount(0);
       await tabOf(page, pidA).click();
       await say(page, `${markerA}-survivor`);
-      // B's close was confirmed: only that forgets its record (agent-close.ts).
+      // B's end was confirmed: only that forgets its record (agent-close.ts).
       await waitForLayoutPersisted(page, (desktops) => countAttachments(desktops, 'acp') < recorded);
 
-      // ...and the closed one stays closed across another reload, while A comes back.
+      // ...and the ended one stays ended across another reload, while A comes back.
       await page.goto('/');
       await tabs(page).nth(0).waitFor({ timeout: 30_000 });
       await unfoldActiveDesktop(page);
@@ -267,7 +274,7 @@ test.describe('two /acp chats on one desktop', () => {
       await waitForRestoreSettled(page);
       await agentTabs(page).click();
       await expect(shownMessages(page)).toContainText(`${markerA}-survivor`, { timeout: 30_000 });
-      await expect(page.locator('.chat-slot.acp-layer'), 'the closed chat was restored').toHaveCount(1);
+      await expect(page.locator('.chat-slot.acp-layer'), 'the ended chat was restored').toHaveCount(1);
       await expect(page.locator('.chat-slot.acp-layer')).not.toContainText(markerB);
     } finally {
       await ctx.close();

@@ -1,0 +1,76 @@
+# Claude accounts
+
+For someone with more than one Claude subscription. When the account your sessions run on is nearly used up, BeagleTerm shows
+one card: which account, which to use next and why, and one button. The button starts Claude Code's own sign-in on each host
+that needs it and opens the page in the next account's browser profile. You press **Authorize**. Running sessions, and their
+subagents, use the new account from their next request. Nothing is restarted.
+
+## Set up, once
+
+**Settings → Claude accounts.** For each account choose the Chrome, Edge or Brave profile it is signed in to, or make a new one.
+"Open claude.ai in it" opens the page there so you can sign in yourself.
+
+| Setting | Default | |
+|---|---|---|
+| Offer to switch at | 99% | Per account, of its fullest limit (weekly, 5-hour, …) |
+| and earlier, at | off | Per account, a first offer sooner |
+| Open the sign-in page by itself | off | At this percent the page opens without the press. Not while you are typing or using the mouse: the card then says it is ready. Only on the figures of the host they came from when you turned it on |
+
+How much each account has used comes from [`ai-usage`](https://github.com/standardbeagle/beagle-term-utils) on any connected
+host. Without it nothing is offered by itself.
+
+## What a switch does
+
+1. On every connected host, BeagleTerm asks Claude Code who each config folder is signed in as (`claude auth status`), and finds the
+   Claude sessions running on it. The card switches the folders that are on the account running out **and** have Claude running.
+   Others are listed, and can be switched too.
+2. `claude auth login` starts on each of those hosts at once. A folder holds one sign-in, so the new account replaces the old one there.
+3. The pages open one after the other in the next account's profile, on the computer the window is on. A page returns to a
+   `localhost` port of its host, which BeagleTerm holds at the same number here, as [`bctl port forward`](port-forward.md) does.
+4. When a login ends, the host asks `claude auth status` again. That answer is what the card says: switched, signed in as somebody
+   else (the profile is signed in as that account; the other pages are not opened), or not switched.
+5. Sessions that had already stopped on the limit are listed. **Resume** types `continue` into each, and only into one whose
+   screen still says it stopped, never over a line you have not sent.
+
+A session keeps the config folder it was started with. With an account signed in to a folder of its own (`~/.claude-accounts/<name>`),
+new sessions started with `CLAUDE_CONFIG_DIR` set to it use that account with no browser at all; the card says where that is so.
+
+A sign-in ends 30 days after it was made, whether it is used or not.
+
+## From a phone
+
+The card is also a notice, in the Inbox and on a paired phone. Its button opens the sign-in page **on your computer**. Authorize has
+to be pressed there: the page returns to that computer, and the browser profile is on it. The notice says so. With no
+BeagleTerm window open on the computer, the button says that instead.
+
+## What BeagleTerm does not do
+
+- It never presses Authorize, and never controls the browser or the page.
+- It never opens a sign-in file, a cookie or a saved password. Of a browser it reads each profile's folder and name from `Local State`.
+- An agent cannot start a sign-in: `claudeacct.login` is taken from the local window only.
+- It opens nothing but Claude Code's own request: the right page, client and return address, checked on the host.
+
+## From a terminal
+
+`bctl claude accounts` lists the accounts, how much each has used and its browser profile. `bctl claude profile <email> <profile>` sets the
+profile of an account that has none. `bctl claude card` shows the card again after it was closed. No command starts a switch: that is the button's.
+
+To have the card in the command palette too, add it as a [UI action](ui-actions.md):
+
+```sh
+bctl action register claude-card --install --title "Switch Claude account" --target palette -- bctl claude card
+```
+
+## Where it is implemented
+
+| Piece | Where |
+|---|---|
+| `claudeacct.*`: folders, sessions, the login and its verdict, resume | `SessionServer/Capabilities/ClaudeAccounts/` |
+| The card's decision, the switch, browser profiles | `BeagleTerm/App/ClaudeAccounts/` |
+| Commands | `tools/bctl/claude.go` |
+| Card and settings page | `lib/components/ClaudeAccountCard.svelte`, `settings/ClaudeAccountsSettings.svelte`, `lib/utils/claude-accounts.ts` |
+| The notice | `HostNotices.ClaudeAccountLow` |
+| State models | `tests/Statewalk/models/checked/claude-account-switch.kdl`, `claude-account-two-windows.kdl` |
+
+The decision is the window backend's and not a daemon's: a daemon sees its own host only, and the browser is on the window's computer.
+E2E runs a fake `claude` and a fake browser (`tests/playwright/tests/claude-accounts.spec.ts`).

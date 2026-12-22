@@ -178,7 +178,8 @@ trail:
   tab's close) and **Shut down desktop…** (the existing confirmed shutdown). It can still be split beside, zoomed and
   resized.
 - **New process** (`Shift+Alt+N`, prefix `C`) opens a terminal pane to the right of the CLI running `pwsh` on the
-  CLI's target machine — never a second console. With no CLI yet it opens the Connection picker, as before.
+  CLI's target machine, in the folder the CLI's shell there is in — never a second console. With no CLI yet it opens
+  the Connection picker, as before.
 - `/wsl [distro]` and `/workspace user@host` add the machine to the CLI and target it, instead of opening a shell tab.
   Against a daemon without console ops they open a tab, as before.
 - Extra shells from before the migration stay as panes with their own minimal entry (see above).
@@ -228,7 +229,8 @@ The states are in [console-clear](../states/console-clear.md).
   straight in; several insert what they share and open the list. Command names, flags and variables still complete
   through the runspace, as in PowerShell mode.
 - **`Ctrl+Enter`** runs the line as a terminal in a new pane to the right, on the effective target, accepted in the
-  CLI's order (`place: pane-right`).
+  CLI's order (`place: pane-right`). On a line an [enhanced command](enhanced-commands.md) covers, it runs the standard
+  command in place instead.
 - **PsBash check.** With `ps-bash` and another machine as the target, Enter first asks that machine's session whether
   PsBash loaded (`bashMode:status`); if it did not: `PsBash didn't load on buildhost1. Run this as pwsh · Cancel`.
 - **The home shell** is the CLI's own runspace; `exit` does not end it (the host ignores `SetShouldExit`), and a shell

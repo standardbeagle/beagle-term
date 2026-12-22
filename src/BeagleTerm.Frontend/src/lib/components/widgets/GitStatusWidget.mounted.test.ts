@@ -158,7 +158,7 @@ describe('GitStatusWidget rendering', () => {
     expect(el.querySelector('.branch-name')?.textContent).toBe('feature/x');
     expect(el.textContent).toContain('src/a.ts');
     expect(el.textContent).toContain('notes.txt');
-    expect(el.textContent).toContain('Deleted');
+    expect(el.querySelector('.file-state[title="Deleted"]')?.textContent).toBe('D');
 
     (el.querySelector('[aria-label="Stage src/b.ts"]') as HTMLButtonElement).click();
     await waitFor(() => call.mock.calls.some(([m]) => m === 'git:stage'), 'git:stage');

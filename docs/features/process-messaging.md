@@ -113,7 +113,7 @@ Refusals for one recipient appear in `results[].reason` and do not fail the requ
 | `reason` | Means |
 |---|---|
 | `mailbox-full` | that mailbox already holds the maximum |
-| `store-full` | the daemon's total message budget is used up |
+| `store-full` | the host holds as many unread messages as it can: nothing accepted is dropped for want of room, so this one is refused |
 | `not-saved` | the message could not be written to the daemon's disk (full, read-only); nothing was stored, and `server.log` says why |
 | `starting` | `typed` mode to several: this one is still to be taken over |
 | `upgrading` | the daemon is handing over to its successor; send again in a few seconds |
@@ -400,8 +400,12 @@ It is additive: an older daemon ignores it. Commits are synced before the sender
   daemon ([requests during the hand-over](../design/live-upgrade.md#56-requests-during-the-hand-over)). If the hand-over
   fails, the old daemon carries on with the same mail and serves what waited.
 - **Restart**: mail whose process the new daemon does not have is held, not pruned: its fate is unknown.
-- **Exit**: a process that the running daemon saw end loses its unread mail (`dropped` in `msg.status`), unless it ran
-  an agent whose conversation is known: then the mail waits for the process that resumes it.
+- **Exit**: a process that the running daemon saw end loses its unread mail (`dropped` in `msg.status`), and each sender
+  that is a terminal or chat gets a message that says so. The mail is held until the sender has been told, so a full
+  mailbox or a restart in between only delays it. A sender on another host is told through the outbox
+  ([Across hosts](#across-hosts)): when its host is away, once it is back. Until then `msg.status` still says `queued`. A
+  host whose BeagleTerm is too old to say which host it is gets no such message, only `dropped`. If the process ran an
+  agent whose conversation is known, the mail waits for the process that resumes it instead, and nobody is told anything.
 
 ## Answers reach the asker
 
@@ -476,7 +480,7 @@ Limits:
 - **A session server that runs elevated, or as root, follows no agent.** It keeps no resume records unless
   `BEAGLE_RESUME_ALLOW_ELEVATED=1` ([AI CLI hooks](../guides/ai-cli-hooks.md)), so it knows no conversation.
 - When an agent that is not followed ends, its open questions are closed ("Its terminal ended, so nobody is left to hear
-  an answer") and can no longer be answered. Its unread mail is dropped, and the sender's `msg.status` says `dropped`. An
+  an answer") and can no longer be answered. Its unread mail is dropped, and its senders are told ([Exit](#mail-on-disk)). An
   answer it had not heard stays on disk under its old id, where nobody reads it; the Inbox still shows the question as
   answered.
 - A question that a script of the agent's asks over the open question protocol, with the script's own pid or its connection,
@@ -495,8 +499,8 @@ Limits:
 | `whenReady` messages held | 16 per target, 256 per daemon (`queue-full`); each at most 24 h |
 | messages per mailbox | 256 (`mailbox-full`) |
 | mailboxes | 1 024 |
-| total text held | 4 Mi chars (`store-full`) |
-| mail held for processes this daemon has not got | 5 000 messages, 4 Mi chars, 90 days; the oldest is dropped, logged |
+| unread on a host in all: in mailboxes, held for ended processes, and held until a sender is told | 5 000 messages, 4 Mi chars (`store-full`, said to the sender at once); a note that says what was not read always fits, as that makes room |
+| mail held for processes this daemon has not got, or whose sender is still to be told | 90 days; then it is dropped, logged. A file with more than twice the limit above loses the oldest, mail an agent will resume last |
 | recipients named in one array | 64 |
 | `recv` max | 100 per call |
 | `recv` / `waitFor` / `lock` wait | 600 s |
