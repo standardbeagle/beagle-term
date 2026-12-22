@@ -11,10 +11,14 @@
 // once all are, a sweep (SweepNeverTakenOverAsync) settles held mail for any terminal nobody runs, which also covers mail a
 // previous daemon saved and a sender that could not be told the first time.
 //
+// One taken over may end before it reads: its program had ended when the host still listed it as running, or ends a moment later.
+// What it leaves unread is held until its sender is told (ProcessMailboxes.EndedUnread), as for every process that ends here.
+//
 // Safety: once the send is over and the terminal is decided, the message is with it or its sender was told
 // (`no-message-is-forgotten`). The unprotected variants: unprotected/left-message.kdl does not look again (find, adopt, save,
 // done); unprotected/left-message-settled.kdl looks again but asks whether everything is settled (find, end, save, done while
-// the other terminal is still left).
+// the other terminal is still left); unprotected/left-message-exits.kdl drops what an ended terminal had not read, and says
+// nothing (find, save, adopt, exit).
 // Checked only: MessageRpcTests.Delivery and CrashRecoveryTests drive it.
 model "left-message"
 fixture "one-terminal-left"
@@ -26,6 +30,7 @@ machine "Terminal" {
     state "Left" initial=#true terminal=#true observe="it runs in the host, and the server does not hold it: sm.reconcile's stillRunning names it"
     state "Held" terminal=#true observe="the server holds it"
     state "Ended" terminal=#true observe="it ended before it was taken over"
+    state "Exited" terminal=#true observe="it was taken over, and has ended since"
     instance "t"
 
     action "adopt" description="its host answers: taken over, and given what is saved for it" {
@@ -37,6 +42,11 @@ machine "Terminal" {
         move from="Left" to="Ended"
         roles "daemon"
         effect instance="m" from="Saved" to="Told"
+    }
+    action "exit" description="its program ends, and with it what it had not read: the sender is told" {
+        move from="Held" to="Exited"
+        roles "daemon"
+        effect instance="m" from="Given" to="Told"
     }
 }
 
@@ -53,7 +63,7 @@ machine "Other" {
     action "sweep" description="all are decided: held mail for a terminal nobody runs is dropped, and its sender told" {
         move from="Decided" to="Decided"
         roles "daemon"
-        requires "t is Ended"
+        requires "t in (Ended, Exited)"
         effect instance="m" from="Saved" to="Told"
     }
 }
@@ -92,14 +102,28 @@ machine "Send" {
         requires "t is Ended" bound=#true
         effect instance="m" from="Saved" to="Told"
     }
+    action "doneExited" description="it looks again: taken over and ended meanwhile; the message is dropped and its sender is told" {
+        move from="Written" to="Over"
+        roles "sender"
+        requires "t is Exited" bound=#true
+        effect instance="m" from="Saved" to="Told"
+    }
 }
 
 machine "Message" {
     state "Unsent" initial=#true terminal=#true observe="nobody has it"
     state "Saved" terminal=#true observe="msg.status: queued; nobody is offered it"
     state "Given" terminal=#true observe="msg.recv of the terminal lists it"
+    state "Read" terminal=#true observe="msg.status: read"
     state "Told" terminal=#true observe="msg.status: dropped; msg.recv of the sender lists a message that says so"
     instance "m"
+
+    action "read" description="the terminal's program takes it" {
+        move from="Given" to="Read"
+        roles "sender"
+        requires "t is Held" bound=#true
+    }
 }
 
-invariant "no-message-is-forgotten" "s is Over and t in (Held, Ended) => m in (Given, Told)"
+invariant "no-message-is-forgotten" "s is Over and t in (Held, Ended, Exited) => m in (Given, Read, Told)"
+invariant "what-an-ended-terminal-left-unread-is-told" "not (t is Exited and m is Given)"

@@ -223,6 +223,12 @@ internal sealed class ProcessMailboxes
     /// </summary>
     internal Func<string, bool> Keeps { get; set; } = _ => false;
 
+    /// <summary>
+    /// Raised, outside the lock, with the processes that ended with mail whose sender can be told: that mail is held until it
+    /// was (<see cref="DropHeld"/>), so a daemon that goes down in between still tells. Null: it is dropped at once.
+    /// </summary>
+    internal Action<IReadOnlyList<string>>? EndedUnread { get; set; }
+
     /// <summary>Raised, outside the lock, when held mail that was on its way to a reader is nobody's again.</summary>
     internal Action? HeldReleased { get; set; }
 
@@ -580,7 +586,8 @@ internal sealed class ProcessMailboxes
     /// before it became a pane, which then made its pane id its address). Its messages MOVE to that
     /// mailbox, in order and ahead of anything that arrived there since; the count cap may be exceeded
     /// by that one move rather than lose a message, and the total-size bound is unchanged.</item>
-    /// <item>Null: the process exited. Dropped, with what it held, and logged; what <see cref="Keeps"/> names is held.</item>
+    /// <item>Null: the process exited. Dropped, with what it held, and logged; what <see cref="Keeps"/> names is held, and what
+    /// another process here sent until that one is told (<see cref="EndedUnread"/>).</item>
     /// </list>
     /// Mail held from disk is only ever claimed here, by a process this daemon now has: "no such process" proves
     /// nothing about one it never had. While handing over or going down nothing is pruned at all.
@@ -593,6 +600,7 @@ internal sealed class ProcessMailboxes
         var moved = 0;
         long droppedMessages = 0;
         var kept = 0;
+        var owed = new HashSet<string>(StringComparer.Ordinal);
         if (_unread) SyncFromStore();
         var claimed = 0;
         lock (_lock)
@@ -619,19 +627,25 @@ internal sealed class ProcessMailboxes
                     moved++;
                     continue;
                 }
-                foreach (var i in box.Items.Where(i => Keeps(MailboxStore.KeyOf(i.Message))).ToList())
+                foreach (var i in box.Items.ToList())
                 {
+                    var process = MailboxStore.KeyOf(i.Message);
+                    if (!Keeps(process))
+                    {
+                        if (EndedUnread is null || i.Message.From is not { Host: null, ProcessId: { } from } || from == process) continue;
+                        owed.Add(process);
+                    }
                     box.Items.Remove(i);
                     _totalChars -= i.Message.Text.Length;
                     i.Shown = false;
                     HoldLocked(i);
-                    kept++;
+                    if (!owed.Contains(process)) kept++;
                 }
                 if (box.Items.Count > 0) SettleLocked(box.Items, Dropped, null);
                 droppedMessages += box.Items.Count;
                 dropped++;
             }
-            if (kept > 0) BoundHeldLocked();
+            if (kept > 0 || owed.Count > 0) BoundHeldLocked();
         }
         foreach (var w in wake) w.TrySetResult();
         if (claimed > 0) ServerLog.Log($"Mailboxes: {claimed} saved message(s) back in the mailboxes of processes that kept running");
@@ -640,6 +654,7 @@ internal sealed class ProcessMailboxes
         if (dropped > 0 || moved > 0)
             ServerLog.Log($"Mailboxes: dropped {dropped} of exited processes ({droppedMessages} unread message(s)); " +
                 $"moved {moved} to the address their process goes by now");
+        if (owed.Count > 0) EndedUnread?.Invoke([.. owed]);
         return (dropped, moved);
     }
 

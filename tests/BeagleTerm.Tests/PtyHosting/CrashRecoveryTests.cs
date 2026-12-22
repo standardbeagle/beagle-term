@@ -432,13 +432,16 @@ public sealed class CrashRecoveryTests : IAsyncLifetime
 
     /// <summary>
     /// A message for a terminal the server has yet to take over is saved and read once that is done. When the terminal ended
-    /// instead, its sender is told: it had been answered that the message was saved.
+    /// instead, its sender is told: it had been answered that the message was saved. So too when the program ends while it is
+    /// taken over: the host had listed it as running, so it is taken over like one that lives, and ends with the message unread.
     /// </summary>
     [SkippableTheory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public async Task AMessageForATerminalYetToBeTakenOver_IsReadThen_OrItsSenderHearsThatItEnded(bool ends)
+    [InlineData("lives")]
+    [InlineData("ended before")]
+    [InlineData("ends meanwhile")]
+    public async Task AMessageForATerminalYetToBeTakenOver_IsReadThen_OrItsSenderHearsThatItEnded(string program)
     {
+        var ends = program != "lives";
         SkipUnlessShell();
         UseHost();
         var first = await StartAsync(Daemon.CreateIsolatedForTests());
@@ -453,7 +456,23 @@ public sealed class CrashRecoveryTests : IAsyncLifetime
             var silent = true;
             next = Daemon.CreateSuccessorForTests(first);
             next.CrashRecoveryWait = TimeSpan.Zero;
-            next.UnansweredForTests = id => id == to && Volatile.Read(ref silent);
+            next.UnansweredForTests = id =>
+            {
+                if (id != to) return false;
+                if (Volatile.Read(ref silent)) return true;
+                if (program == "ends meanwhile") End(pid); // listed as running by now
+                return false;
+            };
+            static void End(int pid)
+            {
+                try
+                {
+                    using var p = System.Diagnostics.Process.GetProcessById(pid);
+                    p.Kill();
+                    p.WaitForExit(TestTimeouts.Hang);
+                }
+                catch (ArgumentException) { /* a pass before this one ended it */ }
+            }
             await StartAsync(next);
             Assert.Equal([to], next.LeftRunning.StillRunning);
             await using var client = await DaemonWireClient.ConnectAsync(next);
@@ -465,10 +484,9 @@ public sealed class CrashRecoveryTests : IAsyncLifetime
             Assert.True(sent.GetProperty("results")[0].GetProperty("delivered").GetBoolean());
             Assert.Empty(await PeekAsync(from));
 
-            if (ends)
+            if (program == "ended before")
             {
-                using var program = System.Diagnostics.Process.GetProcessById(pid);
-                program.Kill();
+                End(pid);
                 await AssertEndsAsync(pid, "the program was killed");
             }
             Volatile.Write(ref silent, false);
@@ -488,7 +506,7 @@ public sealed class CrashRecoveryTests : IAsyncLifetime
                     Assert.True(DateTime.UtcNow < until, "the sender was never told that the terminal ended");
                     await Task.Delay(50);
                 }
-                Assert.Contains("ended before this host's session server could take it over", Assert.Single(told));
+                Assert.Contains($"your message to {to} was not read: that terminal ended", Assert.Single(told));
             }
             else
             {

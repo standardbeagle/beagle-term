@@ -1,0 +1,108 @@
+// UNPROTECTED VARIANT of ../left-message.kdl, for evidence only: the mail of a terminal that ends after it was taken over is
+// dropped, and its sender is told nothing. `statewalk check` fails here: find, save, adopt, exit.
+model "unprotected-left-message-exits"
+fixture "one-terminal-left"
+
+actor "daemon" role="daemon"
+actor "sender" role="sender"
+
+machine "Terminal" {
+    state "Left" initial=#true terminal=#true observe="it runs in the host, and the server does not hold it: sm.reconcile's stillRunning names it"
+    state "Held" terminal=#true observe="the server holds it"
+    state "Ended" terminal=#true observe="it ended before it was taken over"
+    state "Exited" terminal=#true observe="it was taken over, and has ended since"
+    instance "t"
+
+    action "adopt" description="its host answers: taken over, and given what is saved for it" {
+        move from="Left" to="Held"
+        roles "daemon"
+        effect instance="m" from="Saved" to="Given"
+    }
+    action "end" description="found to have ended: what is saved for it is dropped, and its sender is told" {
+        move from="Left" to="Ended"
+        roles "daemon"
+        effect instance="m" from="Saved" to="Told"
+    }
+    action "exit" description="its program ends, and what it had not read is dropped" {
+        move from="Held" to="Exited"
+        roles "daemon"
+    }
+}
+
+// Some other terminal the crashed server left: while it is left, nothing is settled.
+machine "Other" {
+    state "Left" initial=#true terminal=#true observe="sm.reconcile's stillRunning names another terminal"
+    state "Decided" terminal=#true observe="no terminal is left to take over"
+    instance "o"
+
+    action "otherDecided" description="the other terminal is taken over, or found ended" {
+        move from="Left" to="Decided"
+        roles "daemon"
+    }
+    action "sweep" description="all are decided: held mail for a terminal nobody runs is dropped, and its sender told" {
+        move from="Decided" to="Decided"
+        roles "daemon"
+        requires "t in (Ended, Exited)"
+        effect instance="m" from="Saved" to="Told"
+    }
+}
+
+machine "Send" {
+    state "Begun" initial=#true terminal=#true observe="msg.send has not been looked at"
+    state "Found" observe="the recipient is one of those still to come"
+    state "Written" observe="the message is on disk"
+    state "Over" terminal=#true observe="msg.send is answered: delivered, saved for later"
+    instance "s"
+
+    action "find" description="stillRunning names the recipient" {
+        move from="Begun" to="Found"
+        roles "sender"
+        requires "t is Left" bound=#true
+    }
+    action "save" description="the message is saved" {
+        move from="Found" to="Written"
+        roles "sender"
+        effect instance="m" from="Unsent" to="Saved"
+    }
+    action "doneStillLeft" description="it looks again: still to come" {
+        move from="Written" to="Over"
+        roles "sender"
+        requires "t is Left" bound=#true
+    }
+    action "doneHeld" description="it looks again: taken over meanwhile, and given the message" {
+        move from="Written" to="Over"
+        roles "sender"
+        requires "t is Held" bound=#true
+        effect instance="m" from="Saved" to="Given"
+    }
+    action "doneEnded" description="it looks again: ended meanwhile; the message is dropped and its sender is told" {
+        move from="Written" to="Over"
+        roles "sender"
+        requires "t is Ended" bound=#true
+        effect instance="m" from="Saved" to="Told"
+    }
+    action "doneExited" description="it looks again: taken over and ended meanwhile; the message is dropped and its sender is told" {
+        move from="Written" to="Over"
+        roles "sender"
+        requires "t is Exited" bound=#true
+        effect instance="m" from="Saved" to="Told"
+    }
+}
+
+machine "Message" {
+    state "Unsent" initial=#true terminal=#true observe="nobody has it"
+    state "Saved" terminal=#true observe="msg.status: queued; nobody is offered it"
+    state "Given" terminal=#true observe="msg.recv of the terminal lists it"
+    state "Read" terminal=#true observe="msg.status: read"
+    state "Told" terminal=#true observe="msg.status: dropped; msg.recv of the sender lists a message that says so"
+    instance "m"
+
+    action "read" description="the terminal's program takes it" {
+        move from="Given" to="Read"
+        roles "sender"
+        requires "t is Held" bound=#true
+    }
+}
+
+invariant "no-message-is-forgotten" "s is Over and t in (Held, Ended, Exited) => m in (Given, Read, Told)"
+invariant "what-an-ended-terminal-left-unread-is-told" "not (t is Exited and m is Given)"

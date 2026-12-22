@@ -211,6 +211,31 @@ public partial class MessageRpcTests
         Assert.Equal(rig.MatePane, m.GetProperty("from").GetProperty("address").GetString());
     }
 
+    /// <summary>A message is never dropped without a word: who wrote to a process that ends first is told, once, and what it was.</summary>
+    [Fact]
+    public async Task ATerminalThatEndsWithUnreadMail_ItsSenderIsTold_Once()
+    {
+        var rig = NewRig();
+        var sent = Result(await CallAsync(rig, "msg.send", new { from = rig.LeadPane, to = rig.MatePane, text = "run the tests" }));
+        var id = sent.GetProperty("messageId").GetString()!;
+
+        rig.MatePty.Kill();
+        var until = DateTime.UtcNow + TestTimeouts.Hang;
+        List<JsonElement> told;
+        while ((told = [.. Result(await CallAsync(rig, "msg.recv", new { @as = rig.LeadPane, peek = true })).GetProperty("messages").EnumerateArray()]).Count == 0)
+        {
+            Assert.True(DateTime.UtcNow < until, "the sender was never told");
+            await Task.Delay(20);
+        }
+
+        await rig.Handler.SweepNeverTakenOverAsync(); // the next one finds nothing more to tell
+        told = [.. Result(await CallAsync(rig, "msg.recv", new { @as = rig.LeadPane, peek = true })).GetProperty("messages").EnumerateArray()];
+        var note = Assert.Single(told);
+        Assert.Contains($"{id}: your message to p-mate was not read: that terminal ended first", note.GetProperty("text").GetString());
+        Assert.Contains("run the tests", note.GetProperty("text").GetString());
+        Assert.Equal(id, note.GetProperty("replyTo").GetString() ?? id);
+    }
+
     [Fact]
     public async Task ExitReport_ToAParentThatIsGone_IsDropped()
     {

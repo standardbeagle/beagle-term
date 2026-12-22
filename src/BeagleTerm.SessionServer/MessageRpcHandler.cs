@@ -61,6 +61,7 @@ internal sealed partial class MessageRpcHandler : RpcHandlerBase
         // Arrived or read: the count every window shows is pushed at the next (nudged) activity tick.
         _processes.UnreadMailOf = process => Mailboxes.Waiting(AddressesOf(PeerOf(process)), 0).Unread;
         Mailboxes.Changed = () => _processes.ActivityNudge?.Invoke();
+        Mailboxes.EndedUnread = OnEndedUnread;
         _processes.MailboxActivity = (process, verdict) => Ping.Observe(PeerOf(process), verdict);
         Register("msg.directory", RpcWork.Plumbing, HandleDirectory);
         Register("msg.send", RpcWork.Plumbing, HandleSend);
@@ -585,8 +586,10 @@ internal sealed partial class MessageRpcHandler : RpcHandlerBase
         var process = message.ToProcessId!;
         var delivery = DeliveryOf(process, process, Mailboxes.EnqueueKept(message, stillRunning: true) ?? ProcessMailboxes.EnqueueResult.NotSaved);
         // Before the process is looked for. Settled says no terminal at all is left; a pass that found THIS one ended says so
-        // for it alone (NeverTakenOver), while another may still be left and keep Settled false
-        var ended = Settled() || _neverTakenOver.ContainsKey(process);
+        // for it alone
+        // (NeverTakenOver), while another may still be left and keep Settled false. One no longer left, and not here either, was
+        // taken over and has ended since.
+        var ended = Settled() || _neverTakenOver.ContainsKey(process) || !StillRunning().Contains(process);
         if (Resolve(process) is { } here)
         {
             Mailboxes.Prune(CurrentAddress);
@@ -610,9 +613,15 @@ internal sealed partial class MessageRpcHandler : RpcHandlerBase
     /// </summary>
     internal async Task OnNeverTakenOverAsync(IReadOnlyList<string> processes)
     {
+        foreach (var process in processes) _neverTakenOver[process] = 0;
+        await TellSendersAndDropAsync(processes).ConfigureAwait(false);
+    }
+
+    /// <summary>Tells who wrote to these ended processes what was not read, and drops it. One that fails is left to the next sweep.</summary>
+    private async Task TellSendersAndDropAsync(IReadOnlyList<string> processes)
+    {
         foreach (var process in processes)
         {
-            _neverTakenOver[process] = 0;
             var messages = Mailboxes.HeldFor(process);
             if (messages.Count == 0) continue;
             var settled = new List<ProcessMailboxes.Message>();
@@ -629,7 +638,7 @@ internal sealed partial class MessageRpcHandler : RpcHandlerBase
                 else untold ??= told.Reason;
             }
             if (settled.Count > 0) Mailboxes.DropHeld(process, settled);
-            ServerLog.Log($"Mailboxes: dropped {settled.Count} unread message(s) for {process}, which ended before it was taken over" +
+            ServerLog.Log($"Mailboxes: dropped {settled.Count} unread message(s) for {process}, which ended" +
                           (untold is null ? "" : $"; kept {messages.Count - settled.Count} whose sender could not be told yet ({untold})"));
         }
     }
@@ -643,15 +652,15 @@ internal sealed partial class MessageRpcHandler : RpcHandlerBase
     {
         if (!Settled()) return Task.CompletedTask;
         var left = StillRunning();
-        return OnNeverTakenOverAsync([.. Mailboxes.HeldProcesses().Where(p => !left.Contains(p) && Resolve(p) is null)]);
+        return TellSendersAndDropAsync([.. Mailboxes.HeldProcesses().Where(p => !left.Contains(p) && Resolve(p) is null)]);
     }
 
     /// <summary>The note to <paramref name="sender"/>: a terminal, or a live agent chat, which reads mail but is no terminal.</summary>
     private async Task<Delivery> TellNeverTakenOverAsync(string sender, string process, ProcessMailboxes.Message m)
     {
         var id = $"n{m.Id}.{process}";
-        var text = $"{m.Id}: your message to {process} was not read: that terminal ended before this host's " +
-                   $"session server could take it over.\nIt began: {Shorten(m.Text, 200)}";
+        var how = _neverTakenOver.ContainsKey(process) ? "ended before this host's session server could take it over" : "ended first";
+        var text = $"{m.Id}: your message to {process} was not read: that terminal {how}.\nIt began: {Shorten(m.Text, 200)}";
         if (Resolve(sender) is null && AgentChatCallers.IsLive(sender))
         {
             var from = new ProcessMailboxes.Sender("beagleterm", null, null, "BeagleTerm", DaemonClientId, Verified: true);
@@ -1182,6 +1191,13 @@ internal sealed partial class MessageRpcHandler : RpcHandlerBase
 
     /// <summary>A process left the index: its mailbox goes with it, now, so its mail is not found again after a restart.</summary>
     internal void OnProcessGone() => Mailboxes.Prune(CurrentAddress);
+
+    /// <summary>A process here ended with unread mail from others here: they are told, on a thread of their own, as any act may prune.</summary>
+    private void OnEndedUnread(IReadOnlyList<string> processes) => _ = Task.Run(async () =>
+    {
+        try { await TellSendersAndDropAsync(processes).ConfigureAwait(false); }
+        catch (Exception ex) { ServerLog.Log($"Mailboxes: telling the senders of unread mail failed, and is tried again: {ex.GetType().Name}: {ex.Message}"); }
+    });
 
     /// <summary>Processes arrived from another daemon (a live upgrade, a crash recovery): their saved mail is theirs again.</summary>
     internal void OnProcessesAdopted()
