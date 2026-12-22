@@ -14,7 +14,7 @@
   import { projectSummaryStore, PROJECT_DETAIL_POLL_MS } from '$lib/stores/project-summary.svelte';
   import { unplacedStore } from '$lib/stores/unplaced.svelte';
   import { whileVisible } from '$lib/stores/page-visibility.svelte';
-  import type { ProjectView } from '$lib/types/project-summary';
+  import type { ProjectView, PromptChoice } from '$lib/types/project-summary';
   import { hostLabelOf } from '$lib/utils/host-name';
   import { agoText, countBadges, countsWithSharedRead, projectActivityState, waitingTerminals } from '$lib/utils/project-summary';
   import { notices } from '$lib/stores/posts.svelte';
@@ -70,6 +70,14 @@
       detailed = result.view;
       detailAt = Date.now();
     }
+  }
+
+  /** Sent or refused, what the screen asks is something else now or still this: ask again at once. */
+  async function answer(at: { hostKey: string; processId: string }, promptId: string, choice: PromptChoice) {
+    const result = await projectSummaryStore.answer(at, promptId, choice);
+    void loadDetail();
+    void projectSummaryStore.refresh();
+    return result;
   }
 
   onMount(() => {
@@ -172,7 +180,7 @@
       {:else}
         {#if waiting.length > 0}
           <section class="wide" aria-labelledby="pp-waiting"><h3 id="pp-waiting" class="attention">Waiting on you</h3>
-            <ProjectWaitingSection terminals={waiting} {now} {onFocusTerminal} /></section>
+            <ProjectWaitingSection terminals={waiting} {now} {onFocusTerminal} onAnswer={answer} /></section>
         {/if}
         {#if waiting.length === 0 || waiting.length < project.terminals.length}
           <section aria-labelledby="pp-agents"><h3 id="pp-agents">{waiting.length > 0 ? 'Also here' : 'Agents'}</h3>

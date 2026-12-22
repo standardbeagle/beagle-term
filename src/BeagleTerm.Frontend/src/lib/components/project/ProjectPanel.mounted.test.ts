@@ -213,7 +213,32 @@ describe('ProjectPanel', () => {
     const row = q('[data-testid="project-waiting-row"]');
     row.querySelector<HTMLButtonElement>('[data-testid="show-terminal"]')!.click();
     await settle();
-    expect(row.querySelector('[role="status"]')!.textContent).toBe('No desktop here shows it.');
+    expect(row.querySelector('.problem')!.textContent).toBe('No desktop here shows it.');
+  });
+
+  it('answers a question the daemon read, on its own host, and keeps the terminal as the quieter way in', async () => {
+    const reply = fixtureReply();
+    const waiting = reply.hosts[1].summary!.projects[0].terminals.find((t) => t.state === 'needs-input')! as { processId: string; prompt?: unknown };
+    waiting.prompt = {
+      id: 'q1', question: 'Trust this folder?', detail: ['/w/app'],
+      choices: [
+        { index: 1, label: 'Yes, I trust this folder', note: null, title: 'Trust folder', effect: 'It can change files.' },
+        { index: 0, label: 'No, exit', note: null, title: "Don't trust, stop Claude", effect: 'The session ends.' }
+      ]
+    };
+    answers['project:summary'] = (payload) => detailAnswer(payload, reply);
+    projectSummaryStore.apply(parseSummaryHosts(reply));
+    render(ProjectPanel, { projectKey: 'origin:github.com/acme/web', onClose: vi.fn(), onFocusTerminal: () => true });
+    await settle();
+    const row = q('[data-testid="project-waiting-row"]');
+    expect(row.querySelector('[data-testid="project-ask"]')!.textContent).toBe('Trust this folder?');
+    const show = row.querySelector<HTMLButtonElement>('[data-testid="show-terminal"]')!;
+    expect([show.textContent, show.classList.contains('primary')]).toEqual(['Open its terminal', false]);
+    const choices = () => [...row.querySelectorAll<HTMLButtonElement>('[data-testid="prompt-choice"]')];
+    await vi.waitFor(() => { flushSync(); expect(choices().map((c) => c.disabled)).toEqual([false, false]); });
+    choices()[1].click();
+    await vi.waitFor(() => expect(asked.filter((a) => a.type === 'project:answerPrompt').map((a) => a.payload)).toEqual(
+      [expect.objectContaining({ hostKey: 'wsl:Ubuntu', processId: waiting.processId, promptId: 'q1', choice: 0, label: 'No, exit' })]));
   });
 
   it('has no waiting section when nothing waits, and names the state beside the project', async () => {

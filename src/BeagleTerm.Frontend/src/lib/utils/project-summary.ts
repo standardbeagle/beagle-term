@@ -8,6 +8,7 @@
  */
 import { resolveActivityState, type ActivityState } from './activity-state';
 import { readWhy } from './activity-why';
+import { readPrompt } from './prompt-answer';
 import { windowKeyOf } from './rail-projects';
 import type {
   CheckState, DaemonProjectState, ProjectCheckRun, ProjectCheckTrend, ProjectChecks, ProjectCounts, ProjectFeature,
@@ -51,12 +52,14 @@ function parseTerminal(v: unknown): ProjectTerminal | null {
   const t = obj(v);
   if (typeof t.processId !== 'string') return null;
   const why = readWhy(t.why);
+  const prompt = readPrompt(t.prompt);
   return {
     processId: t.processId, name: str(t.name) ?? t.processId, agent: str(t.agent), state: state(t.state), branch: str(t.branch),
     root: str(t.root), startedAtMs: num(t.startedAtMs), stateSinceMs: numOrNull(t.stateSinceMs), cpuPercent: numOrNull(t.cpuPercent),
     rssBytes: numOrNull(t.rssBytes), procs: num(t.procs), ports: ports(t.ports), workingMs: num(t.workingMs),
     needsInputMs: num(t.needsInputMs), idleMs: num(t.idleMs), lastNeedsInputAtMs: numOrNull(t.lastNeedsInputAtMs),
-    ...(why ? { why } : {})
+    ...(why ? { why } : {}),
+    ...(prompt ? { prompt } : {})
   };
 }
 

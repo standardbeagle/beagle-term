@@ -37,6 +37,8 @@ import { chosenName } from '$lib/utils/card-identity';
 import { cardLooks, type CardLook } from './card-facts';
 import { hostWorthShowing } from '$lib/utils/card-identity';
 import { buildTerminalGroups, parseProject, parseProjects, type HostGroup, type HostProject } from './terminals-model';
+import { answerPrompt, type PromptAnswerResult } from '$lib/utils/prompt-answer';
+import type { PromptChoice } from '$lib/types/project-summary';
 import { summaryOf, SUMMARY_TIMEOUT_MS, type MobileSummary } from './project-summary-model';
 import {
   buildMobileInbox,
@@ -1087,6 +1089,10 @@ export function createMobileInbox(transport: MobileTransport, options: MobileInb
         { timeoutMs: SUMMARY_TIMEOUT_MS });
       if (!outcome.ok) return { view: null, error: outcome.error.message };
       return summaryOf(outcome.value, project.hostKey, project.key);
+    },
+    /** The user's press on a choice of the question a terminal shows (`project:answerPrompt`, the respond scope). */
+    pressChoice(at: { hostKey: string; processId: string }, promptId: string, choice: PromptChoice): Promise<PromptAnswerResult> {
+      return answerPrompt((method, payload, options) => transport.request(method, payload, options), at, promptId, choice);
     },
     /** What waits unread for one terminal's agent, to show (`process:messages`, the observe scope). Takes nothing. */
     async loadMessages(a: Pick<TerminalActivity, 'processId' | 'via'>): Promise<{ ok: true; messages: WaitingMessage[] } | { ok: false; error: string }> {
