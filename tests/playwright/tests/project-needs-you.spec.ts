@@ -123,13 +123,13 @@ test('the project panel leads with the question and opens the terminal that asks
   await expect(row).toContainText(/Opens on /, { timeout: 45_000 });
   await expect(panel.locator('.act.primary')).toHaveCount(1);
   // The figures are one line while it waits; one press shows them.
-  const line = panel.getByTestId('project-details-line');
-  await expect(line).toHaveAttribute('aria-expanded', 'false');
+  const details = panel.getByTestId('project-details-line');
+  await expect(details).toHaveAttribute('aria-expanded', 'false');
   await expect(panel.locator('#pp-prompts')).toBeHidden();
-  await line.click();
+  await details.click();
   await expect(panel.locator('#pp-prompts')).toBeVisible();
   await shoot(page, info, 'panel-light-details-open');
-  await line.click();
+  await details.click();
   await expect(panel.locator('#pp-prompts')).toBeHidden();
   await shoot(page, info, 'panel-light-wide');
   await page.emulateMedia({ colorScheme: 'dark' });
