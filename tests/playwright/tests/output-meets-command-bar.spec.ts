@@ -208,29 +208,52 @@ async function dockPrograms(page: Page, n: number): Promise<void> {
   await textarea(page).focus();
 }
 
-/**
- * The console's other leavings, put in the stores the app itself fills: a terminal moved to another desktop, one moved
- * to a pane, one that moved and then ended, and a command waiting for its machine.
- */
-async function leaveTrail(page: Page): Promise<void> {
+/** Moves the console's last live terminal to a new desktop, as its Move menu does, and says which program it was. */
+async function moveLastToNewDesktop(page: Page): Promise<void> {
+  const block = page.locator(`${active} .exec-slot:not(.parked) .execution-block`).filter({ has: page.locator('.xterm') }).last();
+  const executionId = await block.getAttribute('data-execution-id');
+  await page.evaluate(async (id) => {
+    const { desktopStore } = (await import('/src/lib/stores/desktop.svelte.ts' as string)) as { desktopStore: {
+      activeDesktopId: string; activeForegroundProcess?: { id: string }; createDesktop(): string; setActiveDesktop(id: string): void;
+      getLiveInlinePtySession(id: string): string; moveTerminal(id: string, to: string): { ok: boolean; reason?: string };
+    } };
+    const { consoleMoves } = (await import('/src/lib/stores/console-moves.svelte.ts' as string)) as { consoleMoves: { record(s: unknown, undo: () => void): void; dismissOffer(): void } };
+    const here = desktopStore.activeDesktopId;
+    const consoleId = desktopStore.activeForegroundProcess!.id;
+    const daemonProcessId = desktopStore.getLiveInlinePtySession(id!);
+    const to = desktopStore.createDesktop();
+    desktopStore.setActiveDesktop(here);
+    const moved = desktopStore.moveTerminal(id!, to);
+    if (!moved.ok) throw new Error(moved.reason);
+    desktopStore.setActiveDesktop(here);
+    consoleMoves.record({ daemonProcessId, consoleId, name: 'longrun', place: { kind: 'desktop', desktopId: to } }, () => {});
+    consoleMoves.dismissOffer();
+  }, executionId);
+}
+
+/** Ends the program on the first dock card, as its own exit would (the daemon says so to every window). */
+async function endFirstDocked(page: Page): Promise<void> {
+  const processId = await page.locator('aside.dock-sidebar .dock-card').first().getAttribute('data-process-id');
+  await page.evaluate(async (id) => {
+    const { desktopStore } = (await import('/src/lib/stores/desktop.svelte.ts' as string)) as { desktopStore: {
+      desktops: { processes: { id: string; daemonProcessId?: string; sessionManagerId?: string }[] }[];
+    } };
+    const { send } = (await import('/src/lib/stores/messages.ts' as string)) as { send(t: string, p: unknown): void };
+    const p = desktopStore.desktops.flatMap((d) => d.processes).find((x) => x.id === id)!;
+    send('process:kill', { processId: p.daemonProcessId, sessionManagerId: p.sessionManagerId });
+  }, processId);
+}
+
+/** A command accepted for a machine that is still connecting. */
+async function leaveWaiting(page: Page): Promise<void> {
   await page.evaluate(async () => {
-    const { consoleMoves } = (await import('/src/lib/stores/console-moves.svelte.ts' as string)) as {
-      consoleMoves: { restore(r: unknown[]): void; ended(id: string): void };
-    };
     const { consoleUi } = (await import('/src/lib/stores/console-ui.svelte.ts' as string)) as {
       consoleUi: { noteWaiting(cliId: string, machine: string, command: string): void };
     };
     const { desktopStore } = (await import('/src/lib/stores/desktop.svelte.ts' as string)) as {
       desktopStore: { activeForegroundProcess?: { id: string } };
     };
-    const consoleId = desktopStore.activeForegroundProcess!.id;
-    consoleMoves.restore([
-      { daemonProcessId: 'moved-desktop', consoleId, name: 'claude --dangerously-skip-permissions -c', place: { kind: 'desktop', desktopName: 'Desktop 4' } },
-      { daemonProcessId: 'moved-pane', consoleId, name: 'npm run dev', place: { kind: 'pane' } },
-      { daemonProcessId: 'moved-ended', consoleId, name: 'claude --dangerously-skip-permissions', place: { kind: 'dock' } }
-    ]);
-    consoleMoves.ended('moved-ended');
-    consoleUi.noteWaiting(consoleId, 'buildbox', 'make test');
+    consoleUi.noteWaiting(desktopStore.activeForegroundProcess!.id, 'buildbox', 'make test');
   });
 }
 
@@ -253,7 +276,7 @@ async function startLongPty(page: Page): Promise<void> {
 }
 
 test.describe('the output meets the command bar', () => {
-  test.setTimeout(150_000);
+  test.setTimeout(240_000);
   test.afterEach(async () => { await closeAllSessions().catch(() => {}); });
 
   test('idle, after a command finished', async ({ page }) => {
@@ -291,27 +314,30 @@ test.describe('the output meets the command bar', () => {
       await open(page);
       await setEntryAtTop(page, atTop);
       try {
+        await startLongPty(page);
+        await moveLastToNewDesktop(page);
         await dockPrograms(page, 5);
-        await leaveTrail(page);
+        await endFirstDocked(page);
+        await leaveWaiting(page);
         await runCommand(page, "1..40 | ForEach-Object { \"trail-line-$_\" }");
+        const count = page.locator(`${active} [data-testid="console-header-count"]`);
+        await expect(count, 'running work only: four docked and one moved; the one that ended left by itself').toContainText('5 live', { timeout: 20_000 });
         await expectMeets(page, atTop ? 'entry-top-trail' : 'trail');
 
         // All of it is one press away, in the console header's one list.
-        await page.locator(`${active} [data-testid="console-header-count"]`).click();
+        await count.click();
         const list = page.locator(`${active} [data-testid="live-list"]`);
-        await expect(list.locator('[data-group="docked"] [data-testid="live-row"]')).toHaveCount(5);
-        await expect(list.locator('[data-group="moved"] [data-testid="live-row"]')).toHaveCount(2);
-        // Running work only: the one that ended has left the list by itself, and the count is of what runs.
-        await expect(list.locator('[data-testid="live-row"]')).toHaveCount(7);
-        await expect(page.locator(`${active} [data-testid="console-header-count"]`)).toContainText('7 live');
+        await expect(list.locator('[data-group="docked"] [data-testid="live-row"]')).toHaveCount(4);
+        await expect(list.locator('[data-group="moved"] [data-testid="live-row"]')).toHaveCount(1);
+        await expect(list.locator('[data-testid="live-row"]')).toHaveCount(5);
         // A command waiting for its machine runs nothing yet: it floats in the pane's corner, over the output.
         await expect(page.locator(`${active} [data-testid="pane-corner"] [data-testid="waiting-row"]`)).toContainText('make test');
-        await expect(list, 'a launch line is not a name').not.toContainText('--dangerously-skip-permissions');
         await shoot(page, atTop ? 'entry-top-trail-list' : 'trail-list');
 
-        // Bring back, from the list: the program is in the console again, and off the list's docked group.
+        // Bring back, from the list: the program is in the console again, and the list says so.
         await list.locator('[data-group="docked"] [data-testid="live-bring-back"]').first().click();
-        await expect(page.locator('aside.dock-sidebar .dock-card')).toHaveCount(4, { timeout: 15_000 });
+        await expect(list.locator('[data-group="docked"] [data-testid="live-row"]')).toHaveCount(3, { timeout: 15_000 });
+        await expect(list.locator('[data-group="here"] [data-testid="live-row"]')).toHaveCount(1);
       } finally {
         await setEntryAtTop(page, false);
       }

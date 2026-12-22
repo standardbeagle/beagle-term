@@ -57,6 +57,11 @@ function hashHue(name: string): number {
   return h % 360;
 }
 
+/** Whether a program is an agent this table has a face for: its name then says who runs, before the daemon has. */
+export function isKnownAgent(name: string): boolean {
+  return Object.hasOwn(FACES, name.trim().toLowerCase());
+}
+
 /** The face for an agent name: a known one, else one made from the name itself. */
 export function agentFace(agent: string): AgentFace {
   const key = agent.trim().toLowerCase();

@@ -1,3 +1,14 @@
+<script lang="ts" module>
+  import type { MoveStub } from '$lib/stores/console-moves.svelte';
+
+  /** An item that left the console and still runs: where it is now, and whether it is on this desktop (it can come back). */
+  export interface MovedItem {
+    stub: MoveStub;
+    place: MoveStub['place'];
+    here: boolean;
+  }
+</script>
+
 <script lang="ts">
   /**
    * A pane's corner: the status that has no other home, floating over the output area's corner, never a row between
@@ -11,10 +22,12 @@
   import { tick, untrack } from 'svelte';
   import { activityClock } from '$lib/stores/activity-clock.svelte';
   import { processActivity } from '$lib/stores/process-activity.svelte';
-  import { consoleMoves, type MoveStub } from '$lib/stores/console-moves.svelte';
+  import { consoleMoves } from '$lib/stores/console-moves.svelte';
+  import type { WaitingRow } from '$lib/stores/console-ui.svelte';
   import { executionShelfState, cleanLine } from '$lib/utils/live-shelf';
-  import { distinctNames, layoutStrip, type StripItem } from '$lib/utils/live-strip';
-  import { ACTIVITY_STATE_LABEL } from '$lib/utils/activity-state';
+  import { distinctNames, layoutStrip } from '$lib/utils/live-strip';
+  import { terminalLabel } from '$lib/utils/terminal-label';
+  import LiveList, { type LiveListItem } from './LiveList.svelte';
   import { cornerEdge, cornerFaded, cornerVisible, CORNER_FADE_MS } from '$lib/utils/pane-corner';
   import type { ConsoleMachine } from '$lib/utils/console-target';
   import type { Execution } from '$lib/types/terminal';
@@ -22,13 +35,17 @@
   /** The console's part: only while the CLI is in front (its live items, moves and live list). */
   interface Console {
     live: Execution[];
-    stubs: MoveStub[];
+    /** Its items that moved out and still run, with where each is now. */
+    moved: MovedItem[];
+    /** Commands accepted for a machine that is not up yet: nothing runs, so they are no live item. */
+    waiting?: WaitingRow[];
     machines: ConsoleMachine[];
     liveSessionOf: (executionId: string) => string | undefined;
     /** Activating an item brings it into view wherever it lives. */
     onGoTo: (target: { executionId?: string; daemonProcessId?: string }) => void;
     /** Stop a running row (the live list's Stop; guarded for an interactive terminal). */
     onStop?: (executionId: string) => void;
+    onBringBack?: (stub: MoveStub) => void;
   }
 
   interface Props {
@@ -45,11 +62,11 @@
   let { cli = null, entryAtTop = false, viewHeight = 0, scroller, onLeave }: Props = $props();
 
   let listOpen = $state(false);
-  let confirmStop = $state<string | null>(null);
   let hovered = $state(false);
   let focused = $state(false);
   let scrolling = $state(false);
   let cornerEl = $state<HTMLDivElement | undefined>(undefined);
+  let list = $state<{ focusFirst: () => void } | undefined>(undefined);
 
   const now = $derived(activityClock.now);
   const home = $derived(cli?.machines.find((m) => m.home));
@@ -60,30 +77,45 @@
   type Target = { executionId?: string; daemonProcessId?: string };
   const targets = new Map<string, Target>();
 
-  const items = $derived.by((): StripItem[] => {
+  /** What the daemon says of a terminal, as a list names it. */
+  function labelOf(id: string | undefined, fallback: string) {
+    const named = processActivity.nameOf(id);
+    return terminalLabel({
+      name: named?.name, nameSource: named?.nameSource, commandLine: named?.commandLine,
+      agent: processActivity.get(id)?.agent, project: processActivity.placeOf(id)?.project?.name, fallback
+    });
+  }
+
+  const items = $derived.by((): LiveListItem[] => {
     targets.clear();
     if (!cli) return [];
-    const out: StripItem[] = [];
+    const { onStop, onBringBack } = cli;
+    const out: LiveListItem[] = [];
     for (const e of cli.live) {
-      const daemon = processActivity.get(cli.liveSessionOf(e.id));
+      const id = cli.liveSessionOf(e.id);
       const m = machineOf(e.hostKey);
+      // A terminal has a name of its own; a command is what was typed.
+      const label = id ? labelOf(id, e.command) : { title: cleanLine(e.command, 40) || 'command', project: null, detail: e.command };
       out.push({
-        key: `x:${e.id}`, name: cleanLine(e.command, 40) || 'command',
-        state: executionShelfState(e, daemon, undefined, now),
-        machineNumber: m?.number ?? 1, machineLabel: m?.label ?? '', startedAt: e.startTime.getTime()
+        key: `x:${e.id}`, group: 'here', name: label.title, project: label.project, detail: label.detail, activityId: id,
+        state: executionShelfState(e, processActivity.get(id), undefined, now),
+        machineNumber: m?.number ?? 1, machineLabel: m?.label ?? '', startedAt: e.startTime.getTime(),
+        ...(onStop ? { stop: { run: () => onStop(e.id), interactive: e.outputs.some((o) => o.type === 'pty') } } : {})
       });
       targets.set(`x:${e.id}`, { executionId: e.id });
     }
-    for (const s of cli.stubs) {
-      if (s.endedAt) continue;
+    for (const { stub: s, place, here } of cli.moved) {
       const daemon = processActivity.get(s.daemonProcessId);
       const m = machineOf(s.hostKey);
+      const label = labelOf(s.daemonProcessId, s.name);
       out.push({
-        key: `m:${s.daemonProcessId}`, name: s.name,
-        state: daemon?.state === 'needs-input' ? 'needs-input' : daemon?.state === 'idle' ? 'ready' : 'working',
+        key: `m:${s.daemonProcessId}`, group: place.kind === 'dock' ? 'docked' : 'moved',
+        name: label.title, project: label.project, detail: label.detail, activityId: s.daemonProcessId,
+        state: daemon?.state === 'needs-input' ? 'needs-input' : daemon?.state === 'working' ? 'working' : 'ready',
         machineNumber: m?.number ?? 1, machineLabel: m?.label ?? '',
-        place: s.place.kind === 'desktop' ? s.place.desktopName ?? 'another desktop' : s.place.kind === 'dock' ? 'dock' : 'pane',
-        startedAt: 0
+        place: place.kind === 'desktop' ? place.desktopName ?? 'another desktop' : place.kind === 'dock' ? 'dock' : 'pane',
+        startedAt: 0,
+        ...(onBringBack ? { bringBack: { run: () => onBringBack(s), ...(here ? {} : { blocked: 'It is on another desktop: go to it and move it here first' }) } } : {})
       });
       targets.set(`m:${s.daemonProcessId}`, { daemonProcessId: s.daemonProcessId });
     }
@@ -92,10 +124,11 @@
 
   const names = $derived(distinctNames(items));
   const undo = $derived(cli ? consoleMoves.undoOffer : null);
+  const waiting = $derived(cli?.waiting ?? []);
   // Up to three needs-you buttons; past that, the first and `+N need you` (the strip's needs-you cluster rule).
   const needs = $derived(layoutStrip(items, 3));
-  const visible = $derived(cornerVisible({ needsYou: needs.needsYouCount, undo: !!undo, listOpen: listOpen && items.length > 0 }));
-  const faded = $derived(cornerFaded({ scrolling, hovered, focused, needsYou: needs.needsYouCount }));
+  const visible = $derived(cornerVisible({ needsYou: needs.needsYouCount, undo: !!undo, waiting: waiting.length, listOpen: listOpen && items.length > 0 }));
+  const faded = $derived(cornerFaded({ scrolling, hovered, focused, needsYou: needs.needsYouCount + waiting.filter((w) => w.question).length }));
   const edge = $derived(cornerEdge(entryAtTop));
 
   $effect(() => {
@@ -126,10 +159,6 @@
     if (t) cli?.onGoTo(t);
   }
 
-  function isInteractive(executionId: string): boolean {
-    return !!cli?.live.some((e) => e.id === executionId && e.outputs.some((o) => o.type === 'pty'));
-  }
-
   function focusables(): HTMLElement[] {
     return [...(cornerEl?.querySelectorAll<HTMLElement>('button:not(:disabled)') ?? [])];
   }
@@ -148,8 +177,19 @@
     all[(at + (e.key === 'ArrowRight' ? 1 : -1) + all.length) % all.length]?.focus();
   }
 
-  /** The console header's count: the full live list. */
-  export function openLiveList(): void { listOpen = !listOpen; }
+  /** The console header's count: the full live list, which takes the keyboard. */
+  export function openLiveList(): void {
+    listOpen = !listOpen;
+    if (listOpen) void tick().then(() => list?.focusFirst());
+  }
+
+  /** The leader menu's way to the list: opens it (never closes it) and takes the keyboard. False when nothing runs. */
+  export function focusLiveList(): boolean {
+    if (items.length === 0) return false;
+    listOpen = true;
+    void tick().then(() => list?.focusFirst());
+    return true;
+  }
 
   /** `Ctrl+Alt+L`: the corner takes the keyboard — a needs-you item first, else its first control; with nothing else
    *  showing, the live list opens. False when the pane has nothing live at all. */
@@ -185,6 +225,7 @@
             <button type="button" class="chip needs" data-chip data-testid="corner-needs-you" title={`Go to ${item.name}`} onclick={() => go(item.key)}>
               <span class="orb needs-input" aria-hidden="true">!</span>
               <span class="name">{names.get(item.key) ?? item.name}</span>
+              {#if item.project}<span class="place">{item.project}</span>{/if}
               {#if item.place}<span class="place">({item.place})</span>{/if}
               {#if needs.multiMachine}<span class="place">{item.machineLabel}</span>{/if}
             </button>
@@ -199,29 +240,16 @@
           <button type="button" aria-label="Dismiss" onclick={() => consoleMoves.dismissOffer()}>✕</button>
         </div>
       {/if}
-      {#if listOpen && items.length > 0}
-        <div class="live-list" role="list" aria-label="Everything live in this console" data-testid="live-list">
-          {#each items as item (item.key)}
-            {@const t = targets.get(item.key)}
-            <div class="live-row" role="listitem">
-              <span class={`orb ${item.state}`} aria-hidden="true"></span>
-              <span class="name">{names.get(item.key) ?? item.name}</span>
-              <span class="state">{ACTIVITY_STATE_LABEL[item.state] ?? item.state}</span>
-              <span class="where">{item.place ?? 'here'}{needs.multiMachine ? ` · ${item.machineLabel}` : ''}</span>
-              <button type="button" data-testid="live-go" onclick={() => { listOpen = false; void tick().then(() => go(item.key)); }}>Go</button>
-              {#if t?.executionId && cli?.onStop}
-                {#if confirmStop === t.executionId}
-                  <span>Stop {item.name}?</span>
-                  <button type="button" onclick={() => { cli?.onStop?.(t.executionId!); confirmStop = null; }}>Stop</button>
-                  <button type="button" onclick={() => (confirmStop = null)}>Keep</button>
-                {:else}
-                  <button type="button" onclick={() => (isInteractive(t.executionId!) ? (confirmStop = t.executionId!) : cli?.onStop?.(t.executionId!))}>Stop</button>
-                {/if}
-              {/if}
-            </div>
-          {/each}
-          <button data-panel-close type="button" class="close-list" onclick={() => (listOpen = false)}>Close</button>
+      {#each waiting as w (w.command + w.since)}
+        <!-- Accepted, and not started: its machine is still connecting, or it asks before it runs. -->
+        <div class="waiting-row" class:asks={!!w.question} data-testid="waiting-row">
+          <span title={w.command}>◌ {cleanLine(w.command, 40)} · {w.question ?? `waiting for ${w.machine}`}</span>
+          {#each w.actions ?? [] as a (a.label)}<button type="button" onclick={a.run}>{a.label}</button>{/each}
         </div>
+      {/each}
+      {#if listOpen && items.length > 0}
+        <LiveList bind:this={list} {items} {names} multiMachine={needs.multiMachine}
+          onGo={(key) => { listOpen = false; void tick().then(() => go(key)); }} onClose={() => { listOpen = false; onLeave?.(); }} />
       {/if}
     </div>
   {/if}
@@ -263,6 +291,7 @@
     opacity: 0.25;
   }
   .needs-row,
+  .waiting-row,
   .undo {
     display: flex;
     flex-wrap: wrap;
@@ -318,22 +347,7 @@
   }
   .orb.stalled { border-style: dotted; }
   .orb.needs-input { border-color: var(--state-needs, #e5a50a); color: var(--state-needs, #e5a50a); }
-  .live-list {
-    display: flex;
-    flex-direction: column;
-    align-items: stretch;
-    max-height: 40vh;
-    overflow: auto;
-    min-width: 280px;
-  }
-  .live-row {
-    display: grid;
-    grid-template-columns: 14px 1fr auto auto auto auto auto auto;
-    align-items: center;
-    gap: 8px;
-    min-height: 30px;
-  }
-  .close-list { align-self: flex-end; margin-top: 4px; }
+  .waiting-row.asks { color: var(--tx-needs); }
   @media (pointer: coarse) {
     button { min-height: 36px; }
   }
