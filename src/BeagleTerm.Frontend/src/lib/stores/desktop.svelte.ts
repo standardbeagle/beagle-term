@@ -2654,6 +2654,18 @@ function createDesktopStore() {
           detachedDesktops = detached ? [...others, { id, ...detached, closeSummary: null }] : others;
         });
       },
+      /** A process moved to a desktop that is no tab here: off its tab. Nothing it runs is touched. */
+      leaveProcess(processId: string) {
+        const from = desktops.find((d) => d.processes.some((p) => p.id === processId));
+        if (!from) return;
+        panes.forgetProcess(from.id, processId);
+        paneTabs.processLeft(from.id, processId);
+        flushSync(() => updateDesktop(from.id, (d) => {
+          const processes = d.processes.filter((p) => p.id !== processId);
+          const fg = d.foregroundProcessId === processId ? fallbackForegroundProcessId(processes, dockedOn(d.id)) : d.foregroundProcessId;
+          return { ...d, processes, foregroundProcessId: fg };
+        }));
+      },
       /**
        * A panel another window peeled out of its pane's tabs: the same view tile here, so both windows show the
        * same tabs. The front and the keyboard stay as they are.

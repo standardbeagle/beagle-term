@@ -44,7 +44,7 @@ public sealed class SmGetChildrenRefusalTests
     [Fact]
     public async Task A_folder_too_large_to_send_is_answered_naming_the_limit()
     {
-        _handler.ReadChildren = (_, _) => throw new RunspaceAnswerTooLargeException();
+        _handler.ReadChildren = (_, _, _) => throw new RunspaceAnswerTooLargeException();
 
         var error = (await GetChildrenAsync()).GetProperty("error");
         Assert.Equal(RunspaceAnswerTooLargeException.UserMessage, error.GetProperty("message").GetString());
@@ -55,7 +55,7 @@ public sealed class SmGetChildrenRefusalTests
     [Fact]
     public async Task A_busy_runspace_is_answered_busy()
     {
-        _handler.ReadChildren = (_, _) => throw new RunspaceBusyException();
+        _handler.ReadChildren = (_, _, _) => throw new RunspaceBusyException();
 
         var error = (await GetChildrenAsync()).GetProperty("error");
         Assert.Equal(RunspaceBusyException.UserMessage, error.GetProperty("message").GetString());
@@ -64,7 +64,7 @@ public sealed class SmGetChildrenRefusalTests
     [Fact]
     public async Task A_read_that_works_answers_its_children()
     {
-        _handler.ReadChildren = (_, path) => new[] { path + "/a" };
+        _handler.ReadChildren = (_, path, _) => new[] { path + "/a" };
 
         var result = (await GetChildrenAsync()).GetProperty("result");
         Assert.Equal("/big/a", result.GetProperty("children")[0].GetString());
