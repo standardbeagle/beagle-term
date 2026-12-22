@@ -16,7 +16,9 @@ namespace BeagleTerm.Statewalk;
 ///   replyLost               msg.recv {willAck: true} on a connection that is gone when the reply is written
 ///   oldReadersReplyLost     the same without willAck
 ///   readerGoes              the cleanup of the connection that was offered messages (MessageRpcHandler.CleanupClient)
+///   lateReaderGoes          the same after the mate's program has ended
 ///   acknowledge(WhileFull)  msg.ack {ids: [m]}
+///   acknowledgeAfterTheEnd  msg.ack {ids} on the connection it was offered to, after the mate's program has ended
 ///   daemonCrash             another daemon over the same file, which then has the terminals (OnProcessesAdopted)
 ///   liveUpgrade             the same, after the first daemon froze its mailboxes
 ///   exits                   the mate's program ends
@@ -134,6 +136,13 @@ sealed class MailboxDurableDriver : IScenarioDriver
                 _daemon.Messages.CleanupClient(_matePeer.Client.Id);
                 _matePeer = _daemon.NewPeer();
                 return Reply.Done();
+            case "lateReaderGoes":
+                _matePeer.Client.MarkReadLoopEnded();
+                _daemon.Messages.CleanupClient(_matePeer.Client.Id);
+                // The daemon tells the lead beside this; the sweep is the same act, waited for.
+                await _daemon.Messages.SweepNeverTakenOverAsync();
+                return Reply.Done();
+            case "acknowledgeAfterTheEnd":
             case "acknowledge":
             case "acknowledgeWhileFull":
             {
