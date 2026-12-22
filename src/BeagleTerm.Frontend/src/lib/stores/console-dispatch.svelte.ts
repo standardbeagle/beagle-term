@@ -127,19 +127,21 @@ function createConsoleDispatch() {
           });
         }
       }
-      consoleMoves.restore((read.value.moves ?? []).map((m): MoveStub => ({
+      // Only running work is listed: a record an older window left marked ended goes, instead of coming back for good.
+      const moves = read.value.moves ?? [];
+      for (const m of moves) if (m.endedAt) void tryRequest('desktop:forgetConsoleMove', { daemonProcessId: m.daemonProcessId, consoleId: m.consoleId });
+      consoleMoves.restore(moves.filter((m) => !m.endedAt).map((m): MoveStub => ({
         daemonProcessId: m.daemonProcessId,
         consoleId: m.consoleId,
         ...(m.executionId ? { executionId: m.executionId } : {}),
         ...(m.hostKey ? { hostKey: m.hostKey } : {}),
         ...(m.seq ? { seq: m.seq } : {}),
         name: m.name ?? 'terminal',
-        place: { kind: m.place.kind, ...(m.place.desktopId ? { desktopId: m.place.desktopId } : {}) },
-        ...(m.endedAt ? { endedAt: Date.parse(m.endedAt) } : {})
+        place: { kind: m.place.kind, ...(m.place.desktopId ? { desktopId: m.place.desktopId } : {}) }
       })));
     },
 
-    /** A moved terminal that exits marks its stub ended (and tells the daemon, once). */
+    /** A moved terminal that exits leaves the console's live list, here and in the daemon's record. */
     trackExits(): () => void {
       unsubExit ??= on<{ processId?: string }>('process:exited', (p) => {
         if (p?.processId) consoleMoves.ended(p.processId);

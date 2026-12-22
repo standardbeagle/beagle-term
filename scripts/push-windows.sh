@@ -6,6 +6,8 @@
 #   BEAGLE_PUSH_HOST=<host> scripts/push-windows.sh   # the host from the environment instead
 #   tman push-win [--no-build] <host>
 #
+#   scripts/push-windows.sh --build-only        # build and verify the package; touch no machine
+#
 # <host> is the ssh alias of the machine's WSL distro, not its Windows sshd: the Windows side is
 # driven through WSL interop (powershell.exe), which runs as the logged-in user IN their desktop
 # session — what relaunching a GUI needs, and what a Windows sshd login (session 0) cannot do.
@@ -29,18 +31,28 @@ set -euo pipefail
 REPO_ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 # shellcheck source=push-windows-lock.sh
 . "$REPO_ROOT/scripts/push-windows-lock.sh"
+# shellcheck source=deploy-steps.sh
+. "$REPO_ROOT/scripts/deploy-steps.sh"
+# shellcheck source=deploy-cache.sh
+. "$REPO_ROOT/scripts/deploy-cache.sh"
+# A push reuses the frontend bundle and the session server payloads when nothing that goes into them changed
+# (deploy-cache.sh). BEAGLE_BUILD_CACHE=off builds everything.
+export BEAGLE_BUILD_CACHE="${BEAGLE_BUILD_CACHE:-$HOME/.cache/beagle-build}"
+if [ "$BEAGLE_BUILD_CACHE" = off ]; then unset BEAGLE_BUILD_CACHE; fi
 build=1
+push=1
 host="${BEAGLE_PUSH_HOST:-}"
 for arg in "$@"; do
     case "$arg" in
         --no-build) build=0 ;;
-        -h|--help) sed -n '2,26p' "$0"; exit 0 ;;
+        --build-only) push=0 ;;
+        -h|--help) sed -n '2,28p' "$0"; exit 0 ;;
         -*) echo "unknown option: $arg" >&2; exit 2 ;;
         *) host="$arg" ;;
     esac
 done
-if [ -z "$host" ]; then
-    echo "usage: scripts/push-windows.sh [--no-build] <host>   (or set BEAGLE_PUSH_HOST)" >&2
+if [ "$push" = 1 ] && [ -z "$host" ]; then
+    echo "usage: scripts/push-windows.sh [--no-build] <host> | --build-only   (or set BEAGLE_PUSH_HOST)" >&2
     exit 2
 fi
 
@@ -50,12 +62,16 @@ if [ "$build" = 1 ]; then
     BEAGLE_RIDS=win-x64 BEAGLE_SERVER_RIDS=linux-x64 bash "$REPO_ROOT/scripts/build.sh"
 fi
 [ -f "$pkg/BeagleTerm.exe" ] || { echo "ERROR: no package at $pkg (run without --no-build)" >&2; exit 1; }
+if [ "$push" = 0 ]; then
+    step "Built and verified $pkg; not pushed (--build-only)"
+    exit 0
+fi
 
 # Runs on the WSL side. An ssh login has no WSL_INTEROP, so Windows binaries fail with "Invalid
 # argument": borrow the socket of the running WSL instance (the newest one that answers).
 interop='for s in $(ls -t /run/WSL/*_interop 2>/dev/null); do export WSL_INTEROP=$s; /mnt/c/Windows/System32/cmd.exe /c ver >/dev/null 2>&1 && break; done; PS=/mnt/c/Windows/System32/WindowsPowerShell/v1.0/powershell.exe'
 
-echo "==> Resolving %USERPROFILE% on $host"
+step "Resolving %USERPROFILE% on $host"
 profile=$(ssh -o BatchMode=yes "$host" "$interop; wslpath -u \"\$(\$PS -NoProfile -Command '\$env:USERPROFILE' | tr -d '\r')\"")
 # Must be a drvfs path. When interop or the C: mount is broken (seen after the machine slept:
 # `mount -t drvfs` fails with "Bad address"), PS is missing, the profile is empty and `wslpath -u ""`
@@ -76,17 +92,19 @@ trap 'exit 130' INT
 trap 'exit 143' TERM
 push_lock_acquire "$host" "${BEAGLE_PUSH_LOCK_WAIT:-1200}" || exit 1
 
-echo "==> Syncing $pkg -> $host:$incoming"
-# By checksum, not time: build.sh republishes from clean, so every file has a new mtime and a time
-# compare resends all ~400 MB (38s); checksums send only what changed (~11s). drvfs has no Unix
-# owners or modes, so none are copied.
+step "Syncing $pkg -> $host:$incoming"
+# Only what changed is sent. The build gives every file a time made from its content, so rsync's size-and-time
+# check finds the changed files without reading the 460 MB already there (by checksum: 16s on a tablet), and
+# -z compresses what does go. drvfs has no Unix owners or modes, so none are copied.
+deploy_stamp_content_times "$pkg"
 ssh -o BatchMode=yes "$host" "mkdir -p '$incoming' '$tools'"
-rsync -rlc --delete --no-perms --no-owner --no-group --exclude '*.pdb' --info=stats1 \
+rsync -rltz --delete --no-perms --no-owner --no-group --exclude '*.pdb' --info=stats1 \
     "$pkg/" "$host:$incoming/"
 rsync -rt --no-perms --no-owner --no-group \
     "$REPO_ROOT/scripts/install-windows.ps1" "$REPO_ROOT/scripts/verify-package.ps1" \
     "$REPO_ROOT/scripts/push-windows-apply.ps1" "$REPO_ROOT/scripts/windows-gui-close.ps1" \
     "$REPO_ROOT/scripts/windows-appdir-processes.ps1" "$host:$tools/"
 
-echo "==> Installing and restarting on $host"
-ssh -o BatchMode=yes "$host" "$interop; \$PS -NoProfile -ExecutionPolicy Bypass -File \"\$(wslpath -w '$tools/push-windows-apply.ps1')\" -Source \"\$(wslpath -w '$incoming')\" 2>&1 | tr -d '\r'; exit \${PIPESTATUS[0]}"
+step "Installing and restarting on $host"
+ssh -o BatchMode=yes "$host" "$interop; \$PS -NoProfile -ExecutionPolicy Bypass -File \"\$(wslpath -w '$tools/push-windows-apply.ps1')\" -Source \"\$(wslpath -w '$incoming')\" 2>&1 | tr -d '\r'; exit \${PIPESTATUS[0]}" |
+    while IFS= read -r line; do printf '[%ss] %s\n' "$(step_elapsed)" "$line"; done
