@@ -233,6 +233,40 @@ describe('NodeRow identity', () => {
     expect(row().querySelector('[data-testid="meta-skeleton"]')).toBeNull();
   });
 
+  it('a row whose terminal never gets a project is left with one line, never an empty second one', async () => {
+    const shell = { ...claude, name: 'pwsh', command: 'pwsh', startRepo: undefined, startCwd: undefined };
+    const n = { ...node, title: 'pwsh', detail: 'pwsh' } as Record<string, unknown>;
+    const line = { lead: 'pwsh', leadIsProject: false, about: null, branch: null };
+    const oneLine = async (when: string) => {
+      await settle();
+      expect(row().classList.contains('two'), when).toBe(false);
+      expect(row().querySelector('[data-testid="meta-skeleton"]'), when).toBeNull();
+      unmount(mounted!);
+      host!.remove();
+    };
+
+    h.places.set(String(n.activityId), { project: null, folder: '/tmp' });
+    render({ process: shell, node: n, line });
+    await oneLine('its host answered, and it is in no project');
+    h.places.clear();
+
+    render({ process: { ...shell, type: 'powershell', sessionId: 's1' }, processType: 'powershell', node: { ...n, tile: false }, line });
+    await oneLine('a connected PowerShell tab in no project');
+
+    vi.useFakeTimers();
+    render({ process: shell, node: n, line });
+    await settle();
+    expect(row().classList.contains('two')).toBe(true);
+    vi.advanceTimersByTime(5000);
+    await oneLine('its host never answered');
+    vi.useRealTimers();
+
+    h.pending = false;
+    render({ process: shell, node: n, line });
+    await oneLine('started after the listings answered');
+    mounted = null;
+  });
+
   it('gives the line back when no place comes, and never reserves one for a terminal that is not running', async () => {
     vi.useFakeTimers();
     const shell = { ...claude, name: 'build-watch', command: 'npm', startRepo: undefined, startCwd: undefined };
