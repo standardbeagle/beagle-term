@@ -559,6 +559,9 @@ join gets a comment or a notice with the reason. To run the slow jobs on a branc
 merged by a maintainer. `scripts/ci/windows-checks-needed.sh` holds the rule. On a pull request no check is then named `test`, so the
 required `test` stays pending: that is how a merge past the batch shows. A new check goes in a workflow `merge-batch.yml` calls, and
 its job name in the service's list of jobs a batch must have run.
+**The rules run first.** `hygiene` (hygiene.yml, hosted, about 3 minutes) runs every test under `Hygiene/` and the tree scans on each
+ready pull request merged with main, and in each merge batch, where a failure stops the whole run. Before you label a pull request, check
+that this is green on its latest commit; if main has moved a lot since, update the branch first.
 **A draft runs the GitHub-hosted lints only.** `frontend`, `models` and the tree scans start when it is marked ready
 (`ready_for_review`), so keep a stack in draft until it is meant to merge. A job a draft skips has an expression for a name: a
 skipped required check counts as passed under a fixed one (`WorkflowDraftInvariantTests`).
