@@ -14,7 +14,9 @@ internal sealed record FleetQueueWire(
     bool ExclusiveHeld, int AdmittedCount, int WaitingCount,
     // What the machine really has, the part that holds still (tman 0.24's measured): the trust mode and the guard's reason
     // it is closed. Its free / in-use / to-come figures move on every poll, and what bumps the snapshot's rev must not.
-    FleetQueueMeasuredWire? Measured = null);
+    FleetQueueMeasuredWire? Measured = null,
+    // The part of Booked for work that runs on the machine's other surface (FleetPairs.ForPeer); absent when none.
+    FleetCostWire? ForPeer = null);
 
 internal sealed record FleetQueueMeasuredWire(string? Mode, string? Closed,
     // The over-use check's inputs, not the panel's: they move every poll.
@@ -44,7 +46,9 @@ internal sealed record FleetMachineWire(
     // Its tman's "trust real use" switch (measured.mode: on | observe | off), as its queues report it; absent from an older tman.
     string? TrustMode = null,
     // Whether its jobs are losing time now, by tman's own judge (TmanPressure): the over-use check's input.
-    [property: System.Text.Json.Serialization.JsonIgnore] TmanPressure? Pressure = null);
+    [property: System.Text.Json.Serialization.JsonIgnore] TmanPressure? Pressure = null,
+    // What the host's other surface has booked for work that runs on this one (FleetPairs.FromPeers); absent when nothing.
+    FleetCostWire? FromPeer = null);
 
 internal sealed record FleetHostWire(string Name, double? Cores, long? MemMb, FleetCostWire? UserReserve, List<string> Surfaces,
     FleetHostRunsWire? Runs = null, FleetSplitWire? Split = null);
@@ -170,20 +174,22 @@ internal static class FleetAggregator
             var reserve = q?.UserReserve is { } r ? new FleetCostWire(r.Cores, r.MemMb) : ResolveReserve(spec.UserReserve, capacity);
             var queues = q?.Queues.Select(x => new FleetQueueWire(x.Name, Cost(x.Budget), Cost(x.Booked), Cost(x.Free),
                 x.Unattributed is { } u ? new FleetCostWire(u.Cores, u.MemMb) : null,
-                x.ExclusiveHeld, x.AdmittedCount, x.WaitingCount, FleetQueueMeasuredWire.Of(x.Measured))).ToList() ?? [];
+                x.ExclusiveHeld, x.AdmittedCount, x.WaitingCount, FleetQueueMeasuredWire.Of(x.Measured), FleetPairs.ForPeer(x))).ToList() ?? [];
             var leases = f.Resources.Where(res => string.Equals(res.Name, spec.Name, StringComparison.OrdinalIgnoreCase))
                 .Select(res => new FleetLeaseResourceWire(res.Name, res.Kind, res.Capacity,
                     f.Leases.Where(l => Same(l.Resource, res.Name) && l.State == "held").Select(l => l.Id).ToList(),
                     f.Leases.Where(l => l.State == "queued" && (Same(l.Resource, res.Name) || Same(l.Target, res.Name) || Same(l.Target, res.Kind)))
                         .Select(l => l.Id).ToList()))
                 .ToList();
+            var onHost = f.Machines.Where(m => string.Equals(m.Spec.Host, spec.Host, StringComparison.OrdinalIgnoreCase)).ToList();
             var volume = poll.Disk is { } disk ? FleetDisk.Volume(disk, diskBars) : null;
             var diskAlerts = volume is null ? null : FleetDisk.Alerts(volume, diskBars);
             machines.Add(new FleetMachineWire(spec.Name, spec.Role, spec.Reach == "wsl" ? "local" : spec.Reach, poll.State, poll.Error,
                 poll.PolledAt?.ToUnixTimeMilliseconds(), spec.Host, spec.Os, spec.Surface, spec.Kind, spec.Fit,
                 capacity, reserve, queues, leases.Count > 0 ? leases : null, spec.AgentSlots, spec.Ssh,
                 volume is null ? null : [volume], diskAlerts is { Count: > 0 } ? diskAlerts : null,
-                q?.Queues.Select(x => x.Measured?.Mode).FirstOrDefault(m => m is not null), q?.Pressure));
+                q?.Queues.Select(x => x.Measured?.Mode).FirstOrDefault(m => m is not null), q?.Pressure,
+                onHost.Count > 1 ? FleetPairs.FromPeers(onHost.FindIndex(m => ReferenceEquals(m.Spec, spec)), onHost) : null));
 
             // tman's runs and holds on this machine, the queue report joined with ls (which has the session and pid).
             var byId = new Dictionary<string, TmanEntry>(StringComparer.Ordinal);
