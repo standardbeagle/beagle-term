@@ -86,6 +86,9 @@ key}` it asks one host for one project in detail. The page merges hosts by the w
 The question is `why.detail`, decided by the daemon and never worked out by a view; the dock's project line carries the
 same text in its tooltip (`waitingReason`). The panel does not answer: the choices are the agent's own prompt.
 
+While something waits, the tests, prompts and figures are behind one "Details" line, which still says when a check failed;
+with nothing waiting they are shown. Once they were on screen, a question that arrives does not fold them away.
+
 **Opening a terminal has one owner**, `lib/stores/show-terminal.ts`, used by the panel and the dock's Unplaced section:
 the pane that shows it, else its closed desktop brought back, else put on the desktop in front (an agent started from
 the backlog is on none). When the window cannot, `whyNotShown` says why beside the button (`ShowTerminalButton`).

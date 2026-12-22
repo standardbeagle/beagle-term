@@ -99,7 +99,7 @@ describe('project summary: what waits on the user', () => {
 
   it('says the question the daemon read, and nothing for a project where nothing waits', () => {
     expect(waitingTerminals(web).map((t) => t.processId)).toEqual(['codex-1']);
-    expect(waitingReason(web)).toBe('Permission: trust this folder');
+    expect(waitingReason(web)).toBe('Trust this folder?');
     expect(waitingTerminals(api)).toEqual([]);
     expect(waitingReason(api)).toBeNull();
   });
@@ -109,6 +109,6 @@ describe('project summary: what waits on the user', () => {
     const at = (processId: string, stateSinceMs: number | null) => ({ ...base, processId, stateSinceMs });
     const p = { terminals: [at('none', null), at('new', NOW - 1_000), at('old', NOW - 9_000)] };
     expect(waitingTerminals(p).map((t) => t.processId)).toEqual(['old', 'new', 'none']);
-    expect(waitingReason(p)).toBe('Permission: trust this folder (and 2 more)');
+    expect(waitingReason(p)).toBe('Trust this folder? (and 2 more)');
   });
 });
