@@ -229,7 +229,7 @@ function createHostDesktopsStore() {
   // asked of a connection that has ended since is no longer in here (`refreshConnected`): its answer is not used, and the
   // host is asked again when it is back (model `host-back-is-listed`).
   const inFlight = new Map<string, Promise<void>>();
-  /** The ones the user asked (Connect): they bring the host up, so its being down does not end them. */
+  /** The ones the user asked (Connect) that have not brought the host up yet: its being down does not end those. */
   const askedByUser = new Set<Promise<void>>();
 
   /**
@@ -347,11 +347,13 @@ function createHostDesktopsStore() {
     const connected = new Set(hosts.map((h) => h.key));
     const next: Record<string, HostListing> = {};
     for (const [key, l] of Object.entries(listings)) {
+      const asked = inFlight.get(key);
       if (connected.has(key)) {
+        // It is up: from here on the user's question belongs to this connection, as any other does.
+        if (asked) askedByUser.delete(asked);
         next[key] = l;
         continue;
       }
-      const asked = inFlight.get(key);
       if (asked && !askedByUser.has(asked)) inFlight.delete(key);
       if (l.asOf !== null) next[key] = l.stale ? l : { ...l, stale: true, attaching: null };
     }
@@ -388,7 +390,8 @@ function createHostDesktopsStore() {
       return true;
     } finally {
       patch(key, { attaching: null, attachError: failure ? { id, message: failure } : null });
-      void refresh(key);
+      // The host may have gone while it was reattached: its listing then stays the last one it gave, and it is not asked.
+      if (!listings[key]?.stale) void refresh(key);
     }
   }
 

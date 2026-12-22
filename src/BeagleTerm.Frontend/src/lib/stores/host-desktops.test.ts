@@ -161,6 +161,45 @@ describe('a host that was down when this window asked it (model host-back-is-lis
   });
 });
 
+describe('a host that goes away again', () => {
+  const manager = { connectionKind: 'wsl', connectionUri: 'wsl://box', connectionKey: 'box', state: 'connected' };
+
+  it('ends the user\'s own question once that has brought it up', async () => {
+    const asked: ((value: object) => void)[] = [];
+    tryRequest.mockImplementation(() => new Promise((resolve) => { asked.push((value) => resolve({ ok: true, value })); }));
+    const connect = hostDesktopsStore.refresh('box', { uri: 'wsl://box', label: 'Box' }, true);
+    sessionManagers.set('a', manager);
+    hostStates.set('box', { state: 'connected' });
+    void hostDesktopsStore.refreshConnected();
+    hostStates.set('box', { state: 'disconnected' });
+    await hostDesktopsStore.refreshConnected();
+    hostStates.set('box', { state: 'connected' });
+    const back = hostDesktopsStore.refreshConnected();
+    expect(asked).toHaveLength(2);
+    asked[1]({ status: 'ok', desktops: [rec('d1')] });
+    await back;
+    asked[0]({ status: 'unreachable' });
+    await connect;
+    expect(hostDesktopsStore.listings['box']).toMatchObject({ status: 'ok', stale: false });
+  });
+
+  it('is not asked again by a reattach that ends after it left', async () => {
+    sessionManagers.set('a', manager);
+    tryRequest.mockResolvedValue({ ok: true, value: { status: 'ok', desktops: [rec('d1', '2026-01-01')] } });
+    await hostDesktopsStore.refreshConnected();
+    let answer!: (v: object) => void;
+    tryRequest.mockImplementation(() => new Promise((resolve) => { answer = resolve; }));
+    const attaching = hostDesktopsStore.attach('box', 'd1');
+    hostStates.set('box', { state: 'disconnected' });
+    await hostDesktopsStore.refreshConnected();
+    tryRequest.mockClear();
+    answer({ ok: false, error: { message: 'gone' } });
+    await attaching;
+    expect(tryRequest).not.toHaveBeenCalled();
+    expect(hostDesktopsStore.listings['box'].stale).toBe(true);
+  });
+});
+
 describe('knownConnections', () => {
   it('names every SSH host by the key it is reported under, with or without a reported state', () => {
     const sm = (key: string, state: string) => ({ connectionKind: 'ssh', connectionUri: `workspace://${key.split(':')[0]}`, connectionKey: key, state });
