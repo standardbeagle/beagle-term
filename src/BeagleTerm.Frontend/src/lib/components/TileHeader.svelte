@@ -42,6 +42,8 @@
     hover?: Snippet;
     /** `⋯` and `✕`, always drawn. */
     trailing?: Snippet;
+    /** The header has no `⋯` that holds the hover row's acts, so a narrow one keeps its buttons (a console's pane). */
+    keepButtons?: boolean;
     /**
      * Say where it runs after the title — "in ~/work/core/agnt" — when the title template shows no directory: a program
      * launched from the bar must never start somewhere the user cannot see (a failed `cd` before `claude`).
@@ -56,7 +58,7 @@
 
   let {
     title, nameTitle, headerState, glyph, place = null, machine = null,
-    desktopId = null, ownerProcessId = null, cwdTestId = 'pty-cwd', badges, mail, status, hover, trailing, showWhere = false, flow
+    desktopId = null, ownerProcessId = null, cwdTestId = 'pty-cwd', badges, mail, status, hover, trailing, keepButtons = false, showWhere = false, flow
   }: Props = $props();
 
   let cwdSlot: { showCard(): void } | undefined = $state();
@@ -138,7 +140,7 @@
   {@render badges?.()}
   {@render mail?.()}
 </div>
-<div class="th-controls">
+<div class="th-controls" class:folds={!keepButtons}>
   {@render status?.()}
   {#if hover}<span class="hover-row pane-reveal">{@render hover()}</span>{/if}
   {@render trailing?.()}
@@ -149,8 +151,11 @@
     display: flex;
     align-items: center;
     gap: 8px;
+    /* Its room is what the controls leave, and the title shortens into it: a tile's header is one row at every width,
+       since a second one is a line taken from the terminal. */
     min-width: 0;
-    flex: 1 1 auto;
+    flex: 1 1 0;
+    overflow: hidden;
   }
   /* Where it runs: muted, after the title, and the first thing to give up room (its path elides from the middle). */
   .th-where { display: inline-flex; flex: 0 1 auto; min-width: 6ch; overflow: hidden; }
@@ -232,6 +237,16 @@
   :global([data-input-mode='touch']) .th-controls { gap: 12px; }
   :global([data-input-mode='touch']) .th-controls :global(.header-icon) { opacity: 1; min-width: 36px; min-height: 28px; }
 
+  /* A narrow tile (the row is the container, global.css): the name, ⋯ and ✕. What the other buttons do is in ⋯. */
+  @container (max-width: 440px) {
+    .folds .hover-row,
+    .folds :global(.pane-reveal) { display: none; }
+  }
+  /* Finger-sized, they need more room before they leave the name any. */
+  @container (max-width: 640px) {
+    :global([data-input-mode='touch']) .folds .hover-row,
+    :global([data-input-mode='touch']) .folds :global(.pane-reveal) { display: none; }
+  }
   .visually-hidden {
     position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden;
     clip: rect(0, 0, 0, 0); white-space: nowrap; border: 0;

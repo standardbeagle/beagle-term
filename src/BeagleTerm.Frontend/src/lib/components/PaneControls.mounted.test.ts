@@ -91,6 +91,16 @@ describe('PaneControls header', () => {
     }
   });
 
+  it('a tile header has the splits under ⋯ too, for a tile too narrow to show their buttons', () => {
+    render({ processId: 'tile', noSplit: true, recede: true });
+    openMenu();
+    item('pane-menu-split-right')!.click();
+    expect(actions.splitNew).toHaveBeenLastCalledWith('d1', 'tile', 'right');
+    openMenu();
+    item('pane-menu-split-down')!.click();
+    expect(actions.splitNew).toHaveBeenLastCalledWith('d1', 'tile', 'down');
+  });
+
   it('a split from a modal leaves the modal first', () => {
     const modal = { active: true, set: vi.fn() };
     render({ processId: 'page', modal });

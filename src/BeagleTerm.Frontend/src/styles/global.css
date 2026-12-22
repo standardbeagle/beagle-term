@@ -323,13 +323,12 @@ body {
 /* The last input decides, not the hardware (input-mode.svelte.ts): after a touch, the controls are drawn. */
 [data-input-mode='touch'] .pane-reveal-host .pane-reveal { opacity: 1; }
 
-/* One header row per tile (TileHeader.svelte draws its inside): 28 px, two lines under 440 px (a container query on
-   this row). Focus is not state: a focused row is one step lighter with a neutral rule under it; needs-you owns the
-   amber bar on its left, and nothing else does. */
+/* One header row per tile (TileHeader.svelte draws its inside): 28 px, one line at every width: under 440 px
+   its buttons are in ⋯ (a container query on this row). Focus is not state: a focused row is one step lighter with a
+   neutral rule under it; needs-you owns the amber bar on its left, and nothing else does. */
 .tile-row {
   container-type: inline-size;
   display: flex;
-  flex-wrap: wrap;
   align-items: center;
   column-gap: 8px;
   min-height: calc(28 * var(--px));
