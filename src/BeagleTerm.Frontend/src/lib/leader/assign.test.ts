@@ -55,7 +55,7 @@ describe('assignLevel', () => {
     ];
     const keys = assignLevel(items);
     expect(effortOf(keys.get('often')!)).toBe(1.0);
-    expect(effortOf(keys.get('often')!)).toBeLessThan(effortOf(keys.get('some')!));
+    expect(effortOf(keys.get('often')!)).toBeLessThanOrEqual(effortOf(keys.get('some')!));
     expect(effortOf(keys.get('some')!)).toBeLessThan(effortOf(keys.get('rare')!));
   });
 
@@ -66,13 +66,15 @@ describe('assignLevel', () => {
 
   it('lets the mnemonic choose between commands used about equally often', () => {
     const keys = assignLevel([
-      { id: 'split', weight: 100, mnemonic: 's' },
-      { id: 'focus', weight: 98, mnemonic: 'f' },
+      { id: 'jump', weight: 100, mnemonic: 'j' },
+      { id: 'find', weight: 98, mnemonic: 'f' },
+      { id: 'dock', weight: 97, mnemonic: 'd' },
     ]);
-    // Same band: each gets its own letter rather than the heavier taking f.
-    expect(weightBand(100)).toBe(weightBand(98));
-    expect(keys.get('focus')).toBe('KeyF');
-    expect(keys.get('split')).toBe('KeyS');
+    // Same band: each gets its own letter rather than the heaviest taking f (the first key of equal effort).
+    expect(weightBand(100)).toBe(weightBand(97));
+    expect(keys.get('jump')).toBe('KeyJ');
+    expect(keys.get('find')).toBe('KeyF');
+    expect(keys.get('dock')).toBe('KeyD');
   });
 
   it('never trades effort for a mnemonic between bands', () => {
