@@ -78,7 +78,7 @@ public sealed class RemoteHostLayoutShellTests
         }
         try
         {
-            var home = Path.Combine(Path.GetTempPath(), "bt-shell-home-none");
+            var home = "/nonexistent/bt-shell-home-none";
             var sock = RunPrologue(S("instance")!, new Dictionary<string, string?>
             {
                 ["HOME"] = home,
@@ -115,27 +115,28 @@ public sealed class RemoteHostLayoutShellTests
     /// nothing would bind, and stopped the daemon that had bound <c>/tmp/beagle-term-&lt;user&gt;-&lt;instance&gt;</c>.
     /// </summary>
     [SkippableTheory]
-    [InlineData("default", "/tmp/beagle-term-e2e/session-server.sock")]
-    [InlineData("e2e", "/tmp/beagle-term-e2e-e2e/session-server.sock")]
+    [InlineData("default", "/work/t/beagle-term-e2e/session-server.sock")]
+    [InlineData("e2e", "/work/t/beagle-term-e2e-e2e/session-server.sock")]
     public void Prologue_IgnoresAnXdgRuntimeDirThatDoesNotExist(string instance, string expected)
     {
         Skip.If(OperatingSystem.IsWindows() || !File.Exists("/bin/sh"), "needs a POSIX sh (WSL variant covers Windows)");
 
-        var missing = $"/tmp/btx-missing-{Guid.NewGuid():N}/runtime-dir";
+        var missing = $"/nonexistent/btx-missing-{Guid.NewGuid():N}/runtime-dir";
         Assert.False(Directory.Exists(missing));
 
         var sock = RunPrologue(instance, new Dictionary<string, string?>
         {
-            ["HOME"] = Path.Combine(Path.GetTempPath(), "bt-shell-home-none"),
+            ["HOME"] = "/nonexistent/bt-shell-home-none",
             ["USER_TAG"] = "e2e",
-            ["TMPDIR"] = "/tmp",
+            // Only a string to the prologue, which names a path under it and opens nothing there.
+            ["TMPDIR"] = "/work/t",
             ["XDG_RUNTIME_DIR"] = missing,
         });
 
         Assert.Equal(expected, sock);
         // And the daemon's own rule agrees: a missing directory is not an XdgRuntimeDir input.
         Assert.Equal(expected, SocketPathBuilder.Build(RemoteHostLayout.SocketName,
-            new SocketPathBuilder.SocketInputs(null, null, "/tmp", "e2e", instance)).Replace('\\', '/'));
+            new SocketPathBuilder.SocketInputs(null, null, "/work/t", "e2e", instance)).Replace('\\', '/'));
     }
 
     public static TheoryData<string> InstanceCases()
@@ -185,34 +186,33 @@ public sealed class RemoteHostLayoutShellTests
     {
         Skip.If(OperatingSystem.IsWindows() || !File.Exists("/bin/sh"), "needs a POSIX sh (WSL variant covers Windows)");
 
-        var root = $"/tmp/btf{Guid.NewGuid().ToString("N")[..6]}";
-        try
+        using var rootTmp = ShortSocketDir.Create("btf");
+        var root = rootTmp.Path;
+        var xdg = Directory.CreateDirectory(Path.Combine(root, "xdg")).FullName;
+        var tmp = Directory.CreateDirectory(Path.Combine(root, "t")).FullName;
+        var env = new Dictionary<string, string?>
         {
-            var xdg = Directory.CreateDirectory(Path.Combine(root, "xdg")).FullName;
-            var tmp = Directory.CreateDirectory(Path.Combine(root, "t")).FullName;
-            var env = new Dictionary<string, string?>
-            {
-                ["HOME"] = Path.Combine(root, "home"),
-                ["USER_TAG"] = "e2e",
-                ["TMPDIR"] = tmp,
-                ["XDG_RUNTIME_DIR"] = xdg,
-            };
-            var xdgSock = $"{xdg}/{(instance == "default" ? "beagle-term" : "beagle-term-" + instance)}/session-server.sock";
-            Assert.Equal(xdgSock, RunPrologue(instance, env));
+            ["HOME"] = Path.Combine(root, "home"),
+            ["USER_TAG"] = "e2e",
+            ["TMPDIR"] = tmp,
+            ["XDG_RUNTIME_DIR"] = xdg,
+        };
+        // Both expectations by the daemon's own rule (SocketPathBuilder, held to the same vectors as the
+        // prologue), so a long temp directory on the machine running this takes the same fallback on
+        // both sides instead of failing the comparison.
+        var xdgSock = SocketPathBuilder.Build(RemoteHostLayout.SocketName, new SocketPathBuilder.SocketInputs(null, xdg, tmp, "e2e", instance));
+        Assert.Equal(xdgSock, RunPrologue(instance, env));
 
-            var tempSock = $"{tmp}/{tempDirName}/session-server.sock";
-            Directory.CreateDirectory(Path.GetDirectoryName(tempSock)!);
-            using (var s = new System.Net.Sockets.Socket(System.Net.Sockets.AddressFamily.Unix,
-                       System.Net.Sockets.SocketType.Stream, System.Net.Sockets.ProtocolType.Unspecified))
-            {
-                s.Bind(new System.Net.Sockets.UnixDomainSocketEndPoint(tempSock));
-                s.Listen();
-                Assert.Equal(tempSock, RunPrologue(instance, env));
-            }
-        }
-        finally
+        var tempSock = SocketPathBuilder.Build(RemoteHostLayout.SocketName, new SocketPathBuilder.SocketInputs(null, null, tmp, "e2e", instance));
+        if (tempSock.EndsWith("/session-server.sock", StringComparison.Ordinal)) // the natural name, when it fits
+            Assert.Equal($"{tmp}/{tempDirName}/session-server.sock", tempSock);
+        Directory.CreateDirectory(Path.GetDirectoryName(tempSock)!);
+        using (var s = new System.Net.Sockets.Socket(System.Net.Sockets.AddressFamily.Unix,
+                   System.Net.Sockets.SocketType.Stream, System.Net.Sockets.ProtocolType.Unspecified))
         {
-            try { Directory.Delete(root, recursive: true); } catch { /* best effort */ }
+            s.Bind(new System.Net.Sockets.UnixDomainSocketEndPoint(tempSock));
+            s.Listen();
+            Assert.Equal(tempSock, RunPrologue(instance, env));
         }
     }
 
@@ -222,22 +222,19 @@ public sealed class RemoteHostLayoutShellTests
     {
         Skip.If(OperatingSystem.IsWindows() || !File.Exists("/bin/sh"), "needs a POSIX sh");
 
-        var home = Directory.CreateTempSubdirectory("bt-shell-home").FullName;
-        try
-        {
-            var conf = Path.Combine(home, ".config", "beagleterm");
-            Directory.CreateDirectory(conf);
-            File.WriteAllText(Path.Combine(conf, "paths.conf"),
-                "# test\nruntime = /ignored\n  runtime = \"~/rt\"  \ndata = /d\n");
+        using var homeTmp = ShortSocketDir.Create("home");
+        var home = homeTmp.Path;
+        var conf = Path.Combine(home, ".config", "beagleterm");
+        Directory.CreateDirectory(conf);
+        File.WriteAllText(Path.Combine(conf, "paths.conf"),
+            "# test\nruntime = /ignored\n  runtime = \"~/rt\"  \ndata = /d\n");
 
-            var env = new Dictionary<string, string?> { ["HOME"] = home, ["USER_TAG"] = "beagle", ["TMPDIR"] = "/tmp" };
-            Assert.Equal($"{home}/rt/session-server.sock", RunPrologue("default", env));
-            Assert.Equal($"{home}/rt/dev/session-server.sock", RunPrologue("dev", env));
+        var env = new Dictionary<string, string?> { ["HOME"] = home, ["USER_TAG"] = "beagle", ["TMPDIR"] = "/work/t" };
+        Assert.Equal($"{home}/rt/session-server.sock", RunPrologue("default", env));
+        Assert.Equal($"{home}/rt/dev/session-server.sock", RunPrologue("dev", env));
 
-            // The variable outranks the file, as it does in PathSettings.
-            env[PathSettings.InfoFor(PathSetting.Runtime).Variable] = "/env-rt";
-            Assert.Equal("/env-rt/session-server.sock", RunPrologue("default", env));
-        }
-        finally { Directory.Delete(home, recursive: true); }
+        // The variable outranks the file, as it does in PathSettings.
+        env[PathSettings.InfoFor(PathSetting.Runtime).Variable] = "/env-rt";
+        Assert.Equal("/env-rt/session-server.sock", RunPrologue("default", env));
     }
 }

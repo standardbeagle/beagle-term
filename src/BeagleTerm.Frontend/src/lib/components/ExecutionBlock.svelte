@@ -36,11 +36,10 @@
   import { activityClock } from '$lib/stores/activity-clock.svelte';
   import { copyText } from '$lib/utils/terminal-copy';
   import { machineLabel, tileState } from '$lib/utils/tile-header';
-  import { formatTileTitle, programFirst, programOf, tileTitleLabel } from '$lib/utils/tile-title';
+  import { agentTitleFacts, formatTileTitle, programFirst, programOf, tileTitleLabel } from '$lib/utils/tile-title';
   import { settingsStore } from '$lib/stores/settings.svelte';
   import { processActivity } from '$lib/stores/process-activity.svelte';
   import { unreadTyping } from '$lib/stores/unread-typing.svelte';
-  import { activityFlow } from '$lib/stores/activity-flow.svelte';
   import { FEED_ENDED_LABEL, READONLY_KEY_HINT, READONLY_LABEL } from '$lib/utils/readonly-terminal';
 
   let copyLabel = $state('Copy');
@@ -68,6 +67,8 @@
     onStop?: () => void;
     /** Run this finished block's line again, as if typed (Terminal.svelte owns how). Absent: no Rerun. */
     onRerun?: () => void;
+    /** On a block that ran an enhanced view (`execution.enhanced`): run the standard command as typed. */
+    onRunStandard?: () => void;
     /** Remove this finished block and its output for good (desktopStore.clearFinishedOutput). Absent: no Clear. */
     onClear?: () => void;
     /**
@@ -167,7 +168,7 @@
   let {
     execution, isFullscreen, refreshToken = 0,
     onToggleFullscreen, onPtyFocus, onPtyBlur,
-    onPtySessionCreated, onPtySessionExited, liveSessionId, onStop, onRerun, onClear, onDock, placementControls, closeControl, headerHost = null, besidePanels = false, endedControls, onHeaderDrag, fillsPane = false, hiddenAttention = 0,
+    onPtySessionCreated, onPtySessionExited, liveSessionId, onStop, onRerun, onRunStandard, onClear, onDock, placementControls, closeControl, headerHost = null, besidePanels = false, endedControls, onHeaderDrag, fillsPane = false, hiddenAttention = 0,
     stretched = false, onToggleStretch, onShowEarlier,
     focused = false, homeHost = null, headerTestId, mail, desktopId = null, ownerProcessId = null,
     inShell = false,
@@ -283,9 +284,9 @@
   // The daemon's name when it says more than the command line (the rule the history header has always used), else the
   // command as typed: a block is found by what was run.
   const tileName = $derived(daemonName?.name ?? execution.command);
-  /** Whether a working orb turns: while the terminal's activity flows, as its daemon says (activity-flow.svelte.ts). */
+  /** Whether a working orb turns: for as long as its daemon says the terminal is working (processRingFlow's rule). */
   const tileFlow = $derived(
-    tileMode && activityFlow.heard && processActivity.get(ptyProcessId)?.state === 'working' ? activityFlow.has(ptyProcessId) : undefined
+    tileMode && processActivity.get(ptyProcessId)?.state === 'working' ? true : undefined
   );
   /** The pane's tab row this header is lent to, when its pane has tabs (pane-header-slots). */
   const headerSlot = $derived(tileMode && headerHost ? paneHeaderSlots.slotOf(headerHost) : null);
@@ -327,7 +328,8 @@
     const template = headerSlot || besidePanels
       ? programFirst(settingsStore.tileTitleTerminal) : settingsStore.tileTitleTerminal;
     const title = formatTileTitle(template, {
-      name: tileName, project: place?.project, branch: place?.branch, host: machine, place,
+      name: tileName, ...agentTitleFacts(activity?.agent, processActivity.nameOf(ptyProcessId)),
+      project: place?.project, branch: place?.branch, host: machine, place,
       process: programOf(pty?.command ?? execution.command), state
     });
     const label = tileTitleLabel(title, { name: tileName, state: state.label, cwd: place?.cwd });
@@ -648,6 +650,10 @@
       <!-- Inline in the header: an empty command costs one line, not two. -->
       <span class="no-output">no output</span>
     {/if}
+    {#if execution.enhanced}
+      <span class="enhanced-as" data-testid="execution-enhanced"
+        title={execution.enhanced.view === false ? `Ran ${execution.enhanced.title} instead of the standard command` : `Opened as ${execution.enhanced.title} instead of the standard command's text`}>{execution.enhanced.title}</span>
+    {/if}
     <div class="controls">
       {#if stopControl}
         <button
@@ -692,6 +698,10 @@
       {#if onRerun && execution.endTime && execution.command.trim()}
         <button type="button" class="ctrl-btn" data-testid="execution-rerun" onclick={onRerun}
           title={`Run again: ${execution.command}`}>Rerun</button>
+      {/if}
+      {#if onRunStandard}
+        <button type="button" class="ctrl-btn" data-testid="execution-run-standard" onclick={onRunStandard}
+          title={`Run the standard command: ${execution.command}`}>Run standard</button>
       {/if}
       {#if !hasPty && execution.endTime && execution.command.trim()}
         <button type="button" class="ctrl-btn" data-testid="execution-form"
@@ -1075,7 +1085,7 @@
   .fullscreen .command-header.tile-row.focused { background: var(--bg-elevated); border-bottom-color: var(--border-focus); }
 
   /* The header's chrome is not the command: a selection shows, and copies, "$ command" and nothing else. */
-  .collapse-toggle, .badge, .pty-context, .no-output, .controls {
+  .collapse-toggle, .badge, .pty-context, .no-output, .enhanced-as, .controls {
     user-select: none;
   }
 
@@ -1290,6 +1300,9 @@
 
   .info-message {
     color: var(--info);
+    /* Several lines are several lines (/help prints a list), as in an error. */
+    white-space: pre-wrap;
+    word-break: break-word;
     font-size: 0.9em;
     font-style: italic;
     padding: var(--spacing-xs) var(--spacing-sm);
@@ -1297,6 +1310,12 @@
     border-left: 2px solid var(--accent-blue);
     border-radius: 2px;
     margin: var(--spacing-xs) 0;
+  }
+
+  .enhanced-as {
+    color: var(--fg-muted);
+    font-size: 0.8em;
+    white-space: nowrap;
   }
 
   .no-output {

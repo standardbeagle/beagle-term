@@ -16,6 +16,8 @@
    *   `onDropOutside` instead of reordering: the dock undocks a card dropped on the desktop.
    * - Optionally, `insertAt` marks where something dragged in from elsewhere would land (a static
    *   line, no animation).
+   * - Optionally, `fixed` is one row that is no item: drawn before item `fixedAt`, never dragged,
+   *   never in the order `onReorder` hands back.
    *
    * The press-to-drag gesture is `utils/pointer-drag.ts` (shared with the rail's desktop tree);
    * placement maths is `utils/drag-sort.ts`. The order itself is the caller's: it passes `items`
@@ -56,6 +58,10 @@
     onDragMove?: (at: { id: string; x: number; y: number } | null) => void;
     /** Mark the gap before item `insertAt` (== items.length: after the last) as a drop place. */
     insertAt?: number | null;
+    /** One row among the items that is not sorted: the dock's failed background work. */
+    fixed?: Snippet;
+    /** The item `fixed` stands before (past the end: after the last). */
+    fixedAt?: number;
   }
 
   let {
@@ -73,7 +79,9 @@
     outside,
     onDropOutside,
     onDragMove,
-    insertAt = null
+    insertAt = null,
+    fixed,
+    fixedAt = 0
   }: Props = $props();
 
   let listEl = $state<HTMLElement | null>(null);
@@ -102,6 +110,14 @@
     const ordered = dragOrder.map((id) => byId.get(id)).filter((x): x is T => x !== undefined);
     const rest = items.filter((x) => !dragOrder!.includes(key(x)));
     return [...ordered, ...rest];
+  });
+
+  /** `shown` with the fixed row in its place: one keyed list, so items slide past it as past each other. */
+  const FIXED_KEY = '\u001ffixed';
+  const rows = $derived.by(() => {
+    const all: { id: string; it: T | null; at: number }[] = shown.map((it, at) => ({ id: key(it), it, at }));
+    if (fixed) all.splice(Math.max(0, fixedAt), 0, { id: FIXED_KEY, it: null, at: -1 });
+    return all;
   });
 
   function press(e: PointerEvent, id: string, fromHandle: boolean): void {
@@ -181,34 +197,37 @@
 
 <div class="sortable-list {className}" class:is-dragging={dragId !== null} style:gap bind:this={listEl}
   role="list" aria-label={label}>
-  {#each shown as it, i (key(it))}
-    {@const id = key(it)}
+  {#each rows as { id, it, at } (id)}
     <!-- The item listens for the drag press and Alt+arrows; its content is what is interactive. -->
     <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
     <div
-      class="sortable-item"
-      class:sortable
+      class={it === null ? 'sortable-fixed' : 'sortable-item'}
+      class:sortable={sortable && it !== null}
       class:dragging={dragId === id}
       class:settling={settlingId === id}
       class:outside={dragId === id && dragOutside}
-      class:insert-before={insertAt === i}
-      class:insert-after={insertAt !== null && insertAt >= shown.length && i === shown.length - 1}
+      class:insert-before={insertAt === at}
+      class:insert-after={insertAt !== null && insertAt >= shown.length && at === shown.length - 1}
       role="listitem"
-      data-sortable-id={id}
+      data-sortable-id={it === null ? undefined : id}
       style:transform={dragId === id ? `translate(${dragDx}px, ${dragDy}px) scale(1.02)` : null}
       animate:flip={{ duration: dragId === id ? 0 : 200, easing: cubicOut }}
-      onpointerdown={(e) => press(e, id, false)}
-      onkeydown={(e) => keydown(e, id)}
+      onpointerdown={it === null ? undefined : (e) => press(e, id, false)}
+      onkeydown={it === null ? undefined : (e) => keydown(e, id)}
     >
-      {#if showHandle && sortable}
-        <span
-          class="sortable-handle"
-          data-testid={handleTestId}
-          aria-hidden="true"
-          title={handleTitle}
-          onpointerdown={(e) => { e.stopPropagation(); press(e, id, true); }}>⋮⋮</span>
+      {#if it === null}
+        {@render fixed?.()}
+      {:else}
+        {#if showHandle && sortable}
+          <span
+            class="sortable-handle"
+            data-testid={handleTestId}
+            aria-hidden="true"
+            title={handleTitle}
+            onpointerdown={(e) => { e.stopPropagation(); press(e, id, true); }}>⋮⋮</span>
+        {/if}
+        <div class="sortable-body">{@render item(it, { dragging: dragId === id })}</div>
       {/if}
-      <div class="sortable-body">{@render item(it, { dragging: dragId === id })}</div>
     </div>
   {/each}
 </div>
@@ -228,6 +247,8 @@
     border-radius: 4px;
     transition: box-shadow 0.15s ease;
   }
+
+  .sortable-fixed { min-width: 0; }
 
   .sortable-item.sortable {
     -webkit-user-select: none;

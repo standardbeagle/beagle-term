@@ -122,6 +122,11 @@
     color: var(--fg-muted);
     font-size: 0.95em;
   }
+  /* The muted grey is too faint on the chosen option's tint. */
+  .opt.on .key,
+  .opt.on :global(.detail) {
+    color: var(--fg-primary);
+  }
   .other {
     margin-top: 6px;
   }

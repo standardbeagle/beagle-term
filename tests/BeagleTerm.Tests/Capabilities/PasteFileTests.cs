@@ -16,11 +16,12 @@ namespace BeagleTerm.Tests.Capabilities;
 /// </summary>
 public sealed class PasteFileTests : IDisposable
 {
-    private readonly string _root = Directory.CreateTempSubdirectory("beagle-paste-file-").FullName;
+    private readonly TestTempDir _rootTmp = TestTempDir.Create("paste-file");
+    private string _root => _rootTmp.Path;
     private string Images => Path.Combine(_root, "pasted-images");
     private string Files => Path.Combine(_root, "pasted-files");
 
-    public void Dispose() => Directory.Delete(_root, recursive: true);
+    public void Dispose() => _rootTmp.Dispose();
 
     private static async Task<JsonElement> Dispatch(PasteRpcHandler handler, string method, object parameters)
     {

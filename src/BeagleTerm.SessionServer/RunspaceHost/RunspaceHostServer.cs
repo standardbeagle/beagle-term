@@ -569,6 +569,8 @@ internal sealed class RunspaceHostServer
             }
             case "launch.resolve":
                 return N(sm.ResolveLaunch(S(a, "command"), O(a, "cwd"), ct));
+            case "aliases":
+                return N(sm.CommandAliases(ct));
             case "transpile":
                 return N(sm.TranspileBash(S(a, "command")));
             case "cwd.sync":
@@ -630,6 +632,12 @@ internal sealed class RunspaceHostServer
             {
                 var job = FindJob(sm.JobManager, a);
                 return job is null ? null : N(new { instanceId = job.InstanceId.ToString(), success = sm.JobManager.StopJob(job.Id) });
+            }
+            case "jobs.seen":
+            {
+                var job = FindJob(sm.JobManager, a);
+                job?.MarkSeen();
+                return job is null ? null : N(new { instanceId = job.InstanceId.ToString(), success = job.Seen });
             }
             case "jobs.remove":
             {
