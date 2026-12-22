@@ -309,7 +309,7 @@ public sealed class FleetRunHistoryTests
         var h = new FleetRunHistory();
         var at = T0.AddMinutes(-10);
         // the wrapper was killed while its un-nested work runs on: the live listing still names it
-        var listing = TmanRunRecords.ParseListing(Listing(
+        var listing = TmanListingReader.Read(Listing(
             Run("wrapper", at, kind: "test", exit: null, endReason: "killed"),
             Run("inner", T0, kind: "test", state: "running", wrapperId: "wrapper"),
             Run("alone", at, kind: "build")))!;
@@ -319,7 +319,7 @@ public sealed class FleetRunHistoryTests
         Assert.Equal(1, Only(h).Runs);
 
         // the work ended: it is counted, and the wrapper is accounted for under it
-        var done = TmanRunRecords.ParseListing(Listing(
+        var done = TmanListingReader.Read(Listing(
             Run("wrapper", at, kind: "test", exit: null, endReason: "killed"),
             Run("inner", T0.AddMinutes(5), kind: "test", wrapperId: "wrapper"),
             Run("alone", at, kind: "build")))!;
