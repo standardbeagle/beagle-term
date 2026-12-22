@@ -320,6 +320,45 @@ describe('MobileApp', () => {
     expect(host.querySelector('[data-testid="mobile-project-screen"]')).toBeNull();
   });
 
+  it('the Summary tab leads with what the project waits on the user for, and a tap opens that terminal', async () => {
+    const { fixtureReply, NOW } = await import('$lib/components/project/project-fixtures');
+    const reply = structuredClone(fixtureReply()) as { hosts: Array<{ summary: { projects: Array<{ terminals: Array<Record<string, unknown>> }> } }> };
+    Object.assign(reply.hosts[0].summary.projects[0].terminals[0], {
+      state: 'needs-input', stateSinceMs: NOW - 360_000,
+      why: { level: 'needs-you', rank: 0, headline: 'Waiting on you', detail: 'Permission: trust this folder', ageStyle: 'headline', ageFrom: NOW - 360_000 }
+    });
+    const host = await render(transport({ kind: 'ready' }, [], {
+      'process:listActivity': () => ({ processes: [{ processId: 'claude-1', sessionManagerId: 'sm-1', state: 'needs-input', agent: 'claude',
+        evidence: 'Permission: trust this folder', project: { key: 'origin:github.com/acme/web', name: 'web' } }] }),
+      'project:list': () => ({ projects: [] }),
+      'project:summary': () => reply
+    }));
+    (host.querySelector('[data-testid="mobile-tab-terminals"]') as HTMLButtonElement).click();
+    await vi.waitFor(() => expect(host.querySelector('[data-testid="mobile-terminals-by-project"]')).not.toBeNull());
+    (host.querySelector('[data-testid="mobile-terminals-by-project"]') as HTMLButtonElement).click();
+    await vi.waitFor(async () => {
+      await tick();
+      expect(host.querySelector('[data-testid="mobile-project-open"]')).not.toBeNull();
+    });
+    (host.querySelector('[data-testid="mobile-project-open"]') as HTMLButtonElement).click();
+    await tick();
+    const sheet = host.querySelector('[data-testid="mobile-project-screen"]')!;
+    ([...sheet.querySelectorAll('[data-testid="mobile-project-tabs-tab"]')].find((t) => t.textContent === 'Summary') as HTMLButtonElement).click();
+    await vi.waitFor(async () => {
+      await tick();
+      expect(sheet.querySelector('[data-testid="mobile-summary-ask"]')).not.toBeNull();
+    });
+    expect(sheet.querySelector('[data-testid="mobile-project-summary"] .card')?.getAttribute('data-testid')).toBe('mobile-summary-waiting');
+    const ask = sheet.querySelector('[data-testid="mobile-summary-ask"]') as HTMLButtonElement;
+    expect(ask.textContent).toContain('Permission: trust this folder');
+    expect(ask.textContent).toContain('Answer in its terminal');
+    ask.click();
+    await vi.waitFor(async () => {
+      await tick();
+      expect(host.querySelector('[data-testid="terminal-view"][data-process-id="claude-1"]')).not.toBeNull();
+    });
+  });
+
   it('a terminal the phone does not list stays put and says so', async () => {
     const { fixtureReply } = await import('$lib/components/project/project-fixtures');
     const host = await render(transport({ kind: 'ready' }, [], {

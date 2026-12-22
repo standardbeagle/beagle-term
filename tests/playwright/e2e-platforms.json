@@ -114,6 +114,7 @@
     "mobile-inbox.spec.ts": "linux",
     "mobile-keybar.spec.ts": "windows: local shell or ConPTY terminal",
     "mobile-link-menu.spec.ts": "linux",
+    "mobile-project-ask.spec.ts": "linux",
     "mobile-slash-commands.spec.ts": "windows: local shell or ConPTY terminal",
     "mobile-start-agent.spec.ts": "linux",
     "mobile-terminal-sections.spec.ts": "linux",
