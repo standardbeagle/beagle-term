@@ -20,6 +20,7 @@
   import { hostLabelOf } from '$lib/utils/host-name';
   import { answerSummary, awaitsWord, initialChoices, surfaceAnswerActions } from '$lib/utils/post-answer';
   import type { ActivityState } from '$lib/utils/activity-state';
+  import { noStatusWord } from '$lib/utils/activity-why';
   import { asks, type Post } from '$lib/stores/post-model';
   import { ago, dismissible, postHeadline, type InboxRow } from '../inbox-model';
   import type { MobileInboxStore } from '../mobile-inbox.svelte';
@@ -134,7 +135,7 @@
       if (activity.background) return 'Working in background';
       return row.kind === 'terminal' && row.stalled ? 'No output for a while' : 'Working';
     }
-    return 'Waiting for its next prompt';
+    return noStatusWord(activity.agent, activity.state, activity.why) ?? 'Waiting for its next prompt';
   });
 
   /**
