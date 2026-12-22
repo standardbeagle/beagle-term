@@ -147,7 +147,7 @@ const statsReply = `{"days":2,"from":"2026-12-03","to":"2026-12-04","timeZone":"
    "total":{"date":"total","runs":15,"kinds":{"build":10,"test":5},"failures":1,"cancelled":4,"cpuHours":96,"wallHours":4,"bookedCoreHours":120,"waited":15,"waitP50Seconds":0,"waitP90Seconds":300,"utilisation":0.0833}}],
  "fleet":{"host":"fleet","machines":["buildhost3"],"capacityCores":32,"days":[],"total":{"date":"total","runs":15,"kinds":{},"failures":1,"cpuHours":96,"wallHours":4,"bookedCoreHours":120,"waited":15}},
  "trend":{"verdict":"not-enough-data","windowDays":0},
- "collection":[{"machine":"buildhost3","collectedAt":1764849000000,"attemptedAt":1764849000000,"counted":3},{"machine":"mac","attemptedAt":1764849000000,"error":"tman: unknown flag --all","counted":0}],
+ "collection":[{"machine":"buildhost3","collectedAt":1764849000000,"attemptedAt":1764849000000,"counted":3},{"machine":"mac","attemptedAt":1764849000000,"error":"tman: unknown flag --all","counted":0,"behind":true},{"machine":"buildhost4","collectedAt":1764838800000,"attemptedAt":1764838800000,"counted":9,"behind":true},{"machine":"buildhost5","counted":0,"behind":true},{"machine":"hub","collectedAt":1764849570000,"error":"exit 1","counted":2}],
  "storedHours":2,"retentionDays":400}`
 
 func TestFleetStats_PrintsEachHostsDays_TheTrend_AndWhatWasNotRead(t *testing.T) {
@@ -161,7 +161,9 @@ func TestFleetStats_PrintsEachHostsDays_TheTrend_AndWhatWasNotRead(t *testing.T)
 	}
 	s := out.String()
 	for _, want := range []string{"BUILDHOST3 (32 cores)", "2026-12-03", "build 10, test 5", "13%", "5m", "not enough history yet",
-		"2 stored hours, kept 400 days.", "mac: tman: unknown flag --all",
+		"2 stored hours, kept 400 days.",
+		// what is missing from the figures comes before them, with how old each machine's last reading is
+		"UTC)\nMissing recent work: mac (tman: unknown flag --all; never read); buildhost4 (last read 3h0m ago); buildhost5 (never read); hub (exit 1; last read under a minute ago)\n",
 		// a daemon from before outcomes: its failures cannot be split, so they print as "+N?", never as fleet faults
 		"RUNS   INFRA INFRA% VERDICT CANCL", "2026-12-03    15    0+1?      -       0     4", "+N?: failures recorded before"} {
 		if !strings.Contains(s, want) {
@@ -174,7 +176,7 @@ const statsOutcomeReply = `{"days":1,"from":"2026-12-04","to":"2026-12-04","time
  "hosts":[],
  "fleet":{"host":"fleet","machines":["build-x"],"capacityCores":32,"days":[],"total":{"date":"total","runs":40,"kinds":{"test":40},"failures":5,"cancelled":2,
    "cpuHours":10,"wallHours":4,"bookedCoreHours":21,"waited":15,"passed":20,"verdicts":15,"infraFailures":4,"infraCauses":{"queue-timeout":3,"lost":1},
-   "cancelledBySystem":1,"fleetFaults":5,"infraFailureRate":0.119,"unclassifiedRuns":0,"unclassifiedFailures":0,"bookedOverUsedCores":2.1,"bookedOverPeakMem":3.4}},
+   "cancelledBySystem":1,"fleetFaults":5,"infraFailureRate":0.119,"unclassifiedRuns":0,"unclassifiedFailures":0,"bookedOverUsedCores":2.1,"bookedOverPeakMem":3.4,"unknown":7,"unmeasuredCoreHours":9.5,"unmeasuredRuns":3}},
  "trend":{"verdict":"steady","windowDays":3},"collection":[],"storedHours":1,"retentionDays":400}`
 
 func TestFleetStats_ShowsFleetFaultsApartFromVerdicts_AndTheirCauses(t *testing.T) {
@@ -184,7 +186,9 @@ func TestFleetStats_ShowsFleetFaultsApartFromVerdicts_AndTheirCauses(t *testing.
 		t.Fatalf("exit %d: %s", code, errOut)
 	}
 	s := out.String()
-	for _, want := range []string{"total         40       5    12%      15     2", "2.1x   3.4x", "fleet faults by cause: lost 1, queue-timeout 3"} {
+	for _, want := range []string{"total         40       5    12%      15     2", "2.1x   3.4x", "fleet faults by cause: lost 1, queue-timeout 3",
+		"9.5 of the booked hours are 3 runs whose CPU tman cannot see (Windows jobs booked from WSL): not in BK/CPU or UTIL",
+		"7 runs ended without an exit status anybody saw: neither passed nor failed"} {
 		if !strings.Contains(s, want) {
 			t.Errorf("stats lacks %q:\n%s", want, s)
 		}
@@ -348,5 +352,32 @@ func TestFleetTop_SaysWhatItLeavesOut_AndWhoseClockIsWrong(t *testing.T) {
 		if code != 0 || !strings.Contains(out.String(), want) {
 			t.Errorf("exit %d, lacks %q:\n%s", code, want, out)
 		}
+	}
+}
+
+func TestFleetTop_SaysWhatAQueueBooksForTheMachinesOtherSide(t *testing.T) {
+	snap := `{"rev":1,"at":1764590400000,"machines":[
+	 {"name":"box","role":"runner","state":"ok","host":"box","os":"linux","queues":[{"name":"default","budget":{"cores":6,"memMb":1},"booked":{"cores":12,"memMb":1},"free":{"cores":-6,"memMb":1},"forPeer":{"cores":6,"memMb":1}}]},
+	 {"name":"box-win","role":"e2e","state":"ok","host":"box","os":"windows","fromPeer":{"cores":6,"memMb":1},"queues":[{"name":"default","budget":{"cores":0,"memMb":1},"booked":{"cores":0,"memMb":1},"free":{"cores":0,"memMb":1}}]}],"allocations":[]}`
+	cli, out, _ := newFleetCLI(&fakeFleet{replies: map[string][]string{"fleet.allocation": {snap}}})
+	if code := cli.run([]string{"top"}); code != 0 || !strings.Contains(out.String(), "default 6/6 (+6 for box-win)") || !strings.Contains(out.String(), "default 0/0 (+6 booked by box)") {
+		t.Fatalf("exit %d:\n%s", code, out)
+	}
+	// The distro that booked it is named, not the first on the host; a queue that books for its sibling and is booked by it says both.
+	two := `{"rev":1,"at":1764590400000,"machines":[
+	 {"name":"wsl-a","state":"ok","host":"box","os":"linux","queues":[]},
+	 {"name":"wsl-b","state":"ok","host":"box","os":"linux","queues":[{"name":"default","budget":{"cores":6,"memMb":1},"booked":{"cores":6,"memMb":1},"free":{"cores":0,"memMb":1},"forPeer":{"cores":6,"memMb":1}}]},
+	 {"name":"win","state":"ok","host":"box","os":"windows","fromPeer":{"cores":6,"memMb":1},"queues":[{"name":"default","budget":{"cores":8,"memMb":1},"booked":{"cores":3,"memMb":1},"free":{"cores":0,"memMb":1},"forPeer":{"cores":2,"memMb":1}}]}],"allocations":[]}`
+	cli, out, _ = newFleetCLI(&fakeFleet{replies: map[string][]string{"fleet.allocation": {two}}})
+	if code := cli.run([]string{"top"}); code != 0 || !strings.Contains(out.String(), "default 1/8 (+2 for wsl-a) (+6 booked by wsl-b)") {
+		t.Fatalf("exit %d:\n%s", code, out)
+	}
+}
+
+func TestFleetStatus_SaysWhenTheMachinesCannotBeRead(t *testing.T) {
+	f := &fakeFleet{replies: map[string][]string{"fleet.status": {`{"resources":[],"leases":[]}`}}}
+	cli, out, _ := newFleetCLI(f)
+	if code := cli.run([]string{"status"}); code != 0 || !strings.Contains(out.String(), "Machines: could not be read (") {
+		t.Fatalf("exit %d:\n%s", code, out)
 	}
 }

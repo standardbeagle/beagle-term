@@ -33,6 +33,7 @@
   import type { FleetHostRuns, FleetUsageSeries } from '$lib/types/fleet';
   import { machineViews, groupAttention, indicators, treeOpen, type HostGroupView, type HostRowView, type IndicatorView } from '../hosts/host-rows';
   import { hostResourcesStore } from '$lib/stores/host-resources.svelte';
+  import { fleetAllocationStore } from '$lib/stores/fleet-allocation.svelte';
   import { hostTreeStore } from '$lib/stores/host-tree.svelte';
   import { hostViews } from './fleet-host-view';
   import { ageText, coresText, memText } from '$lib/utils/fleet-view';
@@ -250,6 +251,11 @@
     <button type="button" class="title" onclick={() => onOpen()} data-testid="dock-fleet-open"
       aria-label="Open the Fleet panel" title="Open the Fleet panel: machines, bookings, agents and leases across the fleet">Fleet <span aria-hidden="true">›</span></button>
   </div>
+  {#if fleetAllocationStore.unanswered}
+    <div class="not-current" role="status" data-testid="dock-fleet-not-current" title={fleetAllocationStore.unanswered.error}>
+      not current: no answer for {ageText(fleetAllocationStore.unanswered.since, Math.max(now, fleetAllocationStore.unanswered.since))}
+    </div>
+  {/if}
   {#if lines.length > 0}
     <!-- Same grid template (--fleet-cols / --fleet-areas) as every .line, so a heading sits over its column. -->
     <div class="head" data-testid="dock-fleet-head" aria-hidden="true">
@@ -580,6 +586,7 @@
   }
 
   .state-word { flex: none; font-size: 10px; }
+  .not-current { font-size: 10px; color: var(--tx-warn); padding: 0 4px 2px; }
   .state-ok { color: var(--tx-done); }
   .state-stale { color: var(--tx-warn); }
   .state-unreachable { color: var(--tx-error); }
