@@ -150,6 +150,15 @@ export function terminalPlace(process: DesktopProcess, chat?: AgentChatSlot): Pl
   };
 }
 
+/**
+ * The folder a terminal is in ON THE HOST ITS DAEMON RUNS ON, for what reads files through that daemon (the file
+ * tree): none while it is on another host over ssh, where `processWhere` answers with the folder it left.
+ */
+export function daemonFolderOf(process: DesktopProcess): string | undefined {
+  if (process.type === 'pty' && terminalPlaces.of(activityIdOf(process))?.dir?.source === 'remote') return undefined;
+  return processWhere(process).cwd;
+}
+
 /** Where the process runs, and the repository there when it is in one. */
 export function processWhere(process: DesktopProcess, chat?: AgentChatSlot): ProcessWhere {
   const hostKey = processConnectionKey(process);

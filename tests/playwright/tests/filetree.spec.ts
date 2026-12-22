@@ -1,5 +1,5 @@
 import { test, expect, type Page } from '@playwright/test';
-import { gotoApp, runCommand, tabs, newTabButton, clickNewDesktop, statusMenu } from '../fixtures';
+import { gotoApp, runCommand, tabs, newTabButton, clickNewDesktop, statusMenu, textarea } from '../fixtures';
 
 /**
  * E2E coverage for the FileTree capability (`filetree.*` bridge RPC).
@@ -221,4 +221,24 @@ test('rapid expand→collapse leaves no error and a consistent tree (watch-leak 
   // A subsequent clean expand still works (the tree is not wedged by the race).
   await firstDir.click();
   await expect(firstDir.locator('.twisty.open')).toBeVisible({ timeout: 5_000 });
+});
+
+test('the tree follows what is in front: a terminal\'s own folder, then the console\'s', async ({ page }) => {
+  const rows = page.locator('.children[data-active] [data-testid="process-row"]');
+  await openFileTree(page);
+  const started = await treeRootPath(page);
+  await textarea(page).fill('/tile pwsh -NoLogo -NoProfile');
+  await textarea(page).press('Enter');
+  await expect(page.locator(`${active}.xterm`).last()).toBeVisible({ timeout: 30_000 });
+  await expect(rows).toHaveCount(2, { timeout: 15_000 });
+  await expect.poll(() => treeRootPath(page), { timeout: 15_000 }).toBe(started);
+  await expect(nodes(page).first(), 'the terminal\'s folder is named but its files are not shown').toBeVisible({ timeout: 15_000 });
+
+  // The console moves on; the terminal stays where it was started.
+  await rows.filter({ hasText: 'PowerShell' }).first().click();
+  await runCommand(page, 'Set-Location ([IO.Path]::GetTempPath())');
+  await expect.poll(() => treeRootPath(page), { timeout: 15_000 }).not.toBe(started);
+  await rows.last().click();
+  await expect.poll(() => treeRootPath(page), { timeout: 15_000 }).toBe(started);
+  await expect(fileTree(page)).not.toContainText('Waiting for session');
 });

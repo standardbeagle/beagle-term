@@ -53,6 +53,7 @@
   import { assistTourControl } from '$lib/components/assist/assist-tour.svelte';
   import { xrayEnabled } from '$lib/stores/object-preferences.svelte';
   import { processTitle } from '$lib/stores/process-title';
+  import { daemonFolderOf } from '$lib/stores/process-identity';
   import { slotWaitStore } from '$lib/stores/slot-waits.svelte';
   import { replaceFlows } from '$lib/stores/replace-flows.svelte';
   import { taskOrderStore } from '$lib/stores/task-order.svelte';
@@ -1196,8 +1197,12 @@
         {@const ftSmId = fgProc?.sessionManagerId}
         <!-- Session-scoped cwd ONLY (no latestInfo fallback): a fallback would root a real tree on
              another session's cwd — the wrong path, possibly the wrong host — and issue list/watch
-             RPCs there. Until this session's own env arrives, show the placeholder instead. -->
-        {@const ftRoot = environmentStore.getSessionInfo(fgProc?.sessionId)?.cwd}
+             RPCs there. Until this session's own env arrives, show the placeholder instead. A terminal has no
+             PowerShell session to report one: its folder is where its own daemon saw it (daemonFolderOf:
+             none for a terminal that went on to another host over ssh). -->
+        {@const ftWaits = !!fgProc && fgProc.type === 'powershell'}
+        {@const ftRoot = ftWaits ? environmentStore.getSessionInfo(fgProc?.sessionId)?.cwd
+          : fgProc?.type === 'pty' ? daemonFolderOf(fgProc) : undefined}
         <div class="desktop-content" class:hidden={!isActive} data-desktop-id={desktop.id}>
           {#if showFileTree}
             <div class="filetree-panel">
@@ -1214,11 +1219,11 @@
                 <!-- Same .filetree/.status shape as the real tree so E2E/openFileTree can wait on
                      one selector across the session-still-connecting window. -->
                 <div class="filetree">
-                  <div class="status">Waiting for session…</div>
+                  <div class="status">{ftWaits || !fgProc ? 'Waiting for session…' : 'What is in front has no folder to show. Bring the console or a terminal to the front.'}</div>
                   <!-- The session exists but its environment (the tree's root) never arrived: ask
                        for it again rather than wait on a report that may not come. A session that
                        is still connecting is governed by its tab's own connect deadline. -->
-                  {#if fgProc?.sessionId}
+                  {#if ftWaits && fgProc?.sessionId}
                     <button type="button" class="filetree-ask-again" data-testid="filetree-ask-again"
                       onclick={() => environmentStore.refresh(fgProc?.sessionId)}>Ask again</button>
                   {/if}
