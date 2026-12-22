@@ -266,18 +266,15 @@ public class BeagleJobManagerTests : IDisposable
     [Fact]
     public async Task AJob_StartsInItsPanesDirectory_EvenOneWithWildcardCharacters()
     {
-        var dir = Directory.CreateTempSubdirectory("beagle-job-cwd").FullName;
+        using var dirTmp = TestTempDir.Create("job-cwd");
+        var dir = dirTmp.Path;
         var bracketed = Directory.CreateDirectory(Path.Combine(dir, "app[1]")).FullName;
-        try
-        {
-            using var manager = new BeagleJobManager(getWorkingDirectory: () => bracketed);
-            var job = manager.StartJob("(Get-Location).ProviderPath");
-            await job.Finished.WaitAsync(TestTimeouts.Hang);
+        using var manager = new BeagleJobManager(getWorkingDirectory: () => bracketed);
+        var job = manager.StartJob("(Get-Location).ProviderPath");
+        await job.Finished.WaitAsync(TestTimeouts.Hang);
 
-            Assert.Equal(bracketed.TrimEnd(Path.DirectorySeparatorChar),
-                job.Receive().Output.Single().ToString()?.TrimEnd(Path.DirectorySeparatorChar));
-        }
-        finally { try { Directory.Delete(dir, true); } catch { } }
+        Assert.Equal(bracketed.TrimEnd(Path.DirectorySeparatorChar),
+            job.Receive().Output.Single().ToString()?.TrimEnd(Path.DirectorySeparatorChar));
     }
 
     // A finished job kept its open runspace and pipeline until Remove-Job — a runspace per job

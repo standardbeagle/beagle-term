@@ -386,7 +386,7 @@
     margin: 0 auto;
     padding: var(--spacing-md) calc(var(--spacing-md) * 2);
     font-family: var(--font-ui, system-ui, sans-serif);
-    font-size: 15px;
+    font-size: calc(15 * var(--px));
     line-height: 1.6;
     color: var(--fg-primary);
     overflow-wrap: anywhere;

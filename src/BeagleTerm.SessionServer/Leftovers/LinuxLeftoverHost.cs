@@ -1,3 +1,4 @@
+using System.Buffers;
 using System.Globalization;
 using System.Runtime.InteropServices;
 using System.Text;
@@ -19,7 +20,7 @@ namespace BeagleTerm.SessionServer.Leftovers;
 internal sealed class LinuxLeftoverHost : ILeftoverHost
 {
     private const long SysPidfdSendSignal = 424, SysPidfdOpen = 434;
-    private const int MaxEnvironBytes = 256 * 1024;
+    private const int FirstEnvironBytes = 16 * 1024, MaxEnvironBytes = 256 * 1024;
     private readonly string _proc;
     private readonly Func<IReadOnlyList<AgentProcessDetector.ProcInfo>> _snapshot;
     private bool _noPidfd;
@@ -134,14 +135,21 @@ internal sealed class LinuxLeftoverHost : ILeftoverHost
     internal static Dictionary<string, string> ParseEnv(ReadOnlySpan<byte> block, IReadOnlyCollection<string> keys)
     {
         var env = new Dictionary<string, string>(StringComparer.Ordinal);
-        foreach (var entry in Encoding.UTF8.GetString(block).Split('\0', StringSplitOptions.RemoveEmptyEntries))
+        while (!block.IsEmpty)
         {
-            var eq = entry.IndexOf('=');
+            var end = block.IndexOf((byte)0);
+            var entry = end < 0 ? block : block[..end];
+            block = end < 0 ? default : block[(end + 1)..];
+            var eq = entry.IndexOf((byte)'=');
             if (eq <= 0) continue;
-            var key = entry[..eq];
-            if (!keys.Contains(key)) continue;
-            var value = entry[(eq + 1)..];
-            env[key] = value.Length <= 256 ? value : value[..256];
+            // Only a wanted entry becomes a string: the rest of an environment is not this daemon's to copy.
+            foreach (var key in keys)
+            {
+                if (!Ascii.Equals(entry[..eq], key)) continue;
+                var value = Encoding.UTF8.GetString(entry[(eq + 1)..]);
+                env[key] = value.Length <= 256 ? value : value[..256];
+                break;
+            }
         }
         return env;
     }
@@ -180,16 +188,41 @@ internal sealed class LinuxLeftoverHost : ILeftoverHost
     /// <summary>The listed markers, or null when the environment cannot be read (a non-dumpable process: EACCES).</summary>
     private static Dictionary<string, string>? ReadEnv(string dir)
     {
+        try { return ReadEnv(Path.Combine(dir, "environ"), LeftoverRules.Keys); }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { return null; }
+    }
+
+    /// <summary>
+    /// The listed keys of an <c>environ</c> file's first 256 KB. The buffer is rented and grows only for an environment that
+    /// needs it: a new 256 KB array per process was a large object, and the sweeps of a busy host made 89 MB of them a
+    /// minute, which stayed until the next full collection. It is wiped before it goes back, as it held a whole environment.
+    /// </summary>
+    internal static Dictionary<string, string> ReadEnv(string path, IReadOnlyCollection<string> keys)
+    {
+        using var fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite, 1, FileOptions.None);
+        var buf = ArrayPool<byte>.Shared.Rent(FirstEnvironBytes);
+        var n = 0;
         try
         {
-            using var fs = new FileStream(Path.Combine(dir, "environ"), FileMode.Open, FileAccess.Read, FileShare.ReadWrite, 1, FileOptions.None);
-            var buf = new byte[MaxEnvironBytes];
-            var n = 0;
             int read;
-            while (n < buf.Length && (read = fs.Read(buf, n, buf.Length - n)) > 0) n += read;
-            return ParseEnv(buf.AsSpan(0, n), LeftoverRules.Keys);
+            while (n < MaxEnvironBytes && (read = fs.Read(buf, n, Math.Min(buf.Length, MaxEnvironBytes) - n)) > 0)
+            {
+                n += read;
+                if (n < buf.Length || n >= MaxEnvironBytes) continue;
+                var larger = ArrayPool<byte>.Shared.Rent(Math.Min(buf.Length * 2, MaxEnvironBytes));
+                buf.AsSpan(0, n).CopyTo(larger);
+                Return(buf, n);
+                buf = larger;
+            }
+            return ParseEnv(buf.AsSpan(0, n), keys);
         }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { return null; }
+        finally { Return(buf, n); }
+
+        static void Return(byte[] used, int length)
+        {
+            used.AsSpan(0, Math.Min(length, used.Length)).Clear();
+            ArrayPool<byte>.Shared.Return(used);
+        }
     }
 
     [DllImport("libc", SetLastError = true)] private static extern uint geteuid();

@@ -12,6 +12,7 @@
  */
 import { agentFace, programOf } from './dock-identity';
 import { cardAgent, type CardAgent } from './card-identity';
+import { terminalLabel } from './terminal-label';
 
 /** Where a name came from (`TerminalNaming.Source*`). */
 export type NameSource = 'user' | 'title' | 'agent' | 'command' | 'shell';
@@ -168,6 +169,12 @@ export function terminalDescriptor(r: TerminalRecord, now: number): TerminalDesc
   const daemonName = r.name?.trim();
   const source = r.nameSource && SOURCES.has(r.nameSource as NameSource) ? (r.nameSource as NameSource) : null;
   const named = daemonName && source ? { name: daemonName, source } : fallbackName(r);
+  const command = (r.commandLine ?? '').trim();
+  // A name that is only its command line is the program and its first words (terminalLabel, the lists' own rule): the
+  // whole of it is `command`, for the tooltip. Cut in the middle, it was the options that stayed on a card.
+  const name = named.source === 'command'
+    ? terminalLabel({ name: named.name, nameSource: named.source, commandLine: command || named.name, agent: r.agent }).title
+    : named.name;
   const project = r.project?.name?.trim() || r.folder?.trim() || null;
   const branch = r.project?.name?.trim() ? r.project?.branch?.trim() || null : null;
   const agent = descriptorAgent(r.agent, r.commandLine);
@@ -176,9 +183,8 @@ export function terminalDescriptor(r: TerminalRecord, now: number): TerminalDesc
   const context = [place, agent.label].filter(Boolean).join(' · ');
   const stateSince = r.stateSince ?? null;
   const turn = r.turnStartedAt ?? null;
-  const command = (r.commandLine ?? '').trim();
   return {
-    name: named.name,
+    name,
     nameSource: named.source,
     project,
     branch,
@@ -191,7 +197,7 @@ export function terminalDescriptor(r: TerminalRecord, now: number): TerminalDesc
     timeOnTask: turn !== null ? Math.max(0, now - turn) : null,
     work: workPhrase(r.background),
     activity: said(r.status) ?? said(r.programStatus) ?? said(r.evidence) ?? null,
-    command: command && named.source !== 'command' && command !== named.name ? command : null
+    command: command && command !== name ? command : null
   };
 }
 

@@ -52,5 +52,5 @@ Remove-Item -LiteralPath $fakeWslControl -Force -ErrorAction SilentlyContinue
 $env:BEAGLE_TEST_WSL_EXE = '@' + $fakeWslControl
 
 & (Join-Path $PSScriptRoot 'start-backend.ps1') -Port $Port -NoWatch:$NoWatch -NoBuild:$NoBuild `
-    -SshTestState -IsolatedRuntime -Instance $Instance -ClaudeMock -AcpMock -FakeTman
+    -SshTestState -IsolatedRuntime -Instance $Instance -ClaudeMock -AcpMock -FakeTman -FakeClaudeAccounts
 exit $LASTEXITCODE

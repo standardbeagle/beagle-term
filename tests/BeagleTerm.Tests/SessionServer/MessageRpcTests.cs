@@ -211,6 +211,68 @@ public partial class MessageRpcTests
         Assert.Equal(rig.MatePane, m.GetProperty("from").GetProperty("address").GetString());
     }
 
+    /// <summary>A message is never dropped without a word: who wrote to a process that ends first is told, once, and what it was.</summary>
+    [Fact]
+    public async Task ATerminalThatEndsWithUnreadMail_ItsSenderIsTold_Once()
+    {
+        var rig = NewRig();
+        var sent = Result(await CallAsync(rig, "msg.send", new { from = rig.LeadPane, to = rig.MatePane, text = "run the tests" }));
+        var id = sent.GetProperty("messageId").GetString()!;
+
+        rig.MatePty.Kill();
+        var until = DateTime.UtcNow + TestTimeouts.Hang;
+        List<JsonElement> told;
+        while ((told = [.. Result(await CallAsync(rig, "msg.recv", new { @as = rig.LeadPane, peek = true })).GetProperty("messages").EnumerateArray()]).Count == 0)
+        {
+            Assert.True(DateTime.UtcNow < until, "the sender was never told");
+            await Task.Delay(20);
+        }
+
+        await rig.Handler.SweepNeverTakenOverAsync(); // the next one finds nothing more to tell
+        told = [.. Result(await CallAsync(rig, "msg.recv", new { @as = rig.LeadPane, peek = true })).GetProperty("messages").EnumerateArray()];
+        var note = Assert.Single(told);
+        Assert.Contains($"{id}: your message to p-mate was not read: that terminal ended first", note.GetProperty("text").GetString());
+        Assert.Contains("run the tests", note.GetProperty("text").GetString());
+    }
+
+    /// <summary>It ends while its program is being handed the message: read if the reply was written, and told of only if it was not.</summary>
+    [Theory]
+    [InlineData(true, false)]
+    [InlineData(false, false)]
+    [InlineData(true, true)]
+    [InlineData(false, true)]
+    public async Task ATerminalThatEndsWhileItIsHandedItsMail_ItsSenderIsToldOnlyIfItWasNotRead(bool written, bool willAck)
+    {
+        var rig = NewRig();
+        Result(await CallAsync(rig, "msg.send", new { from = rig.LeadPane, to = rig.MatePane, text = "run the tests" }));
+        var handed = await rig.Handler.Mailboxes.OfferAsync(rig.MatePane, 10, new(rig.Other.Client.Id, () => true), willAck, TimeSpan.Zero, CancellationToken.None);
+        Assert.Single(handed);
+
+        rig.MatePty.Kill();
+        var until = DateTime.UtcNow + TestTimeouts.Hang;
+        while (rig.Handler.Mailboxes.HeldCount == 0)
+        {
+            Assert.True(DateTime.UtcNow < until, "the terminal never ended");
+            await CallAsync(rig, "msg.directory", new { }); // any act looks who is gone
+            await Task.Delay(10);
+        }
+        await rig.Handler.SweepNeverTakenOverAsync();
+        async Task<int> ToldAsync() => Result(await CallAsync(rig, "msg.recv", new { @as = rig.LeadPane, peek = true })).GetProperty("messages").GetArrayLength();
+        Assert.Equal(0, await ToldAsync()); // nobody can say yet
+
+        if (!written) rig.Handler.Mailboxes.Release(rig.Other.Client.Id);
+        else if (!willAck) rig.Handler.Mailboxes.Taken(rig.Other.Client.Id, handed);
+        else // the terminal is gone, and with it what would prove the reader is its program
+            Assert.Equal(1, Result(await CallAsync(rig, rig.Other, "msg.ack", new { @as = rig.MatePane, ids = new[] { handed[0].Id } })).GetProperty("acked").GetInt32());
+        await rig.Handler.SweepNeverTakenOverAsync();
+        while (rig.Handler.Mailboxes.HeldCount > 0)
+        {
+            Assert.True(DateTime.UtcNow < until, "the message is still held");
+            await Task.Delay(10);
+        }
+        Assert.Equal(written ? 0 : 1, await ToldAsync());
+    }
+
     [Fact]
     public async Task ExitReport_ToAParentThatIsGone_IsDropped()
     {

@@ -165,6 +165,7 @@ public class RequestCancellationTests
     [InlineData("sm.getCompletions", true)]
     [InlineData("ps.getCompletions", true)]
     [InlineData("sm.commandHelp", true)]
+    [InlineData("sm.enhancePreview", true)]
     [InlineData("sm.exec", false)]
     [InlineData("sm.markCleared", false)]
     [InlineData("ps.resolveCommand", false)]

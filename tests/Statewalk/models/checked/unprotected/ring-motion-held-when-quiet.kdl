@@ -1,0 +1,120 @@
+// UNPROTECTED VARIANT of ../ring-motion.kdl, for evidence only: the light holds still 4 s after the last output (the daemon's flow), as it did.
+// `statewalk check` on it must report the violation; testwalk does not run it.
+
+// How a working agent's ring moves in the full motion tier (StateRing, StateOrb, processRingFlow, animation-budget.ts) —
+// the window's own state. The motion tier (MotionTierDecider) decides how much the window may move at all; this model is
+// the full tier, where the host has said there is power and CPU to spare (on AC, a quiet machine).
+//
+// The ring says what the turn is doing, and nothing else: a turn that is open turns, whether or not output arrived in
+// the last few seconds (an agent thinking between outputs is working); silence past its threshold is `stalled`, which
+// has its own look; a turn that is over while its agent waits on work it started (`phase: background`) is still work, and
+// turns slowly and dimmed; at rest the ring is idle. Before this the light held still 4 s after the last output (the
+// daemon's flow), the animation budget stopped any loop after 20 s, and background work drew a still ring and an
+// idle-looking orb: a window on AC with a quiet CPU looked dead while its agents worked.
+//
+// Safety: a live turn turns (`live-turn-turns`), background work turns slowly (`background-turns-slowly`), stalled has its
+// own look (`stalled-has-its-look`), rest is idle (`rest-is-idle`).
+// The unprotected variants under unprotected/ put back one old rule each: the light held while output is quiet
+// (ring-motion-held-when-quiet), the 20 s budget in the full tier (ring-motion-budget-in-full), and the still ring for
+// background work (ring-motion-background-still); `statewalk check` finds each.
+//
+// Check and TLC only: the window's own state, which the daemon's driver does not host. The cases are driven against the
+// real rules by process-identity.test.ts (processRingFlow), animation-budget.test.ts, tile-header.test.ts,
+// dock-tile.test.ts and StateRing.mounted.svelte.test.ts.
+model "unprotected-ring-motion-held-when-quiet"
+
+actor "agent" role="agent"
+
+machine "Turn" {
+    state "Rest" initial=#true terminal=#true observe="at its prompt: no turn open, nothing of its own running"
+    state "Live" terminal=#true observe="a turn is open (the daemon says working)"
+    state "Background" terminal=#true observe="its turn is over and the work it started still runs (phase background)"
+    state "Stalled" terminal=#true observe="a turn is open and silent past its threshold (the daemon's quiet)"
+    instance "turn"
+
+    action "prompt" environment=#true description="a prompt opens a turn" {
+        move from="Rest" to="Live"
+        move from="Background" to="Live"
+        roles "agent"
+        effect instance="ring" from="Idle" to="Turning"
+        effect instance="ring" from="Slow" to="Turning"
+        effect instance="ring" from="Held" to="Turning"
+        effect instance="age" from="Spent" to="Fresh"
+    }
+    action "turnEndsWithWork" environment=#true description="the turn ends while a shell or subagent it started runs on" {
+        move from="Live" to="Background"
+        roles "agent"
+        effect instance="ring" from="Turning" to="Slow"
+        effect instance="age" from="Spent" to="Fresh"
+    }
+    action "turnEnds" environment=#true description="the turn ends, or its background work does" {
+        move from="Live" to="Rest"
+        move from="Background" to="Rest"
+        move from="Stalled" to="Rest"
+        roles "agent"
+        effect instance="ring" from="Turning" to="Idle"
+        effect instance="ring" from="Slow" to="Idle"
+        effect instance="ring" from="Stalled" to="Idle"
+        effect instance="ring" from="Held" to="Idle"
+        effect instance="out" from="Recent" to="Quiet"
+    }
+    action "longSilence" environment=#true description="no output and no hook for longer than ActivityQuiet.After, nothing running" {
+        move from="Live" to="Stalled"
+        roles "agent"
+        effect instance="ring" from="Turning" to="Stalled"
+        effect instance="ring" from="Held" to="Stalled"
+        effect instance="out" from="Recent" to="Quiet"
+    }
+    action "signOfLife" environment=#true description="output or a hook after the silence" {
+        move from="Stalled" to="Live"
+        roles "agent"
+        effect instance="ring" from="Stalled" to="Turning"
+        effect instance="out" from="Quiet" to="Recent"
+    }
+}
+
+machine "Output" {
+    state "Quiet" initial=#true terminal=#true observe="(no output in the last 4 s: the daemon's flow is off)"
+    state "Recent" terminal=#true observe="(output within the last 4 s: the daemon's flow is on)"
+    instance "out"
+
+    action "outputArrives" environment=#true description="the agent prints, during an open turn" {
+        move from="Quiet" to="Recent"
+        move from="Recent" to="Recent"
+        roles "agent"
+        requires "turn is Live" bound=#true
+        effect instance="ring" from="Held" to="Turning"
+    }
+    action "fourSecondsPass" environment=#true description="4 s with no output while the agent thinks" {
+        move from="Recent" to="Quiet"
+        roles "agent"
+        requires "turn is Live" bound=#true
+        effect instance="ring" from="Turning" to="Held"
+    }
+}
+
+machine "Budget" {
+    state "Fresh" initial=#true terminal=#true observe="(the ring's loop has run under 20 s)"
+    state "Spent" terminal=#true observe="(the loop has run 20 s: the animation budget's line)"
+    instance "age"
+
+    action "twentySecondsPass" environment=#true description="the ring has turned for 20 s, the window in the full tier" {
+        move from="Fresh" to="Spent"
+        roles "agent"
+        requires "turn is Live or turn is Background" bound=#true
+    }
+}
+
+machine "Ring" {
+    state "Idle" initial=#true terminal=#true observe="the resting look: no light"
+    state "Turning" terminal=#true observe="the working light turns (1.6 s a turn; the orb's arc 1.1 s)"
+    state "Slow" terminal=#true observe="the light turns at a third of the speed, dimmed (data-phase background; the background orb)"
+    state "Stalled" terminal=#true observe="the stalled look: amber, the dashed orb"
+    state "Held" terminal=#true observe="lit, not moving: the light stands where it stopped"
+    instance "ring"
+}
+
+invariant "live-turn-turns" "turn is Live => ring is Turning"
+invariant "background-turns-slowly" "turn is Background => ring is Slow"
+invariant "stalled-has-its-look" "turn is Stalled => ring is Stalled"
+invariant "rest-is-idle" "turn is Rest => ring is Idle"

@@ -12,7 +12,8 @@ public sealed class ClaudeSessionDirectoryTests : IDisposable
 {
     private const string Id = "3de68b43-0f5c-4a3e-9d2b-0123456789ab";
 
-    private readonly string _temp = Path.Combine(Path.GetTempPath(), "bt-claude-cwd-" + Guid.NewGuid().ToString("N"));
+    private readonly TestTempDir _tempTmp = TestTempDir.Create("claude-cwd");
+    private string _temp => _tempTmp.Path;
     private readonly string _projects;
     private readonly string _work;
 
@@ -26,7 +27,7 @@ public sealed class ClaudeSessionDirectoryTests : IDisposable
 
     public void Dispose()
     {
-        try { Directory.Delete(_temp, recursive: true); } catch (IOException) { } catch (UnauthorizedAccessException) { }
+        _tempTmp.Dispose();
     }
 
     private static string Line(string sessionId, string? cwd, string type = "user") =>

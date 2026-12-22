@@ -127,7 +127,7 @@ void _shape;
 describe('projectRootOf', () => {
   it('reads the root from the daemon\'s key, else the main working tree', () => {
     expect(projectRootOf({ key: 'repo:/src/app' })).toBe('/src/app');
-    expect(projectRootOf({ key: 'folder:/tmp/x' })).toBe('/tmp/x');
+    expect(projectRootOf({ key: 'folder:/work/x' })).toBe('/work/x');
     expect(projectRootOf({ key: 'origin:github.com/a/b', features: [
       { root: '/wt/feat', isLinkedWorktree: true }, { root: '/src/b', isLinkedWorktree: false }
     ] })).toBe('/src/b');

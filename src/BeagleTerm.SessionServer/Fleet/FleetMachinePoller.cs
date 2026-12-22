@@ -14,6 +14,14 @@ internal sealed record MachinePoll(
     // The free space of its home filesystem, read every FleetMachinePoller.DiskEvery; null when not known.
     FleetDiskReading? Disk = null)
 {
+    /// <summary>
+    /// Whether tman lists a run there that has not ended, running or waiting. A hold is not one: a standing hold (a container's)
+    /// would keep the machine on the short wait for as long as it stands.
+    /// </summary>
+    public bool HasWork => Queue?.Queues.Any(q => q.Entries.Any(IsRun)) == true || Runs?.Any(IsRun) == true;
+
+    private static bool IsRun(TmanEntry e) => e.State != "exited" && !e.Hold;
+
     public static readonly MachinePoll Never = new("unknown", null, null, null, null, TmanCaps.Unknown);
 }
 
@@ -56,10 +64,38 @@ internal sealed class FleetMachinePoller : IDisposable
     private Process? _watcher;
     private Task? _loop;
 
-    internal static readonly TimeSpan IdleInterval = TimeSpan.FromMinutes(5);
+    internal static readonly TimeSpan IdleInterval = TimeSpan.FromMinutes(2);
 
-    /// <summary>Whether anyone wants this machine's state now; polled at <see cref="IdleInterval"/> otherwise.</summary>
-    public Func<bool>? Active { get; set; }
+    /// <summary>The longest a machine whose reads keep failing is left (the idle wait before the attention-led pace).</summary>
+    internal static readonly TimeSpan FailingMaxWait = TimeSpan.FromMinutes(5);
+
+    /// <summary>
+    /// The least a machine over ssh is left after <paramref name="failures"/> polls in a row that got no report (unreachable,
+    /// timed out, no tman): 30 s, doubling to <see cref="FailingMaxWait"/>. Each failing read is an ssh start, often one that
+    /// waits out its connect timeout, so it is not repeated at the pace of a machine that answers. A Wake still asks at once.
+    /// </summary>
+    internal static TimeSpan FailingWait(int failures) => failures <= 0 ? TimeSpan.Zero
+        : TimeSpan.FromTicks(Math.Min(FailingMaxWait.Ticks, TimeSpan.FromSeconds(30).Ticks << Math.Min(failures - 1, 8)));
+
+    /// <summary>The longest such a machine is left while someone has the fleet open: they must see it come back.</summary>
+    internal static readonly TimeSpan FailingWatchedWait = TimeSpan.FromMinutes(1);
+
+    private int _failures;
+
+    /// <summary>Whether someone has the fleet open now (<see cref="FailingWatchedWait"/>); null where nobody can.</summary>
+    public Func<bool>? Watched { get; set; }
+
+    /// <summary>How long to leave the machine alone after this poll (<see cref="FleetAllocations.RemoteWait"/>); null for its own interval.</summary>
+    public Func<TimeSpan>? WaitNow { get; set; }
+
+    /// <summary>This machine's reads over a connection a window holds to it; null where none can.</summary>
+    public FleetHostReader? Held { get; set; }
+
+    // The wait the loop went by last, and the last one that followed a report. A report is kept as stale by the second, never
+    // the first: the back-off of a machine that is down would keep the runs it had on show for a quarter of an hour.
+    private long _waitTicks;
+    private long _reportedWaitTicks;
+    internal TimeSpan WaitChosen => TimeSpan.FromTicks(Interlocked.Read(ref _waitTicks));
 
     /// <summary>Raised after every poll that changed what this machine reports.</summary>
     public Action? Changed { get; set; }
@@ -101,13 +137,12 @@ internal sealed class FleetMachinePoller : IDisposable
         var ct = _cts.Token;
         while (!ct.IsCancellationRequested)
         {
-            try { await PollOnceAsync(ct).ConfigureAwait(false); }
+            var reported = false;
+            try { reported = (await PollOnceAsync(ct).ConfigureAwait(false)).State == "ok"; }
             catch (OperationCanceledException) when (ct.IsCancellationRequested) { return; }
             catch (Exception ex) { ServerLog.Log($"fleet: poll of {Machine} failed: {ex.GetType().Name}"); }
             if (!_transport.ViaSsh && _watch) EnsureWatcher();
-            var wait = !_transport.ViaSsh && _watcher is not null ? _interval * 6 : _interval;
-            // Nobody looking: a remote machine is asked rarely (a Wake still asks at once).
-            if (Active is { } active && !active()) wait = IdleInterval;
+            var wait = WaitAfter(reported);
             try
             {
                 // A watch line arriving sooner than the plain interval after the last poll is held to the end of it
@@ -115,13 +150,41 @@ internal sealed class FleetMachinePoller : IDisposable
                 var spacing = WatchSpacingLeft();
                 if (spacing > TimeSpan.Zero && spacing < wait)
                 {
-                    if (await _wake.WaitAsync(spacing, ct).ConfigureAwait(false) || Volatile.Read(ref _watchPending) == 1) continue;
+                    if (await WokenWithinAsync(spacing, ct).ConfigureAwait(false) || Volatile.Read(ref _watchPending) == 1) continue;
                     wait -= spacing;
                 }
-                await _wake.WaitAsync(wait, ct).ConfigureAwait(false);
+                await WokenWithinAsync(wait, ct).ConfigureAwait(false);
             }
             catch (OperationCanceledException) { return; }
         }
+    }
+
+    /// <summary>How long the loop leaves the machine alone after a poll that did or did not get a report.</summary>
+    internal TimeSpan WaitAfter(bool reported)
+    {
+        _failures = reported ? 0 : _failures + 1;
+        var wait = !_transport.ViaSsh && _watcher is not null ? _interval * 6 : _interval;
+        // Another machine: as often as someone looks, or its work needs (a Wake still asks at once).
+        if (WaitNow is { } now) wait = now();
+        if (reported) Interlocked.Exchange(ref _reportedWaitTicks, wait.Ticks);
+        // Reads that keep failing over ssh back off, whoever looks, but to a minute at most while the fleet is open.
+        var failing = _transport.ViaSsh ? FailingWait(_failures) : TimeSpan.Zero;
+        if (failing > FailingWatchedWait && Watched?.Invoke() == true) failing = FailingWatchedWait;
+        if (failing > wait) wait = failing;
+        // While the machine is only stale it is asked again soon, however long the wait would be and however often it was woken:
+        // it takes another failure to tell a machine that is gone from an answer that was lost.
+        if (_transport.ViaSsh && (Last.State == "stale" || _failures == 1)) wait = FailingWait(1);
+        Interlocked.Exchange(ref _waitTicks, wait.Ticks);
+        return wait;
+    }
+
+    /// <summary>Waits for a wake, at most <paramref name="wait"/> on the poller's own clock. False when none came.</summary>
+    private async Task<bool> WokenWithinAsync(TimeSpan wait, CancellationToken ct)
+    {
+        using var over = new CancellationTokenSource(wait, _time);
+        using var either = CancellationTokenSource.CreateLinkedTokenSource(over.Token, ct);
+        try { await _wake.WaitAsync(either.Token).ConfigureAwait(false); return true; }
+        catch (OperationCanceledException) when (!ct.IsCancellationRequested) { return false; }
     }
 
     /// <summary>One poll: the capability probe when due, then the queue and the runs.</summary>
@@ -132,7 +195,7 @@ internal sealed class FleetMachinePoller : IDisposable
         // Whatever a watch line announced before this poll started, this poll reads.
         Interlocked.Exchange(ref _lastPollStartTicks, now.UtcTicks);
         Volatile.Write(ref _watchPending, 0);
-        var queue = await Run(_transport, ["queue", "--json"], CallTimeout, ct).ConfigureAwait(false);
+        var queue = await ReadAsync(["queue", "--json"], ct).ConfigureAwait(false);
         var verdict = queue.Verdict(_transport.ViaSsh);
         MachinePoll next;
         if (verdict != "ok" || queue.ExitCode != 0)
@@ -162,21 +225,23 @@ internal sealed class FleetMachinePoller : IDisposable
                 {
                     if (now - _capsAt > CapsEvery)
                     {
-                        _holdJson = await HelpMentionsAsync(["help", "hold"], "--json", ct).ConfigureAwait(false);
-                        _holdWait = _holdJson && await HelpMentionsAsync(["help", "hold"], "--wait", ct).ConfigureAwait(false);
-                        _holdRunning = await HelpMentionsAsync(["help", "hold"], "--running", ct).ConfigureAwait(false);
+                        var hold = await HelpAsync("hold", ct).ConfigureAwait(false);
+                        _holdJson = hold.Contains("--json", StringComparison.Ordinal);
+                        _holdWait = _holdJson && hold.Contains("--wait", StringComparison.Ordinal);
+                        _holdRunning = hold.Contains("--running", StringComparison.Ordinal);
                         // tman hold transfer: an admitted --wait hold moves to another owner pid without leaving the queue.
-                        _holdTransfer = _holdWait && await HelpMentionsAsync(["help", "hold"], "tman hold transfer", ct).ConfigureAwait(false);
-                        _watch = !_transport.ViaSsh && await HelpMentionsAsync(["help", "watch"], "watch", ct).ConfigureAwait(false);
+                        _holdTransfer = _holdWait && hold.Contains("tman hold transfer", StringComparison.Ordinal);
+                        _watch = !_transport.ViaSsh && (await HelpAsync("watch", ct).ConfigureAwait(false)).Contains("watch", StringComparison.Ordinal);
                         // tman run --service (booked like a hold) and --cores/--mem (the booking's floor): how a server is booked small.
-                        _runService = await HelpMentionsAsync(["help", "run"], "--service", ct).ConfigureAwait(false);
-                        _runSize = await HelpMentionsAsync(["help", "run"], "--cores", ct).ConfigureAwait(false);
+                        var run = await HelpAsync("run", ct).ConfigureAwait(false);
+                        _runService = run.Contains("--service", StringComparison.Ordinal);
+                        _runSize = run.Contains("--cores", StringComparison.Ordinal);
                         // Only once every answer is in: a poll that sees the probe done reads its answers.
                         _capsAt = now;
                     }
                 }
                 finally { _capsGate.Release(); }
-                var ls = await Run(_transport, ["ls", "--json"], CallTimeout, ct).ConfigureAwait(false);
+                var ls = await ReadAsync(["ls", "--json"], ct).ConfigureAwait(false);
                 var runs = ls.ExitCode == 0 ? TmanJson.ParseLs(ls.Stdout) : null;
                 var disk = await DiskAsync(now, ct).ConfigureAwait(false);
                 next = new MachinePoll("ok", null, now, report, runs, TmanCaps.From(report, _holdJson, _watch, _holdWait, _holdRunning, _holdTransfer, _runService, _runSize), disk);
@@ -197,13 +262,15 @@ internal sealed class FleetMachinePoller : IDisposable
     }
 
     /// <summary>
-    /// A poll that brought no report: a machine that answered recently keeps its last one, marked <c>stale</c>, for a
-    /// while — one lost or garbled answer must not blank what it runs. After that it has none.
+    /// A poll that brought no report. The first one in a row keeps the machine's last report, marked <c>stale</c>: one lost or
+    /// garbled answer must not blank what it runs. A second one keeps it only within two plain intervals of the report; past
+    /// that the machine is what the poll says, however long the wait between the two was.
     /// </summary>
     private MachinePoll NoReport(string state, string? error, DateTimeOffset now)
     {
         var prev = Last;
-        return state == "unreachable" && prev.State is "ok" or "stale" && prev.PolledAt is { } at && now - at < _interval * 3
+        var keep = prev.State == "ok" ? Math.Max(_interval.Ticks, Interlocked.Read(ref _reportedWaitTicks)) * 3 : _interval.Ticks * 2;
+        return state == "unreachable" && prev.State is "ok" or "stale" && prev.PolledAt is { } at && now - at < TimeSpan.FromTicks(keep)
             ? prev with { State = "stale", Error = error }
             : new MachinePoll(state, error, now, null, null, prev.Caps with { State = state });
     }
@@ -222,11 +289,17 @@ internal sealed class FleetMachinePoller : IDisposable
         return _disk;
     }
 
-    private async Task<bool> HelpMentionsAsync(IReadOnlyList<string> args, string needle, CancellationToken ct)
+    /// <summary>One tman read: over a connection a window holds to the machine when it gives one, else by starting tman there.</summary>
+    private async Task<TmanResult> ReadAsync(IReadOnlyList<string> args, CancellationToken ct) =>
+        (Held is { } held ? await held.TmanAsync(args, ct).ConfigureAwait(false) : null)
+        ?? await Run(_transport, args, CallTimeout, ct).ConfigureAwait(false);
+
+    /// <summary>What <c>tman help &lt;command&gt;</c> says; nothing when this tman has no such command.</summary>
+    private async Task<string> HelpAsync(string command, CancellationToken ct)
     {
-        var r = await Run(_transport, args, CallTimeout, ct).ConfigureAwait(false);
-        return r.ExitCode == 0 && (r.Stdout + r.Stderr).Contains(needle, StringComparison.Ordinal)
-            && !(r.Stdout + r.Stderr).Contains("unknown command", StringComparison.OrdinalIgnoreCase);
+        var r = await ReadAsync(["help", command], ct).ConfigureAwait(false);
+        var text = r.Stdout + r.Stderr;
+        return r.ExitCode == 0 && !text.Contains("unknown command", StringComparison.OrdinalIgnoreCase) ? text : "";
     }
 
     // When the last poll started, and whether a watch line has come in since (see WatchLine).

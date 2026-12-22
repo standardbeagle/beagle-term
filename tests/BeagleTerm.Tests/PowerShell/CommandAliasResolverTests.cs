@@ -465,7 +465,7 @@ public class CommandAliasResolverTests
     // PowerShell's escape character — read as a command substitution and lost the whole argv.
 
     private static LaunchContext NoVars()
-        => new(_ => null, Path.Combine(Path.GetTempPath(), "beagle-nowhere-" + Guid.NewGuid().ToString("N")), "/home/u");
+        => new(_ => null, Path.Combine(Path.GetFullPath("/nonexistent"), "beagle-nowhere-" + Guid.NewGuid().ToString("N")), "/home/u");
 
     [Fact]
     public void ResolveLaunch_WrapperArguments_AreTheirPowerShellValues()

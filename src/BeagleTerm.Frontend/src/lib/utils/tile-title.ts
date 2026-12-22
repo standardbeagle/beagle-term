@@ -3,9 +3,9 @@
  * preview and the tests all call `formatTileTitle`.
  *
  * Template rules:
- * - Placeholders: `{project}`, `{branch}`, `{host}`, `{cwd}`, `{dir}`, `{name}`, `{process}`, `{state}`. Anything
- *   else is literal text, an unknown placeholder included (`{foo}` is shown as typed, so a typo is visible in the
- *   preview rather than silently gone).
+ * - Placeholders: `{project}`, `{branch}`, `{host}`, `{cwd}`, `{dir}`, `{name}`, `{title}`, `{agent}`, `{process}`,
+ *   `{state}`. Anything else is literal text, an unknown placeholder included (`{foo}` is shown as typed, so a typo is
+ *   visible in the preview rather than silently gone).
  * - The primary element (strongest text, kept longest when the row truncates) is the placeholder marked with `*`
  *   (`{*branch}`), else the first placeholder that renders.
  * - A placeholder with nothing to say renders nothing, and so does the separator it would have needed: literal text
@@ -13,19 +13,25 @@
  *   empty, the separator written just before the next piece that renders is the one kept. Text before the first
  *   placeholder or after the last is a prefix or suffix, shown when anything renders.
  * - `{project}` falls back to the directory's last folder (`{dir}`) when the place is in no repository; a piece whose
- *   text repeats an earlier name-like piece (project, dir, name, process) is dropped.
+ *   text repeats an earlier name-like piece (project, dir, name, title, agent, process) is dropped, and so is the
+ *   agent after the program that runs it (`claude`, then "Claude Code").
  * - A title with nothing to show is the terminal's name alone.
  */
+import { agentFace } from './dock-identity';
 import { baseName, middleElide } from './path-display';
 import { cwdSlot } from './place-display';
 import type { PlaceView } from '$lib/stores/process-identity';
 import type { MachineLabel, TileState } from './tile-header';
 
-export const TILE_TITLE_KEYS = ['project', 'branch', 'host', 'cwd', 'dir', 'name', 'process', 'state'] as const;
+export const TILE_TITLE_KEYS = ['project', 'branch', 'host', 'cwd', 'dir', 'name', 'title', 'agent', 'process', 'state'] as const;
 export type TileTitleKey = (typeof TILE_TITLE_KEYS)[number];
 
-/** A terminal's own header (an xterm block, a terminal tile): its project first, then its branch, then its machine. */
-export const DEFAULT_TERMINAL_TITLE = '{project} {branch} {host}';
+/**
+ * A terminal's own header (an xterm block, a terminal tile): its project first, then what it is on and which agent it
+ * is, then its branch and its machine. Two agents in one project differ only in the second and third, so those come
+ * before the branch they share; the title is ahead of the agent because the end gives way first on a narrow tile.
+ */
+export const DEFAULT_TERMINAL_TITLE = '{project} {title} {agent} {branch} {host}';
 /**
  * A console pane's header (the CLI wrapper): its shell and its machine. No place — the prompt line at the pane's foot
  * already says the shell's directory and branch.
@@ -44,6 +50,9 @@ export function programFirst(template: string): string {
 /** Longest title template kept (a header row holds far less; this only bounds what is stored). */
 export const MAX_TILE_TITLE_CHARS = 200;
 
+/** Longest `{title}` shown; the whole one is its tooltip. */
+const MAX_TITLE_PIECE = 40;
+
 /** What each placeholder means, for Settings. */
 export const TILE_TITLE_HELP: Record<TileTitleKey, string> = {
   project: 'the project (repository); its folder when not in one',
@@ -52,12 +61,18 @@ export const TILE_TITLE_HELP: Record<TileTitleKey, string> = {
   cwd: 'the directory, shortened',
   dir: "the directory's last folder",
   name: "the terminal's name",
+  title: "what it is on: the agent's own title, or the name you gave it",
+  agent: 'the agent it runs',
   process: 'the program it runs',
   state: 'the state word, when it asks for a look'
 };
 
 export interface TileTitleFacts {
   name: string;
+  /** What it is on (`agentTitleFacts`): the agent's own title or a name someone gave; null when it has neither. */
+  title?: string | null;
+  /** The agent it runs, as a person calls it (`Claude Code`); null for any other program. */
+  agent?: string | null;
   /** The project's name; null when the place is in none. */
   project?: string | null;
   branch?: string | null;
@@ -125,7 +140,7 @@ export function normalizeTileTitleTemplate(value: string | null | undefined, fal
   return v.trim() ? v : fallback;
 }
 
-const NAME_LIKE: ReadonlySet<string> = new Set(['project', 'dir', 'name', 'process']);
+const NAME_LIKE: ReadonlySet<string> = new Set(['project', 'dir', 'name', 'title', 'agent', 'process']);
 
 function pieceFor(key: TileTitleKey, f: TileTitleFacts): TileTitlePiece | null {
   const cwd = f.place?.cwd ?? null;
@@ -154,6 +169,15 @@ function pieceFor(key: TileTitleKey, f: TileTitleFacts): TileTitlePiece | null {
       return dir ? { key, text: dir } : null;
     case 'name':
       return f.name?.trim() ? { key, text: f.name.trim() } : null;
+    case 'title': {
+      const title = f.title?.trim();
+      if (!title) return null;
+      return title.length > MAX_TITLE_PIECE
+        ? { key, text: `${title.slice(0, MAX_TITLE_PIECE - 1).trimEnd()}…`, title }
+        : { key, text: title };
+    }
+    case 'agent':
+      return f.agent?.trim() ? { key, text: f.agent.trim() } : null;
     case 'process':
       return f.process?.trim() ? { key, text: f.process.trim() } : null;
     case 'state':
@@ -183,7 +207,8 @@ export function formatTileTitle(template: string, f: TileTitleFacts): TileTitle 
     }
     const piece = pieceFor(t.key, f);
     if (!piece) return;
-    const said = piece.text.toLowerCase();
+    if (t.key === 'agent' && pieces.some((p) => p.key === 'process')) return;
+    const said = (t.key === 'title' ? piece.title ?? piece.text : piece.text).toLowerCase();
     if (NAME_LIKE.has(t.key)) {
       if (seen.has(said)) return;
       seen.add(said);
@@ -233,8 +258,8 @@ export interface TileTitleSegment {
  * The title split for the header's layout: the `lead`, every piece up to and including the primary one, and the
  * `rest` after it. The lead holds its room: the primary piece is the last thing a narrow tile truncates, and it is
  * never truncated while anything else still shows. The rest give way first, whole and from the end — each with the
- * separator before it, so no separator is left dangling — the machine and the branch of the default terminal title
- * (`{project} {branch} {host}`) drop before a letter of the project goes.
+ * separator before it, so no separator is left dangling — the machine, the branch, the agent and the title of the
+ * default terminal title (`{project} {title} {agent} {branch} {host}`) drop before a letter of the project goes.
  */
 export function tileTitleSegments(title: TileTitle): { lead: TileTitleSegment[]; rest: TileTitleSegment[] } {
   const segments: TileTitleSegment[] = [];
@@ -266,6 +291,25 @@ export function tileTitleLabel(title: TileTitle, f: { name: string; state: strin
     name && !nameSaid ? name : null,
     f.cwd && !title.shows.has('cwd') ? f.cwd : null
   ].filter(Boolean).join(', ');
+}
+
+/** `{title}` and `{agent}` for a terminal, from what the daemon says runs in it and what it calls it. */
+export function agentTitleFacts(
+  agent: string | null | undefined, named: { name: string; nameSource: string } | null | undefined
+): Pick<TileTitleFacts, 'title' | 'agent'> {
+  return {
+    title: named && (named.nameSource === 'title' || named.nameSource === 'user') ? named.name : null,
+    agent: agent ? agentFace(agent).label : null
+  };
+}
+
+/**
+ * One terminal named on its own, away from its header: what it is on and which agent ("Fix the login flow · Claude
+ * Code"), else the daemon's name for it, which already says the agent or the program.
+ */
+export function namedWithAgent(agent: string | null | undefined, named: { name: string; nameSource: string }): string {
+  const { title, agent: label } = agentTitleFacts(agent, named);
+  return title && label && title.toLowerCase() !== label.toLowerCase() ? `${title} · ${label}` : named.name;
 }
 
 /** `claude` for `/usr/local/bin/claude --resume`, `pwsh` for `C:\…\pwsh.exe`. */
