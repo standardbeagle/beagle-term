@@ -1,16 +1,12 @@
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+// e2e: linux
+import { writeFileSync } from 'node:fs';
 import { test, expect } from '../fixtures/shared';
 import { cmContent, editorCloseBtn, fileEditor, resetAppState, textarea } from '../fixtures';
-import { e2eTmpdir } from '../fixtures/temp';
 
 /**
  * The colours the browser really gives selected text in the editor. The contrast of each pair is a unit test
  * (rail-contrast.test.ts); here it is which rule wins: CodeMirror has its own for a focused editor.
  */
-let root: string;
-test.beforeAll(() => { root = mkdtempSync(join(e2eTmpdir(), 'beagle-editor-selection-')); });
-test.afterAll(() => { rmSync(root, { recursive: true, force: true }); });
 test.beforeEach(async ({ localPage }) => { await resetAppState(localPage); });
 // An open editor is part of the desktop: the next spec's page would restore it, over the command bar.
 test.afterEach(async ({ localPage }) => {
@@ -22,8 +18,8 @@ for (const [scheme, background, ink] of [
   ['dark', 'rgb(62, 68, 81)', 'rgb(212, 212, 212)'],
   ['light', 'rgb(173, 214, 255)', 'rgb(30, 30, 30)']
 ] as const) {
-  test(`selected text in the ${scheme} editor has the editor's colours, its search field the app's`, async ({ localPage: page }) => {
-    const file = join(root, `${scheme}.ts`).replace(/\\/g, '/');
+  test(`selected text in the ${scheme} editor has the editor's colours, its search field the app's`, async ({ localPage: page, tempDir }) => {
+    const file = tempDir.file(`${scheme}.ts`).replace(/\\/g, '/');
     writeFileSync(file, '// a needle in a comment\nconst needle = 1;\n');
     await page.emulateMedia({ colorScheme: scheme });
     try {
