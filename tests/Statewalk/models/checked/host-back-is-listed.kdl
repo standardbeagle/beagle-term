@@ -1,0 +1,82 @@
+// A host this window lists its desktops from, disconnected and connected again. A page that loads takes a host for connected
+// from the sessions the backend has, asks it for its desktops, and learns only then that it is disconnected. Its question is
+// still out, and the refusal can come before or after the host is back.
+//
+// Safety: once the host is back and no question is out, its desktops are on the rail (`a-host-that-is-back-is-listed`). When
+// the page hears that the host is gone it forgets the question it asked, so the refusal changes nothing and the host is asked
+// afresh when it is back. Unprotected, one question is out at a time and any answer is applied, and statewalk check finds: the
+// host goes and comes back with the question still out, so it is not asked again, and the refusal is what the rail shows.
+//
+// The page's implementation also put the refused host back under its connection key as its address (`beagle-e2e` for
+// `wsl://beagle-e2e`), which nothing answers to.
+//
+// Check and TLC only: this is the page's own state. host-desktops.test.ts answers in the order it chooses, and
+// host-desktops.spec.ts does it in a real window.
+model "host-back-is-listed"
+
+actor "host" role="host"
+actor "page" role="page"
+
+machine "Host" {
+    state "Seen" initial=#true terminal=#true observe="the page takes it for connected; it is not"
+    state "Gone" terminal=#true observe="the page has heard that it is disconnected"
+    state "Back" terminal=#true observe="it is connected again"
+    instance "host"
+
+    action "hearGone" environment=#true description="the page hears that the host is disconnected: it forgets the question it asked" {
+        move from="Seen" to="Gone"
+        roles "page"
+        requires "question is Out" bound=#true
+        effect instance="question" from="Out" to="Forgotten"
+    }
+    action "hearGoneAnswered" environment=#true description="the page hears that the host is disconnected, the refusal already in: a host that never listed anything leaves the rail" {
+        move from="Seen" to="Gone"
+        roles "page"
+        requires "question is None" bound=#true
+        effect instance="rail" from="Unreachable" to="Nothing"
+    }
+    action "comeBack" environment=#true description="the host is connected again, and the page asks it" {
+        move from="Gone" to="Back"
+        roles "host"
+        requires "question is None" bound=#true
+        effect instance="question" from="None" to="OutAgain"
+    }
+    action "comeBackEarly" environment=#true description="the host is connected again before the old answer came, and the page asks it" {
+        move from="Gone" to="Back"
+        roles "host"
+        requires "question is Forgotten" bound=#true
+        effect instance="question" from="Forgotten" to="OutAgain"
+    }
+}
+
+machine "Question" {
+    state "Out" initial=#true observe="the page has asked for its desktops"
+    state "Forgotten" observe="a question of the ended connection is out; its answer is not used"
+    state "OutAgain" observe="the page has asked the host that is back"
+    state "None" terminal=#true observe="no question is out"
+    instance "question"
+
+    action "refuse" environment=#true description="the answer: the host could not be asked" {
+        move from="Out" to="None"
+        roles "host"
+        effect instance="rail" from="Nothing" to="Unreachable"
+    }
+    action "refuseLate" environment=#true description="the answer to a forgotten question changes nothing" {
+        move from="Forgotten" to="None"
+        roles "host"
+    }
+    action "answer" environment=#true description="the host's desktops" {
+        move from="OutAgain" to="None"
+        roles "host"
+        effect instance="rail" from="Nothing" to="Listed"
+    }
+}
+
+machine "Rail" {
+    state "Nothing" initial=#true terminal=#true observe="the host has no desktops on the rail"
+    state "Unreachable" terminal=#true observe="the host could not be asked"
+    state "Listed" terminal=#true observe="its desktops are on the rail"
+    instance "rail"
+}
+
+invariant "a-host-that-is-back-is-listed" "not (host is Back and question is None and rail in (Nothing, Unreachable))"
