@@ -452,8 +452,17 @@ public sealed class PowerShellHost : IDisposable
     }
 
     /// <summary>
-    /// Runs <paramref name="run"/> (which executes <paramref name="command"/>) with the process in this session's
-    /// folder, and takes the process out of it however that ends (<see cref="SessionFolder"/>). Returns null, or why
+    /// Tells ps-bash's commands whether what runs next is transpiled bash, where the shell has expanded every pattern
+    /// already and what is left is a name: without it, <c>chmod a-w '*'</c> changed every file. Said for each line, not
+    /// once: a line that runs as PowerShell calls the same commands with patterns nobody has expanded
+    /// (<c>foreach ($f in (ls *.cs)) {…}</c>).
+    /// </summary>
+    private void SetOperandsExpanded(bool expanded) =>
+        _runspace.SessionStateProxy.SetVariable("__BashOperandsExpanded", expanded);
+
+    /// <summary>
+    /// Runs <paramref name="run"/> (which executes <paramref name="command"/>) as a line of this session: with the process in
+    /// its folder, and takes the process out of it however that ends (<see cref="SessionFolder"/>). Returns null, or why
     /// the command was not run. Only while no pipeline runs.
     /// </summary>
     internal async Task<string?> RunInOwnFolderAsync(string command, bool bashMode, Func<Task> run)
@@ -467,6 +476,7 @@ public sealed class PowerShellHost : IDisposable
         try
         {
             if (folder.BeginCommand(command, bashMode) is { } why) return why;
+            SetOperandsExpanded(bashMode && IsGenuineBashTranspilation(command));
             await run();
             return null;
         }
@@ -1263,7 +1273,9 @@ public sealed class PowerShellHost : IDisposable
             using var ps = System.Management.Automation.PowerShell.Create();
             ps.Runspace = _runspace;
             ps.AddScript(pwshScript);
-            ps.Invoke();
+            SetOperandsExpanded(true);
+            try { ps.Invoke(); }
+            finally { SetOperandsExpanded(false); }
 
             if (ps.HadErrors)
             {
