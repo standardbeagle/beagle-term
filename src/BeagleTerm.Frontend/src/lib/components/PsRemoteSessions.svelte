@@ -97,7 +97,7 @@
     margin-top: 12px;
     border-top: 1px solid var(--border);
     padding-top: 8px;
-    font-size: 12px;
+    font-size: calc(12 * var(--px));
   }
 
   .ps-sessions-head {
@@ -141,7 +141,7 @@
     background: var(--surface-raised);
     color: var(--text-primary);
     cursor: pointer;
-    font-size: 12px;
+    font-size: calc(12 * var(--px));
   }
 
   .action-btn:disabled {

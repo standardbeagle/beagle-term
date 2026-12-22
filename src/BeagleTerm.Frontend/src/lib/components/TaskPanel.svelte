@@ -152,14 +152,14 @@
 {/if}
 
 <style>
-  .task-card { border: 1px solid var(--border-color); border-radius: 4px; padding: 6px; font-size: 12px; }
+  .task-card { border: 1px solid var(--border-color); border-radius: 4px; padding: 6px; font-size: calc(12 * var(--px)); }
   .task-head { display: flex; justify-content: space-between; gap: 6px; }
   .task-title { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  .task-chip { font-size: 10px; opacity: 0.8; }
+  .task-chip { font-size: calc(10 * var(--px)); opacity: 0.8; }
   .task-chip[data-state='dirty'] { color: var(--intent-warning, #d9a400); }
   .task-chip[data-state='missing'] { color: var(--intent-error, #d9534f); }
-  .task-branch, .task-note { font-size: 10px; opacity: 0.65; overflow: hidden; text-overflow: ellipsis; }
-  .task-refusal { font-size: 11px; margin-top: 4px; }
+  .task-branch, .task-note { font-size: calc(10 * var(--px)); opacity: 0.65; overflow: hidden; text-overflow: ellipsis; }
+  .task-refusal { font-size: calc(11 * var(--px)); margin-top: 4px; }
   .task-actions { display: flex; gap: 4px; margin-top: 4px; }
-  button { font-size: 11px; cursor: pointer; }
+  button { font-size: calc(11 * var(--px)); cursor: pointer; }
 </style>

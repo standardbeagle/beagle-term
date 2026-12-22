@@ -84,9 +84,9 @@
     display: flex;
     align-items: center;
     gap: 8px;
-    height: 22px;
+    min-height: calc(22 * var(--px));
     padding: 0 8px;
-    font-size: 11px;
+    font-size: calc(11 * var(--px));
     color: var(--fg-muted);
     overflow: hidden;
     white-space: nowrap;
@@ -109,8 +109,8 @@
   .cancel {
     margin-left: auto;
     padding: 0 8px;
-    height: 18px;
-    font-size: 11px;
+    min-height: calc(18 * var(--px));
+    font-size: calc(11 * var(--px));
     color: var(--fg-primary);
     background: transparent;
     border: 1px solid var(--border-color);

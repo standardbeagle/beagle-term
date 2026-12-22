@@ -302,7 +302,7 @@
     -webkit-user-select: none;
     user-select: none;
     color: var(--text-muted, #888);
-    font-size: 11px;
+    font-size: calc(11 * var(--px));
     line-height: 1;
     border-radius: 4px 0 0 4px;
     transition: background-color 0.15s ease, color 0.15s ease;

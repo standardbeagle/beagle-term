@@ -43,6 +43,6 @@
     display: flex;
     justify-content: space-between;
     color: var(--fg-muted);
-    font-size: 11px;
+    font-size: calc(11 * var(--px));
   }
 </style>

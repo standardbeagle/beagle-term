@@ -274,7 +274,7 @@
   }
   .search {
     font: inherit;
-    font-size: 14px;
+    font-size: calc(14 * var(--px));
     padding: 12px 16px;
     border: none;
     border-bottom: 1px solid var(--border-color);
@@ -285,7 +285,7 @@
   .chips { display: flex; flex-wrap: wrap; gap: 6px; padding: 8px 12px; border-bottom: 1px solid var(--border-color); }
   .chip {
     font: inherit;
-    font-size: 12px;
+    font-size: calc(12 * var(--px));
     padding: 2px 10px;
     border: 1px solid var(--border-color);
     border-radius: 999px;
@@ -305,7 +305,7 @@
     border: none;
     background: none;
     font: inherit;
-    font-size: 13px;
+    font-size: calc(13 * var(--px));
     color: var(--text-muted);
     text-align: left;
     cursor: pointer;
@@ -332,7 +332,7 @@
   .empty { padding: 16px; text-align: center; color: var(--text-subtle); }
   .section-label {
     padding: 8px 16px 2px;
-    font-size: 11px;
+    font-size: calc(11 * var(--px));
     text-transform: uppercase;
     letter-spacing: 0.04em;
     color: var(--text-subtle);
@@ -342,18 +342,18 @@
   .section-label .where { text-transform: none; letter-spacing: 0; }
   .badge {
     flex: none;
-    font-size: 10px;
+    font-size: calc(10 * var(--px));
     padding: 0 6px;
     border-radius: 3px;
     background-color: var(--bg-tertiary);
     color: var(--text-muted);
   }
-  .row.hit .name { font-family: var(--font-mono); font-size: 12px; }
+  .row.hit .name { font-family: var(--font-mono); font-size: calc(12 * var(--px)); }
   .row.info { cursor: default; color: var(--text-subtle); flex-wrap: wrap; }
-  .row.info .hint { font-size: 11px; color: var(--text-muted); }
+  .row.info .hint { font-size: calc(11 * var(--px)); color: var(--text-muted); }
   .footer {
     padding: 8px 16px;
-    font-size: 11px;
+    font-size: calc(11 * var(--px));
     color: var(--text-subtle);
     border-top: 1px solid var(--border-color);
     text-align: center;

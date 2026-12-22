@@ -83,7 +83,7 @@
     background: var(--surface-overlay, var(--bg-secondary));
     color: var(--text-primary, var(--fg-primary));
     box-shadow: 0 6px 24px -6px rgba(0, 0, 0, 0.45);
-    font-size: 11px;
+    font-size: calc(11 * var(--px));
     line-height: 1.4;
     pointer-events: none;
     overflow-wrap: anywhere;
@@ -100,7 +100,7 @@
   }
 
   .lead {
-    font-size: 12px;
+    font-size: calc(12 * var(--px));
     font-weight: 600;
     margin-bottom: 2px;
   }
@@ -116,7 +116,7 @@
 
   .heading {
     margin: 0 0 3px;
-    font-size: 11px;
+    font-size: calc(11 * var(--px));
     font-weight: 600;
   }
 
@@ -177,7 +177,7 @@
 
   .note {
     margin: 3px 0 0;
-    font-size: 10px;
+    font-size: calc(10 * var(--px));
     color: var(--fg-muted);
     white-space: pre-line;
   }
@@ -186,7 +186,7 @@
     margin: 7px 0 0;
     padding-top: 5px;
     border-top: 1px solid color-mix(in srgb, var(--border-color) 60%, transparent);
-    font-size: 10px;
+    font-size: calc(10 * var(--px));
     color: var(--fg-muted);
   }
 </style>

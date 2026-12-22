@@ -144,7 +144,7 @@
     overflow: hidden;
     white-space: nowrap;
     font-family: var(--font-mono);
-    font-size: 12px;
+    font-size: calc(12 * var(--px));
     color: var(--fg-muted);
     cursor: pointer;
     text-align: left;

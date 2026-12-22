@@ -14,7 +14,7 @@
 </div>
 
 <style>
-  .empty-tip { display: flex; gap: 8px; align-items: baseline; margin: 16px 12px; padding: 8px 10px; font-size: 12px; opacity: 0.75;
+  .empty-tip { display: flex; gap: 8px; align-items: baseline; margin: 16px 12px; padding: 8px 10px; font-size: calc(12 * var(--px)); opacity: 0.75;
     border: 1px dashed var(--border-color, #444); border-radius: 6px; }
   .label { font-weight: 600; color: var(--accent, #6af); }
   .text { flex: 1; }

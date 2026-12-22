@@ -251,7 +251,7 @@
   }
   .round {
     color: var(--fg-muted);
-    font-size: 11px;
+    font-size: calc(11 * var(--px));
   }
   .iv :global(.intro) {
     color: var(--fg-muted);
@@ -291,7 +291,7 @@
     border-color: var(--accent-yellow);
   }
   .pill {
-    font-size: 10px;
+    font-size: calc(10 * var(--px));
     border: 1px solid var(--border-color);
     border-radius: 8px;
     padding: 0 6px;
@@ -344,7 +344,7 @@
   }
   .hint {
     color: var(--fg-muted);
-    font-size: 11px;
+    font-size: calc(11 * var(--px));
   }
   @media (pointer: coarse) {
     .keys {

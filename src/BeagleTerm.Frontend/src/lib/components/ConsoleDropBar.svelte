@@ -94,7 +94,7 @@
     border-radius: 6px;
     background: var(--bg-elevated, #202124);
     color: var(--fg-secondary, #c4c7c5);
-    font-size: 13px;
+    font-size: calc(13 * var(--px));
     box-shadow: 0 2px 8px rgb(0 0 0 / 30%);
   }
   .target.lit {

@@ -903,7 +903,7 @@
     border: 1px solid var(--border-color);
     border-radius: 3px;
     font: inherit;
-    font-size: 11px;
+    font-size: calc(11 * var(--px));
     padding: 2px 6px;
   }
   .branch-form input[aria-invalid='true'] {
@@ -911,7 +911,7 @@
   }
   .field-problem {
     color: var(--accent-red, #d66);
-    font-size: 11px;
+    font-size: calc(11 * var(--px));
   }
   .branch-actions,
   .log-actions {
@@ -935,7 +935,7 @@
     color: var(--fg-primary);
     border: 1px solid var(--border-color);
     border-radius: 3px;
-    font-size: 10px;
+    font-size: calc(10 * var(--px));
     padding: 0 6px;
     cursor: pointer;
   }

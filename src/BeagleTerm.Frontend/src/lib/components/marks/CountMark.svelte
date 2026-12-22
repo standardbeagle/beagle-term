@@ -72,13 +72,13 @@
     background: var(--surface-overlay);
     color: var(--tone);
     font-family: var(--font-ui, inherit);
-    font-size: 11px;
+    font-size: calc(11 * var(--px));
     line-height: 1;
     cursor: pointer;
   }
   .count-mark[data-kind='question'] { --tone: var(--st-needs); }
   .count-mark[data-size='small'] { height: 16px; padding: 0 4px; }
-  .count-mark[data-size='touch'] { height: 26px; padding: 0 9px; border-radius: 13px; font-size: 14px; gap: 5px; }
+  .count-mark[data-size='touch'] { height: 26px; padding: 0 9px; border-radius: 13px; font-size: calc(14 * var(--px)); gap: 5px; }
   /* A finger's target, without taking room. */
   .count-mark[data-size='touch']::after { content: ''; position: absolute; inset: -9px -6px; }
   @media (hover: none) {

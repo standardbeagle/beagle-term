@@ -228,6 +228,6 @@
   }
   .error {
     color: var(--accent-red, #d66);
-    font-size: 11px;
+    font-size: calc(11 * var(--px));
   }
 </style>

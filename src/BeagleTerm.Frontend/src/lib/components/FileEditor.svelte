@@ -869,7 +869,7 @@
 
   .editor-container :global(.cm-scroller) {
     font-family: var(--font-mono);
-    font-size: 14px;
+    font-size: calc(14 * var(--px));
   }
 
   .loading-overlay {
@@ -1038,7 +1038,7 @@
   .compare-body {
     margin: 0;
     padding: var(--spacing-xs) var(--spacing-sm);
-    font-size: 13px;
+    font-size: calc(13 * var(--px));
     white-space: pre-wrap;
     word-break: break-all;
   }

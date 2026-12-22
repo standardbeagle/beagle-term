@@ -49,10 +49,10 @@
 {/if}
 
 <style>
-  .tour { position: fixed; right: 16px; bottom: 72px; z-index: 800; width: 320px; padding: 12px 14px; font-size: 13px;
+  .tour { position: fixed; right: 16px; bottom: 72px; z-index: 800; width: 320px; padding: 12px 14px; font-size: calc(13 * var(--px));
     background: var(--surface-overlay, #1e1e1e); color: var(--text-primary, #ddd); border: 1px solid var(--accent, #2a6ad0); border-radius: 8px;
     box-shadow: 0 6px 24px rgba(0,0,0,.45); }
-  .count { font-size: 11px; opacity: 0.6; }
+  .count { font-size: calc(11 * var(--px)); opacity: 0.6; }
   .title { font-weight: 600; margin: 2px 0 4px; }
   .body { margin: 0 0 10px; opacity: 0.9; line-height: 1.4; }
   .actions { display: flex; gap: 6px; justify-content: flex-end; }

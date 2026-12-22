@@ -108,13 +108,13 @@
   .key {
     color: var(--fg-muted);
     font-family: var(--font-mono);
-    font-size: 11px;
+    font-size: calc(11 * var(--px));
   }
   .label {
     font-weight: 600;
   }
   .rec {
-    font-size: 11px;
+    font-size: calc(11 * var(--px));
     color: var(--accent);
     font-weight: 600;
   }

@@ -305,13 +305,13 @@
   }
 
   .empty-title {
-    font-size: 18px;
+    font-size: calc(18 * var(--px));
     color: var(--text-muted);
     margin-bottom: 4px;
   }
 
   .empty-subtitle {
-    font-size: 14px;
+    font-size: calc(14 * var(--px));
     color: var(--text-subtle);
   }
 
@@ -323,7 +323,7 @@
   .autocomplete-input {
     width: 100%;
     padding: 10px 14px;
-    font-size: 14px;
+    font-size: calc(14 * var(--px));
     background-color: var(--bg-secondary);
     border: 1px solid var(--border-color);
     border-radius: 8px;
@@ -347,7 +347,7 @@
 
   .autocomplete-section {
     padding: 8px 14px 4px;
-    font-size: 11px;
+    font-size: calc(11 * var(--px));
     font-weight: 600;
     color: var(--text-subtle);
     text-transform: uppercase;
@@ -363,7 +363,7 @@
     border: none;
     background: none;
     cursor: pointer;
-    font-size: 13px;
+    font-size: calc(13 * var(--px));
     color: var(--text-muted);
     text-align: left;
   }
@@ -397,7 +397,7 @@
   }
 
   .item-kind {
-    font-size: 10px;
+    font-size: calc(10 * var(--px));
     font-weight: 700;
     color: var(--text-subtle);
     min-width: 28px;
@@ -410,12 +410,12 @@
 
   .item-uri {
     color: var(--text-subtle);
-    font-size: 12px;
+    font-size: calc(12 * var(--px));
   }
 
   .autocomplete-hint {
     padding: 12px 14px;
-    font-size: 13px;
+    font-size: calc(13 * var(--px));
     color: var(--text-subtle);
     font-style: italic;
   }
@@ -425,13 +425,13 @@
     align-items: center;
     gap: 10px;
     padding: 10px 14px;
-    font-size: 13px;
+    font-size: calc(13 * var(--px));
     color: var(--intent-error);
   }
 
   .autocomplete-retry {
     padding: 2px 10px;
-    font-size: 12px;
+    font-size: calc(12 * var(--px));
     background: none;
     border: 1px solid var(--border-color);
     border-radius: 4px;

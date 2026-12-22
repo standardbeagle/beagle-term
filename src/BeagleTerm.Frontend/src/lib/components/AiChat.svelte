@@ -1041,7 +1041,7 @@
 
 <style>
   .queued-count {
-    font-size: 11px;
+    font-size: calc(11 * var(--px));
     padding: 0 6px;
     border-radius: 8px;
     border: 1px solid var(--provider-accent);
@@ -1658,7 +1658,7 @@
 
   .ctrl-c-hint {
     padding: 2px 12px;
-    font-size: 11px;
+    font-size: calc(11 * var(--px));
     color: var(--text-muted);
   }
 

@@ -38,7 +38,7 @@
     margin-left: 8px;
     padding: 0 8px;
     height: 18px;
-    font-size: 11px;
+    font-size: calc(11 * var(--px));
     color: var(--fg-primary);
     background: transparent;
     border: 1px solid var(--border-color);

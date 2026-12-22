@@ -103,7 +103,7 @@
     border: 1px solid var(--border-strong);
     border-radius: 6px;
     box-shadow: 0 6px 24px rgba(0, 0, 0, 0.45);
-    font-size: 12px;
+    font-size: calc(12 * var(--px));
     color: var(--fg-secondary);
     display: flex;
     flex-direction: column;
@@ -119,7 +119,7 @@
   }
   .snippet {
     font-family: var(--font-mono);
-    font-size: 11px;
+    font-size: calc(11 * var(--px));
     user-select: text;
     -webkit-user-select: text;
     word-break: break-all;

@@ -61,7 +61,7 @@
 <style>
   .help-card { position: absolute; z-index: 50; top: 100%; left: 0; margin-top: 4px; width: min(520px, 90vw); padding: 8px 10px;
     background: var(--surface-overlay, #1e1e1e); border: 1px solid var(--border-color, #444); border-radius: 6px; box-shadow: 0 4px 16px rgba(0,0,0,.4);
-    font-size: 12px; color: var(--text-primary, #ddd); }
+    font-size: calc(12 * var(--px)); color: var(--text-primary, #ddd); }
   .head .name { font-family: var(--font-mono, monospace); font-weight: 600; }
   .synopsis { margin: 4px 0; }
   .muted { opacity: 0.6; }
@@ -69,6 +69,6 @@
   .example { text-align: left; background: var(--surface-raised, #151515); border: 1px solid transparent; border-radius: 3px; color: inherit;
     padding: 4px 6px; cursor: pointer; display: flex; flex-direction: column; gap: 2px; }
   .example:hover { border-color: var(--accent, #6af); }
-  .ex-title { opacity: 0.7; font-size: 11px; }
+  .ex-title { opacity: 0.7; font-size: calc(11 * var(--px)); }
   code { font-family: var(--font-mono, monospace); white-space: pre-wrap; }
 </style>

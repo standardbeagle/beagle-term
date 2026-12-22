@@ -231,7 +231,7 @@
     background: transparent;
     border: none;
     color: var(--text-primary);
-    font-size: 13px;
+    font-size: calc(13 * var(--px));
     font-family: inherit;
     text-align: left;
     cursor: pointer;
@@ -244,7 +244,7 @@
   .twisty {
     display: inline-block;
     width: 10px;
-    font-size: 9px;
+    font-size: calc(9 * var(--px));
     color: var(--text-muted);
     transition: transform 0.1s ease;
   }
@@ -258,7 +258,7 @@
   }
 
   .icon {
-    font-size: 12px;
+    font-size: calc(12 * var(--px));
   }
 
   .name {
@@ -269,12 +269,12 @@
 
   .hint {
     color: var(--text-muted);
-    font-size: 11px;
+    font-size: calc(11 * var(--px));
   }
 
   .link-mark {
     color: var(--text-muted);
-    font-size: 10px;
+    font-size: calc(10 * var(--px));
   }
 
   .name.broken {
@@ -284,7 +284,7 @@
 
   .empty {
     color: var(--text-muted);
-    font-size: 12px;
+    font-size: calc(12 * var(--px));
     font-style: italic;
     padding: 2px 6px;
   }
@@ -294,7 +294,7 @@
     align-items: center;
     gap: 6px;
     color: var(--intent-error);
-    font-size: 12px;
+    font-size: calc(12 * var(--px));
     padding: 2px 6px;
   }
 
@@ -315,6 +315,6 @@
     border-radius: 3px;
     color: var(--text-muted);
     cursor: pointer;
-    font-size: 11px;
+    font-size: calc(11 * var(--px));
   }
 </style>

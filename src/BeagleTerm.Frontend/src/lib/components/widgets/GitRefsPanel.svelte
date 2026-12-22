@@ -226,13 +226,13 @@
     display: inline-flex;
     gap: 4px;
     align-items: center;
-    font-size: 11px;
+    font-size: calc(11 * var(--px));
     color: var(--fg-secondary);
   }
   .panel-loading,
   .panel-empty {
     color: var(--fg-muted);
-    font-size: 11px;
+    font-size: calc(11 * var(--px));
     padding: 8px 0;
   }
   .refs-panel {
@@ -254,7 +254,7 @@
     border: 1px solid var(--border-color);
     border-radius: 3px;
     font: inherit;
-    font-size: 11px;
+    font-size: calc(11 * var(--px));
     padding: 2px 6px;
   }
   .inline-form input[aria-invalid='true'] {
@@ -262,14 +262,14 @@
   }
   .field-problem {
     color: var(--accent-red, #d66);
-    font-size: 11px;
+    font-size: calc(11 * var(--px));
   }
   .ref-row {
     display: flex;
     align-items: baseline;
     gap: 8px;
     padding: 2px 0;
-    font-size: 11px;
+    font-size: calc(11 * var(--px));
     min-width: 0;
   }
   .ref-name,
@@ -295,7 +295,7 @@
     color: var(--fg-primary);
     border: 1px solid var(--border-color);
     border-radius: 3px;
-    font-size: 10px;
+    font-size: calc(10 * var(--px));
     padding: 0 6px;
     cursor: pointer;
   }

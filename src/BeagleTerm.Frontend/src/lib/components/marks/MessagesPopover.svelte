@@ -138,16 +138,16 @@
     color: var(--text-primary);
     box-shadow: 0 10px 32px -8px rgba(0, 0, 0, 0.5);
     font-family: var(--font-ui, inherit);
-    font-size: 12px;
+    font-size: calc(12 * var(--px));
     line-height: 1.45;
     outline: none;
   }
   header { display: flex; align-items: baseline; gap: 8px; padding: 8px 10px; border-bottom: 1px solid var(--border); }
   .title { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .count { flex: none; color: var(--text-muted); }
-  .x { margin-left: auto; flex: none; min-width: 24px; border: none; background: none; color: var(--text-muted); font: inherit; font-size: 15px; line-height: 1; cursor: pointer; }
+  .x { margin-left: auto; flex: none; min-width: 24px; border: none; background: none; color: var(--text-muted); font: inherit; font-size: calc(15 * var(--px)); line-height: 1; cursor: pointer; }
   .x:hover { color: var(--text-primary); }
   .x:focus-visible { outline: 2px solid var(--focus-ring); }
   .body { padding: 10px; overflow: auto; min-height: 0; }
-  footer { padding: 6px 10px; border-top: 1px solid var(--border); color: var(--text-muted); font-size: 11px; }
+  footer { padding: 6px 10px; border-top: 1px solid var(--border); color: var(--text-muted); font-size: calc(11 * var(--px)); }
 </style>

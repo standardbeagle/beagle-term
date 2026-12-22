@@ -124,7 +124,7 @@
 </div>
 
 <style>
-  .checks-widget { display: flex; flex-direction: column; gap: 4px; font-size: 12px; padding: 4px 6px; }
+  .checks-widget { display: flex; flex-direction: column; gap: 4px; font-size: calc(12 * var(--px)); padding: 4px 6px; }
   .checks-widget.frozen { opacity: 0.75; }
   .empty, .note { color: var(--text-muted); padding: 4px 0; }
   .check-row { border-bottom: 1px solid var(--border); padding: 3px 0; }

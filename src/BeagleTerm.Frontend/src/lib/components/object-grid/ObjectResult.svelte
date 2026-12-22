@@ -63,8 +63,8 @@
   .view-switch { display: flex; gap: 2px; justify-content: flex-end; margin: 2px 0; }
   .view-switch button {
     background: none; border: 1px solid transparent; border-radius: 3px; color: var(--text-muted, #999);
-    font-size: 11px; padding: 0 6px; cursor: pointer;
+    font-size: calc(11 * var(--px)); padding: 0 6px; cursor: pointer;
   }
   .view-switch button.active { border-color: var(--border-color, #444); color: var(--text-primary, #ddd); }
-  .plain-result { font-family: var(--font-mono, monospace); font-size: 12px; margin: 0; white-space: pre; overflow-x: auto; user-select: text; }
+  .plain-result { font-family: var(--font-mono, monospace); font-size: calc(12 * var(--px)); margin: 0; white-space: pre; overflow-x: auto; user-select: text; }
 </style>
