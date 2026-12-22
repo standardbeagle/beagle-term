@@ -245,7 +245,9 @@ test('a focused terminal keeps every key from the page, and Ctrl+Shift+Tab hands
         const shown = await page.locator(`${ACTIVE} .input-wrapper`).evaluate((el) => ({
           short: el.clientWidth < 28 * parseFloat(getComputedStyle(el).fontSize),
           text: getComputedStyle(el.querySelector('textarea')!, '::placeholder').opacity !== '0',
+          keysCut: el.querySelector('[data-testid="focus-hint"]')!.scrollWidth - el.querySelector('[data-testid="focus-hint"]')!.clientWidth,
         }));
+        expect(shown.keysCut, `the way out is cut in a window ${width} px wide`).toBeLessThanOrEqual(0);
         if (shown.short) expect(shown.text, `the entry's text lies under the hint in a window ${width} px wide`).toBe(false);
       }
     } finally {

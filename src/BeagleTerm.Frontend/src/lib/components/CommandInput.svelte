@@ -1687,7 +1687,7 @@
         type="button"
         class="focus-hint"
         data-testid="focus-hint"
-        title={terminalHasKeyboard ? 'The terminal has the keyboard. Release it to the command input' : 'Focus command input'}
+        title={`${terminalHasKeyboard ? 'The terminal has the keyboard. Release it to the command input' : 'Focus command input'} (${hintCombo})`}
         onclick={() => inputElement?.focus()}
       >
         <kbd>{hintCombo}</kbd>
@@ -2245,7 +2245,8 @@
   }
   @container command-entry (max-width: 28em) {
     .focus-hint-label { display: none; }
-    .param-hints { max-width: 50%; }
+    .focus-hint { padding: 0; }
+    .param-hints { display: none; }
     .input-wrapper:has(> [data-testid='focus-hint']) > .input::placeholder { opacity: 0; }
   }
 
@@ -2552,7 +2553,8 @@
     margin: 2px 0;
   }
   .enhanced-hint { pointer-events: none; }
-  .param-hints { display: flex; gap: 4px; pointer-events: auto; }
+  /* Never more than half the entry: the rest is for the line being typed. The needed ones come first. */
+  .param-hints { max-width: 50%; gap: 4px; pointer-events: auto; }
   .param-hint { background: none; border: 1px solid var(--border-color, #444); border-radius: 3px; color: inherit; opacity: 0.75;
     font-family: var(--font-mono, monospace); font-size: calc(11 * var(--px)); padding: 0 5px; cursor: pointer; flex-shrink: 0; white-space: nowrap; }
   .param-hint.needed { border-color: var(--ansi-yellow, #dd8); opacity: 1; }
