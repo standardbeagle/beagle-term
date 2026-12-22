@@ -115,8 +115,13 @@ export interface PlaceRequested extends Resolved {
   command?: string;
   args?: string[];
   title?: string | null;
-  /** Always true today: only read-only terminals are placed this way (process.createReadonly). */
+  /** A read-only terminal (process.createReadonly); a UI action's result terminal is not one. */
   readonly?: boolean;
+  /**
+   * Show it in front: the user just asked for it (a UI action's result terminal, docs/features/ui-actions.md). It
+   * becomes its desktop's focused tile, and that desktop the one in front while the window has focus.
+   */
+  focus?: boolean;
 }
 
 /** What desktop-sync needs from the rest of the app — the stores by default, fakes in tests. */
@@ -141,6 +146,8 @@ export interface DesktopSyncDeps {
   ownWrites?: typeof ownWrites;
   /** The window's restore is still to be drawn: what is heard until then is listed after it. */
   awaitsRestore?: boolean;
+  /** The tile showing a daemon process, once placed: what a `focus` placement brings forward. */
+  locate?(daemonProcessId: string): { desktopId: string; processId: string } | undefined;
 }
 
 /** How often one listing is asked for again at most, for a host whose desktops never stop changing. */
@@ -189,6 +196,14 @@ export function createDesktopSync(deps: DesktopSyncDeps) {
 
   /** Hosts heard before the restore was drawn. */
   let early: Set<string> | null = deps.awaitsRestore ? new Set() : null;
+
+  /** The changes being applied: a desktop one of them creates is not a tab until it settles. */
+  const applying = new Set<Promise<void>>();
+
+  /** Until the restore is drawn and what was heard before it is listed: a desktop made meanwhile is not a tab before that. */
+  let restoring: Promise<void> | null = null;
+  let endRestoring = () => {};
+  if (early) restoring = new Promise((done) => { endRestoring = () => { restoring = null; done(); }; });
 
   /** Which host each desktop was last heard of on: what a fresh listing of that host can prove gone. */
   const heardOn = new Map<string, string>();
@@ -315,7 +330,14 @@ export function createDesktopSync(deps: DesktopSyncDeps) {
     return c.self === true && !requestId;
   }
 
-  async function onChanged(c: DesktopChanged): Promise<void> {
+  function onChanged(c: DesktopChanged): Promise<void> {
+    const run = applyChange(c);
+    const tracked = run.finally(() => applying.delete(tracked));
+    applying.add(tracked);
+    return tracked;
+  }
+
+  async function applyChange(c: DesktopChanged): Promise<void> {
     const host = c.host ?? null;
     hear(host);
     const asOf = heard.get(hostKey(host));
@@ -414,9 +436,15 @@ export function createDesktopSync(deps: DesktopSyncDeps) {
     flushSync();
   }
 
-  function onPlaceRequested(r: PlaceRequested): void {
+  function onPlaceRequested(r: PlaceRequested, waited = false): void {
     // Already shown somewhere (the backend resolved the process to a tab's row): nothing to place.
     if (r.processId) return;
+    // A desktop the daemon made for this terminal arrives as a change just before it; still being opened, it is waited
+    // for once, rather than the terminal being dropped as "not open in this window".
+    if (!waited && (applying.size || restoring) && r.desktopId && !deps.desktops().some((d) => d.id === r.desktopId)) {
+      void Promise.allSettled([...applying, restoring]).then(() => onPlaceRequested(r, true));
+      return;
+    }
     const why = !r.process
       ? 'no terminal named'
       : !r.desktopId
@@ -425,7 +453,19 @@ export function createDesktopSync(deps: DesktopSyncDeps) {
           ? `desktop ${r.desktop ?? r.desktopId} is not open in this window`
           : deps.place(r.desktopId, r);
     if (why) console.warn('[desktop:placeRequested]', why);
+    else if (r.focus) bringForward(r);
     flushSync();
+  }
+
+  /** A placed terminal the user asked for: in front of its desktop, and its desktop in front while the window has focus. */
+  function bringForward(r: PlaceRequested): void {
+    const at = r.process ? deps.locate?.(r.process) : undefined;
+    if (!at) return;
+    if (deps.windowHasFocus()) {
+      deps.remote.focus(at.desktopId, at.processId);
+    } else {
+      deps.light(at.desktopId, 'Opened for you', deps.desktops().find((d) => d.id === at.desktopId)?.name ?? '');
+    }
   }
 
   function onSubscribed(s: { host?: string | null; daemonInstanceId?: string | null; rev?: number }): void {
@@ -447,7 +487,7 @@ export function createDesktopSync(deps: DesktopSyncDeps) {
     for (const d of desktops) if (!heardOn.has(d.id)) heardOn.set(d.id, hostKey(d.host));
     const again = early ?? [];
     early = null;
-    for (const key of again) void relist(key || null);
+    void Promise.allSettled([...again].map((key) => relist(key || null))).then(endRestoring);
   });
 
   return {
@@ -513,7 +553,8 @@ export function startDesktopSync(): () => void {
       if (r.readonly) readonlyTerminals.note(r.process!);
       unplacedStore.forget(r.process!);
       return undefined;
-    }
+    },
+    locate: (daemonProcessId) => desktopStore.locateDaemonProcessPane(daemonProcessId)
   });
   const unsubs = [
     on<DesktopChanged>('desktop:changed', (c) => void sync.onChanged(c)),

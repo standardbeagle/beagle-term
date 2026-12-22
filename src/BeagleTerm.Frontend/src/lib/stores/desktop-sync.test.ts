@@ -57,14 +57,22 @@ function make(initial: Desktop[], opts: { focused?: boolean; listing?: any[] } =
       },
       leaveProcess: (pid: string) => { calls.left.push(pid); },
       settlePlacements: (id: string, undocked: string[]) => { calls.settled.push([id, calls.placement.length, undocked]); },
-      focus: (id: string) => { calls.focus.push(id); }
+      focus: (id: string, processId?: string) => { calls.focus.push(processId ? `${id}/${processId}` : id); }
     } as any,
     applyPlacement: (d, p, k, c) => { calls.placement.push([d, p, k]); calls.placementColumn.push([p, c]); return k === 'pane'; },
     applyDockColumns: (d, c) => { calls.columns.push([d, c]); },
     light: (id) => { calls.light.push(id); },
     list: async () => { calls.list += 1; return opts.listing ?? []; },
     split: () => undefined,
-    place: (desktopId, r) => { calls.placed.push([desktopId, r.process ?? '']); return undefined; }
+    place: (desktopId, r) => {
+      calls.placed.push([desktopId, r.process ?? '']);
+      tabs = tabs.map((d) => (d.id === desktopId ? { ...d, processes: [...d.processes, { id: `tile-${r.process}`, daemonProcessId: r.process } as any] } : d));
+      return undefined;
+    },
+    locate: (daemonProcessId) => {
+      const d = tabs.find((t) => t.processes.some((p) => (p as any).daemonProcessId === daemonProcessId));
+      return d ? { desktopId: d.id, processId: `tile-${daemonProcessId}` } : undefined;
+    }
   };
   return {
     sync: createDesktopSync(deps), deps, calls, tabs: () => tabs,
@@ -218,9 +226,9 @@ describe('desktop-sync', () => {
   });
 
   it('focus on a process goes to the desktop the backend found it on', () => {
-    const { sync, calls } = make([desktop('main'), desktop('fleet', 'Fleet', ['p1'])], { focused: true });
-    sync.onFocusRequested({ process: 'agent', processId: 'p1', processDesktopId: 'fleet' });
-    expect(calls.focus).toEqual(['fleet']);
+    const { sync, calls } = make([desktop('main'), desktop('work', 'Work', ['p1'])], { focused: true });
+    sync.onFocusRequested({ process: 'agent', processId: 'p1', processDesktopId: 'work' });
+    expect(calls.focus).toEqual(['work/p1']);
   });
 
   it('a split naming a desktop that did not resolve to one is refused, never applied to the active tab', () => {
@@ -274,6 +282,39 @@ describe('desktop-sync', () => {
     expect(calls.list).toBe(0);
     sync.onSubscribed({ host: null, daemonInstanceId: 'd1', rev: 9 });
     expect(calls.list).toBe(1);
+  });
+
+  it('an action\'s terminal placed with focus comes to the front of its desktop, and the desktop with it while the window has focus', () => {
+    const { sync, calls } = make([desktop('main'), desktop('dev', 'Dev')], { focused: true });
+    sync.onPlaceRequested({ process: 'run1', desktop: 'Dev', desktopId: 'dev', sessionManagerId: 'sm1', command: 'claude', focus: true });
+    expect(calls.placed).toEqual([['dev', 'run1']]);
+    expect(calls.focus).toEqual(['dev/tile-run1']);
+    expect(calls.light).toEqual([]);
+  });
+
+  it('placed with focus while the window is elsewhere, its desktop is lit instead of taking the keyboard', () => {
+    const { sync, calls } = make([desktop('main'), desktop('dev', 'Dev')], { focused: false });
+    sync.onPlaceRequested({ process: 'run1', desktop: 'Dev', desktopId: 'dev', sessionManagerId: 'sm1', focus: true });
+    expect(calls.focus).toEqual([]);
+    expect(calls.light).toEqual(['dev']);
+  });
+
+  it('a placement without focus moves nothing', () => {
+    const { sync, calls } = make([desktop('main'), desktop('dev', 'Dev')], { focused: true });
+    sync.onPlaceRequested({ process: 'ro1', desktop: 'Dev', desktopId: 'dev', sessionManagerId: 'sm1' });
+    expect(calls.focus).toEqual([]);
+  });
+
+  it('a terminal for a desktop the daemon just made waits for that desktop to open, then is placed on it', async () => {
+    const row = { id: 'agent', name: 'agent/x', processes: [] };
+    const { sync, calls } = make([desktop('main')], { focused: true, listing: [row] });
+    const opening = sync.onChanged(change(1, { op: 'create', desktops: [row] }));
+    sync.onPlaceRequested({ process: 'run1', desktop: 'agent/x', desktopId: 'agent', sessionManagerId: 'sm1', focus: true });
+    expect(calls.placed).toEqual([]);
+    await opening;
+    await Promise.resolve();
+    expect(calls.placed).toEqual([['agent', 'run1']]);
+    expect(calls.focus).toEqual(['agent/tile-run1']);
   });
 });
 
@@ -417,6 +458,34 @@ describe('a listing older than a change', () => {
     await settle();
     expect(tabs().map((d) => [d.id, d.name])).toEqual([['main', 'after']]);
     expect(calls.drop).toEqual(['ended']);
+  });
+
+  it('a terminal for a desktop made while this window was restoring is placed once that desktop is a tab', async () => {
+    const { sync, asked, calls, show } = slow([], { awaitsRestore: true });
+    void sync.onChanged(change(7, { op: 'create', desktopId: 'agent', desktops: [row('agent')] }));
+    sync.onPlaceRequested({ process: 'run1', desktop: 'agent', desktopId: 'agent', sessionManagerId: 'sm1' });
+    show(desktop('main'));
+    noteDesktopsRestored([{ id: 'main', host: null }]);
+    await settle();
+    expect(calls.placed).toEqual([]);
+    asked[0]([row('main'), row('agent')]);
+    await settle();
+    expect(calls.placed).toEqual([['agent', 'run1']]);
+  });
+
+  it('a terminal waits for the desktop made for it, not only for the last change heard', async () => {
+    const { sync, asked, calls } = slow([desktop('main')]);
+    await sync.onChanged(change(1, { op: 'rename', desktops: [row('main')] }));
+    void sync.onChanged(change(2, { op: 'create', desktopId: 'agent', desktops: [row('agent')] }));
+    void sync.onChanged(change(3, { op: 'rename', desktops: [row('main', 'renamed')] }));
+    sync.onPlaceRequested({ process: 'run1', desktop: 'agent', desktopId: 'agent', sessionManagerId: 'sm1' });
+    await settle();
+    expect(calls.placed).toEqual([]);
+    asked[0]([row('main'), row('agent')]);          // from before the rename, so it is asked again
+    await settle();
+    asked[1]?.([row('main', 'renamed'), row('agent')]);
+    await settle();
+    expect(calls.placed).toEqual([['agent', 'run1']]);
   });
 
   it('a restored tab whose desktop was shut down while its host was away goes when the host is back', async () => {
