@@ -75,7 +75,7 @@ internal sealed partial class ProcessRpcHandler
         var now = DateTime.UtcNow;
         var rows = new List<object>();
         var projects = new Dictionary<string, (string Key, string Name, string? Branch)?>(StringComparer.Ordinal);
-        foreach (var managed in UnplacedRule.Select(LiveProcesses(), recorded, placed, _commandTerminals.ContainsKey, now, UnplacedGrace))
+        foreach (var managed in UnplacedRule.Select(LiveProcesses(), recorded, placed, id => _commandTerminals.ContainsKey(id) || IsActionRun(id), now, UnplacedGrace))
         {
             var m = managed.Model;
             var verdict = managed.CurrentActivity(now);

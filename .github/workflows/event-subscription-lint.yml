@@ -9,6 +9,8 @@ on:
       - 'tools/lint/event-subscription-allowlist.txt'
       - '.github/workflows/event-subscription-lint.yml'
   pull_request:
+  # merge-batch.yml runs this workflow for a batch of pull requests; its event is then that push.
+  workflow_call:
 
 permissions:
   contents: read
@@ -16,7 +18,8 @@ permissions:
 concurrency:
   # A newer push to the same pull request or branch makes this run's result moot: cancel it rather than leave it
   # queued for a runner. A manual dispatch is its own group and is never cancelled.
-  group: ${{ github.workflow }}-${{ github.event_name == 'workflow_dispatch' && github.run_id || github.event.pull_request.number || github.ref }}
+  # A name of its own: called from merge-batch.yml, github.workflow is the caller's name, and one group for all would cancel all but one.
+  group: event-subscription-lint-${{ github.event_name == 'workflow_dispatch' && github.run_id || github.event.pull_request.number || github.ref }}
   cancel-in-progress: true
 
 jobs:
