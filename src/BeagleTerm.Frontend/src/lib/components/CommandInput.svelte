@@ -2557,9 +2557,9 @@
   /* Never more than half the entry: the rest is for the line being typed. The needed ones come first. */
   .param-hints { max-width: 50%; gap: 4px; pointer-events: auto;
     /* One line of whole buttons: one that does not fit goes to a second line, which is not shown. */
-    flex-wrap: wrap; align-content: flex-start; box-sizing: content-box; height: calc(15 * var(--px) + 2px); }
+    flex-wrap: wrap; align-content: flex-start; box-sizing: border-box; height: calc(15 * var(--px) + 8px); }
   .param-hint { background: none; border: 1px solid var(--border-color, #444); border-radius: 3px; color: inherit; opacity: 0.75;
-    font-family: var(--font-mono, monospace); font-size: calc(11 * var(--px)); padding: 0 5px; cursor: pointer; flex-shrink: 0; white-space: nowrap; box-sizing: border-box; height: calc(15 * var(--px) + 2px); line-height: calc(15 * var(--px)); }
+    font-family: var(--font-mono, monospace); font-size: calc(11 * var(--px)); padding: 0 5px; cursor: pointer; flex-shrink: 0; white-space: nowrap; max-width: 100%; overflow: hidden; text-overflow: ellipsis; box-sizing: border-box; height: calc(15 * var(--px) + 2px); line-height: calc(15 * var(--px)); }
   .param-hint.needed { border-color: var(--ansi-yellow, #dd8); opacity: 1; }
   .param-type { opacity: 0.55; }
 </style>
