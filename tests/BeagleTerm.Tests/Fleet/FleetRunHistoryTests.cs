@@ -636,6 +636,21 @@ public sealed class FleetRunCollectorTests : IDisposable
         Assert.Equal((true, (string?)null), (late.Behind, late.Error));
     }
 
+    /// <summary>A run that ends hours from now is a wrong clock's. It is not counted, and the machine says so: its day was empty without a word.</summary>
+    [Fact]
+    public async Task RunsThatEndInTheFuture_AreSaid()
+    {
+        using var c = new FleetRunCollector(null, new FakeTimeProvider(FleetRunHistoryTests.T0));
+        Answers(c, new TmanResult(0, FleetRunHistoryTests.Listing(
+            FleetRunHistoryTests.Run("ok", FleetRunHistoryTests.T0.AddMinutes(-5)),
+            FleetRunHistoryTests.Run("f1", FleetRunHistoryTests.T0.AddHours(3)),
+            FleetRunHistoryTests.Run("f2", FleetRunHistoryTests.T0.AddHours(3))), "", false, false));
+        Assert.Equal(1, await c.CollectAsync("buildhost3", "buildhost3", new Transport("buildhost3"), 32, CancellationToken.None));
+        var col = Assert.Single(c.Collection());
+        Assert.Equal("its clock is ahead: 2 runs that end in the future are not counted", col.Error);
+        Assert.NotNull(col.CollectedAt);
+    }
+
     /// <summary>A stream that gives a few bytes at a time, so a run, a name and a character each fall across two reads.</summary>
     private sealed class Dribble(byte[] bytes, int step) : MemoryStream(bytes)
     {
