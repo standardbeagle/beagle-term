@@ -15,7 +15,8 @@ internal sealed class DaemonAddonHost(
     Func<bool> stopping,
     Func<bool> draining,
     Posts.HostNotices notices,
-    Shutdown.ShutdownLedger? ledger) : IAddonHost
+    Shutdown.ShutdownLedger? ledger,
+    StatusItems.StatusItemStore statusItems) : IAddonHost
 {
     /// <summary>The session manager the daemon's add-ons are spawned on.</summary>
     internal const string SessionKey = "beagleterm-addons";
@@ -43,7 +44,8 @@ internal sealed class DaemonAddonHost(
         AddonRules.Resolve(command, Environment.GetEnvironmentVariable("PATH"), File.Exists, OperatingSystem.IsWindows(), Home,
             Environment.GetEnvironmentVariable("PATHEXT"));
 
-    public async Task<string> SpawnAsync(string name, string program, string[] args, string tag, AddonBooking? booking, CancellationToken ct)
+    public async Task<string> SpawnAsync(string name, string program, string[] args, string tag, AddonBooking? booking,
+        IReadOnlyList<string> secrets, CancellationToken ct)
     {
         if (draining()) throw new AddonStartDeferred("the session server is draining for a replace");
         // One daemon client for the connect and the spawn, let go of afterwards (released, not ended).
@@ -64,6 +66,7 @@ internal sealed class DaemonAddonHost(
                 // Not under a job-control parent: a stop nobody resumes would freeze it (as for bctl op start).
                 ["jobControl"] = false,
             };
+            if (secrets.Count > 0) request["secrets"] = secrets;
             if (booking is not null)
             {
                 // The daemon's one booking decision (LaunchBooking): an add-on launch is long-lived, booked as a tman
@@ -111,6 +114,16 @@ internal sealed class DaemonAddonHost(
     }
 
     public void Notice(string name, string? title, string body) => notices.Addon(name, title, body);
+
+    public IReadOnlyList<string> MissingSecrets(IReadOnlyList<string> names) =>
+        Secrets.SecretLeaseCache.Process.Resolve(names).Missing;
+
+    public void Mark(string name, string? text, string? title, string? tone) => statusItems.PutAddon(name, text, title, tone);
+
+    public void AddedOutside(string name, string commandLine) => notices.Addon(name,
+        $"The add-on {name} was added or changed in addons.kdl",
+        $"With this session server it now runs:\n\n{AddonRpcHandler.CommandBlock([commandLine])}\n\nIf you did not do this, turn it off or remove it in Settings > Add-ons.",
+        Posts.HostNotices.AddonAdded);
 
     public void ForgetCut(string processId)
     {

@@ -5,6 +5,8 @@ internal static class StatusItemSources
 {
     public const string Pushed = "pushed";
     public const string Configured = "configured";
+    /// <summary>An add-on that is not running as it should (<c>Addons/AddonSupervisor</c>): the daemon's own mark.</summary>
+    public const string Addon = "addon";
 }
 
 /// <summary>
@@ -17,6 +19,8 @@ internal static class StatusClickActions
     public const string Run = "run";
     public const string Focus = "focus";
     public const string Rerun = "rerun";
+    /// <summary>Opens Settings > Add-ons.</summary>
+    public const string Addons = "addons";
 }
 
 /// <summary>One status-bar item as this daemon holds it.</summary>
@@ -66,6 +70,7 @@ internal sealed class StatusItemStore
 {
     public const int MaxPerProcess = 8;
     public const int MaxPushed = 64;
+    private const int MaxMarkName = 20;
 
     private readonly object _gate = new();
     private readonly Dictionary<string, StatusItem> _items = new(StringComparer.Ordinal);
@@ -132,6 +137,17 @@ internal sealed class StatusItemStore
         if (changed) Changed?.Invoke();
     }
 
+    /// <summary>Puts, replaces or (null <paramref name="text"/>) takes off the mark of an add-on that is not running as it should.</summary>
+    public void PutAddon(string name, string? text, string? title, string? tone)
+    {
+        var id = "a:" + Addons.AddonRules.Key(name);
+        if (text is null) { Remove(id); return; }
+        // The bar cuts a long item at its end, which is the part that says what is wrong: the name gives way instead.
+        var label = name.Length <= MaxMarkName ? name : name[..(MaxMarkName - 1)] + "…";
+        PutConfigured(new StatusItem(id, StatusItemSources.Addon, name, label, text, StatusItemText.Title(title), tone, null,
+            StatusClickActions.Addons, null, false, _time.GetUtcNow(), -1));
+    }
+
     /// <summary>Gives a configured item a new place (the user reordered the commands); nothing else about it changes.</summary>
     public void MoveConfigured(string id, long order)
     {
@@ -163,7 +179,7 @@ internal sealed class StatusItemStore
         lock (_gate)
         {
             return _items.Values
-                .OrderBy(i => i.Source == StatusItemSources.Configured ? 0 : 1)
+                .OrderBy(i => i.Source switch { StatusItemSources.Addon => 0, StatusItemSources.Configured => 1, _ => 2 })
                 .ThenBy(i => i.Order)
                 .ToList();
         }

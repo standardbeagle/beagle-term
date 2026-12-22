@@ -3,30 +3,63 @@ using BeagleTerm.Terminal;
 
 namespace BeagleTerm.SessionServer.Addons;
 
+/// <summary>What the page lists besides add-ons, and who asks the user; wired by the daemon, faked by tests.</summary>
+internal sealed class HookedSources
+{
+    public Func<IReadOnlyList<StatusItems.StatusItem>> StatusItems { get; init; } = () => [];
+    public Func<IReadOnlyList<(StatusItems.StatusCommandSpec Spec, bool Off)>> StatusCommands { get; init; } = () => [];
+    /// <summary>Runs a configured status command again now (<c>started</c>, <c>running</c>, <c>not-found</c>).</summary>
+    public Func<string, string> RunStatusCommand { get; init; } = _ => "not-found";
+    /// <summary>A terminal's name.</summary>
+    public Func<string, string?> NameOf { get; init; } = _ => null;
+    /// <summary>The program a terminal was started to run (<c>bctl op start</c>), or null for a shell or an agent.</summary>
+    public Func<string, (string Command, IReadOnlyList<string> Args)?> OperationOf { get; init; } = _ => null;
+    /// <summary>What a running terminal last printed, and when.</summary>
+    public Func<string, (string? Text, DateTimeOffset? At)> OutputOf { get; init; } = _ => (null, null);
+    /// <summary>What this host is called, where the user is asked about it.</summary>
+    public string HostName { get; init; } = "this host";
+    /// <summary>Ends a terminal whose program is now an add-on.</summary>
+    public Func<string, Task> EndTerminal { get; init; } = _ => Task.CompletedTask;
+    public AgentIntegrations? Agents { get; init; }
+    /// <summary><c>BEAGLE_AGENT_PLUGIN=off</c> on this host.</summary>
+    public Func<bool> AgentPluginSwitchedOff { get; init; } = () => false;
+    public Func<IReadOnlyList<AddonOffer>> Offers { get; init; } = () => [];
+    /// <summary>
+    /// Asks the user, on the calling terminal (client id, process id, title, markdown); true only on Allow. Null: nobody can
+    /// be asked, so it is refused (<see cref="UserConsent.AskOnceAsync"/>).
+    /// </summary>
+    public Func<string, string, string, string, CancellationToken, Task<bool>>? AskUser { get; init; }
+}
+
 /// <summary>
-/// <c>addon.*</c>: the wire of <see cref="AddonSupervisor"/> — Settings > Add-ons (through the window's relay),
-/// <c>bctl addon list|add|remove|enable|disable|restart</c>, from any host's terminal to that host's daemon.
+/// <c>addon.*</c>: the wire of <see cref="AddonSupervisor"/> and of the one list of everything hooked up on this host
+/// (<see cref="HookedItems"/>) — Settings > Add-ons and the phone (through the window's relay) and <c>bctl addon</c>.
 ///
 /// <para>
-/// Any authenticated client may list, turn an add-on on or off, restart it, add or remove one: an agent can already run
-/// any command as the user, and the requirement is that agents can do what Settings does. What an agent must not do is
-/// add one unseen, since an add-on starts again with every server: an add or replace from any caller that is not the
-/// window (a terminal, or a client that presented no identity at all) is said in the Inbox, naming the command.
+/// <b>What runs with the server is the user's to choose.</b> An add-on is started again with every server and runs as the
+/// user, so only the user's own window changes the list unasked. A terminal's add, replace, remove, on or off asks the user
+/// first, on that terminal (<see cref="UserConsent"/>), showing every word that would run; a client with no identity is
+/// refused. A remote window (the phone, whose device the web host's gate has judged) turns things on and off and restarts
+/// them: it can name nothing that is not already there, and it edits no agent's own settings. A terminal may restart what is
+/// on, which runs what the user already chose; running a status-bar command is a window's click. Anyone may list.
+/// What the user approved is what is changed: every change carries the entry it was asked about (<see cref="AddonExpectation"/>).
 /// </para>
 /// </summary>
 internal sealed class AddonRpcHandler : RpcHandlerBase
 {
     private readonly AddonSupervisor? _addons;
-    private readonly Action<string, string>? _addedUnseen;
+    private readonly HookedSources _sources;
 
     /// <param name="addons">Null on a test daemon that runs none: every method says so.</param>
-    /// <param name="addedUnseen">Told (name, command line) when anything but the window adds or replaces an add-on.</param>
-    public AddonRpcHandler(AddonSupervisor? addons, Action<string, string>? addedUnseen = null)
+    public AddonRpcHandler(AddonSupervisor? addons, HookedSources? sources = null)
     {
         _addons = addons;
-        _addedUnseen = addedUnseen;
+        _sources = sources ?? new HookedSources();
         // Literal names: bctl's capability test reads the daemon's source for them.
         Register("addon.list", RpcWork.Plumbing, HandleListAsync);
+        Register("addon.hooked", RpcWork.Plumbing, HandleHookedAsync);
+        Register("addon.offers", RpcWork.Plumbing, HandleOffersAsync);
+        Register("addon.switch", RpcWork.Plumbing, HandleSwitchAsync);
         Register("addon.add", RpcWork.Plumbing, HandleAddAsync);
         Register("addon.remove", RpcWork.Plumbing, HandleRemoveAsync);
         Register("addon.enable", RpcWork.Plumbing, (c, r, ct) => HandleEnableAsync(c, r, true, ct));
@@ -34,7 +67,188 @@ internal sealed class AddonRpcHandler : RpcHandlerBase
         Register("addon.restart", RpcWork.Plumbing, HandleRestartAsync);
     }
 
-    internal static readonly string[] Methods = ["addon.list", "addon.add", "addon.remove", "addon.enable", "addon.disable", "addon.restart"];
+    /// <summary>A terminal's change waits for the user, so a live upgrade has it asked again rather than wait with it.</summary>
+    internal override LiveUpgrade.HandoverRule? HandoverRuleOf(JsonRpcRequest request) =>
+        request.Method is "addon.add" or "addon.switch" or "addon.remove" or "addon.enable" or "addon.disable"
+            && request.GetStringParam(ProcessTokens.Param) is not null ? LiveUpgrade.HandoverRule.AskAgain : null;
+
+    // ---- who may change what -------------------------------------------------------------------------------------------
+
+    /// <summary>
+    /// Whether the change may be made: the user's own window always; a remote window only where <paramref name="remote"/>
+    /// says so; a terminal when the user allows it now. Null when it may; else (reason, message).
+    /// </summary>
+    private async Task<(string Reason, string Message)?> MayChangeAsync(ServerClient client, JsonRpcRequest request, bool remote,
+        string title, Func<string, string> markdown, CancellationToken ct)
+    {
+        client.TryDeclareWindow(request);
+        var caller = CallerIdentity.Of(client, request);
+        if (caller.ProcessId is not { } asker)
+        {
+            if (caller.IsLocalWindow || (remote && caller.IsWindow)) return null;
+            return caller.IsWindow
+                ? ("not-here", "Only the BeagleTerm window on your computer adds or removes these")
+                : (CallerIdentity.NoIdentity.Reason, CallerIdentity.NoIdentity.Message);
+        }
+        var allowed = false;
+        if (_sources.AskUser is { } ask)
+            try { allowed = await ask(client.Id, asker, title, markdown($"The terminal **{UserConsent.Clean(_sources.NameOf(asker) ?? "(unnamed)")}**"), ct).ConfigureAwait(false); }
+            catch (Exception ex) when (ex is not OperationCanceledException) { ServerLog.Log($"addons: consent question failed ({ex.GetType().Name})"); }
+        return allowed ? null : ("user-declined", "The user did not allow this change");
+    }
+
+    /// <summary>
+    /// The command exactly as it would run — every word, JSON-quoted, in a fence longer than any run of backticks in it — so
+    /// nothing in it can be cut short or drawn as something else in what the user approves.
+    /// </summary>
+    internal static string CommandBlock(IEnumerable<string> argv)
+    {
+        var line = string.Join(' ', argv.Select(a => JsonSerializer.Serialize(a)));
+        int longest = 0, run = 0;
+        foreach (var c in line) longest = Math.Max(longest, run = c == '`' ? run + 1 : 0);
+        var fence = new string('`', Math.Max(3, longest + 1));
+        return $"{fence}\n{line}\n{fence}";
+    }
+
+    // ---- the one list --------------------------------------------------------------------------------------------------
+
+    private async Task HandleHookedAsync(ServerClient client, JsonRpcRequest request, CancellationToken ct)
+    {
+        if (await UnsupportedAsync(client, request, ct)) return;
+        client.TryDeclareWindow(request);
+        var raw = EditsHere(client, request);
+        var (addons, problems) = await _addons!.ListAsync(ct).ConfigureAwait(false);
+        var items = _sources.StatusItems();
+        var list = addons.Select(a => HookedItems.Program(a, items, raw, a.ProcessId is { } pid ? _sources.OutputOf(pid) : default)).ToList();
+        list.AddRange(_sources.StatusCommands().Select(c =>
+            HookedItems.Status(c.Spec, c.Off, items.FirstOrDefault(i => i.Id == StatusItems.StatusItemStore.ConfiguredId(c.Spec.Id)))));
+        var addonPids = addons.Select(a => a.ProcessId).OfType<string>().ToHashSet(StringComparer.Ordinal);
+        list.AddRange(items.Where(i => i.Source == StatusItems.StatusItemSources.Pushed && i.OwnerProcessId is { } o && !addonPids.Contains(o))
+            .Select(i => HookedItems.Live(i, _sources.NameOf(i.OwnerProcessId!), _sources.OperationOf(i.OwnerProcessId!), raw)));
+        if (_sources.Agents is { } agents)
+        {
+            var switchedOff = _sources.AgentPluginSwitchedOff();
+            var off = _addons.Off;
+            list.AddRange((await agents.ListAsync(ct).ConfigureAwait(false)).Where(a => a.Installed)
+                .Select(a => HookedItems.Agent(a, a.Agent == ClaudeAgent, off.Contains(HookedItems.AgentPrefix + a.Agent), switchedOff)));
+        }
+        await client.ReplyAsync(request, new
+        {
+            items = list.Select(i => i.Wire()).ToArray(),
+            problems,
+            path = _addons.ConfigPath,
+            host = Posts.PostRpcHandler.HostName(),
+        }, ct);
+    }
+
+    /// <summary>The one agent BeagleTerm gives its plugin per session (<see cref="AgentPluginEnvironment"/>).</summary>
+    internal const string ClaudeAgent = "claude";
+
+    private async Task HandleOffersAsync(ServerClient client, JsonRpcRequest request, CancellationToken ct)
+    {
+        if (await UnsupportedAsync(client, request, ct)) return;
+        client.TryDeclareWindow(request);
+        var offers = await Task.Run(_sources.Offers, ct).ConfigureAwait(false);
+        await client.ReplyAsync(request, new { offers = offers.Select(o => o.Wire()).ToArray(), secrets = EditsHere(client, request) ? HeldSecretNames() : [] }, ct);
+    }
+
+    /// <summary>The user's own window, whose form is given a command as written and the names of the secrets it may use.</summary>
+    private static bool EditsHere(ServerClient client, JsonRpcRequest request) => CallerIdentity.Of(client, request) is { IsLocalWindow: true, ProcessId: null };
+
+    /// <summary>The names (never values) of the secrets this host holds, for the form's list.</summary>
+    private static string[] HeldSecretNames() =>
+        Secrets.SecretLeaseCache.Process.ResolveAll().Found.Select(l => l.Name).Order(StringComparer.Ordinal).ToArray();
+
+    /// <summary><c>addon.switch {id, on, restart?}</c>: anything on the page, by its id; <c>restart</c> runs it again instead.</summary>
+    private async Task HandleSwitchAsync(ServerClient client, JsonRpcRequest request, CancellationToken ct)
+    {
+        if (await UnsupportedAsync(client, request, ct)) return;
+        var id = request.GetStringParam("id");
+        var restart = request.GetParam("restart") is { ValueKind: JsonValueKind.True };
+        if (!restart && request.GetParam("on") is not { ValueKind: JsonValueKind.True or JsonValueKind.False })
+        {
+            await RefuseAsync(client, request, "bad-request", "Say on or off", ct);
+            return;
+        }
+        var on = request.GetParam("on") is { ValueKind: JsonValueKind.True };
+        client.TryDeclareWindow(request);
+        var caller = CallerIdentity.Of(client, request);
+        if (caller.ProcessId is null && !caller.IsWindow)
+        {
+            await RefuseAsync(client, request, CallerIdentity.NoIdentity.Reason, CallerIdentity.NoIdentity.Message, ct);
+            return;
+        }
+        try
+        {
+            if (id is not null && id.StartsWith(HookedItems.ProgramPrefix, StringComparison.Ordinal) && AddonEntry.IsValidName(id[HookedItems.ProgramPrefix.Length..]))
+            {
+                var name = id[HookedItems.ProgramPrefix.Length..];
+                if (restart) await _addons!.RestartAsync(name, ct).ConfigureAwait(false);
+                else
+                {
+                    var (no, seen) = await MayTurnAsync(client, request, name, on, ct).ConfigureAwait(false);
+                    if (no is { } refused) throw new AddonRefusal(refused.Reason, refused.Message);
+                    await _addons!.SetEnabledAsync(name, on, ct, seen).ConfigureAwait(false);
+                }
+            }
+            else if (HookedItems.IsSwitchId(id))
+            {
+                if (restart)
+                {
+                    if (caller.ProcessId is not null) throw new AddonRefusal("not-window", "Only a BeagleTerm window runs a status-bar command");
+                    var state = id!.StartsWith(HookedItems.StatusPrefix, StringComparison.Ordinal) ? _sources.RunStatusCommand(id[HookedItems.StatusPrefix.Length..]) : "not-found";
+                    if (state == "not-found") throw new AddonRefusal("not-found", "Nothing to run again there");
+                }
+                else
+                {
+                    var (what, here) = await DescribeSwitchAsync(id!, on, ct).ConfigureAwait(false);
+                    if (await MayChangeAsync(client, request, remote: !here, on ? "Turn this on?" : "Turn this off?",
+                            who => $"{who} wants to turn {(on ? "on" : "off")} {what}", ct).ConfigureAwait(false) is { } no)
+                    { await RefuseAsync(client, request, no.Reason, no.Message, ct); return; }
+                    var agent = id!.StartsWith(HookedItems.AgentPrefix, StringComparison.Ordinal) ? id[HookedItems.AgentPrefix.Length..] : null;
+                    if (agent is not null && agent != ClaudeAgent)
+                    {
+                        if (_sources.Agents is null) throw new AddonRefusal("unsupported", "This session server cannot set agents up");
+                        if (await _sources.Agents.SetAsync(agent, on, ct).ConfigureAwait(false) is { } failed) throw new AddonRefusal("failed", failed);
+                    }
+                    else await _addons!.SetSwitchAsync(id, on, ct).ConfigureAwait(false);
+                }
+            }
+            else throw new AddonRefusal("not-found", "No such thing on this host");
+            await client.ReplyAsync(request, new { id, on, restarted = restart }, ct);
+        }
+        catch (AddonRefusal r) { await RefuseAsync(client, request, r.Reason, r.Message, ct); }
+    }
+
+    /// <summary>
+    /// What switching <paramref name="id"/> does, in words for the user who is asked, and whether it is only for the window on
+    /// their computer (<c>Here</c>: it edits an agent's own settings file). Refused when nothing on this host has that id.
+    /// </summary>
+    private async Task<(string What, bool Here)> DescribeSwitchAsync(string id, bool on, CancellationToken ct)
+    {
+        if (id.StartsWith(HookedItems.StatusPrefix, StringComparison.Ordinal)
+            && _sources.StatusCommands().Where(c => HookedItems.StatusPrefix + c.Spec.Id == id).Select(c => c.Spec).FirstOrDefault() is { } spec)
+            return ("a status-bar command. " + (on
+                ? $"It runs {(spec.IntervalSeconds is { } s ? $"every {s} s" : "when you click it")} on this host:" : "It no longer runs:")
+                + "\n\n" + CommandBlock([AddonRules.ShownLine(spec.Command)]), false);
+        if (id.StartsWith(HookedItems.AgentPrefix, StringComparison.Ordinal) && _sources.Agents is { } agents
+            && (await agents.ListAsync(ct).ConfigureAwait(false)).FirstOrDefault(a => a.Installed && HookedItems.AgentPrefix + a.Agent == id) is { } agent)
+            return agent.Agent == ClaudeAgent
+                ? ($"BeagleTerm's skills and tools for {UserConsent.Clean(agent.Title)} sessions started on this host.", false)
+                : ($"BeagleTerm's tools for {UserConsent.Clean(agent.Title)}. This edits its settings file{(agent.File is { } f ? ":\n\n" + CommandBlock([f]) : ".")}", true);
+        throw new AddonRefusal("not-found", "No such thing on this host");
+    }
+
+    /// <summary>Whether it may be turned on or off, and the entry that was decided on.</summary>
+    private async Task<((string Reason, string Message)? No, AddonExpectation Seen)> MayTurnAsync(ServerClient client, JsonRpcRequest request, string name, bool on, CancellationToken ct)
+    {
+        if (await _addons!.EntryOfAsync(name, ct).ConfigureAwait(false) is not { } entry)
+            return (("not-found", $"No add-on named '{name}'"), default);
+        var no = await MayChangeAsync(client, request, remote: true, on ? "Turn an add-on on?" : "Turn an add-on off?",
+            who => $"{who} wants to turn the add-on **{UserConsent.Clean(name)}** {(on ? $"on: it runs as you on **{UserConsent.Clean(_sources.HostName)}**, now and every time BeagleTerm's session server starts there" : "off")}."
+                + (on ? " It runs:\n\n" + CommandBlock(AddonRules.ShownArgs([entry.Command, .. entry.Args])) + SecretsLine(entry.Secrets) : ""), ct).ConfigureAwait(false);
+        return (no, new AddonExpectation(entry.Stamp));
+    }
 
     private async Task<bool> UnsupportedAsync(ServerClient client, JsonRpcRequest request, CancellationToken ct)
     {
@@ -56,6 +270,9 @@ internal sealed class AddonRpcHandler : RpcHandlerBase
             host = Posts.PostRpcHandler.HostName(),
         }, ct);
     }
+
+    private static string SecretsLine(IReadOnlyList<string>? secrets) => secrets is { Count: > 0 }
+        ? $"\n\nIt is given the secret{(secrets.Count == 1 ? "" : "s")} {string.Join(", ", secrets.Select(x => $"`{x}`"))}." : "";
 
     private async Task HandleAddAsync(ServerClient client, JsonRpcRequest request, CancellationToken ct)
     {
@@ -110,12 +327,59 @@ internal sealed class AddonRpcHandler : RpcHandlerBase
                 return;
             }
         }
+        var secrets = new List<string>();
+        if (request.GetParam("secrets") is { ValueKind: JsonValueKind.Array } named)
+            foreach (var n in named.EnumerateArray())
+            {
+                if (n.ValueKind != JsonValueKind.String || !Secrets.SecretRules.IsValidName(n.GetString()) || secrets.Count >= AddonEntry.MaxSecrets)
+                {
+                    await RefuseAsync(client, request, "bad-secrets", $"Secrets are names from Settings > Secrets, at most {AddonEntry.MaxSecrets}", ct);
+                    return;
+                }
+                if (!secrets.Contains(n.GetString()!)) secrets.Add(n.GetString()!);
+            }
         var replace = request.GetParam("replace") is { ValueKind: JsonValueKind.True };
-        var entry = new AddonEntry(name!, command, args, host, enabled, service, cores, mem);
+        client.TryDeclareWindow(request);
+        var asker = CallerIdentity.Of(client, request).ProcessId;
+        string[] words = [command, .. args];
+        // A credential typed into a command line is shown to nobody afterwards, so a terminal's cannot be shown to the user who
+        // is asked about it either: it names a stored secret instead.
+        if (asker is not null && !AddonRules.ShownArgs(words).SequenceEqual(words))
+        {
+            await RefuseAsync(client, request, "literal-secret", "That command line holds a credential; store it in Settings > Secrets and name it with --secret", ct);
+            return;
+        }
+        var by = asker is null ? "you, in Settings" : "terminal " + (AddonEntry.ShownText(_sources.NameOf(asker), 60) ?? "(unnamed)") + ", allowed by you";
+        var entry = new AddonEntry(name!, command, args, host, enabled, service, cores, mem, secrets.Count > 0 ? secrets : null,
+            AddonEntry.ShownText(request.GetStringParam("about"), AddonEntry.MaxAboutChars), by);
+        var had = await _addons!.EntryOfAsync(name!, ct).ConfigureAwait(false);
+        if (had is not null && !replace)
+        {
+            await RefuseAsync(client, request, "exists", $"Add-on '{name}' already exists (replace it, or remove it first)", ct);
+            return;
+        }
+        // Changing what a turned-off add-on runs does not turn it on.
+        if (had is not null && request.GetParam("enabled") is not { ValueKind: JsonValueKind.True or JsonValueKind.False })
+            entry = entry with { Enabled = enabled = had.Enabled };
+        if (await MayChangeAsync(client, request, remote: false, had is null ? "Add an add-on?" : "Replace an add-on?",
+                who => $"{who} wants to {(had is null ? "add" : "replace")} the add-on **{UserConsent.Clean(name!)}**. "
+                    + (enabled ? $"It runs as you on **{UserConsent.Clean(_sources.HostName)}**, now and every time BeagleTerm's session server starts there, and is started again if it crashes:" : $"It is added turned off. Turned on, it runs as you on **{UserConsent.Clean(_sources.HostName)}**:")
+                    + "\n\n" + CommandBlock(words)
+                    + SecretsLine(secrets)
+                    + (had is not null ? "\n\nNow it runs:\n\n" + CommandBlock(AddonRules.ShownArgs([had.Command, .. had.Args])) : ""), ct).ConfigureAwait(false) is { } no)
+        {
+            await RefuseAsync(client, request, no.Reason, no.Message, ct);
+            return;
+        }
         try
         {
-            var view = await _addons!.AddAsync(entry, replace, ct).ConfigureAwait(false);
-            if (!FromTheWindow(client, request)) _addedUnseen?.Invoke(entry.Name, entry.CommandLine);
+            var view = await _addons!.AddAsync(entry, replace, ct, new AddonExpectation(had?.Stamp)).ConfigureAwait(false);
+            // "Keep it running": the same program was started by hand in a terminal, and two of them would show everything twice.
+            // The user's window says which; only a terminal that was started to run a program is ever ended.
+            // It is ended only while it still runs this very command, and only once the add-on does.
+            if (asker is null && view.State == AddonStates.Running && request.GetStringParam("takeOver") is { } from && from != view.ProcessId
+                && _sources.OperationOf(from) is { } running && running.Command == entry.Command && running.Args.SequenceEqual(entry.Args))
+                await _sources.EndTerminal(from).ConfigureAwait(false);
             await client.ReplyAsync(request, new { addon = view.Wire() }, ct);
         }
         catch (AddonRefusal r) { await RefuseAsync(client, request, r.Reason, r.Message, ct); }
@@ -124,9 +388,17 @@ internal sealed class AddonRpcHandler : RpcHandlerBase
     private async Task HandleRemoveAsync(ServerClient client, JsonRpcRequest request, CancellationToken ct)
     {
         if (await UnsupportedAsync(client, request, ct) || await NameAsync(client, request, ct) is not { } name) return;
+        if (await _addons!.EntryOfAsync(name, ct).ConfigureAwait(false) is not { } entry)
+        {
+            await RefuseAsync(client, request, "not-found", $"No add-on named '{name}'", ct);
+            return;
+        }
+        if (await MayChangeAsync(client, request, remote: false, "Remove an add-on?",
+                who => $"{who} wants to remove the add-on **{UserConsent.Clean(name)}**: it is ended now and no longer starts on **{UserConsent.Clean(_sources.HostName)}**.", ct).ConfigureAwait(false) is { } no)
+        { await RefuseAsync(client, request, no.Reason, no.Message, ct); return; }
         try
         {
-            await _addons!.RemoveAsync(name, ct).ConfigureAwait(false);
+            await _addons!.RemoveAsync(name, ct, new AddonExpectation(entry.Stamp)).ConfigureAwait(false);
             await client.ReplyAsync(request, new { removed = name }, ct);
         }
         catch (AddonRefusal r) { await RefuseAsync(client, request, r.Reason, r.Message, ct); }
@@ -135,9 +407,11 @@ internal sealed class AddonRpcHandler : RpcHandlerBase
     private async Task HandleEnableAsync(ServerClient client, JsonRpcRequest request, bool enabled, CancellationToken ct)
     {
         if (await UnsupportedAsync(client, request, ct) || await NameAsync(client, request, ct) is not { } name) return;
+        var (refused, seen) = await MayTurnAsync(client, request, name, enabled, ct).ConfigureAwait(false);
+        if (refused is { } no) { await RefuseAsync(client, request, no.Reason, no.Message, ct); return; }
         try
         {
-            var view = await _addons!.SetEnabledAsync(name, enabled, ct).ConfigureAwait(false);
+            var view = await _addons!.SetEnabledAsync(name, enabled, ct, seen).ConfigureAwait(false);
             await client.ReplyAsync(request, new { addon = view.Wire() }, ct);
         }
         catch (AddonRefusal r) { await RefuseAsync(client, request, r.Reason, r.Message, ct); }
@@ -146,6 +420,13 @@ internal sealed class AddonRpcHandler : RpcHandlerBase
     private async Task HandleRestartAsync(ServerClient client, JsonRpcRequest request, CancellationToken ct)
     {
         if (await UnsupportedAsync(client, request, ct) || await NameAsync(client, request, ct) is not { } name) return;
+        client.TryDeclareWindow(request);
+        var caller = CallerIdentity.Of(client, request);
+        if (caller.ProcessId is null && !caller.IsWindow)
+        {
+            await RefuseAsync(client, request, CallerIdentity.NoIdentity.Reason, CallerIdentity.NoIdentity.Message, ct);
+            return;
+        }
         try
         {
             var view = await _addons!.RestartAsync(name, ct).ConfigureAwait(false);
@@ -164,10 +445,4 @@ internal sealed class AddonRpcHandler : RpcHandlerBase
 
     private static Task RefuseAsync(ServerClient client, JsonRpcRequest request, string reason, string message, CancellationToken ct) =>
         client.ReplyErrorAsync(request, JsonRpcProtocol.InvalidParams, message, new { reason }, ct);
-
-    /// <summary>
-    /// Only the window (the user, in Settings) adds unseen; everyone else is said: a terminal, and a client that presented
-    /// no identity at all, which is no evidence of the user.
-    /// </summary>
-    private static bool FromTheWindow(ServerClient client, JsonRpcRequest request) => CallerIdentity.Of(client, request).IsWindow;
 }

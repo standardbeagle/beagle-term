@@ -165,6 +165,19 @@ internal sealed partial class ProcessRpcHandler
 
     internal static bool IsAddonTag(string tag) => tag.StartsWith(AddonTagPrefix, StringComparison.Ordinal);
 
+    /// <summary>
+    /// The program an operation's terminal was started to run, as it was asked (<c>bctl op start -- prog args</c>, before any
+    /// booking wrapped it); null for a terminal that is not an operation. What Settings > Add-ons offers to keep running.
+    /// </summary>
+    internal (string Command, IReadOnlyList<string> Args)? OperationCommandOf(string processId)
+    {
+        if (!TryGetLiveProcess(processId, out var managed) || managed.RelaunchSpec is not { ValueKind: JsonValueKind.Object } spec
+            || !spec.TryGetProperty("command", out var c) || c.GetString() is not { Length: > 0 } command) return null;
+        var args = spec.TryGetProperty("args", out var a) && a.ValueKind == JsonValueKind.Array
+            ? a.EnumerateArray().Select(x => x.ValueKind == JsonValueKind.String ? x.GetString()! : x.GetRawText()).ToList() : [];
+        return (command, args);
+    }
+
     /// <summary>A handed-over terminal's tags: an add-on's only from a donor that kept that tag to itself.</summary>
     internal static IReadOnlyList<string>? TagsHandedOver(LiveUpgrade.HandedProcess handed) =>
         handed.AddonTagsReserved ? handed.Tags : handed.Tags?.Where(t => !IsAddonTag(t)).ToArray();

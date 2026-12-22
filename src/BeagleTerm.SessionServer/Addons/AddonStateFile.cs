@@ -16,6 +16,8 @@ internal sealed class AddonRecord
     public string? NotifiedState { get; set; }
     /// <summary>The configuration a stop (missing, crash loop) is for: a different one starts again.</summary>
     public string? StoppedFingerprint { get; set; }
+    /// <summary>The entry (<see cref="AddonEntry.Stamp"/>) somebody added or changed through the daemon: any other one is a hand edit, said once.</summary>
+    public string? KnownFingerprint { get; set; }
     /// <summary>The process the daemon last ran it as: the next one takes the record its shutdown left for it.</summary>
     public string? ProcessId { get; set; }
 }

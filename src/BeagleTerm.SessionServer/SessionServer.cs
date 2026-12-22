@@ -1145,12 +1145,38 @@ public sealed partial class SessionServer : IAsyncDisposable
         var host = new Addons.DaemonAddonHost(_processHandler, _operations, SpawnAsSelfAsync,
             stopping: () => Volatile.Read(ref _disposed) == 1 || Volatile.Read(ref _upgrading) == 1 || HandedOver,
             draining: () => _shutdown?.Draining() is not null,
-            _hostNotices, _processHandler.Ledger);
+            _hostNotices, _processHandler.Ledger, _statusHandler.Store);
         _addons = new Addons.AddonSupervisor(host, configPath, new Addons.AddonStateFile(statePath));
-        _addonHandler = new Addons.AddonRpcHandler(_addons, (name, commandLine) => _hostNotices.Addon(name,
-            $"The add-on {name} was added outside Settings",
-            $"It starts with this session server from now on: `{commandLine}`. Settings > Add-ons turns it off or removes it.",
-            Posts.HostNotices.AddonAdded));
+        _addons.SwitchesChanged = off =>
+        {
+            _statusHandler.Runner.SetOff(off.Where(id => id.StartsWith(Addons.HookedItems.StatusPrefix, StringComparison.Ordinal))
+                .Select(id => id[Addons.HookedItems.StatusPrefix.Length..]).ToHashSet(StringComparer.Ordinal));
+            // The environment of every terminal this process starts is built in one static place; a test daemon leaves it be.
+            if (_isolatedStateRoot is null)
+                AgentPluginEnvironment.OffHere = off.Contains(Addons.HookedItems.AgentPrefix + Addons.AddonRpcHandler.ClaudeAgent);
+        };
+        var home = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+        var offers = _isolatedStateRoot is { } root3
+            ? Path.Combine(root3, Addons.AddonCatalog.OffersDirectoryName)
+            : Path.Combine(BeagleTermPaths.PluginsDirectory(settings), Addons.AddonCatalog.OffersDirectoryName);
+        _addonHandler = new Addons.AddonRpcHandler(_addons, new Addons.HookedSources
+        {
+            StatusItems = _statusHandler.Store.List,
+            StatusCommands = () => _statusHandler.Runner.Specs,
+            RunStatusCommand = _statusHandler.Runner.RunNow,
+            NameOf = _processHandler.NameOf,
+            OperationOf = _processHandler.OperationCommandOf,
+            EndTerminal = host.StopAsync,
+            OutputOf = pid => _processHandler.TryGetLiveProcess(pid, out var m)
+                ? (m.Preview(), m.LastOutputAt is { } at ? new DateTimeOffset(DateTime.SpecifyKind(at, DateTimeKind.Utc)) : null) : (null, null),
+            HostName = Posts.PostRpcHandler.HostName(),
+            Agents = _isolatedStateRoot is null ? new Addons.AgentIntegrations(AcpMcpOffer.BctlPath(ServerImage.ToolDirectory)) : null,
+            AgentPluginSwitchedOff = () => AcpMcpOffer.SwitchedOff(Environment.GetEnvironmentVariable),
+            Offers = () => Addons.AddonCatalog.List(offers, [Path.Combine(home, ".local", "bin"), Path.Combine(home, "bin")], host.Resolve),
+            AskUser = async (clientId, pid, title, md, ct) =>
+                await _surfaceHandler.Consent.AskOnceAsync(clientId, pid, "change your add-ons", title, md, ct).ConfigureAwait(false)
+                == UserConsent.Outcome.Allowed,
+        });
     }
 
     /// <summary>One daemon client for <paramref name="work"/>'s requests to the daemon's own handlers, let go of afterwards.</summary>

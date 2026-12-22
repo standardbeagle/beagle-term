@@ -137,6 +137,29 @@ internal static class AddonRules
         return shown;
     }
 
+    /// <summary>
+    /// A shell line as it may be shown. Its quoting is the shell's, so where a credential ends in it is not known here: one
+    /// that seems to hold any is shown as its program alone.
+    /// </summary>
+    public static string ShownLine(string line)
+    {
+        var words = line.Split(' ', StringSplitOptions.RemoveEmptyEntries);
+        var shown = ShownArgs(words);
+        return shown.SequenceEqual(words) && StateSummary.ScreenRedactor.Redact(line) == line ? line : (shown.Count > 0 ? shown[0] : "") + " " + Hidden;
+    }
+
+    /// <summary>
+    /// What the status bar says of an add-on in this state, or null for one that is as it should be (running, starting, off,
+    /// waiting for its server). Said there so a dead one is noticed without opening Settings.
+    /// </summary>
+    public static (string? Text, string? Tone) Mark(string state) => state switch
+    {
+        AddonStates.CrashLoop => ("keeps crashing", "bad"),
+        AddonStates.Missing => ("not installed", "bad"),
+        AddonStates.Backoff => ("crashed, restarting", "warn"),
+        _ => (null, null),
+    };
+
     /// <summary>An add-on's name whatever its case: the one key of its tag, its record, its notice and its tman run.</summary>
     public static string Key(string name) => name.ToLowerInvariant();
 
