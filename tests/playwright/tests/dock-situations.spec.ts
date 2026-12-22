@@ -289,7 +289,12 @@ test.describe('the dock with several terminals on it', () => {
     }, { keyboard: { card: a.id } });
     await page.keyboard.press('Escape');
 
-    process.kill(b.term.pid, 'SIGKILL');
+    // Ended from outside. Off Linux the pid it printed is its shell's own numbering, so the daemon is asked instead.
+    if (process.platform === 'linux') process.kill(b.term.pid, 'SIGKILL');
+    else await page.evaluate(async (processId) => {
+      const { send } = (await import('/src/lib/stores/messages.ts' as string)) as { send: (t: string, p: unknown) => void };
+      send('process:kill', { processId });
+    }, b.term.daemonId);
     bench.terms.splice(bench.terms.indexOf(b.term), 1);
     await expect(bench.card(b.id).getByTestId('dock-clear')).toBeVisible({ timeout: 15_000 });
     // Escape went back to the rail's row, where the keyboard was before the dock.
