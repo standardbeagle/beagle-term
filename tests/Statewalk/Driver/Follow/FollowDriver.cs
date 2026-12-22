@@ -43,6 +43,7 @@ sealed class FollowDriver : IScenarioDriver
     private string? _post;
     private string? _scriptPost;
     private bool _heard;
+    private Dictionary<string, (List<string> Mail, List<(string EventId, string Type)> Answers)>? _offers;
 
     private const int ScriptPid = 900;
     private static int PidOf(string agent) => 100 + Array.IndexOf(Agents, agent);
@@ -95,6 +96,7 @@ sealed class FollowDriver : IScenarioDriver
 
     public async Task<Reply> PerformAsync(Request r)
     {
+        _offers = null;
         var inst = r.Instance!;
         if (r.Action is "send" or "ask" or "askRound" or "scriptAsks" or "hear" && Holder is null) return Reply.Refused("no-agent", "no agent runs the conversation");
         if (r.Action is "answer" or "dismiss" && _post is null) return Reply.Refused("unasked", "nothing was asked");
@@ -230,12 +232,19 @@ sealed class FollowDriver : IScenarioDriver
         return Reply.Unsupported($"no binding for {r.Machine}.{r.Action}");
     }
 
+    /// <summary>Whoever runs and is offered anything, and what. Asked once after each step: every instance of the model is
+    /// observed then, nothing happens in between, and all are held to the same answer.</summary>
+    private async Task<Dictionary<string, (List<string> Mail, List<(string EventId, string Type)> Answers)>> OffersAsync()
+    {
+        var offers = new Dictionary<string, (List<string> Mail, List<(string EventId, string Type)> Answers)>(StringComparer.Ordinal);
+        foreach (var name in Running.Append("stranger")) offers[name] = await _daemon.OfferedAsync(Id(name), Token(name));
+        return offers;
+    }
+
     public async Task<Reply> ObserveAsync(string machine, string instance)
     {
         if (machine == "Daemon") return Reply.Ok("Serving");
-        // Whoever runs and is offered anything, and what.
-        var offers = new Dictionary<string, (List<string> Mail, List<(string EventId, string Type)> Answers)>(StringComparer.Ordinal);
-        foreach (var name in Running.Append("stranger")) offers[name] = await _daemon.OfferedAsync(Id(name), Token(name));
+        var offers = _offers ??= await OffersAsync();
         var holder = Holder;
         switch (machine)
         {
