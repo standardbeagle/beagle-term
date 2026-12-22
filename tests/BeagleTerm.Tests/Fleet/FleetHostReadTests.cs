@@ -246,12 +246,13 @@ public sealed class FleetHostReadTests : IDisposable
     /// chooses. The back-off made this 17 minutes, in which a machine that was gone still listed its runs as "stale".
     /// </summary>
     [Theory]
-    [InlineData(true, 90)]
-    [InlineData(false, 180)]
-    public async Task AMachineThatGoesDown_IsSaidToBeUnreachable_WithinMinutes(bool watching, int seconds)
+    [InlineData("watching", 90)]
+    [InlineData("passing", 180)]
+    [InlineData("nobody", 180)]           // and nothing runs there: the longest wait there is
+    public async Task AMachineThatGoesDown_IsSaidToBeUnreachable_WithinMinutes(string who, int seconds)
     {
-        _runs = Fits;
-        _alloc.SnapshotSince(null, null, watching);
+        void Look() { if (who != "nobody") _alloc.SnapshotSince(null, null, who == "watching"); }
+        Look();
         var wait = _poller.WaitAfter((await _poller.PollOnceAsync(CancellationToken.None)).State == "ok");
         _sshAnswers = false;
         var down = _time.GetUtcNow();
@@ -259,12 +260,35 @@ public sealed class FleetHostReadTests : IDisposable
         for (var i = 0; i < 20 && state != "unreachable"; i++)
         {
             _time.Advance(wait);
-            _alloc.SnapshotSince(null, null, watching);
+            Look();
             state = (await _poller.PollOnceAsync(CancellationToken.None)).State;
             wait = _poller.WaitAfter(state == "ok");
         }
         Assert.Equal("unreachable", state);
         Assert.InRange(_time.GetUtcNow() - down, TimeSpan.Zero, TimeSpan.FromSeconds(seconds));
+    }
+
+    /// <summary>A booking wakes the poll seconds after the machine went: the two failures that follow are close together, and count all the same.</summary>
+    [Fact]
+    public async Task AWakeJustAfterItWent_DoesNotPutOffSayingSo()
+    {
+        _alloc.SnapshotSince(null, null);
+        _poller.WaitAfter((await _poller.PollOnceAsync(CancellationToken.None)).State == "ok");
+        _sshAnswers = false;
+        _time.Advance(TimeSpan.FromSeconds(5));
+        Assert.Equal("stale", (await _poller.PollOnceAsync(CancellationToken.None)).State);
+        _time.Advance(_poller.WaitAfter(false));
+        Assert.Equal("unreachable", (await _poller.PollOnceAsync(CancellationToken.None)).State);
+    }
+
+    /// <summary>A window that answers every read with something that is no answer holds no connection worth asking often over.</summary>
+    [Fact]
+    public async Task AnAnswerThatIsNotOne_IsNoConnection()
+    {
+        _window = _ => new WindowRequests.Answer(true, JsonSerializer.SerializeToElement(new { ok = true }), null);
+        await _poller.PollOnceAsync(CancellationToken.None);
+        _alloc.SnapshotSince(null, null, watching: false);
+        Assert.Equal(FleetAllocations.PassingInterval, _poller.WaitNow!());
     }
 
     [Fact]
@@ -356,7 +380,7 @@ public sealed class FleetHostReadTests : IDisposable
         // makes it poll twice in a row, and the wait it chose in between is gone before anything can see it.
         _sshAnswers = false;
         _poller.Start();
-        await WaitFor(() => _poller.WaitChosen == FleetMachinePoller.IdleInterval);   // nobody looks: the long wait outlasts the back-off
+        await WaitFor(() => _poller.WaitChosen == FleetMachinePoller.FailingWait(1));   // nobody looks: asked again soon all the same, to know
         _alloc.SnapshotSince(null, null);   // the fleet opens: asked at once, and failing again it waits 60 s, not the watching 15 s
         await WaitFor(() => _poller.WaitChosen == FleetMachinePoller.FailingWait(2));
 
