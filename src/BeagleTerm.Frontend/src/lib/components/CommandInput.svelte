@@ -1385,6 +1385,9 @@
     return whileVisible(() => { connectingNow = Date.now(); }, 1000);
   });
   const connectElapsedMs = $derived(connecting && connectingSince !== null ? Math.max(0, connectingNow - connectingSince) : null);
+  const placeholder = $derived(connecting
+    ? withConnectElapsed(desktopStore.connectionStatus ?? '', connectElapsedMs)
+    : getPlaceholder(desktopStore.isSessionReady, desktopStore.connectionStatus, desktopStore.activeExecutionIds.length, desktopStore.foregroundKind));
 </script>
 
 <!-- A host that needs setup shows its card in the output area (Terminal.svelte); the bar is tinted meanwhile. -->
@@ -1499,6 +1502,9 @@
     <div class="input-overlay" aria-hidden="true" bind:this={overlayElement}>
       <span class="input-mirror">{desktopStore.inputBuffer}</span>{#if machineGhost}<span class="phantom-text" data-testid="machine-ghost">{machineGhost}</span>{:else if phantomText}<span class="phantom-text">{phantomText}</span>{/if}
     </div>
+    {#if desktopStore.isSessionReady && !desktopStore.inputBuffer}
+      <span class="entry-placeholder" aria-hidden="true" data-testid="entry-placeholder">{placeholder}</span>
+    {/if}
     <textarea
       bind:this={inputElement}
       class="input"
@@ -1526,7 +1532,7 @@
         }, 150);
       }}
       disabled={!desktopStore.isSessionReady}
-      placeholder={connecting ? withConnectElapsed(desktopStore.connectionStatus ?? '', connectElapsedMs) : getPlaceholder(desktopStore.isSessionReady, desktopStore.connectionStatus, desktopStore.activeExecutionIds.length, desktopStore.foregroundKind)}
+      {placeholder}
       spellcheck="false"
       autocomplete="off"
       autocapitalize="off"
@@ -2176,7 +2182,21 @@
   .input:enabled::placeholder {
     white-space: nowrap;
     overflow: hidden;
+    color: transparent;
+  }
+  /* The same words, drawn: a textarea cuts its own placeholder in the middle of a word, whatever `text-overflow` says. */
+  .entry-placeholder {
+    position: absolute;
+    inset: 0 0 auto;
+    padding: var(--spacing-xs) 0;
+    overflow: hidden;
+    white-space: nowrap;
     text-overflow: ellipsis;
+    pointer-events: none;
+    color: var(--fg-muted);
+    font-family: var(--font-mono);
+    font-size: var(--font-size);
+    line-height: 1.4;
   }
 
   /* Connecting is the terminal's own business: muted, still text with the elapsed time (withConnectElapsed), never the

@@ -52,6 +52,15 @@ test('at every pane width the command bar keeps its parts inside, and its height
     for (const [width, above] of [[single + 200, 0], [single, 0], [single - 4, 1], [400, 1], [300, 2], [150, 2]]) {
       await place.setPaneWidth(width);
       expect(await place.linesAboveEntry(), `lines above the entry in a pane of ${width} px`).toBe(above);
+      const hint = bar.getByTestId('entry-placeholder');
+      await textarea(page).fill('');
+      await expect(hint).toHaveText('Enter command...');
+      expect(await hint.evaluate((el) => {
+        const own = (el.parentElement!.querySelector('textarea')!).getBoundingClientRect();
+        const box = el.getBoundingClientRect();
+        // Words that don't fit end in an ellipsis, inside the entry.
+        return box.width <= own.width + 1 && (el.scrollWidth <= el.clientWidth || getComputedStyle(el).textOverflow === 'ellipsis');
+      }), `the entry's hint in a pane of ${width} px`).toBe(true);
       const heights: Record<string, number> = {};
       const whole: Record<string, number> = {};
       for (const line of ['', 'l', 'ls', `@${place.other.slice(0, 5)}`, `@${place.other}`, `@${place.other} ls`]) {
