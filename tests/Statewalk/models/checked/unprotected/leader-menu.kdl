@@ -1,0 +1,120 @@
+// UNPROTECTED VARIANT of ../leader-menu.kdl, for evidence only: the menu shows the moment the leader is pressed.
+// `statewalk check` on it must report the invariant violation; testwalk does not run it.
+// The leader key and its menu (lib/stores/leader.svelte.ts, lib/leader/machine.ts; docs/features/leader-key.md).
+//
+// Ctrl+' arms the leader anywhere in the window, a focused terminal included. The keys after it walk a tree: a group's
+// key goes down a level, a command's key runs it, Backspace goes up, Esc cancels. The menu that lists a level is shown
+// only once the user has paused for LEADER_MENU_DELAY_MS since the last key, so a sequence typed from memory runs
+// without the menu ever appearing (no flash). The leader pressed twice before the menu shows sends Ctrl+' on to the
+// program, the one way it gets the chord; pressed while the menu shows, it cancels. Every other key while the leader is
+// armed is the menu's: one that selects nothing stays at its level and says so, it never reaches the program. With the
+// leader idle, every key is the program's: Ctrl+B is readline's and a nested tmux's again.
+//
+// Safety: a key meant for the menu never reaches the program (`no-stray-key`), and the menu never flashes up for a
+// sequence typed faster than the delay (`never-flashes`). The unprotected variants show the menu at once on the leader
+// (unprotected/leader-menu.kdl: it appears and vanishes under a fast sequence) and let a key that selects nothing fall
+// through to the program, as a which-key that gives up on an unknown key does (unprotected/leader-menu-leaks.kdl).
+//
+// Check and TLC only: this is the window's own state, which the daemon's driver does not host. The cases are driven by
+// machine.test.ts against the reducer and in a real window by leader-menu.spec.ts.
+model "unprotected-leader-menu"
+
+actor "user" role="user"
+actor "window" role="window"
+
+machine "Leader" {
+    state "Idle" initial=#true terminal=#true observe="no leader: every key goes to the focused program"
+    state "Armed" observe="the leader was pressed at the top level; the menu waits for a pause before it shows"
+    state "Open" observe="the top level's menu is shown"
+    state "Inside" observe="a group's key was pressed; its menu waits for a pause before it shows"
+    state "InsideOpen" observe="a group's menu is shown"
+    state "Flashed" observe="the menu appeared and vanished under a sequence typed faster than the delay"
+    instance "l"
+
+    action "pressesLeader" description="Ctrl+' with the leader idle: the menu shows at once" {
+        move from="Idle" to="Open"
+        roles "user"
+    }
+    action "pressesLeaderAgain" description="Ctrl+' again before the menu shows: the chord goes on to the program" {
+        move from="Armed" to="Idle"
+        roles "user"
+        effect instance="p" from="Untouched" to="GotLeader"
+    }
+    action "pressesLeaderToClose" description="Ctrl+' while a menu shows, or inside a group: cancels" {
+        move from="Open" to="Idle"
+        move from="Inside" to="Idle"
+        move from="InsideOpen" to="Idle"
+        roles "user"
+    }
+    action "pauses" environment=#true clock description="no key for the delay since the last one: the level's menu shows" {
+        move from="Armed" to="Open"
+        move from="Inside" to="InsideOpen"
+        roles "window"
+    }
+    action "picksGroup" description="a group's key: down a level (the menu stays shown if it was)" {
+        move from="Armed" to="Inside"
+        move from="Open" to="InsideOpen"
+        roles "user"
+    }
+    action "picksCommand" description="a command's key, or a fixed key (an arrow, a digit): it runs; the menu shown a moment ago vanishes" {
+        move from="Armed" to="Idle"
+        move from="Open" to="Flashed"
+        move from="Inside" to="Idle"
+        move from="InsideOpen" to="Idle"
+        roles "user"
+    }
+    action "picksNothing" description="a key bound to nothing at this level: the menu shows and says so; the key goes nowhere" {
+        move from="Armed" to="Open"
+        move from="Open" to="Open"
+        move from="Inside" to="InsideOpen"
+        move from="InsideOpen" to="InsideOpen"
+        roles "user"
+    }
+    action "backspaces" description="Backspace: up a level; at the top level it cancels" {
+        move from="Inside" to="Armed"
+        move from="InsideOpen" to="Open"
+        move from="Armed" to="Idle"
+        move from="Open" to="Idle"
+        roles "user"
+    }
+    action "escapes" description="Esc, the menu's ×, a click outside it" {
+        move from="Armed" to="Idle"
+        move from="Open" to="Idle"
+        move from="Inside" to="Idle"
+        move from="InsideOpen" to="Idle"
+        roles "user"
+    }
+    action "losesFocus" environment=#true description="the window loses focus (another application, a dialog)" {
+        move from="Armed" to="Idle"
+        move from="Open" to="Idle"
+        move from="Inside" to="Idle"
+        move from="InsideOpen" to="Idle"
+        roles "window"
+    }
+    action "settles" environment=#true description="a flashed menu is gone" {
+        move from="Flashed" to="Idle"
+        roles "window"
+    }
+    action "typesToProgram" description="any key with the leader idle (Ctrl+B among them): the program receives it" {
+        move from="Idle" to="Idle"
+        roles "user"
+        effect instance="p" from="Untouched" to="GotKey"
+    }
+}
+
+machine "Program" {
+    state "Untouched" initial=#true terminal=#true observe="the focused program has received nothing yet"
+    state "GotKey" terminal=#true observe="it received a key typed with the leader idle"
+    state "GotLeader" terminal=#true observe="it received Ctrl+' from a doubled leader"
+    state "GotStray" terminal=#true observe="it received a key that was typed for the menu"
+    instance "p"
+
+    action "readsOn" environment=#true description="the program consumes what it was sent" {
+        move from="GotKey" to="Untouched"
+        move from="GotLeader" to="Untouched"
+        roles "window"
+    }
+}
+
+invariant "no-stray-key" "not (p is GotStray)"
+invariant "never-flashes" "not (l is Flashed)"

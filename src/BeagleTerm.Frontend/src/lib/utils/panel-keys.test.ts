@@ -18,9 +18,14 @@ describe('matchPanelKey', () => {
     expect(matchPanelKey(k('Escape'), { ...Q, inText: true })).toEqual({ type: 'close' });
   });
 
-  it('Esc dismisses a notice that can be dismissed, else closes', () => {
-    expect(matchPanelKey(k('Escape'), U)).toEqual({ type: 'dismiss' });
+  it('Esc closes a panel as its × does, never dismissing; only a list dismisses a row with it; D / Delete dismiss', () => {
+    expect(matchPanelKey(k('Escape'), U)).toEqual({ type: 'close' });
+    expect(matchPanelKey(k('Escape'), { ...U, escDismisses: true })).toEqual({ type: 'dismiss' });
     expect(matchPanelKey(k('Escape'), { kind: 'update' })).toEqual({ type: 'close' });
+    expect(matchPanelKey(k('d'), U)).toEqual({ type: 'dismiss' });
+    expect(matchPanelKey(k('Delete'), U)).toEqual({ type: 'dismiss' });
+    expect(matchPanelKey(k('d'), { kind: 'update' })).toBeNull();
+    expect(matchPanelKey(k('d'), { ...Q, dismissible: true })).toBeNull();
   });
 
   it('S skips a question; Alt+S skips from an answer box too, by code', () => {

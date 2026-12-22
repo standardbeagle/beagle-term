@@ -162,7 +162,7 @@ describe('AgentCarousel', () => {
     expect(host!.querySelectorAll('[data-testid="agent-carousel-dot"]')).toHaveLength(3);
   });
 
-  it("answers the panels' keys: J / K and Home / End between cards, Esc collapses on a question and dismisses a notice", async () => {
+  it("answers the panels' keys: J / K and Home / End between cards, D dismisses a notice, Esc only collapses (as on a question)", async () => {
     await listed([
       wire('older', '2026-12-01T09:00:00Z'),
       wire('newer', '2026-12-01T10:00:00Z'),
@@ -185,15 +185,23 @@ describe('AgentCarousel', () => {
     await settle();
     expect(count()).toBe('1 / 3');
 
-    // Esc on a notice dismisses it (never on a question: that only closes the view).
+    // D dismisses a notice; Esc never does (panel-close.ts: closing is never dismissing).
     key('j');
     await settle();
     expect(slideTitle()).toBe('2 of 3: Report newer');
-    key('Escape');
+    key('d');
     await settle();
     expect(mockTryRequest.mock.calls.some(([m, p]) => /:dismiss$/.test(m as string) && (p as { ids: string[] }).ids.includes('newer'))).toBe(true);
     expect(count()).toBe('2 / 2');
 
+    key('End');
+    await settle();
+    key('Escape');
+    await settle();
+    expect(carousel()!.hasAttribute('data-collapsed')).toBe(true);
+    expect(mockTryRequest.mock.calls.filter(([m]) => /:dismiss$/.test(m as string))).toHaveLength(1);
+    carousel()!.querySelector<HTMLButtonElement>('[data-testid="agent-carousel-expand"]')!.click();
+    await settle();
     key('Home');
     await settle();
     expect(slideTitle()).toContain('Pick one q1');

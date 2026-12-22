@@ -97,7 +97,7 @@
     {#if list.length}
       <button type="button" class="link" data-testid="notices-dismiss-all" onclick={() => void notices.dismiss(list).then(report)}>Dismiss all</button>
     {/if}
-    <button type="button" class="close" aria-label="Close notices" onclick={() => notices.closePanel()}>{'×'}</button>
+    <button data-panel-close type="button" class="close" aria-label="Close notices" onclick={() => notices.closePanel()}>{'×'}</button>
   </header>
   {#if error}<p class="err" role="alert">{error}</p>{/if}
   {#if list.length === 0 && lists.earlier.length > 0}

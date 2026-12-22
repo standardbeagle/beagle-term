@@ -13,7 +13,7 @@ namespace BeagleTerm.Tests.AcpMcp;
 /// </summary>
 public sealed class AcpMcpOfferTests : IDisposable
 {
-    private readonly string _tools = Path.Combine(Path.GetTempPath(), "beagleterm-tests", "acp-mcp-" + Guid.NewGuid().ToString("N"));
+    private readonly string _tools = TestTemp.NewPath("beagleterm-tests-acp-mcp-");
 
     public AcpMcpOfferTests()
     {
