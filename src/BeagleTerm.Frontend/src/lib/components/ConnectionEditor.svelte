@@ -420,7 +420,7 @@
 </script>
 
 <!-- svelte-ignore a11y_no_static_element_interactions -->
-<div class="overlay" onkeydown={handleKeydown} role="dialog" aria-label="Manage Connections" tabindex="-1">
+<div class="overlay" onkeydown={handleKeydown} role="dialog" aria-modal="true" aria-label="Manage Connections" tabindex="-1">
   <!-- svelte-ignore a11y_no_static_element_interactions -->
   <div class="editor-card" onclick={(e) => e.stopPropagation()} onkeydown={handleKeydown}>
     <div class="editor-header">
@@ -881,6 +881,8 @@
     color: var(--text-muted);
     font-size: 1.4em;
     cursor: pointer;
+    min-width: 28px;
+    min-height: 28px;
     padding: 0 4px;
     line-height: 1;
   }
@@ -1187,5 +1189,18 @@
   .insecure-notice {
     border-color: var(--intent-error);
     color: var(--intent-error);
+  }
+
+  /* A half-width window: the list above the form. Beside it, its 200 px left the fields too narrow to read a host in. */
+  @media (max-width: 620px) {
+    .editor-body { flex-direction: column; overflow-y: auto; }
+    .profile-list { flex: none; max-height: 30vh; }
+    .profile-list-panel { flex: none; width: auto; border-right: none; border-bottom: 1px solid var(--border); }
+    .edit-panel { flex: none; overflow-y: visible; }
+    .form-actions, .form-actions-right { flex-wrap: wrap; gap: 8px; }
+  }
+  /* A short one (a laptop at 200 %) gives the dialog what height there is. */
+  @media (max-height: 600px) {
+    .editor-card { max-height: 96vh; }
   }
 </style>
