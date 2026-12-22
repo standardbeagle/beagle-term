@@ -109,6 +109,7 @@ test('a repository folder\'s "New agent here" asks in one form, makes the worktr
 
     // A toast says what was made, and where.
     await expect(page.locator('.toast', { hasText: 'New agent here' }).filter({ hasText: branch })).toBeVisible({ timeout: 60_000 });
+    await shot(page, '3-opened-terminal'); // while the toast is up
     // The agent's terminal took the keyboard...
     await expect.poll(() => page.evaluate(() => document.activeElement?.classList.contains('xterm-helper-textarea') ?? false),
       { timeout: 30_000, message: 'the opened terminal is focused' }).toBe(true);
@@ -117,7 +118,7 @@ test('a repository folder\'s "New agent here" asks in one form, makes the worktr
     await page.keyboard.type('pwd');
     await page.keyboard.press('Enter');
     await expect.poll(() => readXtermContent(page), { timeout: 20_000 }).toMatch(new RegExp(`repo-wt[\\\\/]${escapeRe(slug)}`));
-    await shot(page, '3-opened-terminal');
+    await shot(page, '4-terminal-in-worktree');
     // End the shell, so the worktree folder is not held open when it is removed.
     await page.keyboard.type('exit');
     await page.keyboard.press('Enter');
