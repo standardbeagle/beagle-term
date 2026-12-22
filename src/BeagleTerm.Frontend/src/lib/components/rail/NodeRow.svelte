@@ -313,7 +313,7 @@
   const hasDetail = $derived(!!(detail?.text || detail?.beside));
   /** The name has the row to itself, and the rest what it leaves. The row's height comes from `room` and `oneLine`, never from a state. */
   const narrow = $derived(!!line && room !== 'all');
-  const folded = $derived(oneLine && room !== 'tall');
+  const folded = $derived(oneLine && !narrow);
   /** The last line of a `line` row: only what the others do not say. */
   const extra = $derived(phrases.filter((p) => p.key === 'why' || p.key === 'cwd' || p.key.startsWith('fail')));
   const more = $derived(narrow ? [] : extra);
@@ -325,7 +325,7 @@
     if (!line) return [];
     const state = stateSaid ? stateText(stateSaid) : null;
     const title = [detail?.text, detail?.beside];
-    return [line.lead, ...(folded && !narrow ? [...title, state] : [state, ...title, sideBranch]), node.hostLabel, ...extra.map((p) => p.text)];
+    return [line.lead, ...(folded ? [...title, state] : [state, ...title, sideBranch]), node.hostLabel, ...extra.map((p) => p.text)];
   });
   // An ended row always says so: "ended" is the whole difference from a quiet one.
   const isEnded = $derived(node.status === 'exited' || node.status === 'lost');
@@ -338,7 +338,6 @@
   class:two={line ? (hasDetail && !folded) || more.length > 0 || !!node.hostLabel : twoLines}
   class:line={!!line}
   class:narrow
-  class:folded={narrow && folded}
   class:tall={narrow && room === 'tall'}
   class:needs-you={!!line && needsYou}
   class:ended={isEnded}
@@ -423,7 +422,7 @@
         {@const [head, tail] = nameParts(line.lead)}
         <span class="p" data-testid="rail-lead" title={narrow && wholeState ? `${line.lead} — ${wholeState}` : line.lead}><span class="ph">{head}</span>{#if tail}<span class="pt"><bdi>{tail}</bdi></span>{/if}</span>
         {#if who && sayAgent && !narrow && !(hasDetail && folded)}<span class="ag" data-testid="rail-agent" data-mark={who.mark} title={who.who} aria-hidden="true"></span>{/if}
-        {#if detail && hasDetail && folded && !narrow}
+        {#if detail && hasDetail && folded}
           <span class="a" class:branch={detail.isBranch} data-testid="rail-about" title={wholeDetail}>{detail.text ?? ''}{#if detail.beside}<span class="tw">{detail.text ? ' · ' : ''}{detail.beside}</span>{/if}</span>
         {/if}
       {:else}
@@ -633,10 +632,11 @@
     white-space: nowrap;
     font-weight: 650;
   }
-  /* Cut in the middle (nameParts): the first part loses its end, the second its start. */
+  /* Cut in the middle (nameParts): the first part loses its end, the second its start. Each gets its share of the room,
+     and what the other leaves of its own. */
   .ph, .pt { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
-  .ph { flex: 0 1 auto; }
-  .pt { flex: none; max-width: 60%; direction: rtl; text-align: left; }
+  .ph { flex: 1 1 40%; max-width: max-content; }
+  .pt { flex: 1 1 60%; max-width: max-content; direction: rtl; text-align: left; }
   .a {
     flex: 1 1 0;
     min-width: 0;
@@ -697,8 +697,8 @@
     box-shadow: inset 3px 0 0 var(--st-needs);
   }
 
-  /* ── A narrow list (rail-fit.ts): always two lines, one when the list is out of height ─────── */
-  .node.narrow:not(.folded) .pair {
+  /* ── A narrow list (rail-fit.ts): every row has two lines, whatever its state ───────────────── */
+  .node.narrow .pair {
     display: flex;
     flex-direction: column;
     gap: 1px;
@@ -706,9 +706,9 @@
     overflow: hidden;
   }
   /* A name too long for one line takes the second, and what was there is out of the box. */
-  .node.narrow:not(.folded) .l1 { flex: none; }
-  .node.narrow:not(.folded) .p { flex-wrap: wrap; }
-  .node.narrow:not(.folded) .ph, .node.narrow:not(.folded) .pt { flex: 0 1 auto; max-width: 100%; }
+  .node.narrow .l1 { flex: none; }
+  .node.narrow .p { flex-wrap: wrap; }
+  .node.narrow .ph, .node.narrow .pt { flex: 0 1 auto; max-width: 100%; }
   .node.narrow .s { flex: 0 1 auto; margin-left: 0; }
   /* Beside the state when there is room for some words of it, else not at all. */
   .node.narrow .d2t { flex: 1 1 10ch; }

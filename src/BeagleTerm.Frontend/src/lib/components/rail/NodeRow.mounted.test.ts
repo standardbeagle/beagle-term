@@ -130,18 +130,10 @@ describe('NodeRow in a narrow list', () => {
     expect(q('rail-lead')?.title).toMatch(/^standardbeagle-tools — failed · .*alpha-proj/);
   });
 
-  it('out of height, a narrow row is its name alone; the narrowest never folds', async () => {
+  it('keeps its second line when the list is out of height', async () => {
     render({ line, stateSaid: needs, room: 'name', oneLine: true });
     await settle();
-    expect(row().classList.contains('folded')).toBe(true);
-    expect(q('rail-state')).toBeNull();
-    unmount(mounted!);
-    mounted = null;
-    host?.remove();
-    render({ line, stateSaid: needs, room: 'tall', oneLine: true });
-    await settle();
-    expect(row().classList.contains('folded')).toBe(false);
-    expect(q('rail-state')?.textContent).toBe('needs you 4m');
+    expect(row().querySelector('.d2 [data-testid="rail-state"]')?.textContent).toBe('needs you 4m');
   });
 });
 

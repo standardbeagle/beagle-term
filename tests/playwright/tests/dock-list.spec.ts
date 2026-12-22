@@ -213,6 +213,15 @@ const heights = (page: Page) => rows(page).evaluateAll((els) => Object.fromEntri
 
 const ALIKE = { 't-work': 'standardbeagle-tools', 't-idle': 'standardbeagle-tasks' };
 
+test('a name that fits is whole, however long its last word', async ({ browser, baseURL }) => {
+  const { page, close } = await open(browser, baseURL, { count: 5, rail: 300, projects: { 't-work': 'api-documentation' } });
+  try {
+    expect((await readable(page))['t-work'].join('')).toBe('api-documentation');
+  } finally {
+    await close();
+  }
+});
+
 for (const [rail, text] of [[180, 32], [180, 20], [180, 14], [230, 14], [264, 20]]) {
   test(`rail ${rail}, text ${text}: two projects that begin alike are told apart, and a state changes no row's height`, async ({ browser, baseURL }) => {
     const { page, host, close } = await open(browser, baseURL, { count: 5, rail, text, projects: ALIKE });

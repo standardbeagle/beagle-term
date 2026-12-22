@@ -218,24 +218,21 @@
     return () => watch.disconnect();
   });
 
-  /** A row with a second line to give up: a title to put there, or a name that has the first line to itself. */
-  const hasSecond = (line: ProcessLine | null | undefined) => !!line && (room === 'name' || !!line.about || !!line.branch);
-
-  /** The rows with a line to give up, and everything else in the list, by key alone: a state is not in it. */
+  /** The rows with a title to give a line to, and everything else in the list, by key alone: a state is not in it. */
   const fitKeys = $derived([...children].flatMap(([id, c]) =>
-    [id, ...c.notes.map((n) => n.key), ...c.rows.map((r) => (hasSecond(r.line) ? `${r.node.key}+` : r.node.key))]).sort().join('\n'));
+    [id, ...c.notes.map((n) => n.key), ...c.rows.map((r) => (r.line?.about || r.line?.branch ? `${r.node.key}+` : r.node.key))]).sort().join('\n'));
 
   /** Fits the rows to the list's height when one comes or goes, or the height, the room or the text size changes, and at no other time. */
   $effect(() => {
     void fitKeys;
     const secondLine = secondLinePx(textPx);
-    // Too narrow for a name on one line: the list scrolls.
-    if (room === 'tall') { oneLine = new Set(); return; }
+    // In a narrow list the second line is the name's when it needs it: the list scrolls instead.
+    if (room !== 'all') { oneLine = new Set(); return; }
     const available = listHeight;
     untrack(() => {
       if (!treeEl || available <= 0) return;
       const rows: FitRow[] = [...children.values()].flatMap((c) => c.rows)
-        .filter((r) => hasSecond(r.line))
+        .filter((r) => r.line && (r.line.about || r.line.branch))
         .map(({ node }) => ({ key: node.key, needs: node.status === 'needs', idleSince: idleSince(node) }));
       const content = document.createRange();
       content.selectNodeContents(scrollerOf(treeEl)!);

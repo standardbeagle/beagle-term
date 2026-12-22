@@ -31,8 +31,8 @@ export function oneLineRows(rows: readonly FitRow[], fullHeight: number, availab
  *
  * - `all`: the name and its state on the first line, what it is about on the second.
  * - `name`: the name has the first line to itself, and the second when it needs it; the state, then what it is about, are
- *   on what the name leaves.
- * - `tall`: the same with a smaller indent and tile, and no row goes down to one line: the list scrolls instead.
+ *   on what the name leaves. No row goes down to one line: the list scrolls instead.
+ * - `tall`: the same with a smaller indent and tile.
  *
  * It comes from the width and the text size alone. A state, which changes by itself, must not change a row's height.
  */
