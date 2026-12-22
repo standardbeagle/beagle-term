@@ -49,13 +49,15 @@ export function nameLeadsWithProject(name: string, project: string): boolean {
 
 /**
  * Such a name in two: the words that say the project, as the desktop writes them, and what it adds (`Beagle Term` and
- * `releases`). Nothing added is `''`.
+ * `releases`). The mark between them stays with the project (`mapkit-` and `labels`), so names that differ in it still do.
+ * Nothing added is `''`.
  */
 export function splitAfterProject(name: string, project: string): [string, string] {
   let end = 0;
   for (const _ of words(project)) end += /^[^\p{L}\p{N}]*[\p{L}\p{N}]+/u.exec(name.slice(end))?.[0].length ?? 0;
-  const own = name.slice(end).replace(/^[\s\-:;,./\\_|·–—]+/, '').trim();
-  return /[\p{L}\p{N}]/u.test(own) ? [name.slice(0, end), own] : [name, ''];
+  end += /^(?:\s*[-:;,./\\_|·–—]+\s+|\s+|[-:;,./\\_|·–—])/.exec(name.slice(end))?.[0].length ?? 0;
+  const own = name.slice(end).trim();
+  return /[\p{L}\p{N}]/u.test(own) ? [name.slice(0, end).trimEnd(), own] : [name, ''];
 }
 
 export function desktopProjectLead(terminals: readonly LeadTerminal[], alreadySaid: readonly (string | null | undefined)[] = []): ProjectLead | null {
