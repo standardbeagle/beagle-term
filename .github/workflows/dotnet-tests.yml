@@ -95,6 +95,7 @@ jobs:
               relevant=false
               while IFS= read -r f; do
                 for p in 'src/*' 'tests/*' 'third_party/XTerm.NET/*' 'scripts/*' 'tools/lint/*' 'Directory.Build.props' 'Directory.Build.targets' 'Directory.Packages.props' 'global.json' 'nuget.config' '.tman.kdl' '.github/workflows/dotnet-tests.yml'; do
+                  # shellcheck disable=SC2254 # $p is a path glob on purpose
                   case "$f" in $p) relevant=true ;; esac
                 done
               done <<< "$files"
@@ -196,16 +197,9 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      # The runner service runs as NETWORK SERVICE, whose TEMP (C:\Windows\ServiceProfiles\
-      # NetworkService\AppData\Local\Temp) is too long to hold a Unix socket path (SocketPathBuilder's
-      # 100-byte budget): the daemon cannot bind, 71 gate tests fail and the E2E backend dies at
-      # startup. RUNNER_TEMP (C:\sb-runner\_work\_temp) is short and emptied after every job.
-      - name: Short TEMP for Unix socket paths
-        if: runner.os == 'Windows'
-        shell: pwsh -NoProfile -NonInteractive -Command ". '{0}'"
-        run: |
-          "TEMP=$env:RUNNER_TEMP" >> $env:GITHUB_ENV
-          "TMP=$env:RUNNER_TEMP" >> $env:GITHUB_ENV
+      # The job's own temp directory, emptied by the runner after the job, and on Windows short enough
+      # for a Unix socket path (.github/actions/private-temp).
+      - uses: ./.github/actions/private-temp
 
       - uses: actions/setup-dotnet@v4
         env:

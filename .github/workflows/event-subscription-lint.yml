@@ -40,6 +40,7 @@ jobs:
             relevant=false
             while IFS= read -r f; do
               for p in 'src/*.cs' 'tools/lint/check-event-subscriptions.sh' 'tools/lint/event-subscription-allowlist.txt' '.github/workflows/event-subscription-lint.yml'; do
+                # shellcheck disable=SC2254 # $p is a path glob on purpose
                 case "$f" in $p) relevant=true ;; esac
               done
             done <<< "$files"
