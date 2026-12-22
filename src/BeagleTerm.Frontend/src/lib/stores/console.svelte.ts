@@ -10,6 +10,8 @@
 import { SvelteMap } from 'svelte/reactivity';
 import { connectOptions } from './user-open';
 import { tryRequest, type RpcError } from './rpc';
+import { getConnectionStatus, onConnectionChange } from './messages';
+import { LINK_DOWN_CODE } from './late-delivery';
 import { sessionManagerStore } from './session-manager.svelte';
 import { processConnectionKey, connectionStore, LOCAL_CONNECTION_KEY } from './connection.svelte';
 import { notificationStore } from './notifications.svelte';
@@ -76,8 +78,20 @@ function hooksOf(h: MachineConnectHooks): MachineConnectHooks {
   return { ...(h.onFailed ? { onFailed: h.onFailed } : {}), ...(h.onConnected ? { onConnected: h.onConnected } : {}) };
 }
 
+/** The request never left this page: the owner knows nothing of it. */
+export const LINK_DOWN = 'link-down';
+/** The request left and no answer came back: the owner may have acted on it. */
+export const NO_ANSWER = 'no-answer';
+
 function refusalOf(error: RpcError): ConsoleRefusal {
-  const payload = error.payload as { error?: string; reason?: string } | undefined;
+  const payload = error.payload as { error?: string; reason?: string; code?: string } | undefined;
+  // The page's own link, not the owner's word: said plainly, never as the name of a message.
+  if (error.code === 'disconnected' && payload?.code === LINK_DOWN_CODE) {
+    return { message: 'Not sent: BeagleTerm is reconnecting. Try again when it is back.', reason: LINK_DOWN };
+  }
+  if (error.code === 'disconnected' || error.code === 'timeout') {
+    return { message: 'BeagleTerm did not answer, so this may or may not have been done.', reason: NO_ANSWER };
+  }
   return { message: payload?.error ?? error.message, reason: payload?.reason };
 }
 
@@ -96,8 +110,30 @@ function createConsoleStore() {
   /** CLIs whose daemon has no console ops (an older build): the entry falls back to the old per-desktop toggle. */
   const unsupported = new SvelteMap<string, true>();
 
+  /** Commands whose accept or claim got no answer, by accept id: withdrawn once the link is back. */
+  const unanswered = new Map<string, string>();
+  let stopWatchingLink: (() => void) | null = null;
+
   function homeKeyOf(cli: DesktopProcess): string {
     return processConnectionKey(cli);
+  }
+
+  /**
+   * A command whose accept or claim got no answer is the user's to run again, so the owner must not start it later
+   * from its queue: the row is withdrawn if it still waits. One that did start stays started (compare-and-set).
+   */
+  function withdrawWhenBack(cliId: string, acceptId: string): void {
+    unanswered.set(acceptId, cliId);
+    stopWatchingLink ??= onConnectionChange((change) => { if (change.status === 'connected') withdrawUnanswered(); });
+    if (getConnectionStatus() === 'connected') withdrawUnanswered();
+  }
+
+  function withdrawUnanswered(): void {
+    for (const [acceptId, cliId] of [...unanswered]) {
+      unanswered.delete(acceptId);
+      void op('consoleClaim', cliId, { consoleId: cliId, acceptId, from: 'waiting', to: 'cancelled', reason: 'no-answer' })
+        .then((r) => { if (!r.ok && (r.refusal.reason === LINK_DOWN || r.refusal.reason === NO_ANSWER)) unanswered.set(acceptId, cliId); });
+    }
   }
 
   function apply(cliId: string, next: unknown): ConsoleSettings | null {
@@ -398,6 +434,7 @@ function createConsoleStore() {
       if (unsupported.has(cli.id)) return null;
       const acceptId = crypto.randomUUID();
       const r = await op('consoleAccept', cli.id, { consoleId: cli.id, homeHostKey: homeKeyOf(cli), acceptId, hostKey, command, place });
+      if (!r.ok && r.refusal.reason === NO_ANSWER) withdrawWhenBack(cli.id, acceptId);
       if (!r.ok) return r.refusal.reason === 'unsupported' ? null : r.refusal;
       const seq = Number(r.value?.entry?.seq);
       return Number.isFinite(seq) && seq > 0 ? { seq, acceptId } : null;
@@ -409,8 +446,23 @@ function createConsoleStore() {
       return r.ok && r.value?.moved === true;
     },
 
+    /**
+     * Claims an accepted command for this window to run now. `mine` runs it, `taken` leaves it to the window that has
+     * it, and a refusal says why nothing is known (the link dropped): the caller tells the user and runs nothing.
+     */
+    async claimToRun(cli: DesktopProcess, acceptId: string): Promise<'mine' | 'taken' | ConsoleRefusal> {
+      const r = await op('consoleClaim', cli.id, { consoleId: cli.id, acceptId, from: 'waiting', to: 'started' });
+      if (r.ok) return r.value?.moved === true ? 'mine' : 'taken';
+      if (r.refusal.reason !== LINK_DOWN && r.refusal.reason !== NO_ANSWER) return 'taken';
+      withdrawWhenBack(cli.id, acceptId);
+      return r.refusal;
+    },
+
     /** Test seam. */
     _reset(): void {
+      unanswered.clear();
+      stopWatchingLink?.();
+      stopWatchingLink = null;
       settings.clear();
       shells.clear();
       unsupported.clear();

@@ -1,0 +1,101 @@
+// A command whose accept got no answer because the page lost its link to the backend (console.svelte.ts `claimToRun` and
+// `withdrawWhenBack`, CommandInput.svelte `commandNotTaken`, console-dispatch.svelte.ts `dispatchRow`).
+// Pressing Enter writes the command as a waiting row at the desktop's owner, and the window runs it once the owner has answered.
+// If the link drops in between, the window cannot know whether the row was written. It gives the line back to the user and says it
+// may have run. But a waiting row is also what a reloaded or a second window picks up and runs, so the row must not be left there:
+// when the link is back the window withdraws it, and only then is the matter settled.
+//
+// One command, one row, one link that can drop at any time and come back.
+//
+// Safety: once the window has settled a command, its row no longer waits (`nothing-left-waiting`), so no window runs it later
+// without a press (`never-runs-by-itself`). The unprotected variant settles as soon as the link is back, and statewalk check finds
+// the row that a later window runs.
+//
+// Not here: a line submitted while the link was already down, which is never sent (console.svelte.test.ts). A row another window
+// started before the withdrawal stays started: the line said it may have run. The owner handles one desktop's requests in order,
+// so the withdrawal never overtakes the accept.
+// Checked only: console.svelte.test.ts drops the link at each of these instants, and lost-backend.spec.ts cuts a real one.
+model "lost-link-command"
+
+actor "window" role="window"
+actor "user" role="user"
+
+machine "Link" {
+    state "Up" initial=#true terminal=#true observe="the status bar says connected"
+    state "Down" observe="the status bar says reconnecting"
+    instance "link"
+
+    action "drops" environment=#true description="the backend goes, or its connection does" {
+        move from="Up" to="Down"
+        roles "window"
+    }
+    action "comes-back" environment=#true description="the page is connected again" {
+        move from="Down" to="Up"
+        roles "window"
+    }
+}
+
+machine "Row" {
+    state "None" initial=#true terminal=#true observe="the owner has no row for the command"
+    state "Waiting" observe="desktop:consoleRead lists the row as waiting"
+    state "Started" terminal=#true observe="the row is started, by a window that claimed it"
+    state "Withdrawn" terminal=#true observe="the row is cancelled with the reason no-answer"
+    state "RanLate" terminal=#true observe="a window ran the command after it had been settled, and nobody pressed"
+    instance "row"
+
+    action "accepted" environment=#true description="the owner writes the row; its answer may still be lost" {
+        move from="None" to="Waiting"
+        roles "window"
+        requires "command is Sent" bound=#true
+    }
+    action "picked-up" environment=#true description="a second window finds the waiting row before it is settled and runs it" {
+        move from="Waiting" to="Started"
+        roles "window"
+        requires "command is NoAnswer" bound=#true
+    }
+    action "picked-up-late" environment=#true description="a reloaded window finds a waiting row nobody owns any more" {
+        move from="Waiting" to="RanLate"
+        roles "window"
+        requires "command is Settled" bound=#true
+    }
+}
+
+machine "Command" {
+    state "Typed" initial=#true terminal=#true observe="the command is on the line"
+    state "Sent" observe="desktop:consoleAccept is out"
+    state "Ran" terminal=#true observe="the command's block is in the output"
+    state "NoAnswer" observe="the line is back, and says the command may or may not have run"
+    state "Settled" terminal=#true observe="the row was withdrawn, or had started, or was never written"
+    instance "command"
+
+    action "enter" description="the user presses Enter" {
+        move from="Typed" to="Sent"
+        roles "user"
+        requires "link is Up" bound=#true
+    }
+    action "answered" description="the owner's answer arrives: the window claims the row and runs it" {
+        move from="Sent" to="Ran"
+        roles "window"
+        requires "link is Up and row is Waiting" bound=#true
+        effect instance="row" from="Waiting" to="Started"
+    }
+    action "unanswered" description="the link dropped before the answer: the line goes back to the user" {
+        move from="Sent" to="NoAnswer"
+        roles "window"
+        requires "link is Down" bound=#true
+    }
+    action "withdraws" description="the link is back: the waiting row is cancelled by compare-and-set" {
+        move from="NoAnswer" to="Settled"
+        roles "window"
+        requires "link is Up and row is Waiting" bound=#true
+        effect instance="row" from="Waiting" to="Withdrawn"
+    }
+    action "nothing-to-withdraw" description="the link is back: the row had started, or was never written" {
+        move from="NoAnswer" to="Settled"
+        roles "window"
+        requires "link is Up and not (row is Waiting)" bound=#true
+    }
+}
+
+invariant "nothing-left-waiting" "not (command is Settled and row is Waiting)"
+invariant "never-runs-by-itself" "not (row is RanLate)"

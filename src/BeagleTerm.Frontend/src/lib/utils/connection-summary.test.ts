@@ -191,6 +191,13 @@ describe('stripSummary', () => {
     expect(stripSummary([{ key: 'local', label: 'This PC', state: undefined }]).phrases).toEqual(['1 host connected']);
   });
 
+  it('claims nothing about the hosts while the window has no link to its backend', () => {
+    const hosts = [{ key: 'local', label: 'This PC', state: undefined }, { key: 'a', label: 'devbox', state: 'connected' as const }];
+    const s = stripSummary(hosts, true);
+    expect(s.phrases).toEqual(['2 hosts', 'reconnecting']);
+    expect(s.phrases.join(' ')).not.toContain('connected');
+  });
+
   it('names the worst host otherwise', () => {
     const s = stripSummary([
       { key: 'a', label: 'devbox', state: 'connecting' },

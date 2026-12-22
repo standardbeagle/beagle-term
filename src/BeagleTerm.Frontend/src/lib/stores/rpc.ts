@@ -31,7 +31,7 @@
  */
 
 import { send, on, onConnectionChange, discardQueued } from '$lib/stores/messages';
-import { neverSent } from '$lib/stores/late-delivery';
+import { LINK_DOWN_CODE, neverSent } from '$lib/stores/late-delivery';
 
 /** Silence budget before a request is declared dead. Restarted by every progress tick. */
 export const DEFAULT_RPC_TIMEOUT_MS = 10_000;
@@ -382,7 +382,7 @@ export function tryRequest<TResult = unknown>(
       settle({
         ok: false,
         error: new RpcError('disconnected', method, correlationId,
-          `${method}: not sent, the link to the backend is down`)
+          `${method}: not sent, the link to the backend is down`, { code: LINK_DOWN_CODE })
       });
     }
   });

@@ -32,7 +32,10 @@
   import { typingAheadVerdict, type TypingAhead } from '$lib/utils/typing-ahead';
   import { isTerminalFocused, TERMINAL_ESCAPE_CHORD } from '$lib/utils/terminal-focus';
   import ConsoleTarget from './ConsoleTarget.svelte';
-  import { consoleStore, cliOf } from '$lib/stores/console.svelte';
+  import { consoleStore, cliOf, LINK_DOWN, NO_ANSWER, type ConsoleRefusal } from '$lib/stores/console.svelte';
+  import type { DesktopProcess } from '$lib/types/desktop';
+  import { connectionStore } from '$lib/stores/connection.svelte';
+  import { tellNotSent } from '$lib/stores/send-refusals';
   import { consoleUi } from '$lib/stores/console-ui.svelte';
   import { completeMachine, matchMachine, parseOneShot, type ConsoleMachine } from '$lib/utils/console-target';
   import { targetHistory } from '$lib/utils/console-history';
@@ -264,12 +267,58 @@
 
   const overlayManager = getOverlayManager();
 
+  /** The page's own link to the backend. Down, a command cannot run anywhere, so none is taken. */
+  const linkDown = $derived(connectionStore.bridgeStatus !== 'connected');
+  /** The line that was submitted while the link was down. It stays in the entry; only the user runs it. */
+  let heldLine = $state<string | null>(null);
+  const heldShown = $derived(heldLine !== null && heldLine === desktopStore.inputBuffer);
+  /** The bar says something about the link: that, and its Run button, take the right end from the parameter hints. */
+  const linkNoteShown = $derived(heldShown || (linkDown && !!desktopStore.inputBuffer));
+
+  /**
+   * Puts a line that did not run back where it was typed, unless something else is being typed there. By tab: another
+   * one may be in front by the time the answer is known.
+   */
+  function keepLine(typed: string, processId: string | undefined): void {
+    if (processId && !desktopStore.inputOf(processId)) desktopStore.setInputOf(processId, typed);
+  }
+
+  /** True when the link is down: nothing is sent, and the line stays where it was typed. */
+  function holdWhileLinkDown(typed: string): boolean {
+    if (!linkDown) { heldLine = null; return false; }
+    if (!typed.trim()) return true;
+    keepLine(typed, desktopStore.captureExecutionTarget()?.processId);
+    if (desktopStore.inputBuffer === typed) heldLine = typed;
+    else tellNotSent();
+    return true;
+  }
+
+  /**
+   * An accept or a claim that did not go through. A line that never left the page goes back to the entry; one that got
+   * no answer may have run, so it is said, and running it again is left to the user. `typed` is the whole line,
+   * its `@machine` included: without it a second try would run somewhere else.
+   */
+  function commandNotTaken(typed: string, processId: string | undefined, refusal: ConsoleRefusal): void {
+    if (refusal.reason === LINK_DOWN) {
+      keepLine(typed, processId);
+      heldLine = typed;
+      return;
+    }
+    if (refusal.reason === NO_ANSWER) {
+      keepLine(typed, processId);
+      desktopStore.addSystemError(typed, 'BeagleTerm lost its link while sending this, so it may or may not have run. Check before you run it again.');
+      return;
+    }
+    desktopStore.addSystemError(typed, refusal.message);
+  }
+
   /**
    * Handle command execution with /x interception.
    * If the command is a /x command and the handler is available, it will be
    * handled by the Terminal component. Otherwise, normal execution proceeds.
    */
   async function handleExecute(command: string) {
+    if (holdWhileLinkDown(command)) return;
     // WHERE this command runs is decided now, at the keypress, and carried through the await
     // below and into the PTY route. The backend's routing can wait up to 30s behind a running
     // command; reading the active tab after it sent the command to whatever the user had switched
@@ -328,14 +377,15 @@
   async function runInPane(line: string) {
     const cliRow = cli;
     if (!cliRow || !line.trim() || !desktopId) return;
+    if (holdWhileLinkDown(line)) return;
     const token = parseOneShot(line);
     const hit = token.kind === 'token' ? matchMachine(token, consoleStore.machinesOf(cliRow)) : null;
     const machine = hit?.kind === 'one' ? hit.machine : consoleStore.targetOf(cliRow);
     const command = hit?.kind === 'one' && token.kind === 'token' ? token.rest : line;
     if (!machine) return;
     const accepted = await consoleStore.accept(cliRow, machine.hostKey, command, 'pane-right');
-    if (accepted && 'message' in accepted) { desktopStore.addSystemError(command, accepted.message); return; }
-    if (accepted && !(await consoleStore.claim(cliRow, accepted.acceptId, 'started'))) return;
+    if (accepted && 'message' in accepted) { commandNotTaken(line, cliRow.id, accepted); return; }
+    if (accepted && !(await claimed(cliRow, accepted.acceptId, line, cliRow.id))) return;
     const smId = consoleStore.sessionManagerOf(machine, cliRow);
     const sm = smId ? smStore.getSessionManager(smId) : undefined;
     const source = sm && sm.connectionKind !== 'local' && sm.connectionUri ? { kind: sm.connectionKind, uri: sm.connectionUri } : undefined;
@@ -394,10 +444,19 @@
       }
     }
     if (!command.trim()) return;
-    await dispatch(target, machine, command, submittedAt);
+    await dispatch(target, machine, command, submittedAt, false, line);
   }
 
-  async function dispatch(target: ExecutionTarget, machine: ConsoleMachine | undefined, command: string, submittedAt: number, asPwsh = false) {
+  /** Whether this window runs the accepted command. A claim that got no answer is said, never taken for a yes. */
+  async function claimed(cliRow: DesktopProcess, acceptId: string, typed: string, processId: string | undefined): Promise<boolean> {
+    const claim = await consoleStore.claimToRun(cliRow, acceptId);
+    if (claim === 'mine') return true;
+    // The owner has the row, so another window may have started it: never "has not run".
+    if (claim !== 'taken') commandNotTaken(typed, processId, { ...claim, reason: NO_ANSWER });
+    return false;
+  }
+
+  async function dispatch(target: ExecutionTarget, machine: ConsoleMachine | undefined, command: string, submittedAt: number, asPwsh = false, typed = command) {
     const cliRow = cli;
     if (!cliRow || !machine) return;
     const status = consoleStore.statusOf(machine, cliRow);
@@ -420,7 +479,7 @@
         entryQuestion = {
           text: `PsBash didn't load on ${machine.label}.`,
           actions: [
-            { label: 'Run this as pwsh', run: () => { entryQuestion = null; void dispatch(target, machine, command, submittedAt, true); } },
+            { label: 'Run this as pwsh', run: () => { entryQuestion = null; void dispatch(target, machine, command, submittedAt, true, typed); } },
             { label: 'Cancel', run: () => { entryQuestion = null; desktopStore.setInput(command); } }
           ]
         };
@@ -429,7 +488,7 @@
     }
     const accepted = await consoleStore.accept(cliRow, machine.hostKey, command);
     if (accepted && 'message' in accepted) {
-      desktopStore.addSystemError(command, accepted.message);
+      commandNotTaken(typed, target.processId, accepted);
       return;
     }
     const shellBash = !asPwsh && consoleStore.shellOf(cliRow, overlayManager.activeOverlay?.bashMode ?? false) === 'ps-bash';
@@ -445,7 +504,7 @@
     const sm = consoleStore.sessionManagerOf(machine, cliRow);
     if (sm || machine.home) {
       // Claimed before it runs, so a second window dispatching the same row runs it once.
-      if (accepted && !(await consoleStore.claim(cliRow, accepted.acceptId, 'started'))) return;
+      if (accepted && !(await claimed(cliRow, accepted.acceptId, typed, target.processId))) return;
       run(sm);
       return;
     }
@@ -462,7 +521,7 @@
         return;
       }
       void (async () => {
-        if (accepted && !(await consoleStore.claim(cliRow, accepted.acceptId, 'started'))) return;
+        if (accepted && !(await claimed(cliRow, accepted.acceptId, typed, target.processId))) return;
         run(ready);
       })();
     });
@@ -1494,13 +1553,23 @@
         }, 150);
       }}
       disabled={!desktopStore.isSessionReady}
-      placeholder={connecting ? withConnectElapsed(desktopStore.connectionStatus ?? '', connectElapsedMs) : getPlaceholder(desktopStore.isSessionReady, desktopStore.connectionStatus, desktopStore.activeExecutionIds.length, desktopStore.foregroundKind)}
+      placeholder={connecting ? withConnectElapsed(desktopStore.connectionStatus ?? '', connectElapsedMs) : getPlaceholder(desktopStore.isSessionReady, desktopStore.connectionStatus, desktopStore.activeExecutionIds.length, desktopStore.foregroundKind, linkDown)}
       spellcheck="false"
       autocomplete="off"
       autocapitalize="off"
       class:connecting
     ></textarea>
   </div>
+
+  <!-- In the bar itself: nothing goes between the output and the command bar. -->
+  {#if linkDown && desktopStore.inputBuffer}
+    <span class="link-note" role="status" data-testid="link-note">{heldShown ? 'Not run. Kept here while BeagleTerm reconnects.' : 'Reconnecting. Commands will not run yet.'}</span>
+  {:else if heldShown && heldLine !== null}
+    <span class="link-note" role="status" data-testid="link-note">BeagleTerm is back. This has not run.</span>
+    <!-- Focus stays in the line: leaving it shows the focus hint, which moved this button from under the press. -->
+    <button type="button" class="connect-retry" data-testid="link-run-again" onmousedown={(e) => e.preventDefault()}
+      onclick={() => { const line = heldLine; if (line) void handleExecute(line); }}>Run</button>
+  {/if}
 
   <!--
     A restore whose `sm:connect` failed used to be nothing but this text in a disabled textarea's
@@ -1561,7 +1630,7 @@
     </button>
   {/if}
 
-  {#if hints.length > 0}
+  {#if hints.length > 0 && !linkNoteShown}
     <!-- Parameter hints: the ones still needed first. A click adds it to the line. -->
     <div class="focus-hint param-hints" data-testid="parameter-hints">
       {#each hints as h (h.name)}
@@ -1738,6 +1807,14 @@
     border: 1px solid var(--border, #3c4043);
     border-radius: 4px;
     z-index: 40;
+  }
+
+  .link-note {
+    align-self: center;
+    flex-shrink: 0;
+    font-size: 12px;
+    color: var(--fg-secondary);
+    white-space: nowrap;
   }
 
   .entry-question button {
