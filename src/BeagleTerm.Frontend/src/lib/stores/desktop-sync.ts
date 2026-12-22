@@ -169,15 +169,18 @@ export function createDesktopSync(deps: DesktopSyncDeps) {
     const out = listings.get(key);
     if (out) return out;
     const run = (async () => {
-      for (let ask = 1; ; ask++) {
-        const writes = deps.ownWrites?.answered();
-        if (writes) await writes;
-        const [hearing, writing] = [heard.get(key) ?? 0, deps.ownWrites?.begun()];
-        const rows = await deps.list(host);
-        const older = hearing !== (heard.get(key) ?? 0) || writing !== deps.ownWrites?.begun();
-        if (older && ask < MAX_ASKS) continue;
+      try {
+        for (let ask = 1; ; ask++) {
+          const writes = deps.ownWrites?.answered();
+          if (writes) await writes;
+          const [hearing, writing] = [heard.get(key) ?? 0, deps.ownWrites?.begun()];
+          const rows = await deps.list(host);
+          const older = hearing !== (heard.get(key) ?? 0) || writing !== deps.ownWrites?.begun();
+          if (!older || ask >= MAX_ASKS) return rows;
+        }
+      } finally {
+        // In the same step as the last look at what was heard, so nobody joins an answer that is already too old for them.
         listings.delete(key);
-        return rows;
       }
     })();
     listings.set(key, run);
