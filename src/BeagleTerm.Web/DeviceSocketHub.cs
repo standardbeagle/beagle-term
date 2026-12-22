@@ -77,7 +77,8 @@ internal sealed class DeviceSocketHub : IMessageTransport, IDisposable
         public Channel<string> Outbound { get; } = Channel.CreateBounded<string>(new BoundedChannelOptions(OutboundQueue)
         {
             SingleReader = true,
-            FullMode = BoundedChannelFullMode.DropWrite,
+            // Not a Drop mode: those say they took the frame they drop, and "too slow" would never be seen.
+            FullMode = BoundedChannelFullMode.Wait,
         });
         public CancellationTokenSource Closing { get; } = new();
         public WebSocketCloseStatus CloseStatus = WebSocketCloseStatus.NormalClosure;
