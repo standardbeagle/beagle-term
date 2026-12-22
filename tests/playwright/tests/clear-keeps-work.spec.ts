@@ -75,7 +75,7 @@ test.describe('clear removes finished output, and keeps running work and the com
       const sessionBefore = await liveSessionOf(page, program);
 
       // Ctrl+L from the command bar, as a user would.
-      await textarea(page).click();
+      await textarea(page).focus();
       await page.keyboard.press('Control+l');
 
       // The ended block is gone; the running terminal went to the dock.
@@ -95,7 +95,7 @@ test.describe('clear removes finished output, and keeps running work and the com
         .toContain(`still-alive-${stamp}`);
 
       // History recall still finds the command typed before the clear.
-      await textarea(page).click();
+      await textarea(page).focus();
       await expect.poll(async () => {
         await textarea(page).press('ArrowUp');
         return textarea(page).inputValue();
@@ -103,7 +103,7 @@ test.describe('clear removes finished output, and keeps running work and the com
       await textarea(page).fill('');
 
       // Dock it again and reload: the cleared output does not come back, the running terminal does.
-      await textarea(page).click();
+      await textarea(page).focus();
       await page.keyboard.press('Control+l');
       await expect(dockCards(page)).toHaveCount(1, { timeout: 10_000 });
       const after = `Write-Output ("later-" + "${stamp}")`;
@@ -116,7 +116,7 @@ test.describe('clear removes finished output, and keeps running work and the com
       await expect(dockCards(page), 'the docked terminal did not come back').toHaveCount(1, { timeout: 30_000 });
 
       // Only finished output is left in the console, so Ctrl+Shift+D clears it and docks nothing.
-      await textarea(page).click();
+      await textarea(page).focus();
       await page.keyboard.press('Control+Shift+D');
       await expect(blocks(page).filter({ hasText: `later-${stamp}` })).toHaveCount(0, { timeout: 10_000 });
       await expect(dockCards(page)).toHaveCount(1);
@@ -124,7 +124,7 @@ test.describe('clear removes finished output, and keeps running work and the com
       expect(kills, 'something sent a process:kill').toEqual([]);
 
       // One output of two, cleared by its own button, stays cleared after a reload; the other stays.
-      await textarea(page).click();
+      await textarea(page).focus();
       await runCommand(page, `Write-Output ("keep-" + "${stamp}")`);
       await runCommand(page, `Write-Output ("drop-" + "${stamp}")`);
       const keep = blocks(page).filter({ hasText: `keep-${stamp}` });
@@ -160,7 +160,7 @@ test.describe('clear removes finished output, and keeps running work and the com
       await expect(shared(other), 'the second window never showed the output').toHaveCount(1, { timeout: 60_000 });
 
       await page.bringToFront();
-      await textarea(page).click();
+      await textarea(page).focus();
       await page.keyboard.press('Control+l');
       await expect(shared(page)).toHaveCount(0, { timeout: 10_000 });
       await expect(shared(other), 'the second window still shows cleared output').toHaveCount(0, { timeout: 10_000 });
