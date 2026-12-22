@@ -65,11 +65,13 @@ function show(live: Execution[], more: Record<string, unknown> = {}, props: Reco
   const onGoTo = vi.fn();
   const onOpenLiveList = vi.fn();
   const onLeave = vi.fn();
-  mounted = mount(ConsoleHeader, { target: document.body, props: {
+  const base = {
     machines: [], target: undefined, liveOnly: false, finishedHidden: 0, olderDaemon: false,
     onToggleFilter: () => {}, onOpenLiveList, onStopAll: () => {}, onLeave,
-    cli: { live, moved: [], machines: [], liveSessionOf: (id: string) => `s-${id}`, onGoTo, ...more }, ...props
-  } });
+    cli: { live, moved: [], machines: [], liveSessionOf: (id: string) => `s-${id}`, onGoTo, ...more }
+  };
+  // Not a spread: a getter in `props` stays one, so a test can change what the header is given.
+  mounted = mount(ConsoleHeader, { target: document.body, props: Object.defineProperties(base, Object.getOwnPropertyDescriptors(props)) });
   flushSync();
   return { api: mounted as unknown as { focusNeedsYou(): boolean }, onGoTo, onOpenLiveList, onLeave };
 }
@@ -152,6 +154,21 @@ describe('the console header', () => {
     expect(document.activeElement).toBe(document.querySelector('.more-needs'));
     await resizeTo(1000);
     expect(document.activeElement).toBe(chips()[1]);
+  });
+
+  it('gives the keyboard to the entry when the last question is answered elsewhere', async () => {
+    activity.set('s-e1', { state: 'needs-input' });
+    const cli = (live: Execution[]) => ({ live, moved: [], machines: [], liveSessionOf: (id: string) => `s-${id}`, onGoTo: () => {} });
+    let now = $state.raw(cli([exec('e1', 'one')]));
+    const { api, onLeave } = show([], {}, { get cli() { return now; } });
+    expect(api.focusNeedsYou()).toBe(true);
+    activity.set('s-e1', { state: 'working' });
+    now = cli([exec('e1', 'one')]);
+    flushSync();
+    await tick();
+    await Promise.resolve();
+    expect(chips()).toHaveLength(0);
+    expect(onLeave).toHaveBeenCalledOnce();
   });
 
   it('leaves the keyboard alone when nothing needs you', () => {

@@ -57,7 +57,8 @@
 
   const chips = () => [...(headerEl?.querySelectorAll<HTMLElement>('[data-chip]') ?? [])];
 
-  // A width change swaps buttons for `+N` and back: one that goes while it has the keyboard hands it to the one now in its place.
+  // A width change swaps buttons for `+N` and back, and an answered question takes its button away: one that goes while
+  // it has the keyboard hands it to the one now in its place, the last one to the entry.
   $effect.pre(() => {
     void needs;
     const had = document.activeElement as HTMLElement | null;
@@ -66,7 +67,8 @@
     void tick().then(() => {
       if (had!.isConnected || (document.activeElement && document.activeElement !== document.body)) return;
       const now = chips();
-      now[Math.min(at, now.length - 1)]?.focus();
+      if (now.length > 0) now[Math.min(at, now.length - 1)].focus();
+      else onLeave?.();
     });
   });
 
