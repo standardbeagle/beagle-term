@@ -168,6 +168,12 @@ public static class BeagleTermPaths
     public const string DeployStatusFileName = "deploy-status.json";
 
     /// <summary>
+    /// The mode a two-mode fleet host is in, on that host and relative to its home: written by its mode switch and read by fleet-run
+    /// too. Beside the inventory, so it is named here with it.
+    /// </summary>
+    public const string FleetHostModeFile = ".config/fleet/host-mode";
+
+    /// <summary>
     /// The fleet's machine inventory (docs/features/fleet-allocation.md): <c>~/.config/fleet/machines.kdl</c>,
     /// owned and deployed by dev-setup and shared with fleet-run, so it is NOT per instance and NOT under
     /// BeagleTerm's own config root. <c>FLEET_MACHINES_FILE</c> overrides it (tests), as it does for fleet-run.
