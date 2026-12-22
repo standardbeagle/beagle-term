@@ -71,11 +71,11 @@ public static class PrivateDirectory
 
     private static void WarnOnce(string path, string message)
     {
-        if (WarnedPaths.TryAdd(path, 0)) (Warn ?? (m => System.Diagnostics.Trace.TraceWarning(m)))(message);
+        if (WarnedPaths.TryAdd(path, 0)) (Warn ?? (m => Core.Utilities.CoreLog.Note("PrivateDirectory", m)))(message);
     }
 
     /// <summary>
-    /// Where a warning about a user-chosen runtime root goes (the daemon points it at its log). Null: the trace.
+    /// Where a warning about a user-chosen runtime root goes (the daemon points it at its log). Null: <see cref="Core.Utilities.CoreLog"/>.
     /// </summary>
     public static Action<string>? Warn { get; set; }
 
