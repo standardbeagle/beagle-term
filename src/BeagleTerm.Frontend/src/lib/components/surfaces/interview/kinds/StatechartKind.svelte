@@ -286,7 +286,7 @@
   }
   .hint {
     color: var(--fg-muted);
-    font-size: 11px;
+    font-size: calc(11 * var(--px));
   }
   .corrections {
     margin: 0;

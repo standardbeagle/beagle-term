@@ -13,7 +13,7 @@
  * ONE disambiguator, the first fact that actually differs between them (their tmux pane, else when they started, else
  * their order) — never every field (`disambiguators`).
  */
-import { agentFace, chosenName as dockChosenName, programOf } from './dock-identity';
+import { agentFace, chosenName as dockChosenName, programOf, splitCommand } from './dock-identity';
 import { monogram } from './monogram';
 import { terminalDescriptor } from './terminal-descriptor';
 import { sameComputer } from './host-name';
@@ -70,6 +70,8 @@ export interface CardIdentity {
    * and pane header show. Built by the shared descriptor, so the phone and the desktop cannot name it differently.
    */
   headline: string;
+  /** The whole command line, when the headline is only its first words: for a tooltip. */
+  detail: string | null;
   /** `beagle-term (main) · Claude Code`: the descriptor's context, the same line the Inbox card prints. */
   context: string;
   /** The project, else the folder, else that there is none. */
@@ -127,6 +129,7 @@ export function cardIdentity(f: CardFacts): CardIdentity {
   const named = !!(f.given?.trim() || f.name?.trim() || f.agent?.trim() || f.program?.trim());
   return {
     headline: named ? d.name : lead ?? 'Terminal',
+    detail: d.nameSource === 'command' ? d.command : null,
     host: f.host?.trim() || null,
     context: d.context,
     lead: lead ?? 'No folder',
@@ -181,6 +184,15 @@ export function disambiguators(cards: ReadonlyArray<{ id: string; facts: CardFac
   const out = new Map<string, string>();
   for (const group of groups.values()) {
     if (group.length < 2) continue;
+    // The words its headline left out, when they are what differs: `--port 3000` and `--port 4000`.
+    const words = group.map((c) => {
+      const rest = c.facts.agent ? '' : splitCommand(c.facts.program ?? undefined).rest;
+      return rest ? (rest.length > 28 ? `${rest.slice(0, 27).trimEnd()}…` : rest) : null;
+    });
+    if (allDistinct(words)) {
+      group.forEach((c, i) => out.set(c.id, words[i]!));
+      continue;
+    }
     const panes = group.map((c) => (c.facts.pane ? `pane ${c.facts.pane}` : null));
     if (allDistinct(panes)) {
       group.forEach((c, i) => out.set(c.id, panes[i]!));

@@ -373,7 +373,7 @@
     background-color: var(--bg-primary);
     border: 1px solid var(--border-color);
     border-radius: 4px;
-    font-size: 12px;
+    font-size: calc(12 * var(--px));
     color: var(--fg-primary);
   }
   .surface.bare {
@@ -425,14 +425,14 @@
   .detail {
     color: var(--fg-muted);
     font-family: var(--font-mono);
-    font-size: 11px;
+    font-size: calc(11 * var(--px));
   }
   .badge {
     padding: 0 4px;
     border: 1px solid var(--border-color);
     border-radius: 3px;
     color: var(--fg-muted);
-    font-size: 10px;
+    font-size: calc(10 * var(--px));
   }
   button {
     background: var(--bg-secondary);
@@ -440,7 +440,7 @@
     border: 1px solid var(--border-color);
     border-radius: 3px;
     padding: 1px 8px;
-    font-size: 11px;
+    font-size: calc(11 * var(--px));
     cursor: pointer;
   }
   button:hover:not(:disabled) {
@@ -710,7 +710,7 @@
   table {
     border-collapse: collapse;
     font-family: var(--font-mono);
-    font-size: 11px;
+    font-size: calc(11 * var(--px));
   }
   th,
   td {
@@ -814,7 +814,7 @@
   .error {
     padding: 0 8px 4px;
     color: var(--accent-red, #d66);
-    font-size: 11px;
+    font-size: calc(11 * var(--px));
   }
   .command-offer { display: flex; gap: 8px; align-items: center; }
   .command-offer code { font-family: var(--font-mono, monospace); overflow-x: auto; }

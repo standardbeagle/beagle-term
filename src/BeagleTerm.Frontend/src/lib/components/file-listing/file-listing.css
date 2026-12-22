@@ -509,7 +509,7 @@
   background: var(--tile-c, var(--fg-secondary));
   color: var(--bg-primary);
   font-family: var(--font-mono);
-  font-size: 11px;
+  font-size: calc(11 * var(--px));
   font-weight: 700;
   letter-spacing: 0.04em;
 }
@@ -538,7 +538,7 @@
   border-radius: 3px;
   background: var(--bg-primary);
   color: var(--ansi-cyan, var(--accent-cyan));
-  font-size: 12px;
+  font-size: calc(12 * var(--px));
 }
 
 :is(.file-listing, .fl-layer) .tile-name {
@@ -566,7 +566,7 @@
   border: none;
   border-radius: 8px;
   color: var(--fg-secondary);
-  font-size: 20px;
+  font-size: calc(20 * var(--px));
   line-height: 1;
   cursor: pointer;
   touch-action: manipulation;
