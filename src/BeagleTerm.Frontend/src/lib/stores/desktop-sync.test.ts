@@ -22,7 +22,7 @@ vi.mock('svelte', async () => {
 
 import { createDesktopSync, type DesktopChanged, type DesktopSyncDeps } from './desktop-sync';
 import { noteDesktopEdit, noteDesktopsRestored, resetGoneDesktops } from './desktop-edits';
-import { sendLayoutCommand, resetOwnEdits } from './layout-commands';
+import { ownWrites, sendLayoutCommand, resetOwnEdits } from './layout-commands';
 import { tryRequest } from './rpc';
 import type { Desktop } from '$lib/types/desktop';
 
@@ -68,6 +68,7 @@ function make(initial: Desktop[], opts: { focused?: boolean; listing?: any[] } =
   return {
     sync: createDesktopSync(deps), deps, calls, tabs: () => tabs,
     close: (id: string) => { tabs = tabs.filter((d) => d.id !== id); },
+    rename: (id: string, name: string) => { tabs = tabs.map((d) => (d.id === id ? { ...d, name } : d)); },
     show: (...ds: Desktop[]) => { tabs = [...tabs, ...ds]; }
   };
 }
@@ -291,6 +292,7 @@ describe('a listing older than a change', () => {
     const base = make(initial);
     const sync = createDesktopSync({
       ...base.deps,
+      ownWrites,
       list: () => new Promise((resolve) => { asked.push(resolve); }),
       ...opts
     });
@@ -303,6 +305,7 @@ describe('a listing older than a change', () => {
     const { sync, asked, tabs } = slow([desktop('main')]);
     await sync.onChanged(change(1, { op: 'rename', desktops: [row('main')] }));
     void sync.onChanged(change(3, { op: 'rename', desktops: [row('main')] }));   // 2 was lost
+    await settle();
     expect(asked).toHaveLength(1);
     void sync.onChanged(change(5, { op: 'rename', desktops: [row('main')] }));   // 4 was lost: it made `new`
     asked[0]([row('main')]);
@@ -317,6 +320,7 @@ describe('a listing older than a change', () => {
     const { sync, asked, tabs } = slow([desktop('main')]);
     sync.onSubscribed({ host: 'wsl://box', daemonInstanceId: 'd1', rev: 1 });
     void sync.onChanged(change(4, { host: 'wsl://box', op: 'rename', desktops: [] }));
+    await settle();
     sync.onSubscribed({ host: 'wsl://box', daemonInstanceId: 'd2', rev: 0 });    // the host restarted meanwhile
     asked[0](null);                                                              // and the first question died with it
     await settle();
@@ -330,6 +334,7 @@ describe('a listing older than a change', () => {
     const { sync, asked, calls } = slow([desktop('main')]);
     await sync.onChanged(change(1, { op: 'rename', desktops: [row('main')] }));
     void sync.onChanged(change(2, { op: 'create', desktopId: 'n', desktops: [row('n')] }));
+    await settle();
     void sync.onChanged(change(3, { op: 'detach', desktopId: 'n', desktops: [row('n', 'n', { detachedAt: 'x' })] }));
     asked[0]([row('main'), row('n')]);
     await settle();
@@ -343,6 +348,7 @@ describe('a listing older than a change', () => {
     await sync.onChanged(change(1, { op: 'rename', desktops: [row('main')] }));
     const at = (kind: string) => [row('n', 'n', { processes: [{ id: 'p', placement: { kind } }] })];
     void sync.onChanged(change(2, { op: 'create', desktopId: 'n', desktops: at('pane') }));
+    await settle();
     void sync.onChanged(change(3, { op: 'setPlacement', desktopId: 'n', desktops: at('drawer') }));
     asked[0](at('pane'));
     await settle();
@@ -351,22 +357,28 @@ describe('a listing older than a change', () => {
     expect(calls.placement.filter(([d]) => d === 'n').at(-1)).toEqual(['n', 'p', 'drawer']);
   });
 
-  it('a tab this window closed is not opened again by a listing that has not heard of it', async () => {
-    const { sync, asked, calls, close } = slow([desktop('main'), desktop('mine')]);
+  it('what this window did while a host was being listed is not undone by the answer', async () => {
+    const { sync, asked, calls, tabs, close, rename } = slow([desktop('main'), desktop('mine')]);
     await sync.onChanged(change(1, { op: 'rename', desktops: [row('main')] }));
     void sync.onChanged(change(3, { op: 'rename', desktops: [row('main')] }));
+    await settle();
+    const saved: Array<(v: unknown) => void> = [];
+    vi.mocked(tryRequest).mockImplementation(() => new Promise<any>((r) => { saved.push(r); }));
     close('mine');
-    noteDesktopEdit({ kind: 'closed', id: 'mine', at: 'now' });
-    asked[0]([row('main'), row('mine')]);
+    sendLayoutCommand('desktop:close', { desktopId: 'mine' });
+    rename('main', 'my name');
+    sendLayoutCommand('desktop:rename', { desktopId: 'main', name: 'my name' });
+    asked[0]([row('main'), row('mine')]);          // from before both
+    await settle();
+    expect(asked).toHaveLength(1);                 // not asked again until the host has them
+    saved.forEach((r) => r({ ok: true, value: {} }));
+    await settle();
+    expect(asked).toHaveLength(2);
+    asked[1]([row('main', 'my name'), row('mine', 'mine', { detachedAt: 'x' })]);
     await settle();
     expect(calls.open).toEqual([]);
-
-    // Its owner has it closed now; somebody opening it again is news.
-    await sync.onChanged(change(4, { op: 'detach', self: true, desktops: [row('mine', 'mine', { detachedAt: 'x' })] }));
-    void sync.onChanged(change(5, { op: 'reattach', desktopId: 'mine', desktops: [row('mine')] }));
-    asked.at(-1)!([row('main'), row('mine')]);
-    await settle();
-    expect(calls.open).toEqual(['mine']);
+    expect(tabs().map((d) => [d.id, d.name])).toEqual([['main', 'my name']]);
+    vi.mocked(tryRequest).mockImplementation(() => Promise.resolve({ ok: true, value: {} }) as any);
   });
 
   it('what others did while this window was restoring is not lost: the restored desktops are listed again', async () => {
@@ -377,6 +389,7 @@ describe('a listing older than a change', () => {
     expect(asked).toHaveLength(0);
     show(desktop('main', 'before'), desktop('ended'));
     noteDesktopsRestored([{ id: 'main', host: null }, { id: 'ended', host: null }]);
+    await settle();
     asked[0]([row('main', 'after')]);
     await settle();
     expect(tabs().map((d) => [d.id, d.name])).toEqual([['main', 'after']]);
@@ -389,6 +402,7 @@ describe('a listing older than a change', () => {
     noteDesktopsRestored([{ id: 'main', host: null }, { id: 'there', host: 'wsl://box' }, { id: 'here', host: null }]);
     sync.onSubscribed({ host: 'wsl://box', daemonInstanceId: 'd1', rev: 4 });
     sync.onSubscribed({ host: 'wsl://box', daemonInstanceId: 'd1', rev: 6 });
+    await settle();
     asked[0]([]);
     await settle();
     expect(tabs().map((d) => d.id)).toEqual(['main', 'here']);   // another host's are not this one's to end

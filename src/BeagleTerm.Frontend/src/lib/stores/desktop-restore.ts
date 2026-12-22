@@ -68,6 +68,7 @@ import { followBackgroundRefusal, restartInlinePty, resumeInlinePty } from './in
 import { createDetachedRestart, type DetachedDesktopWire, type DetachedProcessWire } from './detached-restart';
 import { agentProcesses } from './agent-processes.svelte';
 import { consoleStore } from './console.svelte';
+import { noteDesktopsRestored } from './desktop-edits';
 import { dockStore } from './dock.svelte';
 import { paneTabs } from './pane-tabs.svelte';
 import {
@@ -1104,6 +1105,7 @@ export function createDesktopRestore(deps: RestoreDeps) {
     bootSettled = true;
     restoreStatus.bootstrapSucceeded();
     renderRestoredLayout(payload);
+    noteDesktopsRestored((payload.desktops ?? []).map((d: any) => ({ id: d.id, host: d.host ?? null })));
     // A legacy broadcast can settle the boot while the correlated request still waits out its
     // deadline; the layout is here, so the boot is over either way.
     restoreSettled.endBootstrap();
