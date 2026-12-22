@@ -10,6 +10,7 @@ import {
   noteLaunch,
   parseChangelog,
   readNews,
+  textRuns,
   type Changelog
 } from './changelog';
 
@@ -113,5 +114,18 @@ describe('the phone remembers the build it ran', () => {
     local.setItem(NEWS_KEY, '{not json');
     expect(readNews(local)).toBeNull();
     expect(noteLaunch(null, sha(1))).toBeNull();
+  });
+});
+
+describe('a title with code in it', () => {
+  it('reads backticked runs as code and keeps an unpaired backtick as written', () => {
+    expect(textRuns('run `bctl msg send` again')).toEqual([
+      { text: 'run ', code: false },
+      { text: 'bctl msg send', code: true },
+      { text: ' again', code: false }
+    ]);
+    expect(textRuns('`a``b`')).toEqual([{ text: 'a', code: true }, { text: 'b', code: true }]);
+    expect(textRuns('a stray ` tick')).toEqual([{ text: 'a stray ` tick', code: false }]);
+    expect(textRuns('')).toEqual([]);
   });
 });

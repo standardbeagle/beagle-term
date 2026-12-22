@@ -12,6 +12,7 @@
   import { agentProcesses } from '$lib/stores/agent-processes.svelte';
   import { browserPanelStore } from '$lib/stores/browser-panels.svelte';
   import { desktopStore } from '$lib/stores/desktop.svelte';
+  import { closeActFor } from '$lib/stores/process-close';
 
   interface Props {
     processId: string;
@@ -39,7 +40,8 @@
       <p class="hint">If its server is not running, the page cannot be shown. Close it, or start the server and reload.</p>
       <button
         type="button"
-        onclick={() => { if (desktopId) desktopStore.killProcess(desktopId, processId); }}
+        data-panel-close
+        onclick={() => { if (desktopId) closeActFor(desktopId, processId)?.run(); }}
       >Close</button>
     </div>
   {:else if page.modal}

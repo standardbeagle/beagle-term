@@ -40,9 +40,14 @@
      * takes what is left, scrolling inside itself — no scroller of the card's own.
      */
     fit?: boolean;
+    /**
+     * The whole of a pane's tab, or of a panel of its own (PaneTabs, PanelHost): no header — the tab carries its
+     * title, its state and its × — and the body, a page included, fills the box to its every edge.
+     */
+    fill?: boolean;
   }
 
-  let { surface, compact = false, readOnly = false, bare = false, fit = false }: Props = $props();
+  let { surface, compact = false, readOnly = false, bare = false, fit = false, fill = false }: Props = $props();
   // The viewer a path target opens in. Absent where no overlay manager is mounted (a unit test).
   const overlays = getContext<OverlayManager | undefined>(OVERLAY_MANAGER_KEY);
   let root = $state<HTMLElement | null>(null);
@@ -212,10 +217,10 @@
   }
 </script>
 
-<section class="surface" class:flash class:bare class:fit data-kind={surface.kind} data-state={surface.state}
+<section class="surface" class:flash class:bare class:fit class:pane-fill={fill} data-kind={surface.kind} data-state={surface.state}
   data-testid={readOnly ? `archived-surface-${surface.id}` : `surface-${surface.id}`}
   aria-label={surface.title ?? surface.id} bind:this={root}>
-  {#if !bare}
+  {#if !bare && !fill}
   <header>
     {#if collapsible}
       <button class="toggle" data-testid="surface-toggle" aria-expanded={expanded} onclick={() => (expanded = !expanded)}
@@ -447,7 +452,8 @@
   }
   button.primary {
     border-color: var(--accent);
-    color: var(--accent);
+    background: var(--accent);
+    color: var(--bg-primary);
   }
   button.danger {
     border-color: var(--accent-red, #d66);
@@ -489,6 +495,33 @@
     flex: 0 1 auto;
     overflow: hidden;
     --surface-frame-max: none;
+  }
+  /* A pane's whole tab (fill): the card is the box, its body fills it, a page to every edge, scrolling inside. */
+  .surface.pane-fill {
+    flex: 1 1 auto;
+    min-height: 0;
+    border: none;
+    border-radius: 0;
+  }
+  .surface.pane-fill > .body {
+    flex: 1 1 auto;
+    min-height: 0;
+    max-height: none;
+    overflow: auto;
+  }
+  .surface.pane-fill > .body.page,
+  .surface.pane-fill > .body.app {
+    display: flex;
+    flex-direction: column;
+    max-height: none;
+    padding: 0;
+    overflow: hidden;
+    --surface-frame-max: none;
+  }
+  .surface.pane-fill > .body.page > :global(iframe) {
+    flex: 1 1 0;
+    height: auto !important;
+    min-height: 0;
   }
   /* A native app is a whole page's worth (an interview round): it gets the room its frame would. */
   .body.app {

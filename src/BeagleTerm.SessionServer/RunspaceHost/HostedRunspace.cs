@@ -22,7 +22,11 @@ namespace BeagleTerm.SessionServer.RunspaceHost;
 internal sealed class HostedRunspace : IAsyncDisposable
 {
     /// <summary>The deadline on a read beyond the host's own 2s runspace wait (<c>ReadWait</c>).</summary>
-    internal static readonly TimeSpan ReadDeadline = TimeSpan.FromSeconds(7);
+    internal static readonly TimeSpan DefaultReadDeadline = TimeSpan.FromSeconds(7);
+
+    /// <summary>The read budget; <see cref="DefaultReadDeadline"/> in the product. A test that measures what a
+    /// large answer does, not how fast a loaded runner lists a directory, widens it (serial collection only).</summary>
+    internal static TimeSpan ReadDeadline { get; set; } = DefaultReadDeadline;
 
     /// <summary><c>pty.resolve</c> waits up to 30s for a running command in the host; this is that and a margin.</summary>
     internal static readonly TimeSpan PtyResolveDeadline = TimeSpan.FromSeconds(35);
