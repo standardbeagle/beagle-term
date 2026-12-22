@@ -38,6 +38,11 @@ export interface PaneSizingInput {
    * a title and an address. Each is given at least `LIVE_MIN_PX` along a split, room permitting.
    */
   live?: ReadonlySet<string>;
+  /**
+   * Panes that are never a strip: a command beside its peeled-out panel. It is quiet while the user reads the panel,
+   * and its output is what they peeled it out to see next to it.
+   */
+  keep?: ReadonlySet<string>;
 }
 
 /** How much room a pane asks for. */
@@ -85,7 +90,8 @@ interface Demand {
 
 function demandOf(node: PaneNode, axis: SplitDir, input: PaneSizingInput): Demand {
   if (node.kind === 'leaf') {
-    const d = paneDemand(node.id, input);
+    const asked = paneDemand(node.id, input);
+    const d = asked === 'idle' && input.keep?.has(node.id) ? 'busy' : asked;
     const min = input.live?.has(node.id) ? LIVE_MIN_PX[axis] : 0;
     return d === 'idle' ? { px: STRIP_PX[axis], w: 0, min } : { px: 0, w: PANE_WEIGHT[d], min };
   }
