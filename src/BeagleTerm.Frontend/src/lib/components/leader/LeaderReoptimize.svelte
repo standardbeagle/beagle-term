@@ -88,6 +88,10 @@
     font-size: 13px;
   }
 
+  .card:focus {
+    outline: none;
+  }
+
   header {
     display: flex;
     align-items: center;

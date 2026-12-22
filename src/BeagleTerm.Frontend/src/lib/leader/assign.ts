@@ -99,6 +99,8 @@ export interface AssignOptions {
   pins?: ReadonlyMap<string, string>;
   /** The label a key shows on this layout, for the mnemonic. Default: the US character. */
   labelOf?: (code: string) => string;
+  /** Keys held now (id → code): among layouts of equal cost the one that moves the least. */
+  prefer?: ReadonlyMap<string, string>;
 }
 
 /**
@@ -128,7 +130,8 @@ export function assignLevel(items: readonly AssignItem[], opts: AssignOptions = 
     const band = Math.max(1, weightBand(item.weight));
     return free.map((code, k) => {
       const primary = Math.round(band * effortOf(code) * 1000);
-      return primary * 1000 + mnemonicRank(item.mnemonic, labelOf(code)) * 10 + k / free.length;
+      const moved = opts.prefer && opts.prefer.get(item.id) !== code ? 500 : 0;
+      return primary * 1000 + moved + mnemonicRank(item.mnemonic, labelOf(code)) * 10 + k / free.length;
     });
   });
   const cols = hungarian(cost);
@@ -186,6 +189,8 @@ export interface LayoutInput {
   learned?: LearnedKeys | null;
   overrides?: readonly KeyOverride[];
   labelOf?: (code: string) => string;
+  /** The keys held now, for a re-optimize: nothing moves without lowering the cost. */
+  prefer?: LearnedKeys | null;
 }
 
 export function weightOf(leaf: LeaderLeafSpec, usage: Readonly<Record<string, number>>): number {
@@ -255,7 +260,9 @@ export function layoutTree(input: LayoutInput): LeaderLayout {
     }),
   ];
   const rootPins = pinsFor(rootItems, learned?.root, rootOverrides);
-  const rootKeys = assignLevel(rootItems, { pins: rootPins, labelOf: input.labelOf });
+  const held = (level?: Readonly<Record<string, string>>) =>
+    level ? new Map(Object.entries(level).map(([code, id]) => [id, code])) : undefined;
+  const rootKeys = assignLevel(rootItems, { pins: rootPins, labelOf: input.labelOf, prefer: held(input.prefer?.root) });
 
   // --- Each group ---
   const learnedOut: LearnedKeys = { v: 1, root: {}, groups: {} };
@@ -263,7 +270,7 @@ export function layoutTree(input: LayoutInput): LeaderLayout {
   for (const g of input.groups) {
     const items = g.items.map((leaf) => ({ id: leaf.id, weight: weightOf(leaf, usage), mnemonic: leaf.mnemonic }));
     const overrides = groupOverrides.get(g.id) ?? new Map<string, string>();
-    const keys = assignLevel(items, { pins: pinsFor(items, learned?.groups[g.id], overrides), labelOf: input.labelOf });
+    const keys = assignLevel(items, { pins: pinsFor(items, learned?.groups[g.id], overrides), labelOf: input.labelOf, prefer: held(input.prefer?.groups[g.id]) });
     const entries: LeaderEntry[] = [];
     const level: Record<string, string> = {};
     for (const leaf of g.items) {

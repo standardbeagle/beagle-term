@@ -18,6 +18,11 @@
   let panel: HTMLElement | undefined = $state();
 
   const level = $derived(leaderStore.level);
+  // Commands, then groups; each easiest key first.
+  const lists = $derived([
+    level.entries.filter((e) => e.kind === 'leaf'),
+    level.entries.filter((e) => e.kind === 'group')
+  ].filter((l) => l.length > 0));
   const crumbs = $derived(leaderStore.state.path.length > 0 ? [level.label] : []);
   const arrows = $derived(level.fixed.filter((f) => f.key.startsWith('Arrow')));
   const digits = $derived(level.fixed.filter((f) => /^[1-9]$/.test(f.key)));
@@ -65,8 +70,9 @@
       onclick={() => leaderStore.close()}>×</button>
   </header>
 
-  <ul>
-    {#each level.entries as entry (entry.code)}
+  {#each lists as entries, i (i)}
+  <ul class:groups={entries[0].kind === 'group'} aria-label={entries[0].kind === 'group' ? 'Groups' : 'Commands'}>
+    {#each entries as entry (entry.code)}
       <li>
         <button type="button" class:group={entry.kind === 'group'}
           data-testid="leader-entry" data-id={entry.kind === 'group' ? `+${entry.group.id}` : entry.leaf.id}
@@ -80,6 +86,7 @@
       </li>
     {/each}
   </ul>
+  {/each}
 
   {#if level.fixed.length > 0}
     <footer>
@@ -161,6 +168,10 @@
     list-style: none;
     margin: 0;
     padding: 8px;
+  }
+
+  ul + ul {
+    border-top: 1px solid var(--border);
   }
 
   li button {

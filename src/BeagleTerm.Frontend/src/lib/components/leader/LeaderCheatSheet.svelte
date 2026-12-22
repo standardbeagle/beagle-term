@@ -61,7 +61,7 @@
           <h3>{section.title}</h3>
           <dl>
             {#each section.rows as row (row.keys)}
-              <div><dt><kbd>{row.keys}</kbd></dt><dd>{row.label}</dd></div>
+              <div><dt><kbd>{row.keys}</kbd></dt><dd>{row.label}{#if row.also}<span class="also">also {row.also}</span>{/if}</dd></div>
             {/each}
           </dl>
         </section>
@@ -171,7 +171,17 @@
   }
 
   dt {
-    min-width: 48px;
+    min-width: 56px;
+  }
+
+  .also {
+    margin-left: 8px;
+    color: var(--text-subtle);
+    font-size: 11px;
+  }
+
+  .leader-sheet:focus {
+    outline: none;
   }
 
   dd {
@@ -212,7 +222,7 @@
       width: 100%;
       border: none;
       box-shadow: none;
-      padding: 0;
+      padding: 8px;
       background: white;
       color: black;
     }

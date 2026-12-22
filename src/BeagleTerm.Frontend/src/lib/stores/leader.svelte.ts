@@ -121,10 +121,10 @@ export function createLeaderStore(preferred: () => LeaderChord = () => leaderKey
     return { list, problems };
   });
 
-  function compute(pins: LearnedKeys | null): LeaderLayout {
+  function compute(pins: LearnedKeys | null, prefer: LearnedKeys | null = null): LeaderLayout {
     void groupsVersion;
     return layoutTree({
-      groups: leaderGroups(), usage, learned: pins, overrides: overrides.list,
+      groups: leaderGroups(), usage, learned: pins, overrides: overrides.list, prefer,
       labelOf: (code) => keyLabel(code, labels)
     });
   }
@@ -255,7 +255,7 @@ export function createLeaderStore(preferred: () => LeaderChord = () => leaderKey
 
     /** What "re-optimize my keys" would move; nothing changes until `applyReoptimize`. */
     proposeReoptimize(): void {
-      const next = compute(null).learned;
+      const next = compute(null, layout.learned).learned;
       proposal = { learned: next, moves: movesBetween(layout, next) };
       flushSync();
     },

@@ -225,3 +225,19 @@ describe('layoutTree', () => {
     expect(layout.learned.root.KeyF).toBe('app:settings');
   });
 });
+
+describe('re-optimize does not churn', () => {
+  it('moves nothing when use has not changed the cost of any layout', () => {
+    const first = layoutTree({ groups: LEADER_GROUPS });
+    const again = layoutTree({ groups: LEADER_GROUPS, prefer: first.learned });
+    expect(diffLayouts(first.learned, again.learned)).toEqual([]);
+  });
+
+  it('after one more use of two rare commands, moves only what lowers the cost', () => {
+    const first = layoutTree({ groups: LEADER_GROUPS });
+    const usage = { 'leader:cheatsheet': 1, 'leader:reoptimize': 1 };
+    const again = layoutTree({ groups: LEADER_GROUPS, usage, prefer: first.learned });
+    const kept = layoutTree({ groups: LEADER_GROUPS, usage, learned: first.learned });
+    if (diffLayouts(first.learned, again.learned).length > 0) expect(layoutCost(again, usage)).toBeLessThan(layoutCost(kept, usage));
+  });
+});

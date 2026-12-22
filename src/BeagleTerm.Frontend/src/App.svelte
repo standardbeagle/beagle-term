@@ -977,7 +977,7 @@
       }
       if (leaderStore.takeMovedNotice(event)) {
         notificationStore.showToast("The app's prefix is now Ctrl+'",
-          'Ctrl+B goes to the program now. Settings › Terminal › Leader key brings it back.', 'info');
+          'Ctrl+B now goes to the program. Settings can restore it.', 'info');
       }
       // A focused terminal owns the keyboard. This listener is in the CAPTURE phase, so without
       // this check it consumed keys before xterm could see them at all — Ctrl+W, Ctrl+B, Ctrl+T,
