@@ -87,6 +87,8 @@ sealed class DaemonOverFiles : IDisposable
         try { await gone.Task.WaitAsync(TimeSpan.FromSeconds(20)); }
         catch (TimeoutException) { return false; }
         finally { Processes.ProcessGone = told; }
+        // Its end includes telling who wrote to it, after which its mail is dropped: the daemon does that beside the exit.
+        await Messages.SweepNeverTakenOverAsync();
         return !IsLive(id);
     }
 
