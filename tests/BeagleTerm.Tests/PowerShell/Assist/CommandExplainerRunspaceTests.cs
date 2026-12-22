@@ -43,7 +43,7 @@ public class CommandExplainerRunspaceTests : IClassFixture<SharedPowerShellHostF
     {
         var previous = Runspace.DefaultRunspace;
         Runspace.DefaultRunspace = _host.GetRunspace();
-        try { return CommandExplainer.Explain(line, new CommandHelpReader(_host.GetRunspace())); }
+        try { return CommandExplainer.Explain(line, new CommandHelpReader(_host.GetRunspace()) { Budget = TestTimeouts.Hang }); }
         finally { Runspace.DefaultRunspace = previous; }
     }
 

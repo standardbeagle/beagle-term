@@ -1,3 +1,4 @@
+using BeagleTerm.Tests.Helpers;
 using System.Management.Automation.Runspaces;
 using BeagleTerm.PowerShell;
 using Xunit;
@@ -162,8 +163,13 @@ public sealed class CommandHelpReaderRunspaceTests : IDisposable
             Set-Alias -Name iw -Value Invoke-Widget
             function Plain { param($a) }
             """).Invoke();
-        _reader = new CommandHelpReader(_runspace);
+        // What is read is under test here, not how long a user waits: at the user's 1.5 s a starved machine got no help text.
+        _reader = new CommandHelpReader(_runspace) { Budget = TestTimeouts.Hang };
     }
+
+    [Fact]
+    public void AUsersRead_HoldsTheRunspaceForASecondAndAHalfAtMost() =>
+        Assert.Equal(TimeSpan.FromMilliseconds(1500), new CommandHelpReader(_runspace).Budget);
 
     public void Dispose() => _runspace.Dispose();
 
