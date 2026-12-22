@@ -20,7 +20,8 @@
 
 <div class="fleet-bar" data-testid="fleet-bar" data-resource={bar.resource}>
   <div class="bar-head">
-    <span class="bar-name">{resourceName(bar.resource)}</span>
+    <!-- Bookings, not use: 12 of 8 cores booked says nothing of how busy the machine is (the line above it does). -->
+    <span class="bar-name">{resourceName(bar.resource)} booked</span>
     <span class="bar-total" class:over={bar.over}>
       {amountText(bar.resource, used)} / {amountText(bar.resource, bar.total)}{bar.capacityKnown ? '' : ' budgeted'}
       {#if bar.over}<span class="over-word">over</span>{/if}

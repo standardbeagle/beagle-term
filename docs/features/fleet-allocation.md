@@ -147,14 +147,16 @@ run as done, without a `fleet.cancelled` event naming the user.
 
 **Recent use** (`usage {start, step, hosts, machines}`, absent from an older daemon and before the first
 poll answers). The aggregating daemon samples every poll that answered — a window reload must not empty
-the sparklines — into a ring per machine (`FleetUsageHistory`: 360 samples, 30 minutes). In use is what
-tman's queues booked plus the load tman did not start (`unattributed`; booked + unattributed of any one
-queue is the host's whole load, the fullest is taken); where tman cannot measure that load (Windows) it is
+the sparklines — into a ring per machine (`FleetUsageHistory`: 360 samples, 30 minutes). In use is what tman
+measured on the host (`measured`, tman 0.24+: `busyCores + reserveCores`, `inUseMb + reserveMb`), never its bookings: a
+runner with 12 cores booked and 5.9 busy was drawn at 160% of 8. An older tman says only what its queues booked and the load
+it did not start (`unattributed`; the two of any one queue summed, the fullest taken); where tman cannot measure that load (Windows) it is
 the bookings alone and the series says `bookedOnly`. No extra call is made: it is the `tman queue --json`
 the poll already runs. The wire carries 30 one-minute buckets per series, `cpu` and `mem` as whole
 percents of capacity (above 100 over it), each the PEAK of its minute's polls, null where no poll answered
 — machines reached over ssh are polled every 2 minutes while idle and nobody looks, so those minutes are gaps, shown as gaps.
-A host's value is its largest measured surface (a measured Windows surface would see its WSL VM inside
+A host's value is Windows' own counters for the whole machine where a surface read them (`physical.peer.measured`, fresh;
+`FleetUsageSample.WholeOf`), else its largest measured surface (a measured Windows surface would see its WSL VM inside
 its own load) plus the bookings of the surfaces tman cannot measure. Such a host's series says `partial`, and the dock
 marks its figures (`*`, a dashed line, the tooltip naming the surface): unbooked work there — CI runners,
 a browser, a site's jobs — is not in them, and a saturated machine must never read as idle. About 250 bytes a series; a host
@@ -169,10 +171,13 @@ machine looked like no machine.
 (`capSource`: tman's `physical-host` from `tman queue --json` `host.physical`, else the inventory's
 `host-cores`/`host-mem`, else the largest a surface sees), the user reserve taken off it once, and per
 side its `share` (tman's `physical.share`, else the inventory's `share`, else the rest split evenly),
-`shareCap` ((cap − reserve) × share), what its queues `booked`, its CI runners' per-job bookings
+`shareCap` ((cap − reserve) × share), what is `booked` for work on it (a WSL queue also books work that runs on
+Windows, labelled `on=peer`: that is `queues[].forPeer` on the one machine, `fromPeer` on the other, and counted on the side
+that does the work), its CI runners' per-job bookings
 (`ciBooked`, `ciRunners`, from the inventory's `ci-runner` blocks), and `measured`. A Linux side measures
-itself (its bookings + `unattributed`, as above). A Windows side is read from its WSL sibling's report of
-it: `peer.outside + peer.booked` as of `peer.loadAt`; tman 0.10 nulls `outside` when Windows'
+itself (as above). A Windows side is read from its WSL sibling's report of it, as of `peer.loadAt`: Windows' counters for
+the whole machine (`peer.measured`) less the distros' use and the VM's memory; from an older tman
+`peer.outside + peer.booked`. tman 0.10 nulls `outside` when Windows'
 `host-load.json` is over two minutes old, and a newer tman says so outright (`peer.reading` `stale` /
 `missing`). Either way the side is `unknown` with the reading's time, never zero; a Windows tman that
 measures itself (`physical.measured`, or queues with `unattributed`) wins, less the WSL side's use.
@@ -181,7 +186,7 @@ measures itself (`physical.measured`, or queues with `unattributed`) wins, less 
 side's tman failing to read its sibling's store, which leaves it booking blind to the other side.
 
 **The machine total** (`hosts[].split.total`, `FleetPairs.Total`): a Windows side's own system-wide reading
-when its tman measures itself (its counters include the WSL VM), else every side summed — a Windows side read
+when its tman measures itself (its counters include the WSL VM), or the same counters as its WSL sibling read them, else every side summed — a Windows side read
 from its sibling is Windows without the VM and the WSL side is the VM's inside, so the sum is the machine.
 A side unknown makes it `partial`: the sum of what is known, `missing` naming the rest, a floor and never the
 whole. Nothing known is `unknown`.
