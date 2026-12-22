@@ -440,7 +440,7 @@ public sealed class AddonSupervisorTests : IDisposable
         _host.Linger = true; // the stop's wait runs out with it still alive (and still tagged)
         var restarted = await s.RestartAsync("ai-usage");
         Assert.NotEqual(old, restarted.ProcessId);
-        Assert.Equal(AddonStates.Pending, restarted.State);
+        Assert.Equal(AddonStates.Stopping, restarted.State);
         await s.ReconcileAsync();
         Assert.Single(_host.Spawns);
         Assert.Null((await ViewAsync(s)).ProcessId);
@@ -478,6 +478,24 @@ public sealed class AddonSupervisorTests : IDisposable
         await s.ReconcileAsync();
         await s.ReconcileAsync();
         Assert.Empty(_host.Stopped);
+    }
+
+    [SkippableFact]
+    public async Task A_directory_that_cannot_be_read_just_now_ends_no_survivor()
+    {
+        Skip.If(OperatingSystem.IsWindows() || Environment.UserName == "root", "needs Unix modes that bind this account");
+        await WriteAsync(Usage());
+        _host.Live("addon:ai-usage");
+        File.SetUnixFileMode(_dir, UnixFileMode.None);
+        try
+        {
+            Assert.False(AddonConfigFile.Read(ConfigPath).Usable);
+            using var s = NewSupervisor();
+            await s.ReconcileAsync();
+            await s.ReconcileAsync();
+            Assert.Empty(_host.Stopped);
+        }
+        finally { File.SetUnixFileMode(_dir, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute); }
     }
 
     [Fact]
@@ -519,7 +537,7 @@ public sealed class AddonSupervisorTests : IDisposable
     [Fact]
     public async Task What_it_runs_and_what_it_printed_are_shown_without_their_secrets()
     {
-        await WriteAsync(new AddonEntry("ai-usage", "ai-usage", ["--api-key", "hunter2", "--token=tok-xyzzy", "--status", "sk-ant-REDACTED"]));
+        await WriteAsync(new AddonEntry("ai-usage", "ai-usage", ["--api-key", "-hunter2", "--token=tok-xyzzy", "--status", "sk-ant-REDACTED"]));
         using var s = NewSupervisor();
         for (var i = 0; i < 3; i++)
         {

@@ -195,7 +195,10 @@ internal static class AddonConfigFile
     {
         try
         {
-            if (!File.Exists(path)) return AddonConfig.Empty;
+            // Only a file that is certainly not there is "no add-ons": File.Exists is also false for a directory this account
+            // cannot read just now, and reading that as an empty list would end every add-on that runs.
+            try { File.GetAttributes(path); }
+            catch (Exception ex) when (ex is FileNotFoundException or DirectoryNotFoundException) { return AddonConfig.Empty; }
             return ReadBounded(path, MaxBytes) is { } text ? Parse(text) : AddonConfig.Unusable($"addons.kdl is larger than {MaxBytes / 1024} KB");
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)

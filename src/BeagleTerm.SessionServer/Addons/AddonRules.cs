@@ -99,7 +99,7 @@ internal static class AddonRules
         }
         foreach (var dir in (pathVariable ?? "").Split(windows ? ';' : ':', StringSplitOptions.RemoveEmptyEntries))
         {
-            if (!Path.IsPathRooted(dir)) continue;
+            if (!Path.IsPathFullyQualified(dir)) continue; // "C:tools" is rooted, and still relative
             foreach (var e in exts)
             {
                 var candidate = Path.Combine(dir, command + e);
@@ -127,7 +127,7 @@ internal static class AddonRules
         for (var i = 0; i < words.Count; i++)
         {
             var word = words[i];
-            if (i > 1 && SecretFlag.IsMatch(words[i - 1]) && !word.StartsWith('-')) { shown.Add(Hidden); continue; }
+            if (i > 1 && SecretFlag.IsMatch(words[i - 1]) && !word.StartsWith("--", StringComparison.Ordinal)) { shown.Add(Hidden); continue; }
             var eq = word.IndexOf('=');
             var name = eq > 0 ? word[..eq] : null;
             var secret = StateSummary.ScreenRedactor.HoldsCredential(word)

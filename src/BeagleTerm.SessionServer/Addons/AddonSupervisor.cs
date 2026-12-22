@@ -352,7 +352,7 @@ internal sealed class AddonSupervisor : IDisposable
         if (live.Count == 0 && tagged.Count > 0)
         {
             // Started only once it has gone: two copies at once is what the supervisor exists to prevent.
-            rt.State = AddonStates.Pending;
+            rt.State = AddonStates.Stopping;
             ServerLog.Log($"addons: {entry.Name}: an ended copy is still going away; started once it has");
             foreach (var p in tagged) _ = EndAsync(p.ProcessId);
             return;
