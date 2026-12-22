@@ -1,0 +1,97 @@
+// UNPROTECTED VARIANT of ../listing-older-than-a-change.kdl, for evidence only: an answer is applied whatever was heard since it was asked for.
+// `statewalk check` on it must report the invariant violation; testwalk does not run it.
+// A listing and a change of what it lists. A page asks a host what it has (its desktops, posts, surfaces, terminals) and hears of each
+// change as it happens. The answer and the announcement leave the host in order and reach the page by two ways nothing orders: the
+// backend forwards an announcement as it reads it and hands an answer to whoever waits for it. An answer can also take seconds, as the
+// window's own restore does while it waits for every host. So a page can hear of a change first and then get an answer from before it.
+//
+// While a host is being listed its changes are not applied: the listing is to replace what they would change. So an answer from before
+// one of them loses it, until something else changes there.
+//
+// Safety: once no listing is out and the change was heard, the page shows it (`what-was-heard-is-shown`). The page remembers that it heard
+// something since it asked, and asks again instead of applying the answer. Unprotected, it applies whatever comes, and statewalk check finds:
+// the host reads its list, the change is made and heard, the older answer is applied.
+//
+// How each feed knows: posts compare revisions, desktops count what was heard and what the window did itself (desktop-sync `listNow`), and
+// surfaces and terminals, which have no revision, keep what was announced meanwhile (pushed-meanwhile.ts).
+//
+// Check and TLC only: this is the page's own state. desktop-sync.test.ts, notices.test.ts, surfaces.test.ts and mobile-inbox.test.ts answer
+// and announce in the order they choose.
+model "unprotected-listing-older-than-a-change"
+
+actor "host" role="host"
+actor "page" role="page"
+
+machine "Host" {
+    state "Before" initial=#true terminal=#true observe="the change is not made yet"
+    state "After" terminal=#true observe="the change is made: a desktop closed, a question posted, a terminal ended"
+    instance "host"
+
+    action "change" description="somebody else changes it, and the host announces it" {
+        move from="Before" to="After"
+        roles "host"
+        effect instance="news" from="None" to="OnItsWay"
+    }
+}
+
+machine "News" {
+    state "None" initial=#true terminal=#true observe="nothing was announced"
+    state "OnItsWay" observe="the announcement has left the host"
+    state "Heard" terminal=#true observe="the page has it"
+    instance "news"
+
+    action "hearWhileListing" environment=#true description="a listing is out: the page notes that something changed, and leaves the change to the listing" {
+        move from="OnItsWay" to="Heard"
+        roles "page"
+        requires "listing in (Asked, AnswerBefore, AnswerAfter)" bound=#true
+        effect instance="since" from="Nothing" to="Something"
+    }
+    action "hear" environment=#true description="no listing is out: the page applies the change" {
+        move from="OnItsWay" to="Heard"
+        roles "page"
+        requires "listing is Done" bound=#true
+        effect instance="page" from="ShowsBefore" to="ShowsAfter"
+    }
+}
+
+machine "Listing" {
+    state "Asked" initial=#true observe="the page has asked; the host has not read its list"
+    state "AnswerBefore" observe="an answer from before the change is on its way"
+    state "AnswerAfter" observe="an answer from after the change is on its way"
+    state "Done" terminal=#true observe="no listing is out"
+    instance "listing"
+
+    action "readBefore" environment=#true description="the host reads its list, the change not made" {
+        move from="Asked" to="AnswerBefore"
+        roles "host"
+        requires "host is Before" bound=#true
+    }
+    action "readAfter" environment=#true description="the host reads its list, the change made" {
+        move from="Asked" to="AnswerAfter"
+        roles "host"
+        requires "host is After" bound=#true
+    }
+    action "applyBefore" environment=#true description="the answer replaces what the page shows" {
+        move from="AnswerBefore" to="Done"
+        roles "page"
+    }
+    action "applyAfter" environment=#true description="the answer, change included, replaces what the page shows" {
+        move from="AnswerAfter" to="Done"
+        roles "page"
+        effect instance="page" from="ShowsBefore" to="ShowsAfter"
+    }
+}
+
+machine "Since" {
+    state "Nothing" initial=#true terminal=#true observe="nothing was heard since the page asked"
+    state "Something" terminal=#true observe="something was heard since the page asked"
+    instance "since"
+}
+
+machine "Page" {
+    state "ShowsBefore" initial=#true terminal=#true observe="it shows what was"
+    state "ShowsAfter" terminal=#true observe="it shows what is"
+    instance "page"
+}
+
+invariant "what-was-heard-is-shown" "not (listing is Done and news is Heard and page is ShowsBefore)"

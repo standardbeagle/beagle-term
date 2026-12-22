@@ -175,7 +175,7 @@ for (const colorScheme of ['light', 'dark'] as const) {
       await expect(card(page, 'r-a').getByTestId('mobile-card-tell')).toHaveCount(0);
 
       // Accessible names read "name, project, agent, state", and no two cards share one.
-      await expect(card(page, 'p-a')).toHaveAttribute('aria-label', 'Fix the flaky login test, beagle-term on main, Claude Code, Waiting for you');
+      await expect(card(page, 'p-a')).toHaveAttribute('aria-label', 'Fix the flaky login test, beagle-term on main, Claude Code, Needs you');
       await expect(card(page, 'p-e')).toHaveAttribute('aria-label', 'bash, scratch/notes, Shell, Idle');
       const names = await page.getByTestId('mobile-terminal-card').evaluateAll((els) => els.map((e) => e.getAttribute('aria-label')));
       expect(names.length).toBe(7);
@@ -200,3 +200,38 @@ for (const colorScheme of ['light', 'dark'] as const) {
     }
   });
 }
+
+test('a phone on its side shows a question with its first answers above the tabs, without scrolling', async ({ browser, baseURL }) => {
+  const context = await browser.newContext({ ...iphone, viewport: { width: 844, height: 390 }, baseURL });
+  const page = await context.newPage();
+  const long = 'The job reads 2.1 million rows and opens one connection. '.repeat(8);
+  const question = { ...POSTS[0], title: 'Which database should the quarterly job read from while the primary is being migrated?', body: long };
+  try {
+    await page.routeWebSocket(/\/ws$/, (ws) => ws.onMessage((raw) => {
+      const msg = JSON.parse(String(raw)) as { type?: string; payload?: Record<string, unknown> };
+      const correlationId = msg.payload?.correlationId;
+      if (!msg.type || typeof correlationId !== 'string') return;
+      const reply = msg.type === 'post:list' && msg.payload?.sessionManagerId !== REMOTE
+        ? { type: 'post:list:result', payload: { posts: [question, { ...question, id: 'post-2', createdAt: iso(2), updatedAt: iso(2) }] } }
+        : msg.type === 'process:listActivity' ? { type: `${msg.type}:result`, payload: { processes: [] } }
+          : answer(msg.type, msg.payload ?? {});
+      if (reply) ws.send(JSON.stringify({ type: reply.type, payload: { ...reply.payload, correlationId } }));
+    }));
+    await page.goto('/m/');
+    const card = page.getByTestId('mobile-row').first();
+    await expect(card).toContainText('Which database', { timeout: 30_000 });
+    const box = async (l: ReturnType<Page['locator']>) => (await l.boundingBox())!;
+    const bar = await box(page.locator('header.bar'));
+    const heading = await box(page.getByTestId('mobile-needs-next'));
+    expect(heading.y, 'the heading row starts under the bar').toBeGreaterThanOrEqual(bar.y + bar.height - 1);
+    const dock = await box(page.getByTestId('mobile-dock'));
+    for (const label of ['Ship it', 'Hold']) {
+      const option = await box(card.getByRole('radio', { name: label }));
+      expect(option.y + option.height, `"${label}" is under the tabs`).toBeLessThanOrEqual(dock.y);
+      expect(option.height, `"${label}" is too small for a finger`).toBeGreaterThanOrEqual(44);
+    }
+    await page.screenshot({ path: test.info().outputPath('inbox-landscape.png') });
+  } finally {
+    await context.close();
+  }
+});

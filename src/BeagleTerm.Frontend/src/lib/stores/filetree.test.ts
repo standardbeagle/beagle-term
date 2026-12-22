@@ -217,6 +217,39 @@ describe('fileTreeStore watch lifecycle', () => {
     expect(fileTreeStore.getEntries(SM, DIR)?.map((e) => e.name)).toEqual(['a.txt']);
   });
 
+  // The tree lists a directory and only then watches it (FileTree.loadRoot, FileTreeNode expand). A
+  // change landing between the listing's snapshot and the watch's install raises no event, so the
+  // listing stays stale until something else changes there. The confirmed watch closes that gap.
+  it('a confirmed watch re-lists the directory it already shows', async () => {
+    const lists = () => mockSend.mock.calls.filter(([t]) => t === 'filetree:list').length;
+    await deliverListing(SM, DIR);
+    fileTreeStore.watch(SM, DIR);
+    const before = lists();
+
+    emit('filetree:watchResult', { sessionManagerId: SM, path: DIR, watching: true });
+    await Promise.resolve();
+
+    expect(lists()).toBe(before + 1);
+  });
+
+  it('a failed, unwatched or unlisted watch confirmation re-lists nothing', async () => {
+    const lists = () => mockSend.mock.calls.filter(([t]) => t === 'filetree:list').length;
+    await deliverListing(SM, DIR);
+    const before = lists();
+
+    // Not watched (unwatched before the reply landed): nothing is shown live, nothing to refresh.
+    emit('filetree:watchResult', { sessionManagerId: SM, path: DIR, watching: true });
+    fileTreeStore.watch(SM, DIR);
+    // A refused watch.
+    emit('filetree:watchResult', { sessionManagerId: SM, path: DIR, error: 'Not a directory' });
+    // A directory never listed.
+    fileTreeStore.watch(SM, '/elsewhere');
+    emit('filetree:watchResult', { sessionManagerId: SM, path: '/elsewhere', watching: true });
+    await Promise.resolve();
+
+    expect(lists()).toBe(before);
+  });
+
   it('reconnect only re-issues watches for the matching session', () => {
     fileTreeStore.watch(SM, DIR);
     fileTreeStore.watch('sm-other', '/other/path');

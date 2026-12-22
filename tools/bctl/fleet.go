@@ -682,14 +682,19 @@ func (f *fleetCLI) status(args []string) int {
 
 // statusMachines prints every fleet machine's free disk and the daemon's warnings, from the aggregating daemon's
 // snapshot (fleet.allocation, as `fleet top` reads it). The level and the alert are the daemon's; a disk it could
-// not read prints as unknown. Nothing is printed when the snapshot cannot be had: the leases above still stand.
+// not read prints as unknown. When the snapshot cannot be had that is said: the leases above still stand.
 func (f *fleetCLI) statusMachines() {
 	raw, err := f.c.Call("fleet.allocation", map[string]any{})
+	var s fleetSnapshot
+	if err == nil {
+		err = json.Unmarshal(raw, &s)
+	}
 	if err != nil {
+		fmt.Fprintf(f.out, "\nMachines: could not be read (%v)\n", err)
 		return
 	}
-	var s fleetSnapshot
-	if json.Unmarshal(raw, &s) != nil || len(s.Machines) == 0 {
+	if len(s.Machines) == 0 {
+		fmt.Fprintln(f.out, "\nMachines: the session server named none")
 		return
 	}
 	fmt.Fprintf(f.out, "\n%-20s %-12s %s\n", "MACHINE", "STATE", "DISK FREE")
