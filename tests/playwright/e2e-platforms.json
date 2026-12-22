@@ -34,6 +34,7 @@
     "cancel.spec.ts": "windows: local shell or ConPTY terminal",
     "chat-one-shots.spec.ts": "linux",
     "checks-panel.spec.ts": "linux",
+    "claude-accounts.spec.ts": "linux",
     "cli-frame.spec.ts": "linux",
     "command-chaining.spec.ts": "linux",
     "command-terminal.spec.ts": "windows: branches on win32",

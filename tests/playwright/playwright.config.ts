@@ -95,7 +95,16 @@ const fakeTmanEnvironment = {
   FLEET_MACHINES_FILE: path.join(fakeTmanDir, 'fleet-machines.e2e.kdl'),
   BEAGLE_FAKE_TMAN_DIR: fakeTmanState,
 };
+// The fake claude sign-in, ai-usage and browser of claude-accounts.spec.ts (start-backend.ps1 -FakeClaudeAccounts).
+const fakeClaudeDir = path.resolve(__dirname, 'fixtures', 'fake-claude-accounts');
+const fakeClaudeState = path.resolve(__dirname, '.fake-claude', isolatedRuntimeEnvironment.BEAGLETERM_INSTANCE);
+Object.assign(fakeTmanEnvironment, {
+  BEAGLE_FAKE_CLAUDE_DIR: fakeClaudeState,
+  BEAGLE_E2E_CLAUDE_TOOLS: fakeClaudeDir,
+  BEAGLE_E2E_PROFILE_BROWSER: `${path.join(fakeClaudeDir, process.platform === 'win32' ? 'chrome.cmd' : 'chrome')}|${path.join(fakeClaudeState, 'chrome-data')}`,
+});
 if (startsItsOwnStack && process.env.TEST_WORKER_INDEX === undefined) {
+  fs.mkdirSync(path.join(fakeClaudeState, 'chrome-data'), { recursive: true });
   // Runner process only: a worker re-evaluating the config must not wipe a scenario a spec wrote.
   fs.mkdirSync(fakeTmanState, { recursive: true });
   for (const leftover of ['scenario.json', 'holds', 'ended.json']) {

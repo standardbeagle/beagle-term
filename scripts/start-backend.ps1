@@ -51,7 +51,9 @@ param(
     # its state in BEAGLE_FAKE_TMAN_DIR, per instance, and answers "no tman" (the agent gate then
     # fails open) until a spec writes its scenario.json. The state is cleared here, so a killed run
     # cannot leave a full agents queue in front of every later claude spec. Test-only.
-    [switch]$FakeTman
+    [switch]$FakeTman,
+    # A fake claude sign-in, ai-usage and browser (tests/playwright/fixtures/fake-claude-accounts) for claude-accounts.spec.ts.
+    [switch]$FakeClaudeAccounts
 )
 
 # PSHOME is deliberately NOT set here. The GUI sets it to its own AppContext.BaseDirectory
@@ -148,6 +150,16 @@ if ($FakeTman) {
     }
     $env:BEAGLE_FAKE_TMAN_DIR = $fakeTmanState
     Write-Host "Fake tman: $env:BEAGLE_TMAN (state $fakeTmanState), inventory $env:FLEET_MACHINES_FILE" -ForegroundColor Gray
+}
+
+if ($FakeClaudeAccounts) {
+    $fakeClaudeDir = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '../tests/playwright/fixtures/fake-claude-accounts'))
+    $fakeClaudeState = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot "../tests/playwright/.fake-claude/$($env:BEAGLETERM_INSTANCE)"))
+    New-Item -ItemType Directory -Force -Path (Join-Path $fakeClaudeState 'chrome-data') | Out-Null
+    Remove-Item -LiteralPath (Join-Path $fakeClaudeState 'usage.json') -Force -ErrorAction SilentlyContinue
+    $env:BEAGLE_FAKE_CLAUDE_DIR = $fakeClaudeState
+    $env:BEAGLE_E2E_CLAUDE_TOOLS = $fakeClaudeDir
+    $env:BEAGLE_E2E_PROFILE_BROWSER = (Join-Path $fakeClaudeDir $(if ($IsWindows) { 'chrome.cmd' } else { 'chrome' })) + '|' + (Join-Path $fakeClaudeState 'chrome-data')
 }
 
 if ($ClaudeMock) {
