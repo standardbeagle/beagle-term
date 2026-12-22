@@ -66,6 +66,10 @@ public class WindowAuthorityInvariantTests
             (Needs.Local, "a consent card answered by a remote window: only a UserConsent question, and only with the web host's " +
                           "verified device (approvedBy, a WebAuthn assertion) — recorded with it; the local window answers as itself"),
 
+        [Ss + "Capabilities/UiActions/UiActionRpcHandler.cs::var userApproved = client.IsLocalWindow;"] =
+            (Needs.Local, "action.remove of an installed or bundled action as the user: the local window is the user; a terminal asks them (UserConsent), a phone may not"),
+        [Ss + "SessionServer.cs::LocalWindows = () => _clients.Values.Where(c => c.IsLocalWindow),"] =
+            (Needs.Local, "action.resulted for a terminal's run with no window showing that terminal: the desktop window opens its terminal"),
         [Ss + "StatusItems/StatusRpcHandler.cs::if (!client.IsLocalWindow)"] =
             (Needs.Local, "status.configure: choosing commands a host runs on its own, on a timer, is the desktop window's (docs/features/status-items.md)"),
 
@@ -132,6 +136,11 @@ public class WindowAuthorityInvariantTests
             (Needs.Any, "the user reads every project's notices"),
         [Ss + "Posts/PostRpcHandler.cs::if (client.IsWindow) return true;"] =
             (Needs.Any, "notice read / dismiss / action are the user's; the web host's gate decides which a device may send"),
+        [Ss + "Capabilities/UiActions/UiActionRpcHandler.cs::else if (client.IsWindow) by = \"window\";"] =
+            (Needs.Any, "action.run: choosing an action from a menu or the palette is the user's on any device, like status.run; " +
+                        "what it runs is an action a terminal or the user already put there, and its result opens only in the window that ran it"),
+        [Ss + "SessionServer.cs::WindowHolding = pid => _processHandler.TryGetOwnerClient(pid, out var c) && c.IsWindow ? c : null,"] =
+            (Needs.Any, "action.resulted for a run a terminal started: told to the window showing that terminal; it grants nothing"),
         [Ss + "StatusItems/StatusRpcHandler.cs::if (!client.IsWindow)"] =
             (Needs.Any, "status.run: clicking a status-bar item re-runs a command the desktop window already configured; it adds nothing"),
         [Ss + "ProcessRpcHandler.Badges.cs::if (!client.IsWindow)"] =

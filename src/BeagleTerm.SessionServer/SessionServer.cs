@@ -96,7 +96,7 @@ public sealed partial class SessionServer : IAsyncDisposable
         _shutdownHandler,
         _capabilities.Capabilities, _capabilities.FileTree, _capabilities.Git,
         _capabilities.Db, _capabilities.ProcessInfo, _capabilities.Paste, _capabilities.CodeIntel, _capabilities.Http,
-        _projectSummaryHandler, _agentCommandsHandler, _serveHandler,
+        _projectSummaryHandler, _agentCommandsHandler, _serveHandler, _uiActionHandler,
         _telemetryHandler, _buildStatusHandler, _leftoverHandler, _hubStepGuardHandler, _addonHandler,
     ];
 
@@ -220,6 +220,7 @@ public sealed partial class SessionServer : IAsyncDisposable
     private Capabilities.ProjectView.ProjectSummaryRpcHandler _projectSummaryHandler = null!;
     private Capabilities.AgentCommands.AgentCommandsRpcHandler _agentCommandsHandler = null!;
     private Capabilities.Serve.ServeRpcHandler _serveHandler = null!;
+    private Capabilities.UiActions.UiActionRpcHandler _uiActionHandler = null!;
     /// <summary><c>fleet.*</c>: owns the lease table on the local daemon, forwards through the window elsewhere.</summary>
     private Fleet.FleetRpcHandler _fleetHandler = null!;
     private readonly DesktopRpcHandler _desktopHandler;
@@ -640,6 +641,7 @@ public sealed partial class SessionServer : IAsyncDisposable
             _follow?.Changed(pid);
             _fleetHandler?.OnProcessGone(pid);
             _statusHandler.OnProcessGone(pid);
+            _uiActionHandler?.OnProcessGone(pid);
         };
         // An /acp chat's identity ends with the chat (AgentChatCallers): what it asked goes as a terminal's does.
         _acpHandler.ChatCallerEnded = id => _processHandler.ProcessGone?.Invoke(id);
@@ -771,6 +773,7 @@ public sealed partial class SessionServer : IAsyncDisposable
             _follow?.Changed(pid);
             _fleetHandler?.OnProcessGone(pid);
             _statusHandler.OnProcessGone(pid);
+            _uiActionHandler?.OnProcessGone(pid);
         };
         // An /acp chat's identity ends with the chat (AgentChatCallers): what it asked goes as a terminal's does.
         _acpHandler.ChatCallerEnded = id => _processHandler.ProcessGone?.Invoke(id);
@@ -1086,6 +1089,7 @@ public sealed partial class SessionServer : IAsyncDisposable
         WireAgentCommands();
         WireServe();
         WireBacklog();
+        WireUiActions();
         WireFleet();
         WireLeftovers();
         WireAddons();
@@ -1286,6 +1290,50 @@ public sealed partial class SessionServer : IAsyncDisposable
                     p.LaunchCwd, p.Model.Command, p.Model.Args, p.Model.Pid)),
         };
         _capabilities.Catalog.Register(_serveHandler);
+    }
+
+    /// <summary>
+    /// UI actions (docs/features/ui-actions.md): the user's installed ones under the plugins directory (a test daemon's in its
+    /// temp root), the bundled ones, the runs started as unheld terminals and their results placed in the window. A run ends
+    /// when its terminal exits, observed after the observers before it. Called from <see cref="WireEvents"/>.
+    /// </summary>
+    private void WireUiActions()
+    {
+        var dir = _isolatedStateRoot is { } root ? Path.Combine(root, "actions") : BeagleTermPaths.ActionsDirectory(PathSettings.Current);
+        var files = new Capabilities.UiActions.UiActionFiles(dir,
+            space: new DiskSpaceGuard(dir, DiskSpaceGuard.FloorFromEnvironment(), "installed action writes"));
+        // The bundled actions run bctl by its full path, never a bare name: the run's cwd is the folder clicked, and a
+        // bare name there could be a program that folder carries. No bctl beside the daemon: no bundled actions.
+        var bctl = AcpMcpOffer.BctlPath(ServerImage.ToolDirectory);
+        if (bctl is null) ServerLog.Log("actions: no bctl beside the daemon; the bundled actions are not offered");
+        var store = new Capabilities.UiActions.UiActionStore(files,
+            bctl is null ? [] : Capabilities.UiActions.UiActionBundled.For(bctl));
+        var runner = new Capabilities.UiActions.UiActionRunner
+        {
+            SpawnHeadless = _processHandler.SpawnActionAsync,
+            SpawnPlaced = _processHandler.SpawnPlacedForActionAsync,
+            TailOf = _processHandler.ScreenTailOf,
+        };
+        _uiActionHandler = new Capabilities.UiActions.UiActionRpcHandler(store, runner)
+        {
+            NameOf = _processHandler.NameOf,
+            ClientById = id => _clients.TryGetValue(id, out var c) ? c : null,
+            WindowHolding = pid => _processHandler.TryGetOwnerClient(pid, out var c) && c.IsWindow ? c : null,
+            LocalWindows = () => _clients.Values.Where(c => c.IsLocalWindow),
+            IsLive = pid => _processHandler.TryGetLiveProcess(pid, out _) || AgentChatCallers.IsLive(pid),
+            CanStart = () => _processHandler.CanStartActions,
+            AskUser = async (clientId, pid, title, md, ct) =>
+                await _surfaceHandler.Consent.AskOnceAsync(clientId, pid, "change your actions", title, md, ct).ConfigureAwait(false)
+                == UserConsent.Outcome.Allowed,
+        };
+        _processHandler.IsActionRunProcess = runner.IsRunProcess;
+        var before = _processHandler.ExitObserved;
+        _processHandler.ExitObserved = (id, code) =>
+        {
+            before?.Invoke(id, code);
+            runner.OnExited(id, code);
+        };
+        _capabilities.Catalog.Register(_uiActionHandler);
     }
 
     /// <summary>
@@ -2259,6 +2307,7 @@ public sealed partial class SessionServer : IAsyncDisposable
         RunCleanupStep("backlog", () => _backlogHandler.CleanupClient(client.Id));
         RunCleanupStep("notice", () => _noticeHandler.CleanupClient(client.Id));
         RunCleanupStep("status", () => _statusHandler.CleanupClient(client.Id));
+        RunCleanupStep("actions", () => _uiActionHandler.CleanupClient(client.Id));
         RunCleanupStep("inbox", () => _inboxFollow?.CleanupClient(client.Id));
         RunCleanupStep("secret", () => _secretHandler.CleanupClient(client.Id));
         RunCleanupStep("webdevice", () => _webDeviceHandler.CleanupClient(client.Id));
