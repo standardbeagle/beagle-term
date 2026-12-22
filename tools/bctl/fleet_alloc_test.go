@@ -130,7 +130,7 @@ const statsReply = `{"days":2,"from":"2026-12-03","to":"2026-12-04","timeZone":"
    "total":{"date":"total","runs":15,"kinds":{"build":10,"test":5},"failures":1,"cancelled":4,"cpuHours":96,"wallHours":4,"bookedCoreHours":120,"waited":15,"waitP50Seconds":0,"waitP90Seconds":300,"utilisation":0.0833}}],
  "fleet":{"host":"fleet","machines":["buildhost3"],"capacityCores":32,"days":[],"total":{"date":"total","runs":15,"kinds":{},"failures":1,"cpuHours":96,"wallHours":4,"bookedCoreHours":120,"waited":15}},
  "trend":{"verdict":"not-enough-data","windowDays":0},
- "collection":[{"machine":"buildhost3","collectedAt":1764849000000,"attemptedAt":1764849000000,"counted":3},{"machine":"mac","attemptedAt":1764849000000,"error":"tman: unknown flag --all","counted":0}],
+ "collection":[{"machine":"buildhost3","collectedAt":1764849000000,"attemptedAt":1764849000000,"counted":3},{"machine":"mac","attemptedAt":1764849000000,"error":"tman: unknown flag --all","counted":0,"behind":true},{"machine":"buildhost4","collectedAt":1764838800000,"attemptedAt":1764838800000,"counted":9,"behind":true},{"machine":"buildhost5","counted":0,"behind":true},{"machine":"hub","collectedAt":1764849570000,"error":"exit 1","counted":2}],
  "storedHours":2,"retentionDays":400}`
 
 func TestFleetStats_PrintsEachHostsDays_TheTrend_AndWhatWasNotRead(t *testing.T) {
@@ -144,7 +144,9 @@ func TestFleetStats_PrintsEachHostsDays_TheTrend_AndWhatWasNotRead(t *testing.T)
 	}
 	s := out.String()
 	for _, want := range []string{"BUILDHOST3 (32 cores)", "2026-12-03", "build 10, test 5", "13%", "5m", "not enough history yet",
-		"2 stored hours, kept 400 days.", "mac: tman: unknown flag --all",
+		"2 stored hours, kept 400 days.",
+		// what is missing from the figures comes before them, with how old each machine's last reading is
+		"UTC)\nMissing recent work: mac (tman: unknown flag --all; never read); buildhost4 (last read 3h0m ago); buildhost5 (never read); hub (exit 1; last read under a minute ago)\n",
 		// a daemon from before outcomes: its failures cannot be split, so they print as "+N?", never as fleet faults
 		"RUNS   INFRA INFRA% VERDICT CANCL", "2026-12-03    15    0+1?      -       0     4", "+N?: failures recorded before"} {
 		if !strings.Contains(s, want) {
@@ -317,5 +319,24 @@ func TestFleetQueueMCPTools_SendTheRPCs(t *testing.T) {
 	req, _ := prio.InputSchema["required"].([]string)
 	if len(req) != 1 || req[0] != "priority" {
 		t.Fatalf("fleet_prio required = %v", prio.InputSchema["required"])
+	}
+}
+
+func TestFleetTop_SaysWhatAQueueBooksForTheMachinesOtherSide(t *testing.T) {
+	snap := `{"rev":1,"at":1764590400000,"machines":[
+	 {"name":"box","role":"runner","state":"ok","host":"box","os":"linux","queues":[{"name":"default","budget":{"cores":6,"memMb":1},"booked":{"cores":12,"memMb":1},"free":{"cores":-6,"memMb":1},"forPeer":{"cores":6,"memMb":1}}]},
+	 {"name":"box-win","role":"e2e","state":"ok","host":"box","os":"windows","fromPeer":{"cores":6,"memMb":1},"queues":[{"name":"default","budget":{"cores":0,"memMb":1},"booked":{"cores":0,"memMb":1},"free":{"cores":0,"memMb":1}}]}],"allocations":[]}`
+	cli, out, _ := newFleetCLI(&fakeFleet{replies: map[string][]string{"fleet.allocation": {snap}}})
+	if code := cli.run([]string{"top"}); code != 0 || !strings.Contains(out.String(), "default 6/6 (+6 for box-win)") || !strings.Contains(out.String(), "default 0/0 (+6 booked by box)") {
+		t.Fatalf("exit %d:\n%s", code, out)
+	}
+	// The distro that booked it is named, not the first on the host; a queue that books for its sibling and is booked by it says both.
+	two := `{"rev":1,"at":1764590400000,"machines":[
+	 {"name":"wsl-a","state":"ok","host":"box","os":"linux","queues":[]},
+	 {"name":"wsl-b","state":"ok","host":"box","os":"linux","queues":[{"name":"default","budget":{"cores":6,"memMb":1},"booked":{"cores":6,"memMb":1},"free":{"cores":0,"memMb":1},"forPeer":{"cores":6,"memMb":1}}]},
+	 {"name":"win","state":"ok","host":"box","os":"windows","fromPeer":{"cores":6,"memMb":1},"queues":[{"name":"default","budget":{"cores":8,"memMb":1},"booked":{"cores":3,"memMb":1},"free":{"cores":0,"memMb":1},"forPeer":{"cores":2,"memMb":1}}]}],"allocations":[]}`
+	cli, out, _ = newFleetCLI(&fakeFleet{replies: map[string][]string{"fleet.allocation": {two}}})
+	if code := cli.run([]string{"top"}); code != 0 || !strings.Contains(out.String(), "default 1/8 (+2 for wsl-a) (+6 booked by wsl-b)") {
+		t.Fatalf("exit %d:\n%s", code, out)
 	}
 }

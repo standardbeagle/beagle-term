@@ -135,6 +135,8 @@ internal static class TmanExec
             "-o", "StrictHostKeyChecking=yes",
             "-o", "UpdateHostKeys=no",
             "-o", "LogLevel=ERROR",
+            // Answers are JSON, a busy machine's run listing tens of megabytes of it, read again every few minutes.
+            "-o", "Compression=yes",
             "-T",
         };
         var known = knownHostsOverride ?? Environment.GetEnvironmentVariable("BEAGLETERM_SSH_KNOWN_HOSTS");
@@ -159,17 +161,12 @@ internal static class TmanExec
     }
 
     /// <summary>Runs <c>tman &lt;args&gt;</c> through <paramref name="transport"/>; never throws for the program's own failure.</summary>
-    public static Task<TmanResult> RunAsync(ITmanTransport transport, IReadOnlyList<string> tmanArgs, TimeSpan timeout, CancellationToken ct) =>
-        RunAsync(transport, tmanArgs, timeout, ct, MaxOutputChars);
-
-    /// <summary>As above, keeping up to <paramref name="maxOutputChars"/> of each stream (a run listing is larger than a queue report).</summary>
-    public static async Task<TmanResult> RunAsync(ITmanTransport transport, IReadOnlyList<string> tmanArgs, TimeSpan timeout, CancellationToken ct,
-        int maxOutputChars)
+    public static async Task<TmanResult> RunAsync(ITmanTransport transport, IReadOnlyList<string> tmanArgs, TimeSpan timeout, CancellationToken ct)
     {
         (string File, IReadOnlyList<string> Args) cmd;
         try { cmd = transport.CommandFor(tmanArgs); }
         catch (ArgumentException) { return new TmanResult(-1, "", "argument refused", false, true); }
-        return await RunProcessAsync(cmd.File, cmd.Args, timeout, ct, maxOutputChars).ConfigureAwait(false);
+        return await RunProcessAsync(cmd.File, cmd.Args, timeout, ct).ConfigureAwait(false);
     }
 
     /// <summary>
@@ -186,37 +183,92 @@ internal static class TmanExec
         return await RunProcessAsync(c.File, c.Args, timeout, ct).ConfigureAwait(false);
     }
 
-    internal static async Task<TmanResult> RunProcessAsync(string file, IReadOnlyList<string> args, TimeSpan timeout, CancellationToken ct,
-        int maxOutputChars = MaxOutputChars)
+    /// <summary>
+    /// Runs <c>tman &lt;args&gt;</c> and hands its output to <paramref name="read"/> as it arrives, so an answer of any size can be
+    /// read. The result's <c>Stdout</c> is empty. The deadline is on silence (<paramref name="silence"/> without a byte), with
+    /// <paramref name="atMost"/> over the whole: a long answer over a slow line is not a machine that does not answer.
+    /// </summary>
+    public static async Task<TmanResult> StreamAsync(ITmanTransport transport, IReadOnlyList<string> tmanArgs, Func<Stream, CancellationToken, Task> read,
+        TimeSpan silence, TimeSpan atMost, CancellationToken ct)
     {
-        if (!FleetToolGate.Allows(file, args)) return new TmanResult(-1, "", FleetToolGate.Refused, false, true);
-        var psi = new ProcessStartInfo(file)
-        {
-            RedirectStandardOutput = true,
-            RedirectStandardError = true,
-            RedirectStandardInput = true,
-            UseShellExecute = false,
-            CreateNoWindow = true,
-            // Home, where tman ran when the daemon did: the daemon's own directory is / (LaunchDirectory.ForDaemon).
-            WorkingDirectory = BeagleTerm.Utilities.LaunchDirectory.ForChildren(),
-            StandardOutputEncoding = Encoding.UTF8,
-            StandardErrorEncoding = Encoding.UTF8,
-        };
-        foreach (var a in args) psi.ArgumentList.Add(a);
-        Process process;
-        try
-        {
-            process = Process.Start(psi) ?? throw new Win32Exception();
-        }
-        catch (Exception ex) when (ex is Win32Exception or InvalidOperationException or FileNotFoundException)
-        {
-            return new TmanResult(-1, "", "", false, true);
-        }
+        (string File, IReadOnlyList<string> Args) cmd;
+        try { cmd = transport.CommandFor(tmanArgs); }
+        catch (ArgumentException) { return new TmanResult(-1, "", "argument refused", false, true); }
+        if (!FleetToolGate.Allows(cmd.File, cmd.Args)) return new TmanResult(-1, "", FleetToolGate.Refused, false, true);
+        if (Start(cmd.File, cmd.Args) is not { } process) return new TmanResult(-1, "", "", false, true);
         using (process)
         {
             try { process.StandardInput.Close(); } catch (IOException) { }
-            var stdout = ReadBoundedAsync(process.StandardOutput, maxOutputChars);
-            var stderr = ReadBoundedAsync(process.StandardError, maxOutputChars);
+            var stderr = ReadBoundedAsync(process.StandardError, MaxOutputChars);
+            using var whole = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            whole.CancelAfter(atMost);
+            using var quiet = CancellationTokenSource.CreateLinkedTokenSource(whole.Token);
+            quiet.CancelAfter(silence);
+            var timedOut = false;
+            try
+            {
+                using var stdout = new HeardStream(process.StandardOutput.BaseStream, () => quiet.CancelAfter(silence));
+                await read(stdout, quiet.Token).ConfigureAwait(false);
+                // Whatever the reader left: a program whose output nobody takes never exits.
+                await stdout.CopyToAsync(Stream.Null, quiet.Token).ConfigureAwait(false);
+                await process.WaitForExitAsync(quiet.Token).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException)
+            {
+                timedOut = true;
+                try { process.Kill(entireProcessTree: true); } catch (Exception kx) when (kx is InvalidOperationException or Win32Exception) { }
+            }
+            var e = "";
+            try
+            {
+                if (await Task.WhenAny(stderr, Task.Delay(TimeSpan.FromSeconds(2), CancellationToken.None)).ConfigureAwait(false) == stderr)
+                    e = await stderr.ConfigureAwait(false);
+            }
+            catch (IOException) { }
+            ct.ThrowIfCancellationRequested();
+            return new TmanResult(timedOut ? -1 : process.ExitCode, "", e, timedOut, false);
+        }
+    }
+
+    /// <summary>A read-only stream that says each time bytes arrive.</summary>
+    internal sealed class HeardStream(Stream inner, Action heard) : Stream
+    {
+        public override async ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken ct = default)
+        {
+            var n = await inner.ReadAsync(buffer, ct).ConfigureAwait(false);
+            if (n > 0) heard();
+            return n;
+        }
+
+        public override Task<int> ReadAsync(byte[] buffer, int offset, int count, CancellationToken ct) => ReadAsync(buffer.AsMemory(offset, count), ct).AsTask();
+
+        public override int Read(byte[] buffer, int offset, int count)
+        {
+            var n = inner.Read(buffer, offset, count);
+            if (n > 0) heard();
+            return n;
+        }
+
+        public override bool CanRead => true;
+        public override bool CanSeek => false;
+        public override bool CanWrite => false;
+        public override long Length => throw new NotSupportedException();
+        public override long Position { get => throw new NotSupportedException(); set => throw new NotSupportedException(); }
+        public override void Flush() { }
+        public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
+        public override void SetLength(long value) => throw new NotSupportedException();
+        public override void Write(byte[] buffer, int offset, int count) => throw new NotSupportedException();
+    }
+
+    internal static async Task<TmanResult> RunProcessAsync(string file, IReadOnlyList<string> args, TimeSpan timeout, CancellationToken ct)
+    {
+        if (!FleetToolGate.Allows(file, args)) return new TmanResult(-1, "", FleetToolGate.Refused, false, true);
+        if (Start(file, args) is not { } process) return new TmanResult(-1, "", "", false, true);
+        using (process)
+        {
+            try { process.StandardInput.Close(); } catch (IOException) { }
+            var stdout = ReadBoundedAsync(process.StandardOutput, MaxOutputChars);
+            var stderr = ReadBoundedAsync(process.StandardError, MaxOutputChars);
             using var cts = CancellationTokenSource.CreateLinkedTokenSource(ct);
             cts.CancelAfter(timeout);
             var timedOut = false;
@@ -240,6 +292,26 @@ internal static class TmanExec
             ct.ThrowIfCancellationRequested();
             return new TmanResult(timedOut ? -1 : process.ExitCode, o, e, timedOut, false);
         }
+    }
+
+    /// <summary>The program started with its streams redirected, or null when it could not be.</summary>
+    private static Process? Start(string file, IReadOnlyList<string> args)
+    {
+        var psi = new ProcessStartInfo(file)
+        {
+            RedirectStandardOutput = true,
+            RedirectStandardError = true,
+            RedirectStandardInput = true,
+            UseShellExecute = false,
+            CreateNoWindow = true,
+            // Home, where tman ran when the daemon did: the daemon's own directory is / (LaunchDirectory.ForDaemon).
+            WorkingDirectory = BeagleTerm.Utilities.LaunchDirectory.ForChildren(),
+            StandardOutputEncoding = Encoding.UTF8,
+            StandardErrorEncoding = Encoding.UTF8,
+        };
+        foreach (var a in args) psi.ArgumentList.Add(a);
+        try { return Process.Start(psi); }
+        catch (Exception ex) when (ex is Win32Exception or InvalidOperationException or FileNotFoundException) { return null; }
     }
 
     private static async Task<string> ReadBoundedAsync(StreamReader reader, int maxChars)
