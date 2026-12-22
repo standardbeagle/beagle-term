@@ -4,6 +4,7 @@
   import { createBridgeClient, normalizeBrowserAddress } from '$lib/utils/browser-bridge-client';
   import { openPage } from '$lib/stores/browser-open';
   import PaneControls from './PaneControls.svelte';
+  import { paneTabs } from '$lib/stores/pane-tabs.svelte';
   import { servedPageLinks } from '$lib/stores/served-page-links.svelte';
 
   interface Props {
@@ -95,6 +96,8 @@
       /* the page was not ready; the button simply does nothing */
     }
   }
+  // Folded into a pane as a tab (pane-tabs): its tab carries Move and ×.
+  const asTab = $derived(!!desktopId && paneTabs.isFolded(desktopId, panel.id) && !panel.modal);
 </script>
 
 <section class="browser-panel" class:modal={panel.modal} data-testid="browser-panel" data-panel-id={panel.id} aria-label={`Browser: ${panel.title || panel.url}`}>
@@ -130,11 +133,12 @@
       <button type="button" class="view-source" title="Show the page's HTML source" data-testid="browser-panel-source"
         onclick={() => servedPageLinks.viewSource(panel.id)}>Source</button>
     {/if}
-    {#if desktopId}<PaneControls {desktopId} processId={panel.id} {modal} />{/if}
+    <!-- A page that is a pane's tab is moved and closed from its tab (Move, ×): no second set here. -->
+    {#if desktopId && !asTab}<PaneControls {desktopId} processId={panel.id} {modal} />{/if}
     <!-- A press on ✕ does not focus the pane first (the slot's pointerdown): the focus stays where
          the user had it, so closing the page changes nothing else on screen. -->
-    <button type="button" title="Close panel" aria-label="Close panel" data-testid="browser-panel-close"
-      onpointerdown={(e) => e.stopPropagation()} onclick={() => onClose(panel.id)}>✕</button>
+    {#if !asTab}<button data-panel-close type="button" title="Close panel" aria-label="Close panel" data-testid="browser-panel-close"
+      onpointerdown={(e) => e.stopPropagation()} onclick={() => onClose(panel.id)}>✕</button>{/if}
   </header>
   {#if panel.error}
     <p class="error" role="alert">{panel.error}</p>

@@ -34,46 +34,15 @@ Never edit a page. After a change to a model run `tman state-docs` (statewalk on
 `StateDocsTests` (fast gate) fails when a model and its page are out of step, and `tman state-docs -Check`
 compares the whole text, where statewalk is installed.
 
-Some models are checked only, because their cases are driven by .NET tests or need two processes. One entry for each, in
-alphabetical order with a blank line between, so that branches that add one merge:
+Some models are checked only, because their cases are driven by .NET tests, by the page's own tests, or need two
+processes. They live in `models/checked/`, and each one's header says so in a line that begins `Checked only:` or `Check and TLC
+only:` and names what drives its cases, so its page says it too. `testwalk.kdl` names each directory once, with a glob
+(`statewalk "run" "tests/Statewalk/models/*.kdl" ...`): a model added to a directory is checked, and run or not, with no
+edit to it, so two branches that each add a model touch no line in common. Moving a model between the two directories
+is what starts or stops its run. `TestwalkFileTests` (fast gate) holds the file to globs and each directory's models to
+their headers.
 
-- `addon-lifecycle`: `AddonSupervisorTests`
-
-- `cancel-names-its-command`: `PsCancelNamesItsCommandTests`, `BridgeSessionContextTests`
-
-- `command-host`: `SmExecRoutingTests`
-
-- `courier-stop`: `MessageRpcTests.Delivery`, `MessageRelayTests`, `RemoteRouterCourierTests`
-
-- `file-stage-race`
-
-- `fleet-snapshot-steps`: `FleetSnapshotLogTests`, and the page's `fleet-steps.test.ts` and `fleet-allocation.test.ts`
-
-- `left-manager`: `SmHandlerNoResultTests`, `GuiBackendGrowthTests`, `CrashRecoveryTests`
-
-- `left-read-order`: `CrashRecoveryTests`
-
-- `leftover-reaper`: `LeftoverRulesTests`, `LeftoverWatchTests`, `LeftoverReapLinuxTests`
-
-- `mailbox-ids`: `MessageRpcTests`, `ProcessMailboxesTests`
-
-- `page-load`, which is the page's own state: `load-guard.test.ts`, `page-load-retries.spec.ts`
-
-- `question-panel-close`, which is the window's own state: `NoticeColumn.mounted.test.ts`, `question-panel-close.spec.ts`
-
-- `question-panel-placement`, which is the window's own state: `notice-placement.test.ts`, `NoticeFrame.mounted.test.ts`
-
-- `spawn-admission`: `SpawnAdmissionTests`, `FleetAllocationRpcTests`
-
-- `terminal-close`: `TerminalSessionTests`, `TerminalSessionLinuxTests`
-
-- `terminal-start-call`: `CallBeforeListedTests`
-
-- `typed-in-order`, which is the window's own state: `center-focus.contract.svelte.test.ts`, `typed-in-order.spec.ts`
-
-- `windows-terminal-stop`: `WindowsTerminalStopTests`
-
-A model under `models/unprotected/` is the model it names without its protection. It is evidence that the rule needs the
+A model under `unprotected/` (beside its model, in either directory) is the model it names without its protection. It is evidence that the rule needs the
 protection, so it must fail `statewalk check`: generating the pages stops when one passes.
 
 ## The driver

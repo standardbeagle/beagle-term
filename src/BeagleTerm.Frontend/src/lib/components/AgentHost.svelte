@@ -11,7 +11,7 @@
    * desktops eroded.
    */
   import { agentProcesses } from '$lib/stores/agent-processes.svelte';
-  import { desktopStore } from '$lib/stores/desktop.svelte';
+  import { closeActFor } from '$lib/stores/process-close';
   import type { DesktopOverlayState } from '$lib/stores/desktop-overlay.svelte';
 
   interface Props {
@@ -39,7 +39,8 @@
       <p class="hint">It may still be restoring. If it does not come back, close it.</p>
       <button
         type="button"
-        onclick={() => { if (desktopId) desktopStore.killProcess(desktopId, processId); }}
+        data-panel-close
+        onclick={() => { if (desktopId) closeActFor(desktopId, processId)?.run(); }}
       >Close</button>
     </div>
   {/if}

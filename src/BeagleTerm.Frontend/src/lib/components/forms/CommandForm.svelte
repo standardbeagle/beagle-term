@@ -164,7 +164,7 @@
       <span class="cf-name">{commandName}</span>
       {#if formSource}<span class="cf-module" title={form?.sourcePath ?? undefined} data-testid="form-source">{formSource}</span>{/if}
     </div>
-    <button type="button" class="cf-close" aria-label="Close form" onclick={onClose}>×</button>
+    <button data-panel-close type="button" class="cf-close" aria-label="Close form" onclick={onClose}>×</button>
   </header>
 
   {#if loading}

@@ -162,7 +162,7 @@
     <div class="content">
       <header class="content-header">
         <h2>{categories.find((c) => c.id === active)?.label}</h2>
-        <button type="button" class="close-btn" onclick={requestClose} aria-label="Close settings" title="Close (Esc)">&#x2715;</button>
+        <button data-panel-close type="button" class="close-btn" onclick={requestClose} aria-label="Close settings" title="Close (Esc)">&#x2715;</button>
       </header>
 
       {#if pendingLeave}

@@ -124,7 +124,7 @@
       <button type="button" class="hdr-btn" title="Open in the editor" onclick={onEdit}>Edit</button>
     {/if}
     {#if onSave}<button type="button" class="hdr-btn" data-testid="viewer-save" title="Save a copy of this file to this computer's Downloads folder" onclick={onSave}>Save to computer</button>{/if}
-    <button type="button" class="hdr-btn" title="Close (Esc)" onclick={onClose}>Close</button>
+    <button data-panel-close type="button" class="hdr-btn" title="Close (Esc)" onclick={onClose}>Close</button>
   </div>
 
   {#if truncated && totalSize !== null}

@@ -287,7 +287,7 @@ public sealed class SmConnectProfileTests : IDisposable
         {
             // A config path that does not exist: the developer's ~/.ssh/config is never read.
             config = TransportConfig.Parse(host,
-                sshConfigPath: Path.Combine(Path.GetTempPath(), "beagle-no-ssh-config", Guid.NewGuid().ToString("N")));
+                sshConfigPath: TestTemp.NewPath("beagle-no-ssh-config-"));
             return config is not null;
         }
 

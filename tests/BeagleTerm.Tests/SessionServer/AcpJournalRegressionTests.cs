@@ -11,7 +11,7 @@ namespace BeagleTerm.Tests.Sessions;
 
 public sealed class AcpJournalRegressionTests : IAsyncLifetime
 {
-    private readonly string _root = Path.Combine(Path.GetTempPath(), "beagleterm-tests", "acp-journal-" + Guid.NewGuid().ToString("N"));
+    private readonly string _root = TestTemp.NewPath("beagleterm-tests-acp-journal-");
     private TranscriptStore _store = null!;
     private AcpRpcHandler _handler = null!;
     private AgentSessionJournal _journal = null!;

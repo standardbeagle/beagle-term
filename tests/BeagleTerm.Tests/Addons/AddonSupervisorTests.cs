@@ -13,7 +13,7 @@ namespace BeagleTerm.Tests.Addons;
 /// <summary>
 /// The add-on lifecycle (<see cref="AddonSupervisor"/>) on a fake host and clock: started once, taken back (never doubled)
 /// after a restart or live upgrade, restarted with a growing wait, stopped and reported after a crash loop, said once when
-/// its command is missing — the cases tests/Statewalk/models/addon-lifecycle.kdl models.
+/// its command is missing — the cases tests/Statewalk/models/checked/addon-lifecycle.kdl models.
 /// </summary>
 public sealed class AddonSupervisorTests : IDisposable
 {

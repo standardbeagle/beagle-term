@@ -111,6 +111,8 @@
      */
     onRestart?: (init: AiChatInit) => void;
     onClose?: () => void;
+    /** Ends the agent (Ctrl+C twice); the ✕ (onClose) only closes the view. */
+    onEnd?: () => void;
     onBackground?: () => void;
     onInsertCommand?: (command: string) => void;
     /**
@@ -121,7 +123,7 @@
   }
 
   let { session, args = [], initialPrompt, cwd, sessionManagerId, desktopId, ownerProcessId, attachProcessId,
-        recovered = false, resumeArgv, onRestart, onClose, onBackground, onInsertCommand, onOpenTerminal }: Props = $props();
+        recovered = false, resumeArgv, onRestart, onClose, onEnd, onBackground, onInsertCommand, onOpenTerminal }: Props = $props();
 
   /**
    * The directory the CLI was started in, on its host — what a restart must spawn in. A fresh chat
@@ -1714,6 +1716,7 @@
   queuedCount={queueState.queue.items.length}
   onAbortRequest={interruptTurn}
   {onClose}
+  {onEnd}
   {onBackground}
   {onInsertCommand}
   {slashCommands}

@@ -439,6 +439,7 @@ public sealed class MessageRouter : IDisposable, IAsyncDisposable
             layoutHandler,
             hostLinks,
             new UiPreferencesHandler(_dispatcher.Sender, _services.SessionStore),
+            new KeyConfigHandler(_dispatcher.Sender),
             new ObjectStyleHandler(_dispatcher.Sender),
 
             new Browser.BrowserMessageHandler(_dispatcher.Sender, _browserHub),

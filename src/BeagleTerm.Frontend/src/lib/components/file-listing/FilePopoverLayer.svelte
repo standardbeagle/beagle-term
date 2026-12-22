@@ -231,7 +231,7 @@
         <div class="fl-menu-head">
           <FileDetails entry={m.entry} {now} compact />
           {#if m.sheet}
-            <button type="button" class="fl-pop-close" aria-label="Close" onclick={() => pop.closeMenu(true)}>✕</button>
+            <button data-panel-close type="button" class="fl-pop-close" aria-label="Close" onclick={() => pop.closeMenu(true)}>✕</button>
           {/if}
         </div>
         {#each menuItems as item (item.key)}
@@ -267,7 +267,7 @@
         onkeydown={onPeekKeydown}
       >
         {#if p.pinned}
-          <button type="button" class="fl-pop-close" aria-label="Close details" onclick={() => pop.closePeek(true)}>✕</button>
+          <button data-panel-close type="button" class="fl-pop-close" aria-label="Close details" onclick={() => pop.closePeek(true)}>✕</button>
         {/if}
         <FileDetails entry={p.entry} {now} thumbSession={rowActions.producingSessionManagerId() ?? null} />
         {#if !p.pinned}

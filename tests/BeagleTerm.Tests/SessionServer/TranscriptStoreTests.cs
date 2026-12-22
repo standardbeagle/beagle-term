@@ -14,7 +14,7 @@ namespace BeagleTerm.Tests.Sessions;
 /// </summary>
 public sealed class TranscriptStoreTests : IAsyncLifetime
 {
-    private readonly string _root = Path.Combine(Path.GetTempPath(), "beagleterm-tests", "transcripts-" + Guid.NewGuid().ToString("N"));
+    private readonly string _root = TestTemp.NewPath("beagleterm-tests-transcripts-");
     private TranscriptStore _store = null!;
 
     public Task InitializeAsync()
