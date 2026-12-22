@@ -213,6 +213,21 @@ internal static class PtyHostRouting
     internal static void Start(Options options)
     {
         var dir = Install(options);
+        var psi = StartInfo(options, dir, PathSettings.Current);
+        using var process = Process.Start(psi) ?? throw new InvalidOperationException("the PTY host did not start");
+        // The host writes to no console; closing our ends keeps it from holding the daemon's.
+        try { process.StandardInput.Close(); process.StandardOutput.Close(); process.StandardError.Close(); } catch { }
+        ServerLog.Log($"ptyhost: started pid {process.Id} from {dir}");
+    }
+
+    /// <summary>
+    /// How a host from <paramref name="dir"/> is started. On Unix its runtime endpoints go to the private runtime temp
+    /// directory (<see cref="RuntimeTempDirectory"/>), where the daemon sweeps a killed host's leftovers, and not to the
+    /// shared <c>$TMPDIR</c>. The host's terminals never see that <c>TMPDIR</c>: the daemon sends every spawn its own
+    /// environment whole (<c>inheritEnv: false</c>, <see cref="PtyHostClient"/>).
+    /// </summary>
+    internal static ProcessStartInfo StartInfo(Options options, string dir, PathSettings settings)
+    {
         var dll = Path.Combine(dir, HostDll);
         var exe = Path.Combine(dir, "BeagleTerm.PtyHost.exe");
         var psi = new ProcessStartInfo
@@ -244,10 +259,9 @@ internal static class PtyHostRouting
             psi.ArgumentList.Add(dll);
         }
         foreach (var a in argv) psi.ArgumentList.Add(a);
-        using var process = Process.Start(psi) ?? throw new InvalidOperationException("the PTY host did not start");
-        // The host writes to no console; closing our ends keeps it from holding the daemon's.
-        try { process.StandardInput.Close(); process.StandardOutput.Close(); process.StandardError.Close(); } catch { }
-        ServerLog.Log($"ptyhost: started pid {process.Id} from {dir}");
+        // A plain pipe name means a socket under the process's own TMPDIR: redirected, the host would listen where nobody asks.
+        if (Path.IsPathRooted(options.PipeName)) RuntimeTempDirectory.ApplyTo(psi.Environment, settings);
+        return psi;
     }
 
     /// <summary>Copies the host binaries to their content-addressed directory (once per distinct build of the host).</summary>

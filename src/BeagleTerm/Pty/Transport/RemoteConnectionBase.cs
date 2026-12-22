@@ -1321,6 +1321,7 @@ public abstract class RemoteConnectionBase : ISessionBridge
             // Where builds before kept it, readable by every user of the host. Exact names, this user's own.
             $"for _OLD in {LegacyDaemonLog(layout.Instance)}; do rm -f \"$_OLD\" \"$_OLD.1\" 2>/dev/null; done; " +
             "_DPID=; " +
+            RuntimeTempLaunchScript +
             // Launched from / (RemoteHostLayout.NeutralDirectory), so the daemon never has ~ — this
             // shell's directory — as its working directory; the shell goes back after the launch.
             $"_LWD=$(pwd); cd {RemoteHostLayout.NeutralDirectory} 2>/dev/null || :; " +
@@ -1330,6 +1331,7 @@ public abstract class RemoteConnectionBase : ISessionBridge
             $"(trap '' TERM HUP; nohup {command} --daemon </dev/null >>\"$_OUT\" 2>&1 &); " +
             "fi; " +
             "cd \"$_LWD\" 2>/dev/null || :; " +
+            RuntimeTempRestoreScript +
             // The first second at 50ms: a warm daemon binds in well under a second, and a 250ms
             // tick made it wait up to a quarter second past the bind. That second is the loop's
             // first four ticks (_i starts at 4), so the budget is unchanged, and the liveness scan
@@ -1356,6 +1358,36 @@ public abstract class RemoteConnectionBase : ISessionBridge
             $"[ \"$_OUT\" != /dev/null ] || _NOTE=\"$_NOTE[{StartLogUnwritableNote} {log}] \"; " +
             $"echo \"{DaemonStartFailedMarker}$_NOTE$(head -5 \"$_OUT\" 2>/dev/null)\"; fi";
     }
+
+    /// <summary>
+    /// Before the launch: points the daemon's <c>TMPDIR</c> at <c>$_BD/rt</c>, the private runtime temp directory
+    /// (<see cref="RuntimeTempDirectory"/>), so the runtime's endpoints of the daemon are made there and not in the
+    /// shared temp directory. The user's own value goes in <see cref="RuntimeTempDirectory.UserTempVariable"/> for
+    /// the daemon to put back. It is done only when <c>$_BD/rt</c> leaves room for an endpoint name, both
+    /// directories are this user's and not links, and nobody else may write in either. Otherwise nothing changes. This shell's
+    /// own <c>TMPDIR</c> is restored after the launch (<see cref="RuntimeTempRestoreScript"/>).
+    /// </summary>
+    internal static string RuntimeTempLaunchScript =>
+        "_RTX=; _OTS=${TMPDIR+x}; _OT=${TMPDIR-}; " +
+        $"_RTD=\"$_BD/{RuntimeTempDirectory.DirName}\"; " +
+        $"if [ \"$(printf '%s' \"$_RTD\" | wc -c)\" -le {RuntimeTempDirectory.MaxSunPathBytes - 1 - RuntimeTempDirectory.MaxEndpointNameBytes} ] && " +
+        "{ [ -d \"$_BD\" ] || mkdir -m 700 \"$_BD\" 2>/dev/null; } && " +
+        // The parent first, before anything is made in it: this user's, no link, and nobody else may write there, so
+        // what is checked below cannot be swapped afterwards.
+        "[ ! -L \"$_BD\" ] && [ -O \"$_BD\" ] && case \"$(ls -ld \"$_BD\")\" in d????-??-*) : ;; *) false ;; esac && " +
+        "{ [ -d \"$_RTD\" ] || mkdir -m 700 \"$_RTD\" 2>/dev/null; } && " +
+        "[ ! -L \"$_RTD\" ] && [ -O \"$_RTD\" ] && chmod 700 \"$_RTD\" 2>/dev/null; then " +
+        "_RTX=1; " +
+        $"if [ \"$_OTS\" = x ]; then {RuntimeTempDirectory.UserTempVariable}=\"+$_OT\"; else {RuntimeTempDirectory.UserTempVariable}={RuntimeTempDirectory.UnsetMarker}; fi; " +
+        $"export {RuntimeTempDirectory.UserTempVariable}; TMPDIR=\"$_RTD\"; export TMPDIR; " +
+        "fi; ";
+
+    /// <summary>After the launch: this shell's <c>TMPDIR</c> as it was (<see cref="RuntimeTempLaunchScript"/>).</summary>
+    internal static string RuntimeTempRestoreScript =>
+        "if [ -n \"$_RTX\" ]; then " +
+        $"unset {RuntimeTempDirectory.UserTempVariable}; " +
+        "if [ \"$_OTS\" = x ]; then TMPDIR=\"$_OT\"; else unset TMPDIR; fi; " +
+        "fi; ";
 
     /// <summary>
     /// Said in a <see cref="DaemonStartFailedMarker"/> report when the start stopped the daemon it

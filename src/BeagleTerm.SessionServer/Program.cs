@@ -176,10 +176,13 @@ static void ConfigurePowerShellSdk()
 /// </summary>
 static Task<int> RunPsHostAsync(string[] args)
 {
-    // The daemon gave this its own launch settings back (RunspaceHostLauncher); the session's
-    // commands must not inherit them.
-    DaemonLaunchEnvironment.RemoveFromProcess();
+    // PSHOME first, as in every mode that hosts PowerShell: RuntimeTempAdoption runs the SDK's
+    // pipe-server static constructor (TurnOffPowerShellHostPipe), which loads the SDK.
     ConfigurePowerShellSdk();
+    // The daemon gave this its own launch settings back (RunspaceHostLauncher); the session's
+    // commands must not inherit them. The user's TMPDIR comes back (RuntimeTempAdoption).
+    RuntimeTempAdoption.AtStartup(PathSettings.Current);
+    DaemonLaunchEnvironment.RemoveFromProcess();
     return BeagleTerm.SessionServer.RunspaceHost.RunspaceHostMain.RunAsync(args);
 }
 
@@ -220,7 +223,10 @@ static async Task<int> RunDaemonAsync(string[] args)
     // Also before anything can spawn a child: the remote launch turns the managed debugger
     // transport off for THIS process (its clr-debug-pipe FIFOs outlive every kill), and the runtime
     // has read it by now. A child must not inherit it — the user's own `dotnet` programs in a
-    // remote terminal would silently lose their debugger. See DaemonLaunchEnvironment.
+    // remote terminal would silently lose their debugger. See DaemonLaunchEnvironment. Likewise the
+    // launch's private TMPDIR, where the runtime has put this process's endpoints by now: the user's
+    // comes back, and PowerShell's host pipe is kept from the shared temp directory (RuntimeTempAdoption).
+    RuntimeTempAdoption.AtStartup(PathSettings.Current);
     DaemonLaunchEnvironment.RemoveFromProcess();
     if (GlobalizationFallback.IsActive)
         ServerLog.Log("no usable ICU on this host: running without language-specific sorting and formatting (invariant globalization)");
@@ -429,6 +435,9 @@ static async Task DisposeDaemonAsync(BeagleTerm.SessionServer.SessionServer serv
 static async Task<int> RunLocalAsync(string[] args)
 {
     ConfigurePowerShellSdk();
+    // Before anything reads the temp directory or starts a child: the socket directory is named after the user's
+    // TMPDIR where there is no XDG_RUNTIME_DIR, and the terminals inherit it. See RunDaemonAsync.
+    RuntimeTempAdoption.AtStartup(PathSettings.Current);
     LaunchDirectory.EnterDaemonDirectory(); // as RunDaemonAsync
     ProcessTitle.Set(ProcessTitle.Daemon); // before the first await, on the main thread: see RunDaemonAsync
     if (ProcessTitle.OomStanding() is { } standing) ServerLog.Log(standing);
@@ -561,6 +570,8 @@ static async Task<int> RunLocalAsync(string[] args)
     // probe and the first real session both still work, they are just cold again.
     WarmPowerShellInBackground(runspaceHosts);
 
+    // The endpoints killed processes of this app left in the private runtime temp directory (Linux only).
+    RuntimeTempSweeper.ScheduleAfterStartup();
     // A local daemon on Linux is as good a caretaker of this home's stale named-instance
     // directories as a remote one (Linux only; returns at once elsewhere).
     InstanceDirSweeper.ScheduleAfterStartup();

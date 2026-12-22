@@ -211,6 +211,9 @@ internal sealed class RunspaceHostLauncher
         if (spec.Environment is { } extra)
             foreach (var (k, v) in extra) env[k] = v;
         GlobalizationFallback.ApplyTo(env);
+        // Its runtime endpoints in the private runtime temp directory, not the shared $TMPDIR; it gives the
+        // session the user's TMPDIR back at startup (RuntimeTempAdoption).
+        RuntimeTempDirectory.ApplyTo(env, PathSettings.Current);
 
         var process = System.Diagnostics.Process.Start(psi) ?? throw new InvalidOperationException("the runspace host did not start");
         try { process.StandardInput.Close(); process.StandardOutput.Close(); process.StandardError.Close(); } catch { }
