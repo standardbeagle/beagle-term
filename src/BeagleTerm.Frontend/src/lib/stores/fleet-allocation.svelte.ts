@@ -75,6 +75,8 @@ function createFleetAllocationStore() {
   /** Why the last ask failed, while there is no snapshot to show instead. */
   let error = $state<string | null>(null);
   let loading = $state(false);
+  /** Since when the daemon has not answered, while a snapshot it gave earlier is on show; null while it answers. */
+  let unanswered = $state<{ since: number; error: string } | null>(null);
   let viewers = 0;
   /** Viewers that have the fleet open, not only its lines: the daemon asks the machines as often as someone looks. */
   let watchers = 0;
@@ -136,9 +138,11 @@ function createFleetAllocationStore() {
     if (!outcome.ok) {
       // Could not ask is not "nothing booked": keep the last snapshot, and say why only without one.
       if (!snapshot) error = outcome.error.message;
+      else unanswered = { since: unanswered?.since ?? Date.now(), error: outcome.error.message };
       flushSync();
       return false;
     }
+    unanswered = null;
     if (isFleetSteps(outcome.value)) {
       applySteps(outcome.value);
     } else {
@@ -170,6 +174,7 @@ function createFleetAllocationStore() {
     if (viewers++ === 0) {
       live = true;
       stopEvents = on<FleetAllocationChanged | FleetSteps>('fleet:allocationChanged', (p) => {
+        unanswered = null;   // a push is the daemon answering
         if (isFleetSteps(p)) {
           applySteps(p);
           if (behind()) void refresh();
@@ -267,6 +272,11 @@ function createFleetAllocationStore() {
     get snapshot(): FleetSnapshot | null { return snapshot; },
     get error(): string | null { return error; },
     get loading(): boolean { return loading; },
+    /**
+     * Set while the daemon does not answer and the snapshot is the last it gave: every state and figure in it is then as old as
+     * that, however "ok" it says a machine is. Whoever draws the snapshot says so.
+     */
+    get unanswered(): { since: number; error: string } | null { return unanswered; },
     /** Whether a viewer holds it fed (pushes and polls): what the snapshot says is current. */
     get live(): boolean { return live; },
     /** Whether the daemon has answered at all: an older one has no `fleet.allocation`. */
@@ -285,6 +295,7 @@ function createFleetAllocationStore() {
       snapshot = null;
       missed = null;
       error = null;
+      unanswered = null;
       loading = false;
     }
   };

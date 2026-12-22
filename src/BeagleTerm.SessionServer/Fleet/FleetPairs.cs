@@ -53,8 +53,9 @@ internal sealed record FleetTotalWire(string State, double? Cores, long? MemMb, 
 /// Builds a host's <see cref="FleetSplitWire"/> from its surfaces' polls — a pure function.
 /// <para>
 /// Each side is measured from what tman reports, never guessed. A Linux surface (a WSL distro included)
-/// measures its own load: its queues' bookings plus <c>unattributed</c> (<see cref="FleetUsageSample"/>). A
-/// Windows surface's tman does not measure itself today, so its load is read from its WSL sibling's report:
+/// measures its own load (<see cref="FleetUsageSample"/>). A
+/// Windows surface's tman does not measure itself today, so its load is read from its WSL sibling's report: Windows' counters for
+/// the whole machine less the WSL sides' use (<see cref="FleetUsageSample.WholeOf"/>); from an older tman,
 /// <c>physical.peer.outside</c> (the Windows host's load beyond its bookings and the VM, from Windows'
 /// <c>host-load.json</c>) plus <c>physical.peer.booked</c>, as of <c>peer.loadAt</c>. tman leaves
 /// <c>outside</c> null once that reading is two minutes old, and then the side is <c>unknown</c>, with the
@@ -100,8 +101,7 @@ internal static class FleetPairs
                 ? new FleetCostWire(Math.Max(0, (c - (userReserve?.Cores ?? 0)) * shares[i]),
                     mem is { } m ? (long)Math.Max(0, (m - (userReserve?.MemMb ?? 0)) * shares[i]) : 0)
                 : null;
-            var booked = report is null ? new FleetCostWire(0, 0)
-                : new FleetCostWire(report.Queues.Sum(q => q.Booked.Cores), report.Queues.Sum(q => q.Booked.MemMb));
+            var booked = BookedHere(i, members);
             var measured = Measure(s, poll, members, now);
             List<string>? over = null;
             if (shareCap is not null && measured.State != "unknown")
@@ -123,6 +123,36 @@ internal static class FleetPairs
         return new FleetSplitWire(cores, mem, source, userReserve, sides, sides.Any(x => x.Over is not null), Total(members, sides));
     }
 
+    /// <summary>
+    /// What a surface's queue has admitted for work that runs on its sibling (label <c>on=peer</c>: a WSL queue's hold for a Windows
+    /// CI job or E2E run). It is booked there because that queue is the machine's one line, and it is the sibling's load.
+    /// </summary>
+    internal static FleetCostWire? ForPeer(TmanQueue queue)
+    {
+        var peers = queue.Entries.Where(e => e.State is "running" or "held" && e.Labels.GetValueOrDefault("on") == "peer").ToList();
+        return peers.Count == 0 ? null : new FleetCostWire(peers.Sum(e => e.Cores ?? 0), peers.Sum(e => e.MemMb ?? 0));
+    }
+
+    /// <summary>What the siblings of <paramref name="side"/> have booked for work that runs on it; null when nothing.</summary>
+    internal static FleetCostWire? FromPeers(int side, IReadOnlyList<(FleetMachineSpec Spec, MachinePoll Poll)> members)
+    {
+        // A queue's peer is the first surface of the host under the other OS: Windows for a distro's, the distro for Windows'.
+        int PeerOf(int i) => Enumerable.Range(0, members.Count).FirstOrDefault(j => members[j].Spec.Os != members[i].Spec.Os, -1);
+        var by = Enumerable.Range(0, members.Count).Where(i => PeerOf(i) == side)
+            .SelectMany(i => members[i].Poll.Queue?.Queues ?? []).Select(ForPeer).Where(c => c is not null).ToList();
+        return by.Count == 0 ? null : new FleetCostWire(by.Sum(c => c!.Cores), by.Sum(c => c!.MemMb));
+    }
+
+    /// <summary>What is booked for work that runs on this side, whichever side's queue holds the booking.</summary>
+    private static FleetCostWire BookedHere(int side, IReadOnlyList<(FleetMachineSpec Spec, MachinePoll Poll)> members)
+    {
+        var queues = members[side].Poll.Queue?.Queues ?? [];
+        var away = members.All(m => m.Spec.Os == members[side].Spec.Os) ? [] : queues.Select(ForPeer).Where(c => c is not null).ToList();
+        var from = FromPeers(side, members);
+        return new FleetCostWire(Math.Round(queues.Sum(q => q.Booked.Cores) - away.Sum(c => c!.Cores) + (from?.Cores ?? 0), 2),
+            queues.Sum(q => q.Booked.MemMb) - away.Sum(c => c!.MemMb) + (from?.MemMb ?? 0));
+    }
+
     /// <summary>The machine's total: a system-wide Windows reading when there is one, else the sides summed (<see cref="FleetTotalWire"/>).</summary>
     internal static FleetTotalWire Total(IReadOnlyList<(FleetMachineSpec Spec, MachinePoll Poll)> members, IReadOnlyList<FleetSideWire> sides)
     {
@@ -131,6 +161,14 @@ internal static class FleetPairs
             if (spec.Os != "windows" || SystemWide(poll) is not { } w) continue;
             return new FleetTotalWire(poll.State == "stale" ? "stale" : "measured", Math.Round(w.Cores, 2), w.MemMb,
                 w.At.ToUnixTimeMilliseconds(), $"{spec.Name}'s system-wide counters (WSL VM included)");
+        }
+        // The same counters, as the WSL side read them.
+        foreach (var (spec, poll) in members)
+        {
+            if (poll.State is not ("ok" or "stale") || poll.Queue is not { } q || FleetUsageSample.WholeOf(q) is not { } whole) continue;
+            var windows = members.FirstOrDefault(m => m.Spec.Os == "windows").Spec?.Name ?? "Windows";
+            return new FleetTotalWire(poll.State == "stale" ? "stale" : "measured", Math.Round(whole.Cores, 2), whole.MemMb,
+                (q.Physical!.Peer!.LoadAt ?? poll.PolledAt)?.ToUnixTimeMilliseconds(), $"{windows}'s system-wide counters (WSL VM included), read by {spec.Name}");
         }
         var known = sides.Where(x => x.Measured.State != "unknown").ToList();
         var missing = sides.Where(x => x.Measured.State == "unknown").Select(x => x.Machine).ToList();
@@ -215,6 +253,22 @@ internal static class FleetPairs
         if (peer.Reading is "stale" or "missing")
             return new FleetMeasureWire("unknown", null, null, loadMs, null, peer.Reading == "missing"
                 ? $"{side.Name} has never published a host-load reading" : $"{side.Name}'s last host-load reading is too old to count");
+        // Windows' own counters for the whole machine, less what the WSL sides use of it. (`outside` leaves out what the WSL queue
+        // booked for work on this side, so a Windows box running only its CI jobs read as using nothing.)
+        if (FleetUsageSample.WholeOf(wsl.Poll.Queue) is { } whole && loadAt is { } wholeAt)
+        {
+            var distros = members.Where(m => m.Spec.Os != "windows" && m.Poll is { State: "ok" or "stale", Queue: not null, PolledAt: not null })
+                .Select(m => FleetUsageSample.From(m.Poll.PolledAt!.Value, m.Poll.Queue!)).Where(x => x is { Measured: true }).ToList();
+            var vm = poll.Queue?.Physical?.Peer?.VmMemMb ?? distros.Sum(d => d!.Value.MemMb);
+            var useCores = Math.Max(0, whole.Cores - distros.Sum(d => d!.Value.Cores));
+            var useMem = Math.Max(0, whole.MemMb - vm);
+            var mine = BookedHere(members.ToList().FindIndex(m => ReferenceEquals(m.Spec, side)), members);
+            var relayed = peer is { Reachable: true, Error: not null };
+            return new FleetMeasureWire(wsl.Poll.State == "stale" || now - wholeAt > StaleAfter ? "stale" : "measured", useCores, useMem, loadMs,
+                relayed ? src + ", secondhand (peer-load.json)" : src,
+                Background: new FleetCostWire(Math.Max(0, useCores - mine.Cores), Math.Max(0, useMem - mine.MemMb)),
+                Secondhand: relayed ? true : null, Detail: relayed ? peer.Error : null);
+        }
         if (peer.Outside is { } outside && loadAt is { } la)
         {
             var stale = wsl.Poll.State == "stale" || now - la > StaleAfter;
