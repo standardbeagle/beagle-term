@@ -20,12 +20,13 @@
   import { checksStore } from '$lib/stores/checks.svelte';
   import { processSuspension } from '$lib/stores/process-suspension.svelte';
   import { processPreview } from '$lib/stores/process-preview.svelte';
-  import { previewColor, runStyle, usableRuns } from '$lib/utils/preview-style';
+  import { miniatureOf, runStyle } from '$lib/utils/preview-style';
   import StateRing from './StateRing.svelte';
   import type { AgentChatSlot } from '$lib/stores/desktop-overlay.svelte';
   import { chatNeedsClock } from '$lib/stores/ai-chat.svelte';
   import { activityClock } from '$lib/stores/activity-clock.svelte';
   import AgentStatsStrip from './AgentStatsStrip.svelte';
+  import ScreenMiniature from './ScreenMiniature.svelte';
   import DockHoverCard from './DockHoverCard.svelte';
   import { humanClock } from '$lib/stores/human-clock.svelte';
   import { branchWorthSaying, stateText } from '$lib/utils/process-line';
@@ -46,7 +47,7 @@
   import { posts } from '$lib/stores/posts.svelte';
   import ActivityBadges from './ActivityBadges.svelte';
   import ContextMenu, { type ContextMenuItem } from './ContextMenu.svelte';
-  import { markHoverRows, previewScale } from '$lib/utils/dock-tile';
+  import { markHoverRows } from '$lib/utils/dock-tile';
   import { recordLine, rootRecord, showsProgress, stateLabel, taskLines, type ProgramStatusState } from '$lib/terminal/program-status';
   import ChatPlaceChip from './ChatPlaceChip.svelte';
   import { chatPlaces } from '$lib/stores/chat-places.svelte';
@@ -134,12 +135,6 @@
     screen: screenMode = 'clip',
     menuItems
   }: Props = $props();
-
-  // The scaled screen (a preview column): measured, never guessed from a font metric.
-  let viewWidth = $state(0);
-  let screenWidth = $state(0);
-  let screenHeight = $state(0);
-  const scale = $derived(previewScale(viewWidth, screenWidth));
 
   let menu = $state<{ x: number; y: number; items: ContextMenuItem[] } | null>(null);
   function openMenu(x: number, y: number) {
@@ -238,21 +233,7 @@
   // tail. It is NEVER scaled to the terminal's width: a 200-column terminal shrunk into a ~250px card
   // is ~1px text. The text stays at the card's readable size and the card clips the columns that do
   // not fit (the left-hand edge, where lines start), so nothing is wider than the card.
-  const miniature = $derived.by(() => {
-    const s = preview?.screen;
-    if (!s || !(s.cols > 0) || !(s.rows > 0) || s.lines.length !== s.rows) return null;
-    // Styled runs only when they describe every row; otherwise the plain lines are drawn, as for a
-    // daemon that predates colour. The program's own default fg/bg (OSC 10/11) win over the theme's.
-    const fg = previewColor(s.fg);
-    const bg = previewColor(s.bg);
-    return {
-      ...s,
-      runs: usableRuns(s.runs, s.rows),
-      fg,
-      bg,
-      defaults: { fg: fg ?? 'currentColor', bg: bg ?? 'var(--term-bg, #000)' }
-    };
-  });
+  const miniature = $derived(miniatureOf(preview?.screen));
   $effect(() => {
     // A chat and a page have no daemon screen to poll.
     if (!showPreview || isViewProcess(process)) return;
@@ -570,22 +551,7 @@
     <pre class="dock-preview" aria-hidden="true" data-testid="dock-preview">{chatLines.join('\n')}</pre>
   {:else if showPreview && !isViewProcess(process) && preview && preview.lines.some((l) => l.trim() !== '')}
     {#if miniature && screenMode === 'scaled'}
-      <!-- The whole screen at the terminal's own geometry, scaled as one to the card's width. -->
-      <div class="dock-view" aria-hidden="true" data-testid="dock-view" bind:clientWidth={viewWidth}
-        style:height={screenHeight ? `${Math.ceil(screenHeight * scale)}px` : null}
-        style:background-color={miniature.bg}>
-        <div
-          class="dock-screen"
-          data-testid="dock-mini"
-          data-cols={miniature.cols}
-          data-rows={miniature.rows}
-          bind:offsetWidth={screenWidth}
-          bind:offsetHeight={screenHeight}
-          style:color={miniature.fg}
-          style:width="{miniature.cols}ch"
-          style:transform="scale({scale})"
-        ><pre class="dock-screen-rows" data-testid="dock-preview">{#if miniature.runs}{#each miniature.runs as row, i}{#each row as run}<span style={runStyle(run, miniature.defaults)}>{run.t}</span>{/each}{#if i < miniature.runs.length - 1}{'\n'}{/if}{/each}{:else}{miniature.lines.join('\n')}{/if}</pre></div>
-      </div>
+      <ScreenMiniature screen={miniature} />
     {:else if miniature}
       <!--
         The panel's rows at a fixed, readable size, clipped to the card's width: the card never
@@ -1055,34 +1021,6 @@
 
   .dock-menu:hover,
   .dock-menu:focus-visible { opacity: 1; }
-
-  /* A preview column's screen: a frame exactly the card's width, the screen scaled into it. */
-  .dock-view {
-    flex: 1 1 100%;
-    position: relative;
-    min-width: 0;
-    min-height: 24px;
-    overflow: hidden;
-    border-radius: 3px;
-    background-color: var(--term-bg, rgba(0, 0, 0, 0.35));
-    pointer-events: none;
-  }
-
-  .dock-screen {
-    position: absolute;
-    top: 0;
-    left: 0;
-    transform-origin: top left;
-    font-family: var(--font-mono, monospace);
-    font-size: 12px;
-    line-height: 1.2;
-  }
-
-  .dock-screen-rows {
-    margin: 0;
-    font: inherit;
-    white-space: pre;
-  }
 
   .dock-detail.suspended {
     opacity: 0.9;

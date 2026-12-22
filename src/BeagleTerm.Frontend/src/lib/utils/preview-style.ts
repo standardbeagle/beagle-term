@@ -102,3 +102,38 @@ export function usableRuns(runs: unknown, rows: number): PreviewRun[][] | null {
   }
   return runs as PreviewRun[][];
 }
+
+/** A screen the daemon described, ready to draw: its colours checked, its styled rows only when they cover it. */
+export interface Miniature {
+  cols: number;
+  rows: number;
+  lines: string[];
+  runs: PreviewRun[][] | null;
+  fg: string | undefined;
+  bg: string | undefined;
+  defaults: PreviewDefaults;
+}
+
+interface ScreenFacts {
+  cols: number;
+  rows: number;
+  lines: string[];
+  runs?: PreviewRun[][];
+  fg?: string | null;
+  bg?: string | null;
+}
+
+/**
+ * The miniature of a daemon's screen, or null when it described none (the plain tail is drawn then). Styled runs only
+ * when they describe every row; otherwise the plain lines, as for a daemon that predates colour. The program's own
+ * default colours (OSC 10/11) win over the theme's.
+ */
+export function miniatureOf(s: ScreenFacts | null | undefined): Miniature | null {
+  if (!s || !(s.cols > 0) || !(s.rows > 0) || s.lines.length !== s.rows) return null;
+  const fg = previewColor(s.fg);
+  const bg = previewColor(s.bg);
+  return {
+    cols: s.cols, rows: s.rows, lines: s.lines, runs: usableRuns(s.runs, s.rows), fg, bg,
+    defaults: { fg: fg ?? 'currentColor', bg: bg ?? 'var(--term-bg, #000)' }
+  };
+}
