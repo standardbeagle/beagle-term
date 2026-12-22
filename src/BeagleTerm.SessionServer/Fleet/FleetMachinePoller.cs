@@ -174,8 +174,10 @@ internal sealed class FleetMachinePoller : IDisposable
         // Reads that keep failing over ssh back off, whoever looks, but to a minute at most while the fleet is open.
         var failing = _transport.ViaSsh ? FailingWait(_failures) : TimeSpan.Zero;
         if (failing > FailingWatchedWait && Watched?.Invoke() == true) failing = FailingWatchedWait;
-        // The first failure is followed soon, however long the wait would be: it takes a second to tell a machine that is gone from an answer that was lost.
-        if (failing > wait || _failures == 1 && _transport.ViaSsh) wait = failing;
+        if (failing > wait) wait = failing;
+        // While the machine is only stale it is asked again soon, however long the wait would be and however often it was woken:
+        // it takes another failure to tell a machine that is gone from an answer that was lost.
+        if (_transport.ViaSsh && (Last.State == "stale" || _failures == 1)) wait = FailingWait(1);
         Interlocked.Exchange(ref _waitTicks, wait.Ticks);
         return wait;
     }
