@@ -16,6 +16,7 @@ import {
   runCommand,
   clickNewDesktop,
 } from '../fixtures';
+import { runLeader } from '../fixtures/leader';
 
 // Not serial: each test resets its own state, and a serial file skips everything after the first
 // failure, which hides the breakages soft assertions exist to report together.
@@ -44,8 +45,8 @@ test.afterEach(async ({ localPage }) => {
 });
 
 /**
- * After a reload the prefix key (Ctrl+B, then b) is the app's only once the page is back: pressed
- * earlier, Ctrl+B was lost and the `b` was typed into the command input, so the rail stayed
+ * After a reload the leader is the app's only once the page is back: pressed earlier, the chord was
+ * lost and the next key was typed into the command input, so the rail stayed
  * collapsed (seen on both Windows E2E boxes, before and after #159). Wait for the input, then press.
  */
 async function reloadAndSettle(page: Page): Promise<void> {
@@ -73,7 +74,7 @@ async function addConnectedDesktop(page: Page): Promise<void> {
 async function ensureExpanded(page: Page): Promise<void> {
   const sb = desktopSidebar(page);
   if (await sb.evaluate((el) => el.classList.contains('collapsed'))) {
-    await page.keyboard.press('Control+b'); await page.keyboard.press('b'); // prefix, then b: toggle the sidebar
+    await runLeader(page, 'view', 'sidebar:toggle-collapse');
     await expect(sb).not.toHaveClass(/collapsed/, { timeout: 3_000 });
   }
 }
@@ -146,18 +147,18 @@ test('context menu: items, Rename, Duplicate, Move to Top, and Close (confirm ke
 
 // ── Collapse / resize ───────────────────────────────────────────────────────
 
-test('collapse: Ctrl+B b (prefix), the footer button, icons-only view, resize reset, and persistence across reload', async ({ localPage: page }) => {
+test('collapse: the leader, the footer button, icons-only view, resize reset, and persistence across reload', async ({ localPage: page }) => {
   const sb = desktopSidebar(page);
   await expect(sb).toBeVisible({ timeout: 3_000 });
   await ensureExpanded(page);
   await expect.soft(page.locator('.sidebar .tab .tab-name').first(), 'expanded shows names').toBeVisible(SOFT);
 
-  // Ctrl+B b (the prefix key, then b) collapses to icons only, and back.
-  await page.keyboard.press('Control+b'); await page.keyboard.press('b'); // prefix, then b: toggle the sidebar
+  // The leader's Sidebar collapses to icons only, and back.
+  await runLeader(page, 'view', 'sidebar:toggle-collapse');
   await expect(sb).toHaveClass(/collapsed/, { timeout: 3_000 });
   await expect.soft(page.locator('.sidebar .tab .card-initials').first(), 'collapsed shows initials').toBeVisible(SOFT);
   await expect.soft(page.locator('.sidebar .tab .tab-name'), 'collapsed hides names').toHaveCount(0, SOFT);
-  await page.keyboard.press('Control+b'); await page.keyboard.press('b'); // prefix, then b: toggle the sidebar
+  await runLeader(page, 'view', 'sidebar:toggle-collapse');
   await expect(sb).not.toHaveClass(/collapsed/, { timeout: 3_000 });
 
   // The footer button does the same.
@@ -188,11 +189,11 @@ test('collapse: Ctrl+B b (prefix), the footer button, icons-only view, resize re
   await soft.poll(width, { timeout: 5_000, message: 'double-click resets width' }).toBe(264);
 
   // The collapse state round-trips through the server, in both directions.
-  await page.keyboard.press('Control+b'); await page.keyboard.press('b'); // prefix, then b: toggle the sidebar
+  await runLeader(page, 'view', 'sidebar:toggle-collapse');
   await expect(sb).toHaveClass(/collapsed/, { timeout: 3_000 });
   await reloadAndSettle(page);
   await expect.soft(desktopSidebar(page), 'collapsed state restored after reload').toHaveClass(/collapsed/, { timeout: 5_000 });
-  await page.keyboard.press('Control+b'); await page.keyboard.press('b'); // prefix, then b: toggle the sidebar
+  await runLeader(page, 'view', 'sidebar:toggle-collapse');
   await expect(desktopSidebar(page)).not.toHaveClass(/collapsed/, { timeout: 3_000 });
   await reloadAndSettle(page);
   await expect.soft(desktopSidebar(page), 'expanded state restored after reload').not.toHaveClass(/collapsed/, { timeout: 5_000 });

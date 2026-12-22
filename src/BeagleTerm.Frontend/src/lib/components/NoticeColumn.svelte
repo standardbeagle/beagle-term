@@ -23,16 +23,19 @@
    * left: "All caught up", and the column closes itself (CAUGHT_UP_MS) — one act on the last item puts
    * it away, never a second click on × (model `question-panel-close`).
    *
-   * A notice that is only to be read (nothing to answer, no action of its own) has ONE control for
-   * "done with it": its × dismisses it and moves on, or closes the column when it was the last. Its
-   * card's own Dismiss is not drawn beside it. On a question × only closes (not now: nothing is sent).
+   * Its × (and Esc) closes the whole column in one press, whatever waits, and does nothing else: it never
+   * dismisses, never moves to the next message (panel-close.ts). What waits stays in the queue and the
+   * Inbox. Moving between messages has its own controls — ‹ 1 of 3 › in the header, J/K — and so do the
+   * acts on one: Dismiss (the card's, or D), and Mark read, which marks the message read and moves on.
+   * Mark read is drawn twice on a notice, at the bottom of the card and as a labelled ✓ pill in the
+   * header, set apart from the × so the one is never pressed for the other.
    *
    * Keys while focus is in the column (`utils/panel-keys.ts`, one model for every panel): 1–9, Enter,
-   * S to skip, J/K and ↑/↓ through the project's notices, Home/End, R to mark read, Esc to dismiss a
-   * notice (on a question Esc only closes the column — it never answers), ? for the list.
+   * S to skip, J/K and ↑/↓ through the project's notices, Home/End, R to mark read, D to dismiss a
+   * notice, Esc to close the column (as its ×: it never answers or dismisses), ? for the list.
    */
   import { onMount, untrack } from 'svelte';
-  import { notices, posts, inQueue, asks, type NoticeGoneReason, type Post } from '$lib/stores/posts.svelte';
+  import { notices, posts, inQueue, asks, isCurrent, type NoticeGoneReason, type Post } from '$lib/stores/posts.svelte';
   import { questionsStore } from '$lib/stores/questions.svelte';
   import { railStore } from '$lib/stores/rail.svelte';
   import { matchPanelKey, isTextField, isOption, optionsIn, pickOptionN, moveOption, confirmQuestion, PANEL_BINDINGS } from '$lib/utils/panel-keys';
@@ -47,6 +50,7 @@
   import { hostLabelOf } from '$lib/utils/host-name';
   import { KIND_WORD, noticeHeadline } from '$lib/utils/notice-acts';
   import { questionKeys, questionTakingOver } from '$lib/utils/post-placement';
+  import { closePanel } from '$lib/utils/panel-close';
 
   interface Props {
     desktopId: string;
@@ -116,8 +120,6 @@
   const questionKeyOf = (p: { hostKey: string; id: string }) => `post:${p.hostKey}:${p.id}`;
   /** The shown notice asks and can still be answered. */
   const asking = $derived(!!live && live.answerable);
-  /** The shown notice is only to be read: nothing to answer and no action of its own. Its × dismisses and closes. */
-  const readOnly = $derived(!!live && !live.answerable && !live.replyable && live.actions.length === 0);
   /** Nothing else waits after the last question here was answered or dismissed. */
   let caughtUp = $state(false);
   /** The binding "All caught up" was said for: opening anything else takes it back. */
@@ -208,12 +210,53 @@
   /** The project's current notices, the column's "panels" for J/K: the rail's list, the one shown here included. */
   const panels = $derived(ref?.windowKey ? notices.listsFor(ref.windowKey, desktopId).current : []);
 
+  /**
+   * The notices shown in this column since it opened. Reading one takes it out of `panels` (the
+   * project's current list) as soon as the next is open, so stepping and "2 of 3" go over `stepList`:
+   * the current ones plus those already looked at here, in the project's own order. Forgotten when
+   * the column closes.
+   */
+  let visited = $state<ReadonlySet<string>>(new Set());
+  const visitKey = (n: { hostKey: string; id: string }) => `${n.hostKey}:${n.id}`;
+  $effect(() => {
+    if (!ref) {
+      if (untrack(() => visited.size)) visited = new Set();
+      return;
+    }
+    const key = `${ref.hostKey}:${ref.noticeId}`;
+    if (!untrack(() => visited.has(key))) visited = new Set([...untrack(() => visited), key]);
+  });
+  const stepList = $derived(ref?.windowKey
+    ? notices.forProject(ref.windowKey).filter((n) => isCurrent(n) || visited.has(visitKey(n))
+      || (n.hostKey === ref.hostKey && n.id === ref.noticeId))
+    : []);
+
   function stepPanel(to: 'next' | 'prev' | 'first' | 'last') {
-    if (!panels.length || !ref) return;
-    const at = panels.findIndex((n) => n.hostKey === ref.hostKey && n.id === ref.noticeId);
-    const i = to === 'first' ? 0 : to === 'last' ? panels.length - 1
-      : (Math.max(0, at) + (to === 'next' ? 1 : -1) + panels.length) % panels.length;
-    openPost(panels[i]);
+    if (!stepList.length || !ref) return;
+    const i = to === 'first' ? 0 : to === 'last' ? stepList.length - 1
+      : (Math.max(0, at) + (to === 'next' ? 1 : -1) + stepList.length) % stepList.length;
+    openPost(stepList[i]);
+  }
+
+  /** Where the shown notice is among those stepped through, for "1 of 3"; -1 when it is not one of them. */
+  const at = $derived(ref ? stepList.findIndex((n) => n.hostKey === ref.hostKey && n.id === ref.noticeId) : -1);
+
+  /**
+   * Mark read and move on: the header's ✓ and the card's Mark read. The next message opens; with none
+   * other, the column has nothing left to show and goes.
+   */
+  function markReadAndNext() {
+    const p = live;
+    if (!p) return;
+    if (!p.readAt) void posts.markRead([p]).then(report);
+    const rest = panels.filter((n) => !(n.hostKey === p.hostKey && n.id === p.id));
+    if (!rest.length) {
+      close();
+      return;
+    }
+    const i = panels.findIndex((n) => n.hostKey === p.hostKey && n.id === p.id);
+    openPost(i >= 0 && i + 1 < panels.length ? panels[i + 1] : rest[0]);
+    announcement = 'Marked read';
   }
 
   async function dismissShown() {
@@ -232,7 +275,7 @@
     else close();
   }
 
-  /** Dismissed from its card: a question's next one is opened by the effect above; a notice's next is the queue's. */
+  /** Dismissed (the card's Dismiss, or D): a question's next one is opened by the effect above; a notice's next is the queue's. */
   function afterDismiss(p: Post) {
     if (asks(p)) return;
     const rest = panels.filter((n) => !(n.hostKey === p.hostKey && n.id === p.id));
@@ -255,7 +298,7 @@
     switch (action.type) {
       case 'close':
         if (helpOpen) helpOpen = false;
-        else close();
+        else closeColumn();
         break;
       case 'dismiss':
         void dismissShown();
@@ -264,7 +307,7 @@
         skip();
         break;
       case 'mark-read':
-        if (live && !live.readAt) void posts.markRead([live]).then(report);
+        markReadAndNext();
         break;
       case 'next':
       case 'prev':
@@ -372,6 +415,11 @@
     noticeColumn.close(desktopId);
   }
 
+  /** The × and Esc: the whole column goes at once. Nothing is lost — what waits stays in the queue. */
+  function closeColumn() {
+    closePanel({ close });
+  }
+
   /** Sets the height on top, within what this area allows: dragging past it must not store more than was seen. */
   const setHeight = (h: number, save = true) => noticeColumn.setHeight(Math.min(maxChosenHeight, h), save);
 
@@ -477,18 +525,28 @@
       {#if shown && ref.windowKey}
         <button type="button" class="link" title="Show the project's notices in the rail" onclick={() => notices.openPanel(ref.windowKey, ref.noticeId)}>In rail</button>
       {/if}
+      {#if stepList.length > 1 && at >= 0}
+        <span class="nav" role="group" aria-label="Messages">
+          <button type="button" class="link step" data-testid="notice-column-prev" aria-label="Previous message" title="Previous message (K)"
+            onclick={() => stepPanel('prev')}>&#x2039;</button>
+          <span class="count" data-testid="notice-column-count" aria-live="polite">{at + 1} of {stepList.length}</span>
+          <button type="button" class="link step" data-testid="notice-column-next" aria-label="Next message" title="Next message (J)"
+            onclick={() => stepPanel('next')}>&#x203A;</button>
+        </span>
+      {/if}
+      {#if live && !asking}
+        <button type="button" class="mark-read" data-testid="notice-column-mark-read" aria-keyshortcuts="R"
+          aria-label="Mark read and go to the next message" title="Mark read (R): mark this message read and go to the next"
+          onclick={markReadAndNext}><span aria-hidden="true">&#x2713;</span> Mark read</button>
+      {/if}
       {#if asking}
         <button type="button" class="link" data-testid="notice-column-skip" aria-keyshortcuts="S Alt+S"
           title="Skip (S): go to the next question and come back to this one after. Nothing is sent." onclick={skip}>Skip <kbd>S</kbd></button>
       {/if}
       <button type="button" class="link" data-testid="notice-column-help" aria-expanded={helpOpen} aria-keyshortcuts="?"
         aria-label="Keyboard keys" title="Keyboard keys (?)" onclick={() => (helpOpen = !helpOpen)}>?</button>
-      {#if readOnly}
-        <button type="button" class="close" aria-label="Dismiss and close" title="Dismiss and close (Esc)" aria-keyshortcuts="Escape"
-          data-testid="notice-column-close" data-dismisses="true" onclick={() => void dismissShown()}>{'×'}</button>
-      {:else}
-        <button type="button" class="close" aria-label="Close notice column" aria-keyshortcuts="Escape" data-testid="notice-column-close" onclick={close}>{'×'}</button>
-      {/if}
+      <button type="button" class="close" aria-label="Close the notice column" title="Close (Esc): what waits stays in the queue"
+        aria-keyshortcuts="Escape" data-testid="notice-column-close" data-panel-close onclick={closeColumn}>{'×'}</button>
     </header>
     {#if helpOpen}
       <dl class="keys" data-testid="notice-column-keys" aria-label="Keyboard keys">
@@ -508,8 +566,8 @@
     {#if error}<p class="err" role="alert">{error}</p>{/if}
 
     {#if shown}
-      <PostCard post={shown} live={status === 'live'} {overlays} onError={report} showDismiss={!readOnly}
-        onDismissed={() => afterDismiss(shown)} />
+      <PostCard post={shown} live={status === 'live'} {overlays} onError={report}
+        onDismissed={() => afterDismiss(shown)} onMarkRead={markReadAndNext} />
     {/if}
   </aside>
 {/if}
@@ -654,6 +712,33 @@
   }
   .err {
     color: var(--accent-red);
+  }
+  .nav {
+    display: inline-flex;
+    align-items: baseline;
+    gap: 2px;
+    flex: none;
+  }
+  .count {
+    color: var(--text-muted);
+    font-variant-numeric: tabular-nums;
+  }
+  .step {
+    font-size: 14px;
+  }
+  /* A labelled pill, not a glyph: it must never be taken for the × at the end of the row. */
+  .mark-read {
+    flex: none;
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    background: transparent;
+    color: var(--text-primary);
+    font: inherit;
+    padding: 0 8px;
+    cursor: pointer;
+  }
+  .mark-read:hover {
+    border-color: var(--accent-blue);
   }
   .link,
   .close {
