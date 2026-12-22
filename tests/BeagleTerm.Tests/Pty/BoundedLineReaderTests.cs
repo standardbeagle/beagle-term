@@ -46,6 +46,40 @@ public sealed class BoundedLineReaderTests
         await Assert.ThrowsAsync<IOException>(() => Over("abcde\n", max: 4).ReadLineAsync(default));
     }
 
+    /// <summary>
+    /// A reply that fills the reader's byte buffer exactly, on a connection that then stays quiet. StreamReader takes a
+    /// full buffer to mean more is on its way and reads again, so the reply sat unread until its request timed out
+    /// (<c>ThePanelAnswersWhileACommandIsRunning</c>: 30 s on an idle machine). The daemon's side of the same fault is
+    /// <c>ServerClientFramingTests.ReadLine_AFrameThatFillsTheBufferExactly</c>.
+    /// </summary>
+    [Theory]
+    [InlineData(1024, false)]
+    [InlineData(1024, true)]
+    [InlineData(65536, false)]
+    [InlineData(65536, true)]
+    public async Task AFrameThatFillsTheByteBufferExactly_IsReadWithoutWaitingForMore(int bytes, bool utf8)
+    {
+        var frame = new string('x', bytes - 1);
+        var lines = new BoundedLineReader(FrameStream.Reader(new OneChunkThenQuiet(Encoding.UTF8.GetBytes(frame + "\n")), bytes));
+
+        var read = utf8
+            ? Encoding.UTF8.GetString((await lines.ReadLineUtf8Async(default).AsTask().WaitAsync(Bound))!.Value.Span)
+            : await lines.ReadLineAsync(default).WaitAsync(Bound);
+
+        Assert.Equal(frame, read);
+    }
+
+    /// <summary>Gives what it holds as fast as it is asked, then nothing, without ending.</summary>
+    private sealed class OneChunkThenQuiet(byte[] bytes) : MemoryStream(bytes)
+    {
+        public override async ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken ct = default)
+        {
+            var n = Read(buffer.Span);
+            if (n == 0) await Task.Delay(Timeout.Infinite, ct);
+            return n;
+        }
+    }
+
     /// <summary>A peer that writes forever and never a newline.</summary>
     private sealed class EndlessStream : Stream
     {

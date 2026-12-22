@@ -66,7 +66,7 @@ function Invoke-Install {
     if (-not $pwsh) { throw 'pwsh is not installed; install-windows.ps1 needs PowerShell 7.' }
     $install = $InstallScript
     try {
-        & $pwsh -NoProfile -ExecutionPolicy Bypass -File $install -Source $Source -CloseGui -Instance $Instance -WebLaunchesFile $webLaunchesFile | Out-Host
+        & $pwsh -NoProfile -ExecutionPolicy Bypass -File $install -Source $Source -LinkSource -CloseGui -Instance $Instance -WebLaunchesFile $webLaunchesFile | Out-Host
         return $LASTEXITCODE
     } catch [System.Management.Automation.ApplicationFailedException] {
         Write-Host "pwsh cannot start from this session ($(($_.Exception.Message -split "`n")[0].Trim())); installing from the desktop session"
@@ -76,11 +76,15 @@ function Invoke-Install {
     $done = "$log.exit"
     Remove-Item -LiteralPath $log, $done -ErrorAction SilentlyContinue
     $q = { param($s) "'" + ($s -replace "'", "''") + "'" }
-    $body = "`$code = 1; try { & $(& $q $install) -Source $(& $q $Source) -CloseGui -Instance $(& $q $Instance) -WebLaunchesFile $(& $q $webLaunchesFile) *> $(& $q $log); `$code = `$LASTEXITCODE } " +
+    $body = "`$code = 1; try { & $(& $q $install) -Source $(& $q $Source) -LinkSource -CloseGui -Instance $(& $q $Instance) -WebLaunchesFile $(& $q $webLaunchesFile) *> $(& $q $log); `$code = `$LASTEXITCODE } " +
         "catch { `$_ | Out-File -Append -LiteralPath $(& $q $log) } finally { Set-Content -LiteralPath $(& $q $done) -Value `$code }"
     $encoded = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($body))
     $task = 'BeagleTermInstall'
-    $action = New-ScheduledTaskAction -Execute $pwsh -Argument "-NoProfile -ExecutionPolicy Bypass -EncodedCommand $encoded"
+    # This runs on the user's desktop, so pwsh gets no window: a console program started by a task opens a
+    # terminal there for the whole install. conhost's headless console has none (-WindowStyle Hidden still
+    # flashes one), and everything the install starts from it inherits that console.
+    $conhost = Join-Path $env:SystemRoot 'System32\conhost.exe'
+    $action = New-ScheduledTaskAction -Execute $conhost -Argument "--headless `"$pwsh`" -NoProfile -ExecutionPolicy Bypass -EncodedCommand $encoded"
     $principal = New-ScheduledTaskPrincipal -UserId "$env:USERDOMAIN\$env:USERNAME" -LogonType Interactive -RunLevel Limited
     $settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries
     Register-ScheduledTask -TaskName $task -Action $action -Principal $principal -Settings $settings -Force | Out-Null

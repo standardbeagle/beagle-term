@@ -307,7 +307,7 @@ internal static class DispatchOrdering
         Add((_, _) => "desktop:layout",
             "desktop.create", "desktop.detach", "desktop.reattach", "desktop.shutdown", "desktop.rename", "desktop.setHomeHost", "desktop.reorder",
             "desktop.addProcess", "desktop.removeProcess", "desktop.setForeground", "desktop.updateProcess",
-            "desktop.recordAttachment", "desktop.forgetAttachment", "desktop.moveProcess", "desktop.setPlacement",
+            "desktop.recordAttachment", "desktop.forgetAttachment", "desktop.changePaneTabs", "desktop.moveProcess", "desktop.setPlacement",
             "desktop.setDockColumns");
         // The CLI's ops (ConsoleOps): the same layout chain, so two windows' accepts share one order and an
         // accept is ordered after the add that made its machine (docs/features/cli.md).
@@ -337,6 +337,8 @@ internal static class DispatchOrdering
         Add(Unordered, "check.list", "check.get", "check.report");
         // Status-bar items: one small store under its own lock; a configured run is a task of its own, never a chain.
         Add(Unordered, "status.set", "status.clear", "status.list", "status.configure", "status.run");
+        // UI actions (docs/features/ui-actions.md): no stream of their own; action.get waits on a run and must hold no chain.
+        Add(Unordered, "action.register", "action.remove", "action.list", "action.run", "action.get", "action.result");
         Add(Unordered, "surface.list", "surface.action", "surface.waitEvent", "surface.ack", "surface.archiveList", "surface.archiveGet");
         // project.*: the registry locks for itself; an identify reads files through the shared cache. No stream.
         Add(Unordered, "project.identify", "project.list", "project.pin", "project.forget", "project.config");
