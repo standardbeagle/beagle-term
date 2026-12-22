@@ -327,7 +327,10 @@ a watcher - is an add-on, not an op you start by hand after every restart: `bctl
 The server starts it once (a copy still running after a restart or live upgrade is kept, never doubled), as a tman
 service booking where tman runs work, restarts it after a crash (5 s up to 5 min), and stops it after three crashes in
 ten minutes with an Inbox notice. `bctl addon list` shows state and last error; `enable`, `disable`, `restart`,
-`remove` do the rest; every one takes `--host`. Adding one raises a notice, so tell the user why you added it.
+`remove` do the rest; every one takes `--host`. What runs with the server is the user's to choose, so add, remove, enable
+and disable ask them on a card (60 s) and fail with "The user did not allow this change" on anything but Allow: say why in
+your terminal first, add `--about "what it does"`, and do not ask again after a no. Never put a key on the command line;
+name a stored one with `--secret NAME`. `bctl addon list --all` lists everything hooked up on the host.
 
 ## Shutdown alerts: the session server is about to stop or be replaced
 

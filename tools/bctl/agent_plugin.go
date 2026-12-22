@@ -286,7 +286,7 @@ func (a *agentSetup) mergeJSONFile(agent, file string, entries []jsonEntry) erro
 	}
 	doc := map[string]any{}
 	if len(bytes.TrimSpace(existing)) > 0 {
-		if err := json.Unmarshal(existing, &doc); err != nil {
+		if err := decodeSettings(existing, &doc); err != nil {
 			return fmt.Errorf("%s: %s is not plain JSON (%v); add the entries by hand (bctl agents setup --dry-run shows them)", agent, file, err)
 		}
 	}
@@ -355,6 +355,12 @@ func (a *agentSetup) writeWithBackup(file string, existing, data []byte) error {
 	if err := os.MkdirAll(filepath.Dir(file), 0o755); err != nil {
 		return err
 	}
+	// Somebody else's edit since it was read (the agent itself, a second bctl) is never written over.
+	if now, err := os.ReadFile(file); err != nil && !os.IsNotExist(err) {
+		return err
+	} else if !bytes.Equal(now, existing) {
+		return fmt.Errorf("%s changed while it was being edited, so nothing was written; try again", file)
+	}
 	if len(existing) > 0 {
 		backup := file + ".beagle-bak-" + a.now.Format("20060102-150405")
 		if err := os.WriteFile(backup, existing, 0o600); err != nil {
@@ -410,11 +416,7 @@ func (a *agentSetup) installSkills(base string) error {
 func (a *agentSetup) setupCodex(scope string) error {
 	file := filepath.Join(a.cwd, ".codex", "config.toml")
 	if scope == "user" {
-		home := a.getenv("CODEX_HOME")
-		if home == "" {
-			home = filepath.Join(a.home, ".codex")
-		}
-		file = filepath.Join(home, "config.toml")
+		file = a.codexUserFile()
 	} else {
 		a.say("codex: note - Codex reads a project's .codex/config.toml only once the project is trusted.")
 	}
@@ -482,18 +484,9 @@ func renameLegacyCodexCommand(toml string) (string, bool) {
 func (a *agentSetup) setupOpencode(scope string) error {
 	dir := a.cwd
 	if scope == "user" {
-		cfg := a.getenv("XDG_CONFIG_HOME")
-		if cfg == "" {
-			cfg = filepath.Join(a.home, ".config")
-		}
-		dir = filepath.Join(cfg, "opencode")
+		dir = a.opencodeUserDir()
 	}
-	file := filepath.Join(dir, "opencode.json")
-	if _, err := os.Stat(file); os.IsNotExist(err) {
-		if _, err := os.Stat(filepath.Join(dir, "opencode.jsonc")); err == nil {
-			file = filepath.Join(dir, "opencode.jsonc")
-		}
-	}
+	file := opencodeFile(dir)
 	// opencode accepts mcp.<name> (older, still read) and mcp.servers.<name>; follow the file.
 	keys := []string{"mcp", mcpServerName}
 	entry := func(cli string) any {
@@ -520,7 +513,7 @@ func (a *agentSetup) setupGemini(scope string) error {
 	if scope == "user" {
 		base = a.home
 	}
-	return a.mergeJSONFile("gemini", filepath.Join(base, ".gemini", "settings.json"), []jsonEntry{
+	return a.mergeJSONFile("gemini", geminiFile(base), []jsonEntry{
 		{keys: []string{"mcpServers", mcpServerName},
 			value:  map[string]any{"command": cliName, "args": []any{"mcp"}},
 			legacy: map[string]any{"command": legacyCLIName, "args": []any{"mcp"}}},
@@ -532,11 +525,7 @@ func (a *agentSetup) setupCopilot(scope string) error {
 	// entry is in Copilot's dialect.
 	file := filepath.Join(a.cwd, ".github", "mcp.json")
 	if scope == "user" {
-		home := a.getenv("COPILOT_HOME")
-		if home == "" {
-			home = filepath.Join(a.home, ".copilot")
-		}
-		file = filepath.Join(home, "mcp-config.json")
+		file = a.copilotUserFile()
 	}
 	return a.mergeJSONFile("copilot", file, []jsonEntry{
 		{keys: []string{"mcpServers", mcpServerName},
@@ -657,8 +646,27 @@ func cmdPlugin(args []string) {
 }
 
 func cmdAgents(args []string) {
-	const usage = "Usage: bctl agents setup --agent <claude|codex|opencode|gemini|copilot|all>[,...] [--scope user|project] [--dry-run]"
-	if len(args) == 0 || args[0] != "setup" {
+	const usage = "Usage: bctl agents setup --agent <claude|codex|opencode|gemini|copilot|all>[,...] [--scope user|project] [--dry-run]\n" +
+		"       bctl agents remove --agent <claude|codex|opencode|gemini|copilot>[,...] [--dry-run]\n" +
+		"       bctl agents status [--json]"
+	if len(args) == 0 {
+		fatal(usage)
+	}
+	switch args[0] {
+	case "status":
+		printAgentStatus(newAgentSetup(true).status(), hasFlag(args[1:], "--json"), os.Stdout)
+		return
+	case "remove":
+		names, dry, err := parseAgentsRemove(args[1:])
+		if err != nil {
+			fatal(err.Error() + "\n" + usage)
+		}
+		if err := newAgentSetup(dry).removeAgents(names); err != nil {
+			fatal(err.Error())
+		}
+		return
+	case "setup":
+	default:
 		fatal(usage)
 	}
 	rest := args[1:]

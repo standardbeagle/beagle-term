@@ -65,7 +65,7 @@ var cliFeatures = []cliFeature{
 	{name: "procs.leftover", verb: "procs", method: "leftover.list",
 		desc: "bctl procs leftover [--reap]: processes this host's terminals' agents left running after they ended (a tail -F whose agent is gone), and ending them"},
 	{name: "addons", verb: "addon", method: "addon.list",
-		desc: "bctl addon list|add|remove|enable|disable|restart: programs that start with this host's session server, once, restarted after a crash and stopped after a crash loop"},
+		desc: "bctl addon list|add|remove|enable|disable|restart: programs that start with this host's session server, once, restarted after a crash and stopped after a crash loop; a change asks the user; list --all shows everything hooked up"},
 }
 
 // capabilitiesReport is what `bctl capabilities --json` prints and the MCP tool returns.

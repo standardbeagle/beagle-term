@@ -17,22 +17,27 @@ import (
 
 const addonUsage = `bctl addon — programs that start with this host's session server
 
-  bctl addon list [--json]
+  bctl addon list [--all] [--json]
         Each add-on: on or off, its state (running, backoff, crash-loop, missing, disabled …), its process,
-        and its last error.
-  bctl addon add <name> [--off] [--direct] [--cores N] [--mem MB] [--on <machine>] [--replace] -- <command> [args...]
+        and its last error. --all lists everything hooked up on this host, as Settings > Add-ons does: status-bar
+        commands and items, and the agents given BeagleTerm's tools.
+  bctl addon add <name> [--off] [--direct] [--cores N] [--mem MB] [--on <machine>] [--secret NAME]...
+                 [--about TEXT] [--replace] -- <command> [args...]
         Declare one: it starts now and with every server from now on, once (a copy still running after a
         restart or live upgrade is taken back, never doubled). Where tman runs work it starts as a service
         booking (tman run --service, 0.05 cores and 128 MB unless --cores/--mem say otherwise); --direct starts
         it as is. --on names the machine it runs on when one addons.kdl is shared (default: this host).
-        --off adds it turned off. --replace replaces an add-on of that name.
+        --off adds it turned off. --replace replaces an add-on of that name. --secret gives it a secret stored in
+        Settings > Secrets as an environment variable, by name; a command line holding a credential is refused.
   bctl addon remove <name>            Remove it; a running copy is ended.
   bctl addon enable|disable <name>    Turn it on (starting over after a crash loop or a missing command) or off.
   bctl addon restart <name>           End the running copy and start it again now.
 A crashed add-on is started again after 5 s, 10 s, 20 s … up to 5 min; three crashes in ten minutes stop it,
-and the Inbox says so with its last output. Every command takes --host wsl://[Distro] | ssh://[user@]host[:port].`
+the Inbox says so once with its last output, and the status bar marks it. What runs with your server is yours to
+choose: add, remove, enable and disable ask you in the BeagleTerm window (60 s; anything but Allow declines). Every command takes --host wsl://[Distro] | ssh://[user@]host[:port].`
 
 func init() {
+	callerTokenMethods = append(callerTokenMethods, "addon.") // the daemon asks the user on the calling terminal
 	declareTargets("addon", map[string]int{"add": 1, "remove": 1, "enable": 1, "disable": 1, "restart": 1})
 }
 
@@ -51,6 +56,45 @@ type addonEntry struct {
 	LastErrorAt   string `json:"lastErrorAt"`
 	LastOutput    string `json:"lastOutput"`
 	RecentCrashes int    `json:"recentCrashes"`
+}
+
+// hookedEntry is one thing hooked up on a host, as the daemon's one list says it (addon.hooked).
+type hookedEntry struct {
+	Kind    string `json:"kind"`
+	Name    string `json:"name"`
+	On      *bool  `json:"on"`
+	State   string `json:"state"`
+	Reason  string `json:"reason"`
+	AddedBy string `json:"addedBy"`
+	Command string `json:"command"`
+}
+
+func formatHooked(list []hookedEntry, problems []string) string {
+	var b strings.Builder
+	if len(list) == 0 {
+		b.WriteString("Nothing is hooked up on this host.\n")
+	} else {
+		w := tabwriter.NewWriter(&b, 0, 0, 2, ' ', 0)
+		fmt.Fprintln(w, "KIND\tNAME\tON\tSTATE\tADDED BY\tCOMMAND")
+		for _, h := range list {
+			on := "-"
+			if h.On != nil {
+				on = map[bool]string{true: "on", false: "off"}[*h.On]
+			}
+			fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\t%s\n", h.Kind, clip(cleanLine(h.Name), 40), on, h.State,
+				dash(clip(cleanLine(h.AddedBy), 40)), dash(clip(cleanLine(h.Command), 60)))
+		}
+		_ = w.Flush()
+		for _, h := range list {
+			if h.Reason != "" {
+				fmt.Fprintf(&b, "%s: %s\n", cleanLine(h.Name), cleanLine(h.Reason))
+			}
+		}
+	}
+	for _, p := range problems {
+		fmt.Fprintf(&b, "problem: %s\n", cleanLine(p))
+	}
+	return b.String()
 }
 
 func addonRefusalText(err error) string {
@@ -108,6 +152,19 @@ func parseAddonAdd(args []string) (map[string]any, error) {
 				return nil, fmt.Errorf("--mem takes megabytes, 16 to 4096")
 			}
 			params["mem"] = n
+		case "--secret":
+			v, err := value()
+			if err != nil {
+				return nil, err
+			}
+			list, _ := params["secrets"].([]string)
+			params["secrets"] = append(list, v)
+		case "--about":
+			v, err := value()
+			if err != nil {
+				return nil, err
+			}
+			params["about"] = v
 		case "--on":
 			v, err := value()
 			if err != nil {
@@ -145,10 +202,14 @@ func runAddon(c caller, sub string, args []string, asJSON bool, out, errOut io.W
 	var params map[string]any
 	switch sub {
 	case "list", "ls":
-		if len(args) != 0 {
+		all := hasFlag(args, "--all")
+		if args = dropFlag(args, "--all"); len(args) != 0 {
 			return fail("addon list takes no words")
 		}
 		method, params = "addon.list", map[string]any{}
+		if all {
+			method = "addon.hooked"
+		}
 	case "add":
 		p, err := parseAddonAdd(args)
 		if err != nil {
@@ -183,6 +244,13 @@ func runAddon(c caller, sub string, args []string, asJSON bool, out, errOut io.W
 		}
 		_ = json.Unmarshal(raw, &r)
 		fmt.Fprint(out, formatAddons(r.Addons, r.Problems, r.Path))
+	case "addon.hooked":
+		var r struct {
+			Items    []hookedEntry `json:"items"`
+			Problems []string      `json:"problems"`
+		}
+		_ = json.Unmarshal(raw, &r)
+		fmt.Fprint(out, formatHooked(r.Items, r.Problems))
 	case "addon.remove":
 		fmt.Fprintf(out, "removed %s\n", params["name"])
 	default:
