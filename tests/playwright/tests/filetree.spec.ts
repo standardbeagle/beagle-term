@@ -1,5 +1,5 @@
 import { test, expect, type Page } from '@playwright/test';
-import { gotoApp, runCommand, tabs, newTabButton, clickNewDesktop, statusMenu, textarea } from '../fixtures';
+import { closeAllSessions, gotoApp, runCommand, tabs, newTabButton, clickNewDesktop, statusMenu, textarea } from '../fixtures';
 
 /**
  * E2E coverage for the FileTree capability (`filetree.*` bridge RPC).
@@ -242,3 +242,6 @@ test('the tree follows what is in front: a terminal\'s own folder, then the cons
   await expect.poll(() => treeRootPath(page), { timeout: 15_000 }).toBe(started);
   await expect(fileTree(page)).not.toContainText('Waiting for session');
 });
+
+// The terminal above stays in front of the shared desktop otherwise, and the next spec finds no command input.
+test.afterAll(() => closeAllSessions());

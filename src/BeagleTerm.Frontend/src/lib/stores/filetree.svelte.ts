@@ -190,15 +190,18 @@ function createFileTreeStore() {
 
     unsubscribes.push(
       on<FileTreeListResultPayload>('filetree:listResult', (payload) => {
-        const smId = payload.sessionManagerId;
-        const path = payload.path;
+        // Filed under what was asked: an error reply carries no path, and filed by the reply it was dropped, leaving a
+        // tree with neither files, the error nor a Retry.
+        const asked = payload.correlationId ? pendingLists.get(payload.correlationId) : undefined;
+        const smId = asked?.smId;
+        const path = asked?.path;
         const entries = payload.entries ?? [];
         const error = payload.error ?? null;
         // Only cache a response we still want: one whose request is still pending. A response for a
         // directory that was unwatched/pruned mid-flight (collapse during a coalesced re-list) is
         // dropped rather than re-populating the pruned key — otherwise it would defeat the
         // prune-on-unwatch bound and mask a needed re-list on the next expand.
-        const wanted = !!payload.correlationId && pendingLists.has(payload.correlationId);
+        const wanted = !!asked;
         // on() runs outside Svelte's event loop — flushSync so the DOM repaints now.
         flushSync(() => {
           if (wanted && smId && path) {

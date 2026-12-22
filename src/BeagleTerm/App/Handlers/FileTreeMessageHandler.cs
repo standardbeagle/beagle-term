@@ -23,8 +23,15 @@ internal sealed class FileTreeMessageHandler : IMessageHandler
     private readonly MessageSender _sender;
     private readonly Func<string?, Task<ISessionBridge?>> _resolveBridge;
 
-    public FileTreeMessageHandler(MessageSender sender, SessionContextManager sessionContextManager)
-        : this(sender, id => SessionContextResolution.ResolveBridgeAsync(sessionContextManager, id)) { }
+    /// <summary>
+    /// A shell's session has a context. A terminal tile's has none (only <c>createSession</c> registers one), but its
+    /// session manager is on a known host, and that host lists the folder the terminal is in.
+    /// </summary>
+    public FileTreeMessageHandler(MessageSender sender, SessionContextManager sessionContextManager,
+        SessionManagerBridgeResolver routes)
+        : this(sender, async id =>
+            await SessionContextResolution.ResolveBridgeAsync(sessionContextManager, id).ConfigureAwait(false)
+            ?? (id is null ? null : await routes.TryKnownBridgeAsync(id).ConfigureAwait(false))) { }
 
     internal FileTreeMessageHandler(MessageSender sender,
         Func<string?, Task<ISessionBridge?>> resolveBridge)
