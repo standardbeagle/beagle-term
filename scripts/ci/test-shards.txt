@@ -1,0 +1,70 @@
+# Which shard runs what (test-shards.ps1, which writes this file with -Plan; a hand edit is fine too).
+# <shard> <prefix, ending in a dot>. What no line names is in shard 1. The seconds are its tests, summed.
+1 BeagleTerm.Tests.Integration.PtySessionIntegrationTests.  # 6s
+1 BeagleTerm.Tests.Integration.MultiSessionIsolationTests.  # 3s
+1 BeagleTerm.Tests.Pty.LocalSessionBridgeManagerReconnectTests.  # 5s
+1 BeagleTerm.Tests.Sessions.ProcessSpawnTests.  # 3s
+1 BeagleTerm.Tests.Sessions.SmCancelTargetingTests.  # 4s
+1 BeagleTerm.Tests.Integration.WorkspacePtyTransportStartupTests.  # 5s
+1 BeagleTerm.Tests.Capabilities.GitWorktreeRpcTests.  # 41s
+1 BeagleTerm.Tests.PowerShell.PowerShellHostOwnershipTests.  # 4s
+1 BeagleTerm.Tests.Capabilities.GitOutputBoundsTests.  # 4s
+1 BeagleTerm.Tests.Hygiene.E2ePwshProfileInvariantTests.  # 5s
+1 BeagleTerm.Tests.Sessions.ExitNotificationSweepTests.  # 4s
+1 BeagleTerm.Tests.PtyHosting.PtyHostTests.  # 17s alone
+1 BeagleTerm.Tests.Sessions.DispatchAdmissionTests.  # 4s
+2 BeagleTerm.Tests.Sessions.InProcessDaemonIsolationTests.  # 3s
+2 BeagleTerm.Tests.PowerShell.BeagleJobManagerTests.  # 5s
+2 BeagleTerm.Tests.GitParsing.GitPathFidelityTests.  # 5s
+2 BeagleTerm.Tests.Forwarding.TcpStdioRelayTests.  # 4s
+2 BeagleTerm.Tests.Sessions.SmReattachTests.  # 6s
+2 BeagleTerm.Tests.App.SmProcessHandlerTests.  # 4s
+2 BeagleTerm.Tests.Sessions.CommandExitCodeTests.  # 4s
+2 BeagleTerm.Tests.Sessions.TranscriptRecoveryTests.  # 3s
+2 BeagleTerm.Tests.Pty.DeployLockOwnershipTests.  # 3s
+2 BeagleTerm.Tests.Sessions.SpareHostAdoptionTests.  # 4s
+2 BeagleTerm.Tests.Messaging.MessageRpcTests.  # 91s
+2 BeagleTerm.Tests.Shutdown.ShutdownNegotiationTests.  # 5s
+2 BeagleTerm.Tests.PowerShell.Git.GitServiceTests.  # 47s
+2 BeagleTerm.Tests.Hygiene.CoreFleetBoundaryInvariantTests.  # 42s
+2 BeagleTerm.Tests.InstallerScript.InstallWindowsScriptTests.  # 44s
+2 BeagleTerm.Tests.InstallerScript.InstallGuiCloseTests.  # with the ones above
+2 BeagleTerm.Tests.InstallerScript.InstallDaemonAndDeployTests.  # with the ones above
+2 BeagleTerm.Tests.Sessions.SessionEnvironmentContractTests.  # 7s
+2 BeagleTerm.Tests.Sessions.SmStopTests.  # 14s
+2 BeagleTerm.Tests.Integration.RunModeIntegrationTests.  # 9s
+2 BeagleTerm.Tests.InstallerScript.InstallGuiRelaunchTests.  # 61s
+2 BeagleTerm.Tests.InstallerScript.InstallSwapRecoveryTests.  # 41s
+2 BeagleTerm.Tests.Integration.SessionRobustnessTests.  # 7s
+2 BeagleTerm.Tests.Secrets.SecretBackupServiceTests.  # 7s
+3 BeagleTerm.Tests.PtyHosting.WindowsTerminalStopTests.  # 7s alone
+3 BeagleTerm.Tests.Integration.LocalSessionBridgeStartupTests.  # 6s alone
+3 BeagleTerm.Tests.Sessions.DaemonRestoreContractTests.  # 3s
+3 BeagleTerm.Tests.PtyHosting.LiveUpgradeHostTests.  # 24s alone
+3 BeagleTerm.Tests.Sessions.BashModeExitStatusTests.  # 4s
+3 BeagleTerm.Tests.Capabilities.FileTreeNativeCapacityTests.  # 4s
+3 BeagleTerm.Tests.Sessions.SmExecRoutedTests.  # 4s
+3 BeagleTerm.Tests.Integration.LocalDaemonReconnectTests.  # 4s alone
+3 BeagleTerm.Tests.Sessions.SessionManagerInstanceTests.  # 3s
+3 BeagleTerm.Tests.PtyHosting.CrashRecoveryTests.  # 90s alone
+4 BeagleTerm.Tests.Sessions.TranscriptStoreTests.  # 3s
+4 BeagleTerm.Tests.Fleet.SlotRetakeTests.  # 4s
+4 BeagleTerm.Tests.RunspaceHosting.RunspaceHostTests.  # 74s alone
+4 BeagleTerm.Tests.Sessions.TranscriptSharedReadTests.  # 3s
+4 BeagleTerm.Tests.App.Web.WebHostHttpTests.  # 6s
+4 BeagleTerm.Tests.Store.SessionStoreTests.  # 4s
+4 BeagleTerm.Tests.PowerShell.Data.DbServiceBoundsTests.  # 4s
+4 BeagleTerm.Tests.InstallerScript.InstallHeldDirectoryTests.  # 37s
+4 BeagleTerm.Tests.Sessions.SmExecRecoveryTests.  # 18s
+4 BeagleTerm.Tests.Sessions.DrainPolicyTests.  # 4s
+4 BeagleTerm.Tests.PowerShell.Git.GitFunctionIntegrationTests.  # 14s
+4 BeagleTerm.Tests.Capabilities.FileTreeWatchTests.  # 5s
+4 BeagleTerm.Tests.Sessions.RunspaceBusyTests.  # 13s
+4 BeagleTerm.Tests.ServerShutdown.ServerShutdownRpcTests.  # 5s
+4 BeagleTerm.Tests.Following.ConversationFollowTests.  # 8s
+4 BeagleTerm.Tests.Sessions.SessionManagerDisposeTests.  # 5s
+4 BeagleTerm.Tests.Integration.IdleShutdownTests.  # 7s
+4 BeagleTerm.Tests.Pty.StagedDeployShellTests.  # 6s
+4 BeagleTerm.Tests.Services.GitWorktreeStateTests.  # 7s
+4 BeagleTerm.Tests.TelemetryData.TelemetryServiceTests.  # 37s
+4 BeagleTerm.Tests.Surfaces.SurfaceRpcTests.  # 3s
