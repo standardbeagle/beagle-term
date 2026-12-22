@@ -1,0 +1,426 @@
+/**
+ * The window and the phone in the configurations people really have: tablets, laptops at 125–200 % display scaling, a
+ * half-width window, an ultrawide, light / dark / forced colours, larger text, touch, reduced motion, the command bar
+ * on top, a folded rail, the dock hidden / as previews / as icons, a first run with nothing set up, and 40 terminals
+ * on 10 desktops. The content is as long and as ugly as real content: 60-character names, raw command lines, a host
+ * that is away.
+ *
+ * Every screen is opened in every configuration that can break it and measured by `auditUi` (fixtures/ui-audit.ts:
+ * nothing out of reach, covered, overlapping, cut with no way to read it, too small for a finger, or mouse-only) and
+ * by axe for contrast. A fault fails the test, unless KNOWN below names it; KNOWN only shrinks.
+ *
+ * A display scaling is a smaller window in CSS pixels, so 1920x1080 at 150 % is measured as 1280x720.
+ *
+ *   BEAGLE_E2E_UI_SWEEP_OUT=<dir>   also write a screenshot per screen and configuration, and faults.json, and do not
+ *                                   fail: the review run (tests/playwright/scripts/ui-configs.sh)
+ */
+import { test, expect, type Browser, type BrowserContextOptions, type Page } from '@playwright/test';
+import { AxeBuilder } from '@axe-core/playwright';
+import { execFileSync } from 'node:child_process';
+import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { join, resolve } from 'node:path';
+import { addDesktop, closeAllSessions, isWindows, tabs, textarea, waitForSession } from '../fixtures';
+import { installBackendSocketSeam, waitForRestoreSettled } from '../fixtures/layout-signals';
+import { runLeader } from '../fixtures/leader';
+import { e2eTmpdir } from '../fixtures/temp';
+import { auditUi, type UiFault } from '../fixtures/ui-audit';
+
+const OUT = process.env.BEAGLE_E2E_UI_SWEEP_OUT;
+const cliDir = resolve(__dirname, '../../../tools/bctl');
+
+/** Faults someone else is fixing or that are accepted, as `rule what` (a RegExp over that text), with why. */
+const KNOWN: readonly [RegExp, string][] = [];
+
+// ---- configurations -------------------------------------------------------------------------------------------------
+
+interface Prefs { input?: 'top'; uiSize?: number; rail?: 'folded'; dock?: 'hidden' | 'preview' | 'compact' }
+interface Config { id: string; context: BrowserContextOptions; prefs?: Prefs; touch?: boolean; screens: 'all' | 'main' | 'tight' }
+
+const size = (width: number, height: number) => ({ width, height });
+const CONFIGS: readonly Config[] = [
+  { id: 'tablet-1280x800-touch-dark', context: { viewport: size(1280, 800), colorScheme: 'dark', hasTouch: true }, touch: true, prefs: { dock: 'preview' }, screens: 'all' },
+  { id: 'scaled150-1280x720-light', context: { viewport: size(1280, 720), colorScheme: 'light' }, screens: 'all' },
+  { id: 'scaled200-960x540-dark', context: { viewport: size(960, 540), colorScheme: 'dark' }, screens: 'all' },
+  { id: 'half-683x728-light', context: { viewport: size(683, 728), colorScheme: 'light' }, screens: 'all' },
+  { id: 'contrast-1280x720', context: { viewport: size(1280, 720), colorScheme: 'dark', forcedColors: 'active' }, prefs: { dock: 'compact' }, screens: 'tight' },
+  { id: 'text20-1366x768-dark', context: { viewport: size(1366, 768), colorScheme: 'dark' }, prefs: { uiSize: 20, dock: 'preview' }, screens: 'all' },
+  { id: 'tablet-1920x1200-touch-light', context: { viewport: size(1920, 1200), colorScheme: 'light', hasTouch: true }, touch: true, prefs: { dock: 'compact' }, screens: 'main' },
+  { id: 'inputtop-folded-1366x768-light', context: { viewport: size(1366, 768), colorScheme: 'light', reducedMotion: 'reduce' }, prefs: { input: 'top', rail: 'folded', dock: 'compact' }, screens: 'tight' },
+  { id: 'half-960x1040-dark', context: { viewport: size(960, 1040), colorScheme: 'dark' }, prefs: { dock: 'preview' }, screens: 'tight' },
+  { id: 'ultrawide-3440x1440-dark', context: { viewport: size(3440, 1440), colorScheme: 'dark' }, prefs: { dock: 'preview' }, screens: 'main' },
+];
+
+const PHONES: readonly { id: string; context: BrowserContextOptions }[] = [
+  { id: 'phone-390x844-dark', context: { viewport: size(390, 844), colorScheme: 'dark', hasTouch: true, isMobile: true, deviceScaleFactor: 2 } },
+  { id: 'phone-360x640-light', context: { viewport: size(360, 640), colorScheme: 'light', hasTouch: true, isMobile: true, deviceScaleFactor: 2 } },
+  { id: 'phone-844x390-dark', context: { viewport: size(844, 390), colorScheme: 'dark', hasTouch: true, isMobile: true, deviceScaleFactor: 2 } },
+];
+
+// ---- reaching the app's own stores ----------------------------------------------------------------------------------
+
+/** Runs `fn` with the page's own instance of a store module (the dev server's module graph is the app's). */
+async function withStore<A>(page: Page, path: string, fn: (m: any, arg: A) => unknown, arg?: A): Promise<void> {
+  await page.evaluate(async ([p, src, a]) => {
+    const m = await import(p as string);
+    await (new Function('return ' + src)() as (m: unknown, a: unknown) => unknown)(m, a);
+  }, [path, fn.toString(), arg ?? null] as const);
+}
+/** Delivers a backend message to the page, as if the backend had sent it: a question no fixture host asks here. */
+const deliver = (page: Page, type: string, payload: Record<string, unknown>) =>
+  page.evaluate((data) => {
+    (window as unknown as { __beagleBackendSocket: WebSocket }).__beagleBackendSocket.dispatchEvent(new MessageEvent('message', { data }));
+  }, JSON.stringify({ type, payload }));
+
+const LONG_HOST = 'deploy@build-farm-eu-central-1b-runner-07.internal.example.invalid';
+const DESKTOP = '/src/lib/stores/desktop.svelte.ts';
+const DOCK = '/src/lib/stores/dock.svelte.ts';
+
+// ---- screens --------------------------------------------------------------------------------------------------------
+
+interface Screen { id: string; in: ('main' | 'tight' | 'all')[]; open: (page: Page) => Promise<unknown>; close?: (page: Page) => Promise<unknown> }
+
+const lens = (id: string): Screen => ({
+  id: `rail-${id}`, in: id === 'sessions' || id === 'inbox' ? ['main', 'tight', 'all'] : ['tight', 'all'],
+  open: (p) => withStore(p, '/src/lib/stores/rail.svelte.ts', (m, l) => m.railStore.showLens(l), id),
+  close: async () => undefined,
+});
+const settings = (category: string, tight = false): Screen => ({
+  id: `settings-${category}`, in: tight ? ['tight', 'all'] : ['all'],
+  open: async (p) => {
+    await withStore(p, '/src/lib/stores/settings-dialog.svelte.ts', (m, c) => m.settingsDialog.open({ category: c }), category);
+    await expect(p.locator('.settings-card')).toBeVisible();
+  },
+  close: (p) => withStore(p, '/src/lib/stores/settings-dialog.svelte.ts', (m) => m.settingsDialog.close()),
+});
+const toggled = (id: string, group: string, action: string, tight = false): Screen => ({
+  id, in: tight ? ['tight', 'all'] : ['all'],
+  open: (p) => runLeader(p, group, action),
+  close: (p) => runLeader(p, group, action),
+});
+const dialog = (id: string, group: string, action: string, tight = false): Screen => ({
+  id, in: tight ? ['tight', 'all'] : ['all'], open: (p) => runLeader(p, group, action),
+});
+const replaceQuestion = (n: number) => ({
+  requestId: `ui-sweep-replace-${n}`, connectionKey: n ? `ops-${n}@staging-database-replica-0${n}.example.invalid:22` : `${LONG_HOST}:22`,
+  localVersion: 'a'.repeat(16), remoteVersion: 'b'.repeat(16), prompt: 'Replace the session server?', timeoutMs: 600_000,
+  question: 'UpgradeImpact', recommend: 'later',
+  impact: ['3 /claude chats would restart with --resume', '1 build (dotnet test BeagleTerm.sln --filter Category!=Integration) would stop', '2 shells would lose their variables'],
+});
+
+const SCREENS: readonly Screen[] = [
+  lens('sessions'), lens('inbox'), lens('projects'),
+  { id: 'more-menu', in: ['main', 'tight', 'all'], open: (p) => p.getByTestId('status-more').click(), close: (p) => p.getByTestId('status-more').click({ force: true }) },
+  { id: 'app-menu', in: ['tight', 'all'], open: (p) => p.getByTestId('app-menu').click() },
+  { id: 'run-on', in: ['tight', 'all'], open: (p) => p.locator('.desktop-content:not(.hidden) [data-testid="console-target"]').click() },
+  { id: 'terminal-menu', in: ['tight', 'all'], open: (p) => p.locator('.desktop-content:not(.hidden) .execution-block').first().click({ button: 'right', position: { x: 60, y: 10 } }) },
+  { id: 'desktop-menu', in: ['tight', 'all'], open: (p) => tabs(p).first().click({ button: 'right' }) },
+  settings('general', true), settings('appearance', true), settings('privacy'), settings('secrets'), settings('agents'),
+  settings('remote'), settings('shell'), settings('objects'), settings('statusbar'), settings('commands', true),
+  dialog('goto', 'view', 'goto:open', true),
+  dialog('overview', 'desktop', 'desktop:overview', true),
+  dialog('process-picker', 'terminal', 'process:picker'),
+  dialog('shortcuts', 'system', 'help:toggle', true),
+  dialog('report-problem', 'system', 'app:report'),
+  dialog('feedback', 'system', 'app:feedback'),
+  dialog('questions', 'agents', 'questions:open', true),
+  dialog('shutdown-desktop', 'desktop', 'desktop:shutdown', true),
+  { id: 'new-session', in: ['tight', 'all'], open: async (p) => { await p.getByTestId('status-more').click({ force: true }); await p.getByTestId('status-menu-new').click({ force: true }); } },
+  toggled('file-tree', 'files', 'files:tree', true),
+  toggled('ports', 'files', 'files:ports'),
+  toggled('environment', 'files', 'files:env', true),
+  toggled('modules', 'files', 'files:modules'),
+  toggled('plugins', 'system', 'plugins:open'),
+  {
+    id: 'password', in: ['tight', 'all'],
+    open: (p) => deliver(p, 'auth:required', { requestId: 'ui-sweep-pw', prompt: `Password for ${LONG_HOST}`, connectionKey: `${LONG_HOST}:22`, hostLabel: LONG_HOST, offerRemember: true }),
+    close: (p) => deliver(p, 'auth:expired', { requestId: 'ui-sweep-pw' }),
+  },
+  {
+    id: 'replace-servers', in: ['tight', 'all'],
+    open: async (p) => { for (let i = 0; i < 3; i++) await deliver(p, 'auth:confirm-required', replaceQuestion(i)); },
+    close: (p) => withStore(p, '/src/lib/stores/server-replace-prompt.svelte.ts', (m) => m.serverReplacePromptStore.reset()),
+  },
+  {
+    id: 'toasts', in: ['tight', 'all'],
+    open: (p) => withStore(p, '/src/lib/stores/notifications.svelte.ts', (m, h) => {
+      m.notificationStore.showToast('Connection failed', `${h}: kex_exchange_identification: Connection closed by remote host (banner exchange timed out after 30 s)`, 'error');
+      m.notificationStore.showToast('Could not shut down “payments-service quarterly reconciliation rewrite v2 (do not merge)”', 'Its host does not answer.', 'warning');
+      m.notificationStore.showToast('Copied', '/srv/checkouts/payments-service/services/reconciliation/src/ledger/quarterly/close-books.integration.test.ts', 'success');
+    }, LONG_HOST),
+    close: async () => undefined,
+  },
+  { // Last: the hosts stay away for the rest of the page's life.
+    id: 'hosts-away', in: ['main', 'tight', 'all'],
+    open: async (p) => {
+      for (const key of [`${LONG_HOST}:22`, 'ops@staging-database-replica-01.example.invalid:22', 'pi@garage.example.invalid:22']) {
+        await deliver(p, 'connection:olderServerAttached', { connectionKey: key, localVersion: 'a'.repeat(16), remoteVersion: 'b'.repeat(16), reason: 'unanswered' });
+      }
+    },
+    close: async () => undefined,
+  },
+];
+
+// ---- measuring ------------------------------------------------------------------------------------------------------
+
+interface Found extends Omit<UiFault, 'rule'> { rule: string; config: string; screen: string }
+
+/** What the page shows now: measured, and pictured in a review run. */
+async function look(page: Page, config: string, screen: string, touch: boolean, found: Found[], forced = false): Promise<void> {
+  // Entrances and the lens header's re-measure land within a couple of frames; nothing here waits on the network.
+  await page.waitForTimeout(350);
+  if (OUT) await page.screenshot({ path: join(OUT, `${screen}--${config}.png`), timeout: 20_000 }).catch(() => undefined);
+  for (const f of await auditUi(page, { touch })) found.push({ config, screen, ...f });
+  if (forced) return; // the system's own colours; axe reads the page's
+  const layer = page.locator('[aria-modal="true"], [role="menu"]').last();
+  const axe = new AxeBuilder({ page }).withRules(['color-contrast']).exclude('.xterm').exclude('.cm-editor').exclude('.host-list.host-down');
+  if (await layer.isVisible().catch(() => false)) axe.include('[aria-modal="true"], [role="menu"]');
+  for (const v of (await axe.analyze()).violations) {
+    for (const n of v.nodes) {
+      found.push({ config, screen, rule: 'contrast', what: String(n.target.at(-1)).replace(/\.s(velte)?-[\w-]+/g, ''), detail: (n.any[0]?.message ?? '').replace(/\s+/g, ' ').slice(0, 160) });
+    }
+  }
+}
+
+const known = (f: Found) => KNOWN.some(([re]) => re.test(`${f.rule} ${f.what}`));
+
+function settle(name: string, found: Found[], notes: string[]): void {
+  const lines = [...new Set(found.filter((f) => !known(f)).map((f) => `${f.rule} | ${f.screen} | ${f.config} | ${f.what} | ${f.detail}`))].sort();
+  if (OUT) {
+    writeFileSync(join(OUT, `faults-${name}.json`), JSON.stringify({ found, notes }, null, 1));
+    console.log(`[ui-configs] ${name}: ${lines.length} faults, ${notes.length} notes`);
+    return;
+  }
+  expect(notes, 'screens that could not be opened').toEqual([]);
+  expect(lines, 'layout faults (rule | screen | configuration | element)').toEqual([]);
+}
+
+async function applyPrefs(page: Page, prefs: Prefs): Promise<void> {
+  await withStore(page, '/src/lib/stores/settings.svelte.ts', (m, p) => {
+    m.settingsStore.setInputPosition(p.input ?? 'bottom');
+    m.settingsStore.setTypography({ uiSize: p.uiSize ?? 14 });
+  }, prefs);
+  await withStore(page, DOCK, (m, p) => { if (!p.dock || p.dock === 'hidden') m.dockStore.hide(); else m.dockStore.open(); }, prefs);
+  if (prefs.dock && prefs.dock !== 'hidden') {
+    await page.evaluate(async ([d, k, type]) => {
+      const { desktopStore } = await import(d);
+      const { dockStore } = await import(k);
+      const id = desktopStore.activeDesktopId;
+      for (const c of dockStore.columnsFor(id)) dockStore.setColumnType(id, c.id, type);
+    }, [DESKTOP, DOCK, prefs.dock] as const);
+  }
+  const toggle = page.getByTestId('rail-collapse');
+  const wanted = prefs.rail === 'folded' ? 'Expand sidebar' : 'Collapse sidebar';
+  const narrow = (page.viewportSize()?.width ?? 0) < 700;
+  if (!narrow && (await toggle.getAttribute('aria-label')) !== wanted) await toggle.click();
+}
+
+async function openWindow(browser: Browser, baseURL: string | undefined, context: BrowserContextOptions, url = '/'): Promise<Page> {
+  const ctx = await browser.newContext({ ...context, baseURL });
+  const page = await ctx.newPage();
+  page.setDefaultTimeout(10_000);
+  await installBackendSocketSeam(page);
+  await waitForSession(page, url);
+  await waitForRestoreSettled(page);
+  return page;
+}
+
+// ---- the work on screen ---------------------------------------------------------------------------------------------
+
+const NAMES = [
+  'payments-service quarterly reconciliation rewrite v2 (do not merge)',
+  'web',
+  'infrastructure/terraform/modules/eu-central-1/kubernetes-node-groups',
+];
+const RAW = '--config=/srv/checkouts/payments-service/config/production.eu-central-1.yaml --dangerously-skip-permissions --resume 5f2c9d1e-7a44-4b0e-9d55-0c1b7e3a9f10';
+
+function scripts(work: string, bc: string) {
+  const script = (name: string, title: string, body: string) => {
+    const path = join(work, `${name}.sh`);
+    writeFileSync(path, `#!/bin/sh\nprintf '\\033]0;%s\\007' '${title}'\n${body}\nexec sleep 3600\n`);
+    chmodSync(path, 0o755);
+    return path;
+  };
+  return {
+    working: (i: number) => script(`claude-work-${i}`, `Rewriting the quarterly reconciliation job so it survives a restart (${i})`,
+      `"${bc}" activity report --state working --status "Editing src/ledger/quarterly/close-books.integration.test.ts" >/dev/null 2>&1\nprintf '\\033[36m●\\033[0m Edit src/ledger/quarterly/close-books.integration.test.ts +41 -7\\n'`),
+    asking: (i: number) => script(`claude-ask-${i}`, `Refund guard and its tests (${i})`,
+      `printf '\\033[1;33m?\\033[0m Allow Bash: pnpm prisma migrate reset --force --schema=services/reconciliation/prisma/schema.prisma?\\n'\n"${bc}" activity report --state needs-input --evidence "Allow Bash: pnpm prisma migrate reset --force --schema=services/reconciliation/prisma/schema.prisma?" >/dev/null 2>&1`),
+    quiet: (i: number) => script(`claude-quiet-${i}`, `orders-migration-${i}`, `"${bc}" activity report --state idle >/dev/null 2>&1\nprintf 'Done. 14 files changed.\\n'`),
+    notices: () => script('claude-notices', 'Release checklist', `
+"${bc}" notice post --key ui-q1 --title "Which database should the quarterly reconciliation job read from while the primary is being migrated?" --summary "The replica lags by 40 s; the primary is locked for writes." --body "The job reads **2.1 M rows**. \`services/reconciliation/src/ledger/quarterly/close-books.ts\` opens one connection." --option "replica=The read replica in eu-central-1b:Lags by up to 40 seconds" --option "primary=The primary, after the migration window closes at 02:00" --option "none=Skip this quarter" --recommend replica
+"${bc}" notice post --key ui-q2 --title "Merge #1482?" --option yes=Merge --option no="Leave it open" --recommend yes
+"${bc}" notice post --key ui-err --severity error --title "Deploy failed: connection to build-farm-eu-central-1b-runner-07 lost" --body "ssh: handshake timeout"
+"${bc}" notice post --key ui-ok --title "All 4,012 tests passed" --summary "1m 12s on 3 machines"`),
+  };
+}
+
+test.describe('ui configurations', () => {
+  test.skip(isWindows, 'the terminal scripts are POSIX shell');
+  test.setTimeout(3_000_000);
+  test.use({ actionTimeout: 10_000 });
+
+  let work: string;
+  let bc: string;
+  test.beforeAll(() => {
+    test.setTimeout(360_000);
+    if (OUT) mkdirSync(OUT, { recursive: true });
+    work = mkdtempSync(join(e2eTmpdir(), 'beagle-ui-configs-'));
+    bc = join(work, 'bctl');
+    execFileSync('go', ['build', '-o', bc, '.'], { cwd: cliDir, timeout: 300_000, stdio: 'pipe' });
+  });
+  test.afterAll(async () => {
+    await closeAllSessions();
+    rmSync(work, { recursive: true, force: true });
+  });
+
+  /** Names the desktop in front, starts `commands` in its console, and docks `docked` as terminals of its own. */
+  async function fill(page: Page, desktopName: string, commands: string[], docked: { command: string; name: string }[] = []): Promise<void> {
+    await withStore(page, DESKTOP, (m, n) => m.desktopStore.renameDesktop(m.desktopStore.activeDesktopId, n), desktopName);
+    for (const c of commands) {
+      const stops = page.locator('.desktop-content:not(.hidden) [data-testid="execution-stop"]');
+      const before = await stops.count();
+      await textarea(page).fill(c);
+      await textarea(page).press('Enter');
+      if (c.startsWith('/x ')) await expect(stops).toHaveCount(before + 1, { timeout: 30_000 });
+    }
+    await page.evaluate(async ([d, k, list]) => {
+      const { desktopStore } = await import(d as string);
+      const { dockStore } = await import(k as string);
+      const id = desktopStore.activeDesktopId;
+      for (const t of list as { command: string; name: string }[]) {
+        const pid = desktopStore.createPtyProcess(id, t.command, [], undefined, { name: t.name });
+        const made = typeof pid === 'string' ? pid : desktopStore.activeDesktop.processes.at(-1).id;
+        dockStore.dock(id, made);
+      }
+    }, [DESKTOP, DOCK, docked] as const);
+  }
+
+  test('every screen, a dozen agents, long names', async ({ browser, baseURL }) => {
+    const found: Found[] = [];
+    const notes: string[] = [];
+    await closeAllSessions();
+    const s = scripts(work, bc);
+    const seed = await openWindow(browser, baseURL, { viewport: size(1600, 1000) }, '/?auto-session');
+    await fill(seed, NAMES[0], [
+      'Get-ChildItem / | Select-Object -First 12', 'Get-Item /no/such/path/services/reconciliation/src/ledger/quarterly/close-books.ts',
+      `/x ${s.working(1)} ${RAW}`, `/x ${s.asking(1)} ${RAW}`, `/x ${s.notices()}`,
+    ], [
+      { command: s.working(2), name: NAMES[2] }, { command: s.asking(2), name: 'claude' }, { command: s.quiet(1), name: 'codex: a very long name for a docked terminal' },
+    ]);
+    await addDesktop(seed);
+    await fill(seed, NAMES[1], [`/x ${s.quiet(2)}`, `/x ${s.working(3)}`, `/x ${s.asking(3)} ${RAW}`]);
+    await addDesktop(seed);
+    await fill(seed, NAMES[2], [`/x ${s.working(4)} ${RAW}`, `/x ${s.quiet(3)}`, `/x ${s.quiet(4)}`]);
+    await tabs(seed).first().click();
+    await seed.waitForTimeout(3_000);
+    await seed.context().close();
+
+    for (const config of CONFIGS) {
+      let page: Page;
+      try {
+        page = await openWindow(browser, baseURL, config.context);
+        await tabs(page).first().click();
+        if (config.touch) { // the last input decides (input-mode.svelte.ts), so touch once, on nothing
+          const bar = (await page.locator('.status-bar').boundingBox())!;
+          await page.touchscreen.tap(bar.x + bar.width / 2, bar.y + bar.height / 2);
+        }
+        await applyPrefs(page, config.prefs ?? {});
+      } catch (e) {
+        notes.push(`${config.id}: ${String(e).split('\n')[0]}`);
+        continue;
+      }
+      const forced = config.context.forcedColors === 'active';
+      for (const screen of SCREENS.filter((x) => x.in.includes(config.screens))) {
+        await test.step(`${config.id}: ${screen.id}`, async () => {
+          try {
+            await screen.open(page);
+            await look(page, config.id, screen.id, config.touch === true, found, forced);
+          } catch (e) {
+            notes.push(`${config.id} ${screen.id}: ${String(e).split('\n')[0]}`);
+            if (OUT) await page.screenshot({ path: join(OUT, `FAILED-${screen.id}--${config.id}.png`) }).catch(() => undefined);
+          }
+          await (screen.close?.(page) ?? page.keyboard.press('Escape')).catch(() => undefined);
+          for (let i = 0; i < 3 && (await page.locator('[aria-modal="true"], [data-testid="status-more-menu"]').first().isVisible().catch(() => false)); i++) {
+            await page.keyboard.press('Escape');
+            await page.waitForTimeout(150);
+          }
+        });
+      }
+      await applyPrefs(page, {}).catch(() => undefined);
+      await page.context().close();
+    }
+
+    for (const phone of PHONES) {
+      const context = await browser.newContext({ ...phone.context, baseURL });
+      const page = await context.newPage();
+      page.setDefaultTimeout(10_000);
+      const step = async (id: string, open: () => Promise<unknown>) => {
+        try { await open(); await look(page, phone.id, id, true, found); } catch (e) {
+          notes.push(`${phone.id} ${id}: ${String(e).split('\n')[0]}`);
+          if (OUT) await page.screenshot({ path: join(OUT, `FAILED-${id}--${phone.id}.png`) }).catch(() => undefined);
+        }
+      };
+      await step('phone-inbox', async () => {
+        await page.goto('/m/');
+        await expect(page.getByTestId('mobile-link')).toHaveAttribute('data-link', 'connected', { timeout: 30_000 });
+        await expect(page.getByTestId('mobile-section-needs')).toBeVisible();
+      });
+      await step('phone-terminals', () => page.getByTestId('mobile-tab-terminals').click());
+      await step('phone-chats', () => page.getByTestId('mobile-tab-chats').click());
+      await step('phone-settings', () => page.getByTestId('mobile-menu').click());
+      await step('phone-terminal', async () => {
+        await page.getByTestId('mobile-drawer-close').click();
+        await page.getByTestId('mobile-tab-terminals').click();
+        await page.getByTestId('mobile-terminal-card').first().click();
+      });
+      await context.close();
+    }
+    settle('work', found, notes);
+  });
+
+  test('a first run: nothing set up, nothing connected', async ({ browser, baseURL }) => {
+    const found: Found[] = [];
+    const notes: string[] = [];
+    await closeAllSessions();
+    for (const c of CONFIGS.filter((x) => x.screens !== 'main')) {
+      const ctx = await browser.newContext({ ...c.context, baseURL });
+      const page = await ctx.newPage();
+      page.setDefaultTimeout(10_000);
+      try {
+        await page.goto('/');
+        await expect(page.locator('nav.sidebar')).toBeVisible({ timeout: 30_000 });
+        await page.waitForTimeout(1_500);
+        await look(page, c.id, 'first-run', c.touch === true, found, c.context.forcedColors === 'active');
+      } catch (e) { notes.push(`${c.id} first-run: ${String(e).split('\n')[0]}`); }
+      await ctx.close();
+    }
+    settle('first-run', found, notes);
+  });
+
+  test('forty terminals on ten desktops', async ({ browser, baseURL }) => {
+    const found: Found[] = [];
+    const notes: string[] = [];
+    await closeAllSessions();
+    const s = scripts(work, bc);
+    const seed = await openWindow(browser, baseURL, { viewport: size(1600, 1000) }, '/?auto-session');
+    for (let d = 0; d < 10; d++) {
+      if (d > 0) await addDesktop(seed);
+      const kinds = [s.working(d), s.quiet(d), d % 3 === 0 ? s.asking(d) : s.quiet(d + 10), s.working(d + 10)];
+      await fill(seed, `${NAMES[d % 3]} ${d + 1}`, kinds.map((k) => `/x ${k} ${RAW}`));
+    }
+    await seed.waitForTimeout(2_000);
+    await seed.context().close();
+    for (const c of CONFIGS.filter((x) => ['tablet-1280x800-touch-dark', 'scaled200-960x540-dark', 'half-683x728-light', 'ultrawide-3440x1440-dark'].includes(x.id))) {
+      const page = await openWindow(browser, baseURL, c.context);
+      for (const screen of SCREENS.filter((x) => ['rail-sessions', 'rail-inbox', 'overview', 'goto'].includes(x.id))) {
+        try {
+          await screen.open(page);
+          await look(page, c.id, `forty-${screen.id}`, c.touch === true, found);
+        } catch (e) { notes.push(`${c.id} forty-${screen.id}: ${String(e).split('\n')[0]}`); }
+        await page.keyboard.press('Escape');
+      }
+      await page.context().close();
+    }
+    settle('forty', found, notes);
+  });
+});
