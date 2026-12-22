@@ -326,6 +326,43 @@ public sealed class FleetHostReadTests : IDisposable
         Assert.False(m.TryGetProperty("answeredAt", out _));
     }
 
+    // ---- a machine that is off because its host is in its other mode -----------------------------------------
+
+    private const string TwoModes = """
+        machine "box" { ssh "box"; role "dev"; host "box"; os "linux"; surface "wsl" }
+        machine "box-win" { ssh "box-win"; role "e2e"; host "box"; os "windows"; surface "native" }
+        machine "box-linux" { ssh "box-linux"; role "runner"; host "box"; os "linux"; surface "wsl"; wakes-in "linux" }
+        """;
+
+    /// <summary>
+    /// A runner that exists only in its host's Linux mode does not answer in the other, and was "unreachable" in red for weeks: a
+    /// mark that is always on is one nobody looks at when a machine really goes down.
+    /// </summary>
+    [Theory]
+    [InlineData(0, "windows\n", "asleep")]
+    [InlineData(1, "", "asleep")]          // no marker: the host was never switched, and that is windows
+    [InlineData(0, "linux\n", "unreachable")]   // it should be up, and is not
+    [InlineData(255, "", "unreachable")]  // nobody could say
+    public async Task ARunnerWhoseHostIsInItsOtherMode_IsAsleep_NotUnreachable(int exit, string marker, string state)
+    {
+        var path = Path.Combine(_dir.FullName, "modes.kdl");
+        File.WriteAllText(path, TwoModes);
+        using var alloc = new FleetAllocations(aggregates: true, inventoryPath: path, new FleetAllocationRpcTests.FakeLauncher(),
+            transportOf: s => s.Reach == "local" ? new FleetAllocationRpcTests.FakeTransport(s.Name) : new SshTransport(s.Name),
+            time: _time, startPolling: false, localName: "testbox", isMe: _ => false);
+        var asked = new List<string>();
+        alloc.RunProgram = (t, program, args, _, _) => { asked.Add($"{t.Machine}: {program} {string.Join(' ', args)}"); return Task.FromResult(new TmanResult(exit, marker, "", false, false)); };
+        var poller = alloc.Poller("box-linux")!;
+        var tman = 0;
+        poller.Run = (_, _, _, _) => { tman++; return Task.FromResult(new TmanResult(255, "", "ssh: Could not resolve hostname box-linux", false, false)); };
+        Assert.Equal(state, (await poller.PollOnceAsync(CancellationToken.None)).State);
+        Assert.Equal("box: cat .config/fleet/host-mode", asked[0]);   // its always-on sibling knows
+        var m = ((FleetSnapshotWire)alloc.SnapshotSince(null, null)).Machines.Single(x => x.Name == "box-linux");
+        if (state != "asleep") { Assert.NotNull(m.DownSince); return; }
+        Assert.Equal(("box is in windows mode; it runs in linux mode", null), (m.Error, m.DownSince));
+        Assert.Equal(0, tman);   // a machine known to be off is not dialled
+    }
+
     // ---- the daemon reads the polls too, with no window open --------------------------------------------
 
     private const string Run = """{"id":"r1","state":"running","command":"dotnet","queue":"default","admittedCores":2,"admittedMemMb":2048,""";
