@@ -36,23 +36,24 @@ internal static class LiveUpgradeClient
             return 2;
         }
 
-        string socketPath;
+        var socketPath = local
+            ? BeagleTerm.Utilities.LocalServerDiscovery.ReadLive()?.SocketPath ?? BeagleTerm.Utilities.LocalServerDiscovery.SocketPath
+            : BeagleTerm.Utilities.SocketPathBuilder.ForClient("session-server");
+        var (code, line) = await RequestAsync(local, socketPath, command);
+        Console.WriteLine(line);
+        return code;
+    }
+
+    /// <summary><see cref="UpgradeAtAsync"/> with the key a deployed daemon keeps beside its socket; a local one has none.</summary>
+    internal static async Task<(int Code, string Line)> RequestAsync(bool local, string socketPath, string[]? command)
+    {
         string? key = null;
-        if (local)
+        if (!local)
         {
-            socketPath = BeagleTerm.Utilities.LocalServerDiscovery.ReadLive()?.SocketPath
-                ?? BeagleTerm.Utilities.LocalServerDiscovery.SocketPath;
-        }
-        else
-        {
-            socketPath = BeagleTerm.Utilities.SocketPathBuilder.ForClient("session-server");
             try { key = File.ReadAllText(socketPath + ".key").Trim(); }
             catch (Exception) { /* no key file: no daemon of ours is there, the connect below says so */ }
         }
-
-        var (code, line) = await UpgradeAtAsync(socketPath, key, command);
-        Console.WriteLine(line);
-        return code;
+        return await UpgradeAtAsync(socketPath, key, command);
     }
 
     /// <summary>
