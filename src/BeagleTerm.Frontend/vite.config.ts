@@ -3,11 +3,21 @@ import type { Plugin } from 'vite';
 import { svelte } from '@sveltejs/vite-plugin-svelte';
 import { resolve } from 'path';
 import { TEST_TIMEOUT_MS } from './src/test-setup/test-timeouts';
+import { vitestMaxWorkers } from './src/test-setup/vitest-workers';
+import { availableParallelism } from 'os';
 import { readChangelog } from './src/changelog-build/changelog-gen';
+import { createDevTokenReader, devPagePorts, devPagePortsPlugin, devTokenFile, devTokenProxy, DEV_PAGE_PORT } from './src/dev-server/dev-token';
 
 const backendPort = process.env.BACKEND_PORT ?? '5280';
 const backendHttpTarget = `http://127.0.0.1:${backendPort}`;
 const backendWsTarget = `ws://127.0.0.1:${backendPort}`;
+// The backend's per-launch token, added to what the proxy forwards FROM THE DEV PAGE only (isDevPageRequest in
+// src/dev-server/dev-token.ts): a request with no Origin or a foreign one is forwarded without it. Never logged.
+const pagePorts = devPagePorts(process.env, DEV_PAGE_PORT);
+const forwardWithToken = devTokenProxy(
+  createDevTokenReader(devTokenFile(backendPort, process.env, resolve(__dirname, '../..'))),
+  pagePorts
+);
 
 /**
  * What the production bundle is minified for. The page only ever runs in WebView2 (evergreen
@@ -99,7 +109,7 @@ function mobileRoutePlugin(): Plugin {
 }
 
 export default defineConfig({
-  plugins: [svelte(), mobileRoutePlugin(), serviceWorkerChunkPlugin(), changelogPlugin()],
+  plugins: [svelte(), devPagePortsPlugin(pagePorts), mobileRoutePlugin(), serviceWorkerChunkPlugin(), changelogPlugin()],
   // The commit this bundle was built from: the phone's "What's new" starts from the one it last ran.
   define: { __BEAGLE_COMMIT__: JSON.stringify(changelog.head ?? '') },
   base: './',
@@ -139,22 +149,25 @@ export default defineConfig({
     }
   },
   server: {
-    port: 5273,
+    port: DEV_PAGE_PORT,
     strictPort: true,
     proxy: {
       '/ws': {
         target: backendWsTarget,
         ws: true,
         changeOrigin: true,
-        rewrite: (path) => path.replace(/^\/ws/, '')
+        rewrite: (path) => path.replace(/^\/ws/, ''),
+        configure: forwardWithToken
       },
       '/session-file': {
         target: backendHttpTarget,
-        changeOrigin: true
+        changeOrigin: true,
+        configure: forwardWithToken
       },
       '/plugins': {
         target: backendHttpTarget,
-        changeOrigin: true
+        changeOrigin: true,
+        configure: forwardWithToken
       }
     }
   },
@@ -184,12 +197,14 @@ export default defineConfig({
     // context's modules are only reclaimed when its worker is recycled past memoryLimit, so the
     // run peaks at ~2.0GB against threads' ~1.1GB. Four workers rather than the default seven
     // (2.6GB peak, ~2s faster) because this machine runs builds beside it. Fewer when a fleet runner
-    // booked fewer cores for the run (FLEET_RUN_CORES): the booking is a limit, not a hint.
+    // booked fewer cores for the run (FLEET_RUN_CORES), or the cgroup's CPU quota allows fewer
+    // (vitest-workers.ts). A file's vi.mock must not leak to the next file in its worker, which
+    // vitest 4's vmThreads did (src/test-setup/vm-isolation.test.ts, fixed in vitest 5).
     // (Vitest 4 moved these out of `poolOptions.vmThreads`: `memoryLimit` is `vmMemoryLimit`,
     // `maxThreads` is `maxWorkers`.)
     pool: 'vmThreads',
     vmMemoryLimit: '300MB',
-    maxWorkers: Math.max(1, Math.min(4, Number(process.env.FLEET_RUN_CORES) || 4)),
+    maxWorkers: vitestMaxWorkers(process.env.FLEET_RUN_CORES, availableParallelism()),
     // A test's console output goes straight to the worker's stdout, not over its RPC to the main
     // process. A worker recycled past vmMemoryLimit while a log was still in flight failed the
     // whole run with `EnvironmentTeardownError: Closing rpc while "onUserConsoleLog" was pending`

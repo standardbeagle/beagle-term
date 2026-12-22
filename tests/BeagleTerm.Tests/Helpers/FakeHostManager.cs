@@ -54,6 +54,9 @@ internal sealed class FakeHostManager : RemoteConnectionManagerBase<FakeHostConn
     /// <summary>Called once a dropped connection is out of the registry and before its reconnect loop is started.</summary>
     public Action? Evicted;
 
+    /// <summary>Called with each reconnect loop's CTS at the very end of its <c>finally</c>, before its bookkeeping goes.</summary>
+    public Action<CancellationTokenSource>? LoopEnding;
+
     public FakeHostManager()
     {
         BackoffTime = Clock;
@@ -105,6 +108,15 @@ internal sealed class FakeHostManager : RemoteConnectionManagerBase<FakeHostConn
     public Task Loop(string key) => ReconnectLoopOf(key);
     /// <summary>"Reconnect now" as both transports do it: a new loop takes over, whatever the running one is doing.</summary>
     public void ReplaceLoop(string key) => StartReconnect(key, new FakeHostConfig(key), supersede: true);
+
+    /// <summary>"Reconnect now": a new loop in place of whatever loop the key has.</summary>
+    public bool ReconnectNow(string key) => StartReconnect(key, new FakeHostConfig(key), supersede: true);
+
+    protected override void OnReconnectLoopEnded(string key, CancellationTokenSource cts)
+    {
+        LoopEnding?.Invoke(cts);
+        base.OnReconnectLoopEnded(key, cts);
+    }
     public bool IsPublished(string key, FakeHostConnection connection)
         => Connections.TryGetValue(key, out var live) && ReferenceEquals(live, connection);
     public List<ConnectionStateChangedEventArgs> StatesSoFar() { lock (States) return [.. States]; }

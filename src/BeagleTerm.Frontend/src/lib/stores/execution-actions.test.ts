@@ -31,6 +31,19 @@ vi.stubGlobal('cancelAnimationFrame', vi.fn((id: number) => {
   animationFrameQueue.delete(id);
 }));
 
+/**
+ * Every subscription a test opened, ended after it. A store left subscribed keeps its 250 ms output-flush fallback
+ * armed; it fired during the NEXT file in the worker and called a cancelAnimationFrame that file never stubbed
+ * ("ReferenceError: cancelAnimationFrame is not defined", reported against inline-pty-lifecycle.test.ts). The
+ * unsubscribers are idempotent, so a test that ends its own subscriptions first is unaffected.
+ */
+const openSubscriptions: Array<() => void> = [];
+function subscribed(unsubs: Array<() => void>): Array<() => void> {
+  openSubscriptions.push(...unsubs);
+  return unsubs;
+}
+afterEach(() => { openSubscriptions.splice(0).forEach((unsubscribe) => unsubscribe()); });
+
 function pumpAnimationFrame(timestamp = 0): void {
   const callbacks = [...animationFrameQueue.values()];
   animationFrameQueue.clear();
@@ -159,7 +172,7 @@ describe('sm:* execution pipeline handlers', () => {
     ctx.processStates.set(processId, createDefaultTabState());
 
     actions = createExecutionActions(ctx);
-    unsubs = actions.subscribeTerminalEvents();
+    unsubs = subscribed(actions.subscribeTerminalEvents());
   });
 
   function wireExecution(executionId: string): void {
@@ -617,7 +630,7 @@ describe('execute() routes to sm:exec or execute based on sessionManagerId', () 
     ctx.getActiveDesktop = () => desktop;
 
     const actions = createExecutionActions(ctx);
-    actions.subscribeTerminalEvents();
+    subscribed(actions.subscribeTerminalEvents());
     return { ctx, actions };
   }
 
@@ -830,7 +843,7 @@ describe('cancel() routes to sm:cancel or cancel based on sessionManagerId', () 
     ctx.getActiveDesktop = () => desktop;
 
     const actions = createExecutionActions(ctx);
-    actions.subscribeTerminalEvents();
+    subscribed(actions.subscribeTerminalEvents());
     return { ctx, actions };
   }
 
@@ -895,7 +908,7 @@ describe('sm:exec:started handler', () => {
     };
 
     const actions = createExecutionActions(ctx);
-    actions.subscribeTerminalEvents();
+    subscribed(actions.subscribeTerminalEvents());
     return { ctx, actions };
   }
 
@@ -1069,7 +1082,7 @@ describe('sm:exec:started clientExecutionId routing', () => {
     };
 
     const actions = createExecutionActions(ctx);
-    actions.subscribeTerminalEvents();
+    subscribed(actions.subscribeTerminalEvents());
     return { ctx, actions, sharedSmId };
   }
 
@@ -1232,7 +1245,7 @@ describe('widget panel spawning', () => {
     ]);
 
     const actions = createExecutionActions(ctx);
-    unsubs = actions.subscribeTerminalEvents();
+    unsubs = subscribed(actions.subscribeTerminalEvents());
   });
 
   afterEach(() => {
@@ -1360,7 +1373,7 @@ describe('removing executions ends the inline PTYs they hold', () => {
     ctx.processStates.set(processId, createDefaultTabState());
     ctx.getForegroundProcessId = () => processId;
     actions = createExecutionActions(ctx);
-    unsubs = actions.subscribeTerminalEvents();
+    unsubs = subscribed(actions.subscribeTerminalEvents());
   });
 
   afterEach(() => {
@@ -1753,7 +1766,7 @@ describe('clearing a transcript deletes the daemon history of that process', () 
     };
 
     const actions = createExecutionActions(ctx);
-    const unsubs = actions.subscribeTerminalEvents();
+    const unsubs = subscribed(actions.subscribeTerminalEvents());
     return { ctx, actions, unsubs };
   }
 
@@ -1994,7 +2007,7 @@ describe('clearing keeps running and queued commands where they are', () => {
     ctx.getForegroundProcessId = () => 'p1';
     ctx.findProcessBySessionManagerId = (id) => (id === 'sm-1' ? { desktopId: 'desk', processId: 'p1' } : undefined);
     const actions = createExecutionActions(ctx);
-    const unsubs = actions.subscribeTerminalEvents();
+    const unsubs = subscribed(actions.subscribeTerminalEvents());
     const execIds = () => mockSend.mock.calls.filter(([t]) => t === 'sm:exec').map(([, p]) => (p as { executionId: string }).executionId);
     return { ctx, actions, unsubs, execIds };
   }
@@ -2085,7 +2098,7 @@ describe('Stop / Dismiss on a running block', () => {
       desktop.processes.some((p) => p.sessionManagerId === id) ? { desktopId, processId } : undefined;
 
     const actions = createExecutionActions(ctx);
-    const unsubs = actions.subscribeTerminalEvents();
+    const unsubs = subscribed(actions.subscribeTerminalEvents());
     return { ctx, actions, unsubs };
   }
 
@@ -2485,7 +2498,7 @@ describe('sm:exec with PTY routing', () => {
     ctx.getForegroundProcessId = () => processId;
     ctx.getActiveDesktop = () => desktop;
     const actions = createExecutionActions(ctx);
-    actions.subscribeTerminalEvents();
+    subscribed(actions.subscribeTerminalEvents());
     // What Terminal.svelte's ptyRouteFor does: open an inline terminal on the captured tab.
     const spawned: Array<string | null> = [];
     const routeFor = (command: string) => vi.fn((resolved: string | null) => {

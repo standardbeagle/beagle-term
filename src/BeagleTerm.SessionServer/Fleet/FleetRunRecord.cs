@@ -31,7 +31,8 @@ internal sealed record TmanRunRecord(
     bool IsTestwalk = false,
     RunOutcome? RecordedOutcome = null,
     double? AdmittedMemMb = null,
-    double? PeakMemMb = null)
+    double? PeakMemMb = null,
+    string? ExitHint = null)
 {
     /// <summary>How it ended, in the fleet's vocabulary (<see cref="FleetRunOutcome"/>).</summary>
     public RunOutcome Outcome => FleetRunOutcome.Of(this);
@@ -102,7 +103,8 @@ internal static class TmanRunRecords
             IsTestwalkProgram(Str(e, "command")),
             FleetRunOutcome.Recorded(Word(Str(e, "outcome")), Word(Str(e, "outcomeCause")), Word(Str(e, "cancelledBy"))),
             Num(e, "admittedMemMb") is { } am and > 0 ? am : null,
-            Num(e, "peakMemMb") is { } pm and > 0 ? pm : null);
+            Num(e, "peakMemMb") is { } pm and > 0 ? pm : null,
+            Word(Str(e, "exitHint")));
     }
 
     /// <summary>
