@@ -7,7 +7,7 @@ tools nor any the user chose.
 ## What an agent is offered
 
 The daemon on the host that runs the agent decides (`AcpMcpOffer`). The window passes what the user set in
-**Settings → Agent tools** with each `acp.create` as `mcp: {beagleterm, servers}`, and decides nothing.
+**Settings → Add-ons** with each `acp.create` as `mcp: {beagleterm, servers}`, and decides nothing.
 
 1. **BeagleTerm's own server, `beagleterm`.** Offered by default as stdio: `bctl mcp` from the install the
    daemon runs from, with `BEAGLE_PROCESS_ID`, `BEAGLE_PROCESS_TOKEN`, `BEAGLE_DAEMON_SOCKET` and the instance name.

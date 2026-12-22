@@ -83,8 +83,19 @@ internal sealed record RuntimeTempSweepResult(
 }
 
 /// <summary>
-/// Removes the per-process runtime endpoints that killed .NET processes leave in the temp directory
-/// on Linux, once, shortly after the daemon starts.
+/// Removes the per-process runtime endpoints that killed .NET processes of THIS app leave in the private
+/// runtime temp directory (<see cref="BeagleTerm.Utilities.RuntimeTempDirectory"/>) on Linux, once, shortly
+/// after the daemon starts. It lists no other directory: it used to list the shared <c>$TMPDIR</c> and delete
+/// by name pattern, which made it depend on outside state and could remove another instance's or another
+/// user's live endpoint. This app's processes are now launched with their <c>TMPDIR</c> pointing at the
+/// private directory, so their leftovers land there.
+///
+/// <para>
+/// <b>Known leftover, by choice.</b> Endpoints that daemons from before this change left in the shared
+/// <c>$TMPDIR</c> are not removed by any later build: their names carry a pid and a start key, so finding
+/// them means listing the shared directory, which is exactly what this stopped doing. They are bounded (no
+/// new ones arrive there) and the OS's own temp cleanup, or a reboot where <c>/tmp</c> is tmpfs, takes them.
+/// </para>
 ///
 /// <para>
 /// A clean exit removes <c>dotnet-diagnostic-*</c>, <c>clr-debug-pipe-*</c> and PowerShell's
@@ -307,9 +318,10 @@ internal static class RuntimeTempSweeper
     }
 
     /// <summary>
-    /// Runs one sweep of the runtime's temp directory (<c>$TMPDIR</c>, else <c>/tmp</c> — the same
-    /// rule the runtime uses) after <see cref="StartupDelay"/>, on a Lowest-priority background
-    /// thread, and logs one summary line. Linux only; returns at once.
+    /// Runs one sweep of the private runtime temp directory (<see cref="RuntimeTempAdoption.Directory"/>) after
+    /// <see cref="StartupDelay"/>, on a Lowest-priority background thread, and logs one summary line. Never the
+    /// shared temp directory: with no private directory nothing is swept, and the log says why. Linux only;
+    /// returns at once.
     /// </summary>
     public static void ScheduleAfterStartup()
     {
@@ -326,11 +338,19 @@ internal static class RuntimeTempSweeper
         }, CancellationToken.None, TaskContinuationOptions.None, TaskScheduler.Default);
     }
 
+    /// <summary>The one directory a sweep may list: the private runtime temp directory, or null.</summary>
+    internal static string? SweepDirectory() => RuntimeTempAdoption.Directory;
+
     private static void RunOnce()
     {
         try
         {
-            var result = Sweep(Path.GetTempPath(), new LinuxRuntimeTempHost(), Environment.ProcessId);
+            if (SweepDirectory() is not { } dir)
+            {
+                ServerLog.Log($"runtime temp sweep: nothing swept, there is no private runtime temp directory ({RuntimeTempAdoption.WhyNone})", "tmp-sweep");
+                return;
+            }
+            var result = Sweep(dir, new LinuxRuntimeTempHost(), Environment.ProcessId);
             ServerLog.Log(result.Summary, "tmp-sweep");
         }
         catch (Exception ex)

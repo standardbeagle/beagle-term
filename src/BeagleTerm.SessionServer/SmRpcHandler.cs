@@ -117,6 +117,7 @@ internal sealed partial class SmRpcHandler : RpcHandlerBase
         Register(ExecRoutedMethod, RpcWork.Plumbing, (c, r, ct) => HandleSmExec(c, r, ct, routePty: true));
         Register("sm.cancel", RpcWork.Plumbing, HandleSmCancel);
         Register("sm.getHistory", RpcWork.Plumbing, HandleSmGetHistory);
+        Register("sm.clearOutput", RpcWork.Plumbing, HandleSmClearOutput);
         Register("sm.markCleared", RpcWork.Plumbing, HandleSmMarkCleared);
         Register("sm.markExecutionsCleared", RpcWork.Plumbing, HandleSmMarkExecutionsCleared);
         Register("sm.listProcesses", RpcWork.Plumbing, HandleSmListProcesses);
@@ -1620,11 +1621,12 @@ internal sealed partial class SmRpcHandler : RpcHandlerBase
             // oldest entries are gone from here; seqs are never reused, so a client keeps what it
             // already has below this and only fills gaps above it.
             evictedThroughSeq = sm.Console.EvictedThroughSeq,
-            // Additive: the seq of the user's last "clear" (sm.markCleared), 0 for none. Entries
-            // before it are kept; the window folds the executions they make away, except one still
-            // running, and the user can open them again.
+            // Additive: the commands whose output the user cleared (sm.clearOutput), for recall. The output is gone.
+            clearedCommands = ConsoleProcess.ClearedCommands(history),
+            // Additive: the seq of an older window's last "clear" (sm.markCleared), 0 for none. Entries
+            // before it are kept; a current window leaves the executions they make out, except one still running.
             clearedThroughSeq = ConsoleProcess.ViewClearedThroughSeq(history),
-            // Additive: outputs cleared one by one (sm.markExecutionsCleared), folded the same way.
+            // Additive: outputs an older window cleared one by one (sm.markExecutionsCleared), left out the same way.
             clearedExecutionIds = ConsoleProcess.ClearedExecutionIds(history),
             recovered = recovery is null ? null : new
             {
@@ -1712,22 +1714,65 @@ internal sealed partial class SmRpcHandler : RpcHandlerBase
     }
 
     /// <summary>
-    /// <c>sm.markCleared { sessionId, processIds }</c> — the server half of the terminal's "clear", which
-    /// clears the VIEW, as a shell's does. Draws a line under the console timeline
+    /// <c>sm.clearOutput { sessionId, processIds, executionIds?, clearing? }</c> — the user cleared finished output, all of
+    /// it or the outputs named: it is deleted from the timeline and the transcript (<see cref="ConsoleProcess.ClearOutput"/>)
+    /// and every client is told (<c>sm.outputCleared</c>), so no window shows it again. Never a running execution, whatever
+    /// is named; <c>clearing</c> is the <c>clear</c> command that asks, which goes with the rest. Answered once the
+    /// transcript on disk is rewritten: a success means it cannot come back.
+    ///
+    /// <para>
+    /// Its own method, so a daemon that does not know it refuses, rather than ignoring what it was asked. The ownership
+    /// and ordering are those of <c>sm.markCleared</c>: only a caller that names the shell may clear the shell's output.
+    /// </para>
+    /// </summary>
+    private async Task HandleSmClearOutput(ServerClient client, JsonRpcRequest request, CancellationToken cancellationToken)
+    {
+        List<string>? ids = null;
+        if (request.GetParam("executionIds") is { ValueKind: not JsonValueKind.Null } && (ids = NamedExecutions(request)) is null)
+        {
+            await ReplyBadExecutionIdsAsync(client, request, cancellationToken);
+            return;
+        }
+        var clearing = request.GetStringParam("clearing");
+        if (clearing?.Length > MaxExecutionIdLength) clearing = null;
+        if (await ClearableManagerAsync(client, request, cancellationToken) is not { } sm) return;
+
+        ConsoleProcess.ClearedOutput cleared;
+        try
+        {
+            cleared = sm.Console.ClearOutput(ids, clearing, id => _runningExecutions.ContainsKey(id));
+            await cleared.Persisted.WaitAsync(cancellationToken);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidOperationException)
+        {
+            ServerLog.Log($"!! sm.clearOutput could not delete from the transcript: {ex.GetType().Name}: {ex.Message}");
+            await client.ReplyErrorAsync(request, JsonRpcProtocol.InternalError,
+                "The output could not be deleted from the saved history; it may come back when the session server restarts. Clear again to retry.",
+                new { reason = "transcript-not-written" }, cancellationToken);
+            return;
+        }
+
+        if (_clients is not null)
+            await SessionServer.NotifyAllBoundedAsync(_clients.Values.ToArray(), JsonRpcProtocol.SerializeNotification("sm.outputCleared", new
+            {
+                sessionId = sm.Id,
+                executionIds = cleared.ExecutionIds,
+                all = ids is null,
+                running = cleared.Running,
+            }), SessionServer.ShutdownNotifyBound);
+        await client.ReplyAsync(request, new { cleared = cleared.ExecutionIds.Count }, cancellationToken);
+    }
+
+    /// <summary>
+    /// <c>sm.markCleared { sessionId, processIds }</c> — an older window's "clear" (a current one sends
+    /// <c>sm.clearOutput</c>), which told its user nothing was deleted, and so deletes nothing. Draws a line under the console timeline
     /// (<see cref="ConsoleProcess.MarkViewCleared"/>) that <c>sm.getHistory</c> reports as
-    /// <c>clearedThroughSeq</c>, so a reload opens folded where the user cleared instead of showing
-    /// everything again. Nothing is deleted: every entry stays in the timeline and the transcript, and
-    /// the window can open what lies above the line. Answers <c>{ throughSeq }</c>, the marker's seq.
+    /// <c>clearedThroughSeq</c>, so a reload leaves out what lies above it. Answers <c>{ throughSeq }</c>, the marker's seq.
     ///
     /// <para>
     /// Ordering: an <c>sm.*</c> request naming a session rides that session's chain
     /// (<c>DispatchOrdering.KeyFor</c>), so the line falls between the execs submitted around it.
     /// Ownership: the rule <c>sm.exec</c> applies — it writes to the session's timeline.
-    /// </para>
-    /// <para>
-    /// This replaced <c>sm.clearHistory</c>, which rewrote the transcript to the running executions
-    /// alone: a reflex Ctrl+L deleted the record of everything that had run. A transcript is deleted
-    /// only by the user's own end of a session (<c>sm.disconnect</c>, <c>process.kill</c>).
     /// </para>
     /// </summary>
     private Task HandleSmMarkCleared(ServerClient client, JsonRpcRequest request, CancellationToken cancellationToken)
@@ -1745,6 +1790,17 @@ internal sealed partial class SmRpcHandler : RpcHandlerBase
     private async Task HandleSmMarkExecutionsCleared(ServerClient client, JsonRpcRequest request,
         CancellationToken cancellationToken)
     {
+        if (NamedExecutions(request) is not { } ids)
+        {
+            await ReplyBadExecutionIdsAsync(client, request, cancellationToken);
+            return;
+        }
+        await MarkClearedAsync(client, request, console => console.MarkExecutionsCleared(ids), cancellationToken);
+    }
+
+    /// <summary>The executions a request names in <c>executionIds</c>, or null when that is not a list of 1 to <see cref="MaxClearedExecutions"/> ids.</summary>
+    private static List<string>? NamedExecutions(JsonRpcRequest request)
+    {
         var ids = new List<string>();
         var valid = request.GetParam("executionIds") is { ValueKind: JsonValueKind.Array } named
             && named.GetArrayLength() is > 0 and <= MaxClearedExecutions
@@ -1754,45 +1810,48 @@ internal sealed partial class SmRpcHandler : RpcHandlerBase
                 ids.Add(id);
                 return true;
             });
-        if (!valid)
-        {
-            await client.ReplyErrorAsync(request, JsonRpcProtocol.InvalidParams,
-                $"'executionIds' must name 1 to {MaxClearedExecutions} executions", null, cancellationToken);
-            return;
-        }
-        await MarkClearedAsync(client, request, console => console.MarkExecutionsCleared(ids), cancellationToken);
+        return valid ? ids : null;
     }
+
+    private static Task ReplyBadExecutionIdsAsync(ServerClient client, JsonRpcRequest request, CancellationToken cancellationToken)
+        => client.ReplyErrorAsync(request, JsonRpcProtocol.InvalidParams,
+            $"'executionIds' must name 1 to {MaxClearedExecutions} executions", null, cancellationToken);
 
     private async Task MarkClearedAsync(ServerClient client, JsonRpcRequest request,
         Func<ConsoleProcess, HistoryEntryModel> mark, CancellationToken cancellationToken)
+    {
+        if (await ClearableManagerAsync(client, request, cancellationToken) is not { } sm) return;
+        var marker = mark(sm.Console);
+        await client.ReplyAsync(request, new { throughSeq = marker.Seq }, cancellationToken);
+    }
+
+    /// <summary>The session manager whose output this caller may clear; null once the refusal has been sent.</summary>
+    private async Task<SessionManagerInstance?> ClearableManagerAsync(ServerClient client, JsonRpcRequest request, CancellationToken cancellationToken)
     {
         var sessionId = request.GetStringParam("sessionId") ?? client.Id;
 
         if (!_registry.TryGet(sessionId, out var sm))
         {
             await ReplySessionManagerNotFoundAsync(client, request, sessionId, cancellationToken);
-            return;
+            return null;
         }
 
         if (await OwnershipGuard.RefuseIfForeignAsync(client, request,
-            sm.DisconnectedAt is null ? sm.ClientId : null, cancellationToken)) return;
+            sm.DisconnectedAt is null ? sm.ClientId : null, cancellationToken)) return null;
 
         // The console timeline is the SHELL's — one per manager — and a manager is not one terminal:
         // a tmux pane rides its leader's manager, a docked or moved terminal the one it was born in.
         // The caller names what is its own exactly as a stop does (StopRequest: `processIds` carrying
-        // the shell's session key, or `allProcesses`). A line drawn under another tab's timeline would
-        // fold that tab's view on its next reload, so a request that does not name the shell is
-        // refused and nothing is marked.
+        // the shell's session key, or `allProcesses`). A clear of another tab's timeline would take that
+        // tab's output, so a request that does not name the shell is refused and nothing changes.
         if (!StopRequest.From(request).NamesShell(sm))
         {
             await client.ReplyErrorAsync(request, JsonRpcProtocol.InvalidParams,
-                "This history belongs to a shell the request did not name; nothing was marked",
+                "This history belongs to a shell the request did not name; nothing was cleared",
                 new { reason = "shell-not-named", sessionManagerId = sm.Id }, cancellationToken);
-            return;
+            return null;
         }
-
-        var marker = mark(sm.Console);
-        await client.ReplyAsync(request, new { throughSeq = marker.Seq }, cancellationToken);
+        return sm;
     }
 
     private async Task HandleSmGetEnv(ServerClient client, JsonRpcRequest request,

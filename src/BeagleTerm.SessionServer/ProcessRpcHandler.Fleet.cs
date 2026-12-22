@@ -22,7 +22,7 @@ internal sealed partial class ProcessRpcHandler
     /// <summary>Spawns refused because their slot wait ended, kept for "Start again" (<c>respawnOf</c>).</summary>
     internal RefusedSpawns RefusedSpawns { get; } = new();
 
-    internal static readonly IReadOnlySet<string> Launchers = new HashSet<string>(StringComparer.Ordinal) { "operation", "template", "rerun" };
+    internal static readonly IReadOnlySet<string> Launchers = new HashSet<string>(StringComparer.Ordinal) { "operation", "template", "rerun", "addon" };
 
     /// <summary>What the fleet decided for one spawn.</summary>
     internal sealed class FleetAdmission
@@ -120,9 +120,13 @@ internal sealed partial class ProcessRpcHandler
         if (launch is not null && Launchers.Contains(launch) && !WindowsShells.WindowsShellCommand.Is(command))
         {
             var token = Guid.NewGuid().ToString("N")[..12];
-            var longLived = LaunchBooking.IsLongLived(request.GetParam("longLived") is { ValueKind: JsonValueKind.True },
+            // An add-on (Addons/AddonSupervisor) is long-lived by definition, and the only launch with a booking of its own.
+            // Only the daemon's own: its run name replaces the copy under that name, which no client may do to an add-on.
+            var addon = launch == "addon" && client.IsDaemonSelf;
+            var longLived = LaunchBooking.IsLongLived(addon || request.GetParam("longLived") is { ValueKind: JsonValueKind.True },
                 request.GetStringParam("cwd"), program, args, Capabilities.Serve.ServeHost.Current);
-            if (fleet.WrapForQueue(command, args, request.GetStringParam("kind"), request.GetStringParam("name"), token, longLived) is { } w)
+            var service = addon ? LaunchBooking.Service.From(request.GetParam("service")) : null;
+            if (fleet.WrapForQueue(command, args, request.GetStringParam("kind"), request.GetStringParam("name"), token, longLived, service) is { } w)
                 return new FleetAdmission
                 {
                     Command = w.Command,

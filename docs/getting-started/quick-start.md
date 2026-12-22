@@ -47,7 +47,7 @@ Press `Tab` for intelligent completion:
 |----------|--------|
 | `Ctrl+Shift+C` | Copy selected text |
 | `Ctrl+Shift+V` | Paste from clipboard |
-| `Ctrl+L` | Clear screen (as `clear` does): finished output folds away, running terminals go to the dock |
+| `Ctrl+L` | Clear screen (as `clear` does): finished output is removed for good, running terminals go to the dock, and your command history stays |
 | `Ctrl+U` | Clear line before cursor |
 | `Ctrl+K` | Clear line after cursor |
 | `Ctrl+R` | Reverse search history |
