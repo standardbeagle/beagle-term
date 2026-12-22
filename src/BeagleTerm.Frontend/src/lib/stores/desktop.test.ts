@@ -1413,5 +1413,11 @@ describe('a browser, viewer or agent folded into a pane as a tab', () => {
     expect(paneTabs.foldedHostOf(desktopId, next)).toBe(host);
     expect(d().foregroundProcessId).toBe(host);
   });
-});
 
+  it('docking a folded page takes it out of the tabs: it is on the dock, in one place', async () => {
+    const { paneTabs, peel, desktopId, host, page } = await setup();
+    peel.foldIntoTabs(desktopId, page, host);
+    desktopStore.dockProcess(desktopId, page);
+    expect(paneTabs.isFolded(desktopId, page)).toBe(false);
+  });
+});

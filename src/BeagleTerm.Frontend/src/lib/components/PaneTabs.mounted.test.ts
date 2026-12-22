@@ -25,7 +25,10 @@ const h = vi.hoisted(() => ({
   closeAct: vi.fn()
 }));
 
-vi.mock('$lib/stores/messages', () => ({ send: () => {}, on: () => () => {} }));
+vi.mock('$lib/stores/messages', () => ({ send: () => {}, on: () => () => {}, onConnectionChange: () => () => {}, discardQueued: () => {} }));
+vi.mock('$lib/stores/pane-header', () => ({
+  processHeaderName: (p: { name?: string; cliRole?: string }) => (p.cliRole === 'cli' ? 'Console' : p.name ?? 'Terminal')
+}));
 vi.mock('$lib/stores/notifications.svelte', () => ({ notificationStore: { showToast: h.toast } }));
 vi.mock('$lib/stores/desktop.svelte', () => ({
   desktopStore: { get desktops() { return [{ id: 'd1', processes: h.processes }]; } }

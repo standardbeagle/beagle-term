@@ -163,7 +163,11 @@ export function createPaneTabs(deps: PaneTabsDeps = { send }) {
     forget(desktopId: string, host: string, key: string) {
       if (change(desktopId, host, (r) => forgetTab(r, key))) flushSync();
     },
-    /** The keys a pane holds, as it last reported them. */
+    /** Whether a pane is a tab group now: drawn holding a panel, or holding a folded process. */
+    hasTabs(desktopId: string, host: string): boolean {
+      return (present.get(desktopId)?.get(host)?.length ?? 0) > 1 || (byDesktop[desktopId]?.[host]?.procs?.length ?? 0) > 0;
+    },
+        /** The keys a pane holds, as it last reported them. */
     tabsOf(desktopId: string, host: string): readonly string[] {
       return present.get(desktopId)?.get(host) ?? [];
     },

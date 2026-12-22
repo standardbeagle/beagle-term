@@ -70,6 +70,11 @@ export interface ProcessStateDeps {
   foldedHostOf?(desktopId: string, processId: string): string | null;
   /** Brings a folded process's tab to the front of its pane. */
   showFolded?(desktopId: string, host: string, processId: string): void;
+  /**
+   * A page or viewer opened beside `beside`: true when that pane is a tab group and took it in as a tab (in front),
+   * so it gets no pane of its own. A plain pane answers false and the tile is a pane beside it, as always.
+   */
+  joinTabs?(desktopId: string, beside: string, processId: string): boolean;
 }
 
 export function createProcessState(ctx: DesktopContext, deps: ProcessStateDeps) {
@@ -837,6 +842,10 @@ export function createProcessState(ctx: DesktopContext, deps: ProcessStateDeps) 
       // without the foreground, which shows nothing new, so the tile then goes beside the foreground.
       const beside = opts.beside && opts.beside !== row.id
         && (opts.beside === previous || deps.isPane?.(desktopId, opts.beside)) ? opts.beside : previous;
+      if (opts.beside && deps.joinTabs?.(desktopId, beside, row.id)) {
+        foregroundProcess(desktopId, beside);
+        return row.id;
+      }
       if (!deps.addPane?.(desktopId, row.id, beside)) foregroundProcess(desktopId, row.id);
     }
     return row.id;

@@ -6,6 +6,8 @@
  * - A surface the pane's program posted with placement `panel`. Pinned notes, interviews, questions and
  *   answered reviews are not panels: they keep their own places (SurfaceStrip, the post column).
  * - A widget panel the pane's process spawned (`ownerProcessId`), on the pane's desktop.
+ * - A process of its own the user folded into the pane (a browser page, a viewer, an agent chat — pane-tabs
+ *   `procs`): drawn by its own host, closed by its own Close.
  *
  * Imports no desktop state: the caller passes the desktops it can see, so process-state can close a panel
  * process's view without a cycle.
@@ -15,14 +17,16 @@ import { widgetPanelStore, repoLabel, type WidgetPanel } from './widget-panels.s
 import { panelKinds } from './widget-panel-kinds.svelte';
 import { isInterview } from './interview-popup.svelte';
 import { surfaceRoute } from '$lib/utils/post-open';
-import { CLI_TAB, parseTabKey, surfaceTabKey, widgetTabKey } from '$lib/utils/pane-tabs';
+import { paneTabs } from './pane-tabs.svelte';
+import { CLI_TAB, parseTabKey, processTabKey, surfaceTabKey, widgetTabKey } from '$lib/utils/pane-tabs';
 
 /** The process type of a peeled-out panel: its row's command is the tab key of what it shows. */
 export const PANEL_PROCESS_TYPE = 'panel';
 
 export type PanelView =
   | { key: string; kind: 'surface'; title: string; surface: Surface }
-  | { key: string; kind: 'widget'; title: string; desktopId: string; panel: WidgetPanel };
+  | { key: string; kind: 'widget'; title: string; desktopId: string; panel: WidgetPanel }
+  | { key: string; kind: 'process'; title: string; processId: string; type: string };
 
 /** Whether a surface is a panel (a tab), rather than a note, a question or a review. */
 export function isPanelSurface(s: Surface): boolean {
@@ -40,7 +44,7 @@ function widgetTitle(p: WidgetPanel): string {
 /** The desktops a caller can see, as the few facts this needs. */
 export interface DesktopView {
   id: string;
-  processes: ReadonlyArray<{ id: string; type: string; command?: string | null }>;
+  processes: ReadonlyArray<{ id: string; type: string; command?: string | null; name?: string | null }>;
 }
 
 /** Every tab key a peeled-out panel already shows, on any desktop: those are not tabs of their pane. */
@@ -73,13 +77,20 @@ export function panelsOfPane(desktopId: string, hostProcessId: string, owners: r
       if (!peeled.has(key)) out.push({ key, kind: 'widget', title: widgetTitle(p), desktopId: d.id, panel: p });
     }
   }
+  // The processes folded into it, as their own hosts draw them.
+  const here = desktops.find((d) => d.id === desktopId);
+  for (const id of paneTabs.foldedOf(desktopId, hostProcessId)) {
+    const p = here?.processes.find((x) => x.id === id);
+    if (p) out.push({ key: processTabKey(id), kind: 'process', title: p.name || p.command || p.type, processId: id, type: p.type });
+  }
   return out;
 }
 
 /** What a tab key shows now, wherever it is; null when it is gone (or is the CLI). */
 export function resolvePanelView(key: string, desktopIds: readonly string[]): PanelView | null {
   const ref = parseTabKey(key);
-  if (!ref || ref.kind === 'cli') return null;
+  // A folded process is no panel: its own process is what is drawn and closed (pane-tab-peel).
+  if (!ref || ref.kind === 'cli' || ref.kind === 'process') return null;
   if (ref.kind === 'surface') {
     // The session-manager id a surface arrived on is minted per connect: the owner and the id name it.
     const s = surfaces.all.find((x) => x.ownerProcessId === ref.owner && x.id === ref.id);

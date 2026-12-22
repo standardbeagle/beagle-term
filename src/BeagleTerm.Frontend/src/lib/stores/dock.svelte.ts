@@ -47,6 +47,7 @@
  * displayed, which is exactly the kind of per-kind state `payload_json` exists to avoid
  * spreading into columns.
  */
+import { paneTabs } from './pane-tabs.svelte';
 import { send } from '$lib/stores/messages';
 import { tryRequest } from '$lib/stores/rpc';
 import { sendLayoutCommand } from './layout-commands';
@@ -221,6 +222,8 @@ function createDockStore() {
    */
   function dock(desktopId: string, processId: string, opts?: { reveal?: boolean; column?: string }): void {
     if (!desktopId || !processId) return;
+    // A process folded into a pane as a tab leaves the tabs: it is on the dock, in one place (model pane-tabs).
+    paneTabs.unfold(desktopId, processId);
     // Docking something yourself is asking to see it on the rail, even after the rail was put away.
     if (opts?.reveal !== false) reveal();
     const current = dockedFor(desktopId);

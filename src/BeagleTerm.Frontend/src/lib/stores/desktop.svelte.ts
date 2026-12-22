@@ -381,6 +381,18 @@ function createDesktopStore() {
   const dockedOn = (desktopId: string) => (processId: string) =>
     dockStore.isDocked(desktopId, processId) || paneTabs.isFolded(desktopId, processId);
 
+  /**
+   * A browser page or viewer opened beside a pane that is a tab group joins it as a tab, in front, rather than
+   * splitting it: the pane already shows its views one at a time. Beside a plain pane it is a pane, as always.
+   */
+  function joinTabGroup(desktopId: string, beside: string, processId: string): boolean {
+    const type = desktops.find((d) => d.id === desktopId)?.processes.find((p) => p.id === processId)?.type;
+    if (type !== 'browser' && type !== 'viewer') return false;
+    if (!paneTabs.hasTabs(desktopId, beside)) return false;
+    paneTabs.fold(desktopId, beside, processId, { select: true });
+    return true;
+  }
+
   // --- Immutable update helpers ---
 
   function updateDesktop(id: string, updater: (d: Desktop) => Desktop) {
@@ -894,7 +906,8 @@ function createDesktopStore() {
     isDocked: (desktopId, processId) => dockStore.isDocked(desktopId, processId),
     undock: (desktopId, processId) => dockStore.undock(desktopId, processId),
     foldedHostOf: (desktopId, processId) => paneTabs.foldedHostOf(desktopId, processId),
-    showFolded: (desktopId, host, processId) => paneTabs.select(desktopId, host, processTabKey(processId))
+    showFolded: (desktopId, host, processId) => paneTabs.select(desktopId, host, processTabKey(processId)),
+    joinTabs: (desktopId, beside, processId) => joinTabGroup(desktopId, beside, processId)
   });
   const hist = createHistoryStore(ctx);
   // Docking a terminal that runs inside a block (inline-pty-dock.ts).

@@ -30,6 +30,7 @@
   import { terminalPlaceOf } from '$lib/stores/process-identity';
   import PlaceCwd from './PlaceCwd.svelte';
   import TileHeader from './TileHeader.svelte';
+  import { moveInto, paneHeaderSlots } from '$lib/stores/pane-header-slots.svelte';
   import ContextMenu, { type ContextMenuItem } from './ContextMenu.svelte';
   import { portal } from '$lib/actions/portal';
   import { activityClock } from '$lib/stores/activity-clock.svelte';
@@ -90,6 +91,11 @@
      * on the header. Shown while the terminal runs; an ended tile's Close is the pane's own bar.
      */
     closeControl?: Snippet;
+    /**
+     * The tile process whose pane may borrow this block's header for its tab row (pane-header-slots): while the
+     * pane has tabs, this header IS its CLI tab, so the command has one header and one name.
+     */
+    headerHost?: string | null;
     /**
      * What is left to do with the process once this block's program has ended — an exited tile's
      * Resume and Dismiss (EndedTileActions) — last on the header in place of the ×. Nothing to place:
@@ -158,7 +164,7 @@
   let {
     execution, isFullscreen, refreshToken = 0,
     onToggleFullscreen, onPtyFocus, onPtyBlur,
-    onPtySessionCreated, onPtySessionExited, liveSessionId, onStop, onRerun, onClear, onDock, placementControls, closeControl, endedControls, onHeaderDrag, fillsPane = false, hiddenAttention = 0,
+    onPtySessionCreated, onPtySessionExited, liveSessionId, onStop, onRerun, onClear, onDock, placementControls, closeControl, headerHost = null, endedControls, onHeaderDrag, fillsPane = false, hiddenAttention = 0,
     stretched = false, onToggleStretch, onShowEarlier,
     focused = false, homeHost = null, headerTestId, mail, desktopId = null, ownerProcessId = null,
     inShell = false,
@@ -551,6 +557,7 @@
     aria-label={tileFacts ? tileFacts.label : `Command: ${execution.command}`}
     data-block-header
     data-live={!execution.endTime ? '' : undefined}
+    use:moveInto={tileMode && headerHost ? paneHeaderSlots.slotOf(headerHost) : null}
   >
     {#if tileMode && tileFacts}
       <TileHeader bind:this={tileHeader}

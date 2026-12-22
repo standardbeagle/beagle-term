@@ -22,12 +22,18 @@
   import { desktopStore } from '$lib/stores/desktop.svelte';
   import { paneTabs } from '$lib/stores/pane-tabs.svelte';
   import { panelsOfPane, closePanelView, type PanelView } from '$lib/stores/panel-views.svelte';
-  import { cliCanLeave, closeCliTab, peelCli, peelTab, PEEL_TARGETS, putBack, type PeelTarget } from '$lib/stores/pane-tab-peel';
+  import { cliCanLeave, closeCliTab, foldIntoTabs, foldRefusal, peelCli, peelTab, PEEL_TARGETS, putBack, type PeelTarget } from '$lib/stores/pane-tab-peel';
+  import { paneHeaderSlots } from '$lib/stores/pane-header-slots.svelte';
+  import { closeActFor } from '$lib/stores/process-close';
+  import type { DesktopOverlayState } from '$lib/stores/desktop-overlay.svelte';
+  import BrowserHost from './BrowserHost.svelte';
+  import ViewerHost from './ViewerHost.svelte';
+  import AgentHost from './AgentHost.svelte';
   import { processDrag } from '$lib/stores/process-drag-live';
   import { closePanel } from '$lib/utils/panel-close';
   import { notificationStore } from '$lib/stores/notifications.svelte';
   import { CLI_TAB } from '$lib/utils/pane-tabs';
-  import { programOf } from '$lib/utils/tile-title';
+  import { processHeaderName } from '$lib/stores/pane-header';
   import { portal } from '$lib/actions/portal';
   import SurfaceCard from './surfaces/SurfaceCard.svelte';
   import WidgetPanelView from './widgets/WidgetPanelView.svelte';
@@ -41,11 +47,13 @@
     owners?: readonly (string | null | undefined)[];
     /** A pane drawn small (a glance) shows no tabs; its CLI is drawn as it is. */
     enabled?: boolean;
+    /** The desktop's chats, for an agent chat folded in as a tab (AgentHost). */
+    overlay?: DesktopOverlayState;
     /** The CLI. */
     children: Snippet;
   }
 
-  let { desktopId, hostId, owners = [], enabled = true, children }: Props = $props();
+  let { desktopId, hostId, owners = [], enabled = true, overlay, children }: Props = $props();
 
   const host = $derived(hostId ? desktopStore.desktops.flatMap((d) => d.processes).find((p) => p.id === hostId) : undefined);
   const panels = $derived<PanelView[]>(enabled && desktopId && hostId
@@ -54,15 +62,32 @@
   const active = $derived(paneTabs.active(desktopId, hostId, keys));
   const shown = $derived(panels.find((p) => p.key === active) ?? null);
   const cliLeaves = $derived(!!hostId && cliCanLeave(hostId));
-  // The program, not its path: a tile is named by its command line (`/tmp/…/ai-usage --open` → `ai-usage`).
-  const cliLabel = $derived(host?.cliRole === 'cli' ? 'Console' : (host?.type === 'pty' ? programOf(host.name) : null) || host?.name || 'Terminal');
+  // The name its own header gives it (pane-header processHeaderName), so the tab, the pane and the dock agree.
+  const cliLabel = $derived(host ? processHeaderName(host) : 'Terminal');
 
-  // What the pane holds, reported to its record: a panel it has not seen before takes the front.
+  // One header per command: a tile's own header is its CLI tab (pane-header-slots). The slot is offered while the
+  // pane has tabs; with nothing lent to it (an ended tile, a block not drawn yet) the tab says its name itself.
+  let headerSlot = $state<HTMLElement | null>(null);
+  $effect(() => {
+    const el = headerSlot, h = hostId;
+    if (!el || !h || !cliLeaves || host?.type !== 'pty') return;
+    return paneHeaderSlots.offer(h, el);
+  });
+  const headerLent = $derived(paneHeaderSlots.isLent(headerSlot));
+
+    // What the pane holds, reported to its record: a panel it has not seen before takes the front.
   $effect(() => {
     const k = keys;
     const d = desktopId, h = hostId;
     if (d && h && enabled) untrack(() => paneTabs.see(d, h, k));
   });
+
+  /** A tab's mark: a page, a file view, a chat, a widget, a posted panel. */
+  function glyphOf(view: PanelView): string {
+    if (view.kind === 'widget') return '◫';
+    if (view.kind !== 'process') return '▦';
+    return view.type === 'browser' ? '◎' : view.type === 'viewer' ? '▤' : '✦';
+  }
 
   function select(key: string) {
     if (desktopId && hostId) paneTabs.select(desktopId, hostId, key);
@@ -74,7 +99,14 @@
       closePanel({ close: () => closeCliTab(desktopId!, hostId!, panels.map((p) => p.key)) });
       return;
     }
-    // One press: the panel closes, nothing else does (its program is told, as a card's Dismiss tells it).
+    const view = panels.find((p) => p.key === key);
+    if (view?.kind === 'process') {
+      // A folded process closes as it would as a pane: its own Close (process-close) — running work goes to the dock.
+      const d = desktopId;
+      closePanel({ close: () => closeActFor(d, view.processId)?.run() });
+      return;
+    }
+        // One press: the panel closes, nothing else does (its program is told, as a card's Dismiss tells it).
     // A host that refuses or does not answer keeps the panel: it stays a tab the pane has seen (so it never comes
     // back to the front), and the user is told why.
     const d = desktopId, h = hostId;
@@ -128,6 +160,8 @@
   // ── Keyboard: the bar is a tablist (arrows move, Home/End, Enter/Space select, Delete closes). ──
   let tabEls = $state<Record<string, HTMLElement>>({});
   function onTabKey(e: KeyboardEvent, key: string) {
+    // Keys on a control inside the tab (the lent header's ⋯ and ×) are that control's own.
+    if (e.target !== e.currentTarget) return;
     const i = keys.indexOf(key);
     let to: string | null = null;
     if (e.key === 'ArrowRight') to = keys[(i + 1) % keys.length];
@@ -158,12 +192,16 @@
   }
 
   // ── Put back: a peeled panel of this pane, carried over the bar, drops back in as a tab. ───────────
+  // A page, a viewer or a chat carried over any pane that can hold it is offered the same bar: drop it in as a tab.
   const carriedBack = $derived.by(() => {
     const d = processDrag.current;
-    if (!d || !hostId) return null;
+    if (!d || !hostId || !desktopId || !enabled) return null;
     const p = desktopStore.desktops.flatMap((x) => x.processes).find((x) => x.id === d.processId);
-    return p?.type === 'panel' && p.panelHostProcessId === hostId ? p.id : null;
+    if (p?.type === 'panel') return p.panelHostProcessId === hostId ? p.id : null;
+    return p && !foldRefusal(desktopId, p.id, hostId) ? p.id : null;
   });
+  const carriedIsPanel = $derived(!!carriedBack && desktopStore.desktops.flatMap((x) => x.processes)
+    .find((x) => x.id === carriedBack)?.type === 'panel');
   let dropEl = $state<HTMLElement | null>(null);
   $effect(() => {
     const el = dropEl;
@@ -179,7 +217,11 @@
       },
       applies: (d) => d.processId === carriedBack,
       refusal: () => null,
-      drop: (_d, processId) => putBack(processId)
+      drop: (_d, processId) => {
+        const p = desktopStore.desktops.flatMap((x) => x.processes).find((x) => x.id === processId);
+        if (p?.type === 'panel') return putBack(processId);
+        return !!desktopId && foldIntoTabs(desktopId, processId, id);
+      }
     });
   });
 </script>
@@ -192,7 +234,7 @@
         {@const key = view?.key ?? CLI_TAB}
         {@const on = key === active}
         <!-- svelte-ignore a11y_interactive_supports_focus -->
-        <div class="tab" class:on class:cli={!view} role="tab" aria-selected={on} tabindex={on ? 0 : -1}
+        <div class="tab" class:on class:cli={!view} class:lent={!view && headerLent} role="tab" aria-selected={on} tabindex={on ? 0 : -1}
           data-testid="pane-tab" data-tab-key={key} data-tab-kind={view?.kind ?? 'cli'}
           title={view ? `${view.title} — drag it out, or Move, to give it a pane of its own` : `${cliLabel} — the command line`}
           bind:this={tabEls[key]}
@@ -200,11 +242,16 @@
           onkeydown={(e) => onTabKey(e, key)}
           oncontextmenu={(e) => { e.preventDefault(); menu = { key, x: e.clientX, y: e.clientY }; }}
           onpointerdown={(e) => pressTab(e, view)}>
-          <span class="glyph" aria-hidden="true">{view ? (view.kind === 'widget' ? '◫' : '▦') : '›_'}</span>
-          <span class="label">{view?.title ?? cliLabel}</span>
+          {#if !view && cliLeaves && host?.type === 'pty'}
+            <!-- The tile's own header goes here (pane-header-slots): its state, its name, its ⋯ and its ×. -->
+            <div class="header-slot" data-testid="pane-header-slot" bind:this={headerSlot}></div>
+          {/if}
+          <!-- Lent the header, the tab draws no name of its own — except as a phone's segment, where the header is put away. -->
+          <span class="glyph own" aria-hidden="true">{view ? glyphOf(view) : '›_'}</span>
+          <span class="label own">{view?.title ?? cliLabel}</span>
           {#if view?.kind === 'surface' && view.surface.state === 'closed'}<span class="state">ended</span>
           {:else if view?.kind === 'surface' && view.surface.state === 'stale'}<span class="state">stale</span>{/if}
-          {#if view || cliLeaves}
+          {#if view || (cliLeaves && !headerLent)}
             <button type="button" class="act peel" data-testid="pane-tab-peel" tabindex="-1"
               title="Move to its own panel: a pane, the dock or a desktop (or drag the tab)"
               aria-label={`Move ${view?.title ?? cliLabel} to its own panel`}
@@ -219,7 +266,7 @@
       {/each}
       {#if carriedBack}
         <div class="drop-back" bind:this={dropEl} data-testid="pane-tabs-drop"
-          class:lit={processDrag.current?.zone?.id === `tabs-back:${hostId}`}>Put back here</div>
+          class:lit={processDrag.current?.zone?.id === `tabs-back:${hostId}`}>{carriedIsPanel ? 'Put back here' : 'Drop here as a tab'}</div>
       {/if}
     </div>
   {:else if carriedBack}
@@ -238,7 +285,11 @@
         {#key shown.key}
           {#if shown.kind === 'surface'}
             <SurfaceCard surface={shown.surface} fill />
-          {:else if desktopId}
+          {:else if shown.kind === 'process'}
+            {#if shown.type === 'browser'}<BrowserHost processId={shown.processId} desktopId={desktopId ?? undefined} />
+            {:else if shown.type === 'viewer'}<ViewerHost processId={shown.processId} />
+            {:else}<AgentHost processId={shown.processId} desktopId={desktopId ?? undefined} {overlay} />{/if}
+          {:else if desktopId && shown.kind === 'widget'}
             <WidgetPanelView desktopId={shown.desktopId} panel={shown.panel} fill
               onClosed={() => paneTabs.forget(desktopId!, hostId!, shown!.key)} />
           {/if}
@@ -325,6 +376,32 @@
   .tab:hover {
     color: var(--fg-primary);
     background: var(--bg-hover);
+  }
+  /* The CLI tab of a tile IS the tile's header (pane-header-slots): it takes the room its title needs. */
+  .tab.lent {
+    max-width: min(62%, 620px);
+    padding: 0 2px 0 4px;
+    font-weight: 400;
+  }
+  .header-slot {
+    display: flex;
+    flex: 1 1 auto;
+    min-width: 0;
+  }
+  .header-slot:empty {
+    display: none;
+  }
+  .tab.lent > .own {
+    display: none;
+  }
+  .header-slot > :global(.command-header) {
+    flex: 1 1 auto;
+    min-width: 0;
+    margin: 0;
+    padding: 0 2px;
+    border: 0;
+    border-radius: 0;
+    background: transparent !important;
   }
   .tab.on {
     color: var(--fg-primary);
@@ -440,6 +517,17 @@
     }
     .act {
       display: none;
+    }
+    /* A segment says the command's name; its header (⋯, ×) is for a pane wide enough to hold it. */
+    .tab.lent {
+      max-width: none;
+      padding: 4px 8px;
+    }
+    .tab.lent > .header-slot {
+      display: none;
+    }
+    .tab.lent > .own {
+      display: inline;
     }
   }
 </style>

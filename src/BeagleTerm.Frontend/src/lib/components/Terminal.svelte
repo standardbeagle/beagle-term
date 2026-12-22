@@ -2673,7 +2673,7 @@ import type { Execution } from '$lib/types';
   {/if}
   <!-- The pane as a tab group (model pane-tabs): its CLI, everything from here to the end of the output, and the
        panels its program opened. Split, each pane is its own group (below) and this one only draws its CLI. -->
-  <PaneTabs {desktopId} hostId={splitActive || panelInFront ? null : foregroundId} owners={surfaceOwnersOf(foregroundId, 'main')}
+  <PaneTabs {desktopId} {overlay} hostId={splitActive || panelInFront ? null : foregroundId} owners={surfaceOwnersOf(foregroundId, 'main')}
     enabled={!splitActive && !panelInFront}>
   {#if !splitActive}
     {#if !cliInFront}
@@ -2823,6 +2823,7 @@ import type { Execution } from '$lib/types';
         onDock={() => dockBlock(execution.id)}
         placementControls={tile ? tileControls : inline ? inlineControls : undefined}
         closeControl={tile ? tileClose : closeable ? inlineClose : undefined}
+        headerHost={tile ?? null}
         endedControls={tile ? tileEnded : undefined}
         onHeaderDrag={tile && !execution.endTime ? (e, el) => processDrag.press(e, desktopId!, tile, { el }) : undefined}
         focused={!!tile && !parked && (splitActive ? ownerId === foregroundId : true)}
@@ -2915,7 +2916,7 @@ import type { Execution } from '$lib/types';
               {/if}
             {/if}
             <!-- This pane's tab group (model pane-tabs): its CLI below, and the panels its program opened. -->
-            <PaneTabs {desktopId} hostId={processId} owners={surfaceOwnersOf(processId, processId)}
+            <PaneTabs {desktopId} {overlay} hostId={processId} owners={surfaceOwnersOf(processId, processId)}
               enabled={mode === 'live' && !isPanel(processId)}>
             <LiveShelf bind:this={paneShelves[processId]} rendered={renderedExecutions} pane={processId} paneProcessId={processId}
               foregroundProcessId={foregroundId} scroller={() => paneEls[processId]} {liveSessionOf} {overlay}

@@ -17,7 +17,7 @@ import { processConnectionKey } from './connection.svelte';
 import { sessionManagerStore } from './session-manager.svelte';
 import { hostLabelOf, hostTitleOf } from '$lib/utils/host-name';
 import { machineLabel, paneTileState, type MachineLabel, type TileState } from '$lib/utils/tile-header';
-import { formatTileTitle, programOf, tileTitleLabel, type TileTitle } from '$lib/utils/tile-title';
+import { formatTileTitle, programOf, tileTitleLabel, tileTitleSegments, type TileTitle } from '$lib/utils/tile-title';
 import { settingsStore } from './settings.svelte';
 import type { ActivityState } from '$lib/utils/activity-state';
 
@@ -69,4 +69,16 @@ export function paneHeaderFacts(f: {
   });
   const label = tileTitleLabel(title, { name, state: state.label, cwd: shell ? null : known?.cwd });
   return { name, state, place: title.placeKey ? known : null, machine, title, label };
+}
+
+/**
+ * The one name a process goes by where its header is not drawn — its pane's tab when the header is not lent to
+ * it, the "from …" of a panel peeled out of it: the lead of its own header title (the project, by default), so a
+ * command is called the same thing on its tab, its pane, its dock card and its panels. Falls back to its name.
+ */
+export function processHeaderName(process: DesktopProcess, homeHost: string | null = null): string {
+  if (process.cliRole === 'cli') return 'Console';
+  const { lead } = tileTitleSegments(paneHeaderFacts({ process, homeHost }).title);
+  const text = lead.map((s, i) => (i > 0 ? s.before ?? '' : '') + s.piece.text).join('').trim();
+  return text || process.name || 'Terminal';
 }
