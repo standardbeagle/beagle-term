@@ -71,7 +71,7 @@ let n = 0; setInterval(() => process.stdout.write('pty-tick-' + (++n) + '\\r\\n'
  *
  * - the band between the scroller's edge and the bar's edge is at most the bar's own margin, and no in-flow element
  *   outside the two is drawn in it;
- * - scrolled to its end, the scroller's last in-flow child is list content, not a status row.
+ * - scrolled to its end, the scroller's last in-flow child is a command's own output, and no other row is past it.
  */
 async function between(page: Page): Promise<string[]> {
   return page.evaluate((sel) => {
@@ -123,13 +123,26 @@ async function between(page: Page): Promise<string[]> {
       }
     };
     flat(out);
-    if (!out.classList.contains('split') && kids.length > 0) {
-      const edge = atTop
-        ? kids.reduce((a, c) => (c.getBoundingClientRect().top < a.getBoundingClientRect().top ? c : a))
-        : kids.reduce((a, c) => (c.getBoundingClientRect().bottom > a.getBoundingClientRect().bottom ? c : a));
-      const content = edge.matches('.execution-block, .stub-row, .waiting-row, .earlier-fold, .pane-interruption')
-        || !!edge.querySelector('.execution-block');
-      if (!content) problems.push(`the output ends with ${name(edge)}, not with its content`);
+    // Only what a command printed is content. A row about a command (moved, waiting, folded, interrupted) is not, however
+    // it is styled: such rows were once let through here, and they piled up between the output and the bar.
+    const isOutput = (el: Element) => el.matches('.execution-block') || !!el.querySelector('.execution-block');
+    if (!out.classList.contains('split') && kids.some(isOutput)) {
+      const box = (el: Element) => el.getBoundingClientRect();
+      const edge = kids.reduce((a, c) => ((atTop ? box(c).top < box(a).top : box(c).bottom > box(a).bottom) ? c : a));
+      if (!isOutput(edge)) problems.push(`the output ends with ${name(edge)}, not with its content`);
+      // Every row past the last output, not only the outermost: one report names them all.
+      const blocks = kids.filter(isOutput).map(box);
+      const end = atTop ? Math.min(...blocks.map((r) => r.top)) : Math.max(...blocks.map((r) => r.bottom));
+      for (const el of kids) {
+        if (isOutput(el)) continue;
+        if (atTop ? box(el).bottom <= end + 0.5 : box(el).top >= end - 0.5) problems.push(`past the last output: ${name(el)}`);
+      }
+      // A list longer than its view, scrolled to its end: the last output itself touches the bar.
+      if (out.scrollHeight > out.clientHeight + 1) {
+        const barEdge = bar.getBoundingClientRect();
+        const gap = atTop ? end - barEdge.bottom : barEdge.top - end;
+        if (gap > 16) problems.push(`${Math.round(gap)}px between the last output and the command bar`);
+      }
     }
     return problems;
   }, active);
@@ -179,6 +192,46 @@ async function open(page: Page, width = 1280, height = 820): Promise<void> {
   // At phone width the sessions rail is drawn over the pane; put it away, as a phone user does.
   const rail = page.getByTestId('rail-collapse');
   if (width < 600 && (await rail.getAttribute('aria-label')) === 'Collapse sidebar') await rail.click();
+}
+
+/** Runs `n` programs in the console and docks each from its own header, as a user puts running work away. */
+async function dockPrograms(page: Page, n: number): Promise<void> {
+  const cards = page.locator('aside.dock-sidebar .dock-card');
+  for (let i = 0; i < n; i++) {
+    const before = await cards.count();
+    await startLongPty(page);
+    const block = page.locator(`${active} .exec-slot:not(.parked) .execution-block`).filter({ has: page.locator('.xterm') }).last();
+    await block.hover();
+    await block.locator('[data-testid="pane-dock"]').click();
+    await expect(cards).toHaveCount(before + 1, { timeout: 15_000 });
+  }
+  await textarea(page).focus();
+}
+
+/**
+ * The console's other leavings, put in the stores the app itself fills: a terminal moved to another desktop, one moved
+ * to a pane, one that moved and then ended, and a command waiting for its machine.
+ */
+async function leaveTrail(page: Page): Promise<void> {
+  await page.evaluate(async () => {
+    const { consoleMoves } = (await import('/src/lib/stores/console-moves.svelte.ts' as string)) as {
+      consoleMoves: { restore(r: unknown[]): void; ended(id: string): void };
+    };
+    const { consoleUi } = (await import('/src/lib/stores/console-ui.svelte.ts' as string)) as {
+      consoleUi: { noteWaiting(cliId: string, machine: string, command: string): void };
+    };
+    const { desktopStore } = (await import('/src/lib/stores/desktop.svelte.ts' as string)) as {
+      desktopStore: { activeForegroundProcess?: { id: string } };
+    };
+    const consoleId = desktopStore.activeForegroundProcess!.id;
+    consoleMoves.restore([
+      { daemonProcessId: 'moved-desktop', consoleId, name: 'claude --dangerously-skip-permissions -c', place: { kind: 'desktop', desktopName: 'Desktop 4' } },
+      { daemonProcessId: 'moved-pane', consoleId, name: 'npm run dev', place: { kind: 'pane' } },
+      { daemonProcessId: 'moved-ended', consoleId, name: 'claude --dangerously-skip-permissions', place: { kind: 'dock' } }
+    ]);
+    consoleMoves.ended('moved-ended');
+    consoleUi.noteWaiting(consoleId, 'buildbox', 'make test');
+  });
 }
 
 /** Two sleeps: one running, one queued behind it, so the pane is busy with a queue to stop. */
@@ -232,6 +285,38 @@ test.describe('the output meets the command bar', () => {
     // Over the terminal's sticky header, not under it.
     expect(await onTop(page, 'live-list'), 'the live list is drawn under the terminal it lists').toBe(true);
   });
+
+  for (const atTop of [false, true]) {
+    test(`work docked, moved, ended and waiting leaves nothing in the band (entry at the ${atTop ? 'top' : 'bottom'})`, async ({ page }) => {
+      await open(page);
+      await setEntryAtTop(page, atTop);
+      try {
+        await dockPrograms(page, 5);
+        await leaveTrail(page);
+        await runCommand(page, "1..40 | ForEach-Object { \"trail-line-$_\" }");
+        await expectMeets(page, atTop ? 'entry-top-trail' : 'trail');
+
+        // All of it is one press away, in the console header's one list.
+        await page.locator(`${active} [data-testid="console-header-count"]`).click();
+        const list = page.locator(`${active} [data-testid="live-list"]`);
+        await expect(list.locator('[data-group="docked"] [data-testid="live-row"]')).toHaveCount(5);
+        await expect(list.locator('[data-group="moved"] [data-testid="live-row"]')).toHaveCount(2);
+        // Running work only: the one that ended has left the list by itself, and the count is of what runs.
+        await expect(list.locator('[data-testid="live-row"]')).toHaveCount(7);
+        await expect(page.locator(`${active} [data-testid="console-header-count"]`)).toContainText('7 live');
+        // A command waiting for its machine runs nothing yet: it floats in the pane's corner, over the output.
+        await expect(page.locator(`${active} [data-testid="pane-corner"] [data-testid="waiting-row"]`)).toContainText('make test');
+        await expect(list, 'a launch line is not a name').not.toContainText('--dangerously-skip-permissions');
+        await shoot(page, atTop ? 'entry-top-trail-list' : 'trail-list');
+
+        // Bring back, from the list: the program is in the console again, and off the list's docked group.
+        await list.locator('[data-group="docked"] [data-testid="live-bring-back"]').first().click();
+        await expect(page.locator('aside.dock-sidebar .dock-card')).toHaveCount(4, { timeout: 15_000 });
+      } finally {
+        await setEntryAtTop(page, false);
+      }
+    });
+  }
 
   test('a failed folder change tints the bar instead of adding a row', async ({ page }) => {
     await open(page);
