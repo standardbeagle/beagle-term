@@ -32,6 +32,7 @@ public sealed class RemoteHostGateTests
     [InlineData("project:list")]
     [InlineData("process:listActivity")]
     [InlineData("process:preview")]
+    [InlineData("process:describe-work")]
     public void AReadOfARemoteHost_IsAllowedForObserve(string type)
     {
         Assert.Null(DeviceGate.Refuse([DeviceGate.Observe], type, P(new { sessionManagerId = Route })));
