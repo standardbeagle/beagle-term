@@ -313,18 +313,23 @@
   .host-head {
     display: flex;
     align-items: baseline;
-    gap: 8px;
+    flex-wrap: wrap;
+    gap: 0 8px;
     margin-bottom: 4px;
   }
 
   .host-name {
+    min-width: 0;
+    overflow-wrap: anywhere;
     font-weight: 600;
     color: var(--text-primary);
   }
 
   .host-key {
-    flex: 1;
-    min-width: 0;
+    /* On a line of its own when the host's name leaves it too little: squeezed beside a long name, the address was
+       printed one letter a line, and the dialog's buttons were pages below. */
+    flex: 1 1 24ch;
+    min-width: min(100%, 24ch);
     font-family: var(--font-mono, monospace);
     font-weight: 600;
     font-size: 0.9em;
@@ -442,9 +447,12 @@
     font-weight: 500;
   }
 
+  /* The words in the text-safe red: --intent-error is a mark colour, 4.07:1 (dark) and 4.44:1 (light) on the card and
+     3.6:1 on this hover, under AA for text. --tx-error is 5.8:1 / 8.3:1 on the card. The border keeps the mark colour
+     (3:1 is the bar for a control's edge). */
   .now-btn {
     background-color: transparent;
-    color: var(--intent-error);
+    color: var(--tx-error);
     border-color: var(--intent-error);
   }
 

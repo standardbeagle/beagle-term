@@ -212,7 +212,7 @@
     margin: 0;
     padding: 4px 8px;
     color: var(--intent-error, #f66);
-    font-size: 12px;
+    font-size: calc(12 * var(--px));
   }
   .page {
     flex: 1;

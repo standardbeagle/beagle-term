@@ -1111,7 +1111,7 @@ internal sealed class WslConnection : RemoteConnectionBase, ITreeUploader, ITree
             $"_EXPECTED=\"$(cd ~ && pwd)/{ServerDirName}/{expectedFile}\"; " +
             "if [ -S \"$SOCK\" ]; then echo OK; else " +
             "_ALIVE=0; " +
-            "_PID=$(cat \"${SOCK%.sock}.pid\" 2>/dev/null); " +
+            "_PID=" + ReadPidFile + "; " +
             "if [ -n \"$_PID\" ] && kill -0 \"$_PID\" 2>/dev/null; then " +
             "[ -r \"/proc/$_PID/cmdline\" ] || _PID=; " +
             "fi; " +

@@ -80,7 +80,7 @@ internal static class HostPreflight
         $"echo \"{Prefix}HOME=$_h\"; " +
         layout.SocketPathPrologue + "; " +
         // The running server's own start environment: was it started in the fallback?
-        "_PID=$(cat \"${SOCK%.sock}.pid\" 2>/dev/null); [ -n \"$_PID\" ] && " +
+        "_PID=" + RemoteConnectionBase.ReadPidFile + "; [ -n \"$_PID\" ] && " +
         $"tr '\\000' '\\n' < \"/proc/$_PID/environ\" 2>/dev/null | grep -q '^{GlobalizationFallback.MarkerVariable}=' && echo '{Prefix}SERVER=basic'; " +
         "_d=\"$_BD\"; while [ -n \"$_d\" ] && [ ! -e \"$_d\" ]; do _d=\"${_d%/*}\"; done; " +
         $"if [ -d \"${{_d:-/}}\" ] && [ -w \"${{_d:-/}}\" ]; then echo '{Prefix}SOCKDIR=ok'; else echo '{Prefix}SOCKDIR=readonly'; fi; " +

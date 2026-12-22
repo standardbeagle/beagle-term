@@ -46,10 +46,8 @@ export function renderableExecutions(
     const executions = executionsOf(id) ?? [];
     if (laidOut ? visiblePanes.includes(id) : id === foregroundProcessId) {
       const pane = laidOut ? id : 'main';
-      // A block a clear folded away is not drawn; the fold above the list brings it back
-      // (utils/console-clear.ts). A clear never folds a live terminal, so nothing parked is lost.
       for (const execution of executions)
-        if (!execution.clearedFromView) out.push({ execution, parked: false, pane, processId: id });
+        out.push({ execution, parked: false, pane, processId: id });
     } else {
       for (const execution of executions)
         if (hasLivePty(execution)) out.push({ execution, parked: true, pane: 'parked', processId: id });

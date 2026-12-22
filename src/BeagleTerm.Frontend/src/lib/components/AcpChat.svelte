@@ -476,7 +476,7 @@
         ...(resumeAgentSessionId ? autoContinueFields() : {}),
         ...acpPermissionFields(permission, openedByCaller),
         ...openedWith(session.init),
-        // Settings → Agent tools, as facts: the daemon on the agent's host decides what is offered.
+        // Settings → Add-ons, as facts: the daemon on the agent's host decides what is offered.
         mcp: acpMcpFacts()
       });
       return session.correlationId;

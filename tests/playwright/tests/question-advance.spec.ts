@@ -23,6 +23,7 @@ import { randomUUID } from 'node:crypto';
 import { closeAllSessions, textarea, isWindows } from '../fixtures';
 import { e2eTmpdir } from '../fixtures/temp';
 import { clearQuestions, questionQueue as queue } from '../fixtures/questions';
+import { runLeader } from '../fixtures/leader';
 
 const active = '.desktop-content:not(.hidden)';
 const cliDir = resolve(__dirname, '../../../tools/bctl');
@@ -53,7 +54,9 @@ test.beforeAll(() => {
 function postLine(token: string, name: string, question: boolean): string {
   const common = ['notice', 'post', '--kind', 'action', '--key', `${token}-${name}`, '--title', `${name} ${token}`, '--summary', `${name} ${token}`];
   const shape = question
-    ? ['--option', 'a=Alpha', '--option', 'b=Bravo', '--recommend', 'b']
+    ? ['--option', 'a=Alpha', '--option', 'b=Bravo', '--recommend', 'b',
+        // One long enough to scroll its card; on the phone a long text would take the drags the swipes test makes.
+        ...(name === 'Q1' ? ['--body', 'A paragraph of the reasons behind it. '.repeat(40)] : [])]
     : ['--action', 'ok=Okay:event']; // a call to act with a button: a notice, not a question (InboxRule.IsQuestion)
   return `& ${psQuote(bc)} ${[...common, ...shape].map(psQuote).join(' ')} | Out-Null; Start-Sleep -Milliseconds 300`;
 }
@@ -110,6 +113,15 @@ test.describe('question panels: the next one opens, and Skip', () => {
     await page.getByTestId('questions-pill').click();
     await expect(queue(page)).toBeVisible();
     await showQuestion(page, `Q1 ${t}`);
+    // The dialog says the question once, and in a short window its Answer row is whole, above the footer.
+    await expect(queue(page).getByText(`Q1 ${t}`, { exact: true })).toHaveCount(1);
+    const size = page.viewportSize()!;
+    await page.setViewportSize({ width: 1280, height: 420 });
+    const send = (await queue(page).getByTestId('post-send').boundingBox())!;
+    const skip = (await queue(page).getByTestId('question-queue-skip').boundingBox())!;
+    expect(send.y + send.height, 'the Answer row runs under the footer').toBeLessThanOrEqual(skip.y);
+    await expect(queue(page).getByRole('heading', { name: `Q1 ${t}` }), 'the question scrolled away').toBeInViewport();
+    await page.setViewportSize(size);
     const answer = async (label = 'Alpha') => {
       const card = queue(page).locator('[data-testid="post-card"]');
       await card.getByRole('button', { name: new RegExp(label) }).first().click();
@@ -141,6 +153,32 @@ test.describe('question panels: the next one opens, and Skip', () => {
     await onScreen(page, `D2 ${d}`);
     await queue(page).locator('[data-testid="post-card"]').getByRole('button', { name: 'Dismiss' }).click();
     await expect(queue(page).getByTestId('question-queue-caught-up')).toBeVisible();
+  });
+
+  test('opened from inside a focused terminal it has the keyboard: nothing typed at it reaches the program', async ({ page }) => {
+    const t = randomUUID().slice(0, 6);
+    await openWindow(page);
+    await clearQuestions(page);
+    await post(page, t, ['T1']);
+    await expect(page.getByTestId('questions-pill')).toBeVisible({ timeout: 30_000 });
+
+    // The tile that asked is a pwsh at its prompt, which echoes every key it gets.
+    const program = terminals(page).last();
+    await program.click({ position: { x: 20, y: 6 } });
+    await expect.poll(() => program.evaluate((el) => el.contains(document.activeElement))).toBe(true);
+    await runLeader(page, 'agents', 'questions:open');
+    await onScreen(page, `T1 ${t}`);
+    await page.keyboard.type('xqx');
+    await page.keyboard.press('1');
+    await expect(page.locator(':focus')).toHaveAttribute('aria-pressed', 'true');
+    await page.keyboard.press('Escape');
+    await expect(queue(page)).toBeHidden();
+
+    // Typed after them, in the terminal itself: once its echo shows, theirs would have shown too.
+    await program.click({ position: { x: 20, y: 6 } });
+    await page.keyboard.type(`after-${t}`);
+    await expect.poll(() => screens(page), { timeout: 15_000 }).toContain(`after-${t}`);
+    expect(await screens(page), 'keys meant for the question were typed into the terminal').not.toContain('xqx');
   });
 
   test('by keyboard only: Ctrl+Alt+Q, a number key and Enter, S, J/K, and Esc never answers', async ({ page }) => {

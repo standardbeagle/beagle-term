@@ -34,7 +34,8 @@ public sealed class AgentStartGateTests
         Assert.True(WebHost.Gate.Allows("backlog:add"));
         Assert.True(DeviceGate.MaySend("backlog:add:result"));
         Assert.True(DeviceGate.MaySend("backlog:add:error"));
-        Assert.Equal(["backlog:add"], DeviceGate.Scopes[DeviceGate.Agents].Order(StringComparer.Ordinal));
+        // Beside starting an agent: running again, or stopping, a program the user already hooked up (addon:switch).
+        Assert.Equal(["addon:switch", "backlog:add"], DeviceGate.Scopes[DeviceGate.Agents].Order(StringComparer.Ordinal));
     }
 
     [Fact]

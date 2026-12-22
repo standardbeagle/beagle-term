@@ -251,7 +251,7 @@ its own process when several spawn at once.
 
 | Type | Payload | Description |
 |------|---------|-------------|
-| `process:spawn` | `{ sessionManagerId: string, command: string, args?: string[], cols?: number, rows?: number, usePty?: boolean, correlationId: string }` | Spawn a process in a session manager |
+| `process:spawn` | `{ sessionManagerId: string, command: string, args?: string[], cols?: number, rows?: number, usePty?: boolean, startOf?: string, replaces?: string, correlationId: string }` | Spawn a process in a session manager. `startOf` names the desktop tile whose command this starts and `replaces` the process it had: a tile's command is started once, whichever window asks |
 | `process:input` | `{ processId: string, data: string }` | Send input |
 | `process:resize` | `{ processId: string, cols: number, rows: number }` | Resize the PTY |
 | `process:kill` | `{ processId: string }` | Kill |
@@ -265,7 +265,7 @@ its own process when several spawn at once.
 
 | Type | Payload | Description |
 |------|---------|-------------|
-| `process:spawned` | `{ correlationId: string, processId: string, pid: number, sessionManagerId: string }` | Spawn succeeded |
+| `process:spawned` | `{ correlationId: string, processId: string, pid: number, sessionManagerId: string, existing?: boolean, ended?: { exitCode?: number, lostWith?: string } }` | Spawn succeeded. `existing`: the tile was already started, and this is its process (attach to it); with `ended`, it is over, and with `lostWith` it went with that daemon before anybody saw it end |
 | `process:resized` / `process:killed` / `process:backgrounded` / `process:foregrounded` / `process:attached` | `{ processId: string, ... }` | Acknowledgements |
 | `process:error` | `{ error: string, processId?: string, correlationId?: string, sessionManagerId?: string, code?: 'held-elsewhere', holderClientId?: string }` | A `process:*` request failed. `code: 'held-elsewhere'` is a refused `process:attach`: the process is alive and another client holds it |
 | `process:displaced` | `{ processId: string, sessionManagerId: string, reason: 'takeover', byClientId: string }` | Another client named this one in a `takeover` and now holds the process. Detached from this client, not exited |

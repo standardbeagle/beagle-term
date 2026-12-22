@@ -4,6 +4,7 @@
  * This is a sub-store of the desktop facade. It receives shared state accessors
  * via the context object and must not own any $state signals directly.
  */
+import { panelTileId } from '$lib/utils/pane-tabs';
 import { refusedWhileLinkDown } from '$lib/stores/send-refusals';
 import { connectFailedStatus, setupOf } from '$lib/utils/host-setup';
 import { connectOptions } from './user-open';
@@ -795,7 +796,7 @@ export function createProcessState(ctx: DesktopContext, deps: ProcessStateDeps) 
     opts: { show?: boolean; beside?: string } = {}
   ): string | null {
     return addTileProcess(desktopId, {
-      id: panel.id ?? crypto.randomUUID(), type: 'panel', name: panel.name, command: panel.key, panelHostProcessId: panel.host
+      id: panel.id ?? panelTileId(panel.key), type: 'panel', name: panel.name, command: panel.key, panelHostProcessId: panel.host
     }, opts);
   }
 

@@ -179,7 +179,7 @@ internal sealed partial class FleetAllocations : IDisposable
         Aggregates = aggregates;
         // The run history is kept on disk only by a real daemon: a test that drives its own polls passes a path or keeps it in memory.
         var historyPath = runHistoryPath ?? (startPolling ? DefaultRunHistoryPath : null);
-        if (aggregates) Runs = new FleetRunCollector(historyPath is null ? null : new FleetRunHistoryFile(historyPath), _time);
+        if (aggregates) Runs = new FleetRunCollector(historyPath is null ? null : new FleetRunHistoryFile(historyPath), _time) { Expected = () => _specs.Select(s => s.Name).ToList() };
         _startPolling = startPolling;
         _transportOf = transportOf ?? DefaultTransport;
         var name = localName ?? FleetInventory.HostOfName(Environment.MachineName);
@@ -567,7 +567,7 @@ internal sealed partial class FleetAllocations : IDisposable
     /// <see cref="BookedElsewhere"/>). The caller binds <paramref name="token"/> to the process after the spawn.
     /// </summary>
     public (string Command, string[] Args, string Kind, string? Queue)? WrapForQueue(string command, string[]? args, string? statedKind,
-        string? agentLabel, string? token, bool longLived = false)
+        string? agentLabel, string? token, bool longLived = false, LaunchBooking.Service? service = null)
     {
         if (!WrapEnabled) return null;
         var program = ActivityClassifier.ProgramName(command)?.ToLowerInvariant();
@@ -586,7 +586,15 @@ internal sealed partial class FleetAllocations : IDisposable
         {
             // Never ends, idle most of its life (LaunchBooking): booked like a hold, at a floor tman raises from what it measures.
             if (caps.RunService) wrapped.Add("--service");
-            if (caps.RunSize) { wrapped.Add("--cores"); wrapped.Add(ServerCores); wrapped.Add("--mem"); wrapped.Add(ServerMemMb); }
+            if (caps.RunSize)
+            {
+                wrapped.Add("--cores");
+                wrapped.Add(service?.Cores is { } c ? c.ToString("0.###", System.Globalization.CultureInfo.InvariantCulture) : ServerCores);
+                wrapped.Add("--mem");
+                wrapped.Add(service?.MemoryMb is { } m ? m.ToString(System.Globalization.CultureInfo.InvariantCulture) : ServerMemMb);
+            }
+            // One copy under a stable name: --replace ends one an earlier server left running under tman.
+            if (service is not null) { wrapped.Add("--name"); wrapped.Add(service.RunName(BeagleTerm.Utilities.BeagleTermPaths.InstanceName)); wrapped.Add("--replace"); }
         }
         wrapped.Add("--");
         wrapped.Add(command);

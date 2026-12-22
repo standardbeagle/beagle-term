@@ -36,23 +36,28 @@ internal static class LiveUpgradeClient
             return 2;
         }
 
-        string socketPath;
+        var socketPath = local
+            ? BeagleTerm.Utilities.LocalServerDiscovery.ReadLive()?.SocketPath ?? BeagleTerm.Utilities.LocalServerDiscovery.SocketPath
+            : BeagleTerm.Utilities.SocketPathBuilder.ForClient("session-server");
+        var (code, line) = await RequestAsync(local, socketPath, command);
+        Console.WriteLine(line);
+        return code;
+    }
+
+    /// <summary><see cref="UpgradeAtAsync"/> with the key a deployed daemon keeps beside its socket; a local one has none.</summary>
+    internal static async Task<(int Code, string Line)> RequestAsync(bool local, string socketPath, string[]? command)
+    {
+        // The daemon refuses to bind in a directory another user could have made; the client must refuse to trust one, before
+        // it reads the key there or sends it. As StdioBridge and bctl do. Nothing there yet is not unsafe, only absent.
+        if (File.Exists(socketPath) && BeagleTerm.Utilities.LocalDaemonProof.WhyNotSafeToConnect(socketPath) is { } why)
+            return (1, $"{FailedMarker}unsafe {why}");
         string? key = null;
-        if (local)
+        if (!local)
         {
-            socketPath = BeagleTerm.Utilities.LocalServerDiscovery.ReadLive()?.SocketPath
-                ?? BeagleTerm.Utilities.LocalServerDiscovery.SocketPath;
-        }
-        else
-        {
-            socketPath = BeagleTerm.Utilities.SocketPathBuilder.ForClient("session-server");
             try { key = File.ReadAllText(socketPath + ".key").Trim(); }
             catch (Exception) { /* no key file: no daemon of ours is there, the connect below says so */ }
         }
-
-        var (code, line) = await UpgradeAtAsync(socketPath, key, command);
-        Console.WriteLine(line);
-        return code;
+        return await UpgradeAtAsync(socketPath, key, command);
     }
 
     /// <summary>
@@ -66,6 +71,7 @@ internal static class LiveUpgradeClient
             using var socket = new Socket(AddressFamily.Unix, SocketType.Stream, ProtocolType.Unspecified);
             using (var connect = new CancellationTokenSource(TimeSpan.FromSeconds(5)))
                 await socket.ConnectAsync(new UnixDomainSocketEndPoint(socketPath), connect.Token);
+            if (BeagleTerm.Utilities.LocalDaemonProof.WhyNotSamePeer(socket, socketPath) is { } notUs) return (1, $"{FailedMarker}unsafe {notUs}");
             await using var stream = new NetworkStream(socket, ownsSocket: false);
             using var reader = new StreamReader(stream);
             await using var writer = new StreamWriter(stream) { AutoFlush = true };

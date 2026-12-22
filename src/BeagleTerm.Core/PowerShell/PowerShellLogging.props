@@ -1,0 +1,15 @@
+<Project>
+  <!--
+    The quiet powershell.config.json, shipped beside System.Management.Automation.dll in every package that hosts the
+    PowerShell SDK (the GUI and the session server, and through them every publish path: BeagleTerm.csproj's embedded
+    payloads, scripts/build.sh, scripts/publish-windows.ps1, scripts/build-session-server-payloads.sh). PowerShellLogging
+    decides the same text at startup, so a shipped file is never rewritten; the runtime write is left for a machine whose
+    admin configured logging, and is skipped where the directory cannot be written or is a signed app bundle.
+    Publish only: a build's output is the dev tree, where the startup write still applies, and the test host ships its own.
+    scripts/verify-package.ps1 fails a package without it.
+  -->
+  <ItemGroup>
+    <Content Include="$(MSBuildThisFileDirectory)powershell.config.json" Link="powershell.config.json"
+             CopyToOutputDirectory="Never" CopyToPublishDirectory="PreserveNewest" />
+  </ItemGroup>
+</Project>

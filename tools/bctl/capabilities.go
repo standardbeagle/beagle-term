@@ -58,6 +58,8 @@ var cliFeatures = []cliFeature{
 		desc: "bctl events watch: the daemon's event stream (terminals, messages, operations, desktops)"},
 	{name: "status.items", verb: "status", method: "status.set",
 		desc: "bctl status set <key> <text> [--title T] [--tone ok|warn|bad|info] [--click CMD], status clear <key>, status list: this terminal's items on the window's status bar"},
+	{name: "status.items.rich", verb: "status", method: "status.set", daemonFeature: "status.items.rich",
+		desc: "bctl status set --icon/--short/--long/--meter/--rich: icons, meters, short and long text, segments with their own tone, tooltip and click, and a formatted tooltip"},
 	{name: "ui.actions", verb: "action", method: "action.register",
 		desc: "bctl action register|list|run|get|remove|result: commands in the window's folder, project, worktree, host menus and palette, run on this host with the folder's context (docs/features/ui-actions.md)"},
 	{name: "shutdown.status", verb: "shutdown", method: "server.shutdownStatus",
@@ -66,6 +68,8 @@ var cliFeatures = []cliFeature{
 		desc: "bctl shutdown announce|cancel: warn every terminal and start (or end) the countdown before a stop or replacement; the user's and the operator's, refused to a terminal"},
 	{name: "procs.leftover", verb: "procs", method: "leftover.list",
 		desc: "bctl procs leftover [--reap]: processes this host's terminals' agents left running after they ended (a tail -F whose agent is gone), and ending them"},
+	{name: "addons", verb: "addon", method: "addon.list",
+		desc: "bctl addon list|add|remove|enable|disable|restart: programs that start with this host's session server, once, restarted after a crash and stopped after a crash loop; a change asks the user; list --all shows everything hooked up"},
 }
 
 // capabilitiesReport is what `bctl capabilities --json` prints and the MCP tool returns.

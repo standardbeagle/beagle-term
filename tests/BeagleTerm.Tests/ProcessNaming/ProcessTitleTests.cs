@@ -108,7 +108,41 @@ public sealed class ProcessTitleTests
         }
     }
 
-    private static Process Start(IsolatedDirs dirs, string mode)
+    /// <summary>
+    /// A session server that cannot start says why and exits. It used to die of an unhandled exception, which on Linux is
+    /// an abort: a core dump and a crash record for a folder name that is too long (two of them on a build machine,
+    /// which nobody could explain), and nothing in its own log.
+    /// </summary>
+    [SkippableTheory]
+    [InlineData("--daemon")]
+    [InlineData("--local")]
+    [Trait("Category", "Integration")]
+    public async Task ASessionServerThatCannotStart_SaysWhy_AndExits_RatherThanAborting(string mode)
+    {
+        Skip.IfNot(OperatingSystem.IsLinux(), "an abort is a Linux process's end");
+        Skip.IfNot(File.Exists(ServerDll), "the session server was not built beside the tests");
+
+        using var dirs = new IsolatedDirs();
+        lock (Stderr) Stderr.Clear(); // this run's own words only
+        using var server = Start(dirs, mode, runtime: Path.Combine(dirs.Runtime, new string('r', 120)));
+        try
+        {
+            using var cts = new CancellationTokenSource(TestTimeouts.Hang);
+            await server.WaitForExitAsync(cts.Token);
+            string said;
+            lock (Stderr) said = Stderr.ToString();
+            Assert.Equal(5, server.ExitCode);
+            Assert.Contains("The session server could not start: BeagleTerm.Utilities.SocketPathTooLongException", said);
+            Assert.DoesNotContain("Unhandled exception", said);
+            Assert.Contains("daemon start failed", await File.ReadAllTextAsync(dirs.ServerLog, cts.Token));
+        }
+        finally
+        {
+            await Stop(server);
+        }
+    }
+
+    private static Process Start(IsolatedDirs dirs, string mode, string? runtime = null)
     {
         var psi = new ProcessStartInfo("dotnet")
         {
@@ -122,7 +156,7 @@ public sealed class ProcessTitleTests
             psi.Environment.Remove(setting.Variable);
         psi.Environment["HOME"] = dirs.Home;
         psi.Environment["TMPDIR"] = dirs.Temp;
-        psi.Environment["BEAGLE_RUNTIME_DIR"] = dirs.Runtime;
+        psi.Environment["BEAGLE_RUNTIME_DIR"] = runtime ?? dirs.Runtime;
         // The test host points every daemon's log at one shared file (TestServerLogIsolation); this one's is its own.
         psi.Environment["BEAGLE_SERVER_LOG"] = dirs.ServerLog;
         psi.Environment["BEAGLE_SPARE_HOST"] = "off";

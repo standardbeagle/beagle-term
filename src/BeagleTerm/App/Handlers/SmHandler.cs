@@ -57,6 +57,8 @@ internal sealed class SmHandler : IMessageHandler, IDisposable
             // A program of a running command needs a terminal: the daemon opened one as a process of this
             // session ({ sessionId, executionId, processId }) and the command's block attaches to it inline.
             ["sm.terminal"] = "sm:terminal",
+            // Finished output of a session was cleared, by any window: { sessionId, executionIds, all, running }.
+            ["sm.outputCleared"] = "sm:output-cleared",
             // A running command asked the user something (Read-Host, Get-Credential, -Confirm): its block draws the
             // question ({ sessionId, executionId, prompt }) and answers with sm:prompt-answer; closed says how it ended.
             ["sm.promptOpened"] = "sm:prompt-opened",

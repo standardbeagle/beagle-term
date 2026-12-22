@@ -1,12 +1,25 @@
 import { describe, it, expect } from 'vitest';
 import {
-  agentTree, ageText, allocationActions, allocationChips, allocationOrigin, barDescription, bytesText, cancelQuestion, filterAllocations, fleetSummary,
-  causesText, faultsText, groupHosts, hostBar, memText, ratioText, overuseText, overuseTitle, shareText, sortAllocations, statsChart, toMs, waitText
+  agentTree, ageText, allocationActions, barBooked, allocationChips, allocationOrigin, barDescription, bytesText, cancelQuestion, filterAllocations, fleetSummary,
+  causesText, faultsText, groupHosts, hostBar, memText, ratioText, overuseText, overuseTitle, shareText, sortAllocations, surfaceBooked, statsChart, toMs, waitText
 } from './fleet-view';
 import { fixtureSnapshot, NOW } from '$lib/components/fleet/fleet-fixtures';
-import type { FleetAllocation, FleetRunDay } from '$lib/types/fleet';
+import type { FleetAllocation, FleetMachine, FleetRunDay } from '$lib/types/fleet';
 
 const seg = (bar: ReturnType<typeof hostBar>) => bar!.segments.map((s) => [s.kind, s.label, s.value]);
+
+describe('work a queue books for the machine\'s other surface', () => {
+  const machines = [
+    { name: 'box', role: 'runner', state: 'ok', host: 'box', os: 'linux', queues: [{ name: 'default', budget: { cores: 6, memMb: 14_396 }, booked: { cores: 12, memMb: 16_896 }, forPeer: { cores: 6, memMb: 13_056 } }] },
+    { name: 'box-win', role: 'e2e', state: 'ok', host: 'box', os: 'windows', fromPeer: { cores: 6, memMb: 13_056 }, queues: [{ name: 'default', budget: { cores: 0, memMb: 4395 }, booked: { cores: 0, memMb: 0 } }] }
+  ] as FleetMachine[];
+
+  it('counts it on the surface that does the work', () => {
+    expect(machines.map((m) => [surfaceBooked(m, 'cores'), surfaceBooked(m, 'memMb')])).toEqual([[6, 3840], [6, 13_056]]);
+    const bar = hostBar(groupHosts({ machines, hosts: [{ name: 'box', cores: 8, memMb: 32_768, surfaces: ['box', 'box-win'] }] })[0], 'cores')!;
+    expect(bar.segments.filter((x) => x.kind === 'surface').map((x) => [x.label, x.value])).toEqual([['box', 6], ['box-win', 6]]);
+  });
+});
 
 describe('groupHosts', () => {
   it('draws one card per physical host with its surfaces in the host order, and lets a machine with no host stand alone', () => {
@@ -74,6 +87,14 @@ describe('hostBar', () => {
     expect(bar.segments.some((s) => s.kind === 'free')).toBe(false);
     expect(bar.segments.reduce((a, s) => a + s.percent, 0)).toBeCloseTo(100);
     expect(barDescription(bar)).toContain('over capacity');
+  });
+
+  it('does not call a machine overbooked for load nobody booked', () => {
+    // 4 booked and 1 kept of 8, beside 6 cores of load no run booked: busy, but its bookings fit.
+    const q = { ...hub.surfaces[0].queues![0], unattributed: { cores: 7, memMb: 0 } };
+    const bar = hostBar({ ...hub, surfaces: [{ ...hub.surfaces[0], queues: [q] }] }, 'cores')!;
+    expect([barBooked(bar), bar.over]).toEqual([4, false]);
+    expect(barDescription(bar)).not.toContain('over capacity');
   });
 
   it('falls back to the budgets when the capacity is unknown, and says so', () => {

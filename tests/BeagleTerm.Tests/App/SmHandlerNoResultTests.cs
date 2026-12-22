@@ -446,6 +446,44 @@ public sealed class SmHandlerNoResultTests : IDisposable
         Assert.DoesNotContain("sm-1", named);
     }
 
+    /// <summary>The page's clear reaches the daemon with what it names, and the daemon's answer reaches the page.</summary>
+    [Fact]
+    public async Task ClearOutput_ForwardsToTheDaemon_AndSaysTheOutputIsGone()
+    {
+        _bridge.NextResult = """{ "cleared": 2 }""";
+
+        await Dispatch("sm:clear-output",
+            """{ "sessionManagerId": "sm-1", "correlationId": "c1", "executionIds": ["x1"], "clearing": "x2" }""");
+
+        Assert.Equal(new[] { "sm.clearOutput" }, _bridge.Sent);
+        var sent = Assert.Single(_bridge.SentParams);
+        Assert.Equal("x1", sent.GetProperty("executionIds")[0].GetString());
+        Assert.Equal("x2", sent.GetProperty("clearing").GetString());
+        var (type, payload) = SingleMessage();
+        Assert.Equal("sm:clear-output:result", type);
+        Assert.True(payload.GetProperty("removed").GetBoolean());
+    }
+
+    /// <summary>
+    /// A host whose daemon predates the clear cannot delete, so it is asked for its own mark instead and the window,
+    /// which hides what a mark covers, shows the output no more. The answer says it was not deleted.
+    /// </summary>
+    [Theory]
+    [InlineData("""{ "sessionManagerId": "sm-1", "correlationId": "c1" }""", "sm.markCleared")]
+    [InlineData("""{ "sessionManagerId": "sm-1", "correlationId": "c1", "executionIds": ["x1"] }""", "sm.markExecutionsCleared")]
+    public async Task ClearOutput_OnAnOlderDaemon_FallsBackToItsMark(string request, string mark)
+    {
+        _bridge.UnknownMethods.Add("sm.clearOutput");
+        _bridge.NextResult = """{ "throughSeq": 5 }""";
+
+        await Dispatch("sm:clear-output", request);
+
+        Assert.Equal(new[] { "sm.clearOutput", mark }, _bridge.Sent);
+        var (type, payload) = SingleMessage();
+        Assert.Equal("sm:clear-output:result", type);
+        Assert.False(payload.GetProperty("removed").GetBoolean());
+    }
+
     /// <summary>A reply that does not name the line is not a success the caller can act on.</summary>
     [Fact]
     public async Task MarkCleared_ResultWithoutThroughSeq_IsAnError()
@@ -817,6 +855,9 @@ public sealed class SmHandlerNoResultTests : IDisposable
         /// <summary>When set, every answer is a JSON-RPC error with this message.</summary>
         public string? NextError { get; set; }
 
+        /// <summary>Methods this daemon does not know (an older build): refused as the daemon refuses them.</summary>
+        public HashSet<string> UnknownMethods { get; } = [];
+
         /// <summary>Every method sent, in order, so a test can see a retry happened.</summary>
         public List<string> Sent { get; } = [];
 
@@ -839,6 +880,8 @@ public sealed class SmHandlerNoResultTests : IDisposable
                 DeadForNextRequests--;
                 throw new IOException("Session bridge disconnected (stub)");
             }
+            if (UnknownMethods.Contains(method))
+                return Task.FromResult(new JsonRpcResponse(1L, null, new JsonRpcError(JsonRpcProtocol.MethodNotFound, $"Method not found: {method}")));
             if (NextError is { } error)
                 return Task.FromResult(new JsonRpcResponse(1L, null, new JsonRpcError(-32000, error)));
             JsonElement? result = NextResult is null

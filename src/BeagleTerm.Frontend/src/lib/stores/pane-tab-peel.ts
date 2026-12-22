@@ -52,12 +52,34 @@ export function peelTab(desktopId: string, hostProcessId: string, key: string, t
   const pid = desktopStore.addPanelProcess(desktopId, { key, name: view.title, host: hostProcessId },
     { show: target !== 'dock', beside: hostProcessId });
   if (!pid) return null;
+  // The same id as the last time this panel was out: a dock record left from then does not hold it.
+  if (target !== 'dock' && dockStore.isDocked(desktopId, pid)) dockStore.undock(desktopId, pid);
   if (target === 'pane-right' || target === 'pane-below')
     desktopStore.dropProcessOnPane(desktopId, pid, desktopId, hostProcessId, { dir: target === 'pane-below' ? 'v' : 'h' });
   else if (target === 'new-desktop') desktopStore.moveProcess(pid, desktopStore.createDesktop());
   // The pane it left shows its CLI again (or its next panel): the panel is no longer one of its tabs.
   paneTabs.select(desktopId, hostProcessId, CLI_TAB);
   return pid;
+}
+
+/** Where a tile (a peeled-out panel, the command beside it) can go: the dock, another desktop, a new one. */
+export function moveTargets(processId: string): { id: string; label: string }[] {
+  const found = findProcess(processId);
+  if (!found) return [];
+  return [
+    ...(dockStore.isDocked(found.desktopId, processId) ? [] : [{ id: 'dock', label: 'Dock' }]),
+    ...desktopStore.desktops.filter((d) => d.id !== found.desktopId).map((d) => ({ id: `desktop:${d.id}`, label: d.name })),
+    { id: 'new-desktop', label: 'New desktop' }
+  ];
+}
+
+/** Moves a tile to one of `moveTargets`. A panel stays its program's: Back into still works from there. */
+export function moveTo(processId: string, target: string): void {
+  const found = findProcess(processId);
+  if (!found) return;
+  if (target === 'dock') desktopStore.dockProcess(found.desktopId, processId);
+  else if (target === 'new-desktop') desktopStore.moveProcess(processId, desktopStore.createDesktop());
+  else if (target.startsWith('desktop:')) desktopStore.moveProcess(processId, target.slice('desktop:'.length));
 }
 
 /** Why a peeled-out panel cannot go back, or null when it can. */

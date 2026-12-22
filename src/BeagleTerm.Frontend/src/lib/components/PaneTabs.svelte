@@ -81,6 +81,12 @@
     const d = desktopId, h = hostId;
     if (d && h && enabled) untrack(() => paneTabs.see(d, h, k));
   });
+  // The pane going away (or drawn for another process) takes what its row held with it: a page opened beside it
+  // later is not folded into tabs nobody sees. A pane drawn small for a while still holds them.
+  $effect(() => {
+    const d = desktopId, h = hostId;
+    if (d && h) return () => paneTabs.gone(d, h);
+  });
 
   /** A tab's mark: a page, a file view, a chat, a widget, a posted panel. */
   function glyphOf(view: PanelView): string {
@@ -252,7 +258,8 @@
           onpointerdown={(e) => pressTab(e, view)}>
           <span class="glyph own" aria-hidden="true">{view ? glyphOf(view) : '›_'}</span>
           {#if !view && cliLeaves && host?.type === 'pty'}
-            <!-- The tile's own header goes here (pane-header-slots): its state, its name, its ⋯ and its ×. -->
+            <!-- The tile's own header goes here (pane-header-slots): its state, its name, its ⋯. Its × stands aside for
+                 the tab's, so every tab reads Move then ×. -->
             <div class="header-slot" data-testid="pane-header-slot" bind:this={headerSlot}></div>
           {/if}
           <!-- Lent the header, the tab draws no name of its own — except as a phone's segment, where the header is put away. -->
@@ -264,9 +271,9 @@
               title="Move to its own panel: a pane, the dock or a desktop (or drag the tab)"
               aria-label={`Move ${view?.title ?? cliLabel} to its own panel`}
               onclick={(e) => { e.stopPropagation(); openMenu(key, e.currentTarget.closest('.tab') as HTMLElement); }}
-              >⇱<span class="act-label">Move</span></button>
+              >⇱<span class="act-label">Move ▾</span></button>
           {/if}
-          {#if view || (cliLeaves && !headerLent)}
+          {#if view || cliLeaves}
             <button type="button" class="act close" data-panel-close data-testid="pane-tab-close" tabindex="-1"
               title={view ? `Close ${view.title}` : `Close this view: ${cliLabel} keeps running on the dock, the panel stays`}
               aria-label={view ? `Close ${view.title}` : `Close ${cliLabel}'s view`}
@@ -381,7 +388,8 @@
     min-width: 0;
     max-width: 260px;
     padding: 3px 4px 3px 10px;
-    border: 1px solid transparent;
+    /* Every tab has its edge, so one behind reads as a tab and not as a label floating on the strip. */
+    border: 1px solid var(--border-color);
     border-bottom: none;
     border-radius: 6px 6px 0 0;
     font-size: 12px;
@@ -399,7 +407,8 @@
   .tab.lent {
     flex: 0 1 auto;
     width: fit-content;
-    min-width: 280px;
+    /* Room for the name whole beside ⋯, Move and ×. */
+    min-width: 290px;
     max-width: min(46%, 460px);
     padding: 0 2px 0 4px;
     font-weight: 400;
@@ -415,7 +424,7 @@
   .tab.lent > .label.own {
     display: none;
   }
-  /* Like every tab: its controls (the header's ⋯ and ×, its split icons) only when it is in front or pointed at. */
+  /* Like every tab: its controls (the header's ⋯, its split icons) only when it is in front or pointed at. */
   .tab.lent:not(.on):not(:hover):not(:focus-within) .header-slot :global(.th-controls) {
     visibility: hidden;
   }
@@ -423,6 +432,8 @@
   .header-slot :global(.hover-row),
   .header-slot :global(.th-where),
   .header-slot :global([data-testid='pane-drag-handle']),
+  .header-slot :global([data-testid='pane-close']),
+  .header-slot :global([data-testid='panel-move']),
   .header-slot :global(.pane-controls button:not(.more)) {
     display: none;
   }
@@ -466,8 +477,9 @@
   .tab.on {
     color: var(--fg-primary);
     background: var(--bg-primary);
-    border-color: var(--border-color);
-    box-shadow: inset 0 2px 0 var(--border-focus);
+    border-color: var(--border-strong);
+    /* The accent, not the focus grey: on a light strip a grey edge did not pick the front tab out. */
+    box-shadow: inset 0 3px 0 var(--accent);
     font-weight: 600;
   }
   .tab:focus-visible {
@@ -576,7 +588,7 @@
     }
     .tab.on {
       background: var(--bg-primary);
-      box-shadow: inset 0 -2px 0 var(--border-focus);
+      box-shadow: inset 0 -3px 0 var(--accent);
     }
     .act {
       display: none;

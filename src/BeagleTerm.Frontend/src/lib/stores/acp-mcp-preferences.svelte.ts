@@ -1,6 +1,6 @@
 /**
  * The MCP servers `/acp` agents are given (docs/features/acp-mcp-servers.md), as the user set them in
- * Settings → Agent tools. The window holds the user's choices and sends them as FACTS with each
+ * Settings → Add-ons. The window holds the user's choices and sends them as FACTS with each
  * `acp:create`; the daemon on the agent's host decides what is offered (AcpMcpOffer): it adds BeagleTerm's
  * own server as the chat, resolves each secret by NAME from what that host holds, and withholds an http
  * server from an agent that cannot reach one. No secret value is ever stored here.
@@ -10,14 +10,14 @@ import { contributePreference } from '$lib/stores/preferences.svelte';
 const section = 'Agent tools';
 
 export const acpBeagletermTools = contributePreference({
-  id: 'acp.beagletermTools', section, order: 0, shownOn: 'agents', title: "BeagleTerm's tools for agent chats",
+  id: 'acp.beagletermTools', section, order: 0, shownOn: 'addons', title: "BeagleTerm's tools for agent chats",
   description: 'Give every /acp agent the beagleterm MCP server (notices, questions, terminals, messages), acting as the chat.',
   type: 'boolean', default: true,
 });
 
 /** The user's servers, as JSON (a list of {@link AcpMcpServerSetting}). */
 export const acpMcpServersJson = contributePreference({
-  id: 'acp.mcpServers', section, order: 1, shownOn: 'agents', title: 'MCP servers for agent chats',
+  id: 'acp.mcpServers', section, order: 1, shownOn: 'addons', title: 'MCP servers for agent chats',
   description: 'Servers given to every /acp agent, besides BeagleTerm\'s own.',
   type: 'string', default: '[]', maxLength: 32 * 1024,
 });
@@ -42,6 +42,8 @@ export interface AcpMcpServerSetting {
   /** http / sse */
   url?: string;
   headers?: AcpMcpHeaderSetting[];
+  /** Switched off: kept in the list, given to no chat. */
+  off?: boolean;
 }
 
 const NAME = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$/;
@@ -80,10 +82,11 @@ export function parseServers(json: string): AcpMcpServerSetting[] {
     const o = r as Record<string, unknown>;
     if (typeof o.name !== 'string') continue;
     const type: AcpMcpTransport = o.type === 'http' || o.type === 'sse' ? o.type : 'stdio';
+    const off = o.off === true ? { off: true } : {};
     out.push(type === 'stdio'
-      ? { name: o.name, type, command: typeof o.command === 'string' ? o.command : '', args: strs(o.args) ?? [], secrets: strs(o.secrets) ?? [] }
+      ? { ...off, name: o.name, type, command: typeof o.command === 'string' ? o.command : '', args: strs(o.args) ?? [], secrets: strs(o.secrets) ?? [] }
       : {
-          name: o.name, type, url: typeof o.url === 'string' ? o.url : '',
+          ...off, name: o.name, type, url: typeof o.url === 'string' ? o.url : '',
           headers: Array.isArray(o.headers)
             ? o.headers.filter((h): h is AcpMcpHeaderSetting => !!h && typeof h.name === 'string' && typeof h.secret === 'string')
               .map((h) => ({ name: h.name, secret: h.secret, ...(typeof h.prefix === 'string' && h.prefix ? { prefix: h.prefix } : {}) }))
@@ -100,5 +103,5 @@ export const acpMcpServers = {
 
 /** What `acp:create` carries as `mcp`: the user's switch and servers, secret names only. */
 export function acpMcpFacts(): { beagleterm: boolean; servers: AcpMcpServerSetting[] } {
-  return { beagleterm: acpBeagletermTools.value, servers: acpMcpServers.list };
+  return { beagleterm: acpBeagletermTools.value, servers: acpMcpServers.list.flatMap(({ off, ...server }) => (off ? [] : [server])) };
 }

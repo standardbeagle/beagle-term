@@ -414,6 +414,12 @@ public sealed class MessageRouter : IDisposable, IAsyncDisposable
                     (bridge, sessionManagerId) => _smHandler.WireIfNeeded(bridge, sessionManagerId),
                     nameof(AcpPermissionMessageHandler)),
                 () => _sessionTransportRegistry.DefaultSessionManagerId) { Window = _window },
+            // Settings > Add-ons: each host's add-ons, relayed to that host's daemon (addon.*).
+            new AddonMessageHandler(_dispatcher.Sender,
+                new BridgeRequestPipeline(runtimeResolver,
+                    (bridge, sessionManagerId) => _smHandler.WireIfNeeded(bridge, sessionManagerId),
+                    nameof(AddonMessageHandler)),
+                () => _sessionTransportRegistry.DefaultSessionManagerId) { Window = _window },
             new BacklogMessageHandler(_dispatcher.Sender,
                 new BridgeRequestPipeline(runtimeResolver,
                     (bridge, sessionManagerId) => _smHandler.WireIfNeeded(bridge, sessionManagerId),
@@ -466,7 +472,7 @@ public sealed class MessageRouter : IDisposable, IAsyncDisposable
 
             new FileMessageHandler(_dispatcher.Sender, _services.SessionContextManager),
 
-            new FileTreeMessageHandler(_dispatcher.Sender, _services.SessionContextManager),
+            new FileTreeMessageHandler(_dispatcher.Sender, _services.SessionContextManager, runtimeResolver),
 
             // "Serve" in the file explorers: what the session's host can serve a file or folder with (serve.detect).
             new ServeMessageHandler(_dispatcher.Sender, _services.SessionContextManager),

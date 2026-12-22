@@ -8,9 +8,9 @@ namespace BeagleTerm.SessionServer.StatusItems;
 /// <c>status.*</c> (docs/features/status-items.md): the items this host puts on the window's status bar.
 ///
 /// <list type="bullet">
-/// <item><c>status.set {key, text, title?, tone?, click?}</c> — a terminal puts (or replaces in place) its item
+/// <item><c>status.set {key, text, title?, tone?, click?, icon?, short?, long?, meter?, segments?, tooltip?}</c> — a terminal puts (or replaces in place) its item
 /// <c>key</c>. The terminal is the one its <c>callerToken</c> proves (AGENTS.md security item 6); the item is its own and
-/// goes when it ends.</item>
+/// goes when it ends. The rich parts are <see cref="StatusItemRich"/>'s, advertised as <c>status.items.rich</c>.</item>
 /// <item><c>status.clear {key}</c> — a terminal removes its own item.</item>
 /// <item><c>status.list {subscribe?, window?}</c> — every item; <c>subscribe</c> also sends this client each change as
 /// <c>status.changed {daemonInstanceId, items}</c> (the whole list: it is small and bounded).</item>
@@ -29,6 +29,7 @@ internal sealed class StatusRpcHandler : RpcHandlerBase, IDisposable
         Runner = runner ?? new StatusCommandRunner(Store);
         Store.Changed = Broadcast;
         Register("status.set", RpcWork.Plumbing, HandleSet);
+        Feature("status.items.rich"); // StatusItemRich.FeatureName, spelled out for the capabilities check
         Register("status.clear", RpcWork.Plumbing, HandleClear);
         Register("status.list", RpcWork.Plumbing, HandleList);
         Register("status.configure", RpcWork.Plumbing, HandleConfigure);
@@ -111,8 +112,13 @@ internal sealed class StatusRpcHandler : RpcHandlerBase, IDisposable
             return;
         }
         var title = StatusItemText.Title(request.GetStringParam("title"));
+        if (StatusItemRich.Parse(request.GetParam, out var rich) is { } badRich)
+        {
+            await Refuse(client, request, badRich.Message, "bad-rich", ct, badRich.Field);
+            return;
+        }
         var refused = Store.SetPushed(owner, key!, text, title, string.IsNullOrEmpty(tone) ? null : tone,
-            string.IsNullOrEmpty(click) ? null : click, out var item);
+            string.IsNullOrEmpty(click) ? null : click, out var item, rich);
         if (refused is not null)
         {
             await Refuse(client, request,

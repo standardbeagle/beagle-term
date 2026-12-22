@@ -100,7 +100,7 @@ with three differences that make it a chat rather than a shell:
   the chat is closed, and a token the agent prints is masked before the chat, its transcript or
   a log sees it.
 - **BeagleTerm's tools.** The chat hands the agent `bctl mcp` as an MCP server named
-  `beagleterm`, plus any servers listed in Settings → Agent tools; see
+  `beagleterm`, plus any servers listed in Settings → Add-ons; see
   [MCP servers for `/acp` agents](acp-mcp-servers.md). Set `BEAGLE_AGENT_PLUGIN=off`, or turn
   the Settings switch off, to leave BeagleTerm's server out; the agent then has no identity.
 

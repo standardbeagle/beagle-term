@@ -16,9 +16,10 @@ namespace BeagleTerm.Utilities;
 /// <para>
 /// <b>The diagnostics IPC socket is kept, deliberately.</b> <c>dotnet-diagnostic-&lt;pid&gt;-…-socket</c>
 /// is what <c>dotnet-dump</c>, <c>dotnet-stack</c>, <c>dotnet-trace</c> and <c>dotnet-counters</c>
-/// connect to, and those are the tools for a live daemon that has stopped answering. Its leftovers
-/// are swept instead (<c>RuntimeTempSweeper</c> in the daemon), as are PowerShell's
-/// <c>CoreFxPipe_PSHost.*</c> pipes, which the SDK creates in a static constructor with no switch.
+/// connect to, and those are the tools for a live daemon that has stopped answering. It is made in
+/// the private runtime temp directory (<see cref="RuntimeTempDirectory"/>), where the daemon sweeps
+/// its leftovers; PowerShell's <c>CoreFxPipe_PSHost.*</c> pipe is not made at all (its own opt-out,
+/// in the daemon's <c>RuntimeTempAdoption</c>).
 /// </para>
 /// <para>
 /// <b>The variable is removed from the daemon's own environment at startup.</b> The runtime has

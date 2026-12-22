@@ -81,7 +81,7 @@ internal sealed class ConnectionDoctor
     /// </summary>
     internal static string DaemonStatusScript =>
         RemoteConnectionBase.RemoteSocketPathPrologue + "; " +
-        "_PID=$(cat \"${SOCK%.sock}.pid\" 2>/dev/null); " +
+        "_PID=" + RemoteConnectionBase.ReadPidFile + "; " +
         "if [ ! -S \"$SOCK\" ]; then echo STOPPED; " +
         "elif [ -z \"$_PID\" ]; then echo UNVERIFIED; " +
         "elif kill -0 \"$_PID\" 2>/dev/null; then echo \"RUNNING:$_PID\"; " +
@@ -1040,7 +1040,7 @@ internal sealed class ConnectionDoctor
         using var cts = CancellationTokenSource.CreateLinkedTokenSource(ct);
         cts.CancelAfter(CommandTimeout);
         using var process = await client.ExecuteAsync(commandText, cts.Token);
-        return (await process.ReadToEndAsStringAsync(readStdout: true, readStderr: false, cts.Token)).stdout;
+        return (await process.ReadToEndAsStringAsync(readStdout: true, readStderr: false, cts.Token)).StandardOutput;
     }
 
     /// <summary>Run a command inside WSL via wsl.exe.</summary>

@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { rebuildExecutionsFromHistory, isStillRunning, clearedThroughOf, clearedExecutionsOf, type HistoryEntryWire } from './transcript-restore';
+import { rebuildExecutionsFromHistory, isStillRunning, clearedThroughOf, clearedCommandsOf, clearedExecutionsOf, type HistoryEntryWire } from './transcript-restore';
 
 /**
  * Rebuilding a PowerShell tab's transcript from the daemon's console history. The daemon
@@ -245,32 +245,24 @@ describe('a command the daemon kept only part of', () => {
 });
 
 /**
- * A clear is a line under the view (sm:mark-cleared), never a deletion: every entry comes back, and
- * the executions before the line open folded — except one still running, which a clear never hides.
+ * A clear is final. A current daemon has deleted what it covers; what an older one only marked is left out here, so it
+ * does not come back — except a command still running, which a clear never touches.
  */
-describe('rebuildExecutionsFromHistory with the user\'s last clear', () => {
-  it('folds what ran before the clear, shows what ran after, and keeps every execution', () => {
+describe('rebuildExecutionsFromHistory with a clear an older host only marked', () => {
+  it('leaves out what ran before the clear, and shows what ran after', () => {
     seq = 1;
     const entries = [
       entry('command', 'echo before', 'x1'),
-      entry('output', { content: 'before' }, 'x1'),
       entry('complete', 0, 'x1'),
+      entry('command', 'sleep 600', 'x2'),
       entry('system', { event: 'view-cleared' }, null),
-      entry('command', 'echo after', 'x2'),
-      entry('complete', 0, 'x2')
+      entry('command', 'echo after', 'x3')
     ];
-    const clearAt = entries[3].seq;
-
-    const rebuilt = rebuildExecutionsFromHistory(entries, 'sm-1', 'sm-1', null, clearAt);
-
-    expect(rebuilt.map((e) => [e.command, !!e.clearedFromView])).toEqual([
-      ['echo before', true],
-      ['echo after', false]
-    ]);
-    expect(rebuilt[0].outputs).toHaveLength(1);
+    entries.push(entry('complete', 0, 'x3'));
+    expect(rebuildExecutionsFromHistory(entries, 's', 's', null, entries[3].seq).map((e) => e.id)).toEqual(['x3']);
   });
 
-  it('a command still running across the clear stays in view', () => {
+  it('a command still running across the clear stays', () => {
     seq = 1;
     const entries = [
       entry('command', 'echo done', 'x1'),
@@ -278,33 +270,22 @@ describe('rebuildExecutionsFromHistory with the user\'s last clear', () => {
       entry('command', 'sleep 600', 'x2'),
       entry('system', { event: 'view-cleared' }, null)
     ];
-
     const rebuilt = rebuildExecutionsFromHistory(entries, 'sm-1', 'sm-1', null, entries[3].seq);
-
-    expect(rebuilt.find((e) => e.id === 'x1')!.clearedFromView).toBe(true);
-    const running = rebuilt.find((e) => e.id === 'x2')!;
-    expect(isStillRunning(running)).toBe(true);
-    expect(running.clearedFromView).toBeUndefined();
+    expect(rebuilt.map((e) => e.id)).toEqual(['x2']);
+    expect(isStillRunning(rebuilt[0])).toBe(true);
   });
 
-  it('no clear (or a host that predates it) folds nothing', () => {
+  it('leaves out the outputs cleared one by one, and no other', () => {
     seq = 1;
-    const rebuilt = rebuildExecutionsFromHistory([
-      entry('command', 'ls', 'x1'),
-      entry('complete', 0, 'x1')
-    ], 'sm-1', 'sm-1');
-    expect(rebuilt[0].clearedFromView).toBeUndefined();
+    const entries = ['a', 'b'].flatMap((id) => [entry('command', id, id), entry('complete', 0, id)]);
+    const rebuilt = rebuildExecutionsFromHistory(entries, 's', 's', null, 0, clearedExecutionsOf({ clearedExecutionIds: ['b', 7] }));
+    expect(rebuilt.map((e) => e.id)).toEqual(['a']);
+    expect(clearedExecutionsOf({}).size).toBe(0);
   });
 
-  it('folds the outputs cleared one by one, and no other', () => {
-    const at = '2026-12-19T10:00:00Z';
-    const entries: HistoryEntryWire[] = ['a', 'b'].flatMap((id, i) => [
-      { id: `c${id}`, seq: i * 2 + 1, timestamp: at, kind: 'command', data: id, executionId: id },
-      { id: `e${id}`, seq: i * 2 + 2, timestamp: at, kind: 'complete', data: 0, executionId: id }
-    ]);
-    const rebuilt = rebuildExecutionsFromHistory(entries, 's', 's', null, 0, clearedExecutionsOf({ clearedExecutionIds: ['b', 7] }));
-    expect(rebuilt.map((e) => [e.id, !!e.clearedFromView])).toEqual([['a', false], ['b', true]]);
-    expect(clearedExecutionsOf({}).size).toBe(0);
+  it('reads the commands a host kept, and none from an older one', () => {
+    expect(clearedCommandsOf({ clearedCommands: ['ls', 3, 'make'] })).toEqual(['ls', 'make']);
+    expect(clearedCommandsOf({})).toEqual([]);
   });
 
   it('clearedThroughOf reads only a positive number', () => {

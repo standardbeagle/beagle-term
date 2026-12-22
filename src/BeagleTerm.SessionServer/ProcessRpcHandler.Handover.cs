@@ -66,6 +66,7 @@ internal sealed partial class ProcessRpcHandler
             ReportedCwdHost = managed.ReportedCwd?.Host,
             GivenName = managed.GivenName,
             Tags = _tags.TryGetValue(id, out var tags) ? tags.ToList() : null,
+            AddonTagsReserved = true,
             ReportTo = reportTo.Parent,
             ReportToCommand = reportTo.Command,
             ProvenParent = _provenParent.TryGetValue(id, out var parent) ? parent : null,
@@ -120,7 +121,7 @@ internal sealed partial class ProcessRpcHandler
         ProcessTokens.Restore(id, handed.Token, handed.QuestionToken);
         if (handed.PaneNumber is { } number)
             _panes.Restore(id, new PaneRegistry.Pane(number, handed.PaneWindow ?? number, handed.PaneTitle, handed.PaneCwd));
-        SetInitialTags(id, handed.Tags);
+        SetInitialTags(id, TagsHandedOver(handed));
         managed.GivenName = handed.GivenName;
         managed.RestoreReportedCwd(handed.ReportedCwd, handed.ReportedCwdHost);
         if (handed.ReportTo is { } reportTo) _reportTo[id] = (reportTo, handed.ReportToCommand ?? "");

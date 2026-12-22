@@ -1,3 +1,4 @@
+import type { TileStart } from '$lib/types/terminal';
 import { LINK_DOWN_CODE } from '$lib/stores/late-delivery';
 import type { UserOpened } from './user-open';
 import { flushSync, tick } from 'svelte';
@@ -17,6 +18,10 @@ interface ProcessCreatedPayload {
   processId: string;
   pid: number;
   sessionManagerId: string;
+  /** The tile's command was already started, by another window's request: this is that process. */
+  existing?: boolean;
+  /** ...and it is over. */
+  ended?: { exitCode?: number | null; /** The daemon it went with: nobody saw it end. */ lostWith?: string | null };
 }
 
 interface ProcessOutputPayload {
@@ -324,7 +329,9 @@ function createProcessStore() {
     /** A terminal opened beside another: that one's daemon id. The daemon starts this one where that one is now. */
     cwdOf?: string,
     /** Said by a chat the user opened (user-open.ts). */
-    opened: UserOpened = {}
+    opened: UserOpened = {},
+    /** The tile whose command this starts: the daemon starts it once, whichever window asks. */
+    tileStart?: TileStart
   ): string {
     const correlationId = crypto.randomUUID();
     while (pendingSpawns.size >= MAX_PENDING_SPAWNS) {
@@ -348,7 +355,7 @@ function createProcessStore() {
     }));
     send('process:spawn', { sessionManagerId, command, args, cols, rows, correlationId, usePty, cwd,
       ...(respawnOf ? { respawnOf } : {}), ...(placement ? { placement } : {}), ...(continueOf ? { continueOf, ...autoContinueFields() } : {}),
-      ...(adoptQueueOf ? { adoptQueueOf } : {}), ...(cwdOf ? { cwdOf } : {}), ...opened, ...cellPixelFields() });
+      ...(adoptQueueOf ? { adoptQueueOf } : {}), ...(cwdOf ? { cwdOf } : {}), ...(tileStart ?? {}), ...opened, ...cellPixelFields() });
     return correlationId;
   }
 
@@ -882,6 +889,7 @@ function createProcessStore() {
         // for the block that spawned it to claim (takeEarlyExit).
         const early = earlyExits.get(payload.processId);
         if (early) markExited(payload.processId, early.exitCode);
+        else if (payload.ended) markExited(payload.processId, payload.ended.exitCode ?? null);
       })
     );
 

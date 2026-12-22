@@ -4,8 +4,8 @@
     "net10.0": {
       "BouncyCastle.Cryptography": {
         "type": "Transitive",
-        "resolved": "2.5.1",
-        "contentHash": "zy8TMeTP+1FH2NrLaNZtdRbBdq7u5MI+NFZQOBSM69u5RFkciinwzV2eveY6Kjf5MzgsYvvl6kTStsj3JrXqkg=="
+        "resolved": "2.7.0",
+        "contentHash": "U+12df8UEWHgBi04YVf/Lgi2dy3SItlIYvHjjEVa/BngCQIzDCDRBk50DDByCfDvSbe5pRNFr3b7UrVK2kMcLw=="
       },
       "Docker.DotNet": {
         "type": "Transitive",
@@ -787,10 +787,10 @@
       },
       "Tmds.Ssh": {
         "type": "Transitive",
-        "resolved": "0.19.0",
-        "contentHash": "71Gm+It+OwCtGFikDGHCtYcrDkzH4OXkZCA85sVgtlH69OepM7pVA4OGgpK/99uLrSdvbxQZHzNpKL6WqoDR2g==",
+        "resolved": "0.90.2",
+        "contentHash": "txiCT0/MarWmg5joLadxVFz3Y7qcFlsMx+pJBTTRFZJ0h/KwgOpul4aYCj9fa/4tlQvESfJRey0M9vXha5igaQ==",
         "dependencies": {
-          "BouncyCastle.Cryptography": "2.5.1"
+          "BouncyCastle.Cryptography": "2.7.0"
         }
       },
       "Velopack": {
@@ -807,7 +807,7 @@
           "Docker.DotNet": "[3.*, )",
           "Photino.NET": "[4.*, )",
           "Porta.Pty": "[2.2.4, )",
-          "Tmds.Ssh": "[0.19.*, )",
+          "Tmds.Ssh": "[0.90.2, )",
           "Velopack": "[1.2.161, )"
         }
       },

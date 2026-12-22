@@ -35,7 +35,7 @@
 <style>
   .activity-age {
     flex: none;
-    font-size: 10px;
+    font-size: calc(10 * var(--px));
     font-variant-numeric: tabular-nums;
     color: var(--fg-muted, var(--text-muted, inherit));
     white-space: nowrap;

@@ -17,7 +17,7 @@ namespace BeagleTerm.SessionServer;
 /// variable; <c>bctl agents setup</c> registers them on request.
 /// </para>
 /// <para>
-/// Appended to whatever the variable already holds, never over it. Off when the directory lacks
+/// Appended to whatever the variable already holds, never over it. Off when Settings > Add-ons says so (<see cref="OffHere"/>), when the directory lacks
 /// <c>bctl</c> (the plugin's MCP server is <c>bctl mcp</c>, so a terminal without it on
 /// PATH would get a server that cannot start) or the plugin, when <c>BEAGLE_AGENT_PLUGIN=off</c>
 /// (inherited or set on the session), or when the session set or unset the variable itself.
@@ -29,10 +29,15 @@ internal static class AgentPluginEnvironment
     public const string OptOutVar = "BEAGLE_AGENT_PLUGIN";
     public const string ClaudePluginDirsVar = "CLAUDE_CODE_PLUGIN_DIRS";
 
+    /// <summary>Settings > Add-ons switched it off on this host: terminals started from now on lack it.</summary>
+    internal static bool OffHere { get => Volatile.Read(ref s_offHere); set => Volatile.Write(ref s_offHere, value); }
+    private static bool s_offHere;
+
     public static string PluginDirectory(string directory) => Path.Combine(directory, "agent-plugin", "beagleterm");
 
-    public static void Apply(Dictionary<string, string> env, IReadOnlyDictionary<string, string?>? overlay, string directory)
+    public static void Apply(Dictionary<string, string> env, IReadOnlyDictionary<string, string?>? overlay, string directory, bool? off = null)
     {
+        if (off ?? OffHere) return;
         if (string.IsNullOrEmpty(directory)) return;
         if (!File.Exists(Path.Combine(directory, CliTool.FileName))) return;
         var plugin = PluginDirectory(directory);

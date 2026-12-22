@@ -12,10 +12,15 @@ namespace BeagleTerm.Tests.Services;
 [Collection("TimingSensitive")]
 public sealed class ProcessRunnerSecurityTests
 {
-    // The deadline under test, not a production budget: what is proven is that the readers end AT
-    // the deadline although an orphan still holds the pipe, so its length is immaterial. It was 2s,
-    // paid twice in the serial tail.
-    private static readonly TimeSpan Deadline = TimeSpan.FromMilliseconds(500);
+    // What is proven is that a run returns although an orphan still holds the pipe: the program itself
+    // exits at once, and the readers get ReaderGrace after that. This is only how long the program may
+    // take to start and exit, and costs nothing. At 500ms a loaded machine overran it, and RunAsync
+    // rightly threw TimeoutException for the program.
+    private static readonly TimeSpan Deadline = TestTimeouts.Hang;
+
+    // Longer than the test waits: at 30s the orphan ended first, its pipe closed, and a run that did
+    // wait for EOF returned in time to pass. The test ends it in its finally.
+    private static readonly int OrphanSeconds = (int)(TestTimeouts.Hang * 2).TotalSeconds;
 
     [Fact]
     public async Task RunCappedAsync_DeadlineBoundsReaderWhenOrphanHoldsStdout()
@@ -32,6 +37,7 @@ public sealed class ProcessRunnerSecurityTests
             Assert.True(completed == run,
                 "RunCappedAsync never returned: the readers awaited EOF on a pipe an orphan still holds");
             var outcome = await run;
+            Assert.False(outcome.TimedOut, "the program was killed at the deadline, so no orphan was left to prove anything");
             Assert.NotNull(outcome.Stdout);
         }
         finally { DeliberateOrphan.End(pidFile, OrphanProgram); }
@@ -62,8 +68,8 @@ public sealed class ProcessRunnerSecurityTests
     // The orphan writes its pid so the test can end it: it holds the pipe on purpose, and it outlived the test run.
     private static (string Command, IReadOnlyList<string> Arguments) OrphanHoldingStdout(string pidFile)
         => OperatingSystem.IsWindows()
-            ? ("cmd.exe", new[] { "/c", "start", "/b", "pwsh", "-NoProfile", "-Command", $"Set-Content -LiteralPath '{pidFile}' -Value $PID; Start-Sleep -Seconds 30" })
-            : ("sh", new[] { "-c", $"sleep 30 & echo $! >'{pidFile}'" });
+            ? ("cmd.exe", new[] { "/c", "start", "/b", "pwsh", "-NoProfile", "-Command", $"Set-Content -LiteralPath '{pidFile}' -Value $PID; Start-Sleep -Seconds {OrphanSeconds}" })
+            : ("sh", new[] { "-c", $"sleep {OrphanSeconds} & echo $! >'{pidFile}'" });
 
     [SkippableFact]
     public async Task PatchStdinRunner_CancellationKillsConsumerTreeBeforeDelayedSideEffect()
@@ -146,16 +152,19 @@ public sealed class ProcessRunnerSecurityTests
         {
             var root = Directory.CreateTempSubdirectory("process-runner-cancel-").FullName;
             var started = Path.Combine(root, "started.txt");
+            var go = Path.Combine(root, "go.txt");
             var marker = Path.Combine(root, "escaped.txt");
             var shell = OperatingSystem.IsWindows() ? "powershell.exe" : "pwsh";
             static string Quote(string value) => "'" + value.Replace("'", "''") + "'";
-            // The child says it runs, then writes late. It is a script file: words after -Command are joined to the
+            // The child says it runs, then writes once it is told to, which is after the cancellation. It used to write by itself
+            // after 1.5 s: a test host that saw the start later than that had nothing left to cancel. (It gives up after two
+            // minutes, so a failed test leaves nothing running.) It is a script file: words after -Command are joined to the
             // command's text, so a path given there made the script a syntax error that ended at once.
             var child = Path.Combine(root, "child.ps1");
-            File.WriteAllText(child, $"""
-                [IO.File]::WriteAllText({Quote(started)}, 'started')
-                Start-Sleep -Milliseconds 1500
-                [IO.File]::WriteAllText({Quote(marker)}, 'escaped')
+            File.WriteAllText(child, $$"""
+                [IO.File]::WriteAllText({{Quote(started)}}, 'started')
+                for ($i = 0; -not (Test-Path -LiteralPath {{Quote(go)}}); $i++) { if ($i -gt 2400) { exit 1 }; Start-Sleep -Milliseconds 50 }
+                [IO.File]::WriteAllText({{Quote(marker)}}, 'escaped')
                 """);
             using var cts = new CancellationTokenSource();
 
@@ -170,6 +179,7 @@ public sealed class ProcessRunnerSecurityTests
                 cts.Cancel();
 
                 await Assert.ThrowsAnyAsync<OperationCanceledException>(() => run);
+                File.WriteAllText(go, "");
                 await Task.Delay(TimeSpan.FromSeconds(2));
                 Assert.False(File.Exists(marker), "The cancelled process's child survived and performed its delayed write");
             }

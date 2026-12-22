@@ -23,8 +23,11 @@ import { test, expect } from '../fixtures/shared';
  */
 
 import type { WebSocket as WsType } from 'ws';
+import { backendWsOptions, unauthorized } from '../fixtures/dev-token';
 
-const BACKEND_WS = 'ws://127.0.0.1:5280';
+// The runner's backend port (the Linux runner picks a free one), else the dev default.
+const BACKEND_PORT = process.env.BACKEND_PORT || '5280';
+const BACKEND_WS = `ws://127.0.0.1:${BACKEND_PORT}`;
 // 15s backend default + 10s slack for socket retries + GC jitter. Override via
 // BEAGLE_CONNECT_TIMEOUT_SECONDS on the backend to shorten the test run.
 const FAILED_STATE_BUDGET_MS = 30_000;
@@ -39,8 +42,8 @@ const UNREACHABLE_HOST = '198.51.100.42';
 async function openBackendWs(): Promise<WsType | null> {
   const wsModule = await import('ws');
   const WS = wsModule.WebSocket || wsModule.default;
-  return new Promise<WsType | null>((resolve) => {
-    const ws = new WS(BACKEND_WS) as unknown as WsType;
+  return new Promise<WsType | null>((resolve, reject) => {
+    const ws = new WS(BACKEND_WS, backendWsOptions(BACKEND_PORT)) as unknown as WsType;
     const timer = setTimeout(() => {
       try { ws.close(); } catch { /* ignore */ }
       resolve(null);
@@ -49,9 +52,11 @@ async function openBackendWs(): Promise<WsType | null> {
       clearTimeout(timer);
       resolve(ws);
     });
-    ws.on('error', () => {
+    ws.on('error', (err: Error) => {
       clearTimeout(timer);
-      resolve(null);
+      const refused = unauthorized(err, BACKEND_PORT);
+      if (refused) reject(refused);
+      else resolve(null);
     });
   });
 }

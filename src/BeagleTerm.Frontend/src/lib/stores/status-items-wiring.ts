@@ -8,6 +8,7 @@ import { sessionManagerStore } from './session-manager.svelte';
 import { statusCommands } from './status-commands.svelte';
 import { statusItemsStore, type StatusItemsDeps } from './status-items.svelte';
 import { launchArgv } from './launch';
+import { settingsDialog } from './settings-dialog.svelte';
 import { hostLinks, hostKeyOfRoute } from './host-links.svelte';
 import { connectionKindFromString } from '$lib/utils/connection';
 import { hostLabelOf } from '$lib/utils/host-name';
@@ -45,6 +46,9 @@ export async function clickStatusItem(item: HostedStatusItem): Promise<string | 
   switch (item.clickAction) {
     case 'rerun':
       await statusItemsStore.rerun(item);
+      return null;
+    case 'addons':
+      settingsDialog.open({ category: 'addons', item: `program:${item.key ?? ''}`.toLowerCase() });
       return null;
     case 'focus': {
       const pane = item.ownerProcessId ? desktopStore.locateDaemonProcessPane(item.ownerProcessId) : undefined;

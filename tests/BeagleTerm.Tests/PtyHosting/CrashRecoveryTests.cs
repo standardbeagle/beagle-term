@@ -432,28 +432,47 @@ public sealed class CrashRecoveryTests : IAsyncLifetime
 
     /// <summary>
     /// A message for a terminal the server has yet to take over is saved and read once that is done. When the terminal ended
-    /// instead, its sender is told: it had been answered that the message was saved.
+    /// instead, its sender is told: it had been answered that the message was saved. So too when the program ends while it is
+    /// taken over: the host had listed it as running, so it is taken over like one that lives, and ends with the message unread.
     /// </summary>
     [SkippableTheory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public async Task AMessageForATerminalYetToBeTakenOver_IsReadThen_OrItsSenderHearsThatItEnded(bool ends)
+    [InlineData("lives")]
+    [InlineData("ended before")]
+    [InlineData("ends meanwhile")]
+    public async Task AMessageForATerminalYetToBeTakenOver_IsReadThen_OrItsSenderHearsThatItEnded(string program)
     {
+        var ends = program != "lives";
         SkipUnlessShell();
         UseHost();
         var first = await StartAsync(Daemon.CreateIsolatedForTests());
         Daemon? next = null;
         try
         {
-            var (to, pid, _) = await LiveUpgradeTests.StartTickingTerminalAsync(first);
-            var (from, _, _) = await LiveUpgradeTests.StartTickingTerminalAsync(first);
+            var (to, pid, _) = await StartTickingTerminalAsync(first);
+            var (from, _, _) = await StartTickingTerminalAsync(first);
             await first.WriteCrashNotesAsync();
             await CrashAsync(first);
 
             var silent = true;
             next = Daemon.CreateSuccessorForTests(first);
             next.CrashRecoveryWait = TimeSpan.Zero;
-            next.UnansweredForTests = id => id == to && Volatile.Read(ref silent);
+            next.UnansweredForTests = id =>
+            {
+                if (id != to) return false;
+                if (Volatile.Read(ref silent)) return true;
+                if (program == "ends meanwhile") End(pid); // listed as running by now
+                return false;
+            };
+            static void End(int pid)
+            {
+                try
+                {
+                    using var p = System.Diagnostics.Process.GetProcessById(pid);
+                    p.Kill(entireProcessTree: true); // its ticking loop is a process of its own, which a killed shell leaves
+                    p.WaitForExit(TestTimeouts.Hang);
+                }
+                catch (ArgumentException) { /* a pass before this one ended it */ }
+            }
             await StartAsync(next);
             Assert.Equal([to], next.LeftRunning.StillRunning);
             await using var client = await DaemonWireClient.ConnectAsync(next);
@@ -465,10 +484,9 @@ public sealed class CrashRecoveryTests : IAsyncLifetime
             Assert.True(sent.GetProperty("results")[0].GetProperty("delivered").GetBoolean());
             Assert.Empty(await PeekAsync(from));
 
-            if (ends)
+            if (program == "ended before")
             {
-                using var program = System.Diagnostics.Process.GetProcessById(pid);
-                program.Kill();
+                End(pid);
                 await AssertEndsAsync(pid, "the program was killed");
             }
             Volatile.Write(ref silent, false);
@@ -478,7 +496,19 @@ public sealed class CrashRecoveryTests : IAsyncLifetime
                 Assert.True(DateTime.UtcNow < until, "it was never taken over");
                 await next.RetryLeftAsync(CancellationToken.None);
             }
-            if (ends) Assert.Contains("ended before this host's session server could take it over", Assert.Single(await PeekAsync(from)));
+            if (ends)
+            {
+                // The pass that finds it ended names it gone (StillRunning empties) BEFORE it tells the sender, and that pass may be
+                // the daemon's own timer's, or outlast RetryLeftAsync's wait: the note lands shortly after, never in the same instant.
+                string[] told;
+                while ((told = await PeekAsync(from)).Length == 0)
+                {
+                    Assert.True(DateTime.UtcNow < until, "the sender was never told that the terminal ended");
+                    await Task.Delay(50);
+                }
+                // "Ended first" is said of one this server had: it was taken over, and ended here.
+                Assert.Contains($"your message to {to} was not read: that terminal " + (program == "ended before" ? "ended before" : "ended first"), Assert.Single(told));
+            }
             else
             {
                 Assert.Equal(["for later"], await PeekAsync(to));

@@ -265,7 +265,7 @@ internal sealed class UiActionRpcHandler : CapabilityHandler
             return;
         }
         var id = request.GetStringParam("id");
-        if (!UiActionText.IsValidId(id) || Store.Get(id!) is not { } action)
+        if (!UiActionText.IsValidId(id) || Store.List().FirstOrDefault(a => a.Id == id) is not { } action)
         {
             await Refuse(client, request, "No such action on this host", "not-found", ct, "id");
             return;
