@@ -1,5 +1,6 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { splitPane, leaves } from '$lib/utils/pane-layout';
+import { CLI_TAB, processTabKey } from '$lib/utils/pane-tabs';
 const leavesOf = (l: { root: Parameters<typeof leaves>[0] } | null | undefined): string[] => leaves(l?.root);
 
 // Mock the messages module to capture registered handlers so tests can
@@ -89,6 +90,7 @@ function setupSessionManagers(managers: Array<{ id: string; connectionKind: stri
 }
 
 import { desktopStore } from './desktop.svelte';
+import { paneTabs } from './pane-tabs.svelte';
 import { notificationStore } from '$lib/stores/notifications.svelte';
 import { interruptions, QUIET_RETRY_DELAYS_MS } from '$lib/stores/interruptions.svelte';
 import { restoreStatus } from '$lib/stores/restore-status.svelte';
@@ -811,6 +813,23 @@ describe('desktop:restored focus selection', () => {
     desktopStore.foregroundProcess('d1', 'd1-p0');
     await arrives('d3', later);
     expect(desktopStore.activeDesktopId).toBe('d1');
+
+    // And so is a terminal opened there, or a click into another pane and back.
+    emit('desktop:restored', { desktops: [rd('d1', true, 1), { ...rd('d3', false, 1), ...away }] });
+    const split = reopen('d3');
+    setupSessionManager('sm-new', 'local', null);
+    desktopStore.createPtyProcess('d1', undefined, undefined, 'sm-new', { beside: 'd1-p0', split: { dir: 'h' } });
+    await arrives('d3', split);
+    expect(desktopStore.activeDesktopId).toBe('d1');
+
+    emit('desktop:restored', { desktops: [rd('d1', true, 2), { ...rd('d3', false, 1), ...away }] });
+    const front = desktopStore.desktops[0].foregroundProcessId!;
+    const other = front === 'd1-p0' ? 'd1-p1' : 'd1-p0';
+    const clicked = reopen('d3');
+    desktopStore.focusSplitPane('d1', other);
+    desktopStore.focusSplitPane('d1', front);
+    await arrives('d3', clicked);
+    expect(desktopStore.activeDesktopId).toBe('d1');
   });
 
   it('a reopened desktop stays behind when the one in front was closed meanwhile', async () => {
@@ -1412,6 +1431,33 @@ describe("a pane header's Split right / Split down", () => {
     expect(desktopStore.visiblePaneLayout('d1')!.zoomed).toBe('d1-p1');
     desktopStore.foregroundProcess('d1', 'd1-p0');
     expect(desktopStore.visiblePaneLayout('d1')!.zoomed).toBeNull();
+    expect(desktopStore.desktops[0].foregroundProcessId).toBe('d1-p0');
+  });
+
+  it('a zoom from before another process took the front does not hide the pane gone to', () => {
+    emit('desktop:restored', {
+      desktops: [{
+        id: 'd1', name: 'd1', sortOrder: 0, isActive: true,
+        processes: [0, 1, 2].map((i) => ({ id: `d1-p${i}`, sessionId: `s${i}`, type: 'powershell', name: 'PowerShell', isForeground: i === 1 })),
+        attachments: [{ id: 'panes:d1', kind: 'panes', payload: { layout: splitPane(null, 'd1-p0', 'd1-p1', { dir: 'h' }) } }]
+      }]
+    });
+    desktopStore.togglePaneZoom('d1', 'd1-p1');
+    desktopStore.foregroundProcess('d1', 'd1-p2');
+    expect(desktopStore.visiblePaneLayout('d1')).toBeNull();
+    desktopStore.foregroundProcess('d1', 'd1-p0');
+    expect(desktopStore.visiblePaneLayout('d1')!.zoomed).toBeNull();
+  });
+
+  it('going to a terminal shows its own tab, whatever tab its pane was on; bringing its process forward leaves the tab', () => {
+    restoreTwoShells();
+    const viewer = processTabKey('d1-viewer');
+    const shown = () => paneTabs.active('d1', 'd1-p0', [CLI_TAB, viewer]);
+    paneTabs.select('d1', 'd1-p0', viewer);
+    desktopStore.foregroundProcess('d1', 'd1-p0');
+    expect(shown()).toBe(viewer);
+    desktopStore.goToTerminal('d1', 'd1-p0');
+    expect(shown()).toBe(CLI_TAB);
     expect(desktopStore.desktops[0].foregroundProcessId).toBe('d1-p0');
   });
 

@@ -1986,7 +1986,7 @@ import type { Execution } from '$lib/types';
     const at = showWhenOpen ? desktopStore.locateDaemonProcessPane(showWhenOpen) : undefined;
     if (!at) return;
     showWhenOpen = null;
-    if (untrack(() => desktopStore.activeDesktopId) === at.desktopId) desktopStore.foregroundProcess(at.desktopId, at.processId);
+    if (untrack(() => desktopStore.activeDesktopId) === at.desktopId) desktopStore.goToTerminal(at.desktopId, at.processId);
   });
   function showMoved(target: { daemonProcessId?: string; executionId?: string }): void {
     showWhenOpen = null;
@@ -2002,8 +2002,7 @@ import type { Execution } from '$lib/types';
     if (!id) return;
     const way = wayTo(desktopStore.locateDaemonProcessPane(id), cliMoved.find((m) => m.stub.daemonProcessId === id)?.place, desktopStore.detachedDesktops);
     if (way.to === 'pane') {
-      desktopStore.setActiveDesktop(way.desktopId);
-      desktopStore.foregroundProcess(way.desktopId, way.processId);
+      desktopStore.goToTerminal(way.desktopId, way.processId);
     } else if (way.to === 'reopen') {
       showWhenOpen = id;
       desktopStore.reattachDesktop(way.desktopId);

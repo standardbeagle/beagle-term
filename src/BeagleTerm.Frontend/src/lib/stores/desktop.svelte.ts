@@ -73,7 +73,7 @@ import { settingsStore } from './settings.svelte';
 import { dockStore } from './dock.svelte';
 import { consoleStore } from '$lib/stores/console.svelte';
 import { paneTabs } from './pane-tabs.svelte';
-import { processTabKey } from '$lib/utils/pane-tabs';
+import { CLI_TAB, processTabKey } from '$lib/utils/pane-tabs';
 import { taskOrderStore } from './task-order.svelte';
 import { taskStore } from './tasks.svelte';
 import { appendCappedOutputs } from './execution-output-cap';
@@ -378,6 +378,7 @@ function createDesktopStore() {
   function focusSplitPane(desktopId: string, processId: string) {
     const d = desktops.find((x) => x.id === desktopId);
     if (!d || !d.foregroundProcessId || d.foregroundProcessId === processId) return;
+    if (desktopId === activeDesktopId) core.stay();
     setForeground(desktopId, processId);
   }
 
@@ -811,10 +812,19 @@ function createDesktopStore() {
   /** The user goes to a process. A pane behind another one's zoom shows again, as in tmux, or they would see nothing. */
   function goToProcess(desktopId: string, processId: string): void {
     if (desktopId === activeDesktopId) core.stay();
-    const layout = panes.visibleLayout(desktopId);
+    // The stored layout, also while a process outside it is in front: its zoom comes back with it.
+    const desktop = desktops.find((d) => d.id === desktopId);
+    const layout = desktop ? panes.layoutOf(desktop) : null;
     const pane = foldHost(desktopId, processId) ?? processId;
     if (layout?.zoomed && layout.zoomed !== pane && hasPane(layout, pane)) panes.zoom(desktopId, layout.zoomed);
     proc.foregroundProcess(desktopId, processId);
+  }
+
+  /** The user goes to a terminal itself: its desktop, its process, and its own tab when its pane shows another one. */
+  function goToTerminal(desktopId: string, processId: string): void {
+    core.setActiveDesktop(desktopId);
+    if (!foldHost(desktopId, processId)) paneTabs.select(desktopId, processId, CLI_TAB);
+    goToProcess(desktopId, processId);
   }
 
   // --- Build shared context for sub-stores ---
@@ -2760,6 +2770,7 @@ function createDesktopStore() {
     createPtyProcess: proc.createPtyProcess,
     dockProcess: proc.dockProcess,
     foregroundProcess: goToProcess,
+    goToTerminal,
     killProcess: proc.killProcess,
     addAgentProcess: proc.addAgentProcess,
     /** A file or folder viewer as a pane beside the terminal (viewer-panels.ts). */

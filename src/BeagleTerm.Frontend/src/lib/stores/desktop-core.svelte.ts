@@ -149,8 +149,9 @@ export function createDesktopCore(ctx: DesktopContext) {
     });
   }
 
-  /** The reopening desktop the user asked for last, and the one that was in front then. Going anywhere else ends the wish. */
-  let wanted: { id: string; from: string | null } | null = null;
+  /** The reopening desktop the user asked for last, and what was in front then. Going anywhere else ends the wish. */
+  let wanted: { id: string; from: string | null; front: string | null } | null = null;
+  const frontOf = (id: string | null) => ctx.getDesktops().find((d) => d.id === id)?.foregroundProcessId ?? null;
   /** The user went to something on the desktop in front: one still reopening does not come forward. */
   const stay = () => { wanted = null; };
 
@@ -167,7 +168,8 @@ export function createDesktopCore(ctx: DesktopContext) {
   function reattachDesktop(id: string) {
     const entry = ctx.getDetachedDesktops().find((d) => d.id === id);
     if (!entry) return;
-    wanted = { id, from: ctx.getActiveDesktopId() };
+    const from = ctx.getActiveDesktopId();
+    wanted = { id, from, front: frontOf(from) };
     if (entry.reattaching) return;
     flushSync(() => {
       reattachFailures.clear(id);
@@ -184,7 +186,8 @@ export function createDesktopCore(ctx: DesktopContext) {
         // bootstrap once per window. Only the window that asked renders it.
         // It comes to the front unless the user went to a desktop or a process, or asked for another desktop, meanwhile.
         // Closing the one in front brings another forward too, which is no visit.
-        const activate = wanted?.id === id && wanted.from === ctx.getActiveDesktopId();
+        // Nor over a process that took the front since (a split, a new terminal): the user may be typing in it.
+        const activate = wanted?.id === id && wanted.from === ctx.getActiveDesktopId() && wanted.front === frontOf(wanted.from);
         ctx.renderReattachedDesktop(id, outcome.value.desktops ?? [], { activate });
         // Back as a tab: its foreground takes the keyboard once it is on screen.
         if (activate) centerFocus.request(id);
