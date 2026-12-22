@@ -20,7 +20,7 @@ vi.mock('svelte', async () => {
 });
 
 import { paneTabs, parsePaneTabs, PANE_TABS_KIND } from './pane-tabs.svelte';
-import { CLI_TAB, surfaceTabKey } from '$lib/utils/pane-tabs';
+import { CLI_TAB, processTabKey, surfaceTabKey } from '$lib/utils/pane-tabs';
 
 const usage = surfaceTabKey('proc-1', 'usage');
 const chart = surfaceTabKey('proc-1', 'chart');
@@ -113,4 +113,36 @@ describe('pane tabs store', () => {
       .toEqual({ a: { active: usage, known: [usage] } });
     expect(parsePaneTabs(null)).toEqual({});
   });
+
+  it('a folded process is the pane\'s tab, recorded with the group, until it leaves', () => {
+    paneTabs.fold('d1', 'host', 'browser-1', { select: true });
+    expect(paneTabs.isFolded('d1', 'browser-1')).toBe(true);
+    expect(paneTabs.foldedHostOf('d1', 'browser-1')).toBe('host');
+    expect(paneTabs.foldedOf('d1', 'host')).toEqual(['browser-1']);
+    expect(mockSend).toHaveBeenLastCalledWith('desktop:recordAttachment', {
+      desktopId: 'd1', id: 'pane-tabs:d1', kind: PANE_TABS_KIND,
+      payload: { groups: { host: { active: processTabKey('browser-1'), known: [processTabKey('browser-1')], procs: ['browser-1'] } } }
+    });
+    // One group at a time: folded into another pane, it leaves the first.
+    paneTabs.fold('d1', 'other', 'browser-1', { select: false });
+    expect(paneTabs.foldedOf('d1', 'host')).toEqual([]);
+    expect(paneTabs.foldedHostOf('d1', 'browser-1')).toBe('other');
+    expect(paneTabs.unfold('d1', 'browser-1')).toBe('other');
+    expect(paneTabs.isFolded('d1', 'browser-1')).toBe(false);
+  });
+
+  it('a process that leaves the desktop leaves its group; a host that leaves takes its record', () => {
+    paneTabs.fold('d1', 'host', 'browser-1', { select: true });
+    paneTabs.fold('d1', 'host', 'viewer-1', { select: false });
+    paneTabs.processLeft('d1', 'browser-1');
+    expect(paneTabs.foldedOf('d1', 'host')).toEqual(['viewer-1']);
+    paneTabs.processLeft('d1', 'host');
+    expect(paneTabs.isFolded('d1', 'viewer-1')).toBe(false);
+  });
+
+  it('restores folded processes with the group', () => {
+    paneTabs.restore('d1', [{ kind: PANE_TABS_KIND, payload: { groups: { host: { active: CLI_TAB, known: [], procs: ['viewer-1'] } } } }]);
+    expect(paneTabs.foldedHostOf('d1', 'viewer-1')).toBe('host');
+  });
 });
+

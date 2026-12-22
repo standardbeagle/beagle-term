@@ -1,7 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import {
-  activeTab, CLI_TAB, EMPTY_RECORD, forgetTab, MAX_KNOWN, nextTab, parseRecord, parseTabKey, seeTabs, selectTab,
-  surfaceTabKey, widgetTabKey
+  activeTab, CLI_TAB, EMPTY_RECORD, foldProcess, forgetTab, isEmptyRecord, MAX_FOLDED, MAX_KNOWN, nextTab, parseRecord,
+  parseTabKey, processTabKey, seeTabs, selectTab, surfaceTabKey, unfoldProcess, widgetTabKey
 } from './pane-tabs';
 
 /**
@@ -85,5 +85,43 @@ describe('records', () => {
     for (let i = 0; i < MAX_KNOWN + 3; i++) r = seeTabs(r, [CLI_TAB, surfaceTabKey('p', `s${i}`)]);
     expect(r.known).toHaveLength(MAX_KNOWN);
     expect(r.known).not.toContain(surfaceTabKey('p', 's0'));
+  });
+});
+
+describe('a process of its own folded in as a tab (browser, viewer, agent)', () => {
+  const page = processTabKey('browser-1');
+
+  it('names a folded process by its id, ids with colons included', () => {
+    expect(parseTabKey(processTabKey('p:1'))).toEqual({ kind: 'process', id: 'p:1' });
+    expect(parseTabKey('process:')).toBeNull();
+  });
+
+  it('folding records the process, and brings it to the front when asked', () => {
+    const r = foldProcess(EMPTY_RECORD, 'browser-1', true);
+    expect(r.procs).toEqual(['browser-1']);
+    expect(r.active).toBe(page);
+    expect(r.known).toContain(page);
+    expect(isEmptyRecord(r)).toBe(false);
+    const behind = foldProcess(EMPTY_RECORD, 'browser-1', false);
+    expect(behind.active).toBe(CLI_TAB);
+    expect(seeTabs(behind, [CLI_TAB, page]), 'a folded tab the pane was told of is not new when it is drawn').toBe(behind);
+  });
+
+  it('folding twice changes nothing; unfolding forgets it and gives the front back to the CLI', () => {
+    const r = foldProcess(EMPTY_RECORD, 'browser-1', true);
+    expect(foldProcess(r, 'browser-1', true)).toBe(r);
+    const out = unfoldProcess(r, 'browser-1');
+    expect(out.procs ?? []).toEqual([]);
+    expect(out.active).toBe(CLI_TAB);
+    expect(out.known).not.toContain(page);
+    expect(unfoldProcess(out, 'browser-1')).toBe(out);
+  });
+
+  it('reads folded processes back, bounded, and leaves out what is not an id', () => {
+    const many = Array.from({ length: MAX_FOLDED + 4 }, (_, i) => `p${i}`);
+    const r = parseRecord({ active: CLI_TAB, known: [], procs: [...many, 7, ''] })!;
+    expect(r.procs).toHaveLength(MAX_FOLDED);
+    expect(r.procs!.at(-1)).toBe(`p${MAX_FOLDED + 3}`);
+    expect(parseRecord({ active: CLI_TAB, known: [] })).toEqual({ active: CLI_TAB, known: [] });
   });
 });
