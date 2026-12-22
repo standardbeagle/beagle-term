@@ -644,9 +644,15 @@ internal sealed partial class MessageRpcHandler : RpcHandlerBase
             string? untold = null;
             foreach (var m in messages)
             {
-                if (m.From is not { Host: null, ProcessId: { } sender })
+                if (m.From is not { ProcessId: { } sender } || m.From is { Host: not null, HostId: null })
                 {
-                    settled.Add(m); // no process to tell
+                    settled.Add(m); // no process to tell, or on a host too old to say which it is: a name may be another's by now
+                    continue;
+                }
+                if (m.From.Host is not null)
+                {
+                    if (TellSenderElsewhere(process, m, sender) is { } why) untold ??= why;
+                    else settled.Add(m);
                     continue;
                 }
                 var told = await TellNeverTakenOverAsync(sender, process, m).ConfigureAwait(false);
@@ -672,12 +678,17 @@ internal sealed partial class MessageRpcHandler : RpcHandlerBase
         return TellSendersAndDropAsync([.. Mailboxes.HeldProcesses().Where(p => !left.Contains(p) && Resolve(p) is null)]);
     }
 
+    private string UnreadNote(ProcessMailboxes.Message m, string process)
+    {
+        var how = EndedHere(process) ? "ended first" : "ended before its host's session server could take it over";
+        return $"{m.Id}: your message to {process} was not read: that terminal {how}.\nIt began: {Shorten(m.Text, 200)}";
+    }
+
     /// <summary>The note to <paramref name="sender"/>: a terminal, or a live agent chat, which reads mail but is no terminal.</summary>
     private async Task<Delivery> TellNeverTakenOverAsync(string sender, string process, ProcessMailboxes.Message m)
     {
         var id = $"n{m.Id}.{process}";
-        var how = EndedHere(process) ? "ended first" : "ended before this host's session server could take it over";
-        var text = $"{m.Id}: your message to {process} was not read: that terminal {how}.\nIt began: {Shorten(m.Text, 200)}";
+        var text = UnreadNote(m, process);
         if (Resolve(sender) is null && AgentChatCallers.IsLive(sender))
         {
             var from = new ProcessMailboxes.Sender("beagleterm", null, null, "BeagleTerm", DaemonClientId, Verified: true);
