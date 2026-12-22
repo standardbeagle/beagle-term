@@ -472,16 +472,17 @@ alias "install-win" {
 // machine's desktop over its WSL distro's ssh. The host is required: an argument, or BEAGLE_PUSH_HOST.
 //   tman push-win <host>          tman push-win --no-build <host>      tman push-win --build-only
 // On a fleet runner give it one --name every time (fleet-run --name tablet-deploy): the worktree it
-// reuses keeps bin/obj warm. `cores`/`mem` are what a cold deploy needs: the frontend, both session
-// server payloads and the app build side by side (measured 2026-12-21 on a Linux build host:
-// 12 cores and 5.7 GB at peak, about 60 s; on the 2 cores it was booked before, 120 s).
+// reuses keeps bin/obj warm. `cores`/`mem` are floors: the frontend, both session server payloads and
+// the app build side by side, which on the 2 cores a deploy used to be booked at took 120 s cold and at 8
+// about 60 s. 4 is the middle: a big booking waits longer in a busy queue than it saves. tman raises
+// the booking to what the runs used (measured 2026-12-21, cold at 8 cores: 5.7-7.2 GB at peak).
 alias "push-win" {
     command "bash"
     args "scripts/push-windows.sh"
     max-time "40m"
     stall "10m"
-    cores 8
-    mem "6g"
+    cores 4
+    mem "4g"
 }
 
 // Check a package is shippable (app, frontend, PS SDK, local daemon, remote payloads +
