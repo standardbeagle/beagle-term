@@ -73,6 +73,19 @@ public static class BeagleTermPaths
         ".config", "beagleterm");
 
     /// <summary>
+    /// The user's key bindings, <c>keys.kdl</c> under <see cref="ConfigRoot"/>, else the file
+    /// <c>BEAGLE_KEYS_FILE</c> names. The user's configuration, so every instance reads the same one.
+    /// </summary>
+    public static string KeysConfigPath
+    {
+        get
+        {
+            var named = Environment.GetEnvironmentVariable("BEAGLE_KEYS_FILE");
+            return string.IsNullOrEmpty(named) ? Path.Combine(ConfigRoot, "keys.kdl") : named;
+        }
+    }
+
+    /// <summary>
     /// This instance's data directory. The default instance keeps the historical location so an
     /// existing install is not silently orphaned from its own desktops by an upgrade; a named one
     /// gets <c>instances/&lt;name&gt;</c>. The root moves with the <c>data</c> setting
@@ -329,6 +342,12 @@ public static class BeagleTermPaths
            ?? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".beagleterm", "plugins");
 
     /// <summary>
+    /// Installed UI actions (docs/features/ui-actions.md): one <c>&lt;id&gt;.json</c> each in <c>actions</c> under the plugins
+    /// directory, so they follow the <c>plugins</c> setting. Not per instance: like plugins, they are the user's.
+    /// </summary>
+    public static string ActionsDirectory(PathSettings settings) => Path.Combine(PluginsDirectory(settings), "actions");
+
+    /// <summary>
     /// The user's own tool config (docs/features/project-config.md): <c>*.kdl</c> in <c>~/.beagleterm/config</c>,
     /// beside <c>~/.beagleterm/plugins</c> — the same schema as a repository's <c>.beagleterm/</c>, and trusted
     /// because it is the user's. Not per instance (the user's configuration, like templates), and read by the
@@ -351,6 +370,30 @@ public static class BeagleTermPaths
 
     /// <summary>The folder name <see cref="TemplatesDirectory"/> uses.</summary>
     public const string TemplatesDirectoryName = "templates";
+
+    /// <summary>
+    /// The add-ons that start with this instance's session server (docs/features/addons.md): <c>addons.kdl</c> in the
+    /// instance's data directory — <c>~/.config/beagleterm/addons.kdl</c> for the installed app, and
+    /// <c>instances/&lt;name&gt;/addons.kdl</c> for a named one, so a dev build or an E2E run never starts the user's
+    /// add-ons a second time beside the installed app's daemon. Read and written by the daemon of the host it is on.
+    /// </summary>
+    public static string AddonsConfigPathFor(string? instance, PathSettings settings)
+        => Path.Combine(DataDirectoryFor(instance, settings), AddonsFileName);
+
+    /// <summary>This instance's <see cref="AddonsConfigPathFor"/>.</summary>
+    public static string AddonsConfigPath => AddonsConfigPathFor(InstanceName, PathSettings.Current);
+
+    /// <summary>
+    /// What the daemon last saw of each add-on (its last state, last error, and which problems it has already told the
+    /// user about), beside <see cref="AddonsConfigPath"/>: a restart keeps the history Settings shows and does not say
+    /// the same thing twice.
+    /// </summary>
+    public static string AddonsStatePathFor(string? instance, PathSettings settings)
+        => Path.Combine(DataDirectoryFor(instance, settings), AddonsStateFileName);
+
+    /// <summary>The file names <see cref="AddonsConfigPathFor"/> and <see cref="AddonsStatePathFor"/> use.</summary>
+    public const string AddonsFileName = "addons.kdl";
+    public const string AddonsStateFileName = "addons-state.json";
 
     /// <summary>
     /// <c>plugins.kdl</c>: inside a configured plugins directory, else beside the default one
@@ -386,6 +429,7 @@ public static class BeagleTermPaths
             ("plugins", PluginsDirectory(settings), Src(PathSetting.Plugins)),
             ("templates", TemplatesDirectory(settings), Src(PathSetting.Data)),
             ("tool config", UserToolConfigDirectory(), "default"),
+            ("add-ons", AddonsConfigPathFor(instance, settings), Src(PathSetting.Data)),
             ("webview", WebViewDataDirectory(settings), IsDefaultInstance ? "default (Photino's)" : Src(PathSetting.Data)),
             ("temp", Path.GetTempPath(), "TEMP/TMPDIR"),
         ];

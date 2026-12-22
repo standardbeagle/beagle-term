@@ -20,7 +20,11 @@ on:
       - "nuget.config"
       - ".tman.kdl"
       - ".github/workflows/fast-checks.yml"
+  # A draft runs the GitHub-hosted lints only; the rest starts when it is marked ready.
   pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
+  # merge-batch.yml runs this workflow for a batch of pull requests; its event is then that push.
+  workflow_call:
   workflow_dispatch:
 
 permissions:
@@ -30,7 +34,8 @@ concurrency:
   # A newer push to the same pull request or branch makes this run's result moot: cancel it rather
   # than spend a Windows runner on it (merging five PRs used to queue fifteen Windows jobs, of which
   # only the last three meant anything). A manual dispatch is its own group and is never cancelled.
-  group: ${{ github.workflow }}-${{ github.event_name == 'workflow_dispatch' && github.run_id || github.event.pull_request.number || github.ref }}
+  # A name of its own: called from merge-batch.yml, github.workflow is the caller's name, and one group for all would cancel all but one.
+  group: fast-checks-${{ github.event_name == 'workflow_dispatch' && github.run_id || github.event.pull_request.number || github.ref }}
   cancel-in-progress: true
 
 jobs:
@@ -39,7 +44,7 @@ jobs:
   # passed. So the workflow always runs, and the job below is skipped when nothing it checks changed.
   # Fails open: any doubt (API error, 3000+ files, a push or dispatch) runs the checks.
   changes:
-    runs-on: ${{ (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository) && 'ubuntu-latest' || fromJSON('["self-hosted", "Linux", "X64"]') }}
+    runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
       contents: read
@@ -60,6 +65,7 @@ jobs:
             relevant=false
             while IFS= read -r f; do
               for p in 'src/*' 'tests/*' 'third_party/XTerm.NET/*' 'scripts/*' 'tools/lint/*' 'Directory.Build.props' 'Directory.Build.targets' 'Directory.Packages.props' 'global.json' 'nuget.config' '.tman.kdl' '.github/workflows/fast-checks.yml'; do
+                # shellcheck disable=SC2254 # $p is a path glob on purpose
                 case "$f" in $p) relevant=true ;; esac
               done
             done <<< "$files"
@@ -67,19 +73,27 @@ jobs:
           echo "relevant=$relevant" >> "$GITHUB_OUTPUT"
           echo "checks needed: $relevant"
 
+  # `frontend` is a required check, and GitHub counts a SKIPPED one as passed under its fixed name. A skipped job with an
+  # expression for a name shows the expression's text, so on a draft no check is named `frontend`: a pull request marked ready has
+  # none until the job has run. A change it has nothing to check in gets it from the no-op below.
+  frontend-not-needed:
+    needs: changes
+    name: ${{ needs.changes.outputs.relevant == 'false' && 'frontend' || 'frontend (nothing to check)' }}
+    if: needs.changes.result == 'success' && needs.changes.outputs.relevant == 'false'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - run: echo "This pull request touches nothing the frontend checks read."
+
   frontend:
     needs: changes
-    if: needs.changes.outputs.relevant == 'true'
-    # A fork PR runs on GitHub-hosted Linux; everything else on the self-hosted Linux runners. See "Runners" in CONTRIBUTING.md.
-    # buildhost3 only: on the other Linux runner (a WSL distro on a workstation) svelte-check alone took
-    # 15 minutes against ~1 here, and the job hit its ceiling: 13 of its 74 jobs ended cancelled.
-    # So this job has no runner at all while buildhost3-1/buildhost3-2 are offline: it queues, never fails,
-    # and a pull request merges without it (both were OOM-killed on 2026-12-06 and systemd did not
-    # restart them). Nothing that must block a merge may live only here.
-    runs-on: ${{ (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository) && 'ubuntu-latest' || fromJSON('["self-hosted", "Linux", "X64", "buildhost3"]') }}
-    # A hang ceiling: svelte-check + vitest take a few minutes, but a stalled runner cancelled the
-    # old 10 while healthy.
-    timeout-minutes: 30
+    name: ${{ github.event.pull_request.draft && 'frontend (when ready for review)' || 'frontend' }}
+    if: needs.changes.outputs.relevant == 'true' && !github.event.pull_request.draft
+    # GitHub's machines for every event, like the lints: it needs nothing of ours, a public repository's minutes are free, and
+    # it starts in seconds. On our eight Linux runners about twenty pull requests and a merge batch waited for it at once
+    # (2026-12-22). See "CI runners" in CONTRIBUTING.md.
+    runs-on: ubuntu-latest
+    timeout-minutes: 30     # a few minutes of work; each step has its own limit
 
     steps:
       - uses: actions/checkout@v4
@@ -100,9 +114,11 @@ jobs:
             tests/playwright/pnpm-lock.yaml
 
       - name: Install dependencies
+        timeout-minutes: 10
         run: pnpm --dir src/BeagleTerm.Frontend install --frozen-lockfile
 
       - name: svelte-check
+        timeout-minutes: 15
         run: pnpm --dir src/BeagleTerm.Frontend check
 
       # Playwright strips the specs' types and runs them; it never checks them, and svelte-check
@@ -110,17 +126,21 @@ jobs:
       # main unseen until that line ran. --ignore-scripts: the package's install script downloads
       # Chromium, which a type check does not need.
       - name: Playwright specs type-check
+        timeout-minutes: 10
         run: |
           pnpm --dir tests/playwright install --frozen-lockfile --ignore-scripts
           pnpm --dir tests/playwright typecheck
 
       - name: vitest
+        timeout-minutes: 15
         run: pnpm --dir src/BeagleTerm.Frontend test
 
       # `vite build` is the only thing that runs vite.config.ts's bundle checks (one self-contained
-      # service worker, among others). e2e.yml's smoke job runs it too, on the Windows runners, so a
-      # broken build still fails a pull request when buildhost3's runners are down.
+      # service worker, among others), and this is the one place CI runs it: every dotnet step passes
+      # -p:SkipFrontend=true and the E2E specs run against Vite's dev server. A service worker that
+      # imported a shared chunk once merged green and broke every Windows publish.
       - name: Production build
+        timeout-minutes: 10
         run: pnpm --dir src/BeagleTerm.Frontend build
 
       - name: Perf budget overruns
@@ -134,7 +154,7 @@ jobs:
   installers:
     needs: changes
     if: needs.changes.outputs.relevant == 'true'
-    runs-on: ${{ (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository) && 'ubuntu-latest' || fromJSON('["self-hosted", "Linux", "X64"]') }}
+    runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
@@ -148,6 +168,8 @@ jobs:
         run: bash scripts/tests/install-bctl.test.sh
       - name: push-windows.sh target lock
         run: bash scripts/tests/push-windows-lock.test.sh
+      - name: deploy build cache
+        run: bash scripts/tests/deploy-cache.test.sh
       - name: Install links in the docs
         run: bash scripts/check-install-links.sh
       # Every Playwright spec says where it runs (linux, or windows: <why>), and no linux one drives WSL:

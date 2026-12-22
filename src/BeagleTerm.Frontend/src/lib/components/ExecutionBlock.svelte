@@ -30,12 +30,13 @@
   import { terminalPlaceOf } from '$lib/stores/process-identity';
   import PlaceCwd from './PlaceCwd.svelte';
   import TileHeader from './TileHeader.svelte';
+  import { moveInto, paneHeaderSlots } from '$lib/stores/pane-header-slots.svelte';
   import ContextMenu, { type ContextMenuItem } from './ContextMenu.svelte';
   import { portal } from '$lib/actions/portal';
   import { activityClock } from '$lib/stores/activity-clock.svelte';
   import { copyText } from '$lib/utils/terminal-copy';
   import { machineLabel, tileState } from '$lib/utils/tile-header';
-  import { formatTileTitle, programOf, tileTitleLabel } from '$lib/utils/tile-title';
+  import { formatTileTitle, programFirst, programOf, tileTitleLabel } from '$lib/utils/tile-title';
   import { settingsStore } from '$lib/stores/settings.svelte';
   import { processActivity } from '$lib/stores/process-activity.svelte';
   import { FEED_ENDED_LABEL, READONLY_KEY_HINT, READONLY_LABEL } from '$lib/utils/readonly-terminal';
@@ -65,7 +66,7 @@
     onStop?: () => void;
     /** Run this finished block's line again, as if typed (Terminal.svelte owns how). Absent: no Rerun. */
     onRerun?: () => void;
-    /** Clear this finished block from the view (desktopStore.clearFinishedOutput). Absent: no Clear. */
+    /** Remove this finished block and its output for good (desktopStore.clearFinishedOutput). Absent: no Clear. */
     onClear?: () => void;
     /**
      * Docks this block's terminal to the right rail (desktopStore.dockTerminal). Offered on a
@@ -89,6 +90,13 @@
      * on the header. Shown while the terminal runs; an ended tile's Close is the pane's own bar.
      */
     closeControl?: Snippet;
+    /**
+     * The tile process whose pane may borrow this block's header for its tab row (pane-header-slots): while the
+     * pane has tabs, this header IS its CLI tab, so the command has one header and one name.
+     */
+    headerHost?: string | null;
+    /** A panel of this block's process is a tile of its own: the header names the program first (pane-tabs). */
+    besidePanels?: boolean;
     /**
      * What is left to do with the process once this block's program has ended — an exited tile's
      * Resume and Dismiss (EndedTileActions) — last on the header in place of the ×. Nothing to place:
@@ -157,7 +165,7 @@
   let {
     execution, isFullscreen, refreshToken = 0,
     onToggleFullscreen, onPtyFocus, onPtyBlur,
-    onPtySessionCreated, onPtySessionExited, liveSessionId, onStop, onRerun, onClear, onDock, placementControls, closeControl, endedControls, onHeaderDrag, fillsPane = false, hiddenAttention = 0,
+    onPtySessionCreated, onPtySessionExited, liveSessionId, onStop, onRerun, onClear, onDock, placementControls, closeControl, headerHost = null, besidePanels = false, endedControls, onHeaderDrag, fillsPane = false, hiddenAttention = 0,
     stretched = false, onToggleStretch, onShowEarlier,
     focused = false, homeHost = null, headerTestId, mail, desktopId = null, ownerProcessId = null,
     inShell = false,
@@ -276,6 +284,8 @@
   const tileFlow = $derived(
     tileMode && processActivity.get(ptyProcessId)?.state === 'working' ? true : undefined
   );
+  /** The pane's tab row this header is lent to, when its pane has tabs (pane-header-slots). */
+  const headerSlot = $derived(tileMode && headerHost ? paneHeaderSlots.slotOf(headerHost) : null);
   const tileFacts = $derived.by(() => {
     if (!tileMode) return null;
     const activity = processActivity.get(ptyProcessId);
@@ -309,7 +319,11 @@
       tileName
     ].filter((x): x is string => !!x))].join('\n');
     // The terminal's own identity, from the terminal header's template (Settings → Tile titles).
-    const title = formatTileTitle(settingsStore.tileTitleTerminal, {
+    // As its pane's CLI tab, or beside a panel peeled out of it, the header names the command first, as the sidebar and the dock do, so the command is
+    // called one thing beside its panels (pane-tabs); the template's own pieces follow.
+    const template = headerSlot || besidePanels
+      ? programFirst(settingsStore.tileTitleTerminal) : settingsStore.tileTitleTerminal;
+    const title = formatTileTitle(template, {
       name: tileName, project: place?.project, branch: place?.branch, host: machine, place,
       process: programOf(pty?.command ?? execution.command), state
     });
@@ -526,7 +540,7 @@
   {#snippet clearControl(look: 'header-icon' | 'ctrl-btn')}
     {#if onClear && execution.endTime}
       <button type="button" class={look} data-testid="execution-clear" onclick={onClear}
-        title="Clear this output from view; it stays in the history" aria-label="Clear this output">✕</button>
+        title="Clear this output for good; the command stays in your history" aria-label="Clear this output">✕</button>
     {/if}
   {/snippet}
   <!-- svelte-ignore a11y_no_noninteractive_tabindex, a11y_no_noninteractive_element_interactions -->
@@ -536,6 +550,7 @@
     class:draggable={!!onHeaderDrag}
     class:has-content={hasContent}
     class:tile-row={tileMode}
+    class:beside={besidePanels}
     class:focused={tileMode && focused}
     class:needs={tileMode && tileFacts?.state.tone === 'needs'}
     data-testid={tileMode ? headerTestId : undefined}
@@ -550,6 +565,7 @@
     aria-label={tileFacts ? tileFacts.label : `Command: ${execution.command}`}
     data-block-header
     data-live={!execution.endTime ? '' : undefined}
+    use:moveInto={headerSlot}
   >
     {#if tileMode && tileFacts}
       <TileHeader bind:this={tileHeader}
@@ -842,6 +858,11 @@
   .command-header.tile-row { border-radius: 0; gap: 8px; margin-bottom: 0; }
   .running-terminal > .command-header.tile-row { background: var(--bg-secondary); }
   .running-terminal > .command-header.tile-row.focused { background: var(--bg-elevated); }
+  /* Its longer, program-first title gives up pieces instead of pushing ⋯ and × onto a second row. */
+  .command-header.tile-row.beside :global(.th-left) { flex: 1 1 0; }
+  /* What is only in sight on hover must not hold room there: the name is what gets cut. Its acts are in the ⋯. */
+  .command-header.tile-row.beside :global(.hover-row),
+  .command-header.tile-row.beside :global(.pane-controls button:not(.more)) { display: none; }
   .check-chip { display: inline-flex; align-items: center; gap: 5px; }
   .check-dot { width: 7px; height: 7px; border-radius: 50%; background: var(--text-muted); }
   .check-chip[data-state='running'] .check-dot { background: var(--accent); }

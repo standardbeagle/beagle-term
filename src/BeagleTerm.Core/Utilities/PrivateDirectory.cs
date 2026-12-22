@@ -17,8 +17,21 @@ public static class PrivateDirectory
     /// adopted directory another user owns lets that user swap the socket for their own and read
     /// whatever the next client sends, so refusing to start is the only safe answer.
     /// </summary>
+    /// <remarks>
+    /// On Windows a directory whose ACL cannot be set (a FAT volume, a redirected folder on a share that withholds the right)
+    /// is used, with a warning: it holds this user's data, nothing connects to it, and refusing would take the vault or
+    /// a paste away from someone who had it. A socket's directory is never let off (<see cref="EnsureSocketDirectory"/>).
+    /// </remarks>
     public static void Ensure(string path)
     {
+        if (OperatingSystem.IsWindows())
+        {
+            var (state, why) = WindowsOwnerOnly.Ensure(path);
+            if (state == WindowsOwnerOnly.State.Private) return;
+            if (state == WindowsOwnerOnly.State.Refused || !Directory.Exists(path)) throw NotPrivateOnWindows(path, why);
+            WarnOnce(path, $"{path} could not be limited to this user ({why}); other accounts that can open it can read what is in it");
+            return;
+        }
         if (!TryEnsure(path))
             throw new UnauthorizedAccessException(
                 $"{path} must be a directory only this user can enter (mode 0700, owned by this user, " +
@@ -38,8 +51,36 @@ public static class PrivateDirectory
     public static void EnsureSocketDirectory(string path)
     {
         if (IsConfiguredRuntimeRoot(path)) EnsureUserChosen(path);
+        else if (OperatingSystem.IsWindows())
+        {
+            var (state, why) = WindowsOwnerOnly.Ensure(path);
+            if (state != WindowsOwnerOnly.State.Private) throw NotPrivateOnWindows(path, why);
+        }
         else Ensure(path);
     }
+
+    /// <summary>
+    /// Whether another account can reach a socket in <paramref name="path"/>: only ever in a runtime root the user chose, which
+    /// is used as it is. Unix refuses such a root outright.
+    /// </summary>
+    public static bool IsOpenToOthers(string path) =>
+        OperatingSystem.IsWindows() && IsConfiguredRuntimeRoot(path) && WindowsOwnerOnly.OthersReachASocketIn(path);
+
+    private static UnauthorizedAccessException NotPrivateOnWindows(string path, string? why) =>
+        new($"{path} must be a folder only this user can open, and it cannot be made one: {why}. Remove it, or set another runtime directory.");
+
+    private static void WarnOnce(string path, string message)
+    {
+        if (WarnedPaths.TryAdd(path, 0)) (Warn ?? (m => System.Diagnostics.Trace.TraceWarning(m)))(message);
+    }
+
+    /// <summary>
+    /// Where a warning about a user-chosen runtime root goes (the daemon points it at its log). Null: the trace.
+    /// </summary>
+    public static Action<string>? Warn { get; set; }
+
+    private static readonly System.Collections.Concurrent.ConcurrentDictionary<string, byte> WarnedPaths =
+        new(OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal);
 
     internal static bool IsConfiguredRuntimeRoot(string path) =>
         BeagleTermPaths.RuntimeRoot(PathSettings.Current) is { } root && SamePath(root, path);
@@ -50,13 +91,20 @@ public static class PrivateDirectory
 
     /// <summary>
     /// A directory the user chose: created owner-only when absent, otherwise left exactly as it is
-    /// and refused (with the reason) only when it is not this user's or others may write in it.
+    /// and refused (with the reason) only when it is not this user's or others may write in it. On Windows a grant to
+    /// others is logged, not refused (<see cref="WindowsOwnerOnly.CheckUserChosen"/> says why).
     /// </summary>
     internal static void EnsureUserChosen(string path)
     {
         if (OperatingSystem.IsWindows())
         {
-            Directory.CreateDirectory(path);
+            var check = WindowsOwnerOnly.CheckUserChosen(path);
+            if (check.Refusal is { } why)
+                throw new UnauthorizedAccessException($"{why}; the daemon's socket would be open to others. Fix it, or set another runtime directory.");
+            if (check.Warning is { } warning)
+                WarnOnce(path, $"{warning}: another account could replace the socket there. Using it, as configured, and refusing " +
+                    "clients whose user cannot be read (a window run as administrator is one). Remove that grant, or set a runtime " +
+                    "directory in your profile, to keep them out.");
             return;
         }
 
@@ -86,15 +134,12 @@ public static class PrivateDirectory
     /// Creates <paramref name="path"/> or adopts the one there, leaving it a real directory with
     /// mode 0700 owned by this user. False — and nothing is changed — for a symbolic link, or for a
     /// directory this user cannot narrow (<c>chmod</c> succeeds only for the owner, so that is the
-    /// ownership check). On Windows the directory is simply created: per-user temp is per user.
+    /// ownership check). On Windows the same holds through the ACL (<see cref="WindowsOwnerOnly"/>): one grant, this
+    /// user's, nothing inherited, and a link or junction refused.
     /// </summary>
     public static bool TryEnsure(string path)
     {
-        if (OperatingSystem.IsWindows())
-        {
-            Directory.CreateDirectory(path);
-            return true;
-        }
+        if (OperatingSystem.IsWindows()) return WindowsOwnerOnly.TryEnsure(path);
 
         try
         {

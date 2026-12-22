@@ -182,7 +182,7 @@
       {#if snapshot?.at}<span class="as-of">as of {ageText(snapshot.at, now)} ago</span>{/if}
       <button type="button" class="icon-btn" onclick={() => fleetAllocationStore.refresh()}
         disabled={fleetAllocationStore.loading} title="Ask the daemon again" aria-label="Refresh">⟳</button>
-      <button type="button" class="icon-btn" bind:this={closeBtn} onclick={onClose}
+      <button data-panel-close type="button" class="icon-btn" bind:this={closeBtn} onclick={onClose}
         title="Close (Esc)" aria-label="Close fleet panel">✕</button>
     </header>
 

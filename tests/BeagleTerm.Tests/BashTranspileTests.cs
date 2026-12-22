@@ -26,6 +26,37 @@ public class BashTranspileStaticTests
         Assert.Equal(expected, PowerShellHost.TranspileBashStatic(command));
     }
 
+    // What ps-bash emits as the start of a relative cd: a helper that prefers the PROCESS's folder, which in the daemon
+    // is whichever session moved last.
+    private const string ProcessFolderBase = "[PsBash.Cmdlets.BashRuntime]::CdBase($ExecutionContext.SessionState)";
+
+    [Theory]
+    [InlineData("cd build && pwd", 1)]
+    [InlineData("(cd build && pwd)", 1)]
+    [InlineData("cd .. && pwd", 1)]
+    [InlineData("cd - && pwd", 1)]
+    [InlineData("cd \"$dir/sub\" && ls", 1)]
+    [InlineData("go() { cd src && ls; }; cd build && go", 2)]
+    public void ATranspiledCd_StartsFromTheSessionsLocation(string command, int cds)
+    {
+        const string sessionLocation = "$__psbash_cd_base = $ExecutionContext.SessionState.Path.CurrentFileSystemLocation.ProviderPath;";
+        var emitted = PsBash.Core.Transpiler.BashTranspiler.Transpile(command);
+        // When this fails, the package emits something else: see whether a cd still needs the replacement at all.
+        Assert.Equal(cds, emitted.Split("$__psbash_cd_base = " + ProcessFolderBase + ";").Length - 1);
+
+        var transpiled = PowerShellHost.TranspileBashStatic(command);
+
+        Assert.NotNull(transpiled);
+        Assert.DoesNotContain("CdBase(", transpiled);
+        Assert.Equal(cds, transpiled.Split(sessionLocation).Length - 1);
+    }
+
+    [Fact]
+    public void TheHelpersNameInTheUsersOwnText_IsLeftAlone()
+    {
+        Assert.Contains(ProcessFolderBase, PowerShellHost.TranspileBashStatic($"echo '{ProcessFolderBase}'"));
+    }
+
     /// <summary>
     /// PsBash 0.15 appends a signal poll (<c>Invoke-BashPendingSignals</c>) after every statement, and
     /// counting it as a translation sent PowerShell lines through the transpiler: on every host
@@ -269,7 +300,7 @@ public class BashTranspileTests : IClassFixture<SharedPowerShellHostFixture>
         // the Unix temp environment before a transpiled command can run.
         Skip.IfNot(OperatingSystem.IsLinux(), "TEMP is absent only on Unix hosts");
 
-        var path = "/tmp/beagle-cat-tmp-regression.txt";
+        var path = $"/tmp/beagle-cat-tmp-regression-{Guid.NewGuid():N}.txt";
         const string expected = "hello-from-beagle-tmp";
         await File.WriteAllTextAsync(path, expected);
         try

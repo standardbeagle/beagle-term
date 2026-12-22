@@ -23,7 +23,7 @@ namespace BeagleTerm.Tests.Sessions;
 /// </summary>
 public sealed class TranscriptRecoveryTests : IAsyncLifetime
 {
-    private readonly string _root = Path.Combine(Path.GetTempPath(), "beagleterm-tests", "recovery-" + Guid.NewGuid().ToString("N"));
+    private readonly string _root = TestTemp.NewPath("beagleterm-tests-recovery-");
     private TranscriptStore _store = null!;
 
     public Task InitializeAsync()
@@ -195,6 +195,84 @@ public sealed class TranscriptRecoveryTests : IAsyncLifetime
         Assert.True(line > 0);
         Assert.True(history.Single(e => e.Kind == HistoryEntryKind.Command && e.ExecutionId == "x1").Seq < line);
         Assert.True(history.Single(e => e.Kind == HistoryEntryKind.Command && e.ExecutionId == "x2").Seq > line);
+    }
+
+    /// <summary>
+    /// The user's clear deletes the finished output it covers: from memory, from the live file and from the archive the
+    /// live file overflowed into, so no restart, reload or transcript read brings it back. What still runs is kept
+    /// whole wherever it is, and the commands stay for recall.
+    /// </summary>
+    [Fact]
+    public async Task Console_ClearOutput_DeletesFinishedOutputOnDiskToo_AndKeepsWhatRuns()
+    {
+        var root = Path.Combine(_root, "clear");
+        await using var store = new TranscriptStore(root, maxFileBytes: 2_000);
+        var first = new ConsoleProcess("sm-1");
+        await first.BindPersistenceAsync(store, "k", Header("d-1"));
+        first.AppendCommand("long-runner", "run");
+        first.AppendOutput("running-early", "run");
+        for (var i = 0; i < 40; i++)
+        {
+            first.AppendCommand($"make {i}", $"x{i}");
+            first.AppendOutput($"finished-output-{i}", $"x{i}");
+            first.AppendComplete(0, $"x{i}");
+        }
+        first.AppendOutput("running-late", "run");
+        await store.FlushAsync();
+        var archive = TranscriptStore.ArchivePathOf(store.PathFor("console", "k"));
+        Assert.Contains("finished-output-0", await File.ReadAllTextAsync(archive));
+
+        var cleared = first.ClearOutput(only: null, clearing: null, isRunning: _ => false);
+        await cleared.Persisted;
+
+        Assert.Equal(40, cleared.ExecutionIds.Count);
+        Assert.Equal("run", Assert.Single(cleared.Running));
+        var all = (await store.LoadAsync("console", "k", includeArchive: true))!.Lines;
+        Assert.DoesNotContain(all, l => l.Contains("finished-output"));
+        Assert.Contains(all, l => l.Contains("running-early"));
+        Assert.Contains(all, l => l.Contains("running-late"));
+        Assert.DoesNotContain("finished-output", await File.ReadAllTextAsync(archive));
+
+        // A restart seeds from the file: nothing cleared comes back, the commands are still recalled.
+        var second = new ConsoleProcess("sm-2");
+        await second.BindPersistenceAsync(store, "k", Header("d-2"));
+        Assert.DoesNotContain(second.GetHistory(), e => e.ExecutionId is { } id && id != "run");
+        Assert.Contains("make 39", ConsoleProcess.ClearedCommands(second.GetHistory()));
+    }
+
+    /// <summary>The <c>clear</c> that asks is itself finished output: it has not completed yet, and leaves nothing behind when it does.</summary>
+    [Fact]
+    public async Task Console_ClearOutput_TakesTheClearCommandWithIt()
+    {
+        var console = new ConsoleProcess("sm-1");
+        await console.BindPersistenceAsync(_store, "k", Header("d-1"));
+        console.AppendCommand("clear", "c1");
+        await console.ClearOutput(only: null, clearing: "c1", isRunning: _ => true).Persisted;
+        console.AppendOutput("late", "c1");
+        console.AppendComplete(0, "c1");
+        await _store.FlushAsync();
+
+        Assert.DoesNotContain(console.GetHistory(), e => e.ExecutionId == "c1");
+        Assert.DoesNotContain((await _store.LoadAsync("console", "k"))!.Lines, l => l.Contains("\"c1\""));
+    }
+
+    [Fact]
+    public async Task Console_ClearOutput_OfNamedExecutions_NeverTakesOneThatRuns()
+    {
+        var console = new ConsoleProcess("sm-1");
+        await console.BindPersistenceAsync(_store, "k", Header("d-1"));
+        foreach (var id in new[] { "a", "b" })
+        {
+            console.AppendCommand(id, id);
+            console.AppendComplete(0, id);
+        }
+        console.AppendCommand("still going", "r");
+
+        var cleared = console.ClearOutput(only: ["a", "r"], clearing: null, isRunning: _ => false);
+        await cleared.Persisted;
+
+        Assert.Equal("a", Assert.Single(cleared.ExecutionIds));
+        Assert.Equal(new[] { "b", "r" }, console.GetHistory().Where(e => e.Kind == HistoryEntryKind.Command).Select(e => e.ExecutionId!).ToArray());
     }
 
     /**

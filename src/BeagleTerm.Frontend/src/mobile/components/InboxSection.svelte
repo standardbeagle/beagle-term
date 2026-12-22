@@ -140,7 +140,8 @@
       kind: question ? 'question' : 'update',
       inText: isTextField(active),
       onOption: isOption(el, active),
-      dismissible: dismissible(row)
+      dismissible: dismissible(row),
+      escDismisses: true
     });
     if (!action) return;
     const multiple = row.kind === 'post' && !!row.post.question?.multiple;

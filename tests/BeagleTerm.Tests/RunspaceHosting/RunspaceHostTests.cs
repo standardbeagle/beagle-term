@@ -26,7 +26,7 @@ internal static class RunspaceHostTestSetup
     /// </summary>
     internal static readonly string Root = RepoRoot() is { } repo
         ? Path.Combine(repo, "test-results", "pshost")
-        : Path.Combine(Path.GetTempPath(), "bt-pshost-tests");
+        : Directory.CreateTempSubdirectory("bt-pshost-tests-").FullName;
 
     private static string? RepoRoot()
     {
@@ -209,7 +209,7 @@ public sealed class RunspaceHostTests(ITestOutputHelper output) : IAsyncLifetime
     public async Task HostedSession_ADirectoryThatCannotBeEntered_RefusesTheCommand()
     {
         var sm = await ManagerAsync();
-        var missing = Path.Combine(Path.GetTempPath(), "bt-no-such-" + Guid.NewGuid().ToString("N"));
+        var missing = TestTemp.NewPath("bt-no-such-");
         var ex = await Assert.ThrowsAsync<CwdSyncException>(() => RunAsync(sm, "'should not run'", syncCwd: missing));
         Assert.Equal(missing, ex.Path);
     }
@@ -280,7 +280,13 @@ public sealed class RunspaceHostTests(ITestOutputHelper output) : IAsyncLifetime
             for (var i = 0; i < count; i++) File.Create(Path.Combine(dir.FullName, $"{stem}-{i:D5}")).Dispose();
             var sm = await ManagerAsync();
 
-            var children = Assert.IsAssignableFrom<IReadOnlyCollection<ObjectData>>(sm.GetChildren(dir.FullName));
+            // What is under test is that an answer past one frame arrives whole, not how fast a loaded runner lists
+            // 3000 files through the host: on a busy Windows runner the listing alone took 26s and the 7s product
+            // budget reported a lost host for a reason that has nothing to do with framing.
+            IReadOnlyCollection<ObjectData> children;
+            HostedRunspace.ReadDeadline = TimeSpan.FromMinutes(2);
+            try { children = Assert.IsAssignableFrom<IReadOnlyCollection<ObjectData>>(sm.GetChildren(dir.FullName)); }
+            finally { HostedRunspace.ReadDeadline = HostedRunspace.DefaultReadDeadline; }
 
             Assert.Equal(count, children.Count);
             Assert.Equal(count, children.Select(c => c.Path).Distinct().Count());
@@ -316,6 +322,11 @@ public sealed class RunspaceHostTests(ITestOutputHelper output) : IAsyncLifetime
                 older!.CallAsync("children", new JsonObject { ["path"] = dir.FullName }, Timeout.InfiniteTimeSpan, CancellationToken.None)
                     .WaitAsync(TestTimeouts.Hang));
             Assert.Equal(RunspaceHostProtocol.Errors.TooLarge, ex.Code);
+            // The daemon reads it as a refusal it can show: typed, so sm.getChildren answers with it instead of the
+            // dispatcher's "Internal error", and naming the limit.
+            var shown = Assert.IsType<RunspaceAnswerTooLargeException>(HostedRunspace.MapCallError(ex));
+            Assert.Contains("too large to send", shown.Message);
+            Assert.Contains($"{RunspaceHostProtocol.MaxReplyBytes / (1024 * 1024)} MB", shown.Message);
             // This client took the host from its HostedRunspace, so it is the one to end it.
             try { await older!.CallAsync("stop", null, HostedRunspace.StopDeadline, CancellationToken.None); } catch { }
         }

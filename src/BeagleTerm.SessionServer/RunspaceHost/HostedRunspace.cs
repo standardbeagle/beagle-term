@@ -22,7 +22,11 @@ namespace BeagleTerm.SessionServer.RunspaceHost;
 internal sealed class HostedRunspace : IAsyncDisposable
 {
     /// <summary>The deadline on a read beyond the host's own 2s runspace wait (<c>ReadWait</c>).</summary>
-    internal static readonly TimeSpan ReadDeadline = TimeSpan.FromSeconds(7);
+    internal static readonly TimeSpan DefaultReadDeadline = TimeSpan.FromSeconds(7);
+
+    /// <summary>The read budget; <see cref="DefaultReadDeadline"/> in the product. A test that measures what a
+    /// large answer does, not how fast a loaded runner lists a directory, widens it (serial collection only).</summary>
+    internal static TimeSpan ReadDeadline { get; set; } = DefaultReadDeadline;
 
     /// <summary><c>pty.resolve</c> waits up to 30s for a running command in the host; this is that and a margin.</summary>
     internal static readonly TimeSpan PtyResolveDeadline = TimeSpan.FromSeconds(35);
@@ -185,16 +189,16 @@ internal sealed class HostedRunspace : IAsyncDisposable
         };
     }
 
-    private static Exception MapCallError(RunspaceHostCallException ex) => ex.Code switch
+    internal static Exception MapCallError(RunspaceHostCallException ex) => ex.Code switch
     {
         RunspaceHostProtocol.Errors.Busy => new RunspaceBusyException(),
         RunspaceHostProtocol.Errors.Stopping => new InvalidOperationException(SessionManagerInstance.StoppingMessage),
         RunspaceHostProtocol.Errors.Abandoned => new InvalidOperationException(SessionManagerInstance.RunspaceAbandonedMessage),
         RunspaceHostProtocol.Errors.Cancelled => new OperationCanceledException(),
-        RunspaceHostProtocol.Errors.TooLarge => new InvalidOperationException("the answer is too large to send"),
         // A host older than this daemon that lacks a read answers like a busy runspace: every caller
         // of a read already handles that, and says to try again.
         RunspaceHostProtocol.Errors.UnknownMethod => new RunspaceBusyException(),
+        RunspaceHostProtocol.Errors.TooLarge => new RunspaceAnswerTooLargeException(),
         _ => new InvalidOperationException("the runspace host failed the request"),
     };
 
@@ -450,6 +454,7 @@ internal sealed class HostedRunspace : IAsyncDisposable
         catch (Exception ex) when (ex is RunspaceHostLostException or RunspaceHostCallException) { }
         await _client.DisposeAsync().ConfigureAwait(false);
         await EnsureExitedAsync(TimeSpan.FromSeconds(10)).ConfigureAwait(false);
+        BeagleTerm.Utilities.HostPipeEndpoint.Remove(PipeName);
         FailOpenExecutions("the PowerShell session was stopped");
         Ended();
     }
@@ -464,6 +469,7 @@ internal sealed class HostedRunspace : IAsyncDisposable
         _client.OnClosed = null;
         var process = _process ?? TryGetProcess(HostPid);
         try { if (process is { HasExited: false }) process.Kill(entireProcessTree: true); } catch { }
+        BeagleTerm.Utilities.HostPipeEndpoint.Remove(PipeName);
         _ = _client.DisposeAsync().AsTask();
         FailOpenExecutions("the PowerShell session was stopped while a command would not stop");
         Ended();
@@ -531,6 +537,7 @@ internal sealed class HostedRunspace : IAsyncDisposable
         {
             try { own.Kill(entireProcessTree: true); } catch { }
         }
+        BeagleTerm.Utilities.HostPipeEndpoint.Remove(PipeName);
     }
 
     private void FailOpenExecutions(string reason)
@@ -544,4 +551,17 @@ internal sealed class HostedRunspace : IAsyncDisposable
         if (Volatile.Read(ref _detached) == 1) return;
         await StopAsync().ConfigureAwait(false);
     }
+}
+
+/// <summary>
+/// A read whose answer is larger than the runspace link carries (<see cref="RunspaceHostProtocol.Errors.TooLarge"/>:
+/// over <see cref="RunspaceHostProtocol.MaxReplyBytes"/>, which this daemon takes in parts). Its message is safe to
+/// show a client and names the limit: callers answer with it rather than letting the dispatcher scrub it to
+/// "Internal error", which said nothing about why a folder did not open.
+/// </summary>
+internal sealed class RunspaceAnswerTooLargeException : InvalidOperationException
+{
+    public static readonly string UserMessage =
+        $"The answer is too large to send from the session's runspace host: {RunspaceHostProtocol.MaxReplyBytes / (1024 * 1024)} MB is the most one answer can carry";
+    public RunspaceAnswerTooLargeException() : base(UserMessage) { }
 }

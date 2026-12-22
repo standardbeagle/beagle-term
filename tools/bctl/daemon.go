@@ -30,7 +30,7 @@ type DaemonEndpoint struct {
 //
 // The runtime directory is derived exactly as the daemon derives it (SocketPathBuilder.GetBaseDir):
 // $XDG_RUNTIME_DIR/beagle-term<suffix> when that directory exists, otherwise
-// <temp>/beagle-term-<UID|user><suffix>. <suffix> is empty for the default instance and
+// <temp>/beagle-term-<user><suffix>. <suffix> is empty for the default instance and
 // "-<name>" for BEAGLETERM_INSTANCE=<name>, so a named instance's daemon is never mistaken for the
 // default one's.
 func DiscoverDaemon() (DaemonEndpoint, error) {
@@ -54,6 +54,12 @@ func DiscoverDaemon() (DaemonEndpoint, error) {
 	}
 	for _, dir := range socketCandidateDirs(in) {
 		tried = append(tried, filepath.Join(dir, "local-server.info"))
+	}
+	// And where an earlier build's daemon still is, when UID is exported. Not from a directory others could have made.
+	for _, dir := range legacyUIDDirs(in, os.Getenv("UID")) {
+		if whyNotPrivateDir(dir) == "" {
+			tried = append(tried, filepath.Join(dir, "local-server.info"), filepath.Join(dir, shortDigest("local-server")+".info"))
+		}
 	}
 	for _, p := range tried {
 		if data, err = os.ReadFile(p); err == nil {

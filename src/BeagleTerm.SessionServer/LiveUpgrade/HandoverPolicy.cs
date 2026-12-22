@@ -59,7 +59,7 @@ internal static class HandoverPolicy
         // Desktops (desktops.db, the whole layout in memory).
         "desktop.create", "desktop.detach", "desktop.reattach", "desktop.shutdown", "desktop.rename", "desktop.setHomeHost",
         "desktop.reorder", "desktop.addProcess", "desktop.removeProcess", "desktop.setForeground", "desktop.updateProcess",
-        "desktop.recordAttachment", "desktop.forgetAttachment", "desktop.moveProcess", "desktop.setPlacement", "desktop.setDockColumns",
+        "desktop.recordAttachment", "desktop.forgetAttachment", "desktop.changePaneTabs", "desktop.moveProcess", "desktop.setPlacement", "desktop.setDockColumns",
         // What a terminal is called, does and waits for (in the manifest), and its end. Killing one takes a grace, then a wait for the
         // kernel: over 5 s only for a program that cannot be killed, or several stubborn ones in one pane.kill. Waited for all the same, as
         // desktop.shutdown is: what comes after the stop (the check marked cancelled, the desktop's rows forgotten) is handed over.
@@ -78,7 +78,11 @@ internal static class HandoverPolicy
         "backlog.add", "backlog.remove", "backlog.reorder", "backlog.update", "backlog.pause", "backlog.resume", "backlog.retry",
         "backlog.clear", "backlog.addSource", "backlog.removeSource",
         "project.pin", "project.forget", "check.report", "status.set", "status.clear", "turn.report", "events.emit",
+        // UI actions: an installed one is a file, written before the answer; a terminal's lives in memory, like a status item.
+        "action.register", "action.remove",
         Leftovers.LeftoverRpcHandler.ModeMethod,
+        // Add-ons: a change rewrites addons.kdl and starts or ends one; the successor's supervisor is the one that acts.
+        "addon.add", "addon.switch", "addon.remove", "addon.enable", "addon.disable", "addon.restart",
         HttpCapabilityMethods.CollectionsSave, HttpCapabilityMethods.CollectionsDelete,
         HttpCapabilityMethods.EnvironmentsSave, HttpCapabilityMethods.EnvironmentsDelete,
     };
@@ -136,6 +140,7 @@ internal static class HandoverPolicy
         "pane.list", "pane.windows", "session.list", "operation.get", "operation.list", "template.list", "shell.list",
         "acp.list", "acp.agents", "acp.reviewRules", "acp.terminalRead", "ai.list", "copilot.transcript",
         "msg.directory", "msg.waiting", "msg.status", "events.query", "check.list", "check.get", "status.list",
+        "action.list", "action.get",
         "notice.list", "notice.get", "post.list", "post.get", "post.roundDiff", "surface.list", "surface.archiveList", "surface.archiveGet",
         "desktop.list", "desktop.resolve", "backlog.list", "backlog.sources",
         "project.identify", "project.list", "project.config", "project.summary",
@@ -143,7 +148,7 @@ internal static class HandoverPolicy
         "secret.list", "secret.status", "secret.resolve", "secret.usage", "secret.credential", "secret.leasesFor",
         "secret.backup.status", "secret.backup.hook.log", "secret.restore.inspect",
         "file.stat", "file.read", "file.serve", "filetree.list", "filetree.stat", "net.listeners",
-        Leftovers.LeftoverRpcHandler.ListMethod, BuildStatus.BuildStatusRpcHandler.Method, TelemetryRpcHandler.DrainMethod,
+        "addon.list", "addon.hooked", "addon.offers", Leftovers.LeftoverRpcHandler.ListMethod, BuildStatus.BuildStatusRpcHandler.Method, TelemetryRpcHandler.DrainMethod,
         HubGuard.HubStepGuard.Method,
         HttpCapabilityMethods.History, HttpCapabilityMethods.Parse, HttpCapabilityMethods.Format,
         HttpCapabilityMethods.CollectionsList, HttpCapabilityMethods.EnvironmentsList,

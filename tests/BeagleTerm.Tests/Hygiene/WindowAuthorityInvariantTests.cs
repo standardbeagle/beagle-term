@@ -66,6 +66,10 @@ public class WindowAuthorityInvariantTests
             (Needs.Local, "a consent card answered by a remote window: only a UserConsent question, and only with the web host's " +
                           "verified device (approvedBy, a WebAuthn assertion) — recorded with it; the local window answers as itself"),
 
+        [Ss + "Capabilities/UiActions/UiActionRpcHandler.cs::var userApproved = client.IsLocalWindow;"] =
+            (Needs.Local, "action.remove of an installed or bundled action as the user: the local window is the user; a terminal asks them (UserConsent), a phone may not"),
+        [Ss + "SessionServer.cs::LocalWindows = () => _clients.Values.Where(c => c.IsLocalWindow),"] =
+            (Needs.Local, "action.resulted for a terminal's run with no window showing that terminal: the desktop window opens its terminal"),
         [Ss + "StatusItems/StatusRpcHandler.cs::if (!client.IsLocalWindow)"] =
             (Needs.Local, "status.configure: choosing commands a host runs on its own, on a timer, is the desktop window's (docs/features/status-items.md)"),
 
@@ -118,10 +122,25 @@ public class WindowAuthorityInvariantTests
             (Needs.Any, "surface.action and close by:\"user\": answering an agent's question is what a phone is for; " +
                         "a consent card's extra proof (WebAuthn) is the web host's, before it relays, and the daemon " +
                         "requires the verified device a remote window names (the IsLocalWindow site below)"),
+        [Ss + "Addons/AddonRpcHandler.cs::if (caller.IsLocalWindow || (remote && caller.IsWindow)) return null;"] =
+            (Needs.Any, "a remote window turns on and off, and restarts, only what is already hooked up, and the web host gates it on the " +
+                        "device's scopes; adding, replacing and removing say remote: false, so only the local window does them unasked"),
+        [Ss + "Addons/AddonRpcHandler.cs::private static bool EditsHere(ServerClient client, JsonRpcRequest request) => CallerIdentity.Of(client, request) is { IsLocalWindow: true, ProcessId: null };"] =
+            (Needs.Local, "an add-on's command as written may hold a credential: only the window that edits it is sent it, every other " +
+                          "reader gets it with credentials replaced, and no list of secret names"),
+        [Ss + "Addons/AddonRpcHandler.cs::if (caller.ProcessId is null && !caller.IsWindow)"] =
+            (Needs.Any, "restarting what is on, or switching it: a client that is neither a window nor a terminal does nothing; what each may do is decided after"),
+        [Ss + "Addons/AddonRpcHandler.cs::return caller.IsWindow"] =
+            (Needs.Any, "which refusal a caller that may not change this is given; it grants nothing"),
         [Ss + "Posts/PostRpcHandler.cs::var all = request.GetParam(\"all\") is { ValueKind: JsonValueKind.True } || client.IsWindow;"] =
             (Needs.Any, "the user reads every project's notices"),
         [Ss + "Posts/PostRpcHandler.cs::if (client.IsWindow) return true;"] =
             (Needs.Any, "notice read / dismiss / action are the user's; the web host's gate decides which a device may send"),
+        [Ss + "Capabilities/UiActions/UiActionRpcHandler.cs::else if (client.IsWindow) by = \"window\";"] =
+            (Needs.Any, "action.run: choosing an action from a menu or the palette is the user's on any device, like status.run; " +
+                        "what it runs is an action a terminal or the user already put there, and its result opens only in the window that ran it"),
+        [Ss + "SessionServer.cs::WindowHolding = pid => _processHandler.TryGetOwnerClient(pid, out var c) && c.IsWindow ? c : null,"] =
+            (Needs.Any, "action.resulted for a run a terminal started: told to the window showing that terminal; it grants nothing"),
         [Ss + "StatusItems/StatusRpcHandler.cs::if (!client.IsWindow)"] =
             (Needs.Any, "status.run: clicking a status-bar item re-runs a command the desktop window already configured; it adds nothing"),
         [Ss + "ProcessRpcHandler.Badges.cs::if (!client.IsWindow)"] =

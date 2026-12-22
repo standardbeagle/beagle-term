@@ -26,9 +26,11 @@ on:
       - "nuget.config"
       - ".tman.kdl"
       - ".github/workflows/dotnet-tests.yml"
-  # `labeled`: labelling a pull request merge-ready is what runs the Windows job for it (below).
+  # A draft runs the GitHub-hosted lints only; the rest starts when it is marked ready.
   pull_request:
-    types: [opened, synchronize, reopened, labeled]
+    types: [opened, synchronize, reopened, ready_for_review]
+  # merge-batch.yml runs this workflow for a batch of pull requests; its event is then that push.
+  workflow_call:
   workflow_dispatch:
 
 permissions:
@@ -38,7 +40,8 @@ concurrency:
   # A newer push to the same pull request or branch makes this run's result moot: cancel it rather
   # than spend a Windows runner on it (merging five PRs used to queue fifteen Windows jobs, of which
   # only the last three meant anything). A manual dispatch is its own group and is never cancelled.
-  group: ${{ github.workflow }}-${{ github.event_name == 'workflow_dispatch' && github.run_id || github.event.pull_request.number || github.ref }}
+  # A name of its own: called from merge-batch.yml, github.workflow is the caller's name, and one group for all would cancel all but one.
+  group: dotnet-tests-${{ github.event_name == 'workflow_dispatch' && github.run_id || github.event.pull_request.number || github.ref }}
   cancel-in-progress: true
 
 jobs:
@@ -47,39 +50,55 @@ jobs:
   # passed. So the workflow always runs, and the job below is skipped when nothing it checks changed.
   # Fails open: any doubt (API error, 3000+ files, a push or dispatch) runs the checks.
   #
-  # It also decides whether the Windows job runs at all. The self-hosted Windows runners are also
-  # the E2E boxes, and running them on every push of every pull request queued them for hours. So
-  # on a pull request it runs only when the pull request is labelled `merge-ready` (the merge loop
-  # adds it; a later push to a labelled pull request runs it again) or changes Windows-specific
-  # code (scripts/ci/windows-checks-needed.sh, read from the BASE commit so a pull request cannot
-  # loosen it for itself). A push to main, a dispatch and a fork's pull request (GitHub-hosted
-  # Windows) always run it. See "CI" in AGENTS.md for the check states this produces.
+  # It also decides whether the slow jobs run at all: on a merge batch, a push to main, a dispatch and a fork's pull request, never
+  # on a pull request of this repository (scripts/ci/windows-checks-needed.sh, read from the BASE branch so a pull request cannot
+  # loosen it for itself). See "CI" in AGENTS.md.
   changes:
-    runs-on: ${{ (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository) && 'ubuntu-latest' || fromJSON('["self-hosted", "Linux", "X64"]') }}
+    runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
       contents: read
       pull-requests: read
+      actions: read
     outputs:
       relevant: ${{ steps.files.outputs.relevant }}
       scan: ${{ steps.files.outputs.scan }}
       windows: ${{ steps.windows.outputs.windows }}
     steps:
-      - name: Rules (base commit)
+      # The merge batch moves main to the commit it tested (merge-batch.yml), so that push has nothing left to test.
+      # Any doubt runs the checks.
+      - id: batch
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ON_MAIN: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+        run: |
+          tested=false
+          if [ "$ON_MAIN" = true ]; then
+            passed=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/merge-batch.yml/runs?head_sha=$GITHUB_SHA&status=success&per_page=1" --jq .total_count) || passed=0
+            [ "$passed" -gt 0 ] 2>/dev/null && tested=true
+          fi
+          echo "tested=$tested" >> "$GITHUB_OUTPUT"
+          echo "tested by the merge batch: $tested"
+
+      - name: Rules (base branch)
         if: github.event_name == 'pull_request'
         uses: actions/checkout@v4
         with:
-          ref: ${{ github.event.pull_request.base.sha }}
+          # The base branch as it is now: base.sha is the commit GitHub recorded when the pull request last changed, and a
+          # labelled old one still got the rules from before #722 (2026-12-22).
+          ref: ${{ github.event.pull_request.base.ref }}
           sparse-checkout: scripts/ci
           path: base-rule
           persist-credentials: false
 
-      # scripts/ci/dotnet-checks-needed.sh decides (from the BASE commit); a base without it keeps the old rule.
+      # scripts/ci/dotnet-checks-needed.sh decides (from the BASE branch); a base without it keeps the old rule.
       - id: files
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
           EVENT: ${{ github.event_name }}
+          TESTED: ${{ steps.batch.outputs.tested }}
           PR: ${{ github.event.pull_request.number }}
         run: |
           rule=base-rule/scripts/ci/dotnet-checks-needed.sh
@@ -95,11 +114,13 @@ jobs:
               relevant=false
               while IFS= read -r f; do
                 for p in 'src/*' 'tests/*' 'third_party/XTerm.NET/*' 'scripts/*' 'tools/lint/*' 'Directory.Build.props' 'Directory.Build.targets' 'Directory.Packages.props' 'global.json' 'nuget.config' '.tman.kdl' '.github/workflows/dotnet-tests.yml'; do
+                  # shellcheck disable=SC2254 # $p is a path glob on purpose
                   case "$f" in $p) relevant=true ;; esac
                 done
               done <<< "$files"
             fi
           fi
+          if [ "$TESTED" = true ]; then relevant=false; scan=false; reason="the merge batch tested this commit"; fi
           echo "relevant=$relevant" >> "$GITHUB_OUTPUT"
           echo "scan=$scan" >> "$GITHUB_OUTPUT"
           echo "::notice title=.NET suite::relevant=$relevant scan=$scan: $reason"
@@ -111,29 +132,28 @@ jobs:
           EVENT: ${{ github.event_name }}
           PR: ${{ github.event.pull_request.number }}
           FORK: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository }}
-          MERGE_READY: ${{ contains(github.event.pull_request.labels.*.name, 'merge-ready') }}
         run: |
           rule=base-rule/scripts/ci/windows-checks-needed.sh
           if [ "$EVENT" != pull_request ]; then out=$'windows=true\nreason=not a pull request'
           elif [ -f "$rule" ]; then out=$(bash "$rule" "$GITHUB_REPOSITORY" "$PR")
-          else out=$'windows=true\nreason=the base commit has no Windows rule'
+          else out=$'windows=true\nreason=the base branch has no Windows rule'
           fi
           windows=$(sed -n 's/^windows=//p' <<< "$out"); reason=$(sed -n 's/^reason=//p' <<< "$out")
           [ "$windows" = false ] || windows=true
           echo "windows=$windows" >> "$GITHUB_OUTPUT"
-          echo "::notice title=Windows jobs::$([ "$windows" = true ] && echo run || echo 'deferred until labelled merge-ready'): $reason"
+          echo "::notice title=Windows jobs::$([ "$windows" = true ] && echo run || echo 'on the merge batch'): $reason"
 
   # `test` is a required check, and GitHub counts a SKIPPED required check as passed. So neither
   # job below is ever skipped under the name `test`: GitHub does not evaluate a skipped job's
-  # expression name, it shows the expression's text. A deferred PR (relevant, but no merge-ready
-  # label and no Windows-specific change) therefore has no `test` check at all, which a required
-  # check reads as "Expected" (pending); a PR that touches nothing the suite checks gets `test`
+  # expression name, it shows the expression's text. A pull request whose `test` runs on the
+  # merge batch therefore has no `test` check at all, which a required check reads as "Expected" (pending):
+  # nobody merges it by hand past the batch by accident; a PR that touches nothing the suite checks gets `test`
   # as a success from this no-op on Linux (it used to be a skipped `test`).
   test-not-needed:
     needs: changes
     name: ${{ needs.changes.outputs.relevant == 'false' && needs.changes.outputs.scan != 'true' && 'test' || 'test (nothing to test)' }}
     if: needs.changes.result == 'success' && needs.changes.outputs.relevant == 'false' && needs.changes.outputs.scan != 'true'
-    runs-on: ${{ (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository) && 'ubuntu-latest' || fromJSON('["self-hosted", "Linux", "X64"]') }}
+    runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
       - shell: bash
@@ -141,12 +161,12 @@ jobs:
 
   # A pull request that touches only frontend or E2E files no test reads (scripts/ci/dotnet-suite-reads.txt) needs
   # only the tests that scan those trees as text. They are platform-neutral, so they run here, on Linux, under the
-  # required check's name, instead of the whole Windows suite (~30m). fleet-linux: more than one host serves it.
+  # required check's name, instead of the whole Windows suite (~30m), on GitHub's machines: they need nothing of ours.
   test-scanners:
     needs: changes
     name: ${{ needs.changes.outputs.relevant == 'false' && needs.changes.outputs.scan == 'true' && 'test' || 'test (tree scans)' }}
-    if: needs.changes.result == 'success' && needs.changes.outputs.relevant == 'false' && needs.changes.outputs.scan == 'true'
-    runs-on: ${{ (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository) && 'ubuntu-latest' || fromJSON('["self-hosted", "Linux", "X64", "fleet-linux"]') }}
+    if: needs.changes.result == 'success' && needs.changes.outputs.relevant == 'false' && needs.changes.outputs.scan == 'true' && !github.event.pull_request.draft
+    runs-on: ubuntu-latest
     timeout-minutes: 30
     defaults:
       run:
@@ -176,9 +196,13 @@ jobs:
           grep -qE 'Passed!|Failed!' scan.log
           ! grep -qE 'Total: +0,|No test matches' scan.log
 
-  test:
+  # The Windows suite: built once here, then run in four shards at the same time on whichever Windows runners are free, and `test`
+  # says whether every test of the build ran once and passed. One job did all of it before, in 24 minutes (2026-12-21): 4-6 of
+  # build, then 14-29 of tests, of which most are in collections that run alone, so more threads do not shorten them and more
+  # machines do. scripts/ci/test-shards.ps1 has the rules, scripts/ci/test-shards.txt which class is in which shard.
+  test-build:
     needs: changes
-    name: ${{ needs.changes.outputs.windows == 'true' && 'test' || 'test (deferred until merge-ready)' }}
+    name: ${{ needs.changes.outputs.windows == 'true' && 'test build' || 'test build (on the merge batch)' }}
     if: needs.changes.result == 'success' && needs.changes.outputs.relevant == 'true' && needs.changes.outputs.windows == 'true'
     # A fork PR runs on GitHub-hosted Windows; everything else on the self-hosted Windows runner. See "Runners" in CONTRIBUTING.md.
     runs-on: ${{ (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository) && 'windows-latest' || fromJSON('["self-hosted", "Windows", "X64"]') }}
@@ -186,26 +210,15 @@ jobs:
     defaults:
       run:
         shell: pwsh -NoProfile -NonInteractive -Command ". '{0}'"
-    # 60m for the work, 95m for the queue. The job's clock starts before the work does: a self-hosted
-    # runner's job-started hook ("Set up runner") first waits for room in the machine's shared build queue,
-    # up to 90m, then books anyway (it gives up at 95m). At 60m for both, a job that only waited ended
-    # "cancelled" with no step run and no log (run 49515024723, 2026-12-15); the longest wait recorded is 79m.
-    # A hang is bounded by the two test steps' own limits, which start when the work does.
-    timeout-minutes: 155
-
+    # The work, and up to 95m of waiting for it: a self-hosted runner's job-started hook ("Set up runner") first waits for room
+    # in the machine's shared build queue, inside the job (run 49515024723, 2026-12-15, ended "cancelled" with no step run).
+    timeout-minutes: 125
     steps:
       - uses: actions/checkout@v4
 
-      # The runner service runs as NETWORK SERVICE, whose TEMP (C:\Windows\ServiceProfiles\
-      # NetworkService\AppData\Local\Temp) is too long to hold a Unix socket path (SocketPathBuilder's
-      # 100-byte budget): the daemon cannot bind, 71 gate tests fail and the E2E backend dies at
-      # startup. RUNNER_TEMP (C:\sb-runner\_work\_temp) is short and emptied after every job.
-      - name: Short TEMP for Unix socket paths
-        if: runner.os == 'Windows'
-        shell: pwsh -NoProfile -NonInteractive -Command ". '{0}'"
-        run: |
-          "TEMP=$env:RUNNER_TEMP" >> $env:GITHUB_ENV
-          "TMP=$env:RUNNER_TEMP" >> $env:GITHUB_ENV
+      # The job's own temp directory, emptied by the runner after the job, and on Windows short enough
+      # for a Unix socket path (.github/actions/private-temp).
+      - uses: ./.github/actions/private-temp
 
       - uses: actions/setup-dotnet@v4
         env:
@@ -231,57 +244,132 @@ jobs:
         run: |
           "PSHOME=$((Split-Path (Get-Command pwsh).Source))" >> $env:GITHUB_ENV
 
-      # LocalSessionBridge + integration tests spawn the real session-server; build it into the
-      # GUI output dir so those tests can find BeagleTerm.SessionServer.dll (else createSession fails).
-      - name: Build session server
-        run: dotnet build src/BeagleTerm.SessionServer/BeagleTerm.SessionServer.csproj -c Debug -o src/BeagleTerm/bin/Debug/net10.0/
+      # -p:SkipSessionServer=true: no linux-x64 SC/FD payload publish here (two `dotnet publish` runs, 4m, measured 2026-12-20).
+      # Only EmbeddedLinuxLayout_ContainsManagedProviderAndNativeSqliteAsset reads those payloads; it skips here and runs, named,
+      # in test-linux-integration, which builds them natively.
+      - name: Build the tests
+        timeout-minutes: 20
+        run: dotnet build tests/BeagleTerm.Tests/BeagleTerm.Tests.csproj -c Debug -p:SkipFrontend=true -p:SkipSessionServer=true
+
+      # LocalSessionBridge and the integration tests start the real session server from the GUI's output directory, else no session
+      # opens. That build has made it, so its files are copied there. It was a build of its own, which compiled its projects twice
+      # (1.6m). Only what is missing is copied: the files both have are the GUI's.
+      - name: Put the session server beside the GUI
+        run: |
+          $from = (Resolve-Path src/BeagleTerm.SessionServer/bin/Debug/net10.0).Path; $to = (Resolve-Path src/BeagleTerm/bin/Debug/net10.0).Path
+          $copied = 0
+          foreach ($f in Get-ChildItem $from -Recurse -File) {
+              $dest = Join-Path $to $f.FullName.Substring($from.Length + 1)
+              if (Test-Path $dest) { continue }
+              New-Item -ItemType Directory -Force (Split-Path $dest) | Out-Null
+              Copy-Item $f.FullName $dest; $copied++
+          }
+          if (-not (Test-Path (Join-Path $to 'BeagleTerm.SessionServer.dll'))) { throw "no BeagleTerm.SessionServer.dll in $to" }
+          "$copied files copied"
+
+      # What `test` holds the shards to: the whole suite's tests, listed by this build.
+      - name: List the tests
+        timeout-minutes: 10
+        run: |
+          dotnet test tests/BeagleTerm.Tests/BeagleTerm.Tests.csproj -c Debug --no-build --list-tests --filter "Category!=Live&Category!=Perf" > test-list.txt
+          if ($LASTEXITCODE -ne 0) { Get-Content test-list.txt -Tail 20; exit $LASTEXITCODE }
+          "$((Get-Content test-list.txt).Count) lines"
+
+      # The paths are relative to the checkout, so a shard unpacks them over its own. System32's tar is bsdtar, which has gzip built in.
+      - name: Pack the build
+        run: |
+          $dirs = Get-ChildItem src, tests, third_party -Recurse -Directory -Filter bin -Depth 3 | Where-Object { Test-Path (Join-Path $_ 'Debug') } |
+              ForEach-Object { (Resolve-Path -Relative $_).Substring(2) -replace '\\', '/' }
+          & "$env:SystemRoot\System32\tar.exe" --options gzip:compression-level=1 -czf test-build.tgz $dirs
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          "$($dirs -join ' '): $([int]((Get-Item test-build.tgz).Length / 1MB)) MB"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dotnet-test-build
+          path: test-build.tgz
+          compression-level: 0
+          retention-days: 7     # "Re-run failed jobs" needs it, and does not build again
+          overwrite: true
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dotnet-test-list
+          path: test-list.txt
+          retention-days: 7
+          overwrite: true
+
+  test-shard:
+    needs: [changes, test-build]
+    name: test shard ${{ matrix.shard }}
+    if: needs.changes.outputs.windows == 'true'     # never on a pull request of this repository, a draft or not (WorkflowDraftInvariantTests)
+    strategy:
+      fail-fast: false     # what fails is read from every shard
+      matrix:
+        shard: [1, 2, 3, 4]     # as many as test-shards.txt names, and as -Shards in the `test` job
+    runs-on: ${{ (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository) && 'windows-latest' || fromJSON('["self-hosted", "Windows", "X64"]') }}
+    # A step with no shell: runs pwsh, and GitHub's own pwsh template loads the runner account's profile.
+    defaults:
+      run:
+        shell: pwsh -NoProfile -NonInteractive -Command ". '{0}'"
+    timeout-minutes: 125     # as test-build: the wait for the machine is inside the job
+    steps:
+      - uses: actions/checkout@v4
+
+      # The job's own temp directory, emptied by the runner after the job, and on Windows short enough
+      # for a Unix socket path (.github/actions/private-temp).
+      - uses: ./.github/actions/private-temp
+
+      - uses: actions/setup-dotnet@v4
+        env:
+          # A self-hosted runner's service account cannot write C:\Program Files\dotnet, the
+          # installer's default; the tool cache is the runner's own and persists between runs.
+          DOTNET_INSTALL_DIR: ${{ runner.tool_cache }}/dotnet
+        with:
+          dotnet-version: "10.0.x"
+
+      - name: Set PowerShell SDK home
+        shell: pwsh -NoProfile -NonInteractive -Command ". '{0}'"
+        run: |
+          "PSHOME=$((Split-Path (Get-Command pwsh).Source))" >> $env:GITHUB_ENV
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: dotnet-test-build
+      - name: Unpack the build
+        run: |
+          & "$env:SystemRoot\System32\tar.exe" -xzf test-build.tgz
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Remove-Item test-build.tgz
 
       # Samples the runner's load for the whole test step (scripts/test-resources.ps1), so a perf
       # budget overrun can be told apart from a busy runner. Never in the tests' way.
       - name: Start resource sampler
-        shell: pwsh -NoProfile -NonInteractive -Command ". '{0}'"
         run: |
-          $id = "gh-${{ github.run_id }}-test"
+          $id = "gh-${{ github.run_id }}-test-${{ matrix.shard }}"
           "BEAGLE_TEST_RUN_ID=$id" >> $env:GITHUB_ENV
           New-Item -ItemType Directory -Force test-results/runs | Out-Null
           Start-Process pwsh -ArgumentList '-NoProfile','-File','scripts/test-resources.ps1','-RunId',$id,'-RootAncestorName','Runner.Worker','-StopFile',"$env:RUNNER_TEMP/stop-sampler" -WindowStyle Hidden
 
-      # ONE Windows job runs the whole suite, gate first. The gate used to be its own job in
-      # fast-checks.yml: every push then built the solution twice, ran the gate's tests twice, and
-      # paid setup twice, and the full suite ran on even when the gate had failed (54 times in 11
-      # days, 14 runner-hours). Windows runners are the CI bottleneck, so the fast tier now costs
-      # one step here and the rest of the suite runs only after the gate passes.
-      # The gate filter is the `tman gate` alias's (.tman.kdl): change both together. The second
-      # step's filter is exactly the rest of `tman test` (its complement within Category!=Live&Perf).
-      # Slowest of ~55 runs: gate 20m, the rest 14m. --blame-hang-timeout names a hung test long before these.
-      - name: Run fast gate
-        timeout-minutes: 30
-        run: >
-          dotnet test tests/BeagleTerm.Tests/BeagleTerm.Tests.csproj
-          -c Debug
-          -p:SkipFrontend=true
-          --filter "Category!=Live&Category!=SshIntegration&Category!=Integration&Category!=Perf&FullyQualifiedName!~.Integration.&FullyQualifiedName!~.SessionServer.&FullyQualifiedName!~.Acp.&FullyQualifiedName!~.PowerShell.Git.&FullyQualifiedName!~ExecuteAsync_AddsToHistory"
-          --blame-hang-timeout 4m --blame-hang-dump-type none
-          --logger "trx;LogFileName=gate-results.trx"
-          --results-directory ${{ github.workspace }}/test-results
-
-      - name: Run the rest of the suite
-        timeout-minutes: 25
-        run: >
-          dotnet test tests/BeagleTerm.Tests/BeagleTerm.Tests.csproj
-          -c Debug
-          --no-build
-          -p:SkipFrontend=true
-          --filter "(Category!=Live&Category!=Perf)&(Category=SshIntegration|Category=Integration|FullyQualifiedName~.Integration.|FullyQualifiedName~.SessionServer.|FullyQualifiedName~.Acp.|FullyQualifiedName~.PowerShell.Git.|FullyQualifiedName~ExecuteAsync_AddsToHistory)"
-          --blame-hang-timeout 4m --blame-hang-dump-type none
-          --logger "trx;LogFileName=test-results.trx"
-          --results-directory ${{ github.workspace }}/test-results
+      # vstest on the built assembly: `dotnet test` on the project would look for obj/, which is not shared. Two processes, the
+      # gate's tests and the rest, as the one job had: see test-shards.ps1. The second runs whatever the first did.
+      - name: Run the shard
+        timeout-minutes: 40
+        run: |
+          $failed = 0
+          foreach ($part in 'gate', 'rest') {
+            ./scripts/ci/test-shards.ps1 -Shard ${{ matrix.shard }} -Part $part -Settings "$env:RUNNER_TEMP/$part.runsettings"
+            dotnet test tests/BeagleTerm.Tests/bin/Debug/net10.0/BeagleTerm.Tests.dll `
+              --settings "$env:RUNNER_TEMP/$part.runsettings" `
+              --blame-hang-timeout 4m --blame-hang-dump-type none `
+              --logger "trx;LogFileName=shard-${{ matrix.shard }}-$part.trx" `
+              --results-directory "$env:GITHUB_WORKSPACE/test-results"
+            if ($LASTEXITCODE -ne 0) { $failed = $LASTEXITCODE }
+          }
+          exit $failed
 
       # Budgets report and never fail (tests/BeagleTerm.Tests/Helpers/PerfBudget.cs): each overrun
       # becomes a warning annotation on the run, never a red check.
       - name: Perf budget overruns
         if: always()
-        shell: pwsh -NoProfile -NonInteractive -Command ". '{0}'"
         run: |
           New-Item -ItemType File -Force "$env:RUNNER_TEMP/stop-sampler" | Out-Null
           pwsh -NoProfile -File scripts/perf-budgets.ps1 -Annotate
@@ -290,8 +378,41 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: dotnet-test-results
+          name: dotnet-test-results-${{ matrix.shard }}
           path: ${{ github.workspace }}/test-results
+          overwrite: true
+
+  # The required check: every shard passed, and together they ran exactly the tests the build lists, each once.
+  test:
+    needs: [changes, test-build, test-shard]
+    name: ${{ needs.changes.outputs.windows == 'true' && 'test' || 'test (on the merge batch)' }}
+    if: ${{ !cancelled() && needs.changes.result == 'success' && needs.changes.outputs.relevant == 'true' && needs.changes.outputs.windows == 'true' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: scripts/ci
+      - uses: actions/download-artifact@v4
+        with:
+          name: dotnet-test-list
+          path: build
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: dotnet-test-results-*
+          path: results
+      # Also when a shard failed: a failure that is already known must not hide a test that no shard ran.
+      - name: Every test ran once
+        shell: pwsh -NoProfile -NonInteractive -Command ". '{0}'"
+        run: ./scripts/ci/test-shards.ps1 -Verify -List build/test-list.txt -Results results -Shards 4 -Ended '${{ needs.test-shard.result }}'
+      - name: Every shard passed
+        if: ${{ always() }}
+        env:
+          BUILD: ${{ needs.test-build.result }}
+          SHARDS: ${{ needs.test-shard.result }}
+        run: |
+          echo "build=$BUILD shards=$SHARDS"
+          [ "$BUILD" = success ] && [ "$SHARDS" = success ]
 
   # The tests outside the gate, on Linux. Live upgrade, crash recovery, job control and the PTY host have
   # tests that only a Linux host can run; on the Windows job above they skip, so two of them failed on main
@@ -302,7 +423,7 @@ jobs:
   # `frontend`), so windows-gate (dotnet) does not read this job.
   test-linux-integration:
     needs: changes
-    name: ${{ needs.changes.outputs.windows == 'true' && 'test (linux integration)' || 'test (linux integration, deferred until merge-ready)' }}
+    name: ${{ needs.changes.outputs.windows == 'true' && 'test (linux integration)' || 'test (linux integration, on the merge batch)' }}
     if: needs.changes.result == 'success' && needs.changes.outputs.relevant == 'true' && needs.changes.outputs.windows == 'true'
     runs-on: ${{ (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository) && 'ubuntu-latest' || fromJSON('["self-hosted", "Linux", "X64", "buildhost3"]') }}
     defaults:
@@ -339,14 +460,15 @@ jobs:
         timeout-minutes: 10
         run: dotnet build src/BeagleTerm.SessionServer/BeagleTerm.SessionServer.csproj -c Debug -o src/BeagleTerm/bin/Debug/net10.0/
 
-      # The filter is `test`'s "Run the rest of the suite": change both together.
+      # The filter is `test`'s "Run the rest of the suite" (change both together), plus the one test that reads the
+      # published linux-x64 payloads: this build publishes them (the Windows job no longer does) and they are Linux's.
       - name: Run the rest of the suite
         timeout-minutes: 20
         run: >
           dotnet test tests/BeagleTerm.Tests/BeagleTerm.Tests.csproj
           -c Debug
           -p:SkipFrontend=true
-          --filter "(Category!=Live&Category!=Perf)&(Category=SshIntegration|Category=Integration|FullyQualifiedName~.Integration.|FullyQualifiedName~.SessionServer.|FullyQualifiedName~.Acp.|FullyQualifiedName~.PowerShell.Git.|FullyQualifiedName~ExecuteAsync_AddsToHistory)"
+          --filter "((Category!=Live&Category!=Perf)&(Category=SshIntegration|Category=Integration|FullyQualifiedName~.Integration.|FullyQualifiedName~.SessionServer.|FullyQualifiedName~.Acp.|FullyQualifiedName~.PowerShell.Git.|FullyQualifiedName~ExecuteAsync_AddsToHistory))|FullyQualifiedName~ServerDeploymentSqlitePackagingTests.EmbeddedLinuxLayout_ContainsManagedProviderAndNativeSqliteAsset"
           --blame-hang-timeout 4m --blame-hang-dump-type none
           --logger "trx;LogFileName=linux-integration-results.trx"
           --results-directory ${{ github.workspace }}/test-results
@@ -358,14 +480,13 @@ jobs:
           name: dotnet-linux-integration-results
           path: ${{ github.workspace }}/test-results
 
-  # What the merge loop reads: success = the Windows job ran on this head and passed, or the change
-  # needs no .NET tests; skipped = deferred (not run yet); failure = it failed or timed out;
-  # cancelled = the run was superseded by a newer one (a push, or the merge-ready label).
+  # success = the suite ran on this commit and passed, or the change needs no .NET tests; skipped = it runs on the merge batch;
+  # failure = it failed or timed out; cancelled = superseded by a newer push.
   windows-gate-dotnet:
     name: windows-gate (dotnet)
     needs: [changes, test, test-scanners]
-    if: ${{ !cancelled() && github.event_name != 'workflow_dispatch' && !(needs.changes.result == 'success' && needs.changes.outputs.relevant == 'true' && needs.changes.outputs.windows != 'true') }}
-    runs-on: ${{ (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository) && 'ubuntu-latest' || fromJSON('["self-hosted", "Linux", "X64"]') }}
+    if: ${{ !cancelled() && github.event_name != 'workflow_dispatch' && !github.event.pull_request.draft && !(needs.changes.result == 'success' && needs.changes.outputs.relevant == 'true' && needs.changes.outputs.windows != 'true') }}
+    runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
       - shell: bash

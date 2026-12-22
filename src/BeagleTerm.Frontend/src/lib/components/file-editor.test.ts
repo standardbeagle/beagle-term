@@ -129,9 +129,10 @@ describe('mounted FileEditor draft recovery', () => {
     expect(onSave).toHaveBeenCalledWith('/draft.txt');
     expect(target.querySelector('.modified-indicator')).not.toBeNull();
     expect(button('.save-btn').disabled).toBe(false);
+    // Close over unsaved B asks nothing: the shell keeps the draft for the next open (panel-close.ts).
     button('.close-btn').click();
-    expect(confirm).toHaveBeenCalledOnce();
-    expect(onClose).not.toHaveBeenCalled();
+    expect(confirm).not.toHaveBeenCalled();
+    expect(onClose).toHaveBeenCalledOnce();
 
     // A is now the disk baseline, not B or the content read before saving.
     edit('A');
@@ -140,7 +141,7 @@ describe('mounted FileEditor draft recovery', () => {
     expect(button('.save-btn').disabled).toBe(true);
   });
 
-  it.each(['restored draft', ''])('retains draft %j after read failure and refuses close when confirmation is declined', async (draft) => {
+  it.each(['restored draft', ''])('retains draft %j after read failure, and closes over it without asking', async (draft) => {
     const read = deferredReply();
     request.mockReturnValueOnce(read.promise);
     await render(draft);
@@ -151,11 +152,11 @@ describe('mounted FileEditor draft recovery', () => {
     expect(target.querySelector('.error-message')?.textContent).toBe('Cannot read file');
     expect(target.querySelector('.modified-indicator')).not.toBeNull();
     expect(button('.save-btn').disabled).toBe(false);
-    button('.close-btn').click();
-    expect(confirm).toHaveBeenCalledWith('You have unsaved changes. Close anyway?');
-    expect(onClose).not.toHaveBeenCalled();
     expect(view().state.doc.toString()).toBe(draft);
     expect(onBufferChange).not.toHaveBeenCalled();
+    button('.close-btn').click();
+    expect(confirm).not.toHaveBeenCalled();
+    expect(onClose).toHaveBeenCalledOnce();
 
     edit('draft after failure');
     expect(onBufferChange).toHaveBeenLastCalledWith('draft after failure', true);
@@ -514,21 +515,14 @@ describe('Escape', () => {
     expect(onClose).toHaveBeenCalledOnce();
   });
 
-  it('asks before closing over unsaved changes, and stays open when the user declines', async () => {
+  it('closes over unsaved changes in one press, asking nothing: the draft is kept, not lost', async () => {
     await renderClean();
     edit('changed');
+    expect(onBufferChange).toHaveBeenLastCalledWith('changed', true);
     escape();
-    expect(confirm).toHaveBeenCalledWith('You have unsaved changes. Close anyway?');
-    expect(onClose).not.toHaveBeenCalled();
-    expect(view().state.doc.toString()).toBe('changed');
-  });
-
-  it('closes over unsaved changes once the user confirms', async () => {
-    await renderClean();
-    edit('changed');
-    vi.mocked(confirm).mockReturnValueOnce(true);
-    escape();
+    expect(confirm).not.toHaveBeenCalled();
     expect(onClose).toHaveBeenCalledOnce();
+    expect(button('.close-btn').hasAttribute('data-panel-close')).toBe(true);
   });
 
   it('closes the search panel first, and only the next Escape reaches the editor', async () => {

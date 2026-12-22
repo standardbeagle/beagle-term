@@ -1,0 +1,71 @@
+name: Merge batch
+
+# The checks of a merge batch: up to five ready pull requests merged onto main's tip as one commit, on a branch merge-batch/<id>.
+# The fleet's merge-batch script (dev-setup) pushes the branch, reads this run, and on success moves main to exactly this commit;
+# on a failure it splits the batch to find the pull request that breaks it. Every other workflow that checks a pull request is
+# called from here, whole: github.event_name is `push`, so none of them filters by path or defers its Windows jobs.
+#
+# A new check goes in a workflow this file calls, or a batch lands without it. `batch-gate` is what the script reads, with the names
+# of the jobs it expects (its NEEDED list), so a check that did not run holds the batch.
+#
+# Only a push to a branch of this repository starts it, never a fork's code: the script takes no pull request from a fork.
+
+on:
+  push:
+    branches: ["merge-batch/**"]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: merge-batch-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  hygiene:
+    uses: ./.github/workflows/hygiene.yml
+
+  # Minutes in, not after the slow jobs: the rules are the same on every run, so there is nothing to wait for. The script reads which
+  # rule failed, and splits the batch without running it a second time.
+  stop:
+    needs: hygiene
+    if: ${{ failure() }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions: { actions: write }
+    steps:
+      - env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh run cancel "$GITHUB_RUN_ID" -R "$GITHUB_REPOSITORY"
+
+  dotnet:
+    permissions: { contents: read, pull-requests: read, actions: read }
+    uses: ./.github/workflows/dotnet-tests.yml
+  e2e:
+    permissions: { contents: read, pull-requests: read, actions: read }
+    uses: ./.github/workflows/e2e.yml
+  fast:
+    permissions: { contents: read, pull-requests: read }
+    uses: ./.github/workflows/fast-checks.yml
+  events:
+    permissions: { contents: read, pull-requests: read }
+    uses: ./.github/workflows/event-subscription-lint.yml
+  models:
+    uses: ./.github/workflows/models.yml
+  names:
+    uses: ./.github/workflows/private-names-lint.yml
+  workflows:
+    uses: ./.github/workflows/workflow-lint.yml
+
+  batch-gate:
+    needs: [hygiene, dotnet, e2e, fast, events, models, names, workflows]
+    if: ${{ always() }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - shell: bash
+        env:
+          RESULTS: ${{ join(needs.*.result, ' ') }}
+        run: |
+          echo "results: $RESULTS"
+          for r in $RESULTS; do [ "$r" = success ] || exit 1; done

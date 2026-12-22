@@ -12,6 +12,13 @@ namespace BeagleTerm.SessionServer.Fleet;
 /// <item><c>cancelled</c> — by its <c>owner</c>, by the <c>system</c> (its caller gone while it queued: a fleet fault), or <c>relocated</c> (moved to another runner; the work went on).</item>
 /// <item><c>unknown</c> — not provable either way (a crash signal, an exit status tman never saw). Never counted as a failure.</item>
 /// </list>
+/// <para>
+/// What the caller declares, and only that, refines it — never a guess from timing: a label <c>queue-timeout=retry</c> (the
+/// caller books the run again if it times out waiting) makes its queue timeout <c>cancelled</c> / <c>retrying</c> by
+/// <c>relocated</c>; the exit hint <c>busy</c> (tman's <c>exitHint</c>, which the program wrote before exiting) makes its exit
+/// 75 <c>cancelled</c> / <c>busy</c> by its owner; a release whose reason starts <c>no-room:</c> (the CI hook's give-up after its
+/// whole wait) is <c>infra-failed</c> / <c>no-room</c>, not a pass.
+/// </para>
 /// The same rule, and the same vectors (<c>tests/fixtures/run-outcome-vectors.json</c>), live in tman (which records
 /// it on tman 0.23+, and is then believed as-is) and in dev-setup's fleet-run.
 /// The outcome type and its exit table are <see cref="RunOutcome"/> (BeagleTerm.Core), the one the terminals use too:
@@ -27,16 +34,39 @@ internal static class FleetRunOutcome
     /// <summary>The run's outcome: the one tman recorded (a known value), else <see cref="Classify"/> of its facts.</summary>
     public static RunOutcome Of(TmanRunRecord r) =>
         r.RecordedOutcome is { } recorded ? recorded
-        : Classify(r.EndReason, r.StartedAt is not null, r.ExitCode, r.KillReason, r.Hold, r.IsTestwalk);
+        : Classify(r.EndReason, r.StartedAt is not null, r.ExitCode, r.KillReason, r.Hold, r.IsTestwalk, r.Labels, r.ExitHint);
+
+    /// <summary>The label a caller puts on a run it books again if the run times out waiting.</summary>
+    public const string QueueTimeoutLabel = "queue-timeout";
+    public const string QueueTimeoutRetry = "retry";
+    /// <summary>The exit hint a program gives for its own busy exit 75.</summary>
+    public const string BusyHint = "busy";
+    /// <summary>The release reason the CI hook gives when its whole wait found no room (after tman's own prefix).</summary>
+    private const string NoRoomRelease = "released via tman release: no-room:";
+
+    /// <summary>The rule over the run's facts, refined by what its caller declared (see the class summary).</summary>
+    public static RunOutcome Classify(string? endReason, bool started, int? exitCode, string? killReason, bool hold, bool testwalk,
+        IReadOnlyDictionary<string, string>? labels = null, string? exitHint = null)
+    {
+        var o = ClassifyFacts(endReason, started, exitCode, killReason, hold, testwalk);
+        if (o is { Outcome: RunOutcome.InfraFailed, Cause: "queue-timeout" }
+            && labels?.GetValueOrDefault(QueueTimeoutLabel) == QueueTimeoutRetry)
+            return new(RunOutcome.Cancelled, "retrying", RunOutcome.ByRelocated);
+        if (o is { Outcome: RunOutcome.InfraFailed, Cause: "tempfail" } && exitCode == 75 && exitHint == BusyHint)
+            return new(RunOutcome.Cancelled, "busy", RunOutcome.ByOwner);
+        return o;
+    }
 
     /// <summary>The rule, first match wins (the spec's numbering in the comments).</summary>
-    public static RunOutcome Classify(string? endReason, bool started, int? exitCode, string? killReason, bool hold, bool testwalk)
+    private static RunOutcome ClassifyFacts(string? endReason, bool started, int? exitCode, string? killReason, bool hold, bool testwalk)
     {
         var kr = killReason ?? "";
         bool Has(string s) => kr.Contains(s, StringComparison.Ordinal);
         // 1
         if (endReason == "released" || kr.StartsWith("released via tman release", StringComparison.Ordinal))
-            return new(RunOutcome.Passed, "released", null);
+            return kr.StartsWith(NoRoomRelease, StringComparison.Ordinal)
+                ? new(RunOutcome.InfraFailed, "no-room", null)
+                : new(RunOutcome.Passed, "released", null);
         // 2 — tman 0.23's `cancelled`, its `cancelled while queued`, and an older tman's `killed` before it started are
         // one end, spelled three ways; who ended it is in the kill reason.
         if (endReason == "cancelled" || kr.StartsWith("cancelled while queued", StringComparison.Ordinal) || endReason == "killed" && !started)

@@ -100,7 +100,7 @@ with three differences that make it a chat rather than a shell:
   the chat is closed, and a token the agent prints is masked before the chat, its transcript or
   a log sees it.
 - **BeagleTerm's tools.** The chat hands the agent `bctl mcp` as an MCP server named
-  `beagleterm`, plus any servers listed in Settings → Agent tools; see
+  `beagleterm`, plus any servers listed in Settings → Add-ons; see
   [MCP servers for `/acp` agents](acp-mcp-servers.md). Set `BEAGLE_AGENT_PLUGIN=off`, or turn
   the Settings switch off, to leave BeagleTerm's server out; the agent then has no identity.
 
@@ -161,8 +161,9 @@ Agent chats live in the session server, not in the window. Reloading the GUI or 
 link detaches a chat rather than ending it, and a running agent keeps working. When you reconnect,
 the chat reattaches with its transcript replayed. If the session server itself restarted, the
 chat reopens read-only over the recorded conversation, with a Restart button that resumes the
-provider's session where it can. Closing the chat (the close button, not a reload) is what ends
-the agent.
+provider's session where it can. The chat's close button closes the view only and docks the
+agent, still running (panel-close.ts); Shut down on its dock card, Ctrl+C twice in an idle chat,
+or shutting down its desktop is what ends it.
 
 ### Copilot chats from older versions
 

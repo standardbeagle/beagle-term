@@ -11,6 +11,7 @@ import type { Execution, HistoryEntry } from '$lib/types';
 import type { EditorFileIdentity } from '$lib/utils/editor-file';
 import { turnIndex, type EndReason } from './turn-index.svelte';
 import type { RunOutcome } from '../utils/run-outcome';
+import type { ClearedCommand } from '../utils/console-clear';
 
 export type { EndReason } from './turn-index.svelte';
 
@@ -20,6 +21,8 @@ export interface TabState {
   pendingCommandQueue: string[];
   history: HistoryEntry[];
   historyIndex: number;
+  /** Commands whose output was cleared, for recall (utils/console-clear.ts). */
+  clearedCommands?: ClearedCommand[];
   inputBuffer: string;
 }
 
@@ -355,6 +358,8 @@ export interface PendingOverlayRestore {
    * the editor answers it again after the reload.
    */
   round?: unknown;
+  /** A draft a closed editor kept (`payload.kept`): restored as kept for its file's next open, never opened. */
+  kept?: boolean;
 }
 
 /**

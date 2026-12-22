@@ -70,6 +70,9 @@ func init() {
 		{name: "var", run: cmdVar},
 		{name: "list", run: cmdList},
 		{name: "status", run: cmdStatus},
+		{name: "action", run: cmdAction},
+		// The bundled UI actions' commands (New agent here, Remove this worktree).
+		{name: "agent-here", run: cmdAgentHere},
 		{name: "widget", run: cmdWidget},
 		{name: "report", run: func([]string) { cmdReport() }},
 		{name: "feedback", run: cmdFeedback},
@@ -109,6 +112,7 @@ func init() {
 		{name: "events", run: cmdEvents},
 		{name: "shutdown", run: cmdShutdown},
 		{name: "procs", run: cmdProcs},
+		{name: "addon", aliases: []string{"addons"}, run: cmdAddon},
 		{name: "tag", run: cmdTag},
 		{name: "secret", run: cmdSecret},
 		{name: "fleet", run: cmdFleet},
@@ -167,6 +171,10 @@ Usage:
   bctl list [sessions|bg|jobs] List active resources
   bctl status                  Terminal status (cwd, git, running state)
   bctl status set|clear|list   This terminal's status-bar items (bctl status help)
+  bctl action register|list|run|remove|get|result   Commands in the window's menus and palette, run on
+                               this host when the user chooses one (bctl action help)
+  bctl agent-here new|remove   Start an agent in a fresh worktree / remove a worktree, asking first
+                               (what the bundled New agent here and Remove this worktree actions run)
   bctl widget <id>             Get widget data by ID
   bctl widget publish <name> --json <doc|-> | --file <path>   Publish a live table, list or chart into the
                                 window (replaced in place on each publish); widget remove <name>, widget list
@@ -274,6 +282,9 @@ Usage:
                                 operator's (bctl shutdown --help)
   bctl procs leftover [--reap [--pid N]...] | mode [off|report|auto]   Processes this host's terminals'
                                 agents left running after they ended, and their clean-up (bctl procs --help)
+  bctl addon list|add|remove|enable|disable|restart   Programs that start with this host's session server and
+                                keep running (a status-bar feed, a watcher): started once, restarted after a crash,
+                                stopped and reported after three crashes in ten minutes (bctl addon --help)
   bctl events watch|query|emit   What happens on this host's daemon as it happens: terminals starting, changing
                                 state, exiting; messages, operations, desktops, panes; custom events (bctl events --help)
   bctl fleet lease|renew|release|status|resources   Take turns on shared machines (E2E boxes): wait for one,

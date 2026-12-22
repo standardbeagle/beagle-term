@@ -47,7 +47,7 @@ Press `Tab` for intelligent completion:
 |----------|--------|
 | `Ctrl+Shift+C` | Copy selected text |
 | `Ctrl+Shift+V` | Paste from clipboard |
-| `Ctrl+L` | Clear screen (as `clear` does): finished output folds away, running terminals go to the dock |
+| `Ctrl+L` | Clear screen (as `clear` does): finished output is removed for good, running terminals go to the dock, and your command history stays |
 | `Ctrl+U` | Clear line before cursor |
 | `Ctrl+K` | Clear line after cursor |
 | `Ctrl+R` | Reverse search history |
@@ -56,25 +56,13 @@ Press `Tab` for intelligent completion:
 | `Ctrl+Shift+F` | Into the dock: arrows pick a docked process, `Enter` brings it back, `Delete` shuts it down, `Esc` returns |
 | `F1` | Every app shortcut |
 
-### The prefix key
+### The leader key
 
-Like tmux: press `Ctrl+B`, then one key. It works inside a running program too (vim, Claude Code, a shell), because only the prefix itself is taken. While it waits for the key, a small indicator shows; it gives up on `Esc`, on any other key, or after 2 seconds.
+Press `Ctrl+'`, then one or two keys. It works inside a running program too (vim, Claude Code, a shell), because only the leader itself is taken. Pause after it and a menu lists the keys; type from memory and nothing appears.
 
-| After `Ctrl+B` | Action |
-|----------|--------|
-| `d` | Send the process in front to the dock |
-| `e` or `Tab` | Into the dock |
-| arrows | Move to the pane in that direction |
-| `n` / `p` | Next / previous desktop |
-| `c` | New process |
-| `x` | Kill the process in front (asks first) |
-| `z` | Fullscreen the pane, or the live terminal block (again to restore) |
-| `s` | Split |
-| `b` | Collapse / expand the sidebar (this was `Ctrl+B` on its own) |
-| `?` | List these keys |
-| `Ctrl+B` | Send `Ctrl+B` itself to the program — how a tmux running inside a terminal gets its prefix |
+The most used commands are one key (by default `f` new terminal, `j` next desktop, `;` previous desktop, `s` split). The rest sit in groups (`+pane`, `+desktop`, `+view`, …). `Backspace` goes up, `Esc` cancels, `?` shows every key on one printable sheet. `Ctrl+'` twice sends the chord to the program.
 
-Settings → Terminal → Prefix key moves it to `Ctrl+A`, `Ctrl+Space` or `Ctrl+]`, or turns it off.
+`Ctrl+B`, the old prefix, goes to the program again. Settings → Terminal → Leader key puts it back. Your keys, how they are chosen and `keys.kdl` are in [the leader key](../features/leader-key.md).
 
 ## Switching to PTY Mode
 

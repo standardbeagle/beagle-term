@@ -96,8 +96,8 @@ public sealed partial class SessionServer : IAsyncDisposable
         _shutdownHandler,
         _capabilities.Capabilities, _capabilities.FileTree, _capabilities.Git,
         _capabilities.Db, _capabilities.ProcessInfo, _capabilities.Paste, _capabilities.CodeIntel, _capabilities.Http,
-        _projectSummaryHandler, _agentCommandsHandler, _serveHandler,
-        _telemetryHandler, _buildStatusHandler, _leftoverHandler, _hubStepGuardHandler,
+        _projectSummaryHandler, _agentCommandsHandler, _serveHandler, _uiActionHandler,
+        _telemetryHandler, _buildStatusHandler, _leftoverHandler, _hubStepGuardHandler, _addonHandler,
     ];
 
     /// <summary>
@@ -220,6 +220,7 @@ public sealed partial class SessionServer : IAsyncDisposable
     private Capabilities.ProjectView.ProjectSummaryRpcHandler _projectSummaryHandler = null!;
     private Capabilities.AgentCommands.AgentCommandsRpcHandler _agentCommandsHandler = null!;
     private Capabilities.Serve.ServeRpcHandler _serveHandler = null!;
+    private Capabilities.UiActions.UiActionRpcHandler _uiActionHandler = null!;
     /// <summary><c>fleet.*</c>: owns the lease table on the local daemon, forwards through the window elsewhere.</summary>
     private Fleet.FleetRpcHandler _fleetHandler = null!;
     private readonly DesktopRpcHandler _desktopHandler;
@@ -245,6 +246,8 @@ public sealed partial class SessionServer : IAsyncDisposable
     private readonly StatusItems.StatusRpcHandler _statusHandler = new();
     private Leftovers.LeftoverWatch? _leftovers;
     private Leftovers.LeftoverRpcHandler _leftoverHandler = null!;
+    private Addons.AddonSupervisor? _addons;
+    private Addons.AddonRpcHandler _addonHandler = null!;
     private readonly Surfaces.SurfaceRpcHandler _surfaceHandler;
     private IDisposable? _autoContinueRegistration;
     private readonly Projects.ProjectRpcHandler _projectHandler;
@@ -380,6 +383,8 @@ public sealed partial class SessionServer : IAsyncDisposable
         var posts = new Posts.PostStore(postsPath,
             legacy: new Posts.PostLegacySources(Path.Combine(dir, "notices.db"), Path.Combine(dir, "reviews.db"), Posts.PostRpcHandler.LegacyProjectOf),
             disk: new DiskSpaceGuard(postsPath, DiskSpaceGuard.FloorFromEnvironment(), "post store writes"));
+        processes.TileStarts.OpenFile = posts.OpenFile;
+        processes.TileStarts.Load();
         var notices = new Posts.PostRpcHandler(posts, handler)
         {
             // A terminal, or an /acp chat acting through BeagleTerm's MCP server (AgentChatCallers): the window
@@ -504,6 +509,7 @@ public sealed partial class SessionServer : IAsyncDisposable
         follow.Settled = () => (!AdoptsFromDonor || _hasHandedTerminals) && (!TakesCrashLeftovers || _crashRecoveryOver)
             && NothingLeft && _heldElsewhere.IsEmpty;
         _messageHandler.Settled = follow.Settled;
+        _messageHandler.StillRunning = () => LeftRunning.StillRunning;
         follow.OnSettled = () =>
         {
             _messageHandler.StartDeliveries();
@@ -542,8 +548,25 @@ public sealed partial class SessionServer : IAsyncDisposable
 
     /// <param name="hub">As the daemon of the machine that keeps the turns others take.</param>
     internal static SessionServer CreateIsolatedForTests(bool hub = false) =>
-        new(Path.Combine(Path.GetTempPath(), "beagleterm-test-daemon",
-            $"remote-{Environment.ProcessId}-{Guid.NewGuid().ToString("N")[..8]}"), hub);
+        new(NewTestStateRoot("bt-daemon-remote-"), hub);
+
+    /// <summary>
+    /// Where test daemons' state roots go: the test run's own temp root, which the test assembly sets
+    /// at load (its <c>TestTemp.Root</c>, removed when the run ends); the temp directory otherwise.
+    /// </summary>
+    internal static string? TestStateRootParent { get; set; }
+
+    /// <summary>
+    /// A test daemon's private state root: a new, randomly named directory in the run's temp root, as
+    /// <c>mktemp -d</c> makes one, removed on dispose — and with the run's root if a dispose never ran.
+    /// Never a fixed shared parent: every root used to sit under <c>$TMPDIR/beagleterm-test-daemon/</c>,
+    /// which every run on a machine shared, so each daemon a test failed to dispose stayed there for good.
+    /// </summary>
+    private static string NewTestStateRoot(string prefix)
+    {
+        var parent = TestStateRootParent ?? Path.GetTempPath();
+        return Directory.CreateDirectory(Path.Combine(parent, prefix + Guid.NewGuid().ToString("N")[..12])).FullName;
+    }
 
     /// <summary>
     /// A second test daemon over the SAME isolated root as <paramref name="donor"/>: the same socket
@@ -620,6 +643,7 @@ public sealed partial class SessionServer : IAsyncDisposable
             _follow?.Changed(pid);
             _fleetHandler?.OnProcessGone(pid);
             _statusHandler.OnProcessGone(pid);
+            _uiActionHandler?.OnProcessGone(pid);
         };
         // An /acp chat's identity ends with the chat (AgentChatCallers): what it asked goes as a terminal's does.
         _acpHandler.ChatCallerEnded = id => _processHandler.ProcessGone?.Invoke(id);
@@ -641,6 +665,7 @@ public sealed partial class SessionServer : IAsyncDisposable
         if (_isolatedStateRoot is { } templatesRoot)
             _processHandler.Templates = new Templates.AgentTemplateStore(() => Path.Combine(templatesRoot, "templates"));
         _processHandler.DesktopsOfProcesses = _desktopHandler.DesktopsByDaemonProcess;
+        _processHandler.TileStarts.RowProcess = _desktopHandler.DaemonProcessOfTile;
         _processHandler.RecordedOnDesktops = _desktopHandler.RecordedDaemonProcesses;
         // A terminal's name (docs/design/terminal-names.md): the user's names on this daemon's desktop rows, a rename's
         // way onto them, and each agent conversation's last title, kept beside desktops.db across restarts.
@@ -721,8 +746,7 @@ public sealed partial class SessionServer : IAsyncDisposable
             // Unique per INSTANCE, not per seed: two daemons seeded alike in one process (the
             // live-socket refusal tests do exactly this) must not share a directory that the
             // first one to dispose deletes.
-            _isolatedStateRoot = Path.Combine(Path.GetTempPath(), "beagleterm-test-daemon",
-                $"local-{port}-{Environment.ProcessId}-{Guid.NewGuid().ToString("N")[..8]}");
+            _isolatedStateRoot = NewTestStateRoot($"bt-daemon-local-{port}-");
 #pragma warning disable CS0618
             _registry = new SessionRegistry(Path.Combine(_isolatedStateRoot, "sessions.kdl"));
 #pragma warning restore CS0618
@@ -752,6 +776,7 @@ public sealed partial class SessionServer : IAsyncDisposable
             _follow?.Changed(pid);
             _fleetHandler?.OnProcessGone(pid);
             _statusHandler.OnProcessGone(pid);
+            _uiActionHandler?.OnProcessGone(pid);
         };
         // An /acp chat's identity ends with the chat (AgentChatCallers): what it asked goes as a terminal's does.
         _acpHandler.ChatCallerEnded = id => _processHandler.ProcessGone?.Invoke(id);
@@ -773,6 +798,7 @@ public sealed partial class SessionServer : IAsyncDisposable
         if (_isolatedStateRoot is { } templatesRoot)
             _processHandler.Templates = new Templates.AgentTemplateStore(() => Path.Combine(templatesRoot, "templates"));
         _processHandler.DesktopsOfProcesses = _desktopHandler.DesktopsByDaemonProcess;
+        _processHandler.TileStarts.RowProcess = _desktopHandler.DaemonProcessOfTile;
         _processHandler.RecordedOnDesktops = _desktopHandler.RecordedDaemonProcesses;
         // A terminal's name (docs/design/terminal-names.md): the user's names on this daemon's desktop rows, a rename's
         // way onto them, and each agent conversation's last title, kept beside desktops.db across restarts.
@@ -1067,8 +1093,10 @@ public sealed partial class SessionServer : IAsyncDisposable
         WireAgentCommands();
         WireServe();
         WireBacklog();
+        WireUiActions();
         WireFleet();
         WireLeftovers();
+        WireAddons();
         // Auto-continue (AutoContinue): the coordinator, its pinned note's action, and the spawn param.
         _autoContinueRegistration = _processHandler.WireAutoContinue(new AutoContinue(), _surfaceHandler);
         // Tags outlast a restart on the desktop row (docs/features/events.md): a change is mirrored
@@ -1107,6 +1135,84 @@ public sealed partial class SessionServer : IAsyncDisposable
 
     /// <summary>Starts the leftover-process sweep (<see cref="Leftovers.LeftoverWatch"/>). Called by Program for the real daemon only.</summary>
     internal void StartLeftoverWatch() => _leftovers?.Start();
+
+    /// <summary>
+    /// Add-ons (docs/features/addons.md): the programs this host's <c>addons.kdl</c> says start with the server. A test
+    /// daemon's file and state live in its private root, so no test reads the user's file or starts the user's add-ons;
+    /// nothing starts until <see cref="StartAddons"/>, which only Program calls, after a live upgrade's terminals are taken.
+    /// </summary>
+    private void WireAddons()
+    {
+        var settings = BeagleTerm.Utilities.PathSettings.Current;
+        var configPath = _isolatedStateRoot is { } root
+            ? Path.Combine(root, BeagleTermPaths.AddonsFileName)
+            : BeagleTermPaths.AddonsConfigPathFor(BeagleTermPaths.InstanceName, settings);
+        var statePath = _isolatedStateRoot is { } root2
+            ? Path.Combine(root2, BeagleTermPaths.AddonsStateFileName)
+            : BeagleTermPaths.AddonsStatePathFor(BeagleTermPaths.InstanceName, settings);
+        var host = new Addons.DaemonAddonHost(_processHandler, _operations, SpawnAsSelfAsync,
+            stopping: () => Volatile.Read(ref _disposed) == 1 || Volatile.Read(ref _upgrading) == 1 || HandedOver,
+            draining: () => _shutdown?.Draining() is not null,
+            _hostNotices, _processHandler.Ledger, _statusHandler.Store);
+        _addons = new Addons.AddonSupervisor(host, configPath, new Addons.AddonStateFile(statePath));
+        _addons.SwitchesChanged = off =>
+        {
+            _statusHandler.Runner.SetOff(off.Where(id => id.StartsWith(Addons.HookedItems.StatusPrefix, StringComparison.Ordinal))
+                .Select(id => id[Addons.HookedItems.StatusPrefix.Length..]).ToHashSet(StringComparer.Ordinal));
+            _uiActionHandler.Store.SetOff(off.Where(id => id.StartsWith(Addons.HookedItems.ActionPrefix, StringComparison.Ordinal))
+                .Select(id => id[Addons.HookedItems.ActionPrefix.Length..]).ToHashSet(StringComparer.Ordinal));
+            // The environment of every terminal this process starts is built in one static place; a test daemon leaves it be.
+            if (_isolatedStateRoot is null)
+                AgentPluginEnvironment.OffHere = off.Contains(Addons.HookedItems.AgentPrefix + Addons.AddonRpcHandler.ClaudeAgent);
+        };
+        var home = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+        var offers = _isolatedStateRoot is { } root3
+            ? Path.Combine(root3, Addons.AddonCatalog.OffersDirectoryName)
+            : Path.Combine(BeagleTermPaths.PluginsDirectory(settings), Addons.AddonCatalog.OffersDirectoryName);
+        _addonHandler = new Addons.AddonRpcHandler(_addons, new Addons.HookedSources
+        {
+            StatusItems = _statusHandler.Store.List,
+            StatusCommands = () => _statusHandler.Runner.Specs,
+            Actions = _uiActionHandler.Store.All,
+            ShowAction = _uiActionHandler.Store.Show,
+            RunStatusCommand = _statusHandler.Runner.RunNow,
+            NameOf = _processHandler.NameOf,
+            OperationOf = _processHandler.OperationCommandOf,
+            EndTerminal = host.StopAsync,
+            OutputOf = pid => _processHandler.TryGetLiveProcess(pid, out var m)
+                ? (m.Preview(), m.LastOutputAt is { } at ? new DateTimeOffset(DateTime.SpecifyKind(at, DateTimeKind.Utc)) : null) : (null, null),
+            // A Windows machine name has no case of its own; the window shows it in small letters.
+            HostName = OperatingSystem.IsWindows() ? Posts.PostRpcHandler.HostName().ToLowerInvariant() : Posts.PostRpcHandler.HostName(),
+            Agents = _isolatedStateRoot is null ? new Addons.AgentIntegrations(AcpMcpOffer.BctlPath(ServerImage.ToolDirectory)) : null,
+            AgentPluginSwitchedOff = () => AcpMcpOffer.SwitchedOff(Environment.GetEnvironmentVariable),
+            Offers = () => Addons.AddonCatalog.List(offers, [Path.Combine(home, ".local", "bin"), Path.Combine(home, "bin")], host.Resolve),
+            AskUser = async (clientId, pid, title, md, ct) =>
+                await _surfaceHandler.Consent.AskOnceAsync(clientId, pid, "change your add-ons", title, md, ct).ConfigureAwait(false)
+                == UserConsent.Outcome.Allowed,
+        });
+    }
+
+    /// <summary>One daemon client for <paramref name="work"/>'s requests to the daemon's own handlers, let go of afterwards.</summary>
+    private async Task<string> SpawnAsSelfAsync(Func<Func<string, object, Task<System.Text.Json.JsonElement>>, Task<string>> work)
+    {
+        var self = new Shutdown.DaemonSelfClient(_callers);
+        try
+        {
+            return await work(async (method, p) =>
+            {
+                var (request, reply) = self.Make(method, p);
+                await DispatchAsync(self.Client, request, _acceptCts?.Token ?? CancellationToken.None).ConfigureAwait(false);
+                return reply();
+            }).ConfigureAwait(false);
+        }
+        finally { await CleanupDisconnectedClientAsync(self.Client).ConfigureAwait(false); }
+    }
+
+    /// <summary>Starts the add-ons (<see cref="Addons.AddonSupervisor"/>). Called by Program for the real daemon only.</summary>
+    internal void StartAddons() => _addons?.Start();
+
+    /// <summary>The add-on supervisor, for tests that drive it on an isolated daemon.</summary>
+    internal Addons.AddonSupervisor? AddonsForTests => _addons;
 
     private void WireChecks()
     {
@@ -1193,6 +1299,50 @@ public sealed partial class SessionServer : IAsyncDisposable
                     p.LaunchCwd, p.Model.Command, p.Model.Args, p.Model.Pid)),
         };
         _capabilities.Catalog.Register(_serveHandler);
+    }
+
+    /// <summary>
+    /// UI actions (docs/features/ui-actions.md): the user's installed ones under the plugins directory (a test daemon's in its
+    /// temp root), the bundled ones, the runs started as unheld terminals and their results placed in the window. A run ends
+    /// when its terminal exits, observed after the observers before it. Called from <see cref="WireEvents"/>.
+    /// </summary>
+    private void WireUiActions()
+    {
+        var dir = _isolatedStateRoot is { } root ? Path.Combine(root, "actions") : BeagleTermPaths.ActionsDirectory(PathSettings.Current);
+        var files = new Capabilities.UiActions.UiActionFiles(dir,
+            space: new DiskSpaceGuard(dir, DiskSpaceGuard.FloorFromEnvironment(), "installed action writes"));
+        // The bundled actions run bctl by its full path, never a bare name: the run's cwd is the folder clicked, and a
+        // bare name there could be a program that folder carries. No bctl beside the daemon: no bundled actions.
+        var bctl = AcpMcpOffer.BctlPath(ServerImage.ToolDirectory);
+        if (bctl is null) ServerLog.Log("actions: no bctl beside the daemon; the bundled actions are not offered");
+        var store = new Capabilities.UiActions.UiActionStore(files,
+            bctl is null ? [] : Capabilities.UiActions.UiActionBundled.For(bctl));
+        var runner = new Capabilities.UiActions.UiActionRunner
+        {
+            SpawnHeadless = _processHandler.SpawnActionAsync,
+            SpawnPlaced = _processHandler.SpawnPlacedForActionAsync,
+            TailOf = _processHandler.ScreenTailOf,
+        };
+        _uiActionHandler = new Capabilities.UiActions.UiActionRpcHandler(store, runner)
+        {
+            NameOf = _processHandler.NameOf,
+            ClientById = id => _clients.TryGetValue(id, out var c) ? c : null,
+            WindowHolding = pid => _processHandler.TryGetOwnerClient(pid, out var c) && c.IsWindow ? c : null,
+            LocalWindows = () => _clients.Values.Where(c => c.IsLocalWindow),
+            IsLive = pid => _processHandler.TryGetLiveProcess(pid, out _) || AgentChatCallers.IsLive(pid),
+            CanStart = () => _processHandler.CanStartActions,
+            AskUser = async (clientId, pid, title, md, ct) =>
+                await _surfaceHandler.Consent.AskOnceAsync(clientId, pid, "change your actions", title, md, ct).ConfigureAwait(false)
+                == UserConsent.Outcome.Allowed,
+        };
+        _processHandler.IsActionRunProcess = runner.IsRunProcess;
+        var before = _processHandler.ExitObserved;
+        _processHandler.ExitObserved = (id, code) =>
+        {
+            before?.Invoke(id, code);
+            runner.OnExited(id, code);
+        };
+        _capabilities.Catalog.Register(_uiActionHandler);
     }
 
     /// <summary>
@@ -1903,6 +2053,14 @@ public sealed partial class SessionServer : IAsyncDisposable
             try
             {
                 var clientSocket = await _listener!.AcceptAsync(listening);
+                // The socket's directory keeps other users out; this checks the connection itself (Windows: the
+                // peer's process token). The rule is WhyRefuseClient's.
+                if (_listener.AddressFamily == AddressFamily.Unix && LocalDaemonProof.WhyRefuseClient(clientSocket, () => PrivateDirectory.IsOpenToOthers(Path.GetDirectoryName(_socketPath)!)) is { } notUs)
+                {
+                    ServerLog.Log($"Refusing a client: {notUs}");
+                    try { clientSocket.Dispose(); } catch (ObjectDisposedException) { }
+                    continue;
+                }
                 var currentCount = _clients.Count;
                 if (currentCount >= MaxClients)
                 {
@@ -2166,6 +2324,7 @@ public sealed partial class SessionServer : IAsyncDisposable
         RunCleanupStep("backlog", () => _backlogHandler.CleanupClient(client.Id));
         RunCleanupStep("notice", () => _noticeHandler.CleanupClient(client.Id));
         RunCleanupStep("status", () => _statusHandler.CleanupClient(client.Id));
+        RunCleanupStep("actions", () => _uiActionHandler.CleanupClient(client.Id));
         RunCleanupStep("inbox", () => _inboxFollow?.CleanupClient(client.Id));
         RunCleanupStep("secret", () => _secretHandler.CleanupClient(client.Id));
         RunCleanupStep("webdevice", () => _webDeviceHandler.CleanupClient(client.Id));
@@ -2614,6 +2773,8 @@ public sealed partial class SessionServer : IAsyncDisposable
         _inboxFollow?.Dispose();
         _autoContinueRegistration?.Dispose();
         _leftovers?.Dispose();
+        // Before anything below ends a terminal: an add-on the teardown ends is not a crash to restart.
+        _addons?.Dispose();
         _fleetHandler?.Dispose();
         _statusHandler.Dispose();
         _idleTimer?.Dispose();
@@ -2829,6 +2990,12 @@ internal sealed class ServerClient : IAsyncDisposable
     // Manual line framing state for ReadLineAsync. Single-consumer: the per-client read loop is
     // the only caller, so no synchronization is needed.
     private readonly Memory<char> _readBuffer = new char[8192];
+    // Bytes are read from the stream and decoded here, never through StreamReader.ReadAsync: that treats a read
+    // that filled its byte buffer as "more is coming" and reads again, so a frame of exactly its buffer's size on
+    // an open connection sat unread until the client gave up waiting for the answer. The char buffer holds every
+    // char one byte read can decode to, plus what the decoder carried over from the read before.
+    private readonly byte[] _readBytes = new byte[4096];
+    private Decoder? _decoder;
     private int _readPos;
     private int _readLen;
 
@@ -2973,6 +3140,12 @@ internal sealed class ServerClient : IAsyncDisposable
     /// <summary>Whether this connection has ever presented a terminal's token.</summary>
     internal bool IsProcessCaller => Volatile.Read(ref _processCaller) == 1;
 
+    /// <summary>
+    /// The daemon itself (<see cref="Shutdown.DaemonSelfClient"/>): an in-process client no socket can be. The only caller
+    /// that may set a tag the daemon reserves for its own decisions (an add-on's, <see cref="ProcessRpcHandler.IsReservedTag"/>).
+    /// </summary>
+    internal bool IsDaemonSelf { get; init; }
+
     /// <summary>The daemon's directory of its clients; null for a bare test client.</summary>
     internal CallerDirectory? Callers { get; set; }
 
@@ -3021,7 +3194,7 @@ internal sealed class ServerClient : IAsyncDisposable
             {
                 if (_readPos >= _readLen)
                 {
-                    _readLen = await _reader.ReadAsync(_readBuffer, cancellationToken);
+                    _readLen = await ReadCharsAsync(cancellationToken);
                     _readPos = 0;
                     if (_readLen == 0)
                     {
@@ -3057,6 +3230,21 @@ internal sealed class ServerClient : IAsyncDisposable
         catch (OperationCanceledException) { return null; }
         catch (IOException) { return null; }
         catch (ObjectDisposedException) { return null; } // socket aborted by MarkFaulted()
+    }
+
+    /// <summary>
+    /// Whatever the stream has now, decoded: 0 only at end of stream. A read that decodes to no char (the first byte of
+    /// a character split across two reads) reads again.
+    /// </summary>
+    private async Task<int> ReadCharsAsync(CancellationToken cancellationToken)
+    {
+        _decoder ??= _reader.CurrentEncoding.GetDecoder();
+        while (true)
+        {
+            var n = await _reader.BaseStream.ReadAsync(_readBytes, cancellationToken);
+            var chars = _decoder.GetChars(_readBytes.AsSpan(0, n), _readBuffer.Span, flush: n == 0);
+            if (chars > 0 || n == 0) return chars;
+        }
     }
 
     private static string TrimCr(string line) =>

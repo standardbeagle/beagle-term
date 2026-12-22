@@ -13,12 +13,11 @@
   import AppearanceSettings from './settings/AppearanceSettings.svelte';
   import PrivacySettings from './settings/PrivacySettings.svelte';
   import SecretsSettings from './settings/SecretsSettings.svelte';
-  import AgentToolsSettings from './settings/AgentToolsSettings.svelte';
   import RemoteAccessSettings from './settings/RemoteAccessSettings.svelte';
   import ShellSettings from './settings/ShellSettings.svelte';
   import PreferenceList from './settings/PreferenceList.svelte';
   import ObjectStyleSettings from './settings/ObjectStyleSettings.svelte';
-  import StatusBarSettings from './settings/StatusBarSettings.svelte';
+  import AddonsSettings from './settings/AddonsSettings.svelte';
 
   interface Props {
     onClose: () => void;
@@ -35,15 +34,13 @@
     { id: 'privacy', label: 'Privacy', icon: '⛨' },
     // Keys entered once and lent to every host (docs/design/secrets/SPEC.md §8.1).
     { id: 'secrets', label: 'Secrets', icon: '⚿' },
-    // The MCP servers /acp agents are given (docs/features/acp-mcp-servers.md).
-    { id: 'agents', label: 'Agent tools', icon: '⚒' },
     // A phone on your tailnet, paired by QR (docs/design/web-client/W3-contract.md §4).
     { id: 'remote', label: 'Remote access', icon: '⇄' },
     { id: 'shell', label: 'Shell', icon: '⌫' },
     // Grid / Styled / Text, and the Strata stylesheet styled results are drawn with.
     { id: 'objects', label: 'Object styles', icon: '▤' },
-    // Commands whose last line is shown on the status bar, each on its host (docs/features/status-items.md).
-    { id: 'statusbar', label: 'Status bar', icon: '▁' },
+    // Everything hooked up to BeagleTerm, whatever kind it is (docs/features/addons.md, "One page").
+    { id: 'addons', label: 'Add-ons', icon: '⊕' },
     // Every setting a command or widget contributes (`contributePreference`), searchable.
     { id: 'commands', label: 'Commands & widgets', icon: '⧉' },
   ];
@@ -159,7 +156,7 @@
     <div class="content">
       <header class="content-header">
         <h2>{categories.find((c) => c.id === active)?.label}</h2>
-        <button type="button" class="close-btn" onclick={requestClose} aria-label="Close settings" title="Close (Esc)">&#x2715;</button>
+        <button data-panel-close type="button" class="close-btn" onclick={requestClose} aria-label="Close settings" title="Close (Esc)">&#x2715;</button>
       </header>
 
       {#if pendingLeave}
@@ -180,16 +177,14 @@
           <PrivacySettings />
         {:else if active === 'secrets'}
           <SecretsSettings />
-        {:else if active === 'agents'}
-          <AgentToolsSettings />
         {:else if active === 'remote'}
           <RemoteAccessSettings />
         {:else if active === 'shell'}
           <ShellSettings />
         {:else if active === 'objects'}
           <ObjectStyleSettings />
-        {:else if active === 'statusbar'}
-          <StatusBarSettings />
+        {:else if active === 'addons'}
+          <AddonsSettings />
         {:else if active === 'commands'}
           <PreferenceList bind:query={prefQuery} />
         {/if}
