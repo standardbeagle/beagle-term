@@ -9,7 +9,7 @@
 # A pull request from a fork is never in a batch (its code never reaches a self-hosted runner), so it runs them itself, on
 # GitHub-hosted machines.
 #
-# The workflows check this file out from the BASE commit, so a pull request cannot change the answer for itself.
+# The workflows check this file out from the BASE branch, so a pull request cannot change the answer for itself.
 #
 # Usage: [FORK=true] windows-checks-needed.sh <owner/repo> <pr-number>
 set -uo pipefail
