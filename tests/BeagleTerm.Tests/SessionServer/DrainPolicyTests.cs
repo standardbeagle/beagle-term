@@ -34,6 +34,9 @@ public sealed class DrainPolicyTests
         ["ai.create"] = RpcWork.NewWork,
         // A status-bar item clicked: runs its configured command now (docs/features/status-items.md).
         ["status.run"] = RpcWork.NewWork,
+        // A UI action chosen (docs/features/ui-actions.md): starts its command; its result may open a terminal.
+        ["action.run"] = RpcWork.NewWork,
+        ["action.result"] = RpcWork.NewWork,
         ["sm.connect"] = RpcWork.NewSessionManager,
     };
 

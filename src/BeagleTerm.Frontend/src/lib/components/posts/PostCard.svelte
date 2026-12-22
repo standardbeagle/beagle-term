@@ -34,6 +34,7 @@
   import ChoiceKind from '$lib/components/surfaces/interview/kinds/ChoiceKind.svelte';
   import type { Draft } from '$lib/components/surfaces/interview/interview-model';
   import RoundCard from './RoundCard.svelte';
+  import { uiActionsStore } from '$lib/stores/ui-actions.svelte';
   import GivenNote from './GivenNote.svelte';
   import { given } from '$lib/stores/given.svelte';
   import { postExtrasFor } from '$lib/utils/post-extras';
@@ -72,6 +73,8 @@
         .sort((a, b) => b.createdAt.localeCompare(a.createdAt))
     : []);
   const owner = $derived(locateOwner(post));
+  /** An action this window ran asks from a headless command: it is on no desktop by design, so that is not news. */
+  const fromActionRun = $derived(!!post.from.processId && uiActionsStore.runs.some((r) => r.processId === post.from.processId));
   const asker = $derived(post.from.name ?? post.from.agent ?? 'a terminal');
 
   /** The HTML page fetched to show here, for the post version it was fetched for. */
@@ -146,7 +149,7 @@
     {#if owner}
       <button type="button" class="link" data-testid="post-owner-link" title="Bring the terminal that asked forward"
         onclick={() => openNode({ to: 'process', desktopId: owner.desktopId, processId: owner.processId })}>Show terminal</button>
-    {:else}
+    {:else if !fromActionRun}
       <span class="muted">its terminal is not on a desktop</span>
     {/if}
   </p>

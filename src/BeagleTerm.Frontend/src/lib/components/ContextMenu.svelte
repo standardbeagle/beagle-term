@@ -9,6 +9,8 @@
     keepOpen?: boolean;
     /** The item's `data-testid`, for a menu whose items tests address. */
     testId?: string;
+    /** A rule above the item: the start of another group (the actions scripts added, after the window's own). */
+    separatorBefore?: boolean;
   }
 
   interface Props {
@@ -122,6 +124,7 @@
         data-testid={item.testId}
         title={item.title}
         class:disabled={item.disabled}
+        class:separated={item.separatorBefore}
         onclick={() => handleClick(item)}
         disabled={item.disabled}
       >
@@ -166,6 +169,12 @@
   .context-menu-item:hover:not(:disabled),
   .context-menu-item:focus-visible {
     background: var(--bg-hover, var(--bg-tertiary));
+  }
+
+  .context-menu-item.separated {
+    margin-top: 4px;
+    border-top: 1px solid var(--border-color);
+    padding-top: 8px;
   }
 
   .context-menu-item.disabled {

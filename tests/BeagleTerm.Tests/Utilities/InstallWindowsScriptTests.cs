@@ -184,6 +184,28 @@ public class InstallWindowsScriptTests : IDisposable
         Assert.False(Directory.Exists(app + ".old"));
     }
 
+    /// <summary>
+    /// The push's .incoming folder is staged as hard links: 460 MB is not copied, and the retired install is
+    /// deleted without freeing it twice. Safe there because rsync replaces a changed file by renaming a new one
+    /// over it, which leaves the installed link on the old content.
+    /// </summary>
+    [SkippableFact]
+    public void LinkSourceStagesHardLinksAndAReplacedSourceFileLeavesTheInstallAlone()
+    {
+        Skip.IfNot(OperatingSystem.IsWindows(), "the installer is Windows-only");
+        var (home, app, source) = Lay();
+
+        var (code, output) = RunInstaller(home, source, "-LinkSource");
+
+        Assert.True(code == 0, output);
+        var exe = Path.Combine(source, "BeagleTerm.exe");
+        File.AppendAllText(exe, "+in-place"); // the same file under both names
+        Assert.Equal("new-version+in-place", File.ReadAllText(Path.Combine(app, "BeagleTerm.exe")));
+        File.WriteAllText(exe + ".next", "next-version");
+        File.Move(exe + ".next", exe, overwrite: true); // how rsync replaces it
+        Assert.Equal("new-version+in-place", File.ReadAllText(Path.Combine(app, "BeagleTerm.exe")));
+    }
+
     [SkippableFact]
     public void ASuccessfulInstallReplacesTheOldVersionAndLeavesNoStagingDirectories()
     {

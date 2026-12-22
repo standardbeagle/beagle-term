@@ -75,12 +75,13 @@ export interface CloseAct {
  * still running, as a tile's × docks a running process. Only a block that cannot be docked falls
  * back to ending it, behind the one question that names it.
  */
-export function closeTerminalBlockAct(executionId: string, title: string, confirm: Confirm = browserConfirm): CloseAct {
+export function closeTerminalBlockAct(executionId: string, title: string, confirm: Confirm = browserConfirm,
+  dock: (executionId: string) => { ok: boolean } = desktopStore.dockTerminal): CloseAct {
   return {
     label: 'Close (keeps running on the dock)',
     title: 'Close this view: the terminal keeps running, as a card on the dock. Shut it down from the card.',
     run: () => {
-      if (desktopStore.dockTerminal(executionId).ok) return;
+      if (dock(executionId).ok) return;
       if (!confirm(closeQuestion(title, 'pty'))) return;
       desktopStore.closeTerminalBlock(executionId);
     }
