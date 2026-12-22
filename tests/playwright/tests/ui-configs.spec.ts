@@ -19,12 +19,12 @@
 import { test, expect, type Browser, type BrowserContext, type BrowserContextOptions, type Page } from '@playwright/test';
 import { AxeBuilder } from '@axe-core/playwright';
 import { execFileSync } from 'node:child_process';
-import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, mkdirSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { addDesktop, closeAllSessions, isWindows, openConnectionPicker, statusMenu, tabs, textarea, waitForSession } from '../fixtures';
 import { installBackendSocketSeam, waitForRestoreSettled } from '../fixtures/layout-signals';
 import { runLeader } from '../fixtures/leader';
-import { e2eTmpdir } from '../fixtures/temp';
+import { testTempDir, type TestTempDir } from '../fixtures/temp';
 import { auditUi, type UiFault } from '../fixtures/ui-audit';
 
 const OUT = process.env.BEAGLE_E2E_UI_SWEEP_OUT;
@@ -342,19 +342,21 @@ test.describe('ui configurations', () => {
   test.setTimeout(3_000_000);
   test.use({ actionTimeout: 10_000 });
 
+  let temp: TestTempDir | undefined;
   let work: string;
   let bc: string;
   test.beforeAll(() => {
     test.setTimeout(360_000);
     if (OUT) mkdirSync(OUT, { recursive: true });
-    work = mkdtempSync(join(e2eTmpdir(), 'beagle-ui-configs-'));
+    temp = testTempDir('ui-configs');
+    work = temp.path;
     bc = join(work, 'bctl');
     execFileSync('go', ['build', '-o', bc, '.'], { cwd: cliDir, timeout: 300_000, stdio: 'pipe' });
   });
   test.afterEach(closeContexts);
   test.afterAll(async () => {
     await closeAllSessions();
-    rmSync(work, { recursive: true, force: true });
+    temp?.dispose();
   });
 
   /** Names the desktop in front, starts `commands` in its console, and docks `docked` as terminals of its own. */
