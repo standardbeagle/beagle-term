@@ -209,7 +209,7 @@ internal static class FleetPairs
         IReadOnlyList<(FleetMachineSpec Spec, MachinePoll Poll)> members, DateTimeOffset now)
     {
         // When there was last a reading: a poll that got none is no reading, and its time would say "read 5s ago" of a machine that is gone.
-        var at = (poll.State is "ok" or "stale" ? poll.PolledAt : poll.AnsweredAt)?.ToUnixTimeMilliseconds();
+        var at = (poll.State is "ok" or "stale" or "no-tman" ? poll.PolledAt : poll.AnsweredAt)?.ToUnixTimeMilliseconds();
         var answered = poll.State is "ok" or "stale" && poll.Queue is not null;
         var own = answered && poll.PolledAt is { } pa ? FleetUsageSample.From(pa, poll.Queue!) : null;
         var ownState = poll.State == "stale" ? "stale" : "measured";
