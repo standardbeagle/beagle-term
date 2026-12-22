@@ -36,9 +36,9 @@ internal sealed class SessionFolder
     private readonly Runspace _runspace;
     private readonly SessionEnvironment? _environment;
     private string? _folder;
-    // The session's own previous folder, and where a subshell that has moved since began: OLDPWD is the subshell's then.
-    private string? _previous;
-    private string? _subshellBegan;
+    // OLDPWD as last set here, and the subshells that have moved, the innermost last: OLDPWD is that one's then.
+    private string? _oldPwd;
+    private readonly Stack<Subshell> _subshells = new();
     // The running line's claim on the process's folder, and those of ps-bash background jobs that outlive their line.
     private volatile ProcessFolder.Stay? _line;
     private readonly ConcurrentDictionary<System.Management.Automation.PowerShell, ProcessFolder.Stay> _jobs = new();
@@ -84,7 +84,10 @@ internal sealed class SessionFolder
     {
         // A profile may have replaced the action, so the location is read here too.
         ReadLocation();
-        if (_subshellBegan is not null) EndSubshell();
+        // Subshells end with their line; one that came back by itself left its OLDPWD.
+        if (_subshells.Count > 0) SetOldPwd(_subshells.Last().OldPwd);
+        _subshells.Clear();
+        _oldPwd = OldPwd; // `cd .` and an assignment set it without a move
         _line = ProcessFolder.Begin();
         if (_folder is null) return null; // never had a FileSystem location: nothing to be wrong about
         try
@@ -210,33 +213,41 @@ internal sealed class SessionFolder
         variables.Set("global:__PsBashCwd", folder);
         _environment?.Set("PWD", Shell(folder));
 
-        if (string.Equals(folder, _folder, StringComparison.Ordinal)) return;
+        if (string.Equals(folder, _folder, StringComparison.Ordinal))
+        {
+            _oldPwd = OldPwd; // `cd .`: ps-bash has set it to this folder
+            return;
+        }
         var left = _folder;
         _folder = folder;
         if (left is null) return;
 
-        if (variables.GetValue(PsBashSubshellDepth) is not (int and > 0))
+        var depth = variables.GetValue(PsBashSubshellDepth) is int d ? d : 0;
+        // A deeper subshell that has ended where it began left no move to end it with.
+        while (_subshells.TryPeek(out var deeper) && deeper.Depth > depth) _subshells.Pop();
+        if (_subshells.TryPeek(out var here) && here.Depth == depth)
         {
-            _previous = left;
-            _environment?.Set("OLDPWD", Shell(left));
-            return;
+            // A subshell's end puts the location back, and in bash its OLDPWD ends with it. ps-bash's cd writes OLDPWD
+            // before it moves, so a move back to the start that did not is the end.
+            if (string.Equals(folder, here.Began, StringComparison.Ordinal) && _environment?.Get("OLDPWD") != Shell(left))
+            {
+                _subshells.Pop();
+                SetOldPwd(here.OldPwd);
+                return;
+            }
         }
-        // In a subshell. Its end puts the location back, and in bash its OLDPWD ends with it. ps-bash's cd writes OLDPWD
-        // before it moves, so a move back to the start that did not is the end.
-        if (string.Equals(folder, _subshellBegan, StringComparison.Ordinal) && _environment?.Get("OLDPWD") != Shell(left))
-        {
-            EndSubshell();
-            return;
-        }
-        _subshellBegan ??= left;
-        _environment?.Set("OLDPWD", Shell(left));
+        else if (depth > 0) _subshells.Push(new(depth, left, _oldPwd));
+        SetOldPwd(Shell(left));
     }
 
-    private void EndSubshell()
+    private void SetOldPwd(string? value)
     {
-        _subshellBegan = null;
-        _environment?.Set("OLDPWD", Shell(_previous));
+        _oldPwd = value;
+        _environment?.Set("OLDPWD", value);
     }
+
+    /// <summary>A subshell that has moved: where it began, and the OLDPWD that is back when it ends.</summary>
+    private readonly record struct Subshell(int Depth, string Began, string? OldPwd);
 
     /// <summary>ps-bash's <c>$BASH_SUBSHELL</c> (<c>BashRuntime.SubshellDepthVariable</c>), set in a subshell's scope.</summary>
     private const string PsBashSubshellDepth = "__psbash_subshell";

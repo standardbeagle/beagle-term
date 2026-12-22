@@ -223,6 +223,21 @@ public sealed class SessionOwnFolderTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task OldPwd_SurvivesNestedSubshells_AndACdToHere()
+    {
+        await EnterBoth();
+        await Bash(_sa, "cd only-a && cd ../build && pwd");
+        // Inside the outer subshell, the inner one's end brings back the outer's; after both, the session's own.
+        AssertNames(A("build"), await Bash(_sa, "(cd deep; (cd ../../only-a; ls); echo \"$OLDPWD\")"));
+        AssertNames(A("only-a"), await Bash(_sa, "echo \"$OLDPWD\""));
+        AssertNames(A("only-a"), await Bash(_sa, "(cd deep; (cd ../../only-a; ls)) >/dev/null; echo \"$OLDPWD\""));
+
+        // `cd .` makes the folder its own previous one, and a subshell after it does not undo that.
+        AssertNames(A("build"), await Bash(_sa, "cd .; (cd deep; ls) >/dev/null; echo \"$OLDPWD\""));
+        AssertNames(A("build"), await Bash(_sa, "echo \"$OLDPWD\""));
+    }
+
+    [Fact]
     public async Task ASessionThatNeverMoved_HasNoPreviousFolder()
     {
         await EnterBoth();
@@ -539,6 +554,26 @@ public sealed class SessionOwnFolderTests : IAsyncLifetime
                 defaultPsBashRcContent: $"cd '{A("build")}'\n",
                 sessionEnvironment: new SessionEnvironment());
             Assert.Equal(A("build"), host.GetRunspace().SessionStateProxy.Path.CurrentFileSystemLocation.ProviderPath);
+            AssertFree(A("build"));
+        }
+        finally { Environment.SetEnvironmentVariable("PSBASH_HOME", null); }
+    }
+
+    [Fact]
+    public async Task ABackgroundJobOfTheStartupFile_KeepsItsFolderUntilItEnds()
+    {
+        string home = Directory.CreateDirectory(Path.Combine(_root, "home")).FullName, go = Path.Combine(_root, "go");
+        try
+        {
+            using var host = new PowerShellHost("rc-job",
+                environmentVariables: new Dictionary<string, string> { ["PSBASH_HOME"] = home },
+                defaultPsBashRcContent: $"cd '{A("build")}'\n(while [ ! -e '{go}' ]; do sleep 0.05; done; echo from-rc > late.txt) &\n",
+                sessionEnvironment: new SessionEnvironment());
+            Assert.Equal(A("build"), Environment.CurrentDirectory);
+
+            File.WriteAllText(go, "");
+            await Until(() => ProcessIsOut);
+            Assert.Equal("from-rc", File.ReadAllText(A("build", "late.txt")).Trim());
             AssertFree(A("build"));
         }
         finally { Environment.SetEnvironmentVariable("PSBASH_HOME", null); }
