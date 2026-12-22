@@ -68,6 +68,13 @@ internal interface IDesktopBackend
     Task SetHomeHostAsync(string id, string homeHostKey);
     Task ReorderAsync(int fromIndex, int toIndex);
     Task SetActiveAsync(string id);
+    /// <summary>
+    /// The active tab among <paramref name="attached"/>, the tabs of every host a restore listed (this computer's first):
+    /// the remembered one if it is there, else the first, which is remembered from then on. Asked once everything is
+    /// listed. Each listing used to decide it, and this computer's comes first, so a reload in front of an SSH or WSL
+    /// desktop came back on a local one.
+    /// </summary>
+    string? SettleActive(IReadOnlyList<string> attached);
     Task AddProcessAsync(string desktopId, DesktopProcess process);
     Task RemoveProcessAsync(string processId);
     Task SetForegroundAsync(string desktopId, string processId);
@@ -159,6 +166,7 @@ internal sealed class LocalDesktopBackend(LayoutService layout) : IDesktopBacken
     public Task SetHomeHostAsync(string id, string homeHostKey) { layout.SetHomeHost(id, homeHostKey); return Task.CompletedTask; }
     public Task ReorderAsync(int fromIndex, int toIndex) { layout.ReorderDesktop(fromIndex, toIndex); return Task.CompletedTask; }
     public Task SetActiveAsync(string id) { layout.SetActiveDesktop(id); return Task.CompletedTask; }
+    public string? SettleActive(IReadOnlyList<string> attached) => layout.GetLayout().ActiveDesktopId;
     public Task AddProcessAsync(string desktopId, DesktopProcess process) { layout.AddProcess(desktopId, process); return Task.CompletedTask; }
     public Task RemoveProcessAsync(string processId) { layout.RemoveProcess(processId); return Task.CompletedTask; }
     public Task SetForegroundAsync(string desktopId, string processId) { layout.SetForeground(desktopId, processId); return Task.CompletedTask; }
@@ -403,18 +411,17 @@ internal sealed partial class DaemonDesktopBackend : IDesktopBackend
         }
 
         var attached = desktops.Where(d => d.DetachedAt is null).ToList();
-        var active = attached.FirstOrDefault(d => d.Id == _activeId)?.Id;
-        // This computer's first tab stands in for an active one that is gone, never for one on another host: a restore
-        // lists this computer first, so a reload in front of an SSH or WSL desktop came back on a local one.
-        if (host is null && active is null && !ActiveIsOnAConnectedHost())
-            _activeId = active = attached.FirstOrDefault()?.Id;
+        // One host's listing never decides which tab is active: the active one may be another host's (SettleActive).
+        var active = attached.FirstOrDefault(d => d.Id == _activeId)?.Id ?? (host is null ? attached.FirstOrDefault()?.Id : null);
         var shaped = desktops.Select((d, i) => d with { SortOrder = i, IsActive = d.Id == active }).ToList();
         return new LayoutSnapshot(shaped, active);
     }
 
-    /// <summary>A restore lists the desktops of every connected host, so an active tab there is found in its listing.</summary>
-    private bool ActiveIsOnAConnectedHost() =>
-        _activeId is { } id && _desktopHost.TryGetValue(id, out var host) && host is not null && LiveHosts.Contains(host);
+    public string? SettleActive(IReadOnlyList<string> attached)
+    {
+        if (_activeId is null || !attached.Contains(_activeId)) _activeId = attached.FirstOrDefault();
+        return _activeId;
+    }
 
     public async Task<DesktopSnapshot?> FindDesktopAsync(string id, string? hostHint = null)
     {
