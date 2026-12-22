@@ -51,6 +51,17 @@ const FACES: Record<string, AgentFace> = {
 /** The chat providers an `agent` process presents, as the agent names the faces are keyed by. */
 const CHAT_AGENT: Record<AgentProcessKind, string> = { claude: 'claude', copilot: 'copilot', acp: 'acp' };
 
+/** Which agent a chat runs: an ACP chat is the agent its command starts, when that is one we know by name. */
+function chatAgent(kind: AgentProcessKind | undefined, command: string | undefined): string {
+  const program = programOf(command);
+  return (!kind || kind === 'acp') && isKnownAgent(program) ? program : kind ? CHAT_AGENT[kind] : 'acp';
+}
+
+/** A chat's label without its place among its kind's chats (`2 · agy --yolo` → `agy --yolo`, desktop-overlay agentChatLabel). */
+export function chatLabelText(name: string): string {
+  return name.replace(/^\d+ · /, '');
+}
+
 function hashHue(name: string): number {
   let h = 0;
   for (const ch of name) h = (h * 31 + ch.codePointAt(0)!) >>> 0;
@@ -77,15 +88,31 @@ export function agentFace(agent: string): AgentFace {
 
 /** The program a command line runs, without directory or extension (`C:\x\Codex.exe -y` → `codex`). */
 export function programOf(command: string | undefined): string {
+  return splitCommand(command).program;
+}
+
+/** The program a command line starts (as {@link programOf}) and what follows it on the line. */
+export function splitCommand(command: string | undefined): { program: string; rest: string } {
   const trimmed = (command ?? '').trim();
-  if (!trimmed) return '';
+  if (!trimmed) return { program: '', rest: '' };
   let first: string;
+  let end: number;
   if ((trimmed[0] === '"' || trimmed[0] === "'") && trimmed.indexOf(trimmed[0], 1) > 0) {
-    first = trimmed.slice(1, trimmed.indexOf(trimmed[0], 1));
+    end = trimmed.indexOf(trimmed[0], 1) + 1;
+    first = trimmed.slice(1, end - 1);
   } else {
-    const ext = /^.*?\.(?:exe|cmd|bat|com|ps1|sh)(?=\s|$)/i.exec(trimmed);
-    first = ext ? ext[0] : trimmed.split(/\s+/)[0];
+    first = trimmed.split(/\s+/)[0];
+    // An unquoted path may hold spaces (`C:\\Program Files\\…\\x.exe`, `/mnt/c/Program Files/…`), so it runs to its
+    // extension, unless an option or another path starts first. A bare word is the program: `bash ./deploy.sh` runs bash.
+    if (/[\\/]/.test(first)) {
+      first = /^\S+?(?:\s(?![-./"'])\S*?)*?\.(?:exe|cmd|bat|com|ps1|sh)(?=\s|$)/i.exec(trimmed)?.[0] ?? first;
+    }
+    end = first.length;
   }
+  return { program: programName(first), rest: trimmed.slice(end).trim() };
+}
+
+function programName(first: string): string {
   const base = first.replace(/\\/g, '/').replace(/\/+$/, '').split('/').pop() ?? '';
   return base.replace(/\.(?:exe|cmd|bat|com|ps1|sh)$/i, '').toLowerCase();
 }
@@ -115,6 +142,8 @@ export interface DockIdentityInput {
   type: ProcessType;
   /** Agent process only: the chat provider it presents. */
   agentKind?: AgentProcessKind;
+  /** Agent process only: the command its chat runs (`agy --yolo`), which says which agent an ACP chat is. */
+  chatCommand?: string;
   /** The agent the daemon found running in this terminal (`process.activity {agent}`). */
   daemonAgent?: string;
   command: string;
@@ -234,7 +263,7 @@ export function dockIdentity(input: DockIdentityInput): DockIdentity {
   }
   const program = input.type === 'powershell' ? 'powershell' : programOf(input.command);
   const agent = input.type === 'agent'
-    ? (input.agentKind ? CHAT_AGENT[input.agentKind] : 'acp')
+    ? chatAgent(input.agentKind, input.chatCommand)
     : input.daemonAgent ? input.daemonAgent.trim().toLowerCase() : null;
 
   let who: string;

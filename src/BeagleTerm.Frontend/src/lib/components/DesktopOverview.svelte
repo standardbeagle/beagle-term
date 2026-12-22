@@ -226,7 +226,7 @@
   }
 
   .overview-title {
-    font-size: 16px;
+    font-size: calc(16 * var(--px));
     font-weight: 600;
     color: var(--text-primary);
   }
@@ -236,7 +236,7 @@
     border: 1px solid var(--border-color);
     border-radius: 4px;
     padding: 2px 8px;
-    font-size: 11px;
+    font-size: calc(11 * var(--px));
     color: var(--text-subtle);
     cursor: pointer;
   }
@@ -274,7 +274,7 @@
 
   .card-header {
     padding: 10px 12px;
-    font-size: 13px;
+    font-size: calc(13 * var(--px));
     font-weight: 600;
     color: var(--text-primary);
     border-bottom: 1px solid var(--border-color);
@@ -290,7 +290,7 @@
     align-items: center;
     gap: 6px;
     padding: 3px 12px;
-    font-size: 12px;
+    font-size: calc(12 * var(--px));
     color: var(--text-muted);
   }
 
@@ -344,14 +344,14 @@
 
   .card-empty {
     padding: 8px 12px;
-    font-size: 12px;
+    font-size: calc(12 * var(--px));
     color: var(--text-subtle);
     font-style: italic;
   }
 
   .card-cwd {
     padding: 6px 12px;
-    font-size: 11px;
+    font-size: calc(11 * var(--px));
     color: var(--text-subtle);
     border-top: 1px solid var(--border-color);
     white-space: nowrap;
@@ -369,19 +369,19 @@
   }
 
   .new-card-content {
-    font-size: 32px;
+    font-size: calc(32 * var(--px));
     color: var(--text-subtle);
   }
 
   .new-card-label {
-    font-size: 13px;
+    font-size: calc(13 * var(--px));
     color: var(--text-subtle);
     margin-top: 4px;
   }
 
   .overview-footer {
     padding: 12px 20px;
-    font-size: 11px;
+    font-size: calc(11 * var(--px));
     color: var(--text-subtle);
     border-top: 1px solid var(--border-color);
     text-align: center;

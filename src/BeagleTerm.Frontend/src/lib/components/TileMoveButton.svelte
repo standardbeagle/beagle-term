@@ -34,7 +34,7 @@
     border-radius: 3px;
     padding: 1px 8px;
     font: inherit;
-    font-size: 11px;
+    font-size: calc(11 * var(--px));
     line-height: 16px;
     cursor: pointer;
   }

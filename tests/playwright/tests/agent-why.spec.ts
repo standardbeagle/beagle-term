@@ -132,8 +132,8 @@ test('a working agent waiting on a queued fleet run says so, in the hover and th
   await block.locator('[data-testid="pane-dock"]').click();
   const card = page.locator('aside.dock-sidebar .dock-card[data-agent="claude"]');
   await expect(card).toBeVisible({ timeout: 20_000 });
-  // The card's own "last activity" age is there without a hover.
-  await expect(card.getByTestId('activity-age')).toBeVisible({ timeout: 15_000 });
+  // What it is doing, and for how long, is on the card without a hover.
+  await expect(card.getByTestId('dock-state')).toContainText(/working|quiet/, { timeout: 15_000 });
   await card.hover();
   await page.mouse.move(5, 5);
   await card.hover({ position: { x: 30, y: 12 } });
