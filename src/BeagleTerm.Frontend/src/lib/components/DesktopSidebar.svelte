@@ -107,6 +107,8 @@
 
   let introSeen = $state(true);
   let introLoaded = false;
+  /** Nothing opened yet beyond the desktop the app came with: the only time the hint has something to say. */
+  const firstRun = $derived(desktopStore.desktops.length === 1 && desktopStore.desktops.every((d) => d.processes.length < 2));
 
   function selectLens(id: string) {
     if (id === lens) return;
@@ -552,7 +554,7 @@
         onLeave={() => { railStore.closeFilter(); onLeaveRail?.(); }}
       />
     {/if}
-    {#if !collapsed && !introSeen}
+    {#if !collapsed && !introSeen && firstRun}
       <p class="lens-intro" data-testid="rail-lens-intro">Your desktops live here. Inbox collects what needs you.</p>
     {/if}
     <!-- No "needs you" banner here (core-state UI, Decision 7): the Inbox tab's badge and the status bar's one count

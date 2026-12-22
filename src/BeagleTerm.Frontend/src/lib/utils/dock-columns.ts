@@ -158,7 +158,7 @@ export function sameColumns(a: readonly DockColumn[], b: readonly DockColumn[]):
 /** How wide each column type is drawn by default, and the range a drag may resize it to (px). */
 export const DOCK_COLUMN_WIDTH: Record<DockColumnType, { default: number; min: number; max: number }> = {
   preview: { default: 340, min: 200, max: 760 },
-  compact: { default: 92, min: 76, max: 180 }
+  compact: { default: 100, min: 76, max: 180 }
 };
 
 /** A collapsed column is a strip of its terminals' rings. */

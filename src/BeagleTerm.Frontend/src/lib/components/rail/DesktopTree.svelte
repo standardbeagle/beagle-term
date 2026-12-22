@@ -33,7 +33,13 @@
   import { managerConnectionKey } from '$lib/utils/connection';
   import { hostComputerOf, hostTitleOf, isThisComputer, labelIsSystemName, parseSshKey } from '$lib/utils/host-name';
   import { desktopHomeHostKey } from '$lib/stores/desktop-home';
-  import { terminalPlace } from '$lib/stores/process-identity';
+  import { processLineOf, processStateLine, terminalLineOf, terminalPlace } from '$lib/stores/process-identity';
+  import { humanClock } from '$lib/stores/human-clock.svelte';
+  import { stateLine, tellApart, type ProcessLine, type StateLine } from '$lib/utils/process-line';
+  import { exitWords, outcomeAlerts } from '$lib/utils/run-outcome';
+  import { oneLineRows, SECOND_LINE_PX, type FitRow } from '$lib/utils/rail-fit';
+  import { together } from '$lib/utils/list-order';
+  import type { ActivityState } from '$lib/utils/activity-state';
   import { copyText } from '$lib/utils/terminal-copy';
   import { notificationStore } from '$lib/stores/notifications.svelte';
   import PlaceCard from '../PlaceCard.svelte';
@@ -122,18 +128,105 @@
     return out;
   }
 
+  /** How a program's row reads (process-line.ts); null for a row that is no program (a task, a command's turn). */
+  function lineOf(desktop: Desktop, node: RailNode): ProcessLine | null {
+    const id = nodeProcessId(node);
+    const proc = id ? desktop.processes.find((p) => p.id === id) : undefined;
+    if (node.kind === 'process' && proc) return processLineOf(proc);
+    if (node.kind === 'agent' && proc?.type === 'agent') return processLineOf(proc, overlayManager?.overlayStates.get(desktop.id)?.chatForProcess(proc.id));
+    if (node.kind === 'terminal' && node.pty && node.activityId) return terminalLineOf(node.activityId, node.title);
+    return null;
+  }
+
+  /** The row's own status in the lists' vocabulary: what it needs, what it lost, or what it is doing and for how long. */
+  function stateOf(desktop: Desktop, node: RailNode, now: number): StateLine | null {
+    const lost = node.status === 'lost' ? 'lost' : node.status === 'unverified' ? "can't verify" : node.status === 'failed' ? 'failed' : null;
+    if (lost) return { word: lost, tone: node.status === 'unverified' ? 'warn' : 'err' };
+    if (node.status === 'exited') {
+      const proc = desktop.processes.find((p) => p.id === nodeProcessId(node));
+      return { word: exitWords(proc?.exitCode, proc?.exitOutcome), tone: outcomeAlerts(proc?.exitOutcome) ? 'err' : 'quiet' };
+    }
+    const state: ActivityState = node.status === 'needs' ? 'needs-input' : node.status === 'working' ? 'working' : node.status === 'disconnected' ? 'disconnected' : 'ready';
+    const proc = desktop.processes.find((p) => p.id === nodeProcessId(node));
+    if (proc?.type === 'powershell') return state === 'ready' ? null : { word: state === 'needs-input' ? 'needs you' : state, tone: state === 'needs-input' ? 'needs' : 'quiet' };
+    if (proc) return processStateLine(proc, state, now);
+    const id = 'activityId' in node ? node.activityId ?? undefined : undefined;
+    const daemon = processActivity.get(id);
+    return stateLine({ state, now, why: daemon?.why, turnStartedAt: daemon?.turnStartedAt, since: processActivity.statusCell(id)?.since, silent: !daemon?.agent });
+  }
+
+  /** The list's own padding under its last row (`.sidebar-panel`). */
+  const LIST_END_PX = 6;
+
+  interface TreeRow { node: RailNode; line: ProcessLine | null; twin?: string }
+
+  /**
+   * The order they are drawn in: what needs the user first, then the rest in the desktop's own order with those of one
+   * project together. A state that changes moves only its own row. The shell in front stays first: it is where one is.
+   */
+  function arrange(desktop: Desktop, nodes: readonly RailNode[]): TreeRow[] {
+    const lines = nodes.map((node) => ({ key: node.key as string, node, line: lineOf(desktop, node) }));
+    const twins = tellApart(lines.flatMap((l) => (l.line ? [{ key: l.key, line: l.line }] : [])));
+    const isCli = (n: RailNode) => n.kind === 'process' && desktop.processes.find((p) => p.id === n.processId)?.cliRole === 'cli';
+    const group = (l: (typeof lines)[number]) => (l.line?.leadIsProject ? l.line.lead : null);
+    const cli = lines.filter((l) => isCli(l.node));
+    const rest = lines.filter((l) => !isCli(l.node));
+    const needs = rest.filter((l) => l.node.status === 'needs');
+    const others = together(rest.filter((l) => l.node.status !== 'needs'), group);
+    return [...cli, ...needs, ...others].map((l) => ({ node: l.node, line: l.line, twin: twins.get(l.key) }));
+  }
+
   /** What each desktop shows under it right now: nothing unless expanded on a wide rail. */
   const children = $derived.by(() => {
-    const out = new Map<string, { notes: NoteRow[]; shown: RailNode[]; hidden: number }>();
+    const out = new Map<string, { notes: NoteRow[]; shown: RailNode[]; rows: TreeRow[]; hidden: number }>();
     if (collapsed) return out;
     for (const d of desktopStore.desktops) {
       if (!railStore.isExpanded(d.id)) continue;
       const nodes = graph.nodesOf(d.id);
       const page = railStore.isShowingAll(d.id) ? { shown: nodes, hidden: 0 } : visibleChildren(nodes);
-      out.set(d.id, { notes: notesOf(d.id), ...page });
+      const arranged = arrange(d, page.shown);
+      out.set(d.id, { notes: notesOf(d.id), shown: arranged.map((r) => r.node), rows: arranged, hidden: page.hidden });
     }
     return out;
   });
+
+  // ── One line or two (rail-fit.ts) ─────────────────────────────────────────────────────────────────────────────────
+  let oneLine = $state.raw<ReadonlySet<string>>(new Set());
+  let listHeight = $state(0);
+  const scrollerOf = (el: HTMLElement | undefined) => el?.closest<HTMLElement>('.sidebar-panel') ?? null;
+
+  $effect(() => {
+    const scroller = scrollerOf(treeEl);
+    if (!scroller || typeof ResizeObserver === 'undefined') return;
+    const watch = new ResizeObserver(() => { listHeight = scroller.clientHeight; });
+    watch.observe(scroller);
+    return () => watch.disconnect();
+  });
+
+  /** The rows with a title to give a line to, and everything else in the list, by key alone: a state is not in it. */
+  const fitKeys = $derived([...children].flatMap(([id, c]) =>
+    [id, ...c.notes.map((n) => n.key), ...c.rows.map((r) => (r.line?.about || r.line?.branch ? `${r.node.key}+` : r.node.key))]).sort().join('\n'));
+
+  /** Fits the rows to the list's height when one comes or goes or the height changes, and at no other time. */
+  $effect(() => {
+    void fitKeys;
+    const available = listHeight;
+    untrack(() => {
+      if (!treeEl || available <= 0) return;
+      const rows: FitRow[] = [...children.values()].flatMap((c) => c.rows)
+        .filter((r) => r.line && (r.line.about || r.line.branch))
+        .map(({ node }) => ({ key: node.key, needs: node.status === 'needs', idleSince: idleSince(node) }));
+      const content = document.createRange();
+      content.selectNodeContents(scrollerOf(treeEl)!);
+      const full = content.getBoundingClientRect().height + SECOND_LINE_PX * rows.filter((r) => oneLine.has(r.key)).length;
+      oneLine = oneLineRows(rows, full, available - LIST_END_PX);
+    });
+  });
+
+  function idleSince(node: RailNode): number | undefined {
+    if (node.status !== 'quiet' || !('activityId' in node) || !node.activityId) return undefined;
+    return processActivity.get(node.activityId)?.why?.ageFrom ?? processActivity.statusCell(node.activityId)?.since;
+  }
 
   /** Every row in screen order: what the arrows walk and what the tab stop picks from. */
   const rows = $derived.by<Row[]>(() => {
@@ -161,7 +254,8 @@
   const showsChildren = $derived(children.size > 0);
   $effect(() => {
     if (!showsChildren) return;
-    return railClock.acquire();
+    const releases = [railClock.acquire(), humanClock.acquire()];
+    return () => { for (const release of releases) release(); };
   });
 
   // --- Focus -------------------------------------------------------------------------------------
@@ -846,11 +940,15 @@
             onMenu={(e) => openHostMenu({ kind: 'host', key: n.key, desktopId: desktop.id, hostKey: n.hostKey, note: n.note }, { x: e.clientX, y: e.clientY })}
           />
         {/each}
-        {#each kids.shown as node, i (node.key)}
+        {#each kids.rows as { node, line, twin }, i (node.key)}
           {@const pid = processOf(desktop.id, node)}
           {@const proc = pid ? desktop.processes.find((p) => p.id === pid) : undefined}
           <NodeRow
             {node}
+            {line}
+            {twin}
+            oneLine={oneLine.has(node.key)}
+            stateSaid={line ? stateOf(desktop, node, humanClock.now) : null}
             now={railClock.now}
             tabStop={tabStop === node.key}
             posinset={kids.notes.length + i + 1}

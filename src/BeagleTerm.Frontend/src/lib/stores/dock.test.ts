@@ -603,12 +603,12 @@ describe('dock column widths and collapse (window preferences)', () => {
     dockStore.initialize();
     await completeLoad();
     const col = { id: 'main', type: 'compact' as const };
-    expect(dockStore.columnWidth(col)).toBe(92);
+    expect(dockStore.columnWidth(col)).toBe(100);
     dockStore.setColumnWidth(col, 5000);
     expect(dockStore.columnWidth(col)).toBe(180);
     expect(JSON.parse((setCalls('dock.columnWidths').at(-1)![1] as { value: string }).value)).toEqual({ main: 180 });
     dockStore.resetColumnWidth(col);
-    expect(dockStore.columnWidth(col)).toBe(92);
+    expect(dockStore.columnWidth(col)).toBe(100);
   });
 
   it('collapses a column by id and restores the stored state on load', async () => {
