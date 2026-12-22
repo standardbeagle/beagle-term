@@ -38,7 +38,7 @@ function make(initial: Desktop[], opts: { focused?: boolean; listing?: any[] } =
   const calls = {
     open: [] as string[], rename: [] as [string, string][], drop: [] as string[], relocate: [] as [string, string][],
     focus: [] as string[], light: [] as string[], list: 0, placement: [] as [string, string, string | null | undefined][],
-    placed: [] as [string, string][], columns: [] as [string, unknown][], placementColumn: [] as [string, string | null | undefined][],
+    left: [] as string[], placed: [] as [string, string][], columns: [] as [string, unknown][], placementColumn: [] as [string, string | null | undefined][],
     /** Desktops settled, how many placements were applied by then, and what those took off the dock. */
     settled: [] as [string, number, string[]][]
   };
@@ -55,6 +55,7 @@ function make(initial: Desktop[], opts: { focused?: boolean; listing?: any[] } =
         calls.relocate.push([pid, to]);
         return true;
       },
+      leaveProcess: (pid: string) => { calls.left.push(pid); },
       settlePlacements: (id: string, undocked: string[]) => { calls.settled.push([id, calls.placement.length, undocked]); },
       focus: (id: string) => { calls.focus.push(id); }
     } as any,
@@ -355,6 +356,28 @@ describe('a listing older than a change', () => {
     asked[1]?.(at('drawer'));
     await settle();
     expect(calls.placement.filter(([d]) => d === 'n').at(-1)).toEqual(['n', 'p', 'drawer']);
+  });
+
+  it('a process moved while this window was not told is moved by the listing', async () => {
+    const { sync, asked, calls } = slow([desktop('a', 'a', ['p', 'q']), desktop('b')]);
+    await sync.onChanged(change(1, { op: 'rename', desktops: [row('a')] }));
+    void sync.onChanged(change(3, { op: 'rename', desktops: [row('a')] }));   // 2 moved p to b
+    await settle();
+    asked[0]([row('a', 'a', { processes: [{ id: 'q' }] }), row('b', 'b', { processes: [{ id: 'p' }] })]);
+    await settle();
+    expect(calls.relocate).toEqual([['p', 'b']]);
+    expect(calls.left).toEqual([]);
+  });
+
+  it('a process moved to a desktop that is no tab here leaves the tab it was on; one no listing names stays', async () => {
+    const { sync, asked, calls } = slow([desktop('a', 'a', ['p', 'q'])]);
+    await sync.onChanged(change(1, { op: 'rename', desktops: [row('a')] }));
+    const closed = row('closed', 'closed', { detachedAt: 'x', processes: [{ id: 'p' }] });
+    void sync.onChanged(change(2, { op: 'moveProcess', processId: 'p', desktopId: 'closed', desktops: [row('a'), closed] }));
+    await settle();
+    asked[0]([row('a', 'a', { processes: [] }), closed]);
+    await settle();
+    expect(calls.left).toEqual(['p']);       // q is on no row: not proof that it is gone
   });
 
   it('what this window did while a host was being listed is not undone by the answer', async () => {
