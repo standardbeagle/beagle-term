@@ -28,7 +28,8 @@ function lightEditorTheme(t: Theme): Extension {
       },
       '.cm-activeLine': { backgroundColor: c['surface-hover-scrim'] },
       '.cm-activeLineGutter': { backgroundColor: c['surface-hover'] },
-      '.cm-selectionBackground, &.cm-focused .cm-selectionBackground, ::selection': {
+      // As specific as CodeMirror's own rule for a focused editor, which otherwise wins.
+      '&.cm-focused > .cm-scroller > .cm-selectionLayer .cm-selectionBackground, .cm-selectionBackground, .cm-content ::selection': {
         backgroundColor: editorSelection(t).background,
       },
       '.cm-searchMatch': { backgroundColor: c['intent-warning-bg'] },
@@ -49,9 +50,17 @@ const selectedInk = Decoration.mark({ class: 'cm-selectedInk' });
 const otherSelectionInk = Prec.highest(EditorView.decorations.compute(['selection', 'doc'], (state) =>
   Decoration.set(otherSelections(state).map((r) => selectedInk.range(r.from, r.to)))));
 
+/** A found word's fill in a dark editor. It lies over the selection, and One Dark's own is too strong for the ink there. */
+export const DARK_MATCH = '#72a1ff33';
+
 /** Pick the editor theme extension for the active app theme. */
 export function editorThemeFor(theme: Theme): Extension {
   const color = editorSelection(theme).ink;
-  const ink = EditorView.theme({ '::selection': { color }, '.cm-selectedInk, .cm-selectedInk *': { color: `${color} !important` } });
+  const ink = EditorView.theme({
+    // The text only: the search panel's fields are in the editor too, and keep the app's selection.
+    '.cm-content ::selection': { color },
+    '.cm-selectedInk, .cm-selectedInk *': { color: `${color} !important` },
+    ...(theme.appearance === 'dark' ? { '.cm-searchMatch': { backgroundColor: DARK_MATCH } } : {})
+  });
   return [ink, otherSelectionInk, theme.appearance === 'dark' ? oneDark : lightEditorTheme(theme)];
 }

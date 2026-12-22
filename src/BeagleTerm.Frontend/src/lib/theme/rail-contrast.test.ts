@@ -15,7 +15,7 @@ import { darkTheme } from './themes/dark';
 import { lightTheme } from './themes/light';
 import { classicDarkTheme } from './themes/classic-dark';
 import { classicLightTheme } from './themes/classic-light';
-import { editorSelection } from './codemirror-theme';
+import { DARK_MATCH, editorSelection } from './codemirror-theme';
 import type { Theme } from './registry';
 
 type RGBA = [r: number, g: number, b: number, a: number];
@@ -213,6 +213,15 @@ describe.each([darkTheme, lightTheme, classicDarkTheme, classicLightTheme])('sel
   it('is readable in the editor', () => {
     const { background, ink } = editorSelection(theme);
     expect(ratio(hex(ink), hex(background))).toBeGreaterThanOrEqual(4.5);
+  });
+  it('is readable in the editor where it is a found word', () => {
+    const { background, ink } = editorSelection(theme);
+    // A found word's fill lies over the selection's.
+    const fill = theme.appearance === 'dark' ? DARK_MATCH : theme.tokens['intent-warning-bg'];
+    const alpha = fill.length === 9 ? parseInt(fill.slice(7), 16) / 255 : 1;
+    const under = hex(background);
+    const on = hex(fill).map((c, i) => (i < 3 ? c * alpha + under[i] * (1 - alpha) : 1)) as RGBA;
+    expect(ratio(hex(ink), on)).toBeGreaterThanOrEqual(4.5);
   });
 });
 
