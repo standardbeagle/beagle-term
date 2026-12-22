@@ -26,6 +26,7 @@
     "attach-session-adopt.spec.ts": "windows: drives WSL",
     "background-badge.spec.ts": "linux",
     "background.spec.ts": "linux",
+    "inbox-asks.spec.ts": "linux",
     "bash-exit-status.spec.ts": "linux",
     "bash-path-completion.spec.ts": "linux",
     "bash-transpile.spec.ts": "windows: local shell or ConPTY terminal",

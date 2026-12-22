@@ -42,6 +42,22 @@ internal sealed partial class ProcessRpcHandler
         catch (Exception) { return null; }
     }
 
+    /// <summary>
+    /// Why a live terminal is where it is, in <see cref="ActivityWhy"/>'s words: the same answer its tile, the dock and
+    /// the project view get. Null when it is gone or there is nothing to say.
+    /// </summary>
+    internal ActivityWhy.Why? BacklogWhyOf(string processId)
+    {
+        if (!TryGetLiveProcess(processId, out var p)) return null;
+        try
+        {
+            var now = ActivityClock.GetUtcNow().UtcDateTime;
+            var verdict = p.CurrentActivity(now);
+            return WhyOf(p, verdict, p.QuietOf(verdict, now), now);
+        }
+        catch (Exception) { return null; }
+    }
+
     /// <summary>Whether a backlog item could be started now: a live session manager to start it in.</summary>
     internal bool CanStartBacklogItem => !_sessionManagers.IsEmpty || SpawnBacklogOverride is not null;
 

@@ -62,7 +62,7 @@ function postTitle(p: Post): string {
 
 /** Whether an Inbox Needs-you entry is something asking the user, rather than a host outage or a notice. */
 export function isQuestionEntry(e: InboxEntry): boolean {
-  if (e.item.kind === 'request') return true;
+  if (e.item.kind === 'request' || e.item.kind === 'unplaced') return true;
   return e.item.kind === 'thread' && e.orb === 'needs';
 }
 
@@ -116,6 +116,7 @@ export function questionsFrom(src: QuestionSources): QuestionItem[] {
   for (const e of src.needs) {
     if (!isQuestionEntry(e)) continue;
     if (e.item.kind === 'thread' && askedBy(e.item.node, askers)) continue;
+    if (e.item.kind === 'unplaced' && askers.has(e.item.daemonProcessId)) continue;
     out.push({
       kind: e.item.kind === 'request' ? 'request' : 'thread',
       key: e.key,

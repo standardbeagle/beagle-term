@@ -31,6 +31,8 @@ export type InboxNoticeKind = 'daemon-stopped' | 'older-server' | 'daemon-restar
 
 export type InboxItem =
   | { kind: 'thread'; key: string; node: RailNode }
+  /** A terminal on no desktop that waits on the user: a backlog agent stopped at a question, a `bctl` start. */
+  | { kind: 'unplaced'; key: string; daemonProcessId: string; ask: string | null }
   | { kind: 'request'; key: string; request: InboxRequestKind; requestId: string; hostKey: string | null; deadline?: number }
   | { kind: 'host'; key: string; hostKey: string }
   | { kind: 'return'; key: string; interruptionId: string; reason: 'daemon-restarted' | 'unverified' | 'held-elsewhere' }
@@ -46,6 +48,8 @@ export type InboxSection = 'needs' | 'review' | 'working';
 export type InboxAct =
   | { act: 'open'; ref: ActivateRef; /** An ended turn's row, which opening it reads (`turn-outcomes`). */ settles?: string }
   | { act: 'go-terminal'; ref: ActivateRef }
+  /** A terminal on no desktop: put it on the one in front, with the keyboard in it. */
+  | { act: 'show-terminal'; daemonProcessId: string }
   /** A review panel: bring its terminal forward (when it is on a desktop) and its card into view. */
   | { act: 'open-review'; ref: ActivateRef | null; ownerProcessId: string; surfaceId: string }
   /** An interview's questions: open the interview popup over the window, wherever its terminal is. */
@@ -192,6 +196,18 @@ export interface InboxOutcome {
   at: number;
 }
 
+/** A terminal shown nowhere that waits on the user, as the Inbox lists it. */
+export interface InboxUnplaced {
+  daemonProcessId: string;
+  /** What the dock's Unplaced section calls it; the daemon's card name wins once it is known. */
+  title: string;
+  hostKey: string;
+  hostLabel: string | null;
+  /** What it asks, in the daemon's words. */
+  ask: string | null;
+  since?: number;
+}
+
 /** A review panel, as the Inbox lists it: what asks, who asks, since when, and where it is. */
 export interface InboxReview {
   ownerProcessId: string;
@@ -232,6 +248,8 @@ export interface InboxSources {
   /** Open desktops, in the user's order. */
   desktops: readonly InboxDesktop[];
   nodesOf(desktopId: string): readonly RailNode[];
+  /** Terminals on no desktop that wait on the user (`unplaced.svelte.ts`): no desktop has a row for them. */
+  unplaced?: readonly InboxUnplaced[];
   credentials: readonly InboxCredential[];
   /** The head credential has its modal dialog up (it always does while one is queued). */
   credentialDialogOpen: boolean;
@@ -357,6 +375,7 @@ function needsRank(e: InboxEntry): number {
     if (it.node.facts.interruption === 'held-elsewhere' || it.node.interruption === 'held-elsewhere') return 3;
     return 1;
   }
+  if (it.kind === 'unplaced') return 0;
   if (it.kind === 'request') return it.request === 'credential' ? 2 : 3;
   if (it.kind === 'host') return 2;
   return 4;
@@ -533,6 +552,8 @@ export function buildInbox(src: InboxSources): InboxLists {
   }
 
   // --- Review panels: a surface its program is waiting on the user to answer --------------------
+
+  for (const u of src.unplaced ?? []) needs.push(unplacedEntry(u));
 
   for (const r of src.reviews ?? []) {
     const key = `surface:${r.ownerProcessId}:${r.surfaceId}`;
@@ -822,6 +843,36 @@ export function buildInbox(src: InboxSources): InboxLists {
     });
   }
 
+  /** A waiting terminal no desktop shows. It had no row anywhere but the dock, so nobody heard its question. */
+  function unplacedEntry(u: InboxUnplaced): InboxEntry {
+    const key = `unplaced:${u.daemonProcessId}`;
+    const act: InboxAct = { act: 'show-terminal', daemonProcessId: u.daemonProcessId };
+    const host = labelOf(u.hostKey, u.hostLabel) ?? u.hostKey;
+    const base = {
+      key,
+      item: { kind: 'unplaced' as const, key, daemonProcessId: u.daemonProcessId, ask: u.ask },
+      section: 'needs' as const,
+      orb: 'needs' as const,
+      phrases: ['waiting on you'],
+      status: 'On no desktop yet',
+      since: u.since,
+      act,
+      open: act
+    };
+    const facts = src.describe?.(u.daemonProcessId);
+    if (!facts) return { ...base, title: u.title, where: u.hostKey !== 'local' ? [host] : [] };
+    const card = inboxCardModel(terminalDescriptor({
+      ...facts,
+      host,
+      hostTitle: hostTitleOf(u.hostKey, u.hostLabel),
+      stateLabel: 'waiting on you',
+      stateSince: u.since ?? null,
+      background: src.backgroundOf?.(u.daemonProcessId) ?? null
+    }, src.now));
+    cardHosts.set(card, u.hostKey);
+    return { ...base, title: card.headline, card, where: [] };
+  }
+
   /**
    * A terminal another window holds: named as every terminal card is (the shared descriptor, from what the daemon
    * says about THAT terminal), with Take over here (when the holder is known), Open (when this page shows it) and
@@ -907,6 +958,7 @@ export function isBlocked(item: InboxItem): boolean {
     case 'thread':
       return isBlockedNode(item.node);
     case 'request':
+    case 'unplaced':
       return true;
     case 'return':
       return item.reason === 'held-elsewhere';

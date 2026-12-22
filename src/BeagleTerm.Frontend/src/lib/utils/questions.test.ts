@@ -54,6 +54,13 @@ describe('questionsFrom', () => {
     expect(items[0].kind).toBe('post');
   });
 
+  it('counts a waiting terminal on no desktop, unless it also asked through a post', () => {
+    const waiting = entry({ key: 'unplaced:dp-7', item: { kind: 'unplaced', key: 'unplaced:dp-7', daemonProcessId: 'dp-7', ask: null } });
+    const asked = post({ id: 'a', from: { processId: 'dp-7', name: 'claude', agent: 'claude' } });
+    expect(questionsFrom({ posts: [], surfaces: [], needs: [waiting], now: 0 }).map((q) => q.key)).toHaveLength(1);
+    expect(questionsFrom({ posts: [asked], surfaces: [], needs: [waiting], now: 0 }).map((q) => q.kind)).toEqual(['post']);
+  });
+
   it('drops the needs-input row of a terminal whose question is already listed', () => {
     // An agent that asked through notice_post or an interview also waits at its prompt: one question.
     const items = questionsFrom({

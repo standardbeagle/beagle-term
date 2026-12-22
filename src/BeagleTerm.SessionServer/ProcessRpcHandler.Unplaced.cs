@@ -94,6 +94,8 @@ internal sealed partial class ProcessRpcHandler
                 usePty = managed.HasScreen,
                 state = verdict?.State ?? ActivityClassifier.Unknown,
                 evidence = verdict?.Evidence,
+                // What it is waiting on, in the words every other surface shows (ActivityWhy).
+                why = WhyOf(managed, verdict, managed.QuietOf(verdict, now), now)?.Wire(now),
                 startedAt = m.StartedAt.ToString("O"),
                 lastOutputAt = managed.LastOutputAt?.ToString("O"),
                 title = _panes.TryGet(m.Id, out var pane) ? pane.Title : null,

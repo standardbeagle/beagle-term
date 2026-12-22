@@ -24,6 +24,9 @@ import { turnOutcomes } from './turn-outcomes.svelte';
 import { processActivity } from './process-activity.svelte';
 import type { ProgramStatusRecord } from '$lib/terminal/program-status';
 import { reviews } from './reviews.svelte';
+import { unplacedStore } from './unplaced.svelte';
+import { unplacedLabel } from '$lib/utils/unplaced';
+import { readWhy } from '$lib/utils/activity-why';
 import { notices } from './posts.svelte';
 import { postSection } from './post-model';
 import { reviewPlaceName } from '$lib/utils/review-list';
@@ -40,6 +43,7 @@ import {
   type InboxPendingReplace,
   type InboxReview,
   type InboxSources,
+  type InboxUnplaced,
   type InboxUnowned
 } from '$lib/utils/inbox-items';
 
@@ -70,6 +74,32 @@ export function pendingReplaces(): InboxPendingReplace[] {
     });
   }
   return [...out.values()];
+}
+
+/**
+ * Terminals on no desktop that wait on the user. The live activity decides where the window has it (the list is only
+ * asked for when a terminal or desktop changes, and on a poll); the list's own verdict stands in until then.
+ */
+export function waitingUnplaced(): InboxUnplaced[] {
+  const out: InboxUnplaced[] = [];
+  for (const host of unplacedStore.hosts) {
+    for (const p of host.processes) {
+      const live = processActivity.get(p.processId);
+      if ((live?.state ?? p.state) !== 'needs-input') continue;
+      // Shown since the list was read: its desktop's own row says it.
+      if (desktopStore.locateDaemonProcessPane(p.processId)) continue;
+      const why = live ? live.why : readWhy(p.why);
+      out.push({
+        daemonProcessId: p.processId,
+        title: unplacedLabel(p),
+        hostKey: host.key,
+        hostLabel: host.label,
+        ask: why?.detail ?? (live ? live.evidence : p.evidence) ?? null,
+        since: why?.ageFrom
+      });
+    }
+  }
+  return out;
 }
 
 /** The app's stores, as the Inbox reads them. */
@@ -111,6 +141,7 @@ export function appInboxSources(returnedAt: InboxSources['returnedAt']): InboxSo
   return {
     desktops,
     nodesOf: (id) => graph.nodesOf(id),
+    unplaced: waitingUnplaced(),
     credentials: authPromptStore.credentials,
     credentialDialogOpen: !!authPromptStore.credential,
     replaces: serverReplacePromptStore.pending,

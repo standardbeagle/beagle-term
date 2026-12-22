@@ -43,13 +43,15 @@ Where things live follows the tmux model and "core owns decisions":
 | `processId`, `attempts`, timestamps, `exitCode` | What the item became and when. |
 | `ranIn`, `worktree` | Where its terminal ran, and the worktree `{path, branch, state}` it was given when another item held its checkout (§5.1). `state` is `active`, `removed` or `kept: …`. |
 
-`waitingFor` / `waitingText` and `activity` are **derived on every read**, never stored, so every client
+`waitingFor` / `waitingText`, `activity` and `why` are **derived on every read**, never stored, so every client
 says the same thing:
 
 - `waitingFor` is one of `paused`, `project-paused`, `retry-later`, `behind` (another item is next),
   `running-cap`, `capacity` or `no-session`.
 - `activity` is the running terminal's state in the shared vocabulary: `working`, `needs-input` or
   `ready`.
+- `why` is that terminal's why-line (`ActivityWhy`): what it asks and since when. It is the same answer
+  its tile, the dock and the project view get. The daemon announces a running item when it changes.
 
 **Persistence.** `backlog.db` (SQLite, WAL) sits beside `desktops.db` and `projects.db` in the daemon's
 data directory, and is loaded whole at start (`BacklogStore`).
@@ -227,7 +229,10 @@ The backlog adds no second channel.
 - A running item's `activity` comes from the terminal's live classifier. The panel draws it with the
   same `StateRing` as everything else, so a backlog agent waiting on the user shows `needs-input` in the
   backlog, on its dock card and in the Inbox at once.
-- Clicking a running item focuses its terminal, where the question is.
+- The row then shows what is asked, from `why`, and its button reads "Answer in its terminal". The button
+  shows the terminal wherever it is: a terminal no desktop shows goes on the desktop in front.
+- The Inbox lists a waiting terminal that no desktop shows, so a backlog agent stopped at a start-up
+  question ("trust this folder") is raised there as well. The backlog never answers it.
 
 ## 8. Source adapters: integrations (phase 2: the interface and worktrack built)
 

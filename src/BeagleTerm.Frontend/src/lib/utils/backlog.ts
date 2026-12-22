@@ -8,6 +8,7 @@
  * Pure and DOM-free, so the rules are tested without a component tree.
  */
 import { resolveActivityState, ACTIVITY_STATE_LABEL, type ActivityState } from './activity-state';
+import { readWhy, type ActivityWhy } from './activity-why';
 import type { OrbState } from '$lib/components/rail/StateOrb.svelte';
 
 export type BacklogAgent = 'claude' | 'agy';
@@ -39,6 +40,8 @@ export interface BacklogItem {
   /** The terminal (daemon process id) once started. */
   processId: string | null;
   activity: BacklogActivity | null;
+  /** Why its terminal is there: what it asks when it waits on the user (the daemon's `ActivityWhy`). */
+  why: ActivityWhy | null;
   attempts: number;
   createdAt: string;
   startedAt: string | null;
@@ -163,6 +166,7 @@ export function parseBacklogItem(raw: unknown): BacklogItem | null {
     waitingText: str(r.waitingText),
     processId: str(r.processId),
     activity: ACTIVITIES.includes(r.activity as BacklogActivity) ? (r.activity as BacklogActivity) : null,
+    why: readWhy(r.why) ?? null,
     attempts: Math.max(0, Math.trunc(num(r.attempts, 0))),
     createdAt: str(r.createdAt) ?? '',
     startedAt: str(r.startedAt),
@@ -482,10 +486,18 @@ export function backlogDetail(item: BacklogItem): string | null {
     case 'finished':
       return item.exitCode === null ? null : `exit ${item.exitCode}`;
     case 'running':
+      // The state word already says "needs you": this says what for.
+      if (item.activity === 'needs-input') return backlogAsk(item);
       return item.activity ? ACTIVITY_STATE_LABEL[backlogActivityState(item)!] : null;
     case 'starting':
       return null;
   }
+}
+
+/** What a running item's agent is asking the user; null when it asks nothing, or its host cannot say what. */
+export function backlogAsk(item: Pick<BacklogItem, 'state' | 'activity' | 'why'>): string | null {
+  return item.state === 'running' && item.activity === 'needs-input' && item.why?.level === 'needs-you'
+    ? item.why.detail ?? null : null;
 }
 
 /** "2 attempts" — only once it has been tried more than once; a first try says nothing. */

@@ -14,8 +14,9 @@
   import { tick } from 'svelte';
   import { backlogStore, type BacklogHost } from '$lib/stores/backlog.svelte';
   import { projectRegistry } from '$lib/stores/project-registry.svelte';
-  import { desktopStore } from '$lib/stores/desktop.svelte';
-  import { openNode } from '$lib/utils/rail-open';
+  import { pressShowTerminal, showTerminal } from '$lib/stores/show-terminal';
+  import { humanClock } from '$lib/stores/human-clock.svelte';
+  import { whyAge } from '$lib/utils/activity-why';
   import { hostLabelOf } from '$lib/utils/host-name';
   import {
     BACKLOG_AGENTS,
@@ -25,6 +26,7 @@
     PRIORITY_LABEL,
     attemptsText,
     backlogActivityState,
+    backlogAsk,
     backlogDetail,
     backlogItemLabel,
     backlogOrb,
@@ -187,16 +189,16 @@
     if (refused) error = `Couldn't ${paused ? 'resume' : 'pause'} ${name ?? 'the backlog'} on ${hostLabelOf(hostKey)}: ${refused}.`;
   }
 
-  function openTerminal(item: BacklogItem) {
-    if (!item.processId) return;
-    const pane = desktopStore.locateDaemonProcessPane(item.processId);
-    if (!pane) {
-      error = `"${item.title}" is not on an open desktop. Look for it under Unplaced in the dock.`;
-      return;
-    }
-    error = null;
-    openNode({ to: 'process', desktopId: pane.desktopId, processId: pane.processId });
-    onFocusWork?.();
+  /** A question's age ticks only while one is listed. */
+  const asking = $derived(backlogStore.hosts.some((h) => Object.values(h.items).some((i) => backlogAsk(i) !== null)));
+  $effect(() => (asking ? humanClock.acquire() : undefined));
+
+  /** Its terminal in front, wherever it is: one the backlog started is on no desktop until someone opens it. */
+  async function openTerminal(item: BacklogItem) {
+    const processId = item.processId;
+    if (!processId) return;
+    error = await pressShowTerminal(processId, () => showTerminal(processId));
+    if (!error) onFocusWork?.();
   }
 
   // --- Sources (DESIGN.md §8): another tracker's ready work, imported into a project's queue ----------
@@ -432,6 +434,9 @@
               {@const ring = backlogActivityState(item)}
               {@const orb = backlogOrb(item)}
               {@const detail = backlogDetail(item)}
+              {@const ask = backlogAsk(item)}
+              {@const askAge = ask ? whyAge(item.why ?? undefined, humanClock.now) : undefined}
+              {@const asks = item.state === 'running' && item.activity === 'needs-input'}
               {@const tries = attemptsText(item.attempts)}
               {@const badge = sourceBadge(item)}
               {@const editable = item.state === 'queued' || item.state === 'failed'}
@@ -480,8 +485,9 @@
                     {/if}
                   </span>
                   <span class="m" class:err={item.state === 'failed'}>
-                    {[item.agent, backlogStateWord(item), detail, worktreeText(item), tries, leaseText(item)].filter(Boolean).join(' · ')}
+                    {[item.agent, backlogStateWord(item), ask ? null : detail, worktreeText(item), tries, leaseText(item)].filter(Boolean).join(' · ')}
                   </span>
+                  {#if ask}<span class="ask" data-testid="backlog-ask" title={ask}>{ask}{askAge ? ` · ${askAge}` : ''}</span>{/if}
                   <span class="acts">
                     {#if item.state === 'queued'}
                       <button type="button" class="icon" aria-label={`Move ${item.title} up`} title="Move up" data-testid="backlog-move-up"
@@ -495,7 +501,8 @@
                     {/if}
                     {#if hasTerminal(item)}
                       <button type="button" class="link" data-testid="backlog-open-terminal"
-                        title="Show its terminal" onclick={() => openTerminal(item)}><RailIcon name="open" /> Terminal</button>
+                        class:answer={asks}
+                        title="Show its terminal" onclick={() => openTerminal(item)}><RailIcon name="open" /> {asks ? 'Answer in its terminal' : 'Terminal'}</button>
                     {/if}
                     <button type="button" class="icon" aria-label={`Remove ${item.title}`} title="Remove from the backlog" data-testid="backlog-remove"
                       disabled={busy[item.id] || item.state === 'starting'} onclick={() => remove(s, item)}><RailIcon name="x" /></button>
@@ -824,6 +831,16 @@
     margin: 4px 10px;
   }
 
+  /* What its agent asks, in the body text colour: the state word above it only says that it does. */
+  .ask {
+    display: -webkit-box;
+    -webkit-line-clamp: 2;
+    line-clamp: 2;
+    -webkit-box-orient: vertical;
+    overflow: hidden;
+    color: var(--text-primary);
+  }
+
   .acts {
     display: flex;
     align-items: center;
@@ -848,6 +865,12 @@
   .toggle {
     border-color: var(--border);
     font-weight: 400;
+  }
+
+  /* The one thing this row wants done. */
+  .link.answer {
+    border-color: var(--border);
+    color: var(--text-primary);
   }
 
   .icon:hover:not(:disabled),

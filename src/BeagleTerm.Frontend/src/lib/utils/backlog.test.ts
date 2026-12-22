@@ -3,6 +3,7 @@ import {
   attemptsText,
   backlogActivityState,
   backlogDetail,
+  backlogAsk,
   backlogItemLabel,
   backlogOrb,
   backlogStateWord,
@@ -186,7 +187,20 @@ describe('labels', () => {
     expect(backlogDetail(item('q', { reason: 'interrupted' }))).toBe('last try: interrupted');
     expect(backlogDetail(item('f', { state: 'failed', reason: 'spawn-failed: no claude' }))).toBe('spawn-failed: no claude');
     expect(backlogDetail(item('d', { state: 'finished', exitCode: 0 }))).toBe('exit 0');
-    expect(backlogDetail(item('r', { state: 'running', activity: 'needs-input' }))).toBe('Needs you');
+    expect(backlogDetail(item('i', { state: 'running', activity: 'ready' }))).toBe('Idle');
+  });
+
+  it('says what a running agent asks, never the state a second time', () => {
+    const why = { level: 'needs-you' as const, rank: 0, headline: 'Waiting on you', detail: 'Permission: trust this folder' };
+    const asks = item('r', { state: 'running', activity: 'needs-input', why });
+    expect(backlogAsk(asks)).toBe('Permission: trust this folder');
+    expect(backlogDetail(asks)).toBe('Permission: trust this folder');
+    expect(backlogItemLabel(asks)).toContain('needs you');
+    // An older daemon says only that it waits: the state word stands alone.
+    expect(backlogDetail(item('o', { state: 'running', activity: 'needs-input' }))).toBeNull();
+    // Answered, or ended, with a reason left over from before: nothing is asked.
+    expect(backlogAsk(item('w', { state: 'running', activity: 'working', why }))).toBeNull();
+    expect(backlogAsk(item('f', { state: 'finished', activity: 'needs-input', why }))).toBeNull();
   });
 
   it('counts attempts only past the first', () => {

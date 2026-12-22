@@ -195,4 +195,26 @@ public sealed class BacklogRpcTests : IDisposable
         Assert.False(resumed.GetProperty("result").GetProperty("paused").GetProperty("global").GetBoolean());
         Assert.Equal("unknown-project", Reason(await CallAsync(peer, "backlog.pause", new { project = "nope" })));
     }
+
+    [Fact]
+    public async Task A_running_item_says_what_its_terminal_asks_and_a_queued_one_says_nothing()
+    {
+        var service = _handler.Service;
+        service.ProjectRoot = _ => _root;
+        service.IsLive = _ => true;
+        service.ActivityOf = _ => "needs-input";
+        service.WhyOf = pid => pid == "p-1"
+            ? new ActivityWhy.Why(ActivityWhy.NeedsYou, "Waiting on you", "Permission: trust this folder", null, null, null) : null;
+        service.Start = (_, _, _, _) => Task.FromResult(BacklogStartResult.Started("p-1"));
+        var peer = NewPeer();
+        var queued = (await CallAsync(peer, "backlog.add", new { project = "beagle-term", prompt = "x" })).GetProperty("result").GetProperty("item");
+        Assert.True(!queued.TryGetProperty("why", out var none) || none.ValueKind == JsonValueKind.Null);
+
+        await service.TickAsync(CancellationToken.None);
+
+        var item = (await CallAsync(peer, "backlog.list", new { })).GetProperty("result").GetProperty("items")[0];
+        Assert.Equal("running", item.GetProperty("state").GetString());
+        Assert.Equal("Permission: trust this folder", item.GetProperty("why").GetProperty("detail").GetString());
+        Assert.Equal("needs-you", item.GetProperty("why").GetProperty("level").GetString());
+    }
 }

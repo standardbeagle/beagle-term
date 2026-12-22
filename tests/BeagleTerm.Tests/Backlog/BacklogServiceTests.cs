@@ -1,3 +1,4 @@
+using BeagleTerm.SessionServer;
 using BeagleTerm.SessionServer.Backlog;
 using Microsoft.Extensions.Time.Testing;
 using Xunit;
@@ -481,5 +482,47 @@ public sealed class BacklogServiceTests : IDisposable
         Assert.Equal(BacklogStates.Running, s.Store.Get(runningA.Id)!.State);
         Assert.Equal(BacklogStates.Queued, s.Store.Get(queuedA.Id)!.State);
         Assert.Equal(0, s.ClearEnded(null));
+    }
+
+    /// <summary>
+    /// What a running item's terminal asks is not a change of the item, so the tick announces it: once when the
+    /// question appears, once when it is another one, once when it is answered, and never for the same one again.
+    /// </summary>
+    [Fact]
+    public async Task What_a_running_item_asks_is_announced_when_it_changes_and_only_then()
+    {
+        using var s = NewService();
+        string? activity = "working";
+        ActivityWhy.Why? why = null;
+        s.ActivityOf = _ => activity;
+        s.WhyOf = _ => why;
+        Add(s, "a");
+        await s.TickAsync(CancellationToken.None);
+        await s.TickAsync(CancellationToken.None);
+        var said = new List<string?>();
+        s.Changed = i => said.Add(s.WhyOf(i.ProcessId!)?.Detail);
+
+        await s.TickAsync(CancellationToken.None);
+        Assert.Empty(said);
+
+        activity = "needs-input";
+        why = new ActivityWhy.Why(ActivityWhy.NeedsYou, "Waiting on you", "Permission: trust this folder", null, _time.GetUtcNow().UtcDateTime, null);
+        await s.TickAsync(CancellationToken.None);
+        await s.TickAsync(CancellationToken.None);
+        Assert.Equal(["Permission: trust this folder"], said);
+
+        why = why with { Detail = "Permission: run a command" };
+        await s.TickAsync(CancellationToken.None);
+        Assert.Equal(["Permission: trust this folder", "Permission: run a command"], said);
+
+        // A later age alone is not news: windows count it themselves.
+        why = why with { AgeFrom = why.AgeFrom!.Value.AddMinutes(1) };
+        await s.TickAsync(CancellationToken.None);
+        Assert.Equal(2, said.Count);
+
+        activity = "working";
+        why = null;
+        await s.TickAsync(CancellationToken.None);
+        Assert.Equal(["Permission: trust this folder", "Permission: run a command", null], said);
     }
 }

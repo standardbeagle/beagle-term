@@ -56,6 +56,24 @@ function sources(over: Partial<InboxSources> & { nodes?: Record<string, RailNode
   };
 }
 
+describe('a waiting terminal on no desktop', () => {
+  const waiting = { daemonProcessId: 'dp-7', title: 'claude', hostKey: 'local', hostLabel: null, ask: 'Permission: trust this folder', since: NOW - 60_000 };
+
+  it('is listed in Needs you, and its button opens its terminal', () => {
+    const { needs } = buildInbox(sources({ unplaced: [waiting] }));
+    expect(needs).toHaveLength(1);
+    const act = { act: 'show-terminal', daemonProcessId: 'dp-7' };
+    expect(needs[0]).toMatchObject({ key: 'unplaced:dp-7', title: 'claude', orb: 'needs', since: NOW - 60_000, act, open: act, status: 'On no desktop yet' });
+    expect(needs[0].item).toMatchObject({ kind: 'unplaced', ask: 'Permission: trust this folder' });
+    expect(isEligible(needs[0])).toBe(true);
+  });
+
+  it('names the host when it is another one', () => {
+    const { needs } = buildInbox(sources({ unplaced: [{ ...waiting, hostKey: 'ssh:box', hostLabel: 'box' }] }));
+    expect(needs[0].where).toEqual(['box']);
+  });
+});
+
 describe('buildInbox', () => {
   it('lists a blocked agent in Needs you with its desktop, and nothing quiet', () => {
     const lists = buildInbox(sources({

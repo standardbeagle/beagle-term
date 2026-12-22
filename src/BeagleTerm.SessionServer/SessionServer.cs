@@ -1398,6 +1398,7 @@ public sealed partial class SessionServer : IAsyncDisposable
             Start = _processHandler.StartBacklogItemAsync,
             IsLive = pid => _processHandler.TryGetLiveProcess(pid, out _),
             ActivityOf = _processHandler.ActivityStateOf,
+            WhyOf = _processHandler.BacklogWhyOf,
             ProjectRoot = key => Projects.ProjectRegistry.RootOf(_projectHandler.Registry.Get(key)),
             Worktrees = new Backlog.GitBacklogWorktrees(),
             HasSession = () => _processHandler.CanStartBacklogItem,

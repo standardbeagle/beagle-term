@@ -22,6 +22,7 @@ import { hostReconnect } from './connection-summary';
 import { hostLabelOf } from './host-name';
 import { notices } from '$lib/stores/posts.svelte';
 import { openSurfacePost } from './post-open';
+import { pressShowTerminal, showTerminal } from '$lib/stores/show-terminal';
 
 export interface InboxActContext {
   chats?: ChatSelector;
@@ -37,7 +38,8 @@ export interface InboxActContext {
 
 /** Whether the act moves the user to the work (and so should move focus there). */
 export function actGoes(act: InboxAct): boolean {
-  return act.act === 'open' || act.act === 'go-terminal' || act.act === 'answer-in-chat' || act.act === 'open-review';
+  return act.act === 'open' || act.act === 'go-terminal' || act.act === 'answer-in-chat' || act.act === 'open-review'
+    || act.act === 'show-terminal';
 }
 
 export function performInboxAct(act: InboxAct, ctx: InboxActContext = {}): void {
@@ -50,6 +52,14 @@ export function performInboxAct(act: InboxAct, ctx: InboxActContext = {}): void 
       openNode(act.ref, ctx.chats);
       if (!ctx.stay) ctx.focusWork?.();
       return;
+    case 'show-terminal': {
+      const id = act.daemonProcessId;
+      void pressShowTerminal(id, () => showTerminal(id)).then((refused) => {
+        if (refused) (ctx.notice ?? ctx.say)?.(refused);
+        else if (!ctx.stay) ctx.focusWork?.();
+      });
+      return;
+    }
     case 'open-review': {
       // A question is a post: it opens in the post column, never among the terminals (post-placement.ts).
       if (openSurfacePost(act.ownerProcessId, act.surfaceId)) return;

@@ -141,6 +141,9 @@ internal sealed class BacklogService : IDisposable
     /// <summary>A running terminal's activity in the shared vocabulary (<c>working</c>, <c>needs-input</c>, <c>ready</c>).</summary>
     public Func<string, string?> ActivityOf { get; set; } = _ => null;
 
+    /// <summary>Why it is there: what a terminal waiting on the user asks (<see cref="ActivityWhy"/>, the one rule).</summary>
+    public Func<string, ActivityWhy.Why?> WhyOf { get; set; } = _ => null;
+
     /// <summary>This daemon process (<see cref="SessionServer.InstanceId"/>).</summary>
     public string InstanceId { get; set; } = SessionServer.InstanceId;
 
@@ -432,16 +435,33 @@ internal sealed class BacklogService : IDisposable
         ThreadPool.QueueUserWorkItem(_ => StateChanged?.Invoke());
     }
 
-    /// <summary>Tells subscribers about every queued item whose wait changed since it was last told.</summary>
+    /// <summary>
+    /// What a window shows of an item that no change of the item itself announces: why a queued one waits, and what a
+    /// running one's terminal is doing or asking. Never an age: windows count those themselves.
+    /// </summary>
+    private string RunningKeyOf(string processId)
+    {
+        var why = WhyOf(processId);
+        return $"{ActivityOf(processId)}\n{why?.Level}\n{why?.Detail}";
+    }
+
+    /// <summary>
+    /// Tells subscribers about every item whose wait, activity or question changed since it was last told. Without the
+    /// running ones, an agent stuck at a question at start-up read as working until something else changed its item.
+    /// </summary>
     private void BroadcastWaits()
     {
+        // Read before the lock: a terminal's facts take its own locks, and an exit takes this one.
+        var running = _store.List().Where(i => i.State == BacklogStates.Running && i.ProcessId is not null)
+            .Select(i => i.ProcessId!).Distinct(StringComparer.Ordinal).ToDictionary(pid => pid, RunningKeyOf, StringComparer.Ordinal);
         var changed = new List<BacklogItem>();
         lock (_gate)
         {
             var items = _store.List();
             foreach (var i in items)
             {
-                var key = WaitOf(i, items).Wait ?? "";
+                var key = i.State == BacklogStates.Running && i.ProcessId is { } pid && running.TryGetValue(pid, out var shown)
+                    ? shown : WaitOf(i, items).Wait ?? "";
                 if (_sentWaits.TryGetValue(i.Id, out var was) && was == key) continue;
                 _sentWaits[i.Id] = key;
                 changed.Add(i);
