@@ -71,7 +71,7 @@ describe('noticePanelMaxHeight: how high it may be on top', () => {
   });
 });
 
-/** The cases of tests/Statewalk/models/question-panel-placement.kdl, against the real reducer. */
+/** The cases of tests/Statewalk/models/checked/question-panel-placement.kdl, against the real reducer. */
 describe('the placement over time', () => {
   const wide = { width: 1500, height: 900 };
   const narrow = { width: 700, height: 900 };

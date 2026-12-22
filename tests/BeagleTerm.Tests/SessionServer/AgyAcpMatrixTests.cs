@@ -29,7 +29,7 @@ public sealed class AgyAcpMatrixTests : IAsyncLifetime
 
     private Daemon _server = null!;
     private Daemon? _successor;
-    private readonly string _cwd = Path.Combine(Path.GetTempPath(), "beagle-agy-matrix", Guid.NewGuid().ToString("N")[..8]);
+    private readonly string _cwd = Path.Combine(Path.GetTempPath(), "beagle-agy-matrix-" + Guid.NewGuid().ToString("N")[..8]);
 
     public async Task InitializeAsync()
     {
