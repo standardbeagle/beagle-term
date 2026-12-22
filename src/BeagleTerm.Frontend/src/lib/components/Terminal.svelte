@@ -1341,10 +1341,8 @@ import type { Execution } from '$lib/types';
   /** Pages: a glance parks a page and shows only its address, so they keep a live size (pane-sizing). */
   const livePanes = $derived(new Set(paneIds.filter((id) => isBrowser(id))));
   /** Commands beside a panel peeled out of them (pane-tabs): they keep their output, not a strip's "Idle". */
-  const besidePanels = $derived(new Set(paneIds.flatMap((id) => {
-    const p = processById.get(id);
-    return p?.type === 'panel' && p.panelHostProcessId ? [p.panelHostProcessId] : [];
-  })));
+  const besidePanels = $derived(new Set(desktopStore.desktops.flatMap((d) => d.processes)
+    .flatMap((p) => (p.type === 'panel' && p.panelHostProcessId ? [p.panelHostProcessId] : []))));
   /**
    * The focus the layout reads. A press focuses its pane at once (onpointerdown), but the pane sizes and the command
    * bar keep what the press began under until it is released: moved under the pointer, the press and its release land
@@ -2830,6 +2828,7 @@ import type { Execution } from '$lib/types';
         placementControls={tile ? tileControls : inline ? inlineControls : undefined}
         closeControl={tile ? tileClose : closeable ? inlineClose : undefined}
         headerHost={tile ?? null}
+        besidePanels={!!tile && besidePanels.has(tile)}
         endedControls={tile ? tileEnded : undefined}
         onHeaderDrag={tile && !execution.endTime ? (e, el) => processDrag.press(e, desktopId!, tile, { el }) : undefined}
         focused={!!tile && !parked && (splitActive ? ownerId === foregroundId : true)}

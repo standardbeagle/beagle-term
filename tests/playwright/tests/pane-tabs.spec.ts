@@ -181,6 +181,9 @@ test.describe('a command\'s panel takes its pane; its CLI is a tab', () => {
       await expect(page.locator(`${active} [data-testid="layout-pane"][data-pane-mode="live"]:has-text("usage-cli-${token}")`),
         'the command\'s pane does not show its earlier output').toBeVisible({ timeout: 10_000 });
       await expect(panelHost(page).getByTestId('panel-move')).toBeVisible();
+      // Both panes call the command one thing.
+      await expect(page.locator(`${active} [data-testid="layout-pane"]:has-text("usage-cli-${token}") [data-block-header]`))
+        .toContainText('usage-fake');
       await shoot('3-peeled-out');
       await page.reload();
       await expect(panelHost(page), 'the peeled panel did not survive a reload').toBeVisible({ timeout: 60_000 });
