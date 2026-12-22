@@ -104,6 +104,8 @@ internal sealed class FleetRunCollector : IDisposable
         var now = _time.GetUtcNow();
         var result = History.Ingest(machine, host, capacityCores, listing!.Finished, now, listing.WrappersNamedByLiveRuns);
         state.CollectedAt = now;
+        // Read, but not all of it counted: said beside the figures, as a failed read is.
+        if (result.Future > 0) state.Error = $"its clock is ahead: {result.Future} runs that end in the future are not counted";
         state.Counted = state.Counted + result.Added;
         if (result.Skipped > 0) ServerLog.Log($"fleet: {machine}: {result.Skipped} runs not counted (over {FleetRunHistory.MaxRunsPerHour} in one hour)");
         if (result.Changed) Save();

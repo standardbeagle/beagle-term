@@ -332,6 +332,10 @@ internal sealed class BacklogSources : IDisposable
         if (_service.Store.Source(id) is not { } source) return new BacklogClaim(null, Skip: "its source was removed");
         if (!_adapters.TryGetValue(source.Kind, out var adapter))
             return new BacklogClaim(null, Wait: $"source-unreachable: this build has no {source.Kind} adapter");
+        // The item's last lease has the same holder: taken again while it is still being given back, it would be let go
+        // under the agent it was taken for.
+        lock (_lock)
+            if (_ending.Contains(item.Id)) return new BacklogClaim(null, Wait: "source-busy: its last lease there is still being given back");
         var holder = HolderFor(item);
         SourceClaim claim;
         try
@@ -396,7 +400,7 @@ internal sealed class BacklogSources : IDisposable
                 if (!item.IsActive)
                 {
                     // A restart caught it starting, or its end was missed: nothing runs under this lease.
-                    OnLeaseEnded(item, false, "its run is not going on");
+                    EndLease(item, false, "its run is not going on", ifNothingRuns: true);
                     continue;
                 }
                 if ((lease.RenewedAt ?? lease.ClaimedAt) + TimeSpan.FromSeconds(Math.Max(60, lease.RenewEverySeconds)) > now) continue;
@@ -447,10 +451,22 @@ internal sealed class BacklogSources : IDisposable
     // ---- the end ----------------------------------------------------------------------------------------------------
 
     /// <summary><see cref="BacklogService.LeaseEnded"/>: completes or releases the work in its source, off the caller's thread.</summary>
-    private void OnLeaseEnded(BacklogItem item, bool succeeded, string why)
+    private void OnLeaseEnded(BacklogItem item, bool succeeded, string why) => EndLease(item, succeeded, why, ifNothingRuns: false);
+
+    /// <param name="ifNothingRuns">The caller read the item a while ago: only if it still holds a lease with nothing running
+    /// under it. An item is active before it is claimed, and a claim waits while <c>_ending</c> has it, so the lease of a
+    /// start under way is never given back here.</param>
+    private void EndLease(BacklogItem item, bool succeeded, string why, bool ifNothingRuns)
     {
         lock (_lock)
         {
+            if (ifNothingRuns)
+            {
+                if (_service.Store.Get(item.Id) is not { IsActive: false, Lease.IsHeld: true } now) return;
+                item = now;
+                // Its end is known here a moment before it is reported: work that succeeded is completed, not put back.
+                succeeded = now is { State: BacklogStates.Finished, ExitCode: 0 };
+            }
             if (!_ending.Add(item.Id)) return;
         }
         var task = Task.Run(async () =>

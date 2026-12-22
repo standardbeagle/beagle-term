@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { sweepAnimations, ANIMATION_BUDGET_MS } from './animation-budget';
+import { keepsWorkingIndicators, sweepAnimations, ANIMATION_BUDGET_MS } from './animation-budget';
 
 function anim(opts: { iterations?: number; time?: number | null; state?: string; exempt?: boolean }) {
   const a = {
@@ -30,5 +30,24 @@ describe('sweepAnimations', () => {
     const exempt = anim({ exempt: true });
     expect(sweepAnimations([young, finite, paused, exempt])).toBe(0);
     expect([young, finite, paused, exempt].some((a) => a.paused)).toBe(false);
+  });
+});
+
+describe('the working indicators in the full tier', () => {
+  function named(name: string) { return Object.assign(anim({}), { animationName: name }); }
+
+  it('keeps a working ring and orb turning in the full tier, and only there', () => {
+    expect(keepsWorkingIndicators('full')).toBe(true);
+    for (const t of ['calm', 'static', null] as const) expect(keepsWorkingIndicators(t)).toBe(false);
+    const ring = named('s-abc123-ring-spin');
+    const orb = named('s-def456-orb-spin');
+    expect(sweepAnimations([ring, orb], ANIMATION_BUDGET_MS, true)).toBe(0);
+    expect(sweepAnimations([named('s-abc123-ring-spin'), named('orb-spin')], ANIMATION_BUDGET_MS, false)).toBe(2);
+  });
+
+  it('still stops every other loop in the full tier: a streaming cursor blinking for an hour is not worth its frames', () => {
+    const cursor = named('s-cOcCoLAw71OE-blink');
+    const spinner = named('spin');
+    expect(sweepAnimations([cursor, spinner], ANIMATION_BUDGET_MS, true)).toBe(2);
   });
 });

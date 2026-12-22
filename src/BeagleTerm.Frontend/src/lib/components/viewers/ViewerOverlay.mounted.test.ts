@@ -394,7 +394,7 @@ describe('ViewerOverlay (mounted)', () => {
     const { correlationId } = sentRequest('view:open');
     deliver('view:info', { path: 'nope.md', exists: false, error: 'File not found', correlationId });
     await settle();
-    expect(el.querySelector('.error-message')?.textContent).toBe('Not found on buildhub');
+    expect(el.querySelector('.error-message')?.textContent).toBe('Not found on buildhub: nope.md');
     expect(onResolvedPath).not.toHaveBeenCalled();
   });
 
@@ -406,7 +406,7 @@ describe('ViewerOverlay (mounted)', () => {
     const { correlationId } = sentRequest('view:open');
     deliver('view:info', { path: '/srv/gone.txt', exists: false, error: 'File not found', correlationId });
     await settle();
-    expect(el.querySelector('.error-message')?.textContent).toBe('Not found on buildhub');
+    expect(el.querySelector('.error-message')?.textContent).toBe('Not found on buildhub: /srv/gone.txt');
   });
 
   it('a not-found names the host it looked on: this machine for no session, else the recorded host', async () => {
@@ -419,7 +419,7 @@ describe('ViewerOverlay (mounted)', () => {
     let { correlationId } = sentRequest('view:open');
     deliver('view:info', { path: '/home/u/shot.png', exists: false, error: 'File not found', correlationId });
     await settle();
-    expect(el.querySelector('[data-testid="viewer-error"]')?.textContent).toBe('Not found on tablet');
+    expect(el.querySelector('[data-testid="viewer-error"]')?.textContent).toBe('Not found on tablet: /home/u/shot.png');
     destroy(); host.remove(); mockSend.mockReset();
 
     el = mountIn(ViewerOverlay as never, {

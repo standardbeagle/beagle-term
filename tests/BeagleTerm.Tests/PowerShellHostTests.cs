@@ -386,26 +386,20 @@ public class SessionTests
     [Fact]
     public async Task ExecuteAsync_AddsToHistory()
     {
-        var tempHistoryFile = Path.GetTempFileName();
-        try
-        {
-            using var session = new Session("Test", historyFilePath: tempHistoryFile);
+        using var dir = TestTempDir.Create("history");
+        var tempHistoryFile = dir.File("history.txt");
+        using var session = new Session("Test", historyFilePath: tempHistoryFile);
 
-            await session.ExecuteAsync(
-                "Write-Output 'test'",
-                _ => { },
-                _ => { },
-                _ => { }
-            );
+        await session.ExecuteAsync(
+            "Write-Output 'test'",
+            _ => { },
+            _ => { },
+            _ => { }
+        );
 
-            var history = session.GetHistory();
-            Assert.Single(history);
-            Assert.Equal("Write-Output 'test'", history[0].Command);
-        }
-        finally
-        {
-            File.Delete(tempHistoryFile);
-        }
+        var history = session.GetHistory();
+        Assert.Single(history);
+        Assert.Equal("Write-Output 'test'", history[0].Command);
     }
 
     [Fact]

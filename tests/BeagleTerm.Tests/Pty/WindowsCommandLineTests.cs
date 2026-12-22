@@ -51,49 +51,43 @@ public class WindowsCommandLineTests
         var pwsh = FindOnPath("pwsh.exe");
         Skip.If(pwsh is null, "pwsh.exe is not on PATH");
 
-        var script = Path.Combine(Path.GetTempPath(), $"argv-echo-{Guid.NewGuid():N}.ps1");
+        using var dir = TestTempDir.Create("argv-echo");
+        var script = dir.File("argv-echo.ps1");
         await File.WriteAllTextAsync(script, "[Console]::Out.WriteLine('ARGV=' + (ConvertTo-Json -Compress -InputObject @($args)))");
         string[] expected = [@"C:\Users\me", "a b", @"C:\My Files\", "say \"hi\"", "", @"\\server\share"];
+        var connection = await PortaPtySpawn.SpawnAsync(new PtyOptions
+        {
+            App = pwsh!,
+            CommandLine = ["-NoLogo", "-NoProfile", "-File", script, .. expected],
+            Cols = 400,
+            Rows = 24,
+            Cwd = dir.Path,
+            Name = "argv-echo",
+            Environment = new Dictionary<string, string>()
+        }, CancellationToken.None);
+
+        var output = new StringBuilder();
+        var buffer = new byte[8192];
+        using var cts = TestTimeouts.HangToken();
+        string? line = null;
         try
         {
-            var connection = await PortaPtySpawn.SpawnAsync(new PtyOptions
+            while (line is null)
             {
-                App = pwsh!,
-                CommandLine = ["-NoLogo", "-NoProfile", "-File", script, .. expected],
-                Cols = 400,
-                Rows = 24,
-                Cwd = Path.GetTempPath(),
-                Name = "argv-echo",
-                Environment = new Dictionary<string, string>()
-            }, CancellationToken.None);
-
-            var output = new StringBuilder();
-            var buffer = new byte[8192];
-            using var cts = TestTimeouts.HangToken();
-            string? line = null;
-            try
-            {
-                while (line is null)
-                {
-                    var read = await connection.ReaderStream.ReadAsync(buffer, cts.Token);
-                    if (read <= 0) break;
-                    output.Append(Encoding.UTF8.GetString(buffer, 0, read));
-                    var text = output.ToString();
-                    var at = text.IndexOf("ARGV=", StringComparison.Ordinal);
-                    var end = at < 0 ? -1 : text.IndexOfAny(['\r', '\n'], at);
-                    if (end > at) line = text[(at + 5)..end];
-                }
+                var read = await connection.ReaderStream.ReadAsync(buffer, cts.Token);
+                if (read <= 0) break;
+                output.Append(Encoding.UTF8.GetString(buffer, 0, read));
+                var text = output.ToString();
+                var at = text.IndexOf("ARGV=", StringComparison.Ordinal);
+                var end = at < 0 ? -1 : text.IndexOfAny(['\r', '\n'], at);
+                if (end > at) line = text[(at + 5)..end];
             }
-            catch (OperationCanceledException) { }
-            connection.Kill();
+        }
+        catch (OperationCanceledException) { }
+        connection.Kill();
 
-            Assert.True(line is not null, $"the program never printed its argv. Raw output:\n{output}");
-            Assert.Equal(expected, JsonSerializer.Deserialize<string[]>(line!));
-        }
-        finally
-        {
-            try { File.Delete(script); } catch { }
-        }
+        Assert.True(line is not null, $"the program never printed its argv. Raw output:\n{output}");
+        Assert.Equal(expected, JsonSerializer.Deserialize<string[]>(line!));
     }
 
     private static string? FindOnPath(string name)

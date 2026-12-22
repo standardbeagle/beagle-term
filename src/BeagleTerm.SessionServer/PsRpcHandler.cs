@@ -661,6 +661,8 @@ internal sealed class PsRpcHandler : RpcHandlerBase
             FaultHookForTest?.Invoke("ps.getEnvironment");
             var sm = await ResolveSessionManagerAsync(client, request, cancellationToken);
             if (sm is null) return;
+            // Read before the folder: a command that completes meanwhile takes a later number, so its report wins.
+            var repoSeq = sm.RepoSeq;
             var info = sm.GetEnvironmentInfo();
 
             // Git detection
@@ -734,6 +736,8 @@ internal sealed class PsRpcHandler : RpcHandlerBase
                 psVersion = info.PsVersion,
                 gitBranch,
                 gitRepo,
+                // The session's command sequence this describes, as sm.complete carries it.
+                repoSeq,
                 pythonVersion
             }, cancellationToken);
         }

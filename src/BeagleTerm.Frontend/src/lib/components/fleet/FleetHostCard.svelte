@@ -10,7 +10,7 @@
   import type { FleetKind, FleetMachine, FleetReserveParams } from '$lib/types/fleet';
   import { FLEET_KINDS } from '$lib/types/fleet';
   import {
-    ageText, coresText, hostBar, memText, surfaceColor, type BarResource, type HostGroup
+    ageText, coresText, hostBar, memText, offlineText, surfaceColor, type BarResource, type HostGroup
   } from '$lib/utils/fleet-view';
   import FleetBudgetBar from './FleetBudgetBar.svelte';
   import FleetSurfaceConnection from './FleetSurfaceConnection.svelte';
@@ -37,7 +37,7 @@
   const bars = $derived(RESOURCES.map((r) => hostBar(group, r)).filter((b) => b !== null));
 
   const STATE_TEXT: Record<string, string> = {
-    ok: 'ok', stale: 'stale', unreachable: 'unreachable', 'no-tman': 'no tman'
+    ok: 'ok', stale: 'stale', unreachable: 'unreachable', asleep: 'asleep', 'no-tman': 'no tman'
   };
 
   function surfaceTag(m: FleetMachine): string {
@@ -128,14 +128,23 @@
           <span class="surface-name">{m.name}</span>
           <span class="badge role">{m.role}</span>
           {#if surfaceTag(m)}<span class="badge">{surfaceTag(m)}</span>{/if}
-          <span class="state state-{m.state}" data-testid="fleet-surface-state">{STATE_TEXT[m.state] ?? m.state}</span>
-          {#if m.polledAt}
+          <span class="state state-{m.state}" data-testid="fleet-surface-state">{offlineText(m, now) ?? STATE_TEXT[m.state] ?? m.state}</span>
+          {#if m.polledAt && m.state === 'unreachable'}
+            <!-- Asked, not read: beside "unreachable", a bare "5s ago" says it was there five seconds ago. -->
+            <span class="polled" title="When the daemon last asked this machine, and got no answer">last tried {ageText(m.polledAt, now)} ago</span>
+          {:else if m.polledAt}
             <span class="polled" title="When the daemon last read this machine">{ageText(m.polledAt, now)} ago</span>
           {/if}
           <FleetSurfaceConnection machine={m} />
         </div>
         {#if m.error}
-          <p class="surface-error" data-testid="fleet-surface-error">{m.error}</p>
+          <p class="surface-error" class:calm={m.state === 'asleep'} data-testid="fleet-surface-error">{m.error}</p>
+        {/if}
+        {#if m.noCoresWhy}
+          <p class="queue-depth" data-testid="fleet-surface-no-cores">no cores to give now: {m.noCoresWhy}</p>
+        {/if}
+        {#if m.clockAheadSeconds}
+          <p class="surface-clock" data-testid="fleet-surface-clock">its clock is {ageText(0, Math.abs(m.clockAheadSeconds) * 1000)} {m.clockAheadSeconds > 0 ? 'ahead' : 'behind'}; the times here are corrected</p>
         {/if}
         {#if (m.queues?.length ?? 0) > 0}
           <ul class="queues" aria-label="Queues on {m.name}">
@@ -287,7 +296,9 @@
   .state-ok { color: var(--tx-done); }
   .state-stale { color: var(--tx-warn); }
   .state-unreachable { color: var(--tx-error); }
-  .state-no-tman { color: var(--text-muted); }
+  .state-no-tman,
+  .state-asleep,
+  .surface-error.calm { color: var(--text-muted); }
 
   .polled {
     color: var(--text-subtle);
@@ -299,6 +310,12 @@
     font-size: var(--fs-meta);
     color: var(--tx-error);
     overflow-wrap: anywhere;
+  }
+
+  .surface-clock {
+    margin: 2px 0 0;
+    font-size: var(--fs-meta);
+    color: var(--tx-warn);
   }
 
   .queues {
@@ -318,6 +335,7 @@
 
   .queue-depth,
   .lease-line {
+    margin: 0;
     color: var(--text-subtle);
     font-size: var(--fs-meta);
   }

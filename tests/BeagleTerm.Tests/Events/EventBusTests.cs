@@ -1,5 +1,4 @@
 using System.Collections.Concurrent;
-using System.Text;
 using System.Text.Json;
 using BeagleTerm.SessionServer;
 using BeagleTerm.SessionServer.Events;
@@ -28,15 +27,9 @@ public class EventBusTests
             Handler = new EventRpcHandler(Bus, Live.Contains);
         }
 
-        public static (ServerClient Client, MemoryStream Sink) AddClient()
-        {
-            var sink = new MemoryStream();
-            var client = new ServerClient(new StreamReader(Stream.Null),
-                new StreamWriter(sink, new UTF8Encoding(false)) { AutoFlush = true });
-            return (client, sink);
-        }
+        public static (ServerClient Client, WireCapture Sink) AddClient() => WireCapture.NewClient();
 
-        public async Task<JsonElement> Call(ServerClient c, string method, string body, MemoryStream sink, int id)
+        public async Task<JsonElement> Call(ServerClient c, string method, string body, WireCapture sink, int id)
         {
             using var doc = JsonDocument.Parse(body);
             await Handler.HandleAsync(method, c, new JsonRpcRequest(id, method, doc.RootElement.Clone()), CancellationToken.None);
@@ -44,24 +37,16 @@ public class EventBusTests
         }
     }
 
-    private static IEnumerable<JsonElement> Lines(MemoryStream sink)
-    {
-        var text = Encoding.UTF8.GetString(sink.ToArray());
-        foreach (var line in text.Split('\n', StringSplitOptions.RemoveEmptyEntries))
-        {
-            using var doc = JsonDocument.Parse(line);
-            yield return doc.RootElement.Clone();
-        }
-    }
+    private static IReadOnlyList<JsonElement> Lines(WireCapture sink) => sink.Frames;
 
-    private static JsonElement Reply(MemoryStream sink, int id) =>
+    private static JsonElement Reply(WireCapture sink, int id) =>
         Lines(sink).Last(l => l.TryGetProperty("id", out var i) && i.ValueKind == JsonValueKind.Number && i.GetInt32() == id);
 
-    private static List<JsonElement> Pushed(MemoryStream sink, string method) =>
+    private static List<JsonElement> Pushed(WireCapture sink, string method) =>
         Lines(sink).Where(l => l.TryGetProperty("method", out var m) && m.GetString() == method)
             .Select(l => l.GetProperty("params")).ToList();
 
-    private static async Task<List<JsonElement>> PushedEventually(MemoryStream sink, string method, int expected)
+    private static async Task<List<JsonElement>> PushedEventually(WireCapture sink, string method, int expected)
     {
         var deadline = DateTime.UtcNow + TestTimeouts.Hang;
         while (DateTime.UtcNow < deadline)

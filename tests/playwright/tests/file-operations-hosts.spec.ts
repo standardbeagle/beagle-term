@@ -63,7 +63,6 @@ interface Host {
 
 const active = '.desktop-content:not(.hidden) ';
 const viewerLayer = (page: Page) => page.locator(`${active}.overlay-layer.viewer-layer`);
-const viewerError = (page: Page) => viewerLayer(page).locator('.error-state .error-message');
 const treeContainer = (page: Page) => viewerLayer(page).locator('.tree-container');
 const modifiedIndicator = (page: Page) => page.locator(`${active}.file-editor .modified-indicator`);
 
@@ -296,10 +295,13 @@ for (const host of [localHost, wslHost, sshHost]) {
       await expect(treeContainer(page)).toContainText('fileops-view-marker');
       await closeViewer(page);
 
-      await openViewer(page, host.join(dir, 'no-such-file.json'));
-      await expect(viewerError(page)).toBeVisible({ timeout: 10_000 });
-      await expect(viewerError(page)).toHaveText(/not found/i);
-      await closeViewer(page);
+      const missing = host.join(dir, 'no-such-file.json');
+      await textarea(page).fill(`/view ${missing}`);
+      await textarea(page).press('Enter');
+      const said = page.locator('.desktop-content:not(.hidden) .execution-block .error-message').last();
+      await expect(said).toContainText(/^Not found on /, { timeout: 15_000 });
+      await expect(said).toContainText(missing);
+      await expect(viewerLayer(page)).toHaveCount(0);
     });
 
     test('edit: a change is saved to the host file, and only that file', async () => {

@@ -9,7 +9,7 @@
  * which host one is about, and which of the snapshot's waiters it means.
  */
 import type { FleetAllocation, FleetMachine, FleetSnapshot } from '$lib/types/fleet';
-import { allocationActions, allocationTitle, machineHostName, toMs } from '$lib/utils/fleet-view';
+import { allocationActions, allocationTitle, machineHostName, offlineShort, toMs } from '$lib/utils/fleet-view';
 import { AGE_NOW, formatAge } from '$lib/utils/activity-why';
 
 /** The group of runs that name no project. */
@@ -110,7 +110,7 @@ export function quietMachines(machines: readonly FleetMachine[], now: number): Q
         text: `${m.name} is not answering: its queue as of ${at === undefined ? 'its last report' : `${formatAge(now - at)} ago`}`
       };
     }),
-    unknown: machines.filter((m) => m.state === 'unreachable').map((m) => m.name)
+    unknown: machines.filter((m) => m.state === 'unreachable').map((m) => { const o = offlineShort(m, now); return o ? `${m.name} (${o})` : m.name; })
   };
 }
 

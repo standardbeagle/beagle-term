@@ -45,7 +45,7 @@ a tab. The CLI's home machine (where it was opened) is number 1 and is the CLI's
 | `ensureConsole {consoleId, homeHostKey, shell?}` | Makes the CLI's settings on first use, seeding the shell from the window's old per-desktop choice. |
 | `addMachineShell {consoleId, homeHostKey, hostKey, process, target?}` | Adds the machine with the next sticky number and its shell row, and targets it. Idempotent per machine: two quick adds answer one shell. |
 | `closeMachineShell {consoleId, hostKey}` | The user's own act. Retires the number (it leaves a gap), forgets the shell row, cancels the machine's waiting commands, and answers the row so the window ends its session. The home machine cannot be closed. |
-| `setConsoleTarget {consoleId, homeHostKey, hostKey?, shell?}` | Sets the sticky target and the shell (`pwsh` or `ps-bash`). |
+| `setConsoleTarget {consoleId, homeHostKey, hostKey?, shell?, ifTarget?}` | Sets the sticky target and the shell (`pwsh` or `ps-bash`). With `ifTarget` it is refused (`target-moved`) unless the target is still that machine. |
 | `foldIntoCli {processId, homeHostKey, hostKey}` | Makes an extra shell the CLI's shell for its machine (same session, nothing restarts). Refused (`machine-taken`) when the CLI already has a shell there. |
 
 Refusals are fixed text with a `reason` word (`not-cli`, `unknown-console`, `unknown-machine`, `home-machine`,
@@ -178,7 +178,8 @@ trail:
   tab's close) and **Shut down desktop…** (the existing confirmed shutdown). It can still be split beside, zoomed and
   resized.
 - **New process** (`Shift+Alt+N`, prefix `C`) opens a terminal pane to the right of the CLI running `pwsh` on the
-  CLI's target machine — never a second console. With no CLI yet it opens the Connection picker, as before.
+  CLI's target machine, in the folder the CLI's shell there is in — never a second console. With no CLI yet it opens
+  the Connection picker, as before.
 - `/wsl [distro]` and `/workspace user@host` add the machine to the CLI and target it, instead of opening a shell tab.
   Against a daemon without console ops they open a tab, as before.
 - Extra shells from before the migration stay as panes with their own minimal entry (see above).
@@ -228,7 +229,8 @@ The states are in [console-clear](../states/console-clear.md).
   straight in; several insert what they share and open the list. Command names, flags and variables still complete
   through the runspace, as in PowerShell mode.
 - **`Ctrl+Enter`** runs the line as a terminal in a new pane to the right, on the effective target, accepted in the
-  CLI's order (`place: pane-right`).
+  CLI's order (`place: pane-right`). On a line an [enhanced command](enhanced-commands.md) covers, it runs the standard
+  command in place instead.
 - **PsBash check.** With `ps-bash` and another machine as the target, Enter first asks that machine's session whether
   PsBash loaded (`bashMode:status`); if it did not: `PsBash didn't load on buildhost1. Run this as pwsh · Cancel`.
 - **The home shell** is the CLI's own runspace; `exit` does not end it (the host ignores `SetShouldExit`), and a shell
@@ -297,7 +299,10 @@ The states are in [console-clear](../states/console-clear.md).
   `⊘ cancelled · Retry`, `⊘ couldn't connect · Retry · Test connection` (the error is the row's tooltip). Cancel asks
   the transport to stop (`workspace:cancel`) and settles the row at once, so its waiting commands fail and nothing runs
   later or elsewhere; a connect that lands after a Cancel is ended, not kept. A connect that fails on its own also
-  raises the `Connection failed` toast (and, for a typed host, opens the connection test, as the tab did). Cancel on
+  raises the `Connection failed` toast (and, for a typed host, opens the connection test, as the tab did). It also
+  writes one entry in the output with the reason and Edit, Retry and Back to a connected machine, and the line goes
+  back to the machine it was on (`setConsoleTarget` with `ifTarget`), unless something is typed on it or another
+  machine was chosen since: what is typed for one machine never runs on another by itself. Cancel on
   a profile in the picker cancels the console machine connecting there too. Re-adding a failed machine connects it
   again. Programmatic paths that name a desktop on a host — `?auto-session=wsl://…`, `bctl desktop new --host`,
   a host row's `New desktop on …` — still make that desktop.

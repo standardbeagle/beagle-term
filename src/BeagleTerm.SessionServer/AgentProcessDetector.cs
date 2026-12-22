@@ -47,7 +47,8 @@ internal static class AgentProcessDetector
     private static readonly HashSet<string> Shells = new(StringComparer.OrdinalIgnoreCase)
         { "sh", "bash", "dash", "zsh", "fish", "ksh", "ash", "busybox", "cmd", "powershell", "pwsh" };
 
-    private static ProcInfo? FindProcess(int rootPid, IReadOnlyList<ProcInfo> processes)
+    /// <summary>The process <see cref="Find"/> names: the agent nearest the shell.</summary>
+    internal static ProcInfo? FindProcess(int rootPid, IReadOnlyList<ProcInfo> processes)
     {
         if (rootPid <= 0) return null;
         var byParent = processes.ToLookup(p => p.ParentPid);
