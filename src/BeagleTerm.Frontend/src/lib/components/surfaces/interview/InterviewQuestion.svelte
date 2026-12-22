@@ -98,7 +98,7 @@
     min-width: 0;
   }
   .pill {
-    font-size: 10px;
+    font-size: calc(10 * var(--px));
     border: 1px solid var(--border-color);
     border-radius: 8px;
     padding: 0 6px;

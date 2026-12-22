@@ -637,7 +637,7 @@ public sealed partial class SessionServer : IAsyncDisposable
         _processHandler.ProcessGone = pid =>
         {
             _messageHandler.Inbox.Forget(pid);
-            _messageHandler.OnProcessGone();
+            _messageHandler.OnProcessGone(pid);
             _surfaceHandler.OnProcessGone(pid);
             _inboxFollow?.ProcessGone(pid);
             _follow?.Changed(pid);
@@ -770,7 +770,7 @@ public sealed partial class SessionServer : IAsyncDisposable
         _processHandler.ProcessGone = pid =>
         {
             _messageHandler.Inbox.Forget(pid);
-            _messageHandler.OnProcessGone();
+            _messageHandler.OnProcessGone(pid);
             _surfaceHandler.OnProcessGone(pid);
             _inboxFollow?.ProcessGone(pid);
             _follow?.Changed(pid);

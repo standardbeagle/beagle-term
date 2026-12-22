@@ -18,6 +18,7 @@
  */
 
 import { tryRequest } from './rpc';
+import { editKeys, ownLayoutEdits } from './own-edits';
 import { hostDidNotAnswer } from './given-list.svelte';
 import { notificationStore } from './notifications.svelte';
 
@@ -65,6 +66,7 @@ export const ownWrites = {
 /** Test seam. */
 export function resetOwnEdits(): void {
   ownEdits.length = 0;
+  ownLayoutEdits.reset();
   unanswered.clear();
 }
 
@@ -75,8 +77,10 @@ export function sendLayoutCommand(type: LayoutCommand, payload: Record<string, u
   const originRequestId = crypto.randomUUID();
   ownEdits.push(originRequestId);
   if (ownEdits.length > OWN_EDITS_MAX) ownEdits.splice(0, ownEdits.length - OWN_EDITS_MAX);
+  ownLayoutEdits.sent(originRequestId, editKeys(type, payload));
   begun++;
   const write: Promise<void> = tryRequest(type, { ...payload, originRequestId }).then((outcome) => {
+    ownLayoutEdits.answered(originRequestId, outcome.ok);
     if (outcome.ok || outcome.error.code !== 'backend') return;
     const host = (outcome.error.payload as { host?: unknown } | undefined)?.host;
     if (away && typeof host === 'string' && hostDidNotAnswer(outcome.error)) return away(host);
