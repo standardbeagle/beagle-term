@@ -150,6 +150,8 @@ jobs:
         run: bash scripts/tests/install-bctl.test.sh
       - name: push-windows.sh target lock
         run: bash scripts/tests/push-windows-lock.test.sh
+      - name: deploy build cache
+        run: bash scripts/tests/deploy-cache.test.sh
       - name: Install links in the docs
         run: bash scripts/check-install-links.sh
       # Every Playwright spec says where it runs (linux, or windows: <why>), and no linux one drives WSL:
