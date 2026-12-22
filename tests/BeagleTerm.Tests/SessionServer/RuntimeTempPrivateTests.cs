@@ -97,6 +97,60 @@ public class RuntimeTempPrivateTests : IDisposable
         Assert.Contains("in=/user/tmp", output);
     }
 
+    /// <summary>
+    /// The socket directory is a predictable name in <c>/tmp</c> on a host with no runtime directory: another user can make
+    /// it a link first. It is checked before anything is made in it, so nothing is made where the link leads.
+    /// </summary>
+    [SkippableFact]
+    public void TheLaunchScript_MakesNothingThroughALinkedSocketDirectory()
+    {
+        Skip.If(OperatingSystem.IsWindows(), "a POSIX shell script");
+        var elsewhere = Directory.CreateDirectory(Path.Combine(_bd, "elsewhere")).FullName;
+        var bd = Path.Combine(_bd, "b");
+        File.CreateSymbolicLink(bd, elsewhere);
+
+        var output = RunSh($"_BD='{bd}'; TMPDIR=/user/tmp; " + RemoteConnectionBase.RuntimeTempLaunchScript + "echo \"in=$TMPDIR\"");
+
+        Assert.Contains("in=/user/tmp", output);
+        Assert.Empty(Directory.EnumerateFileSystemEntries(elsewhere));
+    }
+
+    /// <summary>Whoever can write in the socket directory can swap <c>rt</c> after it was checked: not used then.</summary>
+    [SkippableTheory]
+    [InlineData("770")]
+    [InlineData("707")]
+    public void TheLaunchScript_LeavesTmpdirAlone_WhenOthersCanWriteInTheSocketDirectory(string mode)
+    {
+        Skip.If(OperatingSystem.IsWindows(), "a POSIX shell script");
+        var output = RunSh($"_BD='{_bd}'; chmod {mode} \"$_BD\"; TMPDIR=/user/tmp; " + RemoteConnectionBase.RuntimeTempLaunchScript + "echo \"in=$TMPDIR\"");
+
+        Assert.Contains("in=/user/tmp", output);
+        Assert.False(Directory.Exists(Path.Combine(_bd, "rt")));
+    }
+
+    /// <summary>
+    /// A live upgrade starts the successor from a daemon that has the user's <c>TMPDIR</c> back, so its endpoints went to
+    /// the shared directory again, upgrade after upgrade. It is started as every launch is, unless the build it starts
+    /// would not give the user's value back.
+    /// </summary>
+    [SkippableTheory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void ALiveUpgradesSuccessor_IsPointedAtThePrivateDirectory_WhenItKnowsHowToGiveTheUsersBack(bool knows)
+    {
+        Skip.If(OperatingSystem.IsWindows(), "no runtime temp endpoints on Windows");
+        var install = Directory.CreateDirectory(Path.Combine(_bd, "new")).FullName;
+        File.Copy(typeof(RuntimeTempDirectory).Assembly.Location, Path.Combine(install, "BeagleTerm.Core.dll"));
+        if (!knows) File.WriteAllText(Path.Combine(install, "BeagleTerm.Core.dll"), "a build from before");
+        var settings = RuntimeRootAt(Path.Combine(_bd, "run"));
+
+        var psi = BeagleTerm.SessionServer.SessionServer.AdopterStartInfo(
+            ["dotnet", Path.Combine(install, "BeagleTerm.SessionServer.dll"), "--daemon"], "/x/u-1", settings);
+
+        Assert.Equal(knows, psi.Environment.ContainsKey(RuntimeTempDirectory.UserTempVariable));
+        if (knows) Assert.Equal(RuntimeTempDirectory.For(settings), psi.Environment["TMPDIR"]);
+    }
+
     private PathSettings RuntimeRootAt(string root) =>
         PathSettings.Resolve(name => name == "BEAGLE_RUNTIME_DIR" ? root : null, null, null, _bd);
 
@@ -179,6 +233,7 @@ public class RuntimeTempPrivateTests : IDisposable
     [SkippableTheory]
     [InlineData("RunPsHostAsync")]
     [InlineData("RunDaemonAsync")]
+    [InlineData("RunLocalAsync")]
     public void PowerShellIsConfigured_BeforeTheRuntimeTempAdoption(string mode)
     {
         var root = new DirectoryInfo(AppContext.BaseDirectory);
@@ -199,6 +254,7 @@ public class RuntimeTempPrivateTests : IDisposable
     [InlineData(null, false, null)]
     [InlineData("-", true, null)]
     [InlineData("+/home/u/tmp", true, "/home/u/tmp")]
+    [InlineData("+", true, "")]
     [InlineData("/no/prefix", false, null)]
     public void TheUsersTmpdir_IsReadBackExactly(string? marker, bool carried, string? userTemp)
     {

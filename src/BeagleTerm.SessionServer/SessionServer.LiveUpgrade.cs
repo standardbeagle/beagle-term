@@ -248,6 +248,14 @@ public sealed partial class SessionServer
     /// <summary>Starts the successor in its own session (setsid, when the host has it) so nothing of the donor's ends it.</summary>
     private static int StartAdopterProcess(string[] command, string socketPath)
     {
+        var psi = AdopterStartInfo(command, socketPath, BeagleTerm.Utilities.PathSettings.Current);
+        using var process = Process.Start(psi) ?? throw new InvalidOperationException("the successor did not start");
+        return process.Id;
+    }
+
+    /// <summary>How the successor is started.</summary>
+    internal static ProcessStartInfo AdopterStartInfo(string[] command, string socketPath, BeagleTerm.Utilities.PathSettings settings)
+    {
         // Never in an install directory: a working directory pins the directory it is in, so a successor
         // in the donor's would hold the old install open (an installer renames, then deletes it), and one
         // in its own would block the NEXT install's swap. Nor under ~: it is the daemon, and goes where
@@ -271,8 +279,7 @@ public sealed partial class SessionServer
         }
         // This server started again: on a host without ICU it needs the same fallback to start at all.
         GlobalizationFallback.ApplyTo(psi.Environment);
-        using var process = Process.Start(psi) ?? throw new InvalidOperationException("the successor did not start");
-        return process.Id;
+        return psi;
     }
 
     /// <summary>
