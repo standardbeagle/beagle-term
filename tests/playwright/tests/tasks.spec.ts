@@ -1,5 +1,5 @@
 import { test, expect } from '../fixtures/shared';
-import { runCommand, showTasks, textarea } from '../fixtures';
+import { resetAppState, runCommand, showTasks, textarea } from '../fixtures';
 import { seedGitRepository, cleanupGitRepository } from '../fixtures/git-capability';
 
 /**
@@ -13,6 +13,10 @@ test.describe('tasks', () => {
   let repo = '';
 
   test.beforeAll(async ({ localPage }) => {
+    test.setTimeout(120_000);
+    // A spec before this one may have reset the backend (stalled-requests' SSH test does), which
+    // ends this page's session without the page knowing: the seed command then never ran.
+    await resetAppState(localPage);
     repo = await seedGitRepository(localPage, 'local');
   });
 
