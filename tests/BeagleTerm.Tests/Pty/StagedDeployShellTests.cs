@@ -21,7 +21,7 @@ public sealed class StagedDeployShellTests : IDisposable
 {
     private const string Token = "tok";
     private static readonly RemoteHostLayout Layout = RemoteHostLayout.For(null);
-    private readonly TestTempDir _homeTmp = TestTempDir.Create("staged");
+    private readonly ShortSocketDir _homeTmp = ShortSocketDir.Create("staged"); // it binds $HOME/run/s.sock
     private string _home => _homeTmp.Path;
 
     private string Install => Path.Combine(_home, ".beagle-term");
