@@ -57,6 +57,48 @@ export interface ClaudeAccountsState {
 
 export const DEFAULT_THRESHOLD = 99;
 
+/**
+ * The backend's state as this page reads it. It leaves out what is empty, so a missing value is null here and never "set": an
+ * account with no earlier offer had one "at undefined%", and "open by itself" looked on when it was off.
+ */
+export function readState(raw: unknown, hostName: (key: string, label: string) => string): ClaudeAccountsState | null {
+  const r = raw as Partial<ClaudeAccountsState> | null | undefined;
+  if (!r || !r.settings || !Array.isArray(r.accounts)) return null;
+  const card = r.card;
+  return {
+    settings: {
+      accounts: (r.settings.accounts ?? []).map((a) => ({
+        email: a.email, browser: a.browser ?? null, profile: a.profile ?? null, threshold: a.threshold ?? DEFAULT_THRESHOLD, early: a.early ?? null
+      })),
+      openAt: r.settings.openAt ?? null,
+      openOnWordOf: r.settings.openOnWordOf ?? null
+    },
+    usageAvailable: r.usageAvailable === true,
+    usageHost: r.usageHost ?? null,
+    accounts: r.accounts.map((a) => ({
+      email: a.email, usedPct: a.usedPct ?? null, window: a.window ?? null, resetsAt: a.resetsAt ?? null,
+      places: (a.places ?? []).map((p) => ({ ...p, host: hostName(p.hostKey, p.host) }))
+    })),
+    browsers: r.browsers ?? [],
+    errors: r.errors ?? {},
+    canOpenByItself: r.canOpenByItself === true,
+    card: card
+      ? {
+          ...card,
+          window: card.window ?? null,
+          resetsAt: card.resetsAt ?? null,
+          next: card.next
+            ? { ...card.next, usedPct: card.next.usedPct ?? null, roomPct: card.next.roomPct ?? null, resetsAt: card.next.resetsAt ?? null }
+            : null,
+          targets: (card.targets ?? []).map((t) => ({
+            ...t, host: hostName(t.hostKey, t.host), detail: t.detail ?? null,
+            stopped: (t.stopped ?? []).map((s) => ({ processId: s.processId ?? null, name: s.name ?? null }))
+          }))
+        }
+      : null
+  };
+}
+
 export const settingOf = (s: ClaudeAccountSettings, email: string): ClaudeAccountSetting =>
   s.accounts.find((a) => a.email.toLowerCase() === email.toLowerCase())
   ?? { email, browser: null, profile: null, threshold: DEFAULT_THRESHOLD, early: null };
@@ -155,7 +197,7 @@ export function cardWords(c: ClaudeAccountCard, s: ClaudeAccountsState, now: num
         title: `Now on ${t.detail}, not ${to}`,
         lines: [
           `${named[0].toUpperCase()}${named.slice(1)} is signed in to claude.ai as ${t.detail}.`,
-          `${place(t)} uses that account now${typeof use === 'number' ? `, which has ${Math.floor(100 - use)}% left` : ''}. Its agents carry on with it.`
+          `${place(t)} uses that account now${typeof use === 'number' ? `, ${Math.floor(use)}% used` : ''}. Agents that are working carry on with it.`
         ]
       };
     }
@@ -175,19 +217,19 @@ export function cardWords(c: ClaudeAccountCard, s: ClaudeAccountsState, now: num
       const reached = c.level === 'out' || stoppedIn(p).length > 0;
       const reset = c.resetsAt ? `, resets ${when(c.resetsAt, now)}` : '';
       return {
-        title: reached ? `${c.email} has reached its limit` : `${c.email} is almost used up`,
+        title: reached ? `${c.email} has reached a limit` : `${c.email} is almost used up`,
         lines: [`${c.level === 'out' ? '100' : Math.floor(c.usedPct)}% of its ${limitName(c.window)} used${reset}.`, agentsWords(p)]
       };
     }
   }
 }
 
-/** How much of the next account is left, and why it is suggested. */
-export function nextWords(c: ClaudeAccountCard, now: number): { left: string; why: string } {
+/** How much of the next account is used, as the card says of the current one, and why it is suggested. */
+export function nextWords(c: ClaudeAccountCard, now: number): { used: string; why: string } {
   const n = c.next;
-  if (!n || n.usedPct === null) return { left: 'BeagleTerm does not know how much of it is left.', why: '' };
-  const left = `${Math.floor(100 - n.usedPct)}% left`;
-  return { left: n.resetsAt ? `${left}, resets ${when(n.resetsAt, now)}` : left, why: n.suggested ? 'Suggested because it resets first, so what is left is best used now.' : '' };
+  if (!n || n.usedPct === null) return { used: 'BeagleTerm does not know how much of it is used.', why: '' };
+  const used = `${Math.floor(n.usedPct)}% used`;
+  return { used: n.resetsAt ? `${used}, resets ${when(n.resetsAt, now)}` : used, why: n.suggested ? 'Suggested: of your other accounts, it resets first and has room.' : '' };
 }
 
 /** What pressing the offer's button leads to, said before it: the page, the user's part, what is replaced and what goes on. */
@@ -200,7 +242,7 @@ export function offerTerms(c: ClaudeAccountCard, s: ClaudeAccountsState): string
     p.length === 1
       ? `Claude’s sign-in page opens in ${profile?.browser} profile “${profile?.name}”. You press Authorize there.`
       : `${p.length} sign-in pages of Claude’s open in ${profile?.browser} profile “${profile?.name}”, one after the other. You press Authorize in each.`,
-    `${c.next?.email} then replaces ${c.email} in ${where}. ${stopped === 0 ? 'Agents keep running.' : 'You can then resume what stopped.'}`
+    `${c.next?.email} then replaces ${c.email} in ${where}. Agents keep running${stopped === 0 ? '' : ', and you can resume what stopped'}.`
   ];
 }
 

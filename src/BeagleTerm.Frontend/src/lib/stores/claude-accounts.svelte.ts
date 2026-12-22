@@ -6,7 +6,7 @@ import { flushSync } from 'svelte';
 import { on, onConnectionChange } from './messages';
 import { tryRequest } from './rpc';
 import { hostLabelOf } from '$lib/utils/host-name';
-import type { ClaudeAccountSettings, ClaudeAccountsState } from '$lib/utils/claude-accounts';
+import { readState, type ClaudeAccountSettings, type ClaudeAccountsState } from '$lib/utils/claude-accounts';
 
 function createClaudeAccountsStore() {
   let state = $state<ClaudeAccountsState | null>(null);
@@ -15,14 +15,9 @@ function createClaudeAccountsStore() {
   let unsubs: (() => void)[] = [];
 
   function take(raw: unknown) {
-    const next = (raw as { state?: ClaudeAccountsState } | null)?.state;
-    if (!next || !Array.isArray(next.accounts)) return;
     // Every host by the name its terminals show: the same place is never called two things.
-    state = {
-      ...next,
-      accounts: next.accounts.map((a) => ({ ...a, places: a.places.map((p) => ({ ...p, host: hostLabelOf(p.hostKey, p.hostKey === 'local' ? null : p.host) })) })),
-      card: next.card && { ...next.card, targets: next.card.targets.map((t) => ({ ...t, host: hostLabelOf(t.hostKey, t.hostKey === 'local' ? null : t.host) })) }
-    };
+    const next = readState((raw as { state?: unknown } | null)?.state, (key, label) => hostLabelOf(key, key === 'local' ? null : label));
+    if (next) state = next;
   }
 
   async function ask(act: string, payload: Record<string, unknown> = {}, timeoutMs?: number): Promise<boolean> {

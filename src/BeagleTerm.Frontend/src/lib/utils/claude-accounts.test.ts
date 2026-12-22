@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
-  agentsWords, cardWords, limitName, nextWords, offerTerms, phaseOf, resumeLabel, rowWords, settingOf, withSetting,
+  agentsWords, cardWords, limitName, nextWords, offerTerms, phaseOf, readState, resumeLabel, rowWords, settingOf, withSetting,
   type ClaudeAccountCard, type ClaudeAccountsState, type ClaudeSwitchTarget
 } from './claude-accounts';
 
@@ -25,8 +25,8 @@ describe('the Claude account card', () => {
     expect(words(card([row()]))).toEqual({
       title: 'old@example.com is almost used up', lines: ['99% of its weekly limit used.', '2 agents are using it, still working.'] });
     expect(words(card([row({ stopped: api })], { level: 'out', usedPct: 100 }))).toEqual({
-      title: 'old@example.com has reached its limit', lines: ['100% of its weekly limit used.', '“api” has stopped. 1 other agent is still working.'] });
-    expect(words(card([row({ sessions: 1, stopped: api })])).title).toBe('old@example.com has reached its limit');
+      title: 'old@example.com has reached a limit', lines: ['100% of its weekly limit used.', '“api” has stopped. 1 other agent is still working.'] });
+    expect(words(card([row({ sessions: 1, stopped: api })])).title).toBe('old@example.com has reached a limit');
     expect(agentsWords([row({ sessions: 1, stopped: api })])).toBe('“api” has stopped.');
   });
 
@@ -51,7 +51,7 @@ describe('the Claude account card', () => {
   it('says of a wrong account whose the profile is, and what the folder uses now', () => {
     expect(words(card([row({ status: 'wrong-account', detail: 'x@example.com' })]))).toEqual({
       title: 'Now on x@example.com, not ai@example.com',
-      lines: ['Chrome profile “ai” is signed in to claude.ai as x@example.com.', '~/.claude on this computer uses that account now. Its agents carry on with it.'] });
+      lines: ['Chrome profile “ai” is signed in to claude.ai as x@example.com.', '~/.claude on this computer uses that account now. Agents that are working carry on with it.'] });
   });
 
   it('names who is resumed, and what is typed', () => {
@@ -67,8 +67,8 @@ describe('the Claude account card', () => {
 
   it('gives reasons and limits in plain words', () => {
     expect([limitName('week'), limitName('5h'), limitName('week opus'), limitName(null)]).toEqual(['weekly limit', '5-hour limit', 'weekly opus limit', 'limit']);
-    expect(nextWords(card([]), 0)).toEqual({ left: '88% left', why: 'Suggested because it resets first, so what is left is best used now.' });
-    expect(nextWords(card([], { next: { email: 'x@example.com', usedPct: null, roomPct: null, resetsAt: null, suggested: false } }), 0).left).toBe('BeagleTerm does not know how much of it is left.');
+    expect(nextWords(card([]), 0)).toEqual({ used: '12% used', why: 'Suggested: of your other accounts, it resets first and has room.' });
+    expect(nextWords(card([], { next: { email: 'x@example.com', usedPct: null, roomPct: null, resetsAt: null, suggested: false } }), 0).used).toBe('BeagleTerm does not know how much of it is used.');
   });
 
   it('keeps no setting that is only the defaults', () => {
@@ -76,5 +76,20 @@ describe('the Claude account card', () => {
     const chosen = withSetting(s, { ...settingOf(s, 'A@example.com'), browser: 'chrome', profile: 'Default' });
     expect(settingOf(chosen, 'a@example.com').profile).toBe('Default');
     expect(withSetting(chosen, { ...settingOf(chosen, 'a@example.com'), browser: null, profile: null }).accounts).toEqual([]);
+  });
+
+  it('reads what the backend leaves out as empty, never as set', () => {
+    const got = readState({
+      settings: { accounts: [{ email: 'ai@example.com', browser: 'chrome', profile: 'Default', threshold: 99 }] }, usageAvailable: true,
+      accounts: [{ email: 'ai@example.com', places: [{ hostKey: 'local', host: 'this computer', folder: '~/.claude', sessions: 1 }] }],
+      browsers: [], errors: {}, canOpenByItself: true,
+      card: { email: 'old@example.com', level: 'low', usedPct: 99, targets: [{ hostKey: 'local', host: 'this computer', dir: '/a', folder: '~/.claude', replaces: 'old@example.com',
+        sessions: 1, required: true, stopped: [{ processId: 't1' }], newSessionsReady: false, status: 'offered' }] }
+    }, (key) => `name of ${key}`)!;
+    expect(got.settings).toEqual({ accounts: [{ email: 'ai@example.com', browser: 'chrome', profile: 'Default', threshold: 99, early: null }], openAt: null, openOnWordOf: null });
+    expect(got.accounts[0]).toMatchObject({ usedPct: null, window: null, resetsAt: null, places: [{ host: 'name of local' }] });
+    expect(got.card).toMatchObject({ window: null, resetsAt: null, next: null, targets: [{ host: 'name of local', detail: null, stopped: [{ processId: 't1', name: null }] }] });
+    expect(JSON.stringify([cardWords(got.card!, got, 0), agentsWords(got.card!.targets)])).not.toContain('undefined');
+    expect([readState(null, String), readState({ accounts: [] }, String)]).toEqual([null, null]);
   });
 });

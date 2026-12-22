@@ -55,7 +55,7 @@
       {#if card.next}
         <div class="next">
           <strong>{card.next.email}</strong>
-          <span>{nextWords(card, now).left}</span>
+          <span>{nextWords(card, now).used}</span>
           {#if nextWords(card, now).why}<span class="muted">{nextWords(card, now).why}</span>{/if}
           {#if phase === 'offer' && others.length > 0}
             {#if choosing}
@@ -91,7 +91,7 @@
     {:else if phase === 'wrong' && wrong}
       <button type="button" class="primary" onclick={chooseProfile}>Choose another profile in Settings</button>
       <div class="actions">
-        <button type="button" onclick={start}>Try again</button>
+        <button type="button" onclick={start}>Try this profile again</button>
         <button type="button" onclick={() => void claudeAccounts.close()}>Keep this account</button>
       </div>
     {:else if phase === 'done'}

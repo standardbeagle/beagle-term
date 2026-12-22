@@ -62,7 +62,7 @@ describe('ClaudeAccountCard', () => {
   it('gives a wrong account a way out, not only the same again', () => {
     show(state([row({ status: 'wrong-account', detail: 'x@example.com' })]));
     const labels = [...document.querySelectorAll('button')].map((b) => b.textContent!.trim());
-    expect(labels).toEqual(['✕', 'Choose another profile in Settings', 'Try again', 'Keep this account']);
+    expect(labels).toEqual(['✕', 'Choose another profile in Settings', 'Try this profile again', 'Keep this account']);
   });
 
   it('closes at one press of ×, whatever it is doing', () => {
