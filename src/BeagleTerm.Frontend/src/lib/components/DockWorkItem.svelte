@@ -347,6 +347,9 @@
   .mini-text .work-about { text-align: left; color: var(--text-muted); font-size: var(--fs-meta); }
   .dock-work[data-view='mini'] .work-menu { right: 3px; top: 3px; }
 
+  /* The card is a column, where the miniature's own basis (100% of a card's row) would cut it to its least height. */
+  .dock-work[data-view='mini'] > :global(.dock-view) { flex: none; }
+
   .mini-output {
     margin: 0;
     padding: 6px 7px;

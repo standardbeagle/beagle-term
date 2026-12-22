@@ -99,6 +99,11 @@ test('each is what it is, project first, a miniature where there is something to
   await expect(item(page, 'terminal:u-htop').getByTestId('dock-work-about')).toHaveText('htop');
   // The end of what it wrote, where it is a miniature.
   await expect(item(page, 'command:b-lint').getByTestId('dock-preview')).toContainText('Watching for changes...');
+  // A program's whole screen, not its first rows.
+  const htop = item(page, 'terminal:u-htop');
+  const [frame, screen] = await Promise.all([htop.getByTestId('dock-view').boundingBox(), htop.getByTestId('dock-mini').boundingBox()]);
+  expect(screen!.height).toBeGreaterThan(60);
+  expect(frame!.height).toBeGreaterThanOrEqual(screen!.height - 1);
   await expect(sidebar(page).getByTestId('dock-background')).toHaveCount(0);
   expect(await overflowing(page)).toEqual([]);
   await expect(item(page, 'command:b-lint')).toHaveAttribute('aria-label', /^[^:]+: work, running 31m, pnpm eslint/);
