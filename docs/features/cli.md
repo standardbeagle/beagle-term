@@ -206,6 +206,15 @@ Accepted commands are the daemon's. After a reload, or in a second window, the C
   older window left ended is dropped when it is read.
 - The daemon refuses to move the desktop's CLI to another desktop (`reason: cli-not-movable`).
 
+## Clearing
+
+`clear`, `cls`, `Clear-Host` and `Ctrl+L` remove the console's finished output for good, on every machine its list shows;
+a finished block's `✕` (or `X` on the block cursor) removes that one. The hosts delete it (`sm.clearOutput`), so it does
+not come back with a reload, a restart of the session server, or in another window. Nothing that runs is ended: a live
+terminal goes to the dock, and a command running on the shell stays where it is. What was typed is kept: `↑` and `Ctrl+R`
+still find the commands. When a host could not delete its copy, a notice says the output may come back.
+The states are in [console-clear](../states/console-clear.md).
+
 ## Entry extras
 
 - **History follows the target.** `↑` / `↓` recall only the effective target's commands; for another machine, the

@@ -58,12 +58,19 @@ export function rerunsOf(recovery?: HistoryRecoveryWire | null): Array<{ executi
 }
 
 /**
- * The seq of the user's last clear, from an `sm:history` reply (`clearedThroughSeq`); 0 when there
- * is none or the host predates it. Executions whose command came before it open folded.
+ * The seq of an older window's (or an older daemon's) last clear, from an `sm:history` reply (`clearedThroughSeq`); 0 when
+ * there is none. A clear is final: finished executions whose command came before it are left out. A current daemon deletes
+ * them (`sm:clear-output`) and has nothing to name.
  */
 export function clearedThroughOf(reply: { clearedThroughSeq?: number | null } | null | undefined): number {
   const seq = reply?.clearedThroughSeq;
   return typeof seq === 'number' && Number.isFinite(seq) && seq > 0 ? seq : 0;
+}
+
+/** The commands whose output was cleared on that host (`clearedCommands`), for recall; none from an older one. */
+export function clearedCommandsOf(reply: { clearedCommands?: unknown } | null | undefined): string[] {
+  const commands = reply?.clearedCommands;
+  return Array.isArray(commands) ? commands.filter((c): c is string => typeof c === 'string') : [];
 }
 
 /** The outputs the user cleared one by one, from an `sm:history` reply; none from a host that predates it. */
@@ -188,12 +195,10 @@ export function rebuildExecutionsFromHistory(
     // A command's terminal closes with the command: an ended one has no terminal to attach to, and
     // its last screen (when the daemon kept one) is already among the outputs as text.
     if (!isStillRunning(exec)) exec.outputs = exec.outputs.filter((o) => o.type !== 'pty');
-    // The user cleared after it: it opens folded, as it was (console-clear.ts). One still running
-    // stays in view — a clear never hides live work.
-    if (beforeClear.has(exec) && !isStillRunning(exec)) exec.clearedFromView = true;
   }
 
-  return executions;
+  // Cleared output does not come back (console-clear.ts). One still running stays: a clear never touches live work.
+  return beforeClear.size === 0 ? executions : executions.filter((e) => !beforeClear.has(e) || isStillRunning(e));
 }
 
 const truncatedMarkers = new WeakSet<TerminalOutput>();

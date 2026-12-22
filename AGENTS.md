@@ -1024,8 +1024,13 @@ exactly as after a restart without one (the sweep used to delete the file ten mi
 agent exited, so a chat that finished while the GUI was away lost its conversation). It goes when the
 user closes it (`acp.close` / `process.transcript {forget}` delete the file; nothing deletes a
 legacy `copilot` file). The
-user's own end of a session is the only other delete: `sm.disconnect` (close process / shut down
-desktop) and `process.kill`. **Nothing deletes a transcript by age or size** — it is core data, and
+user's own end of a session deletes its transcript (`sm.disconnect`: close process / shut down
+desktop; `process.kill`), and **the user's own clear deletes the finished output it covers**
+(`clear`, `cls`, Ctrl+L, one block's Clear → `sm.clearOutput`): from the history, the live transcript
+and its archive, so no reload, reattach, restart or other window (`sm.outputCleared`) brings it back.
+Only output goes: the commands stay for recall, and nothing that runs is touched. A daemon too old to
+delete is asked for its mark instead, and the window leaves out what a mark covers. Those are the only
+deletes. **Nothing deletes a transcript by age or size** — it is core data, and
 limits are for incidental data: there is no retention window (the start-up sweep removes only
 leftover `*.jsonl.tmp` rewrite files), and the abandonment sweep never deletes a transcript.
 
