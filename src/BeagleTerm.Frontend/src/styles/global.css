@@ -363,3 +363,45 @@ body {
 
 /* Touch (input-mode.svelte.ts): a menu's rows are 40 px, a finger's size. */
 [data-input-mode='touch'] .context-menu-item { min-height: 40px; }
+
+/* Windows' contrast themes (forced-colors): the system draws every colour from its own small set and drops
+   backgrounds and shadows. Two things would then disappear, so they are kept here, once:
+   - a mark whose only drawing is its colour (a state ring is a shadow, a dot is a background): it keeps its own;
+   - which row, tab or option is chosen: it is outlined, since its background is gone. Focus is the thicker outline. */
+@media (forced-colors: active) {
+  .state-ring,
+  .orb,
+  .count-mark,
+  .swatch,
+  .track,
+  .thumb,
+  .toggle-thumb,
+  [class~='dot'],
+  [class*='-dot'] {
+    forced-color-adjust: none;
+  }
+
+  /* The light behind a working card paints the card's own body, which is the system's colour here: the still ring says it. */
+  .ring-light { display: none; }
+  .state-ring[data-lit] { box-shadow: inset 0 0 0 2px var(--accent-blue) !important; }
+
+  [aria-selected='true'],
+  [aria-checked='true'],
+  [aria-pressed='true'],
+  [aria-current]:not([aria-current='false']),
+  .picker-item.selected,
+  .autocomplete-item.selected {
+    /* Over the components' own `outline: none`, whose rules are more specific and count on a background. */
+    outline: 2px solid Highlight !important;
+    outline-offset: -2px !important;
+  }
+
+  :focus-visible {
+    outline: 3px solid CanvasText !important;
+    outline-offset: 0 !important;
+  }
+  /* Chosen and focused: both lines, so toggling a focused button is seen. */
+  :is([aria-selected='true'], [aria-checked='true'], [aria-pressed='true'], [aria-current]:not([aria-current='false'])):focus-visible {
+    outline: 5px double Highlight !important;
+  }
+}
