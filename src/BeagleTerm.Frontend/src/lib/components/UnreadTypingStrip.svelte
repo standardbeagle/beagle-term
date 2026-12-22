@@ -36,8 +36,8 @@
         <button type="button" class="act" data-testid="unread-typing-copy" onclick={copy}
           >{copied === 'yes' ? 'Copied' : copied === 'no' ? 'Copy failed' : 'Copy'}</button>
       {/if}
-      <button type="button" class="act close" data-testid="unread-typing-close" aria-label="Close" title="Close"
-        onclick={() => unreadTyping.dismiss(executionId)}>×</button>
+      <button type="button" class="act close" data-testid="unread-typing-close" data-panel-close aria-label="Close" title="Close"
+        onclick={() => unreadTyping.close(executionId)}>×</button>
     </span>
   </div>
 {/if}

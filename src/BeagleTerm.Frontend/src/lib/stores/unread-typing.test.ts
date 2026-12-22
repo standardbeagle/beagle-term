@@ -192,7 +192,7 @@ describe('the line in the block', () => {
 
   it('closes in one press', async () => {
     await offered('ls');
-    store.dismiss('e1');
+    store.close('e1');
     expect(store.lineOf('e1')).toBeUndefined();
     expect(boxes.get('shell')).toBe('git st');
   });

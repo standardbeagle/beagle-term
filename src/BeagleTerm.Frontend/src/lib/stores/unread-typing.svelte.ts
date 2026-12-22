@@ -155,7 +155,7 @@ export function createUnreadTyping(deps: UnreadTypingDeps) {
   return {
     noteTyped, ended, neverSent, canPut, put,
     lineOf: (executionId: string): UnreadLine | undefined => lines.get(executionId),
-    dismiss: (executionId: string): void => { lines.delete(executionId); },
+    close: (executionId: string): void => { lines.delete(executionId); },
     /** Test seam. */
     reset(): void { typed.clear(); lines.clear(); }
   };
