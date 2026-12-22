@@ -57,12 +57,11 @@ internal sealed class TmanListingReader
     /// </summary>
     private bool Take(ReadOnlySpan<byte> data, bool final, out int used)
     {
+        used = data.Length;
+        if (_done) return data.IndexOfAnyExcept(" \t\r\n"u8) < 0;
         var reader = new Utf8JsonReader(data, final, _state);
-        used = 0;
         try
         {
-            // After the listing only white space may follow: anything else is a program that went wrong, whatever it printed first.
-            if (_done) return data.IndexOfAnyExcept(" \t\r\n"u8) < 0 && (used = data.Length) >= 0;
             while (!_done)
             {
                 var before = reader;
@@ -99,6 +98,7 @@ internal sealed class TmanListingReader
         used = (int)reader.BytesConsumed;
         _state = reader.CurrentState;
         if (!_done) return true;
+        // After the listing only white space may follow: anything else is a program that went wrong, whatever it printed first.
         if (data[used..].IndexOfAnyExcept(" \t\r\n"u8) >= 0) return false;
         used = data.Length;
         return true;
