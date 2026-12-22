@@ -23,7 +23,7 @@ one is reached.
 3. In the main output stream an object is shown by `ObjectTable.svelte`. Git objects also
    spawn a **widget panel** (see below).
 4. `WidgetRenderer.svelte` maps a widget kind to a component. It is mounted by
-   `WidgetPanel.svelte` and by `BackgroundProcessList.svelte` (for `{type: 'widget'}`
+   `WidgetPanel.svelte` and by `WorkOutputPanel.svelte` (for `{type: 'widget'}`
    outputs of a backgrounded command). Nothing in the frontend source currently constructs
    a `{type: 'widget'}` output, so the plain widgets below are renderable but are not
    produced by the main output path.

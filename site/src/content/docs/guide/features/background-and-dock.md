@@ -16,6 +16,14 @@ Backgrounded terminals appear as cards in the right rail. A card shows:
 
 Dock cards never show `stalled`, because they have no per-output timestamp.
 
+### Background commands and jobs
+
+A command you move to the background, a PowerShell job and a terminal no desktop shows sit in the same list, each with a drawing of what it is: server, tests, linter, build, script, monitor or job. Monitors, linters, tests and scripts are miniatures with the end of their output; servers and jobs are icons. **Always show as** in the item's menu changes that for the command, and a project can set it in its own config.
+
+Press an item to open its output, with Stop beside it. Only running work is listed. A run that failed stays, first, until you have seen it, and says what it found: `2 failed`. The dock's menu lists what finished.
+
+## Attention
+
 Attention rises to the desktop tab and to an operating-system notification when something needs you. Nothing is raised for the tab you have open while the window has focus. Attention clears when you look at the tab.
 
 ## Reporting state from a program

@@ -15,50 +15,48 @@ reference site's "Background tasks and the dock" page.
 ## The dock
 
 The status bar's **DOCK** button shows and hides it, and is highlighted while the dock holds
-anything. The dock shows itself when new work arrives: a process is docked or backgrounded,
-a job starts, a command is moved to the background, a chat is sent to the background. The
-notification bell opens it too. Hiding it while it holds work keeps it hidden until something
-new arrives. Collapse (») shrinks it to a column of docked-process icons.
+anything. Hiding it while it holds work keeps it hidden: a job, a task or a background command
+arriving does not bring it back.
 
-The header shows "Dock" and a count of what it holds (notifications are not counted). While it
-holds background commands, jobs or chats it also has **Clear** (finished commands and jobs,
-backgrounded chats) and, while one is running, **Stop**. Neither touches a docked process.
-With nothing to show it displays "Nothing on the dock".
+It is one list of items, each a miniature or an icon:
 
-Its sections, top to bottom:
+| Item | Source | Component |
+|------|--------|-----------|
+| Docked process | A terminal docked or backgrounded on this desktop | `DockCard.svelte` |
+| Agent chat | A backgrounded agent chat | `BackgroundChatIndicators.svelte` |
+| Background work | A command moved to the background, a PowerShell job, a terminal no desktop shows | `DockWorkItem.svelte` |
 
-| Section | Source | Component |
-|---------|--------|-----------|
-| Notifications | Background notifications; a Clear button and a Dismiss button per item | `BackgroundNotifications.svelte` |
-| Tasks | The desktop's `/task` workers | `TaskPanel.svelte` |
-| Docked processes | Processes docked or backgrounded on this desktop, as live cards | `DockCard.svelte` |
-| Agent chat indicators | Backgrounded agent chats, with a button to bring one to the foreground and one to close it | `BackgroundChatIndicators.svelte` |
-| Backgrounded Commands | A running command moved to the background | `BackgroundProcessList.svelte` |
-| PowerShell Jobs | Jobs created in the session, such as `Start-Job` | `BackgroundJobList.svelte` |
+The desktop's `/task` workers have a column of their own
+(`TaskPanel.svelte`), because their order is the user's.
 
 Backgrounding a terminal docks it: it used to be listed under a "Sessions" section of the old
 panel while a docked one was a card here, two names for one idea.
 
-### Backgrounded commands
+### Background work
+
+Background work had a column of lists; now each piece is an item beside the docked terminals.
+It leads with its project, has a drawing of what it is (server, tests, linter, build, script,
+monitor, job) in the project's colour, and says how long it has run.
+
+- **Kind and first view are the session server's answer**, `process.describeWork`
+  (`WorkKindRule`): what it knows of the program first, a short list of names last. Monitors,
+  linters, tests and scripts start as miniatures with the end of their output; servers and jobs
+  as icons. A `dock` line in [project config](/features/project-config) overrides it, and
+  **Always show as ...** in an item's menu overrides both, for that command
+  (`dock.itemViews`).
+- **Pressing an item opens its output** beside the dock (`WorkOutputPanel.svelte`), with Refresh,
+  Stop or Remove, and an X that closes it. A terminal is shown on the desktop instead.
+- **Only running work is drawn**, once it has stayed two seconds. One that failed stays, first in
+  the list, until it has been seen: its output opened, or a few seconds in front of the user
+  (`dock-work.svelte.ts`). Failed tests and lint findings are said in words, "2 failed",
+  counted by the Checks panel's parser (`WorkFindings`); red is for a run that broke.
+- **Nothing is dropped when it finishes.** The dock's ⋯ menu lists what finished, clears it, stops
+  all of it, and hides or shows background work (`dock.backgroundWork`).
 
 While a command is running, a **Background** button ("Move to background") appears beside
-"Running...". Each card shows the command, its duration and its exit code. Clicking the
-header expands it. An expanded card has:
-
-- a refresh button for the output,
-- **Kill** while the command runs, or **Remove** once it has finished,
-- the output, including object tables and widgets, with a notice when earlier output was
-  discarded to bound memory.
-
-The x button on the header kills a running command and removes the card.
-
-### PowerShell jobs
-
-A job started in the session (for example `Start-Job -Name collector -ScriptBlock { ... }`)
-is announced by the session and listed with its job id, duration and state. An expanded
-card has **Receive** (reads output produced since the last read), **Stop** while the job
-runs, and **Remove** once it has finished. Output is shown as lines, with errors and
-warnings listed separately.
+"Running...". A job started in the session (for example
+`Start-Job -Name collector -ScriptBlock { ... }`) is announced by the session. Reading a job's
+output here leaves it in the job: `Receive-Job` still gets it.
 
 ### Docked processes
 
