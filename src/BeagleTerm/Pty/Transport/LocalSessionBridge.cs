@@ -267,7 +267,8 @@ internal sealed class LocalSessionBridge : ISessionBridge, ITreeUploader, ITreeD
         try
         {
             path = SpawnLockPath;
-            Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+            // As the server will: made here with what the parent grants, it was open to others until the server narrowed it.
+            PrivateDirectory.EnsureSocketDirectory(Path.GetDirectoryName(path)!);
         }
         catch (Exception ex)
         {

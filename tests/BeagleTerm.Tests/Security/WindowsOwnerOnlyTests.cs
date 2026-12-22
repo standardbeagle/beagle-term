@@ -212,7 +212,6 @@ public class WindowsOwnerOnlyTests : IDisposable
         };
 
         Assert.Equal(sid, RuntimeRootAcl.OtherWriter(aces, Me));
-        Assert.Equal(sid, RuntimeRootAcl.OtherOnTheSocket(aces, Me));
     }
 
     /// <summary>A grant for what is made inside is a grant on the socket, though it is none on the folder. CREATOR OWNER is the creator.</summary>

@@ -14,40 +14,65 @@ internal static class WindowsOwnerOnly
 {
     private const InheritanceFlags ToChildren = InheritanceFlags.ContainerInherit | InheritanceFlags.ObjectInherit;
 
+    /// <summary>How <see cref="Ensure"/> left a directory.</summary>
+    internal enum State
+    {
+        /// <summary>One grant, this user's.</summary>
+        Private,
+        /// <summary>A link, or another account's: not to be used, and not changed.</summary>
+        Refused,
+        /// <summary>This user's, but its ACL could not be set (a volume without ACLs, a share that withholds the right).</summary>
+        Unprotected,
+    }
+
+    /// <summary><see cref="Ensure"/>, true only for a directory that is now private.</summary>
+    internal static bool TryEnsure(string path) => Ensure(path).State == State.Private;
+
     /// <summary>
-    /// Creates <paramref name="path"/> or adopts the one there, leaving it with one grant: full control for this
-    /// user, inherited by what is made inside, nothing inherited from above. False, and nothing changed, for a link
-    /// or junction, or for a directory another user owns (<see cref="IsTrustedOwner"/>).
+    /// Creates <paramref name="path"/> or adopts the one there, leaving it owned by this user with one grant: full control
+    /// for this user, inherited by what is made inside, nothing inherited from above. A link or junction is refused, and
+    /// so is a directory another account owns (<see cref="IsTrustedOwner"/>), unless only this user could have put it
+    /// there: a profile moved from another machine or domain keeps its old owner, and that one is taken over.
     /// </summary>
-    internal static bool TryEnsure(string path)
+    internal static (State State, string? Why) Ensure(string path)
     {
         try
         {
-            var me = WindowsIdentity.GetCurrent().User!;
+            using var identity = WindowsIdentity.GetCurrent();
+            var me = identity.User!;
             var info = new DirectoryInfo(path);
-            if (IsLink(info)) return false;
-            if (!info.Exists)
-            {
-                var made = new DirectorySecurity();
-                Narrow(made, me);
-                info.Create(made);
-            }
+            if (IsLink(info)) return (State.Refused, "it is a link");
+            if (!info.Exists) info.Create(OwnerOnly(me));
 
             info = new DirectoryInfo(path);
-            if (!info.Exists || IsLink(info)) return false;
+            if (IsLink(info)) return (State.Refused, "it is a link");
+            if (!info.Exists) return (State.Unprotected, "it could not be created");
             var acl = info.GetAccessControl();
-            if (!IsTrustedOwner(acl.GetOwner(typeof(SecurityIdentifier)), me)) return false;
-            if (!IsOwnerOnly(acl, me))
+            var owner = acl.GetOwner(typeof(SecurityIdentifier));
+            if (IsExact(acl, me) && me.Equals(owner)) return (State.Private, null);
+            if (!IsTrustedOwner(owner, me) && !OnlyThisUserWritesIn(info.Parent, me))
+                return (State.Refused, $"it is owned by another account ({owner})");
+            try { info.SetAccessControl(OwnerOnly(me)); }
+            catch (Exception ex) when (IsRefusal(ex) && IsTrustedOwner(owner, me))
             {
-                Narrow(acl, me);
-                info.SetAccessControl(acl);
+                info.SetAccessControl(OwnerOnly(me, withOwner: false)); // may set the grant, not the owner
             }
-            return IsOwnerOnly(new DirectoryInfo(path).GetAccessControl(), me);
+
+            // Read again: what was changed must be what is there now, and still this user's.
+            info = new DirectoryInfo(path);
+            if (IsLink(info)) return (State.Refused, "it is a link");
+            acl = info.GetAccessControl();
+            if (!IsTrustedOwner(acl.GetOwner(typeof(SecurityIdentifier)), me)) return (State.Refused, "it is owned by another account");
+            return IsExact(acl, me) ? (State.Private, null) : (State.Unprotected, "this volume keeps no permissions");
         }
-        catch (UnauthorizedAccessException) { return false; }
-        catch (IOException) { return false; }
-        catch (InvalidOperationException) { return false; }
+        catch (Exception ex) when (IsRefusal(ex))
+        {
+            return (State.Unprotected, ex.Message);
+        }
     }
+
+    private static bool IsRefusal(Exception ex) => ex is UnauthorizedAccessException or IOException or InvalidOperationException
+        or NotSupportedException;
 
     /// <summary>
     /// A directory the user chose (<c>runtime=</c>): created owner-only when absent, otherwise checked, never changed.
@@ -56,23 +81,50 @@ internal static class WindowsOwnerOnly
     /// <see cref="UserChosenCheck.Warning"/>, not a refusal: almost every folder outside the profile inherits one
     /// (<c>Authenticated Users: Modify</c> on a second drive, <c>Users: CreateDirectories</c> under <c>C:\</c>), so
     /// refusing would make the setting unusable on Windows, and the user chose the folder. The daemon still refuses a
-    /// client proven to be another user (<see cref="LocalDaemonProof.WhyRefuseClient(System.Net.Sockets.Socket)"/>),
+    /// client proven to be another user (<see cref="LocalDaemonProof.WhyRefuseClient(System.Net.Sockets.Socket, Func{bool})"/>),
     /// and every directory BeagleTerm makes beneath the root is owner-only (<see cref="TryEnsure"/>).
     /// </summary>
     internal static UserChosenCheck CheckUserChosen(string path)
     {
-        var me = WindowsIdentity.GetCurrent().User!;
+        using var identity = WindowsIdentity.GetCurrent();
+        var me = identity.User!;
         if (!Directory.Exists(path))
             return TryEnsure(path) ? default : new UserChosenCheck($"{path} could not be created owner-only", null);
         var acl = new DirectoryInfo(path).GetAccessControl();
         if (!IsTrustedOwner(acl.GetOwner(typeof(SecurityIdentifier)), me))
             return new UserChosenCheck($"{path} is owned by another account", null);
-        var aces = acl.GetAccessRules(true, true, typeof(SecurityIdentifier)).Cast<FileSystemAccessRule>()
-            .Select(r => new RuntimeRootAcl.Ace(r.IdentityReference.Value, r.AccessControlType == AccessControlType.Allow,
-                r.FileSystemRights, r.PropagationFlags.HasFlag(PropagationFlags.InheritOnly)));
-        return RuntimeRootAcl.OtherWriter(aces, me.Value) is { } sid
+        var aces = Aces(acl);
+        return (RuntimeRootAcl.OtherWriter(aces, me.Value) ?? RuntimeRootAcl.OtherOnTheSocket(aces, me.Value)) is { } sid
             ? new UserChosenCheck(null, $"{path} lets {Name(new SecurityIdentifier(sid))} write in it")
             : default;
+    }
+
+    /// <summary>
+    /// Whether an account other than this user may reach a socket made in <paramref name="directory"/>, or replace it.
+    /// Unreadable counts as yes.
+    /// </summary>
+    internal static bool OthersReachASocketIn(string directory)
+    {
+        try
+        {
+            using var identity = WindowsIdentity.GetCurrent();
+            var aces = Aces(new DirectoryInfo(directory).GetAccessControl());
+            return RuntimeRootAcl.OtherWriter(aces, identity.User!.Value) is not null
+                || RuntimeRootAcl.OtherOnTheSocket(aces, identity.User!.Value) is not null;
+        }
+        catch (Exception ex) when (IsRefusal(ex)) { return true; }
+    }
+
+    private static List<RuntimeRootAcl.Ace> Aces(DirectorySecurity acl) =>
+        [.. acl.GetAccessRules(true, true, typeof(SecurityIdentifier)).Cast<FileSystemAccessRule>()
+            .Select(r => new RuntimeRootAcl.Ace(r.IdentityReference.Value, r.AccessControlType == AccessControlType.Allow,
+                r.FileSystemRights, r.PropagationFlags.HasFlag(PropagationFlags.InheritOnly), r.InheritanceFlags.HasFlag(InheritanceFlags.ObjectInherit)))];
+
+    private static bool OnlyThisUserWritesIn(DirectoryInfo? parent, SecurityIdentifier me)
+    {
+        if (parent is null || IsLink(parent)) return false;
+        var acl = parent.GetAccessControl();
+        return IsTrustedOwner(acl.GetOwner(typeof(SecurityIdentifier)), me) && RuntimeRootAcl.OtherWriter(Aces(acl), me.Value) is null;
     }
 
     private static readonly SecurityIdentifier LocalSystem = new(WellKnownSidType.LocalSystemSid, null);
@@ -85,35 +137,42 @@ internal static class WindowsOwnerOnly
     internal static bool IsTrustedOwner(IdentityReference? owner, SecurityIdentifier me) =>
         owner is not null && (owner.Equals(me) || owner.Equals(Admins) || owner.Equals(LocalSystem));
 
-    /// <summary>One grant, this user's, inherited by children; nothing from above. The owner is left as it is.</summary>
-    private static void Narrow(DirectorySecurity acl, SecurityIdentifier me)
+    /// <summary>One grant, this user's, inherited by children; nothing from above.</summary>
+    private static DirectorySecurity OwnerOnly(SecurityIdentifier me, bool withOwner = true)
     {
+        var acl = new DirectorySecurity();
         acl.SetAccessRuleProtection(isProtected: true, preserveInheritance: false);
-        foreach (FileSystemAccessRule r in acl.GetAccessRules(true, false, typeof(SecurityIdentifier)))
-            acl.RemoveAccessRuleSpecific(r);
-        acl.AddAccessRule(new FileSystemAccessRule(me, FileSystemRights.FullControl, ToChildren,
-            PropagationFlags.None, AccessControlType.Allow));
+        acl.AddAccessRule(new FileSystemAccessRule(me, FileSystemRights.FullControl, ToChildren, PropagationFlags.None, AccessControlType.Allow));
+        // An elevated run's directories belong to Administrators otherwise, and the same user's ordinary window then
+        // reads them as somebody else's.
+        if (withOwner) acl.SetOwner(me);
+        return acl;
     }
 
-    private static bool IsOwnerOnly(DirectorySecurity acl, SecurityIdentifier me)
+    /// <summary>Whether the ACL is <see cref="OwnerOnly"/>'s: the grant itself, not merely nobody else's name.</summary>
+    private static bool IsExact(DirectorySecurity acl, SecurityIdentifier me)
     {
         if (!acl.AreAccessRulesProtected) return false;
-        var any = false;
-        foreach (FileSystemAccessRule r in acl.GetAccessRules(true, true, typeof(SecurityIdentifier)))
-        {
-            if (!me.Equals(r.IdentityReference)) return false;
-            any = true;
-        }
-        return any;
+        var rules = acl.GetAccessRules(true, true, typeof(SecurityIdentifier)).Cast<FileSystemAccessRule>().ToList();
+        return rules.Count == 1 && rules[0] is var r && me.Equals(r.IdentityReference) && r.AccessControlType == AccessControlType.Allow
+            && r.FileSystemRights == FileSystemRights.FullControl && r.InheritanceFlags == ToChildren && r.PropagationFlags == PropagationFlags.None;
     }
 
-    private static bool IsLink(DirectoryInfo info) =>
-        info.Exists && (info.LinkTarget is not null || info.Attributes.HasFlag(FileAttributes.ReparsePoint));
+    /// <summary>
+    /// A symbolic link or a junction: what leads somewhere else. Other reparse points (a OneDrive folder, a container's
+    /// layer) are the folder itself.
+    /// </summary>
+    private static bool IsLink(DirectoryInfo info) => info.Exists && info.LinkTarget is not null;
 
+    /// <summary>
+    /// A well-known group's name; any other account by its SID. A domain account's name is asked of the domain, and a
+    /// machine away from it waits, in the daemon's start.
+    /// </summary>
     internal static string Name(SecurityIdentifier sid)
     {
+        if (sid.AccountDomainSid is not null) return sid.Value;
         try { return sid.Translate(typeof(NTAccount)).Value; }
-        catch (IdentityNotMappedException) { return sid.Value; }
+        catch (SystemException) { return sid.Value; }
     }
 }
 
@@ -126,7 +185,7 @@ internal readonly record struct UserChosenCheck(string? Refusal, string? Warning
 /// </summary>
 internal static class RuntimeRootAcl
 {
-    /// <summary>One access rule: who, allow or deny, which rights, and whether it applies only to what is made inside.</summary>
+    /// <summary>One access rule: who, allow or deny, which rights, whether it applies only to what is made inside, and whether to files made there.</summary>
     internal readonly record struct Ace(string Sid, bool Allow, FileSystemRights Rights, bool InheritOnly, bool ToFiles = false);
 
     internal const string LocalSystemSid = "S-1-5-18";
@@ -152,5 +211,19 @@ internal static class RuntimeRootAcl
         return null;
     }
 
-    internal static string? OtherOnTheSocket(IEnumerable<Ace> aces, string mySid) => OtherWriter(aces, mySid);
+    /// <summary>
+    /// The SID of the first account other than <paramref name="mySid"/> that a socket made in the directory lets connect, or
+    /// null. The socket takes its ACL from the grants that files inherit, those that say nothing of the folder itself
+    /// included; connecting needs write access to it. <c>CREATOR OWNER</c> stands for whoever makes it: this user.
+    /// </summary>
+    internal static string? OtherOnTheSocket(IEnumerable<Ace> aces, string mySid)
+    {
+        foreach (var a in aces)
+        {
+            if (!a.Allow || !a.ToFiles || (a.Rights & Writes) == 0) continue;
+            if (a.Sid == mySid || a.Sid == LocalSystemSid || a.Sid == AdministratorsSid || a.Sid is "S-1-3-0" or "S-1-3-4") continue;
+            return a.Sid;
+        }
+        return null;
+    }
 }
