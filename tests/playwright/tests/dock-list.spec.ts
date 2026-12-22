@@ -1,0 +1,189 @@
+/**
+ * The lists of running programs, the dock's two column types and the rail's rows, with one, five and twelve of them.
+ *
+ * Needs only the frontend: the page's socket is answered with a fixed desktop (fixtures/fixed-desktop.ts) of the kind that
+ * was unreadable: several agents started by one command line, on several projects, some with a title. It asks the page
+ * what a person reads: the project first, no command line's options anywhere, no two that read the same, the one that
+ * needs the user on top, nothing cut out of its box. Screenshots, dark and light, go to
+ * `test-results/dock-list-shots/` at the repository root.
+ */
+import { mkdirSync } from 'node:fs';
+import { join, resolve } from 'node:path';
+import { test, expect, type Browser, type Page } from '@playwright/test';
+import { fixedTerminals, routeFixedHost, DESKTOP_ID, type FixedHost } from '../fixtures/fixed-desktop';
+
+const SHOTS = process.env.BEAGLE_DOCK_LIST_SHOTS || resolve(__dirname, '../../../test-results/dock-list-shots');
+
+interface Opened { page: Page; host: FixedHost; close: () => Promise<void> }
+
+async function open(browser: Browser, baseURL: string | undefined, opts: {
+  count: number; colorScheme?: 'dark' | 'light'; rail?: number; width?: number; height?: number;
+}): Promise<Opened> {
+  mkdirSync(SHOTS, { recursive: true });
+  const context = await browser.newContext({ baseURL, colorScheme: opts.colorScheme ?? 'dark', deviceScaleFactor: 2,
+    viewport: { width: opts.width ?? 1500, height: opts.height ?? 1000 } });
+  const page = await context.newPage();
+  const host: FixedHost = { terminals: fixedTerminals(Date.now()).slice(0, opts.count), seen: [],
+    prefs: { 'sidebar.width': String(opts.rail ?? 264), 'sidebar.introSeen': 'true' } };
+  await routeFixedHost(page, host);
+  await page.goto('/');
+  await expect(cards(page)).toHaveCount(opts.count, { timeout: 30_000 });
+  await expect(page.locator(`[data-row-key="desktop:${DESKTOP_ID}"]`)).toBeVisible();
+  if (await rows(page).count() === 0) await page.locator(`[data-row-key="desktop:${DESKTOP_ID}"] .chev`).click();
+  // The console's own row and every terminal's; a chat is listed there once it is attached.
+  await expect(rows(page)).toHaveCount(1 + host.terminals.filter((t) => t.activity).length);
+  // The daemon's words are in: before them a row has only its launch line to go by.
+  await expect(page.locator('.dock-card [data-testid="dock-project"][data-mark="Le"]').first()).toBeVisible({ timeout: 15_000 });
+  await page.mouse.move(700, 500);
+  return { page, host, close: () => context.close() };
+}
+
+const cards = (page: Page) => page.locator('aside.dock-sidebar .dock-card');
+const rows = (page: Page) => page.locator('nav.sidebar [data-testid="process-row"]');
+
+/** What in `root` is drawn past its own card, row or column, in words; empty when everything fits. */
+function overflowing(page: Page, root: string): Promise<string[]> {
+  return page.evaluate((root) => {
+    const out: string[] = [];
+    const box = document.querySelector(root)!.getBoundingClientRect();
+    for (const item of document.querySelectorAll<HTMLElement>(`${root} .dock-card, ${root} [data-testid="process-row"]`)) {
+      const r = item.getBoundingClientRect();
+      if (r.left < box.left - 1 || r.right > box.right + 1) out.push(`${item.dataset.processId} is past its column`);
+      for (const el of item.querySelectorAll<HTMLElement>('.dock-name, .dock-state, .dock-sub, .icon-lead, .icon-about, .icon-state, .p, .a, .s, .d2')) {
+        const t = el.getBoundingClientRect();
+        if (t.width === 0) continue;
+        if (t.left < box.left - 1 || t.right > box.right + 1) out.push(`${item.dataset.processId}: "${el.textContent}" is past the edge`);
+        // A state is never cut: it is the shortest thing there and the one a glance is for.
+        if (el.matches('.dock-state, .s') && el.scrollWidth > el.clientWidth + 1) out.push(`${item.dataset.processId}: "${el.textContent}" is cut`);
+      }
+    }
+    return out;
+  }, root);
+}
+
+for (const count of [1, 5, 12]) {
+  test(`${count} running: each says its project, none its command line, and nothing is cut out of its box`, async ({ browser, baseURL }) => {
+    const { page, close } = await open(browser, baseURL, { count });
+    try {
+      await page.screenshot({ path: join(SHOTS, `count-${count}.png`) });
+      for (const list of [cards(page), rows(page)]) {
+        const said = await list.evaluateAll((els) => els.map((e) => ({ text: (e as HTMLElement).innerText, name: e.getAttribute('aria-label') ?? '' })));
+        for (const s of said) expect(`${s.text} ${s.name}`).not.toMatch(/--dangerously|--open|\d+ · agy/);
+        // What it is, without what it is doing: two that differ only by a state are not told apart.
+        const names = said.map((s) => s.name.replace(/(, | — )(needs you|working|idle|quiet|running|disconnected|suspended|failed)\b.*/, ''));
+        expect(new Set(names).size, `two read the same: ${names.join(' | ')}`).toBe(names.length);
+      }
+      expect(await overflowing(page, 'aside.dock-sidebar')).toEqual([]);
+      expect(await overflowing(page, 'nav.sidebar')).toEqual([]);
+      // The one waiting for the user leads: first in the dock's column, and in the rail right after the console.
+      await expect(cards(page).first()).toHaveAttribute('data-process-id', 't-ask');
+      await expect(rows(page).nth(1)).toHaveAttribute('data-process-id', 't-ask');
+      await expect(rows(page).nth(1)).toContainText('Ship the billing migration');
+    } finally {
+      await close();
+    }
+  });
+}
+
+test('a state that changes moves that one and nothing beside it', async ({ browser, baseURL }) => {
+  const { page, host, close } = await open(browser, baseURL, { count: 12 });
+  try {
+    const order = () => cards(page).evaluateAll((els) => els.map((e) => (e as HTMLElement).dataset.processId));
+    const before = await order();
+    await host.push!('process:activity', { ...host.terminals.find((t) => t.id === 't-idle')!.activity, processId: 't-idle', state: 'needs-input' });
+    await expect.poll(order).toEqual(['t-ask', 't-idle', ...before.filter((id) => id !== 't-ask' && id !== 't-idle')]);
+    await host.push!('process:activity', { ...host.terminals.find((t) => t.id === 't-idle')!.activity, processId: 't-idle' });
+    await expect.poll(order, 'answered, it goes back to its own place').toEqual(before);
+  } finally {
+    await close();
+  }
+});
+
+test('an ended program leaves both lists by itself; a failed one once it has been seen', async ({ browser, baseURL }) => {
+  test.setTimeout(60_000);
+  const { page, host, close } = await open(browser, baseURL, { count: 5 });
+  try {
+    await expect(rows(page)).toHaveCount(6);
+    await host.push!('process:exited', { processId: 't-idle', exitCode: 0 });
+    await expect(cards(page)).toHaveCount(4, { timeout: 5_000 });
+    await expect(rows(page)).toHaveCount(5);
+    await host.push!('process:exited', { processId: 't-work', exitCode: 2, outcome: { outcome: 'failed-verdict', cause: 'tests-failed', alerts: false } });
+    // Failing tests are a verdict: said plainly, never as the terminal's own failure.
+    await expect(rows(page).filter({ hasText: 'tests failed' })).toHaveCount(1);
+    // Nobody at the window: it waits. Somebody is: it goes after a few seconds.
+    await page.mouse.move(600, 400);
+    await expect(cards(page)).toHaveCount(3, { timeout: 15_000 });
+    await expect(rows(page)).toHaveCount(4);
+  } finally {
+    await close();
+  }
+});
+
+test('the arrows walk the dock in the order it is drawn', async ({ browser, baseURL }) => {
+  const { page, close } = await open(browser, baseURL, { count: 5 });
+  try {
+    const ids = await cards(page).evaluateAll((els) => els.map((e) => (e as HTMLElement).dataset.processId));
+    await cards(page).first().focus();
+    await page.keyboard.press('ArrowDown');
+    await expect(cards(page).nth(1)).toBeFocused();
+    await page.keyboard.press('End');
+    await expect(page.locator(`.dock-card[data-process-id="${ids.at(-1)}"]`)).toBeFocused();
+  } finally {
+    await close();
+  }
+});
+
+/** Each program row's key, height and whether its title is on a line of its own, by process. */
+const lines = (page: Page) => rows(page).evaluateAll((els) => Object.fromEntries(els.slice(1).map((e) =>
+  [(e as HTMLElement).dataset.processId!, e.querySelector('.d2') ? 2 : 1])));
+
+test('twelve fit the rail of a 1280 x 800 tablet, every title on its own line', async ({ browser, baseURL }) => {
+  const { page, close } = await open(browser, baseURL, { count: 12, width: 1280, height: 800 });
+  try {
+    await page.screenshot({ path: join(SHOTS, 'tablet.png') });
+    await expect(rows(page).last()).toBeInViewport({ ratio: 1 });
+    expect(new Set(Object.values(await lines(page)))).toEqual(new Set([2]));
+    // The first-run hint has nothing left to say.
+    await expect(page.getByTestId('rail-lens-intro')).toHaveCount(0);
+  } finally {
+    await close();
+  }
+});
+
+test('out of height, the longest idle go to one line, and only a resize or a new row changes that', async ({ browser, baseURL }) => {
+  const { page, host, close } = await open(browser, baseURL, { count: 12, width: 1280, height: 620 });
+  try {
+    await page.screenshot({ path: join(SHOTS, 'short-window.png') });
+    const before = await lines(page);
+    expect(before['t-ask'], 'the one that needs the user keeps its title line').toBe(2);
+    const folded = Object.keys(before).filter((id) => before[id] === 1);
+    expect(folded.length).toBeGreaterThan(0);
+    const working = host.terminals.find((t) => t.id === 't-work')!;
+    if (before['t-work'] === 1) expect(folded, 'idle ones go before one that works').toContain('t-idle');
+    await expect(rows(page).last()).toBeInViewport({ ratio: 1 });
+    // A state that changes moves no line.
+    await host.push!('process:activity', { ...working.activity, processId: 't-work', state: 'idle' });
+    await expect(page.locator('nav.sidebar [data-process-id="t-work"] [data-testid="rail-state"]')).toContainText('idle');
+    expect(await lines(page)).toEqual(before);
+    await page.setViewportSize({ width: 1280, height: 1000 });
+    await expect.poll(async () => Object.values(await lines(page)).every((n) => n === 2)).toBe(true);
+  } finally {
+    await close();
+  }
+});
+
+for (const colorScheme of ['dark', 'light'] as const) {
+  for (const rail of [264, 420]) {
+    test(`screenshots: ${colorScheme}, rail ${rail}`, async ({ browser, baseURL }) => {
+      const { page, close } = await open(browser, baseURL, { count: 12, colorScheme, rail });
+      try {
+        await page.waitForTimeout(800);
+        await page.screenshot({ path: join(SHOTS, `window-${colorScheme}-${rail}.png`) });
+        await page.locator('nav.sidebar').screenshot({ path: join(SHOTS, `rail-${colorScheme}-${rail}.png`) });
+        await page.locator('aside.dock-sidebar').screenshot({ path: join(SHOTS, `dock-${colorScheme}-${rail}.png`) });
+      } finally {
+        await close();
+      }
+    });
+  }
+}
