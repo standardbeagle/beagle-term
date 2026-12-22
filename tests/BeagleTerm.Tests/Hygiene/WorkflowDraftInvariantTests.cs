@@ -33,6 +33,7 @@ public class WorkflowDraftInvariantTests
         ("Bare += on singleton events", "event-subscription-lint.yml", "event-subscription-lint"),
         ("No private names in the tree", "private-names-lint.yml", "private-names-lint"),
         ("actionlint", "workflow-lint.yml", "actionlint"),
+        ("hygiene", "hygiene.yml", "hygiene"),
     ];
 
     [Fact]

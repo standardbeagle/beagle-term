@@ -196,9 +196,13 @@ jobs:
           grep -qE 'Passed!|Failed!' scan.log
           ! grep -qE 'Total: +0,|No test matches' scan.log
 
-  test:
+  # The Windows suite: built once here, then run in four shards at the same time on whichever Windows runners are free, and `test`
+  # says whether every test of the build ran once and passed. One job did all of it before, in 24 minutes (2026-12-21): 4-6 of
+  # build, then 14-29 of tests, of which most are in collections that run alone, so more threads do not shorten them and more
+  # machines do. scripts/ci/test-shards.ps1 has the rules, scripts/ci/test-shards.txt which class is in which shard.
+  test-build:
     needs: changes
-    name: ${{ needs.changes.outputs.windows == 'true' && 'test' || 'test (on the merge batch)' }}
+    name: ${{ needs.changes.outputs.windows == 'true' && 'test build' || 'test build (on the merge batch)' }}
     if: needs.changes.result == 'success' && needs.changes.outputs.relevant == 'true' && needs.changes.outputs.windows == 'true'
     # A fork PR runs on GitHub-hosted Windows; everything else on the self-hosted Windows runner. See "Runners" in CONTRIBUTING.md.
     runs-on: ${{ (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository) && 'windows-latest' || fromJSON('["self-hosted", "Windows", "X64"]') }}
@@ -206,13 +210,9 @@ jobs:
     defaults:
       run:
         shell: pwsh -NoProfile -NonInteractive -Command ". '{0}'"
-    # 60m for the work, 95m for the queue. The job's clock starts before the work does: a self-hosted
-    # runner's job-started hook ("Set up runner") first waits for room in the machine's shared build queue,
-    # up to 90m, then books anyway (it gives up at 95m). At 60m for both, a job that only waited ended
-    # "cancelled" with no step run and no log (run 49515024723, 2026-12-15); the longest wait recorded is 79m.
-    # A hang is bounded by the two test steps' own limits, which start when the work does.
-    timeout-minutes: 155
-
+    # The work, and up to 95m of waiting for it: a self-hosted runner's job-started hook ("Set up runner") first waits for room
+    # in the machine's shared build queue, inside the job (run 49515024723, 2026-12-15, ended "cancelled" with no step run).
+    timeout-minutes: 125
     steps:
       - uses: actions/checkout@v4
 
@@ -244,62 +244,132 @@ jobs:
         run: |
           "PSHOME=$((Split-Path (Get-Command pwsh).Source))" >> $env:GITHUB_ENV
 
-      # LocalSessionBridge + integration tests spawn the real session-server; build it into the
-      # GUI output dir so those tests can find BeagleTerm.SessionServer.dll (else createSession fails).
-      - name: Build session server
-        run: dotnet build src/BeagleTerm.SessionServer/BeagleTerm.SessionServer.csproj -c Debug -o src/BeagleTerm/bin/Debug/net10.0/
+      # -p:SkipSessionServer=true: no linux-x64 SC/FD payload publish here (two `dotnet publish` runs, 4m, measured 2026-12-20).
+      # Only EmbeddedLinuxLayout_ContainsManagedProviderAndNativeSqliteAsset reads those payloads; it skips here and runs, named,
+      # in test-linux-integration, which builds them natively.
+      - name: Build the tests
+        timeout-minutes: 20
+        run: dotnet build tests/BeagleTerm.Tests/BeagleTerm.Tests.csproj -c Debug -p:SkipFrontend=true -p:SkipSessionServer=true
+
+      # LocalSessionBridge and the integration tests start the real session server from the GUI's output directory, else no session
+      # opens. That build has made it, so its files are copied there. It was a build of its own, which compiled its projects twice
+      # (1.6m). Only what is missing is copied: the files both have are the GUI's.
+      - name: Put the session server beside the GUI
+        run: |
+          $from = (Resolve-Path src/BeagleTerm.SessionServer/bin/Debug/net10.0).Path; $to = (Resolve-Path src/BeagleTerm/bin/Debug/net10.0).Path
+          $copied = 0
+          foreach ($f in Get-ChildItem $from -Recurse -File) {
+              $dest = Join-Path $to $f.FullName.Substring($from.Length + 1)
+              if (Test-Path $dest) { continue }
+              New-Item -ItemType Directory -Force (Split-Path $dest) | Out-Null
+              Copy-Item $f.FullName $dest; $copied++
+          }
+          if (-not (Test-Path (Join-Path $to 'BeagleTerm.SessionServer.dll'))) { throw "no BeagleTerm.SessionServer.dll in $to" }
+          "$copied files copied"
+
+      # What `test` holds the shards to: the whole suite's tests, listed by this build.
+      - name: List the tests
+        timeout-minutes: 10
+        run: |
+          dotnet test tests/BeagleTerm.Tests/BeagleTerm.Tests.csproj -c Debug --no-build --list-tests --filter "Category!=Live&Category!=Perf" > test-list.txt
+          if ($LASTEXITCODE -ne 0) { Get-Content test-list.txt -Tail 20; exit $LASTEXITCODE }
+          "$((Get-Content test-list.txt).Count) lines"
+
+      # The paths are relative to the checkout, so a shard unpacks them over its own. System32's tar is bsdtar, which has gzip built in.
+      - name: Pack the build
+        run: |
+          $dirs = Get-ChildItem src, tests, third_party -Recurse -Directory -Filter bin -Depth 3 | Where-Object { Test-Path (Join-Path $_ 'Debug') } |
+              ForEach-Object { (Resolve-Path -Relative $_).Substring(2) -replace '\\', '/' }
+          & "$env:SystemRoot\System32\tar.exe" --options gzip:compression-level=1 -czf test-build.tgz $dirs
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          "$($dirs -join ' '): $([int]((Get-Item test-build.tgz).Length / 1MB)) MB"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dotnet-test-build
+          path: test-build.tgz
+          compression-level: 0
+          retention-days: 7     # "Re-run failed jobs" needs it, and does not build again
+          overwrite: true
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dotnet-test-list
+          path: test-list.txt
+          retention-days: 7
+          overwrite: true
+
+  test-shard:
+    needs: [changes, test-build]
+    name: test shard ${{ matrix.shard }}
+    if: needs.changes.outputs.windows == 'true'     # never on a pull request of this repository, a draft or not (WorkflowDraftInvariantTests)
+    strategy:
+      fail-fast: false     # what fails is read from every shard
+      matrix:
+        shard: [1, 2, 3, 4]     # as many as test-shards.txt names, and as -Shards in the `test` job
+    runs-on: ${{ (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository) && 'windows-latest' || fromJSON('["self-hosted", "Windows", "X64"]') }}
+    # A step with no shell: runs pwsh, and GitHub's own pwsh template loads the runner account's profile.
+    defaults:
+      run:
+        shell: pwsh -NoProfile -NonInteractive -Command ". '{0}'"
+    timeout-minutes: 125     # as test-build: the wait for the machine is inside the job
+    steps:
+      - uses: actions/checkout@v4
+
+      # The job's own temp directory, emptied by the runner after the job, and on Windows short enough
+      # for a Unix socket path (.github/actions/private-temp).
+      - uses: ./.github/actions/private-temp
+
+      - uses: actions/setup-dotnet@v4
+        env:
+          # A self-hosted runner's service account cannot write C:\Program Files\dotnet, the
+          # installer's default; the tool cache is the runner's own and persists between runs.
+          DOTNET_INSTALL_DIR: ${{ runner.tool_cache }}/dotnet
+        with:
+          dotnet-version: "10.0.x"
+
+      - name: Set PowerShell SDK home
+        shell: pwsh -NoProfile -NonInteractive -Command ". '{0}'"
+        run: |
+          "PSHOME=$((Split-Path (Get-Command pwsh).Source))" >> $env:GITHUB_ENV
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: dotnet-test-build
+      - name: Unpack the build
+        run: |
+          & "$env:SystemRoot\System32\tar.exe" -xzf test-build.tgz
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Remove-Item test-build.tgz
 
       # Samples the runner's load for the whole test step (scripts/test-resources.ps1), so a perf
       # budget overrun can be told apart from a busy runner. Never in the tests' way.
       - name: Start resource sampler
-        shell: pwsh -NoProfile -NonInteractive -Command ". '{0}'"
         run: |
-          $id = "gh-${{ github.run_id }}-test"
+          $id = "gh-${{ github.run_id }}-test-${{ matrix.shard }}"
           "BEAGLE_TEST_RUN_ID=$id" >> $env:GITHUB_ENV
           New-Item -ItemType Directory -Force test-results/runs | Out-Null
           Start-Process pwsh -ArgumentList '-NoProfile','-File','scripts/test-resources.ps1','-RunId',$id,'-RootAncestorName','Runner.Worker','-StopFile',"$env:RUNNER_TEMP/stop-sampler" -WindowStyle Hidden
 
-      # ONE Windows job runs the whole suite, gate first. The gate used to be its own job in
-      # fast-checks.yml: every push then built the solution twice, ran the gate's tests twice, and
-      # paid setup twice, and the full suite ran on even when the gate had failed (54 times in 11
-      # days, 14 runner-hours). Windows runners are the CI bottleneck, so the fast tier now costs
-      # one step here and the rest of the suite runs only after the gate passes.
-      # The gate filter is the `tman gate` alias's (.tman.kdl): change both together. The second
-      # step's filter is exactly the rest of `tman test` (its complement within Category!=Live&Perf).
-      # Slowest of ~55 runs: gate 20m, the rest 14m. --blame-hang-timeout names a hung test long before these.
-      # -p:SkipSessionServer=true: no linux-x64 SC/FD payload publish here (two `dotnet publish` runs, 4m of
-      # every Windows job, measured 2026-12-20). Only EmbeddedLinuxLayout_ContainsManagedProviderAndNativeSqliteAsset
-      # reads those payloads; it skips here and runs, named, in test-linux-integration, which builds them natively.
-      # The local daemon the integration tests spawn comes from "Build session server" above.
-      - name: Run fast gate
-        timeout-minutes: 30
-        run: >
-          dotnet test tests/BeagleTerm.Tests/BeagleTerm.Tests.csproj
-          -c Debug
-          -p:SkipFrontend=true
-          -p:SkipSessionServer=true
-          --filter "Category!=Live&Category!=SshIntegration&Category!=Integration&Category!=Perf&FullyQualifiedName!~.Integration.&FullyQualifiedName!~.SessionServer.&FullyQualifiedName!~.Acp.&FullyQualifiedName!~.PowerShell.Git.&FullyQualifiedName!~ExecuteAsync_AddsToHistory"
-          --blame-hang-timeout 4m --blame-hang-dump-type none
-          --logger "trx;LogFileName=gate-results.trx"
-          --results-directory ${{ github.workspace }}/test-results
-
-      - name: Run the rest of the suite
-        timeout-minutes: 25
-        run: >
-          dotnet test tests/BeagleTerm.Tests/BeagleTerm.Tests.csproj
-          -c Debug
-          --no-build
-          -p:SkipFrontend=true
-          --filter "(Category!=Live&Category!=Perf)&(Category=SshIntegration|Category=Integration|FullyQualifiedName~.Integration.|FullyQualifiedName~.SessionServer.|FullyQualifiedName~.Acp.|FullyQualifiedName~.PowerShell.Git.|FullyQualifiedName~ExecuteAsync_AddsToHistory)"
-          --blame-hang-timeout 4m --blame-hang-dump-type none
-          --logger "trx;LogFileName=test-results.trx"
-          --results-directory ${{ github.workspace }}/test-results
+      # vstest on the built assembly: `dotnet test` on the project would look for obj/, which is not shared. Two processes, the
+      # gate's tests and the rest, as the one job had: see test-shards.ps1. The second runs whatever the first did.
+      - name: Run the shard
+        timeout-minutes: 40
+        run: |
+          $failed = 0
+          foreach ($part in 'gate', 'rest') {
+            ./scripts/ci/test-shards.ps1 -Shard ${{ matrix.shard }} -Part $part -Settings "$env:RUNNER_TEMP/$part.runsettings"
+            dotnet test tests/BeagleTerm.Tests/bin/Debug/net10.0/BeagleTerm.Tests.dll `
+              --settings "$env:RUNNER_TEMP/$part.runsettings" `
+              --blame-hang-timeout 4m --blame-hang-dump-type none `
+              --logger "trx;LogFileName=shard-${{ matrix.shard }}-$part.trx" `
+              --results-directory "$env:GITHUB_WORKSPACE/test-results"
+            if ($LASTEXITCODE -ne 0) { $failed = $LASTEXITCODE }
+          }
+          exit $failed
 
       # Budgets report and never fail (tests/BeagleTerm.Tests/Helpers/PerfBudget.cs): each overrun
       # becomes a warning annotation on the run, never a red check.
       - name: Perf budget overruns
         if: always()
-        shell: pwsh -NoProfile -NonInteractive -Command ". '{0}'"
         run: |
           New-Item -ItemType File -Force "$env:RUNNER_TEMP/stop-sampler" | Out-Null
           pwsh -NoProfile -File scripts/perf-budgets.ps1 -Annotate
@@ -308,8 +378,41 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: dotnet-test-results
+          name: dotnet-test-results-${{ matrix.shard }}
           path: ${{ github.workspace }}/test-results
+          overwrite: true
+
+  # The required check: every shard passed, and together they ran exactly the tests the build lists, each once.
+  test:
+    needs: [changes, test-build, test-shard]
+    name: ${{ needs.changes.outputs.windows == 'true' && 'test' || 'test (on the merge batch)' }}
+    if: ${{ !cancelled() && needs.changes.result == 'success' && needs.changes.outputs.relevant == 'true' && needs.changes.outputs.windows == 'true' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: scripts/ci
+      - uses: actions/download-artifact@v4
+        with:
+          name: dotnet-test-list
+          path: build
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: dotnet-test-results-*
+          path: results
+      # Also when a shard failed: a failure that is already known must not hide a test that no shard ran.
+      - name: Every test ran once
+        shell: pwsh -NoProfile -NonInteractive -Command ". '{0}'"
+        run: ./scripts/ci/test-shards.ps1 -Verify -List build/test-list.txt -Results results -Shards 4 -Ended '${{ needs.test-shard.result }}'
+      - name: Every shard passed
+        if: ${{ always() }}
+        env:
+          BUILD: ${{ needs.test-build.result }}
+          SHARDS: ${{ needs.test-shard.result }}
+        run: |
+          echo "build=$BUILD shards=$SHARDS"
+          [ "$BUILD" = success ] && [ "$SHARDS" = success ]
 
   # The tests outside the gate, on Linux. Live upgrade, crash recovery, job control and the PTY host have
   # tests that only a Linux host can run; on the Windows job above they skip, so two of them failed on main

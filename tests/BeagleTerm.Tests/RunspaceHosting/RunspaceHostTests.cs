@@ -302,6 +302,41 @@ public sealed class RunspaceHostTests(ITestOutputHelper output) : IAsyncLifetime
     }
 
     /// <summary>
+    /// A file tree's rows (<c>rows: "listing"</c>) are trimmed in the host, so a folder crosses the link in a fraction
+    /// of the bytes, and a full listing of the same folder still carries every member.
+    /// </summary>
+    [Fact]
+    public async Task HostedSession_AFileTreesListing_IsTrimmedInTheHost()
+    {
+        var dir = Directory.CreateTempSubdirectory("bt-pshost-trim-");
+        try
+        {
+            File.WriteAllText(Path.Combine(dir.FullName, "one.txt"), "1");
+            dir.CreateSubdirectory("two");
+            var sm = await ManagerAsync();
+
+            var full = Assert.IsAssignableFrom<IReadOnlyCollection<ObjectData>>(sm.Hosted!.GetChildren(dir.FullName));
+            var trimmed = Assert.IsAssignableFrom<IReadOnlyCollection<ObjectData>>(sm.Hosted!.GetChildren(dir.FullName, ListingRows.Listing));
+
+            Assert.Equal(2, trimmed.Count);
+            Assert.All(full, r => Assert.True(r.Properties.ContainsKey("LastWriteTimeUtc")));
+            Assert.All(trimmed, r =>
+            {
+                Assert.False(r.Properties.ContainsKey("LastWriteTimeUtc"));
+                Assert.True(r.Properties.ContainsKey("LastWriteTime"));
+                Assert.True(r.Properties.ContainsKey("FullName"));
+            });
+            var fullBytes = JsonSerializer.SerializeToUtf8Bytes(full, RunspaceHostProtocol.Json).Length;
+            var trimmedBytes = JsonSerializer.SerializeToUtf8Bytes(trimmed, RunspaceHostProtocol.Json).Length;
+            Assert.True(trimmedBytes * 10 < fullBytes * 7, $"trimmed {trimmedBytes} bytes of {fullBytes}");
+        }
+        finally
+        {
+            try { dir.Delete(recursive: true); } catch { }
+        }
+    }
+
+    /// <summary>
     /// A daemon that takes no reply parts (an older one) is told the answer is too large, at once: never
     /// left waiting for a reply the host could not frame.
     /// </summary>
@@ -322,6 +357,11 @@ public sealed class RunspaceHostTests(ITestOutputHelper output) : IAsyncLifetime
                 older!.CallAsync("children", new JsonObject { ["path"] = dir.FullName }, Timeout.InfiniteTimeSpan, CancellationToken.None)
                     .WaitAsync(TestTimeouts.Hang));
             Assert.Equal(RunspaceHostProtocol.Errors.TooLarge, ex.Code);
+            // The daemon reads it as a refusal it can show: typed, so sm.getChildren answers with it instead of the
+            // dispatcher's "Internal error", and naming the limit.
+            var shown = Assert.IsType<RunspaceAnswerTooLargeException>(HostedRunspace.MapCallError(ex));
+            Assert.Contains("too large to send", shown.Message);
+            Assert.Contains($"{RunspaceHostProtocol.MaxReplyBytes / (1024 * 1024)} MB", shown.Message);
             // This client took the host from its HostedRunspace, so it is the one to end it.
             try { await older!.CallAsync("stop", null, HostedRunspace.StopDeadline, CancellationToken.None); } catch { }
         }

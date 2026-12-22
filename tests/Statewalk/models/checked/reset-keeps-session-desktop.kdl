@@ -1,0 +1,61 @@
+// An E2E reset keeps the desktop a remote auto-session page is about (tests/playwright/fixtures/index.ts, resetAppState).
+// A page opened with `?auto-session=<uri>` puts its remote tab on the ACTIVE desktop, and the E2E instance keeps its
+// layout between specs, so that desktop can be the second of two. The reset closed every tab but the first (a detach)
+// and then shut down the detached desktops: the daemon ended the tab's session manager, the GUI backend retired it as
+// it should, and the next command went to the first desktop's local console. ssh-configs printed C:\tmp for
+// `cd /tmp; Get-Location`, whenever the restored layout had more than one desktop.
+//
+// One remote session's desktop, one reset, one command typed after it.
+//
+// Safety: the command runs in the session the page was opened for (`runs-in-the-pages-session`). Progress: the command
+// runs (`statewalk check` reports a deadlock otherwise). The unprotected variant (unprotected/reset-keeps-session-desktop.kdl)
+// closes the session's desktop with the other tabs, as before.
+// Checked only: the E2E specs that open a remote auto-session page and reset it (ssh-configs, ssh-pty) drive it.
+model "reset-keeps-session-desktop"
+fixture "one-remote-auto-session-page"
+
+actor "test" role="test"
+actor "daemon" role="daemon"
+
+machine "SessionDesktop" {
+    state "Open" initial=#true terminal=#true observe="the desktop holding the remote tab is a tab, in front" description="The remote session's desktop is open."
+    state "Detached" terminal=#true observe="the desktop is in the Detached list" description="The reset closed its tab."
+    state "ShutDown" terminal=#true observe="desktop.shutdown ended its work; sm.reconcile says known:false for the tab's manager" description="Its session manager is gone and the backend retires the id."
+    instance "d"
+
+    action "shutDownDetached" description="the reset shuts down the desktops earlier tests left detached" {
+        move from="Detached" to="ShutDown"
+        roles "test"
+    }
+}
+
+machine "Reset" {
+    state "Pending" initial=#true observe="beforeEach has not run" description="The page is as the auto-session left it."
+    state "Done" terminal=#true observe="one tab remains, in front" description="The reset closed every other tab."
+    instance "r"
+
+    action "closeOtherTabs" description="every tab but the remote session's desktop is closed" {
+        move from="Pending" to="Done"
+        roles "test"
+    }
+}
+
+machine "Command" {
+    state "Typed" initial=#true observe="the test typed a command into the tab in front" description="Waiting for the reset."
+    state "RanInSession" terminal=#true observe="the command ran on the remote host" description="It ran in the session the page was opened for."
+    state "RanLocally" terminal=#true observe="the command ran in the first desktop's local console" description="It ran on this computer."
+    instance "c"
+
+    action "runInFront" description="after the reset, the command runs in the desktop in front, which is the session's" {
+        move from="Typed" to="RanInSession"
+        roles "daemon"
+        requires "r is Done and d is Open" bound=#true
+    }
+    action "runInFirst" description="after the reset, the session's desktop is gone: the command runs in the first desktop" {
+        move from="Typed" to="RanLocally"
+        roles "daemon"
+        requires "r is Done and not (d is Open)" bound=#true
+    }
+}
+
+invariant "runs-in-the-pages-session" "not (c is RanLocally)"

@@ -383,6 +383,8 @@ public sealed partial class SessionServer : IAsyncDisposable
         var posts = new Posts.PostStore(postsPath,
             legacy: new Posts.PostLegacySources(Path.Combine(dir, "notices.db"), Path.Combine(dir, "reviews.db"), Posts.PostRpcHandler.LegacyProjectOf),
             disk: new DiskSpaceGuard(postsPath, DiskSpaceGuard.FloorFromEnvironment(), "post store writes"));
+        processes.TileStarts.OpenFile = posts.OpenFile;
+        processes.TileStarts.Load();
         var notices = new Posts.PostRpcHandler(posts, handler)
         {
             // A terminal, or an /acp chat acting through BeagleTerm's MCP server (AgentChatCallers): the window
@@ -663,6 +665,7 @@ public sealed partial class SessionServer : IAsyncDisposable
         if (_isolatedStateRoot is { } templatesRoot)
             _processHandler.Templates = new Templates.AgentTemplateStore(() => Path.Combine(templatesRoot, "templates"));
         _processHandler.DesktopsOfProcesses = _desktopHandler.DesktopsByDaemonProcess;
+        _processHandler.TileStarts.RowProcess = _desktopHandler.DaemonProcessOfTile;
         _processHandler.RecordedOnDesktops = _desktopHandler.RecordedDaemonProcesses;
         // A terminal's name (docs/design/terminal-names.md): the user's names on this daemon's desktop rows, a rename's
         // way onto them, and each agent conversation's last title, kept beside desktops.db across restarts.
@@ -795,6 +798,7 @@ public sealed partial class SessionServer : IAsyncDisposable
         if (_isolatedStateRoot is { } templatesRoot)
             _processHandler.Templates = new Templates.AgentTemplateStore(() => Path.Combine(templatesRoot, "templates"));
         _processHandler.DesktopsOfProcesses = _desktopHandler.DesktopsByDaemonProcess;
+        _processHandler.TileStarts.RowProcess = _desktopHandler.DaemonProcessOfTile;
         _processHandler.RecordedOnDesktops = _desktopHandler.RecordedDaemonProcesses;
         // A terminal's name (docs/design/terminal-names.md): the user's names on this daemon's desktop rows, a rename's
         // way onto them, and each agent conversation's last title, kept beside desktops.db across restarts.

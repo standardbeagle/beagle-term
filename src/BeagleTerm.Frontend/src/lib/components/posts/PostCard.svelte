@@ -143,7 +143,7 @@
 
 <div class="post-card" data-testid="post-card" data-post-id={post.id} data-state={post.state} data-owner={post.from.processId} tabindex="-1">
   <p class="asker" data-testid="post-asker">
-    <span class="who">{asker}</span>
+    <span class="who" title={asker}>{asker}</span>
     <span class="where">{post.projectName} · {hostLabelOf(post.hostKey)}</span>
     <span class="grow"></span>
     {#if owner}
@@ -153,14 +153,14 @@
       <span class="muted">its terminal is not on a desktop</span>
     {/if}
   </p>
+  <!-- Above the scroll: with the focus on an option far down a long text, the question is still there to read. -->
+  <h2 class="title" class:stale={!live} class:unread={!post.readAt && open}>{noticeHeadline(post)}</h2>
   <div class="scroll" class:stale={!live}>
     <article class="doc">
-      <h2 class="title" class:unread={!post.readAt && open}>{noticeHeadline(post)}</h2>
       <p class="meta">
-        {post.from.name ?? post.from.agent ?? 'a terminal'}{#if post.category} · {post.category}{/if}
-        · {ago(post.updatedAt, railClock.now)}{#if post.updatedAt !== post.createdAt} (updated){/if}{#if noticeStateWord(post)} · {noticeStateWord(post)}{/if}
+        {#if post.category}{post.category} · {/if}{ago(post.updatedAt, railClock.now)}{#if post.updatedAt !== post.createdAt} (updated){/if}{#if noticeStateWord(post)} · {noticeStateWord(post)}{/if}
       </p>
-      {#if post.summary && post.title}<p class="summary" data-testid="notice-column-summary">{post.summary}</p>{/if}
+      {#if post.summary && post.title && post.summary !== noticeHeadline(post)}<p class="summary" data-testid="notice-column-summary">{post.summary}</p>{/if}
       {#if post.body && !(liveSurface && live)}
         <!-- Markdown with diagrams, charts, trees and math; untrusted, sanitized (RichBody). -->
         <!-- A Program Question body never fetches (spec, Body): inline images only. -->
@@ -283,6 +283,8 @@
   .post-card {
     flex: 1;
     min-height: 0;
+    /* Only when its fixed rows leave the text less than .scroll's least height. */
+    overflow-y: auto;
     display: flex;
     flex-direction: column;
   }
@@ -329,9 +331,9 @@
   }
   .scroll {
     flex: 1;
-    min-height: 0;
+    min-height: 80px;
     overflow: auto;
-    padding: 10px 14px;
+    padding: 2px 14px 10px;
     display: flex;
     flex-direction: column;
     gap: 10px;
@@ -346,9 +348,19 @@
     color: var(--text-primary);
   }
   .title {
-    margin: 0 0 2px;
-    font-size: 1.15em;
+    flex: none;
+    margin: 0;
+    padding: 10px 14px 0;
+    max-width: calc(72ch + 28px);
+    max-height: 30%;
+    overflow: auto;
+    font-size: calc(var(--font-size) * 1.07);
+    line-height: 1.4;
     font-weight: 500;
+    color: var(--text-primary);
+  }
+  .title.stale {
+    opacity: 0.75;
   }
   .title.unread {
     font-weight: 700;

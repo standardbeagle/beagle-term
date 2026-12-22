@@ -78,8 +78,8 @@
   .glance-strip {
     flex: 0 0 auto;
     font-family: var(--font-mono, monospace);
-    font-size: 11px;
-    line-height: 18px;
+    font-size: calc(11 * var(--px));
+    line-height: calc(18 * var(--px));
     padding: 0 6px;
     white-space: nowrap;
     overflow: hidden;
@@ -101,7 +101,7 @@
     margin: 0;
     padding: 2px 6px;
     font-family: var(--font-mono, monospace);
-    font-size: 10px;
+    font-size: calc(10 * var(--px));
     line-height: 1.2;
     white-space: pre;
     overflow: hidden;

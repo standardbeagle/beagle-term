@@ -372,6 +372,21 @@ internal sealed partial class DesktopRpcHandler : RpcHandlerBase
         }
     }
 
+    /// <summary>The process a terminal tile's row names (<see cref="TileStarts"/>); null when it has none, or no row here.</summary>
+    internal (string ProcessId, string? Instance)? DaemonProcessOfTile(string tileId)
+    {
+        try
+        {
+            return _layout.ListDesktops().Desktops.SelectMany(d => d.Processes)
+                .FirstOrDefault(p => p.Id == tileId && p.Type == "pty") is { DaemonProcessId: { Length: > 0 } id } row ? (id, row.DaemonInstanceId) : null;
+        }
+        catch (Exception ex)
+        {
+            ServerLog.Log($"desktop lookup for a tile's start failed: {ex.GetType().Name}");
+            return null;
+        }
+    }
+
     internal IReadOnlyDictionary<string, (string Id, string Name)> DesktopsByDaemonProcess()
     {
         var map = new Dictionary<string, (string Id, string Name)>(StringComparer.Ordinal);

@@ -127,7 +127,17 @@ internal sealed record FleetSnapshotWire(
     long Rev, long At, string InstanceId,
     List<FleetHostWire> Hosts, List<FleetMachineWire> Machines,
     List<FleetAllocationWire> Allocations, List<FleetAgentWire> Agents,
-    string? InventoryProblem = null, FleetUsageWire? Usage = null);
+    string? InventoryProblem = null, FleetUsageWire? Usage = null,
+    // Services held to account (FleetOveruse, OveruseRule.ServiceOver): the last day's, for the Fleet panel and the state review.
+    List<FleetServiceFlagWire>? ServiceFlags = null);
+
+/// <summary>
+/// A run booked as a service (<c>tman run --service</c>, which skips the queue) that did not behave as one: <see cref="Kind"/>
+/// <c>over-limit</c> (it used more than a service may for minutes; <see cref="Cores"/>/<see cref="MemMb"/> as measured then) or
+/// <c>build-shaped</c> (it exited on its own within minutes with a build's cpu; <see cref="CpuSeconds"/> over <see cref="LifeSeconds"/>).
+/// </summary>
+internal sealed record FleetServiceFlagWire(string Kind, string Machine, string RunId, string? Name, long At,
+    double? Cores, long? MemMb, double? CpuSeconds, long? LifeSeconds, string? Incident);
 
 /// <summary>A terminal of this daemon running an agent, as the process index knows it.</summary>
 internal sealed record FleetAgentFact(

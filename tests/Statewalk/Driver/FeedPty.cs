@@ -122,7 +122,7 @@ static class Waits
         while (!done())
         {
             if (DateTime.UtcNow > deadline) return false;
-            await Task.Delay(5);
+            await Task.Delay(1);
         }
         return true;
     }
