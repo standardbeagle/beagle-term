@@ -9,7 +9,7 @@ export function frontKindOf(front: { type: string } | null | undefined): FrontKi
   if (!front) return 'none';
   if (front.type === 'pty') return 'terminal';
   if (front.type === 'agent') return 'chat';
-  if (front.type === 'browser' || front.type === 'viewer') return 'page';
+  if (front.type === 'browser' || front.type === 'viewer' || front.type === 'panel') return 'page';
   return 'session';
 }
 

@@ -436,7 +436,7 @@
       <div class="loading-state" role="status" data-testid="viewer-host-unavailable">
         <span>Waiting for the host {fileName} is on to reconnect…</span>
         {#if !asPanel}
-          <button type="button" class="close-btn" onclick={handleClose}>Close</button>
+          <button data-panel-close type="button" class="close-btn" onclick={handleClose}>Close</button>
         {/if}
       </div>
     {:else if folderRows}
@@ -447,7 +447,7 @@
           {#if panelHandler}
             <button type="button" class="close-btn" data-testid="viewer-to-panel" title="Show this folder beside the terminal; a file opened from it opens beside it too" onclick={panelHandler}>Open in panel</button>
           {/if}
-          <button type="button" class="close-btn" onclick={handleClose} aria-label="Close">Close</button>
+          <button data-panel-close type="button" class="close-btn" onclick={handleClose} aria-label="Close">Close</button>
         </div>
         {#if folderRows.length === 0}
           <div class="folder-empty">This folder is empty.</div>
@@ -461,7 +461,7 @@
     {:else if error}
       <div class="error-state">
         <span class="error-message" data-testid="viewer-error">{error}</span>
-        <button type="button" class="close-btn" onclick={handleClose}>Close</button>
+        <button data-panel-close type="button" class="close-btn" onclick={handleClose}>Close</button>
       </div>
     {:else if resolvedViewer === 'tree'}
       {#await loadTreeViewer()}
@@ -482,7 +482,7 @@
       {:catch loadError}
         <div class="error-state" role="alert">
           <span class="error-message">Could not load the tree viewer: {describeLoadError(loadError)}</span>
-          <button type="button" class="close-btn" onclick={handleClose}>Close</button>
+          <button data-panel-close type="button" class="close-btn" onclick={handleClose}>Close</button>
         </div>
       {/await}
     {:else if resolvedViewer === 'markdown'}
@@ -505,7 +505,7 @@
       {:catch loadError}
         <div class="error-state" role="alert">
           <span class="error-message">Could not load the Markdown viewer: {describeLoadError(loadError)}</span>
-          <button type="button" class="close-btn" onclick={handleClose}>Close</button>
+          <button data-panel-close type="button" class="close-btn" onclick={handleClose}>Close</button>
         </div>
       {/await}
     {:else if resolvedViewer === 'text' || ((resolvedViewer === 'html' || resolvedViewer === 'binary') && asText)}
@@ -546,7 +546,7 @@
               <button type="button" class="close-btn" data-testid="viewer-to-panel" title="Show it beside the terminal instead" onclick={panelHandler}>Open in panel</button>
             {/if}
             <button type="button" class="close-btn" data-testid="viewer-save" title="Save a copy of this file to this computer's Downloads folder" onclick={saveLocal}>Save to computer</button>
-            <button type="button" class="close-btn" onclick={handleClose} title="Close (Esc)">Close</button>
+            <button data-panel-close type="button" class="close-btn" onclick={handleClose} title="Close (Esc)">Close</button>
           </span>
         </div>
         {#if resolvedViewer === 'html' && serveNote}
@@ -565,7 +565,7 @@
       <div class="iframe-viewer">
         <div class="viewer-header">
           <span class="file-name" title={resolvedPath}>{fileName}</span>
-          <button type="button" class="close-btn" onclick={handleClose} title="Close (Esc)">Close</button>
+          <button data-panel-close type="button" class="close-btn" onclick={handleClose} title="Close (Esc)">Close</button>
         </div>
         <div class="binary-panel" data-testid="binary-panel">
           <div class="binary-icon" aria-hidden="true">⬚</div>

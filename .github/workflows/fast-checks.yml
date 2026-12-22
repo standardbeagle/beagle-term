@@ -60,6 +60,7 @@ jobs:
             relevant=false
             while IFS= read -r f; do
               for p in 'src/*' 'tests/*' 'third_party/XTerm.NET/*' 'scripts/*' 'tools/lint/*' 'Directory.Build.props' 'Directory.Build.targets' 'Directory.Packages.props' 'global.json' 'nuget.config' '.tman.kdl' '.github/workflows/fast-checks.yml'; do
+                # shellcheck disable=SC2254 # $p is a path glob on purpose
                 case "$f" in $p) relevant=true ;; esac
               done
             done <<< "$files"
@@ -71,12 +72,12 @@ jobs:
     needs: changes
     if: needs.changes.outputs.relevant == 'true'
     # A fork PR runs on GitHub-hosted Linux; everything else on the self-hosted Linux runners. See "Runners" in CONTRIBUTING.md.
-    # buildhost3 only: on the other Linux runner (a WSL distro on a workstation) svelte-check alone took
-    # 15 minutes against ~1 here, and the job hit its ceiling: 13 of its 74 jobs ended cancelled.
-    # So this job has no runner at all while buildhost3-1/buildhost3-2 are offline: it queues, never fails,
-    # and a pull request merges without it (both were OOM-killed on 2026-12-06 and systemd did not
-    # restart them). Nothing that must block a merge may live only here.
-    runs-on: ${{ (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository) && 'ubuntu-latest' || fromJSON('["self-hosted", "Linux", "X64", "buildhost3"]') }}
+    # linux-build: buildhost3's two runners and the general pool's three (declared in the fleet's runner setup),
+    # never the WSL runner that shares its share with another project's database build, where svelte-check
+    # alone took 15 minutes and 13 of 74 jobs hit the ceiling. Pinned to 2 cores, the general pool's share,
+    # the three steps measured 23s / 61s / 59s against ~20s / 37s / 39s on buildhost3, peaking at 2.7 GB.
+    # The job is a required check: with no runner free it queues, and the pull request waits for it.
+    runs-on: ${{ (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository) && 'ubuntu-latest' || fromJSON('["self-hosted", "Linux", "X64", "linux-build"]') }}
     # A hang ceiling: svelte-check + vitest take a few minutes, but a stalled runner cancelled the
     # old 10 while healthy.
     timeout-minutes: 30
@@ -118,8 +119,9 @@ jobs:
         run: pnpm --dir src/BeagleTerm.Frontend test
 
       # `vite build` is the only thing that runs vite.config.ts's bundle checks (one self-contained
-      # service worker, among others). e2e.yml's smoke job runs it too, on the Windows runners, so a
-      # broken build still fails a pull request when buildhost3's runners are down.
+      # service worker, among others), and this is the one place CI runs it: every dotnet step passes
+      # -p:SkipFrontend=true and the E2E specs run against Vite's dev server. A service worker that
+      # imported a shared chunk once merged green and broke every Windows publish.
       - name: Production build
         run: pnpm --dir src/BeagleTerm.Frontend build
 
