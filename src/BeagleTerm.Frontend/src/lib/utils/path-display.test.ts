@@ -36,6 +36,7 @@ describe('collapseHome', () => {
     expect(collapseHome('/home/jdoe', '/home/jdoe')).toBe('~');
     expect(collapseHome('/home/jdoe/src', '/home/jdoe')).toBe('~/src');
     expect(collapseHome('C:\\Users\\jdoe\\src', 'C:\\Users\\jdoe')).toBe('~\\src');
+    expect(collapseHome('/home/CORP\\jdoe/src/web', '/home/CORP\\jdoe')).toBe('~/src/web');
   });
 
   it('only collapses on a segment boundary', () => {

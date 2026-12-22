@@ -49,7 +49,6 @@ export function collapseHome(
   if (!path) return '';
   if (!home) return path;
 
-  const sep = home.includes('\\') ? '\\' : '/';
   const trimmedHome = home.replace(/[\\/]+$/, '');
   if (!trimmedHome) return path;
 
@@ -61,7 +60,8 @@ export function collapseHome(
   // Only on a segment boundary: /home/jdoe2 is a different user, not a child of /home/jdoe.
   const next = path[trimmedHome.length];
   if (a.startsWith(b) && (next === '/' || next === '\\')) {
-    return '~' + sep + path.slice(trimmedHome.length + 1);
+    // The path's own separator: a Linux home may hold a backslash (`/home/CORP\jdoe`).
+    return '~' + path.slice(trimmedHome.length);
   }
 
   return path;
