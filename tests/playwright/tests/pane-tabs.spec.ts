@@ -128,7 +128,7 @@ test.describe('a command\'s panel takes its pane; its CLI is a tab', () => {
       }), 'the panel is painted a colour that is not the window\'s background').toBe(true);
 
       // By its mark: the rest of this tab is the tile's own header, whose pieces and controls are its own.
-      await tabOf(page, 'cli').locator('.glyph').click();
+      await tabOf(page, 'cli').locator('.glyph.own').click();
       await expect(tabOf(page, 'cli')).toHaveAttribute('aria-selected', 'true');
       await expect(panelView(page)).toHaveCount(0);
       // The tile's own × and its CLI tab's × are one act: its panels stay, the command runs on the dock.
@@ -139,7 +139,7 @@ test.describe('a command\'s panel takes its pane; its CLI is a tab', () => {
       await expect(tabOf(page, 'surface')).toHaveAttribute('aria-selected', 'true');
 
       // ---- 2. the CLI chosen survives a reload -------------------------------------------------------------------
-      await tabOf(page, 'cli').locator('.glyph').click();
+      await tabOf(page, 'cli').locator('.glyph.own').click();
       await expect(tabOf(page, 'cli')).toHaveAttribute('aria-selected', 'true');
       await page.reload();
       await expect(tabBar(page), 'the tab group did not come back').toBeVisible({ timeout: 60_000 });
