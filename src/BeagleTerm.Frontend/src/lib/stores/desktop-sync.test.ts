@@ -424,6 +424,27 @@ describe('a listing older than a change', () => {
     expect(calls.placement.filter(([d]) => d === 'n').at(-1)).toEqual(['n', 'p', 'drawer']);
   });
 
+  it('a listing taken although the host never stopped changing removes no panel', async () => {
+    const tab = desktop('main', 'main', ['new']);
+    tab.processes[0].type = 'panel' as any;
+    const { deps } = slow([tab]);
+    const asked: Array<(rows: any[]) => void> = [], removed: string[] = [];
+    const sync = createDesktopSync({
+      ...deps, list: () => new Promise((r) => { asked.push(r); }),
+      remote: { ...deps.remote, addPanel: () => {}, removePanel: (p: string) => { removed.push(p); } } as any
+    });
+    await sync.onChanged(change(1, { op: 'rename', desktops: [row('main')] }));
+    void sync.onChanged(change(3, { op: 'rename', desktops: [row('main')] }));
+    for (let i = 0; i < 8; i++) {
+      await settle();
+      void sync.onChanged(change(4 + i, { op: 'rename', desktops: [row('main')] }));
+      asked[i]([row('main')]);                 // from before the panel
+    }
+    await settle();
+    expect(asked).toHaveLength(8);
+    expect(removed).toEqual([]);
+  });
+
   it('a process moved while this window was not told is moved by the listing', async () => {
     const { sync, asked, calls } = slow([desktop('a', 'a', ['p', 'q']), desktop('b')]);
     await sync.onChanged(change(1, { op: 'rename', desktops: [row('a')] }));
@@ -506,6 +527,7 @@ describe('a listing older than a change', () => {
     await settle();
     expect(added).toEqual(['main/out']);
     expect(removed).toEqual(['back']);
+    expect(said).toEqual(['main', 'main']);     // again over what the restore drew
   });
 
   it('a terminal for a desktop made while this window was restoring is placed once that desktop is a tab', async () => {

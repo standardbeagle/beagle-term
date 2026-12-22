@@ -176,6 +176,8 @@ export function createDesktopSync(deps: DesktopSyncDeps) {
   const heard = new Map<string, number>();
   const hear = (host: string | null) => heard.set(hostKey(host), (heard.get(hostKey(host)) ?? 0) + 1);
   const listings = new Map<string, Promise<Row[] | null>>();
+  /** Listings taken although more was heard since: the host never stopped changing. */
+  const outrun = new WeakSet<Row[]>();
 
   /**
    * A host's desktops, from after everything heard of it and everything done here so far. Asked again while there is more of either
@@ -194,7 +196,9 @@ export function createDesktopSync(deps: DesktopSyncDeps) {
           const [hearing, writing] = [heard.get(key) ?? 0, deps.ownWrites?.begun()];
           const rows = await deps.list(host);
           const older = hearing !== (heard.get(key) ?? 0) || writing !== deps.ownWrites?.begun();
-          if (!older || ask >= MAX_ASKS) return rows;
+          if (older && ask < MAX_ASKS) continue;
+          if (older && rows) outrun.add(rows);
+          return rows;
         }
       } finally {
         // In the same step as the last look at what was heard, so nobody joins an answer that is already too old for them.
@@ -207,6 +211,8 @@ export function createDesktopSync(deps: DesktopSyncDeps) {
 
   /** Hosts heard before the restore was drawn. */
   let early: Set<string> | null = deps.awaitsRestore ? new Set() : null;
+  /** The pane tabs announced until then, by desktop. */
+  const earlyTabs = new Map<string, PaneTabsState>();
 
   /** The changes being applied: a desktop one of them creates is not a tab until it settles. */
   const applying = new Set<Promise<void>>();
@@ -302,8 +308,9 @@ export function createDesktopSync(deps: DesktopSyncDeps) {
     const run = (async () => {
       const known = knownOn(host);
       // Asked before a shutdown, it can answer after it: what is gone is not opened again.
-      const rows = (await listNow(host))?.filter((r) => !isGone(r.id));
-      if (!rows) return;
+      const listed = await listNow(host);
+      const rows = listed?.filter((r) => !isGone(r.id));
+      if (!listed || !rows) return;
       dropVanished(host, known, rows);
       const open: string[] = [];
       for (const row of rows) {
@@ -316,7 +323,8 @@ export function createDesktopSync(deps: DesktopSyncDeps) {
         }
       }
       moveToWhereTheyAre(rows);
-      matchPanels(rows);
+      // A panel heard of since would be taken for one that is gone, or the other way round.
+      if (!outrun.has(listed)) matchPanels(rows);
       applyPlacements(rows);
       for (const row of rows) if (isTab(row.id) && row.attachments) deps.paneTabs?.restore(row.id, row.attachments);
       for (const id of open) {
@@ -372,8 +380,11 @@ export function createDesktopSync(deps: DesktopSyncDeps) {
     if (early) {
       // Nothing is on screen for it to change, and what is being restored may be from before it.
       early.add(hostKey(host));
-      // But these carry their own order: noted now, an older restore does not replace them.
-      if (c.op === 'paneTabs' && c.desktopId && c.paneTabs) deps.paneTabs?.announced(c.desktopId, c.paneTabs);
+      // But these carry their own order: noted now, and again once drawn, as a restore from before the first of them says there are none.
+      if (c.op === 'paneTabs' && c.desktopId && c.paneTabs) {
+        earlyTabs.set(c.desktopId, c.paneTabs);
+        deps.paneTabs?.announced(c.desktopId, c.paneTabs);
+      }
       return;
     }
     if (!next) {
@@ -525,6 +536,8 @@ export function createDesktopSync(deps: DesktopSyncDeps) {
     for (const d of desktops) if (!heardOn.has(d.id)) heardOn.set(d.id, hostKey(d.host));
     const again = early ?? [];
     early = null;
+    for (const [id, tabs] of earlyTabs) deps.paneTabs?.announced(id, tabs);
+    earlyTabs.clear();
     void Promise.allSettled([...again].map((key) => relist(key || null))).then(endRestoring);
   });
 
