@@ -13,6 +13,8 @@ import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { darkTheme } from './themes/dark';
 import { lightTheme } from './themes/light';
+import { classicDarkTheme } from './themes/classic-dark';
+import { classicLightTheme } from './themes/classic-light';
 import type { Theme } from './registry';
 
 type RGBA = [r: number, g: number, b: number, a: number];
@@ -193,6 +195,13 @@ describe.each([darkTheme, lightTheme])('rail contrast in the $label theme', (the
     const r = ratio(fg, backgrounds[pair.bg]);
     expect(r, `${pair.what}: ${pair.fg} on ${pair.bg} = ${r.toFixed(2)}:1`).toBeGreaterThanOrEqual(pair.min);
   });
+});
+
+it.each([darkTheme, lightTheme, classicDarkTheme, classicLightTheme])('selected text is readable in the $label theme', (theme) => {
+  const rule = css.match(/^::selection\s*\{([^}]*)\}/m)![1].replace(/\/\*[\s\S]*?\*\//g, '');
+  const slot = (property: string) => rule.match(new RegExp(`(?:^|[\\s;])${property}:\\s*var\\((--[\\w-]+)\\)`))![1];
+  const v = resolver(theme);
+  expect(ratio(v(slot('color')), v(slot('background-color')))).toBeGreaterThanOrEqual(4.5);
 });
 
 describe('the resolver itself', () => {

@@ -242,7 +242,8 @@ body {
 /* Selection */
 ::selection {
   background-color: var(--accent-blue);
-  color: var(--fg-primary);
+  /* The background's own colour: body text on the accent is 1.1:1 in the dark theme, so what you selected vanished. */
+  color: var(--on-accent);
 }
 
 /* Focus outline */
