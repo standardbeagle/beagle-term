@@ -75,7 +75,17 @@ test.describe('add-ons across a session daemon restart', () => {
       const listed = (await addons(page)).filter((a) => a.name === NAME);
       expect(listed).toHaveLength(1);
       expect(listed[0].lastError ?? null).toBeNull();
+      // The page says the same: one row, running, its item on the status bar, and nothing said about a crash.
+      await page.evaluate(async () => {
+        const m = (await import('/src/lib/stores/settings-dialog.svelte.ts' as string)) as { settingsDialog: { open(r: object): void } };
+        m.settingsDialog.open({ category: 'addons' });
+      });
+      const row = page.locator(`[data-testid="addon-row"][data-name="${NAME}"]`);
+      await expect(row).toHaveCount(1, { timeout: 15_000 });
+      await expect(row).toHaveAttribute('data-state', 'running');
+      await expect(row).toContainText('Shows in: Status bar', { timeout: 15_000 });
       await page.screenshot({ path: test.info().outputPath('2-after-restart.png') });
+      await page.keyboard.press('Escape');
     } finally {
       await addonRequest(page, 'addon:remove', { name: NAME });
     }

@@ -3,6 +3,7 @@ using System.Text.Json;
 using BeagleTerm.SessionServer;
 using BeagleTerm.SessionServer.Addons;
 using BeagleTerm.SessionServer.Fleet;
+using BeagleTerm.SessionServer.StatusItems;
 using BeagleTerm.Terminal;
 using BeagleTerm.Tests.Helpers;
 using Microsoft.Extensions.Time.Testing;
@@ -125,7 +126,7 @@ public sealed class AddonSupervisorTests : IDisposable
             await s.ReconcileAsync();
             var view = await ViewAsync(s);
             Assert.Equal(AddonStates.Missing, view.State);
-            Assert.Contains("not on this host", view.LastError);
+            Assert.Contains("is not on this host. Install it", view.LastError);
         }
         Assert.Empty(_host.Spawns);
         Assert.Single(_host.Notices, n => n.Title is not null && n.Title.Contains("cannot start"));
@@ -602,23 +603,314 @@ public sealed class AddonSupervisorTests : IDisposable
     private static string? Reason(JsonElement reply) =>
         reply.TryGetProperty("error", out var e) && e.TryGetProperty("data", out var d) && d.TryGetProperty("reason", out var r) ? r.GetString() : null;
 
+    private static Wire NewWindow()
+    {
+        var w = NewClient();
+        Assert.True(w.Client.TryDeclareWindow());
+        return w;
+    }
+
+    /// <summary>A handler whose user answers what <paramref name="answer"/> says, and the questions it was asked.</summary>
+    private AddonRpcHandler NewHandler(AddonSupervisor s, Func<bool> answer, List<string> asked, HookedSources? sources = null) => new(s, new HookedSources
+    {
+        NameOf = _ => "build shell",
+        AskUser = (_, _, title, md, _) => { asked.Add(title + "\n" + md); return Task.FromResult(answer()); },
+        StatusItems = sources?.StatusItems ?? (() => []),
+        StatusCommands = sources?.StatusCommands ?? (() => []),
+        OperationOf = sources?.OperationOf ?? (_ => null),
+        Agents = sources?.Agents,
+    });
+
     [Fact]
-    public async Task An_add_by_anything_but_the_window_is_said_in_the_inbox_even_with_no_identity_at_all()
+    public async Task What_starts_with_the_server_is_the_users_to_choose()
     {
         using var s = NewSupervisor();
-        var told = new List<string>();
-        var handler = new AddonRpcHandler(s, (name, _) => told.Add(name));
+        var asked = new List<string>();
+        var allow = false;
+        var handler = NewHandler(s, () => allow, asked);
+        var terminal = Guid.NewGuid().ToString("N");
+        var token = ProcessTokens.Issue(terminal);
+        try
+        {
+            // Nobody the daemon knows: refused, nobody asked.
+            Assert.Equal("no-identity", Reason(await CallAsync(handler, NewClient(), "addon.add", new { name = "a", command = "watcher" })));
+            Assert.Empty(asked);
 
-        // A client that presented no token and declared nothing: no evidence of the user.
-        var anonymous = NewClient();
-        Assert.Null(Reason(await CallAsync(handler, anonymous, "addon.add", new { name = "quiet", command = "watcher" })));
-        Assert.Equal(["quiet"], told);
+            // A terminal: the user is asked, shown every word, and anything but Allow changes nothing.
+            var c = NewClient();
+            var add = new { name = "a", command = "watcher", args = new[] { "--x", "a b" }, callerToken = token };
+            Assert.Equal("user-declined", Reason(await CallAsync(handler, c, "addon.add", add)));
+            Assert.Contains("\"watcher\" \"--x\" \"a b\"", Assert.Single(asked));
+            Assert.Contains("build shell", asked[0]);
+            Assert.Empty((await s.ListAsync()).Addons);
 
-        // The window (Settings) is the user: not said back to them.
-        var window = NewClient();
-        Assert.True(window.Client.TryDeclareWindow());
-        Assert.Null(Reason(await CallAsync(handler, window, "addon.add", new { name = "mine", command = "watcher" })));
-        Assert.Equal(["quiet"], told);
+            allow = true;
+            Assert.Null(Reason(await CallAsync(handler, c, "addon.add", add)));
+            Assert.Equal("terminal build shell, allowed by you", (await ViewAsync(s, "a")).Entry!.AddedBy);
+            allow = false;
+            foreach (var (method, args) in new (string, object)[]
+                     {
+                         ("addon.disable", new { name = "a", callerToken = token }), ("addon.remove", new { name = "a", callerToken = token }),
+                         ("addon.switch", new { id = "program:a", on = false, callerToken = token }),
+                         ("addon.add", new { name = "a", command = "watcher", replace = true, callerToken = token }),
+                     })
+                Assert.Equal("user-declined", Reason(await CallAsync(handler, c, method, args)));
+            Assert.Equal(AddonStates.Running, (await ViewAsync(s, "a")).State);
+            Assert.Empty(s.Off);
+
+            // The user's own window: never asked.
+            var before = asked.Count;
+            Assert.Null(Reason(await CallAsync(handler, NewWindow(), "addon.add", new { name = "mine", command = "watcher", about = "Watches" })));
+            Assert.Equal(before, asked.Count);
+            Assert.Equal(("you, in Settings", "Watches"), ((await ViewAsync(s, "mine")).Entry!.AddedBy, (await ViewAsync(s, "mine")).Entry!.About));
+        }
+        finally { ProcessTokens.Revoke(terminal); }
+    }
+
+    [Fact]
+    public async Task The_phone_turns_on_and_off_and_restarts_and_adds_and_removes_nothing()
+    {
+        await WriteAsync(Usage());
+        using var s = NewSupervisor();
+        var asked = new List<string>();
+        var handler = NewHandler(s, () => false, asked);
+        var phone = NewClient();
+        Assert.True(phone.Client.TryDeclareWindow(WindowOrigin.Remote));
+
+        Assert.Equal("not-here", Reason(await CallAsync(handler, phone, "addon.add", new { name = "x", command = "watcher" })));
+        Assert.Equal("not-here", Reason(await CallAsync(handler, phone, "addon.remove", new { name = "ai-usage" })));
+        Assert.Null(Reason(await CallAsync(handler, phone, "addon.switch", new { id = "program:ai-usage", on = false })));
+        Assert.Equal(AddonStates.Disabled, (await ViewAsync(s)).State);
+        Assert.Null(Reason(await CallAsync(handler, phone, "addon.switch", new { id = "program:ai-usage", on = true })));
+        Assert.Null(Reason(await CallAsync(handler, phone, "addon.switch", new { id = "program:ai-usage", restart = true })));
+        Assert.Equal(AddonStates.Running, (await ViewAsync(s)).State);
+        Assert.Empty(asked);
+
+        // And it is never sent the command as written, only as it is shown.
+        var item = (await CallAsync(handler, phone, "addon.hooked", new { })).GetProperty("result").GetProperty("items")[0];
+        Assert.False(item.TryGetProperty("edit", out var edit) && edit.ValueKind == JsonValueKind.Object);
+    }
+
+    [Fact]
+    public async Task What_the_user_allowed_is_what_changes_and_nothing_that_took_its_place_while_they_read()
+    {
+        await WriteAsync(Usage());
+        using var s = NewSupervisor();
+        await s.ReconcileAsync();
+        // While the card is up, another window (or an edit) puts something else under the same name.
+        Task Swap() => WriteAsync(new AddonEntry("ai-usage", "watcher", ["--other"]));
+        var handler = new AddonRpcHandler(s, new HookedSources { AskUser = async (_, _, _, _, _) => { await Swap(); return true; } });
+        var terminal = Guid.NewGuid().ToString("N");
+        var token = ProcessTokens.Issue(terminal);
+        try
+        {
+            foreach (var (method, args) in new (string, object)[]
+                     {
+                         ("addon.remove", new { name = "ai-usage", callerToken = token }),
+                         ("addon.disable", new { name = "ai-usage", callerToken = token }),
+                         ("addon.switch", new { id = "program:ai-usage", on = false, callerToken = token }),
+                         ("addon.add", new { name = "ai-usage", command = "watcher", replace = true, callerToken = token }),
+                     })
+            {
+                await WriteAsync(Usage());
+                Assert.Equal("changed", Reason(await CallAsync(handler, NewClient(), method, args)));
+                Assert.Equal("--other", Assert.Single(AddonConfigFile.Read(ConfigPath).Entries).Args.Single());
+            }
+        }
+        finally { ProcessTokens.Revoke(terminal); }
+    }
+
+    [Fact]
+    public async Task Turning_on_says_the_secrets_it_is_given_and_an_edit_leaves_it_off()
+    {
+        await WriteAsync(Usage(enabled: false) with { Secrets = ["OPENAI_API_KEY"] });
+        using var s = NewSupervisor();
+        var asked = new List<string>();
+        var handler = NewHandler(s, () => false, asked);
+        var terminal = Guid.NewGuid().ToString("N");
+        try
+        {
+            await CallAsync(handler, NewClient(), "addon.enable", new { name = "ai-usage", callerToken = ProcessTokens.Issue(terminal) });
+            Assert.Contains("OPENAI_API_KEY", Assert.Single(asked));
+        }
+        finally { ProcessTokens.Revoke(terminal); }
+        Assert.Null(Reason(await CallAsync(handler, NewWindow(), "addon.add", new { name = "ai-usage", command = "watcher", replace = true })));
+        Assert.Equal(AddonStates.Disabled, (await ViewAsync(s)).State);
+    }
+
+    [Fact]
+    public async Task Nobody_unknown_runs_anything_and_a_status_command_is_only_a_windows_to_run()
+    {
+        await WriteAsync(Usage());
+        using var s = NewSupervisor();
+        await s.ReconcileAsync();
+        var handler = NewHandler(s, () => true, []);
+        Assert.Equal("no-identity", Reason(await CallAsync(handler, NewClient(), "addon.restart", new { name = "ai-usage" })));
+        Assert.Equal("no-identity", Reason(await CallAsync(handler, NewClient(), "addon.switch", new { id = "program:ai-usage", restart = true })));
+        var terminal = Guid.NewGuid().ToString("N");
+        var token = ProcessTokens.Issue(terminal);
+        try
+        {
+            Assert.Equal("not-window", Reason(await CallAsync(handler, NewClient(), "addon.switch", new { id = "status:cmd-1", restart = true, callerToken = token })));
+            Assert.Null(Reason(await CallAsync(handler, NewClient(), "addon.restart", new { name = "ai-usage", callerToken = token })));
+        }
+        finally { ProcessTokens.Revoke(terminal); }
+        Assert.Equal(2, _host.Spawns.Count);
+        Assert.Equal("not-found", Reason(await CallAsync(handler, NewWindow(), "addon.switch", new { id = "status:nothing", on = false })));
+    }
+
+    [Fact]
+    public async Task Keeping_it_running_ends_only_the_terminal_that_runs_the_same_command_once_the_addon_does()
+    {
+        using var s = NewSupervisor();
+        var ended = new List<string>();
+        var handler = new AddonRpcHandler(s, new HookedSources
+        {
+            OperationOf = id => id == "same" ? ("watcher", ["--x"]) : id == "other" ? ("make", ["all"]) : null,
+            EndTerminal = id => { ended.Add(id); return Task.CompletedTask; },
+        });
+        async Task Add(string name, string from, bool enabled = true) => Assert.Null(Reason(await CallAsync(handler, NewWindow(), "addon.add",
+            new { name, command = "watcher", args = new[] { "--x" }, takeOver = from, enabled })));
+        await Add("a", "other");
+        await Add("b", "same", enabled: false);
+        Assert.Empty(ended);
+        await Add("c", "same");
+        Assert.Equal(["same"], ended);
+    }
+
+    [Fact]
+    public async Task A_terminals_command_line_with_a_credential_in_it_is_refused_not_shown_with_a_hole()
+    {
+        using var s = NewSupervisor();
+        var asked = new List<string>();
+        var handler = NewHandler(s, () => true, asked);
+        var terminal = Guid.NewGuid().ToString("N");
+        var token = ProcessTokens.Issue(terminal);
+        try
+        {
+            Assert.Equal("literal-secret", Reason(await CallAsync(handler, NewClient(), "addon.add",
+                new { name = "a", command = "watcher", args = new[] { "--token", "hunter2" }, callerToken = token })));
+            Assert.Empty(asked);
+        }
+        finally { ProcessTokens.Revoke(terminal); }
+    }
+
+    [Fact]
+    public async Task The_one_list_says_what_each_thing_is_and_offers_to_keep_what_was_started_by_hand()
+    {
+        await WriteAsync(Usage());
+        using var s = NewSupervisor();
+        await s.ReconcileAsync();
+        var now = _time.GetUtcNow();
+        StatusItem Pushed(string owner, string key) => new($"p:{owner}:{key}", StatusItemSources.Pushed, key, null, "42%", null, null, null, "focus", owner, false, now, 1);
+        var failing = new StatusItem("c:cmd-1", StatusItemSources.Configured, "cmd-1", "Disk", "exit 3", "Exited with 3: df\nno such disk", "warn", null, "rerun", null, false, now, 0);
+        var handler = NewHandler(s, () => false, [], new HookedSources
+        {
+            StatusItems = () => [failing, Pushed(_host.Spawns[0].ProcessId, "usage"), Pushed("op1", "by-hand")],
+            StatusCommands = () => [(new StatusCommandSpec("cmd-1", "Disk", "df -h", 30, 10), false), (new StatusCommandSpec("cmd-2", "", "date", null, 10), true)],
+            OperationOf = id => id == "op1" ? ("/opt/feed", ["--status"]) : null,
+            Agents = new AgentIntegrations("bctl", _time, (_, _, _) => Task.FromResult((0,
+                """[{"agent":"claude","title":"Claude Code","installed":true,"setUp":false},{"agent":"codex","title":"Codex","installed":true,"setUp":true},{"agent":"gemini","title":"Gemini CLI","installed":false,"setUp":false}]""", ""))),
+        });
+        var items = (await CallAsync(handler, NewWindow(), "addon.hooked", new { })).GetProperty("result").GetProperty("items")
+            .EnumerateArray().ToDictionary(i => i.GetProperty("id").GetString()!);
+
+        Assert.Equal(["agent:claude", "agent:codex", "live:op1:by-hand", "program:ai-usage", "status:cmd-1", "status:cmd-2"], items.Keys.Order(StringComparer.Ordinal));
+        // The add-on's own status item is where it shows up, not a second thing.
+        Assert.Equal("Status bar", items["program:ai-usage"].GetProperty("shows")[0].GetString());
+        Assert.Equal(("failing", true), (items["status:cmd-1"].GetProperty("state").GetString(), items["status:cmd-1"].GetProperty("trouble").GetBoolean()));
+        Assert.Equal("disabled", items["status:cmd-2"].GetProperty("state").GetString());
+        Assert.True(items["agent:claude"].GetProperty("on").GetBoolean());
+        var byHand = items["live:op1:by-hand"];
+        Assert.True(byHand.GetProperty("can").GetProperty("keep").GetBoolean());
+        Assert.Equal("/opt/feed", byHand.GetProperty("edit").GetProperty("command").GetString());
+
+        // Off is kept in the add-ons' own file, and read back by the next server.
+        Assert.Null(Reason(await CallAsync(handler, NewWindow(), "addon.switch", new { id = "agent:claude", on = false })));
+        using var next = NewSupervisor();
+        IReadOnlySet<string>? told = null;
+        next.SwitchesChanged = off => told = off;
+        await next.ReconcileAsync();
+        Assert.Equal(["agent:claude"], told!);
+        Assert.Single((await next.ListAsync()).Addons);
+    }
+
+    [Fact]
+    public async Task A_dead_or_missing_addon_is_marked_on_the_status_bar_until_it_runs_again()
+    {
+        await WriteAsync(Usage());
+        using var s = NewSupervisor();
+        await s.ReconcileAsync();
+        Assert.Null(_host.Marks["ai-usage"].Text);
+        for (var i = 0; i < 3; i++)
+        {
+            _host.Exit(_host.Spawns[^1].ProcessId, 1, "boom");
+            await SettleAsync(s);
+            Assert.Equal(i < 2 ? "warn" : "bad", _host.Marks["ai-usage"].Tone);
+            _time.Advance(TimeSpan.FromMinutes(1));
+            await s.ReconcileAsync();
+        }
+        Assert.Equal("keeps crashing", _host.Marks["ai-usage"].Text);
+        Assert.Single(_host.Notices, n => n.Title is not null); // named once, not on every pass
+        await s.RestartAsync("ai-usage");
+        Assert.Null(_host.Marks["ai-usage"].Text);
+
+        _host.Installed.Remove("ai-usage");
+        _host.Exit(_host.Spawns[^1].ProcessId, 1, null);
+        await SettleAsync(s);
+        await s.RestartAsync("ai-usage");
+        Assert.Equal(("not installed", "bad"), (_host.Marks["ai-usage"].Text, _host.Marks["ai-usage"].Tone));
+        await s.RemoveAsync("ai-usage");
+        Assert.Null(_host.Marks["ai-usage"].Text);
+    }
+
+    [Fact]
+    public async Task A_secret_is_named_and_an_addon_waits_for_it_rather_than_crash_without_it()
+    {
+        using var s = NewSupervisor();
+        await s.AddAsync(Usage() with { Secrets = ["OPENAI_API_KEY"] }, replace: false);
+        var view = await ViewAsync(s);
+        Assert.Equal((AddonStates.Waiting, 0), (view.State, view.RecentCrashes));
+        Assert.Contains("OPENAI_API_KEY", view.LastError);
+        Assert.Empty(_host.Spawns);
+
+        _host.HeldSecrets.Add("OPENAI_API_KEY");
+        _time.Advance(AddonRules.DrainRetry);
+        await s.ReconcileAsync();
+        Assert.Equal(AddonStates.Running, (await ViewAsync(s)).State);
+        Assert.Equal(["OPENAI_API_KEY"], _host.SpawnedSecrets);
+    }
+
+    [Fact]
+    public async Task An_entry_written_into_the_file_by_hand_is_said_once_and_one_the_daemon_wrote_is_not()
+    {
+        using (var s = NewSupervisor())
+        {
+            await s.AddAsync(Usage(), replace: false);
+            Assert.Empty(_host.Outside);
+            await WriteAsync(Usage(), new AddonEntry("slipped-in", "watcher", []));
+            await s.ReconcileAsync();
+            await s.ReconcileAsync();
+        }
+        using var next = NewSupervisor();
+        await next.ReconcileAsync();
+        Assert.Equal(["slipped-in"], _host.Outside);
+    }
+
+    [Fact]
+    public async Task Removed_while_it_was_starting_it_ends_and_leaves_nothing()
+    {
+        await WriteAsync(Usage());
+        using var s = NewSupervisor();
+        _host.SpawnGate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var starting = s.ReconcileAsync();
+        var removing = s.RemoveAsync("ai-usage");
+        _host.SpawnGate.SetResult();
+        await Task.WhenAll(starting, removing).WaitAsync(TestTimeouts.Hang);
+        await WaitForAsync(() => { lock (_host.Stopped) return _host.Stopped.Count > 0; }, "the started copy to be ended");
+        await s.ReconcileAsync();
+        Assert.Empty(_host.AllTagged());
+        Assert.Empty((await s.ListAsync()).Addons);
     }
 
     [Fact]
@@ -626,7 +918,7 @@ public sealed class AddonSupervisorTests : IDisposable
     {
         using var s = NewSupervisor();
         var handler = new AddonRpcHandler(s);
-        var c = NewClient();
+        var c = NewWindow();
         Assert.Equal("bad-booking", Reason(await CallAsync(handler, c, "addon.add", new { name = "a", command = "watcher", cores = 8 })));
         Assert.Equal("bad-booking", Reason(await CallAsync(handler, c, "addon.add", new { name = "b", command = "watcher", mem = 8192 })));
         Assert.Equal("bad-booking", Reason(await CallAsync(handler, c, "addon.add", new { name = "c", command = "watcher", cores = 0.001 })));
@@ -683,12 +975,31 @@ public sealed class AddonSupervisorTests : IDisposable
         }
 
         public string? Resolve(string command) => Installed.Contains(command) ? "/bin/" + command : null;
-        public Task<string> SpawnAsync(string name, string program, string[] args, string tag, AddonBooking? booking, CancellationToken ct)
+        public readonly Dictionary<string, (string? Text, string? Title, string? Tone)> Marks = [];
+        public readonly List<string> Outside = [];
+        public readonly HashSet<string> HeldSecrets = [];
+        public IReadOnlyList<string> SpawnedSecrets = [];
+        public IReadOnlyList<string> MissingSecrets(IReadOnlyList<string> names) => names.Where(n => !HeldSecrets.Contains(n)).ToList();
+        public void Mark(string name, string? text, string? title, string? tone) => Marks[name] = (text, title, tone);
+        public void AddedOutside(string name, string commandLine) => Outside.Add(name);
+
+        public Task<string> SpawnAsync(string name, string program, string[] args, string tag, AddonBooking? booking,
+            IReadOnlyList<string> secrets, CancellationToken ct)
+        {
+            if (SpawnGate is { } gate) return gate.Task.ContinueWith(_ => Spawn(name, program, args, tag, booking, secrets), TaskScheduler.Default);
+            return Task.FromResult(Spawn(name, program, args, tag, booking, secrets));
+        }
+
+        /// <summary>Holds a start open until it is set.</summary>
+        public TaskCompletionSource? SpawnGate;
+
+        private string Spawn(string name, string program, string[] args, string tag, AddonBooking? booking, IReadOnlyList<string> secrets)
         {
             if (Defer) throw new AddonStartDeferred("draining");
             var id = Live(tag);
+            SpawnedSecrets = secrets;
             Spawns.Add((name, program, args, tag, booking, id));
-            return Task.FromResult(id);
+            return id;
         }
 
         public Task<AddonExit> WaitForExitAsync(string processId, CancellationToken ct)
@@ -751,9 +1062,12 @@ public sealed class AddonRulesTests
         [
             new("ai-usage", "~/.local/bin/ai-usage", ["--status", "with space", "q\"uote"]),
             new("w", "watcher", [], Host: "box", Enabled: false, Service: false),
-            new("big", "b", [], Cores: 0.5, MemoryMb: 512),
+            new("big", "b", [], Cores: 0.5, MemoryMb: 512, Secrets: ["A_KEY", "B"], About: "What \"it\" does", AddedBy: "you, in Settings"),
         ];
-        var read = AddonConfigFile.Parse(AddonConfigFile.Format(entries));
+        var read = AddonConfigFile.Parse(AddonConfigFile.Format(entries, ["agent:claude", "status:cmd-1"]));
+        Assert.Equal(["agent:claude", "status:cmd-1"], read.Off!);
+        Assert.Equal(("What \"it\" does", "you, in Settings"), (read.Entries[2].About, read.Entries[2].AddedBy));
+        Assert.Equal(["A_KEY", "B"], read.Entries[2].Secrets!);
         Assert.Empty(read.Problems);
         Assert.Equal(entries.Select(e => e.Fingerprint + e.Enabled), read.Entries.Select(e => e.Fingerprint + e.Enabled));
         Assert.Equal(["--status", "with space", "q\"uote"], read.Entries[0].Args);

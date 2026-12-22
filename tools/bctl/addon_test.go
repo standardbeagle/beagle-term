@@ -48,6 +48,35 @@ func TestAddonAddParsesFlagsAndKeepsTheCommandWhole(t *testing.T) {
 	}
 }
 
+func TestAddonAddNamesSecretsAndSaysWhatItDoes(t *testing.T) {
+	p, err := parseAddonAdd([]string{"feed", "--secret", "OPENAI_API_KEY", "--secret", "GH", "--about", "what is left", "--", "feed"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := strings.Join(p["secrets"].([]string), " "); got != "OPENAI_API_KEY GH" || p["about"] != "what is left" {
+		t.Fatalf("got %v", p)
+	}
+	if !wantsCallerToken("addon.add") {
+		t.Fatal("the daemon asks the user on the calling terminal, so addon.* must say which one it is")
+	}
+}
+
+func TestAddonListAllPrintsEveryKindWithoutControlCharacters(t *testing.T) {
+	c := &fakeAddonCaller{reply: `{"items":[{"kind":"program","name":"feed","on":true,"state":"crash-loop","reason":"it \u001b[2Jended","addedBy":"you, in Settings","command":"feed --status"},{"kind":"live","name":"build","state":"running"}],"problems":[]}`}
+	var out, errOut bytes.Buffer
+	if code := runAddon(c, "list", []string{"--all"}, false, &out, &errOut); code != 0 || c.method != "addon.hooked" {
+		t.Fatalf("exit %d, %s, %s", code, c.method, errOut.String())
+	}
+	for _, want := range []string{"program  feed", "crash-loop", "you, in Settings", "live     build", "feed: it [2Jended"} {
+		if !strings.Contains(out.String(), want) {
+			t.Errorf("missing %q in:\n%s", want, out.String())
+		}
+	}
+	if strings.Contains(out.String(), "\u001b") {
+		t.Error("a control character reached the terminal")
+	}
+}
+
 func TestAddonAddRefusesWhatItCannotSend(t *testing.T) {
 	for _, args := range [][]string{
 		{"--", "cmd"},                     // no name
