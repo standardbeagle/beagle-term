@@ -760,6 +760,34 @@ describe('desktop:restored focus selection', () => {
     expect(desktopStore.activeDesktopId).toBe('d2');
   });
 
+  it('going away and back is a visit too, and of two reopened desktops the last one asked for comes to the front', async () => {
+    const away = { detachedAt: '2026-09-02T00:00:00Z' };
+    emit('desktop:restored', {
+      desktops: [rd('d1', true, 1), rd('d2', false, 1), { ...rd('d3', false, 1), ...away }, { ...rd('d4', false, 1), ...away }]
+    });
+    const reopen = (id: string) => {
+      desktopStore.reattachDesktop(id);
+      return (mockSend.mock.calls.filter(([type]) => type === 'desktop:reattach').at(-1)![1] as { correlationId?: string }).correlationId;
+    };
+    const arrives = async (id: string, correlationId?: string) => {
+      emit('desktop:reattached', { id, correlationId, desktops: [rd(id, true, 1)] });
+      await Promise.resolve();
+      await Promise.resolve();
+    };
+    const third = reopen('d3');
+    desktopStore.setActiveDesktop('d2');
+    desktopStore.setActiveDesktop('d1');
+    await arrives('d3', third);
+    expect(desktopStore.activeDesktopId).toBe('d1');
+
+    emit('desktop:restored', { desktops: [rd('d1', true, 1), { ...rd('d3', false, 1), ...away }, { ...rd('d4', false, 1), ...away }] });
+    const first = reopen('d3');
+    const last = reopen('d4');
+    await arrives('d3', first);
+    await arrives('d4', last);
+    expect(desktopStore.activeDesktopId).toBe('d4');
+  });
+
   it('a tab opened from a saved profile reconnects through that profile on restore', async () => {
     // Its persisted URI carries no auth method, identity files or alias; reconnecting the URI
     // alone made a restored key-file or password-only profile an agent connect.

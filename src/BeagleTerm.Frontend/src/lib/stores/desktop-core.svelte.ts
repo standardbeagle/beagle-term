@@ -81,6 +81,7 @@ export function createDesktopCore(ctx: DesktopContext) {
     if (opts.id && ctx.getDesktops().some((d) => d.id === opts.id)) return opts.id;
     const desktop = makeDesktop(name ?? nextDesktopName(ctx.getDesktops()));
     if (opts.id) desktop.id = opts.id;
+    if (opts.activate !== false) visits++;
     flushSync(() => {
       ctx.setDesktops([...ctx.getDesktops(), desktop]);
       if (opts.activate !== false) ctx.setActiveDesktopId(desktop.id);
@@ -148,6 +149,9 @@ export function createDesktopCore(ctx: DesktopContext) {
     });
   }
 
+  /** Counts the times the user went to a desktop or asked for one: only the last of them decides what is in front. */
+  let visits = 0;
+
   /**
    * Brings a detached desktop back as a tab. The `desktop:reattached` reply supplies its contents
    * and is rendered by `renderRestoredLayout(..., { only })`, which is also what removes it from
@@ -165,7 +169,7 @@ export function createDesktopCore(ctx: DesktopContext) {
       reattachFailures.clear(id);
       setReattaching(id, true);
     });
-    const from = ctx.getActiveDesktopId();
+    const asked = ++visits;
 
     void tryRequest<{ id?: string; desktops?: unknown[] }>('desktop:reattach', { id, ...userOpened() }, {
       resultTypes: ['desktop:reattached'],
@@ -175,8 +179,8 @@ export function createDesktopCore(ctx: DesktopContext) {
         // OUR reply, by correlation id — every window on the shared instance receives the
         // `desktop:reattached` broadcast, and rendering it in each of them ran the reattach
         // bootstrap once per window. Only the window that asked renders it.
-        // It comes to the front unless the user went to another desktop while the reply was on its way.
-        const activate = ctx.getActiveDesktopId() === from;
+        // It comes to the front unless the user went to a desktop, or asked for another one, while the reply was on its way.
+        const activate = visits === asked;
         ctx.renderReattachedDesktop(id, outcome.value.desktops ?? [], { activate });
         // Back as a tab: its foreground takes the keyboard once it is on screen.
         if (activate) centerFocus.request(id);
@@ -254,6 +258,7 @@ export function createDesktopCore(ctx: DesktopContext) {
   function setActiveDesktop(id: string) {
     if (ctx.getActiveDesktopId() === id) return;
     if (!ctx.getDesktops().some((d) => d.id === id)) return;
+    visits++;
     flushSync(() => {
       ctx.setActiveDesktopId(id);
     });
@@ -269,6 +274,7 @@ export function createDesktopCore(ctx: DesktopContext) {
     const idx = desktops.findIndex((d) => d.id === activeDesktopId);
     const next = (idx + direction + desktops.length) % desktops.length;
     const nextId = desktops[next].id;
+    visits++;
     flushSync(() => {
       ctx.setActiveDesktopId(nextId);
     });
@@ -281,6 +287,7 @@ export function createDesktopCore(ctx: DesktopContext) {
     const desktops = ctx.getDesktops();
     if (index >= 0 && index < desktops.length) {
       const id = desktops[index].id;
+      visits++;
       flushSync(() => {
         ctx.setActiveDesktopId(id);
       });
