@@ -72,6 +72,8 @@ import { createRecoveredTerminals } from './recovered-terminals';
 import { spawnedLaunch, type SpawnedLaunch } from './launch';
 import { settingsStore } from './settings.svelte';
 import { dockStore } from './dock.svelte';
+import { paneTabs } from './pane-tabs.svelte';
+import { processTabKey } from '$lib/utils/pane-tabs';
 import { taskOrderStore } from './task-order.svelte';
 import { taskStore } from './tasks.svelte';
 import { appendCappedOutputs } from './execution-output-cap';
@@ -264,7 +266,8 @@ function createDesktopStore() {
     getDesktops: () => desktops,
     updateDesktop: (id, updater) => updateDesktop(id, updater),
     send: (type, payload) => send(type, payload),
-    isDocked: (desktopId, processId) => dockStore.isDocked(desktopId, processId)
+    // A process folded into a pane's tab group (pane-tabs) is drawn as that pane's tab, never as a pane.
+    isDocked: (desktopId, processId) => dockStore.isDocked(desktopId, processId) || paneTabs.isFolded(desktopId, processId)
   });
 
   /**
@@ -374,7 +377,9 @@ function createDesktopStore() {
   }
 
   /** Whether a process is on `desktopId`'s dock, for the rules that pick who is in front (desktop-shared). */
-  const dockedOn = (desktopId: string) => (processId: string) => dockStore.isDocked(desktopId, processId);
+  // Never handed the front: a docked process, or one folded into a pane as a tab (its pane is shown instead).
+  const dockedOn = (desktopId: string) => (processId: string) =>
+    dockStore.isDocked(desktopId, processId) || paneTabs.isFolded(desktopId, processId);
 
   // --- Immutable update helpers ---
 
@@ -407,6 +412,7 @@ function createDesktopStore() {
       return { ...d, processes, foregroundProcessId: fallback };
     });
     panes.forgetProcess(desktopId, processId);
+    paneTabs.processLeft(desktopId, processId);
     retireProcessRuntime(processId);
     sessions.forgetProcess(processId);
     sendLayoutCommand('desktop:removeProcess', { processId });
@@ -562,6 +568,7 @@ function createDesktopStore() {
     if (!desktops.some((d) => d.id === toDesktopId)) return false;
     const process = owner.process;
     panes.forgetProcess(owner.desktopId, processId);
+    paneTabs.processLeft(owner.desktopId, processId);
     let fallback: string | null = null;
     updateDesktop(owner.desktopId, (d) => {
       const processes = d.processes.filter((p) => p.id !== processId);
@@ -885,7 +892,9 @@ function createDesktopStore() {
     endInlinePtys: endProcessInlinePtys,
     dock: (desktopId, processId, opts) => dockStore.dock(desktopId, processId, opts),
     isDocked: (desktopId, processId) => dockStore.isDocked(desktopId, processId),
-    undock: (desktopId, processId) => dockStore.undock(desktopId, processId)
+    undock: (desktopId, processId) => dockStore.undock(desktopId, processId),
+    foldedHostOf: (desktopId, processId) => paneTabs.foldedHostOf(desktopId, processId),
+    showFolded: (desktopId, host, processId) => paneTabs.select(desktopId, host, processTabKey(processId))
   });
   const hist = createHistoryStore(ctx);
   // Docking a terminal that runs inside a block (inline-pty-dock.ts).

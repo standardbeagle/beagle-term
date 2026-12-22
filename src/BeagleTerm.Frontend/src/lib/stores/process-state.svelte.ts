@@ -66,6 +66,10 @@ export interface ProcessStateDeps {
   isDocked?(desktopId: string, processId: string): boolean;
   /** Off the dock, to the end of its desktop's list (dock.svelte `undock`). */
   undock?(desktopId: string, processId: string): void;
+  /** The pane a process is folded into as a tab (pane-tabs), or null. Absent: nothing is ever folded. */
+  foldedHostOf?(desktopId: string, processId: string): string | null;
+  /** Brings a folded process's tab to the front of its pane. */
+  showFolded?(desktopId: string, host: string, processId: string): void;
 }
 
 export function createProcessState(ctx: DesktopContext, deps: ProcessStateDeps) {
@@ -440,6 +444,13 @@ export function createProcessState(ctx: DesktopContext, deps: ProcessStateDeps) 
     if (!desktop) return;
     const proc = desktop.processes.find((p) => p.id === processId);
     if (!proc) return;
+    // A process folded into a pane is that pane's tab: in front means its pane in front, its tab selected.
+    const host = deps.foldedHostOf?.(desktopId, processId);
+    if (host && host !== processId && desktop.processes.some((p) => p.id === host)) {
+      deps.showFolded?.(desktopId, host, processId);
+      foregroundProcess(desktopId, host);
+      return;
+    }
 
     if (desktop.foregroundProcessId && desktop.foregroundProcessId !== processId) {
       const currentFg = desktop.processes.find((p) => p.id === desktop.foregroundProcessId);

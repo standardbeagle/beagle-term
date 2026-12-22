@@ -8,11 +8,15 @@
  *
  * Put back takes the process away WITHOUT closing its panel, so the panel is a tab of its pane again, and
  * brings that tab to the front. Closing the panel process (its ×) closes the panel instead (process-state).
+ *
+ * A process of its own — a browser page, a file viewer, an agent chat — goes the other way: it is FOLDED into a
+ * pane as a tab (`foldIntoTabs`: dropped on the pane's tab bar, or opened beside a pane that already has tabs), and
+ * peeling its tab makes it a pane again. It stays the same process throughout; only where it is drawn changes.
  */
 import { desktopStore } from './desktop.svelte';
 import { paneTabs } from './pane-tabs.svelte';
 import { resolvePanelView } from './panel-views.svelte';
-import { CLI_TAB } from '$lib/utils/pane-tabs';
+import { CLI_TAB, parseTabKey } from '$lib/utils/pane-tabs';
 import { closeActFor } from './process-close';
 import { dockStore } from './dock.svelte';
 import type { DesktopProcess } from '$lib/types/desktop';
@@ -41,6 +45,8 @@ function findProcess(processId: string): { desktopId: string; process: DesktopPr
  */
 export function peelTab(desktopId: string, hostProcessId: string, key: string, target?: PeelTarget): string | null {
   if (key === CLI_TAB) return null;
+  const ref = parseTabKey(key);
+  if (ref?.kind === 'process') return unfoldTo(desktopId, hostProcessId, ref.id, target);
   const view = resolvePanelView(key, desktopStore.desktops.map((d) => d.id));
   if (!view || !findProcess(hostProcessId)) return null;
   const pid = desktopStore.addPanelProcess(desktopId, { key, name: view.title, host: hostProcessId },
@@ -125,4 +131,46 @@ export function closeCliTab(desktopId: string, hostProcessId: string, panelKeys:
   closeActFor(desktopId, hostProcessId)?.run();
   desktopStore.foregroundProcess(desktopId, pid);
   return true;
+}
+
+/** The process types that can be a pane's tab: a page, a file view, an agent chat. */
+const FOLDABLE: ReadonlySet<string> = new Set(['browser', 'viewer', 'agent']);
+/** The pane types that hold tabs of their own (a page or a viewer is a tab, not a group). */
+const NO_GROUP: ReadonlySet<string> = new Set(['browser', 'viewer', 'panel']);
+
+/** Why `processId` cannot be folded into `hostProcessId`'s tab group, or null when it can. */
+export function foldRefusal(desktopId: string, processId: string, hostProcessId: string): string | null {
+  const d = desktopStore.desktops.find((x) => x.id === desktopId);
+  const p = d?.processes.find((x) => x.id === processId);
+  const host = d?.processes.find((x) => x.id === hostProcessId);
+  if (!p || !host) return 'It is not on this desktop.';
+  if (processId === hostProcessId) return 'A pane cannot be a tab of itself.';
+  if (!FOLDABLE.has(p.type)) return 'Only a page, a file view or an agent chat can be a tab.';
+  if (NO_GROUP.has(host.type)) return 'That pane holds no tabs.';
+  if (paneTabs.isFolded(desktopId, hostProcessId)) return 'That pane is itself a tab.';
+  if (paneTabs.foldedOf(desktopId, processId).length > 0) return 'It holds tabs of its own.';
+  return null;
+}
+
+/**
+ * Folds a process into a pane as a tab, in front, and shows that pane: off the dock and out of the layout (the
+ * layout prunes a folded process), the same process. False when it cannot (`foldRefusal`).
+ */
+export function foldIntoTabs(desktopId: string, processId: string, hostProcessId: string): boolean {
+  if (foldRefusal(desktopId, processId, hostProcessId)) return false;
+  if (dockStore.isDocked(desktopId, processId)) dockStore.undock(desktopId, processId);
+  paneTabs.fold(desktopId, hostProcessId, processId, { select: true });
+  desktopStore.foregroundProcess(desktopId, hostProcessId);
+  return true;
+}
+
+/** A folded process's tab peeled out: a pane of its own again, at `target` (absent: a drag places it). */
+function unfoldTo(desktopId: string, hostProcessId: string, processId: string, target?: PeelTarget): string | null {
+  if (paneTabs.foldedHostOf(desktopId, processId) !== hostProcessId) return null;
+  paneTabs.unfold(desktopId, processId);
+  if (target === 'pane-right' || target === 'pane-below')
+    desktopStore.dropProcessOnPane(desktopId, processId, desktopId, hostProcessId, { dir: target === 'pane-below' ? 'v' : 'h' });
+  else if (target === 'dock') desktopStore.dockProcess(desktopId, processId);
+  else if (target === 'new-desktop') desktopStore.moveProcess(processId, desktopStore.createDesktop());
+  return processId;
 }
