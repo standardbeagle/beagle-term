@@ -229,7 +229,11 @@ with a cause (`queue-timeout`, `limit-mem`/`-cpu`/`-max-time`/`-stall`/`-culled`
 gone while it queued) or `relocated` (moved to another runner; the work went on); and `unknown` (a crash
 signal, an exit tman never saw — never counted as a failure). A tman that records its own outcome (0.23+) is
 believed; otherwise the daemon decides from `endReason`, `startedAt`, `exitCode`, `killReason`, `hold` and
-whether the program is testwalk (a bool; the command line never leaves the parser). The hour's `failures`
+whether the program is testwalk (a bool; the command line never leaves the parser). What the caller declared refines three ends,
+never a guess from timing: a run labelled `queue-timeout=retry` (its caller books it again) that times out is
+`cancelled` / `retrying` by `relocated`; an exit 75 whose `exitHint` is `busy` (the program said so through tman's
+`$TMAN_EXIT_HINT_FILE`) is `cancelled` / `busy` by its owner; a hold released with a reason starting `no-room:` (the
+CI hook's give-up) is `infra-failed` / `no-room`, not `passed`. The hour's `failures`
 is the fleet's faults only: `infraFailures` + `cancelledBySystem`. An hour recorded before outcomes keeps
 `outcomeVersion` 0, and its generic failures are reported as `unclassifiedFailures`, never split after the
 fact. The hour also sums booked × wall and peak × wall memory for runs that report both, so a day can say
