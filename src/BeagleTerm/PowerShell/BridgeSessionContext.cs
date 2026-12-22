@@ -538,6 +538,7 @@ public sealed class BridgeSessionContext : ISessionContext
                 var psVersion = r.TryGetProperty("psVersion", out var pvEl) ? pvEl.GetString() : null;
                 var gitBranch = r.TryGetProperty("gitBranch", out var gbEl) ? gbEl.GetString() : null;
                 var gitRepo = r.TryGetProperty("gitRepo", out var grEl) ? grEl.GetString() : null;
+                long? repoSeq = r.TryGetProperty("repoSeq", out var rsEl) && rsEl.TryGetInt64(out var rs) ? rs : null;
                 var pythonVersion = r.TryGetProperty("pythonVersion", out var pyEl) ? pyEl.GetString() : null;
 
                 // Populate the whole cache: home/platform are fixed for the session and are what
@@ -558,6 +559,7 @@ public sealed class BridgeSessionContext : ISessionContext
                     Home = home ?? "~",
                     GitBranch = gitBranch,
                     GitRepo = gitRepo,
+                    RepoSeq = repoSeq,
                     PythonVersion = pythonVersion,
                     Platform = platform ?? "Unix",
                     PowerShellVersion = psVersion ?? "7.4"
