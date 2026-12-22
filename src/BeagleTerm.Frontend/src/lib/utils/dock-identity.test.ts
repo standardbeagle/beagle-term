@@ -192,3 +192,16 @@ describe('chosenName: where the name came from, never a string comparison', () =
     expect(id).toMatchObject({ lead: 'acme-2020', leadKind: 'project', task: 'Acme run-fast stage setup' });
   });
 });
+
+describe('a command shown beside its panels', () => {
+  const at = { type: 'pty', command: '/tmp/x/usage-fake --open', displayName: 'usage-fake', project: 'beagle' } as DockIdentityInput;
+
+  it('is titled by its program, as its tab and "from …" call it', () => {
+    expect(dockIdentity({ ...at, besidePanels: true }).lead).toBe('usage-fake');
+    expect(dockIdentity(at).lead).toBe('beagle');
+  });
+
+  it('keeps a name the user chose', () => {
+    expect(dockIdentity({ ...at, givenName: 'spend', besidePanels: true }).lead).toBe('spend');
+  });
+});
