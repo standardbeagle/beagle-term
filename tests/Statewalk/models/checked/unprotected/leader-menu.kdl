@@ -1,6 +1,6 @@
 // UNPROTECTED VARIANT of ../leader-menu.kdl, for evidence only: the menu shows the moment the leader is pressed.
 // `statewalk check` on it must report the invariant violation; testwalk does not run it.
-// The leader key and its menu (leader.svelte.ts, leader-machine.ts; docs/features/leader-key.md).
+// The leader key and its menu (lib/stores/leader.svelte.ts, lib/leader/machine.ts; docs/features/leader-key.md).
 //
 // Ctrl+' arms the leader anywhere in the window, a focused terminal included. The keys after it walk a tree: a group's
 // key goes down a level, a command's key runs it, Backspace goes up, Esc cancels. The menu that lists a level is shown
@@ -16,7 +16,7 @@
 // through to the program, as a which-key that gives up on an unknown key does (unprotected/leader-menu-leaks.kdl).
 //
 // Check and TLC only: this is the window's own state, which the daemon's driver does not host. The cases are driven by
-// leader-machine.test.ts against the reducer and in a real window by leader-menu.spec.ts.
+// machine.test.ts against the reducer and in a real window by leader-menu.spec.ts.
 model "unprotected-leader-menu"
 
 actor "user" role="user"
