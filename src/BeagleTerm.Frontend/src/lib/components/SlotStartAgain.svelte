@@ -1,7 +1,8 @@
 <script lang="ts">
   /**
    * "Start again" on the note a terminal block ends with when its wait for an agent slot ended without
-   * starting (docs/features/fleet-allocation.md, "Agent slot"). The daemon kept the spawn's request;
+   * starting (docs/features/fleet-allocation.md, "Agent slot"), or on a tile whose start failed, which its
+   * block can ask for again itself. The daemon kept the spawn's request;
    * the note carries only its id, and the store starts a fresh block that hands it back
    * (desktopStore.startAgainAfterSlotWait) — an ordinary spawn, so it waits for a slot again. The note
    * lives on the execution in the store, so a desktop switch keeps the button.
@@ -30,7 +31,7 @@
 </script>
 
 <button type="button" class="start-again" data-testid="pty-slot-start-again" disabled={busy} onclick={startAgain}
-  title="Start the same command again; it waits for an agent slot like any agent terminal">Start again</button>
+  title="Start the same command again; an agent terminal waits for an agent slot">Start again</button>
 {#if refusal}<span class="refusal" role="alert">{refusal}</span>{/if}
 
 <style>

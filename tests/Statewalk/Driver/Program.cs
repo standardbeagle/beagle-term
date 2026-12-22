@@ -94,6 +94,7 @@ static class Program
                                 AnswerTwiceRaceDriver.Fixture => new AnswerTwiceRaceDriver(Path.Combine(scratch, "at" + Guid.NewGuid().ToString("N")[..8])),
                                 HandoverRequestsDriver.Fixture => new HandoverRequestsDriver(Path.Combine(scratch, "hr" + Guid.NewGuid().ToString("N")[..8])),
                                 MailReaderRaceDriver.Fixture => new MailReaderRaceDriver(Path.Combine(scratch, "mr" + Guid.NewGuid().ToString("N")[..8])),
+                                TileStartRaceDriver.Fixture => new TileStartRaceDriver(Path.Combine(scratch, "ts" + Guid.NewGuid().ToString("N")[..8])),
                                 OutboxCourierDriver.Fixture => new OutboxCourierDriver(Path.Combine(scratch, "oc" + Guid.NewGuid().ToString("N")[..8])),
                                 OutboxOldReceiverDriver.Fixture => new OutboxOldReceiverDriver(Path.Combine(scratch, "oo" + Guid.NewGuid().ToString("N")[..8])),
                                 OutboxTwoCouriersDriver.Fixture => new OutboxTwoCouriersDriver(Path.Combine(scratch, "ot" + Guid.NewGuid().ToString("N")[..8])),
@@ -203,17 +204,20 @@ static class Rpc
     private static readonly TimeSpan Bound = TimeSpan.FromSeconds(20);
 
     /// <summary>Sends one JSON-RPC request to the handler as <paramref name="peer"/> and returns its reply frame.</summary>
-    public static async Task<JsonElement> CallAsync(RpcHandlerBase handler, Peer peer, string method, JsonObject args)
+    public static async Task<JsonElement> CallAsync(RpcHandlerBase handler, Peer peer, string method, JsonObject args,
+        CancellationToken ct = default)
     {
         var id = Interlocked.Increment(ref s_id);
         var request = JsonRpcProtocol.TryParseRequest(JsonRpcProtocol.SerializeRequest(id, method, args))
             ?? throw new InvalidOperationException($"{method}: not a request");
-        var handled = handler.HandleAsync(method, peer.Client, request, CancellationToken.None);
+        var handled = handler.HandleAsync(method, peer.Client, request, ct);
         var deadline = DateTime.UtcNow + Bound;
         while (true)
         {
             if (peer.Reply(id) is { } hit) { await handled.WaitAsync(Bound); return hit; }
             if (handled.IsFaulted) await handled;
+            // Its connection went while it was served: nobody is answered.
+            if (handled.IsCompleted && ct.IsCancellationRequested) throw new OperationCanceledException(ct);
             if (DateTime.UtcNow > deadline) throw new TimeoutException($"no reply to {method}");
             await Task.Delay(5);
         }
