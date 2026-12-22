@@ -174,8 +174,8 @@ test.describe('a command\'s panel takes its pane; its CLI is a tab', () => {
       await expect(panelHost(page).getByTestId('panel-host-bar')).toContainText('AI usage');
       await expect(page.locator(`${active} [data-testid="layout-pane"]:has([data-testid="panel-host"]) [data-testid="pane-title"]`),
         'the peeled panel has two headers').toHaveCount(0);
-      await expect(panelHost(second), 'the second window did not see the panel peel out').toBeVisible({ timeout: 15_000 });
-      await expect(tabBar(second)).toHaveCount(0);
+      // Its tabs, that is: where each window lays its panes out is still that window's own.
+      await expect(tabBar(second), 'the second window still has the peeled panel as a tab').toHaveCount(0, { timeout: 15_000 });
       await second.close();
       // The command's pane shows what it printed, not a strip saying Idle; its peeled panel can leave again.
       await expect(page.locator(`${active} [data-testid="layout-pane"][data-pane-mode="live"]:has-text("usage-cli-${token}")`),
