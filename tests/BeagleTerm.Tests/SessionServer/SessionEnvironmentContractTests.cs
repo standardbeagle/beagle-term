@@ -56,6 +56,8 @@ public class SessionEnvironmentContractTests : IAsyncLifetime
         await _cts.CancelAsync();
         try { await _handler.WaitAsync(TimeSpan.FromSeconds(5)); } catch { /* the client is gone either way */ }
         foreach (var sm in Managers.Values) sm.Dispose();
+        // The daemon too: its state root (desktops.db, transcripts, ...) goes only with its DisposeAsync.
+        await _server.DisposeAsync();
         _temp.Dispose();
     }
 
