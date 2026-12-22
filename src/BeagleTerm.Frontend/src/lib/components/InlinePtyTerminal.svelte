@@ -1166,6 +1166,8 @@
       let spawnAdopted = false;
       /** This block's own `process:attach`, so its refusal is told apart from another window's. */
       let attachCorrelationId: string | null = null;
+      /** This block starts a tile's command. Read now: the store may have dropped the block by the time the answer is here. */
+      const startsTile = !!desktopStore.tileStartOf(_executionId);
       /** The correlation id of a soft reattach still unanswered: its refusal is ignored (pty-reattach.ts). */
       let softAttachCorrelationId: string | null = null;
       let ourSessionCreated = false;
@@ -1456,7 +1458,8 @@
             spawnAdopted = true;
           } else {
             spawnCorrelationId = processStore.spawnProcess(sessionManagerId!, command ?? '', lastCols, lastRows, args, true, cwd, respawnOf,
-              desktopStore.inlineSpawnPlacement(_executionId), continueOf, undefined, cwdOf);
+              desktopStore.inlineSpawnPlacement(_executionId), continueOf, undefined, cwdOf, undefined,
+              desktopStore.tileStartOf(_executionId));
             slotCorrelationId = spawnCorrelationId;
             // With what was asked for, so the store can send it again if the daemon answers that it
             // no longer knows the session manager (see desktopStore.respawnAfterSessionManagerGone).
@@ -1494,15 +1497,18 @@
         }, delay);
       }
 
-      unsubProcessSpawned = on<{ correlationId: string; processId: string; pid: number; sessionManagerId: string; command?: string; args?: string[]; cwd?: string }>('process:spawned', (payload) => {
+      unsubProcessSpawned = on<{ correlationId: string; processId: string; pid: number; sessionManagerId: string; command?: string; args?: string[]; cwd?: string;
+        existing?: boolean; ended?: { exitCode?: number | null; lostWith?: string | null } }>('process:spawned', (payload) => {
         if (ourSessionCreated) return;
         if (payload.correlationId !== spawnCorrelationId) return;
+        // It ran on a server that stopped: the store brings the tile back in this block's place.
+        if (startsTile && payload.ended?.lostWith) return;
 
         processId = payload.processId;
         if (payload.sessionManagerId) answeringManager = payload.sessionManagerId;
         ourSessionCreated = true;
         handleSessionReady();
-        if (spawnAdopted && !exited && lastCols > 0 && lastRows > 0) processStore.resizeProcess(payload.processId, lastCols, lastRows);
+        if (spawnAdopted && !payload.existing && !exited && lastCols > 0 && lastRows > 0) processStore.resizeProcess(payload.processId, lastCols, lastRows);
 
         const boundId = payload.processId;
         unsubProcessOutput = processStore.onOutput(boundId, receiveOutput, () => resyncFromScreen(boundId, 'gap'));
@@ -1513,8 +1519,13 @@
 
         // Its exit outran this reply (a program that quits at once): `process:exited` named an
         // id this block did not have yet, so it is claimed here or the block runs forever.
-        const early = processStore.takeEarlyExit(payload.processId);
-        if (early && !exited) handleExit(early.exitCode);
+        const early = processStore.takeEarlyExit(payload.processId) ?? payload.ended;
+        if (early) {
+          if (!exited) handleExit(early.exitCode ?? null);
+        } else if (payload.existing) {
+          // Another window started it (the daemon starts a tile's command once): this one attaches, which paints its screen.
+          attachCorrelationId = processStore.attachProcess(boundId, routeManager(boundId), lastCols, lastRows);
+        }
       });
 
       unsubProcessExited = on<{ processId: string } & ExitReport>('process:exited', (payload) => {

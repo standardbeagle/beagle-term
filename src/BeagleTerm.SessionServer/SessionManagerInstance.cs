@@ -1631,6 +1631,9 @@ internal sealed class SessionManagerInstance : IDisposable
     /// <summary>This host's Windows side (a seam for tests, like <see cref="JobControlBash"/>).</summary>
     internal WindowsShellHost WindowsHost { get; set; } = WindowsShellHost.Current;
 
+    /// <summary>An id for a process that is about to be started, for a caller that records it first (<see cref="TileStarts"/>).</summary>
+    internal static string NewProcessId() => Guid.NewGuid().ToString("N");
+
     public async Task<ManagedProcess> SpawnProcessAsync(
         string command, string[]? args, int cols, int rows,
         Action<string, string, int>? onExited,
@@ -1639,7 +1642,8 @@ internal sealed class SessionManagerInstance : IDisposable
         string? cwdOverride = null,
         IReadOnlyDictionary<string, string>? extraEnv = null,
         string? tmuxPane = null,
-        bool jobControl = true)
+        bool jobControl = true,
+        string? processId = null)
     {
         // A terminal for a remote session would start on THIS computer: refuse, naming the way to
         // run it on the host (PsRemoteTerminalPolicy).
@@ -1660,7 +1664,7 @@ internal sealed class SessionManagerInstance : IDisposable
         try
         {
             return await SpawnProcessAdmittedAsync(command, args, cols, rows, onExited, cancellationToken,
-                usePty, cwdOverride, extraEnv, tmuxPane, jobControl);
+                usePty, cwdOverride, extraEnv, tmuxPane, jobControl, processId ?? NewProcessId());
         }
         finally { lock (_processAdmission) _spawnsInFlight--; }
     }
@@ -1673,7 +1677,8 @@ internal sealed class SessionManagerInstance : IDisposable
         string? cwdOverride,
         IReadOnlyDictionary<string, string>? extraEnv,
         string? tmuxPane,
-        bool jobControl)
+        bool jobControl,
+        string processId)
     {
         await _processGate.WaitAsync(cancellationToken);
         ManagedProcess? managed = null;
@@ -1690,7 +1695,6 @@ internal sealed class SessionManagerInstance : IDisposable
             // The session's cwd unless the spawner named one (a task in its own worktree). Validated by
             // the caller; this is a location, not a containment boundary, like every file.* path.
             var cwd = cwdOverride ?? Cwd;
-            var processId = Guid.NewGuid().ToString("N");
             var env = BuildProcessEnvironment(cols, rows, autoSecrets: usePty);
             // Lets an agent's own hook say "I am waiting for you" without guessing which process it is
             // (bctl activity report). Set after the session's overlay so a user variable cannot shadow it.

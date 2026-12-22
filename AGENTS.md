@@ -1113,6 +1113,19 @@ the user's close/kill and `desktop.shutdown` discard it. A daemon running elevat
 refuses (`--resume` refused → fresh CLI; `session/load` unsupported → `session/new`) — the replayed
 transcript is the fallback continuity, and refusing the chat would take even that.
 
+**A tile's command is started once, and the daemon decides it** (`TileStarts`). A tile is on its desktop before its command
+starts, so a window opened in between finds it unstarted and asks too; every open window also restarts what a server update
+cut off. So a spawn names what it starts: `startOf` (the tile) with `replaces` (the process the tile had when the window
+decided), or `continueOf` (the terminal cut off). The daemon starts it only while that is still the tile's process; a second
+request waits for the first and is given its process (`existing`; the window attaches), or how it ended (`ended`), and never
+a second run. A start that failed leaves the tile unstarted, so Retry works, but a request that waited is refused rather than
+tried again by itself. Never decide "nobody started this" in a window. The start is written to
+`posts.db` (`tile_starts`, additive) before its process exists, under the id the process will have, and refused (`not-saved`)
+when it cannot be; it is taken back when nothing started. It goes along on a live upgrade (`HandoverManifest.Starts`),
+so a restarted daemon never takes a command that ran, or may have, for one that did not: it answers `ended.lostWith`, and the window brings
+the tile back as any restart casualty (Restart is the user's). A spawn that names no tile (an older window) and a terminal
+handed over without the list are known by the session a tile has to itself (`TileStarts.Unnamed`). Model: `tests/Statewalk/models/tile-start-race.kdl`.
+
 **Deadlines are on silence, not duration.** A request that is slow must never be reported as a
 request that is dead. The daemon heartbeats `$/progress` for every in-flight request
 (`RequestProgress`, wrapping `SessionServer.DispatchAsync` — generic, so it covers every method) and
