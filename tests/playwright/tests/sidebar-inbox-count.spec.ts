@@ -46,9 +46,11 @@ for (const [rail, text, count, shown] of [
           return i.left < o.left - 0.5 || i.right > o.right + 0.5 || i.top < o.top || i.bottom > o.bottom;
         }).map((e) => `${(t as HTMLElement).dataset.lens} ${e.getAttribute('class')}`));
         const cnt = box(lens.querySelector('.cnt')!);
+        const line = lens.querySelector<SVGPathElement>('.lens-ic path')!;
+        const stroke = parseFloat(getComputedStyle(line).strokeWidth) * line.getScreenCTM()!.a;
         return { cut, gaps: icons.slice(1).map((r, i) => r.left - icons[i].right), count: { width: cnt.right - cnt.left, icon: icons[0].right - cnt.left, next: icons[1].left - cnt.right,
           // How far it reaches down over what the icon draws, not over the empty edge of its box.
-          drawn: cnt.bottom - box(lens.querySelector('.lens-ic path')!).top } };
+          drawn: cnt.bottom - (box(line).top - stroke / 2) } };
       });
       expect(at.cut, JSON.stringify(at)).toEqual([]);
       expect(Math.min(...at.gaps), JSON.stringify(at)).toBeGreaterThanOrEqual(2);

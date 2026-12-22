@@ -231,14 +231,13 @@
   /* Above the icon's lines, not over them; the number is in the hover. */
   .cnt.dot {
     position: absolute;
-    top: 1px;
+    top: 0;
     right: 1px;
     width: 6px;
     height: 6px;
     min-width: 0;
     padding: 0;
     border-radius: 50%;
-    box-shadow: 0 0 0 1px var(--surface-base);
     font-size: 0;
   }
 
