@@ -3,7 +3,7 @@ using BeagleTerm.SessionServer;
 using BeagleTerm.Utilities;
 using Xunit;
 
-namespace BeagleTerm.Tests.Utilities;
+namespace BeagleTerm.Tests.StandIns;
 
 /// <summary>
 /// A browser test never starts a real agent CLI (<see cref="AgentStandIns"/>). A backlog spec did: the daemon
