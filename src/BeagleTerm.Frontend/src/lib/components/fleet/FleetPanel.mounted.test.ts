@@ -416,7 +416,9 @@ describe('FleetDockLines (the dock\'s fleet section)', () => {
     expect(headCols).toEqual(['cpu', 'mem', 'work', 'runs']);
     expect(new Set(headCols).size).toBe(headCols.length);
     for (const line of host!.querySelectorAll<HTMLElement>('[data-testid="dock-fleet-host"]')) {
-      expect([...line.querySelectorAll<HTMLElement>(':scope > [data-col]')].map((c) => c.dataset.col)).toEqual(headCols);
+      // A machine that does not answer has no use: its name takes those two columns.
+      expect([...line.querySelectorAll<HTMLElement>(':scope > [data-col]')].map((c) => c.dataset.col))
+        .toEqual(line.classList.contains('gone') ? ['work', 'runs'] : headCols);
     }
     // The percentages are text in their own cell, independent of the sparkline beside them.
     // Agents are a chip in the work cell like the run-kind chips: a count, no budget, since they run
