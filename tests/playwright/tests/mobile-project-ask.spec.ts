@@ -82,6 +82,12 @@ for (const colorScheme of ['light', 'dark'] as const) {
       expect(await top('mobile-summary-waiting')).toBeLessThan(await top('mobile-summary-timing'));
       // A thumb's target.
       expect((await asks.nth(0).boundingBox())!.height).toBeGreaterThanOrEqual(44);
+      // Its mark is drawn in the row, left of the question: it once framed the whole sheet and left that column empty.
+      const [row, mark, ask] = await Promise.all([asks.nth(0).boundingBox(),
+        asks.nth(0).locator('.state-ring').boundingBox(), asks.nth(0).locator('.ask').boundingBox()]);
+      expect(mark!.width).toBeLessThanOrEqual(24);
+      expect(mark!.x).toBeGreaterThanOrEqual(row!.x);
+      expect(mark!.x + mark!.width).toBeLessThanOrEqual(ask!.x);
       // The pages slide: the Summary has arrived when the whole row is on screen.
       await expect(asks.nth(0)).toBeInViewport({ ratio: 1 });
       const shot = testInfo.outputPath(`phone-summary-${colorScheme}.png`);

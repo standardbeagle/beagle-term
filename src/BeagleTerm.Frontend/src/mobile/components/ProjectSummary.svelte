@@ -486,9 +486,12 @@
     background: var(--surface-overlay);
   }
 
+  /* StateRing draws over its nearest positioned ancestor: without this one it framed the whole sheet. */
   .ring {
+    position: relative;
     flex: none;
     display: inline-flex;
+    border-radius: 50%;
     width: 22px;
     height: 22px;
   }
