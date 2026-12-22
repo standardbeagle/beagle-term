@@ -248,12 +248,12 @@
           onkeydown={(e) => onTabKey(e, key)}
           oncontextmenu={(e) => { e.preventDefault(); menu = { key, x: e.clientX, y: e.clientY }; }}
           onpointerdown={(e) => pressTab(e, view)}>
+          <span class="glyph own" aria-hidden="true">{view ? glyphOf(view) : '›_'}</span>
           {#if !view && cliLeaves && host?.type === 'pty'}
             <!-- The tile's own header goes here (pane-header-slots): its state, its name, its ⋯ and its ×. -->
             <div class="header-slot" data-testid="pane-header-slot" bind:this={headerSlot}></div>
           {/if}
           <!-- Lent the header, the tab draws no name of its own — except as a phone's segment, where the header is put away. -->
-          <span class="glyph own" aria-hidden="true">{view ? glyphOf(view) : '›_'}</span>
           <span class="label own">{view?.title ?? cliLabel}</span>
           {#if view?.kind === 'surface' && view.surface.state === 'closed'}<span class="state">ended</span>
           {:else if view?.kind === 'surface' && view.surface.state === 'stale'}<span class="state">stale</span>{/if}
@@ -412,13 +412,17 @@
   .header-slot :global(.th-where) {
     display: none;
   }
-  .header-slot :global(.th-left) {
+  .header-slot :global(.th-left),
+  .header-slot :global(.th-rest) {
     flex-wrap: nowrap;
     white-space: nowrap;
     min-width: 0;
+    overflow: hidden;
   }
   .header-slot > :global(.command-header) {
     flex: 1 1 auto;
+    flex-wrap: nowrap;
+    min-height: 0;
     min-width: 0;
     margin: 0;
     padding: 0 2px;
