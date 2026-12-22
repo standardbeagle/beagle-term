@@ -237,7 +237,7 @@
           <div class="blame-detail-content">
             <div class="blame-detail-header">
               <span class="blame-detail-hash">{commitDetail.hash.slice(0, 12)}</span>
-              <button
+              <button data-panel-close
                 type="button"
                 class="blame-detail-close"
                 aria-label="Close commit details"

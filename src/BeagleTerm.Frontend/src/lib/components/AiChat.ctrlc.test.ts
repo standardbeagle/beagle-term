@@ -82,6 +82,28 @@ describe('Ctrl+C in an agent chat', () => {
     expect(onClose).toHaveBeenCalledTimes(1);
   });
 
+  // panel-close.ts: the ✕ is a close, and closing a view onto a running agent leaves it running (the shell docks
+  // it). Ending it is the deliberate act — Ctrl+C twice, as in the CLI — and goes to onEnd.
+  it('the ✕ only closes the view; Ctrl+C twice is what ends the agent', async () => {
+    const onClose = vi.fn();
+    const onEnd = vi.fn();
+    const el = mountChat(connected(), { onClose, onEnd });
+    await tick();
+    const x = el.querySelector<HTMLButtonElement>('[data-testid="chat-close"]')!;
+    expect(x.hasAttribute('data-panel-close')).toBe(true);
+    expect(`${x.title} ${x.getAttribute('aria-label')}`).not.toMatch(/\bends?\b|kill|stop/i);
+    x.click();
+    expect(onClose).toHaveBeenCalledTimes(1);
+    expect(onEnd).not.toHaveBeenCalled();
+
+    const input = el.querySelector('textarea')!;
+    ctrlC(input);
+    await tick();
+    ctrlC(input);
+    expect(onEnd).toHaveBeenCalledTimes(1);
+    expect(onClose).toHaveBeenCalledTimes(1);
+  });
+
   it('forgets the first press after the window', async () => {
     vi.useFakeTimers();
     const onClose = vi.fn();

@@ -355,6 +355,8 @@ export interface PendingOverlayRestore {
    * the editor answers it again after the reload.
    */
   round?: unknown;
+  /** A draft a closed editor kept (`payload.kept`): restored as kept for its file's next open, never opened. */
+  kept?: boolean;
 }
 
 /**
