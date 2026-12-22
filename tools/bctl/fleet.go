@@ -692,7 +692,8 @@ func (f *fleetCLI) statusMachines() {
 	if json.Unmarshal(raw, &s) != nil || len(s.Machines) == 0 {
 		return
 	}
-	fmt.Fprintf(f.out, "\n%-20s %-12s %s\n", "MACHINE", "STATE", "DISK FREE")
+	fmt.Fprintf(f.out, "\n%-20s %-13s %s\n", "MACHINE", "STATE", "DISK FREE")
+	now := f.now()
 	for _, m := range s.Machines {
 		disk := diskCell(m)
 		if v, ok := worstVolume(m); ok && v.TotalMb > 0 {
@@ -701,8 +702,9 @@ func (f *fleetCLI) statusMachines() {
 				disk += " [" + v.Level + "]"
 			}
 		}
-		fmt.Fprintf(f.out, "%-20s %-12s %s\n", m.Name, m.State, disk)
+		fmt.Fprintf(f.out, "%-20s %-13s %s\n", m.Name, stateCell(m, now), disk)
 	}
+	renderSilentMachines(f.out, s.Machines, now)
 	renderMachineAlerts(f.out, s.Machines)
 }
 

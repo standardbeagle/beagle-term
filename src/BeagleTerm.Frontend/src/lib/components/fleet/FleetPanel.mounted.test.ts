@@ -41,7 +41,7 @@ import FleetStats from './FleetStats.svelte';
 import { fixtureSnapshot, NOW } from './fleet-fixtures';
 import { fleetAllocationStore } from '$lib/stores/fleet-allocation.svelte';
 import { fleetLeaseStore } from '$lib/stores/fleet-leases.svelte';
-import { groupHosts, machineRunCounts } from '$lib/utils/fleet-view';
+import { clockText, groupHosts, machineRunCounts } from '$lib/utils/fleet-view';
 import { createFleetCommandSource } from '$lib/utils/fleet-search-source';
 import { humanClock } from '$lib/stores/human-clock.svelte';
 import type { SearchHit } from '$lib/utils/search-sources';
@@ -534,6 +534,57 @@ describe('FleetStats (the efficiency view)', () => {
     render(FleetStats, {});
     await settle();
     expect(host!.textContent).toContain('Could not read the run history: the daemon sent no run history');
+  });
+});
+
+describe('what the snapshot leaves out', () => {
+  it('says how many bookings were not sent, and whose clock is wrong', async () => {
+    const snap = fixtureSnapshot({ allocationsOmitted: 400 });
+    snap.machines[0].clockAheadSeconds = 3 * 3600;
+    snap.machines[2].noCoresWhy = "basebox has 11 of the machine's 16 cores";
+    answers['fleet:allocation'] = async () => ({ ok: true, value: snap });
+    render(FleetPanel, { onClose: vi.fn() });
+    await settle();
+    expect(q('[data-testid="fleet-allocations"] .count').textContent).toBe(`${snap.allocations.length} of ${snap.allocations.length}, and 400 more not listed here`);
+    expect(q('[data-machine="hub"] [data-testid="fleet-surface-clock"]').textContent).toBe('its clock is 3h 0m ahead; the times here are corrected');
+    expect(q('[data-machine="basebox-win"] [data-testid="fleet-surface-no-cores"]').textContent).toBe("no cores to give now: basebox has 11 of the machine's 16 cores");
+  });
+});
+
+describe('a machine that does not answer', () => {
+  const MIN = 60_000;
+  const down = (over: Record<string, unknown>) => fixtureSnapshot({
+    machines: fixtureSnapshot().machines.map((m) => (m.name === 'buildhost3' ? { ...m, polledAt: NOW - 5_000, ...over } : m))
+  });
+  const show = async (over: Record<string, unknown>) => {
+    vi.setSystemTime(NOW);
+    const snap = down(over);
+    answers['fleet:allocation'] = async () => ({ ok: true, value: snap });
+    render(FleetPanel, { onClose: vi.fn() });
+    await settle();
+    return [...host!.querySelectorAll<HTMLElement>('[data-testid="fleet-surface"]')].find((x) => x.dataset.machine === 'buildhost3')!;
+  };
+
+  it('says since when it is offline, and never that it was read a moment ago', async () => {
+    const el = await show({ downSince: NOW - 62 * MIN, answeredAt: NOW - 63 * MIN });
+    expect(el.querySelector('[data-testid="fleet-surface-state"]')!.textContent).toBe(`offline since ${clockText(NOW - 62 * MIN, NOW)} (1h 2m)`);
+    expect(el.textContent).toContain('last tried 5s ago');
+    expect(q('[data-testid="fleet-panel-summary"]').textContent).toContain('buildhost3 offline 1h 2m');
+  });
+
+  it('says so of one that never answered', async () => {
+    const el = await show({ downSince: NOW - 10 * MIN });
+    expect(el.querySelector('[data-testid="fleet-surface-state"]')!.textContent).toBe('offline, no answer yet in 10m');
+  });
+
+  it('says how old the figures of a stale one are', async () => {
+    const el = await show({ state: 'stale', polledAt: NOW - 40_000, downSince: NOW - 20_000, answeredAt: NOW - 40_000 });
+    expect(el.querySelector('[data-testid="fleet-surface-state"]')!.textContent).toBe('not answering, shown as of 40s ago');
+  });
+
+  it('keeps the plain word for a daemon that does not say since when', async () => {
+    const el = await show({});
+    expect(el.querySelector('[data-testid="fleet-surface-state"]')!.textContent).toBe('unreachable');
   });
 });
 

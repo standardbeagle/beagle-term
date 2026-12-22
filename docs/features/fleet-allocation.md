@@ -54,8 +54,24 @@ one kind of allocation in the snapshot, not a parallel system.
 | `ssh "<target>"` | `ssh -T -o BatchMode=yes -o ConnectTimeout=5 -o StrictHostKeyChecking=yes -o UpdateHostKeys=no -o LogLevel=ERROR -- <target> "tman …"` | never writes known_hosts; `BEAGLETERM_SSH_KNOWN_HOSTS` points it at another file; the remote line is plain words or double-quoted text, so cmd, PowerShell and sh read it alike |
 | `wsl "<distro>"` (BeagleTerm extension) | `wsl.exe -d <distro> -- tman …` | Windows only |
 
-Each call is bounded (connect 5s + 10s) and its output capped at 4 MB. Exit 255 or a timeout reads
-**unreachable** (stale for three intervals first, keeping the last report); exit 127/9009 or a shell
+Each call is bounded (connect 5s + 10s) and its output capped at 32 MB; an answer past that is no answer, and the machine's
+`error` says so. Every run of a report is read and counted in its host's `runs`; the snapshot lists 2000 allocations at most
+and says how many it left out (`allocationsOmitted`). A run list that could not be read beside a queue that could is an `error`
+on a machine that is `ok`.
+
+**Asleep is not unreachable.** An inventory entry with `wakes-in "<mode>"` (a runner's distro that exists only in its host's
+Linux mode) is off in the other mode. When it does not answer, the host's always-on WSL surface is asked which mode the host is in
+(`~/.config/fleet/host-mode`, by fleet-run's rule: anything but `linux` is `windows`); in the other one the machine is `asleep`,
+is not dialled, counts as using nothing, and its host's line stays what its other surfaces make it. Nobody able to say leaves it
+`unreachable`. Rules: [fleet-machine-contact](../states/fleet-machine-contact.md).
+
+**A budget of nothing says who has it** (`noCoresWhy`). A surface's budget is what its sibling leaves of the machine, so a healthy
+Windows box beside a busy distro reads `0/0`; the panel and `bctl fleet top` name the side that has the cores.
+
+**A machine's times are read by its own clock.** Its queue report says what time it is there (`now`). When that is more than
+30 seconds from ours, every time in the report is moved by the difference and the machine carries `clockAheadSeconds`: a
+runner three hours ahead used to show its oldest waiter as just queued, and never as stalled. Exit 255 or a timeout reads
+**unreachable** (the first such answer after a report reads **stale** and keeps that report); exit 127/9009 or a shell
 saying the command is not found reads **no-tman**.
 
 **"Is this entry me" is decided by address**, as dev-setup's `resolve_target`: the entry is local
@@ -74,10 +90,12 @@ Polling: the local machine every 5s (60s on a daemon that does not aggregate), w
 | a visible window shows the fleet's lines | 15 s | 60 s |
 | nobody, and the machine has work (its last poll listed a run, running or waiting, or this daemon has a hold there) | 60 s | 60 s |
 | nobody, and it has none | 60 s | 2 min |
-| its last poll got no report (unreachable, timed out, no tman), whoever looks | — | 30 s, doubling to 5 min |
+| its last poll got no report (unreachable, timed out, no tman), and the fleet is open | — | 30 s, then 1 min |
+| the same, and the fleet is not open | — | 30 s, doubling to 5 min |
 
 A standing hold tman lists (a container's) is not work: it would keep the machine on the 60 s wait for as long as it stands.
 A machine that does not answer backs off because each failing read is an ssh start that often waits out its connect timeout.
+While the fleet is open the back-off stops at a minute, so a machine that comes back is seen to within one.
 An answered poll ends the back-off, and a wake (opening the fleet, a booking here) still asks at once.
 
 What a poll costs over ssh: the queue and the runs (2 ssh starts), plus one `tman help hold` when the capabilities are due
@@ -122,7 +140,7 @@ subscriber that does not say `steps` (an older window) is pushed `{rev, snapshot
 The rules: [fleet-snapshot-steps](../states/fleet-snapshot-steps.md).
 
 Timestamps are epoch ms. Fields: `hosts [{name, cores, memMb, userReserve, surfaces, runs}]`; `machines [{name, role, reach,
-state, error, polledAt, host, os, surface, kind, fit, capacity {cores, memMb}, userReserve, queues,
+state, error, polledAt, downSince, answeredAt, clockAheadSeconds, noCoresWhy, host, os, surface, kind, fit, capacity {cores, memMb}, userReserve, queues,
 leases, volumes, alerts}]`; `allocations [{id, machine, queue, kind, state, name, program, labels, agentSession,
 agentLabel, parent, owner, cores, memMb, slots, currentCores, overuse, queuedAt, admittedAt, position, source, tmanId,
 reason, actions, group, attention, repo}]`; `agents`. `host` is the physical host's name: a Windows box and its WSL distro
@@ -631,8 +649,9 @@ tman 0.24 measures the room a machine really has. The snapshot carries what it s
 - `actions` gains `start-now` and `prio` on a waiter whose tman reports a priority, while its machine answers.
 
 **When a machine does not answer, or answers badly.** A poll that fails, times out or brings something that is not a
-queue report (cut off mid-answer, no `queues`) keeps the machine's last report as `stale` for three poll intervals,
-then it is `unreachable` with no queue. A stale machine's waiters are drawn dimmed under a line saying since when it
+queue report (cut off mid-answer, no `queues`) keeps the machine's last report as `stale` once; a second one in a row,
+30 s or more after the report, makes it `unreachable` with no queue: within 90 s while the fleet is open, 3 minutes
+otherwise. The back-off's own waits never lengthen that. A stale machine's waiters are drawn dimmed under a line saying since when it
 has not answered, and offer no start-now or priority; asked anyway, the daemon answers `unreachable`. A project's
 priority goes to the machines that answer. A field of the wrong type reads as absent, and an older tman's waiters
 simply have no badge and no controls. The view draws 20 waiters a project (false bottlenecks first) and the rest on

@@ -27,7 +27,7 @@
   import { onMount } from 'svelte';
   import type { FleetSnapshot } from '$lib/types/fleet';
   import {
-    dockHostLines, dockHostLineLabel, dockSideLineLabel, percentText, usageIncomplete, runningGroups, waitingTotal, workText,
+    dockHostLines, dockHostLineLabel, dockStateText, dockSideLineLabel, percentText, usageIncomplete, runningGroups, waitingTotal, workText,
     RUN_GROUP_LETTER, type DockHostState, type DockRunRow, type DockHostLine, type DockSideLine
   } from '$lib/utils/fleet-dock-lines';
   import type { FleetHostRuns, FleetUsageSeries } from '$lib/types/fleet';
@@ -76,7 +76,7 @@
   }
 
   function asDockState(s: string | undefined): DockHostState {
-    return s === 'ok' || s === 'stale' || s === 'unreachable' || s === 'no-tman' ? s : 'unknown';
+    return s === 'ok' || s === 'stale' || s === 'unreachable' || s === 'asleep' || s === 'no-tman' ? s : 'unknown';
   }
 
   /** A machine's work targets: the merged view's rows (BeagleTerm's and the fleet's), else the snapshot's surfaces. */
@@ -169,9 +169,9 @@
   }
 
   /** A shape per state, so a state never rests on its colour alone. */
-  const MARK: Record<DockHostState, string> = { ok: '●', stale: '◐', unreachable: '✕', 'no-tman': '–', unknown: '○' };
+  const MARK: Record<DockHostState, string> = { ok: '●', stale: '◐', unreachable: '✕', asleep: '☾', 'no-tman': '–', unknown: '○' };
   const STATE_WORD: Record<DockHostState, string> = {
-    ok: 'ok', stale: 'stale', unreachable: 'unreachable', 'no-tman': 'no tman', unknown: 'not polled yet'
+    ok: 'ok', stale: 'stale', unreachable: 'unreachable', asleep: 'asleep', 'no-tman': 'no tman', unknown: 'not polled yet'
   };
 </script>
 
@@ -293,7 +293,7 @@
                   <StateRing state="stalled" announce={false} label="A run has waited longer than {line.work.stalledAfterMinutes} minutes" />
                 </span>
               {/if}
-              {#if line.state !== 'ok'}<span class="state-word state-{line.state}">{STATE_WORD[line.state]}</span>{/if}</span>
+              {#if line.state !== 'ok'}<span class="state-word state-{line.state}">{line.downSince !== null ? dockStateText(line, now) : STATE_WORD[line.state]}</span>{/if}</span>
               {@render cells(machineCells(line, view, branching))}
             </button>
           </div>
@@ -317,7 +317,7 @@
                       <span class="id"><span class="name">{ch.name}</span>
                       {#if (ch.row?.measured.state ?? ch.side?.measure) === 'unknown'}<span class="unknown-mark" aria-hidden="true">?</span>{/if}
                       {@render icons(indicators(ch.row?.alerts ?? []))}
-                      {#if ch.state !== 'ok'}<span class="state-word state-{ch.state}">{STATE_WORD[ch.state]}</span>{/if}</span>
+                      {#if ch.state !== 'ok'}<span class="state-word state-{ch.state}">{ch.side && ch.side.downSince !== null ? dockStateText(ch.side, now) : STATE_WORD[ch.state]}</span>{/if}</span>
                       {@render cells(c)}
                     </button>
                   </div>

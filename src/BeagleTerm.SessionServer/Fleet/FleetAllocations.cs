@@ -35,7 +35,7 @@ internal sealed partial class FleetAllocations : IDisposable
 
     /// <summary>
     /// Who is looking at the fleet, as the reads of the last two minutes say. A subscription does not: a window holds one for as
-    /// long as it runs, hidden or not. Model: tests/Statewalk/models/fleet-poll-cadence.kdl.
+    /// long as it runs, hidden or not. Model: tests/Statewalk/models/checked/fleet-poll-cadence.kdl.
     /// </summary>
     internal FleetAttention Attention
     {
@@ -300,7 +300,11 @@ internal sealed partial class FleetAllocations : IDisposable
             Held = held,
             // A Windows surface has no POSIX shell and no /proc: its runs' processes are not read.
             ReadsChains = !string.Equals(spec.Os, "windows", StringComparison.OrdinalIgnoreCase),
+            HostMode = spec.WakesIn is null ? null : ct => HostModeAsync(spec, ct),
+            WakesIn = spec.WakesIn,
+            HostName = spec.Host,
             WaitNow = spec.Reach == "local" ? null : () => RemoteWait(Attention, held?.Held == true, HasWork(spec.Name)),
+            Watched = () => Attention == FleetAttention.Watching,
             Polled = p =>
             {
                 if (!Aggregates) return;
@@ -314,6 +318,25 @@ internal sealed partial class FleetAllocations : IDisposable
             },
         };
         return poller;
+    }
+
+    /// <summary>Test seam: how another program is run on a machine.</summary>
+    internal Func<ITmanTransport, string, IReadOnlyList<string>, TimeSpan, CancellationToken, Task<TmanResult>> RunProgram { get; set; } = TmanExec.RunProgramAsync;
+
+    /// <summary>
+    /// The mode a two-mode host is in, as its always-on WSL surface says (<c>~/.config/fleet/host-mode</c>, which the mode switch
+    /// writes and fleet-run reads by the same rule: anything but <c>linux</c> is <c>windows</c>). Null when nobody could say.
+    /// </summary>
+    private async Task<string?> HostModeAsync(FleetMachineSpec spec, CancellationToken ct)
+    {
+        var keeper = _specs.FirstOrDefault(s => s.WakesIn is null && s.Os == "linux" && s.Surface == "wsl"
+            && string.Equals(s.Host, spec.Host, StringComparison.OrdinalIgnoreCase));
+        if (keeper is null || Poller(keeper.Name) is not { } poller) return null;
+        var r = await RunProgram(poller.Transport, "cat", [".config/fleet/host-mode"], FleetMachinePoller.CallTimeout, ct).ConfigureAwait(false);
+        if (r.TimedOut || r.StartFailed) return null;
+        if (r.ExitCode == 0) return r.Stdout.Trim() == "linux" ? "linux" : "windows";
+        // No marker is a host never switched. Any other failure says nothing of the mode, and a runner is not called asleep on it.
+        return r.ExitCode == 1 && r.Stderr.Contains("No such file", StringComparison.Ordinal) ? "windows" : null;
     }
 
     /// <summary>The URI a window would be connected to this machine by; null for this computer and a Windows surface, which runs no session server to ask.</summary>

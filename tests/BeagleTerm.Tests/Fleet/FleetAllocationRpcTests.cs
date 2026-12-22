@@ -570,7 +570,7 @@ public sealed class FleetAllocationRpcTests : IDisposable
         Assert.DoesNotContain(alloc.Snapshot().Allocations, a => a.Id == "lease-1");
     }
 
-    // ---- one read of a host, for a window's own daemon (tests/Statewalk/models/fleet-host-read.kdl) ----------
+    // ---- one read of a host, for a window's own daemon (tests/Statewalk/models/checked/fleet-host-read.kdl) ----------
 
     [Fact]
     public async Task HostRead_RunsOnlyItsOwnReads_AndOnlyForTheDesktopWindow()

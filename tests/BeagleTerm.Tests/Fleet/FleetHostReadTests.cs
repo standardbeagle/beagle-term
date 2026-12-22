@@ -8,7 +8,7 @@ using Xunit;
 namespace BeagleTerm.Tests.Fleet;
 
 /// <summary>
-/// Where another machine's report comes from, and how often it is asked (tests/Statewalk/models/fleet-host-read.kdl and
+/// Where another machine's report comes from, and how often it is asked (tests/Statewalk/models/checked/fleet-host-read.kdl and
 /// fleet-poll-cadence.kdl): over the connection a window holds when that answers, else by starting ssh; often only while someone looks.
 /// </summary>
 public sealed class FleetHostReadTests : IDisposable
@@ -257,6 +257,174 @@ public sealed class FleetHostReadTests : IDisposable
         Assert.Equal("stale", (await _poller.PollOnceAsync(CancellationToken.None)).State);
     }
 
+    /// <summary>
+    /// The machine goes down just after a poll: how long until the fleet says it does not answer, at the pace the loop itself
+    /// chooses. The back-off made this 17 minutes, in which a machine that was gone still listed its runs as "stale".
+    /// </summary>
+    [Theory]
+    [InlineData("watching", 90)]
+    [InlineData("passing", 180)]
+    [InlineData("nobody", 180)]           // and nothing runs there: the longest wait there is
+    public async Task AMachineThatGoesDown_IsSaidToBeUnreachable_WithinMinutes(string who, int seconds)
+    {
+        void Look() { if (who != "nobody") _alloc.SnapshotSince(null, null, who == "watching"); }
+        Look();
+        var wait = _poller.WaitAfter((await _poller.PollOnceAsync(CancellationToken.None)).State == "ok");
+        _sshAnswers = false;
+        var down = _time.GetUtcNow();
+        var state = "ok";
+        for (var i = 0; i < 20 && state != "unreachable"; i++)
+        {
+            _time.Advance(wait);
+            Look();
+            state = (await _poller.PollOnceAsync(CancellationToken.None)).State;
+            wait = _poller.WaitAfter(state == "ok");
+        }
+        Assert.Equal("unreachable", state);
+        Assert.InRange(_time.GetUtcNow() - down, TimeSpan.Zero, TimeSpan.FromSeconds(seconds));
+    }
+
+    /// <summary>A booking wakes the poll seconds after the machine went: the two failures that follow are close together, and count all the same.</summary>
+    [Fact]
+    public async Task AWakeJustAfterItWent_DoesNotPutOffSayingSo()
+    {
+        _alloc.SnapshotSince(null, null);
+        _poller.WaitAfter((await _poller.PollOnceAsync(CancellationToken.None)).State == "ok");
+        _sshAnswers = false;
+        _time.Advance(TimeSpan.FromSeconds(5));
+        Assert.Equal("stale", (await _poller.PollOnceAsync(CancellationToken.None)).State);
+        _time.Advance(_poller.WaitAfter(false));
+        Assert.Equal("unreachable", (await _poller.PollOnceAsync(CancellationToken.None)).State);
+    }
+
+    /// <summary>Bookings wake the poll again and again as the machine goes: each failure lengthens the back-off, and none may put off the answer.</summary>
+    [Fact]
+    public async Task ABurstOfWakes_DoesNotPutOffSayingSo()
+    {
+        _alloc.SnapshotSince(null, null, watching: false);
+        _poller.WaitAfter((await _poller.PollOnceAsync(CancellationToken.None)).State == "ok");
+        _sshAnswers = false;
+        var wait = TimeSpan.Zero;
+        for (var i = 0; i < 4; i++)
+        {
+            _time.Advance(TimeSpan.FromSeconds(5));
+            Assert.Equal("stale", (await _poller.PollOnceAsync(CancellationToken.None)).State);
+            wait = _poller.WaitAfter(false);
+        }
+        Assert.Equal(FleetMachinePoller.FailingWait(1), wait);
+        _time.Advance(wait);
+        Assert.Equal("unreachable", (await _poller.PollOnceAsync(CancellationToken.None)).State);
+    }
+
+    /// <summary>A window that answers every read with something that is no answer holds no connection worth asking often over.</summary>
+    [Fact]
+    public async Task AnAnswerThatIsNotOne_IsNoConnection()
+    {
+        _window = _ => new WindowRequests.Answer(true, JsonSerializer.SerializeToElement(new { ok = true }), null);
+        await _poller.PollOnceAsync(CancellationToken.None);
+        _alloc.SnapshotSince(null, null, watching: false);
+        Assert.Equal(FleetAllocations.PassingInterval, _poller.WaitNow!());
+    }
+
+    [Fact]
+    public async Task WhileTheFleetIsOpen_AMachineThatStaysDown_IsAskedEveryMinute_SoItsReturnIsSeen()
+    {
+        _sshAnswers = false;
+        for (var i = 0; i < 10; i++)
+        {
+            _alloc.SnapshotSince(null, null);
+            await _poller.PollOnceAsync(CancellationToken.None);
+            _time.Advance(_poller.WaitAfter(false));
+        }
+        _alloc.SnapshotSince(null, null);
+        Assert.Equal(TimeSpan.FromMinutes(1), _poller.WaitAfter(false));
+        _time.Advance(FleetAllocations.InterestWindow);
+        Assert.Equal(FleetMachinePoller.FailingMaxWait, _poller.WaitAfter(false));   // nobody looks: the long back-off
+    }
+
+    /// <summary>
+    /// What the wire says of a machine that is down, poll after poll: since when, and when it last answered. The time of the last
+    /// poll moved with every failed one, so an outage of an hour read "unreachable, 5s ago" all through it.
+    /// </summary>
+    [Fact]
+    public async Task AMachineThatIsDown_SaysSinceWhen_AndWhenItLastAnswered_UntilItAnswersAgain()
+    {
+        string Said(string field) => JsonSerializer.SerializeToElement(((FleetSnapshotWire)_alloc.SnapshotSince(null, null)).Machines.Single(m => m.Name == "buildhost3"),
+            JsonRpcProtocol.SerializerOptions).TryGetProperty(field, out var v) ? DateTimeOffset.FromUnixTimeMilliseconds(v.GetInt64()).ToString("HH:mm:ss") : "";
+
+        await _poller.PollOnceAsync(CancellationToken.None);
+        Assert.Equal(("", ""), (Said("downSince"), Said("answeredAt")));
+        _sshAnswers = false;
+        for (var i = 1; i <= 5; i++)
+        {
+            _time.Advance(TimeSpan.FromMinutes(1));
+            await _poller.PollOnceAsync(CancellationToken.None);
+            Assert.Equal(("00:01:00", "00:00:00"), (Said("downSince"), Said("answeredAt")));
+        }
+        Assert.Equal("unreachable", _poller.Last.State);
+        // Nothing else about it changes, so an outage is not a new revision a poll.
+        var rev = ((FleetSnapshotWire)_alloc.SnapshotSince(null, null)).Rev;
+        _time.Advance(TimeSpan.FromSeconds(20));
+        await _poller.PollOnceAsync(CancellationToken.None);
+        Assert.Equal(rev, ((FleetSnapshotWire)_alloc.SnapshotSince(null, null)).Rev);
+
+        _sshAnswers = true;
+        await _poller.PollOnceAsync(CancellationToken.None);
+        Assert.Equal(("", ""), (Said("downSince"), Said("answeredAt")));
+    }
+
+    [Fact]
+    public async Task AMachineThatNeverAnswered_SaysSinceWhenItWasAsked_AndNoLastAnswer()
+    {
+        _sshAnswers = false;
+        await _poller.PollOnceAsync(CancellationToken.None);
+        _time.Advance(TimeSpan.FromMinutes(10));
+        await _poller.PollOnceAsync(CancellationToken.None);
+        var m = JsonSerializer.SerializeToElement(((FleetSnapshotWire)_alloc.SnapshotSince(null, null)).Machines.Single(x => x.Name == "buildhost3"), JsonRpcProtocol.SerializerOptions);
+        Assert.True(m.TryGetProperty("downSince", out var since));
+        Assert.Equal(Epoch.ToUnixTimeMilliseconds(), since.GetInt64());
+        Assert.False(m.TryGetProperty("answeredAt", out _));
+    }
+
+    // ---- a machine that is off because its host is in its other mode -----------------------------------------
+
+    private const string TwoModes = """
+        machine "box" { ssh "box"; role "dev"; host "box"; os "linux"; surface "wsl" }
+        machine "box-win" { ssh "box-win"; role "e2e"; host "box"; os "windows"; surface "native" }
+        machine "box-linux" { ssh "box-linux"; role "runner"; host "box"; os "linux"; surface "wsl"; wakes-in "linux" }
+        """;
+
+    /// <summary>
+    /// A runner that exists only in its host's Linux mode does not answer in the other, and was "unreachable" in red for weeks: a
+    /// mark that is always on is one nobody looks at when a machine really goes down.
+    /// </summary>
+    [Theory]
+    [InlineData(0, "windows\n", "asleep")]
+    [InlineData(1, "", "asleep", "cat: .config/fleet/host-mode: No such file or directory")]   // never switched, and that is windows
+    [InlineData(0, "linux\n", "unreachable")]   // it should be up, and is not
+    [InlineData(255, "", "unreachable")]  // nobody could say
+    [InlineData(127, "", "unreachable", "sh: cat: not found")]
+    [InlineData(1, "", "unreachable", "cat: .config/fleet/host-mode: Permission denied")]
+    public async Task ARunnerWhoseHostIsInItsOtherMode_IsAsleep_NotUnreachable(int exit, string marker, string state, string stderr = "")
+    {
+        var path = Path.Combine(_dir.FullName, "modes.kdl");
+        File.WriteAllText(path, TwoModes);
+        using var alloc = new FleetAllocations(aggregates: true, inventoryPath: path, new FleetAllocationRpcTests.FakeLauncher(),
+            transportOf: s => s.Reach == "local" ? new FleetAllocationRpcTests.FakeTransport(s.Name) : new SshTransport(s.Name),
+            time: _time, startPolling: false, localName: "testbox", isMe: _ => false);
+        var asked = new List<string>();
+        alloc.RunProgram = (t, program, args, _, _) => { asked.Add($"{t.Machine}: {program} {string.Join(' ', args)}"); return Task.FromResult(new TmanResult(exit, marker, stderr, false, false)); };
+        var poller = alloc.Poller("box-linux")!;
+        var tman = 0;
+        poller.Run = (_, _, _, _) => { tman++; return Task.FromResult(new TmanResult(255, "", "ssh: Could not resolve hostname box-linux", false, false)); };
+        Assert.Equal(state, (await poller.PollOnceAsync(CancellationToken.None)).State);
+        Assert.Equal("box: cat .config/fleet/host-mode", asked[0]);   // its always-on sibling knows
+        var m = ((FleetSnapshotWire)alloc.SnapshotSince(null, null)).Machines.Single(x => x.Name == "box-linux");
+        if (state != "asleep") { Assert.NotNull(m.DownSince); return; }
+        Assert.Equal(("box is in windows mode; it runs in linux mode", null), (m.Error, m.DownSince));
+        Assert.Equal(0, tman);   // a machine known to be off is not dialled
+    }
+
     // ---- the daemon reads the polls too, with no window open --------------------------------------------
 
     private const string Run = """{"id":"r1","state":"running","command":"dotnet","queue":"default","admittedCores":2,"admittedMemMb":2048,""";
@@ -475,7 +643,7 @@ public sealed class FleetHostReadTests : IDisposable
         // makes it poll twice in a row, and the wait it chose in between is gone before anything can see it.
         _sshAnswers = false;
         _poller.Start();
-        await WaitFor(() => _poller.WaitChosen == FleetMachinePoller.IdleInterval);   // nobody looks: the long wait outlasts the back-off
+        await WaitFor(() => _poller.WaitChosen == FleetMachinePoller.FailingWait(1));   // nobody looks: asked again soon all the same, to know
         _alloc.SnapshotSince(null, null);   // the fleet opens: asked at once, and failing again it waits 60 s, not the watching 15 s
         await WaitFor(() => _poller.WaitChosen == FleetMachinePoller.FailingWait(2));
 

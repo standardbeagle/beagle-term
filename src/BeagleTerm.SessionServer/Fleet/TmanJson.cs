@@ -36,7 +36,19 @@ internal sealed record TmanEntry(
                                    // incident's fleet-caps scan), never on the wire
     double? PredictedWallSeconds = null, // tman's prediction from this work's history (`predicted.wallSeconds`, p90 × factor)
     int? PredictedRuns = null,     // how many past runs that prediction is made from
-    TmanQueueing? Queueing = null); // a waiter's place and its controls, a running job's remaining need (tman 0.24+)
+    TmanQueueing? Queueing = null) // a waiter's place and its controls, a running job's remaining need (tman 0.24+)
+{
+    public TmanEntry Shifted(TimeSpan by) => this with
+    {
+        QueuedAt = TmanJson.Moved(QueuedAt, by),
+        AdmittedAt = TmanJson.Moved(AdmittedAt, by),
+        Queueing = Queueing is { } q ? q with
+        {
+            MeasuredSince = TmanJson.Moved(q.MeasuredSince, by), StartNowAt = TmanJson.Moved(q.StartNowAt, by),
+            PredictedStartAt = TmanJson.Moved(q.PredictedStartAt, by), PredictedEndAt = TmanJson.Moved(q.PredictedEndAt, by),
+        } : null,
+    };
+}
 
 /// <summary>
 /// What tman 0.24+ says about a run's place in line and what the user may do about it — read as reported, decided
@@ -124,8 +136,19 @@ internal sealed record TmanQueueReport(
     TmanCost? UserReserve,
     IReadOnlyList<TmanQueue> Queues,
     TmanPhysical? Physical = null,
-    TmanPressure? Pressure = null)
+    TmanPressure? Pressure = null,
+    DateTimeOffset? Now = null)      // the machine's own clock when it answered
 {
+    /// <summary>The report with every time in it moved by <paramref name="by"/>: a machine whose clock is wrong wrote them all by it.</summary>
+    public TmanQueueReport Shifted(TimeSpan by) => this with
+    {
+        Now = TmanJson.Moved(Now, by),
+        Queues = Queues.Select(q => q with { Entries = q.Entries.Select(e => e.Shifted(by)).ToList() }).ToList(),
+        Physical = Physical is { Peer: { } peer } p
+            ? p with { Peer = peer with { LoadAt = TmanJson.Moved(peer.LoadAt, by), Measured = peer.Measured is { } m ? m with { At = TmanJson.Moved(m.At, by) } : null } }
+            : Physical,
+    };
+
     /// <summary>Whether this tman budgets admissions by count (<c>slots</c>) anywhere.</summary>
     public bool HasSlots => Queues.Any(q => q.Budget.Slots is not null);
 
@@ -140,7 +163,8 @@ internal sealed record TmanQueueReport(
 /// </summary>
 internal static class TmanJson
 {
-    internal const int MaxEntries = 512;
+    /// <summary>A time moved by <paramref name="by"/>; one at the edge of the calendar (a date never set) as it is.</summary>
+    internal static DateTimeOffset? Moved(DateTimeOffset? t, TimeSpan by) => t is not { Year: > 2000 and < 9000 } at ? t : at + by;
 
     public static TmanQueueReport? ParseQueue(string json)
     {
@@ -194,14 +218,14 @@ internal static class TmanJson
                 {
                     if (arr is not { ValueKind: JsonValueKind.Array } a) return;
                     foreach (var e in a.EnumerateArray())
-                        if (entries.Count < MaxEntries && Entry(e, state, name) is { } entry) entries.TryAdd(entry.Id, entry);
+                        if (Entry(e, state, name) is { } entry) entries.TryAdd(entry.Id, entry);
                 }
                 AddAll(Prop(q, "admitted"), "admitted");
                 AddAll(Prop(q, "waiting"), "waiting");
                 AddAll(Prop(q, "holds"), "admitted");
                 if (topHolds is { } holds)
                     foreach (var e in holds.EnumerateArray())
-                        if (e.ValueKind == JsonValueKind.Object && Str(e, "queue") == name && entries.Count < MaxEntries && Entry(e, "admitted", name) is { } he)
+                        if (e.ValueKind == JsonValueKind.Object && Str(e, "queue") == name && Entry(e, "admitted", name) is { } he)
                             entries.TryAdd(he.Id, he);
                 queues.Add(new TmanQueue(name,
                     Cost(q, "budget") ?? new TmanCost(0, 0),
@@ -216,7 +240,7 @@ internal static class TmanJson
                     MeasuredOf(q)));
             }
         }
-        return new TmanQueueReport(schema, hostCores, hostMem, reserve, queues, physical, pressure);
+        return new TmanQueueReport(schema, hostCores, hostMem, reserve, queues, physical, pressure, Time(root, "now"));
     }
 
     /// <summary><c>tman ls --json</c>: the live runs and holds (finished ones are dropped).</summary>
@@ -225,14 +249,13 @@ internal static class TmanJson
         using var doc = TryParse(json);
         if (doc is null || doc.RootElement.ValueKind != JsonValueKind.Object) return null;
         var list = new List<TmanEntry>();
+        if (Prop(doc.RootElement, "runs") is not { ValueKind: JsonValueKind.Array } && Prop(doc.RootElement, "holds") is not { ValueKind: JsonValueKind.Array }) return null;
+        var ids = new HashSet<string>(StringComparer.Ordinal);
         void AddAll(string prop)
         {
             if (!doc.RootElement.TryGetProperty(prop, out var arr) || arr.ValueKind != JsonValueKind.Array) return;
             foreach (var e in arr.EnumerateArray())
-            {
-                if (list.Count >= MaxEntries) return;
-                if (Entry(e, null, null) is { } entry && entry.State != "exited" && list.All(x => x.Id != entry.Id)) list.Add(entry);
-            }
+                if (Entry(e, null, null) is { } entry && entry.State != "exited" && ids.Add(entry.Id)) list.Add(entry);
         }
         AddAll("runs");
         AddAll("holds");

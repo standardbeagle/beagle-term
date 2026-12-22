@@ -62,6 +62,108 @@ public sealed class FleetQueueRobustnessTests
         });
     }
 
+    // ---- nothing is left out without a word --------------------------------------------------------------
+
+    private static string Many(int runs, string state) => string.Join(",", Enumerable.Range(0, runs).Select(i =>
+        $"{{\"id\":\"{state}{i}\",\"name\":\"r\",\"state\":\"{state}\",\"command\":\"dotnet\",\"cores\":1,\"memMb\":100,\"queuedAt\":\"2026-12-19T11:59:00Z\",\"labels\":{{\"kind\":\"test\"}}}}"));
+
+    /// <summary>Two thousand runs on one machine: 512 were read, and the machine then said it had 512.</summary>
+    [Fact]
+    public async Task EveryRunOfABusyMachine_IsCounted_AndWhatIsNotSentIsSaid()
+    {
+        var queue = $$"""{"schema":1,"queues":[{"name":"default","budget":{"cores":8,"memMb":1},"booked":{"cores":8,"memMb":1},"free":{"cores":0,"memMb":0},"admitted":[{{Many(500, "running")}}],"waiting":[{{Many(1900, "waiting")}}]}]}""";
+        var (alloc, poller, _) = Rig(() => Ok(queue));
+        using var _a = alloc;
+        await poller.PollOnceAsync(CancellationToken.None);
+        var snap = alloc.Snapshot();
+        var runs = snap.Hosts.Single().Runs!;
+        Assert.Equal((500, 1900), (runs.Running.Test, runs.Waiting.Test));
+        Assert.Equal(FleetAggregator.MaxAllocations, snap.Allocations.Count);
+        var wire = JsonSerializer.SerializeToElement(snap, JsonRpcProtocol.SerializerOptions);
+        Assert.Equal(2400 - FleetAggregator.MaxAllocations, wire.GetProperty("allocationsOmitted").GetInt32());
+    }
+
+    [Theory]
+    [InlineData(-1, true, "", "its run list could not be read: did not answer in time")]
+    [InlineData(1, false, "tman: store is locked", "its run list could not be read: tman: store is locked")]
+    [InlineData(0, false, "", "its run list could not be read: tman answered something that is not one")]
+    [InlineData(0, false, "", "its run list could not be read: tman answered something that is not one", "{\"runs\":\"unavailable\"}")]
+    public async Task ARunListThatCannotBeRead_IsSaid_BesideTheQueueThatCould(int exit, bool timedOut, string stderr, string said, string stdout = "{\"runs\":[")
+    {
+        var (alloc, poller, _) = Rig(() => Ok("""{"schema":1,"queues":[]}"""));
+        using var _a = alloc;
+        var run = poller.Run;
+        poller.Run = (t, args, w, ct) => args[0] == "ls" ? Task.FromResult(new TmanResult(exit, stdout, stderr, timedOut, false)) : run(t, args, w, ct);
+        Assert.Equal(("ok", (string?)said), ((await poller.PollOnceAsync(CancellationToken.None)).State, poller.Last.Error));
+    }
+
+    // ---- a machine whose clock is wrong --------------------------------------------------------------------
+
+    /// <summary>
+    /// Every age here is our clock less a time the machine wrote. One three hours ahead showed its waiters as just queued, and
+    /// never stalled; one behind showed a run of a minute as three hours old.
+    /// </summary>
+    [Theory]
+    [InlineData(3)]
+    [InlineData(-3)]
+    public async Task AMachinesTimes_AreReadByItsOwnClock(int hoursOff)
+    {
+        string At(DateTimeOffset t) => t.AddHours(hoursOff).UtcDateTime.ToString("O");
+        var time = T0;
+        var (alloc, poller, clock) = Rig(() => Ok($$"""
+            {"schema":1,"now":"{{At(time)}}","queues":[{"name":"default","budget":{"cores":8,"memMb":1},"booked":{"cores":0,"memMb":0},"free":{"cores":8,"memMb":1},
+             "waiting":[{"id":"w1","name":"suite","cores":9,"memMb":1,"queuedAt":"{{At(T0.AddMinutes(-20))}}","labels":{"kind":"test"}}]}]}
+            """));
+        using var _a = alloc;
+        await poller.PollOnceAsync(CancellationToken.None);
+        var snap = alloc.Snapshot();
+        var w = snap.Allocations.Single();
+        Assert.Equal((T0.AddMinutes(-20).ToUnixTimeMilliseconds(), "stalled"), (w.QueuedAt!.Value, w.Attention));
+        var machine = JsonSerializer.SerializeToElement(snap, JsonRpcProtocol.SerializerOptions).GetProperty("machines")[0];
+        Assert.Equal(hoursOff * 3600, machine.GetProperty("clockAheadSeconds").GetInt64());
+
+        // An answer that took a few seconds longer reads a few seconds more: the times, and so the snapshot, hold still.
+        clock.Advance(TimeSpan.FromSeconds(9));
+        time = T0.AddSeconds(4);
+        await poller.PollOnceAsync(CancellationToken.None);
+        Assert.Equal(snap.Rev, alloc.Snapshot().Rev);
+    }
+
+    /// <summary>A time tman never set (Go's zero, an empty date) is out of any range: it is left as it is, not subtracted from.</summary>
+    [Fact]
+    public async Task ATimeThatCannotBeMoved_DoesNotLoseTheReport()
+    {
+        var (alloc, poller, _) = Rig(() => Ok("""
+            {"schema":1,"now":"2026-12-19T15:00:00Z","queues":[{"name":"default","waiting":[{"id":"w1","state":"waiting","queuedAt":"0001-01-01T00:00:00Z","labels":{}}]}]}
+            """));
+        using var _a = alloc;
+        Assert.Equal("ok", (await poller.PollOnceAsync(CancellationToken.None)).State);
+        Assert.Single(alloc.Snapshot().Allocations);
+    }
+
+    [Fact]
+    public async Task TheMachinesOwnClock_IsNotAChange()
+    {
+        var now = "2026-12-19T12:00:00Z";
+        var (alloc, poller, _) = Rig(() => Ok($$"""{"schema":1,"now":"{{now}}","queues":[]}"""));
+        using var _a = alloc;
+        await poller.PollOnceAsync(CancellationToken.None);
+        var changes = 0;
+        poller.Changed = () => changes++;
+        now = "2026-12-19T12:00:05Z";
+        await poller.PollOnceAsync(CancellationToken.None);
+        Assert.Equal(0, changes);
+    }
+
+    [Fact]
+    public async Task ASlowAnswer_IsNotAWrongClock()
+    {
+        var (alloc, poller, _) = Rig(() => Ok("""{"schema":1,"now":"2026-12-19T11:59:45Z","queues":[]}"""));
+        using var _a = alloc;
+        await poller.PollOnceAsync(CancellationToken.None);
+        Assert.False(JsonSerializer.SerializeToElement(alloc.Snapshot(), JsonRpcProtocol.SerializerOptions).GetProperty("machines")[0].TryGetProperty("clockAheadSeconds", out _));
+    }
+
     [Fact]
     public void FleetRunsStatus_CarriesTheSameReports()
     {
