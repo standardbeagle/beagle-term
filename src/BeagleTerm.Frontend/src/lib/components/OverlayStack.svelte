@@ -1044,13 +1044,14 @@
   }
 
   /* Stand-in while a lazily loaded overlay's module arrives, or the reason it did not. */
-  /* Back to the folder a file was opened from: above the overlay's own header, at its left. */
+  /* Back to the folder a file was opened from: above the overlay's own header, at its middle. The viewer's own
+     overlay is z-index 10 (ViewerOverlay.svelte); below it, Back was painted over and could not be pressed. */
   .layer-back {
     position: absolute;
     top: 6px;
     left: 50%;
     transform: translateX(-50%);
-    z-index: 2;
+    z-index: 11;
     border: 1px solid var(--border-color, var(--border));
     border-radius: 4px;
     background: var(--bg-secondary);
