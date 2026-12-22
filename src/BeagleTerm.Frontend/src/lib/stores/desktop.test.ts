@@ -1404,4 +1404,14 @@ describe('a browser, viewer or agent folded into a pane as a tab', () => {
     const other = desktopStore.addViewerProcess(desktopId, { id: 'viewer-2', path: '/srv/b.md', name: 'b.md' }, { beside: host })!;
     expect(peel.foldRefusal(desktopId, page, other)).not.toBeNull();
   });
+
+  it('a page opened beside a pane that already has tabs joins them, in front; beside a plain pane it is a pane', async () => {
+    const { paneTabs, desktopId, host, page, d } = await setup();
+    expect(paneTabs.isFolded(desktopId, page), 'beside a pane with no tabs: a pane of its own, as before').toBe(false);
+    paneTabs.see(desktopId, host, ['cli', 'surface:proc-1:usage']);
+    const next = desktopStore.addViewerProcess(desktopId, { id: 'viewer-3', path: '/srv/c.md', name: 'c.md' }, { beside: host })!;
+    expect(paneTabs.foldedHostOf(desktopId, next)).toBe(host);
+    expect(d().foregroundProcessId).toBe(host);
+  });
 });
+
