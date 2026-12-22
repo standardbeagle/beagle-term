@@ -676,6 +676,14 @@ describe('desktop:restored focus selection', () => {
     desktopStore.initialize();
   });
 
+  /** Loads the window afresh with this layout: only a load's first `desktop:restored` is read, so a second emit does nothing. */
+  function boot(layout: { desktops: unknown[] }) {
+    handlers.clear();
+    desktopStore.cleanup();
+    desktopStore.initialize();
+    emit('desktop:restored', layout);
+  }
+
   /** A restored desktop with optional processes. */
   function rd(id: string, isActive: boolean, processCount: number) {
     const processes = Array.from({ length: processCount }, (_, i) => ({
@@ -783,7 +791,7 @@ describe('desktop:restored focus selection', () => {
     await arrives('d3', third);
     expect(desktopStore.activeDesktopId).toBe('d1');
 
-    emit('desktop:restored', { desktops: [rd('d1', true, 1), { ...rd('d3', false, 1), ...away }, { ...rd('d4', false, 1), ...away }] });
+    boot({ desktops: [rd('d1', true, 1), { ...rd('d3', false, 1), ...away }, { ...rd('d4', false, 1), ...away }] });
     const first = reopen('d3');
     const last = reopen('d4');
     await arrives('d3', first);
@@ -791,7 +799,7 @@ describe('desktop:restored focus selection', () => {
     expect(desktopStore.activeDesktopId).toBe('d4');
 
     // Asked for again while it is still on its way: it is the last one asked for.
-    emit('desktop:restored', { desktops: [rd('d1', true, 1), { ...rd('d3', false, 1), ...away }, { ...rd('d4', false, 1), ...away }] });
+    boot({ desktops: [rd('d1', true, 1), { ...rd('d3', false, 1), ...away }, { ...rd('d4', false, 1), ...away }] });
     const again = reopen('d3');
     const between = reopen('d4');
     desktopStore.reattachDesktop('d3');
@@ -801,14 +809,14 @@ describe('desktop:restored focus selection', () => {
     expect(desktopStore.activeDesktopId).toBe('d3');
 
     // Going to something on the desktop in front is staying there.
-    emit('desktop:restored', { desktops: [rd('d1', true, 1), { ...rd('d3', false, 1), ...away }] });
+    boot({ desktops: [rd('d1', true, 1), { ...rd('d3', false, 1), ...away }] });
     const late = reopen('d3');
     desktopStore.setActiveDesktop('d1');
     await arrives('d3', late);
     expect(desktopStore.activeDesktopId).toBe('d1');
 
     // So is bringing another of its processes to the front.
-    emit('desktop:restored', { desktops: [rd('d1', true, 2), { ...rd('d3', false, 1), ...away }] });
+    boot({ desktops: [rd('d1', true, 2), { ...rd('d3', false, 1), ...away }] });
     const later = reopen('d3');
     desktopStore.foregroundProcess('d1', 'd1-p1');
     desktopStore.foregroundProcess('d1', 'd1-p0');
@@ -816,14 +824,14 @@ describe('desktop:restored focus selection', () => {
     expect(desktopStore.activeDesktopId).toBe('d1');
 
     // And so is a terminal opened there, or a click into another pane and back.
-    emit('desktop:restored', { desktops: [rd('d1', true, 1), { ...rd('d3', false, 1), ...away }] });
+    boot({ desktops: [rd('d1', true, 1), { ...rd('d3', false, 1), ...away }] });
     const split = reopen('d3');
     setupSessionManager('sm-new', 'local', null);
     desktopStore.createPtyProcess('d1', undefined, undefined, 'sm-new', { beside: 'd1-p0', split: { dir: 'h' } });
     await arrives('d3', split);
     expect(desktopStore.activeDesktopId).toBe('d1');
 
-    emit('desktop:restored', { desktops: [rd('d1', true, 2), { ...rd('d3', false, 1), ...away }] });
+    boot({ desktops: [rd('d1', true, 2), { ...rd('d3', false, 1), ...away }] });
     const front = desktopStore.desktops[0].foregroundProcessId!;
     const other = front === 'd1-p0' ? 'd1-p1' : 'd1-p0';
     const clicked = reopen('d3');
@@ -833,7 +841,7 @@ describe('desktop:restored focus selection', () => {
     expect(desktopStore.activeDesktopId).toBe('d1');
 
     // And another tab of the pane in front, picked or opened there.
-    emit('desktop:restored', { desktops: [rd('d1', true, 1), { ...rd('d3', false, 1), ...away }] });
+    boot({ desktops: [rd('d1', true, 1), { ...rd('d3', false, 1), ...away }] });
     const viewer = processTabKey('viewer-1');
     paneTabs.see('d1', 'd1-p0', [CLI_TAB, viewer]);
     paneTabs.select('d1', 'd1-p0', CLI_TAB);
@@ -843,7 +851,7 @@ describe('desktop:restored focus selection', () => {
     expect(desktopStore.activeDesktopId).toBe('d1');
 
     // Also when they are back on the same tab by the time it is open.
-    emit('desktop:restored', { desktops: [rd('d1', true, 1), { ...rd('d3', false, 1), ...away }] });
+    boot({ desktops: [rd('d1', true, 1), { ...rd('d3', false, 1), ...away }] });
     paneTabs.see('d1', 'd1-p0', [CLI_TAB, viewer]);
     paneTabs.select('d1', 'd1-p0', CLI_TAB);
     const tabbedBack = reopen('d3');
@@ -851,6 +859,25 @@ describe('desktop:restored focus selection', () => {
     paneTabs.select('d1', 'd1-p0', CLI_TAB);
     await arrives('d3', tabbedBack);
     expect(desktopStore.activeDesktopId).toBe('d1');
+
+    // A script putting a folded page in front on another desktop is not the user going anywhere.
+    const page = processTabKey('page');
+    const d2 = rd('d2', false, 1);
+    const withPage = {
+      ...d2,
+      processes: [...d2.processes, { id: 'page', type: 'browser', name: 'report', command: 'http://127.0.0.1:1/' }],
+      attachments: [{
+        id: 'pane-tabs:d2', kind: 'pane-tabs',
+        payload: { seq: 1, groups: { 'd2-p0': { active: CLI_TAB, known: [page], procs: ['page'] } } }
+      }]
+    };
+    boot({ desktops: [rd('d1', true, 1), withPage, { ...rd('d3', false, 1), ...away }] });
+    expect(paneTabs.active('d2', 'd2-p0', [CLI_TAB, page])).toBe(CLI_TAB);
+    const scripted = reopen('d3');
+    browserPanelStore.present('page', 'front');
+    expect(paneTabs.active('d2', 'd2-p0', [CLI_TAB, page])).toBe(page);
+    await arrives('d3', scripted);
+    expect(desktopStore.activeDesktopId).toBe('d3');
     paneTabs.reset();
   });
 
@@ -867,13 +894,14 @@ describe('desktop:restored focus selection', () => {
     const pageUp = async () => { loaded({}); await Promise.resolve(); await Promise.resolve(); };
 
     // Left alone, the page it was left on comes back to the front.
-    emit('desktop:restored', { desktops: [desktop] });
+    boot({ desktops: [desktop] });
     expect(desktopStore.desktops[0].foregroundProcessId).toBe('shell');
     await pageUp();
     expect(desktopStore.desktops[0].foregroundProcessId).toBe('page');
 
     restore.mockReturnValue(new Promise((r) => { loaded = r; }) as never);
-    emit('desktop:restored', { desktops: [desktop] });
+    boot({ desktops: [desktop] });
+    expect(desktopStore.desktops[0].foregroundProcessId).toBe('shell');
     desktopStore.goToTerminal('d1', 'shell');
     await pageUp();
     expect(desktopStore.desktops[0].foregroundProcessId).toBe('shell');

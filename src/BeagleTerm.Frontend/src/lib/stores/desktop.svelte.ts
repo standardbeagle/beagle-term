@@ -945,7 +945,8 @@ function createDesktopStore() {
     isDocked: (desktopId, processId) => dockStore.isDocked(desktopId, processId),
     undock: (desktopId, processId) => dockStore.undock(desktopId, processId),
     foldedHostOf: (desktopId, processId) => foldHost(desktopId, processId),
-    showFolded: (desktopId, host, processId) => paneTabs.select(desktopId, host, processTabKey(processId)),
+    // Not a pick: a script's focus comes this way too, and the user's own way here (goToProcess) says so itself.
+    showFolded: (desktopId, host, processId) => paneTabs.select(desktopId, host, processTabKey(processId), false),
     joinTabs: (desktopId, beside, processId) => joinTabGroup(desktopId, beside, processId)
   });
   const hist = createHistoryStore(ctx);
