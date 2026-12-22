@@ -39,7 +39,7 @@
   import MetaLine, { type MetaPhrase } from './MetaLine.svelte';
   import ActivityBadges from '../ActivityBadges.svelte';
   import { badgeText, type OwnedBadge } from '$lib/terminal/activity-badges';
-  import { lineDetail, stateText, type ProcessLine, type StateLine } from '$lib/utils/process-line';
+  import { branchWorthSaying, lineDetail, stateText, type ProcessLine, type StateLine } from '$lib/utils/process-line';
   import { projectFace } from '$lib/utils/project-face';
   import HostTag from './HostTag.svelte';
   import RailIcon, { type RailIconName } from './rail-icons.svelte';
@@ -127,6 +127,8 @@
     stateSaid?: StateLine | null;
     /** The title sits beside the project instead of on its own line: the list is out of height (rail-fit.ts). */
     oneLine?: boolean;
+    /** Say which agent works there: it is not the one most of the desktop's programs run. */
+    sayAgent?: boolean;
     /** What tells it from another row that reads the same. */
     twin?: string;
     /** Buttons at the row's end — an ended process's Resume and Dismiss (EndedTileActions). */
@@ -137,7 +139,7 @@
     node, now, tabStop, posinset, setsize, onActivate, level = 2, crumb,
     processId, processType, foreground = false, onContextMenu, onClose, renaming = false, onRename, onRenameDone,
     onPressDrag, dragOffset = null, settling = false, process, chat, executing = false, desktopName, badges = [], actions,
-    line = null, stateSaid = null, oneLine = false, twin
+    line = null, stateSaid = null, oneLine = false, twin, sayAgent = false
   }: Props = $props();
 
   // ── Who it is (the dock card's derivation, process-identity.ts) ────────────────────────────
@@ -301,9 +303,20 @@
   const face = $derived(line?.leadIsProject ? projectFace(line.lead) : null);
   const needsYou = $derived(stateSaid?.tone === 'needs');
   const detail = $derived(line ? lineDetail(line, twin) : null);
+  /** Beside a title when there is room for all of it, as on the dock's card. */
+  const sideBranch = $derived(line && detail && !detail.isBranch && !detail.beside ? branchWorthSaying(line.branch) : null);
+  /** A title that is cut is whole in its tooltip; the command is in the details card. */
+  const wholeDetail = $derived([detail?.text, detail?.beside ?? sideBranch].filter(Boolean).join(' · '));
   const hasDetail = $derived(!!(detail?.text || detail?.beside));
   /** The second line of a `line` row: only what the first does not say. */
   const more = $derived(phrases.filter((p) => p.key === 'why' || p.key === 'cwd' || p.key.startsWith('fail')));
+  /** The words of a `line` row as drawn: the state is beside the project, and the title under both unless it has no line of its own. */
+  const shownWords = $derived.by(() => {
+    if (!line) return [];
+    const state = stateSaid ? stateText(stateSaid) : null;
+    const title = [detail?.text, detail?.beside];
+    return [line.lead, ...(oneLine ? [...title, state] : [state, ...title, sideBranch]), node.hostLabel, ...more.map((p) => p.text)];
+  });
   // An ended row always says so: "ended" is the whole difference from a quiet one.
   const isEnded = $derived(node.status === 'exited' || node.status === 'lost');
   const twoLines = $derived(isEnded || orb !== null || failure.length > 0 || !!node.hostLabel || !!crumb || !!whoLine || !!placeName || !!placeLine || awaitsPlace);
@@ -322,7 +335,7 @@
   aria-posinset={posinset}
   aria-setsize={setsize}
   aria-label={line
-    ? `${programAccessibleName(node, { who: who?.who, lead: line.lead, about: detail?.text, branch: detail?.beside, state: stateSaid ? stateText(stateSaid) : null })}${badgeWords}. Enter to open.`
+    ? `${programAccessibleName(node, shownWords, who?.who)}${badgeWords}. Enter to open.`
     : who
     ? `${who.who}: ${who.lead}${whoLine ? `, ${whoLine}` : ''} — ${nodeAccessibleName(node, age)}${badgeWords}`
     : `${nodeAccessibleName(node, age)}${badgeWords}`}
@@ -359,7 +372,7 @@
     {#if line}
       <!-- Whose work it is: the project's letters in its colour; its state a badge on it. The agent is in the details card. -->
       <span class="mark tile" class:plain={!face} data-testid="rail-mark" data-mark={face?.mark ?? identity?.mark ?? '›_'} aria-hidden="true"></span>
-      {#if orb}<span class="badge"><StateOrb state={orb} halo={orb === 'needs'} size={10} /></span>{/if}
+      {#if orb || !notRunning}<span class="badge"><StateOrb state={orb ?? (identity?.agent ? 'idle' : 'shell')} halo={orb === 'needs'} size={10} /></span>{/if}
     {:else if who}
       <!-- Who runs: the agent's mark in its colour (the dock card's), its state a badge on it. -->
       <span class="mark" data-testid="rail-mark" data-mark={who.mark} aria-hidden="true"></span>
@@ -394,8 +407,9 @@
         />
       {:else if line}
         <span class="p" data-testid="rail-lead" title={line.lead}>{line.lead}</span>
+        {#if who && sayAgent && !(hasDetail && oneLine)}<span class="ag" data-testid="rail-agent" data-mark={who.mark} title={who.who} aria-hidden="true"></span>{/if}
         {#if detail && hasDetail && oneLine}
-          <span class="a" data-testid="rail-about" title={node.detail ?? node.title}>{detail.text ?? ''}{#if detail.beside}<span class="tw">{detail.text ? ' · ' : ''}{detail.beside}</span>{/if}</span>
+          <span class="a" class:branch={detail.isBranch} data-testid="rail-about" title={wholeDetail}>{detail.text ?? ''}{#if detail.beside}<span class="tw">{detail.text ? ' · ' : ''}{detail.beside}</span>{/if}</span>
         {/if}
       {:else}
         <span class="t" data-testid={who ? 'rail-lead' : undefined} title={node.title}>{title}</span>
@@ -417,7 +431,7 @@
       {:else if age}<span class="age">{age}</span>{/if}
     </span>
     {#if line}
-      {#if detail && hasDetail && !oneLine}<span class="d2" data-testid="rail-about" title={node.detail ?? node.title}>{detail.text ?? ''}{#if detail.beside}<span class="tw">{detail.text ? ' · ' : ''}{detail.beside}</span>{/if}</span>{/if}
+      {#if detail && hasDetail && !oneLine}<span class="d2"><span class="d2t" class:branch={detail.isBranch} data-testid="rail-about" title={wholeDetail}>{detail.text ?? ''}{#if detail.beside}<span class="tw">{detail.text ? ' · ' : ''}{detail.beside}</span>{/if}</span>{#if sideBranch}<span class="d2b branch">{sideBranch}</span>{/if}</span>{/if}
       {#if more.length > 0 || node.hostLabel}<MetaLine phrases={more} lead={node.hostLabel ? hostLead : undefined} />{/if}
     {:else if twoLines}
       <MetaLine phrases={orb === null && !isEnded ? phrases.filter((p) => p.key !== 'state') : phrases} lead={node.hostLabel ? hostLead : undefined} />
@@ -576,17 +590,18 @@
   }
 
   /* ── A program's row (`line`): the project first, one line ─────────────────────────────────── */
-  .node.line { gap: 9px; padding: 4px 8px 4px 6px; font-size: var(--fs-title); }
-  .node.line .lead.marked { width: 20px; height: 20px; margin-top: -1px; }
+  .node.line { gap: 11px; padding: 4px 8px 4px 6px; font-size: var(--fs-title); }
+  .node.line .lead.marked { width: 22px; height: 22px; margin-top: -1px; }
+  /* Clear of the letters: it sits on the tile's corner, not on it. */
+  .node.line .badge { right: -6px; bottom: -6px; }
   .mark.tile {
-    width: 20px;
-    height: 20px;
+    width: 22px;
+    height: 22px;
     border-radius: 5px;
     color: var(--text-primary);
     background: color-mix(in srgb, var(--project-color, var(--text-muted)) 28%, var(--rail-bg));
     box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--project-color, var(--text-muted)) 60%, transparent);
-  }
-  .mark.tile::before { font-size: 9.5px; }
+  }  .mark.tile::before { font-size: 9.5px; }
   .mark.tile.plain { color: var(--text-muted); }
   .node.line.two .txi { min-height: 0; }
   .p {
@@ -622,11 +637,31 @@
     line-height: 16px;
     font-size: var(--fs-meta);
     color: var(--text-muted);
+    display: flex;
+    flex-wrap: wrap; /* a branch that does not fit goes to a second line, which is not shown */
+    column-gap: 8px;
     overflow: hidden;
-    text-overflow: ellipsis;
     white-space: nowrap;
   }
-  .node.needs-you .d2 { color: var(--text-primary); }
+  .d2b { color: var(--text-subtle); }
+  .d2t { flex: 0 1 auto; max-width: 100%; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+  .branch::before { content: '⎇ '; opacity: 0.8; }
+  /* Who works there, as on the dock's tile: small and neutral. */
+  .ag {
+    flex: none;
+    align-self: center;
+    padding: 0 3px;
+    border: 1px solid var(--border);
+    border-radius: 4px;
+    font-size: 9px;
+    line-height: 12px;
+    font-weight: 600;
+    color: var(--text-subtle);
+  }
+  .ag::before { content: attr(data-mark); }
+  /* The muted grey is too faint on a row with a background of its own. */
+  .node.needs-you .d2, .node.needs-you .d2b, .node.needs-you .a, .node.needs-you .s:not([data-tone='needs']),
+  .node.foreground .d2, .node.foreground .d2b, .node.foreground .a, .node.foreground .s:not([data-tone='needs']) { color: var(--text-primary); }
   /* The one that needs the user: the only tinted row, the only bar. */
   .node.needs-you {
     background: color-mix(in srgb, var(--st-needs) 12%, var(--rail-bg));

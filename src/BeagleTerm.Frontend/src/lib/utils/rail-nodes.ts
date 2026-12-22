@@ -713,10 +713,13 @@ export function nodeAccessibleName(n: RailNode, age: string | null): string {
   return `${parts.join(', ')}. Enter to open.`;
 }
 
-/** A program row's accessible name, in the order it reads (`line`, process-line.ts): project, what it is about, its state, its machine. */
-export function programAccessibleName(n: RailNode, f: { who?: string | null; lead: string; about?: string | null; branch?: string | null; state?: string | null }): string {
-  const said = [f.lead, f.branch, f.about, f.who ? null : KIND_WORD[n.kind], f.state, ...lastFailurePhrases(n), n.hostLabel ? `on ${n.hostLabel}` : null].filter(Boolean).join(', ');
-  return `${f.who ? `${f.who}: ` : ''}${said}`;
+/**
+ * A program row's accessible name: the words it shows, in the order it shows them, so someone who says what they see
+ * reaches it; then what only a badge or a colour says — a failure, the agent, else the kind of row.
+ */
+export function programAccessibleName(n: RailNode, shown: ReadonlyArray<string | null | undefined>, who?: string | null): string {
+  const words = shown.filter((w): w is string => !!w);
+  return [...words, ...lastFailurePhrases(n).filter((w) => !words.includes(w)), who ?? KIND_WORD[n.kind]].filter(Boolean).join(', ');
 }
 
 /** A desktop's children, counted for its accessible name: "1 needs you", "2 working". */

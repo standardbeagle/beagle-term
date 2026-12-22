@@ -103,10 +103,10 @@ export function branchWorthSaying(branch: string | null): string | null {
  * What a list says after the project: the title, with the branch or number that tells it from a twin; for a session with
  * no title its branch instead, since the agent's name beside a dozen of the same agent says nothing (its mark does).
  */
-export function lineDetail(line: ProcessLine, twin?: string): { text: string | null; beside: string | null } {
+export function lineDetail(line: ProcessLine, twin?: string): { text: string | null; beside: string | null; isBranch: boolean } {
   if (line.untitled || !line.about) {
     const branch = twin && !twin.startsWith('#') ? twin : branchWorthSaying(line.branch);
-    if (branch) return { text: branch, beside: twin && twin !== branch ? twin : null };
+    if (branch) return { text: branch, beside: twin && twin !== branch ? twin : null, isBranch: true };
   }
-  return { text: line.about, beside: twin ?? null };
+  return { text: line.about, beside: twin ?? null, isBranch: false };
 }

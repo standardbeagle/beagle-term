@@ -738,7 +738,7 @@
             showHandle={!collapsedCol && column.type === 'preview'}
             handleTestId="dock-drag-handle"
             label="{columnName(column, ci)} column"
-            gap={column.type === 'compact' ? '6px' : '6px'}
+            gap="6px"
             outside={outsideColumn(column.id)}
             onDropOutside={dropTileOutside}
             onDragMove={(at) => { dragOverColumn = at ? (columnBodyAt(at.x, at.y)?.dataset.columnId ?? null) : null; }}
@@ -1063,6 +1063,13 @@
   .dock-icon-btn:focus-visible {
     opacity: 1;
     border-color: var(--border-color);
+  }
+
+  /* The grip is for a hand that is about to move a card: there while the pointer or the keyboard is on the card. */
+  @media (hover: hover) {
+    .dock-column-body :global(.sortable-handle) { opacity: 0; }
+    .dock-column-body :global(.sortable-item:hover .sortable-handle),
+    .dock-column-body :global(.sortable-item:focus-within .sortable-handle) { opacity: 1; }
   }
 
   .dock-column-body {

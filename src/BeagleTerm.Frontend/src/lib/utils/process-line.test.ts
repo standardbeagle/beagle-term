@@ -72,15 +72,15 @@ describe('stateLine', () => {
 describe('what is said after the project', () => {
   const line = (title: string, branch: string | null, untitled = false) => ({ ...processLine({ title, project: 'ledger', branch }), untitled });
   it('is the title, and what tells it from a twin', () => {
-    expect(lineDetail(line('Fix the login test', 'fix/login'))).toEqual({ text: 'Fix the login test', beside: null });
-    expect(lineDetail(line('Fix the login test', 'fix/login'), 'fix/login')).toEqual({ text: 'Fix the login test', beside: 'fix/login' });
+    expect(lineDetail(line('Fix the login test', 'fix/login'))).toEqual({ text: 'Fix the login test', beside: null, isBranch: false });
+    expect(lineDetail(line('Fix the login test', 'fix/login'), 'fix/login')).toEqual({ text: 'Fix the login test', beside: 'fix/login', isBranch: false });
   });
   it('is the branch for a session without a title, never the agent and the branch both', () => {
-    expect(lineDetail(line('Claude Code', 'fix/login', true))).toEqual({ text: 'fix/login', beside: null });
-    expect(lineDetail(line('Claude Code', 'main', true), 'main')).toEqual({ text: 'main', beside: null });
+    expect(lineDetail(line('Claude Code', 'fix/login', true))).toEqual({ text: 'fix/login', beside: null, isBranch: true });
+    expect(lineDetail(line('Claude Code', 'main', true), 'main')).toEqual({ text: 'main', beside: null, isBranch: true });
   });
   it('is the agent when the branch says nothing', () => {
-    expect(lineDetail(line('Claude Code', 'main', true))).toEqual({ text: 'Claude Code', beside: null });
-    expect(lineDetail(line('Claude Code', null, true), '#2')).toEqual({ text: 'Claude Code', beside: '#2' });
+    expect(lineDetail(line('Claude Code', 'main', true))).toEqual({ text: 'Claude Code', beside: null, isBranch: false });
+    expect(lineDetail(line('Claude Code', null, true), '#2')).toEqual({ text: 'Claude Code', beside: '#2', isBranch: false });
   });
 });

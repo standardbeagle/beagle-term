@@ -218,7 +218,7 @@
     {/each}
   </span>
   <span class="icon-lead" data-testid="dock-icon-caption">{line.lead}</span>
-  {#if detail.text || detail.beside}<span class="icon-about" data-testid="dock-icon-about">{[detail.text, detail.beside].filter(Boolean).join(' · ')}</span>{/if}
+  {#if detail.text || detail.beside}<span class="icon-about" class:branch={detail.isBranch} data-testid="dock-icon-about">{[detail.text, detail.beside].filter(Boolean).join(' · ')}</span>{/if}
   <span class="icon-state" data-testid="dock-icon-state" class:needs={needsYou}>{stateWords}</span>
   <span class="sr-only" role="status">{line.lead}: {status?.label ?? ACTIVITY_STATE_LABEL[ringState]}</span>
 </div>
@@ -401,7 +401,7 @@
   }
 
   .icon-lead {
-    margin-top: 2px;
+    margin-top: 5px;
     font-size: var(--fs-meta);
     font-weight: 650;
     line-height: 1.25;
@@ -415,8 +415,11 @@
     line-height: 1.3;
     white-space: nowrap;
     text-overflow: ellipsis;
-    color: var(--text-muted);
+    /* What tells one from the next of its project: read before the state under it. */
+    color: var(--text-primary);
   }
+
+  .icon-about.branch::before { content: '⎇ '; }
 
   .icon-state {
     font-size: var(--fs-label);

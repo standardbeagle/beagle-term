@@ -696,8 +696,8 @@
   }
 
   .dock-detail.waiting {
-    opacity: 0.9;
-    color: var(--accent-yellow, inherit);
+    opacity: 1;
+    color: var(--tx-needs);
   }
 
   .dock-detail.interrupted {
@@ -953,7 +953,6 @@
   .dock-branch {
     /* Gives way before the title does. */
     flex: 0 1000 auto;
-    min-width: 0;
     min-width: 0;
     overflow: hidden;
     text-overflow: ellipsis;

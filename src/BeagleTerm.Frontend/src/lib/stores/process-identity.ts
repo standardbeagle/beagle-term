@@ -252,10 +252,11 @@ function chatCommandOf(process: DesktopProcess, chat?: AgentChatSlot): string {
  * the folder's name. The home folder is no project: a program there is known by what it is.
  */
 function listProjectOf(process: DesktopProcess, chat?: AgentChatSlot): string | null {
-  const said = daemonProjectName(activityIdOf(process));
-  if (said) return said;
+  // The daemon names a folder that is no repository by its folder, the home folder included.
   const where = processWhere(process, chat);
   if (where.repo?.state !== 'repo' && processCwdDisplay(process, chat)?.text === '~') return null;
+  const said = daemonProjectName(activityIdOf(process));
+  if (said) return said;
   return processProjectName(process, chat);
 }
 
@@ -301,7 +302,10 @@ export function processLineOf(process: DesktopProcess, chat?: AgentChatSlot): Pr
 /** `processLineOf` for a terminal in a shell's transcript, which is no process of the desktop's: by its daemon id. */
 export function terminalLineOf(activityId: string, command: string): ProcessLine {
   const named = processActivity.nameOf(activityId);
-  const place = processActivity.placeOf(activityId)?.project;
+  const at = processActivity.placeOf(activityId);
+  const sm = sessionManagerStore.getSessionManager(processActivity.sessionManagerOf(activityId) ?? '');
+  const home = !at?.project?.branch && !!at?.dir?.cwd && at.dir.cwd === sm?.env?.home;
+  const place = home ? undefined : at?.project;
   const agent = processActivity.get(activityId)?.agent;
   const label = terminalLabel({
     name: named?.name, nameSource: named?.nameSource, commandLine: named?.commandLine, agent,
@@ -419,7 +423,9 @@ export function processHoverRows(
   const reviews = process.daemonProcessId
     ? pendingOf(surfaces.all).filter((r) => r.surface.ownerProcessId === process.daemonProcessId)
     : [];
+  const line = processLineOf(process, chat);
   const rows = dockHoverRows({
+    title: line.untitled ? undefined : line.about ?? undefined,
     identity: f.identity,
     model: chat?.session.stats?.model,
     commandLine: process.type === 'pty' ? [process.command, ...(process.args ?? [])].join(' ') : undefined,

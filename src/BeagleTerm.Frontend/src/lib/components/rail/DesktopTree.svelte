@@ -176,16 +176,27 @@
     return [...cli, ...needs, ...others].map((l) => ({ node: l.node, line: l.line, twin: twins.get(l.key) }));
   }
 
+  const agentIn = (node: RailNode) => ('activityId' in node && node.activityId ? processActivity.get(node.activityId)?.agent ?? null : null);
+
+  /** The agent most of these rows run: it goes without saying, and only another one is named on its row. */
+  function usualAgentOf(nodes: readonly RailNode[]): string | null {
+    const count = new Map<string, number>();
+    for (const n of nodes) { const a = agentIn(n); if (a) count.set(a, (count.get(a) ?? 0) + 1); }
+    return [...count].sort((a, b) => b[1] - a[1])[0]?.[0] ?? null;
+  }
+
+  const sayAgent = (node: RailNode, usual: string | null) => usual !== null && agentIn(node) !== usual;
+
   /** What each desktop shows under it right now: nothing unless expanded on a wide rail. */
   const children = $derived.by(() => {
-    const out = new Map<string, { notes: NoteRow[]; shown: RailNode[]; rows: TreeRow[]; hidden: number }>();
+    const out = new Map<string, { notes: NoteRow[]; shown: RailNode[]; rows: TreeRow[]; hidden: number; usualAgent: string | null }>();
     if (collapsed) return out;
     for (const d of desktopStore.desktops) {
       if (!railStore.isExpanded(d.id)) continue;
       const nodes = graph.nodesOf(d.id);
       const page = railStore.isShowingAll(d.id) ? { shown: nodes, hidden: 0 } : visibleChildren(nodes);
       const arranged = arrange(d, page.shown);
-      out.set(d.id, { notes: notesOf(d.id), shown: arranged.map((r) => r.node), rows: arranged, hidden: page.hidden });
+      out.set(d.id, { notes: notesOf(d.id), shown: arranged.map((r) => r.node), rows: arranged, hidden: page.hidden, usualAgent: usualAgentOf(page.shown) });
     }
     return out;
   });
@@ -947,6 +958,7 @@
             {node}
             {line}
             {twin}
+            sayAgent={sayAgent(node, kids.usualAgent)}
             oneLine={oneLine.has(node.key)}
             stateSaid={line ? stateOf(desktop, node, humanClock.now) : null}
             now={railClock.now}
