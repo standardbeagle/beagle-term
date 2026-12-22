@@ -73,6 +73,19 @@ public static class BeagleTermPaths
         ".config", "beagleterm");
 
     /// <summary>
+    /// The user's key bindings, <c>keys.kdl</c> under <see cref="ConfigRoot"/>, else the file
+    /// <c>BEAGLE_KEYS_FILE</c> names. The user's configuration, so every instance reads the same one.
+    /// </summary>
+    public static string KeysConfigPath
+    {
+        get
+        {
+            var named = Environment.GetEnvironmentVariable("BEAGLE_KEYS_FILE");
+            return string.IsNullOrEmpty(named) ? Path.Combine(ConfigRoot, "keys.kdl") : named;
+        }
+    }
+
+    /// <summary>
     /// This instance's data directory. The default instance keeps the historical location so an
     /// existing install is not silently orphaned from its own desktops by an upgrade; a named one
     /// gets <c>instances/&lt;name&gt;</c>. The root moves with the <c>data</c> setting
