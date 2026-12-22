@@ -5,17 +5,20 @@ import type { Page } from '@playwright/test';
  * another, text cut without a way to read it, text over text, a target too small for a finger, something only a mouse
  * can use. It names no component, so a new screen is covered by being opened in `ui-configs.spec.ts`.
  *
- * It measures what is IN FRONT: with a dialog or a menu open, only that (the work behind it is measured when nothing
- * covers it). A terminal's and an editor's own drawing (xterm, CodeMirror) is theirs and is skipped.
+ * It measures what is IN FRONT: with a dialog, a menu or a screen that fills the window open, only that (the work
+ * behind it is measured when nothing covers it). A terminal's and an editor's own drawing (xterm, CodeMirror) is
+ * theirs and is skipped.
+ *
+ * A control under a panel or a toast that has its own Close is not a fault: one press brings the control back.
  */
 export type UiFaultRule =
   | 'window-scrolls'   // the page itself is wider or taller than the window
   | 'unreachable'      // a control outside the window, or clipped by a box that does not scroll
-  | 'covered'          // a control whose middle is under something else
+  | 'covered'          // a control whose middle is under something the user can neither close nor scroll away
   | 'text-over-text'   // two pieces of text drawn over each other
   | 'text-cut'         // text cut off with no ellipsis
   | 'no-full-text'     // cut with an ellipsis, and neither a tooltip nor a label holds the whole
-  | 'small-target'     // under 24 x 24 px in a touch configuration (WCAG 2.5.8)
+  | 'small-target'     // under 24 x 24 px in a touch configuration, and nearer to another target than WCAG 2.5.8 allows
   | 'mouse-only';      // looks clickable, and the keyboard cannot reach it
 
 export interface UiFault { rule: UiFaultRule; what: string; detail: string }
@@ -100,7 +103,16 @@ export async function auditUi(page: Page, opts: { touch?: boolean } = {}): Promi
       const at = document.elementFromPoint(Math.min(vw - 2, Math.max(1, (r.left + r.right) / 2)), Math.min(vh - 2, Math.max(1, (r.top + r.bottom) / 2)));
       return !!at && e.contains(at);
     });
-    const scope: Element = layers[layers.length - 1] ?? document.body;
+    // Or a screen laid over the whole window: a terminal opened on the phone, over the list it came from.
+    const filling = () => {
+      let found: Element | null = null;
+      for (let a = document.elementFromPoint(vw / 2, vh / 2); a && a !== document.body; a = a.parentElement) {
+        const r = rectOf(a);
+        if (getComputedStyle(a).position === 'fixed' && r.l <= 1 && r.t <= 1 && r.r >= vw - 1 && r.b >= vh - 1) found ??= a;
+      }
+      return found;
+    };
+    const scope: Element = layers[layers.length - 1] ?? filling() ?? document.body;
     const all = <T extends Element>(sel: string) => [...scope.querySelectorAll<T>(sel)].filter((e) => !e.closest(SKIP) && shown(e));
 
     const root = document.scrollingElement ?? document.documentElement;
@@ -112,7 +124,36 @@ export async function auditUi(page: Page, opts: { touch?: boolean } = {}): Promi
     }
 
     // ---- controls ----
-    for (const el of all<HTMLElement>(CONTROL)) {
+    const controls = all<HTMLElement>(CONTROL);
+    const CLOSE = '[data-panel-close], [aria-label^="Close" i], [title^="Close" i], [aria-label^="Dismiss" i], [title^="Dismiss" i]';
+    /** The boxes `top` is laid in over `el`: positioned, and not holding `el` themselves. */
+    const laidOver = (top: Element, el: Element) => {
+      const boxes: Element[] = [];
+      for (let a: Element | null = top; a && !a.contains(el); a = a.parentElement) {
+        if (['fixed', 'absolute', 'sticky'].includes(getComputedStyle(a).position)) boxes.push(a);
+      }
+      return boxes;
+    };
+    /** Whether the user can take `top` off `el`: it has a Close of its own, or `el` scrolls out from under it. */
+    const movable = (top: Element, el: Element) => laidOver(top, el).some((box) => {
+      if (getComputedStyle(box).position !== 'sticky') return [...box.querySelectorAll(CLOSE)].some(shown);
+      for (let a = box.parentElement; a; a = a.parentElement) {
+        const o = getComputedStyle(a).overflowY;
+        if (o === 'auto' || o === 'scroll') return a.contains(el) && a.scrollHeight > a.clientHeight + 1;
+      }
+      return false;
+    });
+    /** One of a set the arrow keys move in: it, or the row it is on, has a twin that holds the set's place in the tab order. */
+    const roves = (el: Element) => {
+      for (let a = el.closest('[tabindex="-1"]'); a && a !== scope; a = a.parentElement?.closest('[tabindex="-1"]') ?? null) {
+        const own = name(a);
+        if ([...scope.querySelectorAll('[tabindex="0"]')].some((twin) => name(twin) === own)) return true;
+      }
+      return false;
+    };
+    const small: { el: HTMLElement; hit: DOMRect }[] = [];
+    const targets: { el: HTMLElement; hit: DOMRect }[] = [];
+    for (const el of controls) {
       const { rect, cut } = visiblePart(el);
       if (cut) report('unreachable', el, cut);
       if (rect && !cut) {
@@ -120,29 +161,43 @@ export async function auditUi(page: Page, opts: { touch?: boolean } = {}): Promi
         const y = (rect.t + rect.b) / 2;
         const top = document.elementFromPoint(x, y);
         const label = (el as HTMLInputElement).labels?.[0];
-        if (top && !el.contains(top) && !top.contains(el) && !label?.contains(top) && getComputedStyle(el).pointerEvents !== 'none') {
+        if (top && !el.contains(top) && !top.contains(el) && !label?.contains(top) && getComputedStyle(el).pointerEvents !== 'none'
+          && !movable(top, el)) {
           report('covered', el, `under ${name(top)}`);
         }
       }
       if (touch && !(el as HTMLButtonElement).disabled) {
         const hit = (el as HTMLInputElement).labels?.[0]?.getBoundingClientRect() ?? el.getBoundingClientRect();
         const inline = getComputedStyle(el).display === 'inline';
-        const small = hit.width < 23.5 || hit.height < 23.5;
+        const undersized = hit.width < 23.5 || hit.height < 23.5;
         // A control may take presses beyond its drawing (an ::after around it), so a small one is pressed 11 px out.
         const cx = (hit.left + hit.right) / 2;
         const cy = (hit.top + hit.bottom) / 2;
         const takes = (dx: number, dy: number) => { const at = document.elementFromPoint(cx + dx, cy + dy); return !!at && el.contains(at); };
-        if (!inline && !cut && rect && small && !(takes(-11, 0) && takes(11, 0) && takes(0, -11) && takes(0, 11))) {
-          report('small-target', el, `${Math.round(hit.width)}x${Math.round(hit.height)}px`);
-        }
+        if (!cut && rect) targets.push({ el, hit });
+        if (!inline && !cut && rect && undersized && !(takes(-11, 0) && takes(11, 0) && takes(0, -11) && takes(0, 11))) small.push({ el, hit });
       }
-      if (el.tabIndex < 0 && !(el as HTMLButtonElement).disabled && !el.closest(ROVING) && !el.matches('[data-no-tab]')) {
+      if (el.tabIndex < 0 && !(el as HTMLButtonElement).disabled && !el.closest(ROVING) && !el.matches('[data-no-tab]') && !roves(el)) {
         report('mouse-only', el, 'not in the tab order');
       }
+    }
+    // WCAG 2.5.8's spacing: a small target is fine while the 24 px circle on it meets no other target, nor another small one's circle.
+    for (const { el, hit } of small) {
+      const cx = (hit.left + hit.right) / 2;
+      const cy = (hit.top + hit.bottom) / 2;
+      const near = targets.find((o) => {
+        if (o.el === el || el.contains(o.el)) return false;
+        const dx = Math.max(o.hit.left - cx, 0, cx - o.hit.right);
+        const dy = Math.max(o.hit.top - cy, 0, cy - o.hit.bottom);
+        if (Math.hypot(dx, dy) < 12) return true;
+        return small.some((s) => s.el === o.el) && Math.hypot((o.hit.left + o.hit.right) / 2 - cx, (o.hit.top + o.hit.bottom) / 2 - cy) < 24;
+      });
+      if (near) report('small-target', el, `${Math.round(hit.width)}x${Math.round(hit.height)}px, next to ${name(near.el)}`);
     }
     for (const el of all<HTMLElement>('*')) {
       if (getComputedStyle(el).cursor !== 'pointer' || el.closest(`${CONTROL}, label, [tabindex], ${ROVING}`)) continue;
       if (el.parentElement && getComputedStyle(el.parentElement).cursor === 'pointer') continue;
+      if (el.querySelector('.xterm textarea')) continue; // a click on a terminal's frame puts the keys in it, as Tab does
       report('mouse-only', el, 'a pointer cursor and no focusable control');
     }
 
