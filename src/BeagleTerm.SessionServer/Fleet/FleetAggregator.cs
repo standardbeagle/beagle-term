@@ -194,7 +194,7 @@ internal static class FleetAggregator
                 q?.Queues.Select(x => x.Measured?.Mode).FirstOrDefault(m => m is not null), q?.Pressure,
                 poll.DownSince?.ToUnixTimeMilliseconds(), poll.AnsweredAt?.ToUnixTimeMilliseconds(),
                 poll.ClockAhead == TimeSpan.Zero ? null : (long)poll.ClockAhead.TotalSeconds,
-                NoCoresWhyOf(q, onHost)));
+                NoCoresWhyOf(q, spec, onHost)));
 
             // tman's runs and holds on this machine, the queue report joined with ls (which has the session and pid).
             var byId = new Dictionary<string, TmanEntry>(StringComparer.Ordinal);
@@ -282,11 +282,11 @@ internal static class FleetAggregator
     /// A surface's budget is what its sibling leaves of the machine, so "0/0" on a healthy Windows box means its WSL side has the
     /// cores. Said in whole cores: tenths would make a new revision of every poll.
     /// </summary>
-    internal static string? NoCoresWhyOf(TmanQueueReport? q, IReadOnlyList<(FleetMachineSpec Spec, MachinePoll Poll)> onHost)
+    internal static string? NoCoresWhyOf(TmanQueueReport? q, FleetMachineSpec spec, IReadOnlyList<(FleetMachineSpec Spec, MachinePoll Poll)> onHost)
     {
         if (q?.Physical is not { Cores: { } all, Peer: { } peer } || q.Queues.Count == 0 || q.Queues.Any(x => x.Budget.Cores >= 0.1)) return null;
         var has = Math.Round((peer.Booked?.Cores ?? 0) + (peer.Outside?.Cores ?? 0), MidpointRounding.AwayFromZero);
-        var sibling = onHost.FirstOrDefault(m => !ReferenceEquals(m.Poll.Queue, q)).Spec?.Name;
+        var sibling = onHost.FirstOrDefault(m => m.Spec.Os != spec.Os).Spec?.Name;   // tman's peer is the side under the other OS
         return has < 1 || sibling is null ? null : FormattableString.Invariant($"{sibling} has {has} of the machine's {all:0.#} cores");
     }
 
