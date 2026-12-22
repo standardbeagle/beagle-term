@@ -80,7 +80,7 @@
   let copiedTimer: ReturnType<typeof setTimeout> | null = null;
 
   onMount(() => {
-    const stopAlloc = fleetAllocationStore.start();
+    const stopAlloc = fleetAllocationStore.start({ watching: true });
     const stopLeases = fleetLeaseStore.start();
     const stopHosts = hostResourcesStore.start();
     const stopClock = humanClock.acquire();

@@ -45,6 +45,8 @@ public class WindowAuthorityInvariantTests
             (Needs.Local, "releasing another's lease as the user"),
         [Ss + "Fleet/FleetRpcHandler.Allocation.cs::if (client.IsLocalWindow && request.GetParam(\"onBehalfOf\") is null) return (null, true, null);"] =
             (Needs.Local, "reserving or cancelling allocations as the user"),
+        [Ss + "Fleet/FleetRpcHandler.cs::if (!client.IsLocalWindow) { await FailAsync(client, request, \"no-identity\", ct); return; }"] =
+            (Needs.Local, "fleet.hostRead: the desktop window reads this host's tman for its own daemon; a phone does not"),
         [Ss + "Fleet/FleetRpcHandler.Allocation.cs::: client.IsLocalWindow && request.GetParam(\"onBehalfOf\") is { ValueKind: JsonValueKind.Object } ob"] =
             (Needs.Local, "fleet.overuseReply: who answered, for a terminal on another host, is the desktop window's to say"),
         [Ss + "Fleet/FleetRpcHandler.Mirror.cs::if (!client.IsLocalWindow) { await FailAsync(client, request, \"no-identity\", ct); return; }"] =
