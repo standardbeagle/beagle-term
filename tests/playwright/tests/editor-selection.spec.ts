@@ -1,7 +1,7 @@
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { test, expect } from '../fixtures/shared';
-import { cmContent, fileEditor, resetAppState, textarea } from '../fixtures';
+import { cmContent, editorCloseBtn, fileEditor, resetAppState, textarea } from '../fixtures';
 import { e2eTmpdir } from '../fixtures/temp';
 
 /**
@@ -12,6 +12,11 @@ let root: string;
 test.beforeAll(() => { root = mkdtempSync(join(e2eTmpdir(), 'beagle-editor-selection-')); });
 test.afterAll(() => { rmSync(root, { recursive: true, force: true }); });
 test.beforeEach(async ({ localPage }) => { await resetAppState(localPage); });
+// An open editor is part of the desktop: the next spec's page would restore it, over the command bar.
+test.afterEach(async ({ localPage }) => {
+  if (await fileEditor(localPage).count()) await editorCloseBtn(localPage).click();
+  await expect(fileEditor(localPage)).toHaveCount(0);
+});
 
 for (const [scheme, background, ink] of [
   ['dark', 'rgb(62, 68, 81)', 'rgb(212, 212, 212)'],
