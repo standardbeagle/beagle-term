@@ -407,7 +407,8 @@
   .tab.lent {
     flex: 0 1 auto;
     width: fit-content;
-    min-width: 220px;
+    /* Room for the name whole beside ⋯, Move and ×. */
+    min-width: 290px;
     max-width: min(46%, 460px);
     padding: 0 2px 0 4px;
     font-weight: 400;

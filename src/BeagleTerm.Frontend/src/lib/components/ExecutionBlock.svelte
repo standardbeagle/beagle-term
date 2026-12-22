@@ -861,6 +861,9 @@
   .running-terminal > .command-header.tile-row.focused { background: var(--bg-elevated); }
   /* Its longer, program-first title gives up pieces instead of pushing ⋯ and × onto a second row. */
   .command-header.tile-row.beside :global(.th-left) { flex: 1 1 0; }
+  /* What is only in sight on hover must not hold room there: the name is what gets cut. Its acts are in the ⋯. */
+  .command-header.tile-row.beside :global(.hover-row),
+  .command-header.tile-row.beside :global(.pane-controls button:not(.more)) { display: none; }
   .check-chip { display: inline-flex; align-items: center; gap: 5px; }
   .check-dot { width: 7px; height: 7px; border-radius: 50%; background: var(--text-muted); }
   .check-chip[data-state='running'] .check-dot { background: var(--accent); }

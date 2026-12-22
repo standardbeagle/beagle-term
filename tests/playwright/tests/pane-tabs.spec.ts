@@ -144,6 +144,8 @@ test.describe('a command\'s panel takes its pane; its CLI is a tab', () => {
       // The terminal has the pane, not a two-line card at the top of it.
       await expect.poll(async () => (await page.locator(`${active} [data-testid="pane-cli-view"] .execution-block`).boundingBox())?.height ?? 0,
         { message: 'the CLI tab does not fill its pane' }).toBeGreaterThan(rootBox!.height * 0.85);
+      expect(await tabOf(page, 'cli').locator('.piece.primary').evaluate((e) => e.scrollWidth - e.clientWidth),
+        'the program name is cut off in its tab').toBeLessThanOrEqual(0);
       await shoot('1-cli-tab');
       await page.keyboard.press('Control+Alt+O');
       await expect(tabOf(page, 'surface')).toHaveAttribute('aria-selected', 'true');
@@ -194,6 +196,9 @@ test.describe('a command\'s panel takes its pane; its CLI is a tab', () => {
       // Nothing sits under the output: no black strip in the pixels below the terminal's last row.
       expect(await page.locator(`${active} [data-testid="layout-pane"]:has-text("usage-cli-${token}") .xterm-viewport`)
         .evaluate((v) => getComputedStyle(v).backgroundColor)).toBe('rgba(0, 0, 0, 0)');
+      // The name is whole in the command's header, not cut to "usa…".
+      expect(await page.locator(`${active} [data-testid="layout-pane"]:has-text("usage-cli-${token}") [data-block-header] .piece.primary`)
+        .evaluate((e) => e.scrollWidth - e.clientWidth), 'the program name is cut off').toBeLessThanOrEqual(0);
       await shoot('3-peeled-out');
       await page.reload();
       await expect(panelHost(page), 'the peeled panel did not survive a reload').toBeVisible({ timeout: 60_000 });
