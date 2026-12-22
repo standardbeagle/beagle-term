@@ -2,14 +2,13 @@ import type { Scenario } from '../lib/types';
 import { blocks, echoMarker, IDLE, stamp } from './_shared';
 
 /**
- * The fix: clearing is a daemon act too. execution-actions.svelte.ts `clearTranscript` folds
- * the page AND sends `sm:mark-cleared`, because the daemon's console timeline is what
+ * The fix: clearing is a daemon act too. execution-actions.svelte.ts `clearTranscript` empties
+ * the page AND sends `sm:clear-output`, because the daemon's console timeline is what
  * `sm:get-history` refills the transcript from on reload — a page-only clear came straight back.
- * The daemon draws a line and deletes nothing; the history reply names it (`clearedThroughSeq`)
- * and what ran before it opens folded (utils/console-clear.ts).
+ * The daemon deletes the finished output, so nothing brings it back (utils/console-clear.ts).
  *
  * Synchronisation is on the backend socket, not on time: the reload waits for the reply to
- * `sm:mark-cleared`, and the "it did not come back" assertion waits for the `sm:history` reply
+ * `sm:clear-output`, and the "it did not come back" assertion waits for the `sm:history` reply
  * the restore asks for. Without the second wait, "not there" could just mean "not restored yet".
  */
 export const clearSurvivesReload: Scenario = {
@@ -50,17 +49,17 @@ export const clearSurvivesReload: Scenario = {
       await demo.caption('Ctrl+L: the terminal is empty.');
 
       const reply = await demo.ws.waitFor(
-        (m) => m.type === 'sm:mark-cleared:result' || m.type === 'sm:mark-cleared:error',
+        (m) => m.type === 'sm:clear-output:result' || m.type === 'sm:clear-output:error',
         { dir: 'received', since: mark, timeoutMs: 20_000 }
       ).catch(() => null);
       expect(
         reply,
-        'the backend never answered sm:mark-cleared — the clear folded the page only, so a reload unfolds it'
+        'the backend never answered sm:clear-output — the clear emptied the page only, so a reload brings the output back'
       ).not.toBeNull();
       expect(reply!.type, `the daemon refused to mark the clear: ${JSON.stringify(reply!.payload)}`)
-        .toBe('sm:mark-cleared:result');
+        .toBe('sm:clear-output:result');
       await demo.pause(1200);
-    }, { note: 'Also waits for the daemon to acknowledge sm:mark-cleared before going on.' });
+    }, { note: 'Also waits for the daemon to acknowledge sm:clear-output before going on.' });
 
     await demo.step('Reload the page and let the restore finish', async () => {
       const mark = demo.ws.mark();

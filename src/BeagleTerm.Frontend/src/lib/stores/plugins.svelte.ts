@@ -208,7 +208,7 @@ function createPluginRegistry() {
     }
   }
 
-  let unsubscribeList: (() => void) | null = null;
+  let unsubscribe: Array<() => void> = [];
 
   /**
    * Bootstrap from app startup so plugin widgets resolve without the Plugins panel ever being
@@ -216,16 +216,27 @@ function createPluginRegistry() {
    */
   function initialize() {
     cleanup();
-    unsubscribeList = on<{ plugins: PluginManifest[] }>('plugins:list:result', (payload) => {
-      syncPlugins(payload.plugins);
-      flushSync();
-    });
+    unsubscribe = [
+      on<{ plugins: PluginManifest[] }>('plugins:list:result', (payload) => {
+        syncPlugins(payload.plugins);
+        flushSync();
+      }),
+      // Switched in Settings → Add-ons or in the Plugins panel: the registry follows what the backend did, whoever asked.
+      on<{ name: string; success: boolean }>('plugins:enable:result', (p) => {
+        if (p.success) enablePlugin(p.name);
+        flushSync();
+      }),
+      on<{ name: string; success: boolean }>('plugins:disable:result', (p) => {
+        if (p.success) disablePlugin(p.name);
+        flushSync();
+      }),
+    ];
     send('plugins:list', {});
   }
 
   function cleanup() {
-    unsubscribeList?.();
-    unsubscribeList = null;
+    for (const undo of unsubscribe) undo();
+    unsubscribe = [];
   }
 
   return {

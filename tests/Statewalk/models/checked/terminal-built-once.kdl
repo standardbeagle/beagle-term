@@ -1,0 +1,75 @@
+// A terminal the user just started is built once, though its block's record changes while they look at it
+// (InlinePtyTerminal, output-groups.ts, copy-on-write.ts).
+//
+// The terminal is built before its process exists: it measures itself, then asks for the process. The answer comes a
+// round trip later and is written on the block's record (which process it runs, and where). The store writes
+// copy-on-write, so the record comes back as a new object, and the list that draws a block's output knows its rows by a
+// key. The key belongs to the record, not to the object, so the answer changes what the row says and not which row it is.
+//
+// The user may also leave the desktop and come back, at any moment. Then the terminal is taken down and another is built:
+// one whose process is still being asked for waits for that answer, and asks for nothing.
+//
+// Safety: a terminal stays while the user looks at it (`stays-while-looked-at`): one torn down under them takes their
+// selection and scroll position with it, and is drawn a second time for nothing.
+// The unprotected variant (unprotected/terminal-built-once.kdl) keys the row on the object, as before: the answer tears
+// down the terminal that asked.
+//
+// Check and TLC only: this is the window's own state, which the daemon's driver does not host. output-groups.test.ts and
+// terminal-built-once.spec.ts, which counts the terminals a browser builds, drive the cases.
+model "terminal-built-once"
+fixture "one-terminal-just-started"
+
+actor "user" role="user"
+actor "window" role="window"
+actor "daemon" role="daemon"
+
+machine "Block" {
+    state "OnScreen" initial=#true terminal=#true observe="its desktop is in front"
+    state "Away" terminal=#true observe="another desktop is in front"
+    instance "b"
+
+    action "leaves" environment=#true description="the user goes to another desktop; the terminal is taken down with the view" {
+        move from="OnScreen" to="Away"
+        roles "user"
+        effect instance="t" from="Built" to="Absent"
+        effect instance="l" from="Looking" to="NotLooking"
+    }
+    action "comesBack" environment=#true description="the user returns to the desktop" {
+        move from="Away" to="OnScreen"
+        roles "user"
+    }
+}
+
+machine "Terminal" {
+    state "Absent" initial=#true observe="the block shows no terminal yet"
+    state "Built" terminal=#true observe="the block shows a terminal"
+    instance "t"
+
+    action "build" description="the terminal is drawn and measured; the first one asks for the process, a later one adopts what was asked" {
+        move from="Absent" to="Built"
+        roles "window"
+        requires "b is OnScreen" bound=#true
+        effect instance="p" from="Unasked" to="Asked"
+        effect instance="l" from="NotLooking" to="Looking"
+    }
+}
+
+machine "Process" {
+    state "Unasked" initial=#true observe="nothing was asked of the daemon"
+    state "Asked" observe="process:spawn is out"
+    state "Answered" terminal=#true observe="it runs; its id and directory are on the block's record"
+    instance "p"
+
+    action "answer" environment=#true description="process:spawned arrives and is written on the record; the row keeps its key" {
+        move from="Asked" to="Answered"
+        roles "daemon"
+    }
+}
+
+machine "Look" {
+    state "NotLooking" initial=#true observe="no terminal has been in front of the user since the block came on screen"
+    state "Looking" terminal=#true observe="the user has had a terminal in front of them since it was built"
+    instance "l"
+}
+
+invariant "stays-while-looked-at" "l is Looking => t is Built"

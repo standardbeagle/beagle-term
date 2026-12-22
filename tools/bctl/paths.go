@@ -7,14 +7,20 @@ package main
 // to one that the other lacks goes red. Change both, and the vectors, together.
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
 	"os"
+	"os/exec"
 	"os/user"
 	"path/filepath"
+	"regexp"
 	"runtime"
+	"slices"
+	"strconv"
 	"strings"
+	"time"
 )
 
 const (
@@ -192,24 +198,69 @@ func currentSocketInputs(s pathSettings) socketInputs {
 	return in
 }
 
-// userTag is the daemon's `UID ?? Environment.UserName`.
+// userTag is the daemon's SocketPathBuilder.UserTag: what id -un prints.
 func userTag() string {
-	if uid := os.Getenv("UID"); uid != "" {
-		return uid
-	}
-	if u, err := user.Current(); err == nil && u.Username != "" {
-		name := u.Username
-		if i := strings.LastIndexAny(name, `\`); i >= 0 { // DOMAIN\user on Windows
-			name = name[i+1:]
+	if runtime.GOOS == "windows" {
+		account := ""
+		if u, err := user.Current(); err == nil {
+			account = u.Username
 		}
-		return name
+		return userTagFrom(os.Getenv, account, -1)
 	}
-	for _, v := range []string{"USERNAME", "USER"} {
-		if n := os.Getenv(v); n != "" {
-			return n
+	uid := os.Geteuid()
+	return userTagFrom(os.Getenv, unixAccount(uid), uid)
+}
+
+// unixAccount is the account's name, or "" when the uid has none. A release build has no cgo, and Go's
+// own lookup then reads /etc/passwd only, and user.Current falls back to $USER: a directory account
+// (LDAP, SSSD) is in neither, so id, which asks the system as the daemon does, is asked last.
+func unixAccount(uid int) string {
+	if u, err := user.LookupId(strconv.Itoa(uid)); err == nil && u.Username != "" {
+		return u.Username
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	out, err := exec.CommandContext(ctx, "id", "-un").Output()
+	if err != nil {
+		return "" // no such account: id prints the number and fails
+	}
+	return strings.TrimSpace(string(out))
+}
+
+// userTagFrom is the user part of a fallback socket directory. On Unix (unixUID >= 0) the account's name
+// whole, else the uid's number, as the host prologue's id -un prints it; on Windows the name without its
+// DOMAIN\, else USERNAME. An exported UID used to come first, and then the daemon and the prologue named
+// different directories. Held to tests/fixtures/paths-vectors.json ("userTags").
+func userTagFrom(getenv func(string) string, account string, unixUID int) string {
+	if unixUID >= 0 {
+		if account == "" {
+			return strconv.Itoa(unixUID)
+		}
+		return account
+	}
+	if account == "" {
+		account = getenv("USERNAME")
+	}
+	return account[strings.LastIndex(account, `\`)+1:]
+}
+
+var plainName = regexp.MustCompile(`^[A-Za-z0-9._-]{1,64}$`)
+
+// legacyUIDDirs is SocketPathBuilder.LegacyUidDirectories: where a daemon of a build that named its
+// directory after an exported UID may still be serving. Only looked in, after this build's own.
+func legacyUIDDirs(in socketInputs, exportedUID string) []string {
+	if !plainName.MatchString(exportedUID) || strings.Trim(exportedUID, ".") == "" {
+		return nil
+	}
+	own := socketCandidateDirs(in)
+	in.UserTag = exportedUID
+	var dirs []string
+	for _, d := range socketCandidateDirs(in) {
+		if !slices.Contains(own, d) {
+			dirs = append(dirs, d)
 		}
 	}
-	return ""
+	return dirs
 }
 
 func shortDigest(v string) string {
