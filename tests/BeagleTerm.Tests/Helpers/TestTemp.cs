@@ -10,13 +10,13 @@ namespace BeagleTerm.Tests;
 /// <c>scripts/run-tests.ps1</c> creates <c>&lt;temp&gt;/beagle-run-&lt;runId&gt;/</c> for each run,
 /// passes it as <c>BEAGLE_TEST_TEMP_ROOT</c>, and removes it when the run ends, pass or fail. A test
 /// host started some other way (a raw <c>dotnet test</c>, an IDE) makes its own
-/// <c>beagle-run-testhost-&lt;pid&gt;-&lt;random&gt;</c> — created exclusively (mkdtemp), so a name planted
+/// <c>beagle-run-th-&lt;random&gt;</c> — short, because paths under it are bounded, and created exclusively, so a name planted
 /// or left behind is never adopted — with the same <c>owner.json</c> (pid, process start time, machine), and
 /// removes it at exit. If that root cannot be made, every test that asks for disk fails saying so: there is
 /// no silent fall-back to the bare temp directory. That exit does not always run: a test host the runner kills, or
 /// one that does not finish exiting before vstest gives up on it, keeps its root, and the CI Linux jobs
 /// left one per job in the runners' shared /tmp. So each test host also sweeps, at start, the
-/// <c>beagle-run-testhost-*</c> roots whose owner is provably gone (<see cref="SweepDeadTestHostRoots"/>,
+/// test-host roots whose owner is provably gone (<see cref="SweepDeadTestHostRoots"/>,
 /// the rule <c>scripts/run-temp.ps1</c> applies to every run root), and a wrapped run's sweep takes the rest.
 /// Before this, <see cref="TempStore"/> alone left ~500 <c>beagle-test-*.db</c> files per day on a
 /// Windows box, which does not empty its temp directory on its own.
@@ -30,7 +30,10 @@ namespace BeagleTerm.Tests;
 internal static class TestTemp
 {
     internal const string RootEnvVar = "BEAGLE_TEST_TEMP_ROOT";
-    internal const string TestHostPrefix = "beagle-run-testhost-";
+    internal const string TestHostPrefix = "beagle-run-th-";
+
+    /// <summary>What a test host called its root before: still swept, so that none is left behind.</summary>
+    internal const string OldTestHostPrefix = "beagle-run-testhost-";
 
     /// <summary>A root with no owner that can be checked (unreadable owner.json, another machine's) is left this long.</summary>
     private static readonly TimeSpan UnownedMaxAge = TimeSpan.FromHours(24);
@@ -61,8 +64,8 @@ internal static class TestTemp
         try
         {
             var shared = Path.GetTempPath();
-            SweepDeadOwnedDirectories(shared, TestHostPrefix);
-            root = CreateOwnedDirectory(shared, $"{TestHostPrefix}{Environment.ProcessId}-");
+            SweepDeadTestHostRoots(shared);
+            root = CreateOwnedDirectory(shared, TestHostPrefix);
         }
         catch (Exception ex)
         {
@@ -83,60 +86,69 @@ internal static class TestTemp
     }
 
     /// <summary>
-    /// A new directory under <paramref name="parent"/> named <paramref name="prefix"/> plus a random suffix,
-    /// readable by this user only, with an <c>owner.json</c> (pid, start time, machine) so
-    /// <see cref="SweepDeadOwnedDirectories"/> can tell when it is a leftover. In the shared temp directory the
-    /// create is exclusive (mkdtemp: a name that exists — another user's, planted, an earlier process's — is
-    /// never reused); elsewhere (the user's own runtime directory) a fresh random name is taken. Either way the
-    /// result is checked: a real directory, not a link, mode 0700.
+    /// A new directory under <paramref name="parent"/> named <paramref name="prefix"/> plus 6 random characters (short:
+    /// every one of them is taken from a socket path), readable by this user only, with an <c>owner.json</c> (pid,
+    /// start time, machine) so <see cref="SweepDeadOwnedDirectories"/> can tell when it is a leftover. The name is
+    /// taken exclusively: the directory is made under a name no one can guess, gets its <c>owner.json</c>, and is
+    /// then renamed, which fails on a name that exists (another process's directory is never empty, and a file or
+    /// a planted link is not a directory). <paramref name="label"/> goes in the <c>owner.json</c>, for a reader of a leftover.
     /// </summary>
-    internal static string CreateOwnedDirectory(string parent, string prefix)
+    internal static string CreateOwnedDirectory(string parent, string prefix, string? label = null)
     {
-        string path;
-        if (string.Equals(Path.TrimEndingDirectorySeparator(Path.GetFullPath(parent)),
-                Path.TrimEndingDirectorySeparator(Path.GetFullPath(Path.GetTempPath())), StringComparison.Ordinal))
+        var staged = Path.Combine(parent, prefix + Guid.NewGuid().ToString("N"));
+        CreatePrivateDirectory(staged);
+        try
         {
-            path = Directory.CreateTempSubdirectory(prefix).FullName;
+            using var self = Process.GetCurrentProcess();
+            File.WriteAllText(Path.Combine(staged, "owner.json"), JsonSerializer.Serialize(new
+            {
+                pid = Environment.ProcessId,
+                startTicks = self.StartTime.ToUniversalTime().Ticks,
+                start = self.StartTime.ToUniversalTime().ToString("o"),
+                machine = Environment.MachineName,
+                runId = $"testhost-{Environment.ProcessId}",
+                kind = "testhost",
+                label,
+                createdAt = DateTime.UtcNow.ToString("o"),
+            }));
+            for (var attempt = 0; ; attempt++)
+            {
+                var path = Path.Combine(parent, prefix + Guid.NewGuid().ToString("N")[..RandomLength]);
+                try
+                {
+                    Directory.Move(staged, path);
+                    return path;
+                }
+                catch (Exception ex) when ((ex is IOException or UnauthorizedAccessException) && attempt < 20)
+                {
+                    // The name is taken, or (Windows) a scanner holds the new file for a moment.
+                    if (attempt > 2) Thread.Sleep(20 * attempt);
+                }
+            }
         }
-        else
+        catch
         {
-            do path = Path.Combine(parent, prefix + Guid.NewGuid().ToString("N")[..8]);
-            while (Directory.Exists(path));
-            CreatePrivateDirectory(path);
+            TryDelete(staged);
+            throw;
         }
-        var info = new DirectoryInfo(path);
-        if (info.LinkTarget is not null)
-            throw new IOException($"{path} is a link, not a directory this process made");
-        if (!OperatingSystem.IsWindows())
-        {
-            const UnixFileMode ownerOnly = UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute;
-            if (File.GetUnixFileMode(path) != ownerOnly) File.SetUnixFileMode(path, ownerOnly);   // fails unless ours
-        }
-        using var self = Process.GetCurrentProcess();
-        File.WriteAllText(Path.Combine(path, "owner.json"), JsonSerializer.Serialize(new
-        {
-            pid = Environment.ProcessId,
-            startTicks = self.StartTime.ToUniversalTime().Ticks,
-            start = self.StartTime.ToUniversalTime().ToString("o"),
-            machine = Environment.MachineName,
-            runId = $"testhost-{Environment.ProcessId}",
-            kind = "testhost",
-            createdAt = DateTime.UtcNow.ToString("o"),
-        }));
-        return path;
     }
 
+    /// <summary>The random part of a <see cref="CreateOwnedDirectory"/> name.</summary>
+    internal const int RandomLength = 6;
+
     /// <summary>The test-host roots of <paramref name="tempDir"/>: see <see cref="SweepDeadOwnedDirectories"/>.</summary>
-    internal static int SweepDeadTestHostRoots(string tempDir) => SweepDeadOwnedDirectories(tempDir, TestHostPrefix);
+    internal static int SweepDeadTestHostRoots(string tempDir)
+        => SweepDeadOwnedDirectories(tempDir, TestHostPrefix) + SweepDeadOwnedDirectories(tempDir, OldTestHostPrefix);
 
     /// <summary>
     /// Removes the directories named <paramref name="prefix"/>* under <paramref name="tempDir"/> whose owner
     /// (<c>owner.json</c>, written by <see cref="CreateOwnedDirectory"/>) is provably gone: its pid has no
     /// process, or belongs to a process started at another time (a reused pid — this process's own pid
     /// included, when an earlier process with it left one). A directory whose owner cannot be checked is
-    /// removed only past <see cref="UnownedMaxAge"/>. Never a live owner's. Returns how many were removed.
+    /// removed only past <see cref="UnownedMaxAge"/>, and never with <paramref name="onlyProvenDead"/> (a short prefix
+    /// in a shared directory: it may be anyone's). Never a live owner's. Returns how many were removed.
     /// </summary>
-    internal static int SweepDeadOwnedDirectories(string tempDir, string prefix)
+    internal static int SweepDeadOwnedDirectories(string tempDir, string prefix, bool onlyProvenDead = false)
     {
         var removed = 0;
         IEnumerable<string> roots;
@@ -146,7 +158,7 @@ internal static class TestTemp
         {
             var state = OwnerStateOf(root);
             var stale = state == OwnerState.Dead
-                || (state == OwnerState.Unknown && IsOlderThan(root, UnownedMaxAge));
+                || (!onlyProvenDead && state == OwnerState.Unknown && IsOlderThan(root, UnownedMaxAge));
             if (!stale) continue;
             try
             {
@@ -193,6 +205,28 @@ internal static class TestTemp
         if (startTicks is null) return OwnerState.Unknown;
         // Whole seconds of slack: some platforms report the start time rounded.
         return Math.Abs((started.Ticks - startTicks.Value) / (double)TimeSpan.TicksPerSecond) <= 2 ? OwnerState.Alive : OwnerState.Dead;
+    }
+
+    /// <summary>Removes <paramref name="path"/> and everything in it. False when something in it is still held.</summary>
+    internal static bool TryDelete(string path)
+    {
+        for (var attempt = 0; ; attempt++)
+        {
+            try
+            {
+                if (Directory.Exists(path)) Directory.Delete(path, recursive: true);
+                return true;
+            }
+            catch (Exception ex) when ((ex is IOException or UnauthorizedAccessException) && attempt < 5)
+            {
+                // Windows: a handle a child process or the indexer still holds is released moments later.
+                Thread.Sleep(100 * (attempt + 1));
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                return false;
+            }
+        }
     }
 
     private static bool IsOlderThan(string dir, TimeSpan age)
@@ -253,22 +287,6 @@ public sealed class TestTempDir : IDisposable
     public void Dispose()
     {
         if (Interlocked.Exchange(ref _disposed, 1) == 1) return;
-        for (var attempt = 0; ; attempt++)
-        {
-            try
-            {
-                if (System.IO.Directory.Exists(Path)) System.IO.Directory.Delete(Path, recursive: true);
-                return;
-            }
-            catch (Exception ex) when ((ex is IOException or UnauthorizedAccessException) && attempt < 5)
-            {
-                // Windows: a handle a child process or the indexer still holds is released moments later.
-                Thread.Sleep(100 * (attempt + 1));
-            }
-            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
-            {
-                return; // still held: the run root's removal (or the next host's sweep) takes it
-            }
-        }
+        TestTemp.TryDelete(Path); // still held after that: the run root's removal (or the next host's sweep) takes it
     }
 }
