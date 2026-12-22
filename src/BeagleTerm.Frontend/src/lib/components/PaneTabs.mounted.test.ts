@@ -196,6 +196,7 @@ describe('PaneTabs', () => {
     const cliTab = tabs(el)[0];
     expect(cliTab.querySelector('[data-testid="the-tile-header"]')).not.toBeNull();
     expect(cliTab.querySelector('[data-testid="pane-tab-close"]'), 'one × — the header\'s').toBeNull();
+    expect(cliTab.querySelector('[data-testid="pane-tab-peel"]'), 'it moves like every tab').not.toBeNull();
     expect(el.querySelector('[data-testid="pane-cli-view"] [data-testid="the-tile-header"]')).toBeNull();
     lent.destroy();
     home.remove();
@@ -214,6 +215,18 @@ describe('PaneTabs', () => {
     page.querySelector<HTMLElement>('[data-testid="pane-tab-close"]')!.click();
     expect(h.closeAct).toHaveBeenCalledTimes(1);
     expect(h.closePanelView).not.toHaveBeenCalled();
+  });
+
+  it("the CLI tab's Move works with the CLI in front too: its panel keeps the pane", () => {
+    h.panels = [usage];
+    const el = render();
+    tabs(el)[0].click();
+    flushSync();
+    tabs(el)[0].querySelector<HTMLElement>('[data-testid="pane-tab-peel"]')!.click();
+    flushSync();
+    document.querySelector<HTMLElement>('[data-testid="pane-tab-peel-dock"]')!.click();
+    flushSync();
+    expect(h.peelCli).toHaveBeenCalledWith('d1', 'tile-1', usageKey, 'dock');
   });
 });
 

@@ -60,7 +60,7 @@
       : ''}</span>
     <button type="button" data-testid="panel-put-back" disabled={!!refusal}
       title={refusal ?? `Make it a tab of ${hostName} again, beside its command line${hostDocked ? ` (brings ${hostName} back from the dock)` : ''}`}
-      onclick={() => putBack(processId)}>⇲ {hostDocked ? `Rejoin ${hostName}` : `Back into ${hostName}`}</button>
+      onclick={() => putBack(processId)}>⇲ Back into {hostName ?? 'its command'}</button>
     <button type="button" class="x" data-panel-close data-testid="panel-host-close" title="Close this panel"
       aria-label="Close this panel" onclick={close}>×</button>
   </div>

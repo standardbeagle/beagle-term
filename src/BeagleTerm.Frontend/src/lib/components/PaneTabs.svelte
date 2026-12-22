@@ -129,7 +129,9 @@
   function peel(key: string, target: PeelTarget) {
     if (!desktopId || !hostId) return;
     if (key === CLI_TAB) {
-      if (shown) peelCli(desktopId, hostId, shown.key, target);
+      // The CLI leaves its panels: the one in front (else the first) keeps the pane.
+      const stays = shown ?? panels[0];
+      if (stays) peelCli(desktopId, hostId, stays.key, target);
       return;
     }
     peelTab(desktopId, hostId, key, target);
@@ -257,12 +259,14 @@
           <span class="label own">{view?.title ?? cliLabel}</span>
           {#if view?.kind === 'surface' && view.surface.state === 'closed'}<span class="state">ended</span>
           {:else if view?.kind === 'surface' && view.surface.state === 'stale'}<span class="state">stale</span>{/if}
-          {#if view || (cliLeaves && !headerLent)}
+          {#if view || cliLeaves}
             <button type="button" class="act peel" data-testid="pane-tab-peel" tabindex="-1"
               title="Move to its own panel: a pane, the dock or a desktop (or drag the tab)"
               aria-label={`Move ${view?.title ?? cliLabel} to its own panel`}
               onclick={(e) => { e.stopPropagation(); openMenu(key, e.currentTarget.closest('.tab') as HTMLElement); }}
               >⇱<span class="act-label">Move</span></button>
+          {/if}
+          {#if view || (cliLeaves && !headerLent)}
             <button type="button" class="act close" data-panel-close data-testid="pane-tab-close" tabindex="-1"
               title={view ? `Close ${view.title}` : `Close this view: ${cliLabel} keeps running on the dock, the panel stays`}
               aria-label={view ? `Close ${view.title}` : `Close ${cliLabel}'s view`}
@@ -418,12 +422,27 @@
   .header-slot :global(.th-left) {
     flex: 1 1 auto;
   }
-  .header-slot :global(.th-left),
-  .header-slot :global(.th-rest) {
+  .header-slot :global(.th-left) {
     flex-wrap: nowrap;
     white-space: nowrap;
     min-width: 0;
     overflow: hidden;
+  }
+  /* Pieces after the name drop whole when the tab runs out of room (the header's own rule), never cut mid-word. */
+  .header-slot :global(.th-rest) {
+    height: 18px;
+    overflow: hidden;
+  }
+  /* Behind, the command's name is no stronger than any other tab's: only the tab in front is bold. */
+  .tab.lent:not(.on) .header-slot :global(.primary) {
+    font-weight: 400;
+  }
+  .tab.lent:not(.on) .header-slot :global(.th-title) {
+    color: var(--fg-muted);
+  }
+  /* Its header fills the tab: leave the tab-in-front's top edge showing. */
+  .tab.lent {
+    padding-top: 2px;
   }
   .header-slot > :global(.command-header) {
     flex: 1 1 auto;
@@ -449,8 +468,11 @@
   }
   .glyph {
     font-family: var(--font-mono);
-    font-size: 11px;
-    opacity: 0.8;
+    font-size: 13px;
+    color: var(--fg-secondary);
+  }
+  .tab.on .glyph {
+    color: var(--fg-primary);
   }
   .label {
     min-width: 0;
@@ -553,6 +575,9 @@
     }
     /* A segment says the command's name; its header (⋯, ×) is for a pane wide enough to hold it. */
     .tab.lent {
+      flex: 1 1 0;
+      width: auto;
+      min-width: 0;
       max-width: none;
       padding: 4px 8px;
     }
