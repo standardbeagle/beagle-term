@@ -68,6 +68,8 @@ export interface ShutdownQuestion {
   lines: string[];
   /** The desktops of a group, each with what it would end. */
   desktops?: { id: string; name: string; detail: string }[];
+  /** The terminals and chats that end, each by name and by what it is doing; absent when none has a name. */
+  work?: { id: string; name: string; detail: string }[];
   confirmLabel: string;
   /** The answer abandons work that cannot be ended: Keep holds the focus. */
   forgets?: boolean;
@@ -87,6 +89,8 @@ export interface ShutdownActs {
   /** The window already knows this host cannot be reached. */
   isDown(hostKey: string): boolean;
   hostLabel(host: WorkHost): string;
+  /** What the window calls a record and says it is doing; null when it knows no name for it. */
+  describe(record: WorkRecord): { name: string; detail: string } | null;
   /** The other host the desktop lives on; null for this computer's (or when the window does not know). */
   ownerLabel(id: string): string | null;
   report(target: ShutdownTarget, phase: ShutdownPhase | null): void;
@@ -112,6 +116,17 @@ export function unreachableLines(records: readonly WorkRecord[], label: (h: Work
   }
   return [...byHost.values()].map((rs) =>
     `${label(rs[0].host!)} can't be reached, so ${workWords(rs)} there can't be stopped.`);
+}
+
+/** The work a question ends, by name; undefined when nothing on it has one, so the count alone says as much. */
+function workRows(work: readonly WorkRecord[], acts: ShutdownActs): ShutdownQuestion['work'] {
+  const known = work.map((record) => ({ record, said: acts.describe(record) }));
+  if (!known.some((k) => k.said)) return undefined;
+  return known.map(({ record, said }) => ({
+    id: record.id,
+    name: said?.name ?? (record.kind === 'chat' ? 'Agent chat' : 'Terminal'),
+    detail: said?.detail ?? (record.host ? `on ${acts.hostLabel(record.host)}` : '')
+  }));
 }
 
 /** One sentence, ended. */
@@ -164,7 +179,9 @@ export async function confirmShutdownDesktop(target: ShutdownTarget, acts: Shutd
   const preview = looked.value;
 
   const lost = outOfReach(preview, acts);
-  const ends = workWords(preview.work.filter((w) => !lost.includes(w)));
+  const ending = preview.work.filter((w) => !lost.includes(w));
+  const ends = workWords(ending);
+  const work = workRows(ending, acts);
   let forget = lost.map((w) => w.id);
   const unreachable = unreachableLines(lost, acts.hostLabel);
 
@@ -175,6 +192,7 @@ export async function confirmShutdownDesktop(target: ShutdownTarget, acts: Shutd
     const ok = await acts.ask({
       title: `Shut down “${target.name}”?`,
       lines: [...lines, ...unreachable, ...(lost.length > 0 ? [FORGET_COST] : [])],
+      ...(work ? { work } : {}),
       confirmLabel: lost.length > 0 ? 'Forget it anyway' : 'Shut down',
       ...(lost.length > 0 ? { forgets: true } : {})
     });

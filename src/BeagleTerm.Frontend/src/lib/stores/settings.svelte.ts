@@ -285,7 +285,7 @@ function createSettingsStore() {
     get psbashrcPath() { return psbashrcPath; },
     get claudeTui() { return claudeTui; },
     get smartCd() { return smartCd; },
-    /** A terminal's own header title (an xterm block, a terminal tile): `{project} {branch} {host}` by default. */
+    /** A terminal's own header title (an xterm block, a terminal tile): `DEFAULT_TERMINAL_TITLE` by default. */
     get tileTitleTerminal() { return tileTitleTerminal; },
     /** A console pane's header title (the CLI wrapper): `{name} {host}` by default. */
     get tileTitleShell() { return tileTitleShell; },

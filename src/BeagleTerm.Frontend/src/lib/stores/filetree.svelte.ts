@@ -190,15 +190,18 @@ function createFileTreeStore() {
 
     unsubscribes.push(
       on<FileTreeListResultPayload>('filetree:listResult', (payload) => {
-        const smId = payload.sessionManagerId;
-        const path = payload.path;
+        // Filed under what was asked: an error reply carries no path, and filed by the reply it was dropped, leaving a
+        // tree with neither files, the error nor a Retry.
+        const asked = payload.correlationId ? pendingLists.get(payload.correlationId) : undefined;
+        const smId = asked?.smId;
+        const path = asked?.path;
         const entries = payload.entries ?? [];
         const error = payload.error ?? null;
         // Only cache a response we still want: one whose request is still pending. A response for a
         // directory that was unwatched/pruned mid-flight (collapse during a coalesced re-list) is
         // dropped rather than re-populating the pruned key — otherwise it would defeat the
         // prune-on-unwatch bound and mask a needed re-list on the next expand.
-        const wanted = !!payload.correlationId && pendingLists.has(payload.correlationId);
+        const wanted = !!asked;
         // on() runs outside Svelte's event loop — flushSync so the DOM repaints now.
         flushSync(() => {
           if (wanted && smId && path) {
@@ -227,6 +230,23 @@ function createFileTreeStore() {
             { entries, truncated: payload.truncated ?? false, error: payload.error ?? null });
         }
       })
+    );
+
+    unsubscribes.push(
+      on<{ sessionManagerId?: string; path?: string; watching?: boolean; error?: string | null }>(
+        'filetree:watchResult',
+        (payload) => {
+          // The tree lists a directory and only then watches it (FileTree.loadRoot, FileTreeNode's
+          // expand). A change that lands after the listing's snapshot and before the watch is
+          // installed raises no event, so it stayed missing until something else changed there —
+          // a folder made by another program right after the tree opened never appeared. The
+          // installed watch sees everything from here on, so one re-list now closes the gap.
+          const smId = payload.sessionManagerId;
+          if (!smId || !payload.path || payload.error || payload.watching !== true) return;
+          const key = keyOf(smId, payload.path);
+          if (watchedByKey.has(key) && entriesByKey.has(key)) scheduleRelist(smId, payload.path);
+        }
+      )
     );
 
     unsubscribes.push(
@@ -421,6 +441,10 @@ function createFileTreeStore() {
       });
       return;
     }
+    // Before the flush below, not after it: the flush may mount the next tree on this same folder (the console gave way
+    // to a terminal in it), whose listing is then in flight, and cancelling after it left that tree blank for good.
+    pendingRelists.delete(key);
+    cancelPending(sessionManagerId, path);
     flushSync(() => {
       {
         const nextWatched = new Map(watchedByKey);
@@ -443,10 +467,6 @@ function createFileTreeStore() {
         errorsByKey = nextErrors;
       }
     });
-    pendingRelists.delete(key);
-    // Cancel any in-flight list/stat for this dir so a late response can't re-populate the pruned
-    // cache (and defeat the re-list-on-re-expand guarantee).
-    cancelPending(sessionManagerId, path);
     send('filetree:unwatch', { correlationId: crypto.randomUUID(), sessionManagerId, path });
   }
 
@@ -461,6 +481,9 @@ function createFileTreeStore() {
   function abandon(sessionManagerId: string, path: string): void {
     const key = keyOf(sessionManagerId, path);
     if ((watchedByKey.get(key) ?? 0) > 0) return;
+    // Before the flush, as in unwatch.
+    pendingRelists.delete(key);
+    cancelPending(sessionManagerId, path);
     flushSync(() => {
       if (entriesByKey.has(key)) {
         const nextEntries = new Map(entriesByKey);
@@ -478,8 +501,6 @@ function createFileTreeStore() {
         errorsByKey = nextErrors;
       }
     });
-    pendingRelists.delete(key);
-    cancelPending(sessionManagerId, path);
   }
 
   /** Cached immediate children of a directory, or undefined if not yet listed. */
