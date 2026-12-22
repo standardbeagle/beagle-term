@@ -58,6 +58,9 @@ export function railRoom(listWidth: number, textPx: number): RailRoom {
 /** This many columns of a name have room on a line of the narrowest list at the largest text. */
 const LINE_FITS = 7;
 
+/** Letters as they are read: an accent stored as a character of its own (a folder's name on a Mac) stays on its letter. */
+const LETTERS = new Intl.Segmenter();
+
 /** A character two columns wide. */
 const WIDE = /[\u1100-\u115f\u2e80-\ua4cf\uac00-\ud7a3\uf900-\ufaff\ufe30-\ufe6f\uff00-\uff60\uffe0-\uffe6]|\p{Extended_Pictographic}/u;
 
@@ -68,7 +71,7 @@ const WIDE = /[\u1100-\u115f\u2e80-\ua4cf\uac00-\ud7a3\uf900-\ufaff\ufe30-\ufe6f
  * `Desktop 1` breaks at its space, and `workspace demo`, whose first word is too long for a line, inside that word.
  */
 export function nameParts(name: string): [string, string] {
-  const chars = Array.from(name);
+  const chars = Array.from(LETTERS.segment(name), (s) => s.segment);
   const columns = (part: string[]) => part.reduce((sum, c) => sum + (WIDE.test(c) ? 2 : 1), 0);
   const total = columns(chars);
   if (total < 6) return [name, ''];

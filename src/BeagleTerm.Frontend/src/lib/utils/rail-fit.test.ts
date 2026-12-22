@@ -75,6 +75,8 @@ describe('nameParts', () => {
     expect(nameParts('東京開発環境甲')).toEqual(['東京開発', '環境甲']);
     expect(nameParts('東京開発環境 1')).toEqual(['東京開発', '環境 1']);
     expect(nameParts('東京')).toEqual(['東京', '']);
+    // An accent stored apart takes no room and stays on its letter.
+    expect(nameParts('Liberte\u0301 demo')).toEqual(['Liberte\u0301 ', 'demo']);
   });
 
   it('loses nothing of a name, whatever its letters', () => {
