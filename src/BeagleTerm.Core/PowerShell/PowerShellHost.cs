@@ -310,7 +310,14 @@ public sealed class PowerShellHost : IDisposable
         if (!noPsBashProfile)
         {
             ImportShellAliases(shellAliases);
-            SourcePsBashRc(environmentVariables, defaultPsBashRcContent);
+            // The file is outside any line: a cd in it must not leave the process in the folder it names.
+            var before = CurrentProcessFolder();
+            try { SourcePsBashRc(environmentVariables, defaultPsBashRcContent); }
+            finally
+            {
+                // The daemon's own (it gives each session an environment) always; another process only when it was moved.
+                if (sessionEnvironment is not null || CurrentProcessFolder() != before) ProcessFolder.Settle();
+            }
         }
         var rcMs = Split();
 
@@ -445,13 +452,25 @@ public sealed class PowerShellHost : IDisposable
     }
 
     /// <summary>
-    /// Puts ps-bash's idea of the current folder where this session is, right before <paramref name="command"/> runs
-    /// (<see cref="SessionFolder"/>). Null, or why the command must not run. Only while no pipeline runs.
+    /// Runs <paramref name="run"/> (which executes <paramref name="command"/>) with the process in this session's
+    /// folder, and takes the process out of it however that ends (<see cref="SessionFolder"/>). Returns null, or why
+    /// the command was not run. Only while no pipeline runs.
     /// </summary>
-    internal string? EnterOwnFolder(string command, bool bashMode)
+    internal async Task<string?> RunInOwnFolderAsync(string command, bool bashMode, Func<Task> run)
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
-        return _folder?.BeforeCommand(command, bashMode);
+        if (_folder is not { } folder)
+        {
+            await run();
+            return null;
+        }
+        try
+        {
+            if (folder.BeginCommand(command, bashMode) is { } why) return why;
+            await run();
+            return null;
+        }
+        finally { folder.EndCommand(); }
     }
 
     /// <summary>This runspace's host user interface: what answers a running command's prompts.</summary>
@@ -694,6 +713,13 @@ public sealed class PowerShellHost : IDisposable
             StageLogger?.Invoke($"host terminal lookup not installed: {ex.GetType().Name}: {ex.Message}");
             return null;
         }
+    }
+
+    /// <summary>Null when it no longer exists (Unix).</summary>
+    private static string? CurrentProcessFolder()
+    {
+        try { return Environment.CurrentDirectory; }
+        catch (IOException) { return null; }
     }
 
     private void InstallSessionSecrets(Type? shellSecretsType, bool hasSessionEnvironment)
@@ -1414,6 +1440,7 @@ public sealed class PowerShellHost : IDisposable
         if (_disposed) return;
         _disposed = true;
 
+        _folder?.Release();
         _executionEngine.Cancel();
 
         if (!_remoteRunspace) ReleaseBackgroundJobs();
