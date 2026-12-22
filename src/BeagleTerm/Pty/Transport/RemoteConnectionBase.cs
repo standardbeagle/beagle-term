@@ -969,6 +969,44 @@ public abstract class RemoteConnectionBase : ISessionBridge
     internal const int MaxRelayReattachAttempts = 2;
 
     /// <summary>
+    /// How long a daemon whose channel closed AND whose socket is gone may take to come back before
+    /// it counts as dead.
+    /// </summary>
+    /// <remarks>
+    /// A daemon being replaced live (docs/design/live-upgrade.md, 5.2) looks exactly like that: it drops
+    /// its connections, removes its socket, pid and key files, and its successor binds the same path
+    /// a moment later, holding every terminal. A restart kills by the pid file, which by the time it
+    /// runs names the successor. So the attach is tried again first; a daemon that really died costs
+    /// this wait once.
+    /// </remarks>
+    internal TimeSpan SuccessorGrace { get; set; } = TimeSpan.FromSeconds(2);
+
+    private static readonly TimeSpan SuccessorPollInterval = TimeSpan.FromMilliseconds(250);
+
+    /// <summary>
+    /// Re-probes the socket, after a probe that found it gone, until it is served again or
+    /// <see cref="SuccessorGrace"/> is over. True when some probe found it served; otherwise false —
+    /// the gone that was already seen stands. A probe that failed (null) proves nothing either way, so
+    /// it never turns that "gone" into "unverified": that would keep a dead daemon from the restart
+    /// it needs only because the last re-probe happened to fail.
+    /// </summary>
+    private async Task<bool> AwaitSuccessorAsync(CancellationToken ct)
+    {
+        var started = System.Diagnostics.Stopwatch.GetTimestamp();
+        do
+        {
+            await Task.Delay(SuccessorPollInterval, ct).ConfigureAwait(false);
+            if (await ProbeSocketForRestartDecisionAsync(BridgeVerifyFailureKind.ChannelClosed, ct).ConfigureAwait(false) == true)
+            {
+                LogBridge($"The session server on {Host} went away during the attach and is serving again (replaced or restarted)");
+                return true;
+            }
+        }
+        while (System.Diagnostics.Stopwatch.GetElapsedTime(started) < SuccessorGrace);
+        return false;
+    }
+
+    /// <summary>
     /// Opens a fresh <c>--attach</c> channel and wires it as the current bridge, replacing the
     /// dead one. Returns false when this transport cannot re-attach here, which routes the
     /// failure to the confirmer — the safe answer — rather than to a silent kill.
@@ -1026,6 +1064,8 @@ public abstract class RemoteConnectionBase : ISessionBridge
                 var kind = LastVerifyFailureKind;
                 var socketAlive = await ProbeSocketForRestartDecisionAsync(kind, ct)
                     .ConfigureAwait(false);
+                if (kind == BridgeVerifyFailureKind.ChannelClosed && socketAlive == false)
+                    socketAlive = await AwaitSuccessorAsync(ct).ConfigureAwait(false);
 
                 // A closed relay over a LIVE socket is a broken pipe, not a dead daemon. The fix
                 // for a broken pipe is a new pipe — not a kill by PID that ends every PTY session
