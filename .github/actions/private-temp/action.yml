@@ -1,15 +1,17 @@
 name: Private temp directory
 description: >-
   Point TMPDIR, TMP and TEMP at this job's RUNNER_TEMP for every later step. A self-hosted runner
-  shares one /tmp with every other job and runner on its machine, and nothing empties it; RUNNER_TEMP
-  is the job's own and the runner empties it after every job. So whatever a test run leaves behind
-  (a test host's root, a killed child's socket, dotnet's own clr-debug-pipe-* / dotnet-diagnostic-*
-  files) goes with the job instead of piling up where the next job's tests list the temp directory.
-  The Windows jobs reach the same end through their "Short TEMP for Unix socket paths" step.
+  shares one temp directory with every other job and runner on its machine, and nothing empties it;
+  RUNNER_TEMP is the job's own and the runner empties it after every job. So whatever a test run
+  leaves behind (a test host's root, a killed child's socket, dotnet's own clr-debug-pipe-* /
+  dotnet-diagnostic-* files) goes with the job instead of piling up where the next job's tests list
+  the temp directory. Every self-hosted test job takes it right after checkout, Linux and Windows
+  alike (WorkflowPrivateTempInvariantTests).
 runs:
   using: composite
   steps:
     - name: Use RUNNER_TEMP as the temp directory
+      if: runner.os != 'Windows'
       shell: bash
       run: |
         dir="$RUNNER_TEMP"
@@ -26,3 +28,21 @@ runs:
           echo "TEMP=$dir"
         } >> "$GITHUB_ENV"
         echo "temp directory for this job: $dir (${#dir} bytes)"
+
+    # Windows has a second reason. The runner service runs as NETWORK SERVICE, whose TEMP
+    # (C:\Windows\ServiceProfiles\NetworkService\AppData\Local\Temp) is too long to hold a Unix socket
+    # path (SocketPathBuilder's 100-byte budget): the daemon cannot bind, 71 gate tests fail and the
+    # E2E backend dies at startup. RUNNER_TEMP (C:\sb-runner\_work\_temp) is short.
+    - name: Use RUNNER_TEMP as the temp directory (Windows)
+      if: runner.os == 'Windows'
+      shell: pwsh -NoProfile -NonInteractive -Command ". '{0}'"
+      run: |
+        $dir = $env:RUNNER_TEMP
+        if (-not $dir -or -not (Test-Path -LiteralPath $dir -PathType Container)) {
+            "::error::RUNNER_TEMP is not a directory: '$dir'"
+            exit 1
+        }
+        "TMPDIR=$dir" >> $env:GITHUB_ENV
+        "TMP=$dir" >> $env:GITHUB_ENV
+        "TEMP=$dir" >> $env:GITHUB_ENV
+        "temp directory for this job: $dir ($($dir.Length) chars)"

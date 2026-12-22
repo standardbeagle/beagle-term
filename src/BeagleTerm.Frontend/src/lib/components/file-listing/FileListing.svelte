@@ -29,6 +29,9 @@
   import { FilePopovers } from './file-popovers.svelte';
   import ServeMenu from '../ServeMenu.svelte';
   import { hasServeEntries, serveStore } from '$lib/stores/serve.svelte';
+  import ContextMenu from '../ContextMenu.svelte';
+  import { uiActionsStore } from '$lib/stores/ui-actions.svelte';
+  import { actionContextItems } from '$lib/stores/ui-actions-wiring';
   import { desktopStore } from '$lib/stores/desktop.svelte';
 
   interface Props {
@@ -81,8 +84,21 @@
   let serveMenu = $state<{ x: number; y: number } | null>(null);
   const SERVE_HINT_MS = 30_000;
 
+  // The listed folder's actions (docs/features/ui-actions.md), asked at the same moment as Serve: the button shows once
+  // its host says some apply here.
+  const listingPlace = $derived({ sessionManagerId: listingSm, target: 'folder' as const, path: listedDirectory });
+  const listingActions = $derived(listedDirectory ? actionContextItems(listingPlace).map((i) => ({ ...i, separatorBefore: false })) : []);
+  let actionsMenu = $state<{ x: number; y: number } | null>(null);
+
   function askServe() {
-    if (listedDirectory) void serveStore.ensure(listingSm, listedDirectory, SERVE_HINT_MS);
+    if (!listedDirectory) return;
+    void serveStore.ensure(listingSm, listedDirectory, SERVE_HINT_MS);
+    void uiActionsStore.ensure(listingPlace, SERVE_HINT_MS);
+  }
+
+  function openActionsMenu(event: MouseEvent) {
+    const r = (event.currentTarget as HTMLElement).getBoundingClientRect();
+    actionsMenu = { x: r.left, y: r.bottom + 2 };
   }
 
   function openServeMenu(event: MouseEvent) {
@@ -203,6 +219,10 @@
         title="Serve {listedDirectory}: its dev server, scripts or a static server, in a new terminal"
         onclick={openServeMenu}>▶ Serve ▸</button>
     {/if}
+    {#if listingActions.length > 0}
+      <button type="button" class="fl-tool" data-testid="file-listing-actions" aria-haspopup="menu"
+        title="Actions for {listedDirectory}" onclick={openActionsMenu}>⚡ Actions ▸</button>
+    {/if}
     {#if isRemote}
       <button type="button" class="fl-tool transfer-action" onclick={() => rowActions.pickAndUpload('files', uploadTarget)}
         title="Upload files from this computer to {uploadTarget || 'the directory shown'}">⬆ Upload files</button>
@@ -243,6 +263,10 @@
     <ServeMenu sessionManagerId={listingSm} path={listedDirectory} x={serveMenu.x} y={serveMenu.y}
       onClose={() => (serveMenu = null)}
       place={{ desktopId: desktopStore.activeDesktopId, beside: beside?.desktopId === desktopStore.activeDesktopId ? beside.processId : null }} />
+  {/if}
+
+  {#if actionsMenu && listingActions.length > 0}
+    <ContextMenu items={listingActions} x={actionsMenu.x} y={actionsMenu.y} label="Actions" onClose={() => (actionsMenu = null)} />
   {/if}
 
   <FilePopoverLayer {pop} now={ls.now} {rowActions} {isRemote} onOpen={openFolder} {openLabel} />

@@ -430,9 +430,16 @@ public sealed class MessageRouter : IDisposable, IAsyncDisposable
                     (bridge, sessionManagerId) => _smHandler.WireIfNeeded(bridge, sessionManagerId),
                     nameof(StatusMessageHandler)),
                 () => _sessionTransportRegistry.DefaultSessionManagerId) { Window = _window },
+            // UI actions (docs/features/ui-actions.md): each host's actions for the menus and palette, and their runs.
+            new ActionMessageHandler(_dispatcher.Sender,
+                new BridgeRequestPipeline(runtimeResolver,
+                    (bridge, sessionManagerId) => _smHandler.WireIfNeeded(bridge, sessionManagerId),
+                    nameof(ActionMessageHandler)),
+                () => _sessionTransportRegistry.DefaultSessionManagerId) { Window = _window },
             layoutHandler,
             hostLinks,
             new UiPreferencesHandler(_dispatcher.Sender, _services.SessionStore),
+            new KeyConfigHandler(_dispatcher.Sender),
             new ObjectStyleHandler(_dispatcher.Sender),
 
             new Browser.BrowserMessageHandler(_dispatcher.Sender, _browserHub),

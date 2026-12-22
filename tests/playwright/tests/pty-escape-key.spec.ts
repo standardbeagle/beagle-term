@@ -110,9 +110,13 @@ async function closeExtraProcesses(page: Page): Promise<void> {
   page.on('dialog', accept);
   try {
     for (let i = await processTabs.count(); i > 1; i--) {
-      await processTabs.last().click({ button: 'middle' });
-      // The taskbar hides itself once one process is left, so "fewer", not "i - 1".
-      await expect.poll(() => processTabs.count(), { timeout: 10_000 }).toBeLessThan(i);
+      // Middle-click is a row's Close: a running process docks first (the view closes, the work
+      // keeps running), and a docked one ends after one question. The taskbar hides itself once one
+      // process is left, so "fewer", not "i - 1".
+      await expect(async () => {
+        await processTabs.last().click({ button: 'middle' });
+        await expect.poll(() => processTabs.count(), { timeout: 2_000 }).toBeLessThan(i);
+      }).toPass({ timeout: 20_000 });
     }
     if (await processTabs.count()) await processTabs.first().click();
   } finally {
