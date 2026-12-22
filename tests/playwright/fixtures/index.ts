@@ -1433,11 +1433,20 @@ export async function resetAppState(page: Page): Promise<void> {
   }
 
   // A chat is a desktop process now: a docked one is off screen but still a tab, and would ride
-  // into the next spec on this shared page. Middle-click ends a tab's process (and its chat).
+  // into the next spec on this shared page. Middle-click is a row's Close: on a running chat it docks
+  // it (the view closes, the agent keeps running), on a docked one it ends it after one question.
   const agentTabs = page.locator('.children[data-active] [data-testid="process-row"][data-process-type="agent"]');
-  for (let n = await agentTabs.count(); n > 0; n--) {
-    await agentTabs.first().click({ button: "middle" });
-    await expect(agentTabs).toHaveCount(n - 1, { timeout: 5_000 });
+  const acceptEnd = (d: { accept: () => Promise<void> }) => { void d.accept().catch(() => {}); };
+  page.on("dialog", acceptEnd);
+  try {
+    for (let n = await agentTabs.count(); n > 0; n--) {
+      await expect(async () => {
+        await agentTabs.first().click({ button: "middle" });
+        await expect(agentTabs).toHaveCount(n - 1, { timeout: 2_000 });
+      }).toPass({ timeout: 15_000 });
+    }
+  } finally {
+    page.off("dialog", acceptEnd);
   }
 
   // Close status panels
