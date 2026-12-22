@@ -14,6 +14,7 @@
   import PrivacySettings from './settings/PrivacySettings.svelte';
   import SecretsSettings from './settings/SecretsSettings.svelte';
   import AgentToolsSettings from './settings/AgentToolsSettings.svelte';
+  import ClaudeAccountsSettings from './settings/ClaudeAccountsSettings.svelte';
   import RemoteAccessSettings from './settings/RemoteAccessSettings.svelte';
   import ShellSettings from './settings/ShellSettings.svelte';
   import PreferenceList from './settings/PreferenceList.svelte';
@@ -37,6 +38,8 @@
     { id: 'secrets', label: 'Secrets', icon: '⚿' },
     // The MCP servers /acp agents are given (docs/features/acp-mcp-servers.md).
     { id: 'agents', label: 'Agent tools', icon: '⚒' },
+    // Which browser profile each Claude account is signed in to, and when to offer the next one (docs/features/claude-accounts.md).
+    { id: 'claude', label: 'Claude accounts', icon: '✳' },
     // A phone on your tailnet, paired by QR (docs/design/web-client/W3-contract.md §4).
     { id: 'remote', label: 'Remote access', icon: '⇄' },
     { id: 'shell', label: 'Shell', icon: '⌫' },
@@ -182,6 +185,8 @@
           <SecretsSettings />
         {:else if active === 'agents'}
           <AgentToolsSettings />
+        {:else if active === 'claude'}
+          <ClaudeAccountsSettings />
         {:else if active === 'remote'}
           <RemoteAccessSettings />
         {:else if active === 'shell'}
