@@ -539,6 +539,87 @@ public partial class MessageRpcTests
         }
     }
 
+    /// <summary>
+    /// A pass finds the terminal ended while another is still left, so nothing is settled; the message is saved just after the pass
+    /// looked. The send's own look must see that THIS one ended, or the message waits untold for months.
+    /// </summary>
+    [Fact]
+    public async Task ATerminalFoundEndedWhileAnotherIsStillLeft_ItsLateMessagesSenderIsTold()
+    {
+        using var dir = new MailDir();
+        var rig = NewRig(mailboxes: new ProcessMailboxes(new MailboxStore(dir.Db)));
+        string[] left = ["p-later", "p-other"];
+        var passed = false;
+        rig.Handler.Settled = () => left.Length == 0;
+        rig.Handler.StillRunning = () =>
+        {
+            var seen = left;
+            if (!passed)
+            {
+                // the send has its snapshot; the pass runs before it saves: p-later ended, p-other still left
+                passed = true;
+                left = ["p-other"];
+                rig.Handler.OnNeverTakenOverAsync(["p-later"]).GetAwaiter().GetResult();
+            }
+            return seen;
+        };
+        var id = IdOf(await SendLaterAsync(rig, "hello"));
+        Assert.Equal(0, rig.Handler.Mailboxes.HeldCount);
+        Assert.Contains("ended before", Assert.Single(await ReadsAsync(rig, "p-lead")));
+        Assert.Equal("dropped", StatusOf(await CallAsync(rig, "msg.status", new { from = rig.LeadPane, ids = new[] { id } })));
+    }
+
+    /// <summary>The sender could not be told (its own mailbox full): its message is kept, and the next sweep tells and drops it.</summary>
+    [Fact]
+    public async Task ASenderThatCannotBeToldYet_KeepsTheMessageHeld_UntilASweepTellsIt()
+    {
+        using var dir = new MailDir();
+        var rig = StillToTakeOver(dir);
+        for (var i = 0; i < ProcessMailboxes.MaxMessagesPerMailbox; i++)
+            Result(await CallAsync(rig, "msg.send", new { to = "p-lead", text = "x" }));
+        // The send's snapshot still names p-later; its look after saving finds everything settled (p-later ended)
+        var asked = 0;
+        rig.Handler.Settled = () => ++asked >= 2;
+        rig.Handler.StillRunning = () => asked >= 2 ? [] : ["p-later"];
+        await SendLaterAsync(rig, "hello"); // the notice finds the sender's mailbox full
+        Assert.Equal(1, rig.Handler.Mailboxes.HeldCount);
+        while ((await ReadsAsync(rig, "p-lead")).Length > 0) { }
+        await rig.Handler.SweepNeverTakenOverAsync();
+        Assert.Equal(0, rig.Handler.Mailboxes.HeldCount);
+        Assert.Contains("ended before", Assert.Single(await ReadsAsync(rig, "p-lead")));
+    }
+
+    /// <summary>A daemon that saved a message for a terminal still to be taken over went away; the next one never knew that terminal.</summary>
+    [Fact]
+    public async Task HeldMailANewDaemonInherits_ForATerminalNobodyRuns_IsDroppedAndItsSenderTold()
+    {
+        using var dir = new MailDir();
+        var before = StillToTakeOver(dir);
+        await SendLaterAsync(before, "hello");
+        Assert.Equal(1, before.Handler.Mailboxes.HeldCount);
+
+        var next = NewRig(mailboxes: new ProcessMailboxes(new MailboxStore(dir.Db)));
+        next.Handler.StillRunning = () => [];
+        next.Handler.Settled = () => true;
+        await next.Handler.SweepNeverTakenOverAsync();
+        Assert.Equal(0, next.Handler.Mailboxes.HeldCount);
+        Assert.Contains("ended before", Assert.Single(await ReadsAsync(next, "p-lead")));
+    }
+
+    /// <summary>A sender that is itself still listed as left (adopted, its rebuild under way) is not mailed its own broadcast.</summary>
+    [Fact]
+    public async Task ABroadcastFromASenderStillListedAsLeft_DoesNotGoToItself()
+    {
+        using var dir = new MailDir();
+        var rig = StillToTakeOver(dir);
+        rig.Handler.StillRunning = () => ["p-later", "p-lead"];
+        var results = Result(await SendLaterAsync(rig, "all", to: "*")).GetProperty("results").EnumerateArray()
+            .Select(r => r.GetProperty("processId").GetString()).ToList();
+        Assert.Contains("p-later", results);
+        Assert.DoesNotContain("p-lead", results);
+        Assert.Empty(await ReadsAsync(rig, "p-lead"));
+    }
+
     /// <summary>The item before was settled, or the receiver lost its file and knows no id: what waits behind it still goes.</summary>
     [Fact]
     public async Task WhatWaitsBehindASettledItem_IsOfferedWithoutIt_AndAReceiverThatForgotEverythingTakesIt()

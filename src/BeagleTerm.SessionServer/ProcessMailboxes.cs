@@ -733,6 +733,12 @@ internal sealed class ProcessMailboxes
         lock (_lock) return _frozen || _stopping || Keeps(process) ? [] : [.. (_held.GetValueOrDefault(process) ?? []).Select(i => i.Message)];
     }
 
+    /// <summary>The processes held mail waits for that no agent will resume (what <see cref="HeldFor"/> would answer for).</summary>
+    internal IReadOnlyList<string> HeldProcesses()
+    {
+        lock (_lock) return _frozen || _stopping ? [] : [.. _held.Keys.Where(p => !Keeps(p))];
+    }
+
     /// <summary>The process of these held messages ended: they are dropped, as an exited process's are.</summary>
     internal void DropHeld(string process, IReadOnlyList<Message> messages)
     {

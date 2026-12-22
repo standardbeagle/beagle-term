@@ -93,6 +93,7 @@ internal sealed partial class MessageRpcHandler
     /// </summary>
     internal void StartDeliveries()
     {
+        _ = SweepNeverTakenOverAsync();
         if (Deliveries is not { } store) return;
         lock (_ending)
         {
@@ -102,7 +103,7 @@ internal sealed partial class MessageRpcHandler
         GiveUpOld();
         TellGiven();
         TellSenders();
-        _giveUp ??= store.Time.CreateTimer(_ => { GiveUpOld(); TellSenders(); }, null, GiveUpEvery, GiveUpEvery);
+        _giveUp ??= store.Time.CreateTimer(_ => { GiveUpOld(); TellSenders(); _ = SweepNeverTakenOverAsync(); }, null, GiveUpEvery, GiveUpEvery);
     }
 
     internal void StopDeliveries() => Interlocked.Exchange(ref _giveUp, null)?.Dispose();
