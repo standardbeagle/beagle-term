@@ -150,7 +150,7 @@ internal sealed class DaemonSelfClient : IAsyncDisposable
 
     public DaemonSelfClient(CallerDirectory? callers)
     {
-        Client = new ServerClient(new StreamReader(Stream.Null), new StreamWriter(_capture) { AutoFlush = true }) { Callers = callers };
+        Client = new ServerClient(new StreamReader(Stream.Null), new StreamWriter(_capture) { AutoFlush = true }) { Callers = callers, IsDaemonSelf = true };
         Client.SetAuthenticated();
     }
 

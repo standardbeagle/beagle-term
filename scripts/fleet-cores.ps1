@@ -6,6 +6,19 @@
 # phase of `tman testf` (the fleet's over-use monitor flagged it). -m:N holds the node count to the booking.
 # Unset (a developer's machine, Windows, CI) this adds nothing and every build is as it was.
 #
+# -m:N and DOTNET_PROCESSOR_COUNT=N were not enough: a 6-core `tman testf` still ran 9-11 cores for ~40s.
+# The compilers did it. Each csc ran 7-10 cores on its own: its thread pool grows past ProcessorCount
+# whenever queued work waits (45-60 threads), and csc asks for server GC (a GC and a background-GC thread
+# per processor). scripts/fleet-cores.props, imported by Directory.Build.props, gives each compiler under a
+# booking max(2, N/2) processors and pool workers, workstation GC and no tiered PGO. Clean build of
+# tests/BeagleTerm.Tests under a 6-core booking (fleet-run --cores 6, 1s /proc samples of the run's tree,
+# 3 interleaved runs each, a 32-core buildhostN, 2026-12-21):
+#                         wall      CPU-s     mean cores  peak (3s)  seconds over 6
+#   -m:6 + PC=6 (before)  46-47s    232-247   5.0-5.4     8.5-8.9    23-24
+#   + compiler cap        46s       121-125   2.7         4.9-5.2    0-1
+# Each part alone fell short: pool workers capped, ProcessorCount halved, or workstation GC still peaked
+# 6.5-8.8; -m:3 with workstation GC held 6 but built ~40% slower; csc -parallel- held 6 at 1.8-2.5x the time.
+#
 # Dot-source it for the function:    . (Join-Path $PSScriptRoot 'fleet-cores.ps1')
 #                                    & dotnet build x.sln @(Get-FleetMsBuildArgs)
 # Or run it as dotnet with the cap:  pwsh -NoProfile -File scripts/fleet-cores.ps1 build BeagleTerm.sln

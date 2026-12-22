@@ -56,6 +56,44 @@ public sealed class SshConfigPreprocessorTests : IDisposable
         Assert.False(Directory.Exists(_out));
     }
 
+    /// <summary>
+    /// Tmds.Ssh 0.19 let these through unread; since 0.20 it throws on them, so one in a
+    /// <c>Host *</c> block would have failed every connect after the upgrade.
+    /// </summary>
+    [Theory]
+    [InlineData("CheckHostIP yes")]
+    [InlineData("CanonicalizeHostname always")]
+    [InlineData("PermitLocalCommand=yes")]
+    [InlineData("ClearAllForwardings yes")]
+    [InlineData("KbdInteractiveAuthentication no")]
+    public async Task ADirectiveTmdsSshRefusesAtThisValue_IsLeftOut_AndTheConnectIsAttempted(string line)
+    {
+        var config = Config($"Host *\n  {line}\n  User someone\n");
+
+        Assert.Contains("Unsupported", (await ConnectErrorAsync([config])).ToString()); // why this exists
+
+        var prepared = SshConfigPreprocessor.Prepare([config], Box, _ => true, _out);
+        Assert.Equal("Host *\n  User someone\n", File.ReadAllText(Assert.Single(prepared)));
+        Assert.DoesNotContain("Unsupported", (await ConnectErrorAsync(prepared)).ToString());
+    }
+
+    [Fact]
+    public void ADirectiveAtTheValueTmdsSshAccepts_LeavesTheConfigUntouched()
+    {
+        IReadOnlyList<string> paths = [Config("Host *\n  CheckHostIP no\n  KbdInteractiveAuthentication yes\n")];
+
+        Assert.Same(paths, SshConfigPreprocessor.Prepare(paths, Box, _ => true, _out));
+    }
+
+    /// <summary>What a real Tmds.Ssh client says, given this config and a port that resets the connection.</summary>
+    private static async Task<Exception> ConnectErrorAsync(IReadOnlyList<string> configPaths)
+    {
+        using var rejecting = new RejectingLoopbackPort();
+        using var client = new SshClient($"me@127.0.0.1:{rejecting.Port}",
+            new SshConfigSettings { ConfigFilePaths = configPaths.ToList(), ConnectTimeout = TimeSpan.FromSeconds(30) });
+        return (await Record.ExceptionAsync(() => client.ConnectAsync()))!;
+    }
+
     [Fact]
     public void AnExecThatSucceeds_LeavesTheBlockApplying()
     {

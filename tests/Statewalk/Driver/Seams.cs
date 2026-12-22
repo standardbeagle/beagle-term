@@ -162,6 +162,10 @@ sealed class Flight
         Reply = RunAs(actor, () => Rpc.CallAsync(handler, peer, method, args)),
     };
 
+    /// <summary>The same on a connection that can go away while it is served (<paramref name="gone"/>).</summary>
+    public static Flight Send(string actor, Func<Peer, CancellationToken, Task<JsonElement>> call, Peer peer, CancellationToken gone) =>
+        new() { Actor = actor, Reply = RunAs(actor, () => call(peer, gone)) };
+
     private static Task<JsonElement> RunAs(string actor, Func<Task<JsonElement>> work) => Task.Run(async () =>
     {
         SeamControl.Actor = actor;
