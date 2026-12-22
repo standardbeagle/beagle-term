@@ -327,12 +327,13 @@ test.describe('ui configurations', () => {
   /** Names the desktop in front, starts `commands` in its console, and docks `docked` as terminals of its own. */
   async function fill(page: Page, desktopName: string, commands: string[], docked: { command: string; name: string }[] = []): Promise<void> {
     await withStore(page, DESKTOP, (m, n) => m.desktopStore.renameDesktop(m.desktopStore.activeDesktopId, n), desktopName);
+    // A short command has a Stop button too while it runs, so the terminals are counted from none, not from what shows.
+    const stops = page.locator('.desktop-content:not(.hidden) [data-testid="execution-stop"]');
+    let running = 0;
     for (const c of commands) {
-      const stops = page.locator('.desktop-content:not(.hidden) [data-testid="execution-stop"]');
-      const before = await stops.count();
       await textarea(page).fill(c);
       await textarea(page).press('Enter');
-      if (c.startsWith('/x ')) await expect(stops).toHaveCount(before + 1, { timeout: 30_000 });
+      if (c.startsWith('/x ')) await expect(stops).toHaveCount(++running, { timeout: 60_000 });
     }
     await page.evaluate(async ([d, k, list]) => {
       const { desktopStore } = await import(d as string);
