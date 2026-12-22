@@ -14,7 +14,8 @@ namespace BeagleTerm.Tests.Sessions;
 /// </summary>
 public sealed class StdioBridgeAttachTests : IDisposable
 {
-    private readonly string _dir = Directory.CreateTempSubdirectory("bt-at-").FullName;
+    private readonly ShortSocketDir _temp = ShortSocketDir.Create("at");
+    private string _dir => _temp.Path;
     private readonly string _socketPath;
     private readonly Socket _listener = new(AddressFamily.Unix, SocketType.Stream, ProtocolType.Unspecified);
 
@@ -28,7 +29,7 @@ public sealed class StdioBridgeAttachTests : IDisposable
     public void Dispose()
     {
         _listener.Dispose();
-        try { Directory.Delete(_dir, recursive: true); } catch (IOException) { /* best effort */ }
+        _temp.Dispose();
     }
 
     private async Task<(int ExitCode, string Stderr, string Stdout)> AttachAsync(

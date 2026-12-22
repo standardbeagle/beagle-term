@@ -14,12 +14,13 @@ internal sealed class PrivateTempNamespace : IDisposable
 
     private readonly Dictionary<string, string?> _prior = Variables.ToDictionary(v => v, Environment.GetEnvironmentVariable);
 
+    private readonly ShortSocketDir _dir = ShortSocketDir.Create("ns");
+
     /// <summary>The temp directory: short, because socket paths under it must fit sun_path.</summary>
-    public string Temp { get; }
+    public string Temp => _dir.Path;
 
     public PrivateTempNamespace()
     {
-        Temp = Path.Combine(Path.GetTempPath(), "bn" + Guid.NewGuid().ToString("N")[..8]);
         if (!PrivateDirectory.TryEnsure(Temp)) throw new IOException($"{Temp} cannot be made private");
         foreach (var v in Variables) Environment.SetEnvironmentVariable(v, null);
         Environment.SetEnvironmentVariable("TMPDIR", Temp);
@@ -32,6 +33,6 @@ internal sealed class PrivateTempNamespace : IDisposable
     {
         SocketPathBuilder.ForgetDonorForTests();
         foreach (var (k, v) in _prior) Environment.SetEnvironmentVariable(k, v);
-        try { Directory.Delete(Temp, recursive: true); } catch (IOException) { } catch (UnauthorizedAccessException) { }
+        _dir.Dispose();
     }
 }

@@ -20,7 +20,8 @@ namespace BeagleTerm.Tests.Sessions;
 /// </summary>
 public sealed class HostPipeEndpointTests : IDisposable
 {
-    private readonly string _runtime = Directory.CreateTempSubdirectory("bt-hp-").FullName;
+    private readonly ShortSocketDir _temp = ShortSocketDir.Create("hp");
+    private string _runtime => _temp.Path;
     private readonly PathSettings _settings;
 
     public HostPipeEndpointTests()
@@ -31,7 +32,7 @@ public sealed class HostPipeEndpointTests : IDisposable
 
     public void Dispose()
     {
-        try { Directory.Delete(_runtime, recursive: true); } catch (IOException) { /* best effort */ }
+        _temp.Dispose();
     }
 
     [SkippableFact]

@@ -10,13 +10,14 @@ namespace BeagleTerm.Tests.PowerShell;
 /// </summary>
 public sealed class PowerShellLoggingTests : IDisposable
 {
-    readonly string _root = Directory.CreateTempSubdirectory("bt-pslog-").FullName;
+    readonly TestTempDir _temp = TestTempDir.Create("pslog");
+    string _root => _temp.Path;
     string App => Directory.CreateDirectory(Path.Combine(_root, "app")).FullName;
     string Written => Path.Combine(App, PowerShellLogging.ConfigFileName);
 
     public void Dispose()
     {
-        try { Directory.Delete(_root, recursive: true); } catch (IOException) { }
+        _temp.Dispose();
     }
 
     string AdminConfig(string json)

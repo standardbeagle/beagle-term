@@ -3,11 +3,9 @@
 // this pins that the proxy applies it to what actually crosses it, HTTP and WebSocket upgrade alike.
 import { createServer as createHttpServer, request, type IncomingHttpHeaders, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
-import { mkdtempSync, rmSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { createServer, type ViteDevServer } from 'vite';
+import { createTestTempDir, type TestTempDir } from '../test-setup/temp-dir';
 import { DEV_TOKEN_HEADER, devPagePorts, devPagePortsPlugin, devTokenProxy } from './dev-token';
 
 const TOKEN = 'per-launch-token';
@@ -15,7 +13,7 @@ const TOKEN = 'per-launch-token';
 let backend: Server;
 let vite: ViteDevServer;
 let vitePort: number;
-let root: string;
+let root: TestTempDir | undefined;
 const seen: IncomingHttpHeaders[] = [];
 
 beforeAll(async () => {
@@ -30,13 +28,13 @@ beforeAll(async () => {
   await new Promise<void>((done) => backend.listen(0, '127.0.0.1', done));
   const backendPort = (backend.address() as AddressInfo).port;
 
-  root = mkdtempSync(join(tmpdir(), 'dev-token-proxy-'));
+  root = createTestTempDir('dev-token-proxy');
   // Vite is given a port nobody named to it in the environment, as each E2E lane's and CI's is (--port).
   const pagePorts = devPagePorts({});
   const configure = devTokenProxy(() => TOKEN, pagePorts);
   vite = await createServer({
     configFile: false,
-    root,
+    root: root.path,
     logLevel: 'silent',
     optimizeDeps: { noDiscovery: true }, // nothing here is imported, and a scan still running at close is an error
     plugins: [devPagePortsPlugin(pagePorts)],
@@ -58,7 +56,7 @@ beforeAll(async () => {
 afterAll(async () => {
   await vite?.close();
   await new Promise<void>((done) => (backend ? backend.close(() => done()) : done()));
-  if (root) rmSync(root, { recursive: true, force: true });
+  root?.dispose();
 });
 
 /** Sends one request through Vite and returns the headers the backend received for it. */

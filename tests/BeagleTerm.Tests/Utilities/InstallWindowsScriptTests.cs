@@ -28,7 +28,8 @@ namespace BeagleTerm.Tests.InstallerScript;
 /// </summary>
 public abstract class InstallWindowsScriptTestBase : IDisposable
 {
-    private protected readonly string _root = Directory.CreateTempSubdirectory("beagle-install-test-").FullName;
+    private readonly TestTempDir _temp = TestTempDir.Create("install");
+    private protected string _root => _temp.Path;
     private protected readonly List<Process> _guis = [];
 
     public void Dispose()
@@ -42,7 +43,7 @@ public abstract class InstallWindowsScriptTestBase : IDisposable
                 p.Dispose();
             }
         }
-        try { Directory.Delete(_root, true); } catch (IOException) { } catch (UnauthorizedAccessException) { }
+        _temp.Dispose();
     }
 
     private protected static string FindScript(string name)

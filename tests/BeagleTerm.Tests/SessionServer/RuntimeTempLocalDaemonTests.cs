@@ -16,11 +16,12 @@ public sealed class RuntimeTempLocalDaemonTests : IDisposable
 {
     private static readonly string ServerDll = Path.Combine(AppContext.BaseDirectory, "BeagleTerm.SessionServer.dll");
     // Short: socket paths under it must fit sun_path.
-    private readonly string _root = Path.Combine("/tmp", "btrl-" + Guid.NewGuid().ToString("N")[..8]);
+    private readonly ShortSocketDir _temp = ShortSocketDir.Create("rl");
+    private string _root => _temp.Path;
 
     public void Dispose()
     {
-        try { Directory.Delete(_root, recursive: true); } catch (IOException) { } catch (UnauthorizedAccessException) { }
+        _temp.Dispose();
     }
 
     [SkippableFact]
