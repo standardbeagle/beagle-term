@@ -399,6 +399,12 @@ build_payloads() { # <server_rid>
             return 0
         fi
     fi
+    # Two publishes beside the app's and the frontend: each gets a quarter of the booking, so together they do
+    # not starve the frontend bundle (one thread, and usually the longest step) or double the run's memory.
+    if [[ "${FLEET_RUN_CORES:-}" =~ ^[1-9][0-9]*$ ]] && [ "$FLEET_RUN_CORES" -ge 4 ]; then
+        FLEET_MSBUILD_ARGS=("-m:$((FLEET_RUN_CORES / 4))")
+        export DOTNET_PROCESSOR_COUNT=$((FLEET_RUN_CORES / 4))
+    fi
     publish_payload_sc "$server_rid" & local sc_pid=$!
     publish_payload_fd "$server_rid" & local fd_pid=$!
     wait "$sc_pid"
