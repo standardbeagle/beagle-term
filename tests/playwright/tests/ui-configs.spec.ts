@@ -19,7 +19,7 @@ import { AxeBuilder } from '@axe-core/playwright';
 import { execFileSync } from 'node:child_process';
 import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
-import { addDesktop, closeAllSessions, isWindows, tabs, textarea, waitForSession } from '../fixtures';
+import { addDesktop, closeAllSessions, isWindows, openConnectionPicker, tabs, textarea, waitForSession } from '../fixtures';
 import { installBackendSocketSeam, waitForRestoreSettled } from '../fixtures/layout-signals';
 import { runLeader } from '../fixtures/leader';
 import { e2eTmpdir } from '../fixtures/temp';
@@ -125,6 +125,7 @@ const SCREENS: readonly Screen[] = [
   dialog('questions', 'agents', 'questions:open', true),
   dialog('shutdown-desktop', 'desktop', 'desktop:shutdown', true),
   { id: 'new-session', in: ['tight', 'all'], open: async (p) => { await p.getByTestId('status-more').click({ force: true }); await p.getByTestId('status-menu-new').click({ force: true }); } },
+  { id: 'connections', in: ['tight', 'all'], open: async (p) => { await openConnectionPicker(p); await p.getByRole('button', { name: 'Manage Connections' }).click(); } },
   toggled('file-tree', 'files', 'files:tree', true),
   toggled('ports', 'files', 'files:ports'),
   toggled('environment', 'files', 'files:env', true),

@@ -93,7 +93,13 @@ export async function auditUi(page: Page, opts: { touch?: boolean } = {}): Promi
     }
 
     // ---- what is in front ----
-    const layers = [...document.querySelectorAll('[aria-modal=true], dialog[open], [role=menu]')].filter(shown);
+    // The last dialog or menu that is really on top: its own middle is its own.
+    const layers = [...document.querySelectorAll('[aria-modal=true], dialog[open], [role=menu], [role=dialog]')].filter((e) => {
+      if (!shown(e)) return false;
+      const r = e.getBoundingClientRect();
+      const at = document.elementFromPoint(Math.min(vw - 2, Math.max(1, (r.left + r.right) / 2)), Math.min(vh - 2, Math.max(1, (r.top + r.bottom) / 2)));
+      return !!at && e.contains(at);
+    });
     const scope: Element = layers[layers.length - 1] ?? document.body;
     const all = <T extends Element>(sel: string) => [...scope.querySelectorAll<T>(sel)].filter((e) => !e.closest(SKIP) && shown(e));
 
