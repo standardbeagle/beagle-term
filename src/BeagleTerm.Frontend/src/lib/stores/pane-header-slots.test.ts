@@ -55,4 +55,22 @@ describe('a tile header lent to its pane\'s tab row', () => {
     expect(paneHeaderSlots.slotOf('tile-1')).toBeNull();
     expect(paneHeaderSlots.slotOf(null)).toBeNull();
   });
+
+  it('a slot holds one header: the newest block\'s, and the older comes back when the newer goes', () => {
+    const one = block();
+    const two = block();
+    const slot = document.createElement('div');
+    document.body.append(slot);
+    const a = moveInto(one.header, slot);
+    const b = moveInto(two.header, slot);
+    expect(slot.children.length).toBe(1);
+    expect(slot.contains(two.header)).toBe(true);
+    expect(one.header.parentElement).toBe(one.root);
+    b.destroy();
+    expect(slot.contains(one.header)).toBe(true);
+    expect(paneHeaderSlots.isLent(slot)).toBe(true);
+    a.destroy();
+    expect(paneHeaderSlots.isLent(slot)).toBe(false);
+  });
 });
+

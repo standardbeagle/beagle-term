@@ -1420,4 +1420,32 @@ describe('a browser, viewer or agent folded into a pane as a tab', () => {
     desktopStore.dockProcess(desktopId, page);
     expect(paneTabs.isFolded(desktopId, page)).toBe(false);
   });
+
+  it('closing the pane that holds a folded page hands the page the front, never hides it', async () => {
+    const { paneTabs, peel, desktopId, host, page, d } = await setup();
+    peel.foldIntoTabs(desktopId, page, host);
+    desktopStore.removeProcess(desktopId, host);
+    expect(paneTabs.isFolded(desktopId, page)).toBe(false);
+    expect(d().foregroundProcessId).toBe(page);
+  });
+
+  it('a fold whose pane is gone (another window moved it) hides nothing', async () => {
+    const { paneTabs, desktopId, host, page, d } = await setup();
+    paneTabs.fold(desktopId, 'gone-host', page, { select: true });
+    desktopStore.foregroundProcess(desktopId, page);
+    expect(d().foregroundProcessId).toBe(page);
+    expect(leavesOf(desktopStore.visiblePaneLayout(desktopId)).length).toBeGreaterThan(0);
+    void host;
+  });
+
+  it('tiling or dropping a folded page as a pane takes it out of the tabs', async () => {
+    const { paneTabs, peel, desktopId, host, page } = await setup();
+    peel.foldIntoTabs(desktopId, page, host);
+    desktopStore.tileProcess(desktopId, page);
+    expect(paneTabs.isFolded(desktopId, page)).toBe(false);
+    peel.foldIntoTabs(desktopId, page, host);
+    desktopStore.dropProcessOnPane(desktopId, page, desktopId, host, { dir: 'h' } as never);
+    expect(paneTabs.isFolded(desktopId, page)).toBe(false);
+  });
 });
+
