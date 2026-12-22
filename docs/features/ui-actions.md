@@ -173,7 +173,7 @@ API above (`bctl agent-here new`):
    the checkout are not carried over.
 3. Makes the worktree (`git worktree add -b <branch> <path> origin/<default>`). A branch or folder that
    already exists is never reused or overwritten: the form comes back saying which.
-4. Opens the agent in it, focused, and says what was created and where (a toast: `<agent> on <branch> · <repo>-wt/<folder>`).
+4. Opens the agent in it, focused, and says what was created and where (a toast: `<agent> started on new branch <branch> · <repo>-wt/<folder>`).
    Started by an agent, it also mails that agent the path, branch and terminal.
 
 ### Remove this worktree
