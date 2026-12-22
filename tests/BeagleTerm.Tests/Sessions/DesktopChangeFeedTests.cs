@@ -88,11 +88,92 @@ public class DesktopChangeFeedTests
         List<long> revs;
         lock (slow) revs = slow.Select(RevOf).ToList();
         Assert.Equal(lastRev, revs[^1]);
-        Assert.True(revs.Count <= DesktopChangeFeed.QueuePerSubscriber + 2, "the slow subscriber's queue was bounded");
+        // What it held, a full queue, the newest that did not fit, and the last.
+        Assert.True(revs.Count <= DesktopChangeFeed.QueuePerSubscriber + 3, "the slow subscriber's queue was bounded");
         Assert.True(revs.Count < total + 1, "the slow subscriber was dropped from");
-        // Its revisions are in order, and the one after the drop is not last+1 — the gap a client re-lists on.
+        // Its revisions are in order, with a gap where changes were dropped — what a client re-lists on.
         Assert.Equal(revs.Order(), revs);
-        Assert.NotEqual(revs[^2] + 1, revs[^1]);
+        Assert.Contains(revs.Zip(revs.Skip(1)), p => p.Second != p.First + 1);
+    }
+
+    /// <summary>
+    /// A subscriber that takes nothing until the test lets it, and what it was written. Its queue is full once
+    /// <see cref="DesktopChangeFeed.QueuePerSubscriber"/> lines wait behind the one it is stuck on.
+    /// </summary>
+    private sealed class Stuck
+    {
+        private readonly TaskCompletionSource _gate = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        private readonly TaskCompletionSource _taking = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        private readonly System.Threading.Channels.Channel<string> _got = System.Threading.Channels.Channel.CreateUnbounded<string>();
+
+        public async Task WriteAsync(string line)
+        {
+            _taking.TrySetResult();
+            await _gate.Task.WaitAsync(Helpers.TestTimeouts.Hang);
+            _got.Writer.TryWrite(line);
+        }
+
+        /// <summary>It holds one line, so what is queued from here on stays queued.</summary>
+        public Task HoldsOneAsync() => _taking.Task.WaitAsync(Helpers.TestTimeouts.Hang);
+        public void Release() => _gate.TrySetResult();
+        public Task<string> NextAsync() => _got.Reader.ReadAsync().AsTask().WaitAsync(Helpers.TestTimeouts.Hang);
+    }
+
+    [Fact]
+    public async Task WhenTheLastChangesDidNotFit_TheSubscriberIsStillToldOfTheLast()
+    {
+        // The gap used to show only on the NEXT change after the drop, so a window that fell behind on the last writes
+        // of a burst went on showing what the desktops no longer were until somebody happened to write again.
+        var feed = new DesktopChangeFeed();
+        var slow = new Stuck();
+        feed.Subscribe("slow", window: true, slow.WriteAsync);
+        feed.Publish("rename", null, null, Fields("d1"));
+        await slow.HoldsOneAsync();
+        for (var i = 0; i < DesktopChangeFeed.QueuePerSubscriber + 20; i++) feed.Publish("rename", null, null, Fields("d1"));
+        slow.Release();
+
+        long last = 0, before = 0;
+        while (last != feed.Rev)
+        {
+            before = last;
+            last = RevOf(await slow.NextAsync());
+            Assert.True(last > before, "revisions reach a subscriber in order");
+        }
+        Assert.NotEqual(before + 1, last); // the hole shows, so the window lists again
+    }
+
+    [Fact]
+    public async Task ARequestAStuckWindowCannotTake_IsNotSaidToBeTaken_AndGoesToTheNextWindow()
+    {
+        var feed = new DesktopChangeFeed();
+        feed.Subscribe("older", window: true, _ => Task.CompletedTask);
+        var stuck = new Stuck();
+        feed.Subscribe("newest", window: true, stuck.WriteAsync);
+        Assert.True(feed.NotifyWindow("newest", "window.callRequested", new { id = "0" }));
+        await stuck.HoldsOneAsync();
+        for (var i = 0; i < DesktopChangeFeed.QueuePerSubscriber; i++)
+            Assert.True(feed.NotifyWindow("newest", "window.callRequested", new { id = "fill" }));
+
+        Assert.False(feed.NotifyWindow("newest", "window.callRequested", new { id = "1" }));
+        Assert.Equal("older", feed.NotifyOneWindow("desktop.forwardRequested", new { id = "2" }));
+        Assert.Equal(1, feed.NotifyWindows("desktop.focusRequested", new { desktop = "x" }));
+        stuck.Release();
+    }
+
+    [Fact]
+    public async Task APostFeed_TellsASubscriberOfTheLastChange_WhenItsQueueWasFull()
+    {
+        var feed = new BeagleTerm.SessionServer.Posts.PostFeed();
+        var slow = new Stuck();
+        feed.Subscribe("slow", slow.WriteAsync);
+        feed.Publish("post.changed", Fields("d1"));
+        await slow.HoldsOneAsync();
+        for (var i = 0; i < BeagleTerm.SessionServer.Posts.PostFeed.QueuePerSubscriber + 20; i++) feed.Publish("post.changed", Fields("d1"));
+        slow.Release();
+
+        long last = 0;
+        while (last != feed.Rev) last = RevOf(await slow.NextAsync());
+        Assert.Equal(feed.Rev, last);
     }
 
     [Fact]
