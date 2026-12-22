@@ -227,8 +227,10 @@ internal sealed class SessionBridge : ISessionBridge
             // "rpc.wait" is time spent waiting on the daemon. Same op names for every
             // transport, so local/WSL/SSH numbers are directly comparable.
             var startTicks = PerfTrace.Now();
-            await WriteLineSerializedAsync(line, effectiveCt);
+            var write = await StartWriteAsync(line, effectiveCt);
+            // From here the daemon gets the whole request, whatever the caller does.
             written = true;
+            await write.Finished.WaitAsync(effectiveCt);
             if (PerfTrace.IsEnabled)
             {
                 PerfTrace.RecordSince("rpc.write", startTicks, method);
@@ -290,10 +292,20 @@ internal sealed class SessionBridge : ISessionBridge
             DiagnosticLog.Log($"[SessionBridge] {method} notification is {line.Length} chars, over the {_maxSendChars}-char frame limit; not sent ({_hostDisplay})");
             throw new InvalidOperationException(JsonRpcProtocol.FrameTooLargeMessage("notification", line.Length, _maxSendChars));
         }
-        await WriteLineSerializedAsync(line, effectiveCt);
+        var write = await StartWriteAsync(line, effectiveCt);
+        await write.Finished.WaitAsync(effectiveCt);
     }
 
-    private async Task WriteLineSerializedAsync(string line, CancellationToken ct)
+    /// <summary>A frame being written: <see cref="Finished"/> ends when it is out, or fails with the bridge.</summary>
+    private readonly record struct StartedWrite(Task Finished);
+
+    /// <summary>
+    /// Waits for this frame's turn on the wire and starts writing it. <paramref name="ct"/> (the caller's token and its
+    /// request's deadline) governs the wait for the turn, never the write: a frame that has started is written whole, as
+    /// on the daemon's side (<c>ServerClient</c>). A caller that gives up mid-write stops waiting; the write carries on
+    /// under its own deadline.
+    /// </summary>
+    private async Task<StartedWrite> StartWriteAsync(string line, CancellationToken ct)
     {
         // Every request, notification, PTY keystroke and health probe on this bridge funnels
         // through _writeLock. Time spent queued behind another writer is indistinguishable
@@ -301,28 +313,40 @@ internal sealed class SessionBridge : ISessionBridge
         var lockStart = PerfTrace.IsEnabled ? PerfTrace.Now() : 0L;
         await _writeLock.WaitAsync(ct);
         if (PerfTrace.IsEnabled) PerfTrace.RecordSince("rpc.writelock", lockStart, _hostDisplay);
+        // A write that failed part-way left an unknown part of its frame on the wire; whatever is written next would
+        // be read as the rest of that line. Nothing is written after it.
+        if (Volatile.Read(ref _writeTorn) == 1)
+        {
+            _writeLock.Release();
+            throw new IOException($"Session bridge to {_hostDisplay} is closed: an earlier write was cut off mid-frame");
+        }
+        var finished = WriteHoldingLockAsync(line);
+        // Nobody may be left to observe it when its caller has given up; the failure is logged where it happens.
+        _ = finished.ContinueWith(static t => _ = t.Exception, CancellationToken.None,
+            TaskContinuationOptions.OnlyOnFaulted | TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
+        return new StartedWrite(finished);
+    }
+
+    /// <summary>Writes one frame and releases the lock. Its only limit is <see cref="RequestTimeout"/>: a wire that takes nothing.</summary>
+    private async Task WriteHoldingLockAsync(string line)
+    {
+        Exception? torn = null;
         try
         {
-            // A write that failed part-way left an unknown part of its frame on the wire; whatever is written next would
-            // be read as the rest of that line. Nothing is written after it.
-            if (Volatile.Read(ref _writeTorn) == 1)
-                throw new IOException($"Session bridge to {_hostDisplay} is closed: an earlier write was cut off mid-frame");
+            using var deadline = new CancellationTokenSource(RequestTimeout, _time);
             using var _perf = PerfTrace.Span("rpc.socketwrite", _hostDisplay);
-            try
-            {
-                await _writeLine(line, ct);
-            }
-            catch (Exception ex)
-            {
-                // Cancelled (the send's deadline, the caller's token) or broken after the lock was ours: some of the line
-                // may be out. A cancel that lands while WAITING for the lock (above) wrote nothing and is harmless.
-                TearDownAfterTornWrite(ex);
-                throw;
-            }
+            await _writeLine(line, deadline.Token);
+        }
+        catch (Exception ex)
+        {
+            torn = ex;
+            Volatile.Write(ref _writeTorn, 1); // before the lock is free: the next writer must see it
+            throw;
         }
         finally
         {
             _writeLock.Release();
+            if (torn is not null) TearDownAfterTornWrite(torn);
         }
     }
 
@@ -331,18 +355,19 @@ internal sealed class SessionBridge : ISessionBridge
 
     /// <summary>
     /// Ends the bridge after a write that may have left half a frame: pending requests fail with the reason, the read
-    /// loop is stopped, and <see cref="Disconnected"/> is raised now (a reader that ignores cancellation would otherwise
+    /// loop is stopped, and <see cref="Disconnected"/> is raised without waiting for it (a reader that ignores cancellation would otherwise
     /// keep the bridge looking alive) so its owner reconnects to a clean stream.
     /// </summary>
     private void TearDownAfterTornWrite(Exception ex)
     {
-        if (Interlocked.Exchange(ref _writeTorn, 1) == 1) return;
         var reason = $"a write was cut off mid-frame ({ex.GetType().Name})";
         DiagnosticLog.Log($"[SessionBridge] {_hostDisplay}: {reason}; closing the bridge");
         Volatile.Write(ref _pendingClosed, 1);
         FailAllPending(new IOException($"Session bridge to {_hostDisplay} closed: {reason}"));
         Shutdown();
-        RaiseDisconnected($"Session bridge to {_hostDisplay} closed: {reason}");
+        // On the pool: the owner's handler disposes this bridge and starts a reconnect, under locks of its own that the
+        // thread whose send failed may already hold.
+        _ = Task.Run(() => RaiseDisconnected($"Session bridge to {_hostDisplay} closed: {reason}"));
     }
 
     private void RaiseDisconnected(string reason)
