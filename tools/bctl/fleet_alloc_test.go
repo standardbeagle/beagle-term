@@ -321,7 +321,7 @@ func TestFleetQueueMCPTools_SendTheRPCs(t *testing.T) {
 }
 
 func TestFleetStatus_SaysWhenTheMachinesCannotBeRead(t *testing.T) {
-	f := &fakeFleet{replies: map[string][]string{"fleet.status": {`{"resources":[],"leases":[]}`}}}
+	f := &fakeFleet{replies: map[string][]string{"fleet.status": {`{"resources":[],"leases":[]}`}, "fleet.allocation": {"!unreachable"}}}
 	cli, out, _ := newFleetCLI(f)
 	if code := cli.run([]string{"status"}); code != 0 || !strings.Contains(out.String(), "Machines: could not be read (") {
 		t.Fatalf("exit %d:\n%s", code, out)
