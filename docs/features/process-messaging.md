@@ -403,7 +403,8 @@ It is additive: an older daemon ignores it. Commits are synced before the sender
 - **Exit**: a process that the running daemon saw end loses its unread mail (`dropped` in `msg.status`), and each sender
   that is a terminal or chat gets a message that says so. The mail is held until the sender has been told, so a full
   mailbox or a restart in between only delays it. A sender on another host is told through the outbox
-  ([Across hosts](#across-hosts)): when its host is away, once it is back. If the process ran an
+  ([Across hosts](#across-hosts)): when its host is away, once it is back. Until then `msg.status` still says `queued`. A
+  host whose BeagleTerm is too old to say which host it is gets no such message, only `dropped`. If the process ran an
   agent whose conversation is known, the mail waits for the process that resumes it instead, and nobody is told anything.
 
 ## Answers reach the asker
@@ -499,7 +500,7 @@ Limits:
 | messages per mailbox | 256 (`mailbox-full`) |
 | mailboxes | 1 024 |
 | total text held | 4 Mi chars (`store-full`) |
-| mail held for processes this daemon has not got | 5 000 messages, 4 Mi chars, 90 days; the oldest is dropped, logged |
+| mail held for processes this daemon has not got, or whose sender is still to be told | 5 000 messages, 4 Mi chars, 90 days; the oldest is dropped, logged, mail an agent will resume last |
 | recipients named in one array | 64 |
 | `recv` max | 100 per call |
 | `recv` / `waitFor` / `lock` wait | 600 s |

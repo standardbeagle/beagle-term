@@ -586,10 +586,8 @@ internal sealed partial class MessageRpcHandler : RpcHandlerBase
         var process = message.ToProcessId!;
         var delivery = DeliveryOf(process, process, Mailboxes.EnqueueKept(message, stillRunning: true) ?? ProcessMailboxes.EnqueueResult.NotSaved);
         // Before the process is looked for. Settled says no terminal at all is left; a pass that found THIS one ended says so
-        // for it alone
-        // (NeverTakenOver), while another may still be left and keep Settled false. One no longer left, and not here either, was
-        // taken over and has ended since.
-        var ended = Settled() || _neverTakenOver.ContainsKey(process) || !StillRunning().Contains(process);
+        // for it alone (NeverTakenOver), while another may still be left and keep Settled false. Or it was taken over, and has ended since.
+        var ended = Settled() || _neverTakenOver.ContainsKey(process) || EndedHere(process);
         if (Resolve(process) is { } here)
         {
             Mailboxes.Prune(CurrentAddress);
@@ -605,8 +603,21 @@ internal sealed partial class MessageRpcHandler : RpcHandlerBase
     /// </summary>
     private readonly System.Collections.Concurrent.ConcurrentDictionary<string, byte> _neverTakenOver = new(StringComparer.Ordinal);
 
-    /// <summary>Processes this daemon had, that ended with mail whose sender is still to be told.</summary>
-    private readonly System.Collections.Concurrent.ConcurrentDictionary<string, byte> _endedHere = new(StringComparer.Ordinal);
+    /// <summary>The processes this daemon had and saw end, the newest of them. That one is not here, nor left to take over, proves nothing: another
+    /// daemon may hold it now.</summary>
+    private readonly Queue<string> _endedHere = new();
+    private const int MaxEndedHere = 4096;
+    private bool EndedHere(string process) { lock (_endedHere) return _endedHere.Contains(process); }
+
+    private void NoteEndedHere(string process)
+    {
+        lock (_endedHere)
+        {
+            if (_endedHere.Contains(process)) return;
+            _endedHere.Enqueue(process);
+            if (_endedHere.Count > MaxEndedHere) _endedHere.Dequeue();
+        }
+    }
 
     /// <summary>
     /// Terminals this daemon meant to take over and that ended first. What was sent to them is dropped, as an exited process's mail
@@ -631,9 +642,9 @@ internal sealed partial class MessageRpcHandler : RpcHandlerBase
             string? untold = null;
             foreach (var m in messages)
             {
-                if (m.From is not { ProcessId: { } sender })
+                if (m.From is not { ProcessId: { } sender } || m.From is { Host: not null, HostId: null })
                 {
-                    settled.Add(m); // no process to tell
+                    settled.Add(m); // no process to tell, or on a host too old to say which it is: a name may be another's by now
                     continue;
                 }
                 if (m.From.Host is not null)
@@ -647,7 +658,6 @@ internal sealed partial class MessageRpcHandler : RpcHandlerBase
                 else untold ??= told.Reason;
             }
             if (settled.Count > 0) Mailboxes.DropHeld(process, settled);
-            if (untold is null) _endedHere.TryRemove(process, out _);
             ServerLog.Log($"Mailboxes: dropped {settled.Count} unread message(s) for {process}, which ended" +
                           (untold is null ? "" : $"; kept {messages.Count - settled.Count} whose sender could not be told yet ({untold})"));
         }
@@ -667,7 +677,7 @@ internal sealed partial class MessageRpcHandler : RpcHandlerBase
 
     private string UnreadNote(ProcessMailboxes.Message m, string process)
     {
-        var how = _endedHere.ContainsKey(process) ? "ended first" : "ended before its host's session server could take it over";
+        var how = EndedHere(process) ? "ended first" : "ended before its host's session server could take it over";
         return $"{m.Id}: your message to {process} was not read: that terminal {how}.\nIt began: {Shorten(m.Text, 200)}";
     }
 
@@ -1205,12 +1215,18 @@ internal sealed partial class MessageRpcHandler : RpcHandlerBase
     }
 
     /// <summary>A process left the index: its mailbox goes with it, now, so its mail is not found again after a restart.</summary>
-    internal void OnProcessGone() => Mailboxes.Prune(CurrentAddress);
+    internal void OnProcessGone(string process)
+    {
+        NoteEndedHere(process);
+        Mailboxes.Prune(CurrentAddress);
+        // Saved for it as it was being taken over, and not given to it any more.
+        if (Mailboxes.HeldFor(process).Count > 0) OnEndedUnread([process]);
+    }
 
     /// <summary>A process here ended with unread mail from others here: they are told, on a thread of their own, as any act may prune.</summary>
     private void OnEndedUnread(IReadOnlyList<string> processes) => _ = Task.Run(async () =>
     {
-        foreach (var process in processes) _endedHere[process] = 0;
+        foreach (var process in processes) NoteEndedHere(process);
         try { await TellSendersAndDropAsync(processes).ConfigureAwait(false); }
         catch (Exception ex) { ServerLog.Log($"Mailboxes: telling the senders of unread mail failed, and is tried again: {ex.GetType().Name}: {ex.Message}"); }
     });

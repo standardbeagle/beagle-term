@@ -343,23 +343,40 @@ internal sealed partial class MessageRpcHandler
         return ended == DeliveryStore.Delivered;
     }
 
+    /// <summary>What a daemon says to a process of another host: no process of its own sends it.</summary>
+    private static bool IsDaemonNote(DeliveryStore.Item item) => item.Actor is { Address: "beagleterm", ProcessId: null };
+    private static bool NoRoom(DeliveryStore.Item item) => item is { State: DeliveryStore.Refused, Outcome.Reason: "mailbox-full" or "store-full" };
+    /// <summary>A sender with no room in its mailbox is tried again at each sweep, about hourly, this often.</summary>
+    private const int MaxNoteTries = 200;
+
     /// <summary>
     /// Tells a sender on another host that <paramref name="process"/> ended with its message unread: a message of BeagleTerm's in the
-    /// outbox, which waits for that host as any other does. Null once it is there, and the message can go; else why it is not, and it is
-    /// tried again. Its id is made from the message's, so a daemon that goes down in between puts it there once.
+    /// outbox, which waits for that host as any other does. Null once that ended: it arrived, or nobody is left there to tell. Until
+    /// then why not, and the message is kept, so the text is there however often this daemon starts again. The note's id is made from
+    /// the message's: one that is in the outbox is found there and not made again. A sender with no room refused that one for good, so
+    /// the next has an id of its own.
     /// </summary>
     private string? TellSenderElsewhere(string process, ProcessMailboxes.Message m, string sender)
     {
         if (Deliveries is not { } store) return "not-saved";
         if (Mailboxes.IsFrozen) return "upgrading";
-        // The host it came from, by its id. One too old to have said has only the name it was relayed under.
-        var host = m.From!.HostId is { } id ? store.PeerOf(id) : HostNamed(store, m.From.Host!).Host;
-        if (host is null) return "no-host";
-        var (item, refused) = store.Accept(host.HostId, new(sender, UnreadNote(m, process), m.Thread, null),
-            new("beagleterm", null, null, "BeagleTerm", null, Verified: true), id: DeliveryStore.IdFor($"unread\n{m.Id}\n{process}"));
-        if (item is null) return refused;
-        ServerLog.Log($"delivery: {item.Id} tells {host.Label}/{sender} that {m.Id} was not read");
-        NotifyCouriers(host.HostId);
+        if (store.PeerOf(m.From!.HostId!) is not { } host) return "no-host";
+        for (var n = 0; n < MaxNoteTries; n++)
+        {
+            var id = DeliveryStore.IdFor($"unread\n{m.Id}\n{process}\n{n}");
+            if (store.Get(id) is { } earlier)
+            {
+                if (!earlier.IsSettled) return "waiting";
+                if (NoRoom(earlier)) continue;
+                return null;
+            }
+            var (item, refused) = store.Accept(host.HostId, new(sender, UnreadNote(m, process), m.Thread, null),
+                new("beagleterm", null, null, "BeagleTerm", null, Verified: true), id: id);
+            if (item is null) return refused;
+            ServerLog.Log($"delivery: {item.Id} tells {host.Label}/{sender} that {m.Id} was not read");
+            NotifyCouriers(host.HostId);
+            return "waiting";
+        }
         return null;
     }
 
@@ -621,6 +638,8 @@ internal sealed partial class MessageRpcHandler
             return;
         }
         if (item.State != DeliveryStore.Delivered) TellSender(item);
+        // The message it told of can go now. One with no room for it is tried at the next sweep, not at once.
+        if (IsDaemonNote(item) && !NoRoom(item)) _ = Task.Run(SweepNeverTakenOverAsync);
     }
 
     /// <summary><c>delivery.pending {toHost, afterSeq?, given?}</c> → <c>{floor, items: [{id, seq, after, kind, class, ageMs, body, actor, claim?}]}</c>, oldest
@@ -800,7 +819,9 @@ internal sealed partial class MessageRpcHandler
         var settled = Settled(); // before the process is looked for
         // By id first: the process, the one that resumed its agent, or mail kept for that. Else by name, among those that run.
         var process = Resolve(to)?.Id ?? (to[0] == '%' ? null : to);
-        if (process == to && Resolve(to) is null)
+        // BeagleTerm's own note is for that process or whoever went on with its conversation, never for one that has its id as a name.
+        var note = address == "beagleterm" && sender.ProcessId is null;
+        if (process == to && !note && Resolve(to) is null)
         {
             var (peers, error) = ResolveRecipients([to], sender: null);
             if (error is null) process = peers[0].Id;

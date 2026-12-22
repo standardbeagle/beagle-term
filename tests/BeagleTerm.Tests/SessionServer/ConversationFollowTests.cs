@@ -122,7 +122,7 @@ public sealed class ConversationFollowTests : IDisposable
             var gone = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
             Processes.ProcessGone = pid =>
             {
-                Messages.OnProcessGone();
+                Messages.OnProcessGone(pid);
                 Surfaces.OnProcessGone(pid);
                 Follow.Changed(pid);
                 if (pid == id) gone.TrySetResult();

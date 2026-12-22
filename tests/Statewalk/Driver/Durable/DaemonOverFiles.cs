@@ -43,7 +43,7 @@ sealed class DaemonOverFiles : IDisposable
         Processes.ProcessGone = pid =>
         {
             Surfaces.OnProcessGone(pid);
-            Messages.OnProcessGone();
+            Messages.OnProcessGone(pid);
         };
         Window = NewPeer();
         Window.Client.TryDeclareWindow();

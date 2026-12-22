@@ -1,10 +1,10 @@
 // UNPROTECTED VARIANT of ../unread-told-elsewhere.kdl, for evidence only: every try makes a new note.
 // `statewalk check` on it must report the invariant violation; testwalk does not run it.
 // A terminal ends with a message unread that a sender on another host wrote (MessageRpcHandler.TellSenderElsewhere). The sender is
-// told by a note in this daemon's outbox, which waits for that host as any message does (outbox-courier.kdl), and only then is the
-// message dropped. The daemon may end between the two; the next one holds the message again and starts over.
+// told by a note in this daemon's outbox, which waits for that host as any message does (outbox-courier.kdl), and only once that
+// arrived is the message dropped. The daemon may end at any time; the next one holds the message again and starts over.
 //
-// Safety: the message is never dropped before the note is stored (`never-dropped-untold`), and the sender is told once
+// Safety: the message is never dropped before the note arrived (`never-dropped-untold`), and the sender is told once
 // (`told-once`): the note's id is made from the message's, so storing it again changes nothing. Unprotected, each try makes a note
 // of its own, and statewalk check finds: store, the daemon ends, the note is carried, store again, carried again.
 //
@@ -21,7 +21,7 @@ machine "Mail" {
 
 machine "Telling" {
     state "Idle" initial=#true terminal=#true observe="nothing is being told"
-    state "Stored" observe="the note is in the outbox, and the message still held"
+    state "Stored" observe="the note is, or was, in the outbox"
     instance "telling"
 
     action "store" environment=#true description="a sweep puts the note to the sender in the outbox" {
@@ -34,6 +34,7 @@ machine "Telling" {
     action "drop" environment=#true description="the message is dropped" {
         move from="Stored" to="Idle"
         roles "daemon"
+        requires "note is Arrived" bound=#true
         effect instance="mail" from="Held" to="Dropped"
     }
     action "goDown" environment=#true description="the daemon ends before it drops the message; the next one holds it" {
@@ -63,5 +64,5 @@ machine "Sender" {
     instance "sender"
 }
 
-invariant "never-dropped-untold" "not (mail is Dropped and note is None)"
+invariant "never-dropped-untold" "not (mail is Dropped and note in (None, Waiting))"
 invariant "told-once" "not (sender is ToldTwice)"

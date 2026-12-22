@@ -468,7 +468,7 @@ public sealed class CrashRecoveryTests : IAsyncLifetime
                 try
                 {
                     using var p = System.Diagnostics.Process.GetProcessById(pid);
-                    p.Kill();
+                    p.Kill(entireProcessTree: true); // its ticking loop is a process of its own, which a killed shell leaves
                     p.WaitForExit(TestTimeouts.Hang);
                 }
                 catch (ArgumentException) { /* a pass before this one ended it */ }
@@ -506,7 +506,8 @@ public sealed class CrashRecoveryTests : IAsyncLifetime
                     Assert.True(DateTime.UtcNow < until, "the sender was never told that the terminal ended");
                     await Task.Delay(50);
                 }
-                Assert.Contains($"your message to {to} was not read: that terminal ended", Assert.Single(told));
+                // "Ended first" is said of one this server had: it was taken over, and ended here.
+                Assert.Contains($"your message to {to} was not read: that terminal " + (program == "ended before" ? "ended before" : "ended first"), Assert.Single(told));
             }
             else
             {
