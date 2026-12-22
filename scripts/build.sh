@@ -9,6 +9,8 @@ WEB_HOST="$REPO_ROOT/src/BeagleTerm.Web/BeagleTerm.Web.csproj"
 PUBLISH_DIR="$REPO_ROOT/publish"
 # shellcheck source=deploy-steps.sh
 . "$REPO_ROOT/scripts/deploy-steps.sh"
+# shellcheck source=deploy-cache.sh
+. "$REPO_ROOT/scripts/deploy-cache.sh"
 CONFIGURATION="${1:-Release}"
 
 RIDS=(linux-x64 win-x64 osx-x64 osx-arm64)
@@ -96,6 +98,13 @@ fi
 # hash with more than one producer is a hash waiting to drift.
 payload_hash() {
     local dir="$1"
+    # On a Linux x64 machine the framework-dependent linux-x64 payload just published is that
+    # implementation, so no second build of the server is needed to ask it.
+    local fd_dll="$PUBLISH_DIR/session-server/linux-x64-fd/BeagleTerm.SessionServer.dll"
+    if [ "$(uname -sm)" = "Linux x86_64" ] && [ -f "$fd_dll" ]; then
+        dotnet "$fd_dll" --hash-dir "$dir"
+        return
+    fi
     local server_dll="$REPO_ROOT/src/BeagleTerm.SessionServer/bin/$CONFIGURATION/net10.0/BeagleTerm.SessionServer.dll"
     if [ ! -f "$server_dll" ]; then
         # The app publish no longer builds it as a side effect (-p:SkipSessionServer=true, below),
@@ -162,6 +171,37 @@ fi
 
 echo "Building BeagleTerm ($CONFIGURATION) for: ${RIDS[*]}"
 
+# Independent steps run side by side (the frontend, each session-server flavour, the app). What shares an
+# output tree never does: the app's publish of a RID and that RID's payload run one after the other.
+LANE_LOGS="$(mktemp -d)"
+trap 'rm -rf "$LANE_LOGS"' EXIT
+LANE_PIDS=()
+LANE_NAMES=()
+lane_start() { # <name> <function> [args...]
+    local name="$1"
+    shift
+    ( "$@" ) >"$LANE_LOGS/$name.log" 2>&1 &
+    LANE_PIDS+=("$!")
+    LANE_NAMES+=("$name")
+}
+lane_join() { # <name>: wait for it, print what it said, fail the build if it failed
+    local i status=0
+    for i in "${!LANE_NAMES[@]}"; do
+        if [ "${LANE_NAMES[$i]}" = "$1" ]; then
+            wait "${LANE_PIDS[$i]}" || status=$?
+            cat "$LANE_LOGS/$1.log"
+            if [ "$status" != 0 ]; then echo "ERROR: the $1 step failed (exit $status)" >&2; exit 1; fi
+            return 0
+        fi
+    done
+}
+
+# Restore once for all RIDs, before anything runs side by side: every later step is --no-restore.
+step "Restoring packages..."
+dotnet restore "$PROJECT"
+dotnet restore "$SESSION_SERVER"
+[ "${BEAGLE_NO_WEB:-}" = "1" ] || dotnet restore "$WEB_HOST"
+
 # Build frontend once upfront, then skip per-RID with SkipFrontend.
 #
 # Clear the outDir first. vite.config.ts sets emptyOutDir:false on purpose — concurrent
@@ -170,17 +210,40 @@ echo "Building BeagleTerm ($CONFIGURATION) for: ${RIDS[*]}"
 # (dev-build.ps1 prunes anything over a week old after each build; 53 generations / 474 MB
 # accumulated before anyone measured it). A publish is serial with no concurrent copy pass,
 # so it is the one safe place to start from empty.
-step "Building frontend..."
-rm -rf "$REPO_ROOT/src/BeagleTerm/wwwroot"
-(cd "$REPO_ROOT/src/BeagleTerm.Frontend" && pnpm install --frozen-lockfile && pnpm run build)
+build_frontend() {
+    local wwwroot="$REPO_ROOT/src/BeagleTerm/wwwroot" frontend="$REPO_ROOT/src/BeagleTerm.Frontend" key=""
+    rm -rf "$wwwroot"
+    if [ -n "${BEAGLE_BUILD_CACHE:-}" ]; then
+        key="$(deploy_cache_key "$(node --version)" "$(env | grep '^VITE_' | LC_ALL=C sort)" -- "${DEPLOY_FRONTEND_INPUTS[@]}")"
+        # The list of changes is git history, not an input of the bundle: it is written again from this checkout.
+        if deploy_cache_restore frontend "$key" "$wwwroot" &&
+            node -e 'import(process.argv[1]).then(m => require("fs").writeFileSync(process.argv[3], JSON.stringify(m.readChangelog(process.argv[2]))))' \
+                "$frontend/src/changelog-build/changelog-gen.ts" "$frontend" "$wwwroot/changelog.json"; then
+            step "Frontend unchanged: reused the bundle ${key:0:12}"
+            return 0
+        fi
+        rm -rf "$wwwroot"
+    fi
+    step "Building frontend..."
+    (cd "$frontend" && pnpm install --frozen-lockfile && pnpm run build)
+    if [ -n "$key" ]; then deploy_cache_store frontend "$key" "$wwwroot"; fi
+    step "Frontend built"
+}
 
-# Restore once for all RIDs
-step "Restoring packages..."
-dotnet restore "$PROJECT"
-dotnet restore "$SESSION_SERVER"
-[ "${BEAGLE_NO_WEB:-}" = "1" ] || dotnet restore "$WEB_HOST"
+publish_local_server() { # <rid> <stage>
+    step "Publishing local session server for $1"
+    dotnet publish "$SESSION_SERVER" \
+        -c "$CONFIGURATION" \
+        -r "$1" \
+        -p:SkipSessionServer=true \
+        -p:SkipFrontend=true \
+        -o "$2" \
+        --no-restore \
+        --nologo -v:q ${VERSION_ARGS[@]+"${VERSION_ARGS[@]}"} ${FLEET_MSBUILD_ARGS[@]+"${FLEET_MSBUILD_ARGS[@]}"} ${APP_SC_ARGS[@]+"${APP_SC_ARGS[@]}"}
+}
 
-for rid in "${RIDS[@]}"; do
+publish_app() { # <rid>; publish_local_server has already filled "$LANE_LOGS/server-<rid>"
+    local rid="$1" outdir
     outdir="$PUBLISH_DIR/$rid"
     step "Publishing $rid -> $outdir"
     # Clean first: `dotnet publish` does not clear its output directory, so a previous
@@ -213,17 +276,7 @@ for rid in "${RIDS[@]}"; do
     #
     # The embedded session-server/<rid>{,-fd} directories below are a different thing: those
     # are payloads pushed to WSL/SSH hosts, not the local daemon.
-    step "Publishing local session server for $rid"
-    local_srv_stage="$(mktemp -d)"
-    dotnet publish "$SESSION_SERVER" \
-        -c "$CONFIGURATION" \
-        -r "$rid" \
-        -p:SkipSessionServer=true \
-        -p:SkipFrontend=true \
-        -o "$local_srv_stage" \
-        --no-restore \
-        --nologo -v:q ${VERSION_ARGS[@]+"${VERSION_ARGS[@]}"} ${FLEET_MSBUILD_ARGS[@]+"${FLEET_MSBUILD_ARGS[@]}"} ${APP_SC_ARGS[@]+"${APP_SC_ARGS[@]}"}
-
+    local local_srv_stage="$LANE_LOGS/server-$rid"
     # Copy only what the app does not already carry. App and server are built from the same
     # source in the same run, so their shared Core/Services assemblies are identical, but
     # overwriting them risks the very assembly-resolution confusion the dev-tree probe exists
@@ -286,34 +339,25 @@ for rid in "${RIDS[@]}"; do
     copy_notice "$outdir"
     # The menu icon scripts/install.sh gives the .desktop entry (Linux) and the launcher bundle (macOS).
     case "$rid" in win-*) ;; *) cp -f "$REPO_ROOT/assets/icon/beagle-term-256.png" "$outdir/beagle-term.png" ;; esac
-done
+}
 
-# Publish session server for each supported RID and embed in main publish dirs.
-# Each platform's deploy includes server binaries for all Unix targets so that
-# cross-platform auto-deploy works (e.g., Windows app deploying to WSL).
-#
-# Two variants are published per RID:
+# The session servers that run inside WSL and SSH hosts, two variants per RID:
 #   {rid}     — self-contained (bundles .NET runtime; works everywhere)
 #   {rid}-fd  — framework-dependent (smaller; requires .NET >= 10 on the remote host)
-# The app picks {rid}-fd when dotnet >= 10 is detected on the remote, falling back to {rid}.
-for server_rid in "${SERVER_RIDS[@]}"; do
-    server_outdir="$PUBLISH_DIR/session-server/$server_rid"
-    server_fd_outdir="$PUBLISH_DIR/session-server/$server_rid-fd"
-    # `dotnet publish` never cleans its -o directory. These top-level dirs persist between
-    # runs and are then copied wholesale into the (clean) app dirs, so a dependency removed
-    # from the project would keep shipping from the last publish. Remove them, and their
-    # tar/hash artifacts, first.
-    rm -rf "$server_outdir" "$server_fd_outdir" \
-        "$server_outdir.tar.gz" "$server_outdir.hash" \
-        "$server_fd_outdir.tar.gz" "$server_fd_outdir.hash"
+# The app picks {rid}-fd when dotnet >= 10 is detected on the remote, falling back to {rid}. They are
+# published side by side, each into an output tree of its own (below).
+publish_payload_sc() { # <server_rid>
+    local server_rid="$1" server_outdir="$PUBLISH_DIR/session-server/$1"
     step "Publishing session-server (self-contained) $server_rid -> $server_outdir"
     dotnet publish "$SESSION_SERVER" \
         -c "$CONFIGURATION" \
         -r "$server_rid" \
         -p:SelfContained=true \
         -o "$server_outdir" \
-        --no-restore ${VERSION_ARGS[@]+"${VERSION_ARGS[@]}"} ${FLEET_MSBUILD_ARGS[@]+"${FLEET_MSBUILD_ARGS[@]}"}
-
+        --no-restore ${PAYLOAD_ARGS[@]+"${PAYLOAD_ARGS[@]}"} ${VERSION_ARGS[@]+"${VERSION_ARGS[@]}"} ${FLEET_MSBUILD_ARGS[@]+"${FLEET_MSBUILD_ARGS[@]}"}
+}
+publish_payload_fd() { # <server_rid>
+    local server_rid="$1" server_fd_outdir
     server_fd_outdir="$PUBLISH_DIR/session-server/$server_rid-fd"
     step "Publishing session-server (framework-dependent) $server_rid -> $server_fd_outdir"
     dotnet publish "$SESSION_SERVER" \
@@ -323,8 +367,42 @@ for server_rid in "${SERVER_RIDS[@]}"; do
         -p:OutputPath="bin/$CONFIGURATION/net10.0/$server_rid-fd/" \
         -p:IntermediateOutputPath="obj/$CONFIGURATION/net10.0/$server_rid-fd/" \
         -o "$server_fd_outdir" \
-        --no-restore ${VERSION_ARGS[@]+"${VERSION_ARGS[@]}"} ${FLEET_MSBUILD_ARGS[@]+"${FLEET_MSBUILD_ARGS[@]}"}
+        --no-restore ${PAYLOAD_ARGS[@]+"${PAYLOAD_ARGS[@]}"} ${VERSION_ARGS[@]+"${VERSION_ARGS[@]}"} ${FLEET_MSBUILD_ARGS[@]+"${FLEET_MSBUILD_ARGS[@]}"}
+}
 
+build_payloads() { # <server_rid>
+    local server_rid="$1" key="" commit="" date="" item
+    local top="$PUBLISH_DIR/session-server"
+    local server_outdir="$top/$server_rid" server_fd_outdir="$top/$server_rid-fd"
+    local items=("$server_rid" "$server_rid-fd" "$server_rid.tar.gz" "$server_rid.hash" "$server_rid-fd.tar.gz" "$server_rid-fd.hash")
+    PAYLOAD_ARGS=()
+    # `dotnet publish` never cleans its -o directory. These top-level dirs persist between
+    # runs and are then copied wholesale into the (clean) app dirs, so a dependency removed
+    # from the project would keep shipping from the last publish. Remove them, and their
+    # tar/hash artifacts, first.
+    rm -rf "$server_outdir" "$server_fd_outdir" \
+        "$server_outdir.tar.gz" "$server_outdir.hash" \
+        "$server_fd_outdir.tar.gz" "$server_fd_outdir.hash"
+    mkdir -p "$top"
+    if [ -n "${BEAGLE_BUILD_CACHE:-}" ]; then
+        # A payload is stamped with the last commit that changed what goes into it, not with HEAD, so it is a
+        # function of its inputs: unchanged inputs give the same bytes and the same hash, and no host is asked
+        # to replace its server for a change to the window alone.
+        commit="$(git -C "$REPO_ROOT" log -1 --format=%H -- "${DEPLOY_PAYLOAD_INPUTS[@]}")"
+        date="$(git -C "$REPO_ROOT" log -1 --format=%cI -- "${DEPLOY_PAYLOAD_INPUTS[@]}")"
+        export BEAGLE_COMMIT_DATE="$date"
+        PAYLOAD_ARGS=("-p:SourceRevisionId=$commit")
+        key="$(deploy_cache_key "$server_rid" "$CONFIGURATION" "${BEAGLE_VERSION:-}" "$commit" "$date" "$(dotnet --version)" "$(go version)" -- "${DEPLOY_PAYLOAD_INPUTS[@]}")"
+        if deploy_cache_restore "payload-$server_rid" "$key" "$LANE_LOGS/payload-$server_rid"; then
+            for item in "${items[@]}"; do mv "$LANE_LOGS/payload-$server_rid/$item" "$top/$item"; done
+            step "Session server unchanged: reused the payloads ${key:0:12}"
+            return 0
+        fi
+    fi
+    publish_payload_sc "$server_rid" & local sc_pid=$!
+    publish_payload_fd "$server_rid" & local fd_pid=$!
+    wait "$sc_pid"
+    wait "$fd_pid"
     # Native SQLite asset guard: the db capability is dead without the platform's native
     # e_sqlite3 sitting next to the managed provider. A stripped/absent asset must fail the
     # build here — never ship a session-server package whose db.connect degrades to
@@ -380,40 +458,56 @@ for server_rid in "${SERVER_RIDS[@]}"; do
         copy_notice "$shim_dir"
     done
 
-    # Embed both variants in each main app publish dir
+    # Pre-built tar.gz + hash for each variant, so WSL/SSH bootstrap does not tar at runtime.
+    for variant in "$server_rid" "$server_rid-fd"; do
+        step "Creating $variant.tar.gz + .hash"
+        tar -C "$top/$variant" -cf - . | $GZIP_CMD >"$top/$variant.tar.gz"
+        write_payload_hash "$top/$variant" "$top/$variant.hash" "$variant" "$server_rid-fd"
+    done
+    if [ -n "$key" ]; then
+        local store="$LANE_LOGS/store-$server_rid"
+        mkdir -p "$store"
+        for item in "${items[@]}"; do cp -a "$top/$item" "$store/$item"; done
+        deploy_cache_store "payload-$server_rid" "$key" "$store"
+        rm -rf "$store"
+    fi
+}
+
+GZIP_CMD="gzip"
+if command -v pigz >/dev/null 2>&1; then GZIP_CMD="pigz"; fi
+
+# The frontend and every payload whose RID the app is not also published for start now.
+lane_start frontend build_frontend
+for server_rid in "${SERVER_RIDS[@]}"; do
+    case " ${RIDS[*]} " in
+        *" $server_rid "*) ;;
+        *) lane_start "payload-$server_rid" build_payloads "$server_rid" ;;
+    esac
+done
+for rid in "${RIDS[@]}"; do
+    publish_local_server "$rid" "$LANE_LOGS/server-$rid"
+    lane_join frontend
+    publish_app "$rid"
+done
+for server_rid in "${SERVER_RIDS[@]}"; do
+    case " ${RIDS[*]} " in
+        *" $server_rid "*) build_payloads "$server_rid" ;;
+        *) lane_join "payload-$server_rid" ;;
+    esac
+done
+
+# Embed both variants, with their tar.gz and .hash, in each main app publish dir: each platform's app carries
+# every Unix server, so that cross-platform auto-deploy works (e.g. a Windows app deploying to WSL).
+for server_rid in "${SERVER_RIDS[@]}"; do
     for rid in "${RIDS[@]}"; do
         app_outdir="$PUBLISH_DIR/$rid"
         if [ -d "$app_outdir" ]; then
-            embed_dir="$app_outdir/session-server/$server_rid"
-            mkdir -p "$embed_dir"
-            cp -a "$server_outdir"/. "$embed_dir"/
-
-            embed_fd_dir="$app_outdir/session-server/$server_rid-fd"
-            mkdir -p "$embed_fd_dir"
-            cp -a "$server_fd_outdir"/. "$embed_fd_dir"/
+            mkdir -p "$app_outdir/session-server"
+            for variant in "$server_rid" "$server_rid-fd"; do
+                cp -a "$PUBLISH_DIR/session-server/$variant" "$PUBLISH_DIR/session-server/$variant.tar.gz" \
+                    "$PUBLISH_DIR/session-server/$variant.hash" "$app_outdir/session-server/"
+            done
         fi
-    done
-
-    # Create pre-built tar.gz + hash for each variant (top-level and embedded).
-    # This avoids runtime tar creation during WSL/SSH bootstrap.
-    for variant in "$server_rid" "$server_rid-fd"; do
-        # Top-level publish dir
-        top_path="$PUBLISH_DIR/session-server/$variant"
-        if [ -d "$top_path" ]; then
-            step "Creating $variant.tar.gz + .hash (top-level)"
-            tar czf "$top_path.tar.gz" -C "$top_path" .
-            write_payload_hash "$top_path" "$top_path.hash" "$variant" "$server_rid-fd"
-        fi
-
-        # Embedded in each app dir
-        for rid in "${RIDS[@]}"; do
-            embed_path="$PUBLISH_DIR/$rid/session-server/$variant"
-            if [ -d "$embed_path" ]; then
-                step "Creating $variant.tar.gz + .hash ($rid)"
-                tar czf "$embed_path.tar.gz" -C "$embed_path" .
-                write_payload_hash "$embed_path" "$embed_path.hash" "$variant" "$server_rid-fd"
-            fi
-        done
     done
 done
 

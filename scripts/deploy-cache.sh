@@ -6,7 +6,7 @@
 # files out and checks every one against the manifest; anything else is a miss. Only the newest
 # DEPLOY_CACHE_KEEP entries of a kind are kept.
 
-DEPLOY_CACHE_KEEP="${DEPLOY_CACHE_KEEP:-4}"
+DEPLOY_CACHE_KEEP="${DEPLOY_CACHE_KEEP:-3}"
 
 # What goes into the Linux session server payloads. scripts/tests/deploy-cache.test.sh follows the
 # projects' references and fails when one leaves this list.

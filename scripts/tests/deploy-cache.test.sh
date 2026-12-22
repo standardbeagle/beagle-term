@@ -57,7 +57,7 @@ deploy_cache_store k abc "$T/out"
 echo more > "$T/cache/k/abc/files/extra.dll"
 check "an entry with a file it was not stored with is a miss" bash -c '. "$1"; ! deploy_cache_restore k abc "$2"' _ "$REPO/scripts/deploy-cache.sh" "$T/r3"
 for i in 1 2 3 4 5 6 7; do deploy_cache_store k "key$i" "$T/out"; sleep 0.05; done
-check "only the newest entries are kept" test "$(ls "$T/cache/k" | wc -l)" -le 4
+check "only the newest entries are kept" test "$(ls "$T/cache/k" | wc -l)" -le 3
 check "including the last one stored" test -d "$T/cache/k/key7"
 check "with no cache configured there is never a hit" bash -c '. "$1"; unset BEAGLE_BUILD_CACHE; ! deploy_cache_restore k key7 "$2"' _ "$REPO/scripts/deploy-cache.sh" "$T/r4"
 
