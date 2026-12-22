@@ -8,14 +8,16 @@
  * layout's), and survives a reload, a desktop switch and a second window. Never the DOM (`no-dom-state`).
  * A pane with no record is the default: the CLI in front, nothing seen.
  *
- * What a group HOLDS is never recorded here: the panels are the surfaces and widget panels themselves, and a
- * peeled-out panel is its own `panel` process row. Only the choices about them are.
+ * What a group HOLDS is mostly not recorded here: the panels are the surfaces and widget panels themselves, and a
+ * peeled-out panel is its own `panel` process row. Only the choices about them are — and which processes of their
+ * own (a browser page, a viewer, an agent chat) the user folded in as tabs (`procs`): that is a placement, like a
+ * pane's or the dock's, so it is recorded with the group. A process is folded into one pane at most.
  */
 import { flushSync } from 'svelte';
 import { on, send } from './messages';
 import {
-  activeTab, CLI_TAB, EMPTY_RECORD, forgetTab, isEmptyRecord, MAX_GROUPS, nextTab, parseRecord, selectTab, seeTabs,
-  surfaceTabKey, type PaneTabsRecord
+  activeTab, CLI_TAB, EMPTY_RECORD, foldProcess, forgetTab, isEmptyRecord, MAX_GROUPS, nextTab, parseRecord, selectTab,
+  seeTabs, surfaceTabKey, unfoldProcess, type PaneTabsRecord
 } from '$lib/utils/pane-tabs';
 
 export const PANE_TABS_KIND = 'pane-tabs';
@@ -91,7 +93,42 @@ export function createPaneTabs(deps: PaneTabsDeps = { send }) {
     });
   }
 
+  /** The pane a process is folded into on a desktop, or null. */
+  function foldedHostOf(desktopId: string, processId: string): string | null {
+    for (const [host, r] of Object.entries(byDesktop[desktopId] ?? {})) if (r.procs?.includes(processId)) return host;
+    return null;
+  }
+
   return {
+    /** Whether a process is drawn as a pane's tab (and so is no pane of its own, and never the front). */
+    isFolded: (desktopId: string, processId: string): boolean => foldedHostOf(desktopId, processId) !== null,
+    foldedHostOf,
+    /** The processes folded into a pane, oldest first. */
+    foldedOf(desktopId: string, host: string): readonly string[] {
+      return byDesktop[desktopId]?.[host]?.procs ?? [];
+    },
+    /** Folds a process into a pane's group (out of any other it was in), in front when `select`. */
+    fold(desktopId: string, host: string, processId: string, opts: { select: boolean }) {
+      if (host === processId) return;
+      const was = foldedHostOf(desktopId, processId);
+      if (was && was !== host) change(desktopId, was, (r) => unfoldProcess(r, processId));
+      change(desktopId, host, (r) => foldProcess(r, processId, opts.select));
+      flushSync();
+    },
+    /** Lets a folded process go (it is a pane of its own again). Returns the pane it was folded into, or null. */
+    unfold(desktopId: string, processId: string): string | null {
+      const host = foldedHostOf(desktopId, processId);
+      if (host && change(desktopId, host, (r) => unfoldProcess(r, processId))) flushSync();
+      return host;
+    },
+    /** A process left the desktop: out of the group it was folded into, and its own group (if it held one) goes. */
+    processLeft(desktopId: string, processId: string) {
+      const host = foldedHostOf(desktopId, processId);
+      if (host) change(desktopId, host, (r) => unfoldProcess(r, processId));
+      present.get(desktopId)?.delete(processId);
+      if (byDesktop[desktopId]?.[processId]) write(desktopId, processId, EMPTY_RECORD);
+      flushSync();
+    },
     /**
      * The pane was drawn holding `keys` (the CLI first, then its panels): a panel it has not seen before
      * takes the front. Returns the tab in front.

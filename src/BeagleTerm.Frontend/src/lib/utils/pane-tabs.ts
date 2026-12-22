@@ -4,8 +4,13 @@
  * not a process of its own (a surface posted with placement `panel`, a widget panel it spawned). The rules
  * here are pure; pane-tabs.svelte.ts holds the record per desktop and PaneTabs.svelte draws it.
  *
+ * A process of its own — a browser page, a file viewer, an agent chat — can be a tab too: FOLDED into a pane's
+ * group, it is drawn there instead of as a pane, and the group's record lists it (`procs`), so a reload folds it
+ * again. Peeled out, it is a pane again; nothing about the process changes either way.
+ *
  * A tab is named by a key that survives a reload: a surface by the daemon process that posted it and its id
- * (the session-manager id it arrived on is minted per connect), a widget panel by its attachment id. A
+ * (the session-manager id it arrived on is minted per connect), a widget panel by its attachment id, a folded
+ * process by its process id. A
  * peeled-out panel is a `panel` view process whose row's command is the same key, so the group leaves out
  * any key a panel process already shows, on any desktop.
  *
@@ -21,11 +26,14 @@ export const CLI_TAB = 'cli';
 export const MAX_KNOWN = 64;
 /** At most this many panes keep a record per desktop; the oldest record goes first. */
 export const MAX_GROUPS = 64;
+/** At most this many processes are folded into one pane; the oldest is let go first. */
+export const MAX_FOLDED = 16;
 
 export type PaneTabRef =
   | { kind: 'cli' }
   | { kind: 'surface'; owner: string; id: string }
-  | { kind: 'widget'; id: string };
+  | { kind: 'widget'; id: string }
+  | { kind: 'process'; id: string };
 
 /** A surface's tab key: the daemon process that posted it, and its id. */
 export function surfaceTabKey(ownerProcessId: string, id: string): string {
@@ -37,6 +45,11 @@ export function widgetTabKey(id: string): string {
   return `widget:${encodeURIComponent(id)}`;
 }
 
+/** A folded process's tab key: its process id. */
+export function processTabKey(processId: string): string {
+  return `process:${encodeURIComponent(processId)}`;
+}
+
 /** What a key names, or null when it is not a tab key. */
 export function parseTabKey(key: string): PaneTabRef | null {
   if (key === CLI_TAB) return { kind: 'cli' };
@@ -45,16 +58,19 @@ export function parseTabKey(key: string): PaneTabRef | null {
     if (parts[0] === 'surface' && parts.length === 3 && parts[1] && parts[2])
       return { kind: 'surface', owner: decodeURIComponent(parts[1]), id: decodeURIComponent(parts[2]) };
     if (parts[0] === 'widget' && parts.length === 2 && parts[1]) return { kind: 'widget', id: decodeURIComponent(parts[1]) };
+    if (parts[0] === 'process' && parts.length === 2 && parts[1]) return { kind: 'process', id: decodeURIComponent(parts[1]) };
   } catch {
     return null;
   }
   return null;
 }
 
-/** A pane's recorded choices: the tab in front, and the panel tabs it has already seen. */
+/** A pane's recorded choices: the tab in front, the panel tabs it has already seen, the processes folded in. */
 export interface PaneTabsRecord {
   active: string;
   known: string[];
+  /** Processes of their own drawn as this pane's tabs, oldest first. Absent: none. */
+  procs?: string[];
 }
 
 export const EMPTY_RECORD: PaneTabsRecord = { active: CLI_TAB, known: [] };
@@ -67,7 +83,34 @@ export function parseRecord(raw: unknown): PaneTabsRecord | null {
     ? r.known.filter((k): k is string => typeof k === 'string' && parseTabKey(k) !== null && k !== CLI_TAB).slice(-MAX_KNOWN)
     : [];
   const active = typeof r.active === 'string' && parseTabKey(r.active) ? r.active : CLI_TAB;
-  return { active, known };
+  const procs = Array.isArray(r.procs)
+    ? [...new Set(r.procs.filter((p): p is string => typeof p === 'string' && p.length > 0))].slice(-MAX_FOLDED)
+    : [];
+  return procs.length > 0 ? { active, known, procs } : { active, known };
+}
+
+function withProcs(record: PaneTabsRecord, procs: string[]): PaneTabsRecord {
+  const { procs: _old, ...rest } = record;
+  return procs.length > 0 ? { ...rest, procs } : rest;
+}
+
+/**
+ * The record with `processId` folded in as a tab (in front when `select`). A process folded past the bound lets
+ * the oldest go: it is a pane again, never lost. Returns the same record when it is already folded here.
+ */
+export function foldProcess(record: PaneTabsRecord, processId: string, select: boolean): PaneTabsRecord {
+  const key = processTabKey(processId);
+  const has = record.procs?.includes(processId) ?? false;
+  if (has && (!select || record.active === key)) return record;
+  const procs = has ? record.procs! : [...(record.procs ?? []), processId].slice(-MAX_FOLDED);
+  const known = record.known.includes(key) ? record.known : [...record.known, key].slice(-MAX_KNOWN);
+  return withProcs({ ...record, known, active: select ? key : record.active }, procs);
+}
+
+/** The record once `processId` is no longer folded here: forgotten, and not in front. */
+export function unfoldProcess(record: PaneTabsRecord, processId: string): PaneTabsRecord {
+  if (!record.procs?.includes(processId)) return record;
+  return withProcs(forgetTab(record, processTabKey(processId)), record.procs.filter((p) => p !== processId));
 }
 
 /**
@@ -80,7 +123,7 @@ export function seeTabs(record: PaneTabsRecord, present: readonly string[]): Pan
   const fresh = present.filter((k) => k !== CLI_TAB && !record.known.includes(k));
   if (fresh.length === 0) return record;
   const known = [...record.known, ...fresh].slice(-MAX_KNOWN);
-  return { active: fresh[fresh.length - 1], known };
+  return { ...record, active: fresh[fresh.length - 1], known };
 }
 
 /** The tab the pane shows: the recorded one while it is there, else the CLI. */
@@ -91,7 +134,7 @@ export function activeTab(record: PaneTabsRecord, present: readonly string[]): s
 /** The record with `key` in front. */
 export function selectTab(record: PaneTabsRecord, key: string): PaneTabsRecord {
   if (record.active === key) return record;
-  return { active: key, known: key === CLI_TAB || record.known.includes(key) ? record.known : [...record.known, key].slice(-MAX_KNOWN) };
+  return { ...record, active: key, known: key === CLI_TAB || record.known.includes(key) ? record.known : [...record.known, key].slice(-MAX_KNOWN) };
 }
 
 /**
@@ -100,7 +143,7 @@ export function selectTab(record: PaneTabsRecord, key: string): PaneTabsRecord {
  */
 export function forgetTab(record: PaneTabsRecord, key: string): PaneTabsRecord {
   if (!record.known.includes(key) && record.active !== key) return record;
-  return { active: record.active === key ? CLI_TAB : record.active, known: record.known.filter((k) => k !== key) };
+  return { ...record, active: record.active === key ? CLI_TAB : record.active, known: record.known.filter((k) => k !== key) };
 }
 
 /** The next tab after the one in front, wrapping (the pane's tab key). */
@@ -112,5 +155,5 @@ export function nextTab(present: readonly string[], active: string, step: 1 | -1
 
 /** Whether a record says nothing a fresh pane would not: it need not be kept. */
 export function isEmptyRecord(record: PaneTabsRecord): boolean {
-  return record.active === CLI_TAB && record.known.length === 0;
+  return record.active === CLI_TAB && record.known.length === 0 && !record.procs?.length;
 }
