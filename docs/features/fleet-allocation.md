@@ -627,7 +627,7 @@ tman 0.24 measures the room a machine really has. The snapshot carries what it s
 
 **When a machine does not answer, or answers badly.** A poll that fails, times out or brings something that is not a
 queue report (cut off mid-answer, no `queues`) keeps the machine's last report as `stale` once; a second one in a row,
-45 s or more after the report, makes it `unreachable` with no queue: within 90 s while the fleet is open, 3 minutes
+30 s or more after the report, makes it `unreachable` with no queue: within 90 s while the fleet is open, 3 minutes
 otherwise. The back-off's own waits never lengthen that. A stale machine's waiters are drawn dimmed under a line saying since when it
 has not answered, and offer no start-now or priority; asked anyway, the daemon answers `unreachable`. A project's
 priority goes to the machines that answer. A field of the wrong type reads as absent, and an older tman's waiters

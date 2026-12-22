@@ -174,7 +174,8 @@ internal sealed class FleetMachinePoller : IDisposable
         // Reads that keep failing over ssh back off, whoever looks, but to a minute at most while the fleet is open.
         var failing = _transport.ViaSsh ? FailingWait(_failures) : TimeSpan.Zero;
         if (failing > FailingWatchedWait && Watched?.Invoke() == true) failing = FailingWatchedWait;
-        if (failing > wait) wait = failing;
+        // The first failure is followed soon, however long the wait would be: it takes a second to tell a machine that is gone from an answer that was lost.
+        if (failing > wait || _failures == 1 && _transport.ViaSsh) wait = failing;
         Interlocked.Exchange(ref _waitTicks, wait.Ticks);
         return wait;
     }
@@ -269,7 +270,7 @@ internal sealed class FleetMachinePoller : IDisposable
 
     /// <summary>
     /// A poll that brought no report. The first one in a row keeps the machine's last report, marked <c>stale</c>: one lost or
-    /// garbled answer must not blank what it runs. A second one keeps it only within three plain intervals of the report; past
+    /// garbled answer must not blank what it runs. A second one keeps it only within two plain intervals of the report; past
     /// that the machine is what the poll says, however long the wait between the two was. Under the gate. Model:
     /// tests/Statewalk/models/checked/fleet-machine-contact.kdl.
     /// </summary>
@@ -278,8 +279,8 @@ internal sealed class FleetMachinePoller : IDisposable
         var prev = _last;
         var since = prev.DownSince ?? now;
         var answered = prev.State == "ok" ? prev.PolledAt : prev.AnsweredAt;
-        var keep = prev.State == "ok" ? Math.Max(_interval.Ticks, Interlocked.Read(ref _reportedWaitTicks)) : _interval.Ticks;
-        return state == "unreachable" && prev.State is "ok" or "stale" && prev.PolledAt is { } at && now - at < TimeSpan.FromTicks(keep) * 3
+        var keep = prev.State == "ok" ? Math.Max(_interval.Ticks, Interlocked.Read(ref _reportedWaitTicks)) * 3 : _interval.Ticks * 2;
+        return state == "unreachable" && prev.State is "ok" or "stale" && prev.PolledAt is { } at && now - at < TimeSpan.FromTicks(keep)
             ? prev with { State = "stale", Error = error, DownSince = since, AnsweredAt = answered }
             : new MachinePoll(state, error, now, null, null, prev.Caps with { State = state }, DownSince: since, AnsweredAt: answered);
     }
