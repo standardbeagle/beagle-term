@@ -136,7 +136,7 @@
   import NewDesktopPrompt from '$lib/components/NewDesktopPrompt.svelte';
   import { newDesktop } from '$lib/stores/new-desktop.svelte';
   import { consoleStore, cliOf } from '$lib/stores/console.svelte';
-  import { splitOptionsFor } from '$lib/stores/pane-actions';
+  import { newTerminalPlaceFor, splitOptionsFor } from '$lib/stores/pane-actions';
   import { consoleMoves } from '$lib/stores/console-moves.svelte';
   import { restoreStatus } from '$lib/stores/restore-status.svelte';
   import { modelHistoryStore } from '$lib/stores/model-history.svelte';
@@ -454,9 +454,9 @@
   consoleUi.setConnectOther(() => { showConnectionPopup = true; });
 
   /**
-   * New process (Shift+Alt+N, the leader's New terminal) with one CLI per desktop (docs/features/cli.md, Decision 7): a terminal pane
-   * beside the CLI, running pwsh on the CLI's target machine — never a second console. False when the desktop has no
-   * CLI yet (the Connection picker opens, as before).
+   * New process (Shift+Alt+N, the leader's New terminal) with one CLI per desktop (docs/features/cli.md,
+   * Decision 7): a terminal pane beside the CLI, running pwsh on the CLI's target machine in the folder its shell
+   * there is in — never a second console. False when the desktop has no CLI yet (the Connection picker opens, as before).
    */
   function openTerminalPane(command = 'pwsh'): boolean {
     const desktop = desktopStore.activeDesktop;
@@ -465,9 +465,11 @@
     const target = consoleStore.targetOf(cli);
     const smId = consoleStore.sessionManagerOf(target, cli);
     const sm = smId ? sessionManagerStore.getSessionManager(smId) : undefined;
-    const source = sm && sm.connectionKind !== 'local' && sm.connectionUri ? { kind: sm.connectionKind, uri: sm.connectionUri } : undefined;
+    const place = newTerminalPlaceFor(
+      { sessionManagerId: smId, startCwd: target?.home ? cli.startCwd : undefined }, sm, (id) => sessionManagerStore.getCwd(id)
+    );
     desktopStore.createPtyProcess(desktop.id, command, [], undefined, {
-      name: command, byUser: true, ...(source ? { source } : {}), beside: cli.id, split: splitOptionsFor('right')
+      name: command, byUser: true, ...place, beside: cli.id, split: splitOptionsFor('right')
     });
     return true;
   }
