@@ -81,6 +81,12 @@
     const d = desktopId, h = hostId;
     if (d && h && enabled) untrack(() => paneTabs.see(d, h, k));
   });
+  // The tab row going away takes what it held with it: a page opened beside this pane later is not folded into
+  // tabs nobody sees.
+  $effect(() => {
+    const d = desktopId, h = hostId;
+    if (d && h && enabled) return () => paneTabs.gone(d, h);
+  });
 
   /** A tab's mark: a page, a file view, a chat, a widget, a posted panel. */
   function glyphOf(view: PanelView): string {

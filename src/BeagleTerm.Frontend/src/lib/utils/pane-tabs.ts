@@ -157,3 +157,62 @@ export function nextTab(present: readonly string[], active: string, step: 1 | -1
 export function isEmptyRecord(record: PaneTabsRecord): boolean {
   return record.active === CLI_TAB && record.known.length === 0 && !record.procs?.length;
 }
+
+/** A desktop's records, by pane (the host process), oldest written first. */
+export type PaneTabGroups = Record<string, PaneTabsRecord>;
+
+/**
+ * One change to a desktop's tab groups. The window applies it to what it shows at once and sends the same to the
+ * desktop's owner, which applies it to what it holds (PaneTabsRules.cs): no window ever writes its whole copy, so
+ * two windows never overwrite each other. Both are held to tests/fixtures/pane-tabs-vectors.json.
+ */
+export type PaneTabsChange =
+  | { type: 'see'; host: string; keys: string[] }
+  | { type: 'select' | 'forget'; host: string; key: string }
+  | { type: 'forgetKey'; key: string }
+  | { type: 'fold'; host: string; processId: string; select: boolean }
+  | { type: 'unfold' | 'drop'; processId: string };
+
+const sameRecord = (a: PaneTabsRecord, b: PaneTabsRecord) =>
+  a.active === b.active && a.known.join('\n') === b.known.join('\n') && (a.procs ?? []).join('\n') === (b.procs ?? []).join('\n');
+
+/** The groups with one change applied; the same object when it changes nothing. */
+export function applyPaneTabsChange(groups: PaneTabGroups, change: PaneTabsChange): PaneTabGroups {
+  let out = groups;
+  const update = (host: string, f: (r: PaneTabsRecord) => PaneTabsRecord) => {
+    const prior = out[host] ?? EMPTY_RECORD;
+    const next = f(prior);
+    if (sameRecord(prior, next)) return;
+    const copy = { ...out };
+    delete copy[host];
+    if (!isEmptyRecord(next)) copy[host] = next;
+    for (const old of Object.keys(copy).slice(0, -MAX_GROUPS)) delete copy[old];
+    out = copy;
+  };
+  const everywhere = (f: (r: PaneTabsRecord) => PaneTabsRecord) => Object.keys(out).forEach((h) => update(h, f));
+  switch (change.type) {
+    case 'see':
+      update(change.host, (r) => seeTabs(r, change.keys.filter((k) => parseTabKey(k) !== null)));
+      break;
+    case 'select':
+      if (parseTabKey(change.key)) update(change.host, (r) => selectTab(r, change.key));
+      break;
+    case 'forget':
+      update(change.host, (r) => forgetTab(r, change.key));
+      break;
+    case 'forgetKey':
+      everywhere((r) => forgetTab(r, change.key));
+      break;
+    case 'fold':
+      if (change.host === change.processId) break;
+      for (const h of Object.keys(out)) if (h !== change.host) update(h, (r) => unfoldProcess(r, change.processId));
+      update(change.host, (r) => foldProcess(r, change.processId, change.select));
+      break;
+    case 'unfold':
+    case 'drop':
+      everywhere((r) => unfoldProcess(r, change.processId));
+      if (change.type === 'drop') update(change.processId, () => EMPTY_RECORD);
+      break;
+  }
+  return out;
+}
