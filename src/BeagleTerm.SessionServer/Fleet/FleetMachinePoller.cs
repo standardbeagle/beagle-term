@@ -208,7 +208,8 @@ internal sealed class FleetMachinePoller : IDisposable
         Interlocked.Exchange(ref _lastPollStartTicks, now.UtcTicks);
         Volatile.Write(ref _watchPending, 0);
         // One that was not answering is first looked up: off with its host in the other mode, it is not dialled.
-        if (Last.State != "ok" && await AsleepAsync(now, ct).ConfigureAwait(false) is { } off) return Land(seq, off, default, now);
+        var modeRead = Last.State != "ok";   // once a poll, whatever an overlapping one makes of the machine meanwhile
+        if (modeRead && await AsleepAsync(now, ct).ConfigureAwait(false) is { } off) return Land(seq, off, default, now);
         var queue = await ReadAsync(["queue", "--json"], ct).ConfigureAwait(false);
         var verdict = queue.Verdict(_transport.ViaSsh);
         // A poll that got a report is one; what one that got none makes of the machine is decided against its last state, under the gate.
@@ -225,7 +226,7 @@ internal sealed class FleetMachinePoller : IDisposable
                 _ => ErrorText(queue.Stderr) ?? $"exit {queue.ExitCode}",
             };
             if (state == "no-tman") got = new MachinePoll(state, error, now, null, null, TmanCaps.NoTman);
-            else if (Last.State == "ok" && await AsleepAsync(now, ct).ConfigureAwait(false) is { } gone) got = gone;
+            else if (!modeRead && await AsleepAsync(now, ct).ConfigureAwait(false) is { } gone) got = gone;
             else none = (state, error);
         }
         else

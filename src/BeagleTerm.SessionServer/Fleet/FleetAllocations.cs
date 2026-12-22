@@ -331,8 +331,10 @@ internal sealed partial class FleetAllocations : IDisposable
             && string.Equals(s.Host, spec.Host, StringComparison.OrdinalIgnoreCase));
         if (keeper is null || Poller(keeper.Name) is not { } poller) return null;
         var r = await RunProgram(poller.Transport, "cat", [".config/fleet/host-mode"], FleetMachinePoller.CallTimeout, ct).ConfigureAwait(false);
-        if (r.TimedOut || r.StartFailed || r.ExitCode == 255) return null;
-        return r.ExitCode == 0 && r.Stdout.Trim() == "linux" ? "linux" : "windows";
+        if (r.TimedOut || r.StartFailed) return null;
+        if (r.ExitCode == 0) return r.Stdout.Trim() == "linux" ? "linux" : "windows";
+        // No marker is a host never switched. Any other failure says nothing of the mode, and a runner is not called asleep on it.
+        return r.ExitCode == 1 && r.Stderr.Contains("No such file", StringComparison.Ordinal) ? "windows" : null;
     }
 
     /// <summary>The URI a window would be connected to this machine by; null for this computer and a Windows surface, which runs no session server to ask.</summary>
