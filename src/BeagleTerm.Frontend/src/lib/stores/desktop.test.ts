@@ -1415,6 +1415,17 @@ describe('a browser, viewer or agent folded into a pane as a tab', () => {
     expect(paneTabs.foldedOf(desktopId, host)).toEqual([]);
   });
 
+  it('a peeled-out panel can be moved straight to the dock or another desktop', async () => {
+    const { peel, desktopId, host } = await setup();
+    const panel = desktopStore.addPanelProcess(desktopId, { key: 'widget:w', name: 'Usage', host }, { beside: host })!;
+    desktopStore.createDesktop();
+    const other = desktopStore.activeDesktopId!;
+    desktopStore.setActiveDesktop(desktopId);
+    expect(peel.panelMoveTargets(panel).map((t) => t.id)).toEqual(['dock', `desktop:${other}`, 'new-desktop']);
+    peel.movePanel(panel, `desktop:${other}`);
+    expect(desktopStore.desktops.find((d) => d.id === other)!.processes.map((p) => p.id)).toContain(panel);
+  });
+
   it('refuses what cannot be a tab: a terminal, itself, a page into another page', async () => {
     const { peel, desktopId, host, page } = await setup();
     expect(peel.foldRefusal(desktopId, host, page)).not.toBeNull();
