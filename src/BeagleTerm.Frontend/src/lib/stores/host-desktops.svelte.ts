@@ -345,17 +345,16 @@ function createHostDesktopsStore() {
   async function refreshConnected(): Promise<void> {
     const hosts = liveHosts();
     const connected = new Set(hosts.map((h) => h.key));
+    // Every question that is out, also one whose listing left the rail while the user's Connect was on its way.
+    for (const [key, asked] of [...inFlight]) {
+      // It is up: from here on the user's question belongs to this connection, as any other does.
+      if (connected.has(key)) askedByUser.delete(asked);
+      else if (!askedByUser.has(asked)) inFlight.delete(key);
+    }
     const next: Record<string, HostListing> = {};
     for (const [key, l] of Object.entries(listings)) {
-      const asked = inFlight.get(key);
-      if (connected.has(key)) {
-        // It is up: from here on the user's question belongs to this connection, as any other does.
-        if (asked) askedByUser.delete(asked);
-        next[key] = l;
-        continue;
-      }
-      if (asked && !askedByUser.has(asked)) inFlight.delete(key);
-      if (l.asOf !== null) next[key] = l.stale ? l : { ...l, stale: true, attaching: null };
+      if (connected.has(key)) next[key] = l;
+      else if (l.asOf !== null) next[key] = l.stale ? l : { ...l, stale: true, attaching: null };
     }
     listings = next;
     flushSync();

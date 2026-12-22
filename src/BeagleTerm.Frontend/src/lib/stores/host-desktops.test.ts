@@ -164,10 +164,11 @@ describe('a host that was down when this window asked it (model host-back-is-lis
 describe('a host that goes away again', () => {
   const manager = { connectionKind: 'wsl', connectionUri: 'wsl://box', connectionKey: 'box', state: 'connected' };
 
-  it('ends the user\'s own question once that has brought it up', async () => {
+  it.each([false, true])('ends the user\'s own question once that has brought it up (another host changed meanwhile: %s)', async (other) => {
     const asked: ((value: object) => void)[] = [];
     tryRequest.mockImplementation(() => new Promise((resolve) => { asked.push((value) => resolve({ ok: true, value })); }));
     const connect = hostDesktopsStore.refresh('box', { uri: 'wsl://box', label: 'Box' }, true);
+    if (other) await hostDesktopsStore.refreshConnected(); // a host never listed and not up yet leaves the rail
     sessionManagers.set('a', manager);
     hostStates.set('box', { state: 'connected' });
     void hostDesktopsStore.refreshConnected();
