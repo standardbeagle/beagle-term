@@ -325,11 +325,11 @@ describe('MobileApp', () => {
     const reply = structuredClone(fixtureReply()) as { hosts: Array<{ summary: { projects: Array<{ terminals: Array<Record<string, unknown>> }> } }> };
     Object.assign(reply.hosts[0].summary.projects[0].terminals[0], {
       state: 'needs-input', stateSinceMs: NOW - 360_000,
-      why: { level: 'needs-you', rank: 0, headline: 'Waiting on you', detail: 'Permission: trust this folder', ageStyle: 'headline', ageFrom: NOW - 360_000 }
+      why: { level: 'needs-you', rank: 0, headline: 'Waiting on you', detail: 'Trust this folder?', ageStyle: 'headline', ageFrom: NOW - 360_000 }
     });
     const host = await render(transport({ kind: 'ready' }, [], {
       'process:listActivity': () => ({ processes: [{ processId: 'claude-1', sessionManagerId: 'sm-1', state: 'needs-input', agent: 'claude',
-        evidence: 'Permission: trust this folder', project: { key: 'origin:github.com/acme/web', name: 'web' } }] }),
+        evidence: 'Trust this folder?', project: { key: 'origin:github.com/acme/web', name: 'web' } }] }),
       'project:list': () => ({ projects: [] }),
       'project:summary': () => reply
     }));
@@ -350,7 +350,7 @@ describe('MobileApp', () => {
     });
     expect(sheet.querySelector('[data-testid="mobile-project-summary"] .card')?.getAttribute('data-testid')).toBe('mobile-summary-waiting');
     const ask = sheet.querySelector('[data-testid="mobile-summary-ask"]') as HTMLButtonElement;
-    expect(ask.textContent).toContain('Permission: trust this folder');
+    expect(ask.textContent).toContain('Trust this folder?');
     expect(ask.textContent).toContain('Answer in its terminal');
     ask.click();
     await vi.waitFor(async () => {

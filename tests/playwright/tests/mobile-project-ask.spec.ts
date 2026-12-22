@@ -15,7 +15,7 @@ const MIN = 60_000;
 const KEY = 'origin:github.com/acme/web';
 const ASKS = [
   { id: 't-new', agent: 'codex', ask: 'Run npm test?', since: NOW - 2 * MIN },
-  { id: 't-old', agent: 'claude', ask: 'Permission: trust this folder', since: NOW - 6 * MIN }
+  { id: 't-old', agent: 'claude', ask: 'Trust this folder?', since: NOW - 6 * MIN }
 ];
 
 const rows = ASKS.map((a) => ({
@@ -75,7 +75,7 @@ for (const colorScheme of ['light', 'dark'] as const) {
 
       const asks = sheet.getByTestId('mobile-summary-ask');
       await expect(asks).toHaveCount(2, { timeout: 15_000 });
-      await expect(asks.nth(0)).toContainText('Permission: trust this folder');
+      await expect(asks.nth(0)).toContainText('Trust this folder?');
       await expect(asks.nth(0)).toContainText('waiting 6m');
       await expect(asks.nth(1)).toContainText('Run npm test?');
       const top = async (id: string) => (await sheet.getByTestId(id).boundingBox())!.y;
