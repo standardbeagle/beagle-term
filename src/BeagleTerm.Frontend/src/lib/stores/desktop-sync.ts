@@ -30,6 +30,8 @@ import { on } from './messages';
 import { tryRequest } from './rpc';
 import { isOwnEdit } from './layout-commands';
 import { desktopStore } from './desktop.svelte';
+import { paneTabs } from './pane-tabs.svelte';
+import type { PaneTabsState } from './pane-tabs.svelte';
 import { dockStore } from './dock.svelte';
 import { attentionStore } from './attention.svelte';
 import { centerFocus } from './center-focus.svelte';
@@ -45,9 +47,14 @@ interface Row {
   id: string;
   name: string;
   detachedAt?: string | null;
-  processes?: Array<{ id: string; placement?: { kind?: string; column?: string | null } | null }>;
+  processes?: Array<{
+    id: string; type?: string | null; name?: string | null; command?: string | null; sessionKey?: string | null;
+    placement?: { kind?: string; column?: string | null } | null;
+  }>;
   /** The desktop's dock columns (dock-columns.ts); absent from a daemon that predates them. */
   dockColumns?: unknown;
+  /** Its attachments: in a listing, never in a change's rows. */
+  attachments?: Array<{ kind: string; payload?: unknown }> | null;
   /** The desktop's home machine (utils/desktop-home.ts); absent from a daemon that predates it. */
   homeHostKey?: string | null;
 }
@@ -64,6 +71,8 @@ export interface DesktopChanged {
   fromDesktopId?: string;
   desktops?: Row[];
   removed?: string[];
+  /** Op `paneTabs`: the desktop's pane tab groups as its owner holds them now. */
+  paneTabs?: PaneTabsState;
 }
 
 /**
@@ -111,8 +120,13 @@ export interface PlaceRequested extends Resolved {
   command?: string;
   args?: string[];
   title?: string | null;
-  /** Always true today: only read-only terminals are placed this way (process.createReadonly). */
+  /** A read-only terminal (process.createReadonly); a UI action's result terminal is not one. */
   readonly?: boolean;
+  /**
+   * Show it in front: the user just asked for it (a UI action's result terminal, docs/features/ui-actions.md). It
+   * becomes its desktop's focused tile, and that desktop the one in front while the window has focus.
+   */
+  focus?: boolean;
 }
 
 /** What desktop-sync needs from the rest of the app — the stores by default, fakes in tests. */
@@ -131,8 +145,12 @@ export interface DesktopSyncDeps {
   /** The host's listing on the rail follows every write, this window's own included. */
   listing?: { applyChange(c: DesktopChanged): void; relistHost(host: string | null): void };
   split(req: SplitRequested): string | undefined;
+  /** The desktop's pane tabs: what the owner announced, or what a listing holds. */
+  paneTabs?: Pick<typeof paneTabs, 'announced' | 'restore'>;
   /** Shows a terminal no desktop shows on `desktopId`; a reason when it could not. */
   place(desktopId: string, req: PlaceRequested): string | undefined;
+  /** The tile showing a daemon process, once placed: what a `focus` placement brings forward. */
+  locate?(daemonProcessId: string): { desktopId: string; processId: string } | undefined;
 }
 
 const hostKey = (host: string | null | undefined) => host ?? '';
@@ -142,6 +160,9 @@ export function createDesktopSync(deps: DesktopSyncDeps) {
   const seen = new Map<string, { instance: string; rev: number }>();
   /** Hosts with a re-list in flight; a second gap waits for it rather than racing it. */
   const relisting = new Map<string, Promise<void>>();
+
+  /** The change being applied, if one is: a desktop it creates is not a tab until it settles. */
+  let applying: Promise<void> | null = null;
 
   /** Which host each desktop was last heard of on: what a fresh listing of that host can prove gone. */
   const heardOn = new Map<string, string>();
@@ -217,6 +238,7 @@ export function createDesktopSync(deps: DesktopSyncDeps) {
         }
       }
       applyPlacements(rows);
+      for (const row of rows) if (isTab(row.id) && row.attachments) deps.paneTabs?.restore(row.id, row.attachments);
       for (const id of open) {
         if (!isTab(id)) deps.remote.open(id, rows);
       }
@@ -252,7 +274,14 @@ export function createDesktopSync(deps: DesktopSyncDeps) {
     return c.self === true && !requestId;
   }
 
-  async function onChanged(c: DesktopChanged): Promise<void> {
+  function onChanged(c: DesktopChanged): Promise<void> {
+    const run = applyChange(c);
+    const tracked = run.finally(() => { if (applying === tracked) applying = null; });
+    applying = tracked;
+    return tracked;
+  }
+
+  async function applyChange(c: DesktopChanged): Promise<void> {
     const host = c.host ?? null;
     deps.listing?.applyChange(c);
     for (const r of c.desktops ?? []) heardOn.set(r.id, hostKey(host));
@@ -265,6 +294,11 @@ export function createDesktopSync(deps: DesktopSyncDeps) {
     // and the window only learns it from the row. Idempotent, so applied before the own-echo skip.
     for (const r of c.desktops ?? []) {
       if (typeof r.homeHostKey === 'string' && r.homeHostKey && isTab(r.id)) deps.remote.setHomeHost?.(r.id, r.homeHostKey);
+    }
+    // Pane tabs carry their own order (seq), and this window's own change is in what is announced.
+    if (c.op === 'paneTabs') {
+      if (c.desktopId && c.paneTabs) deps.paneTabs?.announced(c.desktopId, c.paneTabs);
+      return;
     }
     if (isOwn(c)) return;
     const rows = c.desktops ?? [];
@@ -290,6 +324,13 @@ export function createDesktopSync(deps: DesktopSyncDeps) {
           noteDesktopEdit({ kind: 'gone', id });
           deps.remote.dropTab(id, null);
         }
+        break;
+      // A panel peeled out of (or put back into) its pane's tabs elsewhere: part of how the tabs are grouped.
+      case 'addProcess':
+        for (const r of rows) for (const p of r.processes ?? []) if (p.type === 'panel') deps.remote.addPanel?.(r.id, p);
+        break;
+      case 'removeProcess':
+        if (c.processId) deps.remote.removePanel?.(c.processId);
         break;
       case 'moveProcess':
         // Both desktops are tabs here: the same process, shown on the other tab. Otherwise the
@@ -342,9 +383,16 @@ export function createDesktopSync(deps: DesktopSyncDeps) {
     flushSync();
   }
 
-  function onPlaceRequested(r: PlaceRequested): void {
+  function onPlaceRequested(r: PlaceRequested, waited = false): void {
     // Already shown somewhere (the backend resolved the process to a tab's row): nothing to place.
     if (r.processId) return;
+    // A desktop the daemon made for this terminal arrives as a change just before it; still being opened, it is waited
+    // for once, rather than the terminal being dropped as "not open in this window".
+    if (!waited && applying && r.desktopId && !deps.desktops().some((d) => d.id === r.desktopId)) {
+      const again = () => onPlaceRequested(r, true);
+      void applying.then(again, again);
+      return;
+    }
     const why = !r.process
       ? 'no terminal named'
       : !r.desktopId
@@ -353,7 +401,19 @@ export function createDesktopSync(deps: DesktopSyncDeps) {
           ? `desktop ${r.desktop ?? r.desktopId} is not open in this window`
           : deps.place(r.desktopId, r);
     if (why) console.warn('[desktop:placeRequested]', why);
+    else if (r.focus) bringForward(r);
     flushSync();
+  }
+
+  /** A placed terminal the user asked for: in front of its desktop, and its desktop in front while the window has focus. */
+  function bringForward(r: PlaceRequested): void {
+    const at = r.process ? deps.locate?.(r.process) : undefined;
+    if (!at) return;
+    if (deps.windowHasFocus()) {
+      deps.remote.focus(at.desktopId, at.processId);
+    } else {
+      deps.light(at.desktopId, 'Opened for you', deps.desktops().find((d) => d.id === at.desktopId)?.name ?? '');
+    }
   }
 
   function onSubscribed(s: { host?: string | null; daemonInstanceId?: string | null; rev?: number }): void {
@@ -397,6 +457,7 @@ export function startDesktopSync(): () => void {
       return outcome.ok && outcome.value.status === 'ok' ? outcome.value.desktops ?? [] : null;
     },
     listing: hostDesktopsStore,
+    paneTabs,
     split: (r) =>
       applyWindowCommand(
         { cmd: 'split', process: r.processId ?? r.process, desktop: r.desktop ? r.desktopId : undefined, off: r.off },
@@ -425,7 +486,8 @@ export function startDesktopSync(): () => void {
       if (r.readonly) readonlyTerminals.note(r.process!);
       unplacedStore.forget(r.process!);
       return undefined;
-    }
+    },
+    locate: (daemonProcessId) => desktopStore.locateDaemonProcessPane(daemonProcessId)
   });
   const unsubs = [
     on<DesktopChanged>('desktop:changed', (c) => void sync.onChanged(c)),

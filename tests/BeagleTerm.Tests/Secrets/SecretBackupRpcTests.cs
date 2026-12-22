@@ -18,7 +18,7 @@ public sealed class SecretBackupRpcTests : IAsyncDisposable
 {
     private const string Canary = "canary-backup-rpc-88aa11";
     private static readonly TimeSpan Bound = TestTimeouts.Hang;
-    private readonly string _root = Path.Combine(Path.GetTempPath(), "beagle-backup-rpc", Guid.NewGuid().ToString("N"));
+    private readonly string _root = TestTemp.NewPath("beagle-backup-rpc-");
     private readonly Peer _caller = new();
     private readonly Peer _window = new();
     private long _id;

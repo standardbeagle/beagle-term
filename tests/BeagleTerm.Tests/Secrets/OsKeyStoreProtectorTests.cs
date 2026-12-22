@@ -10,7 +10,7 @@ namespace BeagleTerm.Tests.Secrets;
 /// </summary>
 public sealed class OsKeyStoreProtectorTests : IDisposable
 {
-    private readonly string _dir = Path.Combine(Path.GetTempPath(), "beagle-oskey-tests", Guid.NewGuid().ToString("N"));
+    private readonly string _dir = TestTemp.NewPath("beagle-oskey-tests-");
 
     public OsKeyStoreProtectorTests() => Directory.CreateDirectory(_dir);
 

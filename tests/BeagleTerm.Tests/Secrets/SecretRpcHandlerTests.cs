@@ -18,7 +18,7 @@ public sealed class SecretRpcHandlerTests : IAsyncDisposable
     private const string Canary = "canary-value-55aa77bb99cc";
     private static readonly TimeSpan Bound = TestTimeouts.Hang;
 
-    private readonly string _dir = Path.Combine(Path.GetTempPath(), "beagle-secret-rpc-tests", Guid.NewGuid().ToString("N"));
+    private readonly string _dir = TestTemp.NewPath("beagle-secret-rpc-tests-");
     private readonly MemoryStream _output = new();
     private readonly ServerClient _client;
     private long _id;

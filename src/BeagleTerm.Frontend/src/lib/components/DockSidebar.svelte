@@ -611,6 +611,10 @@
 
   // A drag still in flight when this unmounts would strand two window listeners.
   $effect(() => () => stopDrag?.());
+
+  /** The commands a peeled-out panel names as its pane (pane-tabs): their cards go by the program's name. */
+  const besidePanels = $derived(new Set(desktopStore.desktops.flatMap((d) => d.processes)
+    .flatMap((p) => (p.type === 'panel' && p.panelHostProcessId ? [p.panelHostProcessId] : []))));
 </script>
 
 <aside
@@ -732,6 +736,7 @@
               {#if column.type === 'compact' && !collapsedCol}
                 <DockIcon
                   process={proc}
+                  besidePanels={besidePanels.has(proc.id)}
                   desktopName={desktop.name}
                   dragging={meta.dragging}
                   isForeground={desktop.foregroundProcessId === proc.id}
@@ -746,6 +751,7 @@
               {:else}
                 <DockCard
                   process={proc}
+                  besidePanels={besidePanels.has(proc.id)}
                   desktopName={desktop.name}
                   dragging={meta.dragging}
                   isForeground={desktop.foregroundProcessId === proc.id}

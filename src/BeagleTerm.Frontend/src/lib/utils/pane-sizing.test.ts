@@ -184,3 +184,15 @@ describe('a live pane (a web page) keeps a live size', () => {
     expect(rects(l)).toEqual(rects(plain));
   });
 });
+
+describe('a command beside its peeled-out panel keeps a live pane', () => {
+  const two = { root: { kind: 'split', dir: 'h', sizes: [0.5, 0.5], children: [{ kind: 'leaf', id: 'cmd' }, { kind: 'leaf', id: 'panel' }] } };
+
+  it('though it is idle, it is not shrunk to a strip saying Idle', () => {
+    const drawn = autoSizeLayout(two as PaneLayout, {
+      focus: 'panel', states: new Map<string, ActivityState>([['cmd', 'ready']]), keep: new Set(['cmd'])
+    });
+    const cmd = rects(drawn).find((r) => r.id === 'cmd')!;
+    expect(paneMode(cmd, null, false)).toBe('live');
+  });
+});

@@ -65,6 +65,7 @@ internal sealed partial class FileTransferHandler : IMessageHandler
         register("files:uploadAbort", HandleAbortAsync);
         register("files:download", HandleDownloadAsync);
         register("files:saveLocal", HandleSaveLocalAsync);
+        RegisterBrowse(register);
     }
 
     private (string? SessionManagerId, ReplyScope Scope) Begin(string method, JsonElement payload)

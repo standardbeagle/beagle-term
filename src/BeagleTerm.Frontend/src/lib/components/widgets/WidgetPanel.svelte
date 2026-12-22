@@ -121,7 +121,7 @@
           onclick={() => onReconnect(panel.id)}
         >▶</button>
       {/if}
-      <button
+      <button data-panel-close
         type="button"
         class="panel-btn close"
         title="Close this panel"
