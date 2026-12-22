@@ -36,7 +36,7 @@
   // The arrow keys may choose a card outside the part of the list on screen: Enter and Delete act on it, so it is shown.
   $effect(() => {
     void selectedDesktopIndex;
-    const chosen = selectedProcessIndex >= 0 ? '.card-process.selected' : '.desktop-card.selected';
+    const chosen = selectedRowIndex >= 0 ? '.card-process.selected' : '.desktop-card.selected';
     cardRef?.querySelector(chosen)?.scrollIntoView?.({ block: 'nearest' });
   });
 
