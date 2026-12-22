@@ -433,6 +433,28 @@ internal sealed class ProcessMailboxes
     }
 
     /// <summary>
+    /// <see cref="Ack"/> by the reader <paramref name="readerId"/> of what it was handed by a process that has ended since: read all the
+    /// same, and nobody is told otherwise. Only what that connection was handed, so no terminal needs to vouch for it.
+    /// </summary>
+    internal int AckHeld(string readerId, IReadOnlyCollection<string> ids, string via)
+    {
+        var removed = 0;
+        lock (_lock)
+            foreach (var (process, items) in _held.ToArray())
+            {
+                var read = items.FindAll(i => i.WillAck && i.OfferedTo == readerId && ids.Contains(i.Message.Id));
+                if (read.Count == 0) continue;
+                items.RemoveAll(read.Contains);
+                if (items.Count == 0) _held.Remove(process);
+                foreach (var i in read) _totalChars += i.Message.Text.Length; // held text is not counted; settling takes it off
+                SettleLocked(read, Read, via);
+                removed += read.Count;
+            }
+        if (removed > 0) Changed?.Invoke();
+        return removed;
+    }
+
+    /// <summary>
     /// Removes the named messages (or all, when <paramref name="ids"/> is null), recording each as read
     /// <paramref name="via"/> (<c>ack</c>, or how the reader says it took them: <c>recv</c>, <c>hook</c>, <c>socket</c>).
     /// </summary>
@@ -442,17 +464,6 @@ internal sealed class ProcessMailboxes
         lock (_lock)
         {
             removed = _boxes.TryGetValue(address, out var box) ? ReadLocked(box, i => ids is null || ids.Contains(i.Message.Id), via) : 0;
-            // Its process ended while the reader had them: they are read all the same, and nobody is told otherwise.
-            foreach (var (process, items) in ids is null ? [] : _held.ToArray())
-            {
-                var read = items.FindAll(i => i.WillAck && i.OfferedTo is not null && i.Message.To == address && ids.Contains(i.Message.Id));
-                if (read.Count == 0) continue;
-                items.RemoveAll(read.Contains);
-                if (items.Count == 0) _held.Remove(process);
-                foreach (var i in read) _totalChars += i.Message.Text.Length; // held text is not counted; settling takes it off
-                SettleLocked(read, Read, via);
-                removed += read.Count;
-            }
         }
         if (removed > 0) Changed?.Invoke();
         TellHeard();
@@ -747,6 +758,9 @@ internal sealed class ProcessMailboxes
             if (StateLocked(message) is Queued or Read) return EnqueueResult.Duplicate;
             if (_frozen || _stopping) return EnqueueResult.Upgrading;
             if (_held.TryGetValue(process, out var items) && items.Count >= MaxMessagesPerMailbox) return EnqueueResult.MailboxFull;
+            // Refused now rather than accepted and let go of at once.
+            if (_held.Values.Sum(h => h.Count) >= MaxHeldMessages
+                || _held.Values.Sum(h => h.Sum(i => (long)i.Message.Text.Length)) + message.Text.Length > MaxHeldChars) return EnqueueResult.StoreFull;
             var seq = ++_order;
             if (_store is not null)
             {

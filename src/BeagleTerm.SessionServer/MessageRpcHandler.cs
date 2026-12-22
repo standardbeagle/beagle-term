@@ -607,6 +607,8 @@ internal sealed partial class MessageRpcHandler : RpcHandlerBase
     /// daemon may hold it now.</summary>
     private readonly Queue<string> _endedHere = new();
     private const int MaxEndedHere = 4096;
+    /// <summary>How long a sender that is not here, and was not seen to end, is waited for before its unread message goes.</summary>
+    internal static readonly TimeSpan SenderMayCome = TimeSpan.FromDays(1);
     private bool EndedHere(string process) { lock (_endedHere) return _endedHere.Contains(process); }
 
     private void NoteEndedHere(string process)
@@ -654,7 +656,8 @@ internal sealed partial class MessageRpcHandler : RpcHandlerBase
                     continue;
                 }
                 var told = await TellNeverTakenOverAsync(sender, process, m).ConfigureAwait(false);
-                if (told.Delivered || told.Reason == "exited") settled.Add(m); // told, or nobody left to tell
+                // Told, or nobody left to tell. A sender this daemon never saw end may be another one's now, and come here yet.
+                if (told.Delivered || (told.Reason == "exited" && (EndedHere(sender) || DateTime.UtcNow - m.SentAt > SenderMayCome))) settled.Add(m);
                 else untold ??= told.Reason;
             }
             if (settled.Count > 0) Mailboxes.DropHeld(process, settled);
@@ -1282,6 +1285,17 @@ internal sealed partial class MessageRpcHandler : RpcHandlerBase
 
     private async Task HandleAck(ServerClient client, JsonRpcRequest request, CancellationToken ct)
     {
+        // Its terminal ended after it was handed the messages: it has read them, and can prove no terminal any more.
+        if (request.GetParam("ids") is { ValueKind: JsonValueKind.Array } handed && handed.GetArrayLength() <= MaxAckIds)
+        {
+            var had = Mailboxes.AckHeld(client.Id, handed.EnumerateArray().Where(e => e.ValueKind == JsonValueKind.String).Select(e => e.GetString()!)
+                .ToHashSet(StringComparer.Ordinal), request.GetStringParam("via") is { } how && AckVias.Contains(how) ? how : "ack");
+            if (had > 0)
+            {
+                await client.ReplyAsync(request, new { address = (string?)null, acked = had, remaining = 0 }, ct);
+                return;
+            }
+        }
         if (await MailboxOwnerAsync(client, request, ct) is not { } peer) return;
         HashSet<string>? ids = null;
         if (request.GetParam("ids") is { ValueKind: JsonValueKind.Array } arr)
