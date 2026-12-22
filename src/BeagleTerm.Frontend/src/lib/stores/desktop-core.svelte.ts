@@ -149,8 +149,12 @@ export function createDesktopCore(ctx: DesktopContext) {
     });
   }
 
-  /** The reopening desktop the user asked for last, and the one that was in front then. Going anywhere else ends the wish. */
-  let wanted: { id: string; from: string | null } | null = null;
+  /** The reopening desktop the user asked for last, and what was in front then. Going anywhere else ends the wish. */
+  let wanted: { id: string; from: string } | null = null;
+  const inFront = () => {
+    const id = ctx.getActiveDesktopId();
+    return `${id} ${ctx.getDesktops().find((d) => d.id === id)?.foregroundProcessId}`;
+  };
 
   /**
    * Brings a detached desktop back as a tab. The `desktop:reattached` reply supplies its contents
@@ -165,7 +169,7 @@ export function createDesktopCore(ctx: DesktopContext) {
   function reattachDesktop(id: string) {
     const entry = ctx.getDetachedDesktops().find((d) => d.id === id);
     if (!entry) return;
-    wanted = { id, from: ctx.getActiveDesktopId() };
+    wanted = { id, from: inFront() };
     if (entry.reattaching) return;
     flushSync(() => {
       reattachFailures.clear(id);
@@ -180,9 +184,9 @@ export function createDesktopCore(ctx: DesktopContext) {
         // OUR reply, by correlation id — every window on the shared instance receives the
         // `desktop:reattached` broadcast, and rendering it in each of them ran the reattach
         // bootstrap once per window. Only the window that asked renders it.
-        // It comes to the front unless the user went to a desktop, or asked for another one, while the reply was on its way.
+        // It comes to the front unless the user went to a desktop or a process, or asked for another desktop, meanwhile.
         // Closing the one in front brings another forward too, which is no visit.
-        const activate = wanted?.id === id && wanted.from === ctx.getActiveDesktopId();
+        const activate = wanted?.id === id && wanted.from === inFront();
         ctx.renderReattachedDesktop(id, outcome.value.desktops ?? [], { activate });
         // Back as a tab: its foreground takes the keyboard once it is on screen.
         if (activate) centerFocus.request(id);

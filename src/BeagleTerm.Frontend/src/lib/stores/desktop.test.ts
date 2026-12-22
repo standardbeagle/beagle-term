@@ -803,6 +803,13 @@ describe('desktop:restored focus selection', () => {
     desktopStore.setActiveDesktop('d1');
     await arrives('d3', late);
     expect(desktopStore.activeDesktopId).toBe('d1');
+
+    // So is bringing another of its processes to the front.
+    emit('desktop:restored', { desktops: [rd('d1', true, 2), { ...rd('d3', false, 1), ...away }] });
+    const later = reopen('d3');
+    desktopStore.foregroundProcess('d1', 'd1-p1');
+    await arrives('d3', later);
+    expect(desktopStore.activeDesktopId).toBe('d1');
   });
 
   it('a reopened desktop stays behind when the one in front was closed meanwhile', async () => {

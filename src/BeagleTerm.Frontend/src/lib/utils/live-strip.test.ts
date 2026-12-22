@@ -32,6 +32,8 @@ describe('layoutStrip', () => {
     expect(layout.needsYou.map((i) => i.key)).toEqual(['a']);
     expect(layout.needsYouMore).toBe(2);
     expect(layout.overflow).toBe(1);
+    const wider = layoutStrip(['a', 'b', 'c', 'd'].map((k) => item(k, 'needs-input')), 3);
+    expect([wider.needsYou.map((i) => i.key), wider.needsYouMore]).toEqual([['a', 'b'], 2]);
   });
 
   it('counts disconnected apart and never folds them into +N', () => {

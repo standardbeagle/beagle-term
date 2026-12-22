@@ -22,7 +22,7 @@ export interface StripItem {
 
 export interface StripLayout {
   needsYou: StripItem[];
-  /** Needs-you items past the first when the cluster alone does not fit: `+N need you`. */
+  /** Needs-you items not shown when the cluster alone does not fit: `+N need you`. */
   needsYouMore: number;
   groups: { machineNumber: number; machineLabel: string; items: StripItem[] }[];
   disconnected: number;
@@ -37,7 +37,7 @@ const RANK: Partial<Record<ActivityState, number>> = { working: 0, stalled: 1, r
 
 /**
  * Lays the strip out for `slots` chips of room. A needs-you chip never overflows into `+N`; when the cluster alone
- * is too wide it shows its first chip and `+N need you`. `+N more` counts only working, quiet and idle items.
+ * is too wide, `+N need you` takes the place of its last chip. `+N more` counts only working, quiet and idle items.
  */
 export function layoutStrip(items: StripItem[], slots: number): StripLayout {
   const needs = items.filter((i) => i.state === 'needs-input');
@@ -52,8 +52,8 @@ export function layoutStrip(items: StripItem[], slots: number): StripLayout {
   let needsShown = needs;
   let needsYouMore = 0;
   if (needs.length > room) {
-    needsShown = needs.slice(0, 1);
-    needsYouMore = needs.length - 1;
+    needsShown = needs.slice(0, Math.max(1, room - 1));
+    needsYouMore = needs.length - needsShown.length;
     room = 0;
   } else {
     room -= needs.length;
