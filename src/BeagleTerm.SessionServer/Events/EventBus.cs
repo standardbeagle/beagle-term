@@ -390,10 +390,13 @@ internal sealed class EventBus
     private sealed class Subscription(string id, EventFilter filter, Func<string, Task> write)
     {
         public EventFilter Filter { get; } = filter;
+        // Wait, not a Drop mode: those answer true for the event they drop, and the loss was never told.
         private readonly Channel<string> _queue = Channel.CreateBounded<string>(new BoundedChannelOptions(SubscriberQueue)
         {
-            FullMode = BoundedChannelFullMode.DropWrite, SingleReader = true,
+            FullMode = BoundedChannelFullMode.Wait, SingleReader = true,
         });
+        private readonly object _offering = new();
+        /// <summary>Events lost since the queue filled. Until the subscriber is told, later ones are lost with them: one hole, said where it is.</summary>
         private long _lost;
         private string? _firstLostId;
 
@@ -402,10 +405,13 @@ internal sealed class EventBus
         public void Offer(BeagleEvent e, ref long dropped)
         {
             if (_closed) return;
-            if (_queue.Writer.TryWrite(JsonRpcProtocol.SerializeNotification("events.event",
-                    new { subscriptionId = id, @event = e.Wire() }))) return;
+            lock (_offering)
+            {
+                if (_lost == 0 && _queue.Writer.TryWrite(JsonRpcProtocol.SerializeNotification("events.event",
+                        new { subscriptionId = id, @event = e.Wire() }))) return;
+                if (_lost++ == 0) _firstLostId = e.Id;
+            }
             Interlocked.Increment(ref dropped);
-            if (Interlocked.Increment(ref _lost) == 1) Interlocked.CompareExchange(ref _firstLostId, e.Id, null);
         }
 
         public void OfferRaw(string line) => _queue.Writer.TryWrite(line);
@@ -418,16 +424,16 @@ internal sealed class EventBus
         {
             try
             {
-                await foreach (var line in _queue.Reader.ReadAllAsync())
+                while (await _queue.Reader.WaitToReadAsync())
                 {
-                    await write(line);
-                    // A queue that overflowed says so once it has room again: the client re-queries from the gap.
-                    if (Interlocked.Exchange(ref _lost, 0) is var lost and > 0)
-                    {
-                        var from = Interlocked.Exchange(ref _firstLostId, null);
+                    while (_queue.Reader.TryRead(out var line)) await write(line);
+                    // Everything before the loss is written, so this is where it is: the client re-queries from here.
+                    long lost;
+                    string? from;
+                    lock (_offering) (lost, from, _lost, _firstLostId) = (_lost, _firstLostId, 0, null);
+                    if (lost > 0)
                         await write(JsonRpcProtocol.SerializeNotification("events.gap",
                             new { subscriptionId = id, fromId = from, lost, reason = "overflow" }));
-                    }
                 }
             }
             catch (Exception ex)

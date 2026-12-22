@@ -103,6 +103,18 @@
 
   const items = $derived.by((): ContextMenuItem[] => {
     const out: ContextMenuItem[] = [...extraItems];
+    // Also here, not only on the header: a narrow tile has no room for its buttons (TileHeader).
+    if (recede && canSplitNew) {
+      const split = (side: 'right' | 'down') => { leaveModal(); paneActions.splitNew(desktopId, processId, side); };
+      out.push({ label: 'Split right', title: 'A new terminal beside this one', testId: 'pane-menu-split-right', action: () => split('right') });
+      out.push({ label: 'Split down', title: 'A new terminal below this one', testId: 'pane-menu-split-down', action: () => split('down') });
+      if (pane.split) {
+        out.push({
+          label: pane.zoomed ? 'Show all panes' : 'Zoom', title: pane.zoomed ? 'Back to every pane' : 'This pane alone, the others kept',
+          testId: 'pane-menu-zoom', action: () => paneActions.toggleZoom(desktopId, processId)
+        });
+      }
+    }
     if (isCli) {
       out.push({
         label: 'Close desktop', title: 'Close the desktop: it keeps running and is listed under Detached',
