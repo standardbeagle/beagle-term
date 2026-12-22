@@ -107,6 +107,8 @@ describe('splitPlacePath', () => {
     ['/srv/app/', '/srv', '/app/'],
     ['C:\\', '', 'C:\\'],
     ['C:\\repo', 'C:', '\\repo'],
+    ['~\\work\\web', '~\\work', '\\web'],
+    ['/srv/client\\api', '/srv', '/client\\api'],
     ['', '', ''],
   ])('%s', (shown, lead, name) => {
     expect(splitPlacePath(shown)).toEqual({ lead, name });

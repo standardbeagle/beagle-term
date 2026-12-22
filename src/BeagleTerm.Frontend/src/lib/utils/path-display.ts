@@ -121,7 +121,11 @@ export function formatPlacePath(
  * whose width only the layout knows: it cuts the first part before it touches the folder's own name.
  */
 export function splitPlacePath(shown: string): { lead: string; name: string } {
-  const at = shown.replace(/[\\/]+$/, '').search(/[\\/][^\\/]*$/);
+  // The path's own separator is its first: in `/srv/a\b` the backslash is part of a Linux folder's name.
+  const separator = /[\\/]/.exec(shown)?.[0] ?? '/';
+  let end = shown.length;
+  while (shown[end - 1] === separator) end--;
+  const at = end > 0 ? shown.lastIndexOf(separator, end - 1) : -1;
   return at > 0 ? { lead: shown.slice(0, at), name: shown.slice(at) } : { lead: '', name: shown };
 }
 
