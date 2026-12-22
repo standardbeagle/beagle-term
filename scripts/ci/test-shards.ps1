@@ -87,23 +87,27 @@ if ($Plan) {
             if ($serial[$c]) { $alone["$ns.$($m.Groups[3].Value)"] = $true }
         }
     }
-    # A shard takes: what runs alone, one after another, then the rest over the threads (at least four since the suite's floor;
-    # three are gained), but never less than its longest class, whose tests run one after another too.
-    $time = { param($a, $p, $l) $a + [Math]::Max($p / 3, $l) }
+    # A shard takes: what runs alone, one after another, then the rest over the threads (two are gained on a two-core
+    # runner), but never less than its longest class, whose tests run one after another too.
+    $time = { param($a, $p, $l) $a + [Math]::Max($p / 2, $l) }
     $solo = [double[]]::new($Shards + 1); $shared = [double[]]::new($Shards + 1); $longest = [double[]]::new($Shards + 1)
     $lines = [System.Collections.Generic.List[string]]::new()
     $classes = $Plan | ForEach-Object { Read-Trx $_ } | Group-Object Class | ForEach-Object {
         [pscustomobject]@{ Name = $_.Name; Seconds = ($_.Group | Measure-Object Seconds -Sum).Sum; Alone = [bool]$alone[$_.Name] } }
-    $shared[1] = ($classes | Where-Object Seconds -lt 3 | Measure-Object Seconds -Sum).Sum      # too short to name: shard 1
-    foreach ($c in $classes | Where-Object Seconds -ge 3 | Sort-Object Seconds -Descending) {
+    # Classes under three seconds are too many to name, and together a quarter of the time: they go by their namespace, whose line
+    # a class's own line overrides.
+    $classes = @($classes | Where-Object Seconds -ge 3) + @($classes | Where-Object Seconds -lt 3 |
+        Group-Object { ($_.Name -split '\.')[0..2] -join '.' } | Where-Object { ($_.Name -split '\.').Count -eq 3 -and $_.Group[0].Name -ne $_.Name } | ForEach-Object {
+            [pscustomobject]@{ Name = $_.Name; Seconds = ($_.Group | Measure-Object Seconds -Sum).Sum; Alone = $false; Many = $true } })
+    foreach ($c in $classes | Sort-Object Seconds -Descending) {
         $n = 0; $best = [double]::MaxValue
         for ($i = 1; $i -le $Shards; $i++) {
             $t = if ($c.Alone) { & $time ($solo[$i] + $c.Seconds) $shared[$i] $longest[$i] }
-                else { & $time $solo[$i] ($shared[$i] + $c.Seconds) ([Math]::Max($longest[$i], $c.Seconds)) }
+                else { & $time $solo[$i] ($shared[$i] + $c.Seconds) ([Math]::Max($longest[$i], $(if ($c.Many) { 0 } else { $c.Seconds }))) }
             if ($t -lt $best) { $n = $i; $best = $t }
         }
-        if ($c.Alone) { $solo[$n] += $c.Seconds } else { $shared[$n] += $c.Seconds; $longest[$n] = [Math]::Max($longest[$n], $c.Seconds) }
-        $lines.Add(('{0} {1}.  # {2:n0}s{3}' -f $n, $c.Name, $c.Seconds, $(if ($c.Alone) { ' alone' } else { '' })))
+        if ($c.Alone) { $solo[$n] += $c.Seconds } else { $shared[$n] += $c.Seconds; if (-not $c.Many) { $longest[$n] = [Math]::Max($longest[$n], $c.Seconds) } }
+        $lines.Add(('{0} {1}.  # {2:n0}s{3}' -f $n, $c.Name, $c.Seconds, $(if ($c.Alone) { ' alone' } elseif ($c.Many) { ' of small classes' } else { '' })))
     }
     $head = @('# Which shard runs what (test-shards.ps1, which writes this file with -Plan; a hand edit is fine too).',
         '# <shard> <prefix, ending in a dot>. What no line names is in shard 1. The seconds are its tests, summed.')
@@ -115,7 +119,8 @@ if ($Plan) {
 if ($Verify) {
     # The build's list and the results name a test alike up to its arguments: a theory's data may print differently, or be made
     # when it runs, so tests are compared by method and by how many of each there are.
-    $method = { param($n) ($n -replace '\(.*$', '').Trim() }
+    # (?s): an argument may print with line breaks
+    $method = { param($n) ($n -replace '(?s)\(.*$', '').Trim() }
     $want = [System.Collections.Generic.HashSet[string]]::new(); $rowsListed = @{}; $rowsRan = @{}
     foreach ($l in Get-Content $List) { if ($l -match '^\s+(BeagleTerm\.Tests\.\S.*)$') { $m = & $method $Matches[1]; [void]$want.Add($m); $rowsListed[$m]++ } }
     if ($want.Count -lt 1000) { throw "$List names $($want.Count) tests: not the suite's list" }
