@@ -12,17 +12,15 @@ namespace BeagleTerm.Tests.StandIns;
 /// </summary>
 public sealed class AgentStandInsTests : IDisposable
 {
-    private readonly string _root = Directory.CreateTempSubdirectory("beagle-stand-ins").FullName;
+    private readonly TestTempDir _temp = TestTempDir.Create("stand-ins");
+    private string _root => _temp.Path;
     private string Shims => Path.Combine(_root, "shims");
     private string Stubs => Path.Combine(_root, "stubs");
     private string Installed => Path.Combine(_root, "installed");
     private string Fakes => Path.Combine(_root, "fakes");
     private string Log => Path.Combine(_root, "log", "e2e.log");
 
-    public void Dispose()
-    {
-        try { Directory.Delete(_root, recursive: true); } catch { }
-    }
+    public void Dispose() => _temp.Dispose();
 
     private AgentStandIns Guard(string? real = null, bool isDefaultInstance = false) => AgentStandIns.From(name => name switch
     {

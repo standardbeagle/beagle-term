@@ -6,11 +6,10 @@
  */
 import { test, expect, type Page } from '@playwright/test';
 import { execFileSync } from 'node:child_process';
-import { existsSync, mkdtempSync, readFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { existsSync, readFileSync } from 'node:fs';
 import { closeAllSessions, executionOutput, runCommand, waitForSession } from '../fixtures';
 import { EXPECTED_REFUSAL, agentRefusalsLog } from '../fixtures/agent-refusals-reporter';
-import { e2eTmpdir } from '../fixtures/temp';
+import { testTempDir } from '../fixtures/temp';
 
 const AGENT_SHIMS = process.env.BEAGLE_E2E_AGENT_SHIMS;
 
@@ -46,7 +45,8 @@ test.describe('agent CLIs in a browser test', () => {
     await expect(executionOutput(page).last()).toContainText('agent-shims', { timeout: 30_000 });
 
     const before = refusals();
-    const repo = mkdtempSync(join(e2eTmpdir(), 'beagle-agent-guard-'));
+    const dir = testTempDir('agent-guard');
+    const repo = dir.path;
     execFileSync('git', ['init', '-q', repo]);
     const added = await backlog(page, 'backlog:add', { cwd: repo, agent: 'agy', prompt: 'agent guard', title: 'agent guard' });
     expect(added.ok, 'the backlog did not take the task').toBe(true);
@@ -59,6 +59,7 @@ test.describe('agent CLIs in a browser test', () => {
       expect(refusals(), 'the stand-in was refused').toBe(before);
     } finally {
       await backlog(page, 'backlog:remove', { id });
+      dir.dispose();
     }
   });
 

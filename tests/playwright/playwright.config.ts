@@ -1,10 +1,10 @@
 import { defineConfig, devices } from '@playwright/test';
 import fs from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
 import { getPlaywrightBuildLayout, seedPlaywrightBuildRoot } from './fixtures/build-layout';
 import { agentRefusalsLog } from './fixtures/agent-refusals-reporter';
 import { applyLane, laneCount } from './fixtures/lanes';
+import { tempRoots } from './fixtures/temp';
 
 seedPlaywrightBuildRoot(process.pid);
 const buildLayout = getPlaywrightBuildLayout();
@@ -102,7 +102,7 @@ const agentGuardDir = path.resolve(__dirname, 'fixtures', 'agent-guard');
 const agentGuardEnvironment = {
   BEAGLE_E2E_AGENT_GUARD: agentGuardDir,
   BEAGLE_E2E_AGENT_SHIMS: agentShimsDir,
-  BEAGLE_E2E_AGENT_STANDINS: [process.env.BEAGLE_E2E_TEMP_ROOT, os.tmpdir()].filter(Boolean).join(path.delimiter),
+  BEAGLE_E2E_AGENT_STANDINS: tempRoots().join(path.delimiter),
   BEAGLE_E2E_AGENT_REFUSALS: agentRefusalsLog(isolatedRuntimeEnvironment.BEAGLETERM_INSTANCE),
 };
 const fakeTmanEnvironment = {
