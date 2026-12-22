@@ -1064,7 +1064,7 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
     /// <summary>
     /// An agent saying what it is doing, for the cases where screen-reading would be a guess — a hook
     /// (Claude Code's Notification / Stop) calls this with the id the daemon put in
-    /// <c>BEAGLE_PROCESS_ID</c>. It overrides the classifier until the user types or the program
+    /// <c>BEAGLE_PROCESS_ID</c>. It overrides the classifier until the question is answered (UserDraft.AnswerSeq) or the program
     /// produces fresh output. Not owner-checked: it is a label, not control, and the caller is a
     /// child of the process, not the GUI that holds it.
     /// </summary>

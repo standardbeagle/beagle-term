@@ -7,9 +7,10 @@ namespace BeagleTerm.SessionServer;
 /// <param name="State">idle, working or needs-input (<see cref="ActivityClassifier"/>'s vocabulary).</param>
 /// <param name="Source">Which hook said it (<c>hook:Stop</c>, <c>hook:SessionStart</c>, <c>hook:beagle-state</c>…), for the log.</param>
 /// <param name="InputMark">The terminal's input count (anyone's) when it was said: input since then is a new turn.</param>
+/// <param name="AnswerMark">The terminal's count of keys that can answer a question (<see cref="UserDraft.AnswerSeq"/>) when it was said.</param>
 /// <param name="Fired">When the hook fired, by the hook's own clock (<c>bctl activity hook</c>'s <c>at</c>), or null
 /// from a sender that does not say: what orders two reports, never their arrival (<see cref="ManagedProcess.ReportLifecycle"/>).</param>
-internal sealed record LifecycleReport(string State, string Source, string? Evidence, DateTime At, long InputMark, DateTime? Fired = null);
+internal sealed record LifecycleReport(string State, string Source, string? Evidence, DateTime At, long InputMark, DateTime? Fired = null, long AnswerMark = 0);
 
 /// <summary>
 /// The one rule for a terminal whose agent reports its lifecycle (Claude Code's hooks through
@@ -46,10 +47,11 @@ internal static class AgentLifecycle
 
     /// <summary>
     /// The verdict, and the source to log for it. <paramref name="screen"/> is the screen classifier's verdict now,
-    /// <paramref name="inputSince"/> whether anyone wrote to the terminal since the report.
+    /// <paramref name="inputSince"/> whether anyone wrote to the terminal since the report, <paramref name="answeredSince"/>
+    /// whether any of that was a key that can answer a question (<see cref="UserDraft.AnswerSeq"/>).
     /// </summary>
     internal static (ActivityClassifier.Verdict Verdict, string Source) Decide(LifecycleReport report,
-        ActivityClassifier.Verdict screen, TimeSpan? sinceOutput, bool inputSince, DateTime utcNow)
+        ActivityClassifier.Verdict screen, TimeSpan? sinceOutput, bool inputSince, bool answeredSince, DateTime utcNow)
     {
         var age = utcNow - report.At;
         var settledIdlePrompt = screen is { State: ActivityClassifier.Idle, Marked: true, Busy: false }
@@ -69,8 +71,9 @@ internal static class AgentLifecycle
                     Marked: true, Background: screen.Background, Source: report.Source, ReportedAt: report.At), report.Source);
 
             case ActivityClassifier.NeedsInput:
-                // Answered: someone typed into it (the question's own answer), or the tool it asked about now runs.
-                if (inputSince || (screen.Busy && age >= AnsweredAfter))
+                // Answered: someone pressed a key that answers it, or the tool it asked about now runs. An arrow that only
+                // moves its choice, a focus event or a terminal's reply leaves the question where it was.
+                if (answeredSince || (screen.Busy && age >= AnsweredAfter))
                     return (screen with { Source = HeuristicPrefix + "answered" }, HeuristicPrefix + "answered");
                 // Never aged out: a question the user has not answered is exactly what must not quietly turn idle.
                 return (new ActivityClassifier.Verdict(ActivityClassifier.NeedsInput, report.Evidence,

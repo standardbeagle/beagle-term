@@ -537,7 +537,7 @@ internal sealed class ProgramStatusSet
 /// <list type="number">
 /// <item>a question the daemon itself is holding open on the terminal (<c>BeginUserWait</c>) — needs-input;</item>
 /// <item>the program's own word — the newest of its program-status records (below) and an RPC report
-///   (<c>process.reportActivity</c>, fresh until it prints after it or the user types);</item>
+///   (<c>process.reportActivity</c>, fresh until it prints after it or someone presses a key that can answer it);</item>
 /// <item>the screen classifier.</item>
 /// </list>
 /// Among the records: any <c>blocked</c> record (root or child — a worker waiting on the user is the user's

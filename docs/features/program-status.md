@@ -207,7 +207,7 @@ precedence, so a window, the inbox and an event consumer see one model:
 | Sequence | Record |
 |---|---|
 | `OSC 9;4;st;pct` | Root record. 0 clears it, 1 is `working` at pct, 2 is `error`, 3 is `working` indeterminate, 4 (paused) is `working` at pct. |
-| `OSC 1337;BeagleState=needs-input\|working\|idle[;evidence]` | Root record: `blocked`, `working` or `idle`, with msg = evidence. It keeps that sequence's own contract: it goes when the user types or the program prints more than 1s after it. |
+| `OSC 1337;BeagleState=needs-input\|working\|idle[;evidence]` | Root record: `blocked`, `working` or `idle`, with msg = evidence. It keeps that sequence's own contract: it goes when someone presses a key that can answer it (Enter, a character, Esc, Ctrl-C; not an arrow, Tab, Space or the mouse) or the program prints more than 1s after it. What it prints within 1s of an arrow is the choice being redrawn, and leaves it. |
 | `OSC 1337;BeagleStatus=text` | The root record's `msg`. With no root record it creates an `idle` one. Empty clears the msg. |
 
 An alias updates only the fields it carries and keeps the root record's others. For example,

@@ -61,8 +61,8 @@ state the owner broadcasts. The owner resolves the act: first answer wins, and t
 - **Consent.** `UserConsent` already recorded who answered (`window`, `device d_… (webauthn)`, a dismissal, nobody).
   `Answer.On` maps that record to the same vocabulary, and `SettledBy(owner, id)` reads it. It reads the open entry
   first, because the record is written only after the asker wakes, and a second answer can land in that gap.
-- **Activity.** The daemon's activity state is the fact. A terminal waiting on input stops waiting when the user types
-  (from any client) or the program moves on. An agent idle "waiting for your next prompt" stops when a prompt arrives
+- **Activity.** The daemon's activity state is the fact. A terminal waiting on input stops waiting when the user answers
+  (from any client: Enter, a character, Esc or Ctrl-C, not an arrow key) or the program moves on. An agent idle "waiting for your next prompt" stops when a prompt arrives
   from any client or the agent starts working. Every window hears the same `process:activity`.
 
 ### Every change is broadcast, revisioned

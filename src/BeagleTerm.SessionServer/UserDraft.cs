@@ -78,17 +78,23 @@ internal sealed class UserDraft
     private int _replyCount;
     private DateTimeOffset? _replyLastKey;
     private long _replyKeySeq;
+    private long _replyAnswerSeq;
 
     // ---- input sequence numbers (auto-continue's "has anyone typed since") ----
     private long _keySeq;
     private long _otherSeq;
+    private long _answerSeq;
+    /// <summary>Reads the keys in what others write (an agent's send may hold an arrow too); null in that reader itself.</summary>
+    private readonly UserDraft? _others;
 
     private static readonly System.Buffers.SearchValues<byte> EndsDraft =
         System.Buffers.SearchValues.Create([(byte)'\r', (byte)'\n', 0x03, 0x15]);
 
     private static readonly byte[] PasteEnd = "\u001b[201~"u8.ToArray();
 
-    public UserDraft(TimeProvider? time = null) => _time = time ?? TimeProvider.System;
+    public UserDraft(TimeProvider? time = null) : this(time ?? TimeProvider.System, new UserDraft(TimeProvider.System, null)) { }
+
+    private UserDraft(TimeProvider time, UserDraft? others) => (_time, _others) = (time, others);
 
     /// <summary>How many characters the user's unfinished line holds (0: none). Test seam.</summary>
     internal int Length { get { lock (_lock) return _count; } }
@@ -102,6 +108,18 @@ internal sealed class UserDraft
 
     /// <summary>Bumped on every write anyone but the user's window makes (<see cref="ObserveOther"/>), Enter or not.</summary>
     internal long OtherInputSeq { get { lock (_lock) return _otherSeq; } }
+
+    /// <summary>
+    /// Bumped on every key, by anyone, that can answer or dismiss a question on the screen: Enter, a character (the
+    /// "y" or the "2" of a choice), Esc, Ctrl-C. Moving about it is not answering it: arrows, Tab, Space (it ticks a
+    /// box), Backspace, a paste not yet submitted, the mouse, focus events and a terminal's replies do not bump it.
+    /// What ends a needs-input report (<see cref="ManagedProcess"/>).
+    /// </summary>
+    internal long AnswerSeq
+    {
+        // While a string sequence may still turn out to be a terminal's reply, its text is not keys yet.
+        get { lock (_lock) return (_replyOpen ? _replyAnswerSeq : _answerSeq) + (_others?.AnswerSeq ?? 0); }
+    }
 
     /// <summary>The open line as a live upgrade carries it (never its text); null when there is none.</summary>
     internal LiveUpgrade.HandedDraft? ForHandover()
@@ -144,6 +162,8 @@ internal sealed class UserDraft
                 Step(bytes[i]);
             }
             _escEndedChunk = false;
+            // An Esc written by itself is the Esc key; one that ends a longer write may open a sequence.
+            if (bytes.Length == 1 && _mode == Mode.Esc) _answerSeq++;
             signal = Swap();
         }
         signal.TrySetResult();
@@ -153,6 +173,7 @@ internal sealed class UserDraft
     public void ObserveOther(ReadOnlySpan<byte> bytes)
     {
         if (bytes.IsEmpty) return;
+        _others?.ObserveUser(bytes);
         if (bytes.IndexOfAny(EndsDraft) < 0)
         {
             lock (_lock) _otherSeq++;
@@ -229,7 +250,7 @@ internal sealed class UserDraft
         }
         if (b == 0x1b) { _mode = Mode.Esc; return; }
         if (b < 0x80) Key(b, 0);
-        else if ((b & 0xC0) != 0x80) { _count++; Touch(); }
+        else if ((b & 0xC0) != 0x80) { _count++; _answerSeq++; Touch(); }
     }
 
     /// <summary>Watches a possible reply string. True when <paramref name="b"/> was its terminator (consumed).</summary>
@@ -260,6 +281,7 @@ internal sealed class UserDraft
         _count = _replyCount;
         _lastKey = _replyLastKey;
         _keySeq = _replyKeySeq;
+        _answerSeq = _replyAnswerSeq;
         _replyOpen = false;
         _mode = Mode.Ground;
         _csi.Clear();
@@ -282,6 +304,7 @@ internal sealed class UserDraft
                 _replyCount = _count;
                 _replyLastKey = _lastKey;
                 _replyKeySeq = _keySeq;
+                _replyAnswerSeq = _answerSeq;
                 Touch();
                 return;
             case 0x1b:
@@ -369,12 +392,17 @@ internal sealed class UserDraft
         if ((bits == 0 && code is 13 or 10 or 3 or 21) || (bits == 4 && code is 99 or 117))
         {
             _count = 0;
+            if (code is not (21 or 117)) _answerSeq++; // Ctrl-U only empties the line
             return;
         }
+        if (bits == 0 && code == 27) { _answerSeq++; return; } // Esc, as kitty and win32 input mode send it
         if (bits == 0 && code is 8 or 127) { if (_count > 0) _count--; return; }
         if (bits is 0 or 1 && code >= 32 && code <= 0x10FFFF && !(code is >= 0x7f and < 0xa0)
             && !(code is >= 57344 and <= 63743))
+        {
             _count++;
+            if (code != ' ') _answerSeq++;
+        }
     }
 
     /// <summary>The kitty keyboard protocol: <c>CSI code[:alt…] ; mods[:event] u</c>.</summary>
