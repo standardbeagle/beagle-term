@@ -1482,7 +1482,7 @@ import type { Execution } from '$lib/types';
   }
 
   /**
-   * The same move by arrow key name (`ArrowLeft`…), for the prefix key's arrows (App.svelte).
+   * The same move by arrow key name (`ArrowLeft`…), for the leader's arrows (App.svelte).
    * True when there was a pane that way.
    */
   export function movePaneFocusToward(arrowKey: string): boolean {
@@ -1887,7 +1887,7 @@ import type { Execution } from '$lib/types';
   });
 
   /**
-   * The prefix key's `z`, tmux's zoom: with panes on screen the focused pane fills the view (again
+   * The leader's Zoom, tmux's prefix z: with panes on screen the focused pane fills the view (again
    * to restore); otherwise the live terminal block in front goes fullscreen, or back. False when
    * there is nothing to zoom.
    */

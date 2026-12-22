@@ -1,3 +1,8 @@
+<script module lang="ts">
+  // Features add their own commands to the leader's tree (leader/tree.ts `contributeLeaderGroup`).
+  import.meta.glob('./lib/components/*/leader-entry.ts', { eager: true });
+</script>
+
 <script lang="ts">
   import { startSendRefusals } from '$lib/stores/send-refusals';
   import { loadSettingsOverlay, loadProjectPanel } from '$lib/components/lazy-components';
@@ -37,9 +42,16 @@
   import { dockStore } from '$lib/stores/dock.svelte';
   import { DOCK_VIEWS, DOCK_VIEW_LABEL } from '$lib/utils/dock-columns';
   import { entrySelection } from '$lib/utils/dock-nav';
-  import { prefixKey, type PrefixOutcome } from '$lib/stores/prefix-key.svelte';
+  import { leaderStore } from '$lib/stores/leader.svelte';
+  import { contributedRun } from '$lib/leader/tree';
+  import LeaderMenu from '$lib/components/leader/LeaderMenu.svelte';
+  import LeaderCheatSheet from '$lib/components/leader/LeaderCheatSheet.svelte';
+  import LeaderReoptimize from '$lib/components/leader/LeaderReoptimize.svelte';
+  import { closeActFor } from '$lib/stores/process-close';
+  import { activateSearchHit } from '$lib/utils/search-activate';
+  import { assistTourControl } from '$lib/components/assist/assist-tour.svelte';
+  import { xrayEnabled } from '$lib/stores/object-preferences.svelte';
   import { processTitle } from '$lib/stores/process-title';
-  import type { KeybindingAction } from '$lib/stores/keybindings.svelte';
   import { slotWaitStore } from '$lib/stores/slot-waits.svelte';
   import { replaceFlows } from '$lib/stores/replace-flows.svelte';
   import { taskOrderStore } from '$lib/stores/task-order.svelte';
@@ -49,7 +61,6 @@
   import type { GotoState } from '$lib/utils/goto-entries';
   import { inboxStore } from '$lib/stores/inbox.svelte';
   import { currentCodeProject } from '$lib/utils/code-project';
-  import { activateSearchHit } from '$lib/utils/search-activate';
   import { ensureBuiltinSearchSources } from '$lib/utils/code-search-source';
   import DesktopOverview from '$lib/components/DesktopOverview.svelte';
   import ConnectionAutocomplete from '$lib/components/ConnectionAutocomplete.svelte';
@@ -203,13 +214,11 @@
     desktopStore.activeDesktop !== undefined && desktopStore.activeDesktop.processes.length === 0
   );
 
-  // --- Sidebar collapse (exposed for the prefix key's b) ---
+  // --- Sidebar collapse (exposed for the leader's sidebar command) ---
   let sidebarRef: DesktopSidebar | undefined = $state();
 
   // --- Modal overlays (not per-desktop --- they are transient popups, not persistent overlay state) ---
   let showKeybindingsHelp = $state(false);
-  /** The help opened filtered to one section (the prefix key's `?` opens it on "Prefix"). */
-  let keybindingsHelpQuery = $state('');
   /** The status bar's ⋯ menu: what the bar carried before it was pared down to state and the main entries. */
   let showMoreMenu = $state(false);
   /** The foreground process's PowerShell, for the ⋯ menu's version line. */
@@ -238,7 +247,7 @@
     const desktop = desktopStore.activeDesktop;
     switch (id) {
       case 'settings': settingsDialog.open(); break;
-      case 'shortcuts': keybindingsHelpQuery = ''; showKeybindingsHelp = true; break;
+      case 'shortcuts': showKeybindingsHelp = true; break;
       case 'help': void tryRequest('browser:openExternal', { url: DOCS_URL }); break;
       case 'report': reportDialog.show(); break;
       case 'build': buildStatusStore.openPanel(); break;
@@ -433,11 +442,11 @@
   consoleUi.setConnectOther(() => { showConnectionPopup = true; });
 
   /**
-   * New process (Shift+Alt+N, prefix C) with one CLI per desktop (docs/features/cli.md, Decision 7): a terminal pane
+   * New process (Shift+Alt+N, the leader's New terminal) with one CLI per desktop (docs/features/cli.md, Decision 7): a terminal pane
    * beside the CLI, running pwsh on the CLI's target machine — never a second console. False when the desktop has no
    * CLI yet (the Connection picker opens, as before).
    */
-  function openTerminalPane(): boolean {
+  function openTerminalPane(command = 'pwsh'): boolean {
     const desktop = desktopStore.activeDesktop;
     const cli = cliOf(desktop);
     if (!desktop || !cli) return false;
@@ -445,8 +454,8 @@
     const smId = consoleStore.sessionManagerOf(target, cli);
     const sm = smId ? sessionManagerStore.getSessionManager(smId) : undefined;
     const source = sm && sm.connectionKind !== 'local' && sm.connectionUri ? { kind: sm.connectionKind, uri: sm.connectionUri } : undefined;
-    desktopStore.createPtyProcess(desktop.id, 'pwsh', [], undefined, {
-      name: 'pwsh', byUser: true, ...(source ? { source } : {}), beside: cli.id, split: splitOptionsFor('right')
+    desktopStore.createPtyProcess(desktop.id, command, [], undefined, {
+      name: command, byUser: true, ...(source ? { source } : {}), beside: cli.id, split: splitOptionsFor('right')
     });
     return true;
   }
@@ -524,7 +533,7 @@
       case 'sidebar:toggle-collapse': sidebarRef?.toggleCollapse(); break;
       case 'command:focus': terminalRef?.focusInput(); break;
       case 'rail:focus-toggle': toggleRailFocus(); break;
-      case 'help:toggle': keybindingsHelpQuery = ''; showKeybindingsHelp = !showKeybindingsHelp; break;
+      case 'help:toggle': showKeybindingsHelp = !showKeybindingsHelp; break;
       case 'questions:open': {
         if (questions.count > 0) { questions.show(); break; }
         // No question: the notice column, when one is open, takes the keyboard (its panel keys).
@@ -543,42 +552,74 @@
     }
   }
 
-  // --- The prefix key (prefix-key.svelte.ts; keybindings.svelte.ts `prefix`) ---
+  // --- The leader (leader.svelte.ts; docs/features/leader-key.md) ---
   /**
-   * What the key after the prefix does. Its commands are the global actions, through the same
-   * handler their direct chords use; only the pane moves, the zoom and the help are prefix-only.
+   * What a command of the leader tree does. Where a chord already does it, this is the same handler;
+   * the rest are the window's own acts, which the menus and Go to also reach.
    */
-  function runPrefix(outcome: PrefixOutcome) {
-    if (outcome.kind === 'unknown') {
-      notificationStore.showToast('Nothing on that key',
-        `${prefixKey.label} then ${outcome.key === ' ' ? 'Space' : outcome.key} does nothing. ${prefixKey.label} then ? lists the prefix keys.`,
-        'info', { demand: 'Ambient', groupKey: 'prefix:unknown' });
-      return;
-    }
-    if (outcome.kind !== 'command') return;
-    const { action, confirm: asks } = outcome.binding;
-    if (asks && action === 'process:kill') {
-      const desktop = desktopStore.activeDesktop;
-      const front = desktop?.processes.find((p) => p.id === desktop.foregroundProcessId);
-      if (!front || !confirm(`Kill "${processTitle(front)}"? This ends what it is running.`)) return;
-    }
-    switch (action) {
+  function runLeaderAction(id: string) {
+    leaderStore.record(id);
+    const desktop = desktopStore.activeDesktop;
+    switch (id) {
       case 'pane:focus-left': terminalRef?.movePaneFocusToward?.('ArrowLeft'); break;
       case 'pane:focus-right': terminalRef?.movePaneFocusToward?.('ArrowRight'); break;
       case 'pane:focus-up': terminalRef?.movePaneFocusToward?.('ArrowUp'); break;
       case 'pane:focus-down': terminalRef?.movePaneFocusToward?.('ArrowDown'); break;
       case 'pane:zoom': terminalRef?.toggleZoom?.(); break;
-      case 'prefix:help':
-        keybindingsHelpQuery = 'Prefix';
-        showKeybindingsHelp = true;
+      case 'process:close':
+        if (desktop?.foregroundProcessId) closeActFor(desktop.id, desktop.foregroundProcessId)?.run();
         break;
-      default: handleKeybindingAction(action as KeybindingAction);
+      case 'process:kill': {
+        const front = desktop?.processes.find((p) => p.id === desktop.foregroundProcessId);
+        if (front && confirm(`Kill "${processTitle(front)}"? This ends what it is running.`)) desktopStore.killForegroundProcess();
+        break;
+      }
+      case 'desktop:kill-all':
+        if (desktop && confirm(`Kill every process on "${desktop.name}"? This ends what they are running.`)) desktopStore.killAllProcesses();
+        break;
+      case 'desktop:shutdown': if (desktop) void desktopShutdowns.one(desktop); break;
+      case 'agent:claude': if (!openTerminalPane('claude')) showConnectionPopup = true; break;
+      case 'files:tree': showFileTree = !showFileTree; break;
+      case 'files:ports': showPorts = !showPorts; break;
+      case 'files:env': showEnvVars = !showEnvVars; break;
+      case 'files:modules': showModules = !showModules; break;
+      case 'plugins:open': showPlugins = !showPlugins; break;
+      case 'build:open': buildStatusStore.openPanel(); break;
+      case 'code:checks': void openCodePanel('checks'); break;
+      case 'code:summary': void openCodePanel('codeSummary'); break;
+      case 'code:modules': void openCodePanel('codeModules'); break;
+      case 'assist:tour': assistTourControl.start(); break;
+      case 'assist:xray': xrayEnabled.set(!xrayEnabled.value); break;
+      case 'leader:cheatsheet': leaderStore.openCheatSheet(); break;
+      case 'leader:reoptimize': leaderStore.proposeReoptimize(); break;
+      case 'app:report': reportDialog.show(); break;
+      case 'app:feedback': feedbackDialog.show(); break;
+      case 'app:docs': void tryRequest('browser:openExternal', { url: DOCS_URL }); break;
+      case 'app:reload': powerFromPalette('reload'); break;
+      case 'app:exit': powerFromPalette('exit'); break;
+      case 'app:close-all': powerFromPalette('close-all'); break;
+      default: {
+        // A contributed command brings its own act.
+        const own = contributedRun(id);
+        if (own) own();
+        else handleKeybindingAction(id);
+      }
     }
+  }
+
+  /** A panel of the active desktop's code project, as Go to opens it. */
+  async function openCodePanel(kind: string) {
+    const project = await currentCodeProject();
+    if (!project) {
+      notificationStore.showToast('No project here', 'Change to a folder with a project, then try again.', 'info');
+      return;
+    }
+    activateSearchHit({ to: 'panel', kind, args: null }, project, overlayManager);
   }
 
   // --- The dock from the keyboard (keybindings.svelte.ts dock:send / dock:focus / `dock`) ---
   /**
-   * Ctrl+Shift+D, and the prefix then D: the terminal with the keyboard goes to the dock, else the one
+   * Ctrl+Shift+D, and the leader's Send to dock: the terminal with the keyboard goes to the dock, else the one
    * in front (dock-chord.ts), and the keyboard goes to whatever is in front now (its input, terminal
    * or chat) — the docked one just left the screen, and focus must not be left on nothing. Nothing to
    * dock is said, never answered by moving something else. On finished output it clears instead.
@@ -819,6 +860,7 @@
       },
       save: (value) => sendMessage('ui:pref:set', { key: PREF_KEY_HOST_COMPUTERS, value })
     });
+    const stopLeader = leaderStore.initialize();
     desktopStore.initialize({ restore: autoSessionUri === null });
     environmentStore.initialize();
     ptyStore.initialize();
@@ -921,17 +963,21 @@
     const uninstallOpenGuard = installWindowOpenGuard(window);
 
     function globalKeyDown(event: KeyboardEvent) {
-      // The prefix key first, before the terminal check: it is the one chord read inside a
-      // focused terminal, and the key after it is the app's. Not armed, every other key passes.
-      const prefix = prefixKey.handle(event);
-      // The prefix twice: this keydown goes on to the focused program, which receives the prefix
-      // itself (a tmux inside the terminal, readline's Ctrl+B). Nothing else acts on it.
-      if (prefix.kind === 'literal') return;
-      if (prefix.kind !== 'pass') {
+      // The leader first, before the terminal check: it is the one chord read inside a focused
+      // terminal, and the keys after it are the app's. Idle, every other key passes.
+      const leader = leaderStore.handle(event);
+      // The leader twice: this keydown goes on to the focused program, which receives the chord.
+      // Nothing else acts on it.
+      if (leader.kind === 'literal') return;
+      if (leader.kind !== 'pass') {
         event.preventDefault();
         event.stopPropagation();
-        runPrefix(prefix);
+        if (leader.kind === 'run') runLeaderAction(leader.id);
         return;
+      }
+      if (leaderStore.takeMovedNotice(event)) {
+        notificationStore.showToast("The app's prefix is now Ctrl+'",
+          'Ctrl+B now goes to the program. Settings can restore it.', 'info');
       }
       // A focused terminal owns the keyboard. This listener is in the CAPTURE phase, so without
       // this check it consumed keys before xterm could see them at all — Ctrl+W, Ctrl+B, Ctrl+T,
@@ -969,6 +1015,7 @@
       if (action !== null) {
         event.preventDefault();
         event.stopPropagation();
+        leaderStore.record(action);
         handleKeybindingAction(action);
       }
     }
@@ -983,7 +1030,7 @@
     }
     function handleWindowBlur() {
       attentionStore.noteWindowFocus(false, null);
-      prefixKey.reset();
+      leaderStore.reset();
     }
     window.addEventListener('focus', handleWindowFocus);
     window.addEventListener('blur', handleWindowBlur);
@@ -1046,6 +1093,7 @@
 
     return () => {
       window.removeEventListener('keydown', globalKeyDown, { capture: true });
+      stopLeader();
       window.removeEventListener('beagle:open-help', openHelp);
       window.removeEventListener('focus', handleWindowFocus);
       window.removeEventListener('blur', handleWindowBlur);
@@ -1345,14 +1393,18 @@
   </IsolatedRegion>
   <IsolatedRegion name="notifications"><NotificationToast /></IsolatedRegion>
   <LinkMenu />
-  <!-- The prefix key is armed: the next key is a command (prefix-key.svelte.ts). Static, no
-       animation; announced politely so a screen reader hears that the next key is taken. -->
-  {#if prefixKey.armed}
-    <div class="prefix-indicator" role="status" data-testid="prefix-indicator">{prefixKey.label} … then a key (? lists them)</div>
+  {#if leaderStore.state.shown}
+    <LeaderMenu onRun={runLeaderAction} />
+  {/if}
+  {#if leaderStore.cheatSheetOpen}
+    <LeaderCheatSheet />
+  {/if}
+  {#if leaderStore.proposal}
+    <LeaderReoptimize />
   {/if}
 
   {#if showKeybindingsHelp}
-    <KeybindingsHelp initialQuery={keybindingsHelpQuery} onClose={() => { showKeybindingsHelp = false; keybindingsHelpQuery = ''; }} />
+    <KeybindingsHelp onClose={() => (showKeybindingsHelp = false)} />
   {/if}
   {#if showProcessPicker && desktopStore.activeDesktop}
     <ProcessPicker
@@ -1481,20 +1533,6 @@
 </div>
 
 <style>
-  .prefix-indicator {
-    position: fixed;
-    right: 12px;
-    bottom: 32px;
-    z-index: 1000;
-    padding: 3px 8px;
-    border: 1px solid var(--accent, #4a9eff);
-    border-radius: 4px;
-    background: var(--bg-secondary);
-    color: var(--fg-primary, inherit);
-    font-size: 11px;
-    pointer-events: none;
-  }
-
   /*
    * The window never scrolls sideways. Two things made it, and each is closed where it starts:
    *
