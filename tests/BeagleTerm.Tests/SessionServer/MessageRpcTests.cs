@@ -237,13 +237,15 @@ public partial class MessageRpcTests
 
     /// <summary>It ends while its program is being handed the message: read if the reply was written, and told of only if it was not.</summary>
     [Theory]
-    [InlineData(true)]
-    [InlineData(false)]
-    public async Task ATerminalThatEndsWhileItIsHandedItsMail_ItsSenderIsToldOnlyIfItWasNotRead(bool written)
+    [InlineData(true, false)]
+    [InlineData(false, false)]
+    [InlineData(true, true)]
+    [InlineData(false, true)]
+    public async Task ATerminalThatEndsWhileItIsHandedItsMail_ItsSenderIsToldOnlyIfItWasNotRead(bool written, bool willAck)
     {
         var rig = NewRig();
         Result(await CallAsync(rig, "msg.send", new { from = rig.LeadPane, to = rig.MatePane, text = "run the tests" }));
-        var handed = await rig.Handler.Mailboxes.OfferAsync(rig.MatePane, 10, new("reader", () => true), willAck: false, TimeSpan.Zero, CancellationToken.None);
+        var handed = await rig.Handler.Mailboxes.OfferAsync(rig.MatePane, 10, new(rig.Other.Client.Id, () => true), willAck, TimeSpan.Zero, CancellationToken.None);
         Assert.Single(handed);
 
         rig.MatePty.Kill();
@@ -258,8 +260,10 @@ public partial class MessageRpcTests
         async Task<int> ToldAsync() => Result(await CallAsync(rig, "msg.recv", new { @as = rig.LeadPane, peek = true })).GetProperty("messages").GetArrayLength();
         Assert.Equal(0, await ToldAsync()); // nobody can say yet
 
-        if (written) rig.Handler.Mailboxes.Taken("reader", handed);
-        else rig.Handler.Mailboxes.Release("reader");
+        if (!written) rig.Handler.Mailboxes.Release(rig.Other.Client.Id);
+        else if (!willAck) rig.Handler.Mailboxes.Taken(rig.Other.Client.Id, handed);
+        else // the terminal is gone, and with it what would prove the reader is its program
+            Assert.Equal(1, Result(await CallAsync(rig, rig.Other, "msg.ack", new { @as = rig.MatePane, ids = new[] { handed[0].Id } })).GetProperty("acked").GetInt32());
         await rig.Handler.SweepNeverTakenOverAsync();
         while (rig.Handler.Mailboxes.HeldCount > 0)
         {
