@@ -38,11 +38,14 @@ async function openFileTree(page: Page): Promise<string> {
   return root!;
 }
 
-/** `<root>/<name>/repo`: a clone of a bare `<root>/<name>/origin.git` with one pushed commit. Returns `<root>/<name>`. */
+/**
+ * `<root>/<name>/repo`: a clone of a bare `<root>/<name>/remote/repo.git` with one pushed commit. Returns `<root>/<name>`.
+ * The remote is named for the repository, as a real one is: the window names a project after its remote.
+ */
 async function makeRepo(page: Page, root: string, name: string): Promise<string> {
   await runCommand(page,
     `$b = Join-Path '${root}' '${name}'; New-Item -ItemType Directory -Path $b | Out-Null; ` +
-    `git init --bare -q (Join-Path $b 'origin.git'); git clone -q (Join-Path $b 'origin.git') (Join-Path $b 'repo') 2>$null; ` +
+    `$r = Join-Path (Join-Path $b 'remote') 'repo.git'; git init --bare -q $r; git clone -q $r (Join-Path $b 'repo') 2>$null; ` +
     `git -C (Join-Path $b 'repo') -c user.email=e2e@example.invalid -c user.name=e2e commit --allow-empty -qm init; ` +
     `git -C (Join-Path $b 'repo') push -q origin HEAD 2>$null`);
   return path.join(root, name);
@@ -95,7 +98,7 @@ test('a repository folder\'s "New agent here" asks in one form, makes the worktr
     await queue(page).getByRole('button', { name: /^Start$/ }).click();
 
     // A toast says what was made, and where.
-    await expect(page.locator('.toast', { hasText: /Worktree/ }).filter({ hasText: branch })).toBeVisible({ timeout: 60_000 });
+    await expect(page.locator('.toast', { hasText: 'New agent here' }).filter({ hasText: branch })).toBeVisible({ timeout: 60_000 });
     // The agent's terminal took the keyboard...
     await expect.poll(() => page.evaluate(() => document.activeElement?.classList.contains('xterm-helper-textarea') ?? false),
       { timeout: 30_000, message: 'the opened terminal is focused' }).toBe(true);

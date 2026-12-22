@@ -447,11 +447,11 @@ func (h *agentHere) newAgent(pathArg, rootArg string) int {
 			fmt.Fprintf(&md, "**%s**\n\n", problem)
 		}
 		if where != "" {
-			fmt.Fprintf(&md, "Makes a worktree at `%s` on a new branch from the base, and starts the agent in it.", where)
+			fmt.Fprintf(&md, "**New worktree:** `%s`\n\n", where)
 		} else {
-			fmt.Fprintf(&md, "Makes a worktree in `%s` on a new branch from the base, and starts the agent in it.", root)
+			fmt.Fprintf(&md, "**New worktree in:** `%s`\n\n", root)
 		}
-		md.WriteString(" The folder is named after the branch's last part.\n")
+		md.WriteString("A new branch from the base, with the agent started in it. The folder takes the branch's last part. Cancel makes nothing.\n")
 		if note != "" {
 			fmt.Fprintf(&md, "\n_%s_\n", note)
 		}
@@ -480,7 +480,8 @@ func (h *agentHere) newAgent(pathArg, rootArg string) int {
 			continue
 		}
 		name := filepath.Base(where)
-		return h.open(f, where, name, fmt.Sprintf("Worktree %s on %s", where, f.Branch),
+		// The toast is the receipt: which agent, on which branch, in which folder (beside the repository, so short).
+		return h.open(f, where, name, fmt.Sprintf("%s on %s · %s", f.Agent, f.Branch, filepath.Join(filepath.Base(root), name)),
 			fmt.Sprintf("Started %s in worktree %s on %s", f.Agent, where, f.Branch))
 	}
 	return h.toast("New agent here: gave up after too many attempts", "warn")
@@ -513,7 +514,7 @@ func (h *agentHere) formProblem(repo, root string, f agentForm) string {
 // newWithoutRepo: no repository, so no worktree; asks once whether to start in the folder itself.
 func (h *agentHere) newWithoutRepo(path string) int {
 	choice, err := h.ask(path, noticePost{Scope: "host", Title: "No git repository here: start the agent in this folder?",
-		Body: fmt.Sprintf("`%s` is not in a git repository, so there is no worktree to make.", path),
+		Body: fmt.Sprintf("`%s` is not in a git repository, so there is no worktree to make: the agent works directly on the files in this folder.", path),
 		Question: &noticeQuestion{Options: []noticeOption{
 			{ID: "here", Label: "Start here without a worktree"},
 			{ID: "cancel", Label: "Cancel"},
