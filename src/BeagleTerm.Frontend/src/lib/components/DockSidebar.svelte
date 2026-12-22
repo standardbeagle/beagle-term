@@ -262,8 +262,12 @@
   });
   const undrawnNeeding = $derived(undrawn.filter(needsUser).length);
 
+  /** The commands a peeled-out panel names as its pane (pane-tabs): their cards go by the program's name. */
+  const besidePanels = $derived(new Set(desktopStore.desktops.flatMap((d) => d.processes)
+    .flatMap((p) => (p.type === 'panel' && p.panelHostProcessId ? [p.panelHostProcessId] : []))));
+
   /** What tells cards that read the same apart, over the whole dock: two columns show one desktop. */
-  const twins = $derived(tellApart(byColumn.flatMap((c) => c.processes).map((p) => ({ key: p.id, line: processLineOf(p, chatOf(p)) }))));
+  const twins = $derived(tellApart(byColumn.flatMap((c) => c.processes).map((p) => ({ key: p.id, line: processLineOf(p, chatOf(p), { besidePanels: besidePanels.has(p.id) }) }))));
 
   /** Every docked process, column by column: the keyboard walks them in this order. */
   const dockedProcesses = $derived(byColumn.flatMap((c) => c.processes));
@@ -624,6 +628,7 @@
 
   // A drag still in flight when this unmounts would strand two window listeners.
   $effect(() => () => stopDrag?.());
+
 </script>
 
 <aside
@@ -749,6 +754,7 @@
                 <DockIcon
                   process={proc}
                   twin={twins.get(proc.id)}
+                  besidePanels={besidePanels.has(proc.id)}
                   desktopName={desktop.name}
                   dragging={meta.dragging}
                   isForeground={desktop.foregroundProcessId === proc.id}
@@ -764,6 +770,7 @@
                 <DockCard
                   process={proc}
                   twin={twins.get(proc.id)}
+                  besidePanels={besidePanels.has(proc.id)}
                   desktopName={desktop.name}
                   dragging={meta.dragging}
                   isForeground={desktop.foregroundProcessId === proc.id}

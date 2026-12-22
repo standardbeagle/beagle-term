@@ -49,6 +49,8 @@
     process: DesktopProcess;
     /** What tells it from another icon that reads the same (process-line.ts `tellApart`). */
     twin?: string;
+    /** A panel of this command is a tile of its own: the card goes by the program's name (pane-tabs). */
+    besidePanels?: boolean;
     isForeground: boolean;
     executing: boolean;
     hasError?: boolean;
@@ -62,12 +64,12 @@
   }
 
   let {
-    process, twin, isForeground, executing, hasError = false, chat, desktopName, dragging = false,
+    process, twin, besidePanels = false, isForeground, executing, hasError = false, chat, desktopName, dragging = false,
     tabIndex = 0, describedBy, onUndock, menuItems
   }: Props = $props();
 
   // Its launch line (`cdsp -c`) is no name: such a terminal goes by its project, as on its rail row.
-  const identity = $derived(processIdentity(process, chat));
+  const identity = $derived(processIdentity(process, chat, { besidePanels }));
   const ringState = $derived(processRingState(process, { chat, executing }));
   /** Whether the working light turns: while the terminal's activity flows (activity-flow.svelte.ts). */
   const ringFlow = $derived(processRingFlow(process, ringState));
@@ -113,7 +115,7 @@
   /** Every mark in words: the accessible name, and the menu's lines for a touch screen, which has no hover. */
   const words = $derived([...(asks ? [asksWords(asks)] : []), ...(unread ? [unreadWords(unread)] : []), ...badges.map((b) => b.title), ...figures.map((b) => b.title)]);
 
-  const line = $derived(processLineOf(process, chat));
+  const line = $derived(processLineOf(process, chat, { besidePanels }));
   const name = $derived(process.type === 'agent' ? line.about ?? line.lead : processListName(process, chat));
   const face = $derived(line.leadIsProject ? projectFace(line.lead) : null);
   const detail = $derived(lineDetail(line, twin));

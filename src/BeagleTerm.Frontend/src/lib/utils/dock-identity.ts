@@ -149,6 +149,8 @@ export interface DockIdentityInput {
    * it was spawned under; see `givenName`. It leads over everything the program or its folder says.
    */
   givenName?: string;
+  /** A panel of this command is a tile of its own somewhere (pane-tabs). */
+  besidePanels?: boolean;
 }
 
 /** Names a terminal gets when nobody named it: what the page falls back to when spawning one. */
@@ -268,7 +270,8 @@ export function dockIdentity(input: DockIdentityInput): DockIdentity {
   const project = repo ? projectNameOf(repo) : input.project?.trim() ?? '';
   // A tile named after the agent it runs ("claude" on a shell the user typed claude into) names nothing the mark
   // does not: not a choice either.
-  const given = input.givenName?.trim();
+  // A command shown beside its panels goes by its program, as its tab and each panel's "from …" call it.
+  const given = input.givenName?.trim() || (input.besidePanels && !agent ? program : undefined);
   if (given && !(agent && programOf(given) === agent)) {
     return {
       agent, who, mark, color,

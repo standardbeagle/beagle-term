@@ -291,8 +291,10 @@ function isAgentLabel(title: string, agent: string | null | undefined): boolean 
 }
 
 /** How every list of running programs says a process: its project, then what it is about (process-line.ts). */
-export function processLineOf(process: DesktopProcess, chat?: AgentChatSlot): ProcessLine {
+export function processLineOf(process: DesktopProcess, chat?: AgentChatSlot, opts: { besidePanels?: boolean } = {}): ProcessLine {
   const label = processLabel(process, chat);
+  // A command shown beside its panels goes by its program, as its tab and each panel's "from …" call it (dock-identity.ts).
+  if (opts.besidePanels && process.type === 'pty' && !processActivity.get(activityIdOf(process))?.agent) return processLine({ title: label.title });
   // The daemon's word on where it works, branch included; the page's own reading only when it has given none.
   const said = processActivity.placeOf(activityIdOf(process))?.project;
   const repo = said ? undefined : processWhere(process, chat).repo;
@@ -328,7 +330,8 @@ export function processStateLine(process: DesktopProcess, state: ActivityState, 
 }
 
 /** Who runs in the process and what it is working on (`dockIdentity`, over the stores' facts). */
-export function processIdentity(process: DesktopProcess, chat?: AgentChatSlot): DockIdentity {
+export function processIdentity(process: DesktopProcess, chat?: AgentChatSlot,
+  opts: { besidePanels?: boolean } = {}): DockIdentity {
   const where = processWhere(process, chat);
   const daemon = processActivity.get(activityIdOf(process));
   // The daemon's name decides the lead as it does everywhere: a chosen name leads, an agent's session title (live or
@@ -345,6 +348,7 @@ export function processIdentity(process: DesktopProcess, chat?: AgentChatSlot): 
     cwd: where.cwd,
     title: named ? (named.nameSource === 'title' ? named.name : undefined) : daemon?.title,
     project: daemon?.project?.name,
+    besidePanels: opts.besidePanels,
     // A terminal's own name only: a PowerShell tab's or a chat's name is its kind's default or its host.
     givenName: named
       ? (named.nameSource === 'user' ? named.name : undefined)

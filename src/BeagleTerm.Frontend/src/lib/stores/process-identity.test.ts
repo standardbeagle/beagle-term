@@ -12,7 +12,7 @@ vi.mock('$lib/stores/messages', () => ({
   getConnectionStatus: vi.fn(() => 'connected')
 }));
 
-import { processListName, processProjectName, processRowName } from './process-identity';
+import { processLineOf, processListName, processProjectName, processRowName } from './process-identity';
 import { processActivity } from './process-activity.svelte';
 import type { DesktopProcess } from '$lib/types/desktop';
 
@@ -85,5 +85,17 @@ describe('an alias-launched agent (`cdsp -c`, which runs claude) is named by its
     // A push says nothing about the project and does not take it away.
     processActivity.apply({ processId: 'p-old', state: 'idle', agent: 'claude' });
     expect(processRowName(old)).toBe('acme-2020');
+  });
+});
+
+describe('processLineOf: a command shown beside its panels', () => {
+  const at = tile({ name: 'usage-fake', command: 'usage-fake --open', startCwd: '/home/u/work/track', startRepo: { state: 'none' } });
+  it('goes by its program, as its tab and "from …" call it; alone, by its project', () => {
+    expect(processLineOf(at)).toMatchObject({ lead: 'track', about: 'usage-fake' });
+    expect(processLineOf(at, undefined, { besidePanels: true })).toMatchObject({ lead: 'usage-fake', about: null });
+  });
+  it('an agent keeps its project', () => {
+    processActivity.apply({ processId: 'p-beside', state: 'working', agent: 'claude' });
+    expect(processLineOf({ ...at, daemonProcessId: 'p-beside' } as DesktopProcess, undefined, { besidePanels: true }).lead).toBe('track');
   });
 });

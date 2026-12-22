@@ -180,7 +180,7 @@ describe('PaneTabs', () => {
     expect(h.peelTab).toHaveBeenCalledWith('d1', 'tile-1', usageKey, 'dock');
   });
 
-  it("a tile's own header IS its CLI tab: one row, one name, the tile's own ⋯ and ×", () => {
+  it("a tile's own header IS its CLI tab: one row, one name, and Move then × as on every tab", () => {
     h.panels = [usage];
     const el = render();
     const slot = paneHeaderSlots.slotOf('tile-1');
@@ -195,8 +195,10 @@ describe('PaneTabs', () => {
     flushSync();
     const cliTab = tabs(el)[0];
     expect(cliTab.querySelector('[data-testid="the-tile-header"]')).not.toBeNull();
-    expect(cliTab.querySelector('[data-testid="pane-tab-close"]'), 'one × — the header\'s').toBeNull();
-    expect(cliTab.querySelector('[data-testid="pane-tab-peel"]'), 'it moves like every tab').not.toBeNull();
+    // The header brings the name and ⋯; the tab draws Move and × after it, in the order every tab has them.
+    const order = [...cliTab.querySelectorAll('[data-testid="the-tile-header"], [data-testid="pane-tab-peel"], [data-testid="pane-tab-close"]')]
+      .map((e) => (e as HTMLElement).dataset.testid);
+    expect(order).toEqual(['the-tile-header', 'pane-tab-peel', 'pane-tab-close']);
     expect(el.querySelector('[data-testid="pane-cli-view"] [data-testid="the-tile-header"]')).toBeNull();
     lent.destroy();
     home.remove();

@@ -2588,6 +2588,33 @@ function createDesktopStore() {
           detachedDesktops = detached ? [...others, { id, ...detached, closeSummary: null }] : others;
         });
       },
+      /**
+       * A panel another window peeled out of its pane's tabs: the same view tile here, so both windows show the
+       * same tabs. The front and the keyboard stay as they are.
+       */
+      addPanel(desktopId: string, row: { id: string; name?: string | null; command?: string | null; sessionKey?: string | null }) {
+        if (!row.command || desktops.some((d) => d.processes.some((p) => p.id === row.id))) return;
+        flushSync(() => updateDesktop(desktopId, (d) => ({
+          ...d,
+          processes: [...d.processes, {
+            id: row.id, sessionId: undefined, type: 'panel' as const, name: row.name ?? 'Panel', command: row.command!,
+            state: 'running' as const, startedAt: new Date().toISOString(),
+            ...(row.sessionKey ? { panelHostProcessId: row.sessionKey } : {})
+          }]
+        })));
+      },
+      /** A panel tile another window put back or closed: gone here too. Nothing it showed is touched. */
+      removePanel(processId: string) {
+        const at = desktops.find((d) => d.processes.some((p) => p.id === processId && p.type === 'panel'));
+        if (!at) return;
+        panes.forgetProcess(at.id, processId);
+        flushSync(() => updateDesktop(at.id, (d) => {
+          const processes = d.processes.filter((p) => p.id !== processId);
+          const foregroundProcessId = d.foregroundProcessId === processId
+            ? fallbackForegroundProcessId(processes, dockedOn(d.id)) : d.foregroundProcessId;
+          return { ...d, processes, foregroundProcessId };
+        }));
+      },
       /** A process moved to another desktop: the same process (same session), another tab. */
       relocateProcess(processId: string, toDesktopId: string): boolean {
         const from = desktops.find((d) => d.processes.some((p) => p.id === processId));

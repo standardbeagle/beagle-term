@@ -58,6 +58,8 @@
     process: DesktopProcess;
     /** What tells it from another card that reads the same (process-line.ts `tellApart`). */
     twin?: string;
+    /** A panel of this command is a tile of its own: the card goes by the program's name (pane-tabs). */
+    besidePanels?: boolean;
     /** This process is the desktop's foreground one. */
     isForeground: boolean;
     /** A command is in flight on this process specifically. */
@@ -114,6 +116,7 @@
   let {
     process,
     twin,
+    besidePanels = false,
     isForeground,
     executing,
     hasError = false,
@@ -264,8 +267,8 @@
   const sourceKind = $derived(process.source?.kind ?? 'local');
 
   // ── Who it is and what it is on: the one derivation the rail row also reads (process-identity.ts).
-  const identity = $derived(processIdentity(process, chat));
-  const line = $derived(processLineOf(process, chat));
+  const identity = $derived(processIdentity(process, chat, { besidePanels }));
+  const line = $derived(processLineOf(process, chat, { besidePanels }));
   const displayName = $derived(process.type === 'agent' ? line.about ?? line.lead : processTitle(process));
   const face = $derived(line.leadIsProject ? projectFace(line.lead) : null);
   const branch = $derived(twin ?? branchWorthSaying(line.branch));
