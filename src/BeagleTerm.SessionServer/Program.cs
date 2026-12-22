@@ -195,6 +195,18 @@ static Task<int> RunPsHostAsync(string[] args)
 static void ConfigurePtyHost() =>
     BeagleTerm.SessionServer.PtyHost.PtyHostRouting.Configure(BeagleTerm.SessionServer.PtyHost.PtyHostRouting.FromEnvironment());
 
+// What stopped a session server from starting: its data folder, its database, its socket path. Said in the log and on
+// stderr, where whoever started it reads why, and as an exit code of its own. Left to the runtime it was an abort (134):
+// a core dump and a crash report for a setting to change, once for every try of a window that keeps trying. A session
+// server that fails once it serves still crashes, with its dump.
+const int StartFailedExitCode = 5;
+static int StartFailed(Exception ex)
+{
+    ServerLog.Log($"daemon start failed: {ex}");
+    Console.Error.WriteLine($"The session server could not start: {ex.GetType().FullName}: {ex.Message}");
+    return StartFailedExitCode;
+}
+
 static async Task<int> RunDaemonAsync(string[] args)
 {
     ConfigurePowerShellSdk();
@@ -257,7 +269,14 @@ static async Task<int> RunDaemonAsync(string[] args)
 
     // The real daemon writes the hub step guard's shims; a test daemon never does (HubGuard/HubStepGuard.ShimRoot).
     BeagleTerm.SessionServer.HubGuard.HubStepGuard.ShimRoot = BeagleTermPaths.DataDirectory;
-    var server = new SessionServer { CrashRecovery = true, TakesCrashLeftovers = handover is null, AdoptsFromDonor = handover is not null };
+    SessionServer server;
+    try { server = new SessionServer { CrashRecovery = true, TakesCrashLeftovers = handover is null, AdoptsFromDonor = handover is not null }; }
+    catch (Exception ex)
+    {
+        if (handover is not null) await handover.AbortAsync(ex.GetType().Name); // the donor keeps its terminals now, not when it stops waiting
+        handover?.Dispose();
+        return StartFailed(ex);
+    }
     var runspaceHosts = ConfigureRunspaceHosts();
     if (!runspaceHosts && SpareHostPool.CreateForDaemon() is { } spareHosts) server.EnableSpareHosts(spareHosts);
     server.EnableIdleMemoryTrim();
@@ -285,6 +304,10 @@ static async Task<int> RunDaemonAsync(string[] args)
         ServerLog.Log($"daemon start refused: {ex.Message}");
         Console.Error.WriteLine(ex.Message);
         return 3;
+    }
+    catch (Exception ex)
+    {
+        return StartFailed(ex);
     }
 
     Console.Error.WriteLine(
@@ -496,10 +519,20 @@ static async Task<int> RunLocalAsync(string[] args)
 
     // The real daemon writes the hub step guard's shims; a test daemon (a nonzero seed) never does.
     if (port == 0) BeagleTerm.SessionServer.HubGuard.HubStepGuard.ShimRoot = BeagleTermPaths.DataDirectory;
-    var server = new SessionServer(port)
+    SessionServer server;
+    try
     {
-        CrashRecovery = port == 0, TakesCrashLeftovers = port == 0 && handover is null, AdoptsFromDonor = handover is not null,
-    };
+        server = new SessionServer(port)
+        {
+            CrashRecovery = port == 0, TakesCrashLeftovers = port == 0 && handover is null, AdoptsFromDonor = handover is not null,
+        };
+    }
+    catch (Exception ex)
+    {
+        if (handover is not null) await handover.AbortAsync(ex.GetType().Name); // as RunDaemonAsync
+        handover?.Dispose();
+        return StartFailed(ex);
+    }
     // Production only: a nonzero seed is an isolated test daemon (see SessionServer(int)), which
     // should not hold a runspace nobody asked for.
     var runspaceHosts = port == 0 && ConfigureRunspaceHosts();
@@ -528,6 +561,10 @@ static async Task<int> RunLocalAsync(string[] args)
         ServerLog.Log($"local daemon start refused: {ex.Message}");
         Console.Error.WriteLine(ex.Message);
         return 3;
+    }
+    catch (Exception ex)
+    {
+        return StartFailed(ex);
     }
 
     // Record socket path+pid to the well-known discovery file so a restarted GUI can RECONNECT to
