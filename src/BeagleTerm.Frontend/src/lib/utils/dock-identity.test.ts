@@ -194,7 +194,7 @@ describe('chosenName: where the name came from, never a string comparison', () =
 });
 
 describe('a command shown beside its panels', () => {
-  const at = { type: 'pty', command: '/tmp/x/usage-fake --open', displayName: 'usage-fake', project: 'beagle' } as DockIdentityInput;
+  const at = { type: 'pty', command: '/work/x/usage-fake --open', displayName: 'usage-fake', project: 'beagle' } as DockIdentityInput;
 
   it('is titled by its program, as its tab and "from …" call it', () => {
     expect(dockIdentity({ ...at, besidePanels: true }).lead).toBe('usage-fake');
