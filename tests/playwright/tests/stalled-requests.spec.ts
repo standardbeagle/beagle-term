@@ -410,7 +410,7 @@ test('the backend expiring a replace-server question takes the dialog down and s
     if ((await fold.getAttribute('aria-expanded')) !== 'true') await fold.click();
     await expect(history.getByTestId('inbox-history-entry').filter({ hasText: 'Session server left running' }).first())
       .toBeVisible({ timeout: 5_000 });
-    await page.getByTestId('rail-lenses').getByRole('tab', { name: /Sessions/ }).click();
+    await page.getByTestId('rail-lenses').getByRole('tab', { name: /Desktops/ }).click();
   } finally {
     await dropOutbound(page, []);
   }
