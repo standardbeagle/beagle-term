@@ -32,6 +32,15 @@ export const DEFAULT_TERMINAL_TITLE = '{project} {branch} {host}';
  */
 export const DEFAULT_SHELL_TITLE = '{name} {host}';
 
+/**
+ * The template for a command shown beside its panels (its pane's CLI tab, its pane while a panel of it is peeled
+ * out): the program first — as the sidebar, the dock and "from …" call it — then the template's own pieces, so the
+ * command is called one thing in every place it shows. A template that already names it is left as it is.
+ */
+export function programFirst(template: string): string {
+  return /\{\*?(name|process)\}/.test(template) ? template : `{*process} · ${template}`;
+}
+
 /** Longest title template kept (a header row holds far less; this only bounds what is stored). */
 export const MAX_TILE_TITLE_CHARS = 200;
 

@@ -98,6 +98,18 @@ internal static class FileTextCodec
         return LenientUtf8.GetString(bytes);
     }
 
+    /// <summary>
+    /// Why a PREFIX is not text, or null: the one judgement a cut cannot spoil — a NUL byte with no UTF-16/32 mark,
+    /// which <see cref="Decode"/> calls binary for a whole file. Anything else about a prefix proves nothing.
+    /// </summary>
+    public static string? PrefixUnsupportedReason(ReadOnlySpan<byte> bytes)
+    {
+        if (bytes.StartsWith((byte[])[0xFF, 0xFE]) || bytes.StartsWith((byte[])[0xFE, 0xFF])
+            || bytes.StartsWith((byte[])[0x00, 0x00, 0xFE, 0xFF]))
+            return null;
+        return bytes.IndexOf((byte)0) >= 0 ? BinaryReason : null;
+    }
+
     private static Decoded Strict(ReadOnlySpan<byte> body, Encoding strict, string name, string reason,
         ReadOnlySpan<byte> whole)
     {

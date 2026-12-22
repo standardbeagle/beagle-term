@@ -47,7 +47,7 @@ export interface LinkSurface {
   hasPanel?: boolean;
   /** Where a plain open of a web page goes on the desktop (the "Open web pages in" setting). */
   preferredPage?: 'panel' | 'system';
-  /** The file viewer and editor overlays are there (a desktop terminal on a desktop). */
+  /** The file viewer and editor overlays are there (a desktop terminal on a desktop; the phone's file viewer). */
   hasOverlays?: boolean;
   /** A file or its folder can be shown as a panel beside the terminal (a desktop terminal on a desktop). */
   hasPanels?: boolean;
@@ -87,6 +87,8 @@ export function linkActions(link: MenuLink, s: LinkSurface): LinkAction[] {
     out.push({ id: 'open-editor', label: 'Open in editor' });
     if (s.hasPanels) out.push({ id: 'open-folder-panel', label: 'Open its folder in panel' });
   }
+  // The phone's viewer (`mobile/components/FileBrowser.svelte`) opens it, and edits it from there.
+  if (s.surface === 'phone' && s.hasOverlays) out.push({ id: 'open-viewer', label: 'Open', primary: true });
   if (s.surface === 'phone') out.push({ id: 'save-local', label: 'Download to this phone' });
   else if (s.canSave) out.push({ id: 'save-local', label: 'Save to this computer' });
   out.push({ id: 'copy-path', label: 'Copy path' });

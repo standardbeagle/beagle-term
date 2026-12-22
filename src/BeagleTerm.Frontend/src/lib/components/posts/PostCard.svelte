@@ -34,6 +34,7 @@
   import ChoiceKind from '$lib/components/surfaces/interview/kinds/ChoiceKind.svelte';
   import type { Draft } from '$lib/components/surfaces/interview/interview-model';
   import RoundCard from './RoundCard.svelte';
+  import { uiActionsStore } from '$lib/stores/ui-actions.svelte';
   import GivenNote from './GivenNote.svelte';
   import { given } from '$lib/stores/given.svelte';
   import { postExtrasFor } from '$lib/utils/post-extras';
@@ -48,11 +49,16 @@
     onError?: (message: string | null) => void;
     /** Called after a dismissal went through. */
     onDismissed?: () => void;
-    /** False where the holder's own control dismisses (the notice column's × on a notice only to read). */
+    /** False where the holder draws its own Dismiss. */
     showDismiss?: boolean;
+    /**
+     * The holder's "mark read and move on" (the notice column's): Mark read is then always drawn on a notice and
+     * does this, as the holder's own header button does. Without it Mark read only marks read, and only while unread.
+     */
+    onMarkRead?: () => void;
   }
 
-  let { post, live = true, overlays, onError = () => {}, onDismissed = () => {}, showDismiss = true }: Props = $props();
+  let { post, live = true, overlays, onError = () => {}, onDismissed = () => {}, showDismiss = true, onMarkRead }: Props = $props();
 
   const open = $derived(live && inQueue(post));
   /** The live surface this post is, when its emitter still shows it: drawn here, answered here. */
@@ -67,6 +73,8 @@
         .sort((a, b) => b.createdAt.localeCompare(a.createdAt))
     : []);
   const owner = $derived(locateOwner(post));
+  /** An action this window ran asks from a headless command: it is on no desktop by design, so that is not news. */
+  const fromActionRun = $derived(!!post.from.processId && uiActionsStore.runs.some((r) => r.processId === post.from.processId));
   const asker = $derived(post.from.name ?? post.from.agent ?? 'a terminal');
 
   /** The HTML page fetched to show here, for the post version it was fetched for. */
@@ -141,7 +149,7 @@
     {#if owner}
       <button type="button" class="link" data-testid="post-owner-link" title="Bring the terminal that asked forward"
         onclick={() => openNode({ to: 'process', desktopId: owner.desktopId, processId: owner.processId })}>Show terminal</button>
-    {:else}
+    {:else if !fromActionRun}
       <span class="muted">its terminal is not on a desktop</span>
     {/if}
   </p>
@@ -258,8 +266,11 @@
         {/each}
       {/if}
       <span class="grow"></span>
-      {#if open && !post.readAt}
-        <button type="button" class="link" onclick={() => void posts.markRead([post]).then(onError)}>Mark read</button>
+      {#if open && onMarkRead && !post.answerable}
+        <button type="button" class="link" data-testid="post-mark-read" title="Mark read and go to the next message"
+          onclick={() => onMarkRead()}>Mark read</button>
+      {:else if open && !post.readAt}
+        <button type="button" class="link" data-testid="post-mark-read" onclick={() => void posts.markRead([post]).then(onError)}>Mark read</button>
       {/if}
       {#if open && showDismiss}
         <button type="button" class="link" onclick={() => void dismiss()}>Dismiss</button>

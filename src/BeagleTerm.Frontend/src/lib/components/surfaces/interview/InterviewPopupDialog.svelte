@@ -112,7 +112,7 @@
         title="Skip (S): go to the next question and come back to these after. Nothing is sent.">Skip <kbd>S</kbd></button>
       <button type="button" class="dismiss" data-testid="interview-popup-dismiss" onclick={dismiss}
         title="Remove these questions (the agent is told they were dismissed)">Dismiss</button>
-      <button type="button" class="close" data-testid="interview-popup-close" onclick={onClose}
+      <button data-panel-close type="button" class="close" data-testid="interview-popup-close" onclick={onClose}
         aria-label="Close (the questions stay)" title="Close (Esc) — the questions stay, answer later">&#x2715;</button>
     </header>
     <div class="iv-popup-body">
