@@ -10,9 +10,7 @@ on:
       - "tests/playwright/**"
       - ".github/workflows/e2e.yml"
   # No path filter here: the `changes` job applies it, so the workflow always reports (see there).
-  # `labeled`: labelling a pull request merge-ready is what runs the Windows smoke for it.
   pull_request:
-    types: [opened, synchronize, reopened, labeled]
   # merge-batch.yml runs this workflow for a batch of pull requests; its event is then that push.
   workflow_call:
   workflow_dispatch:
@@ -38,11 +36,9 @@ concurrency:
 jobs:
   # Which legs of the smoke run. Skipped entirely when the pull request touches nothing the E2E
   # specs exercise (the path list the pull_request trigger used to carry); fails open, like
-  # dotnet-tests.yml's job of the same name. The Windows leg runs on a pull request only when it
-  # is labelled `merge-ready` or changes Windows-specific code (scripts/ci/windows-checks-needed.sh
-  # from the BASE commit): the self-hosted Windows runners are also the E2E boxes. A push to main, a
-  # dispatch and a fork's pull request (GitHub-hosted Windows) always run it. Deferred, the leg is
-  # left out of the matrix, so `smoke (windows-latest)` is absent, never "skipped" or "success".
+  # dotnet-tests.yml's job of the same name. The smoke runs on a merge batch, a push to main, a dispatch and a fork's pull request
+  # (GitHub-hosted), never on a pull request of this repository (scripts/ci/windows-checks-needed.sh from the BASE commit). There
+  # the matrix is empty, so no `smoke` check exists: absent, never "skipped" or "success".
   changes:
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -114,7 +110,6 @@ jobs:
           EVENT: ${{ github.event_name }}
           PR: ${{ github.event.pull_request.number }}
           FORK: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository }}
-          MERGE_READY: ${{ contains(github.event.pull_request.labels.*.name, 'merge-ready') }}
           PRIVATE: ${{ github.event.repository.private }}
         run: |
           rule=base-rule/scripts/ci/windows-checks-needed.sh
@@ -126,12 +121,12 @@ jobs:
           [ "$windows" = false ] || windows=true
           legs=()
           [ "$windows" = true ] && legs+=('{"os":"windows-latest","self_hosted":"[\"self-hosted\",\"Windows\",\"X64\"]"}')
-          [ "$PRIVATE" = true ] || legs+=('{"os":"macos-latest","self_hosted":"\"macos-latest\""}')
+          [ "$PRIVATE" = true ] || [ "$windows" != true ] || legs+=('{"os":"macos-latest","self_hosted":"\"macos-latest\""}')
           matrix="[$(IFS=,; echo "${legs[*]}")]"
           echo "windows=$windows" >> "$GITHUB_OUTPUT"
           echo "matrix=$matrix" >> "$GITHUB_OUTPUT"
           echo "smoke matrix: $matrix"
-          echo "::notice title=Windows smoke::$([ "$windows" = true ] && echo run || echo 'deferred until labelled merge-ready'): $reason"
+          echo "::notice title=Windows smoke::$([ "$windows" = true ] && echo run || echo 'on the merge batch'): $reason"
 
   # The gate. Basic local-command specs only (no WSL, no SSH, no Docker fixtures), on Windows AND
   # macOS, so macOS gets real coverage and a broken core fails in minutes instead of after the
@@ -166,7 +161,7 @@ jobs:
     timeout-minutes: 150
     strategy:
       fail-fast: false
-      # Built by the changes job: Windows unless deferred, macOS while the repository is public.
+      # Built by the changes job: empty on a pull request, else Windows, and macOS while the repository is public.
       matrix:
         include: ${{ fromJSON(needs.changes.outputs.matrix) }}
 
@@ -290,9 +285,8 @@ jobs:
           name: smoke-report-${{ matrix.os }}
           path: tests/playwright/playwright-report
 
-  # What the merge loop reads: success = the Windows smoke ran on this head and passed (with the
-  # macOS leg, when there is one), or the change needs no E2E smoke; skipped = deferred (not run
-  # yet); failure = a smoke leg failed or timed out; cancelled = the run was superseded.
+  # success = every smoke leg ran on this commit and passed, or the change needs none; skipped = it runs on the merge batch;
+  # failure = a leg failed or timed out; cancelled = superseded.
   windows-gate-e2e:
     name: windows-gate (e2e)
     needs: [changes, smoke]

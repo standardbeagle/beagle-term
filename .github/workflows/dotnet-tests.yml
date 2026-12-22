@@ -26,9 +26,7 @@ on:
       - "nuget.config"
       - ".tman.kdl"
       - ".github/workflows/dotnet-tests.yml"
-  # `labeled`: labelling a pull request merge-ready is what runs the Windows job for it (below).
   pull_request:
-    types: [opened, synchronize, reopened, labeled]
   # merge-batch.yml runs this workflow for a batch of pull requests; its event is then that push.
   workflow_call:
   workflow_dispatch:
@@ -50,13 +48,9 @@ jobs:
   # passed. So the workflow always runs, and the job below is skipped when nothing it checks changed.
   # Fails open: any doubt (API error, 3000+ files, a push or dispatch) runs the checks.
   #
-  # It also decides whether the Windows job runs at all. The self-hosted Windows runners are also
-  # the E2E boxes, and running them on every push of every pull request queued them for hours. So
-  # on a pull request it runs only when the pull request is labelled `merge-ready` (the merge loop
-  # adds it; a later push to a labelled pull request runs it again) or changes Windows-specific
-  # code (scripts/ci/windows-checks-needed.sh, read from the BASE commit so a pull request cannot
-  # loosen it for itself). A push to main, a dispatch and a fork's pull request (GitHub-hosted
-  # Windows) always run it. See "CI" in AGENTS.md for the check states this produces.
+  # It also decides whether the slow jobs run at all: on a merge batch, a push to main, a dispatch and a fork's pull request, never
+  # on a pull request of this repository (scripts/ci/windows-checks-needed.sh, read from the BASE commit so a pull request cannot
+  # loosen it for itself). See "CI" in AGENTS.md.
   changes:
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -134,7 +128,6 @@ jobs:
           EVENT: ${{ github.event_name }}
           PR: ${{ github.event.pull_request.number }}
           FORK: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository }}
-          MERGE_READY: ${{ contains(github.event.pull_request.labels.*.name, 'merge-ready') }}
         run: |
           rule=base-rule/scripts/ci/windows-checks-needed.sh
           if [ "$EVENT" != pull_request ]; then out=$'windows=true\nreason=not a pull request'
@@ -144,13 +137,13 @@ jobs:
           windows=$(sed -n 's/^windows=//p' <<< "$out"); reason=$(sed -n 's/^reason=//p' <<< "$out")
           [ "$windows" = false ] || windows=true
           echo "windows=$windows" >> "$GITHUB_OUTPUT"
-          echo "::notice title=Windows jobs::$([ "$windows" = true ] && echo run || echo 'deferred until labelled merge-ready'): $reason"
+          echo "::notice title=Windows jobs::$([ "$windows" = true ] && echo run || echo 'on the merge batch'): $reason"
 
   # `test` is a required check, and GitHub counts a SKIPPED required check as passed. So neither
   # job below is ever skipped under the name `test`: GitHub does not evaluate a skipped job's
-  # expression name, it shows the expression's text. A deferred PR (relevant, but no merge-ready
-  # label and no Windows-specific change) therefore has no `test` check at all, which a required
-  # check reads as "Expected" (pending); a PR that touches nothing the suite checks gets `test`
+  # expression name, it shows the expression's text. A pull request whose `test` runs on the
+  # merge batch therefore has no `test` check at all, which a required check reads as "Expected" (pending):
+  # nobody merges it by hand past the batch by accident; a PR that touches nothing the suite checks gets `test`
   # as a success from this no-op on Linux (it used to be a skipped `test`).
   test-not-needed:
     needs: changes
@@ -201,7 +194,7 @@ jobs:
 
   test:
     needs: changes
-    name: ${{ needs.changes.outputs.windows == 'true' && 'test' || 'test (deferred until merge-ready)' }}
+    name: ${{ needs.changes.outputs.windows == 'true' && 'test' || 'test (on the merge batch)' }}
     if: needs.changes.result == 'success' && needs.changes.outputs.relevant == 'true' && needs.changes.outputs.windows == 'true'
     # A fork PR runs on GitHub-hosted Windows; everything else on the self-hosted Windows runner. See "Runners" in CONTRIBUTING.md.
     runs-on: ${{ (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository) && 'windows-latest' || fromJSON('["self-hosted", "Windows", "X64"]') }}
@@ -323,7 +316,7 @@ jobs:
   # `frontend`), so windows-gate (dotnet) does not read this job.
   test-linux-integration:
     needs: changes
-    name: ${{ needs.changes.outputs.windows == 'true' && 'test (linux integration)' || 'test (linux integration, deferred until merge-ready)' }}
+    name: ${{ needs.changes.outputs.windows == 'true' && 'test (linux integration)' || 'test (linux integration, on the merge batch)' }}
     if: needs.changes.result == 'success' && needs.changes.outputs.relevant == 'true' && needs.changes.outputs.windows == 'true'
     runs-on: ${{ (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository) && 'ubuntu-latest' || fromJSON('["self-hosted", "Linux", "X64", "buildhost3"]') }}
     defaults:
@@ -380,9 +373,8 @@ jobs:
           name: dotnet-linux-integration-results
           path: ${{ github.workspace }}/test-results
 
-  # What the merge loop reads: success = the Windows job ran on this head and passed, or the change
-  # needs no .NET tests; skipped = deferred (not run yet); failure = it failed or timed out;
-  # cancelled = the run was superseded by a newer one (a push, or the merge-ready label).
+  # success = the suite ran on this commit and passed, or the change needs no .NET tests; skipped = it runs on the merge batch;
+  # failure = it failed or timed out; cancelled = superseded by a newer push.
   windows-gate-dotnet:
     name: windows-gate (dotnet)
     needs: [changes, test, test-scanners]
