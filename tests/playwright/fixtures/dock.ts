@@ -52,19 +52,30 @@ export async function addSecondProcess(page: Page): Promise<number> {
 }
 
 /**
+ * Draw the dock in full. Folded to its strip is a preference the backend keeps, so a spec that folds
+ * it hands it to every later page: an EMPTY dock looks the same folded or not, and the next card
+ * docked there is a ring with no name, body or Restore button.
+ */
+export async function unfoldDock(page: Page): Promise<void> {
+  await page.evaluate(async () => {
+    const { dockStore } = await import('/src/lib/stores/dock.svelte.ts' as string);
+    dockStore.setCollapsed(false);
+    dockStore.setView('both');
+  });
+  await expect(dockSidebar(page)).not.toHaveClass(/collapsed/, { timeout: 5_000 });
+}
+
+/**
  * Empty the rail through the UI. It is persisted through ui:pref, so it survives resetAppState
  * and carries over from the previous test — on any page, since every page shows the same
  * backend-owned desktops. Left alone, the next test starts with a card already docked.
  */
 export async function emptyDock(page: Page): Promise<void> {
-  // resetAppState puts the rail away (hidden, and it stays hidden), and a collapsed strip's cards
-  // have no Restore button. Bring the rail out, then expand it.
-  const isCollapsed = () => dockSidebar(page).evaluate((el) => el.classList.contains('collapsed')).catch(() => false);
-  if ((await dockCards(page).count()) > 0 && (!(await dockSidebar(page).isVisible()) || await isCollapsed())) {
+  await unfoldDock(page);
+  // resetAppState puts the rail away (hidden, and it stays hidden); its cards need it out.
+  if ((await dockCards(page).count()) > 0 && !(await dockSidebar(page).isVisible())) {
     await statusMenu(page, 'dock');
     await expect(dockSidebar(page)).toBeVisible({ timeout: 5_000 });
-    if (await isCollapsed()) await dockSidebar(page).locator('.dock-collapse').click();
-    await expect.poll(isCollapsed, { timeout: 5_000 }).toBe(false);
   }
   for (let i = 0; i < 10; i++) {
     const card = dockCards(page).first();

@@ -14,6 +14,7 @@
 import { test, expect, type Page } from '@playwright/test';
 import { randomUUID } from 'node:crypto';
 import { closeAllSessions, textarea, tabs, addDesktop, showDock } from '../fixtures';
+import { unfoldDock } from '../fixtures/dock';
 
 const active = '.desktop-content:not(.hidden)';
 const dock = (page: Page) => page.locator('aside.dock-sidebar');
@@ -204,6 +205,8 @@ test.describe('dock: Unplaced terminals', () => {
       await page.mouse.move(400, 300);
       await expect(card, 'the ended terminal stayed after it was seen').toHaveCount(0, { timeout: 20_000 });
     } finally {
+      // The backend keeps the fold for the next page.
+      await unfoldDock(page).catch(() => {});
       await context.close();
     }
   });
