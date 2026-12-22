@@ -322,3 +322,22 @@ func TestFleetQueueMCPTools_SendTheRPCs(t *testing.T) {
 		t.Fatalf("fleet_prio required = %v", prio.InputSchema["required"])
 	}
 }
+
+func TestFleetTop_SaysWhatAQueueBooksForTheMachinesOtherSide(t *testing.T) {
+	snap := `{"rev":1,"at":1764590400000,"machines":[
+	 {"name":"box","role":"runner","state":"ok","host":"box","os":"linux","queues":[{"name":"default","budget":{"cores":6,"memMb":1},"booked":{"cores":12,"memMb":1},"free":{"cores":-6,"memMb":1},"forPeer":{"cores":6,"memMb":1}}]},
+	 {"name":"box-win","role":"e2e","state":"ok","host":"box","os":"windows","fromPeer":{"cores":6,"memMb":1},"queues":[{"name":"default","budget":{"cores":0,"memMb":1},"booked":{"cores":0,"memMb":1},"free":{"cores":0,"memMb":1}}]}],"allocations":[]}`
+	cli, out, _ := newFleetCLI(&fakeFleet{replies: map[string][]string{"fleet.allocation": {snap}}})
+	if code := cli.run([]string{"top"}); code != 0 || !strings.Contains(out.String(), "default 6/6 (+6 for box-win)") || !strings.Contains(out.String(), "default 0/0 (+6 booked by box)") {
+		t.Fatalf("exit %d:\n%s", code, out)
+	}
+	// The distro that booked it is named, not the first on the host; a queue that books for its sibling and is booked by it says both.
+	two := `{"rev":1,"at":1764590400000,"machines":[
+	 {"name":"wsl-a","state":"ok","host":"box","os":"linux","queues":[]},
+	 {"name":"wsl-b","state":"ok","host":"box","os":"linux","queues":[{"name":"default","budget":{"cores":6,"memMb":1},"booked":{"cores":6,"memMb":1},"free":{"cores":0,"memMb":1},"forPeer":{"cores":6,"memMb":1}}]},
+	 {"name":"win","state":"ok","host":"box","os":"windows","fromPeer":{"cores":6,"memMb":1},"queues":[{"name":"default","budget":{"cores":8,"memMb":1},"booked":{"cores":3,"memMb":1},"free":{"cores":0,"memMb":1},"forPeer":{"cores":2,"memMb":1}}]}],"allocations":[]}`
+	cli, out, _ = newFleetCLI(&fakeFleet{replies: map[string][]string{"fleet.allocation": {two}}})
+	if code := cli.run([]string{"top"}); code != 0 || !strings.Contains(out.String(), "default 1/8 (+2 for wsl-a) (+6 booked by wsl-b)") {
+		t.Fatalf("exit %d:\n%s", code, out)
+	}
+}

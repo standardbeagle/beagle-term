@@ -31,6 +31,8 @@ type fleetQueueView struct {
 	Free          fleetCost `json:"free"`
 	AdmittedCount int       `json:"admittedCount"`
 	WaitingCount  int       `json:"waitingCount"`
+	// The part of Booked for work that runs on the machine's other surface (a WSL queue's hold for a Windows CI job).
+	ForPeer *fleetCost `json:"forPeer"`
 }
 
 type fleetMachineView struct {
@@ -45,6 +47,8 @@ type fleetMachineView struct {
 	Capacity    *fleetCost       `json:"capacity"`
 	UserReserve *fleetCost       `json:"userReserve"`
 	Queues      []fleetQueueView `json:"queues"`
+	// What the machine's other surface has booked for work that runs on this one.
+	FromPeer *fleetCost `json:"fromPeer"`
 	// The filesystem holding its home, with the daemon's level; absent when it could not be read (unknown).
 	Volumes []fleetVolumeView `json:"volumes"`
 	// The daemon's verdicts on it (a "disk" alert under the floor); absent when none.
@@ -204,8 +208,18 @@ func renderFleetTop(w io.Writer, s fleetSnapshot, now time.Time) {
 	fmt.Fprintf(w, "%-20s %-8s %-12s %-14s %-24s %s\n", "MACHINE", "ROLE", "STATE", "HOST", "DISK", "QUEUES (booked/budget, waiting)")
 	for _, m := range s.Machines {
 		var qs []string
-		for _, q := range m.Queues {
-			part := fmt.Sprintf("%s %s/%s", q.Name, trimFloat(q.Booked.Cores), trimFloat(q.Budget.Cores))
+		for i, q := range m.Queues {
+			booked := q.Booked.Cores
+			if q.ForPeer != nil {
+				booked -= q.ForPeer.Cores
+			}
+			part := fmt.Sprintf("%s %s/%s", q.Name, trimFloat(booked), trimFloat(q.Budget.Cores))
+			if q.ForPeer != nil {
+				part += fmt.Sprintf(" (+%s for %s)", trimFloat(q.ForPeer.Cores), siblingOf(s.Machines, m, false))
+			}
+			if i == 0 && m.FromPeer != nil {
+				part += fmt.Sprintf(" (+%s booked by %s)", trimFloat(m.FromPeer.Cores), siblingOf(s.Machines, m, true))
+			}
 			if q.Budget.Slots != nil {
 				booked := 0
 				if q.Booked.Slots != nil {
@@ -273,6 +287,30 @@ func renderFleetTop(w io.Writer, s fleetSnapshot, now time.Time) {
 		}
 		fmt.Fprintf(w, "%-22s %-16s %-9s %-9s %-10s %-24s %s\n", a.ID, a.Machine, a.Kind, state, cost, clipCell(what, 24), strings.TrimSpace(who))
 	}
+}
+
+// siblingOf names the machine's other surface, under the other OS: the first on its host, or with booker the ones whose queues
+// hold bookings for it.
+func siblingOf(machines []fleetMachineView, m fleetMachineView, booker bool) string {
+	var names []string
+	for _, x := range machines {
+		if x.Host != m.Host || x.Os == m.Os {
+			continue
+		}
+		if !booker {
+			return x.Name
+		}
+		for _, q := range x.Queues {
+			if q.ForPeer != nil {
+				names = append(names, x.Name)
+				break
+			}
+		}
+	}
+	if len(names) == 0 {
+		return "its other side"
+	}
+	return strings.Join(names, ", ")
 }
 
 func trimFloat(v float64) string { return strconv.FormatFloat(v, 'f', -1, 64) }
