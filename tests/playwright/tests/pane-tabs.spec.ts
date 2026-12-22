@@ -10,10 +10,13 @@
  * `frame` panel with bctl and keeps running:
  *
  *   1. the panel takes the pane: the tab bar shows the terminal's tab and the panel's, the panel in front and
- *      filling the pane; one click (or Ctrl+Alt+O) switches;
+ *      filling the pane, and the terminal's tab is the tile's own header (no second header under the tabs); one
+ *      click (or Ctrl+Alt+O) switches;
  *   2. the CLI chosen, a reload keeps it in front (the tab record is the desktop's, kept by its daemon);
  *   3. ⇱ → Pane right peels the panel into a panel of its own beside the terminal; a reload keeps it; Put back
  *      makes it the pane's tab again, in front;
+ *   3b. a web page the program opens beside itself joins the pane's tabs, in front, drawn by its own browser
+ *      host, and its tab's × closes it in one press;
  *   4. at a phone size the bar is a plain segmented switch: no ⇱, no ×;
  *   5. the terminal tab's × closes its VIEW only: the panel stays as a panel of its own and the program keeps
  *      running on the dock; the panel's own × then closes the panel in one press.
@@ -23,6 +26,8 @@
 import { test, expect, type Page } from '@playwright/test';
 import { execFileSync } from 'node:child_process';
 import { chmodSync, mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
+import { createServer, type Server } from 'node:http';
+import type { AddressInfo } from 'node:net';
 import { join, resolve } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { addDesktop, closeAllSessions, textarea } from '../fixtures';
@@ -38,19 +43,23 @@ function usagePage(token: string): string {
   return `<h2 id="h">AI usage ${token}</h2><table>${rows}</table>`;
 }
 
-function writeFake(dir: string, bc: string, id: string, token: string): string {
+function writeFake(dir: string, bc: string, id: string, token: string, pageUrl: string): string {
   const data = join(dir, 'usage.json');
   writeFileSync(data, JSON.stringify({ html: usagePage(token) }));
   const f = join(dir, 'usage-fake');
+  // Once told to (the spec writes `go`), it opens a web page beside itself, as a program opening its report would.
   writeFileSync(f, ['#!/bin/sh', `printf 'usage-cli-${token}\\n'`,
     `'${bc}' surface post ${id} --kind frame --placement panel --title 'AI usage' --data - < '${data}'`,
-    `echo posted-${token}`, 'while :; do sleep 60; done', ''].join('\n'));
+    `echo posted-${token}`,
+    `while [ ! -f '${join(dir, 'go')}' ]; do sleep 0.3; done`,
+    `'${bc}' open --panel '${pageUrl}' >/dev/null; echo opened-$?`,
+    'while :; do sleep 60; done', ''].join('\n'));
   chmodSync(f, 0o755);
   return f;
 }
 
 const tabBar = (page: Page) => page.locator(`${active} [data-testid="pane-tabs"]`);
-const tabOf = (page: Page, kind: 'cli' | 'surface') => tabBar(page).locator(`[data-testid="pane-tab"][data-tab-kind="${kind}"]`);
+const tabOf = (page: Page, kind: 'cli' | 'surface' | 'process') => tabBar(page).locator(`[data-testid="pane-tab"][data-tab-kind="${kind}"]`);
 const panelView = (page: Page) => page.locator(`${active} [data-testid="pane-panel-view"]`);
 const panelHost = (page: Page) => page.locator(`${active} [data-testid="panel-host"]`);
 
@@ -67,7 +76,14 @@ test.describe('a command\'s panel takes its pane; its CLI is a tab', () => {
     const dir = mkdtempSync(join(e2eTmpdir(), `beagle-pane-tabs-${token}-`));
     const bc = join(dir, 'bctl');
     execFileSync('go', ['build', '-o', bc, '.'], { cwd: cliDir, timeout: 180_000, stdio: 'pipe' });
-    const fake = writeFake(dir, bc, id, token);
+    // The page the program opens: served here, on loopback, which the panel's proxy reaches.
+    const server: Server = createServer((_req, res) => {
+      res.writeHead(200, { 'content-type': 'text/html' });
+      res.end(`<!doctype html><title>Report ${token}</title><h1 id="pg">report ${token}</h1>`);
+    });
+    await new Promise<void>((done) => server.listen(0, '127.0.0.1', done));
+    const pageUrl = `http://127.0.0.1:${(server.address() as AddressInfo).port}/`;
+    const fake = writeFake(dir, bc, id, token, pageUrl);
     const shoot = async (name: string) => {
       const path = join(SHOTS, `${name}.png`);
       await page.screenshot({ path }).catch(() => {});
@@ -92,8 +108,10 @@ test.describe('a command\'s panel takes its pane; its CLI is a tab', () => {
       await expect(tabOf(page, 'surface')).toHaveAttribute('aria-selected', 'true');
       await expect(tabOf(page, 'surface')).toContainText('AI usage');
       await expect(tabOf(page, 'cli')).toHaveAttribute('aria-selected', 'false');
-      await expect(tabOf(page, 'cli'), 'the CLI tab is named by its path, not its program').toContainText('usage-fake');
-      await expect(tabOf(page, 'cli')).not.toContainText('/');
+      // One header per command: the tile's own header IS its CLI tab, and none is left over the terminal.
+      await expect(tabOf(page, 'cli').locator('[data-block-header]'), 'the tile header is not the CLI tab').toHaveCount(1);
+      await expect(page.locator(`${active} [data-testid="pane-cli-view"] [data-block-header]`),
+        'a second header sits under the tabs').toHaveCount(0);
       await expect(frameHeading()).toHaveText(`AI usage ${token}`, { timeout: 15_000 });
       // The group that draws the bar (an outer group around split panes draws none).
       const root = page.locator(`${active} [data-testid="pane-tabs-root"]:has(> [data-testid="pane-tabs"])`);
@@ -110,7 +128,7 @@ test.describe('a command\'s panel takes its pane; its CLI is a tab', () => {
       await expect(tabOf(page, 'cli')).toHaveAttribute('aria-selected', 'true');
       await expect(panelView(page)).toHaveCount(0);
       // The tile's own × and its CLI tab's × are one act: its panels stay, the command runs on the dock.
-      await expect(page.locator(`${active} [data-testid="pane-cli-view"] [data-testid="pane-close"]`).first(),
+      await expect(tabOf(page, 'cli').getByTestId('pane-close'),
         'the tile\'s × would take its panels with it').toHaveAttribute('title', /panels stay/);
       await shoot('1-cli-tab');
       await page.keyboard.press('Control+Alt+O');
@@ -143,6 +161,19 @@ test.describe('a command\'s panel takes its pane; its CLI is a tab', () => {
       await expect(panelHost(page)).toHaveCount(0, { timeout: 10_000 });
       await expect(tabOf(page, 'surface'), 'Put back did not bring it to the front').toHaveAttribute('aria-selected', 'true', { timeout: 10_000 });
 
+      // ---- 3b. a page the program opens joins its tabs, in front, and closes in one press -------------------------
+      writeFileSync(join(dir, 'go'), '');
+      await expect(tabOf(page, 'process'), 'the page did not join the pane\'s tabs').toHaveCount(1, { timeout: 30_000 });
+      await expect(tabOf(page, 'process')).toHaveAttribute('aria-selected', 'true');
+      await expect(panelView(page).locator('.browser-panel'), 'the page is not drawn in the pane').toBeVisible({ timeout: 15_000 });
+      await expect(page.locator(`${active} .browser-panel`), 'the page is drawn twice (a pane of its own as well)').toHaveCount(1);
+      await shoot('3b-page-joins-tabs');
+      await tabOf(page, 'process').hover();
+      await tabOf(page, 'process').getByTestId('pane-tab-close').click();
+      await expect(tabOf(page, 'process'), 'the page took more than one press to close').toHaveCount(0, { timeout: 10_000 });
+      await expect(tabOf(page, 'surface')).toHaveCount(1);
+      await tabOf(page, 'surface').click();
+
       // ---- 4. phone size: a segmented switch, nothing to peel or close ------------------------------------------
       await page.setViewportSize({ width: 390, height: 844 });
       await expect(tabBar(page)).toBeVisible({ timeout: 10_000 });
@@ -155,7 +186,8 @@ test.describe('a command\'s panel takes its pane; its CLI is a tab', () => {
       await page.setViewportSize({ width: 1500, height: 900 });
 
       // ---- 5. the CLI's × detaches it; the panel's × closes the panel -------------------------------------------
-      const close = tabOf(page, 'cli').getByTestId('pane-tab-close');
+      // The CLI tab's × is the tile header's own ×.
+      const close = tabOf(page, 'cli').getByTestId('pane-close');
       await expect(close).toHaveAttribute('data-panel-close', '');
       await tabOf(page, 'cli').hover();
       await close.click();
@@ -174,6 +206,8 @@ test.describe('a command\'s panel takes its pane; its CLI is a tab', () => {
     } catch (error) {
       await shoot('failure');
       throw error;
+    } finally {
+      server.close();
     }
   });
 });
