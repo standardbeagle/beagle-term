@@ -140,7 +140,14 @@ export type TileTitleKind = 'terminal' | 'shell';
 /** User resume rules (JSON array of {@link ResumeRule}); layered over the built-ins. */
 const KEY_RESUME_RULES = 'settings.resume.rules';
 
+/**
+ * Enhanced-command rules, as text only the session's host reads (docs/features/enhanced-commands.md). The backend sends
+ * it with a typed command (StoredEnhancedRules.cs names this key too).
+ */
+const KEY_ENHANCED_COMMANDS = 'settings.console.enhancedCommands';
+
 const ALL_KEYS = [
+  KEY_ENHANCED_COMMANDS,
   KEY_RESUME_RULES, KEY_AUTO_CONTINUE, KEY_ACP_PERMISSION,
   KEY_DEBUG_DIAGNOSTICS, KEY_ATTENTION_SOUND, KEY_CLIPBOARD_WRITE, KEY_CLIPBOARD_READ,
   KEY_INPUT_POSITION, KEY_PSBASHRC_MODE, KEY_PSBASHRC_PATH, KEY_CLAUDE_TUI, KEY_SMART_CD,
@@ -150,6 +157,7 @@ const ALL_KEYS = [
 ] as const;
 
 function createSettingsStore() {
+  let enhancedCommands = $state<string | null>(null);
   let inputPosition = $state<InputPosition>('bottom');
   let debugDiagnostics = $state(false);
   let attentionSound = $state(false);
@@ -191,6 +199,9 @@ function createSettingsStore() {
   /** Apply one stored value to in-memory state. Never persists (see applyTypography). */
   function applyStored(key: string, value: string | null) {
     switch (key) {
+      case KEY_ENHANCED_COMMANDS:
+        enhancedCommands = value || null;
+        break;
       case KEY_RESUME_RULES:
         resumeRules = parseResumeRules(value);
         break;
@@ -300,6 +311,12 @@ function createSettingsStore() {
       }
     },
     /** The user's own resume rules (the built-ins are not in this list). */
+    /** The stored enhanced-command rules, unread; null for the built-ins alone. Edited through enhanced-commands.ts. */
+    get enhancedCommands() { return enhancedCommands; },
+    setEnhancedCommands(text: string | null) {
+      enhancedCommands = text;
+      persist(KEY_ENHANCED_COMMANDS, text ?? '');
+    },
     get resumeRules() { return resumeRules; },
     /** Built-ins with the user's rules layered on top: what a restart actually consults. */
     get effectiveResumeRules(): ResumeRule[] { return mergeRules(resumeRules); },

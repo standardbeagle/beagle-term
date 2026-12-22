@@ -69,7 +69,7 @@ export const LATE_SAFE: ReadonlySet<string> = new Set([
   'prompt:get', 'psremote:list-sessions', 'pty:resolveCommand', 'pty:resolveLaunch',
   'remote:devices', 'remote:hostDevices', 'remote:hostWebHosts', 'remote:status', 'report:preview',
   'screen:commands', 'secret:list', 'secret:resolveHost', 'secret:usage', 'serve:detect', 'shell:list', 'shutdown:status',
-  'sm:children', 'sm:command-help', 'sm:completions', 'sm:form-build', 'sm:form-explain', 'sm:form-read',
+  'sm:children', 'sm:command-help', 'sm:completions', 'sm:enhance-preview', 'sm:enhance-rules', 'sm:form-build', 'sm:form-explain', 'sm:form-read',
   'sm:get-history', 'sm:grid-editable', 'sm:grid-select', 'sm:grid-styled', 'sm:history-search',
   'sm:launch-check', 'sm:list-active', 'sm:list-processes', 'sm:list-prompts',
   'status:list', 'surface:getArchived', 'surface:list', 'surface:listArchive',
