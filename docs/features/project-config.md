@@ -71,6 +71,9 @@ recognizer "mk" {
     parser "generic"
 }
 
+dock "kw" "serve" kind="server"             // the icon its dock item gets
+dock "kw" "watch" view="mini"               // starts as a live mini, not an icon
+
 panel "kw-model" {                          // reserved: stored, not used yet
     command "kw" "serve" "--beagle-feed"
 }
@@ -119,6 +122,26 @@ is a build, `kw verify` a test and `kw check` a lint. That kind is what the Chec
   params, validated the same way) on stdout. The contract and the bounds are in
   [checks.md, "The exec adapter"](checks.md#the-exec-adapter).
 
+### Dock lines
+
+The dock shows what runs behind the desktop (background commands, jobs, terminals no desktop shows) as items beside
+the docked terminals. The daemon says what each one is, which picks its icon, and whether it starts as a mini (a small
+live picture) or an icon. A `dock` line names a command the daemon does not know, or changes its answer:
+
+`dock "<program>" "<word>"… [kind="<kind>"] [view="<view>"]`
+
+The words are matched as a `match` line's are. `kind` is one of `agent`, `server`, `test`, `lint`, `build`, `script`,
+`monitor`, `job`, `terminal` and `command`. `view` is `mini` or `icon`. A line needs at least one of the two. A line
+with only a `kind` takes that kind's usual view: a mini for `agent`, `monitor`, `test`, `lint`, `build` and `script`,
+an icon for the rest. At most 128 lines apply.
+
+The first matching line decides, and here the user's own config is asked **before** the project's, because it is the
+user's dock. What the user picks from an item's menu ("Always show as…") wins over both.
+
+Without a matching line the daemon uses, in this order: the agent it found in the terminal, the Checks table and the
+configured recognizers above, whether the program has taken the whole screen (`htop`), and a short list of well-known
+servers, monitors and script runners (`WorkKindRule`).
+
 ### The user's own config and precedence
 
 The same schema in `~/.beagleterm/config/*.kdl` (on each host, beside `~/.beagleterm/plugins`) is the
@@ -145,7 +168,7 @@ The parser is strict on purpose. A misspelt section in a file a repository ships
 skipped. Every error names its file and line:
 
 ```
-kw.kdl:3: unknown section "recogniser" (expected version, recognizer, panel, notify)
+kw.kdl:3: unknown section "recogniser" (expected version, recognizer, dock, panel, notify)
 kw.kdl:7: unknown entry "shell" in recognizer "kw" (expected match, kind, tool, parser)
 kw.kdl:9: match: kind="deploy" is not a kind (build, test or lint)
 kw.kdl:4: recognizer "kw" has no kind (build, test or lint); it is required unless every match line gives kind=

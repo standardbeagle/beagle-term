@@ -55,6 +55,8 @@ function emit(type: string, payload: unknown) {
   if (set) set.forEach((h) => h(payload));
 }
 
+import { paneTabs } from './pane-tabs.svelte';
+import { CLI_TAB, widgetTabKey } from '$lib/utils/pane-tabs';
 import { send } from '$lib/stores/messages';
 import { setPerfEnabled, perfReset, perfEvents } from '$lib/perf/perf';
 import { launchConfirms } from './launch-confirm.svelte';
@@ -1253,7 +1255,7 @@ describe('widget panel spawning', () => {
     widgetPanelStore.reset();
   });
 
-  function emitGitStatus(repoPath: string, branch: string, sessionId = 'sm-1'): void {
+  function emitGitStatus(repoPath: string, branch: string, sessionId = 'sm-1', enhanced?: Execution['enhanced']): void {
     const executionId = `exec-${repoPath}-${branch}`;
     ctx.executionProcessMap.set(executionId, processId);
     const state = ctx.processStates.get(processId)!;
@@ -1262,7 +1264,8 @@ describe('widget panel spawning', () => {
       command: 'git status',
       sessionId,
       startTime: new Date(),
-      outputs: []
+      outputs: [],
+      ...(enhanced ? { enhanced } : {})
     } as Execution);
 
     emit('sm:object', {
@@ -1307,6 +1310,19 @@ describe('widget panel spawning', () => {
     const panels = widgetPanelStore.panelsFor(desktopId);
     expect(panels).toHaveLength(1);
     expect(panels[0].data.Branch).toBe('feature');
+  });
+
+  it('a typed line that opened the view brings it to the front again; the same object from any other line does not', () => {
+    emitGitStatus('/home/jdoe/api', 'main');
+    const key = widgetTabKey(widgetPanelStore.panelsFor(desktopId)[0].id);
+    const front = () => paneTabs.see(desktopId, processId, [CLI_TAB, key]);
+    expect(front()).toBe(key);
+    paneTabs.select(desktopId, processId, CLI_TAB);
+
+    emitGitStatus('/home/jdoe/api', 'plain');
+    expect(front()).toBe(CLI_TAB);
+    emitGitStatus('/home/jdoe/api', 'typed', 'sm-1', { title: 'Git status view' });
+    expect(front()).toBe(key);
   });
 
   it('does not spawn for objects with no widget kind', () => {

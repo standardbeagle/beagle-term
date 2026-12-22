@@ -9,9 +9,10 @@ namespace BeagleTerm.Tests.Pty;
 /// </summary>
 public class SshConfigIncludeTests : IDisposable
 {
-    private readonly string _dir = Directory.CreateTempSubdirectory("beagle-ssh-include-").FullName;
+    private readonly TestTempDir _dirTmp = TestTempDir.Create("ssh-include");
+    private string _dir => _dirTmp.Path;
 
-    public void Dispose() => Directory.Delete(_dir, recursive: true);
+    public void Dispose() => _dirTmp.Dispose();
 
     private string Write(string name, string content)
     {

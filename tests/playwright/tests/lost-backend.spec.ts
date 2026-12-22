@@ -54,6 +54,11 @@ test('a lost backend is said, keeps the typed command, and never runs it by itse
     await expect(page.getByTestId('link-note')).toContainText('Not run');
     await expect(input).toHaveValue(line);
     await expect(blocks(page)).toHaveCount(before);
+    // The other key keeps it as well: it empties the entry before it asks the host what the line opens.
+    await input.press('Control+Enter');
+    await expect(page.getByTestId('link-note')).toContainText('Not run');
+    await expect(input).toHaveValue(line);
+    await expect(blocks(page)).toHaveCount(before);
     // Only the user's words: no message names, no exception text.
     await expect(page.locator('body')).not.toContainText(/desktop:console|sm:exec|not sent:/);
 

@@ -10,5 +10,6 @@ perf-pty-report.txt
 perf-pty-report.json
 perf-pty-*.cpuprofile
 .fake-tman/
+.agent-refusals/
 # Screenshots a spec writes for a PR (e.g. acp-permission-level.spec.ts); copied off the box, never committed.
 .screenshots/

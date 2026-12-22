@@ -133,6 +133,12 @@ describe('buildMobileInbox', () => {
     expect(inbox.idle.map((r) => r.key)).toEqual(['term:p-agent']);
   });
 
+  it('lists an agent whose state the daemon does not know, in a section of its own', () => {
+    const inbox = build([], [act({ processId: 'p-agent', agent: 'codex', state: 'unknown' }), act({ processId: 'p-shell', state: 'unknown' })]);
+    expect(inbox.noStatus.map((r) => r.key)).toEqual(['term:p-agent']);
+    expect(inbox.idle).toEqual([]);
+  });
+
   it('orders Needs you longest-waiting first and Done newest first, and bounds Done', () => {
     const older = asked({ id: 'n-old', createdAt: iso(600_000), from: { processId: 'a' } });
     const newer = asked({ id: 'n-new', createdAt: iso(10_000), from: { processId: 'b' } });

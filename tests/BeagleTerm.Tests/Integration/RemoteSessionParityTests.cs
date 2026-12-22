@@ -124,6 +124,7 @@ public class RemoteSessionParityTests(SharedSessionServerFixture fixture)
         Assert.True(result.TryGetProperty("home", out var homeEl), "Missing 'home' field");
         Assert.True(result.TryGetProperty("platform", out var platEl), "Missing 'platform' field");
         Assert.True(result.TryGetProperty("psVersion", out var psEl), "Missing 'psVersion' field");
+        Assert.True(result.TryGetProperty("repoSeq", out var seqEl) && seqEl.TryGetInt64(out _), "Missing 'repoSeq' field");
 
         Assert.False(string.IsNullOrEmpty(userEl.GetString()));
         Assert.False(string.IsNullOrEmpty(hostEl.GetString()));

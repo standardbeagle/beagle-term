@@ -3,7 +3,8 @@
    * The app menu: a ≡ button at the top-left of the rail that opens the window-level acts
    * (app-menu.ts lists them). It follows the WAI-ARIA menu button pattern: Enter, Space or ↓ opens it
    * on the first item, ↑ on the last; arrows, Home and End move; Escape closes and returns focus to
-   * the button; Tab closes. Nothing acts from the button itself, and an act that ends work asks first.
+   * the button, or to where the user was when the leader opened it (Ctrl+' Space); Tab closes. Nothing acts
+   * from the button itself, and an act that ends work asks first.
    *
    * The update row is acted on here (the update store owns that lifecycle). Every other act is the
    * window's (`onAct`).
@@ -31,6 +32,8 @@
   let place = $state<{ top: number; left: number }>({ top: 0, left: 0 });
   /** What the update row said after a copy: the command is on the clipboard. */
   let copied = $state(false);
+  /** Where the keyboard was when the leader opened the menu; null when the button did. */
+  let cameFrom: HTMLElement | null = null;
 
   const update = $derived(updateStore.state);
   const sections = $derived(buildAppMenu({
@@ -56,6 +59,14 @@
     list[next].focus({ preventScroll: true });
   }
 
+  /** Ctrl+' Space: open on the first item, from wherever the keyboard is; closing goes back there. */
+  export function openFromKeyboard() {
+    if (open) { focusItem('first'); return; }
+    const at = document.activeElement as HTMLElement | null;
+    cameFrom = at === document.body ? null : at;
+    void openMenu('first');
+  }
+
   async function openMenu(focus: 'first' | 'last' = 'first') {
     if (buttonEl) {
       const r = buttonEl.getBoundingClientRect();
@@ -70,7 +81,9 @@
   function closeMenu(returnFocus: boolean) {
     if (!open) return;
     open = false;
-    if (returnFocus) buttonEl?.focus({ preventScroll: true });
+    const back = cameFrom?.isConnected ? cameFrom : buttonEl;
+    cameFrom = null;
+    if (returnFocus) back?.focus({ preventScroll: true });
   }
 
   function onButtonKeydown(e: KeyboardEvent) {
@@ -86,6 +99,8 @@
   }
 
   function onMenuKeydown(e: KeyboardEvent) {
+    // The Space of Ctrl+' Space, still held: its release would press the first item.
+    if (e.repeat && (e.key === ' ' || e.key === 'Enter')) { e.preventDefault(); return; }
     switch (e.key) {
       case 'Escape':
         e.preventDefault();

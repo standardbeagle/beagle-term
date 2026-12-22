@@ -47,6 +47,11 @@ describe('terminal cards speak the shared activity vocabulary', () => {
     expect(toCard(act({ state: 'needs-input' }), NOW).label).toBe(ACTIVITY_STATE_LABEL['needs-input']);
     expect(toCard(act({ agent: 'claude' }), NOW).label).toBe('Waiting for its next prompt');
     expect(toCard(act(), NOW).label).toBe('Idle');
+    // An agent the daemon has no state for is not idle: the daemon's own word, as on the desktop.
+    const why = { level: 'unknown', headline: 'No status', detail: null, rank: 5, since: null } as unknown as TerminalActivity['why'];
+    expect(toCard(act({ agent: 'claude', state: 'unknown', why }), NOW)).toMatchObject({ label: 'No status', noStatus: true });
+    expect(toCard(act({ agent: 'claude', state: 'unknown' }), NOW)).toMatchObject({ label: 'No status', noStatus: true });
+    expect(toCard(act({ state: 'unknown' }), NOW)).toMatchObject({ label: 'Idle', noStatus: false });
     expect(toCard(act({ agent: 'claude', outcome: { at: NOW - 5000, said: 'Done.', kind: 'finished' } }), NOW)).toMatchObject({
       label: 'Finished its turn', line: 'Done.', since: NOW - 5000
     });

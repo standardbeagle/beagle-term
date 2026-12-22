@@ -48,13 +48,29 @@ public sealed class WindowsTerminalStopTests : IAsyncLifetime
         Environment = new Dictionary<string, string>(),
     };
 
+    /// <summary>
+    /// What the shell wrote, or null while there is nothing to read yet. The name appears before the shell's
+    /// rename has let go of the file, and a read in that moment is refused with a sharing violation: "not yet",
+    /// which the caller's bounded loop asks again.
+    /// </summary>
+    private string? ReadTold()
+    {
+        try
+        {
+            using var file = new FileStream(Told, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+            using var reader = new StreamReader(file);
+            return reader.ReadToEnd().Trim();
+        }
+        catch (IOException) { return null; }
+    }
+
     private async Task<Process> PingOfAsync(IPtyConnection pty)
     {
         _ = Task.Run(async () => { var b = new byte[4096]; try { while (await pty.ReaderStream.ReadAsync(b) > 0) { } } catch { } });
         var until = DateTime.UtcNow + TestTimeouts.Hang;
         while (true)
         {
-            if (File.Exists(Told) && int.TryParse(File.ReadAllText(Told).Trim(), out var cmd)
+            if (int.TryParse(ReadTold(), out var cmd)
                 && Process.GetProcessesByName("PING").FirstOrDefault(p => PtyTermination.WindowsParentOf(p.Id) == cmd) is { } ping)
                 return ping;
             Assert.True(DateTime.UtcNow < until, "the terminal never started its program");

@@ -34,6 +34,7 @@ internal sealed record ProjectConfigView(string Root, ProjectConfigFiles Files, 
         applies = Applies,
         errors = Errors.Select(e => new { file = e.File, line = e.Line, message = e.Message, text = e.ToString() }).ToArray(),
         recognizers = Parsed.Recognizers.Select(r => r.Wire(IsUser ? "user" : "project")).ToArray(),
+        dock = Parsed.Dock.Select(d => d.Wire(IsUser ? "user" : "project")).ToArray(),
         reserved = Parsed.Reserved.Select(s => s.Wire()).ToArray(),
     };
 }
@@ -158,11 +159,26 @@ internal sealed partial class ProjectConfigService
     /// (<see cref="Checks.CheckRecognizer"/>). A config with no answer raises its question here too — a check
     /// ran in its repository — and contributes nothing until it is trusted.
     /// </summary>
-    public IReadOnlyList<Checks.ConfiguredRecognizer> RecognizersFor(string? cwd)
+    public IReadOnlyList<Checks.ConfiguredRecognizer> RecognizersFor(string? cwd) => RecognizersFor(cwd, ask: true);
+
+    /// <summary>The same list; with <paramref name="ask"/> false an unanswered config is left out without a question.</summary>
+    public IReadOnlyList<Checks.ConfiguredRecognizer> RecognizersFor(string? cwd, bool ask)
     {
         var list = new List<Checks.ConfiguredRecognizer>();
-        if (ForPath(cwd, ask: true) is { Applies: true } project) list.AddRange(project.Configured());
+        if (ForPath(cwd, ask) is { Applies: true } project) list.AddRange(project.Configured());
         if (UserConfig() is { Applies: true } user) list.AddRange(user.Configured());
+        return list;
+    }
+
+    /// <summary>
+    /// The <c>dock</c> lines that apply in <paramref name="cwd"/>: the user's first, since how their own dock looks is
+    /// theirs to say, then a trusted project's. Never raises the trust question: a dock redraws all the time.
+    /// </summary>
+    public IReadOnlyList<DockLine> DockLinesFor(string? cwd)
+    {
+        var list = new List<DockLine>();
+        if (UserConfig() is { Applies: true } user) list.AddRange(user.Parsed.Dock);
+        if (ForPath(cwd, ask: false) is { Applies: true } project) list.AddRange(project.Parsed.Dock);
         return list;
     }
 

@@ -1197,6 +1197,26 @@ internal sealed class SessionManagerInstance : IDisposable
             : WithRunspace(() => CommandAliasResolver.ResolveForPty(command, _host.GetRunspace(), LaunchContextFor(null)),
             TimeSpan.FromSeconds(30), ct);
 
+    private volatile SessionCommandAliases _commandAliases = SessionCommandAliases.None;
+
+    /// <summary>
+    /// This session's aliases, for matching a typed line against the enhanced-command rules. Never waits: while a
+    /// command holds the runspace the answer is the table last read, because a hint or a line queued behind a build
+    /// must not wait for the build.
+    /// </summary>
+    internal SessionCommandAliases CommandAliases(CancellationToken ct = default)
+    {
+        if (ConnectionKind != ConnectionKind.Local) return SessionCommandAliases.None;
+        try
+        {
+            _commandAliases = _hosted is { } hosted
+                ? hosted.CommandAliases(ct)
+                : WithRunspace(() => SessionCommandAliases.Read(_host.GetRunspace()), TimeSpan.Zero, ct);
+        }
+        catch (RunspaceBusyException) { /* the table last read stands */ }
+        return _commandAliases;
+    }
+
     /// <summary>
     /// The argv a terminal starts for <paramref name="command"/> in this session (aliases, wrapper
     /// functions, then bash word expansion against <paramref name="cwdOverride"/> or the session's
@@ -2543,7 +2563,10 @@ internal sealed class ConsoleProcess
     /// <summary>The on-disk shape of one entry. <c>Data</c> stays a JsonElement on the way back.</summary>
     private sealed record PersistedEntry(
         string Id, long Seq, DateTime Timestamp, string Kind, JsonElement? Data, string? ExecutionId,
-        long? ConsoleSeq = null, string? AcceptId = null);
+        long? ConsoleSeq = null, string? AcceptId = null, string? Enhanced = null);
+
+    /// <summary>What a Command entry carries beside its line.</summary>
+    private sealed record CommandMark(long? ConsoleSeq, string? AcceptId, string? Enhanced);
 
     internal const string TranscriptKind = "console";
 
@@ -2684,6 +2707,7 @@ internal sealed class ConsoleProcess
                     ExecutionId = p.ExecutionId,
                     ConsoleSeq = p.ConsoleSeq,
                     AcceptId = p.AcceptId,
+                    Enhanced = p.Enhanced,
                 }, ConsoleHistoryBudget.SeededEntryBytes(line.Length, p.ExecutionId), line));
             }
             catch (JsonException) { unreadable.Add(line); /* one bad line does not cost the transcript */ }
@@ -2721,7 +2745,8 @@ internal sealed class ConsoleProcess
             _history.Enqueue((new HistoryEntryModel
             {
                 Id = e.Id, Seq = _nextSeq++, Timestamp = e.Timestamp, Kind = e.Kind,
-                Data = e.Data, ExecutionId = e.ExecutionId, ConsoleSeq = e.ConsoleSeq, AcceptId = e.AcceptId
+                Data = e.Data, ExecutionId = e.ExecutionId, ConsoleSeq = e.ConsoleSeq, AcceptId = e.AcceptId,
+                Enhanced = e.Enhanced
             }, bytes));
             _bytes += bytes;
         }
@@ -2760,7 +2785,8 @@ internal sealed class ConsoleProcess
     {
         id = e.Id, seq = e.Seq, timestamp = e.Timestamp,
         kind = e.Kind.ToString().ToLowerInvariant(),
-        data = payload, executionId = e.ExecutionId, consoleSeq = e.ConsoleSeq, acceptId = e.AcceptId
+        data = payload, executionId = e.ExecutionId, consoleSeq = e.ConsoleSeq, acceptId = e.AcceptId,
+        enhanced = e.Enhanced
     }, PersistJson);
 
     /// <param name="maxHistoryBytes">The timeline's byte budget; null takes <see cref="ConsoleHistoryBudget.MaxBytes"/>.</param>
@@ -2839,9 +2865,12 @@ internal sealed class ConsoleProcess
     /// <summary>Marks the start of an execution: the command line as the user typed it.</summary>
     /// <param name="consoleSeq">The CLI order it was accepted under (<see cref="HistoryEntryModel.ConsoleSeq"/>), if any.</param>
     /// <param name="acceptId">The CLI accept id, if any.</param>
-    public HistoryEntryModel AppendCommand(string command, string executionId, long? consoleSeq = null, string? acceptId = null)
+    /// <param name="enhanced">The view or command that ran instead of the typed line, if a rule took it (Enhanced/EnhancedCommands).</param>
+    public HistoryEntryModel AppendCommand(string command, string executionId, long? consoleSeq = null, string? acceptId = null,
+        string? enhanced = null)
     {
-        return Append(HistoryEntryKind.Command, command, executionId, consoleSeq is > 0 ? (consoleSeq, acceptId) : null);
+        return Append(HistoryEntryKind.Command, command, executionId,
+            consoleSeq is > 0 || enhanced is not null ? new CommandMark(consoleSeq is > 0 ? consoleSeq : null, consoleSeq is > 0 ? acceptId : null, enhanced) : null);
     }
 
     /// <summary>Marks the end of an execution with its exit code.</summary>
@@ -3108,7 +3137,7 @@ internal sealed class ConsoleProcess
     }
 
     private HistoryEntryModel Append(HistoryEntryKind kind, object? data, string? executionId = null,
-        (long? Seq, string? AcceptId)? consoleOrder = null)
+        CommandMark? mark = null)
     {
         // The payload — the only part that can be expensive — is serialized BEFORE a seq is
         // taken, outside the lock. The seq, the envelope and the enqueue then happen in ONE
@@ -3146,7 +3175,7 @@ internal sealed class ConsoleProcess
                 if (kind == HistoryEntryKind.Complete) _discard.Remove(executionId);
                 return new HistoryEntryModel { Id = Guid.NewGuid().ToString("N"), Seq = _nextSeq - 1, Timestamp = DateTime.UtcNow, Kind = kind, Data = data, ExecutionId = executionId };
             }
-            var entry = AppendLocked(kind, data, executionId, bytes, consoleOrder);
+            var entry = AppendLocked(kind, data, executionId, bytes, mark);
             // Ordered against a whole-file rewrite too: an entry the rewrite already covers — or
             // dropped — must not be appended after it. See _persistedThroughSeq. The enqueue never
             // blocks (the store's writer does the I/O).
@@ -3172,7 +3201,7 @@ internal sealed class ConsoleProcess
     /// (<see cref="Append"/>); null weighs it here, for the daemon's own small system entries.
     /// </param>
     private HistoryEntryModel AppendLocked(HistoryEntryKind kind, object? data, string? executionId = null,
-        long? bytes = null, (long? Seq, string? AcceptId)? consoleOrder = null)
+        long? bytes = null, CommandMark? mark = null)
     {
         var entry = new HistoryEntryModel
         {
@@ -3182,8 +3211,9 @@ internal sealed class ConsoleProcess
             Kind = kind,
             Data = data,
             ExecutionId = executionId,
-            ConsoleSeq = consoleOrder?.Seq,
-            AcceptId = consoleOrder?.AcceptId,
+            ConsoleSeq = mark?.ConsoleSeq,
+            AcceptId = mark?.AcceptId,
+            Enhanced = mark?.Enhanced,
         };
         var size = bytes ?? ConsoleHistoryBudget.EntryBytes(data);
         _history.Enqueue((entry, size));
