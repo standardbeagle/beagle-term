@@ -224,7 +224,11 @@ internal sealed partial class FleetAllocations : IDisposable
         Aggregates = aggregates;
         // The run history is kept on disk only by a real daemon: a test that drives its own polls passes a path or keeps it in memory.
         var historyPath = runHistoryPath ?? (startPolling ? DefaultRunHistoryPath : null);
-        if (aggregates) Runs = new FleetRunCollector(historyPath is null ? null : new FleetRunHistoryFile(historyPath), _time) { Expected = () => _specs.Select(s => s.Name).ToList() };
+        if (aggregates) Runs = new FleetRunCollector(historyPath is null ? null : new FleetRunHistoryFile(historyPath), _time) 
+        {
+            // One that is off by design, or has no tman, has no runs to miss.
+            Expected = () => _specs.Where(s => Poller(s.Name)?.Last.State is not ("asleep" or "no-tman")).Select(s => s.Name).ToList(),
+        };
         _startPolling = startPolling;
         _transportOf = transportOf ?? DefaultTransport;
         var name = localName ?? FleetInventory.HostOfName(Environment.MachineName);
