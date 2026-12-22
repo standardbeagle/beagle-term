@@ -188,6 +188,7 @@
     "shell-integration.spec.ts": "windows: drives WSL",
     "shell-tui-contract.spec.ts": "windows: local shell or ConPTY terminal",
     "sidebar-desktops-empty.spec.ts": "linux",
+    "sidebar-inbox-count.spec.ts": "linux",
     "sidebar-interactions.spec.ts": "linux",
     "sidebar-widths.spec.ts": "windows: Linux font metrics overflow the measured rows (Linux tier run 2026-12-13)",
     "slash-commands-remote.spec.ts": "windows: branches on win32",

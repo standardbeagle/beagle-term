@@ -44,6 +44,7 @@
    */
   import { onMount } from 'svelte';
   import RailIcon from './rail-icons.svelte';
+  import { needsYouCountText } from '$lib/utils/needs-you';
 
   interface Props {
     lenses: RailLens[];
@@ -116,7 +117,7 @@
   role="tablist"
   aria-label="Sidebar view"
   tabindex="-1"
-  style:grid-template-columns="repeat({lenses.length}, {icons ? '1fr' : 'auto'})"
+  style:grid-template-columns={lenses.map((l) => !icons ? 'auto' : l.count ? 'minmax(min-content, 1fr)' : '1fr').join(' ')}
   onkeydown={handleKeydown}
   data-testid="rail-lenses"
 >
@@ -128,10 +129,10 @@
       id="{idPrefix}-tab-{lens.id}"
       aria-selected={lens.id === selected}
       aria-controls="{idPrefix}-panel-{lens.id}"
-      aria-label={icons || lens.count ? `${lens.label}${lens.count ? `, ${lens.count} need you` : ''}` : undefined}
+      aria-label={icons || lens.count ? `${lens.label}${lens.count ? `, ${needsYouCountText(lens.count)}` : ''}` : undefined}
       tabindex={lens.id === selected ? 0 : -1}
       data-lens={lens.id}
-      title={lens.count ? `${lens.tip} (${lens.count} need${lens.count === 1 ? 's' : ''} you)` : lens.tip}
+      title={lens.count ? `${lens.tip} (${needsYouCountText(lens.count)})` : lens.tip}
       onclick={() => onSelect(lens.id)}
     >
       <RailIcon name={lens.icon} class="lens-ic" />
@@ -143,7 +144,7 @@
 
 <style>
   .lens {
-    container: lens-tabs / inline-size;
+    container: lens / inline-size;
     flex: 1;
     min-width: 0;
     display: grid;
@@ -209,26 +210,28 @@
     border-radius: 7px;
     background: var(--st-needs);
     color: var(--text-on-accent);
-    font-size: 0.85em;
+    /* The tab and its icon keep their size at a larger interface text, so the count stops growing with it. With words
+       too: measure() reads this width in both modes, and one that changed with the mode would flip it back and forth. */
+    font-size: min(0.85em, 12px);
     font-weight: 600;
     line-height: 14px;
     font-variant-numeric: tabular-nums;
   }
 
-  /* Five icons in the narrowest rail leave no room beside one: the count is a dot on the icon's corner there, and the
-     number is in the tab's name and tooltip. */
-  @container lens-tabs (max-width: 150px) {
+  /* The tab that has a count is as wide as both need. Below the room for that and the four other icons (4 × 16 px, and
+     48 px for an icon with three digits), the count is a dot on its icon's corner, and the number is in the hover. */
+  @container lens (max-width: 112px) {
     .lens.icons .cnt {
       position: absolute;
-      top: 1px;
+      top: 2px;
       right: 0;
       width: 7px;
-      min-width: 0;
       height: 7px;
+      min-width: 0;
       padding: 0;
       border-radius: 50%;
+      box-shadow: 0 0 0 1.5px var(--surface-base);
       font-size: 0;
-      box-shadow: 0 0 0 1px var(--surface-base);
     }
   }
 
