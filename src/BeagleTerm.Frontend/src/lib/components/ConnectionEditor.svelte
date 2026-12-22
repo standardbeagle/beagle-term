@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { onMount } from 'svelte';
+  import { onMount, tick } from 'svelte';
   import { sessionStore } from '$lib/stores/session.svelte';
   import { tryRequest } from '$lib/stores/rpc';
   import type { ConnectionProfile, TransportKind, AuthMethod, ProfileListResultPayload } from '$lib/types';
@@ -10,6 +10,7 @@
     skipsCertificateChecks,
     type PsRemoteOptions
   } from '$lib/utils/psremote-options';
+  import { focusTrap } from '$lib/utils/focus-trap';
   import PsRemoteSessions from './PsRemoteSessions.svelte';
 
   interface Props {
@@ -409,7 +410,24 @@
     formDirty = true;
   }
 
+  let dialogEl: HTMLElement | undefined = $state();
+
+  // A button that disables itself as it is pressed (Import SSH, Detect WSL, Save) drops the focus, and Escape then went
+  // past the dialog. Taken back only from nowhere: by the time an import ends the user may be somewhere else.
+  $effect(() => {
+    void [importing, detectingWsl, saving, deleting, pinning, formDirty];
+    void tick().then(() => {
+      const active = document.activeElement;
+      if (!active || active === document.body || (dialogEl?.contains(active) && active.matches(':disabled'))) {
+        dialogEl?.focus({ preventScroll: true });
+      }
+    });
+  });
+
   onMount(() => {
+    // The user opened it, so it has the keyboard, from a terminal too: Escape and what was typed went to the program
+    // behind it. After the tick, when the picker it was opened from is gone.
+    void tick().then(() => { if (!dialogEl?.contains(document.activeElement)) dialogEl?.focus({ preventScroll: true }); });
     if (draft) {
       loadDraft(draft);
     } else if (sessionStore.profiles.length > 0) {
@@ -420,7 +438,8 @@
 </script>
 
 <!-- svelte-ignore a11y_no_static_element_interactions -->
-<div class="overlay" onkeydown={handleKeydown} role="dialog" aria-modal="true" aria-label="Manage Connections" tabindex="-1">
+<div class="overlay" onkeydown={handleKeydown} role="dialog" aria-modal="true" aria-label="Manage Connections" tabindex="-1"
+  bind:this={dialogEl} use:focusTrap>
   <!-- svelte-ignore a11y_no_static_element_interactions -->
   <div class="editor-card" onclick={(e) => e.stopPropagation()} onkeydown={handleKeydown}>
     <div class="editor-header">
@@ -837,6 +856,7 @@
   }
 
   .overlay {
+    outline: none;
     position: fixed;
     inset: 0;
     z-index: 2000;

@@ -96,6 +96,31 @@ afterEach(() => {
   vi.useRealTimers();
 });
 
+describe('ConnectionEditor keyboard', () => {
+  it('opened over a terminal being typed in, it has the keyboard, and Escape closes it', async () => {
+    const terminal = document.body.appendChild(document.createElement('textarea'));
+    terminal.focus();
+    const onClose = vi.fn();
+    host = document.body.appendChild(document.createElement('div'));
+    mounted = mount(ConnectionEditor as never, { target: host, props: { onClose } } as never) as Record<string, unknown>;
+    await settle();
+    expect(host.contains(document.activeElement)).toBe(true);
+
+    document.activeElement!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+    expect(onClose).toHaveBeenCalled();
+    terminal.remove();
+  });
+
+  it('keeps the keyboard while an import runs, though its button is disabled', async () => {
+    await open();
+    importButton().focus();
+    importButton().click();
+    await settle();
+    expect(importButton().disabled).toBe(true);
+    expect(document.activeElement?.getAttribute('role')).toBe('dialog');
+  });
+});
+
 describe('ConnectionEditor SSH import', () => {
   it('stays "Importing..." until the import actually answers, however long that takes', async () => {
     vi.useFakeTimers();
