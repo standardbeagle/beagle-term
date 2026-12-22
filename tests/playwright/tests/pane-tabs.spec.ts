@@ -133,8 +133,14 @@ test.describe('a command\'s panel takes its pane; its CLI is a tab', () => {
       await expect(tabOf(page, 'cli')).toHaveAttribute('aria-selected', 'true');
       await expect(panelView(page)).toHaveCount(0);
       // The tile's own × and its CLI tab's × are one act: its panels stay, the command runs on the dock.
-      await expect(tabOf(page, 'cli').getByTestId('pane-close'),
-        'the tile\'s × would take its panels with it').toHaveAttribute('title', /panels stay/);
+      await expect(tabOf(page, 'cli').getByTestId('pane-tab-close'),
+        'the tab\'s × would take its panels with it').toHaveAttribute('title', /panel stays/);
+      await expect(tabOf(page, 'cli').getByTestId('pane-close'), 'the CLI tab has two ×').toBeHidden();
+      // One button order on every tab: Move, then ×.
+      for (const kind of ['cli', 'surface'] as const) {
+        expect(await tabOf(page, kind).locator('[data-testid="pane-tab-peel"], [data-testid="pane-tab-close"]')
+          .evaluateAll((els) => els.map((e) => e.getAttribute('data-testid')))).toEqual(['pane-tab-peel', 'pane-tab-close']);
+      }
       await shoot('1-cli-tab');
       await page.keyboard.press('Control+Alt+O');
       await expect(tabOf(page, 'surface')).toHaveAttribute('aria-selected', 'true');
@@ -171,6 +177,10 @@ test.describe('a command\'s panel takes its pane; its CLI is a tab', () => {
       await expect(panelHost(second), 'the second window did not see the panel peel out').toBeVisible({ timeout: 15_000 });
       await expect(tabBar(second)).toHaveCount(0);
       await second.close();
+      // The command's pane shows what it printed, not a strip saying Idle; its peeled panel can leave again.
+      await expect(page.locator(`${active} [data-testid="layout-pane"][data-pane-mode="live"]:has-text("usage-cli-${token}")`),
+        'the command\'s pane does not show its earlier output').toBeVisible({ timeout: 10_000 });
+      await expect(panelHost(page).getByTestId('panel-move')).toBeVisible();
       await shoot('3-peeled-out');
       await page.reload();
       await expect(panelHost(page), 'the peeled panel did not survive a reload').toBeVisible({ timeout: 60_000 });
@@ -212,8 +222,7 @@ test.describe('a command\'s panel takes its pane; its CLI is a tab', () => {
       await page.setViewportSize({ width: 1500, height: 900 });
 
       // ---- 5. the CLI's × detaches it; the panel's × closes the panel -------------------------------------------
-      // The CLI tab's × is the tile header's own ×.
-      const close = tabOf(page, 'cli').getByTestId('pane-close');
+      const close = tabOf(page, 'cli').getByTestId('pane-tab-close');
       await expect(close).toHaveAttribute('data-panel-close', '');
       await tabOf(page, 'cli').hover();
       await close.click();
@@ -222,7 +231,9 @@ test.describe('a command\'s panel takes its pane; its CLI is a tab', () => {
         'the program was not left running on the dock').toHaveCount(1, { timeout: 10_000 });
       await expect(panelHost(page).getByTestId('panel-host-from'), 'the panel does not say where its command went')
         .toContainText('on the dock');
-      await expect(panelHost(page).getByTestId('panel-put-back')).toContainText('Back into usage-fake');
+      await expect(panelHost(page).getByTestId('panel-put-back')).toContainText('Rejoin usage-fake from the dock');
+      await expect(page.locator('[data-testid="dock-card"] [data-testid="dock-lead"]').filter({ hasText: 'usage-fake' }),
+        'the dock card is not titled by the program').toHaveCount(1);
       await shoot('5-cli-detached');
       await expect(panelHost(page).getByTestId('panel-host-close')).toHaveAttribute('data-panel-close', '');
       await panelHost(page).getByTestId('panel-host-close').click();

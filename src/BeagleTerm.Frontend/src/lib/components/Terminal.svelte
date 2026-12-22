@@ -1340,6 +1340,11 @@ import type { Execution } from '$lib/types';
   /** The layout as drawn: unpinned splits sized from focus and states. */
   /** Pages: a glance parks a page and shows only its address, so they keep a live size (pane-sizing). */
   const livePanes = $derived(new Set(paneIds.filter((id) => isBrowser(id))));
+  /** Commands beside a panel peeled out of them (pane-tabs): they keep their output, not a strip's "Idle". */
+  const besidePanels = $derived(new Set(paneIds.flatMap((id) => {
+    const p = processById.get(id);
+    return p?.type === 'panel' && p.panelHostProcessId ? [p.panelHostProcessId] : [];
+  })));
   /**
    * The focus the layout reads. A press focuses its pane at once (onpointerdown), but the pane sizes and the command
    * bar keep what the press began under until it is released: moved under the pointer, the press and its release land
@@ -1351,7 +1356,7 @@ import type { Execution } from '$lib/types';
   // Released after the input's whole sequence (pointerup, mouseup, click) has been dispatched: a resize between them
   // would move the click's target just the same.
   const releasePress = () => { pressFocus = null; };
-  const drawnLayout = $derived(autoSizeLayout(paneLayout, { focus: sizingFocus, states: paneStates, area: paneArea, live: livePanes }));
+  const drawnLayout = $derived(autoSizeLayout(paneLayout, { focus: sizingFocus, states: paneStates, area: paneArea, live: livePanes, keep: besidePanels }));
   const paneBoxes = $derived(new Map(rects(drawnLayout).map((r) => [r.id, r])));
   const paneHandles = $derived(handles(drawnLayout));
   /** Live xterm, the daemon's screen as text, or a strip — by the size each pane is drawn at. */

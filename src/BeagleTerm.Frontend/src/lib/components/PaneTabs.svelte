@@ -258,7 +258,8 @@
           onpointerdown={(e) => pressTab(e, view)}>
           <span class="glyph own" aria-hidden="true">{view ? glyphOf(view) : '›_'}</span>
           {#if !view && cliLeaves && host?.type === 'pty'}
-            <!-- The tile's own header goes here (pane-header-slots): its state, its name, its ⋯ and its ×. -->
+            <!-- The tile's own header goes here (pane-header-slots): its state, its name, its ⋯. Its × stands aside for
+                 the tab's, so every tab reads Move then ×. -->
             <div class="header-slot" data-testid="pane-header-slot" bind:this={headerSlot}></div>
           {/if}
           <!-- Lent the header, the tab draws no name of its own — except as a phone's segment, where the header is put away. -->
@@ -272,7 +273,7 @@
               onclick={(e) => { e.stopPropagation(); openMenu(key, e.currentTarget.closest('.tab') as HTMLElement); }}
               >⇱<span class="act-label">Move</span></button>
           {/if}
-          {#if view || (cliLeaves && !headerLent)}
+          {#if view || cliLeaves}
             <button type="button" class="act close" data-panel-close data-testid="pane-tab-close" tabindex="-1"
               title={view ? `Close ${view.title}` : `Close this view: ${cliLabel} keeps running on the dock, the panel stays`}
               aria-label={view ? `Close ${view.title}` : `Close ${cliLabel}'s view`}
@@ -421,7 +422,7 @@
   .tab.lent > .label.own {
     display: none;
   }
-  /* Like every tab: its controls (the header's ⋯ and ×, its split icons) only when it is in front or pointed at. */
+  /* Like every tab: its controls (the header's ⋯, its split icons) only when it is in front or pointed at. */
   .tab.lent:not(.on):not(:hover):not(:focus-within) .header-slot :global(.th-controls) {
     visibility: hidden;
   }
@@ -429,6 +430,7 @@
   .header-slot :global(.hover-row),
   .header-slot :global(.th-where),
   .header-slot :global([data-testid='pane-drag-handle']),
+  .header-slot :global([data-testid='pane-close']),
   .header-slot :global(.pane-controls button:not(.more)) {
     display: none;
   }
@@ -472,8 +474,9 @@
   .tab.on {
     color: var(--fg-primary);
     background: var(--bg-primary);
-    border-color: var(--border-color);
-    box-shadow: inset 0 2px 0 var(--border-focus);
+    border-color: var(--border-strong);
+    /* The accent, not the focus grey: on a light strip a grey edge did not pick the front tab out. */
+    box-shadow: inset 0 3px 0 var(--accent);
     font-weight: 600;
   }
   .tab:focus-visible {
@@ -582,7 +585,7 @@
     }
     .tab.on {
       background: var(--bg-primary);
-      box-shadow: inset 0 -2px 0 var(--border-focus);
+      box-shadow: inset 0 -3px 0 var(--accent);
     }
     .act {
       display: none;

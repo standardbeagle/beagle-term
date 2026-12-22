@@ -60,6 +60,26 @@ export function peelTab(desktopId: string, hostProcessId: string, key: string, t
   return pid;
 }
 
+/** Where a peeled-out panel (already a tile of its own) can go: the dock, another desktop, a new one. */
+export function panelMoveTargets(panelProcessId: string): { id: string; label: string }[] {
+  const found = findProcess(panelProcessId);
+  if (!found) return [];
+  return [
+    ...(dockStore.isDocked(found.desktopId, panelProcessId) ? [] : [{ id: 'dock', label: 'Dock' }]),
+    ...desktopStore.desktops.filter((d) => d.id !== found.desktopId).map((d) => ({ id: `desktop:${d.id}`, label: d.name })),
+    { id: 'new-desktop', label: 'New desktop' }
+  ];
+}
+
+/** Moves a peeled-out panel to one of `panelMoveTargets`. It stays its program's: Back into still works from there. */
+export function movePanel(panelProcessId: string, target: string): void {
+  const found = findProcess(panelProcessId);
+  if (!found) return;
+  if (target === 'dock') desktopStore.dockProcess(found.desktopId, panelProcessId);
+  else if (target === 'new-desktop') desktopStore.moveProcess(panelProcessId, desktopStore.createDesktop());
+  else if (target.startsWith('desktop:')) desktopStore.moveProcess(panelProcessId, target.slice('desktop:'.length));
+}
+
 /** Why a peeled-out panel cannot go back, or null when it can. */
 export function putBackRefusal(panelProcessId: string): string | null {
   const found = findProcess(panelProcessId);
