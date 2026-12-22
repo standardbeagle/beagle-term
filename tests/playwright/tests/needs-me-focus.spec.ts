@@ -6,35 +6,35 @@
  */
 import { test, expect, type Page } from '@playwright/test';
 import { execFileSync } from 'node:child_process';
-import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
-import { join, resolve } from 'node:path';
+import { chmodSync, existsSync, readFileSync, writeFileSync } from 'node:fs';
+import { resolve } from 'node:path';
 import { addDesktop, closeAllSessions, textarea } from '../fixtures';
 import { waitForRestoreSettled } from '../fixtures/layout-signals';
 import { leaderKeys, typeLeader } from '../fixtures/leader';
-import { e2eTmpdir } from '../fixtures/temp';
+import { testTempDir, type TestTempDir } from '../fixtures/temp';
 
 const ACTIVE = '.desktop-content:not(.hidden)';
 const cliDir = resolve(__dirname, '../../../tools/bctl');
-let work = '';
+let work: TestTempDir | undefined;
 let bctl = '';
 
 test.beforeAll(() => {
   test.setTimeout(240_000);
-  work = mkdtempSync(join(e2eTmpdir(), 'beagle-needs-me-'));
-  bctl = join(work, 'bctl');
+  work = testTempDir('needs-me');
+  bctl = work.file('bctl');
   execFileSync('go', ['build', '-o', bctl, '.'], { cwd: cliDir, timeout: 200_000, stdio: 'pipe' });
 });
 test.afterAll(async () => {
   await closeAllSessions().catch(() => {});
-  if (work) rmSync(work, { recursive: true, force: true });
+  work?.dispose();
 });
 
-const keyFile = (name: string) => join(work, `${name}.key`);
+const keyFile = (name: string) => work!.file(`${name}.key`);
 const received = (name: string) => (existsSync(keyFile(name)) ? readFileSync(keyFile(name), 'utf8') : '');
 
 /** A program that says `name-ready`, then keeps the first key it is given in `<name>.key`. */
 function program(name: string, asks: boolean): string {
-  const path = join(work, `${name}.sh`);
+  const path = work!.file(`${name}.sh`);
   const ask = asks ? `"${bctl}" activity report --state needs-input --evidence 'Delete the old branch?' >/dev/null\n` : '';
   writeFileSync(path, `#!/bin/bash\n${ask}echo '${name}-ready'\nIFS= read -rsn1 k\nprintf '%s' "$k" > '${keyFile(name)}'\nexec sleep 600\n`);
   chmodSync(path, 0o755);

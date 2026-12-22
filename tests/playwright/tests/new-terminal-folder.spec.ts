@@ -3,22 +3,23 @@
  * The new shell itself is asked, so the check is where it runs and not only what the window sent.
  */
 import { test, expect } from '../fixtures/shared';
-import { mkdtempSync, rmSync } from 'node:fs';
-import { basename, join } from 'node:path';
+import { basename } from 'node:path';
 import { readXtermContent, resetAppState, runCommand, textarea } from '../fixtures';
-import { e2eTmpdir } from '../fixtures/temp';
+import { testTempDir, type TestTempDir } from '../fixtures/temp';
 
-let folder = '';
+let folder: TestTempDir | undefined;
 
-test.beforeAll(() => { folder = mkdtempSync(join(e2eTmpdir(), 'bt-newterm-')); });
+test.beforeAll(() => { folder = testTempDir('newterm'); });
 test.afterAll(async ({ localPage }) => {
   await resetAppState(localPage).catch(() => {});
-  if (folder) rmSync(folder, { recursive: true, force: true });
+  // The console outlives this spec: it must not be left standing in a folder that is gone.
+  await runCommand(localPage, 'Set-Location $HOME').catch(() => {});
+  folder?.dispose();
 });
 
 test('a new terminal starts in the folder the console is in', async ({ localPage: page }) => {
   await resetAppState(page);
-  await runCommand(page, `Set-Location -LiteralPath '${folder}'`);
+  await runCommand(page, `Set-Location -LiteralPath '${folder!.path}'`);
   await textarea(page).focus();
   await page.keyboard.press('Shift+Alt+N');
 
@@ -29,5 +30,5 @@ test('a new terminal starts in the folder the console is in', async ({ localPage
     await page.keyboard.type("'[' + (Split-Path -Leaf (Get-Location).Path) + ']'\r");
     await expect.poll(() => readXtermContent(page), { timeout: 5_000 }).toMatch(/\[[^'\s\]]+\]/);
   }).toPass({ timeout: 45_000 });
-  expect(await readXtermContent(page)).toContain(`[${basename(folder)}]`);
+  expect(await readXtermContent(page)).toContain(`[${basename(folder!.path)}]`);
 });
