@@ -184,7 +184,7 @@
     {#if screen}
       <ScreenMiniature {screen} />
     {:else if tail.length > 0}
-      <pre class="mini-output" aria-hidden="true" data-testid="dock-preview">{tail.join('\n')}</pre>
+      <pre class="mini-output" aria-hidden="true" data-testid="dock-preview">{#each tail as text, i (i)}<span>{text}{'\n'}</span>{/each}</pre>
     {/if}
   {:else}
     {@render faceTile()}
@@ -359,9 +359,16 @@
     font-family: var(--font-mono, monospace);
     font-size: 9.5px;
     line-height: 1.38;
+    pointer-events: none;
+  }
+
+  /* A line of its own each, so a long one ends in an ellipsis and an empty one keeps its height. */
+  .mini-output span {
+    display: block;
+    height: 1.38em;
     white-space: pre;
     overflow: hidden;
-    pointer-events: none;
+    text-overflow: ellipsis;
   }
 
   .dock-work[data-view='strip'] { padding: 5px 0; }
