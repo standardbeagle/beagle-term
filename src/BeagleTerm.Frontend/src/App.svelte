@@ -1766,7 +1766,7 @@
       right: 0;
       bottom: 0;
       z-index: calc(35 + var(--layer)); /* five panels: under the opened rail (40) */
-      max-width: calc(100% - 48px);
+      max-width: max(calc(100% - 48px), min(100%, 300px)); /* a strip of the work beside it, where there is room for one */
       box-shadow: -8px 0 24px var(--scrim-overlay);
     }
   }
@@ -1779,7 +1779,7 @@
       left: 0;
       bottom: 0;
       z-index: calc(35 + var(--layer)); /* five panels: under the opened rail (40) */
-      max-width: calc(100% - 48px);
+      max-width: max(calc(100% - 48px), min(100%, 300px)); /* a strip of the work beside it, where there is room for one */
       box-shadow: 0 0 24px var(--scrim-overlay);
     }
   }
