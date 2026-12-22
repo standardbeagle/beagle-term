@@ -108,7 +108,7 @@ internal sealed class RunspaceHostLauncher
                 m => ServerLog.Log(m, "shell-env")), ct).ConfigureAwait(false);
             var sessionId = Guid.NewGuid().ToString("N");
             var hostId = RunspaceHostProtocol.NewHostId();
-            var pipe = RunspaceHostProtocol.PipeName(BeagleTermPaths.InstanceName, Environment.UserName, hostId);
+            var pipe = HostPipeEndpoint.For(RunspaceHostProtocol.PipeName(BeagleTermPaths.InstanceName, Environment.UserName, hostId));
             var process = Start(dir, pipe, sessionId, hostId, spec, shell);
             var started = sw.ElapsedMilliseconds;
             RunspaceHostClient? client = null;
@@ -119,6 +119,7 @@ internal sealed class RunspaceHostLauncher
             catch
             {
                 try { if (!process.HasExited) process.Kill(entireProcessTree: true); } catch { }
+                HostPipeEndpoint.Remove(pipe);
                 throw;
             }
             var hosted = new HostedRunspace(client, process) { OnEnded = Forget };
