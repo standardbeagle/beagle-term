@@ -29,6 +29,8 @@ on:
   # `labeled`: labelling a pull request merge-ready is what runs the Windows job for it (below).
   pull_request:
     types: [opened, synchronize, reopened, labeled]
+  # merge-batch.yml runs this workflow for a batch of pull requests; its event is then that push.
+  workflow_call:
   workflow_dispatch:
 
 permissions:
@@ -38,7 +40,8 @@ concurrency:
   # A newer push to the same pull request or branch makes this run's result moot: cancel it rather
   # than spend a Windows runner on it (merging five PRs used to queue fifteen Windows jobs, of which
   # only the last three meant anything). A manual dispatch is its own group and is never cancelled.
-  group: ${{ github.workflow }}-${{ github.event_name == 'workflow_dispatch' && github.run_id || github.event.pull_request.number || github.ref }}
+  # A name of its own: called from merge-batch.yml, github.workflow is the caller's name, and one group for all would cancel all but one.
+  group: dotnet-tests-${{ github.event_name == 'workflow_dispatch' && github.run_id || github.event.pull_request.number || github.ref }}
   cancel-in-progress: true
 
 jobs:
@@ -60,11 +63,28 @@ jobs:
     permissions:
       contents: read
       pull-requests: read
+      actions: read
     outputs:
       relevant: ${{ steps.files.outputs.relevant }}
       scan: ${{ steps.files.outputs.scan }}
       windows: ${{ steps.windows.outputs.windows }}
     steps:
+      # The merge batch moves main to the commit it tested (merge-batch.yml), so that push has nothing left to test.
+      # Any doubt runs the checks.
+      - id: batch
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ON_MAIN: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+        run: |
+          tested=false
+          if [ "$ON_MAIN" = true ]; then
+            passed=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/merge-batch.yml/runs?head_sha=$GITHUB_SHA&status=success&per_page=1" --jq .total_count) || passed=0
+            [ "$passed" -gt 0 ] 2>/dev/null && tested=true
+          fi
+          echo "tested=$tested" >> "$GITHUB_OUTPUT"
+          echo "tested by the merge batch: $tested"
+
       - name: Rules (base commit)
         if: github.event_name == 'pull_request'
         uses: actions/checkout@v4
@@ -80,6 +100,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           EVENT: ${{ github.event_name }}
+          TESTED: ${{ steps.batch.outputs.tested }}
           PR: ${{ github.event.pull_request.number }}
         run: |
           rule=base-rule/scripts/ci/dotnet-checks-needed.sh
@@ -101,6 +122,7 @@ jobs:
               done <<< "$files"
             fi
           fi
+          if [ "$TESTED" = true ]; then relevant=false; scan=false; reason="the merge batch tested this commit"; fi
           echo "relevant=$relevant" >> "$GITHUB_OUTPUT"
           echo "scan=$scan" >> "$GITHUB_OUTPUT"
           echo "::notice title=.NET suite::relevant=$relevant scan=$scan: $reason"

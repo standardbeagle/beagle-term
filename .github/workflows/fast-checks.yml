@@ -21,6 +21,8 @@ on:
       - ".tman.kdl"
       - ".github/workflows/fast-checks.yml"
   pull_request:
+  # merge-batch.yml runs this workflow for a batch of pull requests; its event is then that push.
+  workflow_call:
   workflow_dispatch:
 
 permissions:
@@ -30,7 +32,8 @@ concurrency:
   # A newer push to the same pull request or branch makes this run's result moot: cancel it rather
   # than spend a Windows runner on it (merging five PRs used to queue fifteen Windows jobs, of which
   # only the last three meant anything). A manual dispatch is its own group and is never cancelled.
-  group: ${{ github.workflow }}-${{ github.event_name == 'workflow_dispatch' && github.run_id || github.event.pull_request.number || github.ref }}
+  # A name of its own: called from merge-batch.yml, github.workflow is the caller's name, and one group for all would cancel all but one.
+  group: fast-checks-${{ github.event_name == 'workflow_dispatch' && github.run_id || github.event.pull_request.number || github.ref }}
   cancel-in-progress: true
 
 jobs:
