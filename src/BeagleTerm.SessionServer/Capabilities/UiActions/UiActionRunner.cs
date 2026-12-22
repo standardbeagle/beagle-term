@@ -225,6 +225,12 @@ internal sealed class UiActionRunner
         lock (_gate) return _runs.GetValueOrDefault(runId);
     }
 
+    /// <summary>Test seam: every run kept.</summary>
+    internal IReadOnlyList<Run> Runs()
+    {
+        lock (_gate) return _runs.Values.ToArray();
+    }
+
     internal Run? OfProcess(string processId)
     {
         lock (_gate) return _runOfProcess.TryGetValue(processId, out var id) ? _runs.GetValueOrDefault(id) : null;
