@@ -102,6 +102,8 @@
   import { runLineSources } from '$lib/stores/run-line-sources.svelte';
   import { projectPanel, projectSummaryStore } from '$lib/stores/project-summary.svelte';
   import ProjectDockLines from '../project/ProjectDockLines.svelte';
+  import type { ActionPlace } from '$lib/stores/ui-actions.svelte';
+  import { actionRoute, actionsWhenAsked } from '$lib/stores/ui-actions-wiring';
 
   interface Props {
     onFocusWork?: () => void;
@@ -332,9 +334,36 @@
     return items;
   }
 
-  function openMenu(row: ProjectRow, x: number, y: number) {
-    const items = menuFor(row);
-    if (items.length > 0) onMenu?.(x, y, items);
+  /**
+   * The place a row's actions are for (docs/features/ui-actions.md): a project at its root on its host (the main
+   * working tree's, else the first checkout's, else where it is pinned), a linked worktree at its own root.
+   */
+  function actionPlaceOf(row: ProjectRow): ActionPlace | null {
+    const at = (hostKey: string | null | undefined, target: ActionPlace['target'], path: string | null | undefined): ActionPlace | null => {
+      if (!path) return null;
+      const route = actionRoute(hostKey);
+      return route ? { sessionManagerId: route, target, path } : null;
+    };
+    if (row.kind === 'project') {
+      const g = row.group;
+      const main = g.checkouts.find((c) => !c.isLinkedWorktree) ?? g.checkouts[0];
+      return main ? at(main.hostKey, 'project', main.root) : at(g.pin?.hostKey, 'project', g.pin?.path);
+    }
+    if (row.kind === 'recent') {
+      const pin = recentPin(row.recent);
+      return at(pin?.hostKey, 'project', pin?.path);
+    }
+    if (row.kind === 'checkout' && row.checkout.isLinkedWorktree) return at(row.checkout.hostKey, 'worktree', row.checkout.root);
+    return null;
+  }
+
+  async function openMenu(row: ProjectRow, x: number, y: number) {
+    const place = actionPlaceOf(row);
+    const actions = place ? await actionsWhenAsked(place) : [];
+    const items = [...menuFor(row), ...actions];
+    if (items.length === 0) return;
+    if (items[0].separatorBefore) items[0] = { ...items[0], separatorBefore: false };
+    onMenu?.(x, y, items);
   }
 
   function handleKeydown(e: KeyboardEvent, row: ProjectRow) {
@@ -365,7 +394,7 @@
         e.preventDefault();
         {
           const r = (e.currentTarget as HTMLElement).getBoundingClientRect();
-          openMenu(row, r.left + 24, r.bottom);
+          void openMenu(row, r.left + 24, r.bottom);
         }
         return;
       case 'Escape':
@@ -553,7 +582,7 @@
               onkeydown={(e) => handleKeydown(e, row)}
               onfocus={() => { stopKey = row.key; }}
               onclick={() => activate(row)}
-              oncontextmenu={(e) => { e.preventDefault(); openMenu(row, e.clientX, e.clientY); }}
+              oncontextmenu={(e) => { e.preventDefault(); void openMenu(row, e.clientX, e.clientY); }}
             >
               <span class="rk" aria-hidden="true"><RailIcon name={r.kind} size={11} /></span>
               <span class="rn">{r.name}</span>
@@ -600,7 +629,7 @@
               data-prow={row.key}
               onkeydown={(e) => handleKeydown(e, row)}
               onfocusin={() => { stopKey = row.key; }}
-              oncontextmenu={(e) => { e.preventDefault(); openMenu(row, e.clientX, e.clientY); }}
+              oncontextmenu={(e) => { e.preventDefault(); void openMenu(row, e.clientX, e.clientY); }}
             >
               <NodeRow
                 node={memberNode}
@@ -632,7 +661,7 @@
               onkeydown={(e) => handleKeydown(e, row)}
               onfocus={() => { stopKey = row.key; }}
               onclick={() => activate(row)}
-              oncontextmenu={(e) => { e.preventDefault(); openMenu(row, e.clientX, e.clientY); }}
+              oncontextmenu={(e) => { e.preventDefault(); void openMenu(row, e.clientX, e.clientY); }}
             >
               <span class="chev none" aria-hidden="true"><RailIcon name="chev" /></span>
               <span class="tile" aria-hidden="true"><RailIcon name="folder" /></span>
@@ -666,7 +695,7 @@
               onkeydown={(e) => handleKeydown(e, row)}
               onfocus={() => { stopKey = row.key; }}
               onclick={() => activate(row)}
-              oncontextmenu={(e) => { e.preventDefault(); openMenu(row, e.clientX, e.clientY); }}
+              oncontextmenu={(e) => { e.preventDefault(); void openMenu(row, e.clientX, e.clientY); }}
             >
               <span class="chev" class:open={row.open} class:none={emptyPin} aria-hidden="true"><RailIcon name="chev" /></span>
               <span class="tile" aria-hidden="true">
