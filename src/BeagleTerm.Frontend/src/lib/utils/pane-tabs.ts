@@ -50,6 +50,23 @@ export function processTabKey(processId: string): string {
   return `process:${encodeURIComponent(processId)}`;
 }
 
+/**
+ * The process id of the tile a tab is peeled into: the tab's, never the window's. Two windows that peel one panel
+ * at the same moment then write the same row, and the desktop's owner keeps one. A 53-bit hash (cyrb53): a key
+ * can be longer than a process id may be.
+ */
+export function panelTileId(key: string): string {
+  let a = 0xdeadbeef, b = 0x41c6ce57;
+  for (let i = 0; i < key.length; i++) {
+    const c = key.charCodeAt(i);
+    a = Math.imul(a ^ c, 2654435761);
+    b = Math.imul(b ^ c, 1597334677);
+  }
+  a = Math.imul(a ^ (a >>> 16), 2246822507) ^ Math.imul(b ^ (b >>> 13), 3266489909);
+  b = Math.imul(b ^ (b >>> 16), 2246822507) ^ Math.imul(a ^ (a >>> 13), 3266489909);
+  return `panel-${(4294967296 * (2097151 & b) + (a >>> 0)).toString(16)}`;
+}
+
 /** What a key names, or null when it is not a tab key. */
 export function parseTabKey(key: string): PaneTabRef | null {
   if (key === CLI_TAB) return { kind: 'cli' };

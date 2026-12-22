@@ -24,7 +24,8 @@
 // other's: `fa`/`fb` what was folded in the first and second window, `ha`/`hb` whether the daemon's record holds
 // that fold, `ka`/`kb` whether each window has heard of the other's. A window sends its change and the daemon applies
 // it to what it holds, never a window's whole copy, so neither fold is lost (`both-folds-kept`) however late a
-// window hears.
+// window hears. Both may also peel one panel before either hears (`pa`/`pb`, the tiles the record has for it `n`):
+// the tile's id is the panel's own, so the second write is the same row (`one-tile-per-panel`).
 //
 // Safety: a panel just posted is what the pane shows (`posted-panel-gets-the-space`); the pane never shows a panel tab
 // it does not hold (`front-is-a-tab`); closing a view never ends the command (`closing-a-view-never-kills`); a reload
@@ -268,6 +269,50 @@ machine "SecondHeard" {
     }
 }
 
+machine "FirstPeel" {
+    state "Tabbed" initial=#true terminal=#true observe="the first window still has the panel as a tab"
+    state "Out" terminal=#true observe="the first window peeled it out"
+    instance "pa"
+
+    action "firstWindowPeelsFirst" description="the first window peels the panel: its tile's id is the panel's" {
+        move from="Tabbed" to="Out"
+        roles "user"
+        requires "n is Zero" bound=#true
+        effect instance="n" from="Zero" to="One"
+    }
+    action "firstWindowPeelsSame" description="the first window peels it before hearing that the other did: the same row" {
+        move from="Tabbed" to="Out"
+        roles "user"
+        requires "n is One" bound=#true
+    }
+}
+
+machine "SecondPeel" {
+    state "Tabbed" initial=#true terminal=#true observe="the second window still has the panel as a tab"
+    state "Out" terminal=#true observe="the second window peeled it out"
+    instance "pb"
+
+    action "secondWindowPeelsFirst" description="the second window peels the panel: its tile's id is the panel's" {
+        move from="Tabbed" to="Out"
+        roles "user"
+        requires "n is Zero" bound=#true
+        effect instance="n" from="Zero" to="One"
+    }
+    action "secondWindowPeelsSame" description="the second window peels it before hearing that the other did: the same row" {
+        move from="Tabbed" to="Out"
+        roles "user"
+        requires "n is One" bound=#true
+    }
+}
+
+machine "Tiles" {
+    state "Zero" initial=#true terminal=#true observe="the record has no tile for the panel"
+    state "One" terminal=#true observe="the record has one tile for the panel"
+    state "Two" terminal=#true observe="the panel is on screen twice"
+    instance "n"
+}
+
+invariant "one-tile-per-panel" "not (n is Two)"
 invariant "both-folds-kept" "not (fa is Folded and ha is Not) and not (fb is Folded and hb is Not)"
 invariant "posted-panel-gets-the-space" "not (v is Tab and s is Posted and f is Cli)"
 invariant "front-is-a-tab" "not (f is Panel and not (v is Tab))"

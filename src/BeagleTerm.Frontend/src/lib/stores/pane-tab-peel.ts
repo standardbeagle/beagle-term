@@ -52,6 +52,8 @@ export function peelTab(desktopId: string, hostProcessId: string, key: string, t
   const pid = desktopStore.addPanelProcess(desktopId, { key, name: view.title, host: hostProcessId },
     { show: target !== 'dock', beside: hostProcessId });
   if (!pid) return null;
+  // The same id as the last time this panel was out: a dock record left from then does not hold it.
+  if (target !== 'dock' && dockStore.isDocked(desktopId, pid)) dockStore.undock(desktopId, pid);
   if (target === 'pane-right' || target === 'pane-below')
     desktopStore.dropProcessOnPane(desktopId, pid, desktopId, hostProcessId, { dir: target === 'pane-below' ? 'v' : 'h' });
   else if (target === 'new-desktop') desktopStore.moveProcess(pid, desktopStore.createDesktop());
