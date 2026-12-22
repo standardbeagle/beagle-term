@@ -1,0 +1,175 @@
+using System.Collections.Concurrent;
+using System.Text.Json.Nodes;
+using BeagleTerm.Sessions;
+using BeagleTerm.SessionServer;
+using BeagleTerm.SessionServer.Backlog;
+using Microsoft.Extensions.Time.Testing;
+
+namespace BeagleTerm.Statewalk;
+
+/// <summary>
+/// models/backlog-slot.kdl against a BacklogService with a running cap of one, wired as the daemon wires it to a
+/// ProcessRpcHandler that holds the first item's claude terminal (a <see cref="FeedPty"/> that prints nothing: the state
+/// is its hooks'). The items behind it start in fake terminals. Handler, terminal and service read one test clock.
+///
+/// Bindings (what <c>bctl activity hook</c> sends, with the terminal's own token), each followed by one service tick:
+///   prompt                    process.reportActivity {state: working, lifecycle: hook:UserPromptSubmit}
+///   stopDone / Asked / Behind {state: idle, lifecycle: hook:Stop, background {tasks, wakeups: 0, said}}
+///   stopUnsaid                the same without background (a Claude Code that does not say)
+///   reminder                  {state: idle, lifecycle: hook:Notification}, Claude Code's idle reminder
+///   lateStop                  stopDone's Stop, fired just before the last prompt
+///   minutesPass…              a tick (the rest is seen), the test clock moves on five minutes
+///   endsWhile…                the item behind ends (BacklogService.OnExited) and another one is queued
+/// Observed: the item's slot (BacklogService.SlotOf), the state of the item behind it, and the count both give.
+/// </summary>
+sealed class BacklogSlotDriver : IScenarioDriver
+{
+    public const string Fixture = "backlog-one-slot";
+
+    private readonly ConcurrentDictionary<string, ServerClient> _clients = new();
+    private readonly FakeTimeProvider _time = new(DateTimeOffset.UtcNow);
+    private readonly ProcessRpcHandler _processes;
+    private readonly Peer _self;
+    private readonly ManagedProcess _term;
+    private readonly string _token;
+    private readonly string _folder = Path.Combine(Path.GetTempPath(), "sw-backlog-" + Guid.NewGuid().ToString("N")[..8]);
+    private readonly BacklogService _backlog;
+    private readonly HashSet<string> _others = [];
+    private string _item = "", _next = "";
+    private DateTimeOffset _promptedAt;
+
+    public BacklogSlotDriver()
+    {
+        Directory.CreateDirectory(_folder);
+        _processes = new ProcessRpcHandler(new(), _clients) { ActivityClock = _time };
+        _self = new Peer(_clients);
+        var id = "sw-backlog-" + Guid.NewGuid().ToString("N")[..8];
+        _term = new ManagedProcess(new ProcessModel
+        {
+            Id = id, SessionManagerId = "sm-statewalk", Kind = ProcessKind.Pty, Command = "claude", Name = "claude",
+            StartedAt = DateTime.UtcNow, Cols = 100, Rows = 30,
+        }, new FeedPty(pid: 1), onExited: null, hasScreen: true) { ProcessTable = () => [], StatusClock = _time };
+        _term.AttachAndStartReading(null);
+        _processes.SeedProcessForTest(_term);
+        _token = ProcessTokens.Issue(id);
+        _backlog = new BacklogService(new BacklogStore(null), _time, maxRunning: 1)
+        {
+            NudgeOnChange = false,
+            InstanceId = "statewalk",
+            ProjectRoot = _ => _folder,
+            IsLive = pid => _others.Contains(pid) || _processes.BacklogFactsOf(pid) is not null,
+            FactsOf = _processes.BacklogFactsOf,
+        };
+        _backlog.Start = (item, _, _, _) =>
+        {
+            if (item.Id == _item) return Task.FromResult(BacklogStartResult.Started(id));
+            _others.Add("p-" + item.Id);
+            return Task.FromResult(BacklogStartResult.Started("p-" + item.Id));
+        };
+    }
+
+    // Each item has a project of its own, so none waits for another's checkout.
+    private string Queue(string title) => _backlog.Add(new BacklogService.AddRequest("folder:/" + title, title, BacklogAgents.Claude,
+        "do it", title, null, BacklogPriority.Normal, null, null, null))!.Id;
+
+    public async Task<Reply?> StartAsync()
+    {
+        if (await PromptAsync() is { } refused)
+            return Reply.Fault($"the fixture's UserPromptSubmit was refused: {refused.Code}");
+        _item = Queue("first");
+        await TickAsync();
+        _next = Queue("behind");
+        await TickAsync();
+        return _backlog.Store.Get(_item)?.State == BacklogStates.Running ? null : Reply.Fault("the fixture's item did not start");
+    }
+
+    private Task TickAsync() => _backlog.TickAsync(CancellationToken.None);
+
+    public void Dispose()
+    {
+        ProcessTokens.Revoke(_term.Model.Id);
+        try { _term.Dispose(); } catch (Exception) { }
+        try { Directory.Delete(_folder, recursive: true); } catch (IOException) { }
+    }
+
+    public async Task<Reply> PerformAsync(Request r)
+    {
+        _time.Advance(TimeSpan.FromMilliseconds(10));
+        Reply? refused = null;
+        switch (r.Action)
+        {
+            case "prompt": refused = await PromptAsync(); break;
+            case "stopDone": refused = await StopAsync(Account("Merged and deployed.")); break;
+            case "stopAsked": refused = await StopAsync(Account("Both versions work. Which one should I merge?")); break;
+            case "stopBehind":
+                refused = await StopAsync(Account("The suite runs in the background.",
+                    new JsonObject { ["id"] = "b1", ["type"] = "shell", ["status"] = "running", ["description"] = "suite" }));
+                break;
+            case "stopUnsaid": refused = await StopAsync(null); break;
+            case "reminder": refused = await HookAsync("Notification", ActivityClassifier.Idle); break;
+            case "lateStop":
+                refused = await HookAsync("Stop", ActivityClassifier.Idle, Account("Merged and deployed."), _promptedAt.AddMilliseconds(-5));
+                break;
+            case "minutesPassDone" or "minutesPassHeld": _time.Advance(TimeSpan.FromMinutes(5)); break;
+            case "endsWhileHeld" or "endsWhileFree":
+                _others.Remove("p-" + _next);
+                _backlog.OnExited("p-" + _next, 0);
+                _next = Queue("behind");
+                break;
+            default: return Reply.Unsupported($"no binding for {r.Machine}.{r.Action}");
+        }
+        if (refused is not null) return refused;
+        await TickAsync();
+        return Reply.Done();
+    }
+
+    private static JsonObject Account(string said, params JsonNode[] tasks) =>
+        new() { ["tasks"] = new JsonArray(tasks), ["wakeups"] = 0, ["said"] = said };
+
+    private Task<Reply?> PromptAsync()
+    {
+        _promptedAt = _time.GetUtcNow();
+        return HookAsync("UserPromptSubmit", ActivityClassifier.Working);
+    }
+
+    private Task<Reply?> StopAsync(JsonObject? background) => HookAsync("Stop", ActivityClassifier.Idle, background);
+
+    private async Task<Reply?> HookAsync(string hook, string state, JsonObject? background = null, DateTimeOffset? fired = null)
+    {
+        var args = new JsonObject
+        {
+            ["processId"] = _term.Model.Id, ["callerToken"] = _token, ["hook"] = ClaudeHookScope.Agent, ["event"] = hook,
+            ["state"] = state, ["lifecycle"] = "hook:" + hook,
+            ["at"] = (fired ?? _time.GetUtcNow()).ToUnixTimeMilliseconds(),
+        };
+        if (background is not null) args["background"] = background;
+        return Rpc.Refusal(await Rpc.CallAsync(_processes, _self, "process.reportActivity", args));
+    }
+
+    public Task<Reply> ObserveAsync(string machine, string instance) => Task.FromResult(Observe(machine));
+
+    private Reply Observe(string machine)
+    {
+        var item = _backlog.Store.Get(_item);
+        if (item is not { State: BacklogStates.Running } || _processes.BacklogFactsOf(_term.Model.Id) is null)
+            return Reply.Fault("the agent's terminal was closed, or its item ended");
+        var slot = _backlog.SlotOf(item);
+        var held = slot is not { Finished: true };
+        var started = _backlog.Store.Get(_next)?.State == BacklogStates.Running;
+        if (_backlog.RunningCount != (held ? 1 : 0) + (started ? 1 : 0))
+            return Reply.Fault($"{_backlog.RunningCount} counted, held {held}, next started {started}");
+        return machine switch
+        {
+            "Turn" => slot?.Kind switch
+            {
+                null => Reply.Ok("Working"),
+                BacklogSlotKind.Done => Reply.Ok("Done"),
+                BacklogSlotKind.Unsure => Reply.Ok("Unsaid"),
+                _ => Reply.Ok(_processes.BacklogFactsOf(_term.Model.Id)!.InBackground ? "Behind" : "Asked"),
+            },
+            "Slot" => Reply.Ok(held ? "Held" : "Free"),
+            "Next" => Reply.Ok(started ? "Started" : "Queued"),
+            _ => Reply.Unsupported($"no observation for {machine}"),
+        };
+    }
+}

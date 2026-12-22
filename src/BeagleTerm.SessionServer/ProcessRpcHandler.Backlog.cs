@@ -1,3 +1,4 @@
+using System.Text.Json;
 using BeagleTerm.SessionServer.Backlog;
 
 namespace BeagleTerm.SessionServer;
@@ -29,17 +30,52 @@ internal sealed partial class ProcessRpcHandler
     internal string? ActivityStateOf(string processId)
     {
         if (!TryGetLiveProcess(processId, out var p)) return null;
-        try
-        {
-            return p.CurrentActivity(DateTime.UtcNow)?.State switch
-            {
-                ActivityClassifier.NeedsInput => "needs-input",
-                ActivityClassifier.Working => "working",
-                ActivityClassifier.Idle => "ready",
-                _ => null,
-            };
-        }
+        try { return ActivityWord(p.CurrentActivity(ActivityClock.GetUtcNow().UtcDateTime)); }
         catch (Exception) { return null; }
+    }
+
+    private static string? ActivityWord(ActivityClassifier.Verdict? verdict) => verdict?.State switch
+    {
+        ActivityClassifier.NeedsInput => "needs-input",
+        ActivityClassifier.Working => "working",
+        ActivityClassifier.Idle => "ready",
+        _ => null,
+    };
+
+    /// <summary>
+    /// What is known about an agent's rest, for the backlog's slot rule: its state and whose word that is, its own Stop
+    /// account, and what still runs under it. Its open questions are the notice and surface stores', added by the caller.
+    /// Null when the terminal is gone.
+    /// </summary>
+    internal Backlog.BacklogAgentFacts? BacklogFactsOf(string processId)
+    {
+        if (!TryGetLiveProcess(processId, out var p)) return null;
+        var verdict = p.CurrentActivity(ActivityClock.GetUtcNow().UtcDateTime);
+        var (stop, subtasks) = p.RestAccount;
+        return new Backlog.BacklogAgentFacts(ActivityWord(verdict),
+            InBackground: verdict is { InBackground: true },
+            OwnWord: verdict is not null && ActivityClassifier.IsOwnWord(verdict),
+            TurnEnded: stop is not null,
+            WakeUps: stop?.WakeUps,
+            Asked: stop?.Asked,
+            Subtasks: subtasks,
+            Children: LiveChildrenOf(processId),
+            AutoContinue: AutoContinue?.IsArmed(processId) ?? false,
+            IdleSince: stop?.At);
+    }
+
+    /// <summary>
+    /// The rest of a Stop's account: how many wake-ups the agent scheduled for itself, and whether its closing message
+    /// ends on a question (<see cref="Posts.TextQuestion"/>, the one rule). The message is read here and kept nowhere.
+    /// </summary>
+    private static (int? WakeUps, bool? Asked) StopAccountOf(JsonElement background)
+    {
+        if (background.ValueKind != JsonValueKind.Object) return (null, null);
+        int? wakeUps = background.TryGetProperty("wakeups", out var w) && w.ValueKind == JsonValueKind.Number
+            && w.TryGetInt32(out var n) && n >= 0 ? n : null;
+        bool? asked = background.TryGetProperty("said", out var s) && s.ValueKind == JsonValueKind.String
+            ? Posts.TextQuestion.Find(s.GetString()) is not null : null;
+        return (wakeUps, asked);
     }
 
     /// <summary>Whether a backlog item could be started now: a live session manager to start it in.</summary>

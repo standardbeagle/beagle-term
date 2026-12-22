@@ -725,6 +725,31 @@ public class PaneRpcTests
         (await CallAsync(rig, "pane.split", new { target = LeaderId(rig), caller = LeaderId(rig) }))
         .GetProperty("result").GetProperty("paneId").GetString()!;
 
+    /// <summary>What runs under an agent keeps its backlog slot, so only a pane its own program opened may count.</summary>
+    [Fact]
+    public async Task APane_IsTheChildOfTheProgramThatAskedForIt_NotOfThePaneItWasOpenedFrom()
+    {
+        var rig = NewRig();
+        int Children(string id) => rig.Handler.BacklogFactsOf(id)!.Children;
+
+        await CallAsync(rig, "pane.split", new { target = LeaderId(rig) }); // t1: a client that proves nobody
+        await CallAsync(rig, "pane.newWindow", new { target = LeaderId(rig) }); // t2
+        Assert.Equal(0, Children("p1"));
+
+        var mate = await SplitAsync(rig); // t3: the leader's own program
+        Assert.Equal(1, Children("p1"));
+
+        // The mate respawns itself: still the leader's. The leader's respawn is the leader's own start.
+        foreach (var (asker, id) in new[] { (mate, "t4"), (LeaderId(rig), "t5") })
+        {
+            await CallAsync(rig, "pane.respawn", new { target = mate, kill = true, caller = asker });
+            Assert.Equal(id, rig.Handler.Panes.ResolveProcess(mate));
+            // The replaced one counts until its own exit lands, a moment after the reply.
+            for (var i = 0; i < 1000 && Children("p1") != 1; i++) await Task.Delay(10);
+            Assert.Equal(1, Children("p1"));
+        }
+    }
+
     [Fact]
     public async Task ALeader_KillsAndRespawnsItsOwnTeammates_ThoughTheWindowHoldsThem()
     {
