@@ -598,6 +598,8 @@ public sealed class FleetRunCollectorTests : IDisposable
         Assert.Equal(["r1", "r2"], read!.Finished.Select(r => r.Id));
         Assert.Equal("caf\u00e9 \ud83d\ude80", read.Finished[0].Labels["agent-name"]);
         Assert.Equal("w1", Assert.Single(read.WrappersNamedByLiveRuns));
+        Assert.NotNull(await TmanListingReader.ReadAsync(new Dribble(Encoding.UTF8.GetBytes(listing + "\n  \n"), step), CancellationToken.None));
+        Assert.Null(await TmanListingReader.ReadAsync(new Dribble(Encoding.UTF8.GetBytes(listing + "\ntman: panic"), step), CancellationToken.None));
         // Cut off anywhere before its end, it is not a listing: half a machine's runs are never counted as all of them.
         var cut = Encoding.UTF8.GetBytes(listing[..listing.IndexOf(",\"after\"", StringComparison.Ordinal)]);
         Assert.Null(await TmanListingReader.ReadAsync(new Dribble(cut, step), CancellationToken.None));
