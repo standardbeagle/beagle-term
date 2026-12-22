@@ -1,5 +1,6 @@
 using BeagleTerm.Capabilities;
 using BeagleTerm.SessionServer.Capabilities;
+using BeagleTerm.Tests.Helpers;
 using Microsoft.Extensions.Time.Testing;
 using Xunit;
 
@@ -22,6 +23,21 @@ public sealed class RepoIdentityResolverTests : IDisposable
     public void Dispose()
     {
         try { Directory.Delete(_root, recursive: true); } catch (IOException) { } catch (UnauthorizedAccessException) { }
+    }
+
+    [System.Runtime.InteropServices.DllImport("libc", SetLastError = true)]
+    private static extern int mkfifo([System.Runtime.InteropServices.MarshalAs(System.Runtime.InteropServices.UnmanagedType.LPUTF8Str)] string path, uint mode);
+
+    /// <summary>A FIFO named <c>.git</c> blocked open(2) until a writer appeared, and with it the backlog's queue.</summary>
+    [SkippableFact]
+    public async Task AGitFileThatIsAPipe_IsNotReadAndNeverBlocks()
+    {
+        Skip.IfNot(OperatingSystem.IsLinux(), "mkfifo test runs on Linux");
+        var folder = Path.Combine(_root, "piped");
+        Directory.CreateDirectory(folder);
+        Assert.Equal(0, mkfifo(Path.Combine(folder, ".git"), Convert.ToUInt32("600", 8)));
+
+        Assert.Equal((folder, null), await Task.Run(() => RepoIdentityResolver.Locate(folder)).WaitAsync(TestTimeouts.Hang));
     }
 
     private const string Sha = "0123456789abcdef0123456789abcdef01234567";
