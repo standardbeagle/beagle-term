@@ -164,7 +164,7 @@ export interface Bar {
   /** True when the host's capacity is known; else the bar is the sum of what the queues report. */
   capacityKnown: boolean;
   segments: BarSegment[];
-  /** Booked + reserve + unattributed beyond it exceeds the capacity. */
+  /** The bookings and the user reserve exceed the capacity. Load nobody booked is drawn, and makes nothing overbooked. */
   over: boolean;
 }
 
@@ -245,7 +245,7 @@ export function hostBar(group: HostGroup, r: BarResource): Bar | null {
     resource: r,
     total,
     capacityKnown,
-    over: used > total + 1e-9,
+    over: sum(booked) + reserve > total + 1e-9,
     segments: segments
       .filter((s) => s.value > 0)
       .map((s) => ({ ...s, percent: scale > 0 ? (s.value / scale) * 100 : 0 }))
@@ -263,6 +263,11 @@ const RESOURCE_NAME: Record<BarResource, string> = { cores: 'Cores', memMb: 'Mem
 
 export function amountText(r: BarResource, v: number): string {
   return r === 'memMb' ? memText(v) : coresText(v);
+}
+
+/** What the bar's surfaces have booked, without the reserve and the load beside it. */
+export function barBooked(bar: Bar): number {
+  return sum(bar.segments.filter((s) => s.kind === 'surface').map((s) => s.value));
 }
 
 /** The bar in words, for its accessible name and tooltip. */

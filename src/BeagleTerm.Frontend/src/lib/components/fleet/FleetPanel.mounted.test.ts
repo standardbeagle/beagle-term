@@ -128,6 +128,7 @@ describe('FleetPanel', () => {
     render(FleetPanel, { onClose: vi.fn() });
     await settle();
     const bar = q('[data-host="basebox"] [data-testid="fleet-bar"][data-resource="cores"]');
+    expect(bar.querySelector('.bar-head')!.textContent!.replace(/\s+/g, ' ').trim()).toBe('Cores booked 7 / 16');   // not the load beside them too
     const kinds = [...bar.querySelectorAll<HTMLElement>('.track .seg')].map((s) => s.dataset.kind);
     expect(kinds).toEqual(['surface', 'surface', 'reserve-used', 'unattributed', 'free']);
     const img = bar.querySelector('[role="img"]')!;
