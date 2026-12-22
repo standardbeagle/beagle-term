@@ -19,6 +19,7 @@
     type ConsoleMachine,
     type ConsoleShell
   } from '$lib/utils/console-target';
+  import { inputMode } from '$lib/stores/input-mode.svelte';
   import type { DesktopProcess } from '$lib/types/desktop';
 
   interface Props {
@@ -33,6 +34,7 @@
     psBashError?: string | null;
     /** The entry is at the top: the dialog opens downward, toward the list. */
     entryAtTop?: boolean;
+    /** Finger-sized rows and button; by default while the last input was a touch (input-mode). */
     touch?: boolean;
     /** Applied: the one-shot token (if any) is removed from the line, and the live region says what changed. */
     onApplied?: (announcement: string) => void;
@@ -45,9 +47,11 @@
 
   let {
     cli, oneShot = null, unknownOneShot = null, fallbackBash, psBashLoaded, psBashError = null,
-    entryAtTop = false, touch = false, onApplied, onToggleBash, onConnectOther, onClosed
+    entryAtTop = false, touch: touchAsked, onApplied, onToggleBash, onConnectOther, onClosed
   }: Props = $props();
 
+  // Derived, not a prop's default: a default is read once, and the user changes between mouse and finger.
+  const touch = $derived(touchAsked ?? inputMode.touch);
   const machines = $derived(consoleStore.machinesOf(cli));
   const labels = $derived(displayLabels(machines));
   const sticky = $derived(consoleStore.targetOf(cli));
@@ -324,7 +328,7 @@
               >
                 <span class="num">{m.number}</span>
                 {#if st === 'failed'}<span class="off">⊘</span>{/if}
-                <span class="label">{m.label}</span>
+                <span class="label" title={m.label}>{m.label}</span>
                 <span class="state">
                   {#if st === 'connecting'}connecting… · will start in ~{:else if cancelled}cancelled{:else if st === 'failed'}couldn't connect{:else if m.home}home{/if}
                 </span>
@@ -364,7 +368,7 @@
             <div class="row" role="row" class:pending={pendingOther === o}>
               <button type="button" class="cell main" role="gridcell" onclick={() => chooseOther(o)} data-testid="console-other-row">
                 <span class="num"></span>
-                <span class="label">{o.label}</span>
+                <span class="label" title={o.label}>{o.label}</span>
                 <span class="state">{o.detail}</span>
               </button>
             </div>
@@ -456,8 +460,10 @@
     left: 0;
     bottom: calc(100% + 6px);
     z-index: 50;
-    min-width: 560px;
-    max-width: 700px;
+    /* As wide as the entry it opens from, up to 700 px: at a fixed 560 px it ran past a half-width window or a split
+       pane, whose edge cut off the machine list and the button that applies the choice. */
+    width: min(700px, 100%);
+    container-type: inline-size;
     max-height: 60vh;
     display: flex;
     flex-direction: column;
@@ -484,6 +490,7 @@
   }
   .machine-col {
     flex: 1;
+    min-width: 0;
     display: flex;
     flex-direction: column;
     min-height: 0;
@@ -520,6 +527,8 @@
   }
   .touch .row,
   .touch .shell-row,
+  .touch .cell.main,
+  .touch .actions button,
   .touch .apply {
     min-height: 44px;
   }
@@ -528,6 +537,7 @@
   }
   .cell.main {
     flex: 1;
+    min-width: 0;
     display: flex;
     align-items: center;
     gap: 8px;
@@ -538,16 +548,25 @@
     padding: 4px 6px;
     cursor: pointer;
   }
+  .cell.main .label {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
   .num {
+    flex: none;
     width: 14px;
     color: var(--fg-faint, #6f7378);
   }
   .state {
     color: var(--fg-muted, #9aa0a6);
     margin-left: auto;
+    white-space: nowrap;
   }
   .actions {
     display: flex;
+    flex: none;
     gap: 4px;
     opacity: 0;
   }
@@ -594,6 +613,17 @@
   }
   .hint {
     color: var(--fg-faint, #6f7378);
+    white-space: nowrap;
+  }
+  /* A narrow pane: the shells in a row above the machines, not a column that leaves them no width. */
+  @container (max-width: 480px) {
+    /* Taller than a short pane allows, they scroll as one; the foot with its button stays. */
+    .columns { flex-direction: column; overflow-y: auto; }
+    .shell-col, .machine-col { flex: none; }
+    .grid { overflow: visible; }
+    .shell-col { width: auto; border-right: none; border-bottom: 1px solid var(--border, #3c4043); padding-bottom: 4px; }
+    .shell-col [role='radiogroup'] { display: flex; }
+    .grid { min-height: calc(3 * 32px); }
   }
   .apply {
     background: var(--bg-hover, rgba(255, 255, 255, 0.08));
@@ -602,5 +632,7 @@
     color: inherit;
     padding: 3px 10px;
     cursor: pointer;
+    min-width: 0;
+    overflow-wrap: anywhere;
   }
 </style>

@@ -123,7 +123,7 @@ public sealed class ConversationFollowTests : IDisposable
             var gone = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
             Processes.ProcessGone = pid =>
             {
-                Messages.OnProcessGone();
+                Messages.OnProcessGone(pid);
                 Surfaces.OnProcessGone(pid);
                 Follow.Changed(pid);
                 if (pid == id) gone.TrySetResult();
@@ -329,8 +329,14 @@ public sealed class ConversationFollowTests : IDisposable
         await rig.EndAsync(P("old"));
 
         Assert.True((await AnswerAsync(rig, post)).TryGetProperty("error", out _));
-        Assert.Equal(0, rig.Messages.Mailboxes.HeldCount);
         Assert.Null(Notice(rig));
+        // Held only until its sender has been told.
+        var until = DateTime.UtcNow + TestTimeouts.Hang;
+        while (rig.Messages.Mailboxes.HeldCount > 0)
+        {
+            Assert.True(DateTime.UtcNow < until, "its mail is still held");
+            await Task.Delay(10);
+        }
     }
 
     [Fact]

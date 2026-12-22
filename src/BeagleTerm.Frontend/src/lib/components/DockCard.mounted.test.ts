@@ -22,6 +22,8 @@ const h = vi.hoisted(() => ({
 
 vi.mock('$lib/stores/process-activity.svelte', () => ({
   processActivity: {
+    placeOf: () => undefined,
+    statusCell: () => undefined,
     get: (id: string) => h.activity.get(id),
     notification: (id: string) => h.notices.get(id),
     nameOf: () => undefined
@@ -376,7 +378,7 @@ describe('DockCard identity and details', () => {
     expect(host!.querySelector('.dock-name')?.textContent).toBe('alpha');
     expect(host!.querySelector('[data-testid="dock-branch"]')?.textContent).toBe('feat/alpha');
     expect(host!.querySelector('[data-testid="dock-mark"]')?.getAttribute('data-mark')).toBe('Cl');
-    expect(card.getAttribute('aria-label')).toBe('Claude Code: alpha, feat/alpha — Working');
+    expect(card.getAttribute('aria-label')).toBe('Claude Code: alpha, feat/alpha — Working; claude');
     // The native tooltip is gone; the hover card replaces it.
     expect(card.hasAttribute('title')).toBe(false);
   });

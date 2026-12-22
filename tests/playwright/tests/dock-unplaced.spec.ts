@@ -14,6 +14,7 @@
 import { test, expect, type Page } from '@playwright/test';
 import { randomUUID } from 'node:crypto';
 import { closeAllSessions, textarea, tabs, addDesktop, showDock } from '../fixtures';
+import { unfoldDock } from '../fixtures/dock';
 
 const active = '.desktop-content:not(.hidden)';
 const dock = (page: Page) => page.locator('aside.dock-sidebar');
@@ -151,7 +152,7 @@ test.describe('dock: Unplaced terminals', () => {
     }
   });
 
-  test('a docked terminal that asks a question raises its ring on the put-away drawer; when it ends the card says so and Clear removes it', async ({ browser }) => {
+  test('a docked terminal that asks a question raises its ring on the put-away drawer; when it ends it stops asking and leaves by itself', async ({ browser }) => {
     const token = randomUUID().slice(0, 8);
     const context = await browser.newContext();
     const page = await context.newPage();
@@ -187,8 +188,8 @@ test.describe('dock: Unplaced terminals', () => {
       const ring = cards.and(page.locator(`[data-process-id="${processId}"]`)).locator('.state-ring');
       await expect(ring, 'the question never raised the ring').toHaveAttribute('data-state', 'needs-input', { timeout: 30_000 });
 
-      // End it. The card stays and says so — an exited process keeps its card until it is cleared
-      // (dock.svelte.ts: the rail is honest about what ended) — and stops asking for attention.
+      // End it: the drawer stops asking. A killed terminal did not end cleanly, so its card stays, marked, until
+      // somebody has had it in front of them; then it leaves by itself (stores/ended-leave.ts).
       await page.evaluate(async (id) => {
         const ds = (await import('/src/lib/stores/desktop.svelte.ts' as string)) as {
           desktopStore: { activeDesktop: { processes: Array<{ id: string; daemonProcessId?: string; sessionManagerId?: string }> } | null };
@@ -199,14 +200,13 @@ test.describe('dock: Unplaced terminals', () => {
         msgs.send('process:kill', { processId: p.daemonProcessId, sessionManagerId: p.sessionManagerId });
       }, processId);
       const card = cards.and(page.locator(`[data-process-id="${processId}"]`));
-      await expect(card, 'the ended terminal was not shown as exited').toHaveClass(/exited/, { timeout: 30_000 });
-      await expect(ring, 'the ended terminal still asks for input').not.toHaveAttribute('data-state', 'needs-input');
-
-      // Clear: its card and ring leave the drawer.
-      await page.getByRole('button', { name: 'Expand dock' }).click();
-      await card.getByTestId('dock-clear').click();
-      await expect(card, 'Clear left the ended terminal\'s card').toHaveCount(0, { timeout: 10_000 });
+      await expect(page.locator('aside.dock-sidebar .state-ring[data-state="needs-input"]'), 'the ended terminal still asks for input')
+        .toHaveCount(0, { timeout: 30_000 });
+      await page.mouse.move(400, 300);
+      await expect(card, 'the ended terminal stayed after it was seen').toHaveCount(0, { timeout: 20_000 });
     } finally {
+      // The backend keeps the fold for the next page.
+      await unfoldDock(page).catch(() => {});
       await context.close();
     }
   });

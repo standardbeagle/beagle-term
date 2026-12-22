@@ -31,6 +31,7 @@ public class AutoContinueTests
             _time = time;
             Id = id;
             LastOutputAt = time.GetUtcNow().UtcDateTime - TimeSpan.FromSeconds(30);
+            if (time is LoopClock clock) clock.TimerCreated = LoopWaits;
         }
         public string Id { get; }
         public volatile bool Live = true;
@@ -44,8 +45,39 @@ public class AutoContinueTests
         public long OtherInputSeq { get; set; }
         public int DraftLength { get; set; }
         public LateLoop? Late;
-        public Task NextChange() { Late?.Hold(); lock (this) return _changed.Task; }
+        public Task NextChange() { Late?.Hold(); lock (this) { _looked = _changed; return _changed.Task; } }
         public void Changed() { TaskCompletionSource old; lock (this) { old = _changed; _changed = New(); } old.TrySetResult(); }
+
+        private TaskCompletionSource? _looked;     // the change the loop's latest look will wait on
+        private TaskCompletionSource? _waitingOn;  // the change it is waiting on, its look over
+        private TaskCompletionSource _waits = New();
+        private void LoopWaits()
+        {
+            TaskCompletionSource old;
+            lock (this) { _waitingOn = _looked; old = _waits; _waits = New(); }
+            old.TrySetResult();
+        }
+
+        /// <summary>
+        /// Completes once the coordinator's loop has looked at the target since the last <see cref="Changed"/> and gone
+        /// back to waiting. A fixed delay here is a guess at when the thread pool runs the loop: on a loaded machine
+        /// its first look came after the test's next change, and it never saw the state the test was about.
+        /// </summary>
+        public async Task LoopWaitsAsync(Task<Outcome> run)
+        {
+            while (true)
+            {
+                Task waits;
+                lock (this)
+                {
+                    if (_waitingOn is not null && ReferenceEquals(_waitingOn, _changed)) return;
+                    waits = _waits.Task;
+                }
+                await Task.WhenAny(waits, run).WaitAsync(Bound);
+                Assert.False(run.IsCompleted, "the request ended when it should still be waiting");
+            }
+        }
+
         public readonly ConcurrentQueue<string> Typed = new();
         public Func<InputOutcome> Result = () => new InputOutcome(true) { Submitted = true, EnterPresses = 1 };
         public Task<InputOutcome> WriteAsync(string line, CancellationToken ct)
@@ -54,6 +86,18 @@ public class AutoContinueTests
             return Task.FromResult(Result());
         }
         private static TaskCompletionSource New() => new(TaskCreationOptions.RunContinuationsAsynchronously);
+    }
+
+    /// <summary>Tells when the loop starts a wait: it creates its recheck timer last, after it has looked.</summary>
+    private sealed class LoopClock(DateTimeOffset start) : FakeTimeProvider(start)
+    {
+        public Action? TimerCreated;
+        public override ITimer CreateTimer(TimerCallback callback, object? state, TimeSpan dueTime, TimeSpan period)
+        {
+            var timer = base.CreateTimer(callback, state, dueTime, period);
+            TimerCreated?.Invoke();
+            return timer;
+        }
     }
 
     /// <summary>
@@ -88,17 +132,17 @@ public class AutoContinueTests
 
     private static (AutoContinue Coordinator, FakeTimeProvider Time, List<AutoContinue.Report> Reports) New()
     {
-        var time = new FakeTimeProvider(DateTimeOffset.Parse("2026-12-05T12:00:00Z"));
+        var time = new LoopClock(DateTimeOffset.Parse("2026-12-05T12:00:00Z"));
         var reports = new List<AutoContinue.Report>();
         var c = new AutoContinue(time) { Enabled = true };
         c.Reported = r => { lock (reports) reports.Add(r); };
         return (c, time, reports);
     }
 
-    /// <summary>Lets the coordinator's loop reach its wait, then advances the fake clock and wakes it.</summary>
-    private static async Task StepAsync(FakeTimeProvider time, FakeTarget target, TimeSpan by)
+    /// <summary>Waits until the coordinator's loop is at its wait, then advances the fake clock and wakes it.</summary>
+    private static async Task StepAsync(FakeTimeProvider time, FakeTarget target, Task<Outcome> run, TimeSpan by)
     {
-        await Task.Delay(20);
+        await target.LoopWaitsAsync(run);
         time.Advance(by);
         target.Changed();
     }
@@ -157,7 +201,7 @@ public class AutoContinueTests
         var (c, time, _) = New();
         var target = new FakeTarget(time) { Verdict = new(ActivityClassifier.Working) };
         var run = c.Arm(target, Ask, Cut());
-        await Task.Delay(20);
+        await target.LoopWaitsAsync(run);
         target.UserInputSeq++;
         target.Verdict = new(ActivityClassifier.Idle);
         target.Changed();
@@ -171,7 +215,7 @@ public class AutoContinueTests
         var (c, time, _) = New();
         var target = new FakeTarget(time) { Verdict = new(ActivityClassifier.Working) };
         var run = c.Arm(target, Ask, Cut());
-        await Task.Delay(20);
+        await target.LoopWaitsAsync(run);
         target.OtherInputSeq++;
         target.Verdict = new(ActivityClassifier.Idle);
         target.Changed();
@@ -195,7 +239,7 @@ public class AutoContinueTests
         // At its prompt, quiet past QuietBeforeIdle but not yet past the settle.
         var target = new FakeTarget(time) { LastOutputAt = time.GetUtcNow().UtcDateTime - ActivityClassifier.QuietBeforeIdle };
         var run = c.Arm(target, Ask, Cut());
-        await Task.Delay(50);
+        await target.LoopWaitsAsync(run);
         Assert.False(run.IsCompleted);
         // Then its own busy marker, with nobody's input: a turn of its own.
         target.Verdict = new(ActivityClassifier.Working, Marked: true, Busy: true);
@@ -217,14 +261,14 @@ public class AutoContinueTests
         var target = new FakeTarget(time) { Verdict = new(ActivityClassifier.Working, Marked: true, Busy: true) };
         target.LastOutputAt = time.GetUtcNow().UtcDateTime;
         var run = c.Arm(target, Ask, Cut(TurnAtCut.Open));
-        await StepAsync(time, target, TimeSpan.FromSeconds(2));
-        await Task.Delay(50);
+        await StepAsync(time, target, run, TimeSpan.FromSeconds(2));
+        await target.LoopWaitsAsync(run);
         Assert.False(run.IsCompleted);
 
         // At its prompt now: the marker is gone and the screen goes quiet.
         target.Verdict = new(ActivityClassifier.Idle, Marked: true);
         target.LastOutputAt = time.GetUtcNow().UtcDateTime;
-        await StepAsync(time, target, ActivityClassifier.QuietBeforeIdle + AutoContinue.Settle);
+        await StepAsync(time, target, run, ActivityClassifier.QuietBeforeIdle + AutoContinue.Settle);
         Assert.Equal(Outcome.Fired, await run.WaitAsync(Bound));
         Assert.Equal(["continue"], target.Typed);
     }
@@ -242,11 +286,11 @@ public class AutoContinueTests
             LastOutputAt = now,
         };
         var run = c.Arm(target, Ask, Cut(TurnAtCut.Open));
-        await Task.Delay(50);
+        await target.LoopWaitsAsync(run);
         Assert.False(run.IsCompleted);
 
         target.LastOutputAt = time.GetUtcNow().UtcDateTime + AutoContinue.Settle;   // still repainting
-        await StepAsync(time, target, AutoContinue.Settle);
+        await StepAsync(time, target, run, AutoContinue.Settle);
         Assert.Equal(Outcome.Fired, await run.WaitAsync(Bound));
         Assert.Equal(["continue"], target.Typed);
     }
@@ -265,9 +309,9 @@ public class AutoContinueTests
             LastOutputAt = now,
         };
         var run = c.Arm(target, Ask, Cut(TurnAtCut.Open, "agy:p1"));
-        await Task.Delay(50);
+        await target.LoopWaitsAsync(run);
         Assert.False(run.IsCompleted);
-        await StepAsync(time, target, AutoContinue.Settle);
+        await StepAsync(time, target, run, AutoContinue.Settle);
         Assert.Equal(Outcome.Fired, await run.WaitAsync(Bound));
         Assert.Equal(["continue"], target.Typed);
     }
@@ -279,7 +323,7 @@ public class AutoContinueTests
         var (c, time, _) = New();
         var target = new FakeTarget(time) { HasPromptRules = false, Verdict = new(ActivityClassifier.Idle) };
         var run = c.Arm(target, Ask, Cut(TurnAtCut.Open, "agy:p1"));
-        await StepAsync(time, target, AutoContinue.ArmWait + TimeSpan.FromSeconds(1));
+        await StepAsync(time, target, run, AutoContinue.ArmWait + TimeSpan.FromSeconds(1));
         Assert.Equal(Outcome.TimedOut, await run.WaitAsync(Bound));
         Assert.Empty(target.Typed);
     }
@@ -290,7 +334,7 @@ public class AutoContinueTests
         var (c, time, _) = New();
         var target = new FakeTarget(time) { Verdict = new(ActivityClassifier.Working, Marked: true, Busy: true) };
         var run = c.Arm(target, Ask, Cut());
-        await StepAsync(time, target, AutoContinue.ArmWait + TimeSpan.FromSeconds(1));
+        await StepAsync(time, target, run, AutoContinue.ArmWait + TimeSpan.FromSeconds(1));
         Assert.Equal(Outcome.TimedOut, await run.WaitAsync(Bound));
         Assert.Empty(target.Typed);
     }
@@ -334,12 +378,12 @@ public class AutoContinueTests
 
         // Idle, but only just quiet: not yet.
         target.Verdict = new(ActivityClassifier.Idle);
-        await StepAsync(time, target, ActivityClassifier.QuietBeforeIdle);
-        await Task.Delay(50);
+        await StepAsync(time, target, run, ActivityClassifier.QuietBeforeIdle);
+        await target.LoopWaitsAsync(run);
         Assert.False(run.IsCompleted);
         Assert.Empty(target.Typed);
 
-        await StepAsync(time, target, AutoContinue.Settle);
+        await StepAsync(time, target, run, AutoContinue.Settle);
         Assert.Equal(Outcome.Fired, await run.WaitAsync(Bound));
     }
 
@@ -349,12 +393,12 @@ public class AutoContinueTests
         var (c, time, _) = New();
         var target = new FakeTarget(time) { Verdict = new(ActivityClassifier.Idle, Generic: true) };
         var run = c.Arm(target, Ask, Cut());
-        await StepAsync(time, target, TimeSpan.FromSeconds(30));
+        await StepAsync(time, target, run, TimeSpan.FromSeconds(30));
         // Rules off BEFORE the verdict turns specific: the loop reads the verdict and then HasPromptRules on its own
         // thread, and the other order let it see a specific Idle with rules still on, and type (seen on CI).
         target.HasPromptRules = false;
         target.Verdict = new(ActivityClassifier.Idle);
-        await StepAsync(time, target, AutoContinue.ArmWait);
+        await StepAsync(time, target, run, AutoContinue.ArmWait);
         Assert.Equal(Outcome.TimedOut, await run.WaitAsync(Bound));
         Assert.Empty(target.Typed);
     }
@@ -365,10 +409,10 @@ public class AutoContinueTests
         var (c, time, _) = New();
         var target = new FakeTarget(time) { Verdict = new(ActivityClassifier.Working) };
         var run = c.Arm(target, Ask, Cut());
-        await StepAsync(time, target, AutoContinue.ArmWait - TimeSpan.FromSeconds(1));
-        await Task.Delay(50);
+        await StepAsync(time, target, run, AutoContinue.ArmWait - TimeSpan.FromSeconds(1));
+        await target.LoopWaitsAsync(run);
         Assert.False(run.IsCompleted);
-        await StepAsync(time, target, TimeSpan.FromSeconds(2));
+        await StepAsync(time, target, run, TimeSpan.FromSeconds(2));
         Assert.Equal(Outcome.TimedOut, await run.WaitAsync(Bound));
     }
 
@@ -409,7 +453,7 @@ public class AutoContinueTests
         var (c, time, _) = New();
         var target = new FakeTarget(time) { Verdict = new(ActivityClassifier.Working) };
         var run = c.Arm(target, Ask, Cut());
-        await Task.Delay(20);
+        await target.LoopWaitsAsync(run);
         Assert.True(c.TurnOff("p1"));
         Assert.Equal(Outcome.TurnedOff, await run.WaitAsync(Bound));
         Assert.Equal(Outcome.TurnedOff, await c.Arm(new FakeTarget(time, "p2"), Ask with { Cut = "daemon-B" }, Cut()).WaitAsync(Bound));
