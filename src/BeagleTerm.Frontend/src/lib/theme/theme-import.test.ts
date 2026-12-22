@@ -3,7 +3,7 @@ import { darkTheme } from './themes/dark';
 import { lightTheme } from './themes/light';
 import { THEME_SLOTS } from './slots';
 import {
-  customThemeId, isUsablePalette, normalizeHex, paletteToTheme, parseGhostty, parseItermColors, parseThemeText
+  contrast, customThemeId, isUsablePalette, normalizeHex, paletteToTheme, parseGhostty, parseItermColors, parseThemeText
 } from './theme-import';
 
 const GHOSTTY = `
@@ -70,6 +70,14 @@ describe('theme import', () => {
     const light = paletteToTheme(parseItermColors(ITERM), 'Paper', { dark: darkTheme, light: lightTheme });
     expect(light.appearance).toBe('light');
     expect(light.tokens['surface-base']).toBe(lightTheme.tokens['surface-base']);
+  });
+
+  it('gives a scheme that names only its selection background an ink that reads on it', () => {
+    const themed = (extra: string) => paletteToTheme(parseGhostty(GHOSTTY + extra), 'x', { dark: darkTheme, light: lightTheme }).tokens;
+    expect(themed('')['term-selection-fg']).toBe('#abb2bf');
+    expect(contrast(themed('')['term-selection-fg'], '#3e4451')).toBeGreaterThanOrEqual(4.5);
+    expect(themed('selection-background = d0d0d0\n')['term-selection-fg']).toBe('#282c34');
+    expect(themed('selection-foreground = 112233\n')['term-selection-fg']).toBe('#112233');
   });
 
   it('keeps imported ids clear of the shipped ones', () => {

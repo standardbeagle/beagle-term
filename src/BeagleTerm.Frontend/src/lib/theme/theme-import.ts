@@ -107,6 +107,12 @@ export function luminance(hex: string): number {
   return 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2];
 }
 
+/** WCAG contrast of two opaque colours, 1 to 21. */
+export function contrast(a: string, b: string): number {
+  const [hi, lo] = [luminance(a), luminance(b)].sort((x, y) => y - x);
+  return (hi + 0.05) / (lo + 0.05);
+}
+
 const ANSI_SLOTS = [
   'ansi-black', 'ansi-red', 'ansi-green', 'ansi-yellow', 'ansi-blue', 'ansi-magenta', 'ansi-cyan', 'ansi-white',
   'ansi-bright-black', 'ansi-bright-red', 'ansi-bright-green', 'ansi-bright-yellow',
@@ -136,6 +142,11 @@ export function paletteToTheme(
   set('term-cursor-accent', palette.cursorText ?? palette.background);
   set('term-selection-bg', palette.selectionBackground);
   set('term-selection-fg', palette.selectionForeground);
+  if (palette.selectionBackground && !palette.selectionForeground) {
+    // The base's ink is made for the base's selection. On the scheme's own, its text or its background, whichever reads.
+    const on = palette.selectionBackground;
+    tokens['term-selection-fg'] = [tokens['term-fg'], tokens['term-bg']].reduce((a, b) => (contrast(b, on) > contrast(a, on) ? b : a));
+  }
   ANSI_SLOTS.forEach((slot, i) => set(slot, palette.ansi[i]));
   return { id: customThemeId(label), label, appearance, tokens };
 }
