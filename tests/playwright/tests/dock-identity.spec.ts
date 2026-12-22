@@ -189,17 +189,14 @@ test('two agents on different projects read differently in the dock, and hoverin
   const codexRow = rows.and(sidebar.locator('[data-agent="codex"]'));
   await expect(claudeRow).toHaveCount(1, { timeout: 15_000 });
   await expect(codexRow).toHaveCount(1, { timeout: 15_000 });
-  await expect(claudeRow.locator('[data-testid="rail-mark"]')).toHaveAttribute('data-mark', 'Cl');
-  await expect(codexRow.locator('[data-testid="rail-mark"]')).toHaveAttribute('data-mark', 'Cx');
-  // The row leads with the terminal's one name (docs/design/terminal-names.md: here the title each fake set), the
-  // project and branch under it.
-  await expect(claudeRow.locator('[data-testid="rail-lead"]')).toHaveText('claude-task', { timeout: 15_000 });
-  await expect(codexRow.locator('[data-testid="rail-lead"]')).toHaveText('codex-task', { timeout: 15_000 });
-  await expect(claudeRow).toContainText('alpha-proj · feat/alpha');
-  await expect(codexRow).toContainText('beta-proj · fix/beta');
-  // The raw path the row used to lead with is gone from it (kept only as the tooltip).
-  await expect(claudeRow.locator('[data-testid="rail-lead"]')).not.toContainText('/');
-  expect(await stripe(claudeRow)).not.toBe(await stripe(codexRow));
+  // The row reads as its card does (process-line.ts): the project's letters in its own colour, its name, then the title
+  // each fake set, on a line of its own.
+  await expect(claudeRow.locator('[data-testid="rail-mark"]')).toHaveAttribute('data-mark', 'Ap', { timeout: 15_000 });
+  await expect(codexRow.locator('[data-testid="rail-mark"]')).toHaveAttribute('data-mark', 'Bp', { timeout: 15_000 });
+  await expect(claudeRow.locator('[data-testid="rail-lead"]')).toHaveText('alpha-proj');
+  await expect(codexRow.locator('[data-testid="rail-lead"]')).toHaveText('beta-proj');
+  await expect(claudeRow.locator('[data-testid="rail-about"]')).toHaveText('claude-task', { timeout: 15_000 });
+  await expect(codexRow.locator('[data-testid="rail-about"]')).toHaveText('codex-task', { timeout: 15_000 });
   await sidebar.screenshot({ path: join(SHOTS, 'rail-after-sidebar.png') });
 
   // Hovering a row shows the dock's details card for it.

@@ -3,12 +3,14 @@
    * One terminal in a COMPACT dock column: an icon about the size of a phone app's, for work you
    * only need to keep an eye on.
    *
-   * - The process's kind (its mark: the agent's, else the program's monogram) inside the activity
-   *   ring (StateRing, the app's one vocabulary for "what is it doing").
+   * - The project: its letters in its own colour, inside the activity ring (StateRing, the app's one vocabulary for
+   *   "what is it doing"). Who works there is a small tag on the corner (the agent's mark). Without a project the icon is
+   *   the program's own mark.
+   * - Under it the project, what it is about, and what it is doing with for how long (process-line.ts, the words every
+   *   list uses). CPU and memory are in the hover card.
    * - On its corner, what waits, each an icon and a count (CountMark, the mark every view draws): questions it asks
    *   you, and messages its agent has not read; pressing one opens them. Then its own status badges, in its own
    *   words (activity_report / OSC 7501).
-   * - Under it, apart from those: CPU and memory, each beside its icon, when the daemon measured them.
    * - One status mark for the most urgent state (dockStatusMark): needs input, gone quiet, failed,
    *   lost, exited — with its words as the caption and in the tooltip.
    *
@@ -28,8 +30,11 @@
   import { openPostInColumn } from '$lib/utils/post-open';
   import { unreadWords } from '$lib/utils/unread-messages';
   import CountMark from './marks/CountMark.svelte';
-  import MarkIcon from './marks/MarkIcon.svelte';
-  import { INTERRUPTION_LABEL, processHoverRows, processIdentity, processInBackground, processListName, processRingFlow, processRingState } from '$lib/stores/process-identity';
+  import { humanClock } from '$lib/stores/human-clock.svelte';
+  import { lineDetail, stateText } from '$lib/utils/process-line';
+  import { outcomeAlerts } from '$lib/utils/run-outcome';
+  import { projectFace } from '$lib/utils/project-face';
+  import { INTERRUPTION_LABEL, processHoverRows, processIdentity, processInBackground, processLineOf, processListName, processRingFlow, processRingState, processStateLine } from '$lib/stores/process-identity';
   import type { AgentChatSlot } from '$lib/stores/desktop-overlay.svelte';
   import { chatNeedsClock } from '$lib/stores/ai-chat.svelte';
   import { activityClock } from '$lib/stores/activity-clock.svelte';
@@ -42,6 +47,8 @@
 
   interface Props {
     process: DesktopProcess;
+    /** What tells it from another icon that reads the same (process-line.ts `tellApart`). */
+    twin?: string;
     /** A panel of this command is a tile of its own: the card goes by the program's name (pane-tabs). */
     besidePanels?: boolean;
     isForeground: boolean;
@@ -57,13 +64,11 @@
   }
 
   let {
-    process,
-    besidePanels = false, isForeground, executing, hasError = false, chat, desktopName, dragging = false,
+    process, twin, besidePanels = false, isForeground, executing, hasError = false, chat, desktopName, dragging = false,
     tabIndex = 0, describedBy, onUndock, menuItems
   }: Props = $props();
 
   // Its launch line (`cdsp -c`) is no name: such a terminal goes by its project, as on its rail row.
-  const name = $derived(processListName(process, chat));
   const identity = $derived(processIdentity(process, chat, { besidePanels }));
   const ringState = $derived(processRingState(process, { chat, executing }));
   /** Whether the working light turns: while the terminal's activity flows (activity-flow.svelte.ts). */
@@ -81,6 +86,7 @@
     state: ringState,
     exited: process.state === 'exited',
     exitCode: process.exitCode,
+    exitOutcome: process.exitOutcome,
     interrupted: interrupted ? INTERRUPTION_LABEL[interrupted] ?? interrupted : undefined,
     suspended: process.state !== 'exited' && processSuspension.isSuspended(process.daemonProcessId),
     hasError
@@ -103,19 +109,24 @@
   /** Its state in the shapes every other surface draws (Decision 8), as a badge at the face's lower right. */
   /** Working only for its agent's background work (the daemon's `phase`): the slow, dimmed ring and orb, never a live turn's. */
   const inBackground = $derived(ringState === 'working' && processInBackground(process));
-  const orb = $derived(dockOrb({ state: ringState, exited: process.state === 'exited', exitCode: process.exitCode, agent: identity.agent !== null, background: inBackground }));
 
   const badges = $derived(dockStatusBadges({ status: daemon?.badges ?? [] }));
   const figures = $derived(dockFigures({ cpuPercent: usage?.cpuPercent, rssBytes: usage?.rssBytes }));
   /** Every mark in words: the accessible name, and the menu's lines for a touch screen, which has no hover. */
   const words = $derived([...(asks ? [asksWords(asks)] : []), ...(unread ? [unreadWords(unread)] : []), ...badges.map((b) => b.title), ...figures.map((b) => b.title)]);
 
-  // The label is always its name, so two waiting agents stay told apart (Decision 8); its state goes on the line
-  // under it, in place of CPU and memory (which the hover card keeps).
-  const caption = $derived(identity.leadKind === 'project' ? identity.lead : name);
+  const line = $derived(processLineOf(process, chat, { besidePanels }));
+  const name = $derived(process.type === 'agent' ? line.about ?? line.lead : processListName(process, chat));
+  const face = $derived(line.leadIsProject ? projectFace(line.lead) : null);
+  const detail = $derived(lineDetail(line, twin));
+  $effect(() => humanClock.acquire());
+  const stateSaid = $derived(processStateLine(process, ringState, humanClock.now));
+  const orb = $derived(dockOrb({ state: stateSaid.word === 'quiet' ? 'stalled' : ringState, exited: process.state === 'exited', exitCode: process.exitCode === 0 || outcomeAlerts(process.exitOutcome) ? process.exitCode : undefined, agent: identity.agent !== null, background: inBackground }));
   const needsYou = $derived(status?.key === 'needs-input');
+  /** The state in words: a loss, a failure or an end says its own; else what it is doing and for how long. */
+  const stateWords = $derived(status && !['needs-input', 'stalled', 'disconnected', 'suspended'].includes(status.key) ? status.label : stateText(stateSaid));
   const accessibleName = $derived(
-    `${name}${identity.leadKind === 'project' && identity.lead !== name ? `, ${identity.lead}` : ''} — ${status?.label ?? ACTIVITY_STATE_LABEL[ringState]}`
+    `${identity.who}: ${line.lead}${detail.text ? `, ${detail.text}` : ''}${detail.beside ? `, ${detail.beside}` : ''} — ${stateWords}`
     + (words.length ? `; ${words.join(', ')}` : '')
   );
 
@@ -154,8 +165,8 @@
   data-status={status?.key ?? null}
   class:foreground={isForeground}
   class:exited={process.state === 'exited'}
-  class:agent={identity.color !== null}
-  style:--agent-color={identity.color}
+  class:project={!!face}
+  style:--project-color={face?.color ?? null}
   role="button"
   tabindex={tabIndex}
   aria-label={accessibleName}
@@ -178,7 +189,8 @@
 >
   <div class="icon-face">
     <StateRing state={ringState} alert={ringAlert} background={inBackground} flow={ringFlow} body glyph={false} announce={false} tooltip={false} />
-    <span class="icon-mark" data-testid="dock-mark" data-mark={identity.mark} aria-hidden="true"></span>
+    <span class="icon-mark" data-testid="dock-project" data-mark={face?.mark ?? identity.mark} aria-hidden="true"></span>
+    <span class="icon-agent" class:only={!face} data-testid="dock-mark" data-agent={identity.agent} data-mark={identity.mark} aria-hidden="true"></span>
     {#if status && !orbSaysStatus(status.key)}
       <span class="icon-status" data-testid="dock-icon-status" data-tone={status.tone} aria-hidden="true">{status.icon}</span>
     {/if}
@@ -207,18 +219,10 @@
       <span class="icon-badge" data-kind={b.kind} data-testid="dock-icon-badge" aria-hidden="true">{b.text}</span>
     {/each}
   </span>
-  <span class="icon-caption" data-testid="dock-icon-caption" class:needs={needsYou}>{caption}</span>
-  <!-- Its line is always there, so a figure arriving moves nothing. A state that has a word takes it. -->
-  <span class="icon-figures" data-testid="dock-icon-figures" aria-hidden="true">
-    {#if status}
-      <span class="figure state-line" class:needs={needsYou} data-testid="dock-icon-state">{status.label}</span>
-    {:else}
-      {#each figures as f (f.kind)}
-        <span class="figure" data-kind={f.kind}><MarkIcon kind={f.kind === 'cpu' ? 'cpu' : 'memory'} size={11} />{f.text}</span>
-      {/each}
-    {/if}
-  </span>
-  <span class="sr-only" role="status">{name}: {status?.label ?? ACTIVITY_STATE_LABEL[ringState]}</span>
+  <span class="icon-lead" data-testid="dock-icon-caption">{line.lead}</span>
+  {#if detail.text || detail.beside}<span class="icon-about" class:branch={detail.isBranch} data-testid="dock-icon-about">{[detail.text, detail.beside].filter(Boolean).join(' · ')}</span>{/if}
+  <span class="icon-state" data-testid="dock-icon-state" class:needs={needsYou}>{stateWords}</span>
+  <span class="sr-only" role="status">{line.lead}: {status?.label ?? ACTIVITY_STATE_LABEL[ringState]}</span>
 </div>
 
 {#if hover.open}
@@ -253,9 +257,9 @@
     /* The ring's light is drawn behind the content, under a copy of this background (StateRing `body`). */
     isolation: isolate;
     --ring-body: var(--bg-primary);
-    width: 52px;
-    height: 52px;
-    border-radius: 14px;
+    width: 46px;
+    height: 46px;
+    border-radius: 13px;
     display: grid;
     place-items: center;
     background: var(--ring-body);
@@ -264,17 +268,39 @@
 
   .dock-icon.foreground .icon-face { border-color: var(--accent, #4a9eff); }
 
-  .dock-icon.agent .icon-face {
-    --ring-body: color-mix(in srgb, var(--agent-color) 22%, var(--bg-primary));
-    border-color: color-mix(in srgb, var(--agent-color) 60%, transparent);
+  .dock-icon.project .icon-face {
+    --ring-body: color-mix(in srgb, var(--project-color) 24%, var(--bg-primary));
+    border-color: color-mix(in srgb, var(--project-color) 60%, transparent);
   }
 
   .icon-mark {
     font-size: 17px;
     font-weight: 600;
-    text-transform: uppercase;
-    letter-spacing: 0.02em;
   }
+
+  /* Who works there: small and neutral, so the project's colour is the only one on the icon. */
+  .icon-agent {
+    position: absolute;
+    left: -5px;
+    bottom: -4px;
+    min-width: 17px;
+    height: 15px;
+    padding: 0 2px;
+    box-sizing: border-box;
+    border-radius: 5px;
+    display: grid;
+    place-items: center;
+    border: 1px solid var(--border-strong, var(--border-color));
+    background: var(--bg-secondary);
+    color: var(--text-muted);
+    font-size: 9px;
+    font-weight: 700;
+    line-height: 1;
+    z-index: 6;
+  }
+
+  .icon-agent::before { content: attr(data-mark); }
+  .icon-agent.only { display: none; }
 
   .icon-mark::before { content: attr(data-mark); }
 
@@ -317,7 +343,7 @@
   .icon-badges {
     position: absolute;
     /* Out past the face, over the column's own margin: the marks must not cover who it is. */
-    right: max(1px, calc(50% - 43px));
+    right: max(1px, calc(50% - 40px));
     top: -2px;
     display: flex;
     flex-direction: column;
@@ -339,27 +365,6 @@
     background: var(--bg-secondary);
     border: 1px solid var(--border-color);
     color: var(--text-primary, inherit);
-  }
-
-  .icon-figures {
-    display: flex;
-    justify-content: center;
-    gap: 6px;
-    max-width: 100%;
-    height: 13px;
-    overflow: hidden;
-    font-size: 10px;
-    line-height: 13px;
-    font-variant-numeric: tabular-nums;
-    color: var(--text-muted);
-  }
-
-  .figure {
-    --mark-cut: var(--bg-secondary);
-    display: inline-flex;
-    align-items: center;
-    gap: 2px;
-    white-space: nowrap;
   }
 
   .icon-menu {
@@ -389,20 +394,45 @@
     .icon-menu { opacity: 1; }
   }
 
-  .icon-caption {
+  .icon-lead,
+  .icon-about,
+  .icon-state {
     max-width: 100%;
-    font-size: 10px;
     overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-    color: var(--fg-muted);
     text-align: center;
   }
 
-  /* Needs-you: the name turns amber and bold, and the line under it says so (Decision 8). */
-  .icon-caption.needs { color: var(--state-needs); font-weight: 600; }
-  .state-line { color: var(--fg-muted); }
-  .state-line.needs { color: var(--state-needs); }
+  .icon-lead {
+    margin-top: 5px;
+    font-size: var(--fs-meta);
+    font-weight: 650;
+    line-height: 1.25;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    color: var(--text-primary);
+  }
+
+  .icon-about {
+    font-size: var(--fs-label);
+    line-height: 1.3;
+    white-space: nowrap;
+    text-overflow: ellipsis;
+    /* What tells one from the next of its project: read before the state under it. */
+    color: var(--text-primary);
+  }
+
+  .icon-about.branch::before { content: '⎇ '; }
+
+  .icon-state {
+    font-size: var(--fs-label);
+    line-height: 1.3;
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+    text-overflow: ellipsis;
+    color: var(--text-muted);
+  }
+
+  .icon-state.needs { color: var(--tx-needs); font-weight: 600; }
 
   .sr-only {
     position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px;

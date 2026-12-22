@@ -11,6 +11,7 @@
 import type { ActivityState } from './activity-state';
 import type { HoverRow } from './dock-hover';
 import { unreadWords } from './unread-messages';
+import { exitWords, type RunOutcome } from './run-outcome';
 import { paneTileState, tileState } from './tile-header';
 import type { OrbState } from '$lib/components/rail/StateOrb.svelte';
 
@@ -29,6 +30,7 @@ export interface DockStatusFacts {
   state: ActivityState;
   exited: boolean;
   exitCode?: number;
+  exitOutcome?: RunOutcome;
   /** An interruption's words (INTERRUPTION_LABEL), when one is on it. */
   interrupted?: string;
   suspended: boolean;
@@ -38,9 +40,7 @@ export interface DockStatusFacts {
 
 export function dockStatusMark(f: DockStatusFacts): DockStatusMark | null {
   if (f.exited) {
-    // One vocabulary (Decision 4): done, failed · exit N, or ended when the status is not known.
-    const label = f.exitCode === undefined || f.exitCode === null ? 'ended' : f.exitCode === 0 ? 'done' : `failed · exit ${f.exitCode}`;
-    return { key: 'exited', icon: '■', tone: 'muted', label };
+    return { key: 'exited', icon: '■', tone: 'muted', label: exitWords(f.exitCode, f.exitOutcome) };
   }
   if (f.interrupted) return { key: 'interrupted', icon: '⚠', tone: 'warning', label: f.interrupted };
   if (f.state === 'needs-input') return { key: 'needs-input', icon: '!', tone: 'attention', label: 'needs you' };

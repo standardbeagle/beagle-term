@@ -30,7 +30,9 @@ import { pendingOf, reviewPlaceName } from '$lib/utils/review-list';
 import { hostLabelOf } from '$lib/utils/host-name';
 import { formatUserVars } from '$lib/terminal/user-vars';
 import { processActivityState } from '$lib/utils/process-activity-state';
-import { chosenName, dockIdentity, type DockIdentity } from '$lib/utils/dock-identity';
+import { agentFace, chatLabelText, chosenName, dockIdentity, isKnownAgent, programOf, type DockIdentity } from '$lib/utils/dock-identity';
+import { terminalLabel, type TerminalLabel } from '$lib/utils/terminal-label';
+import { processLine, stateLine, type ProcessLine, type StateLine } from '$lib/utils/process-line';
 import { dockHoverRows, lastNonBlank, type HoverRow } from '$lib/utils/dock-hover';
 import { ringMotionWords } from '$lib/utils/ring-motion';
 import { motion } from '$lib/stores/motion.svelte';
@@ -175,6 +177,12 @@ export function processWhere(process: DesktopProcess, chat?: AgentChatSlot): Pro
   return { cwd, repo: process.startRepo ?? (cwd ? projectsStore().identityOf(hostKey, cwd) : undefined) };
 }
 
+/** Its host's home folder and platform: from its own session manager, else any on its host; undefined until one says. */
+function homeOf(process: DesktopProcess) {
+  const own = process.sessionManagerId ? sessionManagerStore.getSessionManager(process.sessionManagerId) : undefined;
+  return own?.env?.home ? own.env : sessionManagerStore.managersOn(processConnectionKey(process)).find((m) => m.env?.home)?.env;
+}
+
 /**
  * Where a process runs, as a header shows it: `processWhere`'s directory — for a terminal the one
  * its row records it started in (`startCwd`, kept by the daemon's layout), so it is known for a
@@ -186,9 +194,7 @@ export function processWhere(process: DesktopProcess, chat?: AgentChatSlot): Pro
 export function processCwdDisplay(process: DesktopProcess, chat?: AgentChatSlot): { text: string; raw: string } | null {
   const raw = processWhere(process, chat).cwd;
   if (!raw) return null;
-  const own = process.sessionManagerId ? sessionManagerStore.getSessionManager(process.sessionManagerId) : undefined;
-  const env = own?.env?.home ? own.env
-    : sessionManagerStore.managersOn(processConnectionKey(process)).find((m) => m.env?.home)?.env;
+  const env = homeOf(process);
   return { text: collapseHome(raw, env?.home, isCaseInsensitivePlatform(env?.platform)) || raw, raw };
 }
 
@@ -240,6 +246,99 @@ export function processListName(process: DesktopProcess, chat?: AgentChatSlot): 
   return processRowName(process, chat) ?? processTitle(process);
 }
 
+/** What an agent chat runs: its own word, else the label its process was given from it. */
+function chatCommandOf(process: DesktopProcess, chat?: AgentChatSlot): string {
+  const command = (chat?.session.init as Record<string, unknown> | null | undefined)?.command;
+  return typeof command === 'string' && command ? command : chatLabelText(process.name);
+}
+
+/**
+ * The project a list says a process is in: the daemon's word for where it works, else the repository the page knows, else
+ * the folder's name. The home folder is no project: a program there is known by what it is.
+ */
+function listProjectOf(process: DesktopProcess, chat?: AgentChatSlot): string | null {
+  // The daemon names a folder that is no repository by its folder, the home folder included.
+  const where = processWhere(process, chat);
+  if (where.repo?.state !== 'repo') {
+    if (processCwdDisplay(process, chat)?.text === '~') return null;
+    // A shell's home comes a moment after its folder. Until then the folder may be the home one: named as a project it
+    // would take the name back at once, and its row would change height under the pointer.
+    if (process.type === 'powershell' && !homeOf(process)) return null;
+  }
+  const said = daemonProjectName(activityIdOf(process));
+  if (said) return said;
+  return processProjectName(process, chat);
+}
+
+/** What a process is about and the line that started it, in the words every list uses (`terminalLabel`). */
+export function processLabel(process: DesktopProcess, chat?: AgentChatSlot): TerminalLabel {
+  if (process.type === 'browser' || process.type === 'viewer' || process.type === 'panel')
+    return { title: processTitle(process), project: null, detail: process.command || null };
+  const project = listProjectOf(process, chat);
+  if (process.type === 'agent') {
+    const command = chatCommandOf(process, chat);
+    const prompt = chat?.session.init?.initialPrompt?.trim().split('\n')[0];
+    const program = programOf(command);
+    // Unnamed by a prompt, it is its agent; a label that is no agent's command is the prompt it was named from.
+    const title = prompt || (isKnownAgent(program) ? agentFace(program).label : command) || 'Agent chat';
+    return { title, project: project === title ? null : project, detail: command !== title ? command : null };
+  }
+  if (process.type === 'powershell') return { title: processTitle(process), project, detail: null };
+  const id = activityIdOf(process);
+  const daemon = processActivity.get(id);
+  const named = processActivity.nameOf(id);
+  const chosen = named ? null : chosenName(process);
+  return terminalLabel({
+    name: named?.name ?? chosen ?? daemon?.title, nameSource: named?.nameSource ?? (chosen ? 'user' : daemon?.title && daemon.agent ? 'title' : null),
+    commandLine: named?.commandLine ?? [process.command, ...(process.args ?? [])].join(' '),
+    agent: daemon?.agent, project, fallback: process.name
+  });
+}
+
+/** A title that is only the agent's own name. */
+function isAgentLabel(title: string, agent: string | null | undefined): boolean {
+  return !!agent && title === agentFace(agent).label;
+}
+
+/** How every list of running programs says a process: its project, then what it is about (process-line.ts). */
+export function processLineOf(process: DesktopProcess, chat?: AgentChatSlot, opts: { besidePanels?: boolean } = {}): ProcessLine {
+  const label = processLabel(process, chat);
+  // A command shown beside its panels goes by its program, as its tab and each panel's "from …" call it (dock-identity.ts).
+  if (opts.besidePanels && process.type === 'pty' && !processActivity.get(activityIdOf(process))?.agent) return processLine({ title: label.title });
+  // The daemon's word on where it works, branch included; the page's own reading only when it has given none.
+  const said = processActivity.placeOf(activityIdOf(process))?.project;
+  const repo = said ? undefined : processWhere(process, chat).repo;
+  return { ...processLine({ ...label, branch: said ? said.branch : repo?.state === 'repo' ? repo.branch : null }), untitled: isAgentLabel(label.title, processActivity.get(activityIdOf(process))?.agent) };
+}
+
+/** `processLineOf` for a terminal in a shell's transcript, which is no process of the desktop's: by its daemon id. */
+export function terminalLineOf(activityId: string, command: string): ProcessLine {
+  const named = processActivity.nameOf(activityId);
+  const at = processActivity.placeOf(activityId);
+  const sm = sessionManagerStore.getSessionManager(processActivity.sessionManagerOf(activityId) ?? '');
+  const home = !at?.project?.branch && !!at?.dir?.cwd && at.dir.cwd === sm?.env?.home;
+  const place = home ? undefined : at?.project;
+  const agent = processActivity.get(activityId)?.agent;
+  const label = terminalLabel({
+    name: named?.name, nameSource: named?.nameSource, commandLine: named?.commandLine, agent,
+    project: place?.name, fallback: command
+  });
+  return { ...processLine({ ...label, branch: place?.branch }), untitled: isAgentLabel(label.title, agent) };
+}
+
+/** What it is doing and for how long, in the words every list uses; `state` is the one its ring shows. */
+export function processStateLine(process: DesktopProcess, state: ActivityState, now: number): StateLine {
+  const id = activityIdOf(process);
+  const daemon = processActivity.get(id);
+  const interrupted = interruptions.forOwner(process.id);
+  return stateLine({
+    state, now, why: daemon?.why, turnStartedAt: daemon?.turnStartedAt, since: processActivity.statusCell(id)?.since,
+    interrupted: interrupted ? INTERRUPTION_LABEL[interrupted] ?? interrupted : null,
+    suspended: process.state !== 'exited' && processSuspension.isSuspended(process.daemonProcessId),
+    silent: process.type === 'pty' && !daemon?.agent && (daemon?.state ?? 'unknown') === 'unknown'
+  });
+}
+
 /** Who runs in the process and what it is working on (`dockIdentity`, over the stores' facts). */
 export function processIdentity(process: DesktopProcess, chat?: AgentChatSlot,
   opts: { besidePanels?: boolean } = {}): DockIdentity {
@@ -251,6 +350,7 @@ export function processIdentity(process: DesktopProcess, chat?: AgentChatSlot,
   return dockIdentity({
     type: process.type,
     agentKind: process.agentKind,
+    chatCommand: process.type === 'agent' ? chatCommandOf(process, chat) : undefined,
     daemonAgent: daemon?.agent,
     command: process.command,
     displayName: processTitle(process),
@@ -338,7 +438,9 @@ export function processHoverRows(
   const reviews = process.daemonProcessId
     ? pendingOf(surfaces.all).filter((r) => r.surface.ownerProcessId === process.daemonProcessId)
     : [];
+  const line = processLineOf(process, chat);
   const rows = dockHoverRows({
+    title: line.untitled ? undefined : line.about ?? undefined,
     identity: f.identity,
     model: chat?.session.stats?.model,
     commandLine: process.type === 'pty' ? [process.command, ...(process.args ?? [])].join(' ') : undefined,

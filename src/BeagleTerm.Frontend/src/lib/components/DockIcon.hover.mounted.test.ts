@@ -22,6 +22,7 @@ const h = vi.hoisted(() => ({
 
 vi.mock('$lib/stores/process-activity.svelte', () => ({
   processActivity: {
+    statusCell: () => undefined,
     get: (id: string) => h.activity.get(id),
     notification: (id: string) => h.notices.get(id),
     nameOf: () => undefined,
@@ -91,7 +92,7 @@ describe('DockIcon hover', () => {
     h.activity.set('d1', { state: 'needs-input', agent: 'claude', evidence: 'Allow edit?' });
     const icon = render();
     await settle();
-    expect(icon.getAttribute('aria-label')).toContain('claude');
+    expect(icon.getAttribute('aria-label')).toContain('Claude Code');
     expect(icon.hasAttribute('title')).toBe(false);
     expect(icon.querySelectorAll('[title]')).toHaveLength(0);
 

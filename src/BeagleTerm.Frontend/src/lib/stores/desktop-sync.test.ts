@@ -336,3 +336,59 @@ describe('desktop-sync', () => {
     expect(calls.focus).toEqual(['agent/tile-run1']);
   });
 });
+
+describe('this window\'s own edit wins over anything older', () => {
+  const sentId = () => (vi.mocked(tryRequest).mock.calls.at(-1)![1] as { originRequestId: string }).originRequestId;
+  const row = (kind: string, over: Record<string, unknown> = {}) => [{ id: 'a', name: 'a', processes: [{ id: 'p', placement: { kind } }], ...over }];
+  const edit = (type: Parameters<typeof sendLayoutCommand>[0], payload: Record<string, unknown>) => { sendLayoutCommand(type, payload); return sentId(); };
+  beforeEach(() => { resetOwnEdits(); vi.mocked(tryRequest).mockClear(); });
+
+  for (const [act, mine, old] of [['dock then undock', 'pane', 'drawer'], ['undock then dock', 'drawer', 'pane']] as const) {
+    it(`${act}: rows from before the second act do not take it back`, async () => {
+      const { sync, calls } = make([desktop('a', 'a', ['p'])]);
+      const id = edit('desktop:setPlacement', { processId: 'p', placement: mine });
+      // The daemon's own write about the terminal, made before the edit reached it.
+      await sync.onChanged(change(1, { op: 'updateProcess', processId: 'p', desktops: row(old) as never }));
+      expect(calls.placement).toEqual([]);
+      await sync.onChanged(change(2, { op: 'setPlacement', processId: 'p', origin: { clientId: 'gui', requestId: id }, self: true, desktops: row(mine) as never }));
+      // Somebody else's later act is newer: it counts.
+      await sync.onChanged(change(3, { op: 'setPlacement', processId: 'p', origin: { clientId: 'cli', requestId: 'x' }, desktops: row(old) as never }));
+      expect(calls.placement).toEqual([['a', 'p', old]]);
+    });
+  }
+
+  it('an older change still being applied when the edit is confirmed does not take it back either', async () => {
+    let answer!: (rows: unknown[]) => void;
+    const h = make([desktop('a', 'a', ['p'])]);
+    h.deps.list = () => new Promise((r) => { answer = r as never; });
+    const older = h.sync.onChanged(change(1, { op: 'create', desktops: [...row('drawer'), { id: 'new', name: 'new', processes: [] }] as never }));
+    const id = edit('desktop:setPlacement', { processId: 'p', placement: 'pane' });
+    await h.sync.onChanged(change(2, { op: 'setPlacement', processId: 'p', origin: { clientId: 'gui', requestId: id }, self: true, desktops: row('pane') as never }));
+    answer([]);
+    await older;
+    expect(h.calls.placement).toEqual([]);
+  });
+
+  it('a name, the dock columns and a move are held the same way', async () => {
+    const { sync, calls } = make([desktop('a', 'a', ['p']), desktop('b')]);
+    edit('desktop:rename', { id: 'a', name: 'mine' });
+    edit('desktop:setDockColumns', { desktopId: 'a', columns: [] });
+    edit('desktop:addProcess', { desktopId: 'b', process: { id: 'p' } });
+    await sync.onChanged(change(1, { op: 'rename', desktops: row('drawer', { name: 'theirs', dockColumns: [{ id: 'x' }] }) as never }));
+    await sync.onChanged(change(2, { op: 'moveProcess', processId: 'p', desktopId: 'a', desktops: row('drawer', { dockColumns: [{ id: 'x' }] }) as never }));
+    expect([calls.rename, calls.columns, calls.placement, calls.relocate]).toEqual([[], [], [], []]);
+  });
+
+  it('a listing asked for before the edit was confirmed does not take it back', async () => {
+    let answer!: (rows: unknown[]) => void;
+    const h = make([desktop('a', 'a', ['p'])]);
+    await h.sync.onChanged(change(1, { op: 'rename', desktops: [] }));
+    h.deps.list = () => new Promise((r) => { answer = r as never; });
+    const listing = h.sync.relist(null);
+    const id = edit('desktop:setPlacement', { processId: 'p', placement: 'pane' });
+    await h.sync.onChanged(change(2, { op: 'setPlacement', processId: 'p', origin: { clientId: 'gui', requestId: id }, self: true, desktops: row('pane') as never }));
+    answer(row('drawer'));
+    await listing;
+    expect(h.calls.placement).toEqual([]);
+  });
+});

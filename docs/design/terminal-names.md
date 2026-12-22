@@ -191,8 +191,12 @@ addressing by either still works).
   a desktop owned by ANOTHER host's daemon (a WSL tab on a Windows desktop) keeps its old daemon name
   until the window also sends `process.rename` to the terminal's daemon; the window does not yet.
   `bctl term rename` and MCP `terminal_rename` call `process.rename` directly.
-- The dock card still leads with the project (its task line carries the name); the dock's own design
-  is unchanged here.
+- The dock's cards and icons and the rail's rows say a program in one way (`processLineOf`, `processStateLine`,
+  `utils/process-line.ts`): the project first, with its letters and steady colour (`utils/project-face.ts`), then the
+  name, then what it is doing and for how long. Two that would read the same are told apart by branch, else by number
+  (`tellApart`). What needs the user is drawn first; the rest keep their order (`utils/list-order.ts`). An ended
+  terminal leaves both lists by itself, one that did not end cleanly only once it has been seen
+  ([states](../states/ended-leaves.md)).
 - `hostName` from the daemon is its computer's name: the alias a user reaches it by is the GUI's
   knowledge (its SSH config), so CLI output names the computer, the window names the alias.
 - Antigravity sets no session title today; it is named `Antigravity · <project>` until it does.

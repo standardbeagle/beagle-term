@@ -11,7 +11,9 @@ describe('a compact icon\'s status mark', () => {
   });
 
   it('shows the one most urgent thing', () => {
-    expect(dockStatusMark(facts({ exited: true, exitCode: 2, state: 'needs-input' }))).toMatchObject({ key: 'exited', label: 'failed · exit 2' });
+    expect(dockStatusMark(facts({ exited: true, exitCode: 2, state: 'needs-input' }))).toMatchObject({ key: 'exited', label: 'exit 2' });
+    // Only what the daemon calls the machinery's fault is a failure.
+    expect(dockStatusMark(facts({ exited: true, exitCode: 127, exitOutcome: { outcome: 'infra-failed', cause: 'tool-missing', alerts: true } }))).toMatchObject({ label: 'failed · exit 127' });
     expect(dockStatusMark(facts({ interrupted: 'daemon restarted', state: 'needs-input' }))?.key).toBe('interrupted');
     expect(dockStatusMark(facts({ state: 'needs-input', hasError: true }))).toMatchObject({ key: 'needs-input', tone: 'attention' });
     expect(dockStatusMark(facts({ state: 'disconnected', hasError: true }))?.key).toBe('disconnected');

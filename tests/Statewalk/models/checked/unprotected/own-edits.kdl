@@ -1,0 +1,79 @@
+// UNPROTECTED VARIANT of ../own-edits.kdl, for evidence only: the window applies rows older than its own edit
+// `statewalk check` on it must report the invariant violation; testwalk does not run it.
+// This window's own layout edit wins over anything older (stores/own-edits.ts, desktop-sync.ts).
+//
+// A window shows an edit at once and tells the daemon. The daemon announces every write with the full rows it then holds,
+// in revision order, whoever made it. So a write it made just before the edit reached it is announced with the old
+// value, and that announcement reaches the window after the user's act. The echo of the window's own edit is skipped: it
+// is on screen already.
+//
+// Here a terminal is brought back from the dock while an older announcement, which still has it docked, is on its way.
+// The undock and the dock are the same with the two places swapped.
+//
+// Safety: once everything sent has arrived, the window shows what the daemon holds (`window-agrees`). The unprotected
+// variant (unprotected/own-edits.kdl) applies the older rows, as the window did: the terminal goes back on the dock and stays.
+//
+// Check and TLC only: the order in which the page hears its echoes is the page's own. own-edits.test.ts and
+// desktop-sync.test.ts drive the cases, in both directions and for names, columns and moves.
+model "unprotected-own-edits"
+fixture "a-docked-terminal"
+
+actor "user" role="user"
+actor "window" role="window"
+actor "daemon" role="daemon"
+
+machine "Window" {
+    state "ShowsDocked" initial=#true terminal=#true observe="the window draws it on the dock"
+    state "ShowsPane" terminal=#true observe="the window draws it in its pane"
+    instance "w"
+}
+
+machine "Daemon" {
+    state "HoldsDocked" initial=#true terminal=#true observe="the row says drawer"
+    state "HoldsPane" terminal=#true observe="the row says pane"
+    instance "d"
+}
+
+machine "Edit" {
+    state "None" initial=#true terminal=#true observe="the user has not touched it"
+    state "Sent" observe="desktop:setPlacement is on its way to the daemon"
+    state "Written" observe="the daemon has written it; its echo is on its way back"
+    state "Confirmed" terminal=#true observe="the window has heard its own echo"
+    instance "e"
+
+    action "undock" description="the user brings it back: shown at once, and sent" {
+        move from="None" to="Sent"
+        roles "user"
+        effect instance="w" from="ShowsDocked" to="ShowsPane"
+    }
+    action "write" description="the daemon writes the edit and announces it" {
+        move from="Sent" to="Written"
+        roles "daemon"
+        effect instance="d" from="HoldsDocked" to="HoldsPane"
+    }
+    action "echo" description="the window hears its own edit: nothing to apply. The feed is in order, so what was announced before it has arrived" {
+        move from="Written" to="Confirmed"
+        roles "window"
+        requires "o in (Quiet, Arrived)" bound=#true
+    }
+}
+
+machine "Older" {
+    state "Quiet" initial=#true terminal=#true observe="nothing older was announced"
+    state "OnItsWay" observe="an announcement whose rows still have it docked is on its way"
+    state "Arrived" terminal=#true observe="the window has heard it"
+    instance "o"
+
+    action "announce" environment=#true description="the daemon writes something else about the desktop, before the edit reaches it" {
+        move from="Quiet" to="OnItsWay"
+        roles "daemon"
+        requires "d is HoldsDocked" bound=#true
+    }
+    action "hear" description="the older rows arrive and are applied" {
+        move from="OnItsWay" to="Arrived"
+        roles "window"
+        effect instance="w" from="ShowsPane" to="ShowsDocked"
+    }
+}
+
+invariant "window-agrees" "(e is Confirmed and o in (Quiet, Arrived)) => (w is ShowsPane and d is HoldsPane)"

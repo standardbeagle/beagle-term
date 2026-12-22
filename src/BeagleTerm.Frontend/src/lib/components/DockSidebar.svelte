@@ -65,7 +65,9 @@
   import { projectSummaryStore } from '$lib/stores/project-summary.svelte';
   import { send } from '$lib/stores/messages';
   import { processActivityState } from '$lib/utils/process-activity-state';
-  import { processRingState } from '$lib/stores/process-identity';
+  import { processLineOf, processRingState } from '$lib/stores/process-identity';
+  import { tellApart } from '$lib/utils/process-line';
+  import { needsFirst, storedOrder } from '$lib/utils/list-order';
   import { askingPostsOf } from '$lib/utils/post-placement';
   import { posts } from '$lib/stores/posts.svelte';
   import { processActivity, type DaemonActivity } from '$lib/stores/process-activity.svelte';
@@ -239,18 +241,33 @@
   /** Every column is closed: while a process is in hand, one still comes out to take it. */
   const noneDrawn = $derived(drawnList.length === 0);
   const byColumn = $derived((noneDrawn && drop ? drawnColumns(columns, dockStore.view, []).slice(0, 1) : drawnList)
-    .map((d) => ({ column: d.column, processes: live(dockStore.dockedInDrawn(desktop.id, d)) })));
+    .map((d) => {
+      const stored = live(dockStore.dockedInDrawn(desktop.id, d));
+      // What needs the user is drawn first; the rest keep the user's own order, and a drag writes that order back.
+      return { column: d.column, stored: stored.map((p) => p.id), processes: needsFirst(stored, needsUser) };
+    }));
+
+  function chatOf(p: DesktopProcess) {
+    return p.type === 'agent' ? overlayManager?.overlayStates.get(desktop.id)?.chatForProcess(p.id) : undefined;
+  }
+
+  function needsUser(p: DesktopProcess): boolean {
+    return askingPostsOf(posts.all, [p.daemonProcessId]).length > 0 || processRingState(p, { chat: chatOf(p), executing: false }) === 'needs-input';
+  }
 
   /** Docked, and in no drawn column: counted in the status bar, which brings them back, and says when one needs the user. */
   const undrawn = $derived.by(() => {
     const shown = new Set(drawnList.flatMap((d) => dockStore.dockedInDrawn(desktop.id, d)));
     return live(dockStore.dockedFor(desktop.id)).filter((p) => !shown.has(p.id));
   });
-  const undrawnNeeding = $derived(undrawn.filter((p) => askingPostsOf(posts.all, [p.daemonProcessId]).length > 0
-    || processRingState(p, {
-      chat: p.type === 'agent' ? overlayManager?.overlayStates.get(desktop.id)?.chatForProcess(p.id) : undefined,
-      executing: false
-    }) === 'needs-input').length);
+  const undrawnNeeding = $derived(undrawn.filter(needsUser).length);
+
+  /** The commands a peeled-out panel names as its pane (pane-tabs): their cards go by the program's name. */
+  const besidePanels = $derived(new Set(desktopStore.desktops.flatMap((d) => d.processes)
+    .flatMap((p) => (p.type === 'panel' && p.panelHostProcessId ? [p.panelHostProcessId] : []))));
+
+  /** What tells cards that read the same apart, over the whole dock: two columns show one desktop. */
+  const twins = $derived(tellApart(byColumn.flatMap((c) => c.processes).map((p) => ({ key: p.id, line: processLineOf(p, chatOf(p), { besidePanels: besidePanels.has(p.id) }) }))));
 
   /** Every docked process, column by column: the keyboard walks them in this order. */
   const dockedProcesses = $derived(byColumn.flatMap((c) => c.processes));
@@ -612,9 +629,6 @@
   // A drag still in flight when this unmounts would strand two window listeners.
   $effect(() => () => stopDrag?.());
 
-  /** The commands a peeled-out panel names as its pane (pane-tabs): their cards go by the program's name. */
-  const besidePanels = $derived(new Set(desktopStore.desktops.flatMap((d) => d.processes)
-    .flatMap((p) => (p.type === 'panel' && p.panelHostProcessId ? [p.panelHostProcessId] : []))));
 </script>
 
 <aside
@@ -670,7 +684,7 @@
       <span class="sr-only" id="dock-keys-{desktop.id}">Arrow keys move between docked processes, Enter brings one back,
         Delete shuts it down, Escape goes back. The menu key opens a card's menu, which moves it to another column.</span>
     {/if}
-    {#each byColumn as { column, processes }, ci (column.id)}
+    {#each byColumn as { column, processes, stored }, ci (column.id)}
       {@const collapsedCol = columnCollapsed(column)}
       {@const ids = processes.map((p) => p.id)}
       <section
@@ -722,11 +736,14 @@
           <SortableList
             items={processes}
             key={(p) => p.id}
-            onReorder={(order) => dockStore.reorder(desktop.id, [...order, ...dockStore.dockedFor(desktop.id).filter((id) => !order.includes(id))])}
+            onReorder={(moved) => {
+              const order = storedOrder(stored, ids, moved);
+              dockStore.reorder(desktop.id, [...order, ...dockStore.dockedFor(desktop.id).filter((id) => !order.includes(id))]);
+            }}
             showHandle={!collapsedCol && column.type === 'preview'}
             handleTestId="dock-drag-handle"
             label="{columnName(column, ci)} column"
-            gap={column.type === 'compact' ? '2px' : '6px'}
+            gap="6px"
             outside={outsideColumn(column.id)}
             onDropOutside={dropTileOutside}
             onDragMove={(at) => { dragOverColumn = at ? (columnBodyAt(at.x, at.y)?.dataset.columnId ?? null) : null; }}
@@ -736,6 +753,7 @@
               {#if column.type === 'compact' && !collapsedCol}
                 <DockIcon
                   process={proc}
+                  twin={twins.get(proc.id)}
                   besidePanels={besidePanels.has(proc.id)}
                   desktopName={desktop.name}
                   dragging={meta.dragging}
@@ -746,11 +764,12 @@
                   describedBy="dock-keys-{desktop.id}"
                   onUndock={() => undockToFront(proc)}
                   menuItems={() => tileMenu(proc)}
-                  chat={proc.type === 'agent' ? overlayManager?.overlayStates.get(desktop.id)?.chatForProcess(proc.id) : undefined}
+                  chat={chatOf(proc)}
                 />
               {:else}
                 <DockCard
                   process={proc}
+                  twin={twins.get(proc.id)}
                   besidePanels={besidePanels.has(proc.id)}
                   desktopName={desktop.name}
                   dragging={meta.dragging}
@@ -765,7 +784,7 @@
                   onShutdown={() => shutDown(proc)}
                   screen="scaled"
                   menuItems={() => tileMenu(proc)}
-                  chat={proc.type === 'agent' ? overlayManager?.overlayStates.get(desktop.id)?.chatForProcess(proc.id) : undefined}
+                  chat={chatOf(proc)}
                 />
               {/if}
             {/snippet}
@@ -1051,6 +1070,13 @@
   .dock-icon-btn:focus-visible {
     opacity: 1;
     border-color: var(--border-color);
+  }
+
+  /* The grip is for a hand that is about to move a card: there while the pointer or the keyboard is on the card. */
+  @media (hover: hover) {
+    .dock-column-body :global(.sortable-handle) { opacity: 0; }
+    .dock-column-body :global(.sortable-item:hover .sortable-handle),
+    .dock-column-body :global(.sortable-item:focus-within .sortable-handle) { opacity: 1; }
   }
 
   .dock-column-body {

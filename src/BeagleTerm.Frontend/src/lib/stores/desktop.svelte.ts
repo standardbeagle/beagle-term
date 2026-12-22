@@ -1770,7 +1770,7 @@ function createDesktopStore() {
     // tiles restarted their `claude` — then the old exits marked all five tiles exited while their
     // new terminals ran. The dock still drew them; the Inbox, which skips an exited process,
     // listed none, until a reload rebuilt the state with no old daemon to report.
-    for (const ownerId of owners) if (!holdsRunningTerminal(ownerId)) retireExitedTile(ownerId);
+    for (const ownerId of owners) if (!holdsRunningTerminal(ownerId)) retireExitedTile(ownerId, exitCode, outcome);
     return true;
   }
 
@@ -1803,11 +1803,11 @@ function createDesktopStore() {
    * after its program ended disabled the input on "Connecting..." for good — Ctrl+C out of a
    * tiled `claude` left nothing to type into. A block inside a PowerShell process is not a tile.
    */
-  function retireExitedTile(processId: string) {
+  function retireExitedTile(processId: string, exitCode: number | null, outcome?: RunOutcome) {
     for (const d of desktops) {
       const p = d.processes.find((x) => x.id === processId);
       if (!p || p.type !== 'pty') continue;
-      updateProcess(d.id, p.id, (pp) => ({ ...pp, state: 'exited' }));
+      updateProcess(d.id, p.id, (pp) => ({ ...pp, state: 'exited', exitCode: exitCode ?? undefined, exitOutcome: outcome }));
       if (d.foregroundProcessId !== p.id) continue;
       let next = successorForegroundProcessId(d.processes, p.id, dockedOn(d.id));
       // Everything else is docked: an ended terminal takes no typing, so the shell is in front, docked or not.
@@ -1847,13 +1847,13 @@ function createDesktopStore() {
     const plan = endedTileResume(desktopId, processId);
     const p = desktops.find((d) => d.id === desktopId)?.processes.find((x) => x.id === processId);
     if (!plan || !p?.sessionManagerId) return false;
-    updateProcess(desktopId, processId, (pp) => ({ ...pp, state: 'running' }));
+    updateProcess(desktopId, processId, (pp) => ({ ...pp, state: 'running', exitCode: undefined, exitOutcome: undefined }));
     const executionId = exec.createDesktopPtyTerminal(
       processId,
       { command: plan.argv[0], args: plan.argv.slice(1) },
       { sessionManagerId: p.sessionManagerId, ...(plan.cwd ? { cwd: plan.cwd } : {}) });
     if (!executionId) {
-      updateProcess(desktopId, processId, (pp) => ({ ...pp, state: 'exited' }));
+      updateProcess(desktopId, processId, (pp) => ({ ...pp, state: 'exited', exitCode: p.exitCode, exitOutcome: p.exitOutcome }));
       return false;
     }
     setForeground(desktopId, processId);
@@ -2201,7 +2201,7 @@ function createDesktopStore() {
           for (const entry of exited) {
             for (const desktop of desktops) {
               const p = desktop.processes.find((p) => p.sessionId === entry.sessionId);
-              if (p) updateProcess(desktop.id, p.id, (pp) => ({ ...pp, state: 'exited' }));
+              if (p) updateProcess(desktop.id, p.id, (pp) => ({ ...pp, state: 'exited', exitCode: entry.exitCode ?? undefined }));
             }
           }
         });
@@ -2757,6 +2757,11 @@ function createDesktopStore() {
     /** The daemon ids of the live terminals inside a process's transcript. */
     liveInlineDaemonIds: proc.liveInlineDaemonIds,
     dismissProcess: proc.dismissProcess,
+    /** Whether a process is one of its desktop's panes now, in front or beside it. */
+    isPaneOf: (desktopId: string, processId: string) => {
+      const d = desktops.find((x) => x.id === desktopId);
+      return !!d && hasPane(panes.layoutOf(d), processId);
+    },
     endedTileResume,
     resumeEndedTile,
     closePtySession: proc.closePtySession,

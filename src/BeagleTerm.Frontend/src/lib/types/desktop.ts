@@ -1,3 +1,4 @@
+import type { RunOutcome } from '$lib/utils/run-outcome';
 import type { PaneLayout } from '$lib/utils/pane-layout';
 // Desktop session model types
 // Each tab is a "desktop" that hosts multiple processes with a unified output stream.
@@ -96,6 +97,8 @@ export interface DesktopProcess {
   source?: ProcessSource;
   startedAt: string;
   exitCode?: number;
+  /** How it ended, as its daemon classified it (run-outcome.ts). */
+  exitOutcome?: RunOutcome;
   pid?: number;
   connectionProfileId?: string;
   connectionStatus?: string;

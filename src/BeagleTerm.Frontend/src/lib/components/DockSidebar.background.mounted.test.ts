@@ -33,7 +33,7 @@ vi.mock('$lib/stores/rpc', async (importOriginal) => ({
 }));
 vi.mock('$lib/stores/overlay-manager.svelte', () => ({ getOverlayManager: () => undefined }));
 vi.mock('$lib/stores/process-activity.svelte', () => ({
-  processActivity: { get: () => undefined, notification: () => undefined }
+  processActivity: { get: () => undefined, notification: () => undefined, nameOf: () => undefined, placeOf: () => undefined, statusCell: () => undefined }
 }));
 vi.mock('$lib/stores/process-preview.svelte', () => ({
   processPreview: { get: () => undefined, watch: () => () => {} }

@@ -15,6 +15,8 @@ export interface DockHoverInput {
   model?: string;
   /** The command line, for a program (shown when it says more than the name). */
   commandLine?: string;
+  /** What it is about, whole: a list may have had to cut it. */
+  title?: string;
   repo?: RepoIdentity;
   cwd?: string;
   host: { kind: SourceKind; label: string };
@@ -41,7 +43,7 @@ export interface DockHoverInput {
 }
 
 export type HoverRowKey =
-  | 'agent' | 'program' | 'project' | 'cwd' | 'host' | 'state' | 'waiting' | 'status' | 'last'
+  | 'title' | 'agent' | 'program' | 'project' | 'cwd' | 'host' | 'state' | 'waiting' | 'status' | 'last'
   | 'desktop' | 'reviews' | 'vars' | 'asks' | 'messages' | 'cpu' | 'memory' | 'motion';
 
 export interface HoverRow {
@@ -96,6 +98,7 @@ export function lastNonBlank(lines: readonly string[] | undefined): string | und
 export function dockHoverRows(input: DockHoverInput): HoverRow[] {
   const rows: HoverRow[] = [];
   const id = input.identity;
+  if (input.title) rows.push({ key: 'title', label: 'Title', value: input.title });
 
   if (id.agent) {
     rows.push({ key: 'agent', label: 'Agent', value: input.model ? `${id.who} · ${input.model}` : id.who });

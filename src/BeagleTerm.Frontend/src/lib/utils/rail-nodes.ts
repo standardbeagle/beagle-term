@@ -713,6 +713,15 @@ export function nodeAccessibleName(n: RailNode, age: string | null): string {
   return `${parts.join(', ')}. Enter to open.`;
 }
 
+/**
+ * A program row's accessible name: the words it shows, in the order it shows them, so someone who says what they see
+ * reaches it; then what only a badge or a colour says — a failure, the agent, else the kind of row.
+ */
+export function programAccessibleName(n: RailNode, shown: ReadonlyArray<string | null | undefined>, who?: string | null): string {
+  const words = shown.filter((w): w is string => !!w);
+  return [...words, ...lastFailurePhrases(n).filter((w) => !words.includes(w)), who ?? KIND_WORD[n.kind]].filter(Boolean).join(', ');
+}
+
 /** A desktop's children, counted for its accessible name: "1 needs you", "2 working". */
 /**
  * What a desktop's terminals are doing, worst first, zeros omitted (core-state UI, Decision 7): disconnected, needs

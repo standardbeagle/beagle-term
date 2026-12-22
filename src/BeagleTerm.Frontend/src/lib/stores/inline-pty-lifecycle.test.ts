@@ -1358,6 +1358,8 @@ describe('the front after a tile ends', () => {
     expect(frontKindOf(frontProcess())).toBe('session');
     const tile = desktopStore.desktops.find((d) => d.id === 'd1')!.processes.find((p) => p.id === 'tile-1');
     expect(tile?.state).toBe('exited');
+    // How it ended goes with it: the lists keep a failed one until it has been seen (ended-leave.ts).
+    expect(tile?.exitCode).toBe(130);
     expect(sent('desktop:setForeground')).toContainEqual(expect.objectContaining({ processId: 'd1-p0' }));
   });
 

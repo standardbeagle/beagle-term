@@ -33,6 +33,11 @@ describe('dockHoverRows', () => {
     expect(rows.reviews).toBeUndefined();
   });
 
+  it('has the whole title first, for a list that had to cut it', () => {
+    expect(dockHoverRows(input({ title: 'Summit transparent feature rendering' }))[0]).toEqual({ key: 'title', label: 'Title', value: 'Summit transparent feature rendering' });
+    expect(byKey(dockHoverRows(input())).title).toBeUndefined();
+  });
+
   it('shows what it is waiting on, as attention, when it needs input', () => {
     const rows = dockHoverRows(input({ state: 'needs-input', stateSince: NOW - 2 * 60_000, waitingOn: 'Do you want to proceed?', lastLine: 'Do you want to proceed?' }));
     const k = byKey(rows);

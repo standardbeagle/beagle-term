@@ -12,7 +12,7 @@ vi.mock('$lib/stores/messages', () => ({
   getConnectionStatus: vi.fn(() => 'connected')
 }));
 
-import { processHoverRows, processIdentity, processListName, processProjectName, processRingFlow, processRowName } from './process-identity';
+import { processHoverRows, processIdentity, processLineOf, processListName, processProjectName, processRingFlow, processRowName } from './process-identity';
 import { activityFlow } from './activity-flow.svelte';
 import { motion } from './motion.svelte';
 import { processActivity } from './process-activity.svelte';
@@ -120,5 +120,24 @@ describe('processHoverRows: a ring that is still says why', () => {
     motion.apply({ tier: 'full', reasons: [] });
     expect(processHoverRows(p, { identity: processIdentity(p), state: 'working' }).find((r) => r.key === 'motion')).toBeUndefined();
     motion.reset();
+  });
+});
+
+describe('processLineOf: a command shown beside its panels', () => {
+  const at = tile({ name: 'usage-fake', command: 'usage-fake --open', startCwd: '/home/u/work/track', startRepo: { state: 'none' } });
+  it('goes by its program, as its tab and "from …" call it; alone, by its project', () => {
+    expect(processLineOf(at)).toMatchObject({ lead: 'track', about: 'usage-fake' });
+    expect(processLineOf(at, undefined, { besidePanels: true })).toMatchObject({ lead: 'usage-fake', about: null });
+  });
+  it('an agent keeps its project', () => {
+    processActivity.apply({ processId: 'p-beside', state: 'working', agent: 'claude' });
+    expect(processLineOf({ ...at, daemonProcessId: 'p-beside' } as DesktopProcess, undefined, { besidePanels: true }).lead).toBe('track');
+  });
+});
+
+describe('processLineOf: a shell whose home is not known yet', () => {
+  it('claims no project, so its row does not change height a moment later', () => {
+    const shell = { id: 's', name: 'PowerShell', type: 'powershell', command: 'pwsh', state: 'running', startedAt: '', source: { kind: 'local', cwd: '/home/u' } } as unknown as DesktopProcess;
+    expect(processLineOf(shell)).toMatchObject({ lead: 'PowerShell', leadIsProject: false });
   });
 });
