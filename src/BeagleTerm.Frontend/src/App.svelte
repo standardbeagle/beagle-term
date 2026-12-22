@@ -168,6 +168,12 @@
 
   // --- Panel toggles (the right rail's visibility is dockStore's) ---
   let showEnvVars = $state(false);
+  /** The right-hand panel opened last: in a narrow window they share one place, and it is the one in front. */
+  let frontPanel = $state<'env' | 'modules' | 'plugins' | 'ports'>('env');
+  $effect(() => { if (showEnvVars) frontPanel = 'env'; });
+  $effect(() => { if (showModules) frontPanel = 'modules'; });
+  $effect(() => { if (showPlugins) frontPanel = 'plugins'; });
+  $effect(() => { if (showPorts) frontPanel = 'ports'; });
   let showModules = $state(false);
   let showPlugins = $state(false);
   let showFileTree = $state(false);
@@ -1195,6 +1201,9 @@
         <div class="desktop-content" class:hidden={!isActive} data-desktop-id={desktop.id}>
           {#if showFileTree}
             <div class="filetree-panel">
+              <!-- Over every state of the tree, waiting and unavailable ones too. -->
+              <button data-panel-close type="button" class="filetree-close" data-testid="filetree-close"
+                title="Close the file tree" aria-label="Close the file tree" onclick={() => (showFileTree = false)}>×</button>
               {#if ftSmId && ftRoot}
                 <!-- Keyed remount: FileTree treats (sessionManagerId, rootPath) as its identity;
                      a foreground switch or cd re-roots the tree via a clean unwatch/rewatch. -->
@@ -1240,7 +1249,7 @@
           {#if showPorts}
             <!-- Right-edge sibling of .filetree-panel: one drawer per desktop, scoped to that
                  desktop's foreground session, so a port always names a host you are attached to. -->
-            <div class="ports-panel">
+            <div class="ports-panel" class:front={frontPanel === 'ports'}>
               <PortsDrawer sessionManagerId={ftSmId} onClose={() => (showPorts = false)} />
             </div>
           {/if}
@@ -1259,18 +1268,18 @@
     </main>
     <ProcessDragGhost />
     {#if showEnvVars}
-      <div class="env-panel-container">
+      <div class="env-panel-container" class:front={frontPanel === 'env'}>
         <EnvVarsPanel onClose={() => (showEnvVars = false)} />
       </div>
     {/if}
     {#if showModules}
-      <div class="modules-panel-container">
+      <div class="modules-panel-container" class:front={frontPanel === 'modules'}>
         <!-- Scoped like the file tree and the ports drawer: the active desktop's foreground session. -->
         <ModulesPanel sessionManagerId={modulesSessionManagerId} onClose={() => (showModules = false)} />
       </div>
     {/if}
     {#if showPlugins}
-      <div class="plugins-panel-container">
+      <div class="plugins-panel-container" class:front={frontPanel === 'plugins'}>
         <PluginsPanel onClose={() => (showPlugins = false)} />
       </div>
     {/if}
@@ -1641,7 +1650,29 @@
     flex-direction: column;
     border-right: 1px solid var(--border);
     background: var(--surface-base);
+    position: relative;
   }
+
+  .filetree-close {
+    position: absolute;
+    top: 3px;
+    right: 4px;
+    z-index: 1;
+    width: 26px;
+    height: 26px;
+    border: none;
+    border-radius: 4px;
+    background: transparent;
+    color: var(--text-muted);
+    font-size: calc(var(--font-size) * 1.15);
+    line-height: 1;
+    cursor: pointer;
+  }
+  .filetree-close:hover { background: var(--surface-hover); color: var(--text-primary); }
+  :global([data-input-mode='touch']) .filetree-close { width: 40px; height: 32px; top: 0; }
+  /* The path in the tree's own header ends before the ×. */
+  .filetree-panel :global(.filetree > .header) { padding-right: 34px; }
+  :global([data-input-mode='touch']) .filetree-panel :global(.filetree > .header) { padding-right: 48px; }
 
   .filetree-ask-again {
     margin: 0 12px;
@@ -1707,6 +1738,41 @@
     width: 420px;
     flex-shrink: 0;
     overflow: hidden;
+  }
+
+  /* A window too narrow for the panel beside the work: it lies over the work's edge, as the opened rail does
+     (DesktopSidebar .overlaid), and the work keeps its width, so its terminals are not resized. Beside it, a 450 px
+     panel left a 960 px window under 250 px of work, and pushed half of itself out of a 683 px one. Its × puts it away. */
+  @media (max-width: 1400px) {
+    .env-panel-container,
+    .modules-panel-container,
+    .plugins-panel-container {
+      position: absolute;
+      top: 0;
+      right: 0;
+      bottom: 0;
+      z-index: 35; /* under the opened rail (40) */
+      max-width: calc(100% - 48px);
+      box-shadow: -8px 0 24px var(--scrim-overlay);
+    }
+    .env-panel-container.front,
+    .modules-panel-container.front,
+    .plugins-panel-container.front { z-index: 36; }
+  }
+  @media (max-width: 760px) {
+    .desktop-content { position: relative; }
+    .filetree-panel,
+    .ports-panel {
+      position: absolute;
+      top: 0;
+      bottom: 0;
+      z-index: 35; /* under the opened rail (40) */
+      max-width: calc(100% - 48px);
+      box-shadow: 0 0 24px var(--scrim-overlay);
+    }
+    .filetree-panel { left: 0; }
+    .ports-panel { right: 0; }
+    .ports-panel.front { z-index: 36; }
   }
 
   .power-wrap { position: relative; display: inline-block; }
