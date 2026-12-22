@@ -15,7 +15,7 @@ namespace BeagleTerm.Tests.Shutdown;
 /// </summary>
 public sealed class ChatUpgradeClassTests : IDisposable
 {
-    private readonly string _dir = Path.Combine(Path.GetTempPath(), "beagle-chat-upgrade-tests", Guid.NewGuid().ToString("N"));
+    private readonly string _dir = TestTemp.NewPath("beagle-chat-upgrade-tests-");
 
     public void Dispose()
     {

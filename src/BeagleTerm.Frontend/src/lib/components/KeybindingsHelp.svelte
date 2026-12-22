@@ -2,11 +2,12 @@
   import { PANEL_BINDINGS } from '$lib/utils/panel-keys';
   import { onMount } from 'svelte';
   import { keybindingsStore, type KeyBinding } from '$lib/stores/keybindings.svelte';
-  import { prefixKey } from '$lib/stores/prefix-key.svelte';
+  import { leaderStore } from '$lib/stores/leader.svelte';
+  import { sheetSections } from '$lib/leader/sheet';
 
   interface Props {
     onClose: () => void;
-    /** Open filtered (the prefix key's `?` opens on its own section). */
+    /** Open filtered. */
     initialQuery?: string;
   }
 
@@ -19,7 +20,12 @@
   }
 
   const sections: Section[] = [
-    { title: 'Prefix', badge: `${prefixKey.label} then`, bindings: keybindingsStore.getPrefixBindings() },
+    // The leader's tree, from the layout the menu draws, so these are the user's own keys.
+    ...sheetSections(leaderStore.layout, (code) => leaderStore.keyLabel(code)).map((s) => ({
+      title: s.title === 'One key' ? 'Leader' : `Leader: ${s.title.split('+')[1]}`,
+      badge: `${leaderStore.label} then`,
+      bindings: s.rows.map((r) => ({ keys: r.keys, action: r.id, description: r.label, context: 'global' as const }))
+    })),
     { title: 'Browsing history', badge: 'Alt+Up to enter', bindings: keybindingsStore.getBlockBindings() },
     { title: 'Desktop Management', badge: 'Ctrl', bindings: keybindingsStore.getBindingsByTier(1) },
     { title: 'Process Management', badge: 'Shift+Alt', bindings: keybindingsStore.getBindingsByTier(2) },

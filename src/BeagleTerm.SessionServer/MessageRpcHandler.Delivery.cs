@@ -58,7 +58,8 @@ internal sealed partial class MessageRpcHandler
 
     /// <summary>
     /// Whether this daemon knows every process it runs. Before that (a start that takes terminals over) one that is not here may
-    /// still arrive, so nothing is refused for it. The same rule as <see cref="ConversationFollow"/>'s.
+    /// still arrive, so nothing is refused for it. The same rule as <see cref="ConversationFollow"/>'s. Asked BEFORE a process is
+    /// looked for: the other way round, one taken over between the two is missed and then counts as ended.
     /// </summary>
     internal Func<bool> Settled { get; set; } = () => true;
 
@@ -92,6 +93,7 @@ internal sealed partial class MessageRpcHandler
     /// </summary>
     internal void StartDeliveries()
     {
+        _ = SweepNeverTakenOverAsync();
         if (Deliveries is not { } store) return;
         lock (_ending)
         {
@@ -101,7 +103,7 @@ internal sealed partial class MessageRpcHandler
         GiveUpOld();
         TellGiven();
         TellSenders();
-        _giveUp ??= store.Time.CreateTimer(_ => { GiveUpOld(); TellSenders(); }, null, GiveUpEvery, GiveUpEvery);
+        _giveUp ??= store.Time.CreateTimer(_ => { GiveUpOld(); TellSenders(); _ = SweepNeverTakenOverAsync(); }, null, GiveUpEvery, GiveUpEvery);
     }
 
     internal void StopDeliveries() => Interlocked.Exchange(ref _giveUp, null)?.Dispose();
@@ -418,8 +420,9 @@ internal sealed partial class MessageRpcHandler
         var text = $"{item.Id}: {EndNote(item)}.\nIt began: {Shorten(item.Body.Text, 200)}";
         var id = "n" + item.Id;
         var from = new ProcessMailboxes.Sender("beagleterm", null, null, "BeagleTerm", DaemonClientId, Verified: true);
+        var settled = Settled(); // before the process is looked for
         var result = MailProcess(store, sender, at => new(id, item.Body.Thread ?? item.Id, item.Id, from, at.Address, at.ProcessId, text, "mailbox", store.Now), null, out _);
-        if (result is null && !Settled()) return;
+        if (result is null && !settled) return;
         if (result is not (ProcessMailboxes.EnqueueResult.NotSaved or ProcessMailboxes.EnqueueResult.Upgrading)) store.Told(item.Id);
     }
 
@@ -774,6 +777,7 @@ internal sealed partial class MessageRpcHandler
         ProcessMailboxes.Message Mail((string Address, string ProcessId) at) =>
             new(id, Clean(body, "thread", MaxThreadChars) ?? id, Clean(body, "replyTo", MaxThreadChars), sender, at.Address, at.ProcessId, text, "mailbox", store.Now - age);
 
+        var settled = Settled(); // before the process is looked for
         // By id first: the process, the one that resumed its agent, or mail kept for that. Else by name, among those that run.
         var process = Resolve(to)?.Id ?? (to[0] == '%' ? null : to);
         if (process == to && Resolve(to) is null)
@@ -784,7 +788,7 @@ internal sealed partial class MessageRpcHandler
         }
         DeliveryStore.Outcome? Nobody(out string reason)
         {
-            reason = Settled() ? "not-saved" : "starting";
+            reason = settled ? "not-saved" : "starting";
             return reason == "starting" ? null : Refuse("no-recipient");
         }
         if (process is null) return Nobody(out why);
