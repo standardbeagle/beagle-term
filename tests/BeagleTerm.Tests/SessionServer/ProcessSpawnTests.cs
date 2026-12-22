@@ -172,9 +172,10 @@ public class ProcessSpawnTests : IAsyncLifetime
         var smId = await CreateSessionManagerAsync();
         using var temp = TestTempDir.Create("spawn-cwd");
         var dir = temp.Path;
+        // Wide enough for any temp root: the tail is the screen's text, and at 80 columns a CI runner's path wrapped.
         var spawned = await _bridge.SendRequestAsync("process.spawn", new
         {
-            sessionManagerId = smId, command = "bash", args = new[] { "-c", "pwd" }, cols = 80, rows = 24, cwd = dir
+            sessionManagerId = smId, command = "bash", args = new[] { "-c", "pwd" }, cols = 1000, rows = 24, cwd = dir
         });
         Assert.False(spawned.IsError, spawned.Error?.Message);
         var processId = spawned.Result!.Value.GetProperty("processId").GetString();
