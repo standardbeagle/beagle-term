@@ -50,7 +50,7 @@
   button {
     padding: 0 8px;
     min-height: 22px;
-    font-size: 11px;
+    font-size: calc(11 * var(--px, 1px));
     color: var(--fg-primary);
     background: transparent;
     border: 1px solid var(--border-color);
