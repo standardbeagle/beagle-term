@@ -38,6 +38,18 @@ function createConsoleMoves() {
     offer = null;
   }
 
+  function tellDaemon(stub: MoveStub): void {
+    void tryRequest('desktop:recordConsoleMove', {
+      daemonProcessId: stub.daemonProcessId,
+      consoleId: stub.consoleId,
+      ...(stub.executionId ? { executionId: stub.executionId } : {}),
+      ...(stub.hostKey ? { hostKey: stub.hostKey } : {}),
+      ...(stub.seq ? { seq: stub.seq } : {}),
+      name: stub.name,
+      place: { kind: stub.place.kind, ...(stub.place.desktopId ? { desktopId: stub.place.desktopId } : {}) }
+    });
+  }
+
   return {
     /** The stubs of one CLI, in its order. */
     of(consoleId: string): MoveStub[] {
@@ -55,18 +67,22 @@ function createConsoleMoves() {
      */
     record(stub: MoveStub, undo: () => void): void {
       stubs.set(stub.daemonProcessId, stub);
-      void tryRequest('desktop:recordConsoleMove', {
-        daemonProcessId: stub.daemonProcessId,
-        consoleId: stub.consoleId,
-        ...(stub.executionId ? { executionId: stub.executionId } : {}),
-        ...(stub.hostKey ? { hostKey: stub.hostKey } : {}),
-        ...(stub.seq ? { seq: stub.seq } : {}),
-        name: stub.name,
-        place: { kind: stub.place.kind, ...(stub.place.desktopId ? { desktopId: stub.place.desktopId } : {}) }
-      });
+      tellDaemon(stub);
       clearOffer();
       offer = { stub, undo, until: Date.now() + UNDO_MS };
       offerTimer = setTimeout(clearOffer, UNDO_MS);
+    },
+
+    /**
+     * The item is on another desktop than its record says (it was moved again there): the record follows, so it still
+     * names the right desktop once that one is closed. No undo of its own.
+     */
+    follow(daemonProcessId: string, desktopId: string, desktopName?: string): void {
+      const stub = stubs.get(daemonProcessId);
+      if (!stub || (stub.place.kind === 'desktop' && stub.place.desktopId === desktopId)) return;
+      const next: MoveStub = { ...stub, place: { kind: 'desktop', desktopId, ...(desktopName ? { desktopName } : {}) } };
+      stubs.set(daemonProcessId, next);
+      tellDaemon(next);
     },
 
     /** `Ctrl+Alt+Z`: undoes the last move while its offer stands. False when there is none. */

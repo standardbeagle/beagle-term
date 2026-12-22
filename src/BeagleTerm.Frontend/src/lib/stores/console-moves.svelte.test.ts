@@ -33,6 +33,22 @@ describe('consoleMoves', () => {
     expect(consoleMoves.undoLast()).toBe(false);
   });
 
+  it('follows an item that moved again: the record names the desktop it is on now, once, with no undo of its own', () => {
+    consoleMoves.record({ ...stub('a', 3), place: { kind: 'desktop', desktopId: 'B', desktopName: 'B' } }, () => {});
+    consoleMoves.dismissOffer();
+    tryRequest.mockClear();
+    consoleMoves.follow('a', 'B', 'B');
+    expect(tryRequest).not.toHaveBeenCalled();
+    consoleMoves.follow('a', 'C', 'Third');
+    consoleMoves.follow('a', 'C', 'Third');
+    expect(consoleMoves.of('cli')[0].place).toEqual({ kind: 'desktop', desktopId: 'C', desktopName: 'Third' });
+    expect(tryRequest).toHaveBeenCalledOnce();
+    expect(tryRequest).toHaveBeenCalledWith('desktop:recordConsoleMove', expect.objectContaining({ daemonProcessId: 'a', seq: 3, place: { kind: 'desktop', desktopId: 'C' } }));
+    expect(consoleMoves.undoOffer).toBeNull();
+    consoleMoves.follow('gone', 'C');
+    expect(consoleMoves.of('cli')).toHaveLength(1);
+  });
+
   it('drops an item when it ends: the record goes here and on the daemon, and its undo with it', () => {
     consoleMoves.record(stub('a'), () => {});
     consoleMoves.ended('a');

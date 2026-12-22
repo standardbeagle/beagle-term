@@ -345,28 +345,37 @@ test.describe('the output meets the command bar', () => {
     });
   }
 
-  test('going to a terminal that moved to a desktop closed since opens that desktop again', async ({ page }) => {
+  test('going to a terminal that moved twice, to desktops closed since, opens the one it is on', async ({ page }) => {
     await open(page);
     await startLongPty(page);
     await moveLastToNewDesktop(page);
-    const moved = await page.evaluate(async () => {
+    // Moved again from there, as dragging its row in the sidebar does; then both desktops are closed.
+    const [first, last] = await page.evaluate(async () => {
       const { desktopStore } = (await import('/src/lib/stores/desktop.svelte.ts' as string)) as { desktopStore: {
-        activeDesktopId: string; desktops: { id: string }[]; closeDesktop(id: string): void;
+        activeDesktopId: string; desktops: { id: string; processes: { id: string }[] }[]; createDesktop(): string;
+        setActiveDesktop(id: string): void; moveProcessToDesktop(processId: string, to: string): boolean;
       } };
-      const id = desktopStore.desktops.find((d) => d.id !== desktopStore.activeDesktopId)!.id;
-      desktopStore.closeDesktop(id);
-      return id;
+      const here = desktopStore.activeDesktopId;
+      const from = desktopStore.desktops.find((d) => d.id !== here)!;
+      const to = desktopStore.createDesktop();
+      desktopStore.setActiveDesktop(here);
+      if (!desktopStore.moveProcessToDesktop(from.processes.at(-1)!.id, to)) throw new Error('not moved');
+      return [from.id, to];
     });
+    await page.evaluate(async (ids) => {
+      const { desktopStore } = (await import('/src/lib/stores/desktop.svelte.ts' as string)) as { desktopStore: { closeDesktop(id: string): void } };
+      for (const id of ids) desktopStore.closeDesktop(id);
+    }, [first, last]);
     const at = () => page.evaluate(async () => {
       const { desktopStore } = (await import('/src/lib/stores/desktop.svelte.ts' as string)) as { desktopStore: {
         activeDesktopId: string; desktops: { id: string }[]; detachedDesktops: { id: string }[];
       } };
-      return { active: desktopStore.activeDesktopId, open: desktopStore.desktops.length, closed: desktopStore.detachedDesktops.map((d) => d.id) };
+      return { active: desktopStore.activeDesktopId, open: desktopStore.desktops.length, closed: desktopStore.detachedDesktops.map((d) => d.id).sort() };
     });
-    await expect.poll(at).toMatchObject({ open: 1, closed: [moved] });
+    await expect.poll(at).toMatchObject({ open: 1, closed: [first, last].sort() });
     await page.locator(`${active} [data-testid="console-header-count"]`).click();
     await page.locator(`${active} [data-testid="live-list"] [data-group="moved"] [data-testid="live-go"]`).click();
-    await expect.poll(at, { timeout: 20_000 }).toEqual({ active: moved, open: 2, closed: [] });
+    await expect.poll(at, { timeout: 20_000 }).toEqual({ active: last, open: 2, closed: [first] });
     await expect(page.locator(`${active} .xterm`).filter({ visible: true }).first()).toContainText(/pty-(row-5|tick)/, { timeout: 20_000 });
   });
 

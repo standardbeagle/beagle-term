@@ -1090,6 +1090,16 @@ import type { Execution } from '$lib/types';
     }
     return out;
   });
+  // A terminal moved on from there: its record follows while this window can see where it is, also with the console behind.
+  $effect(() => {
+    if (!cliRow) return;
+    for (const stub of consoleMoves.of(cliRow.id)) {
+      const at = desktopStore.locateDaemonProcessPane(stub.daemonProcessId);
+      if (!at || at.desktopId === desktopId) continue;
+      const name = desktopStore.desktops.find((d) => d.id === at.desktopId)?.name;
+      untrack(() => consoleMoves.follow(stub.daemonProcessId, at.desktopId, name));
+    }
+  });
   const cliLive = $derived(cliInFront ? renderedExecutions.filter((r) => !r.parked && !r.execution.endTime).map((r) => r.execution) : []);
   let consoleHeader = $state<{ focusNeedsYou: () => boolean } | undefined>(undefined);
   let paneCorner = $state<{ focusCorner: () => boolean; openLiveList: () => void; focusLiveList: () => boolean } | undefined>(undefined);
