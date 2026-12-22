@@ -168,6 +168,22 @@ const SCREENS: readonly Screen[] = [
     }, LONG_HOST),
     close: async () => undefined,
   },
+  {
+    // A terminal the daemon started and asks the window to show ("A tile beside me", bctl desktop place). The process is
+    // no real one: where the tile goes is what is looked at. It is taken away again.
+    id: 'beside', in: ['tight', 'all'],
+    open: (p) => p.evaluate(async (d) => {
+      const { desktopStore } = await import(d);
+      const shell = desktopStore.activeDesktop.processes.find((x: { type: string }) => x.type === 'powershell');
+      desktopStore.adoptTerminal(desktopStore.activeDesktopId,
+        { processId: 'ui-sweep-beside', sessionManagerId: shell.sessionManagerId, title: 'claude · repo-20261221-2331', command: 'claude', args: [] });
+    }, DESKTOP),
+    close: (p) => p.evaluate(async (d) => {
+      const { desktopStore } = await import(d);
+      const tile = desktopStore.activeDesktop.processes.find((x: { daemonProcessId?: string }) => x.daemonProcessId === 'ui-sweep-beside');
+      if (tile) desktopStore.killProcess(desktopStore.activeDesktopId, tile.id);
+    }, DESKTOP),
+  },
   { // Last: the hosts stay away for the rest of the page's life.
     id: 'hosts-away', in: ['main', 'tight', 'all'],
     open: async (p) => {
