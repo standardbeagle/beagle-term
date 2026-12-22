@@ -131,8 +131,9 @@ internal sealed class FleetRunCollector : IDisposable
             {
                 var s = _machines.GetValueOrDefault(name);
                 var attempted = s is null || s.AttemptedAt == DateTimeOffset.MinValue ? (long?)null : s.AttemptedAt.ToUnixTimeMilliseconds();
-                bool? behind = s?.CollectedAt is not { } at || now - at > BehindAfter ? true : null;
-                return new FleetRunCollectionWire(name, s?.CollectedAt?.ToUnixTimeMilliseconds(), attempted, s?.Error, s?.Counted ?? 0, behind);
+                var collected = s?.CollectedAt;   // read once: a collection may finish between two looks
+                bool? behind = collected is not { } at || now - at > BehindAfter ? true : null;
+                return new FleetRunCollectionWire(name, collected?.ToUnixTimeMilliseconds(), attempted, s?.Error, s?.Counted ?? 0, behind);
             })
             .ToList();
     }

@@ -35,8 +35,8 @@ internal sealed class TmanListingReader
             if (need > held.Length) Array.Resize(ref held, Math.Max(need, held.Length * 2));
             length += encoder.GetBytes(chars.AsSpan(0, n), held.AsSpan(length), flush: n == 0);
             if (!listing.Take(held.AsSpan(0, length), final: n == 0, out var used)) return null;
-            if (listing._done) return listing.Result;
-            if (n == 0 || length - used > MaxRunChars) return null;
+            if (n == 0) return listing._done ? listing.Result : null;
+            if (length - used > MaxRunChars) return null;
             held.AsSpan(used, length - used).CopyTo(held);
             length -= used;
         }
@@ -61,6 +61,8 @@ internal sealed class TmanListingReader
         used = 0;
         try
         {
+            // After the listing only white space may follow: anything else is a program that went wrong, whatever it printed first.
+            if (_done) return data.IndexOfAnyExcept(" \t\r\n"u8) < 0 && (used = data.Length) >= 0;
             while (!_done)
             {
                 var before = reader;
@@ -96,6 +98,9 @@ internal sealed class TmanListingReader
         catch (JsonException) { return false; }
         used = (int)reader.BytesConsumed;
         _state = reader.CurrentState;
+        if (!_done) return true;
+        if (data[used..].IndexOfAnyExcept(" \t\r\n"u8) >= 0) return false;
+        used = data.Length;
         return true;
     }
 

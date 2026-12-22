@@ -867,7 +867,10 @@ func missingWork(s fleetRunStats) []string {
 		}
 		age := "never read"
 		if c.CollectedAt != nil {
-			age = "last read " + strings.TrimSuffix(time.Duration((s.At-*c.CollectedAt)*int64(time.Millisecond)).Truncate(time.Minute).String(), "0s") + " ago"
+			age = "last read under a minute ago"
+			if d := time.Duration(s.At-*c.CollectedAt) * time.Millisecond; d >= time.Minute {
+				age = "last read " + strings.TrimSuffix(d.Truncate(time.Minute).String(), "0s") + " ago"
+			}
 		}
 		if c.Error != "" {
 			age = c.Error + "; " + age
