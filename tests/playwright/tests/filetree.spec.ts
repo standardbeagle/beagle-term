@@ -129,6 +129,41 @@ test('the panel opened last is in front: the ports, then the file tree opened ov
   await expect.poll(inFront).toBe('ports');
 });
 
+test('the ports list lies over the work beside another panel, and in front when it is opened last or a port asks', async ({ page }) => {
+  const ports = page.locator(`${active}.ports-panel`);
+  const modules = page.locator('.modules-panel-container');
+  const consoleWidth = () => page.locator(`${active}.output-container`).first().evaluate((el) => el.getBoundingClientRect().width);
+  /** Which panel has the middle of the ports list. */
+  const inFront = () => ports.evaluate((el) => {
+    const r = el.getBoundingClientRect();
+    const at = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
+    return at?.closest('.ports-panel') ? 'ports' : at?.closest('.modules-panel-container') ? 'modules' : 'neither';
+  });
+  await page.setViewportSize({ width: 1200, height: 900 });
+  const before = await consoleWidth();
+  await statusMenu(page, 'modules');
+  await expect(modules).toBeVisible();
+  await statusMenu(page, 'ports');
+  await expect(ports).toBeVisible();
+  await expect.poll(inFront).toBe('ports');
+  expect(await consoleWidth()).toBe(before);
+
+  await page.setViewportSize({ width: 960, height: 900 });
+  await statusMenu(page, 'modules');
+  await expect(modules).toHaveCount(0);
+  await statusMenu(page, 'modules');
+  await expect.poll(inFront).toBe('modules');
+  // As the daemon reports a program that listens on a port nothing is remembered about.
+  await page.evaluate(async () => {
+    const { messageBridge } = (await import('/src/lib/stores/messages.ts' as string)) as { messageBridge: { handleIncomingMessage(m: unknown): void } };
+    messageBridge.handleIncomingMessage({ type: 'forward:detected', payload: {
+      sessionManagerId: 'sm-narrow', host: 'example-host', remotePort: 4321, protocol: 'tcp', policy: 'ask', active: false
+    } });
+  });
+  await page.getByTestId('status-port-prompt').click();
+  await expect.poll(inFront).toBe('ports');
+});
+
 /** Absolute root path shown in the tree header. */
 async function treeRootPath(page: Page): Promise<string> {
   const rootPath = (await fileTree(page).locator('.header .root-label').getAttribute('title'))?.trim();

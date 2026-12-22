@@ -185,7 +185,8 @@
   let showPorts = $state(false);
   // "Reveal in file tree" (a terminal link's menu) shows the tree; the tree then opens its way to the file.
   $effect(() => {
-    if (fileTreeReveal.current) showFileTree = true;
+    // Raised also when it is open already: another panel may lie over it.
+    if (fileTreeReveal.current) { showFileTree = true; raisePanel('files'); }
   });
 
   // The Modules panel is app-level chrome but its contents are one session's: the active
@@ -1306,7 +1307,7 @@
         {@const first = portForwardStore.prompts[0]}
         <button type="button" class="status-btn port-prompt" data-testid="status-port-prompt"
           title="A program is listening on a port that is not forwarded yet. Click to answer."
-          onclick={() => (showPorts = true)}>
+          onclick={() => { showPorts = true; raisePanel('ports'); }}>
           <span class="port-dot" aria-hidden="true"></span>port {first.remotePort} wants forwarding{portForwardStore.prompts.length > 1 ? ` +${portForwardStore.prompts.length - 1}` : ''}
         </button>
       {/if}
@@ -1753,6 +1754,8 @@
      (DesktopSidebar .overlaid), and the work keeps its width, so its terminals are not resized. Beside it, a 450 px
      panel left a 960 px window under 250 px of work, and pushed half of itself out of a 683 px one. Its × puts it away. */
   @media (max-width: 1400px) {
+    .desktop-content { position: relative; }
+    .ports-panel, /* on the same edge as the others: beside the work, one of them would cover it whole */
     .env-panel-container,
     .modules-panel-container,
     .plugins-panel-container {
@@ -1765,21 +1768,18 @@
       box-shadow: -8px 0 24px var(--scrim-overlay);
     }
   }
-  /* The file tree and the ports list likewise, from the width where the rail, one of them and the dock leave the work
+  /* The file tree likewise, on the other edge, from the width where the rail, the tree and the dock leave the work
      under about 200 px: beside it, half a 1920 px screen had a 76 px console. */
   @media (max-width: 1100px) {
-    .desktop-content { position: relative; }
-    .filetree-panel,
-    .ports-panel {
+    .filetree-panel {
       position: absolute;
       top: 0;
+      left: 0;
       bottom: 0;
       z-index: calc(35 + var(--layer)); /* five panels: under the opened rail (40) */
       max-width: calc(100% - 48px);
       box-shadow: 0 0 24px var(--scrim-overlay);
     }
-    .filetree-panel { left: 0; }
-    .ports-panel { right: 0; }
   }
 
   .power-wrap { position: relative; display: inline-block; }
