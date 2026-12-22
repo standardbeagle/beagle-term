@@ -1,0 +1,58 @@
+// UNPROTECTED VARIANT of ../left-message.kdl, for evidence only: the send does not look again after it has saved the message.
+// `statewalk check` fails here: find, adopt, save, done. The terminal is there, and the message waits for nobody.
+model "unprotected-left-message"
+fixture "one-terminal-left"
+
+actor "daemon" role="daemon"
+actor "sender" role="sender"
+
+machine "Terminal" {
+    state "Left" initial=#true terminal=#true observe="it runs in the host, and the server does not hold it: sm.reconcile's stillRunning names it"
+    state "Held" terminal=#true observe="the server holds it"
+    state "Ended" terminal=#true observe="it ended before it was taken over"
+    instance "t"
+
+    action "adopt" description="its host answers: taken over, and given what is saved for it" {
+        move from="Left" to="Held"
+        roles "daemon"
+        effect instance="m" from="Saved" to="Given"
+    }
+    action "end" description="found to have ended: what is saved for it is dropped, and its sender is told" {
+        move from="Left" to="Ended"
+        roles "daemon"
+        effect instance="m" from="Saved" to="Told"
+    }
+}
+
+machine "Send" {
+    state "Begun" initial=#true terminal=#true observe="msg.send has not been looked at"
+    state "Found" observe="the recipient is one of those still to come"
+    state "Written" observe="the message is on disk"
+    state "Over" terminal=#true observe="msg.send is answered: delivered, saved for later"
+    instance "s"
+
+    action "find" description="stillRunning names the recipient" {
+        move from="Begun" to="Found"
+        roles "sender"
+        requires "t is Left" bound=#true
+    }
+    action "save" description="the message is saved" {
+        move from="Found" to="Written"
+        roles "sender"
+        effect instance="m" from="Unsent" to="Saved"
+    }
+    action "done" description="answered, without another look" {
+        move from="Written" to="Over"
+        roles "sender"
+    }
+}
+
+machine "Message" {
+    state "Unsent" initial=#true terminal=#true observe="nobody has it"
+    state "Saved" terminal=#true observe="msg.status: queued; nobody is offered it"
+    state "Given" terminal=#true observe="msg.recv of the terminal lists it"
+    state "Told" terminal=#true observe="msg.status: dropped; msg.recv of the sender lists a message that says so"
+    instance "m"
+}
+
+invariant "no-message-is-forgotten" "s is Over and t in (Held, Ended) => m in (Given, Told)"

@@ -54,6 +54,20 @@ Every rule below is a flake this suite has actually had: `SocketPathBuilderTests
   `Task.WhenAny`) or a best-effort cleanup wait (`try { await x.WaitAsync(…); } catch { }`): a slow
   machine makes those pass, never fail.
 
+- **R9** No fixed name under the system temp directory: `Path.Combine(Path.GetTempPath(), "name"…)`
+  with a bare literal is the same path in every run on the machine. A run's temp state goes in the
+  run's own root under a random name — `TestTemp.CreateSubdirectory("bt-x-")` / `TestTemp.NewPath("bt-x-")`
+  (the root goes when the run ends) — never a random child of a fixed shared parent, and it is removed
+  when the test is done. Test daemons' state roots follow `TestTemp.Root` too
+  (`SessionServer.TestStateRootParent`). Every test daemon used to sit under `$TMPDIR/beagleterm-test-daemon/`;
+  whatever a run failed to remove stayed there for good, and a CI runner's RAM-backed `/tmp` held 2430
+  leaked roots (1.3 GB) after two days. A path that is only a string and is never created may be
+  allowlisted as such.
+- **R10** Every in-process daemon a test makes (`new SessionServer(seed)`,
+  `SessionServer.CreateIsolatedForTests()`, `IsolatedDaemon.Create()`) is disposed in that file —
+  `await using`, or `.DisposeAsync()` — or handed on (an argument, a return, an assignment) to what owns it. Its state
+  root goes only with its `DisposeAsync`.
+
 xUnit allows one `[Collection]` per class; any serial collection satisfies R1/R3/R5/R6.
 
 ## Time limits: one hang bound, budgets that report, clocks the test controls

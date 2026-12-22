@@ -699,13 +699,14 @@ internal sealed class ProcessMailboxes
     /// Mail for a process that has ended, when it is <see cref="Keeps">kept</see>: saved and held for whoever resumes its
     /// agent. Null when nobody will (the caller says the process ended), judged in the same step as <see cref="LetGo"/>.
     /// </summary>
-    internal EnqueueResult? EnqueueKept(Message message, MailboxStore.Taken? taken = null)
+    /// <param name="stillRunning">It has not ended: this daemon has yet to take it over, and gives it its mail then.</param>
+    internal EnqueueResult? EnqueueKept(Message message, MailboxStore.Taken? taken = null, bool stillRunning = false)
     {
         EnqueueResult result;
         lock (_lock)
         {
             var process = MailboxStore.KeyOf(message);
-            if (!Keeps(process)) return null;
+            if (!stillRunning && !Keeps(process)) return null;
             if (StateLocked(message) is Queued or Read) return EnqueueResult.Duplicate;
             if (_frozen || _stopping) return EnqueueResult.Upgrading;
             if (_held.TryGetValue(process, out var items) && items.Count >= MaxMessagesPerMailbox) return EnqueueResult.MailboxFull;
@@ -724,6 +725,33 @@ internal sealed class ProcessMailboxes
         }
         Changed?.Invoke();
         return result;
+    }
+
+    /// <summary>What is held for a process this daemon does not have and nobody will resume.</summary>
+    internal IReadOnlyList<Message> HeldFor(string process)
+    {
+        lock (_lock) return _frozen || _stopping || Keeps(process) ? [] : [.. (_held.GetValueOrDefault(process) ?? []).Select(i => i.Message)];
+    }
+
+    /// <summary>The processes held mail waits for that no agent will resume (what <see cref="HeldFor"/> would answer for).</summary>
+    internal IReadOnlyList<string> HeldProcesses()
+    {
+        lock (_lock) return _frozen || _stopping ? [] : [.. _held.Keys.Where(p => !Keeps(p))];
+    }
+
+    /// <summary>The process of these held messages ended: they are dropped, as an exited process's are.</summary>
+    internal void DropHeld(string process, IReadOnlyList<Message> messages)
+    {
+        lock (_lock)
+        {
+            if (_frozen || _stopping || !_held.TryGetValue(process, out var items)) return;
+            var gone = items.FindAll(i => messages.Contains(i.Message));
+            items.RemoveAll(gone.Contains);
+            if (items.Count == 0) _held.Remove(process);
+            foreach (var i in gone) NoteLocked(i.Message, Dropped, null);
+            _store?.Settle(gone.ConvertAll(i => i.Message), Dropped, null, _time.GetUtcNow().UtcDateTime);
+        }
+        Changed?.Invoke();
     }
 
     /// <summary>Messages waiting for a process that has ended; null when the file could not be read, so nobody can say.</summary>

@@ -13,13 +13,19 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  # A newer push to the same pull request or branch makes this run's result moot: cancel it rather than leave it
+  # queued for a runner. A manual dispatch is its own group and is never cancelled.
+  group: ${{ github.workflow }}-${{ github.event_name == 'workflow_dispatch' && github.run_id || github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
 jobs:
   # Which files the pull request touches. A pull_request path filter would skip the whole workflow,
   # and a required check that never reports leaves the pull request blocked; a SKIPPED job counts as
   # passed. So the workflow always runs, and the job below is skipped when nothing it checks changed.
   # Fails open: any doubt (API error, 3000+ files, a push or dispatch) runs the checks.
   changes:
-    runs-on: ${{ (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository) && 'ubuntu-latest' || fromJSON('["self-hosted", "Linux", "X64"]') }}
+    runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
       contents: read
@@ -40,6 +46,7 @@ jobs:
             relevant=false
             while IFS= read -r f; do
               for p in 'src/*.cs' 'tools/lint/check-event-subscriptions.sh' 'tools/lint/event-subscription-allowlist.txt' '.github/workflows/event-subscription-lint.yml'; do
+                # shellcheck disable=SC2254 # $p is a path glob on purpose
                 case "$f" in $p) relevant=true ;; esac
               done
             done <<< "$files"
@@ -51,8 +58,8 @@ jobs:
     name: Bare += on singleton events
     needs: changes
     if: needs.changes.outputs.relevant == 'true'
-    # A fork PR runs on GitHub-hosted Linux; everything else on the self-hosted Linux runners. See "Runners" in CONTRIBUTING.md.
-    runs-on: ${{ (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository) && 'ubuntu-latest' || fromJSON('["self-hosted", "Linux", "X64"]') }}
+    # GitHub-hosted: seconds of work that needs no machine of ours. See "Runners" in CONTRIBUTING.md.
+    runs-on: ubuntu-latest
     steps:
       - name: Checkout
         uses: actions/checkout@v4
