@@ -124,6 +124,7 @@
     "output-scroll-follow.spec.ts": "linux",
     "page-load-retries.spec.ts": "linux",
     "pane-project.spec.ts": "linux",
+    "pane-tabs.spec.ts": "linux",
     "panels.spec.ts": "linux",
     "perf-connections.spec.ts": "windows: drives WSL",
     "perf-ls-listing.spec.ts": "windows: drives WSL",

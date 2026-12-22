@@ -69,6 +69,7 @@ import { createDetachedRestart, type DetachedDesktopWire, type DetachedProcessWi
 import { agentProcesses } from './agent-processes.svelte';
 import { consoleStore } from './console.svelte';
 import { dockStore } from './dock.svelte';
+import { paneTabs } from './pane-tabs.svelte';
 import {
   rebuildExecutionsFromHistory,
   rerunsOf,
@@ -617,6 +618,17 @@ export function createDesktopRestore(deps: RestoreDeps) {
                   ? { viewerHost: { kind: p.sourceKind as SourceKind, uri: p.sourceUri as string } } : {})
               } satisfies DesktopProcess;
             }
+            // A peeled-out panel is the view of a panel its program posted (or a widget panel): nothing to
+            // connect or verify. It shows its panel once the panel is listed again, and says so until then.
+            if (p.type === 'panel') {
+              if (p.isForeground) agentFront = p.id;
+              return {
+                id: p.id, sessionId: undefined, type: 'panel' as const,
+                name: p.name, ...(p.nameSource === 'user' || p.nameSource === 'auto' ? { nameSource: p.nameSource } : {}), command: p.command ?? '', state: 'running' as const,
+                startedAt: new Date().toISOString(),
+                ...(p.sessionKey ? { panelHostProcessId: p.sessionKey as string } : {})
+              } satisfies DesktopProcess;
+            }
             if (p.type === 'agent') {
               if (p.isForeground) agentFront = p.id;
               return {
@@ -791,6 +803,11 @@ export function createDesktopRestore(deps: RestoreDeps) {
       // started in, not the default one.
       const agents = agentRecordsOf(attachments);
       if (agents.length > 0) recordedAgents.set(d.id, agents);
+
+      // Each pane's tab group (which tab is in front, which panels it has seen): a binding too. Read back before
+      // anything that can draw a pane's panels (the widget panels below), so a pane never meets a panel it has
+      // seen as a new one and writes over the desktop's record.
+      paneTabs.restore(d.id, attachments);
 
       // Widget panels need no liveness check — a binding cannot be "gone", only unresolvable —
       // so they are restored immediately. Panels whose owning process has not reconnected yet
@@ -1422,8 +1439,8 @@ export function createDesktopRestore(deps: RestoreDeps) {
   /** Loads the page of every browser panel process a restored desktop holds. */
   function restoreBrowserPages(desktopId: string): void {
     for (const p of ctx.getDesktops().find((x) => x.id === desktopId)?.processes ?? []) {
-      if (p.type === 'viewer') {
-        // A viewer has nothing to load before it can be in front: it says "Opening…" itself.
+      if (p.type === 'viewer' || p.type === 'panel') {
+        // A viewer or a peeled-out panel has nothing to load before it can be in front: it says so itself.
         const desktop = ctx.getDesktops().find((x) => x.id === desktopId);
         if (agentProcesses.takeRestoredFront(desktopId, p.id, desktop?.foregroundProcessId ?? null)) {
           flushSync(() => ctx.setForeground(desktopId, p.id));
