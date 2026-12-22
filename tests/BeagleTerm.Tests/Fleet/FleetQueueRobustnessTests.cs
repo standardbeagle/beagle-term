@@ -87,12 +87,13 @@ public sealed class FleetQueueRobustnessTests
     [InlineData(-1, true, "", "its run list could not be read: did not answer in time")]
     [InlineData(1, false, "tman: store is locked", "its run list could not be read: tman: store is locked")]
     [InlineData(0, false, "", "its run list could not be read: tman answered something that is not one")]
-    public async Task ARunListThatCannotBeRead_IsSaid_BesideTheQueueThatCould(int exit, bool timedOut, string stderr, string said)
+    [InlineData(0, false, "", "its run list could not be read: tman answered something that is not one", "{\"runs\":\"unavailable\"}")]
+    public async Task ARunListThatCannotBeRead_IsSaid_BesideTheQueueThatCould(int exit, bool timedOut, string stderr, string said, string stdout = "{\"runs\":[")
     {
         var (alloc, poller, _) = Rig(() => Ok("""{"schema":1,"queues":[]}"""));
         using var _a = alloc;
         var run = poller.Run;
-        poller.Run = (t, args, w, ct) => args[0] == "ls" ? Task.FromResult(new TmanResult(exit, "{\"runs\":[", stderr, timedOut, false)) : run(t, args, w, ct);
+        poller.Run = (t, args, w, ct) => args[0] == "ls" ? Task.FromResult(new TmanResult(exit, stdout, stderr, timedOut, false)) : run(t, args, w, ct);
         Assert.Equal(("ok", (string?)said), ((await poller.PollOnceAsync(CancellationToken.None)).State, poller.Last.Error));
     }
 
@@ -126,6 +127,32 @@ public sealed class FleetQueueRobustnessTests
         time = T0.AddSeconds(4);
         await poller.PollOnceAsync(CancellationToken.None);
         Assert.Equal(snap.Rev, alloc.Snapshot().Rev);
+    }
+
+    /// <summary>A time tman never set (Go's zero, an empty date) is out of any range: it is left as it is, not subtracted from.</summary>
+    [Fact]
+    public async Task ATimeThatCannotBeMoved_DoesNotLoseTheReport()
+    {
+        var (alloc, poller, _) = Rig(() => Ok("""
+            {"schema":1,"now":"2026-12-19T15:00:00Z","queues":[{"name":"default","waiting":[{"id":"w1","state":"waiting","queuedAt":"0001-01-01T00:00:00Z","labels":{}}]}]}
+            """));
+        using var _a = alloc;
+        Assert.Equal("ok", (await poller.PollOnceAsync(CancellationToken.None)).State);
+        Assert.Single(alloc.Snapshot().Allocations);
+    }
+
+    [Fact]
+    public async Task TheMachinesOwnClock_IsNotAChange()
+    {
+        var now = "2026-12-19T12:00:00Z";
+        var (alloc, poller, _) = Rig(() => Ok($$"""{"schema":1,"now":"{{now}}","queues":[]}"""));
+        using var _a = alloc;
+        await poller.PollOnceAsync(CancellationToken.None);
+        var changes = 0;
+        poller.Changed = () => changes++;
+        now = "2026-12-19T12:00:05Z";
+        await poller.PollOnceAsync(CancellationToken.None);
+        Assert.Equal(0, changes);
     }
 
     [Fact]
