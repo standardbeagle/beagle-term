@@ -344,6 +344,9 @@ test.describe('ui configurations', () => {
         const made = typeof pid === 'string' ? pid : desktopStore.activeDesktop.processes.at(-1).id;
         dockStore.dock(id, made);
       }
+      // The console in front, as a user has it: the terminals above are on the dock.
+      const shell = desktopStore.activeDesktop.processes.find((p: { type: string }) => p.type === 'powershell');
+      if (shell) desktopStore.foregroundProcess(id, shell.id);
     }, [DESKTOP, DOCK, docked] as const);
   }
 
