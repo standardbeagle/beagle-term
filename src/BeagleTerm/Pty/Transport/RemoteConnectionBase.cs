@@ -1104,7 +1104,7 @@ public abstract class RemoteConnectionBase : ISessionBridge
     /// </para>
     /// </summary>
     internal const string RemoteStaleSocketCleanupScript =
-        "_PID=$(cat \"${SOCK%.sock}.pid\" 2>/dev/null); " +
+        "_PID=" + ReadPidFile + "; " +
         // Stale socket: the PID is known AND provably not running.
         "if [ -S \"$SOCK\" ] && [ -n \"$_PID\" ] && ! kill -0 \"$_PID\" 2>/dev/null; then rm -f \"$SOCK\"; fi; " +
         // Stale socket: PID reused by a different process — only when its cmdline is READABLE and
@@ -1113,10 +1113,18 @@ public abstract class RemoteConnectionBase : ISessionBridge
         "! grep -q 'workspace-server\\|SessionServer' \"/proc/$_PID/cmdline\" 2>/dev/null; then rm -f \"$SOCK\"; fi";
 
     /// <summary>
+    /// The pid in the daemon's pid file, or nothing: a shell word every script reads it with. Its directory can be a predictable
+    /// name in <c>/tmp</c> that another user made first, and scripts signal what it names, so it counts only as a regular
+    /// file of this user's, no link and no FIFO (which would hold the reader for ever), and only its digits.
+    /// </summary>
+    internal const string ReadPidFile =
+        "$(_PF=\"${SOCK%.sock}.pid\"; [ -f \"$_PF\" ] && [ ! -L \"$_PF\" ] && [ -O \"$_PF\" ] && head -c 20 \"$_PF\" 2>/dev/null | tr -cd 0-9)";
+
+    /// <summary>
     /// The read-only half of <see cref="RemoteStaleSocketCleanupScript"/>: it sets <c>$_PID</c> (which
     /// <see cref="RemoteSocketStateScript"/> reads) and removes nothing.
     /// </summary>
-    internal const string RemoteSocketPidReadScript = "_PID=$(cat \"${SOCK%.sock}.pid\" 2>/dev/null)";
+    internal const string RemoteSocketPidReadScript = "_PID=" + ReadPidFile;
 
     /// <summary>
     /// The probe's stale-socket step for a policy: the cleanup for a full connect, the read-only
@@ -1170,7 +1178,7 @@ public abstract class RemoteConnectionBase : ISessionBridge
         !string.Equals(Environment.GetEnvironmentVariable("BEAGLE_LIVE_UPGRADE"), "off", StringComparison.OrdinalIgnoreCase);
 
     internal const string KillDaemonByPidFileScript =
-        "_PID=$(cat \"${SOCK%.sock}.pid\" 2>/dev/null); " +
+        "_PID=" + ReadPidFile + "; " +
         "[ -n \"$_PID\" ] && kill \"$_PID\" 2>/dev/null; " +
         "rm -f \"$SOCK\" \"${SOCK%.sock}.pid\" \"${SOCK%.sock}.sock.key\"; " +
         "if [ -n \"$_PID\" ]; then " + AwaitPidExitScript + "; fi";
@@ -1424,7 +1432,7 @@ public abstract class RemoteConnectionBase : ISessionBridge
         "for _PID in $_STOP; do " + AwaitPidExitScript + "; " +
         "if kill -0 \"$_PID\" 2>/dev/null && ! grep -q '^State:[[:space:]]*Z' \"/proc/$_PID/status\" 2>/dev/null; then " +
         "kill -KILL \"$_PID\" 2>/dev/null; " + AwaitPidExitScript + "; fi; done; " +
-        "_P=$(cat \"${SOCK%.sock}.pid\" 2>/dev/null); " +
+        "_P=" + ReadPidFile + "; " +
         "if [ -z \"$_P\" ] || ! kill -0 \"$_P\" 2>/dev/null; then rm -f \"$SOCK\" \"${SOCK%.sock}.pid\" \"${SOCK%.sock}.sock.key\"; fi; " +
         "_NOTE=\"[" + DaemonStoppedNote + " (pid $_STOP)] \"; " +
         "fi; ";
@@ -1543,7 +1551,7 @@ public abstract class RemoteConnectionBase : ISessionBridge
     /// </summary>
     private protected static string SocketLivenessScript =>
         RemoteSocketPathPrologue + "; " +
-        "_PID=$(cat \"${SOCK%.sock}.pid\" 2>/dev/null); " +
+        "_PID=" + ReadPidFile + "; " +
         // No socket is not the same as no daemon. A session-server process that is still alive
         // with its socket removed underneath it is UNREACHABLE, not gone — and "gone" is the only
         // answer that authorises killing it by PID. Reported as UNKNOWN so the caller asks

@@ -40,6 +40,7 @@ import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import {fileURLToPath} from 'node:url';
+import {stackPointer} from './lib/stack.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const repo = path.resolve(here, '..', '..');
@@ -310,8 +311,11 @@ const q = (v) => `'${String(v).replace(/'/g, `'\\''`)}'`;
 // UID is readonly in bash: the daemon reads it from the environment it is started with, a shell never needs it.
 fs.writeFileSync(envFile, Object.entries(env).filter(([k]) => k !== 'UID').map(([k, v]) => `export ${k}=${q(v)}`).join('\n') + `\ncd ${q(home)}\n`);
 // Native runs say where it is; in the container the root is always /tmp/beagleterm-demo.
-const pointer = path.join(os.tmpdir(), `beagleterm-demo-${frontendPort}.env`);
-if (!inContainer) fs.writeFileSync(pointer, envFile + '\n');
+const pointer = stackPointer(frontendPort);
+if (!inContainer) {
+  fs.mkdirSync(path.dirname(pointer), {recursive: true, mode: 0o700});
+  fs.writeFileSync(pointer, envFile + '\n', {mode: 0o600});
+}
 
 let stopping = false;
 
