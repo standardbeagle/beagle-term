@@ -6,7 +6,7 @@
 <script lang="ts">
   import type { RowActions } from './kit/CollectionEditor.svelte';
   import type { PlacedItem } from '$lib/stores/hooked.svelte';
-  import { kindBesideHeading, restartWords, stateWords, toneOf, whenWords } from '$lib/utils/hooked-items';
+  import { kindBesideHeading, nextStep, restartWords, stateWords, toneOf, whenWords } from '$lib/utils/hooked-items';
   import { hostLabelOf } from '$lib/utils/host-name';
   import Switch from './kit/Switch.svelte';
 
@@ -39,8 +39,20 @@
   ].filter((f): f is [string, string, string] => !!f[1]));
   const restartWord = $derived(restartWords(item));
   const place = $derived([kindBesideHeading(item), withHost && item.host ? `on ${hostLabelOf(item.host, item.label)}` : null].filter(Boolean).join(' '));
+  const step = $derived(nextStep(item, item.can.edit));
+  const editWords = $derived(item.kind === 'mcp' ? 'Edit' : 'Edit command');
   const hasSwitch = $derived(item.can.switch && item.on !== null);
 </script>
+
+{#snippet restartButton()}
+      {#if item.can.restart}
+        <button type="button" class="sk-btn" disabled={busy} onclick={onRestart} aria-label="{restartWord} {item.name}">{busy ? 'Working…' : restartWord}</button>
+      {/if}
+{/snippet}
+
+{#snippet editButton()}
+      {#if item.can.edit && item.kind !== 'live' && (open || item.trouble)}<button type="button" class="sk-btn" onclick={actions.edit} aria-label="Edit {item.name}">{editWords}</button>{/if}
+{/snippet}
 
 <div class="row" data-testid="addon-row" data-id={item.id} data-name={item.name} data-state={item.state}>
   <div class="head">
@@ -65,6 +77,7 @@
     <p class="about">Last output{#if whenWords(item.outputAt)}, {whenWords(item.outputAt)}{/if}</p>
     <pre class="output" data-testid="addon-output">{item.output}</pre>
   {/if}
+  {#if step}<p class="reason">{step}</p>{/if}
   {#if problem}<p class="sk-error" role="alert">{problem}</p>{/if}
 
   <div class="details" id="{id}-details" hidden={!open && !item.trouble && !item.can.keep}>
@@ -85,10 +98,8 @@
       {#if item.can.keep}
         <button type="button" class="sk-btn" disabled={busy} onclick={onKeep}>Keep it running…</button>
       {/if}
-      {#if item.can.restart}
-        <button type="button" class="sk-btn" disabled={busy} onclick={onRestart} aria-label="{restartWord} {item.name}">{busy ? 'Working…' : restartWord}</button>
-      {/if}
-      {#if item.can.edit && item.kind !== 'live' && (open || item.trouble)}<button type="button" class="sk-btn" onclick={actions.edit} aria-label="Edit {item.name}">{item.trouble ? 'Edit command' : 'Edit'}</button>{/if}
+      <!-- What needs a change offers the change first; the rest, starting it again. -->
+      {#if item.trouble}{@render editButton()}{@render restartButton()}{:else}{@render restartButton()}{@render editButton()}{/if}
       {#if open}
         {#if onMove?.earlier}<button type="button" class="sk-btn" onclick={onMove.earlier}>Move left on the bar</button>{/if}
         {#if onMove?.later}<button type="button" class="sk-btn" onclick={onMove.later}>Move right on the bar</button>{/if}
@@ -99,7 +110,7 @@
 </div>
 
 <style>
-  .row { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
+  .row { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
   /* The name takes what the state and the switch leave, and wraps inside it: the switches stay in one column. */
   .head { display: grid; grid-template-columns: minmax(0, 1fr) 11.5rem 40px; align-items: start; gap: 2px 10px; }
   .switch-place { min-height: 24px; justify-self: end; }
@@ -127,6 +138,7 @@
   .dot.bad { background: var(--state-fail); border-color: var(--state-fail); }
   .about, .reason { margin: 0 0 0 calc(0.7em + 6px); font-size: 0.85em; line-height: 1.45; overflow-wrap: anywhere; }
   .about { color: var(--text-muted); }
+  .row:not(:has(.disclose[aria-expanded='true'])) > .about { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .reason { color: var(--text-primary); }
   .output {
     margin: 2px 0 2px calc(0.7em + 6px); padding: 6px 8px; max-height: 9em; overflow: auto; font-size: 0.8em; white-space: pre-wrap; overflow-wrap: anywhere;

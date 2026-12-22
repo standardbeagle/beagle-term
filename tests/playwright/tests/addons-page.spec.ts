@@ -95,7 +95,7 @@ test.describe('Settings Add-ons', () => {
       await expect(row(names.crash)).toBeVisible({ timeout: 15_000 });
       await expect(row(names.crash)).toHaveAttribute('data-state', 'crash-loop');
       await expect(row(names.crash).getByTestId('addon-output')).toContainText('401 Unauthorized');
-      await expect(row(names.missing).getByTestId('addon-reason')).toContainText('Install it, or edit the command');
+      await expect(row(names.missing).getByTestId('addon-reason')).toContainText('is not on this host');
       await expect(row(names.usage)).toHaveAttribute('data-state', 'running', { timeout: 30_000 });
       expect(await page.getByTestId('addon-row').count()).toBeGreaterThanOrEqual(12);
       // What needs the user is first, and nothing runs out of the page sideways.
@@ -112,10 +112,10 @@ test.describe('Settings Add-ons', () => {
       await body.evaluate((el) => el.scrollTo(0, 0));
       await page.getByRole('button', { name: '+ Add add-on' }).click();
       const form = page.locator('[data-sk-editor]');
-      await form.getByRole('button', { name: 'Browse installed' }).click();
-      await expect(form.getByTestId('addon-offers').locator('[data-name="ai-usage"]'), 'the known add-ons are offered').toBeVisible({ timeout: 15_000 });
+      await form.getByRole('button', { name: 'Browse programs' }).click();
+      await expect(form.locator('[data-name="ai-usage"], [data-absent="ai-usage"]').first(), 'the known add-ons are offered').toBeVisible({ timeout: 15_000 });
       await shot('4-form-browse');
-      await form.getByRole('button', { name: 'Hide installed programs' }).click();
+      await form.getByRole('button', { name: 'Hide programs' }).click();
       await form.getByLabel('Name').fill(names.form);
       await form.getByLabel('Command').fill('pwsh -NoLogo -NoProfile -Command "while ($true) { Start-Sleep -Seconds 5 }"');
       await form.getByRole('button', { name: 'Add add-on', exact: true }).click();

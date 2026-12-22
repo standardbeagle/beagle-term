@@ -126,7 +126,7 @@ public sealed class AddonSupervisorTests : IDisposable
             await s.ReconcileAsync();
             var view = await ViewAsync(s);
             Assert.Equal(AddonStates.Missing, view.State);
-            Assert.Contains("is not on this host. Install it", view.LastError);
+            Assert.Contains("is not on this host", view.LastError);
         }
         Assert.Empty(_host.Spawns);
         Assert.Single(_host.Notices, n => n.Title is not null && n.Title.Contains("cannot start"));

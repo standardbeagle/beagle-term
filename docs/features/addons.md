@@ -124,7 +124,7 @@ Each row says how it is doing, what it does and where it shows up. Details adds 
 name and its last output. What needs you comes first, with the reason and the last output in sight. A host that is not
 connected keeps its rows as last seen, with nothing to press.
 
-**Adding one** is a short form: a program, a status-bar command or an MCP server. *Browse installed* lists what the chosen
+**Adding one** is a short form: a program, a status-bar command or an MCP server. *Browse programs* lists what the chosen
 host has: the add-ons BeagleTerm knows (`ai-usage`; off until you choose it, and said so when it is not installed), what a
 program's installer described, and the programs in `~/.local/bin` and `~/bin`. Nothing listed is ever run by looking.
 An installer describes its program with a file in `<plugins>/addon-offers/`:

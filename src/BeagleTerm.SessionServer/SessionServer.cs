@@ -1177,7 +1177,8 @@ public sealed partial class SessionServer : IAsyncDisposable
             EndTerminal = host.StopAsync,
             OutputOf = pid => _processHandler.TryGetLiveProcess(pid, out var m)
                 ? (m.Preview(), m.LastOutputAt is { } at ? new DateTimeOffset(DateTime.SpecifyKind(at, DateTimeKind.Utc)) : null) : (null, null),
-            HostName = Posts.PostRpcHandler.HostName(),
+            // A Windows machine name has no case of its own; the window shows it in small letters.
+            HostName = OperatingSystem.IsWindows() ? Posts.PostRpcHandler.HostName().ToLowerInvariant() : Posts.PostRpcHandler.HostName(),
             Agents = _isolatedStateRoot is null ? new Addons.AgentIntegrations(AcpMcpOffer.BctlPath(ServerImage.ToolDirectory)) : null,
             AgentPluginSwitchedOff = () => AcpMcpOffer.SwitchedOff(Environment.GetEnvironmentVariable),
             Offers = () => Addons.AddonCatalog.List(offers, [Path.Combine(home, ".local", "bin"), Path.Combine(home, "bin")], host.Resolve),

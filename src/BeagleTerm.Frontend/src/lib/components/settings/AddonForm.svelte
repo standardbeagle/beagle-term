@@ -1,6 +1,6 @@
 <!--
   The short form that adds or changes something hooked up to BeagleTerm (Settings → Add-ons): a program kept running, a
-  status-bar command, or an MCP server for agent chats. For a program, "Browse installed" lists what the chosen host has.
+  status-bar command, or an MCP server for agent chats. For a program, "Browse programs" lists what the chosen host has.
 -->
 <script lang="ts">
   import { hooked } from '$lib/stores/hooked.svelte';
@@ -42,7 +42,6 @@
 
   const sections = $derived(([
     ['Made for BeagleTerm', shown.filter((o) => o.installed && o.source !== 'program')],
-    [`Made for BeagleTerm, not installed on ${hostName}`, shown.filter((o) => !o.installed)],
     [`Programs on ${hostName}`, shown.filter((o) => o.installed && o.source === 'program')],
   ] as [string, AddonOffer[]][]).filter(([, offers]) => offers.length));
 
@@ -59,10 +58,8 @@
     if (browsing && found && found.host !== d.host) void look();
   });
 
-  const describe = (o: AddonOffer): string => [
-    o.about ?? o.path,
-    o.installed || !o.get ? null : `Get it from ${o.get}`,
-  ].filter(Boolean).map((s) => `${s}.`).join(' ').replace(/^(\S+)\.$/, '$1');
+  /** Made for BeagleTerm and not here: named under the list, never among what can be chosen. */
+  const absent = $derived((found?.offers ?? []).filter((o) => !o.installed));
 
   function choose(offer: AddonOffer) {
     const next = draftOfOffer(offer, d.host);
@@ -76,7 +73,7 @@
 {#if !editing}
   <Field label="What to add" group hint={WHAT[d.kind]}>
     {#snippet children({ describedBy })}
-      <Segmented options={kinds} value={d.kind} {describedBy} onChange={(v) => (d.kind = v)} />
+      <div class="kinds"><Segmented options={kinds} value={d.kind} {describedBy} onChange={(v) => (d.kind = v)} /></div>
     {/snippet}
   </Field>
 {/if}
@@ -112,7 +109,7 @@
 
 {#if d.kind === 'program' && !editing && !d.takeOver}
   <div class="browse">
-    <button type="button" class="sk-btn" aria-expanded={browsing} onclick={browse}>{browsing ? 'Hide installed programs' : 'Browse installed'}</button>
+    <button type="button" class="sk-btn" aria-expanded={browsing} onclick={browse}>{browsing ? 'Hide programs' : 'Browse programs'}</button>
     {#if browsing}
       <div class="found" data-testid="addon-offers">
         {#if !found || found.host !== d.host}
@@ -128,9 +125,9 @@
             <ul aria-label={title}>
               {#each offers as o (o.name)}
                 <li>
-                  <button type="button" class="offer" disabled={!o.installed} onclick={() => choose(o)} data-name={o.name}>
+                  <button type="button" class="offer" onclick={() => choose(o)} data-name={o.name}>
                     <span class="offer-name">{o.name}</span>
-                    <span class="sk-hint">{describe(o)}</span>
+                    <span class="sk-hint">{o.about ?? o.path ?? ''}</span>
                   </button>
                 </li>
               {/each}
@@ -140,6 +137,9 @@
           {/each}
         {/if}
       </div>
+      {#each absent as o (o.name)}
+        <p class="sk-hint absent" data-absent={o.name}><strong>{o.name}</strong> is not installed on {hostName}. {o.about ?? ''}{o.about ? '.' : ''}{#if o.get} Get it from {o.get}.{/if}</p>
+      {/each}
     {/if}
   </div>
 {/if}
@@ -168,7 +168,7 @@
   .wide { max-width: 100%; }
   .browse { margin-bottom: 14px; }
   .found { margin-top: 6px; padding: 8px; border: 1px solid var(--border); border-radius: 6px; background: var(--surface-raised); }
-  .found { max-height: 15rem; overflow-y: auto; }
+  .found { max-height: 13rem; overflow-y: auto; }
   .found h5 { margin: 8px 8px 2px; font-size: 0.82em; font-weight: 600; color: var(--text-muted); }
   .found ul { list-style: none; margin: 0; padding: 0; }
   .offer {
@@ -177,8 +177,8 @@
   }
   .offer:hover:not(:disabled) { background: var(--bg-hover); }
   .offer:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
-  .offer:disabled { cursor: default; }
-  .offer:disabled .offer-name { color: var(--text-muted); }
+  .absent { margin: 6px 0 0; }
+  .kinds { display: inline-flex; align-self: flex-start; max-width: 100%; }
   .offer-name { font-weight: 600; font-size: 0.92em; }
   .none { padding: 6px 8px; }
 </style>
