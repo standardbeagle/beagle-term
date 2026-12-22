@@ -12,7 +12,7 @@
 # per processor). scripts/fleet-cores.props, imported by Directory.Build.props, gives each compiler under a
 # booking max(2, N/2) processors and pool workers, workstation GC and no tiered PGO. Clean build of
 # tests/BeagleTerm.Tests under a 6-core booking (fleet-run --cores 6, 1s /proc samples of the run's tree,
-# 3 interleaved runs each, build3, 2026-12-21):
+# 3 interleaved runs each, a 32-core buildhostN, 2026-12-21):
 #                         wall      CPU-s     mean cores  peak (3s)  seconds over 6
 #   -m:6 + PC=6 (before)  46-47s    232-247   5.0-5.4     8.5-8.9    23-24
 #   + compiler cap        46s       121-125   2.7         4.9-5.2    0-1
