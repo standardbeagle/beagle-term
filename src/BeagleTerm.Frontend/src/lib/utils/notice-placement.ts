@@ -68,7 +68,7 @@ export function noticePanelMaxHeight(areaHeight: number, chosen: boolean): numbe
  * edge under the pointer), and the end of the drag decides again, for an area that changed meanwhile.
  * And a panel that opens is placed by the area alone (`panelOpened`): the margin is for a panel on screen, so one
  * closed where the margin held it does not come back there.
- * Modelled in tests/Statewalk/models/question-panel-placement.kdl.
+ * Modelled in tests/Statewalk/models/checked/question-panel-placement.kdl.
  */
 export interface PlacementState {
   placement: NoticePlacement;

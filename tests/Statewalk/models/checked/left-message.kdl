@@ -1,0 +1,105 @@
+// A message for a terminal of a crashed server that the new server has yet to take over (MessageRpcHandler.DeliverStillRunningAsync,
+// OnNeverTakenOverAsync). The terminal runs, so the message is saved and its sender is answered. The take-over gives the terminal what
+// is saved; its end drops that and tells the sender.
+//
+// The send finds the terminal among those still to come, and saves the message a moment later. The terminal may have been
+// taken over, or found ended, in between, and that looked for saved messages before this one was there. The protection: the send
+// looks once more after it has saved, and does then what they would have done.
+//
+// Another terminal (o) may still be left when this one is found ended, so "nothing is left to take over" (Settled) is not yet
+// true. The send's second look asks whether THIS terminal was found ended (NeverTakenOver), not whether all are decided. And
+// once all are, a sweep (SweepNeverTakenOverAsync) settles held mail for any terminal nobody runs, which also covers mail a
+// previous daemon saved and a sender that could not be told the first time.
+//
+// Safety: once the send is over and the terminal is decided, the message is with it or its sender was told
+// (`no-message-is-forgotten`). The unprotected variants: unprotected/left-message.kdl does not look again (find, adopt, save,
+// done); unprotected/left-message-settled.kdl looks again but asks whether everything is settled (find, end, save, done while
+// the other terminal is still left).
+// Checked only: MessageRpcTests.Delivery and CrashRecoveryTests drive it.
+model "left-message"
+fixture "one-terminal-left"
+
+actor "daemon" role="daemon"
+actor "sender" role="sender"
+
+machine "Terminal" {
+    state "Left" initial=#true terminal=#true observe="it runs in the host, and the server does not hold it: sm.reconcile's stillRunning names it"
+    state "Held" terminal=#true observe="the server holds it"
+    state "Ended" terminal=#true observe="it ended before it was taken over"
+    instance "t"
+
+    action "adopt" description="its host answers: taken over, and given what is saved for it" {
+        move from="Left" to="Held"
+        roles "daemon"
+        effect instance="m" from="Saved" to="Given"
+    }
+    action "end" description="found to have ended: what is saved for it is dropped, and its sender is told" {
+        move from="Left" to="Ended"
+        roles "daemon"
+        effect instance="m" from="Saved" to="Told"
+    }
+}
+
+// Some other terminal the crashed server left: while it is left, nothing is settled.
+machine "Other" {
+    state "Left" initial=#true terminal=#true observe="sm.reconcile's stillRunning names another terminal"
+    state "Decided" terminal=#true observe="no terminal is left to take over"
+    instance "o"
+
+    action "otherDecided" description="the other terminal is taken over, or found ended" {
+        move from="Left" to="Decided"
+        roles "daemon"
+    }
+    action "sweep" description="all are decided: held mail for a terminal nobody runs is dropped, and its sender told" {
+        move from="Decided" to="Decided"
+        roles "daemon"
+        requires "t is Ended"
+        effect instance="m" from="Saved" to="Told"
+    }
+}
+
+machine "Send" {
+    state "Begun" initial=#true terminal=#true observe="msg.send has not been looked at"
+    state "Found" observe="the recipient is one of those still to come"
+    state "Written" observe="the message is on disk"
+    state "Over" terminal=#true observe="msg.send is answered: delivered, saved for later"
+    instance "s"
+
+    action "find" description="stillRunning names the recipient" {
+        move from="Begun" to="Found"
+        roles "sender"
+        requires "t is Left" bound=#true
+    }
+    action "save" description="the message is saved" {
+        move from="Found" to="Written"
+        roles "sender"
+        effect instance="m" from="Unsent" to="Saved"
+    }
+    action "doneStillLeft" description="it looks again: still to come" {
+        move from="Written" to="Over"
+        roles "sender"
+        requires "t is Left" bound=#true
+    }
+    action "doneHeld" description="it looks again: taken over meanwhile, and given the message" {
+        move from="Written" to="Over"
+        roles "sender"
+        requires "t is Held" bound=#true
+        effect instance="m" from="Saved" to="Given"
+    }
+    action "doneEnded" description="it looks again: ended meanwhile; the message is dropped and its sender is told" {
+        move from="Written" to="Over"
+        roles "sender"
+        requires "t is Ended" bound=#true
+        effect instance="m" from="Saved" to="Told"
+    }
+}
+
+machine "Message" {
+    state "Unsent" initial=#true terminal=#true observe="nobody has it"
+    state "Saved" terminal=#true observe="msg.status: queued; nobody is offered it"
+    state "Given" terminal=#true observe="msg.recv of the terminal lists it"
+    state "Told" terminal=#true observe="msg.status: dropped; msg.recv of the sender lists a message that says so"
+    instance "m"
+}
+
+invariant "no-message-is-forgotten" "s is Over and t in (Held, Ended) => m in (Given, Told)"

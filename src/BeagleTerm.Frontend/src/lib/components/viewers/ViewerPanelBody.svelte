@@ -55,7 +55,7 @@
 {#if owner.kind === 'waiting'}
   <div class="viewer-panel-waiting" role="status" data-testid="viewer-waiting">
     <span>Waiting for {owner.ownerName} to connect…</span>
-    {#if overlay}<button type="button" class="waiting-close" onclick={onClose}>Close</button>{/if}
+    {#if overlay}<button data-panel-close type="button" class="waiting-close" onclick={onClose}>Close</button>{/if}
   </div>
 {:else}
   {#key `${process.viewerOwnerProcessId ?? ''}:${owner.sessionId ?? ''}:${process.command}`}
