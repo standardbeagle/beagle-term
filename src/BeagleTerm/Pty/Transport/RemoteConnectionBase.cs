@@ -1198,18 +1198,28 @@ public abstract class RemoteConnectionBase : ISessionBridge
 
     /// <summary>
     /// Where a daemon start captures the daemon's own startup output on the host — a SHELL
-    /// EXPRESSION (it expands <c>$(id -u)</c>), so it is always used double-quoted. Kept after the
+    /// EXPRESSION (it expands <c>$HOME</c>), so it is always used double-quoted. Kept after the
     /// start, so a crash can be read back (WSL's <c>TryReadDaemonLogAsync</c>) and reported.
     ///
-    /// <para>Scoped by uid and instance. It was a fixed <c>/tmp/beagle-term-daemon.log</c>,
-    /// shared by every user, instance and checkout on the host and <c>rm -f</c>'d by every start:
-    /// one instance's start erased the crash log another was about to read, and another user's
-    /// file made ours unwritable. SSH used a <c>mktemp</c> file it deleted at once, so its crash
-    /// detail was whatever five lines survived into the error. The instance name is normalised to
+    /// <para>In the instance's own install directory (<see cref="RemoteHostLayout.ServerDirName"/>), which only this user
+    /// can write and which a redeploy clears except for its <c>*.log</c> files. It was a fixed
+    /// <c>/tmp/beagle-term-daemon.log</c>, then <c>/tmp/beagle-term-daemon-&lt;uid&gt;-&lt;instance&gt;.log</c>: still a
+    /// predictable name in a directory every user can write, so another user could make it first, read the startup
+    /// output, or point it at a file of ours the start then appended to. The instance name is normalised to
     /// <c>[a-z0-9._-]</c>, so it is safe inside double quotes.</para>
     /// </summary>
     internal static string DaemonLogPathFor(string instanceName)
-        => $"/tmp/beagle-term-daemon-$(id -u)-{Utilities.BeagleTermPaths.Normalize(instanceName)}.log";
+        => $"$HOME/{Utilities.BeagleTermPaths.ServerDirNameFor(instanceName)}/{DaemonStartLogFileName}";
+
+    /// <summary>The file name of <see cref="DaemonLogPathFor"/> inside the install directory.</summary>
+    internal const string DaemonStartLogFileName = "daemon-start.log";
+
+    /// <summary>The startup log of builds before it moved into the install directory: a shell word, for the start to remove.</summary>
+    private static string LegacyDaemonLog(string instance) =>
+        $"\"/tmp/beagle-term-daemon-$(id -u)-{Utilities.BeagleTermPaths.Normalize(instance)}.log\"";
+
+    /// <summary>In a failed start's report when there is no startup log to quote, because it could not be written.</summary>
+    internal const string StartLogUnwritableNote = "no startup log: cannot write";
 
     /// <summary>This GUI instance's <see cref="DaemonLogPathFor"/>.</summary>
     internal static string DaemonLogPath => RemoteHostLayout.Current.DaemonLogPath;
@@ -1298,20 +1308,26 @@ public abstract class RemoteConnectionBase : ISessionBridge
             // stopped a daemon that was serving. Empty when there is no such announcement.
             "_bat() { _b=$(sed -n " + PosixShell.Quote(
                 "s/^" + Utilities.SocketPathBuilder.DaemonListeningPrefix + "\\(.*\\) (pid [0-9]*)$/\\1/p") +
-            $" \"{log}\" 2>/dev/null | tail -n 1); " +
+            " \"$_OUT\" 2>/dev/null | tail -n 1); " +
             "[ -n \"$_b\" ] && [ \"$_b\" != \"$SOCK\" ] && [ -S \"$_b\" ] && printf '%s' \"$_b\"; return 0; }; " +
             // The previous start's output is kept as .log.1, not deleted: a restart is often the
             // answer to that daemon's failure, and its log is the evidence. One backup, so the
             // pair stays bounded by two daemons' lifetimes of startup output.
             $"if [ -f \"{log}\" ]; then mv -f \"{log}\" \"{log}.1\" 2>/dev/null || rm -f \"{log}\"; fi; " +
+            // Made here, 0600, whatever the host's umask: the redirect below would make it readable by everyone on a
+            // host whose ~ is open. A log that cannot be written costs the log, not the daemon: the shell opens a
+            // redirect before it runs the command, so a failed one would launch nothing.
+            $"_OUT=\"{log}\"; (umask 077; : >\"$_OUT\") 2>/dev/null || _OUT=/dev/null; " +
+            // Where builds before kept it, readable by every user of the host. Exact names, this user's own.
+            $"for _OLD in {LegacyDaemonLog(layout.Instance)}; do rm -f \"$_OLD\" \"$_OLD.1\" 2>/dev/null; done; " +
             "_DPID=; " +
             // Launched from / (RemoteHostLayout.NeutralDirectory), so the daemon never has ~ — this
             // shell's directory — as its working directory; the shell goes back after the launch.
             $"_LWD=$(pwd); cd {RemoteHostLayout.NeutralDirectory} 2>/dev/null || :; " +
             $"if command -v {setsid} >/dev/null 2>&1; then " +
-            $"{setsid} {command} --daemon </dev/null >>\"{log}\" 2>&1 & _DPID=$!; " +
+            $"{setsid} {command} --daemon </dev/null >>\"$_OUT\" 2>&1 & _DPID=$!; " +
             "else " +
-            $"(trap '' TERM HUP; nohup {command} --daemon </dev/null >>\"{log}\" 2>&1 &); " +
+            $"(trap '' TERM HUP; nohup {command} --daemon </dev/null >>\"$_OUT\" 2>&1 &); " +
             "fi; " +
             "cd \"$_LWD\" 2>/dev/null || :; " +
             // The first second at 50ms: a warm daemon binds in well under a second, and a 250ms
@@ -1337,7 +1353,8 @@ public abstract class RemoteConnectionBase : ISessionBridge
             // disagreement, then reported as running — the daemon is up and listening.
             $"elif [ -n \"$_BAT\" ]; then echo \"{DaemonBoundAtMarker}$_BAT\"; echo {DaemonStartedMarker}; " +
             "else " + StopUnboundDaemonScript +
-            $"echo \"{DaemonStartFailedMarker}$_NOTE$(head -5 \"{log}\" 2>/dev/null)\"; fi";
+            $"[ \"$_OUT\" != /dev/null ] || _NOTE=\"$_NOTE[{StartLogUnwritableNote} {log}] \"; " +
+            $"echo \"{DaemonStartFailedMarker}$_NOTE$(head -5 \"$_OUT\" 2>/dev/null)\"; fi";
     }
 
     /// <summary>

@@ -203,6 +203,9 @@ static async Task<int> RunDaemonAsync(string[] args)
     // breadcrumb instead of LOG_MISSING (the live WSL/workspace failure mode).
     ServerLog.Log($"RunDaemonAsync boot pid={Environment.ProcessId} pshome={AppContext.BaseDirectory}");
     if (ProcessTitle.OomStanding() is { } standing) ServerLog.Log(standing);
+    // Before anything is written to them: a successor's standard streams are its donor's.
+    if (BeagleTerm.SessionServer.LiveUpgrade.LiveUpgradeLaunch.IsAdopting(args))
+        BeagleTerm.SessionServer.LiveUpgrade.InheritedStartupLog.NarrowStandardStreams();
     Console.Error.WriteLine($"daemon starting pid={Environment.ProcessId} pshome={AppContext.BaseDirectory}");
     Console.Error.Flush();
 
