@@ -918,6 +918,83 @@ public sealed class WebDownloadsTests : IAsyncLifetime
         await Ends(id, cookie, "sent");
     }
 
+    [Fact]
+    public async Task ABrokenResume_IsNotSent_WithBytesOfALaterPartTheBrowserLeft()
+    {
+        _length = 4 * Slice;
+        var cookie = SignIn();
+        var (id, link) = await Begin(cookie);
+        var first = LeavesAfter(2 * Slice);
+        await Send(first, cookie, link);
+        var go = new TaskCompletionSource();
+        var (left, writing, _) = Held(64 * 1024, go.Task, Task.CompletedTask);
+        var sending = Send(left, cookie, link, first.ETag, $"bytes={2 * Slice}-");
+        await writing.WaitAsync(TestTimeouts.Hang);
+        await Send(LeavesAfter(2 * Slice), cookie, link, first.ETag, $"bytes={Slice}-");
+        go.SetResult();
+        await sending;
+        await Ends(id, cookie, "interrupted", "disconnected");
+        await Send(new Browser(), cookie, link, first.ETag, $"bytes={3 * Slice}-");
+        await Ends(id, cookie, "sent");
+    }
+
+    [Fact]
+    public async Task ABrokenResume_IsNotSent_WithBytesOfOneThatStillWaitedForItsHost()
+    {
+        _length = 3 * Slice;
+        var cookie = SignIn();
+        var (id, link) = await Begin(cookie);
+        var first = LeavesAfter(Slice);
+        await Send(first, cookie, link);
+        TaskCompletionSource asked = new();
+        TaskCompletionSource<HostFileSlice?> answer = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        _answer = _ => { asked.TrySetResult(); return answer.Task; };
+        var sending = Send(new Browser(), cookie, link, first.ETag, $"bytes={Slice}-");
+        await asked.Task.WaitAsync(TestTimeouts.Hang);
+        _answer = null;
+        await Send(LeavesAfter(Slice), cookie, link, first.ETag, $"bytes={Slice}-");
+        answer.SetResult(null);
+        await sending;
+        await Ends(id, cookie, "interrupted", "disconnected");
+        await Send(new Browser(), cookie, link, first.ETag, $"bytes={2 * Slice}-");
+        await Ends(id, cookie, "sent");
+    }
+
+    /// <summary>It says what it has before the part, and nothing of what comes after.</summary>
+    [Fact]
+    public async Task ASentCopy_GoneOnWithInParts_IsNotSentBeforeTheLast()
+    {
+        _length = 3 * Slice;
+        var cookie = SignIn();
+        var (id, link) = await Begin(cookie);
+        var first = new Browser();
+        await Send(first, cookie, link);
+        await Send(LeavesAfter(Slice), cookie, link);
+        await Send(new Browser(), cookie, link, first.ETag, $"bytes={Slice}-{2 * Slice - 1}");
+        await Ends(id, cookie, "interrupted", "disconnected");
+        await Send(new Browser(), cookie, link, first.ETag, $"bytes={2 * Slice}-");
+        await Ends(id, cookie, "sent");
+    }
+
+    /// <summary>A part fetched beside a connection takes from it only what that part brings.</summary>
+    [Theory]
+    [InlineData("bytes=100000-100100")]
+    [InlineData("bytes=100000-")]
+    public async Task APartBesideTheWholeFile_CostsItNoOtherByte(string part)
+    {
+        _length = 3 * Slice;
+        var cookie = SignIn();
+        var (id, link) = await Begin(cookie);
+        var go = new TaskCompletionSource();
+        var (first, writing, _) = Held(part.EndsWith('-') ? 64 * 1024 : 2 * Slice, go.Task, Task.CompletedTask);
+        var sending = Send(first, cookie, link);
+        await writing.WaitAsync(TestTimeouts.Hang);
+        await Send(new Browser(), cookie, link, first.ETag, part);
+        go.SetResult();
+        await sending;
+        await Ends(id, cookie, "sent");
+    }
+
     /// <summary>However often the link is looked at, the copy that has most can still be gone on with.</summary>
     [Fact]
     public async Task ManyLooks_LeaveTheCopyThatHasMost()
