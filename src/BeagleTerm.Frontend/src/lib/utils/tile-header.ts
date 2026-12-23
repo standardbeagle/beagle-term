@@ -4,6 +4,7 @@
  * Pure; components feed it the stores' facts.
  */
 import type { OrbState } from '$lib/components/rail/StateOrb.svelte';
+import { IN_BACKGROUND_WORD } from './rail-nodes';
 
 /** The facts a tile's state is read from. */
 export interface TileStateFacts {
@@ -37,9 +38,6 @@ export interface TileState {
   tone: 'needs' | 'fail' | 'off' | 'muted' | 'done' | null;
 }
 
-/** The orb's words for a turn that is over with its agent's background work still running. */
-export const BACKGROUND_LABEL = 'working in background';
-
 /** An agent whose state the daemon does not know: said in words, as the Inbox and the phone say it. */
 const NO_STATUS: TileState = { orb: 'pending', word: 'no status', label: 'no status', tone: 'muted' };
 
@@ -69,7 +67,7 @@ export function tileState(f: TileStateFacts): TileState {
       const word = `quiet ${minutes(f.quietSince, f.now)}`;
       return { orb: 'stalled', word, label: word, tone: 'muted' };
     }
-    if (f.background) return { orb: 'background', word: null, label: BACKGROUND_LABEL, tone: null };
+    if (f.background) return { orb: 'background', word: null, label: IN_BACKGROUND_WORD, tone: null };
     return { orb: 'working', word: null, label: 'working', tone: null };
   }
   if (f.daemon === 'idle') return f.agent
@@ -105,7 +103,7 @@ export function paneTileState(
   /** Working only for its agent's background work (`phase: 'background'`): the background orb. */
   background = false
 ): TileState {
-  if (state === 'working' && background) return { orb: 'background', word: null, label: BACKGROUND_LABEL, tone: null };
+  if (state === 'working' && background) return { orb: 'background', word: null, label: IN_BACKGROUND_WORD, tone: null };
   switch (state) {
     case 'needs-input': return { orb: 'needs', word: 'needs you', label: 'needs you', tone: 'needs' };
     case 'disconnected': return { orb: 'off', word: 'disconnected', label: 'disconnected', tone: 'off' };
