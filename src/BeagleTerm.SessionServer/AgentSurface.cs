@@ -43,7 +43,7 @@ internal sealed partial class AgentSurface
     /// agent dies in its handshake, and carries the create's correlation id for that case).
     /// </para>
     /// </summary>
-    private readonly Dictionary<string, List<(string Method, object Payload, (string Method, object Payload)? Live)>> _pending = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, List<(string Method, object Payload, LiveForm? Live)>> _pending = new(StringComparer.Ordinal);
     private readonly HashSet<string> _announced = new(StringComparer.Ordinal);
     private readonly HashSet<string> _draining = new(StringComparer.Ordinal);
     private readonly object _gateLock = new();
@@ -92,11 +92,11 @@ internal sealed partial class AgentSurface
     /// resolved — so a window attaching or starting a watch at that moment has it from its replay or live, never both
     /// and never neither.
     /// </summary>
-    private void Send(string sessionId, string method, object payload, (string Method, object Payload)? live)
+    private void Send(string sessionId, string method, object payload, LiveForm? live)
     {
         var notification = JsonRpcProtocol.SerializeNotification(method, payload);
         var shown = live is { } l ? JsonRpcProtocol.SerializeNotification(l.Method, l.Payload) : null;
-        var ownerId = Journal.RecordAndResolveOwner(sessionId, notification, out var seq, shown);
+        var ownerId = Journal.RecordAndResolveOwner(sessionId, notification, out var seq, live is { BehindAttach: true } ? shown : null);
         notification = shown ?? notification;
         // A chat's watchers (acp.watch) hear what its holder hears, each on its own ordered chain.
         DeliverToWatchers(sessionId, notification, seq);
@@ -162,12 +162,16 @@ internal sealed partial class AgentSurface
     /// <summary>
     /// <see cref="SendGated"/> for a line whose live form differs from its recorded one: the user's prompt, which the
     /// transcript keeps as a <c>user_message_chunk</c> and the windows hear as <c>acp.prompted</c> (its sender knows
-    /// its own by the id).
+    /// its own by the id). <paramref name="behindAttach"/>: whether a window whose attach this falls into gets the live
+    /// form too, behind its closing statement; otherwise it gets the line as recorded.
     /// </summary>
-    public void SendGated(string sessionId, string method, object payload, string liveMethod, object livePayload)
-        => Gate(sessionId, method, payload, (liveMethod, livePayload));
+    public void SendGated(string sessionId, string method, object payload, string liveMethod, object livePayload, bool behindAttach)
+        => Gate(sessionId, method, payload, new LiveForm(liveMethod, livePayload, behindAttach));
 
-    private void Gate(string sessionId, string method, object payload, (string Method, object Payload)? live)
+    /// <summary>What the holder is sent in place of a line's recorded form.</summary>
+    private readonly record struct LiveForm(string Method, object Payload, bool BehindAttach);
+
+    private void Gate(string sessionId, string method, object payload, LiveForm? live)
     {
         lock (_gateLock)
         {
@@ -212,7 +216,7 @@ internal sealed partial class AgentSurface
         var exited = Journal.TryGet(sessionId, out var entry) && entry.Summarize().Exited;
         while (true)
         {
-            List<(string Method, object Payload, (string Method, object Payload)? Live)>? held;
+            List<(string Method, object Payload, LiveForm? Live)>? held;
             lock (_gateLock)
             {
                 if (!_pending.Remove(sessionId, out held))

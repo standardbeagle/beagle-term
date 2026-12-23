@@ -205,7 +205,9 @@ internal sealed partial class AcpRpcHandler : RpcHandlerBase, IAsyncDisposable
                 sessionId = sid,
                 kind = "user_message_chunk",
                 update = new { sessionUpdate = "user_message_chunk", content = new { type = "text", text } },
-            }, "acp.prompted", new { sessionId = sid, content = text, promptId, queuedId });
+            }, "acp.prompted", new { sessionId = sid, content = text, promptId, queuedId },
+                // The chat passes over a prompt without an id as one it sent itself, which a window still attaching did not.
+                behindAttach: promptId is not null || queuedId is not null);
         };
 
         _tracker.Track(() => _acp.PromptSent += onPromptSent, () => _acp.PromptSent -= onPromptSent);

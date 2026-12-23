@@ -618,9 +618,10 @@ public sealed class AcpJournalRegressionTests : IAsyncLifetime
 
         var lines = await AttachAsync(output, "history");
 
-        Assert.Equal(["acp.created", "history", "acp.attached", "acp.queue", "acp.prompted", "acp.prompted"], lines.Skip(1).Select(NoticeName));
+        Assert.Equal(["acp.created", "history", "acp.attached", "acp.queue", "acp.prompted", "acp.update"], lines.Skip(1).Select(NoticeName));
         Assert.Equal((null, item.Id), PromptIds(lines[^2]));
-        Assert.Equal((null, null), PromptIds(lines[^1])); // only the queue's own prompt carries it
+        // Without an id the chat would take it for its own and not show it: it comes as the transcript has it.
+        Assert.Contains("typed words", lines[^1], StringComparison.Ordinal);
 
         // The transcript keeps the conversation's own form.
         var again = await AttachAsync(new HookedStream(), history: null);
