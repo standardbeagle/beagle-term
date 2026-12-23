@@ -36,6 +36,7 @@
 
   let { card, now, look, preview, focused = false, hideHost = false, onopen, onmessages }: Props = $props();
 
+  const taskId = $props.id();
   const a = $derived(card.activity);
   const unread = $derived(a.unread ?? 0);
   const identity = $derived<CardIdentity>(look?.identity ?? cardIdentity(cardFactsOf(a, undefined, null)));
@@ -56,6 +57,7 @@
   data-focused={focused || undefined}
   onclick={() => onopen(card.processId)}
   aria-label={`${cardAccessibleName(identity, card.label, tell)}${unread ? `, ${unreadWords(unread)}` : ''}`}
+  aria-describedby={task ? taskId : undefined}
 >
   <StateRing state={card.state} announce={false} />
   <CardHeader {identity} disambiguator={tell} {hideHost} />
@@ -65,7 +67,7 @@
     <!-- The card is one button, so this is a pointer's shortcut; opened, the terminal's header has it as a button. -->
     <CountMark kind="message" size="touch" inert count={unread} label={unreadWords(unread)} onopen={() => onmessages?.(card.processId)} />
   </span>
-  {#if task}<span class="task" data-testid="mobile-card-task">{task}</span>{/if}
+  {#if task}<span class="task" id={taskId} data-testid="mobile-card-task" title={task}>{task}</span>{/if}
   {#if card.state === 'needs-input' && preview?.length}
     <pre class="preview" data-testid="mobile-preview">{preview.join('\n')}</pre>
   {:else if card.line && card.line !== task}
