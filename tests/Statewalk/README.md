@@ -172,6 +172,7 @@ the poll inside `FleetMachinePoller.Run`.
 | `machine-poll-race` | `runner-a-hold-waiting` (`Fleet/PollDriver`) | the fake tman's `poll.started`, `poll.printed` |
 | `follow-answer-race` | `a-question-of-an-ended-agent` (`Follow/FollowAnswerDriver`) | `post.answer.addressed` |
 | `follow-clear-race` | `a-terminal-that-went-on` (`Follow/FollowRaceDrivers`) | none: `ConversationFollow.Settled` holds the pass |
+| `reply-has-a-hearer` | `a-notice-with-a-file` (`Follow/ReplyHearerDriver`) | none: `ConversationFollow.Settled` holds a daemon that has just started |
 | `host-stop-race` | `host-away-answering` (`Hosts/HostStopDriver`) | the manager's own calls out, none in the product: `probe.answering` (the fake host), `probe.published` (is this connection usable?), `probe.announcing` and `user.telling` (the tab's event handler), `user.cancelled` (the loop's cancel) |
 | `host-join-replaced` | `host-away-joined` (`Hosts/HostJoinDriver`) | `terminal.woken`: the manager's `JoinerWokeForTests`, where a connect that waited on a reconnect attempt wakes, before it looks again |
 | `host-drop-race` | `host-link-dropping` (`Hosts/HostDropDriver`) | the manager's own calls out, none in the product: `drop.evicted` (`OnConnectionDropped`), `user.telling` (the tab's event handler) |

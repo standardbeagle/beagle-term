@@ -408,6 +408,30 @@ public sealed class PostTests : IDisposable
         Assert.DoesNotContain(rig.Handler.Store.List(), p => p.Id == id && p.InQueue);
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task A_reply_is_still_offered_while_the_agent_can_be_resumed_or_may_not_have_ended(bool resumable)
+    {
+        var alive = true;
+        var rig = NewRig(alive: () => alive);
+        var id = Result(await CallAsync(rig, rig.Agent, "notice.post", FileAlert(Repo("app")))).GetProperty("notice").GetProperty("id").GetString()!;
+        alive = false;
+        rig.Handler.Store.AwaitsResume = _ => resumable;
+        rig.Handler.Store.Settled = () => resumable;
+
+        Result(await CallAsync(rig, rig.Window, "post.read", new { ids = new[] { id } }));
+        Assert.True((await ListedAsync(rig, id)).GetProperty("replyable").GetBoolean());
+        Assert.True(InboxRule.IsOpen(rig.Handler.Store.Get(id)!));
+
+        var frame = await CallAsync(rig, rig.Window, "post.answer", new { id, text = "run it again" });
+        if (resumable) Assert.Equal(InboxRule.Answered, Closing(frame));
+        else Assert.Equal(PostRpcHandler.StillStarting, Reason(frame));
+        Assert.Equal(!resumable, InboxRule.IsOpen(rig.Handler.Store.Get(id)!));
+
+        string? Closing(JsonElement f) { Result(f); return rig.Handler.Store.Get(id)!.Resolved?.Reason; }
+    }
+
     [Fact]
     public async Task A_reply_typed_while_the_terminal_ended_is_refused_and_the_notice_stops_asking()
     {
