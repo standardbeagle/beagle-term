@@ -105,10 +105,10 @@ if (CONFIGS.length + PHONES.length === 0) {
 // ---- reaching the app's own stores ----------------------------------------------------------------------------------
 
 /** Runs `fn` with the page's own instance of a store module (the dev server's module graph is the app's). */
-async function withStore<A>(page: Page, path: string, fn: (m: any, arg: A) => unknown, arg?: A): Promise<void> {
-  await page.evaluate(async ([p, src, a]) => {
+async function withStore<A>(page: Page, path: string, fn: (m: any, arg: A) => unknown, arg?: A): Promise<unknown> {
+  return page.evaluate(async ([p, src, a]) => {
     const m = await import(p as string);
-    await (new Function('return ' + src)() as (m: unknown, a: unknown) => unknown)(m, a);
+    return (new Function('return ' + src)() as (m: unknown, a: unknown) => unknown)(m, a);
   }, [path, fn.toString(), arg ?? null] as const);
 }
 /** Delivers a backend message to the page, as if the backend had sent it: a question no fixture host asks here. */
@@ -149,11 +149,27 @@ const lens = (id: string): Screen => ({
   open: (p) => withStore(p, '/src/lib/stores/rail.svelte.ts', (m, l) => m.railStore.showLens(l), id),
   close: async (p) => { if (narrowWindow(p)) await setRail(p, false); },
 });
+/**
+ * The categories that ask the backend for what they show, and draw nothing that says so while they wait:
+ * the store that holds the answer, and whether it is there. Without the answer half of the page is missing.
+ */
+const ANSWERED: Record<string, { store: string; has: (m: any) => boolean }[]> = {
+  privacy: [{ store: 'telemetry', has: (m) => m.telemetryStore.status !== null }],
+  secrets: [
+    { store: 'secret-backup', has: (m) => m.secretBackupStore.status !== null },
+    { store: 'secrets', has: (m) => !m.secretsStore.loading && !m.secretsStore.unavailable },
+  ],
+};
 /** `heading` is the category's own: an id the dialog does not know draws an empty one over an empty body. */
 const settings = (category: string, heading: string, tight = false): Screen => ({
   id: `settings-${category}`, in: tight ? ['tight', 'all'] : ['all'],
-  shows: `.settings-card:has(.content-header h2:text-is("${heading}")):has(.content-body :text-matches("\\\\S")):not(:has(.content-body :text-matches("^(Reading|Loading)")))`,
-  open: (p) => withStore(p, '/src/lib/stores/settings-dialog.svelte.ts', (m, c) => m.settingsDialog.open({ category: c }), category),
+  shows: `.settings-card:has(.content-header h2:text-is("${heading}")):has(.content-body :text-matches("\\\\S")):not(:has(.content-body :text-matches("^(Reading|Loading)"), .sk-error, .ra-problem))${category === 'remote' ? ':has([data-testid="remote-status"])' : ''}`,
+  open: async (p) => {
+    await withStore(p, '/src/lib/stores/settings-dialog.svelte.ts', (m, c) => m.settingsDialog.open({ category: c }), category);
+    for (const { store, has } of ANSWERED[category] ?? []) {
+      await expect.poll(() => withStore(p, `/src/lib/stores/${store}.svelte.ts`, has), `settings-${category} has its answer from ${store}`).toBe(true);
+    }
+  },
   close: (p) => withStore(p, '/src/lib/stores/settings-dialog.svelte.ts', (m) => m.settingsDialog.close()),
 });
 /** A panel that shows its content: while it waits for the answer, or has none, there is nothing to measure. */
