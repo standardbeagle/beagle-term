@@ -600,32 +600,73 @@ public sealed class AcpJournalRegressionTests : IAsyncLifetime
     }
 
     /// <summary>
-    /// A window that reloads attaches again on the connection it had. What was still on its way to it goes out before the
-    /// attach is answered: behind <c>acp.created</c> the chat would show it, and once more from the transcript.
+    /// A window that reloads attaches again on the connection it had. The line being written to it goes out before the
+    /// attach is answered: behind <c>acp.created</c> the chat would show it, and once more from the transcript. A line
+    /// still queued comes from the transcript only.
     /// </summary>
     [Fact]
-    public async Task WhatWasOnItsWayWhenTheWindowAttachesAgain_GoesOutBeforeTheAttachIsAnswered()
+    public async Task WhatWasOnItsWayWhenTheWindowAttachesAgain_IsShownOnce()
     {
         var output = new HookedStream();
-        var client = Client(output);
-        _handler.SeedAttachedJournalSessionForTest("s", client.Id);
-        _handler.MarkCreatedForTest("s");
-        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        output.HoldAfter = ("first", release.Task);
-        SendGated("first");
-        SendGated("second");
+        var client = HolderWithTwoLinesOnTheirWay(output, out var release);
 
-        var attach = _handler.HandleAsync("acp.attach", client, JsonRpcProtocol.TryParseRequest(
-            JsonRpcProtocol.SerializeRequest(9, "acp.attach", new { sessionId = "s", correlationId = "c" }))!,
-            CancellationToken.None);
+        var attach = StartAttach(client);
+        Assert.False(attach.IsCompleted);
         release.SetResult();
         await attach.WaitAsync(TestTimeouts.Hang);
         if (Chain() is { } tail) await tail.WaitAsync(TestTimeouts.Hang);
 
         var lines = await WaitForLinesAsync(output, _ => true);
-        Assert.Equal(["first", "second"], lines.Take(2).Select(NoticeName));
-        Assert.Equal(["acp.created", "first", "second", "acp.attached"], lines.Skip(3).Select(NoticeName));
+        Assert.Equal("first", NoticeName(lines[0]));
+        Assert.Equal(["acp.created", "first", "second", "acp.attached"], lines.Skip(2).Select(NoticeName));
     }
+
+    /// <summary>
+    /// A window that attaches while another client's write is stuck is answered at once (that write may take its whole
+    /// send timeout), and what was queued for the other client is not written any more. When the first client takes the
+    /// chat back, it waits for its own stuck line and then has the rest from the transcript, once.
+    /// </summary>
+    [Fact]
+    public async Task ATakeover_DoesNotWaitForTheOtherWindowsLines_AndNoLineIsShownTwice()
+    {
+        var output = new HookedStream();
+        var first = HolderWithTwoLinesOnTheirWay(output, out var release);
+        _journal.DetachClient(first.Id);
+
+        var otherOutput = new HookedStream();
+        var other = Client(otherOutput);
+        await StartAttach(other).WaitAsync(TestTimeouts.Hang);
+        var otherLines = await WaitForLinesAsync(otherOutput, _ => true);
+        Assert.Equal(["acp.created", "first", "second", "acp.attached"], otherLines.Skip(1).Select(NoticeName));
+
+        var back = StartAttach(first, force: other.Id);
+        Assert.False(back.IsCompleted);
+        release.SetResult();
+        await back.WaitAsync(TestTimeouts.Hang);
+        if (Chain() is { } tail) await tail.WaitAsync(TestTimeouts.Hang);
+
+        var lines = await WaitForLinesAsync(output, _ => true);
+        Assert.Equal("first", NoticeName(lines[0]));
+        Assert.Equal(["acp.created", "first", "second", "acp.attached"], lines.Skip(2).Select(NoticeName));
+    }
+
+    /// <summary>A client holding chat "s", with "first" being written to it until <paramref name="release"/> and "second" queued.</summary>
+    private ServerClient HolderWithTwoLinesOnTheirWay(HookedStream output, out TaskCompletionSource release)
+    {
+        var client = Client(output);
+        _handler.SeedAttachedJournalSessionForTest("s", client.Id);
+        _handler.MarkCreatedForTest("s");
+        release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        output.HoldAfter = ("first", release.Task);
+        SendGated("first");
+        SendGated("second");
+        return client;
+    }
+
+    private Task StartAttach(ServerClient client, string? force = null) =>
+        _handler.HandleAsync("acp.attach", client, JsonRpcProtocol.TryParseRequest(
+            JsonRpcProtocol.SerializeRequest(9, "acp.attach", new { sessionId = "s", correlationId = "c", force }))!,
+            CancellationToken.None);
 
     /// <summary>
     /// The queue hands the agent a prompt while a window attaches. The transcript keeps it as a user message, which

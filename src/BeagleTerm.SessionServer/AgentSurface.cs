@@ -64,6 +64,9 @@ internal sealed partial class AgentSurface
     private readonly ConcurrentDictionary<string, Task> _sendChains = new(StringComparer.Ordinal);
     private readonly object _sendChainLock = new();
 
+    /// <summary>By session: the write of its chain that was started last, and the client it goes to. Under <see cref="_sendChainLock"/>.</summary>
+    private readonly Dictionary<string, (string ClientId, Task Write)> _writing = new(StringComparer.Ordinal);
+
     public AgentSurface(string name, AgentSessionJournal journal, ConcurrentDictionary<string, ServerClient> clients)
     {
         Name = name;
@@ -118,29 +121,33 @@ internal sealed partial class AgentSurface
     }
 
     /// <summary>
-    /// Asks the journal who holds the chat and queues the write, as one step: an attach that has opened its window finds
-    /// on the chain (<see cref="SentBeforeAsync"/>) everything that was addressed before it.
+    /// Asks the journal who holds the chat and queues the write for that attach, as one step: an attach passes
+    /// <see cref="WriteInProgressAsync"/> before it replays, so it cannot both begin and finish in between.
     /// </summary>
     private void ToHolder(string sessionId, string notification, Func<string?> holder)
     {
         lock (_sendChainLock)
         {
+            if (!Journal.TryGet(sessionId, out var entry)) return;
+            var attach = entry.LastAttach;
             if (holder() is { } ownerId && _clients.TryGetValue(ownerId, out var client))
-                EnqueueWrite(sessionId, client, notification);
+                EnqueueWrite(sessionId, client, notification, entry, attach);
         }
     }
 
     /// <summary>
-    /// What was on its way when an attach opened its window. A window that attaches again on the same connection (a
-    /// reload) would otherwise get such a line behind its <c>*.created</c>, and once more from the transcript. Each write
-    /// is bounded (<see cref="ServerClient"/>'s send timeout), so this is too.
+    /// The line being written to <paramref name="client"/> as its attach begins, or nothing. Lines still queued for an
+    /// earlier attach are not written any more (<see cref="StartWrite"/>), whoever that was; one already on the wire
+    /// cannot be taken back, and behind this attach's <c>*.created</c> it would show in the chat, and once more from the
+    /// transcript. A line on its way to another client is not waited for: that client may take its whole send timeout.
     /// </summary>
-    private Task SentBeforeAsync(string sessionId)
+    private Task WriteInProgressAsync(string sessionId, ServerClient client)
     {
-        lock (_sendChainLock) return _sendChains.TryGetValue(sessionId, out var chain) ? chain : Task.CompletedTask;
+        lock (_sendChainLock)
+            return _writing.TryGetValue(sessionId, out var last) && last.ClientId == client.Id ? last.Write : Task.CompletedTask;
     }
 
-    private void EnqueueWrite(string sessionId, ServerClient client, string notification)
+    private void EnqueueWrite(string sessionId, ServerClient client, string notification, AgentSessionEntry entry, long attach)
     {
         // Under a lock, not AddOrUpdate: ConcurrentDictionary may run an AddOrUpdate factory more
         // than once under contention and keep only one result, and both factories here have a
@@ -150,9 +157,24 @@ internal sealed partial class AgentSurface
         {
             _sendChains[sessionId] = _sendChains.TryGetValue(sessionId, out var previous)
                 ? previous.ContinueWith(
-                    _ => WriteQuietlyAsync(client, notification),
+                    _ => StartWrite(sessionId, client, notification, entry, attach),
                     CancellationToken.None, TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default).Unwrap()
-                : WriteQuietlyAsync(client, notification);
+                : StartWrite(sessionId, client, notification, entry, attach);
+        }
+    }
+
+    /// <summary>
+    /// Writes a queued line, unless the chat has been attached again since it was queued: that attach replays what was
+    /// recorded before it and states the rest. Checked and noted in one step, so an attach finds the write here or stops it.
+    /// </summary>
+    private Task StartWrite(string sessionId, ServerClient client, string notification, AgentSessionEntry entry, long attach)
+    {
+        lock (_sendChainLock)
+        {
+            if (entry.LastAttach != attach) return Task.CompletedTask;
+            var write = WriteQuietlyAsync(client, notification);
+            _writing[sessionId] = (client.Id, write);
+            return write;
         }
     }
 
@@ -279,7 +301,10 @@ internal sealed partial class AgentSurface
     {
         if (!_sendChains.TryGetValue(sessionId, out var chain)) return;
         _ = chain.ContinueWith(_ =>
-            _sendChains.TryRemove(new KeyValuePair<string, Task>(sessionId, chain)),
+            {
+                lock (_sendChainLock)
+                    if (_sendChains.TryRemove(new KeyValuePair<string, Task>(sessionId, chain))) _writing.Remove(sessionId);
+            },
             CancellationToken.None, TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
     }
 
@@ -335,8 +360,7 @@ internal sealed partial class AgentSurface
         var window = claim.ReplayWindow;
         try
         {
-            // A holder that lost the chat to this window is not waited for: what is on its way is that holder's.
-            if (claim.Displaced is null) await SentBeforeAsync(sessionId).WaitAsync(ct).ConfigureAwait(false);
+            await WriteInProgressAsync(sessionId, client).WaitAsync(ct).ConfigureAwait(false);
             await client.WriteResponseAsync(request.Id,
                 response(new AgentAttachView(sessionId, correlationId, entry.Summarize())), ct).ConfigureAwait(false);
             // Every attach is announced and replayed — a retry included: attaches are serialised

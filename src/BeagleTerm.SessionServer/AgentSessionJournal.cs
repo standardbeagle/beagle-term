@@ -1051,6 +1051,9 @@ internal sealed class AgentSessionEntry
     /// <summary>Id of the replay window most recently opened by <see cref="Attach"/>.</summary>
     private long _replayWindow;
 
+    /// <summary>The number of the latest attach, 0 before the first. A line queued under an earlier one is not sent any more.</summary>
+    public long LastAttach { get { lock (_lock) return _replayWindow; } }
+
     /// <summary>
     /// The next batch of the replay window <paramref name="window"/>, advancing
     /// <paramref name="cursor"/>. Null when that window is no longer the open one (a later attach

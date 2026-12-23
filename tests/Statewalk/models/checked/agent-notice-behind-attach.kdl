@@ -11,6 +11,10 @@
 // the statement (`never-lost`). The unprotected variant (unprotected/agent-notice-behind-attach.kdl) is the old rule,
 // a notice goes to whoever holds the chat: statewalk check finds it ahead of the statement, and of `acp.created`.
 //
+// What was addressed to an earlier attach and has not been written by then is not written any more, whoever held the
+// chat: the new attach replays what was recorded and states the rest. A line already being written to the same window
+// goes out before that window's attach is answered (AgentSurface.StartWrite, WriteInProgressAsync).
+//
 // Check and TLC only: both sides are the daemon's own threads. AcpJournalRegressionTests raises a notice at each step
 // of an attach.
 model "agent-notice-behind-attach"
