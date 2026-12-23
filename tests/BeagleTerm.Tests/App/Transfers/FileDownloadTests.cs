@@ -254,7 +254,7 @@ public sealed class FileDownloadTests : IDisposable
         {
             var part = Path.Combine(Folder, $"{LocalFileSaver.PartPrefix}{i}{LocalFileSaver.PartSuffix}");
             File.WriteAllText(part, i.ToString());
-            return await LocalFileSaver.MoveToFreeNameAsync(part, Folder, "r.txt", TestTimeouts.HangToken());
+            return await LocalFileSaver.MoveToFreeNameAsync(part, Folder, "r.txt", TestTimeouts.HangToken().Token);
         }))).WaitAsync(TestTimeouts.Hang);
 
         Assert.Equal(16, saved.Distinct().Count());

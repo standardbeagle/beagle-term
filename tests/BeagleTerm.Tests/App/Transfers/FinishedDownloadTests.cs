@@ -172,7 +172,7 @@ public sealed class FinishedDownloadTests : IDisposable
             Wait = (wait, _) => { _waits.Add(wait); scanner.Dispose(); return Task.CompletedTask; },
         };
 
-        var saved = await LocalFileSaver.MoveToFreeNameAsync(part, Folder, "report.zip", TestTimeouts.HangToken(), steps);
+        var saved = await LocalFileSaver.MoveToFreeNameAsync(part, Folder, "report.zip", TestTimeouts.HangToken().Token, steps);
 
         Assert.Single(_waits);
         Assert.Equal("whole", await File.ReadAllTextAsync(saved));
@@ -189,7 +189,7 @@ public sealed class FinishedDownloadTests : IDisposable
         FileDownloadException ex;
         using (new FileStream(part, FileMode.Open, FileAccess.Read, FileShare.None))
             ex = await Assert.ThrowsAsync<FileDownloadException>(() => LocalFileSaver.MoveToFreeNameAsync(part, Folder,
-                "report.zip", TestTimeouts.HangToken(), FinishedDownload.Steps.ForFile with { Wait = (_, _) => Task.CompletedTask }));
+                "report.zip", TestTimeouts.HangToken().Token, FinishedDownload.Steps.ForFile with { Wait = (_, _) => Task.CompletedTask }));
 
         Assert.EndsWith(part, ex.Message);
         Assert.True((File.GetAttributes(part) & FileAttributes.ReadOnly) != 0);
@@ -202,7 +202,7 @@ public sealed class FinishedDownloadTests : IDisposable
         using var staging = TreeDownloadStaging.Begin(Folder, "proj");
         await File.WriteAllTextAsync(Path.Combine(staging.StagingDir, "a.txt"), "whole");
 
-        var final = await staging.CommitAsync(TestTimeouts.HangToken(), Refusing((attempt, _) => attempt <= 2 ? Denied() : null));
+        var final = await staging.CommitAsync(TestTimeouts.HangToken().Token, Refusing((attempt, _) => attempt <= 2 ? Denied() : null));
 
         Assert.Equal(Path.Combine(Folder, "proj"), final);
         Assert.Equal(2, _waits.Count);
@@ -218,7 +218,7 @@ public sealed class FinishedDownloadTests : IDisposable
             staged = staging.StagingDir;
             await File.WriteAllTextAsync(Path.Combine(staged, "a.txt"), "whole");
             ex = await Assert.ThrowsAsync<FileDownloadException>(() =>
-                staging.CommitAsync(TestTimeouts.HangToken(), Refusing((_, _) => Denied())));
+                staging.CommitAsync(TestTimeouts.HangToken().Token, Refusing((_, _) => Denied())));
         }
 
         Assert.Equal(FileDownloadFailure.Kept, ex.Reason);

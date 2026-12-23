@@ -353,7 +353,7 @@ public sealed class TreeDownloadTests : IDisposable
 
         using var staging = TreeDownloadStaging.Begin(downloads, "proj");
         File.WriteAllText(Path.Combine(staging.StagingDir, "theirs.txt"), "new");
-        var final = await staging.CommitAsync(TestTimeouts.HangToken());
+        var final = await staging.CommitAsync(TestTimeouts.HangToken().Token);
 
         Assert.Equal(Path.Combine(downloads, "proj (3)"), final);
         Assert.Equal("new", File.ReadAllText(Path.Combine(final, "theirs.txt")));
@@ -368,7 +368,7 @@ public sealed class TreeDownloadTests : IDisposable
         var downloads = NewDir("Downloads");
         File.WriteAllText(Path.Combine(downloads, "proj"), "a file");
         using var staging = TreeDownloadStaging.Begin(downloads, "proj");
-        Assert.Equal(Path.Combine(downloads, "proj (2)"), await staging.CommitAsync(TestTimeouts.HangToken()));
+        Assert.Equal(Path.Combine(downloads, "proj (2)"), await staging.CommitAsync(TestTimeouts.HangToken().Token));
     }
 
     [Fact]
@@ -478,7 +478,7 @@ public sealed class TreeDownloadTests : IDisposable
         Assert.True(code == 0, stderr);
 
         var result = await LocalTreeDownload.CopyAsync(src, new TreeDownloadTarget(NewDir("staging"), () => long.MaxValue / 4),
-            null, TestTimeouts.HangToken().Token).WaitAsync(TestTimeouts.Hang);
+            null, TestTimeouts.HangToken().Token.Token).WaitAsync(TestTimeouts.Hang);
 
         Assert.Equal(1, result.FilesTransferred);
         Assert.Equal(new TreeDownloadSkip("pipe", "special"), Assert.Single(result.Skipped));
@@ -545,7 +545,7 @@ public sealed class TreeDownloadTests : IDisposable
     {
         var time = new FakeTimeProvider();
         Exception? stop = null;
-        using var cts = TestTimeouts.HangToken();
+        using var cts = TestTimeouts.HangToken().Token;
         var watch = StagingWatcher.WatchAsync(new TreeDownloadTarget(staging, free), 1000, null, ex => stop = ex,
             TimeSpan.FromSeconds(1), TimeSpan.FromSeconds(60), time, cts.Token);
         for (var i = 0; i < ticks && !watch.IsCompleted; i++)
@@ -597,7 +597,7 @@ public sealed class TreeDownloadTests : IDisposable
         psi.ArgumentList.Add(script);
         if (pathPrefix is not null) psi.Environment["PATH"] = pathPrefix + ":" + Environment.GetEnvironmentVariable("PATH");
         using var p = Process.Start(psi)!;
-        using var cts = TestTimeouts.HangToken();
+        using var cts = TestTimeouts.HangToken().Token;
         var stdout = new MemoryStream();
         var outTask = p.StandardOutput.BaseStream.CopyToAsync(stdout, cts.Token);
         var errTask = p.StandardError.ReadToEndAsync(cts.Token);
