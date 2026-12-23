@@ -61,6 +61,7 @@ internal sealed partial class MessageRpcHandler : RpcHandlerBase
         // Arrived or read: the count every window shows is pushed at the next (nudged) activity tick.
         _processes.UnreadMailOf = process => Mailboxes.Waiting(AddressesOf(PeerOf(process)), 0).Unread;
         Mailboxes.Changed = () => _processes.ActivityNudge?.Invoke();
+        Mailboxes.EndedUnread = OnEndedUnread;
         _processes.MailboxActivity = (process, verdict) => Ping.Observe(PeerOf(process), verdict);
         Register("msg.directory", RpcWork.Plumbing, HandleDirectory);
         Register("msg.send", RpcWork.Plumbing, HandleSend);
@@ -585,8 +586,8 @@ internal sealed partial class MessageRpcHandler : RpcHandlerBase
         var process = message.ToProcessId!;
         var delivery = DeliveryOf(process, process, Mailboxes.EnqueueKept(message, stillRunning: true) ?? ProcessMailboxes.EnqueueResult.NotSaved);
         // Before the process is looked for. Settled says no terminal at all is left; a pass that found THIS one ended says so
-        // for it alone (NeverTakenOver), while another may still be left and keep Settled false
-        var ended = Settled() || _neverTakenOver.ContainsKey(process);
+        // for it alone (NeverTakenOver), while another may still be left and keep Settled false. Or it was taken over, and has ended since.
+        var ended = Settled() || _neverTakenOver.ContainsKey(process) || EndedHere(process);
         if (Resolve(process) is { } here)
         {
             Mailboxes.Prune(CurrentAddress);
@@ -602,6 +603,24 @@ internal sealed partial class MessageRpcHandler : RpcHandlerBase
     /// </summary>
     private readonly System.Collections.Concurrent.ConcurrentDictionary<string, byte> _neverTakenOver = new(StringComparer.Ordinal);
 
+    /// <summary>The processes this daemon had and saw end, the newest of them. That one is not here, nor left to take over, proves nothing: another
+    /// daemon may hold it now.</summary>
+    private readonly Queue<string> _endedHere = new();
+    private const int MaxEndedHere = 4096;
+    /// <summary>How long a sender that is not here, and was not seen to end, is waited for before its unread message goes.</summary>
+    internal static readonly TimeSpan SenderMayCome = TimeSpan.FromDays(1);
+    private bool EndedHere(string process) { lock (_endedHere) return _endedHere.Contains(process); }
+
+    private void NoteEndedHere(string process)
+    {
+        lock (_endedHere)
+        {
+            if (_endedHere.Contains(process)) return;
+            _endedHere.Enqueue(process);
+            if (_endedHere.Count > MaxEndedHere) _endedHere.Dequeue();
+        }
+    }
+
     /// <summary>
     /// Terminals this daemon meant to take over and that ended first. What was sent to them is dropped, as an exited process's mail
     /// is, and its senders are told: they were answered that it was saved. Told first, under an id of its own, so once. A message
@@ -610,26 +629,39 @@ internal sealed partial class MessageRpcHandler : RpcHandlerBase
     /// </summary>
     internal async Task OnNeverTakenOverAsync(IReadOnlyList<string> processes)
     {
+        foreach (var process in processes) _neverTakenOver[process] = 0;
+        await TellSendersAndDropAsync(processes).ConfigureAwait(false);
+    }
+
+    /// <summary>Tells who wrote to these ended processes what was not read, and drops it. One that fails is left to the next sweep.</summary>
+    private async Task TellSendersAndDropAsync(IReadOnlyList<string> processes)
+    {
         foreach (var process in processes)
         {
-            _neverTakenOver[process] = 0;
             var messages = Mailboxes.HeldFor(process);
             if (messages.Count == 0) continue;
             var settled = new List<ProcessMailboxes.Message>();
             string? untold = null;
             foreach (var m in messages)
             {
-                if (m.From is not { Host: null, ProcessId: { } sender })
+                if (m.From is not { ProcessId: { } sender } || m.From is { Host: not null, HostId: null })
                 {
-                    settled.Add(m); // no process to tell
+                    settled.Add(m); // no process to tell, or on a host too old to say which it is: a name may be another's by now
+                    continue;
+                }
+                if (m.From.Host is not null)
+                {
+                    if (TellSenderElsewhere(process, m, sender) is { } why) untold ??= why;
+                    else settled.Add(m);
                     continue;
                 }
                 var told = await TellNeverTakenOverAsync(sender, process, m).ConfigureAwait(false);
-                if (told.Delivered || told.Reason == "exited") settled.Add(m); // told, or nobody left to tell
+                // Told, or nobody left to tell. A sender this daemon never saw end may be another one's now, and come here yet.
+                if (told.Delivered || (told.Reason == "exited" && (EndedHere(sender) || DateTime.UtcNow - m.SentAt > SenderMayCome))) settled.Add(m);
                 else untold ??= told.Reason;
             }
             if (settled.Count > 0) Mailboxes.DropHeld(process, settled);
-            ServerLog.Log($"Mailboxes: dropped {settled.Count} unread message(s) for {process}, which ended before it was taken over" +
+            ServerLog.Log($"Mailboxes: dropped {settled.Count} unread message(s) for {process}, which ended" +
                           (untold is null ? "" : $"; kept {messages.Count - settled.Count} whose sender could not be told yet ({untold})"));
         }
     }
@@ -643,22 +675,27 @@ internal sealed partial class MessageRpcHandler : RpcHandlerBase
     {
         if (!Settled()) return Task.CompletedTask;
         var left = StillRunning();
-        return OnNeverTakenOverAsync([.. Mailboxes.HeldProcesses().Where(p => !left.Contains(p) && Resolve(p) is null)]);
+        return TellSendersAndDropAsync([.. Mailboxes.HeldProcesses().Where(p => !left.Contains(p) && Resolve(p) is null)]);
+    }
+
+    private string UnreadNote(ProcessMailboxes.Message m, string process)
+    {
+        var how = EndedHere(process) ? "ended first" : "ended before its host's session server could take it over";
+        return $"{m.Id}: your message to {process} was not read: that terminal {how}.\nIt began: {Shorten(m.Text, 200)}";
     }
 
     /// <summary>The note to <paramref name="sender"/>: a terminal, or a live agent chat, which reads mail but is no terminal.</summary>
     private async Task<Delivery> TellNeverTakenOverAsync(string sender, string process, ProcessMailboxes.Message m)
     {
         var id = $"n{m.Id}.{process}";
-        var text = $"{m.Id}: your message to {process} was not read: that terminal ended before this host's " +
-                   $"session server could take it over.\nIt began: {Shorten(m.Text, 200)}";
+        var text = UnreadNote(m, process);
         if (Resolve(sender) is null && AgentChatCallers.IsLive(sender))
         {
             var from = new ProcessMailboxes.Sender("beagleterm", null, null, "BeagleTerm", DaemonClientId, Verified: true);
             Mailboxes.Remember(id, id, from);
-            return DeliveryOf(sender, sender, Mailboxes.Enqueue(new(id, id, m.Id, from, sender, sender, text, "mailbox", DateTime.UtcNow)));
+            return DeliveryOf(sender, sender, Mailboxes.Enqueue(new(id, id, m.Id, from, sender, sender, text, "mailbox", DateTime.UtcNow) { MakesRoom = true }));
         }
-        return await SendFromDaemonAsync(sender, "BeagleTerm", text, typed: false, CancellationToken.None, id, StillRunning().Contains(sender)).ConfigureAwait(false);
+        return await SendFromDaemonAsync(sender, "BeagleTerm", text, typed: false, CancellationToken.None, id, StillRunning().Contains(sender), makesRoom: true).ConfigureAwait(false);
     }
 
     private Delivery DeliverMailbox(string address, string processId, ProcessMailboxes.Message message) =>
@@ -669,12 +706,14 @@ internal sealed partial class MessageRpcHandler : RpcHandlerBase
         {
             ProcessMailboxes.EnqueueResult.Ok => new(address, processId, true, "mailbox"),
             ProcessMailboxes.EnqueueResult.Duplicate => new(address, processId, true, "mailbox", Duplicate: true),
-            ProcessMailboxes.EnqueueResult.MailboxFull => new(address, processId, false, "mailbox", "mailbox-full"),
+            ProcessMailboxes.EnqueueResult.MailboxFull => new(address, processId, false, "mailbox", "mailbox-full",
+                Note: $"not delivered: their mailbox is full ({ProcessMailboxes.MaxMessagesPerMailbox} unread messages). Send it again once they have read some"),
             ProcessMailboxes.EnqueueResult.NotSaved => new(address, processId, false, "mailbox", "not-saved",
                 Note: "not delivered: this host's session server could not save the message (its disk is full or cannot be written; server.log says which). Send it again once that is fixed"),
             ProcessMailboxes.EnqueueResult.Upgrading => new(address, processId, false, "mailbox", "upgrading",
                 Note: "not delivered: this host's session server is handing over to a newer one. Send it again in a few seconds"),
-            _ => new(address, processId, false, "mailbox", "store-full"),
+            _ => new(address, processId, false, "mailbox", "store-full",
+                Note: "not delivered: this host holds as many unread messages as it can. Send it again once some have been read"),
         };
 
     private static string ReasonSuffix(Delivery d) => d.Delivered || d.Reason is null ? "" : " reason=" + d.Reason;
@@ -1009,7 +1048,7 @@ internal sealed partial class MessageRpcHandler : RpcHandlerBase
     /// <paramref name="stillRunning"/>: one not here runs and is yet to be taken over, so mail for it is saved.
     /// </summary>
     internal async Task<Delivery> SendFromDaemonAsync(string processId, string senderName, string text, bool typed, CancellationToken ct, string? messageId = null,
-        bool stillRunning = false)
+        bool stillRunning = false, bool makesRoom = false)
     {
         var mode = typed ? "typed" : "mailbox";
         if (Resolve(processId) is not { } peer || peer.Id != processId)
@@ -1020,11 +1059,11 @@ internal sealed partial class MessageRpcHandler : RpcHandlerBase
             var keptId = messageId ?? Mailboxes.NextId();
             Mailboxes.Remember(keptId, keptId, keptFrom);
             var kept = Mailboxes.EnqueueKept(new(keptId, keptId, null, keptFrom, processId, processId,
-                text.Length > ProcessMailboxes.MaxTextChars ? text[..ProcessMailboxes.MaxTextChars] : text, "mailbox", DateTime.UtcNow), stillRunning: stillRunning);
+                text.Length > ProcessMailboxes.MaxTextChars ? text[..ProcessMailboxes.MaxTextChars] : text, "mailbox", DateTime.UtcNow) { MakesRoom = makesRoom }, stillRunning: stillRunning);
             // null: nothing keeps it, so nobody is left to tell ("exited"); a refusal says why it could not be saved now
             return kept is { } result ? DeliveryOf(processId, processId, result) with { Mode = mode } : new(processId, processId, false, mode, "exited");
         }
-        if (!typed) return MailFromDaemon(peer, senderName, text, messageId);
+        if (!typed) return MailFromDaemon(peer, senderName, text, messageId, makesRoom);
         var sender = new ProcessMailboxes.Sender("beagleterm", null, null, senderName, DaemonClientId, Verified: true);
         var id = Mailboxes.NextId();
         Mailboxes.Remember(id, id, sender);
@@ -1037,13 +1076,13 @@ internal sealed partial class MessageRpcHandler : RpcHandlerBase
     }
 
     /// <summary>A note from BeagleTerm itself into <paramref name="peer"/>'s mailbox, signed <paramref name="senderName"/>, announced as mail is.</summary>
-    private Delivery MailFromDaemon(Peer peer, string senderName, string text, string? messageId = null)
+    private Delivery MailFromDaemon(Peer peer, string senderName, string text, string? messageId = null, bool makesRoom = false)
     {
         var sender = new ProcessMailboxes.Sender("beagleterm", null, null, senderName, DaemonClientId, Verified: true);
         var id = messageId ?? Mailboxes.NextId();
         Mailboxes.Remember(id, id, sender);
         var body = text.Length > ProcessMailboxes.MaxTextChars ? text[..ProcessMailboxes.MaxTextChars] : text;
-        var message = new ProcessMailboxes.Message(id, id, null, sender, peer.Address, peer.Id, body, "mailbox", DateTime.UtcNow);
+        var message = new ProcessMailboxes.Message(id, id, null, sender, peer.Address, peer.Id, body, "mailbox", DateTime.UtcNow) { MakesRoom = makesRoom };
         var delivery = DeliverMailbox(peer, message);
         if (delivery.Delivered && delivery.Duplicate != true)
         {
@@ -1181,7 +1220,21 @@ internal sealed partial class MessageRpcHandler : RpcHandlerBase
     }
 
     /// <summary>A process left the index: its mailbox goes with it, now, so its mail is not found again after a restart.</summary>
-    internal void OnProcessGone() => Mailboxes.Prune(CurrentAddress);
+    internal void OnProcessGone(string process)
+    {
+        NoteEndedHere(process);
+        Mailboxes.Prune(CurrentAddress);
+        // Saved for it as it was being taken over, and not given to it any more.
+        if (Mailboxes.HeldFor(process).Count > 0) OnEndedUnread([process]);
+    }
+
+    /// <summary>A process here ended with unread mail from others here: they are told, on a thread of their own, as any act may prune.</summary>
+    private void OnEndedUnread(IReadOnlyList<string> processes) => _ = Task.Run(async () =>
+    {
+        foreach (var process in processes) NoteEndedHere(process);
+        try { await TellSendersAndDropAsync(processes).ConfigureAwait(false); }
+        catch (Exception ex) { ServerLog.Log($"Mailboxes: telling the senders of unread mail failed, and is tried again: {ex.GetType().Name}: {ex.Message}"); }
+    });
 
     /// <summary>Processes arrived from another daemon (a live upgrade, a crash recovery): their saved mail is theirs again.</summary>
     internal void OnProcessesAdopted()
@@ -1234,6 +1287,17 @@ internal sealed partial class MessageRpcHandler : RpcHandlerBase
 
     private async Task HandleAck(ServerClient client, JsonRpcRequest request, CancellationToken ct)
     {
+        // Its terminal ended after it was handed the messages: it has read them, and can prove no terminal any more.
+        if (request.GetParam("ids") is { ValueKind: JsonValueKind.Array } handed && handed.GetArrayLength() <= MaxAckIds)
+        {
+            var had = Mailboxes.AckHeld(client.Id, handed.EnumerateArray().Where(e => e.ValueKind == JsonValueKind.String).Select(e => e.GetString()!)
+                .ToHashSet(StringComparer.Ordinal), request.GetStringParam("via") is { } how && AckVias.Contains(how) ? how : "ack");
+            if (had > 0)
+            {
+                await client.ReplyAsync(request, new { address = (string?)null, acked = had, remaining = 0 }, ct);
+                return;
+            }
+        }
         if (await MailboxOwnerAsync(client, request, ct) is not { } peer) return;
         HashSet<string>? ids = null;
         if (request.GetParam("ids") is { ValueKind: JsonValueKind.Array } arr)

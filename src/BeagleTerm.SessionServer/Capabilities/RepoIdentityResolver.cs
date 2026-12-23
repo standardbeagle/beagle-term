@@ -214,7 +214,9 @@ internal static class RepoIdentityResolver
         try
         {
             if (!File.Exists(path)) return null;
-            using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+            // Never blocks: a `.git` that is a FIFO would hold the caller (the backlog's one tick) for good.
+            using var handle = RegularFileOpen.Open(path, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete, FileOptions.None);
+            using var stream = new FileStream(handle, FileAccess.Read, bufferSize: 0);
             var buffer = new byte[Math.Min(maxBytes, Math.Max(0, (int)Math.Min(stream.Length, maxBytes)))];
             var read = 0;
             while (read < buffer.Length)

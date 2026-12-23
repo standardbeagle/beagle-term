@@ -26,6 +26,7 @@ public sealed class FileTreeBulkDirectories : IDisposable
     public const int BulkCount = 2000;
 
     private readonly string _base;
+    private readonly TestTempDir _baseTmp = TestTempDir.Create("filetree-bulk");
 
     /// <summary>A flat directory holding exactly <see cref="BulkCount"/> files.</summary>
     public string Bulk { get; }
@@ -35,7 +36,7 @@ public sealed class FileTreeBulkDirectories : IDisposable
 
     public FileTreeBulkDirectories()
     {
-        _base = Directory.CreateTempSubdirectory("filetree-bulk-").FullName;
+        _base = _baseTmp.Path;
         Bulk = CreateFlatDirectory("bulk", BulkCount);
         OverMaxEntries = CreateFlatDirectory("over-max", FileTreeRpcHandler.MaxEntries + 50);
     }
@@ -49,13 +50,14 @@ public sealed class FileTreeBulkDirectories : IDisposable
 
     public void Dispose()
     {
-        try { Directory.Delete(_base, recursive: true); } catch { }
+        _baseTmp.Dispose();
     }
 }
 
 public sealed class FileTreeRpcHandlerTests : IClassFixture<FileTreeBulkDirectories>, IDisposable
 {
     private readonly string _root;
+    private readonly TestTempDir _rootTmp = TestTempDir.Create("filetree-test");
     private readonly FileTreeBulkDirectories _bulk;
     private readonly FileTreeRpcHandler _handler = new();
 
@@ -68,7 +70,7 @@ public sealed class FileTreeRpcHandlerTests : IClassFixture<FileTreeBulkDirector
         //   beta/         (dir)
         //   one.txt       (file, "12345")
         //   two.log       (file, "")
-        _root = Directory.CreateTempSubdirectory("filetree-test-").FullName;
+        _root = _rootTmp.Path;
         Directory.CreateDirectory(Path.Combine(_root, "alpha"));
         Directory.CreateDirectory(Path.Combine(_root, "beta"));
         File.WriteAllText(Path.Combine(_root, "alpha", "nested.txt"), "deep");
@@ -78,7 +80,7 @@ public sealed class FileTreeRpcHandlerTests : IClassFixture<FileTreeBulkDirector
 
     public void Dispose()
     {
-        try { Directory.Delete(_root, recursive: true); } catch { }
+        _rootTmp.Dispose();
     }
 
     [Fact]

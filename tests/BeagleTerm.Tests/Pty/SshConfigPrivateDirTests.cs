@@ -11,11 +11,12 @@ namespace BeagleTerm.Tests.Pty;
 /// </summary>
 public sealed class SshConfigPrivateDirTests : IDisposable
 {
-    private readonly string _temp = Directory.CreateTempSubdirectory("sshcfg-private-").FullName;
+    private readonly TestTempDir _tempTmp = TestTempDir.Create("sshcfg-private");
+    private string _temp => _tempTmp.Path;
 
     public void Dispose()
     {
-        try { Directory.Delete(_temp, recursive: true); } catch (IOException) { } catch (UnauthorizedAccessException) { }
+        _tempTmp.Dispose();
     }
 
     [SkippableFact]

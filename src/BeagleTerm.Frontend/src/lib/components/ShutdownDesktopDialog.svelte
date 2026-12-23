@@ -66,6 +66,13 @@
     {#each question.lines as line, i (i)}
       <p>{line}</p>
     {/each}
+    {#if question.work}
+      <ul class="desktops work" aria-label="What ends">
+        {#each question.work as w (w.id)}
+          <li data-testid="shutdown-work-row"><span class="name">{w.name}</span><span class="detail">{w.detail}</span></li>
+        {/each}
+      </ul>
+    {/if}
     <div class="actions">
       <button bind:this={keepRef} type="button" class="keep-btn" data-testid="shutdown-desktop-keep" onclick={() => onAnswer(false)}>
         Keep
@@ -142,6 +149,16 @@
   .detail {
     flex: none;
     color: var(--text-muted);
+  }
+
+  /* What an agent is doing can be a sentence: under its name, and it wraps. */
+  .work li {
+    flex-direction: column;
+    gap: 2px;
+  }
+
+  .work .detail {
+    overflow-wrap: anywhere;
   }
 
   .actions {

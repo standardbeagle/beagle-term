@@ -182,10 +182,10 @@ internal static class PlainJson
 
 /// <summary>One job as the host reports it: what the daemon needs to build a <c>job.*</c> notification or a list row.</summary>
 internal sealed record JobSnapshot(int Id, Guid InstanceId, string Name, string State, bool HasMoreData,
-    string? Command, DateTime? StartTime, DateTime? EndTime)
+    string? Command, DateTime? StartTime, DateTime? EndTime, bool Seen = false)
 {
     public static JobSnapshot Of(BeagleTerm.PowerShell.BeagleJob job) =>
-        new(job.Id, job.InstanceId, job.Name, job.State.ToString(), job.HasMoreData, job.Command, job.StartTime, job.EndTime);
+        new(job.Id, job.InstanceId, job.Name, job.State.ToString(), job.HasMoreData, job.Command, job.StartTime, job.EndTime, job.Seen);
 }
 
 /// <summary>A job's output as a cursor or consuming read returns it, already projected to what a list can show.</summary>

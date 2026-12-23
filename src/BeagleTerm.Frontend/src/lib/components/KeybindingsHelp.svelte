@@ -26,6 +26,7 @@
       badge: `${leaderStore.label} then`,
       bindings: s.rows.map((r) => ({ keys: r.keys, action: r.id, description: r.label, context: 'global' as const }))
     })),
+    { title: 'Command line', badge: 'while typing', bindings: keybindingsStore.getCommandBindings() },
     { title: 'Browsing history', badge: 'Alt+Up to enter', bindings: keybindingsStore.getBlockBindings() },
     { title: 'Desktop Management', badge: 'Ctrl', bindings: keybindingsStore.getBindingsByTier(1) },
     { title: 'Process Management', badge: 'Shift+Alt', bindings: keybindingsStore.getBindingsByTier(2) },

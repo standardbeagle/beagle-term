@@ -158,4 +158,5 @@ do not fit go into a **+N** menu at the end.
 The session server makes every decision: whose item it is, what its text is, whether a run happened and what it
 shows, and what a click does (`clickAction`: `run`, `focus` or `rerun`). The window only shows the items and carries
 out the click. `status.changed` always carries the host's whole list, which is bounded, together with the daemon's
-instance id, so a window replaces its copy and never has to merge one.
+instance id, so a window replaces its copy and never has to merge one. A server that
+was replaced (a live upgrade) has a new instance id: the window drops the items of the one before it on that host.

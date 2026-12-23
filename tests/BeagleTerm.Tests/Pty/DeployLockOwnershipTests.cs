@@ -205,7 +205,8 @@ public sealed class DeployLockOwnershipTests
         // the extract went on writing after the lock was released. The deploy records its group;
         // the release ends it. Process groups and `ps -o pgid=` are POSIX: Linux only.
         Skip.IfNot(OperatingSystem.IsLinux(), "process groups: Linux");
-        var home = Directory.CreateTempSubdirectory("beagle-deploy-group-").FullName;
+        using var homeTmp = TestTempDir.Create("deploy-group");
+        var home = homeTmp.Path;
         System.Diagnostics.Process? deployer = null;
         try
         {
@@ -238,7 +239,6 @@ public sealed class DeployLockOwnershipTests
         {
             if (deployer is { HasExited: false }) deployer.Kill(entireProcessTree: true);
             deployer?.Dispose();
-            Directory.Delete(home, recursive: true);
         }
     }
 
@@ -247,45 +247,39 @@ public sealed class DeployLockOwnershipTests
     {
         var sh = FindSh();
         Skip.If(sh is null, "no POSIX sh on this machine");
-        var home = Directory.CreateTempSubdirectory("beagle-deploy-lock-").FullName;
-        try
-        {
-            // Git's sh on Windows wants a POSIX-looking HOME; the scripts only ever see "$HOME".
-            var shellHome = OperatingSystem.IsWindows() ? home.Replace('\\', '/') : home;
-            var lockDir = Path.Combine(home, ".beagle-term.deploy.lock");
-            var first = Owner(token: "first-holder", pid: 11);
-            var second = Owner(token: "second", pid: 22);
+        using var homeTmp = TestTempDir.Create("deploy-lock");
+        var home = homeTmp.Path;
+        // Git's sh on Windows wants a POSIX-looking HOME; the scripts only ever see "$HOME".
+        var shellHome = OperatingSystem.IsWindows() ? home.Replace('\\', '/') : home;
+        var lockDir = Path.Combine(home, ".beagle-term.deploy.lock");
+        var first = Owner(token: "first-holder", pid: 11);
+        var second = Owner(token: "second", pid: 22);
 
-            var taken = RunSh(sh!, shellHome, RemoteConnectionBase.AcquireDeployLockScript(first, waitSeconds: 0));
-            Assert.True(RemoteConnectionBase.ParseDeployLockAcquired(taken), taken);
-            Assert.True(Directory.Exists(lockDir));
+        var taken = RunSh(sh!, shellHome, RemoteConnectionBase.AcquireDeployLockScript(first, waitSeconds: 0));
+        Assert.True(RemoteConnectionBase.ParseDeployLockAcquired(taken), taken);
+        Assert.True(Directory.Exists(lockDir));
 
-            // A contender is told who holds it, without waiting.
-            var contended = RunSh(sh!, shellHome, RemoteConnectionBase.AcquireDeployLockScript(second, waitSeconds: 0));
-            Assert.False(RemoteConnectionBase.ParseDeployLockAcquired(contended), contended);
-            Assert.Equal(first, DeployLockOwner.ParseBusyOutput(contended));
+        // A contender is told who holds it, without waiting.
+        var contended = RunSh(sh!, shellHome, RemoteConnectionBase.AcquireDeployLockScript(second, waitSeconds: 0));
+        Assert.False(RemoteConnectionBase.ParseDeployLockAcquired(contended), contended);
+        Assert.Equal(first, DeployLockOwner.ParseBusyOutput(contended));
 
-            // Its own token releases nothing: the lock is not its to remove.
-            RunSh(sh!, shellHome, RemoteConnectionBase.RemoveDeployLockScript(second.Token));
-            Assert.True(Directory.Exists(lockDir));
-            // Nor does a prefix of the holder's.
-            RunSh(sh!, shellHome, RemoteConnectionBase.RemoveDeployLockScript("first"));
-            Assert.True(Directory.Exists(lockDir));
+        // Its own token releases nothing: the lock is not its to remove.
+        RunSh(sh!, shellHome, RemoteConnectionBase.RemoveDeployLockScript(second.Token));
+        Assert.True(Directory.Exists(lockDir));
+        // Nor does a prefix of the holder's.
+        RunSh(sh!, shellHome, RemoteConnectionBase.RemoveDeployLockScript("first"));
+        Assert.True(Directory.Exists(lockDir));
 
-            RunSh(sh!, shellHome, RemoteConnectionBase.RemoveDeployLockScript(first.Token));
-            Assert.False(Directory.Exists(lockDir));
+        RunSh(sh!, shellHome, RemoteConnectionBase.RemoveDeployLockScript(first.Token));
+        Assert.False(Directory.Exists(lockDir));
 
-            // Released: the contender takes it, and removing a lock that is not there is a no-op.
-            Assert.True(RemoteConnectionBase.ParseDeployLockAcquired(
-                RunSh(sh!, shellHome, RemoteConnectionBase.AcquireDeployLockScript(second, waitSeconds: 0))));
-            RunSh(sh!, shellHome, RemoteConnectionBase.RemoveDeployLockScript(second.Token));
-            RunSh(sh!, shellHome, RemoteConnectionBase.RemoveDeployLockScript(second.Token));
-            Assert.False(Directory.Exists(lockDir));
-        }
-        finally
-        {
-            try { Directory.Delete(home, recursive: true); } catch { /* best effort */ }
-        }
+        // Released: the contender takes it, and removing a lock that is not there is a no-op.
+        Assert.True(RemoteConnectionBase.ParseDeployLockAcquired(
+            RunSh(sh!, shellHome, RemoteConnectionBase.AcquireDeployLockScript(second, waitSeconds: 0))));
+        RunSh(sh!, shellHome, RemoteConnectionBase.RemoveDeployLockScript(second.Token));
+        RunSh(sh!, shellHome, RemoteConnectionBase.RemoveDeployLockScript(second.Token));
+        Assert.False(Directory.Exists(lockDir));
     }
 
     [SkippableFact]
@@ -297,37 +291,31 @@ public sealed class DeployLockOwnershipTests
         // is shadowed on PATH by one that records each call.
         var sh = FindSh();
         Skip.If(sh is null, "no POSIX sh on this machine");
-        var home = Directory.CreateTempSubdirectory("beagle-deploy-lock-sleep-").FullName;
-        try
-        {
-            var shellHome = OperatingSystem.IsWindows() ? home.Replace('\\', '/') : home;
-            var bin = Directory.CreateDirectory(Path.Combine(home, "bin")).FullName;
-            var fakeSleep = Path.Combine(bin, "sleep");
-            File.WriteAllText(fakeSleep, "#!/bin/sh\necho slept >> \"$HOME/sleeps\"\n");
-            if (!OperatingSystem.IsWindows())
-                File.SetUnixFileMode(fakeSleep, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
-            var sleeps = Path.Combine(home, "sleeps");
-            int Sleeps() => File.Exists(sleeps) ? File.ReadAllLines(sleeps).Length : 0;
+        using var homeTmp = TestTempDir.Create("deploy-lock-sleep");
+        var home = homeTmp.Path;
+        var shellHome = OperatingSystem.IsWindows() ? home.Replace('\\', '/') : home;
+        var bin = Directory.CreateDirectory(Path.Combine(home, "bin")).FullName;
+        var fakeSleep = Path.Combine(bin, "sleep");
+        File.WriteAllText(fakeSleep, "#!/bin/sh\necho slept >> \"$HOME/sleeps\"\n");
+        if (!OperatingSystem.IsWindows())
+            File.SetUnixFileMode(fakeSleep, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+        var sleeps = Path.Combine(home, "sleeps");
+        int Sleeps() => File.Exists(sleeps) ? File.ReadAllLines(sleeps).Length : 0;
 
-            var holder = Owner(token: "holder", pid: 11);
-            Assert.True(RemoteConnectionBase.ParseDeployLockAcquired(
-                RunSh(sh!, shellHome, RemoteConnectionBase.AcquireDeployLockScript(holder, waitSeconds: 0), bin)));
-            Assert.Equal(0, Sleeps());
+        var holder = Owner(token: "holder", pid: 11);
+        Assert.True(RemoteConnectionBase.ParseDeployLockAcquired(
+            RunSh(sh!, shellHome, RemoteConnectionBase.AcquireDeployLockScript(holder, waitSeconds: 0), bin)));
+        Assert.Equal(0, Sleeps());
 
-            // One attempt: BUSY with the holder, and no sleep at all.
-            var single = RunSh(sh!, shellHome, RemoteConnectionBase.AcquireDeployLockScript(Owner(token: "c1"), waitSeconds: 0), bin);
-            Assert.Equal(holder, DeployLockOwner.ParseBusyOutput(single));
-            Assert.Equal(0, Sleeps());
+        // One attempt: BUSY with the holder, and no sleep at all.
+        var single = RunSh(sh!, shellHome, RemoteConnectionBase.AcquireDeployLockScript(Owner(token: "c1"), waitSeconds: 0), bin);
+        Assert.Equal(holder, DeployLockOwner.ParseBusyOutput(single));
+        Assert.Equal(0, Sleeps());
 
-            // A one-second wait is two attempts, so exactly one sleep between them.
-            var waited = RunSh(sh!, shellHome, RemoteConnectionBase.AcquireDeployLockScript(Owner(token: "c2"), waitSeconds: 1), bin);
-            Assert.False(RemoteConnectionBase.ParseDeployLockAcquired(waited), waited);
-            Assert.Equal(1, Sleeps());
-        }
-        finally
-        {
-            try { Directory.Delete(home, recursive: true); } catch { /* best effort */ }
-        }
+        // A one-second wait is two attempts, so exactly one sleep between them.
+        var waited = RunSh(sh!, shellHome, RemoteConnectionBase.AcquireDeployLockScript(Owner(token: "c2"), waitSeconds: 1), bin);
+        Assert.False(RemoteConnectionBase.ParseDeployLockAcquired(waited), waited);
+        Assert.Equal(1, Sleeps());
     }
 
     // --- taking the lock ---------------------------------------------------------------------
@@ -501,41 +489,35 @@ public sealed class DeployLockOwnershipTests
     {
         var sh = FindSh();
         Skip.If(sh is null, "no POSIX sh on this machine");
-        var home = Directory.CreateTempSubdirectory("beagle-deploy-lock-").FullName;
-        try
-        {
-            var shellHome = OperatingSystem.IsWindows() ? home.Replace('\\', '/') : home;
-            var lockDir = Path.Combine(home, ".beagle-term.deploy.lock");
-            var crashed = Owner(token: "crashed", pid: 11);
-            var slow = Owner(token: "slow-but-alive", pid: 33);
-            var next = Owner(token: "next", pid: 22);
+        using var homeTmp = TestTempDir.Create("deploy-lock");
+        var home = homeTmp.Path;
+        var shellHome = OperatingSystem.IsWindows() ? home.Replace('\\', '/') : home;
+        var lockDir = Path.Combine(home, ".beagle-term.deploy.lock");
+        var crashed = Owner(token: "crashed", pid: 11);
+        var slow = Owner(token: "slow-but-alive", pid: 33);
+        var next = Owner(token: "next", pid: 22);
 
-            Assert.True(RemoteConnectionBase.ParseDeployLockAcquired(
-                RunSh(sh!, shellHome, RemoteConnectionBase.AcquireDeployLockScript(crashed, waitSeconds: 0))));
-            Directory.SetLastWriteTimeUtc(lockDir, DateTime.UtcNow.AddMinutes(-10));
+        Assert.True(RemoteConnectionBase.ParseDeployLockAcquired(
+            RunSh(sh!, shellHome, RemoteConnectionBase.AcquireDeployLockScript(crashed, waitSeconds: 0))));
+        Directory.SetLastWriteTimeUtc(lockDir, DateTime.UtcNow.AddMinutes(-10));
 
-            var stolen = RunSh(sh!, shellHome, RemoteConnectionBase.AcquireDeployLockScript(next, waitSeconds: 0));
-            Assert.True(RemoteConnectionBase.ParseDeployLockAcquired(stolen), stolen);
-            Assert.Contains("token=next ", File.ReadAllText(Path.Combine(lockDir, "owner")));
-            Assert.Empty(Directory.GetDirectories(home, ".beagle-term.deploy.lock.stale.*"));
+        var stolen = RunSh(sh!, shellHome, RemoteConnectionBase.AcquireDeployLockScript(next, waitSeconds: 0));
+        Assert.True(RemoteConnectionBase.ParseDeployLockAcquired(stolen), stolen);
+        Assert.Contains("token=next ", File.ReadAllText(Path.Combine(lockDir, "owner")));
+        Assert.Empty(Directory.GetDirectories(home, ".beagle-term.deploy.lock.stale.*"));
 
-            // A renewal by someone else's token does not refresh the lock...
-            RunSh(sh!, shellHome, RemoteConnectionBase.RemoveDeployLockScript(next.Token));
-            RunSh(sh!, shellHome, RemoteConnectionBase.AcquireDeployLockScript(slow, waitSeconds: 0));
-            Directory.SetLastWriteTimeUtc(lockDir, DateTime.UtcNow.AddMinutes(-10));
-            RunSh(sh!, shellHome, RemoteConnectionBase.RenewDeployLockScript(next.Token));
-            Assert.True(Directory.GetLastWriteTimeUtc(lockDir) < DateTime.UtcNow.AddMinutes(-5));
+        // A renewal by someone else's token does not refresh the lock...
+        RunSh(sh!, shellHome, RemoteConnectionBase.RemoveDeployLockScript(next.Token));
+        RunSh(sh!, shellHome, RemoteConnectionBase.AcquireDeployLockScript(slow, waitSeconds: 0));
+        Directory.SetLastWriteTimeUtc(lockDir, DateTime.UtcNow.AddMinutes(-10));
+        RunSh(sh!, shellHome, RemoteConnectionBase.RenewDeployLockScript(next.Token));
+        Assert.True(Directory.GetLastWriteTimeUtc(lockDir) < DateTime.UtcNow.AddMinutes(-5));
 
-            // ...its holder's does, and a renewed lock is not stolen however long the deploy runs.
-            RunSh(sh!, shellHome, RemoteConnectionBase.RenewDeployLockScript(slow.Token));
-            var contended = RunSh(sh!, shellHome, RemoteConnectionBase.AcquireDeployLockScript(next, waitSeconds: 0));
-            Assert.False(RemoteConnectionBase.ParseDeployLockAcquired(contended), contended);
-            Assert.Equal(slow, DeployLockOwner.ParseBusyOutput(contended));
-        }
-        finally
-        {
-            try { Directory.Delete(home, recursive: true); } catch { /* best effort */ }
-        }
+        // ...its holder's does, and a renewed lock is not stolen however long the deploy runs.
+        RunSh(sh!, shellHome, RemoteConnectionBase.RenewDeployLockScript(slow.Token));
+        var contended = RunSh(sh!, shellHome, RemoteConnectionBase.AcquireDeployLockScript(next, waitSeconds: 0));
+        Assert.False(RemoteConnectionBase.ParseDeployLockAcquired(contended), contended);
+        Assert.Equal(slow, DeployLockOwner.ParseBusyOutput(contended));
     }
 
     [Fact]

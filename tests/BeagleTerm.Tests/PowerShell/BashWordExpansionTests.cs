@@ -21,7 +21,7 @@ public class BashWordExpansionTests
     [InlineData("vim ~", new[] { "vim", "/home/u" })]
     [InlineData("vim ~/\"a b\"", new[] { "vim", "/home/u/a b" })]
     [InlineData("vim ~/d/*.none", new[] { "vim", "/home/u/d/*.none" })]
-    [InlineData("vim ~root/x", new[] { "vim", "~root/x" })]
+    [InlineData("vim ~no-such-user-7f3a/x", new[] { "vim", "~no-such-user-7f3a/x" })]
     [InlineData("vim a~b", new[] { "vim", "a~b" })]
     [InlineData("vim '~/a b'", new[] { "vim", "~/a b" })]
     [InlineData("vim \"~/a\"", new[] { "vim", "~/a" })]
@@ -29,6 +29,16 @@ public class BashWordExpansionTests
     [InlineData("claude --append-system-prompt 'be terse'", new[] { "claude", "--append-system-prompt", "be terse" })]
     public void Tilde_And_Quoting_FollowBash(string line, string[] expected)
         => Assert.Equal(expected, BashWordExpansion.ExpandLine(line, Ctx()));
+
+    // `~name` is that account's home, as in bash. Windows has no such lookup: the word stays as typed.
+    [Fact]
+    public void ANamedAccountsTilde_IsItsHome_AsInBash()
+    {
+        var home = OperatingSystem.IsWindows() ? "~root"
+            : Environment.UserName == "root" ? "/home/u"
+            : File.ReadLines("/etc/passwd").First(l => l.StartsWith("root:", StringComparison.Ordinal)).Split(':')[5];
+        Assert.Equal(new[] { "vim", home + "/x" }, BashWordExpansion.ExpandLine("vim ~root/x", Ctx()));
+    }
 
     [Fact]
     public void Variables_SplitUnquoted_AndStayWholeQuoted()
@@ -76,22 +86,19 @@ public class BashWordExpansionTests
     [Fact]
     public void Globs_MatchInTheStartDirectory_SortedAndSkippingDotfiles()
     {
-        var dir = Path.Combine(Path.GetTempPath(), "beagle-glob-" + Guid.NewGuid().ToString("N"));
+        using var tmp = TestTempDir.Create("glob");
+        string dir = tmp;
         Directory.CreateDirectory(Path.Combine(dir, "sub"));
-        try
-        {
-            foreach (var f in new[] { "b.md", "a.md", ".hidden.md", "c.txt", "sub/d.md" })
-                File.WriteAllText(Path.Combine(dir, f), "");
-            var ctx = Ctx(dir);
+        foreach (var f in new[] { "b.md", "a.md", ".hidden.md", "c.txt", "sub/d.md" })
+            File.WriteAllText(Path.Combine(dir, f), "");
+        var ctx = Ctx(dir);
 
-            Assert.Equal(new[] { "vim", "a.md", "b.md" }, BashWordExpansion.ExpandLine("vim *.md", ctx));
-            Assert.Equal(new[] { "vim", "sub/d.md" }, BashWordExpansion.ExpandLine("vim */*.md", ctx));
-            Assert.Equal(new[] { "vim", ".hidden.md" }, BashWordExpansion.ExpandLine("vim .*.md", ctx));
-            Assert.Equal(new[] { "vim", "a.md", "b.md" }, BashWordExpansion.ExpandLine("vim [ab].md", ctx));
-            // Quoted: literal. No match: passed through, as bash does without nullglob.
-            Assert.Equal(new[] { "vim", "*.md" }, BashWordExpansion.ExpandLine("vim '*.md'", ctx));
-            Assert.Equal(new[] { "vim", "*.nope" }, BashWordExpansion.ExpandLine("vim *.nope", ctx));
-        }
-        finally { try { Directory.Delete(dir, true); } catch { } }
+        Assert.Equal(new[] { "vim", "a.md", "b.md" }, BashWordExpansion.ExpandLine("vim *.md", ctx));
+        Assert.Equal(new[] { "vim", "sub/d.md" }, BashWordExpansion.ExpandLine("vim */*.md", ctx));
+        Assert.Equal(new[] { "vim", ".hidden.md" }, BashWordExpansion.ExpandLine("vim .*.md", ctx));
+        Assert.Equal(new[] { "vim", "a.md", "b.md" }, BashWordExpansion.ExpandLine("vim [ab].md", ctx));
+        // Quoted: literal. No match: passed through, as bash does without nullglob.
+        Assert.Equal(new[] { "vim", "*.md" }, BashWordExpansion.ExpandLine("vim '*.md'", ctx));
+        Assert.Equal(new[] { "vim", "*.nope" }, BashWordExpansion.ExpandLine("vim *.nope", ctx));
     }
 }

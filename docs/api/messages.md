@@ -56,7 +56,9 @@ the historical `sessionId` spelling (`RequestIds.RoutingSessionId` accepts eithe
 | Type | Payload | Description |
 |------|---------|-------------|
 | `sm:connect` | `{ connectionKind: "local"\|"wsl"\|"ssh", connectionUri?: string, requestedCwd?: string, sessionKey?: string, correlationId?: string }` | Create or attach a session manager |
-| `sm:exec` | `{ command: string, sessionManagerId: string, executionId?: string, cwd?: string, bashMode?: boolean, routePty?: boolean, launchConfirmed?: boolean, correlationId?: string }` | Execute a command; output streams as `sm:output` / `sm:object`. With `routePty: true` the backend first decides whether it needs a terminal (daemon `sm.execRouted`): if so it is not run and the answer is `sm:exec:routed` instead of `sm:exec:started` — or `sm:exec:confirm` when the user must be asked first. `launchConfirmed: true` is the user's Start on that question |
+| `sm:exec` | `{ command: string, sessionManagerId: string, executionId?: string, cwd?: string, bashMode?: boolean, routePty?: boolean, launchConfirmed?: boolean, enhance?: "enter"\|"other"\|"enhanced", correlationId?: string }` | Execute a command; output streams as `sm:output` / `sm:object`. With `routePty: true` the backend first decides whether it needs a terminal (daemon `sm.execRouted`): if so it is not run and the answer is `sm:exec:routed` instead of `sm:exec:started` — or `sm:exec:confirm` when the user must be asked first. `launchConfirmed: true` is the user's Start on that question. `enhance` names the key the user pressed on a line they typed (`enhanced`: a repeat of an enhanced run): the backend adds the stored rules and the daemon may run a view or another command instead (docs/features/enhanced-commands.md), and `sm:exec:started` / `sm:exec:routed` then carry `enhanced { ruleId, title, view }`. Absent, the line runs as written |
+| `sm:enhance-preview` | `{ sessionManagerId: string, command: string, bashMode: boolean, correlationId?: string }` | What the line would do before it runs (daemon `sm.enhancePreview`, cancellable). Answers `sm:enhance-preview:result { match?: { ruleId, title, view, enter, other, unavailable? } }`; absent: no rule covers it |
+| `sm:enhance-rules` | `{ sessionManagerId?: string, rules?: string, correlationId?: string }` | The enhanced-command rules as the daemon reads them, from the stored text or from `rules` (daemon `sm.enhanceRules`; nothing is stored). Answers `sm:enhance-rules:result { version, readable, enter, rules, problems, views }` |
 | `sm:cancel` | `{ sessionManagerId: string, executionId?: string, force?: boolean, correlationId?: string }` | Cancel the running (or queued) command. Always answered: `sm:cancel:result` / `sm:cancel:error` |
 | `sm:prompt-answer` | `{ sessionManagerId: string, promptId: string, values?: { [field: string]: string }, choices?: number[], cancel?: true, correlationId?: string }` | Answer a running command's prompt (`sm:prompt-opened`); `cancel` stops the command ("Cancelled by user at the prompt."). Daemon `sm.promptAnswer`, unordered (the command holds its manager's chain while it waits). Answered `sm:prompt-answer:result { answered, promptId }` or `sm:prompt-answer:error { code: "prompt-gone"\|"not-owner"\|"invalid" }`. Masked values are never logged and never echoed |
 | `sm:list-prompts` | `{ sessionManagerId: string, correlationId?: string }` | The prompts still open on that manager's commands (daemon `sm.prompts`), for a page that reloaded while one waited. Answered `sm:prompts { sessionManagerId, prompts }` |
@@ -200,6 +202,7 @@ Long-running command management.
 | `listBackgroundProcesses` | *(none)* | List all background processes |
 | `getBackgroundOutput` | `{ processId: string }` | Get buffered output for a background process |
 | `killBackgroundProcess` | `{ processId: string }` | Kill a background process |
+| `background:markSeen` | `{ processId: string }` | The user has seen how it ended. Kept with its record and listed as `seen`; ignored while it runs |
 | `removeBackgroundProcess` | `{ processId: string }` | Remove a completed background process |
 
 ### Backend to Frontend
@@ -212,6 +215,7 @@ Long-running command management.
 | `background:output:stream` | `{ processId: string, output: Output }` | Real-time output from a running process |
 | `background:completed` | `{ processId: string, exitCode: number, cancelled: boolean }` | Background process finished |
 | `background:killed` | `{ processId: string }` | Background process was killed |
+| `background:seen` | `{ processId: string }` | The user has seen how it ended |
 | `background:removed` | `{ processId: string, success: boolean }` | Background process was removed |
 
 ## PowerShell Jobs
@@ -225,6 +229,7 @@ Native PowerShell job management.
 | `listJobs` | *(none)* | List all PowerShell jobs |
 | `getJobOutput` | `{ instanceId: string, sessionManagerId: string, after?: { output, errors, warnings }, keep?: boolean, correlationId }` | Read a job's output. With `after` (a cursor) the reply holds only what is past it and nothing is consumed; without it, `keep` peeks at everything retained and its absence consumes. Answered by `job:output`, or `getJobOutput:error`, both echoing `correlationId` |
 | `stopJob` | `{ instanceId: string }` | Stop a running job |
+| `job:markSeen` | `{ instanceId: string, sessionManagerId: string }` | The user has seen how the job ended. Kept with the job and listed as `seen`; ignored while it runs |
 | `removeJob` | `{ instanceId: string }` | Remove a completed job |
 
 ### Backend to Frontend
@@ -234,6 +239,7 @@ Native PowerShell job management.
 | `job:list` | `{ jobs: JobInfo[] }` | List of all jobs |
 | `job:discovered` | `{ id: number, instanceId: string, name: string, state: string, hasMoreData: boolean, command: string, startTime: string, endTime?: string }` | New job detected |
 | `job:stateChanged` | `{ instanceId: string, state: string, hasMoreData: boolean, endTime?: string }` | Job state changed |
+| `job:seen` | `{ sessionId: string, instanceId: string }` | The user has seen how the job ended |
 | `job:removed` | `{ instanceId: string }` | Job removed |
 | `job:outputAvailable` | `{ id: number, instanceId: string }` | New output available |
 | `job:output` | `{ instanceId: string, output: unknown[], errors: string[], warnings: string[], hasMoreData: boolean, droppedCount: number, next?: { output, errors, warnings }, droppedTotal?: number, correlationId }` | Reply to `getJobOutput`. On a cursor read `next` is the cursor to send back and `droppedTotal` the job's total discarded entries (replace, do not add) |

@@ -96,7 +96,7 @@ public sealed partial class SessionServer : IAsyncDisposable
         _shutdownHandler,
         _capabilities.Capabilities, _capabilities.FileTree, _capabilities.Git,
         _capabilities.Db, _capabilities.ProcessInfo, _capabilities.Paste, _capabilities.CodeIntel, _capabilities.Http,
-        _projectSummaryHandler, _agentCommandsHandler, _serveHandler, _uiActionHandler,
+        _projectSummaryHandler, _agentCommandsHandler, _serveHandler, _uiActionHandler, _claudeAccountsHandler,
         _telemetryHandler, _buildStatusHandler, _leftoverHandler, _hubStepGuardHandler, _addonHandler,
     ];
 
@@ -221,6 +221,7 @@ public sealed partial class SessionServer : IAsyncDisposable
     private Capabilities.AgentCommands.AgentCommandsRpcHandler _agentCommandsHandler = null!;
     private Capabilities.Serve.ServeRpcHandler _serveHandler = null!;
     private Capabilities.UiActions.UiActionRpcHandler _uiActionHandler = null!;
+    private Capabilities.ClaudeAccounts.ClaudeAccountsRpcHandler _claudeAccountsHandler = null!;
     /// <summary><c>fleet.*</c>: owns the lease table on the local daemon, forwards through the window elsewhere.</summary>
     private Fleet.FleetRpcHandler _fleetHandler = null!;
     private readonly DesktopRpcHandler _desktopHandler;
@@ -409,6 +410,8 @@ public sealed partial class SessionServer : IAsyncDisposable
             ResolveRepo = cwd => repos.Get(cwd),
         };
         handler.Config = config;
+        processes.DockLinesFor = config.DockLinesFor;
+        processes.RecognizersFor = cwd => config.RecognizersFor(cwd, ask: false);
         notices.Pressed = config.OnPressed;
         return (handler, notices);
     }
@@ -637,7 +640,7 @@ public sealed partial class SessionServer : IAsyncDisposable
         _processHandler.ProcessGone = pid =>
         {
             _messageHandler.Inbox.Forget(pid);
-            _messageHandler.OnProcessGone();
+            _messageHandler.OnProcessGone(pid);
             _surfaceHandler.OnProcessGone(pid);
             _inboxFollow?.ProcessGone(pid);
             _follow?.Changed(pid);
@@ -770,7 +773,7 @@ public sealed partial class SessionServer : IAsyncDisposable
         _processHandler.ProcessGone = pid =>
         {
             _messageHandler.Inbox.Forget(pid);
-            _messageHandler.OnProcessGone();
+            _messageHandler.OnProcessGone(pid);
             _surfaceHandler.OnProcessGone(pid);
             _inboxFollow?.ProcessGone(pid);
             _follow?.Changed(pid);
@@ -1062,6 +1065,8 @@ public sealed partial class SessionServer : IAsyncDisposable
         };
         _messageHandler.SameIdElsewhere = _hostNotices.SameId;
         _hostNotices.NewId = _messageHandler.TakeNewHostId;
+        // One window acts on it: the page must open once. NotifyOneWindow finds the local one, never a phone's.
+        _hostNotices.ClaudeSwitch = () => _desktopHandler.Feed.NotifyOneWindow(BeagleTerm.Capabilities.ClaudeAccountMethods.SwitchRequested, new { }) is not null;
         var pressedBefore = _noticeHandler.Pressed;
         _noticeHandler.Pressed = post => _hostNotices.OnPressed(post) || (pressedBefore?.Invoke(post) ?? false);
         _shutdown = new Shutdown.ShutdownPlanner(new Shutdown.DaemonShutdownHost(_processHandler, _messageHandler, _events,
@@ -1092,6 +1097,7 @@ public sealed partial class SessionServer : IAsyncDisposable
         }
         WireAgentCommands();
         WireServe();
+        WireClaudeAccounts();
         WireBacklog();
         WireUiActions();
         WireFleet();
@@ -1301,6 +1307,31 @@ public sealed partial class SessionServer : IAsyncDisposable
         _capabilities.Catalog.Register(_serveHandler);
     }
 
+    /// <summary><c>claudeacct.*</c> (docs/features/claude-accounts.md). Called from <see cref="WireEvents"/>.</summary>
+    private void WireClaudeAccounts()
+    {
+        _claudeAccountsHandler = new Capabilities.ClaudeAccounts.ClaudeAccountsRpcHandler
+        {
+            Terminals = () => _processHandler.LiveProcesses()
+                .Where(p => !p.IsReadOnly && p.IsRunning && p.Model.Pid is > 0)
+                .Select(p => new Capabilities.ClaudeAccounts.ClaudeTerminal(p.Model.Id, _processHandler.NameOf(p.Model.Id) ?? p.Model.Name,
+                    p.Model.Pid ?? 0, () => p.CurrentActivity(DateTime.UtcNow) is not { State: ActivityClassifier.Working, Busy: true }
+                        && Capabilities.ClaudeAccounts.ClaudeAccountRules.SaysLimit(p.ScreenTextForSummary(LimitLines))))
+                .ToList(),
+            Type = async (id, text, ct) =>
+            {
+                if (!_processHandler.TryGetLiveProcess(id, out var live)) return "gone";
+                var typed = await _processHandler.Input.WriteAsync(live, InputPayload.Line(text, submit: true, 100), InputPolicy.UserResume, caller: null, ct);
+                return typed.Written ? typed.Submitted == false ? InputOutcome.NotSubmitted : null : typed.Reason ?? "failed";
+            },
+            Notice = n => _hostNotices.ClaudeAccountLow(n),
+        };
+        _capabilities.Catalog.Register(_claudeAccountsHandler);
+    }
+
+    /// <summary>How much of a Claude session's screen end is read for its limit message: the message, the input box and its hints.</summary>
+    private const int LimitLines = 14;
+
     /// <summary>
     /// UI actions (docs/features/ui-actions.md): the user's installed ones under the plugins directory (a test daemon's in its
     /// temp root), the bundled ones, the runs started as unheld terminals and their results placed in the window. A run ends
@@ -1403,6 +1434,7 @@ public sealed partial class SessionServer : IAsyncDisposable
             Start = _processHandler.StartBacklogItemAsync,
             IsLive = pid => _processHandler.TryGetLiveProcess(pid, out _),
             ActivityOf = _processHandler.ActivityStateOf,
+            FactsOf = pid => _processHandler.BacklogFactsOf(pid) is { } facts ? facts with { OpenQuestion = HasOpenQuestion(pid) } : null,
             ProjectRoot = key => Projects.ProjectRegistry.RootOf(_projectHandler.Registry.Get(key)),
             Worktrees = new Backlog.GitBacklogWorktrees(),
             HasSession = () => _processHandler.CanStartBacklogItem,
@@ -1417,6 +1449,11 @@ public sealed partial class SessionServer : IAsyncDisposable
         };
         _processHandler.ExitObserved = (pid, code) => service.OnExited(pid, code);
     }
+
+    /// <summary>Whether a question or a review a terminal posted still waits for the user.</summary>
+    private bool HasOpenQuestion(string processId) =>
+        _noticeHandler.Store.OpenFrom(processId).Any(InboxRule.IsQuestion)
+        || _surfaceHandler.Store.List().Any(s => s.OwnerProcessId == processId && !s.Finished && s.Review?.State == Surfaces.SurfaceReview.Pending);
 
     /// <summary>
     /// Starts the once-a-second activity tick (activity states, notifications, job-control stops).
@@ -2825,6 +2862,7 @@ public sealed partial class SessionServer : IAsyncDisposable
         await RunDisposeStepAsync("claude queue", () => { _processHandler.DisposeChatQueue(); return Task.CompletedTask; });
 
         // Dispose all filetree watches (server shutdown)
+        RunDisposeStep("claude logins", _claudeAccountsHandler.Dispose);
         RunDisposeStep("capabilities", _capabilities.Dispose);
 
         // Disconnect all clients

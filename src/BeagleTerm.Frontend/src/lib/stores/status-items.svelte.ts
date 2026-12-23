@@ -41,10 +41,9 @@ function createStatusItemsStore() {
   let deps: StatusItemsDeps | null = null;
 
   function put(daemonInstanceId: string, sessionManagerId: string | undefined, raw: unknown): void {
-    const prior = hosts[daemonInstanceId];
-    const ids = prior?.sessionManagerIds ?? [];
+    const ids = hosts[daemonInstanceId]?.sessionManagerIds ?? [];
     hosts = {
-      ...hosts,
+      ...withoutReplaced(daemonInstanceId, sessionManagerId),
       [daemonInstanceId]: {
         daemonInstanceId,
         sessionManagerIds: sessionManagerId && !ids.includes(sessionManagerId) ? [...ids, sessionManagerId] : ids,
@@ -52,6 +51,20 @@ function createStatusItemsStore() {
       }
     };
     flushSync();
+  }
+
+  /**
+   * The hosts without the daemon that `daemonInstanceId` replaced. A host runs one daemon, so another instance heard on
+   * the same host is one that has ended (an upgrade, a restart). The link stays up across a live upgrade, so nothing else
+   * says it went, and its items stood frozen beside the new daemon's.
+   */
+  function withoutReplaced(daemonInstanceId: string, sessionManagerId: string | undefined): Record<string, HostEntry> {
+    if (!sessionManagerId) return hosts;
+    const key = deps?.hostOf(sessionManagerId)?.key;
+    const sameHost = (id: string) => id === sessionManagerId || (key !== undefined && deps?.hostOf(id)?.key === key);
+    return Object.fromEntries(
+      Object.entries(hosts).filter(([k, h]) => k === daemonInstanceId || !h.sessionManagerIds.some(sameHost))
+    );
   }
 
   function changed(p: ChangedPayload): void {

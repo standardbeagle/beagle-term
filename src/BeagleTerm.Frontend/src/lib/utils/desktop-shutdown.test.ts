@@ -17,6 +17,7 @@ interface World {
   answers?: boolean[];
   down?: string[];
   owner?: string | null;
+  names?: Record<string, { name: string; detail: string }>;
 }
 
 function acts(world: World) {
@@ -35,6 +36,7 @@ function acts(world: World) {
     ask: async (q) => { asked.push(q); return world.answers?.shift() ?? false; },
     isDown: (key) => world.down?.includes(key) ?? false,
     hostLabel: (h) => h.label,
+    describe: (r) => world.names?.[r.id] ?? null,
     ownerLabel: () => world.owner ?? null,
     report: (t, phase) => { (phases[t.id] ??= []).push(phase); }
   };
@@ -67,6 +69,33 @@ describe('confirmShutdownDesktop', () => {
     expect(w.asked[0].lines.join(' ')).toContain('This ends 2 terminals.');
     expect(w.asked[0].forgets).toBeUndefined();
     expect(w.sent[0].options).toEqual({ seen: ['a', 'b'] });
+  });
+
+  // "This ends 3 terminals" said nothing about which three.
+  it('names each thing it ends and what it is doing; one it cannot name is called what it is', async () => {
+    const w = acts({
+      previews: { d: look({ work: [term('a'), term('b', BOX), { id: 'c', kind: 'chat', host: null }] }) },
+      names: { a: { name: 'Fix the login flow · Claude Code', detail: 'Needs you · Proceed?' } }
+    });
+    await confirmShutdownDesktop(demo, w.a);
+    expect(w.asked[0].lines[0]).toBe('This ends 2 terminals and 1 agent chat. It cannot be undone.');
+    expect(w.asked[0].work).toEqual([
+      { id: 'a', name: 'Fix the login flow · Claude Code', detail: 'Needs you · Proceed?' },
+      { id: 'b', name: 'Terminal', detail: 'on beagle-x' },
+      { id: 'c', name: 'Agent chat', detail: '' }
+    ]);
+  });
+
+  it('lists nothing when nothing has a name, and never what it cannot end', async () => {
+    const plain = acts({ previews: { d: look({ work: [term('a')] }) } });
+    await confirmShutdownDesktop(demo, plain.a);
+    expect(plain.asked[0].work).toBeUndefined();
+    const far = acts({
+      previews: { d: look({ work: [term('here'), term('far', BOX)] }) }, down: [BOX.key],
+      names: { here: { name: 'htop', detail: '' }, far: { name: 'vim', detail: '' } }
+    });
+    await confirmShutdownDesktop(demo, far.a);
+    expect(far.asked[0].work?.map((r) => r.name)).toEqual(['htop']);
   });
 
   it('stops there when declined, and leaves no note on the row', async () => {

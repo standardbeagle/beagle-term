@@ -1,6 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import {
-  DEFAULT_SHELL_TITLE, DEFAULT_TERMINAL_TITLE, MAX_TILE_TITLE_CHARS, formatTileTitle, normalizeTileTitleTemplate,
+  DEFAULT_SHELL_TITLE, DEFAULT_TERMINAL_TITLE, MAX_TILE_TITLE_CHARS, agentTitleFacts, formatTileTitle,
+  namedWithAgent, normalizeTileTitleTemplate,
   programFirst, programOf, tileTitleLabel, tileTitleSegments, type TileTitleFacts
 } from './tile-title';
 import type { PlaceView } from '$lib/stores/process-identity';
@@ -28,6 +29,33 @@ describe('formatTileTitle — the default templates', () => {
     expect(keys(t)).toEqual(['project', '" "', 'branch', '" "', 'host']);
     expect(t.pieces.filter((p) => p.primary).map((p) => p.key)).toEqual(['project']);
     expect(t.placeKey).toBe('project');
+  });
+
+  // The UX review's two blocks both headed "web-client": one project and branch, two agents.
+  it('two agents in one project have different headings, project first', () => {
+    const heading = (agent: string, name: string) =>
+      formatTileTitle(DEFAULT_TERMINAL_TITLE, facts({ ...agentTitleFacts(agent, { name, nameSource: 'title' }), project: 'web-client', branch: 'main' })).text;
+    expect(heading('claude', 'Fix the login flow')).toBe('web-client Fix the login flow Claude Code main devbox');
+    expect(heading('codex', 'Add a dark theme')).toBe('web-client Add a dark theme Codex main devbox');
+  });
+
+  it('an agent with no title of its own is still named; a plain command adds nothing', () => {
+    const untitled = agentTitleFacts('claude', { name: 'Claude Code · web-client', nameSource: 'agent' });
+    expect(formatTileTitle(DEFAULT_TERMINAL_TITLE, facts(untitled)).text).toBe('beagle-term Claude Code fix/inbox-reconnect devbox');
+    expect(agentTitleFacts(undefined, { name: 'htop', nameSource: 'command' })).toEqual({ title: null, agent: null });
+  });
+
+  it('a long title is cut at the end, whole in its tooltip', () => {
+    const title = 'Rewrite the retry loop so a cancelled connect never leaves its lock behind';
+    const p = formatTileTitle('{title}', facts({ title })).pieces[0];
+    expect(p.text.length).toBeLessThanOrEqual(40);
+    expect(p.text.endsWith('…')).toBe(true);
+    expect(p.title).toBe(title);
+  });
+
+  it('the program and its agent are one fact, said once', () => {
+    expect(formatTileTitle(programFirst(DEFAULT_TERMINAL_TITLE), facts({ agent: 'Claude Code' })).text)
+      .toBe('claude · beagle-term fix/inbox-reconnect devbox');
   });
 
   it('a console pane: its name (primary) and its machine, no place', () => {
@@ -153,6 +181,15 @@ describe('tileTitleLabel — the accessible name reads the whole title', () => {
     const t = formatTileTitle('{name} {cwd} {state}', facts());
     expect(tileTitleLabel(t, { name: 'Claude Code', state: 'needs you', cwd: '/home/dev/work/core/beagle-term/src' }))
       .toBe('Claude Code ~/work/core/beagle-term/src needs you');
+  });
+});
+
+describe('namedWithAgent — one terminal in a list', () => {
+  it('says what it is on and which agent, else the name the daemon gave', () => {
+    expect(namedWithAgent('claude', { name: 'Fix the login flow', nameSource: 'title' })).toBe('Fix the login flow · Claude Code');
+    expect(namedWithAgent('claude', { name: 'Claude Code · web-client', nameSource: 'agent' })).toBe('Claude Code · web-client');
+    expect(namedWithAgent('claude', { name: 'Claude Code', nameSource: 'title' })).toBe('Claude Code');
+    expect(namedWithAgent(undefined, { name: 'htop', nameSource: 'command' })).toBe('htop');
   });
 });
 

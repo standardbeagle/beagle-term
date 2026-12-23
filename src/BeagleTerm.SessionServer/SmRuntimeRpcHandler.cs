@@ -45,6 +45,7 @@ internal sealed partial class SmRuntimeRpcHandler : RpcHandlerBase
         Register("sm.jobs.list", RpcWork.Plumbing, HandleJobsList);
         Register("sm.jobs.output", RpcWork.Plumbing, HandleJobsOutput);
         Register("sm.jobs.stop", RpcWork.Plumbing, HandleJobsStop);
+        Register("sm.jobs.seen", RpcWork.Plumbing, HandleJobsSeen);
         Register("sm.jobs.remove", RpcWork.Plumbing, HandleJobsRemove);
         Register("sm.variable.get", RpcWork.Plumbing, HandleVariableGet);
         Register("sm.widget.get", RpcWork.Plumbing, HandleWidgetGet);
@@ -78,7 +79,8 @@ internal sealed partial class SmRuntimeRpcHandler : RpcHandlerBase
         hasMoreData = job.HasMoreData,
         command = Secrets.SecretText.RedactOrNull(job.Command),
         startTime = job.StartTime,
-        endTime = job.EndTime
+        endTime = job.EndTime,
+        seen = job.Seen
     };
 
     private static object JobInfo(RunspaceHost.JobSnapshot job) => new
@@ -90,7 +92,8 @@ internal sealed partial class SmRuntimeRpcHandler : RpcHandlerBase
         hasMoreData = job.HasMoreData,
         command = Secrets.SecretText.RedactOrNull(job.Command),
         startTime = job.StartTime,
-        endTime = job.EndTime
+        endTime = job.EndTime,
+        seen = job.Seen
     };
 
     /// <summary>
@@ -224,6 +227,31 @@ internal sealed partial class SmRuntimeRpcHandler : RpcHandlerBase
             var success = sm.JobManager.StopJob(job.Id);
             await client.WriteResponseAsync(request.Id,
                 new { instanceId = job.InstanceId.ToString(), success }, ct);
+        });
+
+    /// <summary>The user has seen how the job ended. Kept with the job, and told to every client that lists it.</summary>
+    private Task HandleJobsSeen(ServerClient client, JsonRpcRequest request, CancellationToken ct) =>
+        WithManager(client, request, ct, async sm =>
+        {
+            (string InstanceId, bool Success)? marked = null;
+            if (sm.Hosted is { } hosted)
+            {
+                if (HostedJobRef(request, out var hostedInstance, out var hostedId)) marked = hosted.MarkJobSeen(hostedInstance, hostedId);
+            }
+            else if (FindJob(sm.JobManager, request) is { } job)
+            {
+                job.MarkSeen();
+                marked = (job.InstanceId.ToString(), job.Seen);
+            }
+            if (marked is not { } m)
+            {
+                await client.WriteErrorAsync(request.Id, JsonRpcProtocol.InvalidParams, "Job not found", ct);
+                return;
+            }
+
+            await client.WriteResponseAsync(request.Id, new { instanceId = m.InstanceId, success = m.Success }, ct);
+            if (m.Success)
+                _ = sm.SendNotificationAsync(JsonRpcProtocol.SerializeNotification("job.seen", new { sessionId = sm.Id, instanceId = m.InstanceId }));
         });
 
     private Task HandleJobsRemove(ServerClient client, JsonRpcRequest request, CancellationToken ct) =>

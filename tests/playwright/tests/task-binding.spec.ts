@@ -4,7 +4,7 @@ import {
   addDesktop,
   closeAllSessions,
   resetAppState,
-  showDock,
+  showTasks,
   desktopSidebar,
   getDefaultWslDistro,
   checkWslSessionServer,
@@ -12,7 +12,7 @@ import {
   runCommand,
   tabs,
   textarea,
-  unfoldActiveDesktop, statusMenu, foregroundHostLabel } from '../fixtures';
+  unfoldActiveDesktop, statusMenu, foregroundHostLabel, hostLabelPattern } from '../fixtures';
 import { seedGitRepository } from '../fixtures/git-capability';
 import { installBackendSocketSeam, persistedLayout, waitForLayoutPersisted, type PersistedDesktop } from '../fixtures/layout-signals';
 
@@ -169,7 +169,7 @@ function card(page: Page, host: string): Locator {
 
 async function expectDiff(page: Page, host: string, files: number): Promise<void> {
   // A task does not bring a put-away dock back (dock.svelte.ts); open it as a user would.
-  await showDock(page);
+  await showTasks(page);
   const c = card(page, host);
   const diff = c.getByRole('button', { name: 'Diff' });
   await expect(diff, `the ${host} task never bound to its host`).toBeEnabled({ timeout: 150_000 });
@@ -315,7 +315,8 @@ test.describe('task binding across hosts', () => {
     const wslWorktree = String(tasksOf(await ourDesktop(page, desktopId)).find((t) => t.payload?.hostKey === distro)?.payload?.worktreePath);
     await expectDiff(page, 'local', 1);
     const wslCard = card(page, distro);
-    await expect(wslCard.getByTestId('task-connect')).toHaveText(`Connect ${distro} to review`);
+    await expect(wslCard.getByTestId('task-connect')).toHaveText(/^Connect .+ to review$/);
+    await expect(wslCard.getByTestId('task-connect')).toHaveText(hostLabelPattern(distro));
     await expect(wslCard.getByRole('button', { name: 'Diff' })).toBeDisabled();
     await expect(wslCard.getByRole('button', { name: 'Dismiss task' })).toBeVisible();
     const frames = await page.evaluate(() => (window as unknown as { __e2eGitFrames: string[] }).__e2eGitFrames);

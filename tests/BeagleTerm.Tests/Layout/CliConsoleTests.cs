@@ -205,6 +205,24 @@ public sealed class CliConsoleTests
     }
 
     [Fact]
+    public void ATargetMoveNobodyPressed_NeverUndoesANewerChoice()
+    {
+        var (store, layout, d) = Fresh();
+        using var _ = store;
+        layout.AddProcess(d, Proc("cli", d));
+        layout.EnsureConsole("cli", "local", ConsoleSettings.Pwsh);
+        layout.AddMachineShell("cli", "local", "dead", Proc("m2", d));
+        layout.AddMachineShell("cli", "local", "b3", Proc("m3", d));
+
+        // The target is b3 by now; the connect to "dead" fails and would send the line home.
+        Assert.Equal("target-moved", Assert.Throws<ConsoleOpException>(
+            () => layout.SetConsoleTarget("cli", "local", "local", null, ifTarget: "dead")).Reason);
+        Assert.Equal("b3", layout.EnsureConsole("cli", "local").Settings.Target);
+
+        Assert.Equal("local", layout.SetConsoleTarget("cli", "local", "local", null, ifTarget: "b3").Settings.Target);
+    }
+
+    [Fact]
     public void ConsoleOpsOnARowThatIsNotTheCli_AreRefused()
     {
         var (store, layout, d) = Fresh();

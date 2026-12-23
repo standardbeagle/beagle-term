@@ -80,4 +80,13 @@ public sealed class GitBacklogWorktreesTests : IDisposable
         Directory.CreateDirectory(folder);
         Assert.Null(await _worktrees.CreateAsync(folder, "bl_cccccccccc", CancellationToken.None));
     }
+
+    /// <summary>"Not a repository" lets an item share the folder with the agent already in it; "git cannot read it" must not.</summary>
+    [Fact]
+    public async Task A_repository_git_cannot_read_is_a_failure_and_not_a_plain_folder()
+    {
+        var broken = Path.Combine(_root, "broken");
+        Directory.CreateDirectory(Path.Combine(broken, ".git"));
+        await Assert.ThrowsAsync<InvalidOperationException>(() => _worktrees.CreateAsync(broken, "bl_dddddddddd", CancellationToken.None));
+    }
 }
