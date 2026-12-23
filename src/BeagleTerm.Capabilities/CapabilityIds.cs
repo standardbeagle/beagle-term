@@ -98,6 +98,8 @@ public static class GitCapabilityMethods
     public const string Dag = "git.dag";
     public const string MergeState = "git.mergeState";
     public const string RebaseState = "git.rebaseState";
+    /// <summary>What a rebase would do, worked out without changing the repository.</summary>
+    public const string HistoryPreview = "git.history.preview";
     public const string ConflictFile = "git.conflictFile";
     public const string Merge = "git.merge";
     public const string MergeAbort = "git.merge.abort";
