@@ -1,7 +1,7 @@
 // @vitest-environment happy-dom
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { tick } from 'svelte';
-import { clearOfEntry } from './clear-of-entry';
+import { clearOfEntry, keepClear } from './clear-of-entry';
 
 /** happy-dom lays nothing out: each element's place is what the test says. */
 function box(el: HTMLElement, left: number, top: number, width: number, height: number) {
@@ -116,6 +116,24 @@ describe('clearOfEntry', () => {
     box(entry(), 640, 516, 640, 60);
     resized(transcript);
     expect(bottom()).toBe('292px');
+  });
+
+  it("keeps clear of a question's card, which changes the size of nothing around it", () => {
+    box(entry(), 0, 716, 1280, 60);
+    action = clearOfEntry(stack());
+    expect(bottom()).toBe('92px');
+    const card = document.createElement('form');
+    box(card, 648, 500, 624, 268);
+    document.querySelector('main')!.append(card);
+    const question = keepClear(card);
+    expect(bottom()).toBe('308px');
+    // A longer question makes the card taller.
+    box(card, 648, 460, 624, 308);
+    resized(card);
+    expect(bottom()).toBe('348px');
+    question.destroy();
+    expect(bottom()).toBe('92px');
+    expect(observed.has(card) || watchedPlaces.has(card)).toBe(false);
   });
 
   it('lets go of everything when the last notification goes', async () => {

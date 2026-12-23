@@ -1,5 +1,6 @@
 <script lang="ts">
   import { onMount } from 'svelte';
+  import { keepClear } from '$lib/actions/clear-of-entry';
   import { centerFocus } from '$lib/stores/center-focus.svelte';
   import { placeQuestion, type QuestionPlacement } from '$lib/utils/question-placement';
   import { describeGrants, type ClaudePermissionRequest } from '$lib/utils/claude-messages';
@@ -44,7 +45,7 @@
 <!-- svelte-ignore a11y_no_static_element_interactions -->
 <div class="permission-overlay" class:in-place={placement === 'in-place'} bind:this={rootRef} data-placement={placement}
   onkeydown={handleKeyDown} role={placement === 'dialog' ? 'dialog' : 'group'} aria-label="Permission request" tabindex="-1">
-  <div class="permission-card">
+  <div class="permission-card" use:keepClear>
     <h2>Permission Request</h2>
     <div class="tool-info">
       <span class="tool-label">Tool:</span>

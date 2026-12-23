@@ -1,5 +1,6 @@
 <script lang="ts">
   import { onMount } from 'svelte';
+  import { keepClear } from '$lib/actions/clear-of-entry';
   import { centerFocus } from '$lib/stores/center-focus.svelte';
   import { placeQuestion, type QuestionPlacement } from '$lib/utils/question-placement';
 
@@ -47,7 +48,7 @@
 
 <div class="question-overlay" class:in-place={placement === 'in-place'} bind:this={rootRef} data-placement={placement}
   role={placement === 'dialog' ? 'dialog' : 'group'} aria-label="Claude is asking a question">
-  <form class="question-card" onsubmit={handleSubmit}>
+  <form class="question-card" use:keepClear onsubmit={handleSubmit}>
     <h2>Claude is asking</h2>
     <p class="question-text">{question}</p>
     <textarea

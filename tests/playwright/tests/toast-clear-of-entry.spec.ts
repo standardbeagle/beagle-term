@@ -14,12 +14,15 @@ import type { Locator, Page } from '@playwright/test';
 import { test, expect } from '../fixtures/shared';
 import {
   resetAppState, textarea, runCommand, closeDockedProcesses, acpChat, acpChatHeader, acpChatInput, acpChatMessages,
+  claudeChat, chatHeader, chatMessages, xtermContainer, focusXterm, localBashUnavailable,
 } from '../fixtures';
 import { LEADER, leaderMenu } from '../fixtures/leader';
 
 const ACTIVE = '.desktop-content:not(.hidden)';
 const bar = (page: Page) => page.locator(`${ACTIVE} .command-input`);
 const toast = (page: Page) => page.locator('.toast-container .toast');
+/** Where the user types or answers: nothing may lie over these. */
+const ENTRIES = '.command-input, .input-area, .acp-permission, .question-card, .permission-card, [data-testid="clipboard-question"]';
 const SHOTS = process.env.BEAGLE_TOAST_SHOTS;
 
 /** The notification a failed connect leaves, as long as a real one, once it has slid in. Another `host` is another one. */
@@ -65,7 +68,7 @@ async function expectClear(page: Page, when: string, other: Locator = bar(page))
 }
 
 /** What is wrong, in words: a button under a notification, a notification's × under something else, a shared pixel. */
-function covered(): string[] {
+function covered(entrySelector: string): string[] {
   const wrong: string[] = [];
   const stack = document.querySelector<HTMLElement>('.toast-container');
   if (!stack) return ['no notification'];
@@ -80,7 +83,7 @@ function covered(): string[] {
   const name = (el: Element) => el.getAttribute('aria-label') ?? el.getAttribute('data-testid') ?? el.textContent?.trim() ?? el.tagName;
 
   const s = stack.getBoundingClientRect();
-  const entries = [...document.querySelectorAll('.command-input, .input-area, .acp-permission')].filter(drawn);
+  const entries = [...document.querySelectorAll(entrySelector)].filter(drawn);
   if (!entries.length) wrong.push('no entry on screen');
   for (const entry of entries) {
     const e = entry.getBoundingClientRect();
@@ -102,7 +105,7 @@ function covered(): string[] {
 
 /** Every entry on screen, its buttons and every notification's × can be pressed. `picture` names its file. */
 async function expectAllFree(page: Page, when: string, picture: string): Promise<void> {
-  await expect.poll(() => page.evaluate(covered), { message: when, timeout: 5_000 }).toEqual([]);
+  await expect.poll(() => page.evaluate(covered, ENTRIES), { message: when, timeout: 5_000 }).toEqual([]);
   if (!SHOTS) return;
   mkdirSync(SHOTS, { recursive: true });
   await page.screenshot({ path: join(SHOTS, `toast-${picture}.png`) });
@@ -225,6 +228,61 @@ test.describe('a notification that waits keeps clear of the command bar', () => 
     await allow.click({ timeout: 5_000 });
     await expect(acpChatMessages(page)).toContainText(/PERMISSION: ok/, { timeout: 30_000 });
     await expect(toast(page), 'the notification still waits for the user').toBeVisible();
+  });
+
+  test("Claude's question and its permission prompt can be answered while it is open", async ({ localPage: page }) => {
+    test.skip(!process.env.BEAGLE_CLAUDE_PATH, 'BEAGLE_CLAUDE_PATH is not set: start the backend with the mock-claude fixture');
+    test.setTimeout(120_000);
+    const chat = claudeChat(page);
+    const say = async (text: string) => {
+      const input = chat.locator('.input-area textarea');
+      await expect(input).toBeEnabled({ timeout: 10_000 });
+      await input.fill(text);
+      await input.press('Enter');
+    };
+    await textarea(page).fill('/claude');
+    await textarea(page).press('Enter');
+    await expect(chat).toBeVisible({ timeout: 8_000 });
+    await expect(chatHeader(page)).not.toContainText('Starting...', { timeout: 20_000 });
+    await connectionFailed(page);
+    await expectAllFree(page, 'the chat alone', 'claude');
+
+    // The card lies over the chat's lower edge and moves nothing in it.
+    const question = chat.locator('.question-card');
+    await say('/ask');
+    await expect(question).toBeVisible({ timeout: 15_000 });
+    await expectAllFree(page, 'the question', 'claude-question');
+    await question.locator('textarea').fill('blue');
+    await question.getByRole('button', { name: 'Send' }).click({ timeout: 5_000 });
+    await expect(chatMessages(page)).toContainText('ANSWER: blue', { timeout: 15_000 });
+    await expectAllFree(page, 'after the answer', 'claude-answered');
+
+    const permission = chat.locator('.permission-card');
+    await say('/permission');
+    await expect(permission).toBeVisible({ timeout: 15_000 });
+    await expectAllFree(page, 'the permission prompt', 'claude-permission');
+    await permission.getByRole('button', { name: 'Approve' }).click({ timeout: 5_000 });
+    await expect(chatMessages(page)).toContainText('PERMISSION: allow', { timeout: 15_000 });
+    await expect(toast(page), 'the notification still waits for the user').toBeVisible();
+  });
+
+  test('the clipboard question on a terminal can be answered while it is open', async ({ localPage: page }) => {
+    const noBash = await localBashUnavailable();
+    test.skip(!!noBash, noBash ?? '');
+    test.setTimeout(90_000);
+    await textarea(page).fill('/x bash');
+    await textarea(page).press('Enter');
+    await expect(xtermContainer(page)).toContainText('$', { timeout: 45_000 });
+    await focusXterm(page);
+    await connectionFailed(page);
+
+    await page.keyboard.type(`stty raw -echo; printf '\\033]52;c;?\\007'; IFS= read -r -d '\\' -t 20 r; stty sane; echo "answered"`);
+    await page.keyboard.press('Enter');
+    const question = page.getByTestId('clipboard-question');
+    await expect(question).toBeVisible({ timeout: 10_000 });
+    await expectAllFree(page, 'the clipboard question', 'clipboard');
+    await question.getByRole('button', { name: 'Deny' }).click({ timeout: 5_000 });
+    await expect(question).toHaveCount(0);
   });
 
   test("beside the leader's menu, with the command bar at the top", async ({ localPage: page }) => {

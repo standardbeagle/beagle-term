@@ -6,15 +6,33 @@ const ENTRY_BARS = '.command-input, .input-area';
 /** Drawn over the notifications while it is read. */
 const LEADER_MENU = '.leader-menu';
 
+/** Questions drawn over a pane, which change the size of nothing else: Claude's, the clipboard's. */
+const questions = new Set<HTMLElement>();
+const stacks = new Set<() => void>();
+
+/** For a question's card: the notifications keep clear of it, as of an entry, while it is open. */
+export function keepClear(card: HTMLElement) {
+  const placeAll = () => { for (const place of stacks) place(); };
+  questions.add(card);
+  placeAll();
+  return {
+    destroy() {
+      questions.delete(card);
+      placeAll();
+    }
+  };
+}
+
 /**
- * Keeps the notifications in the corner clear of the entry bars and, where there is room, of the leader's menu
- * (`placeToasts` has the rule), by setting `--toast-bottom` and `--toast-max-height` on the stack.
+ * Keeps the notifications in the corner clear of the entry bars, of the questions marked with `keepClear` and, where
+ * there is room, of the leader's menu (`placeToasts` has the rule), by setting `--toast-bottom` and
+ * `--toast-max-height` on the stack.
  *
  * Nothing here runs on a timer: a notification that waits for the user can be open for hours. It measures when the
  * stack, a bar, a chat's transcript or the leader's menu changes size (a question under the transcript shortens it,
- * the menu grows on the way back from a group), when a bar moves (a dragged divider, two panes swapped), when the
- * window changes size, when the focus moves (a chat that opens over a pane takes it), and when `_trigger` changes:
- * the leader's menu opens without any of these.
+ * the menu grows on the way back from a group), when a bar or a question moves (a dragged divider, two panes
+ * swapped), when a question opens or closes, when the window changes size, when the focus moves (a chat that opens
+ * over a pane takes it), and when `_trigger` changes: the leader's menu opens without any of these.
  */
 export function clearOfEntry(node: HTMLElement, _trigger?: unknown) {
   const sizes = typeof ResizeObserver === 'function' ? new ResizeObserver(place) : null;
@@ -22,12 +40,13 @@ export function clearOfEntry(node: HTMLElement, _trigger?: unknown) {
   let moves: IntersectionObserver[] = [];
 
   function watch(bars: HTMLElement[], menu: Element | null) {
-    const next = new Set<Element>([node, ...bars, ...bars.flatMap((bar) => transcriptOf(bar) ?? []), ...(menu ? [menu] : [])]);
+    const transcripts = bars.flatMap((bar) => transcriptOf(bar) ?? []);
+    const next = new Set<Element>([node, ...bars, ...transcripts, ...questions, ...(menu ? [menu] : [])]);
     for (const el of sized) if (!next.has(el)) sizes?.unobserve(el);
     for (const el of next) if (!sized.has(el)) sizes?.observe(el);
     sized = next;
     for (const observer of moves) observer.disconnect();
-    moves = bars.flatMap((bar) => whenMoved(bar, place) ?? []);
+    moves = [...bars, ...questions].flatMap((bar) => whenMoved(bar, place) ?? []);
   }
 
   function place() {
@@ -40,7 +59,7 @@ export function clearOfEntry(node: HTMLElement, _trigger?: unknown) {
       left,
       right,
       height: node.scrollHeight,
-      bars: bars.map(boxOf),
+      bars: [...bars.map(boxOf), ...[...questions].map((card) => card.getBoundingClientRect())],
       menu: menu?.getBoundingClientRect()
     });
     node.style.setProperty('--toast-bottom', `${bottom}px`);
@@ -55,12 +74,14 @@ export function clearOfEntry(node: HTMLElement, _trigger?: unknown) {
   }
 
   place();
+  stacks.add(place);
   window.addEventListener('resize', place);
   document.addEventListener('focusin', place);
   return {
     update: placeOnceDrawn,
     destroy() {
       gone = true;
+      stacks.delete(place);
       sizes?.disconnect();
       for (const observer of moves) observer.disconnect();
       window.removeEventListener('resize', place);
