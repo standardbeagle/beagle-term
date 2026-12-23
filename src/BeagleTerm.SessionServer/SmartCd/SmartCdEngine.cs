@@ -16,8 +16,8 @@ internal enum SmartCdMode
 
 /// <summary>
 /// The daemon's smart <c>cd</c> (docs/features/smart-cd.md): which database answers on this host, what a visit records,
-/// and what a set of keywords means. One per daemon process (<see cref="Current"/>, set by <c>Program</c> for a real
-/// daemon only — a test, a runspace host or the GUI has none, so nothing they do writes the user's records); shells and
+/// and what a set of keywords means. One per daemon process (<see cref="Current"/>, set by <c>Program</c> for every real
+/// daemon, the local one and a WSL or SSH host's alike — a test, a runspace host or the GUI has none, so nothing they do writes the user's records); shells and
 /// the UI only pass it facts: a directory a session moved to, or the words typed after <c>cd</c>.
 ///
 /// <para>
@@ -64,6 +64,13 @@ internal sealed class SmartCdEngine : IDisposable
     /// <summary>The engine a real daemon runs: its record beside its other data.</summary>
     internal static SmartCdEngine CreateForDaemon() =>
         new(new FrecencyStore(Utilities.BeagleTermPaths.SmartCdPath));
+
+    /// <summary>
+    /// Turns the smart cd on in this process, which is a real daemon. Called before its <see cref="SessionServer"/> is
+    /// built (the constructor connects the projects and the other hosts), and after a live upgrade's handover is received
+    /// (the donor has saved its last visits by then, and the record is read here).
+    /// </summary>
+    internal static void StartForDaemon() => Current = CreateForDaemon();
 
     internal FrecencyStore Store => _store;
 
