@@ -208,8 +208,7 @@ internal sealed class AiSession : IDisposable
         foreach (var arg in Args)
             startInfo.ArgumentList.Add(arg);
 
-        if (!string.IsNullOrEmpty(Cwd))
-            startInfo.WorkingDirectory = Cwd;
+        startInfo.WorkingDirectory = string.IsNullOrEmpty(Cwd) ? BeagleTerm.Utilities.LaunchDirectory.ForChildren() : Cwd;
 
         // Clear Claude Code's nested-session guard so the server can spawn claude
         // as a subprocess even when running inside Claude Code.

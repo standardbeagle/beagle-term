@@ -166,6 +166,7 @@ internal sealed class HostContainerReader
     {
         var psi = new ProcessStartInfo(program)
         {
+            WorkingDirectory = BeagleTerm.Utilities.LaunchDirectory.ForChildren(),
             RedirectStandardOutput = true,
             RedirectStandardError = true,
             RedirectStandardInput = true,

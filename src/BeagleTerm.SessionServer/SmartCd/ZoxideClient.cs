@@ -101,6 +101,7 @@ internal sealed class ZoxideClient
     {
         var psi = new ProcessStartInfo(Executable)
         {
+            WorkingDirectory = BeagleTerm.Utilities.LaunchDirectory.ForChildren(),
             RedirectStandardOutput = true,
             RedirectStandardError = true,
             RedirectStandardInput = true,

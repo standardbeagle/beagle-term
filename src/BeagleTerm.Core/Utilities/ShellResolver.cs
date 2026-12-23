@@ -115,6 +115,7 @@ public static class ShellResolver
             var psi = new System.Diagnostics.ProcessStartInfo
             {
                 FileName = shellPath,
+                WorkingDirectory = LaunchDirectory.ForChildren(),
                 ArgumentList = { "--version" },
                 RedirectStandardOutput = true,
                 RedirectStandardError = true,

@@ -137,6 +137,7 @@ internal static class ProcChain
     {
         var psi = new ProcessStartInfo(file)
         {
+            WorkingDirectory = BeagleTerm.Utilities.LaunchDirectory.ForChildren(),
             RedirectStandardInput = true,
             RedirectStandardOutput = true,
             RedirectStandardError = true,

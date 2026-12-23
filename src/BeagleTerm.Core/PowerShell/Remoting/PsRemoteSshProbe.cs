@@ -111,6 +111,7 @@ internal static partial class PsRemoteSshProbe
         {
             UseShellExecute = false, CreateNoWindow = true,
             RedirectStandardInput = true, RedirectStandardOutput = true, RedirectStandardError = true,
+            WorkingDirectory = BeagleTerm.Utilities.LaunchDirectory.ForChildren(),
         };
         foreach (var a in args) psi.ArgumentList.Add(a);
         using var process = Process.Start(psi) ?? throw new InvalidOperationException("ssh did not start");

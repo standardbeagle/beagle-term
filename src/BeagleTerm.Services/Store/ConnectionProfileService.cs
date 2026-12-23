@@ -324,6 +324,7 @@ public sealed class ConnectionProfileService
             var psi = new System.Diagnostics.ProcessStartInfo
             {
                 FileName = "docker",
+                WorkingDirectory = BeagleTerm.Utilities.LaunchDirectory.ForChildren(),
                 Arguments = "ps --format {{.Names}}",
                 RedirectStandardOutput = true,
                 UseShellExecute = false,

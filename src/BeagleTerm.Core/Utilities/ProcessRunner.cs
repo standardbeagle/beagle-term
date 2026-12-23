@@ -123,8 +123,8 @@ public static class ProcessRunner
         else if (argumentsString is not null)
             psi.Arguments = argumentsString;
 
-        if (options.WorkingDirectory is not null)
-            psi.WorkingDirectory = options.WorkingDirectory;
+        // Never this process's own: the session server moves with its sessions, and that folder may be gone.
+        psi.WorkingDirectory = options.WorkingDirectory ?? LaunchDirectory.ForChildren();
 
         if (options.OutputEncoding is not null)
         {

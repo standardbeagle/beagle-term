@@ -19,6 +19,7 @@ internal static class KeyStoreProcess
     {
         var psi = new ProcessStartInfo(program)
         {
+            WorkingDirectory = BeagleTerm.Utilities.LaunchDirectory.ForChildren(),
             RedirectStandardInput = true,
             RedirectStandardOutput = true,
             RedirectStandardError = true,

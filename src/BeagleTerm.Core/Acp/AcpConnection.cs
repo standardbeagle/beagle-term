@@ -122,8 +122,7 @@ internal sealed class AcpConnection : IDisposable
         };
         foreach (var arg in args)
             startInfo.ArgumentList.Add(arg);
-        if (!string.IsNullOrEmpty(cwd))
-            startInfo.WorkingDirectory = cwd;
+        startInfo.WorkingDirectory = string.IsNullOrEmpty(cwd) ? BeagleTerm.Utilities.LaunchDirectory.ForChildren() : cwd;
 
         // The process environment (the host's terminal environment, or what this process inherited),
         // then the registry's variables and the agent's identity (AcpLaunchEnvironment). One builder, so

@@ -122,7 +122,8 @@ public static class ServerDeployment
         process.StartInfo = new System.Diagnostics.ProcessStartInfo
         {
             FileName = "tar",
-            ArgumentList = { "czf", outputPath, "-C", sourceDir, "." },
+            WorkingDirectory = LaunchDirectory.ForChildren(),
+            ArgumentList = { "czf", Path.GetFullPath(outputPath), "-C", Path.GetFullPath(sourceDir), "." },
             RedirectStandardError = true,
             UseShellExecute = false,
             CreateNoWindow = true
