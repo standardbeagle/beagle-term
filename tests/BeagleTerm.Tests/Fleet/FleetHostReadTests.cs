@@ -1,6 +1,7 @@
 using System.Text.Json;
 using BeagleTerm.SessionServer;
 using BeagleTerm.SessionServer.Fleet;
+using BeagleTerm.Terminal;
 using BeagleTerm.Tests.Helpers;
 using Microsoft.Extensions.Time.Testing;
 using Xunit;
@@ -324,6 +325,91 @@ public sealed class FleetHostReadTests : IDisposable
         Assert.Equal(TimeSpan.FromMinutes(1), _poller.WaitAfter(false));
         _time.Advance(FleetAllocations.InterestWindow);
         Assert.Equal(FleetMachinePoller.FailingMaxWait, _poller.WaitAfter(false));   // nobody looks: the long back-off
+    }
+
+    /// <summary>
+    /// What the wire says of a machine that is down, poll after poll: since when, and when it last answered. The time of the last
+    /// poll moved with every failed one, so an outage of an hour read "unreachable, 5s ago" all through it.
+    /// </summary>
+    [Fact]
+    public async Task AMachineThatIsDown_SaysSinceWhen_AndWhenItLastAnswered_UntilItAnswersAgain()
+    {
+        string Said(string field) => JsonSerializer.SerializeToElement(((FleetSnapshotWire)_alloc.SnapshotSince(null, null)).Machines.Single(m => m.Name == "buildhost3"),
+            JsonRpcProtocol.SerializerOptions).TryGetProperty(field, out var v) ? DateTimeOffset.FromUnixTimeMilliseconds(v.GetInt64()).ToString("HH:mm:ss") : "";
+
+        await _poller.PollOnceAsync(CancellationToken.None);
+        Assert.Equal(("", ""), (Said("downSince"), Said("answeredAt")));
+        _sshAnswers = false;
+        for (var i = 1; i <= 5; i++)
+        {
+            _time.Advance(TimeSpan.FromMinutes(1));
+            await _poller.PollOnceAsync(CancellationToken.None);
+            Assert.Equal(("00:01:00", "00:00:00"), (Said("downSince"), Said("answeredAt")));
+        }
+        Assert.Equal("unreachable", _poller.Last.State);
+        // Nothing else about it changes, so an outage is not a new revision a poll.
+        var rev = ((FleetSnapshotWire)_alloc.SnapshotSince(null, null)).Rev;
+        _time.Advance(TimeSpan.FromSeconds(20));
+        await _poller.PollOnceAsync(CancellationToken.None);
+        Assert.Equal(rev, ((FleetSnapshotWire)_alloc.SnapshotSince(null, null)).Rev);
+
+        _sshAnswers = true;
+        await _poller.PollOnceAsync(CancellationToken.None);
+        Assert.Equal(("", ""), (Said("downSince"), Said("answeredAt")));
+    }
+
+    [Fact]
+    public async Task AMachineThatNeverAnswered_SaysSinceWhenItWasAsked_AndNoLastAnswer()
+    {
+        _sshAnswers = false;
+        await _poller.PollOnceAsync(CancellationToken.None);
+        _time.Advance(TimeSpan.FromMinutes(10));
+        await _poller.PollOnceAsync(CancellationToken.None);
+        var m = JsonSerializer.SerializeToElement(((FleetSnapshotWire)_alloc.SnapshotSince(null, null)).Machines.Single(x => x.Name == "buildhost3"), JsonRpcProtocol.SerializerOptions);
+        Assert.True(m.TryGetProperty("downSince", out var since));
+        Assert.Equal(Epoch.ToUnixTimeMilliseconds(), since.GetInt64());
+        Assert.False(m.TryGetProperty("answeredAt", out _));
+    }
+
+    // ---- a machine that is off because its host is in its other mode -----------------------------------------
+
+    private const string TwoModes = """
+        machine "box" { ssh "box"; role "dev"; host "box"; os "linux"; surface "wsl" }
+        machine "box-win" { ssh "box-win"; role "e2e"; host "box"; os "windows"; surface "native" }
+        machine "box-linux" { ssh "box-linux"; role "runner"; host "box"; os "linux"; surface "wsl"; wakes-in "linux" }
+        """;
+
+    /// <summary>
+    /// A runner that exists only in its host's Linux mode does not answer in the other, and was "unreachable" in red for weeks: a
+    /// mark that is always on is one nobody looks at when a machine really goes down.
+    /// </summary>
+    [Theory]
+    [InlineData(0, "windows\n", "asleep")]
+    [InlineData(1, "", "asleep", "cat: .config/fleet/host-mode: No such file or directory")]   // never switched, and that is windows
+    [InlineData(0, "linux\n", "unreachable")]   // it should be up, and is not
+    [InlineData(255, "", "unreachable")]  // nobody could say
+    [InlineData(127, "", "unreachable", "sh: cat: not found")]
+    [InlineData(1, "", "unreachable", "cat: .config/fleet/host-mode: Permission denied")]
+    public async Task ARunnerWhoseHostIsInItsOtherMode_IsAsleep_NotUnreachable(int exit, string marker, string state, string stderr = "")
+    {
+        var path = _dir.File("modes.kdl");
+        File.WriteAllText(path, TwoModes);
+        using var alloc = new FleetAllocations(aggregates: true, inventoryPath: path, new FleetAllocationRpcTests.FakeLauncher(),
+            transportOf: s => s.Reach == "local" ? new FleetAllocationRpcTests.FakeTransport(s.Name) : new SshTransport(s.Name),
+            time: _time, startPolling: false, localName: "testbox", isMe: _ => false);
+        var asked = new List<string>();
+        alloc.RunProgram = (t, program, args, _, _) => { asked.Add($"{t.Machine}: {program} {string.Join(' ', args)}"); return Task.FromResult(new TmanResult(exit, marker, stderr, false, false)); };
+        var poller = alloc.Poller("box-linux")!;
+        var tman = 0;
+        poller.Run = (_, _, _, _) => { tman++; return Task.FromResult(new TmanResult(255, "", "ssh: Could not resolve hostname box-linux", false, false)); };
+        Assert.Equal(state, (await poller.PollOnceAsync(CancellationToken.None)).State);
+        Assert.Equal("box: cat .config/fleet/host-mode", asked[0]);   // its always-on sibling knows
+        var m = ((FleetSnapshotWire)alloc.SnapshotSince(null, null)).Machines.Single(x => x.Name == "box-linux");
+        // Off by design, it has no work to miss: the stats would name it as missing every day.
+        Assert.Equal(state != "asleep", alloc.Runs!.Collection().Any(c => c.Machine == "box-linux"));
+        if (state != "asleep") { Assert.NotNull(m.DownSince); return; }
+        Assert.Equal(("box is in windows mode; it runs in linux mode", null), (m.Error, m.DownSince));
+        Assert.Equal(0, tman);   // a machine known to be off is not dialled
     }
 
     // ---- the daemon reads the polls too, with no window open --------------------------------------------

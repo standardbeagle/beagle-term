@@ -107,6 +107,7 @@ internal sealed class BacklogRpcHandler : RpcHandlerBase
     internal object Wire(BacklogItem i)
     {
         var (wait, text) = Service.WaitOf(i);
+        var slot = Service.SlotOf(i);
         return new
         {
             id = i.Id,
@@ -129,6 +130,9 @@ internal sealed class BacklogRpcHandler : RpcHandlerBase
             waitingText = text,
             processId = i.ProcessId,
             activity = i.State == BacklogStates.Running && i.ProcessId is { } pid ? Service.ActivityOf(pid) : null,
+            // A running item whose agent is not working: whether it still counts towards the running cap, since when it
+            // is idle, and the words to show (DESIGN.md §5.2). Null while it works.
+            slot = slot is null ? null : new { held = !slot.Finished, idleSince = slot.Since, text = slot.Text },
             attempts = i.Attempts,
             createdAt = i.CreatedAt,
             startedAt = i.StartedAt,
@@ -154,6 +158,7 @@ internal sealed class BacklogRpcHandler : RpcHandlerBase
             paused = PausedWire(),
             maxRunning = Service.MaxRunning,
             running = Service.RunningCount,
+            finishedWaiting = Service.FinishedWaitingCount,
             capacity = new { provider, state, text },
         };
     }
@@ -318,12 +323,14 @@ internal sealed class BacklogRpcHandler : RpcHandlerBase
         }
         var list = BacklogOrder.WithinProject(items).ToList();
         var (provider, state, text) = Service.CapacityNow();
+        var (running, finishedWaiting) = Service.CountsForReply();
         await client.ReplyAsync(request, new
         {
             items = list.Select(Wire).ToArray(),
             paused = PausedWire(),
             maxRunning = Service.MaxRunning,
-            running = Service.RunningCount,
+            running,
+            finishedWaiting,
             capacity = new { provider, state, text },
             host = Service.Host,
             persistent = Service.Store.IsPersistent,

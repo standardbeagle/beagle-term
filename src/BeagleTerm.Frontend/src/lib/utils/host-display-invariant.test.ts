@@ -53,8 +53,6 @@ const ALLOWED: Record<string, string> = {
     'configuration: the address a saved profile is set up with',
   'lib/components/ConnectionPicker.svelte::h.uri':
     'configuration: the URI a suggested host (ssh config, known_hosts, WSL) connects with, in its tooltip',
-  'lib/components/GotoOverlay.svelte::e.host ? ` · ${e.host}` : \'\'':
-    'already the rule: goto entries take `host` from getHostname (goto-lookups.ts)',
   'lib/components/GotoOverlay.svelte::project.hostLabel ? ` · ${project.hostLabel}` : \'\'':
     'already the rule: resolveCodeProject is handed getHostname (code-project.ts)',
   'lib/components/SecretConsentDialog.svelte::hostOf(q.connectionKey)':
@@ -77,7 +75,6 @@ const ALLOWED: Record<string, string> = {
  */
 const PRODUCERS: Record<string, { file: string; uses: RegExp[] }> = {
   // Not chips: a line of text a person asked for (a goto result, a consent question) names its host every time.
-  "lib/components/GotoOverlay.svelte::e.host ? ` · ${e.host}` : ''": { file: 'lib/utils/goto-lookups.ts', uses: [/\bgetHostname\b/] },
   "lib/components/GotoOverlay.svelte::project.hostLabel ? ` · ${project.hostLabel}` : ''": { file: 'lib/utils/code-project.ts', uses: [/\bgetHostname\(/] },
   'lib/components/SecretConsentDialog.svelte::hostOf(q.connectionKey)': { file: 'lib/components/SecretConsentDialog.svelte', uses: [/\bhostLabelOf\(/] },
   'lib/components/rail/NodeRow.svelte::node.hostLabel': { file: 'lib/utils/rail-nodes.ts', uses: [/\bhostLabelOf\(/, /\bsameComputer\(/] },
