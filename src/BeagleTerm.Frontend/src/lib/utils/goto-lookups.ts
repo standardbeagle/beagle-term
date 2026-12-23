@@ -3,6 +3,7 @@
  * its agent, its project, its own words. One place, so the overlay, the desktop overview and the
  * status bar's count can never disagree about a terminal.
  */
+import { askText } from '$lib/utils/ask-text';
 import { hostLabelOf } from '$lib/utils/host-name';
 import { agentFace } from '$lib/utils/dock-identity';
 import { projectNameOf } from '$lib/utils/rail-projects';
@@ -33,7 +34,7 @@ function factsOf(node: RailNode, desktop: Desktop): GotoFacts {
     project: place?.name ?? activity?.project?.name ?? (repo ? projectNameOf(repo) : undefined),
     host: node.hostKey ? hostLabelOf(node.hostKey, node.hostLabel) : undefined,
     branch: branch ?? (node.kind === 'task' ? node.detail : undefined),
-    detail: activity?.status || activity?.evidence || undefined
+    detail: activity?.status || askText(activity?.evidence) || undefined
   };
 }
 

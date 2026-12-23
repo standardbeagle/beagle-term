@@ -46,6 +46,7 @@ vi.mock('$lib/stores/session-manager.svelte', () => ({
     connectingMessageFor: () => null,
     get sessionManagers() { return new Map(); },
     getSessionManager: (...args: unknown[]) => mockGetSessionManager(...args),
+    managersOn: () => [],
     getCwd: () => '/work/proj',
     createSessionManager: (...args: unknown[]) => mockCreateSessionManager(...args),
     adoptSessionManager: vi.fn(),
@@ -99,6 +100,9 @@ import { lostSessionAction } from '$lib/utils/process-resume';
 import { readonlyTerminals } from './readonly-terminals.svelte';
 import { desktopStore } from './desktop.svelte';
 import { interruptions } from './interruptions.svelte';
+import { notificationStore } from './notifications.svelte';
+import { hostLinks } from './host-links.svelte';
+import { processStore } from '$lib/stores/process.svelte';
 import { ptyReattach } from './pty-reattach';
 import { widgetPanelStore } from './widget-panels.svelte';
 
@@ -225,6 +229,24 @@ describe('desktop-level PTY restore', () => {
     expect(mockDisconnect).toHaveBeenCalledWith('sm-tile', expect.objectContaining({ desktopId: 'd1', processId: 'tile', type: 'pty', daemonProcessId: 'p-htop', sessionKey: 'tile' }));
     expect(mockAdoptProcess).not.toHaveBeenCalled();
     expect(interruptions.interruptions).toHaveLength(0);
+  });
+
+  it('says why when a terminal the user just asked for had ended, and stays quiet for one a reload brought back', async () => {
+    const toasts = vi.spyOn(notificationStore, 'showToast').mockImplementation(() => undefined);
+    const verdicts = (id: string) => ({ sessionManagerId: 'sm-tile', daemonInstanceId: 'daemon-A', processes: [], verdicts: { [id]: { verdict: 'exited' } } });
+    mockGetSessionManager.mockReturnValue({ id: 'sm-tile', daemonInstanceId: 'daemon-A' });
+    restoreDesktopWithPtyTile({ daemonProcessId: 'p-htop', daemonInstanceId: 'daemon-A', sessionKey: 'tile' });
+    await settle();
+    emit('sm:processes', verdicts('p-htop'));
+    expect(toasts).not.toHaveBeenCalled();
+
+    desktopStore.adoptTerminal('d1', { processId: 'p-far', command: 'claude', args: [], daemonInstanceId: 'daemon-A' },
+      { kind: 'workspace', uri: 'workspace://u@box:22' });
+    await settle();
+    emit('sm:processes', verdicts('p-far'));
+    expect(desktopStore.desktops[0].processes.some((p) => p.daemonProcessId === 'p-far')).toBe(false);
+    expect(toasts).toHaveBeenCalledWith(expect.stringContaining('claude'), expect.stringMatching(/ended before/), 'warning');
+    toasts.mockRestore();
   });
 
   it('KEEPS a PTY lost to a daemon restart, tombstones it and reports it with a restart', async () => {
@@ -933,6 +955,60 @@ describe('a desktop-level PTY tile acted on while its verify is in flight', () =
 
     expect(mockDisconnect).toHaveBeenCalledWith('sm-tile', expect.objectContaining({ processId: 'tile', daemonProcessId: 'p-htop', sessionKey: 'key-1' }));
     expect(sent('sm:list-processes')).toHaveLength(0);
+  });
+
+  it('a tile closed while its host is still connecting says so only once it is known the terminal was not ended', async () => {
+    const toasts = vi.spyOn(notificationStore, 'showToast').mockImplementation(() => undefined);
+    let resolve!: (v: { sessionManagerId: string }) => void;
+    let reject!: (e: Error) => void;
+    mockCreateSessionManager.mockReturnValueOnce(new Promise((r) => { resolve = r; }));
+    restoreDesktopWithPtyTile(LINKED);
+    await settle();
+    desktopStore.killProcess('d1', 'tile');
+    await settle();
+    expect(toasts, 'the connect has not settled').not.toHaveBeenCalled();
+    mockDisconnect.mockImplementationOnce(() => Promise.resolve({ retained: false, terminalKept: 'Its host refused' }));
+    resolve({ sessionManagerId: 'sm-tile' });
+    await settle();
+    expect(toasts).toHaveBeenCalledWith('The terminal may still be running', 'Its host refused', 'warning');
+
+    toasts.mockClear();
+    mockCreateSessionManager.mockReturnValueOnce(new Promise((_r, j) => { reject = j; }));
+    restoreDesktopWithPtyTile(LINKED);
+    await settle();
+    desktopStore.killProcess('d1', 'tile');
+    reject(new Error('No route to host'));
+    await settle();
+    expect(toasts).toHaveBeenCalledWith('The terminal may still be running', expect.stringContaining('No route to host'), 'warning');
+    toasts.mockRestore();
+  });
+
+  it('a tile closed whose connect then fails is ended through its host when that is still linked', async () => {
+    const toasts = vi.spyOn(notificationStore, 'showToast').mockImplementation(() => undefined);
+    const route = vi.spyOn(hostLinks, 'routeTo').mockReturnValue('sm-host');
+    let reject!: (e: Error) => void;
+    mockCreateSessionManager.mockReturnValueOnce(new Promise((_r, j) => { reject = j; }));
+    restoreDesktopWithPtyTile(LINKED);
+    await settle();
+    desktopStore.killProcess('d1', 'tile');
+    reject(new Error('session refused'));
+    await settle();
+    expect(processStore.killProcess).toHaveBeenCalledWith('p-htop', { sessionManagerId: 'sm-host' });
+    expect(toasts).not.toHaveBeenCalled();
+    for (const m of [toasts, route]) m.mockRestore();
+  });
+
+  it('a tile closed while its liveness list is out says nothing for the second release', async () => {
+    const toasts = vi.spyOn(notificationStore, 'showToast').mockImplementation(() => undefined);
+    restoreDesktopWithPtyTile(LINKED);
+    await settle();
+    desktopStore.killProcess('d1', 'tile');
+    mockDisconnect.mockImplementationOnce(() => Promise.resolve({ retained: false, terminalKept: 'The app no longer knows' }));
+    const { correlationId } = sent('sm:list-processes')[0] as { correlationId: string };
+    emit('sm:processes', { correlationId, sessionManagerId: 'sm-tile', processes: [] });
+    await settle();
+    expect(toasts).not.toHaveBeenCalled();
+    toasts.mockRestore();
   });
 
   it('a tile killed while its liveness list is out releases its session too', async () => {

@@ -16,7 +16,7 @@ public sealed class ModulePackageInstallerTests : IDisposable
         _rootTmp.Dispose();
     }
 
-    private static byte[] Zip(params (string name, string body)[] entries)
+    private static MemoryStream Zip(params (string name, string body)[] entries)
     {
         using var ms = new MemoryStream();
         using (var zip = new ZipArchive(ms, ZipArchiveMode.Create, leaveOpen: true))
@@ -27,7 +27,7 @@ public sealed class ModulePackageInstallerTests : IDisposable
                 w.Write(body);
             }
         }
-        return ms.ToArray();
+        return new MemoryStream(ms.ToArray());
     }
 
     [Fact]
@@ -167,5 +167,28 @@ public sealed class ModulePackageInstallerTests : IDisposable
 
         Assert.Throws<InvalidDataException>(() =>
             ModulePackageInstaller.ExtractContained(Zip(("a", "1"), ("b", "2"), ("c", "3")), staging, maxEntries: 2));
+    }
+
+    [Fact]
+    public void APackageOverTheInstallLimits_IsRefusedInPlainWords_BeforeAnythingIsExtracted()
+    {
+        var staging = Path.Combine(_root, "limits");
+        Directory.CreateDirectory(staging);
+        var many = Zip([.. Enumerable.Range(0, ModulePackageInstaller.MaxEntries + 1).Select(i => ($"f{i}", ""))]);
+
+        // Also where the window reads the dependencies, which is before the package is sent to a host.
+        Assert.Contains("20,000 files", Assert.Throws<InvalidDataException>(() => ModulePackageInstaller.ReadDependencies(many)).Message);
+        Assert.Contains("20,000 files", Assert.Throws<InvalidDataException>(() => ModulePackageInstaller.ExtractContained(many, staging)).Message);
+        Assert.Contains("unpacks to more than", Assert.Throws<InvalidDataException>(() =>
+            ModulePackageInstaller.ExtractContained(Zip(("a", "12"), ("b", "34")), staging, maxExtractedBytes: 3)).Message);
+        Assert.Empty(Directory.GetFileSystemEntries(staging));
+    }
+
+    [Fact]
+    public void AListOfContentsTooLargeToHold_IsNotReadWhole()
+    {
+        // 600 names of 60,000 characters: few entries, but more than is read of any list.
+        var package = Zip([.. Enumerable.Range(0, 600).Select(i => ($"{i}".PadRight(60_000, 'n'), ""))]);
+        Assert.Throws<InvalidDataException>(() => ModulePackageInstaller.ReadDependencies(package));
     }
 }

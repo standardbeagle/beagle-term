@@ -96,7 +96,7 @@ function cardLabel(a: TerminalActivity, state: ActivityState): string {
 export function toCard(a: TerminalActivity, now: number, reachable = true, placeName?: string | null): TerminalCard {
   const state = cardState(a, now, reachable);
   const unknown = reachable && !a.outcome ? noStatusWord(a.agent, a.state, a.why) : null;
-  const line = (state === 'needs-input' ? askText(a.evidence) : null) ?? a.outcome?.said ?? a.evidence ?? null;
+  const line = (state === 'needs-input' ? askText(a.evidence) : null) ?? a.outcome?.said ?? askText(a.evidence);
   return {
     processId: a.processId,
     activity: a,

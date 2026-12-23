@@ -1,12 +1,14 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
-const h = vi.hoisted(() => ({ sent: [] as unknown[], forgot: [] as string[], route: undefined as string | undefined, placed: 0 }));
+const h = vi.hoisted(() => ({ sent: [] as unknown[], forgot: [] as string[], route: undefined as string | undefined, placed: 0, places: true, toasts: [] as string[] }));
 vi.mock('./background-commands.svelte', () => ({ backgroundCommands: {} }));
 vi.mock('./background-jobs.svelte', () => ({ backgroundJobs: {} }));
 vi.mock('./late-delivery', () => ({ neverSent: () => false }));
 vi.mock('./messages', () => ({ send: (type: string, payload: unknown) => h.sent.push({ type, payload }) }));
-vi.mock('./show-terminal', () => ({ placeTerminal: () => { h.placed++; }, routeToTerminal: () => h.route }));
+vi.mock('./show-terminal', () => ({ placeAndGo: () => { h.placed++; return h.places; }, routeToTerminal: () => h.route }));
 vi.mock('./unplaced.svelte', () => ({ unplacedLabel: () => 'claude', unplacedStore: { forget: (id: string) => h.forgot.push(id) } }));
+
+vi.mock('./notifications.svelte', () => ({ notificationStore: { showToast: (title: string) => h.toasts.push(title) } }));
 
 import { showTerminal, stopWork } from './work-actions';
 
@@ -16,7 +18,8 @@ const entry = (over = {}) => ({
 }) as never;
 
 beforeEach(() => {
-  h.sent.length = h.forgot.length = 0;
+  h.sent.length = h.forgot.length = h.toasts.length = 0;
+  h.places = true;
   h.route = undefined;
   h.placed = 0;
   vi.stubGlobal('confirm', () => true);
@@ -42,5 +45,12 @@ describe('a terminal of another host, from the dock', () => {
     showTerminal('d1', entry());
     showTerminal('d1', entry({ usePty: false }));
     expect(h.placed).toBe(1);
+    expect(h.toasts).toEqual([]);
+  });
+
+  it('says so when it could not be shown', () => {
+    h.places = false;
+    showTerminal('d1', entry());
+    expect(h.toasts).toEqual(['Could not show “claude”']);
   });
 });

@@ -4,7 +4,8 @@ import { backgroundCommands } from './background-commands.svelte';
 import { backgroundJobs } from './background-jobs.svelte';
 import { neverSent } from './late-delivery';
 import { send } from './messages';
-import { placeTerminal, routeToTerminal } from './show-terminal';
+import { notificationStore } from './notifications.svelte';
+import { placeAndGo, routeToTerminal } from './show-terminal';
 import { unplacedLabel, unplacedStore } from './unplaced.svelte';
 
 type TerminalEntry = Extract<WorkEntry, { source: 'terminal' }>;
@@ -16,9 +17,10 @@ export const routeTo = ({ process, host }: TerminalEntry): string | undefined =>
 /** A terminal with a screen. One that runs over plain pipes has nothing to show. */
 export const canShow = (e: TerminalEntry): boolean => e.process.usePty;
 
-/** Puts a terminal no desktop shows on this one. */
+/** Puts a terminal no desktop shows on this one, with the keyboard in it, or says that it could not. */
 export function showTerminal(desktopId: string, entry: TerminalEntry): void {
-  if (canShow(entry)) placeTerminal(desktopId, entry.process, entry.host);
+  if (!canShow(entry) || placeAndGo(desktopId, entry.process, entry.host)) return;
+  notificationStore.showToast(`Could not show “${unplacedLabel(entry.process)}”`, 'This desktop is no longer open in this window.', 'warning');
 }
 
 /** Ends work that runs. A terminal asks first: it may hold a shell with more in it than its name says. */

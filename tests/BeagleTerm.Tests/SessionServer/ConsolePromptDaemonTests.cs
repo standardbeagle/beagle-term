@@ -144,33 +144,40 @@ public sealed class ConsolePromptDaemonTests : IAsyncLifetime
     }
 
     /// <summary>
-    /// Holds the stop up on its way to the running pipeline: a callback registered on the execution's token after the
-    /// engine linked its own runs before it (last registered, first called) and waits. The pipeline then always ends
-    /// before the engine reads its token as cancelled, which otherwise happens now and then.
+    /// Holds a command's stop back until the test lets it go, so the command is always over before it. Holding a callback
+    /// on the command's token up instead is not enough: a command that is over takes its token with it, and a callback
+    /// that had not begun by then is never called.
     /// </summary>
-    private sealed class HeldStop(CancellationToken executionToken) : IDisposable
+    private sealed class HeldStop
     {
-        private readonly ManualResetEventSlim _release = new();
-        private readonly TaskCompletionSource _reached = new(TaskCreationOptions.RunContinuationsAsynchronously);
-        private CancellationTokenRegistration _registration;
+        private readonly TaskCompletionSource _release = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        private readonly TaskCompletionSource<Task> _sent = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
-        public Task Reached => _reached.Task;
-
-        public HeldStop Arm()
-        {
-            _registration = executionToken.Register(() =>
+        public HeldStop(BeagleTerm.SessionServer.SessionServer server) =>
+            server.SendStopForTest = cts =>
             {
-                _reached.TrySetResult();
-                _release.Wait(TestTimeouts.Hang);
-            });
-            return this;
+                var delivery = DeliverAsync(cts);
+                _sent.TrySetResult(delivery);
+                return delivery;
+            };
+
+        /// <summary>The daemon sent the stop, which has not arrived.</summary>
+        public bool Sent => _sent.Task.IsCompleted;
+
+        /// <summary>Lets the stop go, and says whether it still found the command there.</summary>
+        public async Task<bool> ArrivesAsync()
+        {
+            _release.TrySetResult();
+            var delivery = await _sent.Task.WaitAsync(TestTimeouts.Hang);
+            try { await delivery.WaitAsync(TestTimeouts.Hang); }
+            catch (ObjectDisposedException) { return false; }
+            return true;
         }
 
-        public void Dispose()
+        private async Task DeliverAsync(CancellationTokenSource cts)
         {
-            _release.Set();
-            _registration.Dispose();
-            _release.Dispose();
+            await _release.Task.WaitAsync(TestTimeouts.Hang);
+            await cts.CancelAsync();
         }
     }
 
@@ -182,9 +189,9 @@ public sealed class ConsolePromptDaemonTests : IAsyncLifetime
         // The clock is the test's, so the budget passes only once the stop is held.
         var clock = new Microsoft.Extensions.Time.Testing.FakeTimeProvider();
         _server.Server.ConsolePrompts.UseClockForTest(clock);
+        var stop = new HeldStop(_server.Server);
         var execId = await Exec("Read-Host 'name'; 'after'");
         var opened = await Wait("sm.promptOpened", execId).Task.WaitAsync(TestTimeouts.Hang);
-        using var stop = new HeldStop(_server.Server.ExecutionTokenForTest(execId)).Arm();
         if (byUser)
         {
             var cancel = await _bridge.SendRequestAsync("sm.promptAnswer", new
@@ -197,23 +204,31 @@ public sealed class ConsolePromptDaemonTests : IAsyncLifetime
         }
         else
         {
-            // Again until it is heard: the budget starts a moment after the prompt is announced.
-            await Until(() =>
-            {
-                clock.Advance(_server.Server.ConsolePrompts.AnswerBudget);
-                return Task.FromResult(stop.Reached.IsCompleted);
-            });
+            await LetTheBudgetPass(clock, stop);
         }
 
         // Finished while the stop is still held.
-        await stop.Reached.WaitAsync(TestTimeouts.Hang);
         var complete = await Wait("sm.complete", execId).Task.WaitAsync(TestTimeouts.Hang);
         Assert.True(complete.GetProperty("cancelled").GetBoolean(), complete.GetRawText());
         Assert.Equal(-1, complete.GetProperty("exitCode").GetInt32());
         var error = await Wait("sm.error", execId).Task.WaitAsync(TestTimeouts.Hang);
         Assert.Contains(why, error.GetProperty("error").GetString());
         Assert.DoesNotContain("\"after\"", Everything);
+
+        // The next command runs, so this one is over and forgotten; its stop then finds nothing to stop.
+        var next = await Exec("'next'");
+        var nextComplete = await Wait("sm.complete", next).Task.WaitAsync(TestTimeouts.Hang);
+        Assert.False(nextComplete.GetProperty("cancelled").GetBoolean(), nextComplete.GetRawText());
+        Assert.False(await stop.ArrivesAsync());
+        Assert.Single(_seen, s => s.Method == "sm.complete" && s.Params.GetProperty("executionId").GetString() == execId);
     }
+
+    /// <summary>Again until it is heard: the budget starts a moment after the prompt is announced.</summary>
+    private Task LetTheBudgetPass(Microsoft.Extensions.Time.Testing.FakeTimeProvider clock, HeldStop stop) => Until(() =>
+    {
+        clock.Advance(_server.Server.ConsolePrompts.AnswerBudget);
+        return Task.FromResult(stop.Sent);
+    });
 
     /// <summary>
     /// The window goes away with the prompt open. The prompt stays open (another window or the phone may answer it), and
@@ -224,17 +239,13 @@ public sealed class ConsolePromptDaemonTests : IAsyncLifetime
     {
         var clock = new Microsoft.Extensions.Time.Testing.FakeTimeProvider();
         _server.Server.ConsolePrompts.UseClockForTest(clock);
+        var stop = new HeldStop(_server.Server);
         var execId = await Exec("Read-Host 'name'; 'after'");
         await Wait("sm.promptOpened", execId).Task.WaitAsync(TestTimeouts.Hang);
         await _server.FirstClientLeavesAsync();
         Assert.Single(_server.Server.ConsolePrompts.OpenFor(_smId));
 
-        using var stop = new HeldStop(_server.Server.ExecutionTokenForTest(execId)).Arm();
-        await Until(() =>
-        {
-            clock.Advance(_server.Server.ConsolePrompts.AnswerBudget);
-            return Task.FromResult(stop.Reached.IsCompleted);
-        });
+        await LetTheBudgetPass(clock, stop);
 
         // The window comes back, under the key its shell has.
         var back = await _server.ConnectAnotherAsync();

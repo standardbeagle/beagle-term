@@ -680,18 +680,35 @@ internal sealed class SmHandler : IMessageHandler, IDisposable
         // for the manager (SessionManagerStopRule). Nothing here sends allProcesses — a window
         // cannot see what other windows show.
         var rpcParams = new Dictionary<string, object?> { ["sessionManagerId"] = sessionManagerId };
+        string? terminal = null;
         if (ReadEnding(payload) is { } ending)
         {
             var desktop = await FindEndingDesktopAsync(ending.DesktopId).ConfigureAwait(false);
-            if (NamedForEnding(ending, desktop) is { Count: > 0 } named) rpcParams["processIds"] = named;
+            var named = NamedForEnding(ending, desktop);
+            if (ending.Type == "pty")
+            {
+                var its = desktop?.Processes.FirstOrDefault(p => p.Id == ending.ProcessId)?.DaemonProcessId ?? ending.DaemonProcessId;
+                // Detach lets the session go; the terminal is not the user's to lose by it, so it is not named: a session
+                // that runs it is kept by the daemon.
+                if (payload.TryGetProperty("keepTerminal", out var keep) && keep.ValueKind is JsonValueKind.True)
+                    named.RemoveAll(id => id == its || (ending.ShownDaemonProcessIds ?? []).Contains(id));
+                else terminal = its;
+            }
+            if (named.Count > 0) rpcParams["processIds"] = named;
         }
-        var reply = await _pipeline.SendAsync(sessionManagerId, "sm.disconnect", rpcParams, scope);
+        // An id this backend does not know is asked on the local daemon, which cannot answer for another host's terminal.
+        var known = _pipeline.RouteFor(sessionManagerId).IsKnown;
+        var bridge = await _pipeline.AcquireAsync(sessionManagerId, scope);
+        if (bridge is null) return;
+        var reply = await _pipeline.CallAsync(bridge, "sm.disconnect", rpcParams, scope);
         if (reply.Answered) return;
         if (reply.IsRefused)
         {
             scope.Error(reply.Refusal!.Message ?? "sm.disconnect failed");
             return;
         }
+
+        var terminalKept = terminal is null ? null : await StopTileTerminalAsync(bridge, terminal, known || FoundIn(reply));
 
         // The daemon kept the manager for processes this disconnect did not name — terminals other
         // tiles or windows still show (SessionManagerStopRule). Their routing goes through this
@@ -720,7 +737,34 @@ internal sealed class SmHandler : IMessageHandler, IDisposable
             && result.TryGetProperty("found", out var foundEl)
             && foundEl.ValueKind is JsonValueKind.True or JsonValueKind.False)
             fields["found"] = foundEl.GetBoolean();
+        if (terminalKept is not null) fields["terminalKept"] = terminalKept;
         scope.ResultAs("sm:disconnected", fields);
+    }
+
+    private static bool FoundIn(BridgeReply reply) => reply.TryGetResult(out var result) && FoundIn(result);
+
+    private static bool FoundIn(JsonElement? result) =>
+        result is { ValueKind: JsonValueKind.Object } r && r.TryGetProperty("found", out var found) && found.ValueKind is JsonValueKind.True;
+
+    /// <summary>
+    /// Ends a closed tile's terminal by its id, whichever session runs it. A tile opened on a terminal started elsewhere
+    /// (the backlog, a CLI) has a session of its own, and a disconnect ends nothing outside the session it names. Already
+    /// ended — every other tile's, by the disconnect — is <c>found: false</c>, which proves it only where
+    /// <paramref name="itsHost"/>: this daemon is known to be the one that ran it. Null when it is gone, else why it is not.
+    /// </summary>
+    private static async Task<string?> StopTileTerminalAsync(ISessionBridge bridge, string processId, bool itsHost)
+    {
+        try
+        {
+            var response = await bridge.SendRequestAsync("sm.stop", new { processId });
+            if (response.IsError) return response.Error?.Message ?? "Its host refused to end it.";
+            return itsHost || FoundIn(response.Result) ? null : "The app no longer knows which computer runs it, so it could not be ended.";
+        }
+        catch (Exception ex)
+        {
+            DiagnosticLog.Log($"[SmHandler] sm.stop of a closed tile's terminal failed: {ex}");
+            return $"Its host did not confirm that it ended: {ErrorSanitizer.ForClient(ex)}";
+        }
     }
 
     /// <summary>Most ids one disconnect forwards; matches the daemon's own bound (StopRequest.MaxNamed).</summary>

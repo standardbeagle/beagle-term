@@ -53,6 +53,12 @@ describe('unplacedStore', () => {
     expect(handlers.has('process:unplacedChanged')).toBe(false);
   });
 
+  it('keeps which daemon answered with the host', async () => {
+    answer = async () => ({ ok: true, value: { status: 'ok', daemonInstanceId: 'd-1', processes: [{ processId: 'p9', command: 'make' }] } });
+    await unplacedStore.refresh();
+    expect(unplacedStore.hosts[0].daemonInstanceId).toBe('d-1');
+  });
+
   it('a change during a refresh runs one more refresh after it, not a joined one', async () => {
     let release!: () => void;
     answer = () => new Promise((r) => { release = () => r({ ok: true, value: { status: 'ok', processes: [] } }); });

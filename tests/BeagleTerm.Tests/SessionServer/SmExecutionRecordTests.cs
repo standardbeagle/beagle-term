@@ -53,4 +53,18 @@ public sealed class SmExecutionRecordTests
         Assert.False(record.TrySettle(() => { lock (order) order.Add("second-complete"); }));
         Assert.Equal(["output", "complete"], order);
     }
+
+    /// <summary>A command that caught its prompt's end asks again; how the second prompt ends is not why it stopped.</summary>
+    [Fact]
+    public void TheFirstCancelReasonStays()
+    {
+        using var cts = new CancellationTokenSource();
+        var record = new SmExecutionRecord("sm-1", cts);
+        Assert.Null(record.CancelReason);
+
+        record.RecordCancelReason("Cancelled by user at the prompt.");
+        record.RecordCancelReason("Nobody answered.");
+
+        Assert.Equal("Cancelled by user at the prompt.", record.CancelReason);
+    }
 }

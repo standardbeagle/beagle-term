@@ -32,12 +32,15 @@ export interface UnplacedHost {
   uri: string | null;
   label: string | null;
   processes: UnplacedProcess[];
+  /** The daemon that answered, which runs these terminals. Absent from an older one. */
+  daemonInstanceId?: string | null;
 }
 
 interface UnplacedReply {
   host?: string | null;
   status: 'ok' | 'unreachable' | 'unsupported';
   processes?: UnplacedProcess[] | null;
+  daemonInstanceId?: string | null;
 }
 
 export const LOCAL_KEY = 'local';
@@ -70,7 +73,7 @@ function createUnplacedStore() {
     const outcome = await tryRequest<UnplacedReply>('process:unplaced', { host: host.uri, placed });
     if (!outcome.ok || outcome.value.status !== 'ok') return; // keep what it said last
     const processes = (Array.isArray(outcome.value.processes) ? outcome.value.processes : []).map(asShown);
-    hosts = { ...hosts, [host.key]: { ...host, processes } };
+    hosts = { ...hosts, [host.key]: { ...host, processes, daemonInstanceId: outcome.value.daemonInstanceId } };
     flushSync();
   }
 

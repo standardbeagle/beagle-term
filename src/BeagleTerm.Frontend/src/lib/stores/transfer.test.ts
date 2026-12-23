@@ -60,6 +60,13 @@ describe('transferStore wire contract', () => {
     });
   });
 
+  it('keeps when a file that was still growing was as long as the saved copy', () => {
+    const asOf = '2026-12-23T10:00:00+00:00';
+    emit('transfer:started', { transferId: 'tg', fileName: 'live.log', operation: 'download', totalBytes: 40 });
+    emit('transfer:complete', { transferId: 'tg', bytesTransferred: 40, duration: 3, asOf });
+    expect(transferStore.get('tg')).toMatchObject({ status: 'complete', asOf });
+  });
+
   it('Cancel ends an active transfer here at once, and settles a run() waiting on it', async () => {
     const pending = transferStore.run('transfer:download', { path: '/x' });
     const req = sent.find((s) => s.type === 'transfer:download')!;

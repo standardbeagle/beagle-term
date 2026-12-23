@@ -53,7 +53,7 @@ vi.mock('./session-manager.svelte', () => ({ sessionManagerStore: { getSessionMa
 
 vi.mock('./host-links.svelte', () => ({ hostLinks: { managerOn: (k: string) => u.onHost.get(k), routeTo: (k: string) => u.routes.get(k) } }));
 
-import { pressShowTerminal, routeToTerminal, shownOn, showTerminal, wouldPlaceOn } from './show-terminal';
+import { placeAndGo, pressShowTerminal, routeToTerminal, shownOn, showTerminal, wouldPlaceOn } from './show-terminal';
 
 const listed = (uri: string | null, processId = 'p1') => [{
   key: uri ? 'ssh:box' : 'local', label: uri ? 'box' : 'This computer', uri,
@@ -125,6 +125,14 @@ describe('showing a terminal', () => {
     expect(d.adopted[0].pane.daemonInstanceId).toBe('daemon-1');
   });
 
+  it('takes the daemon from the host\'s own answer when no session is there to ask', () => {
+    // Without it a terminal that ended just before the press was left as a "could not verify" tile.
+    const [host] = listed('workspace://u@box:22');
+    u.hosts = [{ ...host, daemonInstanceId: 'daemon-2' }];
+    showTerminal('p1');
+    expect(d.adopted[0].pane.daemonInstanceId).toBe('daemon-2');
+  });
+
   it('attaches through the terminal\'s own session when this window has it', () => {
     u.hosts = listed('workspace://u@box:22');
     sms.set('sm1', { id: 'sm1', connectionKind: 'ssh', connectionUri: 'workspace://u@box:22' });
@@ -137,6 +145,15 @@ describe('showing a terminal', () => {
     expect(showTerminal('p1')).toBe(true);
     expect(d.adopted[0].pane.sessionManagerId).toBeUndefined();
     expect(d.adopted[0].source).toBeUndefined();
+  });
+
+  it('from the dock: puts it on that desktop with the keyboard in it, or says why it could not', () => {
+    const [{ processes: [p], ...host }] = listed('workspace://u@box:22');
+    expect(placeAndGo('d1', p as never, host)).toBe(true);
+    expect(d.calls).toEqual(['adopt d1/p1', 'forget p1', 'terminal d1/pane-p1', 'focus d1']);
+    d.adopts = false;
+    d.panes.clear();
+    expect(placeAndGo('d1', p as never, host)).toBe(false);
   });
 
   it('says so when it is nowhere to be found, or could not be drawn', async () => {
