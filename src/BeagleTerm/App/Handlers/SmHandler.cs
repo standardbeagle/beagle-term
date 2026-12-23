@@ -685,19 +685,30 @@ internal sealed class SmHandler : IMessageHandler, IDisposable
         {
             var desktop = await FindEndingDesktopAsync(ending.DesktopId).ConfigureAwait(false);
             var named = NamedForEnding(ending, desktop);
-            if (ending.Type == "pty")
+            var row = desktop?.Processes.FirstOrDefault(p => p.Id == ending.ProcessId);
+            if (payload.TryGetProperty("keepTerminal", out var keep) && keep.ValueKind is JsonValueKind.True)
             {
-                var its = desktop?.Processes.FirstOrDefault(p => p.Id == ending.ProcessId)?.DaemonProcessId ?? ending.DaemonProcessId;
-                // Detach lets the session go; the terminal is not the user's to lose by it, so it is not named: a session
-                // that runs it is kept by the daemon.
-                if (payload.TryGetProperty("keepTerminal", out var keep) && keep.ValueKind is JsonValueKind.True)
-                    named.RemoveAll(id => id == its || (ending.ShownDaemonProcessIds ?? []).Contains(id));
-                else terminal = its;
+                // Detach lets the session go and ends no work, so none is named: not a tile's terminal, not what else it
+                // owns, not a console's shell. Only a tile's own idle shell is, or its session outlived the terminal.
+                var shell = ending.Type == "pty" ? row?.SessionKey ?? ending.SessionKey ?? ending.ProcessId : null;
+                named.RemoveAll(id => id != shell);
             }
+            else if (ending.Type == "pty")
+                terminal = row?.DaemonProcessId ?? ending.DaemonProcessId ?? ending.ShownDaemonProcessIds?.FirstOrDefault();
             if (named.Count > 0) rpcParams["processIds"] = named;
         }
-        // An id this backend does not know is asked on the local daemon, which cannot answer for another host's terminal.
-        var known = _pipeline.RouteFor(sessionManagerId).IsKnown;
+        var route = _pipeline.RouteFor(sessionManagerId);
+        // Its daemon was replaced: the session and its terminal are already gone, as for process:kill, and the new daemon
+        // has nothing to say about them. Asking it would report a host that is away as a terminal that may still run.
+        if (route.RetiredWithDaemon is not null)
+        {
+            _registry.Unregister(sessionManagerId);
+            scope.ResultAs("sm:disconnected", new Dictionary<string, object?>(StringComparer.Ordinal)
+            {
+                ["sessionManagerId"] = sessionManagerId, ["found"] = false
+            });
+            return;
+        }
         var bridge = await _pipeline.AcquireAsync(sessionManagerId, scope);
         if (bridge is null) return;
         var reply = await _pipeline.CallAsync(bridge, "sm.disconnect", rpcParams, scope);
@@ -708,7 +719,10 @@ internal sealed class SmHandler : IMessageHandler, IDisposable
             return;
         }
 
-        var terminalKept = terminal is null ? null : await StopTileTerminalAsync(bridge, terminal, known || FoundIn(reply));
+        // An id this backend does not know was asked on the local daemon. Unless that knew it, the terminal may be on
+        // another host, so it is not asked for there: the page, which knows the tile's host, asks that one.
+        var unasked = terminal is not null && !route.IsKnown && !FoundIn(reply);
+        var terminalKept = terminal is null || unasked ? null : await StopTileTerminalAsync(bridge, terminal);
 
         // The daemon kept the manager for processes this disconnect did not name — terminals other
         // tiles or windows still show (SessionManagerStopRule). Their routing goes through this
@@ -738,27 +752,25 @@ internal sealed class SmHandler : IMessageHandler, IDisposable
             && foundEl.ValueKind is JsonValueKind.True or JsonValueKind.False)
             fields["found"] = foundEl.GetBoolean();
         if (terminalKept is not null) fields["terminalKept"] = terminalKept;
+        if (unasked) fields["terminalUnasked"] = terminal;
         scope.ResultAs("sm:disconnected", fields);
     }
 
-    private static bool FoundIn(BridgeReply reply) => reply.TryGetResult(out var result) && FoundIn(result);
-
-    private static bool FoundIn(JsonElement? result) =>
-        result is { ValueKind: JsonValueKind.Object } r && r.TryGetProperty("found", out var found) && found.ValueKind is JsonValueKind.True;
+    private static bool FoundIn(BridgeReply reply) => reply.TryGetResult(out var result)
+        && result.ValueKind is JsonValueKind.Object && result.TryGetProperty("found", out var found) && found.ValueKind is JsonValueKind.True;
 
     /// <summary>
     /// Ends a closed tile's terminal by its id, whichever session runs it. A tile opened on a terminal started elsewhere
-    /// (the backlog, a CLI) has a session of its own, and a disconnect ends nothing outside the session it names. Already
-    /// ended — every other tile's, by the disconnect — is <c>found: false</c>, which proves it only where
-    /// <paramref name="itsHost"/>: this daemon is known to be the one that ran it. Null when it is gone, else why it is not.
+    /// (the backlog, a CLI) has a session of its own, and a disconnect ends nothing outside the session it names. Asked
+    /// only of the daemon that runs it, so already ended (every other tile's, by the disconnect) is an answer, not a
+    /// failure. Null when it is gone, else why it is not.
     /// </summary>
-    private static async Task<string?> StopTileTerminalAsync(ISessionBridge bridge, string processId, bool itsHost)
+    private static async Task<string?> StopTileTerminalAsync(ISessionBridge bridge, string processId)
     {
         try
         {
             var response = await bridge.SendRequestAsync("sm.stop", new { processId });
-            if (response.IsError) return response.Error?.Message ?? "Its host refused to end it.";
-            return itsHost || FoundIn(response.Result) ? null : "The app no longer knows which computer runs it, so it could not be ended.";
+            return response.IsError ? response.Error?.Message ?? "Its host refused to end it." : null;
         }
         catch (Exception ex)
         {

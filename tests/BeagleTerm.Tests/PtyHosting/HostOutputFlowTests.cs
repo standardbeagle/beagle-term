@@ -6,6 +6,7 @@ using System.Text.RegularExpressions;
 using BeagleTerm.SessionServer.PtyHost;
 using BeagleTerm.Tests.Helpers;
 using BeagleTerm.Tests.Sessions;
+using Microsoft.Extensions.Time.Testing;
 using Xunit;
 using Daemon = BeagleTerm.SessionServer.SessionServer;
 
@@ -24,6 +25,8 @@ namespace BeagleTerm.Tests.PtyHosting;
 public sealed partial class HostOutputFlowTests : IAsyncLifetime
 {
     private const int KeptByTheHost = 1024 * 1024;
+    /// <summary>How much of that output fills by itself: the rest is kept for input.</summary>
+    private const int ReadAhead = KeptByTheHost - BeagleTerm.PtyHost.RingRoom.InputReserve;
     private readonly ShortSocketDir _temp = ShortSocketDir.Create("hostflow");
     private PtyHostRouting.Options? _options;
 
@@ -97,7 +100,12 @@ public sealed partial class HostOutputFlowTests : IAsyncLifetime
         return log.ReadToEnd().Contains(line, StringComparison.Ordinal);
     }
 
-    private static async Task<bool> WaitsAsync(PtyHostClient client) => (await client.ListAsync(CancellationToken.None)).Any(s => s.Waiting);
+    /// <summary>Whether the host holds a program up. False as well when its answer took longer than the client waits: ask again.</summary>
+    private static async Task<bool> WaitsAsync(PtyHostClient client)
+    {
+        try { return (await client.ListAsync(CancellationToken.None)).Any(s => s.Waiting); }
+        catch (TimeoutException) { return false; }
+    }
 
     private static async Task UntilAsync(Func<Task<bool>> condition, string what)
     {
@@ -296,11 +304,40 @@ public sealed partial class HostOutputFlowTests : IAsyncLifetime
     }
 
     /// <summary>
-    /// The server goes while the program is held up. The next one goes on where the screen it finds ends. Output the first had
-    /// accepted and not yet read may be older than what the host keeps; then the screen says so.
+    /// A window that stopped holds its program up only until the session server gives up on it (OutputAckStallLimit). The host's
+    /// own limit is longer than this test waits, so nothing else can let the program go on.
+    /// </summary>
+    [Fact]
+    public async Task AWindowThatStopped_HoldsTheProgramUp_OnlyUntilTheServerGivesUpOnIt()
+    {
+        WriteListing(plain: false);
+        UseHost("--longest-wait-ms", $"{4 * TestTimeouts.Hang.TotalMilliseconds:0}");
+        await using var daemon = Daemon.CreateIsolatedForTests();
+        await using var window = await Window.OpenAsync(daemon);
+        var id = await window.SpawnAsync(Program(), usePty: true);
+        Assert.True(daemon.ProcessHandlerForTests.TryGetLiveProcess(id, out var process));
+        var clock = new FakeTimeProvider();
+        process.Pump.StallClock = clock;
+        await using var looker = await ConnectAsync();
+
+        Say("go"); // and the window never says that it has shown anything
+        await UntilAsync(() => Task.FromResult(process.Pump.ReaderAwaitingAck), "the server to wait for the window");
+        await UntilAsync(() => WaitsAsync(looker), "the program to be held up");
+        Assert.False(Wrote, "held up, the program still has output to write");
+        Assert.True(process.Pump.ReaderAwaitingAck, "it is the window the server waits for");
+
+        clock.Advance(TimeSpan.FromSeconds(5));
+        await UntilAsync(() => Task.FromResult(Wrote), "the program to go on without the window");
+        Assert.False(process.Pump.OutputAcksEnabled, "the server has given up on the window");
+        Say("end");
+    }
+
+    /// <summary>
+    /// The server goes while the program is held up. The next one goes on where the output ends that the first had in its screen;
+    /// what the first had accepted and not read is still in the host.
     /// </summary>
     [SkippableFact]
-    public async Task AServerThatCrashes_WhileTheProgramIsHeldUp_IsFollowedByOneThatLosesNothingInSilence()
+    public async Task AServerThatCrashes_WhileTheProgramIsHeldUp_IsFollowedByOneThatLosesNothing()
     {
         Skip.If(OperatingSystem.IsWindows(), "the screen has to hold every line");
         var lines = WriteListing(plain: false);
@@ -327,7 +364,7 @@ public sealed partial class HostOutputFlowTests : IAsyncLifetime
             gate.SetResult();
             next = await StartAsync(Daemon.CreateSuccessorForTests(first));
 
-            AssertInOrder(await ShownLaterAsync(next, id, lines), 1, lines, "the next server's screen");
+            Assert.Equal(0, AssertInOrder(await ShownLaterAsync(next, id, lines), 1, lines, "the next server's screen"));
             Assert.True(Wrote, "and the program went on");
             Say("end");
         }
@@ -337,12 +374,56 @@ public sealed partial class HostOutputFlowTests : IAsyncLifetime
             if (next is not null) await next.DisposeAsync();
         }
 
-        static async Task<Daemon> StartAsync(Daemon daemon)
+    }
+
+    private static async Task<Daemon> StartAsync(Daemon daemon)
+    {
+        daemon.CrashRecovery = true;
+        daemon.TakesCrashLeftovers = true;
+        await daemon.StartAsync();
+        return daemon;
+    }
+
+    /// <summary>
+    /// The server goes after it has stored a whole ring of output, and before it leaves the next note. The host counts from the
+    /// note again, where the next server attaches: what that one replays has to be acknowledged too, or the host has no room for
+    /// the program's next output and the server hears nothing it could acknowledge.
+    /// </summary>
+    [SkippableFact]
+    public async Task AServerThatCrashes_WithAWholeRingStoredSinceItsNote_DoesNotLeaveTheProgramWaiting()
+    {
+        Skip.If(OperatingSystem.IsWindows(), "how much a program's output is in the host is only known on Unix");
+        UseHost("--longest-wait-ms", $"{4 * TestTimeouts.Hang.TotalMilliseconds:0}");
+        var first = await StartAsync(Daemon.CreateIsolatedForTests());
+        Daemon? next = null;
+        try
         {
-            daemon.CrashRecovery = true;
-            daemon.TakesCrashLeftovers = true;
-            await daemon.StartAsync();
-            return daemon;
+            await using (var window = await Window.OpenAsync(first))
+                await window.SpawnAsync(("/bin/sh", ["-c", $"stty -opost -echo; while [ ! -e '{In("go")}' ]; do sleep 0.05; done; " +
+                    $"head -c {KeptByTheHost} /dev/zero | tr '\\0' x; while [ ! -e '{In("more")}' ]; do sleep 0.05; done; " +
+                    $"head -c 200000 /dev/zero | tr '\\0' y; : > '{In("done")}'; while [ ! -e '{In("end")}' ]; do sleep 0.05; done"]), usePty: true);
+            first.StopCrashNotesForTests();
+            await first.WriteCrashNotesAsync();
+            await using (var looker = await ConnectAsync())
+            {
+                var session = Assert.Single(await looker.ListAsync(CancellationToken.None)).Session;
+                Say("go");
+                await UntilAsync(async () => (await looker.ReadNoteAsync(session, CancellationToken.None))?.StoredTo == KeptByTheHost, "the server to store it all");
+            }
+
+            await first.CrashForTestsAsync();
+            first.KeepStateRootOnDisposeForTests = true;
+            await first.DisposeAsync();
+            next = await StartAsync(Daemon.CreateSuccessorForTests(first));
+            Say("more");
+
+            await UntilAsync(() => Task.FromResult(Wrote), "the program to go on");
+            Say("end");
+        }
+        finally
+        {
+            await first.DisposeAsync();
+            if (next is not null) await next.DisposeAsync();
         }
     }
 
@@ -358,11 +439,47 @@ public sealed partial class HostOutputFlowTests : IAsyncLifetime
         return (connection.Session, connection.Pid);
     }
 
+    /// <summary>Takes everything as a session server does, which says after each read that it has stored it.</summary>
     private static async Task<string> ReadToEndAsync(HostPtyConnection connection)
     {
         using var all = new MemoryStream();
-        await connection.ReaderStream.CopyToAsync(all).WaitAsync(TestTimeouts.Hang);
+        using var limit = new CancellationTokenSource(TestTimeouts.Hang);
+        var buffer = new byte[16 * 1024];
+        while (await connection.ReaderStream.ReadAsync(buffer, limit.Token) is > 0 and var n)
+        {
+            all.Write(buffer, 0, n);
+            connection.Stored();
+        }
         return Encoding.UTF8.GetString(all.ToArray());
+    }
+
+    /// <summary>
+    /// The next server replays silently what one before it had stored, and takes the rest as new. One that goes while it takes
+    /// over has acknowledged nothing yet: that must not turn a bell that was raised into a new one.
+    /// </summary>
+    [SkippableFact]
+    public async Task WhatWasStored_StaysSo_WhenTheNextServerGoesBeforeItSaysAnything()
+    {
+        Skip.If(OperatingSystem.IsWindows(), "how much a program's output is in the host is only known on Unix");
+        _options = PtyHostTests.NewOptions(Root);
+        PtyHostRouting.Start(_options);
+        uint session;
+        int pid;
+        await using (var first = await ConnectAsync())
+        {
+            var connection = await first.SpawnAsync(PtyHostTests.Shell("stty -opost; printf hello; sleep 600"), CancellationToken.None);
+            (session, pid) = (connection.Session, connection.Pid);
+            Assert.True(await first.NoteAsync(session, "note", CancellationToken.None));
+            var buffer = new byte[16];
+            while (connection.Consumed < 5) Assert.NotEqual(0, await connection.ReaderStream.ReadAsync(buffer).AsTask().WaitAsync(TestTimeouts.Hang));
+            connection.Stored();
+            await UntilAsync(async () => (await first.ReadNoteAsync(session, CancellationToken.None))?.StoredTo == 5, "the host to hear it");
+        }
+        await using (var second = await ConnectAsync())
+            await second.AttachAsync(session, 0, pid, CancellationToken.None);
+
+        await using var third = await ConnectAsync();
+        Assert.Equal(5, (await third.ReadNoteAsync(session, CancellationToken.None))?.StoredTo);
     }
 
     [Fact]
@@ -420,7 +537,7 @@ public sealed partial class HostOutputFlowTests : IAsyncLifetime
         Skip.If(OperatingSystem.IsWindows(), "how much a terminal holds by itself is only known on Unix");
         // In three steps, each into a terminal with room for it. All at once, the last write sometimes sleeps until somebody
         // reads again, although it would fit, and the program doesn't end.
-        const int fill = KeptByTheHost - 1024, over = 2048;
+        const int fill = ReadAhead - 1024, over = 2048;
         const int total = fill + over + 4;
         string Wait(string word) => $"while [ ! -e '{In(word)}' ]; do sleep 0.05; done";
         var (session, pid) = await StartWithoutTakerAsync(PtyHostTests.Shell(
@@ -469,7 +586,7 @@ public sealed partial class HostOutputFlowTests : IAsyncLifetime
         await UntilAsync(() => Task.FromResult(File.Exists(In("typed"))), "the line to reach the program");
         terminal.WriterStream.Write("\u0003"u8);
         await UntilAsync(() => Task.FromResult(File.Exists(In("interrupted"))), "Ctrl+C to reach the program");
-        Assert.True(await WaitsAsync(looker), "and it was held up all along");
+        await UntilAsync(() => WaitsAsync(looker), "it to be held up still");
         Assert.False(noted.IsCompletedSuccessfully, "nothing was read, so the reply is still to come");
     }
 

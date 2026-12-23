@@ -948,7 +948,7 @@ function createDesktopStore() {
     },
     openSession: sessions.openSession,
     endInlinePtys: endProcessInlinePtys,
-    tileConnecting: (processId) => restore.tileConnecting(processId),
+    closedWhileConnecting: (processId) => restore.closedWhileConnecting(processId),
     dock: (desktopId, processId, opts) => dockStore.dock(desktopId, processId, opts),
     isDocked: (desktopId, processId) => dockStore.isDocked(desktopId, processId),
     undock: (desktopId, processId) => dockStore.undock(desktopId, processId),
@@ -2692,6 +2692,7 @@ function createDesktopStore() {
       leaveProcess(processId: string) {
         const from = desktops.find((d) => d.processes.some((p) => p.id === processId));
         if (!from) return;
+        restore.movedOffTabs(processId);
         panes.forgetProcess(from.id, processId);
         paneTabs.processLeft(from.id, processId);
         flushSync(() => updateDesktop(from.id, (d) => {

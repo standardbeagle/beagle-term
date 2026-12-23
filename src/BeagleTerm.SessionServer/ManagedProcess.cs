@@ -2331,15 +2331,17 @@ internal sealed class ManagedProcess : IExitedPtyHolder
             SettleReported(reported, records, answered: true, waits ? at : null);
             return partly;
         }
-        var answers = Draft.AnswerSeq;
+        var (answers, interrupts) = (Draft.AnswerSeq, Draft.InterruptSeq);
         if (!fromUser)
         {
             Draft.ObserveOther(bytes);
+            if (Draft.InterruptSeq != interrupts) _pump.StopWaitingForBacklog();
             SettleReported(reported, records, Draft.AnswerSeq != answers, waits ? at : null);
             return partly;
         }
         var before = Draft.UserInputSeq;
         Draft.ObserveUser(bytes);
+        if (Draft.InterruptSeq != interrupts) _pump.StopWaitingForBacklog();
         SettleReported(reported, records, Draft.AnswerSeq != answers, waits ? at : null);
         if (Draft.UserInputSeq == before || UserTyped is not { } typed) return partly;
         try { typed(this); }
@@ -2975,6 +2977,9 @@ internal sealed class ManagedProcess : IExitedPtyHolder
             ? ct => _connection.ReaderStream.ReadAsync(buffer, ct)
             : ct => new(BeagleTerm.Utilities.CancellablePtyRead.ReadAsync(_connection.ReaderStream, buffer, ct));
 
+        var hosted = _connection as PtyHost.HostPtyConnection;
+        if (hosted is not null) hosted.Overfull = _pump.StopWaitingForBacklog;
+
         try
         {
             while (!cancellationToken.IsCancellationRequested)
@@ -2993,19 +2998,25 @@ internal sealed class ManagedProcess : IExitedPtyHolder
                 catch (ObjectDisposedException) { break; }
                 catch (IOException) { released = true; break; }
 
-                if (_connection is PtyHost.HostPtyConnection inHost && inHost.TakeLost() is > 0 and var lost) _pump.OutputMissing(lost);
+                if (hosted?.TakeLost() is > 0 and var lost) _pump.OutputMissing(lost);
                 if (bytesRead == 0) { released = true; break; }
 
                 if (OpeningQuery is { } opening)
                 {
                     bytesRead = opening.Filter(buffer, bytesRead, out var answer);
                     if (answer) WriteBytes(OpeningCursorQuery.Answer, out _);
-                    if (bytesRead == 0) continue;
+                    if (bytesRead == 0)
+                    {
+                        hosted?.Stored();
+                        continue;
+                    }
                 }
 
                 // Every chunk goes through the ring (and the screen), then is drained to the
                 // attached client, if any — see PtyOutputPump.
-                var seq = _pump.Append(buffer, bytesRead, _connection is PtyHost.HostPtyConnection hosted ? hosted.Consumed : 0);
+                var seq = _pump.Append(buffer, bytesRead, hosted?.Consumed ?? 0);
+                // Before the delivery, which may wait for the window: what the host waits for is this.
+                hosted?.Stored();
                 // OSC 7577 frames from the raw bytes (a report split across reads still frames), and
                 // never the ring's copy: it is not shown, kept or sent anywhere.
                 _resume?.Feed(buffer.AsSpan(0, bytesRead));

@@ -370,17 +370,20 @@ function createSessionManagerStore() {
    * is named. Resolves `retained` false only when the daemon confirmed the manager is gone; an error
    * or a lost reply is not proof, so it counts as retained. A closed tile's own terminal ends with it,
    * whichever session runs it; `terminalKept` says why it may still run: its host refused, did not
-   * confirm it, or was never asked. `keepTerminal` is Detach: the session is let go and nothing more.
+   * confirm it, or was never asked. `terminalUnasked`: the terminal's id, when nothing here knows this session
+   * any more, so the caller asks the terminal's own host. `keepTerminal` is Detach: the session is let go and nothing more.
    */
   async function disconnect(
     sessionManagerId: string, ending?: EndingProcess, opts: { keepTerminal?: boolean } = {}
-  ): Promise<{ retained: boolean; terminalKept?: string }> {
-    const outcome = await tryRequest<{ retained?: boolean; terminalKept?: string }>('sm:disconnect',
+  ): Promise<{ retained: boolean; terminalKept?: string; terminalUnasked?: string }> {
+    const outcome = await tryRequest<{ retained?: boolean; terminalKept?: string; terminalUnasked?: string }>('sm:disconnect',
       ending ? { sessionManagerId, ending, ...(opts.keepTerminal ? { keepTerminal: true } : {}) } : { sessionManagerId },
       { resultTypes: ['sm:disconnected'], errorTypes: ['sm:error'] });
-    const endsTerminal = ending?.type === 'pty' && !!ending.daemonProcessId && !opts.keepTerminal;
+    const endsTerminal = ending?.type === 'pty' && !opts.keepTerminal
+      && !!(ending.daemonProcessId || ending.shownDaemonProcessIds?.length);
     const terminalKept = outcome.ok ? outcome.value?.terminalKept : endsTerminal ? outcome.error.message : undefined;
-    return { retained: !outcome.ok || outcome.value?.retained === true, ...(terminalKept ? { terminalKept } : {}) };
+    return { retained: !outcome.ok || outcome.value?.retained === true, ...(terminalKept ? { terminalKept } : {}),
+      ...(outcome.ok && outcome.value?.terminalUnasked ? { terminalUnasked: outcome.value.terminalUnasked } : {}) };
   }
 
   function initialize(): void {

@@ -81,6 +81,13 @@ public sealed record XrayTypeCount(string Name, long Count);
 /// <c>ForEach-Object</c>) is reported as transforming, without guessing. The remembered references are released
 /// when the report is built.
 /// </para>
+/// <para>
+/// The same object can be emitted more than once (<c>$a, $a</c>, or one string literal twice). Each time counts on its
+/// own: a re-emission uses up the latest one not handed on yet. What identity cannot tell is a stage that drops the
+/// object once and emits it twice another time: that reads as every one handed on. And in a pipeline cut short, one
+/// time the last object was not handed on counts as the one in flight; any more that the next stage holds back at that
+/// moment (<c>Select-Object -SkipLast 2</c>) count as dropped, as different objects do.
+/// </para>
 /// </summary>
 public sealed class XrayRecorder
 {
@@ -174,9 +181,9 @@ public sealed class XrayRecorder
         if (index > 0)
         {
             var previous = _stages[index - 1];
-            if (key is not null && previous.Seen is { } seen && seen.TryGetValue(key, out var reached))
+            if (key is not null && previous.Seen is { } seen && seen.TryGetValue(key, out var given))
             {
-                if (!reached) seen[key] = true;
+                previous.HandedOn(key, given);
             }
             else
             {
@@ -186,7 +193,8 @@ public sealed class XrayRecorder
 
         if (key is not null && stage.Seen is { } own)
         {
-            if (own.Count < IdentityPerStage) own.TryAdd(key, false);
+            if (own.TryGetValue(key, out var given)) given.Left++;
+            else if (own.Count < IdentityPerStage) own.Add(key, new Given { Left = 1 });
             else stage.Seen = null; // too many to follow: "dropped" is unknown from here on
         }
 
@@ -213,7 +221,8 @@ public sealed class XrayRecorder
             return;
         }
         stage.Bytes = stage.Bytes + size; // spelled out: the event-subscription lint reads a compound add as a subscription
-        stage.Samples.Add((row, key));
+        stage.Samples.Add(new Sample(row, key));
+        if (key is not null && stage.Seen?.TryGetValue(key, out var sampled) == true) sampled.SamplesLeft++;
     }
 
     /// <summary>Builds the report and lets go of every object reference the recorder held.</summary>
@@ -266,15 +275,14 @@ public sealed class XrayRecorder
                 {
                     // Stopped mid-stream, this stage was handing its last object on when the stop came: the next
                     // stage either took it (then it is reached) or stopped on it unused. Either way, not a drop.
-                    var inFlight = s.BrokenByNext ? s.LastKey : null;
-                    bool Counts(object key) => inFlight is null || !ReferenceEquals(key, inFlight);
+                    var cutOff = s.BrokenByNext && s.LastKey is not null
+                        && s.Seen.TryGetValue(s.LastKey, out var inFlight) && s.HandedOn(s.LastKey, inFlight);
                     long notReached = 0;
-                    foreach (var (key, reached) in s.Seen) if (!reached && Counts(key)) notReached++;
+                    foreach (var given in s.Seen.Values) notReached += given.Left;
                     dropped = notReached;
-                    var cutOff = inFlight is not null && s.Seen.TryGetValue(inFlight, out var taken) && !taken;
                     next = notReached > 0 ? "filtered" : cutOff || (CutShort(i) && !CutShort(i + 1)) ? "stopped" : "passed";
-                    foreach (var (row, key) in s.Samples)
-                        if (key is not null && s.Seen.TryGetValue(key, out var r) && !r && Counts(key)) droppedIds.Add(row.Id);
+                    foreach (var sample in s.Samples)
+                        if (sample.Key is not null && !sample.HandedOn) droppedIds.Add(sample.Row.Id);
                 }
 
                 stages.Add(new XrayStage
@@ -367,14 +375,49 @@ public sealed class XrayRecorder
         public object? LastKey;
         public IReadOnlyList<string>? Properties;
         public readonly Dictionary<string, long> Types = new(StringComparer.Ordinal);
-        public readonly List<(ObjectData Row, object? Key)> Samples = new();
-        public Dictionary<object, bool>? Seen = new(ReferenceEqualityComparer.Instance);
+        public readonly List<Sample> Samples = new();
+        /// <summary>The objects it emitted, and how many times each is still to be handed on by the next stage.</summary>
+        public Dictionary<object, Given>? Seen = new(ReferenceEqualityComparer.Instance);
+
+        /// <summary>
+        /// The next stage emitted <paramref name="key"/>: the latest time it was given counts as handed on. False when
+        /// none is left (it emits the object more often than it was given it).
+        /// </summary>
+        public bool HandedOn(object key, Given given)
+        {
+            if (given.Left == 0) return false;
+            // The samples are the first objects, so while one given later is left, it is that one.
+            if (given.Left-- > given.SamplesLeft) return true;
+            given.SamplesLeft--;
+            for (var i = Samples.Count - 1; i >= 0; i--)
+            {
+                if (Samples[i].HandedOn || !ReferenceEquals(Samples[i].Key, key)) continue;
+                Samples[i].HandedOn = true;
+                break;
+            }
+            return true;
+        }
 
         public void Release()
         {
             Seen = null;
             LastKey = null;
-            for (var i = 0; i < Samples.Count; i++) Samples[i] = (Samples[i].Row, null);
+            Samples.Clear();
         }
+    }
+
+    /// <summary>An object a stage emitted, by how often it is left: emitted, and not handed on by the next stage.</summary>
+    private sealed class Given
+    {
+        public long Left;
+        /// <summary>How many of <see cref="Left"/> are among the stage's samples.</summary>
+        public int SamplesLeft;
+    }
+
+    private sealed class Sample(ObjectData row, object? key)
+    {
+        public ObjectData Row { get; } = row;
+        public object? Key { get; } = key;
+        public bool HandedOn;
     }
 }

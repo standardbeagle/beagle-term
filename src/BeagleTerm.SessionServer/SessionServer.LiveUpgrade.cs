@@ -790,7 +790,13 @@ public sealed partial class SessionServer
                 managed.SeedReplay(replays[index]);
             }
             // The seeded screen is the stream up to here: a crash note written before the next output must say so.
-            if (connection is HostPtyConnection hosted) managed.Pump.StreamResumesAt(hosted.Consumed);
+            if (connection is HostPtyConnection hosted)
+            {
+                managed.Pump.StreamResumesAt(hosted.Consumed);
+                // What was replayed onto it is stored again. The host counts from where this server attached. With a whole ring
+                // replayed it has no room for what it reads next, and this server would hear nothing to acknowledge.
+                hosted.Stored();
+            }
             // After the screen: a snapshot can carry a reset, which clears what the program said.
             managed.RestoreProgramState(handed.Program);
             if (handed.CellWidth is { } w && handed.CellHeight is { } h) managed.RestoreCellSize(new CellPixelSize(w, h));

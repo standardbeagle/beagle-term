@@ -155,13 +155,20 @@ internal sealed class PtyHostClient : IAsyncDisposable
         // The connection must be holding the session before the first output frame can arrive: the
         // host attaches the spawner at offset 0 and may send output right behind its reply.
         var req = Interlocked.Increment(ref _nextReq);
-        var reply = await RequestAsync(request, TimeSpan.FromSeconds(60), ct, expectOp: "spawned", req: req,
+        var reply = await RequestAsync(Acking(request), TimeSpan.FromSeconds(60), ct, expectOp: "spawned", req: req,
             onReply: r =>
             {
                 var session = r["session"]!.GetValue<uint>();
                 _holders[session] = new HostPtyConnection(this, session, r["pid"]?.GetValue<int>() ?? 0, wanted: 0, start: 0);
             }).ConfigureAwait(false);
         return _holders[reply["session"]!.GetValue<uint>()];
+    }
+
+    /// <summary>Says to a host that knows it that this client acknowledges the session's output (<see cref="HostPtyConnection.Stored"/>).</summary>
+    private JsonObject Acking(JsonObject request)
+    {
+        if (Has(PtyHostProtocol.Features.Ack)) request["acks"] = true;
+        return request;
     }
 
     /// <summary>
@@ -171,7 +178,7 @@ internal sealed class PtyHostClient : IAsyncDisposable
     public async Task<HostPtyConnection> AttachAsync(uint session, long from, int pid, CancellationToken ct)
     {
         HostPtyConnection? created = null;
-        await RequestAsync(new JsonObject { ["op"] = "attach", ["session"] = session, ["from"] = from },
+        await RequestAsync(Acking(new JsonObject { ["op"] = "attach", ["session"] = session, ["from"] = from }),
             TimeSpan.FromSeconds(30), ct, expectOp: "attached",
             onReply: r =>
             {
@@ -186,7 +193,7 @@ internal sealed class PtyHostClient : IAsyncDisposable
     /// <summary>Re-attaches <paramref name="connection"/> itself from its consumed offset (a thaw after a failed handover).</summary>
     internal async Task ReattachAsync(HostPtyConnection connection, CancellationToken ct)
     {
-        var reply = await RequestAsync(new JsonObject { ["op"] = "attach", ["session"] = connection.Session, ["from"] = connection.Consumed },
+        var reply = await RequestAsync(Acking(new JsonObject { ["op"] = "attach", ["session"] = connection.Session, ["from"] = connection.Consumed }),
             TimeSpan.FromSeconds(30), ct, expectOp: "attached",
             onReply: r =>
             {
@@ -211,8 +218,8 @@ internal sealed class PtyHostClient : IAsyncDisposable
     }
 
     /// <summary>
-    /// What the last holder wrote beside <paramref name="session"/> (<see cref="NoteAsync"/>), and the offset its output was
-    /// sent up to. Null when the session is gone, carries none, or the host does not keep notes.
+    /// What the last holder wrote beside <paramref name="session"/> (<see cref="NoteAsync"/>), and how far its output
+    /// went. Null when the session is gone, carries none, or the host does not keep notes.
     /// </summary>
     public async Task<HostSessionNote?> ReadNoteAsync(uint session, CancellationToken ct)
     {
@@ -220,7 +227,8 @@ internal sealed class PtyHostClient : IAsyncDisposable
         var reply = await RequestAsync(new JsonObject { ["op"] = "list", ["notes"] = true, ["session"] = session },
             TimeSpan.FromSeconds(10), ct, expectOp: "listed").ConfigureAwait(false);
         if (reply["sessions"]?.AsArray().FirstOrDefault() is not { } s || s["note"]?.GetValue<string>() is not { Length: > 0 } note) return null;
-        return new HostSessionNote(note, s["sent"]?.GetValue<long>() ?? 0);
+        var sent = s["sent"]?.GetValue<long>() ?? 0;
+        return new HostSessionNote(note, sent, s["acked"]?.GetValue<long>() ?? sent);
     }
 
     /// <summary>Leaves <paramref name="note"/> beside a session this client holds. False when the host did not keep it.</summary>
@@ -234,8 +242,17 @@ internal sealed class PtyHostClient : IAsyncDisposable
 
     internal void SendInput(uint session, ReadOnlySpan<byte> data)
     {
-        for (var at = 0; at < data.Length; at += PtyHostProtocol.MaxOutputChunk)
-            Enqueue(PtyHostFrames.Input(session, data.Slice(at, Math.Min(PtyHostProtocol.MaxOutputChunk, data.Length - at))));
+        if (data.Length == 0) return;
+        // An input that ends with a full frame would be taken as unfinished: an empty one ends it, for a host that asks
+        // (PtyHostProtocol.InputContinues).
+        var ends = data.Length % PtyHostProtocol.MaxOutputChunk == 0 && Has(PtyHostProtocol.Features.Ack);
+        while (data.Length > 0)
+        {
+            var n = Math.Min(PtyHostProtocol.MaxOutputChunk, data.Length);
+            Enqueue(PtyHostFrames.Input(session, data[..n]));
+            data = data[n..];
+        }
+        if (ends) Enqueue(PtyHostFrames.Input(session, []));
     }
 
     internal void SendControl(JsonObject message) => Enqueue(PtyHostFrames.Control(message));
@@ -420,7 +437,9 @@ internal sealed class PtyHostClient : IAsyncDisposable
 internal sealed record HostSessionInfo(uint Session, int Pid, bool Attached, bool Exited, bool Noted = false, bool Waiting = false);
 
 /// <summary>A session's note, and the offset its output was sent up to to the client that wrote it.</summary>
-internal sealed record HostSessionNote(string Note, long SentTo);
+/// <param name="SentTo">Up to where output was sent to the last holder.</param>
+/// <param name="StoredTo">Up to where a holder has had it in its screen; <paramref name="SentTo"/> when it did not say.</param>
+internal sealed record HostSessionNote(string Note, long SentTo, long StoredTo);
 
 /// <summary>The host answered with a protocol this build cannot drive.</summary>
 internal sealed class PtyHostIncompatibleException(int protocol)
