@@ -6,6 +6,7 @@ using System.Text.RegularExpressions;
 using BeagleTerm.SessionServer.PtyHost;
 using BeagleTerm.Tests.Helpers;
 using BeagleTerm.Tests.Sessions;
+using Microsoft.Extensions.Time.Testing;
 using Xunit;
 using Daemon = BeagleTerm.SessionServer.SessionServer;
 
@@ -308,13 +309,21 @@ public sealed partial class HostOutputFlowTests : IAsyncLifetime
         UseHost("--longest-wait-ms", $"{4 * TestTimeouts.Hang.TotalMilliseconds:0}");
         await using var daemon = Daemon.CreateIsolatedForTests();
         await using var window = await Window.OpenAsync(daemon);
-        await window.SpawnAsync(Program(), usePty: true);
+        var id = await window.SpawnAsync(Program(), usePty: true);
+        Assert.True(daemon.ProcessHandlerForTests.TryGetLiveProcess(id, out var process));
+        var clock = new FakeTimeProvider();
+        process.Pump.StallClock = clock;
         await using var looker = await ConnectAsync();
 
         Say("go"); // and the window never says that it has shown anything
+        await UntilAsync(() => Task.FromResult(process.Pump.ReaderAwaitingAck), "the server to wait for the window");
         await UntilAsync(() => WaitsAsync(looker), "the program to be held up");
         Assert.False(Wrote, "held up, the program still has output to write");
+        Assert.True(process.Pump.ReaderAwaitingAck, "it is the window the server waits for");
+
+        clock.Advance(TimeSpan.FromSeconds(5));
         await UntilAsync(() => Task.FromResult(Wrote), "the program to go on without the window");
+        Assert.False(process.Pump.OutputAcksEnabled, "the server has given up on the window");
         Say("end");
     }
 
