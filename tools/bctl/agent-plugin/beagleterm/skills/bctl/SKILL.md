@@ -22,6 +22,7 @@ the Inbox or the user's phone.
 | show a dev server, a web page, a preview or an OAuth sign-in | `bctl open`, `ui {domain:"browser"}` | beagleterm-browser |
 | see which Claude account is running out, or put up the card that switches it (the user presses, never you) | `bctl claude accounts`, `bctl claude card` | bctl claude --help |
 | start a project's dev server or a static server for a page | `serve_list` / `serve_run`, `bctl serve run dev` | beagleterm-browser |
+| see a project's pull requests, their checks and its issues, without polling gh | `project_work` / `bctl project work` | bctl project --help |
 | show the user a file, a diff or git state | `ui {domain:"editor"}`, `bctl edit --git HEAD f` | beagleterm-window |
 | run a build, test or server that takes a while | `run_command`, then `events_watch` / `operation_wait` | beagleterm-operations |
 | ask or tell another agent something | `message_send`, `message_read` (never type into its prompt) | beagleterm-messaging |
