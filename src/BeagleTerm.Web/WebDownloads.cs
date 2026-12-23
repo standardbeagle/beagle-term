@@ -173,7 +173,7 @@ internal sealed class WebDownloads : IDisposable
         catch (Exception ex) when (ex is not OutOfMemoryException)
         {
             var (code, message) = Describe(ex);
-            if (ex is not (FileDownloadException or OperationCanceledException)) LogFailure(d, "not opened", ex);
+            if (ex is not (FileDownloadException or OperationCanceledException)) LogFailure("not opened", ex);
             End(d, "failed", code, message);
             return Refused(code, message);
         }
@@ -314,7 +314,7 @@ internal sealed class WebDownloads : IDisposable
             else if (ex is OperationCanceledException or IOException) Leave(d, connection, whole: false);
             else
             {
-                LogFailure(d, "failed", ex);
+                LogFailure("failed", ex);
                 End(d, "failed", "failed", ErrorSanitizer.ForClient(ex));
                 Cancel(d.Stop);
             }
@@ -406,7 +406,7 @@ internal sealed class WebDownloads : IDisposable
     }
 
     /// <summary>Without the exception's words, which may name the file.</summary>
-    private static void LogFailure(Download d, string what, Exception ex) =>
+    private static void LogFailure(string what, Exception ex) =>
         DiagnosticLog.Log($"[WebDownloads] A download {what}: {ex.GetType().FullName}\n{ex.StackTrace}");
 
     /// <summary>Where the device's download is; null when it has none by that id.</summary>
