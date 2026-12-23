@@ -259,6 +259,9 @@ command.
   terminator proves it was a reply. Sequences split across writes are reassembled.
 - A lone Esc does not clear: a shell reads it as Meta, an editor as "leave insert mode". On an ambiguous
   key the tracker holds (a delay) rather than clears (a splice).
+- A program stopped with Ctrl+Z gets no Ctrl+C, Ctrl+\ or Ctrl+Z until it is resumed. A `process.input` that is
+  nothing else is refused with `program-stopped`; one with other keys too is written without them and its reply
+  says `signalKeysDropped: true`. The user's own window gets `written: false` with that reason, not an error.
 - The same wait applies to `process.input` from anyone but the window when the input presses Enter
   (`bctl term send --enter`, `tmux send-keys … Enter`, `link`'s report to a parent): its reply then
   carries `waitedForDraftMs` / `draftExpired`. Input without an Enter is not held — it submits nothing.

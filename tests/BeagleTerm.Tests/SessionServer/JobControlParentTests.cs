@@ -316,6 +316,70 @@ public class JobControlParentTests
         Assert.True(rig.Proc.Draft.IsOpen(TestTimeouts.Hang));
     }
 
+    /// <summary>Whoever sends a key that a stopped program does not get is told so, never that it was written.</summary>
+    [Theory]
+    [InlineData(0x03)]
+    [InlineData(0x1A)]
+    [InlineData(0x1C)]
+    public async Task ASenderWhoseKeyWasThrownAway_IsRefused_WithTheReason(byte key)
+    {
+        var rig = new Rig { Stopped = true };
+
+        var reply = await Input(rig, [key], new { });
+
+        Assert.Empty(rig.Written);
+        var data = reply.GetProperty("error").GetProperty("data");
+        Assert.Equal("program-stopped", data.GetProperty("reason").GetString());
+        Assert.Equal("program-stopped", data.GetProperty("code").GetString());
+
+        rig.Stopped = false;
+        Assert.True((await Input(rig, [key], new { })).GetProperty("result").GetProperty("written").GetBoolean());
+        Assert.Equal([key], rig.Written);
+    }
+
+    /// <summary>Text with such a key: the text was written, so it is no refusal (the sender would type it twice), but the key is named as missing.</summary>
+    [Fact]
+    public async Task ASenderWhoseTextWasWrittenWithoutItsKey_IsToldBoth()
+    {
+        var rig = new Rig { Stopped = true };
+
+        var result = (await Input(rig, [.. "abc"u8, 0x03], new { })).GetProperty("result");
+
+        Assert.Equal("abc"u8.ToArray(), rig.Written);
+        Assert.True(result.GetProperty("written").GetBoolean());
+        Assert.True(result.GetProperty("signalKeysDropped").GetBoolean());
+        Assert.False((await Input(rig, "d"u8.ToArray(), new { })).GetProperty("result").TryGetProperty("signalKeysDropped", out _));
+    }
+
+    /// <summary>The user's window shows the stop itself. An error there reads as a lost terminal, so it gets a plain "not written".</summary>
+    [Fact]
+    public async Task TheUsersWindow_IsToldWithoutAnError()
+    {
+        var rig = new Rig { Stopped = true };
+
+        var result = (await Input(rig, [0x03], new { window = true })).GetProperty("result");
+
+        Assert.False(result.GetProperty("written").GetBoolean());
+        Assert.Equal("program-stopped", result.GetProperty("reason").GetString());
+    }
+
+    /// <summary>process.input from the terminal's holder, and its reply.</summary>
+    private static async Task<JsonElement> Input(Rig rig, byte[] keys, object client)
+    {
+        var sink = new MemoryStream();
+        var sender = rig.NewClient(sink);
+        rig.Handler.SeedOwnerForTest("p1", sender.Id);
+        var args = JsonSerializer.SerializeToNode(client)!.AsObject();
+        args["processId"] = "p1";
+        args["data"] = Convert.ToBase64String(keys);
+        var request = BeagleTerm.Terminal.JsonRpcProtocol.TryParseRequest(
+            BeagleTerm.Terminal.JsonRpcProtocol.SerializeRequest(7, "process.input", args))!;
+        sender.TryDeclareWindow(request); // only when it says window: the GUI does so in an earlier call
+        await rig.Handler.HandleAsync("process.input", sender, request, CancellationToken.None);
+        return Encoding.UTF8.GetString(sink.ToArray()).Split('\n', StringSplitOptions.RemoveEmptyEntries)
+            .Select(l => JsonDocument.Parse(l).RootElement).Single(e => e.TryGetProperty("id", out _));
+    }
+
     private static void Type(ManagedProcess proc, byte[] keys, bool fromUser) =>
         proc.WriteInput(Convert.ToBase64String(keys), fromUser);
 
