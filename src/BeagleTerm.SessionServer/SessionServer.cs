@@ -1730,7 +1730,7 @@ public sealed partial class SessionServer : IAsyncDisposable
         catch (Exception ex) { ServerLog.Log($"SaveState: transcript flush failed: {ex.GetType().Name}: {ex.Message}"); }
         // Visits are recorded behind the command; land those still queued.
         if (SmartCd.SmartCdEngine.Current is { } smartCd && !smartCd.SaveVisits(TimeSpan.FromSeconds(2)))
-            ServerLog.Log("SaveState: the smart cd record did not finish writing in 2s (slow disk?); the last visits may be lost");
+            ServerLog.Log("SaveState: the smart cd record was not complete on disk in 2s (slow disk, or visits still coming in?); the last visits may be lost");
         // Agent titles are written behind the activity tick; land the last change.
         if (!_processHandler.NameMemory.Flush(TimeSpan.FromSeconds(2)))
             ServerLog.Log("SaveState: terminal names did not finish writing in 2s (slow disk?); the last title change may be lost");

@@ -565,6 +565,9 @@ public sealed partial class SessionServer
             }), ShutdownNotifyBound).ConfigureAwait(false);
             await ReleaseEndpointAsync().ConfigureAwait(false);
             SaveState();
+            // The successor reads the smart cd's record next, and writes it from then on.
+            if (SmartCd.SmartCdEngine.Current is { } smartCd && !smartCd.Store.Freeze(TimeSpan.FromSeconds(1)))
+                ServerLog.Log("live-upgrade: a save of the smart cd record is stuck (slow disk?); it is given up");
             // What does not move (runspaces, pipes processes, agent chats) is cut off: the ledger brings it back.
             _shutdown.RecordAtFinalStop();
             _processHandler.Ledger?.DropHandedOver(moved);
@@ -576,8 +579,6 @@ public sealed partial class SessionServer
                 if (adopterClaimsSlots && pid is { } successor) await _processHandler.HandSlotsToAsync(processes.Concat(pipes), successor).ConfigureAwait(false);
                 // The successor holds every terminal now. Let go of them without a signal.
                 HandedOver = true;
-                // Its file is the successor's now: a visit noted here would write the older record over it.
-                SmartCd.SmartCdEngine.Current?.Store.StopWriting();
                 foreach (var p in processes) _processHandler.ForgetHandedOver(p);
                 foreach (var p in pipes) _processHandler.ForgetHandedOver(p);
                 foreach (var s in sessions) _sessionHandler.ForgetHandedOver(s);
@@ -628,6 +629,7 @@ public sealed partial class SessionServer
             {
                 _messageHandler.Mailboxes.Thaw();
                 _follow.Thaw();
+                SmartCd.SmartCdEngine.Current?.Store.Thaw();
             }
             if (OperatingSystem.IsLinux()) foreach (var fd in temporaryFds) UnixHandles.close(fd);
             foreach (var thaw in frozen)

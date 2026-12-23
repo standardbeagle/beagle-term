@@ -37,8 +37,8 @@ The shell function passes only the words and the current directory. The daemon o
 6. **Another host's frecency match.** One clearly ahead is gone to; otherwise they are offered.
 7. **Nothing matches:** the plain `cd` runs, so you get its own error and stay where you are.
 
-`zi` and `cd -i` always offer everything that matched, best first, up to nine: projects of that
-name, then every folder of that name above you, then the rest.
+`zi` and `cd -i` always offer everything that matched, best first, up to nine: this host's projects of that
+name, then every folder of that name above you, then other hosts' projects of that name, then the rest.
 
 ### Folders above
 
@@ -62,8 +62,9 @@ on up to the root (`SmartCdFoldersAbove`). It does not need a visit or a project
 
 A `cd` waits at most five seconds for its answer, and Tab two for the visited folders. Whether a visited folder or a
 checkout still exists is asked of its disk, and a dead network mount can hold that question for minutes: the plain `cd`
-then runs instead. At most eight lookups are left waiting for such a disk; until one returns, the next are answered
-"nothing" at once. A folder above you is gone to without asking other hosts.
+then runs instead. At most four `cd`s are left waiting for such a disk, and four lookups for Tab and other hosts; until
+one returns, the next of its kind are answered "nothing" at once. A folder above you is gone to without asking other
+hosts, except one directly below the root.
 
 ## Other hosts
 
@@ -115,8 +116,13 @@ The daemon records a visit whenever a session's directory changes. It records tw
 - A terminal shell's own OSC 7 report of a directory on this host (`ManagedProcess`).
 
 Visits are queued and written by one worker, never on the command path. If the queue is full, the oldest
-visit is dropped. Home is not recorded, matching zoxide's default. A daemon that stops, or hands its terminals to a newer
-one (a live upgrade), writes the queued visits first, for up to two seconds.
+visit is dropped. Home is not recorded, matching zoxide's default. zoxide is told by a second worker, so a slow one
+keeps no visit out of BeagleTerm's own record.
+
+A daemon that stops writes the queued visits first, within two seconds. So does one that hands its terminals to a newer
+one (a live upgrade). It then stops writing the file (`FrecencyStore.Freeze`), because the newer daemon reads it next and
+keeps it from then on. If the upgrade fails, the old daemon writes again, with what it noted meanwhile (`Thaw`). The order
+is a model: [smart-cd-record-handover](../states/smart-cd-record-handover.md).
 
 ## Tab completion
 

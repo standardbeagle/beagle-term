@@ -164,7 +164,8 @@ public sealed class SmartCdFoldersAboveTests : IDisposable
         var cwd = Dir("work", "core", "dev-setup");
         var personal = Dir("work", "smartcd-personal");
         var perf = Dir("Smartcd-perf");
-        using var engine = new SmartCdEngine(new FrecencyStore(null), () => null, home: "/nohome", foldersAbove: AboveFrom(cwd));
+        using var engine = new SmartCdEngine(new FrecencyStore(null), () => null, home: "/nohome", foldersAbove: AboveFrom(cwd))
+        { ResolveLimit = TestTimeouts.Hang, LookupLimit = TestTimeouts.Hang };
         var request = SmartCdCompletions.Parse("cd smartcd-per", 14)!.Value;
         var items = await SmartCdCompletions.AboveItemsAsync(engine, request, cwd, new SmartCdPowerShellService(() => engine, "/nohome"),
             CancellationToken.None).WaitAsync(TestTimeouts.Hang);
@@ -185,7 +186,8 @@ public sealed class SmartCdFoldersAboveTests : IDisposable
     {
         var cwd = Dir("a", "b");
         Dir("smartcd-x");
-        using var engine = new SmartCdEngine(new FrecencyStore(null), () => null, home: "/nohome", foldersAbove: AboveFrom(cwd));
+        using var engine = new SmartCdEngine(new FrecencyStore(null), () => null, home: "/nohome", foldersAbove: AboveFrom(cwd))
+        { ResolveLimit = TestTimeouts.Hang, LookupLimit = TestTimeouts.Hang };
         Assert.Equal(SmartCdVerdict.Go, (await engine.ResolveAsync(["smartcd-x"], cwd, false, CancellationToken.None).WaitAsync(TestTimeouts.Hang)).Verdict);
         engine.Mode = SmartCdMode.Off;
         Assert.Equal(SmartCdVerdict.None, (await engine.ResolveAsync(["smartcd-x"], cwd, false, CancellationToken.None).WaitAsync(TestTimeouts.Hang)).Verdict);

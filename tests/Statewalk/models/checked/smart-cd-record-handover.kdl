@@ -1,0 +1,116 @@
+// The smart cd's record (smart-cd.json, FrecencyStore) in a live upgrade. The outgoing daemon (d, the donor) saves its last
+// visits and lets go; the incoming one (a, the adopter) then reads the file and keeps it. Both run for a moment, and the
+// donor still notes visits: a save of its older record that lands late replaces what the adopter wrote.
+//
+// The donor freezes the file before it says "released" (Freeze): no save starts, and one already staged is given up
+// instead of renamed over the file. An upgrade that fails thaws it (Thaw), and the donor saves what it noted meanwhile.
+//
+// Safety: the adopter's record is never replaced by the donor's (`the-successor-s-record-is-kept`). A donor that goes on
+// serving owes no save it will not make (`a-donor-that-stays-saves`). Not in the model: Freeze waits one second for the
+// save under way, so a rename that itself hangs for longer on a dead disk can still land late.
+//
+// Check and TLC only: the two daemons are two processes, which the in-process driver does not host. FrecencyStoreTests
+// drives the donor's cases (OnceAnotherDaemonKeepsTheFile_ItIsNotWrittenAgain, ASaveUnderWayAtTheHandover_...).
+model "smart-cd-record-handover"
+
+actor "daemon" role="daemon"
+
+machine "File" {
+    state "Donors" initial=#true terminal=#true observe="the file is the donor's record"
+    state "Successors" terminal=#true observe="the file is the adopter's record"
+    state "Overwritten" terminal=#true observe="the donor's older record replaced the adopter's"
+    instance "file"
+}
+
+machine "Save" {
+    state "Saved" initial=#true terminal=#true observe="every visit the donor noted is in its file"
+    state "Queued" observe="a save is queued"
+    state "Staged" observe="the save is written beside the file, not yet in place"
+    state "Owed" terminal=#true observe="visits noted while the file is frozen; no save is queued"
+    instance "s"
+
+    action "noteVisit" environment=#true description="a shell of the donor's changes directory" {
+        move from="Saved" to="Queued"
+        roles "daemon"
+        requires "d is Serving or d is Stays" bound=#true
+    }
+    action "noteVisitFrozen" environment=#true description="a shell changes directory while the donor lets go" {
+        move from="Saved" to="Owed"
+        roles "daemon"
+        requires "d is Frozen" bound=#true
+    }
+    action "stage" environment=#true description="the save writes its stage" {
+        move from="Queued" to="Staged"
+        roles "daemon"
+        requires "d is Serving or d is Stays" bound=#true
+    }
+    action "skip" environment=#true description="the queued save finds the file frozen" {
+        move from="Queued" to="Owed"
+        roles "daemon"
+        requires "d is Frozen or d is HandedOver" bound=#true
+    }
+    action "putInPlace" environment=#true description="the save renames its stage over the file" {
+        move from="Staged" to="Saved"
+        roles "daemon"
+        requires "d is Serving or d is Stays" bound=#true
+        effect instance="file" from="Successors" to="Overwritten"
+    }
+    action "giveUp" environment=#true description="the staged save finds the file frozen and removes its stage" {
+        move from="Staged" to="Owed"
+        roles "daemon"
+        requires "d is Frozen or d is HandedOver" bound=#true
+    }
+}
+
+machine "Donor" {
+    state "Serving" initial=#true terminal=#true observe="the donor serves and writes the file"
+    state "Frozen" observe="the donor is handing over and writes the file no more"
+    state "HandedOver" terminal=#true observe="the adopter serves; the donor is about to exit"
+    state "Stays" terminal=#true observe="the upgrade failed; the donor serves and writes the file"
+    instance "d"
+
+    action "freeze" environment=#true description="the donor freezes the file, then says released" {
+        move from="Serving" to="Frozen"
+        roles "daemon"
+    }
+    action "letGo" environment=#true description="the adopter said it serves" {
+        move from="Frozen" to="HandedOver"
+        roles "daemon"
+        requires "a is Keeps" bound=#true
+    }
+    action "thaw" environment=#true description="the upgrade failed: the donor writes the file again, a save first" {
+        move from="Frozen" to="Stays"
+        roles "daemon"
+        requires "a is Gone" bound=#true
+        effect instance="s" from="Owed" to="Queued"
+        effect instance="s" from="Saved" to="Queued"
+    }
+}
+
+machine "Adopter" {
+    state "Waiting" initial=#true terminal=#true observe="the adopter waits for released"
+    state "Keeps" terminal=#true observe="the adopter read the file and writes it from now on"
+    state "Gone" terminal=#true observe="the adopter failed and ended"
+    instance "a"
+
+    action "take" environment=#true description="the adopter reads the file and saves its own record" {
+        move from="Waiting" to="Keeps"
+        roles "daemon"
+        requires "d is Frozen" bound=#true
+        effect instance="file" from="Donors" to="Successors"
+    }
+    action "failBefore" environment=#true description="the adopter fails before it read the file" {
+        move from="Waiting" to="Gone"
+        roles "daemon"
+        requires "d is Frozen" bound=#true
+    }
+    action "failAfter" environment=#true description="the adopter fails after it wrote the file: the donor's record counts again" {
+        move from="Keeps" to="Gone"
+        roles "daemon"
+        requires "d is Frozen" bound=#true
+        effect instance="file" from="Successors" to="Donors"
+    }
+}
+
+invariant "the-successor-s-record-is-kept" "not (file is Overwritten)"
+invariant "a-donor-that-stays-saves" "d is Stays => not (s is Owed)"

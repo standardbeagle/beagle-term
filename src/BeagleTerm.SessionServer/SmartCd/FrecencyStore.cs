@@ -1,3 +1,4 @@
+using BeagleTerm.SessionServer.Fleet;
 using System.Text.Json;
 
 namespace BeagleTerm.SessionServer.SmartCd;
@@ -50,10 +51,11 @@ internal sealed class FrecencyStore
     private readonly Func<string, bool> _directoryExists;
     private readonly Dictionary<string, Entry> _entries;
     private readonly Lock _saveGate = new();
-    private int _saveQueued;
-    private volatile bool _stopped;
+    private readonly Lock _queueLock = new();
+    private bool _saveQueued;
+    private Task _queuedSave = Task.CompletedTask;
+    private volatile bool _frozen;
     private string? _setting;
-    private volatile Task _queuedSave = Task.CompletedTask;
     private DiskSpaceGuard? _space;
 
     public FrecencyStore(string? path, TimeProvider? time = null, Func<string, bool>? directoryExists = null)
@@ -88,8 +90,30 @@ internal sealed class FrecencyStore
         }
     }
 
-    /// <summary>Writes the file no more: another daemon keeps it from now on (it took this one's place).</summary>
-    internal void StopWriting() => _stopped = true;
+    /// <summary>Test seam: runs when a save is staged and not yet in place.</summary>
+    internal Action? StagedForTests { get; set; }
+
+    /// <summary>
+    /// Writes the file no more, before a live upgrade's successor reads it: from then on it is the successor's, and a
+    /// late save here would put the older record over the newer one. Waits up to <paramref name="timeout"/> for a save
+    /// under way; one on a disk that takes longer is given up before it is put in place. The order is a model:
+    /// tests/Statewalk/models/checked/smart-cd-record-handover.kdl.
+    /// </summary>
+    internal bool Freeze(TimeSpan timeout)
+    {
+        _frozen = true;
+        if (!_saveGate.TryEnter(timeout)) return false;
+        _saveGate.Exit();
+        return true;
+    }
+
+    /// <summary>The handover did not happen: this daemon keeps the file, with what it noted meanwhile.</summary>
+    internal void Thaw()
+    {
+        if (!_frozen) return;
+        _frozen = false;
+        QueueSave();
+    }
 
     /// <summary>Directory names compare as the host's file system does.</summary>
     internal static StringComparer PathComparer => OperatingSystem.IsWindows() || OperatingSystem.IsMacOS()
@@ -232,24 +256,31 @@ internal sealed class FrecencyStore
 
     private void QueueSave()
     {
-        if (_path is null || _stopped || Interlocked.Exchange(ref _saveQueued, 1) == 1) return;
-        _queuedSave = Task.Run(() =>
+        if (_path is null || _frozen) return;
+        lock (_queueLock)
         {
-            lock (_saveGate)
+            if (_saveQueued) return;
+            _saveQueued = true;
+            _queuedSave = Task.Run(() =>
             {
-                Interlocked.Exchange(ref _saveQueued, 0);
-                if (_stopped) return;
-                Doc snapshot;
-                lock (_lock) snapshot = new Doc(Version, [.. _entries.Values], _setting);
-                Save(snapshot);
-            }
-        });
+                lock (_saveGate)
+                {
+                    lock (_queueLock) _saveQueued = false;
+                    if (_frozen) return;
+                    Doc snapshot;
+                    lock (_lock) snapshot = new Doc(Version, [.. _entries.Values], _setting);
+                    Save(snapshot);
+                }
+            });
+        }
     }
 
     /// <summary>Waits up to <paramref name="timeout"/> for the queued save; false when the bound ran out.</summary>
     public bool Flush(TimeSpan timeout)
     {
-        try { return _queuedSave.Wait(timeout); }
+        Task queued;
+        lock (_queueLock) queued = _queuedSave;
+        try { return queued.Wait(timeout); }
         catch (AggregateException) { return true; } // Save logs its own failures
     }
 
@@ -262,7 +293,7 @@ internal sealed class FrecencyStore
             if (!info.Exists) return none;
             if (info.Length > MaxBytes) { ServerLog.Log($"smart cd: {path} is over {MaxBytes} bytes; ignored"); return none; }
             var doc = JsonSerializer.Deserialize<Doc>(SharedFile.ReadAllText(path), Json);
-            if (doc is null || doc.Version != Version) { ServerLog.Log($"smart cd: {path} is version {doc?.Version}; ignored"); return none; }
+            if (doc is null || doc.Version != Version) { ServerLog.Log($"smart cd: {path} is version {doc?.Version}; ignored"); return none with { Setting = doc?.Setting }; }
             return doc with
             {
                 Entries = (doc.Entries ?? [])
@@ -280,7 +311,7 @@ internal sealed class FrecencyStore
     private void Save(Doc doc)
     {
         if (_path is null) return;
-        var tmp = _path + ".tmp";
+        var tmp = FleetFiles.StagePath(_path); // this process's own: a live upgrade's other daemon stages beside it
         try
         {
             Directory.CreateDirectory(Path.GetDirectoryName(_path)!);
@@ -296,7 +327,9 @@ internal sealed class FrecencyStore
                 fs.Write(bytes);
                 fs.Flush(flushToDisk: true);
             }
-            SharedFile.Replace(tmp, _path);
+            StagedForTests?.Invoke();
+            if (_frozen) File.Delete(tmp); // the file became the successor's while this disk was slow
+            else SharedFile.Replace(tmp, _path);
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {

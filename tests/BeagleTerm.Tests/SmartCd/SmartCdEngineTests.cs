@@ -42,13 +42,44 @@ public sealed class SmartCdEngineTests : IDisposable
                 var resolving = engine.ResolveAsync(["notes"], _root.Path, interactive: false, CancellationToken.None);
                 Assert.True(await asked.WaitAsync(TestTimeouts.Hang));
                 Assert.False(resolving.IsCompleted);
-                time.Advance(SmartCdEngine.ResolveLimit);
+                time.Advance(engine.ResolveLimit);
                 Assert.Equal(SmartCdVerdict.None, (await resolving.WaitAsync(TestTimeouts.Hang)).Verdict);
             }
-            // Every place is taken: cd, Tab and another host's lookup are answered at once.
+            // Every place is taken: the next cd is answered at once.
             Assert.True(engine.ResolveAsync(["notes"], _root.Path, false, CancellationToken.None).IsCompleted);
+        }
+        finally { answers.Set(); }
+    }
+
+    [Fact]
+    public async Task TabHeldByADeadDisk_LeavesTheCdsTheirPlaces()
+    {
+        var cwd = Dir("work", "core", "dev-setup");
+        var personal = Dir("work", "personal");
+        using var answers = new ManualResetEventSlim();
+        using var asked = new SemaphoreSlim(0);
+        var time = new FakeTimeProvider();
+        var store = new FrecencyStore(null, time, _ =>
+        {
+            asked.Release();
+            return answers.Wait(TestTimeouts.Hang);
+        });
+        store.Add(Path.Combine(_root.Path, "mount", "notes"));
+        using var engine = new SmartCdEngine(store, () => null, home: "/nohome", time, _ => true,
+            new SmartCdFoldersAbove { Limit = TestTimeouts.Hang, Levels = 3 });
+        try
+        {
+            for (var i = 0; i < SmartCdEngine.MaxLookups; i++)
+            {
+                var listing = engine.CandidatesAsync(["notes"], null, 9, CancellationToken.None);
+                Assert.True(await asked.WaitAsync(TestTimeouts.Hang));
+                time.Advance(engine.LookupLimit);
+                Assert.Empty(await listing.WaitAsync(TestTimeouts.Hang));
+            }
             Assert.True(engine.CandidatesAsync(["notes"], null, 9, CancellationToken.None).IsCompleted);
             Assert.True(engine.LookupForOtherHostAsync(["notes"], CancellationToken.None).IsCompleted);
+            var r = await engine.ResolveAsync(["personal"], cwd, false, CancellationToken.None).WaitAsync(TestTimeouts.Hang);
+            Assert.Equal((SmartCdVerdict.Go, personal), (r.Verdict, r.Target?.Path));
         }
         finally { answers.Set(); }
     }
@@ -59,7 +90,8 @@ public sealed class SmartCdEngineTests : IDisposable
         var cwd = Dir("work", "core", "dev-setup");
         var personal = Dir("work", "personal");
         using var engine = new SmartCdEngine(new FrecencyStore(null), () => null, home: "/nohome",
-            foldersAbove: new SmartCdFoldersAbove { Limit = TestTimeouts.Hang, Levels = 3 });
+            foldersAbove: new SmartCdFoldersAbove { Limit = TestTimeouts.Hang, Levels = 3 })
+        { ResolveLimit = TestTimeouts.Hang, LookupLimit = TestTimeouts.Hang };
         var never = new TaskCompletionSource<IReadOnlyList<SmartCdRemoteHost>>();
         engine.OtherHosts = (_, _) => never.Task;
         var r = await engine.ResolveAsync(["personal"], cwd, interactive: false, CancellationToken.None).WaitAsync(TestTimeouts.Hang);
@@ -80,6 +112,28 @@ public sealed class SmartCdEngineTests : IDisposable
         Assert.True(engine.SaveVisits(TestTimeouts.Hang));
         var successor = new FrecencyStore(Record);
         Assert.All(visits, v => Assert.True(successor.ScoreOfPath(v) > 0, v));
+    }
+
+    [Fact]
+    public void AZoxideThatHangs_KeepsNoVisitOutOfTheSavedRecord()
+    {
+        using var zoxideAnswers = new ManualResetEventSlim();
+        using var engine = new SmartCdEngine(new FrecencyStore(Record), () =>
+        {
+            zoxideAnswers.Wait(TestTimeouts.Hang);
+            return null;
+        }, home: "/nohome");
+        try
+        {
+            var visits = Enumerable.Range(0, 5).Select(i => Dir($"v{i}")).ToList();
+            foreach (var v in visits) engine.NoteVisit(v);
+            Assert.True(engine.WaitForVisits(TestTimeouts.Hang));
+            Assert.True(engine.Store.Flush(TestTimeouts.Hang));
+            Assert.True(engine.SaveVisits(TimeSpan.FromMilliseconds(50)));
+            var successor = new FrecencyStore(Record);
+            Assert.All(visits, v => Assert.True(successor.ScoreOfPath(v) > 0, v));
+        }
+        finally { zoxideAnswers.Set(); }
     }
 
     [Fact]

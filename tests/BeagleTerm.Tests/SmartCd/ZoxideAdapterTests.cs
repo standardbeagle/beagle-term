@@ -77,7 +77,8 @@ public sealed class ZoxideAdapterTests : IDisposable
         Skip.If(OperatingSystem.IsWindows(), "the fake is a POSIX shell script");
         InstallFakeZoxide();
         var visited = Directory.CreateDirectory(Path.Combine(_dir.Path, "visited")).FullName;
-        using var engine = new SmartCdEngine(new FrecencyStore(null), () => Bin, home: "/nohome");
+        using var engine = new SmartCdEngine(new FrecencyStore(null), () => Bin, home: "/nohome")
+        { ResolveLimit = TestTimeouts.Hang, LookupLimit = TestTimeouts.Hang };
         Assert.Equal("zoxide", engine.Backend);
 
         var candidates = await engine.CandidatesAsync(["agnt"], null, 9, TestTimeouts.HangToken().Token);
@@ -108,7 +109,8 @@ public sealed class ZoxideAdapterTests : IDisposable
     public async Task Engine_UsesTheBuiltInRecord_WithoutZoxide()
     {
         var visited = Directory.CreateDirectory(Path.Combine(_dir.Path, "visited")).FullName;
-        using var engine = new SmartCdEngine(new FrecencyStore(null), () => Path.Combine(_dir.Path, "empty-bin"), home: "/nohome");
+        using var engine = new SmartCdEngine(new FrecencyStore(null), () => Path.Combine(_dir.Path, "empty-bin"), home: "/nohome")
+        { ResolveLimit = TestTimeouts.Hang, LookupLimit = TestTimeouts.Hang };
         Assert.Equal("builtin", engine.Backend);
         engine.NoteVisit(visited);
         await WaitForAsync(() => engine.Store.Count == 1);
