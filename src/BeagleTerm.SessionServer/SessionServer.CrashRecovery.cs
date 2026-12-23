@@ -496,12 +496,21 @@ public sealed partial class SessionServer
             // terminal: its bells and notifications were raised once already. What came after it is read live.
             var replay = new MemoryStream();
             var buffer = new byte[ManagedProcess.ReadBufferBytes];
-            while (connection.Consumed < kept.SentTo)
+            while (true)
             {
+                connection.SkipGap();
+                SayWhatIsMissing();
+                if (connection.Consumed >= kept.SentTo) break;
                 var want = (int)Math.Min(buffer.Length, kept.SentTo - connection.Consumed);
                 var n = await connection.ReaderStream.ReadAsync(buffer.AsMemory(0, want), step.Token).ConfigureAwait(false);
+                SayWhatIsMissing();
                 if (n == 0) break;
                 replay.Write(buffer, 0, n);
+            }
+
+            void SayWhatIsMissing()
+            {
+                if (connection!.TakeLost() is > 0 and var lost) replay.Write(PtyOutputPump.LostLine(lost));
             }
             return new Recovered(session.Session, note, connection, replay.ToArray());
         }

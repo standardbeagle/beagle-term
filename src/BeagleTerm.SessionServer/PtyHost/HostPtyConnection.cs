@@ -15,6 +15,10 @@ namespace BeagleTerm.SessionServer.PtyHost;
 /// offset is what a live upgrade hands on: the successor attaches from it, so the new daemon's screen
 /// continues exactly where the old one's stops.</para>
 ///
+/// <para>Output the host could not keep is a place in the queue, not a line in a log: the read that passes it
+/// counts it (<see cref="TakeLost"/>), and the reader says it to the window, the screen and the record. Until a
+/// read passes it <see cref="Consumed"/> stays in front of it, so whoever attaches next is told of it as well.</para>
+///
 /// <para>Three ways to stop holding a session, deliberately different: <see cref="Dispose"/> ends the
 /// terminal (as disposing a Porta connection closes its PTY); <see cref="Release"/> lets go WITHOUT
 /// ending it (the successor has it); being taken (<see cref="OnTaken"/>) is someone else attaching —
@@ -25,13 +29,15 @@ internal sealed class HostPtyConnection : IPtyConnection, IExitStatusKnowledge
 {
     private readonly PtyHostClient _client;
     private readonly object _lock = new();
-    private readonly Queue<byte[]> _pending = new();
+    // Output in order; an entry with Lost > 0 stands where that many bytes are missing.
+    private readonly Queue<(byte[] Data, long Lost)> _pending = new();
     private readonly SemaphoreSlim _signal = new(0);
     private readonly ManualResetEventSlim _exited = new(false);
     private byte[]? _head;
     private int _headAt;
     private long _consumed;
     private long _received;
+    private long _lost;
     private bool _taken;
     private bool _released;
     private bool _eof;
@@ -39,13 +45,16 @@ internal sealed class HostPtyConnection : IPtyConnection, IExitStatusKnowledge
     private int _exitSignal;
     private int _disposed;
 
-    internal HostPtyConnection(PtyHostClient client, uint session, int pid, long consumed)
+    /// <param name="wanted">The next byte the taker wants.</param>
+    /// <param name="start">Where the host's output begins: past <paramref name="wanted"/> when it kept less than that.</param>
+    internal HostPtyConnection(PtyHostClient client, uint session, int pid, long wanted, long start)
     {
         _client = client;
         Session = session;
         Pid = pid;
-        _consumed = consumed;
-        _received = consumed;
+        _consumed = Math.Min(wanted, start);
+        _received = _consumed;
+        MissLocked(start);
         ReaderStream = new HostReader(this);
         WriterStream = new HostWriter(this);
     }
@@ -56,6 +65,42 @@ internal sealed class HostPtyConnection : IPtyConnection, IExitStatusKnowledge
 
     /// <summary>The absolute offset of the next output byte no read has returned.</summary>
     public long Consumed { get { lock (_lock) return _consumed; } }
+
+    /// <summary>How much output the reads since the last call passed that the host could not keep. Ask after every read, the last one too.</summary>
+    internal long TakeLost()
+    {
+        lock (_lock)
+        {
+            var lost = _lost;
+            _lost = 0;
+            return lost;
+        }
+    }
+
+    /// <summary>Passes a gap that is next in line now, as the next read would.</summary>
+    internal void SkipGap()
+    {
+        lock (_lock) PassGapsLocked();
+    }
+
+    private void PassGapsLocked()
+    {
+        while (_head is null && _pending.TryPeek(out var next) && next.Lost > 0)
+        {
+            _pending.Dequeue();
+            _consumed += next.Lost;
+            _lost += next.Lost;
+        }
+    }
+
+    /// <summary>The next output starts at <paramref name="offset"/>: anything before it that was not received is missing.</summary>
+    private void MissLocked(long offset)
+    {
+        if (offset <= _received) return;
+        ServerLog.Log($"ptyhost: session {Session} lost output {_received}..{offset}");
+        _pending.Enqueue(([], offset - _received));
+        _received = offset;
+    }
 
     public event EventHandler<PtyExitedEventArgs>? ProcessExited;
     public Stream ReaderStream { get; }
@@ -146,12 +191,8 @@ internal sealed class HostPtyConnection : IPtyConnection, IExitStatusKnowledge
             var end = offset + data.Length;
             if (end <= _received) return;
             var skip = offset < _received ? (int)(_received - offset) : 0;
-            if (offset > _received)
-            {
-                ServerLog.Log($"ptyhost: session {Session} skipped {offset - _received} byte(s) of output");
-                _received = offset;
-            }
-            _pending.Enqueue(data[skip..].ToArray());
+            MissLocked(offset);
+            _pending.Enqueue((data[skip..].ToArray(), 0));
             _received = end;
         }
         _signal.Release();
@@ -177,9 +218,8 @@ internal sealed class HostPtyConnection : IPtyConnection, IExitStatusKnowledge
             _taken = false;
             _pending.Clear();
             _head = null;
-            if (offset > _consumed) ServerLog.Log($"ptyhost: session {Session} re-attached with a gap of {offset - _consumed} byte(s)");
-            _consumed = Math.Max(_consumed, offset);
             _received = _consumed;
+            MissLocked(offset);
         }
         _signal.Release();
     }
@@ -218,9 +258,11 @@ internal sealed class HostPtyConnection : IPtyConnection, IExitStatusKnowledge
                 reattach = _taken && !_released && !_eof;
                 if (!reattach)
                 {
-                    if (_head is null && _pending.Count > 0)
+                    // A gap is passed with the output after it, or at the end: a read that is cancelled has passed nothing.
+                    if (_pending.Count > 1 || _eof) PassGapsLocked();
+                    if (_head is null && _pending.TryPeek(out var next) && next.Lost == 0)
                     {
-                        _head = _pending.Dequeue();
+                        _head = _pending.Dequeue().Data;
                         _headAt = 0;
                     }
                     if (_head is { } head)

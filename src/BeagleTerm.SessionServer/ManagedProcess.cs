@@ -2694,6 +2694,7 @@ internal sealed class ManagedProcess : IExitedPtyHolder
                 catch (ObjectDisposedException) { break; }
                 catch (IOException) { released = true; break; }
 
+                if (_connection is PtyHost.HostPtyConnection inHost && inHost.TakeLost() is > 0 and var lost) _pump.OutputMissing(lost);
                 if (bytesRead == 0) { released = true; break; }
 
                 if (OpeningQuery is { } opening)

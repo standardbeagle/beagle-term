@@ -132,7 +132,7 @@ public sealed class PtyHostTests : IAsyncLifetime
         Assert.Same(recovered, await PtyHostRouting.GetAsync(cts.Token)); // and new terminals go to it
     }
 
-    private static PtyOptions Shell(string script) => OperatingSystem.IsWindows()
+    internal static PtyOptions Shell(string script) => OperatingSystem.IsWindows()
         ? new PtyOptions
         {
             Name = "ptyhost-test", Cols = 80, Rows = 24, Cwd = AppContext.BaseDirectory,

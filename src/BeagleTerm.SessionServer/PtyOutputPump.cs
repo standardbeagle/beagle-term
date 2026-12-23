@@ -583,7 +583,46 @@ internal sealed class PtyOutputPump
 
     /// <summary>Under the output, dim, once: the lines that were dropped cannot be shown any more, and silence would hide that.</summary>
     internal static readonly byte[] MissingLine = System.Text.Encoding.UTF8.GetBytes(
-        $"\r\n\u001b[0;2m[earlier output is missing: only the last {PtyScreen.ScrollbackLines} lines were kept for this window]\u001b[0m\r\n");
+        $"\r\n\u001b[0;2m{Missing($"only the last {PtyScreen.ScrollbackLines} lines were kept for this window")}\u001b[0m\r\n");
+
+    /// <summary>The one wording for output that is gone, wherever it was lost.</summary>
+    private static string Missing(string why) => $"[earlier output is missing: {why}]";
+
+    /// <summary>The same for <paramref name="bytes"/> the PTY host could not keep, as a line of a terminal's output.</summary>
+    internal static byte[] LostLine(long bytes) =>
+        // CAN first: the output may have stopped inside an escape sequence, which would swallow the line.
+        System.Text.Encoding.UTF8.GetBytes($"\u0018\r\n\u001b[0;2m{Missing(NotKept(bytes))}\u001b[0m\r\n");
+
+    private static string NotKept(long bytes) => string.Create(System.Globalization.CultureInfo.InvariantCulture,
+        $"{(bytes < 1024 ? $"{bytes} bytes" : $"{bytes / 1024:N0} KB")} could not be kept");
+
+    /// <summary>
+    /// Output that never reached this server: said where it is missing, to the window, the screen and the record alike.
+    /// Called by the read loop before it appends what came after.
+    /// </summary>
+    public void OutputMissing(long bytes)
+    {
+        lock (_lock)
+        {
+            // What was held back as the possible start of a secret cannot be continued by what comes next.
+            if (_redactor.HasHeld && _redactor.Flush(Secrets.SecretLeaseCache.Process.Redaction) is { Length: > 0 } held) AppendLocked(held);
+            if (!_hasScreen)
+            {
+                // A line protocol: a line of its own, which its readers skip, and which ends the one that was cut off.
+                AppendLocked(System.Text.Encoding.UTF8.GetBytes($"\n{Missing(NotKept(bytes))}\n"));
+            }
+            else if (_screen.IsAlternateScreen)
+            {
+                // Over the last row, with nothing scrolled: a full-screen program's next redraw takes its place.
+                AppendLocked(System.Text.Encoding.UTF8.GetBytes($"\u0018\u001b7\u001b[999;1H\u001b[0;2m{Missing(NotKept(bytes))}\u001b[K\u001b[0m\u001b8"));
+            }
+            else
+            {
+                AppendLocked(LostLine(bytes));
+            }
+            StampOutputLocked();
+        }
+    }
 
     /// <summary>Whether the screen no longer holds every line the program printed. A full-screen program's picture is whole.</summary>
     private bool ScreenLacksLinesLocked() => _screen.LinesTrimmed && !_screen.IsAlternateScreen;
