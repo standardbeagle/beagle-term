@@ -559,7 +559,8 @@ public class InProcessSessionServerTests : IClassFixture<InProcessServerClassFix
     [Fact]
     public async Task ProcessRun_WithWorkingDirectory_UsesSpecifiedCwd()
     {
-        var tempDir = Path.GetTempPath().TrimEnd(Path.DirectorySeparatorChar);
+        // A directory that exists for the whole run: the run's own temp root.
+        var tempDir = TestTemp.Root.TrimEnd(Path.DirectorySeparatorChar);
         var (command, arguments) = OperatingSystem.IsWindows()
             ? ("cmd", "/c cd")
             : ("pwd", "");

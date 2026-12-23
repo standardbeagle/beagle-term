@@ -256,58 +256,54 @@ public sealed class FleetQueueRobustnessTests
     [Fact]
     public async Task OneMachineTimingOut_LeavesTheOthersWhole_AndGetsNoQueueCommand()
     {
-        var dir = Directory.CreateTempSubdirectory("bt-queue-robust-");
-        try
+        using var dir = TestTempDir.Create("queue-robust");
+        var inv = Path.Combine(dir.Path, "fleet.kdl");
+        await File.WriteAllTextAsync(inv, "machine \"tablet-a\" { ssh \"tablet-a\"; role \"runner\"; host \"tablet-a\"; os \"linux\"; surface \"native\" }\n");
+        var time = new FakeTimeProvider(T0);
+        using var alloc = new FleetAllocations(aggregates: true, inventoryPath: inv, new FleetAllocationRpcTests.FakeLauncher(), time: time,
+            transportOf: s => new FleetAllocationRpcTests.FakeTransport(s.Name), startPolling: false, localName: "build-a", isMe: _ => false);
+        var tabletAnswers = true;
+        var prios = new List<string>();
+        foreach (var p in alloc.Pollers)
         {
-            var inv = Path.Combine(dir.FullName, "fleet.kdl");
-            await File.WriteAllTextAsync(inv, "machine \"tablet-a\" { ssh \"tablet-a\"; role \"runner\"; host \"tablet-a\"; os \"linux\"; surface \"native\" }\n");
-            var time = new FakeTimeProvider(T0);
-            using var alloc = new FleetAllocations(aggregates: true, inventoryPath: inv, new FleetAllocationRpcTests.FakeLauncher(), time: time,
-                transportOf: s => new FleetAllocationRpcTests.FakeTransport(s.Name), startPolling: false, localName: "build-a", isMe: _ => false);
-            var tabletAnswers = true;
-            var prios = new List<string>();
-            foreach (var p in alloc.Pollers)
+            var machine = p.Machine;
+            p.Run = (_, args, _, _) =>
             {
-                var machine = p.Machine;
-                p.Run = (_, args, _, _) =>
+                if (args[0] == "prio") lock (prios) prios.Add(machine);
+                if (machine == "tablet-a" && !tabletAnswers) return Task.FromResult(TimedOut);
+                return Task.FromResult(args[0] switch
                 {
-                    if (args[0] == "prio") lock (prios) prios.Add(machine);
-                    if (machine == "tablet-a" && !tabletAnswers) return Task.FromResult(TimedOut);
-                    return Task.FromResult(args[0] switch
-                    {
-                        "queue" => Ok(Fixture(machine == "tablet-a" ? "build-b.queue.json" : "build-a.queue.json")),
-                        "ls" => Ok("{\"runs\":[],\"holds\":[]}"),
-                        "prio" => Ok("""{"changed":[{"id":"w","priority":-1}]}"""),
-                        _ => Ok(""),
-                    });
-                };
-                await p.PollOnceAsync(CancellationToken.None);
-            }
-            tabletAnswers = false;
-            time.Advance(Interval);
-            foreach (var p in alloc.Pollers) await p.PollOnceAsync(CancellationToken.None);
-
-            var snap = alloc.Snapshot();
-            Assert.Equal("ok", snap.Machines.Single(m => m.Name == "build-a").State);
-            Assert.Equal("stale", snap.Machines.Single(m => m.Name == "tablet-a").State);
-            Assert.Equal(8, snap.Allocations.Count(a => a.Machine == "build-a" && a.State == "waiting" && a.Actions!.Contains("start-now")));
-            var onTablet = snap.Allocations.Where(a => a.Machine == "tablet-a" && a.State == "waiting").ToList();
-            Assert.Equal(7, onTablet.Count);
-
-            using var h = new FleetRpcHandler(new FleetLeaseTable(), null, new DesktopChangeFeed(), _ => false, pid => pid, allocations: alloc);
-            h.RunProgram = (_, _, _, _, _) => Task.FromResult(TimedOut);
-            var window = FleetQueueControlTests.NewWindow();
-            Assert.Equal("unreachable", FleetQueueControlTests.Reason(await FleetQueueControlTests.Call(h, window, "fleet.startNow",
-                new { machine = "tablet-a", allocationId = onTablet[0].Id, force = "user" })));
-            Assert.Equal("unreachable", FleetQueueControlTests.Reason(await FleetQueueControlTests.Call(h, window, "fleet.prio",
-                new { machine = "tablet-a", allocationId = onTablet[0].Id, priority = 1, force = "user" })));
-
-            // A project's priority still reaches the machines that answer.
-            var reply = await FleetQueueControlTests.Call(h, window, "fleet.prio", new { repo = "proj-a", priority = -1, force = "user" });
-            Assert.Single(reply.GetProperty("result").GetProperty("changed").EnumerateArray());
-            Assert.Equal(new[] { "build-a" }, prios);
+                    "queue" => Ok(Fixture(machine == "tablet-a" ? "build-b.queue.json" : "build-a.queue.json")),
+                    "ls" => Ok("{\"runs\":[],\"holds\":[]}"),
+                    "prio" => Ok("""{"changed":[{"id":"w","priority":-1}]}"""),
+                    _ => Ok(""),
+                });
+            };
+            await p.PollOnceAsync(CancellationToken.None);
         }
-        finally { dir.Delete(recursive: true); }
+        tabletAnswers = false;
+        time.Advance(Interval);
+        foreach (var p in alloc.Pollers) await p.PollOnceAsync(CancellationToken.None);
+
+        var snap = alloc.Snapshot();
+        Assert.Equal("ok", snap.Machines.Single(m => m.Name == "build-a").State);
+        Assert.Equal("stale", snap.Machines.Single(m => m.Name == "tablet-a").State);
+        Assert.Equal(8, snap.Allocations.Count(a => a.Machine == "build-a" && a.State == "waiting" && a.Actions!.Contains("start-now")));
+        var onTablet = snap.Allocations.Where(a => a.Machine == "tablet-a" && a.State == "waiting").ToList();
+        Assert.Equal(7, onTablet.Count);
+
+        using var h = new FleetRpcHandler(new FleetLeaseTable(), null, new DesktopChangeFeed(), _ => false, pid => pid, allocations: alloc);
+        h.RunProgram = (_, _, _, _, _) => Task.FromResult(TimedOut);
+        var window = FleetQueueControlTests.NewWindow();
+        Assert.Equal("unreachable", FleetQueueControlTests.Reason(await FleetQueueControlTests.Call(h, window, "fleet.startNow",
+            new { machine = "tablet-a", allocationId = onTablet[0].Id, force = "user" })));
+        Assert.Equal("unreachable", FleetQueueControlTests.Reason(await FleetQueueControlTests.Call(h, window, "fleet.prio",
+            new { machine = "tablet-a", allocationId = onTablet[0].Id, priority = 1, force = "user" })));
+
+        // A project's priority still reaches the machines that answer.
+        var reply = await FleetQueueControlTests.Call(h, window, "fleet.prio", new { repo = "proj-a", priority = -1, force = "user" });
+        Assert.Single(reply.GetProperty("result").GetProperty("changed").EnumerateArray());
+        Assert.Equal(new[] { "build-a" }, prios);
     }
 
     // ---- a long queue ----------------------------------------------------------------------------------

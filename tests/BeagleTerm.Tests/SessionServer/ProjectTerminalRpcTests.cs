@@ -167,7 +167,7 @@ public class ProjectTerminalRpcTests
         Assert.Equal("no-folder", Reason(await CallAsync(handler, window, "process.spawnInProject", new { project = "repo:/gone" })));
 
         // A host with no live session manager has nothing to start it in; nothing connects one.
-        handler.ProjectRoot = _ => Path.GetTempPath();
+        handler.ProjectRoot = _ => AppContext.BaseDirectory;
         Assert.Equal("no-session", Reason(await CallAsync(handler, window, "process.spawnInProject", new { project = "repo:/work/demo" })));
     }
 
@@ -175,7 +175,7 @@ public class ProjectTerminalRpcTests
     public async Task SpawnInProject_StartsTheUsersShell_InTheProjectsFolder_Unheld_AndListsIt()
     {
         var (handler, window) = Make();
-        var root = Path.GetTempPath();
+        var root = AppContext.BaseDirectory;
         handler.ProjectRoot = key => key == "repo:/work/demo" ? root : null;
         string? startedShell = null, startedIn = null;
         var id = "pt-" + Guid.NewGuid().ToString("N");

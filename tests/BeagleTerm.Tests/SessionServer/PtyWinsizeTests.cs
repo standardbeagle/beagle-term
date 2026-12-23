@@ -68,7 +68,7 @@ public class PtyWinsizeTests
     {
         SkipUnlessUnix();
         var pty = await Spawn("exec sleep 30");
-        var session = new ManagedSession("s-resize", "t", "sh", Path.GetTempPath(), pty);
+        var session = new ManagedSession("s-resize", "t", "sh", AppContext.BaseDirectory, pty);
         session.StartReading();
         await Task.Run(session.Dispose).WaitAsync(Budget);
 
@@ -85,7 +85,7 @@ public class PtyWinsizeTests
             CommandLine = ["-c", script],
             Cols = 80,
             Rows = 24,
-            Cwd = Path.GetTempPath(),
+            Cwd = AppContext.BaseDirectory,
             Environment = new Dictionary<string, string> { ["PATH"] = "/usr/bin:/bin", ["TERM"] = "xterm-256color" },
         }, CancellationToken.None).WaitAsync(Budget);
 

@@ -74,7 +74,7 @@ public sealed class ShelllessSuspendTests
     {
         using var pty = await PtyProvider.SpawnAsync(new PtyOptions
         {
-            Name = "shellless-suspend", Cols = 80, Rows = 24, Cwd = Path.GetTempPath(),
+            Name = "shellless-suspend", Cols = 80, Rows = 24, Cwd = AppContext.BaseDirectory,
             App = "/bin/bash", CommandLine = ["-c", script],
             Environment = new Dictionary<string, string>(),
         }, CancellationToken.None);

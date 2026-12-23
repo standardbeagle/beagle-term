@@ -18,15 +18,17 @@ namespace BeagleTerm.Tests.AgentEnvironment;
 /// </summary>
 public sealed class AcpAgentEnvironmentTests : IDisposable
 {
-    private readonly string _toolDir = Directory.CreateTempSubdirectory("acp-env-tools-").FullName;
-    private readonly string _noTools = Directory.CreateTempSubdirectory("acp-env-empty-").FullName;
+    private readonly TestTempDir _toolDirTemp = TestTempDir.Create("acp-env-tools");
+    private string _toolDir => _toolDirTemp.Path;
+    private readonly TestTempDir _noToolsTemp = TestTempDir.Create("acp-env-empty");
+    private string _noTools => _noToolsTemp.Path;
     private readonly List<string> _chats = [];
 
     public void Dispose()
     {
         foreach (var chat in _chats) AgentChatCallers.End(chat);
-        try { Directory.Delete(_toolDir, recursive: true); } catch (IOException) { }
-        try { Directory.Delete(_noTools, recursive: true); } catch (IOException) { }
+        _toolDirTemp.Dispose();
+        _noToolsTemp.Dispose();
     }
 
     private string WithBctl()

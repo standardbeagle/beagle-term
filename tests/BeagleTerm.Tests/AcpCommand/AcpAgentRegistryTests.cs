@@ -169,11 +169,12 @@ public class AcpAgentRegistryTests
     [Fact]
     public async Task ACreateWithTheAgentMissing_FailsWithTheInstallHint()
     {
-        var missing = Path.Combine(Path.GetTempPath(), $"no-such-dir-{Guid.NewGuid():N}", "agy");
+        using var cwd = TestTempDir.Create("acp-missing");
+        var missing = cwd.File("no-such-dir", "agy");
         await using var service = new AcpService();
 
         var ex = await Assert.ThrowsAsync<AcpUserFacingException>(() =>
-            service.CreateSessionAsync(null, Path.GetTempPath(), missing, "s-missing"));
+            service.CreateSessionAsync(null, cwd.Path, missing, "s-missing"));
 
         Assert.Contains("Antigravity ('agy') was not found", ex.Message);
         Assert.Contains("antigravity.google/cli/install", ex.Message);

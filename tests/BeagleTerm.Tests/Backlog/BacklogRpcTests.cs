@@ -17,7 +17,8 @@ namespace BeagleTerm.Tests.Backlog;
 /// </summary>
 public sealed class BacklogRpcTests : IDisposable
 {
-    private readonly string _root = Path.Combine(Path.GetTempPath(), "bt-backlog-rpc-" + Guid.NewGuid().ToString("N")[..12]);
+    private readonly TestTempDir _rootTemp = TestTempDir.Create("backlog-rpc");
+    private string _root => _rootTemp.Path;
     private readonly FakeTimeProvider _time = new(new DateTimeOffset(2026, 12, 8, 9, 0, 0, TimeSpan.Zero));
     private readonly ProjectRegistry _projects;
     private readonly BacklogRpcHandler _handler;
@@ -35,7 +36,7 @@ public sealed class BacklogRpcTests : IDisposable
 
     public void Dispose()
     {
-        try { Directory.Delete(_root, recursive: true); } catch (IOException) { } catch (UnauthorizedAccessException) { }
+        _rootTemp.Dispose();
     }
 
     private static RepoIdentity Repo(string root, string origin) =>

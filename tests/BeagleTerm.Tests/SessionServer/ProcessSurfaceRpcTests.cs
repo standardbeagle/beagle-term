@@ -310,43 +310,36 @@ public class ProcessSurfaceRpcTests
     [Fact]
     public async Task Tags_AreMirroredOntoTheDesktopRow_AndARowBoundToANewProcessGivesThemBack()
     {
-        var path = TempStore.Migrated(Path.Combine(Path.GetTempPath(), "beagle-tags-" + Guid.NewGuid().ToString("N") + ".db"));
-        try
+        using var temp = TestTempDir.Create("tags");
+        var path = TempStore.Migrated(temp.File("tags.db"));
+        // A previous daemon's record: the row was bound to p0, which carried team:refactor.
+        using (var before = new BeagleTerm.Store.SessionStore(path))
         {
-            // A previous daemon's record: the row was bound to p0, which carried team:refactor.
-            using (var before = new BeagleTerm.Store.SessionStore(path))
+            var layout = new BeagleTerm.Layout.LayoutService(before);
+            layout.CreateDesktop("work", "d1");
+            layout.AddProcess("d1", new BeagleTerm.Store.DesktopProcess
             {
-                var layout = new BeagleTerm.Layout.LayoutService(before);
-                layout.CreateDesktop("work", "d1");
-                layout.AddProcess("d1", new BeagleTerm.Store.DesktopProcess
-                {
-                    Id = "tile", DesktopId = "d1", Name = "sleep", Type = "pty", CreatedAt = DateTime.UtcNow,
-                    DaemonProcessId = "p0", Tags = ["team:refactor"],
-                });
-            }
-
-            // This daemon: the restart's new process p1 is bound to the row, and gets its tags.
-            var (h, _, c, sink) = Rig();
-            using var store = new BeagleTerm.Store.SessionStore(path);
-            var after = new BeagleTerm.Layout.LayoutService(store);
-            h.MirrorTagsOnto(after);
-            after.UpdateProcess("tile", daemonProcessId: "p1");
-            Assert.Equal(["team:refactor"], h.TagsOf("p1"));
-
-            // A tag added now is recorded on the row, which is what the next restart reads.
-            await CallAsync(h, c, sink, "process.tag", new { processId = "p1", add = new[] { "role:tester" } });
-            using var reread = new BeagleTerm.Store.SessionStore(path);
-            Assert.Equal(["team:refactor", "role:tester"], reread.GetDesktopProcess("tile")!.Tags);
-
-            // A re-add from the window (a rename, a move) does not carry tags and does not lose them.
-            after.AddProcess("d1", new BeagleTerm.Store.DesktopProcess { Id = "tile", DesktopId = "d1", Name = "renamed", Type = "pty", CreatedAt = DateTime.UtcNow });
-            Assert.Equal(["team:refactor", "role:tester"], after.GetLayout().Desktops.Single(d => d.Id == "d1").Processes.Single().Tags);
+                Id = "tile", DesktopId = "d1", Name = "sleep", Type = "pty", CreatedAt = DateTime.UtcNow,
+                DaemonProcessId = "p0", Tags = ["team:refactor"],
+            });
         }
-        finally
-        {
-            foreach (var f in new[] { path, path + "-wal", path + "-shm" })
-                try { File.Delete(f); } catch (IOException) { }
-        }
+
+        // This daemon: the restart's new process p1 is bound to the row, and gets its tags.
+        var (h, _, c, sink) = Rig();
+        using var store = new BeagleTerm.Store.SessionStore(path);
+        var after = new BeagleTerm.Layout.LayoutService(store);
+        h.MirrorTagsOnto(after);
+        after.UpdateProcess("tile", daemonProcessId: "p1");
+        Assert.Equal(["team:refactor"], h.TagsOf("p1"));
+
+        // A tag added now is recorded on the row, which is what the next restart reads.
+        await CallAsync(h, c, sink, "process.tag", new { processId = "p1", add = new[] { "role:tester" } });
+        using var reread = new BeagleTerm.Store.SessionStore(path);
+        Assert.Equal(["team:refactor", "role:tester"], reread.GetDesktopProcess("tile")!.Tags);
+
+        // A re-add from the window (a rename, a move) does not carry tags and does not lose them.
+        after.AddProcess("d1", new BeagleTerm.Store.DesktopProcess { Id = "tile", DesktopId = "d1", Name = "renamed", Type = "pty", CreatedAt = DateTime.UtcNow });
+        Assert.Equal(["team:refactor", "role:tester"], after.GetLayout().Desktops.Single(d => d.Id == "d1").Processes.Single().Tags);
     }
 
     [Fact]

@@ -84,30 +84,26 @@ public sealed class FleetProvenanceTests
     public async Task TheProbe_ToALinuxRunner_RunsOverItsSsh_FromAnyHostOs()
     {
         // The production shape on every OS, a Windows window included: an inventory runner reached over ssh.
-        var dir = Directory.CreateTempSubdirectory("bt-prov-inv-");
-        try
+        using var dir = TestTempDir.Create("prov-inv");
+        var inv = Path.Combine(dir.Path, "fleet.kdl");
+        await File.WriteAllTextAsync(inv, "machine \"buildhost3\" { ssh \"buildhost3\"; role \"runner\"; host \"buildhost3\"; os \"linux\"; surface \"native\" }\n");
+        using var alloc = new FleetAllocations(aggregates: true, inventoryPath: inv, new FleetAllocationRpcTests.FakeLauncher(),
+            transportOf: spec => spec.Name == "buildhost3" ? new SshTmanTransport("buildhost3", "buildhost3") : new LocalTmanTransport(spec.Name),
+            startPolling: false, localName: "testbox", isMe: _ => false);
+        string? file = null, stdin = null;
+        IReadOnlyList<string>? args = null;
+        var source = new FleetProvenanceSource(alloc)
         {
-            var inv = Path.Combine(dir.FullName, "fleet.kdl");
-            await File.WriteAllTextAsync(inv, "machine \"buildhost3\" { ssh \"buildhost3\"; role \"runner\"; host \"buildhost3\"; os \"linux\"; surface \"native\" }\n");
-            using var alloc = new FleetAllocations(aggregates: true, inventoryPath: inv, new FleetAllocationRpcTests.FakeLauncher(),
-                transportOf: spec => spec.Name == "buildhost3" ? new SshTmanTransport("buildhost3", "buildhost3") : new LocalTmanTransport(spec.Name),
-                startPolling: false, localName: "testbox", isMe: _ => false);
-            string? file = null, stdin = null;
-            IReadOnlyList<string>? args = null;
-            var source = new FleetProvenanceSource(alloc)
-            {
-                Run = (f, a, s, _) => { (file, args, stdin) = (f, a, s); return Task.FromResult<string?>("B 4321\nP 4321 1 bash\nE SSH_CLIENT=10.0.0.1 40002 22\n"); },
-            };
-            Assert.True(source.Reads("buildhost3"));
-            var chains = await source.ReadChainAsync("buildhost3", [4321, 4300], CancellationToken.None);
-            Assert.Equal(TmanExec.SshClient, file);
-            Assert.Equal("buildhost3", args![^2]);
-            Assert.Equal("sh -s -- 4321 4300", args[^1]);
-            Assert.Equal(ProcChain.Script, stdin);
-            Assert.DoesNotContain('\r', stdin);   // POSIX sh on the far side: never CRLF, whatever this host checks out
-            Assert.Equal("10.0.0.1 40002 22", chains![0][0].Get("SSH_CLIENT"));
-        }
-        finally { dir.Delete(recursive: true); }
+            Run = (f, a, s, _) => { (file, args, stdin) = (f, a, s); return Task.FromResult<string?>("B 4321\nP 4321 1 bash\nE SSH_CLIENT=10.0.0.1 40002 22\n"); },
+        };
+        Assert.True(source.Reads("buildhost3"));
+        var chains = await source.ReadChainAsync("buildhost3", [4321, 4300], CancellationToken.None);
+        Assert.Equal(TmanExec.SshClient, file);
+        Assert.Equal("buildhost3", args![^2]);
+        Assert.Equal("sh -s -- 4321 4300", args[^1]);
+        Assert.Equal(ProcChain.Script, stdin);
+        Assert.DoesNotContain('\r', stdin);   // POSIX sh on the far side: never CRLF, whatever this host checks out
+        Assert.Equal("10.0.0.1 40002 22", chains![0][0].Get("SSH_CLIENT"));
     }
 
     [Fact]
