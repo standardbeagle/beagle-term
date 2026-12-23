@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using BeagleTerm.PowerShell.Git;
 using BeagleTerm.Tests.Helpers;
+using BeagleTerm.Utilities;
 using Xunit;
 
 namespace BeagleTerm.Tests.Services;
@@ -187,7 +188,7 @@ public sealed class GitOverwriteGuardTests : IDisposable
 
     private static string Git(string directory, params string[] arguments)
     {
-        var start = new ProcessStartInfo("git")
+        var start = new ProcessStartInfo(LaunchDirectory.Program("git"))
         {
             WorkingDirectory = directory,
             RedirectStandardOutput = true,
