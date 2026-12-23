@@ -32,8 +32,13 @@ internal sealed class PtyEventCoordinator : IPtyCreatedAnnouncer, IDisposable
     // Buffer pty:exited events that arrive before pty:created is sent
     private readonly ConcurrentDictionary<string, int?> _deferredPtyExits = new();
     private readonly ConcurrentDictionary<string, long> _deferredPtyExitTimes = new();
+    // Exits told on the timeout, before their session was announced: whoever announces it later must not. Swept.
+    private readonly ConcurrentDictionary<string, long> _exitsToldFirst = new();
     private readonly ConcurrentDictionary<string, byte> _ptyCreatedSent = new();
     private Timer? _deferredPtyExitSweepTimer;
+
+    /// <summary>Longer than any attach or spawn takes to answer.</summary>
+    private static readonly TimeSpan ToldExitKept = TimeSpan.FromMinutes(30);
     private readonly EventSubscriptionTracker _tracker = new(msg => DiagnosticLog.Log(msg));
     private bool _disposed;
 
@@ -79,15 +84,29 @@ internal sealed class PtyEventCoordinator : IPtyCreatedAnnouncer, IDisposable
 
     public void AnnounceCreated(string sessionId, Action sendCreated)
     {
+        if (ForgetToldExit(sessionId)) return;
         MarkPtyCreatedSent(sessionId);
         sendCreated();
 
-        if (!_deferredPtyExits.TryRemove(sessionId, out var exitCode)) return;
+        if (!_deferredPtyExits.TryRemove(sessionId, out var exitCode))
+        {
+            ForgetToldExit(sessionId); // told while created went out
+            return;
+        }
         _deferredPtyExitTimes.TryRemove(sessionId, out _);
         _ptyCreatedSent.TryRemove(sessionId, out _);
         // An exit held here came before the caller had registered the session: the exit's own unregister found nothing.
         _unregisterSession(sessionId);
         _send("pty:exited", new { sessionId, exitCode });
+    }
+
+    /// <summary>True for a session whose end the window has been told: what was registered for it since is dropped.</summary>
+    private bool ForgetToldExit(string sessionId)
+    {
+        if (!_exitsToldFirst.TryRemove(sessionId, out _)) return false;
+        _ptyCreatedSent.TryRemove(sessionId, out _);
+        _unregisterSession(sessionId);
+        return true;
     }
 
     private void WireSessionExited()
@@ -174,10 +193,15 @@ internal sealed class PtyEventCoordinator : IPtyCreatedAnnouncer, IDisposable
     /// <summary>
     /// Flushes a single deferred PTY exit after a timeout.
     /// </summary>
-    private void FlushDeferredPtyExit(string sessionId)
+    internal void FlushDeferredPtyExit(string sessionId)
     {
+        // Noted before the exit is taken, so an announcement always finds one or the other.
+        _exitsToldFirst[sessionId] = Environment.TickCount64;
         if (!_deferredPtyExits.TryRemove(sessionId, out var exitCode))
+        {
+            _exitsToldFirst.TryRemove(sessionId, out _);
             return;
+        }
 
         _deferredPtyExitTimes.TryRemove(sessionId, out _);
         _unregisterSession(sessionId);
@@ -205,6 +229,10 @@ internal sealed class PtyEventCoordinator : IPtyCreatedAnnouncer, IDisposable
     /// </summary>
     private void SweepDeferredPtyExits()
     {
+        var old = Environment.TickCount64 - (long)ToldExitKept.TotalMilliseconds;
+        foreach (var kvp in _exitsToldFirst)
+            if (kvp.Value < old) _exitsToldFirst.TryRemove(kvp);
+
         if (_deferredPtyExitTimes.IsEmpty)
             return;
 

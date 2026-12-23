@@ -76,6 +76,25 @@ public class PtyEventCoordinatorTests
         Assert.Empty(registered);
     }
 
+    // The same, on a host so slow that the held exit was told on its timeout first.
+    [Fact]
+    public void AnnounceCreated_AfterTheExitWasToldOnItsTimeout_SaysNothingMoreAndLeavesNoContext()
+    {
+        using var ptyManager = new PtySessionManager();
+        var registered = new HashSet<string>();
+        var sent = new List<string>();
+        using var coordinator = new PtyEventCoordinator(ptyManager, (type, _) => sent.Add(type), id => registered.Remove(id));
+
+        ptyManager.RaiseSessionExited("attached", 7);
+        coordinator.FlushDeferredPtyExit("attached");
+        registered.Add("attached");
+        coordinator.AnnounceCreated("attached", () => sent.Add("a late created"));
+
+        Assert.Equal(["pty:created", "pty:exited"], sent); // the timeout's own two
+        Assert.Empty(registered);
+        Assert.False(coordinator.PtyCreatedSent.ContainsKey("attached"));
+    }
+
     [Fact]
     public void AnnounceCreated_WithNothingHeld_SendsCreatedAndMarksIt()
     {
