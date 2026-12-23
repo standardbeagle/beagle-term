@@ -325,3 +325,40 @@ test('/help lists one command per line', async ({ localPage: page }) => {
   expect(lines[0]).toBe('Commands:');
   expect(lines.filter((l) => /^\/(help|view|edit)\b/.test(l))).toHaveLength(3);
 });
+
+test('a command is seen to run when a terminal ends just before Enter and its row folds an older one away', async ({ localPage: page }) => {
+  test.setTimeout(120_000);
+  const blocks = page.locator('.desktop-content:not(.hidden) .execution-block');
+  // The list keeps 12 finished rows, and folds the oldest away for each one after that.
+  for (let i = 1; i <= 13; i++) await runCommand(page, `Write-Output "fold-row-${i}"`);
+  await expect(page.getByTestId('earlier-fold')).toBeVisible();
+  await textarea(page).fill('/x sleep 600');
+  await textarea(page).press('Enter');
+  const terminal = page.locator('.desktop-content:not(.hidden) .execution-block.running-terminal');
+  await expect(terminal).toHaveCount(1, { timeout: 30_000 });
+  await expect(terminal).not.toHaveAttribute('data-execution-id', /^pending-/);
+  const shown = await blocks.count();
+
+  // The next Enter is held until the terminal has ended, so the order is always the one that went wrong by chance.
+  await page.evaluate(async (id) => {
+    const { desktopStore } = await import('/src/lib/stores/desktop.svelte.ts' as string);
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== 'Enter' || !(e.target instanceof HTMLTextAreaElement)) return;
+      e.preventDefault();
+      e.stopImmediatePropagation();
+      window.removeEventListener('keydown', onKey, true);
+      const entry = e.target;
+      desktopStore.stopExecution(id);
+      const wait = setInterval(() => {
+        if (document.querySelector('.desktop-content:not(.hidden) .execution-block.running-terminal')) return;
+        clearInterval(wait);
+        entry.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
+      }, 20);
+    };
+    window.addEventListener('keydown', onKey, true);
+  }, await terminal.getAttribute('data-execution-id'));
+
+  await runCommand(page, 'Write-Output "after-the-fold"');
+  await expect(blocks.last()).toContainText('after-the-fold');
+  expect(await blocks.count(), 'the terminal ended and an older row was folded away').toBeLessThan(shown + 1);
+});
