@@ -144,27 +144,39 @@ public sealed class CrashRecoveryTests : IAsyncLifetime
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { return false; }
     }
 
-    private static async Task<int?> AttemptsOfAsync(string processId) => (await ListedAsync(processId))?.Note.Attempts;
-
-    /// <summary>What the host lists for a terminal, found by the note its server left; null when it lists none.</summary>
-    private static async Task<(HostSessionInfo Session, CrashNote Note)?> ListedAsync(string processId)
+    private static async Task<int?> AttemptsOfAsync(string processId)
     {
-        using var cts = new CancellationTokenSource(TestTimeouts.Hang);
-        var host = await PtyHostRouting.ExistingAsync(cts.Token);
-        foreach (var s in await host!.ListAsync(cts.Token))
-            if (await host.ReadNoteAsync(s.Session, cts.Token) is { } kept && CrashNote.Read(kept.Note) is { } note && note.Process!.Id == processId)
-                return (s, note);
-        return null;
+        using var limit = new CancellationTokenSource(TestTimeouts.Hang);
+        return (await ListedAsync(processId, limit.Token))?.Note.Attempts;
+    }
+
+    /// <summary>
+    /// What the host lists for a terminal, found by the note its server left; null when it lists none. A host too busy to
+    /// answer within the client's own few seconds is asked again: that says nothing about the terminal.
+    /// </summary>
+    private static async Task<(HostSessionInfo Session, CrashNote Note)?> ListedAsync(string processId, CancellationToken limit)
+    {
+        while (true)
+        {
+            try
+            {
+                if (await PtyHostRouting.ExistingAsync(limit) is { } host)
+                {
+                    foreach (var s in await host.ListAsync(limit))
+                        if (await host.ReadNoteAsync(s.Session, limit) is { } kept && CrashNote.Read(kept.Note) is { } note && note.Process!.Id == processId)
+                            return (s, note);
+                    return null;
+                }
+            }
+            catch (TimeoutException) { }
+            await Task.Delay(50, limit);
+        }
     }
 
     private static async Task HostSaysItEndedAsync(string processId)
     {
-        var until = DateTime.UtcNow + TestTimeouts.Hang;
-        while (await ListedAsync(processId) is not { Session.Exited: true })
-        {
-            Assert.True(DateTime.UtcNow < until, "the host never listed the terminal as ended");
-            await Task.Delay(50);
-        }
+        using var limit = new CancellationTokenSource(TestTimeouts.Hang);
+        while (await ListedAsync(processId, limit.Token) is not { Session.Exited: true }) await Task.Delay(50, limit.Token);
     }
 
     private static void SkipUnlessShell() =>

@@ -459,7 +459,7 @@ public sealed class ResumeRestTests : IDisposable
             var ready = await ShellAgentResume.WaitUntilReadyAsync(() => draws ? $"loading {++reads}" : null,
                 () => lives || clock.Elapsed < ShellAgentResume.ReadyWait, clock);
             Assert.Equal(lives, ready);
-            Assert.True(clock.Elapsed >= ShellAgentResume.ReadyWait);
+            Assert.Equal(TimeSpan.FromMilliseconds(10_050), clock.Elapsed); // the first look, one each 150 ms, past the ten seconds
         }
     }
 
