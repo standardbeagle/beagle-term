@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"path/filepath"
+	"slices"
 	"strings"
 	"text/tabwriter"
 	"time"
@@ -72,6 +73,7 @@ type workPiece struct {
 	EarlierTotal int `json:"earlierTotal"`
 	Finish       *struct {
 		State  string `json:"state"`
+		Longer int    `json:"longer"`
 		HalfBy int64  `json:"halfBy"`
 		MostBy int64  `json:"mostBy"`
 	} `json:"finish"`
@@ -167,7 +169,7 @@ func (p workPiece) partsText(repoURL string, now time.Time) string {
 	}
 	// Without a basis nothing is said here; the line above the list says what the times rest on.
 	if f := p.Finish; f != nil && f.State == "estimated" {
-		parts = append(parts, fmt.Sprintf("half like it are merged by %s, 8 in 10 by %s", clockText(time.UnixMilli(f.HalfBy), now), clockText(time.UnixMilli(f.MostBy), now)))
+		parts = append(parts, fmt.Sprintf("half like it are merged by %s, 8 in 10 by %s (going by the %d that took longer than it has)", clockText(time.UnixMilli(f.HalfBy), now), clockText(time.UnixMilli(f.MostBy), now), f.Longer))
 	} else if f != nil && f.State == "longer-than-usual" {
 		parts = append(parts, "open longer than nearly all merged here")
 	}
@@ -354,8 +356,10 @@ func printWorkPieces(out io.Writer, r projectWorkReply) {
 	}
 	fmt.Fprintf(out, "\nWork (%s)\n", total)
 	if u := r.Usual; u != nil {
-		fmt.Fprintf(out, "Of the last %d merged here, half took up to %s from first commit to merge and 8 in 10 up to %s, waiting for people included\n",
+		fmt.Fprintf(out, "Of the last %d merged here, half took up to %s from start to merge and 8 in 10 up to %s, waiting for people included\n",
 			u.Samples, ageText(time.Duration(u.HalfMs)*time.Millisecond), ageText(time.Duration(u.MostMs)*time.Millisecond))
+	} else if slices.ContainsFunc(r.Pieces, func(p workPiece) bool { return p.Finish != nil }) {
+		fmt.Fprintln(out, "No basis yet for finish times: too few pull requests merged here to measure them on")
 	}
 	w := tabwriter.NewWriter(out, 0, 4, 2, ' ', 0)
 	for _, p := range r.Pieces {

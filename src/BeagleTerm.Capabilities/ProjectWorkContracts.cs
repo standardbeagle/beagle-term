@@ -42,7 +42,7 @@ public sealed record ProjectWorkResponse(
     [JsonPropertyName("usual"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public UsualTime? Usual { get; init; }
 }
 
-/// <summary>How long the repository's last merged pull requests took from first commit to merge, waiting for people included.</summary>
+/// <summary>How long the repository's last merged pull requests took from first commit (or opening, where that was earlier) to merge, waiting for people included.</summary>
 /// <param name="HalfMs">Half of them took at most this.</param>
 /// <param name="MostMs">Eight in ten took at most this.</param>
 public sealed record UsualTime(

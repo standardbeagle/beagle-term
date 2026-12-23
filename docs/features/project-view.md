@@ -107,7 +107,8 @@ belong together. Only a fact joins them, and each part names it in `by`; nothing
   noted when it takes a prompt, when its turn ends (through `turn.report`) and when `project.work` is asked, and kept in
   `work.db` for the 5,000 last seen. An agent that changes branch and back within one turn is not noticed.
 - `finish` says when a piece's pull request is likely to merge. It is measured, on the repository's last 50 merged pull
-  requests: of those that took longer from first commit to merge than this one has been open, half had merged by `halfBy`
+  requests: of those that took longer to merge than this one has been open (from the first commit, or from the opening
+  where a rebase dated the commit later), half had merged by `halfBy`
   and 8 in 10 by `mostBy`. That includes the time they waited for people, and assumes this one merges at all. `state` is
   `estimated`, `longer-than-usual` (fewer than 3 took longer than this one already has) or `no-basis` (fewer than 3 merged,
   or its first commit is not known). Work without a pull request has no `finish`. `usual` is the repository's own measure.
