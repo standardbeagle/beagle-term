@@ -1,3 +1,4 @@
+// e2e: windows: needs bctl beside the dev daemon (the bundled actions run it), which only a Windows Debug build makes
 import { test, expect, type Page } from '@playwright/test';
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';

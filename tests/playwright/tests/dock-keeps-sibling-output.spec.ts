@@ -1,3 +1,4 @@
+// e2e: windows: local shell or ConPTY terminal
 import { test, expect } from '../fixtures/shared';
 import type { Locator } from '@playwright/test';
 import { leaveOneShell, textarea, runCommand, closeDockedProcesses } from '../fixtures/index';

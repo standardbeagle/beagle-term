@@ -1,3 +1,4 @@
+// e2e: windows: local shell or ConPTY terminal
 import { execFileSync } from 'node:child_process';
 import { chmodSync, mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';

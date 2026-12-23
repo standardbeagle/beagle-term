@@ -52,6 +52,7 @@ internal sealed class LiveUpgradeLaunch : IDisposable
             // (its endpoint is ours) — see SessionServer.UpgradeCoreAsync. Logged, not fatal.
             ServerLog.Log($"live-upgrade: 'serving' did not reach the donor: {ex.GetType().Name}");
         }
+        server.StartHeldResumes();
         ServerLog.Log("live-upgrade: serving");
     }
 

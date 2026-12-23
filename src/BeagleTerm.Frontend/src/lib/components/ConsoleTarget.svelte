@@ -458,13 +458,13 @@
   }
   .caret,
   .sep {
-    color: var(--fg-faint, #6f7378);
+    color: var(--fg-muted, #9aa0a6);
   }
   .off {
     color: var(--state-off, #8a8f94);
   }
   .warn {
-    color: var(--state-fail, #e06c75);
+    color: var(--tx-error);
   }
   .arc {
     width: 8px;
@@ -498,8 +498,14 @@
     border: 1px solid var(--border, #3c4043);
     border-radius: 6px;
     box-shadow: 0 8px 24px rgba(0, 0, 0, 0.4);
-    font-size: 12px;
+    font-size: calc(13 * var(--px));
     color: var(--fg-secondary, #c4c7c5);
+  }
+  /* A browser gives buttons and fields a font and a fixed size of their own. */
+  .target-dialog button,
+  .target-dialog input {
+    font-family: inherit;
+    font-size: inherit;
   }
   .target-dialog.down {
     bottom: auto;
@@ -511,7 +517,8 @@
     flex: 1;
   }
   .shell-col {
-    width: 190px;
+    flex: none;
+    width: min(calc(190 * var(--px)), 45%);
     padding: 8px;
     border-right: 1px solid var(--border, #3c4043);
   }
@@ -530,13 +537,14 @@
   }
   .col-title,
   .group {
-    font-size: 11px;
+    font-size: calc(11 * var(--px));
     text-transform: uppercase;
-    color: var(--fg-faint, #6f7378);
+    color: var(--fg-muted, #9aa0a6);
     padding: 4px 0;
   }
   .filter {
     flex: 1;
+    min-width: 0;
     background: transparent;
     border: 1px solid var(--border, #3c4043);
     border-radius: 4px;
@@ -561,6 +569,7 @@
   }
   .row.pending {
     background: var(--bg-hover, rgba(255, 255, 255, 0.06));
+    color: var(--fg-primary, #e8eaed);
   }
   .cell.main {
     flex: 1;
@@ -583,14 +592,17 @@
   }
   .num {
     flex: none;
-    width: 14px;
-    color: var(--fg-faint, #6f7378);
+    width: calc(14 * var(--px));
+    color: var(--fg-muted, #9aa0a6);
   }
   .state {
     color: var(--fg-muted, #9aa0a6);
     margin-left: auto;
     white-space: nowrap;
   }
+  /* The quieter shades are too faint on the chosen row's fill. */
+  .row.pending .num,
+  .row.pending .state { color: inherit; }
   .actions {
     display: flex;
     flex: none;
@@ -611,7 +623,9 @@
   }
   .shell-row {
     display: grid;
-    grid-template-columns: 24px 1fr;
+    grid-template-columns: calc(24 * var(--px)) 1fr;
+    /* Beside a shell with a longer description, the name and its line stay together. */
+    align-content: start;
     width: 100%;
     min-height: 32px;
     text-align: left;
@@ -624,11 +638,11 @@
   .shell-detail {
     grid-column: 2;
     color: var(--fg-muted, #9aa0a6);
-    font-size: 11px;
+    font-size: calc(11 * var(--px));
   }
   .error {
     padding: 4px 8px;
-    color: var(--state-fail, #e06c75);
+    color: var(--tx-error);
   }
   .foot {
     display: flex;
@@ -639,7 +653,7 @@
     border-top: 1px solid var(--border, #3c4043);
   }
   .hint {
-    color: var(--fg-faint, #6f7378);
+    color: var(--fg-muted, #9aa0a6);
     white-space: nowrap;
   }
   /* A narrow pane: the shells in a row above the machines, not a column that leaves them no width. */

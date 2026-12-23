@@ -2,6 +2,7 @@ using System.Text;
 using System.Text.Json;
 using BeagleTerm.SessionServer;
 using BeagleTerm.SessionServer.WindowsShells;
+using BeagleTerm.Sessions;
 using BeagleTerm.Terminal;
 using BeagleTerm.Tests.Helpers;
 using Porta.Pty;

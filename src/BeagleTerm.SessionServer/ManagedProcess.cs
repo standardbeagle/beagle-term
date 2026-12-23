@@ -446,6 +446,24 @@ internal sealed class ManagedProcess : IExitedPtyHolder
         return ActivityClassifier.IsSecretPrompt(cursorLine);
     }
 
+    /// <summary>What the kernel says about this terminal's shell: this host's, unless a test gives another.</summary>
+    internal Func<int, ShellTty?> ShellTtyReader { get; set; } = ShellPromptProbe.Read;
+
+    /// <summary><see cref="UserDraft.LineSeq"/> at the shell's last prompt mark (<c>OSC 133;A</c>), or -1: a key that can answer ends it.</summary>
+    private long _promptMark = -1;
+
+    /// <summary>Whether the shell itself is at its prompt now (<see cref="ShellPromptProbe"/>).</summary>
+    internal ShellPromptState ShellPrompt()
+    {
+        if (!_pump.HasScreen || !IsRunning) return ShellPromptState.Busy;
+        var tty = ShellTtyReader(ProgramPid ?? 0);
+        var (line, textAfter) = _pump.TryInputLine();
+        return ShellPromptProbe.Judge(Model.Command, line, tty, marked: Volatile.Read(ref _promptMark) == Draft.LineSeq, textAfter);
+    }
+
+    /// <summary>The agent's command line this restarted shell has not been given yet, while it is held.</summary>
+    internal HeldShellResume? HeldResume { get; set; }
+
     /// <summary>Read loop: output arrived; if it may be an answer, ask for a tick now.</summary>
     private void NudgeIfAwaitingAnswer()
     {
@@ -1690,6 +1708,7 @@ internal sealed class ManagedProcess : IExitedPtyHolder
                     break;
                 case OscSignals.PromptStart:
                     statusChanged = _programStatus.DropTransient();
+                    Volatile.Write(ref _promptMark, Draft.LineSeq);
                     break;
             }
         }
@@ -2078,7 +2097,25 @@ internal sealed class ManagedProcess : IExitedPtyHolder
     /// <paramref name="typist"/>: the terminal block of the window that typed it, which gets back what the program never
     /// read (<see cref="Unread"/>); null for anyone else.
     /// </summary>
-    public void WriteInput(string base64Data, bool fromUser = false, string? typist = null)
+    public void WriteInput(string base64Data, bool fromUser = false, string? typist = null) => WriteInputUnless(null, base64Data, fromUser, typist);
+
+    /// <summary>Inputs between their first byte and the <see cref="Draft"/> knowing of them.</summary>
+    private int _inputsUnderWay;
+
+    /// <summary>
+    /// Writes the line unless <paramref name="refuse"/> says no. It is asked where nothing can be typed between its answer
+    /// and the write, and not while another input is under way: what that one leaves in the terminal is not known yet.
+    /// </summary>
+    internal InputOutcome? WriteInputUnless(Func<InputOutcome?> refuse, string base64Data) => WriteInputUnless(refuse, base64Data, false, null);
+
+    private InputOutcome? WriteInputUnless(Func<InputOutcome?>? refuse, string base64Data, bool fromUser, string? typist)
+    {
+        Interlocked.Increment(ref _inputsUnderWay);
+        try { return WriteCounted(refuse, base64Data, fromUser, typist); }
+        finally { Interlocked.Decrement(ref _inputsUnderWay); }
+    }
+
+    private InputOutcome? WriteCounted(Func<InputOutcome?>? refuse, string base64Data, bool fromUser, string? typist)
     {
         byte[] bytes;
         try { bytes = DecodeInput(base64Data); }
@@ -2089,26 +2126,27 @@ internal sealed class ManagedProcess : IExitedPtyHolder
         }
         // What was in force before the key: a question the program asks in reply to it is a new one, and stays.
         var (reported, records) = ReportedNow();
-        WriteBytes(bytes, typist);
+        if (WriteBytes(bytes, typist, refuse) is { } refused) return refused;
         if (!_pump.HasScreen)
         {
             // No screen, so no keys to tell apart: whatever is written answers.
             SettleReported(reported, records, answered: true);
-            return;
+            return null;
         }
         var answers = Draft.AnswerSeq;
         if (!fromUser)
         {
             Draft.ObserveOther(bytes);
             SettleReported(reported, records, Draft.AnswerSeq != answers);
-            return;
+            return null;
         }
         var before = Draft.UserInputSeq;
         Draft.ObserveUser(bytes);
         SettleReported(reported, records, Draft.AnswerSeq != answers);
-        if (Draft.UserInputSeq == before || UserTyped is not { } typed) return;
+        if (Draft.UserInputSeq == before || UserTyped is not { } typed) return null;
         try { typed(this); }
         catch (Exception ex) { ServerLog.Log($"Process {Model.Id} user-typed observer failed: {ex.GetType().Name}"); }
+        return null;
     }
 
     private ((string, string?, DateTime)? Reported, IReadOnlyList<ProgramStatusView> Records) ReportedNow()
@@ -2158,7 +2196,7 @@ internal sealed class ManagedProcess : IExitedPtyHolder
         }
     }
 
-    private void WriteBytes(byte[] bytes, string? typist = null)
+    private InputOutcome? WriteBytes(byte[] bytes, string? typist = null, Func<InputOutcome?>? refuse = null)
     {
         // Whoever wrote it, and whatever it looks like: only this daemon's own fixed answer is known to hold nothing of
         // the user's. Before the write, as its echo can end the program and be logged at once.
@@ -2171,7 +2209,7 @@ internal sealed class ManagedProcess : IExitedPtyHolder
             if (kept.Length != bytes.Length && StoppedProbe(_connection.Pid))
             {
                 RefreshSuspended();
-                if (kept.Length == 0) return;
+                if (kept.Length == 0) return null;
                 bytes = kept;
             }
             if (bytes.AsSpan().IndexOf(CtrlZ) >= 0) _ = WatchForSuspendAsync();
@@ -2180,7 +2218,13 @@ internal sealed class ManagedProcess : IExitedPtyHolder
         {
             ShelllessSuspend.WatchIfSuspendKey(_connection.Pid, bytes, $"Process {Id}");
         }
-        lock (_inputWriteLock) WriteLocked(bytes, typist);
+        lock (_inputWriteLock)
+        {
+            if (refuse is not null
+                && (Volatile.Read(ref _inputsUnderWay) > 1 ? InputOutcome.Refused(InputOutcome.DraftPresent) : refuse()) is { } refused) return refused;
+            WriteLocked(bytes, typist);
+            return null;
+        }
     }
 
     /// <summary>

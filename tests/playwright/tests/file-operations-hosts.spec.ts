@@ -1,3 +1,4 @@
+// e2e: windows: drives WSL
 /**
  * The file operations — download, single-file upload, view, edit — on every kind of host.
  *

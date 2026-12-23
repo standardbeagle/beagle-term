@@ -1,3 +1,4 @@
+// e2e: windows: drives an SSH session, which never binds its foreground process on a Linux backend (see ssh-output-routing)
 /**
  * A terminal whose host is down keeps its project in the Projects lens, under the name the user
  * knows its host by.

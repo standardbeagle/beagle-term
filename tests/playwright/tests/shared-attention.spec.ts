@@ -1,3 +1,4 @@
+// e2e: windows: failed on the Linux tier (run 2026-12-13), cause not yet known; investigate before moving
 /**
  * One model of what waits on the user (docs/design/shared-attention.md): a question or a consent prompt is ONE
  * record in the session server, every client renders it, and answering it on any client clears it on every other.

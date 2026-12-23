@@ -1,3 +1,4 @@
+// e2e: linux
 /**
  * A project's messages are read in ONE place, the daemon's post record (docs/design/shared-attention.md), and every
  * project-level view follows it: the Projects lens's notice count, the mini project view's ✉ badge (which used to be

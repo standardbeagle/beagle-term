@@ -1,3 +1,4 @@
+// e2e: windows: drives WSL
 /**
  * Desktops owned by a remote host's daemon: one page creates a desktop ON the host, and a second,
  * independent page shows the same one. Nothing is copied; the daemon is the owner. How the second

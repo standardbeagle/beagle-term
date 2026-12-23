@@ -1,3 +1,4 @@
+// e2e: windows: branches on win32
 /**
  * The keyboard-focus contract (docs/features/focus.md), rule by rule, in the real app.
  *
@@ -375,8 +376,8 @@ test.describe('b. processes the user starts', () => {
     if (!(await dockSidebar(page).isVisible())) await statusMenu(page, 'dock');
     await expect(dockSidebar(page)).toBeVisible();
 
-    // Its left end: beside an open dock the entry is narrow, and its hint lies over the middle.
-    await textarea(page).click({ position: { x: 10, y: 10 } });
+    // Its middle: beside an open dock the entry is narrow, and no hint may lie over it.
+    await textarea(page).click();
     await page.keyboard.type('next-command');
     await dockCards(page).locator('.dock-restore').click();
     await expect.poll(() => focusedWhere(page), { timeout: 15_000 }).toBe(`xterm:${d1}`);
