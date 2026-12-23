@@ -16,15 +16,16 @@ export type UiFaultRule =
   | 'unreachable'      // a control outside the window, or clipped by a box that does not scroll
   | 'covered'          // a control whose middle is under something the user can neither close nor scroll away
   | 'text-over-text'   // two pieces of text drawn over each other
-  | 'text-cut'         // text cut off with no ellipsis
-  | 'no-full-text'     // cut with an ellipsis, and neither a tooltip nor a label holds the whole
+  | 'text-cut'         // text cut off at the side or the foot with no ellipsis
+  | 'no-full-text'     // cut with an ellipsis or after so many lines, and no tooltip or label on it holds the whole
   | 'small-target'     // under 24 x 24 px in a touch configuration, and nearer to another target than WCAG 2.5.8 allows
   | 'mouse-only';      // looks clickable, and the keyboard cannot reach it
 
 export interface UiFault { rule: UiFaultRule; what: string; detail: string }
 
-export async function auditUi(page: Page, opts: { touch?: boolean } = {}): Promise<UiFault[]> {
-  return page.evaluate(({ touch }) => {
+/** `secret`: elements whose text must not reach a report (a selector); the fault is still reported. */
+export async function auditUi(page: Page, opts: { touch?: boolean; secret?: string } = {}): Promise<UiFault[]> {
+  return page.evaluate(({ touch, secret }) => {
     type Rect = { l: number; t: number; r: number; b: number };
     const faults: { rule: string; what: string; detail: string }[] = [];
     const seen = new Set<string>();
@@ -44,7 +45,7 @@ export async function auditUi(page: Page, opts: { touch?: boolean } = {}): Promi
       const host = id ? null : el.parentElement?.closest('[data-testid]')?.getAttribute('data-testid');
       return host ? `${host} > ${own}` : own;
     };
-    const text = (el: Element) => (el.getAttribute('aria-label') || el.textContent || (el as HTMLInputElement).placeholder || '')
+    const text = (el: Element) => (secret && (el.closest(secret) || el.querySelector(secret))) ? '(not shown)' : (el.getAttribute('aria-label') || el.textContent || (el as HTMLInputElement).placeholder || '')
       .replace(/\s+/g, ' ').trim().slice(0, 60);
     const report = (rule: string, el: Element, detail: string) => {
       const what = name(el);
@@ -117,7 +118,8 @@ export async function auditUi(page: Page, opts: { touch?: boolean } = {}): Promi
     const all = <T extends Element>(sel: string) => [...scope.querySelectorAll<T>(sel)].filter((e) => !e.closest(SKIP) && shown(e));
 
     const root = document.scrollingElement ?? document.documentElement;
-    if (root.scrollWidth > vw + 1) faults.push({ rule: 'window-scrolls', what: 'window', detail: `${root.scrollWidth}px of content in ${vw}px` });
+    if (root.scrollWidth > vw + 1) faults.push({ rule: 'window-scrolls', what: 'window', detail: `${root.scrollWidth}px of content in ${vw}px of width` });
+    if (root.scrollHeight > vh + 1) faults.push({ rule: 'window-scrolls', what: 'window', detail: `${root.scrollHeight}px of content in ${vh}px of height` });
     // The front layer itself: a card taller than the window has its top or bottom out of reach.
     if (scope !== document.body) {
       const { cut } = visiblePart(scope);
@@ -217,14 +219,21 @@ export async function auditUi(page: Page, opts: { touch?: boolean } = {}): Promi
       const own = [...el.childNodes].filter((n) => n.nodeType === Node.TEXT_NODE && n.textContent!.trim() !== '');
       if (own.length === 0) continue;
       const cs = getComputedStyle(el);
-      if (cs.overflowX !== 'visible' && cs.overflowX !== 'auto' && cs.overflowX !== 'scroll' && el.scrollWidth > el.clientWidth + 1 && el.clientWidth > 0) {
-        if (cs.textOverflow === 'ellipsis' || cs.webkitLineClamp !== 'none') {
-          const holds = (n: Element | null) => !!n && (!!n.getAttribute('title') || !!n.getAttribute('aria-label'));
-          let n: Element | null = el;
+      const clips = (o: string) => o === 'hidden' || o === 'clip';
+      const wide = clips(cs.overflowX) && el.clientWidth > 0 && el.scrollWidth > el.clientWidth + 1;
+      // Half a line: a tight line box cuts a px or two of an empty descender, which is no text lost.
+      const tall = clips(cs.overflowY) && el.clientHeight > 0 && el.scrollHeight > el.clientHeight + (parseFloat(cs.lineHeight) || parseFloat(cs.fontSize)) / 2;
+      if (wide || tall) {
+        const lost = wide ? `${el.scrollWidth}px of text in ${el.clientWidth}px` : `${el.scrollHeight}px of text in ${el.clientHeight}px of height`;
+        if ((wide && cs.textOverflow === 'ellipsis') || cs.webkitLineClamp !== 'none') {
+          const plain = (s: string | null) => (s ?? '').replace(/\s+/g, ' ').trim().toLowerCase();
+          const whole = plain(el.textContent);
           let ok = false;
-          for (let i = 0; i < 4 && n; i++, n = n.parentElement) ok ||= holds(n);
-          if (!ok) report('no-full-text', el, `${el.scrollWidth}px of text in ${el.clientWidth}px`);
-        } else report('text-cut', el, `${el.scrollWidth}px of text in ${el.clientWidth}px`);
+          for (let i = 0, n: Element | null = el; i < 4 && n; i++, n = n.parentElement) {
+            ok ||= plain(n.getAttribute('title')).includes(whole) || plain(n.getAttribute('aria-label')).includes(whole);
+          }
+          if (!ok) report('no-full-text', el, lost);
+        } else report('text-cut', el, lost);
       }
       const { rect } = visiblePart(el);
       if (!rect) continue;
@@ -240,8 +249,10 @@ export async function auditUi(page: Page, opts: { touch?: boolean } = {}): Promi
         }
       }
     }
-    for (let i = 0; i < pieces.length && pieces.length < 4000; i++) {
-      for (let j = i + 1; j < pieces.length; j++) {
+    // From the top down, so each piece meets only those that start above its foot, however many there are.
+    pieces.sort((a, b) => a.r.top - b.r.top);
+    for (let i = 0; i < pieces.length; i++) {
+      for (let j = i + 1; j < pieces.length && pieces[j].r.top < pieces[i].r.bottom; j++) {
         const a = pieces[i];
         const b = pieces[j];
         if (a.el === b.el || a.layer !== b.layer) continue;
@@ -252,5 +263,5 @@ export async function auditUi(page: Page, opts: { touch?: boolean } = {}): Promi
       }
     }
     return faults as { rule: UiFaultRule; what: string; detail: string }[];
-  }, { touch: opts.touch === true });
+  }, { touch: opts.touch === true, secret: opts.secret ?? '' });
 }

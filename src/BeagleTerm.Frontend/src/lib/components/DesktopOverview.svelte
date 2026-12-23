@@ -136,7 +136,7 @@
       <span class="overview-title">Desktop Overview</span>
       <button class="overview-close" onclick={onClose}>Esc</button>
     </div>
-    <!-- One stop in the tab order; the arrow keys move between the cards (handleKeydown). -->
+    <!-- The arrow keys move between the cards (handleKeydown); Tab does not stop on them. -->
     <div class="overview-grid" data-roving>
       {#each desktops as desktop, i (desktop.id)}
         {@const fgProc = desktop.processes.find(p => p.id === desktop.foregroundProcessId)}

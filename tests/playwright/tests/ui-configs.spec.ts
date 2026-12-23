@@ -1,10 +1,10 @@
 // e2e: linux
 /**
- * The window and the phone in the configurations people really have: tablets, laptops at 125–200 % display scaling, a
+ * The window and the phone in the configurations people really have: tablets, laptops at 150 and 200 % display scaling, a
  * half-width window, an ultrawide, light / dark / forced colours, larger text, touch, reduced motion, the command bar
  * on top, a folded rail, the dock hidden / as previews / as icons, a first run with nothing set up, and 40 terminals
- * on 10 desktops. The content is as long and as ugly as real content: 60-character names, raw command lines, a host
- * that is away.
+ * on 10 desktops. The content is as long and as ugly as real content: 60-character names, raw command lines, hosts
+ * on an older server.
  *
  * Every screen is opened in every configuration that can break it and measured by `auditUi` (fixtures/ui-audit.ts:
  * nothing out of reach, covered, overlapping, cut with no way to read it, too small for a finger, or mouse-only) and
@@ -12,9 +12,11 @@
  *
  * A display scaling is a smaller window in CSS pixels, so 1920x1080 at 150 % is measured as 1280x720.
  *
- *   BEAGLE_E2E_UI_SWEEP_OUT=<dir>   also write a screenshot per screen and configuration, and faults.json, and do not
- *                                   fail: the review run (tests/playwright/scripts/ui-configs.sh)
- *   BEAGLE_E2E_UI_SWEEP_ONLY=<id>   one configuration by its id, and no phone: a first look before a whole run
+ *   BEAGLE_E2E_UI_SWEEP_OUT=<dir>   also write a screenshot per screen and configuration, and faults-<test>.json, and do not
+ *                                   fail on a fault: the review run (tests/playwright/scripts/ui-configs.sh)
+ *   BEAGLE_E2E_UI_SWEEP_ONLY=<id>   one configuration or phone by its id: a first look before a whole run
+ *
+ * A screen that did not open fails both runs: it was not measured.
  */
 import { test, expect, type Browser, type BrowserContext, type BrowserContextOptions, type Page } from '@playwright/test';
 import { AxeBuilder } from '@axe-core/playwright';
@@ -69,6 +71,9 @@ const ALL_PHONES: readonly { id: string; context: BrowserContextOptions }[] = [
 ];
 
 const PHONES = ALL_PHONES.filter((p) => !ONLY || p.id === ONLY);
+if (CONFIGS.length + PHONES.length === 0) {
+  throw new Error(`BEAGLE_E2E_UI_SWEEP_ONLY=${ONLY} is no configuration; there are: ${[...ALL_CONFIGS, ...ALL_PHONES].map((c) => c.id).join(', ')}`);
+}
 
 // ---- reaching the app's own stores ----------------------------------------------------------------------------------
 
@@ -91,7 +96,18 @@ const DOCK = '/src/lib/stores/dock.svelte.ts';
 
 // ---- screens --------------------------------------------------------------------------------------------------------
 
-interface Screen { id: string; in: ('main' | 'tight' | 'all')[]; open: (page: Page) => Promise<unknown>; close?: (page: Page) => Promise<unknown> }
+interface Screen {
+  id: string;
+  in: ('main' | 'tight' | 'all')[];
+  /** What only this screen draws: seen before it is measured, and gone again after `close`. */
+  shows: string;
+  open: (page: Page) => Promise<unknown>;
+  /** Escape, unless named. */
+  close?: (page: Page) => Promise<unknown>;
+  /** Stays on the page by design (a view of the rail, a toast, a banner). */
+  stays?: true;
+}
+const FRONT = '.desktop-content:not(.hidden)';
 
 /** A window this narrow draws the rail folded, and an opened one over the work (rail-width.ts railCrowdsWork). */
 const narrowWindow = (p: Page) => (p.viewportSize()?.width ?? 0) < 664;
@@ -102,29 +118,27 @@ async function setRail(page: Page, open: boolean): Promise<void> {
 const showSessions = (p: Page) => withStore(p, '/src/lib/stores/rail.svelte.ts', (m) => m.railStore.showLens('sessions'));
 const lens = (id: string): Screen => ({
   id: `rail-${id}`, in: id === 'sessions' || id === 'inbox' ? ['main', 'tight', 'all'] : ['tight', 'all'],
+  shows: id === 'sessions' ? '#rail-panel-sessions .tab' : `[data-testid="${id}-lens"]`, stays: true,
   open: (p) => withStore(p, '/src/lib/stores/rail.svelte.ts', (m, l) => m.railStore.showLens(l), id),
   close: async (p) => { if (narrowWindow(p)) await setRail(p, false); },
 });
-const settings = (category: string, tight = false): Screen => ({
-  id: `settings-${category}`, in: tight ? ['tight', 'all'] : ['all'],
+/** `heading` is the category's own: an id the dialog does not know draws an empty one over an empty body. */
+const settings = (category: string, heading: string, tight = false): Screen => ({
+  id: `settings-${category}`, in: tight ? ['tight', 'all'] : ['all'], shows: '.settings-card',
   open: async (p) => {
     await withStore(p, '/src/lib/stores/settings-dialog.svelte.ts', (m, c) => m.settingsDialog.open({ category: c }), category);
-    await expect(p.locator('.settings-card')).toBeVisible();
+    await expect(p.locator('.settings-card .content-header h2')).toHaveText(heading);
+    await expect(p.locator('.settings-card .content-body')).toHaveText(/\S/);
   },
   close: (p) => withStore(p, '/src/lib/stores/settings-dialog.svelte.ts', (m) => m.settingsDialog.close()),
 });
-const toggled = (id: string, group: string, action: string, tight = false): Screen => ({
-  id, in: tight ? ['tight', 'all'] : ['all'],
+const toggled = (id: string, group: string, action: string, shows: string, tight = false): Screen => ({
+  id, in: tight ? ['tight', 'all'] : ['all'], shows,
   open: (p) => runLeader(p, group, action),
   close: (p) => runLeader(p, group, action),
 });
-const dialog = (id: string, group: string, action: string, tight = false): Screen => ({
-  id, in: tight ? ['tight', 'all'] : ['all'],
-  open: async (p) => {
-    await runLeader(p, group, action);
-    // Some ask their host first (what a shutdown would end), so the dialog follows the key.
-    await expect(p.locator('[aria-modal="true"], [role="dialog"], .goto, .goto-card').last()).toBeVisible({ timeout: 8_000 });
-  },
+const dialog = (id: string, group: string, action: string, shows: string, tight = false): Screen => ({
+  id, in: tight ? ['tight', 'all'] : ['all'], shows, open: (p) => runLeader(p, group, action),
 });
 const replaceQuestion = (n: number) => ({
   requestId: `ui-sweep-replace-${n}`, connectionKey: n ? `ops-${n}@staging-database-replica-0${n}.example.invalid:22` : `${LONG_HOST}:22`,
@@ -135,57 +149,51 @@ const replaceQuestion = (n: number) => ({
 
 const SCREENS: readonly Screen[] = [
   lens('sessions'), lens('inbox'), lens('projects'),
-  { id: 'more-menu', in: ['main', 'tight', 'all'], open: (p) => p.getByTestId('status-more').click(), close: (p) => p.getByTestId('status-more').click({ force: true }) },
-  { id: 'app-menu', in: ['tight', 'all'], open: (p) => p.getByTestId('app-menu').click() },
-  { id: 'run-on', in: ['tight', 'all'], open: (p) => p.locator('.desktop-content:not(.hidden) [data-testid="console-target"]').click() },
-  { id: 'terminal-menu', in: ['tight', 'all'], open: (p) => p.locator('.desktop-content:not(.hidden) .execution-block').first().click({ button: 'right', position: { x: 60, y: 10 } }) },
-  { id: 'desktop-menu', in: ['tight', 'all'], open: async (p) => { await showSessions(p); await tabs(p).first().click({ button: 'right' }); } },
-  settings('general', true), settings('appearance', true), settings('privacy'), settings('secrets'), settings('agents'),
-  settings('remote'), settings('shell'), settings('objects'), settings('statusbar'), settings('commands', true),
-  dialog('goto', 'view', 'goto:open', true),
-  dialog('overview', 'desktop', 'desktop:overview', true),
-  dialog('process-picker', 'terminal', 'process:picker'),
-  dialog('shortcuts', 'system', 'help:toggle', true),
-  dialog('report-problem', 'system', 'app:report'),
-  dialog('feedback', 'system', 'app:feedback'),
-  dialog('questions', 'agents', 'questions:open', true),
-  dialog('shutdown-desktop', 'desktop', 'desktop:shutdown', true),
-  { id: 'new-session', in: ['tight', 'all'], open: (p) => statusMenu(p, 'new') },
-  { id: 'connections', in: ['tight', 'all'], open: async (p) => { await openConnectionPicker(p); await p.getByRole('button', { name: 'Manage Connections' }).click(); } },
+  { id: 'more-menu', in: ['main', 'tight', 'all'], shows: '[data-testid="status-more-menu"]', open: (p) => p.getByTestId('status-more').click(), close: (p) => p.getByTestId('status-more').click({ force: true }) },
+  { id: 'app-menu', in: ['tight', 'all'], shows: '[data-testid="app-menu-list"]', open: (p) => p.getByTestId('app-menu').click() },
+  { id: 'run-on', in: ['tight', 'all'], shows: '[data-testid="console-target-dialog"]', open: (p) => p.locator('.desktop-content:not(.hidden) [data-testid="console-target"]').click() },
+  { id: 'terminal-menu', in: ['tight', 'all'], shows: '.context-menu', open: (p) => p.locator('.desktop-content:not(.hidden) .execution-block').first().click({ button: 'right', position: { x: 60, y: 10 } }) },
+  { id: 'desktop-menu', in: ['tight', 'all'], shows: '.context-menu', open: async (p) => { await showSessions(p); await tabs(p).first().click({ button: 'right' }); } },
+  settings('general', 'General', true), settings('appearance', 'Appearance', true), settings('privacy', 'Privacy'),
+  settings('secrets', 'Secrets'), settings('claude', 'Claude accounts'), settings('remote', 'Remote access'), settings('shell', 'Shell'),
+  settings('objects', 'Object styles'), settings('addons', 'Add-ons'), settings('commands', 'Commands & widgets', true),
+  dialog('goto', 'view', 'goto:open', '[aria-label="Go to terminal"]', true),
+  dialog('overview', 'desktop', 'desktop:overview', '.overview-panel', true),
+  dialog('process-picker', 'terminal', 'process:picker', '[aria-label="Switch process"]'),
+  dialog('shortcuts', 'system', 'help:toggle', '[aria-label="Keyboard help"]', true),
+  dialog('report-problem', 'system', 'app:report', '[aria-label="Report a problem"]'),
+  dialog('feedback', 'system', 'app:feedback', '[data-testid="feedback-dialog"]'),
+  dialog('questions', 'agents', 'questions:open', '.qq', true),
+  dialog('shutdown-desktop', 'desktop', 'desktop:shutdown', '[data-testid="shutdown-desktop-dialog"]', true),
+  { id: 'new-session', in: ['tight', 'all'], shows: '[aria-label="Connection picker"]', open: (p) => statusMenu(p, 'new') },
+  { id: 'connections', in: ['tight', 'all'], shows: '[role="dialog"][aria-label="Manage Connections"]', open: async (p) => { await openConnectionPicker(p); await p.getByRole('button', { name: 'Manage Connections' }).click(); } },
+  toggled('file-tree', 'files', 'files:tree', `${FRONT} .filetree .node`, true),
+  toggled('ports', 'files', 'files:ports', '[data-testid="ports-panel"]'),
+  toggled('environment', 'files', 'files:env', '.env-panel', true),
+  toggled('modules', 'files', 'files:modules', '.modules-panel'),
+  toggled('plugins', 'system', 'plugins:open', '.plugins-panel'),
   {
-    ...toggled('file-tree', 'files', 'files:tree', true),
-    open: async (p) => {
-      await runLeader(p, 'files', 'files:tree');
-      await expect(p.locator('.desktop-content:not(.hidden) .filetree .node').first()).toBeVisible({ timeout: 10_000 });
-    },
-  },
-  toggled('ports', 'files', 'files:ports'),
-  toggled('environment', 'files', 'files:env', true),
-  toggled('modules', 'files', 'files:modules'),
-  toggled('plugins', 'system', 'plugins:open'),
-  {
-    id: 'password', in: ['tight', 'all'],
+    id: 'password', in: ['tight', 'all'], shows: '[aria-label="Authentication required"]',
     open: (p) => deliver(p, 'auth:required', { requestId: 'ui-sweep-pw', prompt: `Password for ${LONG_HOST}`, connectionKey: `${LONG_HOST}:22`, hostLabel: LONG_HOST, offerRemember: true }),
     close: (p) => deliver(p, 'auth:expired', { requestId: 'ui-sweep-pw' }),
   },
   {
-    id: 'replace-servers', in: ['tight', 'all'],
+    id: 'replace-servers', in: ['tight', 'all'], shows: '.confirm-card',
     open: async (p) => { for (let i = 0; i < 3; i++) await deliver(p, 'auth:confirm-required', replaceQuestion(i)); },
     close: (p) => withStore(p, '/src/lib/stores/server-replace-prompt.svelte.ts', (m) => m.serverReplacePromptStore.reset()),
   },
   {
-    id: 'toasts', in: ['tight', 'all'],
+    id: 'toasts', in: ['tight', 'all'], shows: '.toast-container .toast', stays: true,
     open: (p) => withStore(p, '/src/lib/stores/notifications.svelte.ts', (m, h) => {
       m.notificationStore.showToast('Connection failed', `${h}: kex_exchange_identification: Connection closed by remote host (banner exchange timed out after 30 s)`, 'error');
       m.notificationStore.showToast('Could not shut down “payments-service quarterly reconciliation rewrite v2 (do not merge)”', 'Its host does not answer.', 'warning');
       m.notificationStore.showToast('Copied', '/srv/checkouts/payments-service/services/reconciliation/src/ledger/quarterly/close-books.integration.test.ts', 'success');
     }, LONG_HOST),
-    close: async () => undefined,
   },
   {
     // A terminal the daemon started and asks the window to show ("A tile beside me", bctl desktop place). The process is
     // no real one: where the tile goes is what is looked at. It is taken away again.
-    id: 'beside', in: ['tight', 'all'],
+    id: 'beside', in: ['tight', 'all'], shows: `${FRONT} >> text=repo-20261221-2331`,
     open: (p) => p.evaluate(async (d) => {
       const { desktopStore } = await import(d);
       const shell = desktopStore.activeDesktop.processes.find((x: { type: string }) => x.type === 'powershell');
@@ -198,14 +206,13 @@ const SCREENS: readonly Screen[] = [
       if (tile) desktopStore.killProcess(desktopStore.activeDesktopId, tile.id);
     }, DESKTOP),
   },
-  { // Last: the hosts stay away for the rest of the page's life.
-    id: 'hosts-away', in: ['main', 'tight', 'all'],
+  { // Last: the offer stays for the rest of the page's life.
+    id: 'older-servers', in: ['main', 'tight', 'all'], shows: '[data-testid="replace-servers-bar"]', stays: true,
     open: async (p) => {
       for (const key of [`${LONG_HOST}:22`, 'ops@staging-database-replica-01.example.invalid:22', 'pi@garage.example.invalid:22']) {
         await deliver(p, 'connection:olderServerAttached', { connectionKey: key, localVersion: 'a'.repeat(16), remoteVersion: 'b'.repeat(16), reason: 'unanswered' });
       }
     },
-    close: async () => undefined,
   },
 ];
 
@@ -213,19 +220,60 @@ const SCREENS: readonly Screen[] = [
 
 interface Found extends Omit<UiFault, 'rule'> { rule: string; config: string; screen: string }
 
+/** The values of this machine's own environment: in no picture and no report. */
+const SECRET = '.env-panel .var-value, .env-panel input';
+const picture = (page: Page, name: string) => page.screenshot({ path: join(OUT!, `${name}.png`), timeout: 20_000, mask: [page.locator(SECRET)] });
+
+const visible = (page: Page, shows: string) => page.locator(shows).locator('visible=true').first();
+
+/** Opens `screen`, twice if need be (a busy machine may miss one key of a chord), and sees it on the page. */
+async function openScreen(page: Page, screen: Screen): Promise<void> {
+  const it = visible(page, screen.shows);
+  for (let attempt = 1; ; attempt++) {
+    try {
+      // Still coming from the first try: a second press would close it again.
+      if (attempt === 1 || !(await it.isVisible())) await screen.open(page);
+      await expect(it, `${screen.id} is on the page`).toBeVisible({ timeout: 10_000 });
+      return;
+    } catch (e) {
+      if (attempt === 2) throw e;
+    }
+  }
+}
+
+/** Closes `screen` and sees it gone, so the next one is measured alone. */
+async function closeScreen(page: Page, screen: Screen): Promise<void> {
+  if (screen.close) await screen.close(page);
+  else if (!screen.stays) await page.keyboard.press('Escape');
+  if (screen.stays) return;
+  const it = visible(page, screen.shows);
+  for (let i = 0; i < 3 && !(await expect(it).toBeHidden({ timeout: 1_500 }).then(() => true, () => false)); i++) await page.keyboard.press('Escape');
+  await expect(it, `${screen.id} is closed`).toBeHidden({ timeout: 3_000 });
+}
+
 /** What the page shows now: measured, and pictured in a review run. */
 async function look(page: Page, config: string, screen: string, touch: boolean, found: Found[], forced = false): Promise<void> {
+  // The last press decides between finger and mouse (input-mode.svelte.ts), and Playwright's clicks are a mouse's.
+  const finger = touch && !page.url().includes('/m/');
+  if (finger) await withStore(page, '/src/lib/stores/input-mode.svelte.ts', (m) => m.inputMode.note('touch'));
   // Entrances and the lens header's re-measure land within a couple of frames; nothing here waits on the network.
   await page.waitForTimeout(350);
-  if (OUT) await page.screenshot({ path: join(OUT, `${screen}--${config}.png`), timeout: 20_000 }).catch(() => undefined);
-  for (const f of await auditUi(page, { touch })) found.push({ config, screen, ...f });
-  if (forced) return; // the system's own colours; axe reads the page's
+  if (finger) await expect(page.locator('html')).toHaveAttribute('data-input-mode', 'touch');
+  for (const f of await auditUi(page, { touch, secret: SECRET })) found.push({ config, screen, ...f });
+  if (!forced) await contrast(page, config, screen, found); // forced colours are the system's own; axe reads the page's
+  if (OUT) await picture(page, `${screen}--${config}`);
+}
+
+async function contrast(page: Page, config: string, screen: string, found: Found[]): Promise<void> {
   const layer = page.locator('[aria-modal="true"], [role="menu"]').last();
   const axe = new AxeBuilder({ page }).withRules(['color-contrast']).exclude('.xterm').exclude('.cm-editor').exclude('.host-list.host-down');
   if (await layer.isVisible().catch(() => false)) axe.include('[aria-modal="true"], [role="menu"]');
+  // axe names an element by its attributes when nothing else tells it apart: here they can hold a variable's value.
+  const secret = await page.locator('.env-panel').isVisible();
   for (const v of (await axe.analyze()).violations) {
     for (const n of v.nodes) {
-      found.push({ config, screen, rule: 'contrast', what: String(n.target.at(-1)).replace(/\.s(velte)?-[\w-]+/g, ''), detail: (n.any[0]?.message ?? '').replace(/\s+/g, ' ').slice(0, 160) });
+      const what = String(n.target.at(-1)).replace(/\.s(velte)?-[\w-]+/g, '');
+      found.push({ config, screen, rule: 'contrast', what: secret ? what.replace(/="(\\.|[^"\\])*"/g, '="(not shown)"') : what, detail: (n.any[0]?.message ?? '').replace(/\s+/g, ' ').slice(0, 160) });
     }
   }
 }
@@ -237,10 +285,9 @@ function settle(name: string, found: Found[], notes: string[]): void {
   if (OUT) {
     writeFileSync(join(OUT, `faults-${name}.json`), JSON.stringify({ found, notes }, null, 1));
     console.log(`[ui-configs] ${name}: ${lines.length} faults, ${notes.length} notes`);
-    return;
   }
-  expect(notes, 'screens that could not be opened').toEqual([]);
-  expect(lines, 'layout faults (rule | screen | configuration | element)').toEqual([]);
+  expect(notes, 'screens that could not be measured').toEqual([]);
+  if (!OUT) expect(lines, 'layout faults (rule | screen | configuration | element)').toEqual([]);
 }
 
 async function applyPrefs(page: Page, prefs: Prefs): Promise<void> {
@@ -276,6 +323,8 @@ async function closeContexts(): Promise<void> {
   contexts.clear();
 }
 
+const firstLine = (e: unknown) => String(e).replace(/\u001b\[[\d;]*m/g, '').split('\n').filter((l) => l.trim()).slice(0, 2).join(' ');
+
 /** A page shaped and themed as `look` says, before it loads anything. */
 async function newWindow(browser: Browser, baseURL: string | undefined, look: BrowserContextOptions): Promise<Page> {
   const page = await (await contextFor(browser, baseURL, look.hasTouch === true)).newPage();
@@ -288,6 +337,13 @@ async function newWindow(browser: Browser, baseURL: string | undefined, look: Br
   return page;
 }
 
+/** Puts the preferences back (they are the user's, kept by the backend) and closes the window. */
+async function done(page: Page | undefined, id: string, notes: string[]): Promise<void> {
+  if (!page) return;
+  await applyPrefs(page, {}).catch((e) => { notes.push(`${id}, putting the preferences back: ${firstLine(e)}`); });
+  await page.close();
+}
+
 async function openWindow(browser: Browser, baseURL: string | undefined, look: BrowserContextOptions, url = '/'): Promise<Page> {
   const page = await newWindow(browser, baseURL, look);
   if (url.includes('auto-session')) await waitForSession(page, url);
@@ -298,9 +354,8 @@ async function openWindow(browser: Browser, baseURL: string | undefined, look: B
     await showSessions(page); // the window remembers the view it was left on
     await expect(tabs(page).first()).toBeVisible({ timeout: 90_000 });
     if (narrowWindow(page)) await setRail(page, false);
+    await waitForRestoreSettled(page, 90_000);
   }
-  // A picture is worth taking of a restore that is slow, too.
-  await waitForRestoreSettled(page).catch(() => undefined);
   return page;
 }
 
@@ -405,47 +460,34 @@ test.describe('ui configurations', () => {
     await seed.close();
 
     for (const config of CONFIGS) {
-      let page: Page;
+      const forced = config.context.forcedColors === 'active';
+      const touch = config.touch === true;
+      let page: Page | undefined;
       try {
         page = await openWindow(browser, baseURL, config.context);
-        await tabs(page).first().click();
-        if (config.touch) { // the last input decides (input-mode.svelte.ts), so touch once, on nothing
-          const bar = (await page.locator('.status-bar').boundingBox())!;
-          await page.touchscreen.tap(bar.x + bar.width / 2, bar.y + bar.height / 2);
-        }
-        await applyPrefs(page, config.prefs ?? {});
-      } catch (e) {
-        notes.push(`${config.id}: ${String(e).split('\n')[0]}`);
-        continue;
-      }
-      const forced = config.context.forcedColors === 'active';
-      for (const screen of SCREENS.filter((x) => x.in.includes(config.screens)
-        // Showing a view opens the rail, which is what this configuration has folded.
-        && !(config.prefs?.rail === 'folded' && (x.id.startsWith('rail-') || x.id === 'desktop-menu')))) {
-        await test.step(`${config.id}: ${screen.id}`, async () => {
-          // Twice: a busy machine may miss one key of a chord.
-          for (let attempt = 1; attempt <= 2; attempt++) {
+        const p = page;
+        await expect(tabs(p), 'the desktops restored').toHaveCount(NAMES.length, { timeout: 30_000 });
+        await tabs(p).first().click();
+        await applyPrefs(p, config.prefs ?? {});
+        for (const screen of SCREENS.filter((x) => x.in.includes(config.screens)
+          // Showing a view opens the rail, which is what this configuration has folded.
+          && !(config.prefs?.rail === 'folded' && (x.id.startsWith('rail-') || x.id === 'desktop-menu')))) {
+          await test.step(`${config.id}: ${screen.id}`, async () => {
             try {
-              await screen.open(page);
-              await look(page, config.id, screen.id, config.touch === true, found, forced);
-              break;
+              await openScreen(p, screen);
+              await look(p, config.id, screen.id, touch, found, forced);
             } catch (e) {
-              if (attempt === 2) {
-                notes.push(`${config.id} ${screen.id}: ${String(e).split('\n')[0]}`);
-                if (OUT) await page.screenshot({ path: join(OUT, `FAILED-${screen.id}--${config.id}.png`) }).catch(() => undefined);
-              }
-              await page.keyboard.press('Escape').catch(() => undefined);
+              notes.push(`${config.id} ${screen.id}: ${firstLine(e)}`);
+              if (OUT) await picture(p, `FAILED-${screen.id}--${config.id}`).catch(() => undefined);
             }
-          }
-          await (screen.close?.(page) ?? page.keyboard.press('Escape')).catch(() => undefined);
-          for (let i = 0; i < 3 && (await page.locator('[aria-modal="true"], [data-testid="status-more-menu"]').first().isVisible().catch(() => false)); i++) {
-            await page.keyboard.press('Escape');
-            await page.waitForTimeout(150);
-          }
-        });
+            await closeScreen(p, screen).catch((e) => { notes.push(`${config.id} ${screen.id}, closing: ${firstLine(e)}`); });
+          });
+        }
+      } catch (e) {
+        notes.push(`${config.id}: ${firstLine(e)}`);
+      } finally {
+        await done(page, config.id, notes);
       }
-      await applyPrefs(page, {}).catch(() => undefined);
-      await page.close();
     }
 
     for (const phone of PHONES) {
@@ -455,22 +497,32 @@ test.describe('ui configurations', () => {
       page.setDefaultNavigationTimeout(180_000);
       const step = async (id: string, open: () => Promise<unknown>) => {
         try { await open(); await look(page, phone.id, id, true, found); } catch (e) {
-          notes.push(`${phone.id} ${id}: ${String(e).split('\n')[0]}`);
-          if (OUT) await page.screenshot({ path: join(OUT, `FAILED-${id}--${phone.id}.png`) }).catch(() => undefined);
+          notes.push(`${phone.id} ${id}: ${firstLine(e)}`);
+          if (OUT) await picture(page, `FAILED-${id}--${phone.id}`).catch(() => undefined);
         }
       };
       await step('phone-inbox', async () => {
         await page.goto('/m/');
         await expect(page.getByTestId('mobile-link')).toHaveAttribute('data-link', 'connected', { timeout: 30_000 });
-        await expect(page.getByTestId('mobile-section-needs')).toBeVisible();
+        await expect(page.getByTestId('mobile-section-needs').locator('[data-surface-id]').first()).toBeVisible();
       });
-      await step('phone-terminals', () => page.getByTestId('mobile-tab-terminals').click());
-      await step('phone-chats', () => page.getByTestId('mobile-tab-chats').click());
-      await step('phone-settings', () => page.getByTestId('mobile-menu').click());
+      await step('phone-terminals', async () => {
+        await page.getByTestId('mobile-tab-terminals').click();
+        await expect(page.getByTestId('mobile-terminal-card').first()).toBeVisible();
+      });
+      await step('phone-chats', async () => {
+        await page.getByTestId('mobile-tab-chats').click();
+        await expect(page.getByTestId('mobile-chats')).toBeVisible();
+      });
+      await step('phone-settings', async () => {
+        await page.getByTestId('mobile-menu').click();
+        await expect(page.getByTestId('mobile-drawer')).toBeVisible();
+      });
       await step('phone-terminal', async () => {
         await page.getByTestId('mobile-drawer-close').click();
         await page.getByTestId('mobile-tab-terminals').click();
         await page.getByTestId('mobile-terminal-card').first().click();
+        await expect(page.getByTestId('terminal-view')).toBeVisible();
       });
       await context.close();
     }
@@ -486,12 +538,12 @@ test.describe('ui configurations', () => {
       try {
         await page.goto('/');
         await expect(page.locator('nav.sidebar')).toBeVisible({ timeout: 90_000 });
-        await waitForRestoreSettled(page).catch(() => undefined);
+        await waitForRestoreSettled(page, 90_000);
+        await expect(page.locator('.execution-block'), 'no work from before').toHaveCount(0);
         await applyPrefs(page, c.prefs ?? {});
         await look(page, c.id, 'first-run', c.touch === true, found, c.context.forcedColors === 'active');
-      } catch (e) { notes.push(`${c.id} first-run: ${String(e).split('\n')[0]}`); }
-      await applyPrefs(page, {}).catch(() => undefined);
-      await page.close();
+      } catch (e) { notes.push(`${c.id} first-run: ${firstLine(e)}`); }
+      await done(page, c.id, notes);
     }
     settle('first-run', found, notes);
   });
@@ -510,15 +562,22 @@ test.describe('ui configurations', () => {
     await seed.waitForTimeout(2_000);
     await seed.close();
     for (const c of CONFIGS.filter((x) => ['tablet-1280x800-touch-dark', 'scaled200-960x540-dark', 'half-683x728-light', 'ultrawide-3440x1440-dark'].includes(x.id))) {
-      const page = await openWindow(browser, baseURL, c.context);
-      for (const screen of SCREENS.filter((x) => ['rail-sessions', 'rail-inbox', 'overview', 'goto'].includes(x.id))) {
-        try {
-          await screen.open(page);
-          await look(page, c.id, `forty-${screen.id}`, c.touch === true, found);
-        } catch (e) { notes.push(`${c.id} forty-${screen.id}: ${String(e).split('\n')[0]}`); }
-        await page.keyboard.press('Escape');
+      let page: Page | undefined;
+      try {
+        page = await openWindow(browser, baseURL, c.context);
+        await expect(tabs(page), 'the desktops restored').toHaveCount(10, { timeout: 60_000 });
+        for (const screen of SCREENS.filter((x) => ['rail-sessions', 'rail-inbox', 'overview', 'goto'].includes(x.id))) {
+          try {
+            await openScreen(page, screen);
+            await look(page, c.id, `forty-${screen.id}`, c.touch === true, found);
+          } catch (e) { notes.push(`${c.id} forty-${screen.id}: ${firstLine(e)}`); }
+          await closeScreen(page, screen).catch((e) => { notes.push(`${c.id} forty-${screen.id}, closing: ${firstLine(e)}`); });
+        }
+      } catch (e) {
+        notes.push(`${c.id} forty: ${firstLine(e)}`);
+      } finally {
+        await page?.close();
       }
-      await page.close();
     }
     settle('forty', found, notes);
   });
