@@ -26,7 +26,7 @@
 // Not here: a piece in the middle whose connection broke while it was handed over. It counts once the browser goes on from it
 // (If-Range). One of several connections (If-Match) starts anywhere, so its start is no such sign, and the piece is asked for again.
 // Nor two connections asked for the byte before either had it: it is missing only when both hang (WebDownloadsTests).
-// Nor a connection the browser replaced by going on (If-Range) from a byte it was to bring: what it takes from there on is not
+// Nor a connection the browser replaced by asking (If-Range) for the rest of what it was to bring: what it takes of that is not
 // counted. Nor a copy that was sent before somebody asked for the whole file again, alone: it is in doubt until the browser goes
 // on with it. `byte` is one record here: the code keeps one for each copy, and the file is sent when one of them has it all.
 //

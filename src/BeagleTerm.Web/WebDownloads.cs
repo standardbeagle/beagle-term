@@ -155,7 +155,8 @@ internal sealed class WebDownloads : IDisposable
         /// <summary>The next piece is given to a connection.</summary>
         public void Give(Connection connection, long to)
         {
-            if (to <= connection.Until) Give(connection.At, to);
+            to = Math.Min(to, connection.Until);
+            if (to > connection.At) Give(connection.At, to);
         }
 
         private void Give(long from, long to)
@@ -168,9 +169,10 @@ internal sealed class WebDownloads : IDisposable
         {
             var from = connection.At;
             connection.At = to;
-            if (to > connection.Until) return;
+            var last = to == connection.End && to <= connection.Until;
+            to = Math.Min(to, connection.Until);
+            if (to <= from) return;
             _unsure.Remove((from, to));
-            var last = to == connection.End;
             // One that goes on has what it was handed. One that ends here may not, unless this byte is with the browser for sure.
             Settle(from, last ? to - 1 : to);
             connection.LastInDoubt = last
@@ -178,16 +180,22 @@ internal sealed class WebDownloads : IDisposable
             Hand(from, to);
         }
 
-        /// <summary>The browser goes on from here with the copy it has: what a lost connection gave it up to here did arrive.</summary>
-        public void GoesOnFrom(long at)
+        /// <summary>
+        /// The browser goes on with the copy it has, and asks for the part from <paramref name="at"/> on: what a lost connection gave
+        /// it up to there did arrive. One that was to bring the end of that part, or less, is replaced: the server may still write
+        /// into it, and nobody reads that.
+        /// </summary>
+        public void GoesOnFrom(long at, long end, long size)
         {
             foreach (var (from, to) in _unsure)
                 if (from < at && at <= to) Hand(from, at);
             _unsure.Clear();
             Settle(at - 1, at);
+            // What comes after the part it does not speak of.
+            if (Doubted) Lack(at, size);
             Doubted = false;
             foreach (var c in Connections)
-                if (c.From <= at && at < c.Until) c.Until = at;
+                if (c.Until <= end) c.Until = Math.Min(c.Until, Math.Max(c.From, at));
         }
     }
 
@@ -351,9 +359,11 @@ internal sealed class WebDownloads : IDisposable
                     if (isPart)
                     {
                         // One of several connections (If-Match) starts anywhere, and says nothing about what comes before it.
-                        if (!Named(context.Request.Headers)) connection.Copy!.GoesOnFrom(from);
+                        if (!Named(context.Request.Headers)) connection.Copy!.GoesOnFrom(from, end, size);
                         // Of any copy: the browser may have thrown away the others.
                         foreach (var copy in d.Copies) copy.Lack(from, end);
+                        // From here on another may replace it, also while the host is asked.
+                        (connection.From, connection.Until) = (from, end);
                     }
                 }
                 // The whole file is read as the same version while it is one, so that asking for it ends no other connection.
@@ -395,7 +405,8 @@ internal sealed class WebDownloads : IDisposable
             lock (_lock)
             {
                 if (!d.Connections.Contains(connection)) throw new OperationCanceledException();
-                (connection.From, connection.At, connection.End, connection.Until) = (from, from, end, end);
+                (connection.At, connection.End) = (from, end);
+                if (!isPart) (connection.From, connection.Until) = (from, end);
                 connection.Moved = _auth.Time.GetUtcNow();
                 if (!isPart && !first && !reopened)
                 {
