@@ -106,7 +106,8 @@ internal sealed partial class SmRpcHandler : RpcHandlerBase
     public SmRpcHandler(
         SessionManagerRegistry registry,
         TranscriptStore? transcripts = null,
-        ConcurrentDictionary<string, ServerClient>? clients = null)
+        ConcurrentDictionary<string, ServerClient>? clients = null,
+        string? instance = null)
     {
         _registry = registry;
         _transcripts = transcripts;
@@ -134,6 +135,7 @@ internal sealed partial class SmRpcHandler : RpcHandlerBase
         Register("sm.remoteSessions", RpcWork.Plumbing, HandleSmRemoteSessions);
         RegisterPrompts();
         RegisterEnhanced();
+        RegisterResetForTests(instance);
     }
 
     private async Task HandleSmConnect(ServerClient client, JsonRpcRequest request,
