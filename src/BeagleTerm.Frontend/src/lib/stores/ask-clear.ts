@@ -50,10 +50,10 @@ function olderServer(hostKey: string | null): string {
  * clears nothing, so a new ask is never hidden by a late press. Resolves to why it could not, or null.
  */
 export async function clearAsk(processId: string, ask: number | null): Promise<string | null> {
-  // A wait this window put on the terminal itself (a secret's consent): the daemon knows nothing of it.
-  const held = processActivity.clearHold(processId);
-  // A terminal can wait on both; the entry was one, so the press puts both away.
-  if (ask === null) return held ? null : ASK_NOT_NAMED;
+  // A wait this window put on the terminal itself (a secret's consent): the daemon knows nothing of it. The entry showed
+  // that wait's words, not the program's own ask, so the ask stays and shows now.
+  if (processActivity.clearHold(processId)) return null;
+  if (ask === null) return ASK_NOT_NAMED;
   return send(processId, { clear: ask });
 }
 

@@ -81,6 +81,15 @@ describe('clearing and ignoring a terminal\'s ask', () => {
     expect(h.sent).toEqual([]);
   });
 
+  it("a wait of this window's hides the program's own ask, so clearing it leaves that ask to show", async () => {
+    h.managers.set('p1', 'sm1');
+    h.holds.add('p1');
+    expect(await clearAsk('p1', 7)).toBeNull();
+    expect(h.sent, 'nobody saw ask 7').toEqual([]);
+    await clearAsk('p1', 7);
+    expect(h.sent).toHaveLength(1);
+  });
+
   it('lists the ignored, on a desktop or not; the push outranks an older listing', () => {
     h.hosts = [...unplaced('far', { ignored: true }), ...unplaced('undone', { ignored: true })];
     h.ignored = ['near'];
