@@ -498,8 +498,14 @@
     border: 1px solid var(--border, #3c4043);
     border-radius: 6px;
     box-shadow: 0 8px 24px rgba(0, 0, 0, 0.4);
-    font-size: calc(12 * var(--px));
+    font-size: calc(13 * var(--px));
     color: var(--fg-secondary, #c4c7c5);
+  }
+  /* A browser gives buttons and fields a font and a fixed size of their own. */
+  .target-dialog button,
+  .target-dialog input {
+    font-family: inherit;
+    font-size: inherit;
   }
   .target-dialog.down {
     bottom: auto;
@@ -584,7 +590,7 @@
   }
   .num {
     flex: none;
-    width: 14px;
+    width: calc(14 * var(--px));
     color: var(--fg-muted, #9aa0a6);
   }
   .state {
@@ -612,7 +618,7 @@
   }
   .shell-row {
     display: grid;
-    grid-template-columns: 24px 1fr;
+    grid-template-columns: calc(24 * var(--px)) 1fr;
     width: 100%;
     min-height: 32px;
     text-align: left;
