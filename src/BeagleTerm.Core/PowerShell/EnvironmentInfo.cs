@@ -18,4 +18,9 @@ public record EnvironmentInfo
     public string? PythonVersion { get; init; }
     public required string Platform { get; init; }
     public required string PowerShellVersion { get; init; }
+    /// <summary>
+    /// True when the daemon did not answer and this is the GUI's own guess: the branch is not in it, which does not
+    /// mean the folder has none.
+    /// </summary>
+    public bool Fallback { get; init; }
 }

@@ -49,7 +49,6 @@ export function collapseHome(
   if (!path) return '';
   if (!home) return path;
 
-  const sep = home.includes('\\') ? '\\' : '/';
   const trimmedHome = home.replace(/[\\/]+$/, '');
   if (!trimmedHome) return path;
 
@@ -58,10 +57,12 @@ export function collapseHome(
 
   if (a === b) return '~';
 
-  // Only on a segment boundary: /home/jdoe2 is a different user, not a child of /home/jdoe.
+  // Only on a segment boundary: /home/jdoe2 is a different user, not a child of /home/jdoe. A backslash is one only
+  // on Windows: beside /home/jdoe, `/home/jdoe\old` is another folder.
   const next = path[trimmedHome.length];
-  if (a.startsWith(b) && (next === '/' || next === '\\')) {
-    return '~' + sep + path.slice(trimmedHome.length + 1);
+  if (a.startsWith(b) && (next === '/' || (next === '\\' && !home.startsWith('/')))) {
+    // The path's own separator: a Linux home may hold a backslash (`/home/CORP\jdoe`).
+    return '~' + path.slice(trimmedHome.length);
   }
 
   return path;
@@ -114,6 +115,19 @@ export function formatPlacePath(
     if (inside.length <= maxCh) return inside;
   }
   return '…' + last.slice(-8);
+}
+
+/**
+ * A shown path as what leads to the folder and the folder itself with its separator (`~/work`, `/web`), for a place
+ * whose width only the layout knows: it cuts the first part before it touches the folder's own name.
+ */
+export function splitPlacePath(shown: string): { lead: string; name: string } {
+  // The path's own separator is its first: in `/srv/a\b` the backslash is part of a Linux folder's name.
+  const separator = /[\\/]/.exec(shown)?.[0] ?? '/';
+  let end = shown.length;
+  while (shown[end - 1] === separator) end--;
+  const at = end > 0 ? shown.lastIndexOf(separator, end - 1) : -1;
+  return at > 0 ? { lead: shown.slice(0, at), name: shown.slice(at) } : { lead: '', name: shown };
 }
 
 /**

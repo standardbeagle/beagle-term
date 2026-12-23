@@ -13,6 +13,9 @@ import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { darkTheme } from './themes/dark';
 import { lightTheme } from './themes/light';
+import { classicDarkTheme } from './themes/classic-dark';
+import { classicLightTheme } from './themes/classic-light';
+import { editorSelection } from './codemirror-theme';
 import type { Theme } from './registry';
 
 type RGBA = [r: number, g: number, b: number, a: number];
@@ -192,6 +195,24 @@ describe.each([darkTheme, lightTheme])('rail contrast in the $label theme', (the
     const fg = v(theme.appearance === 'dark' && pair.darkFg ? pair.darkFg : pair.fg);
     const r = ratio(fg, backgrounds[pair.bg]);
     expect(r, `${pair.what}: ${pair.fg} on ${pair.bg} = ${r.toFixed(2)}:1`).toBeGreaterThanOrEqual(pair.min);
+  });
+});
+
+describe.each([darkTheme, lightTheme, classicDarkTheme, classicLightTheme])('selected text in the $label theme', (theme) => {
+  const rule = css.match(/^::selection\s*\{([^}]*)\}/m)![1].replace(/\/\*[\s\S]*?\*\//g, '');
+  const slot = (property: string) => rule.match(new RegExp(`(?:^|[\\s;])${property}:\\s*var\\((--[\\w-]+)\\)`))![1];
+  const v = resolver(theme);
+  const hex = (h: string): RGBA => [1, 3, 5].map((i) => parseInt(h.slice(i, i + 2), 16)).concat(1) as RGBA;
+
+  it('is readable in the app', () => {
+    expect(ratio(v(slot('color')), v(slot('background-color')))).toBeGreaterThanOrEqual(4.5);
+  });
+  it('is readable in a terminal', () => {
+    expect(ratio(v('--term-selection-fg'), v('--term-selection-bg'))).toBeGreaterThanOrEqual(4.5);
+  });
+  it('is readable in the editor', () => {
+    const { background, ink } = editorSelection(theme);
+    expect(ratio(hex(ink), hex(background))).toBeGreaterThanOrEqual(4.5);
   });
 });
 
