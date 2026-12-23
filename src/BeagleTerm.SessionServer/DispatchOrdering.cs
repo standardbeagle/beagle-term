@@ -303,6 +303,7 @@ internal static class DispatchOrdering
             "process.unplaced",
             // A rule over a command line and the config on disk: no stream.
             "process.describeWork",
+            "process.threadDiff",
             // A display name set under the process's own volatile field and the desktop's lock: no stream of its.
             "process.rename",
             "process.resolvePath",

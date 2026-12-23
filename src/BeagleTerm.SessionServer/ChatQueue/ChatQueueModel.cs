@@ -107,9 +107,11 @@ internal sealed record ChatQueueSnapshot(
     string? Paused,
     bool HeldForUpgrade,
     string? Interrupting,
-    IReadOnlyList<Dictionary<string, object?>> Threads)
+    IReadOnlyList<Dictionary<string, object?>> Threads,
+    // A thread's result waits for the user's next message, which must then go through the queue.
+    bool Telling)
 {
-    public static readonly ChatQueueSnapshot Empty = new([], null, false, null, []);
+    public static readonly ChatQueueSnapshot Empty = new([], null, false, null, [], false);
 
     public Dictionary<string, object?> ToWire() => new()
     {
@@ -118,6 +120,7 @@ internal sealed record ChatQueueSnapshot(
         ["heldForUpgrade"] = HeldForUpgrade,
         ["interrupting"] = Interrupting,
         ["threads"] = Threads,
+        ["telling"] = Telling,
     };
 }
 

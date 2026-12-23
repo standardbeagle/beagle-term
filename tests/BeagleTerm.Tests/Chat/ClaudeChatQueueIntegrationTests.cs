@@ -297,6 +297,21 @@ public sealed class ClaudeChatQueueIntegrationTests : IDisposable
             Assert.False(File.Exists(Path.Combine(folder, "b.txt")));
             Assert.Equal(1, row.GetProperty("uncommitted").GetInt32());
 
+            // Its turn over, the chat shows what it said and what is new in its folder.
+            await File.WriteAllTextAsync(Path.Combine(folder, "a.txt"), "changed\n");
+            await File.WriteAllTextAsync(Path.Combine(folder, "new.txt"), "brand new\n");
+            await SendPromptAsync(client, thread, "again");
+            JsonElement Row() => LastQueue(client, chat)!.Value.GetProperty("threads")[0];
+            await UntilAsync(() => Row().GetProperty("result") is { ValueKind: JsonValueKind.Object } r
+                && r.GetProperty("message").GetString() == "Echo: again", "the thread's result");
+            Assert.Equal(["src/a.txt", "src/new.txt"],
+                Row().GetProperty("result").GetProperty("names").EnumerateArray().Select(n => n.GetString()!).Order());
+            var change = Ok(await client.RequestAsync("process.threadDiff", new { processId = chat, itemId }), "process.threadDiff");
+            var diff = change.GetProperty("diff").GetString()!;
+            Assert.Contains("+changed", diff);
+            Assert.Contains("+brand new", diff);
+            Assert.False(change.GetProperty("truncated").GetBoolean());
+
             // The same message cannot start a second agent.
             var again = await client.RequestAsync("process.spawn", spawn);
             Assert.Equal("thread-gone", again.GetProperty("error").GetProperty("data").GetProperty("reason").GetString());
