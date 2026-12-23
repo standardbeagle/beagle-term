@@ -94,7 +94,7 @@ describe('downloadFromHost', () => {
       return { ok: true, value: { path: '/w/out/r.pdf', name: 'r.pdf', mimeType: 'application/pdf', offset, size: offset === 0 ? 2 : 1, totalSize: 3, data } };
     }) as unknown as TryRequest;
 
-    const file = await downloadFromHost('out/r.pdf', { sessionManagerId: 'host:me@box:22' }, tryRequest, { processId: 'p1' });
+    const file = await downloadFromHost('out/r.pdf', { sessionManagerId: 'host:me@box:22' }, tryRequest, { processId: 'p1', maxBytes: 3 });
 
     expect(file.name).toBe('r.pdf');
     expect(file.path).toBe('/w/out/r.pdf');
@@ -106,7 +106,16 @@ describe('downloadFromHost', () => {
 
   it('passes on a refusal with its code', async () => {
     const tryRequest = (async () => ({ ok: false, error: { message: 'File not found: x', code: 'backend', payload: { code: 'not-found' } } })) as unknown as TryRequest;
-    await expect(downloadFromHost('x', {}, tryRequest)).rejects.toMatchObject({ code: 'not-found' });
+    await expect(downloadFromHost('x', {}, tryRequest, { maxBytes: 10 })).rejects.toMatchObject({ code: 'not-found' });
+  });
+
+  it('holds no more than its caller allows, and never mixes two versions of a file', async () => {
+    let asked = 0;
+    const host = (sizes: number[]) => (async () => ({ ok: true, value: { path: '/x', name: 'x', totalSize: sizes[asked++], data: btoa('ab') } })) as unknown as TryRequest;
+    await expect(downloadFromHost('x', {}, host([11]), { maxBytes: 10 })).rejects.toMatchObject({ code: 'too-large-to-show' });
+    expect(asked).toBe(1);
+    asked = 0;
+    await expect(downloadFromHost('x', {}, host([4, 5]), { maxBytes: 10 })).rejects.toMatchObject({ code: 'changed' });
   });
 });
 

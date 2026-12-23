@@ -203,6 +203,15 @@ describe('TransferProgressWidget (mounted)', () => {
     flushSync();
   }
 
+  it('names files that changed while they were copied apart from those not copied', () => {
+    seed({ transferId: 't1', status: 'complete', folder: true, skippedCount: 1, skipped: [{ path: 'app.log', reason: 'changed' }] });
+    const note = () => text(host!.querySelector('[data-testid="transfer-skipped"]') as HTMLElement);
+    render({ transferId: 't1' });
+    expect(note()).toBe('1 file changed while being copied, so the copy may be mixed.');
+    seed({ transferId: 't1', status: 'complete', folder: true, skippedCount: 2, skipped: [{ path: 'app.log', reason: 'changed' }, { path: 'p', reason: 'special' }] });
+    expect(note()).toBe('Not copied: 1 devices or pipes. 1 file changed while being copied, so the copy may be mixed.');
+  });
+
   it('an active transfer shows its bytes and bar, and Cancel ends it here and asks the host', async () => {
     seed({ transferId: 't1', bytesTransferred: 512, totalBytes: 2048 });
     const el = render({ transferId: 't1' });

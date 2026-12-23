@@ -77,6 +77,9 @@
   {#if files.status}
     <div class="status" data-kind={files.status.kind} role="status" data-testid="mobile-files-status">
       <span>{files.status.text}</span>
+      {#if files.status.cancel}
+        <button type="button" onclick={files.status.cancel} data-testid="mobile-files-cancel">Cancel</button>
+      {/if}
       {#each files.status.paths ?? [] as p (p)}
         <code class="path" data-testid="mobile-files-path-result">{p}</code>
       {/each}

@@ -59,37 +59,47 @@ internal sealed class WslConnection : RemoteConnectionBase, ITreeUploader, ITree
     /// inside it: one call measures the folder (and refuses one that contains the staging directory),
     /// a second copies it with <c>rsync -a</c> or <c>cp -a</c> — symbolic links stay links — into the
     /// staging directory. Nothing crosses the bridge but the scripts and their exit status. The copy
-    /// reports nothing as it runs, so progress (and the bounds check on what actually arrives) comes
-    /// from watching the staging directory fill on this side.
+    /// reports nothing as it runs, so its progress, its deadline (on silence, never on duration) and the
+    /// free-space check all come from watching the staging directory fill on this side.
     /// </summary>
     public async Task<TreeDownloadResult> DownloadTreeAsync(
         string remotePath, TreeDownloadTarget target,
         IProgress<TreeDownloadProgress>? progress, CancellationToken ct)
     {
         var stagingWindows = Path.GetFullPath(target.StagingDir);
-        var estimate = TreeMeasureScript.Parse(
-            await RunWslAsync(WslTreeDownloadScript.BuildMeasure(remotePath, stagingWindows), ct, ProbeTimeoutMs * 4, "download"));
+        TreeDownloadEstimate estimate;
+        using (var deadline = new SilenceDeadline(TreeMeasureSilenceTimeout, ct))
+        {
+            try
+            {
+                estimate = TreeMeasureScript.Parse(await RunWslAsync(WslTreeDownloadScript.BuildMeasure(remotePath, stagingWindows),
+                    deadline.Token, Timeout.Infinite, "download", deadline.Touch));
+            }
+            catch (OperationCanceledException ex) when (deadline.Expired)
+            {
+                throw TreeDownloadStalled(deadline.Silence, ex);
+            }
+        }
         target.Admit(estimate);
         progress?.Report(new TreeDownloadProgress(0, estimate.Bytes, 0, null));
 
-        // Same budget shape as the upload: a floor for wsl.exe and rsync's scan, then 5 MB/s through drvfs.
-        var timeoutMs = (int)Math.Clamp(60_000 + estimate.Bytes / (5L * 1024 * 1024) * 1000, 60_000, 60 * 60_000);
         using var copy = CancellationTokenSource.CreateLinkedTokenSource(ct);
-        Exception? limit = null;
+        Exception? stopped = null;
         var watcher = StagingWatcher.WatchAsync(target, estimate.Bytes, progress,
-            ex => { limit = ex; copy.Cancel(); }, TimeSpan.FromSeconds(1), copy.Token);
+            ex => { stopped = ex; copy.Cancel(); }, TimeSpan.FromSeconds(1), TreeCopySilenceTimeout, TimeProvider.System, copy.Token);
         string stdout;
         try
         {
-            stdout = await RunWslAsync(WslTreeDownloadScript.BuildCopy(remotePath, stagingWindows), copy.Token, timeoutMs, "download");
+            stdout = await RunWslAsync(WslTreeDownloadScript.BuildCopy(remotePath, stagingWindows), copy.Token, Timeout.Infinite, "download");
         }
-        catch (OperationCanceledException) when (limit is not null)
+        catch (OperationCanceledException ex) when (stopped is not null && !ct.IsCancellationRequested)
         {
-            throw limit;
+            throw stopped is TimeoutException ? TreeDownloadStalled(TreeCopySilenceTimeout, ex) : stopped;
         }
         catch (Exception ex) when (ex is not OperationCanceledException and not TreeDownloadException and not ConnectionFailedException)
         {
             DiagnosticLog.Log($"[WslConnection] tree download copy failed: {ex}");
+            if (ex.Message.Contains("No space left", StringComparison.OrdinalIgnoreCase)) throw target.Full(estimate.Bytes, ex);
             throw new TreeDownloadException(TreeDownloadFailure.ReadFailed, inner: ex);
         }
         finally
@@ -98,19 +108,21 @@ internal sealed class WslConnection : RemoteConnectionBase, ITreeUploader, ITree
             await watcher;
         }
 
-        var (files, bytes, _) = LocalTreeInventory.Measure([target.StagingDir], ct);
-        target.CheckArrived(bytes, files);
-        var links = CountLinks(target.StagingDir);
+        var (files, bytes, links) = await Task.Run(() => StagingWatcher.Measure(target.StagingDir, ct), ct);
         progress?.Report(new TreeDownloadProgress(bytes, bytes, files, null));
         return new TreeDownloadResult(files, bytes, WslTreeDownloadScript.ParseMethod(stdout), [], links);
     }
 
-    private static int CountLinks(string dir)
-    {
-        var links = new List<string>();
-        foreach (var _ in LocalTreeWalker.Walk(dir, links, CancellationToken.None)) { }
-        return links.Count;
-    }
+    /// <summary>How long a distro counting a folder may say nothing; its script speaks every ten seconds.</summary>
+    private static readonly TimeSpan TreeMeasureSilenceTimeout = TimeSpan.FromMinutes(1);
+
+    /// <summary>How long a copy may add nothing. rsync first lists the whole folder, which on a large one takes minutes.</summary>
+    private static readonly TimeSpan TreeCopySilenceTimeout = TimeSpan.FromMinutes(5);
+
+    private ConnectionFailedException TreeDownloadStalled(TimeSpan silence, Exception inner)
+        => new(ConnectionFailureReason.Timeout,
+            detail: $"folder download from {Host} made no progress for {silence.TotalSeconds:0}s",
+            inner: inner, stage: "download", host: Host);
 
     // Per instance (RemoteHostLayout): the default instance's are the historical ~/.beagle-term/….
     private static string ServerDirName => RemoteServerDirName;
@@ -1274,8 +1286,10 @@ internal sealed class WslConnection : RemoteConnectionBase, ITreeUploader, ITree
     /// <paramref name="timeoutMs"/> is the per-call deadline; <paramref name="stage"/>
     /// names the bootstrap phase for error messages (e.g. "probe", "deploy", "daemon-start").
     /// </summary>
+    /// <param name="timeoutMs"><see cref="Timeout.Infinite"/> when <paramref name="ct"/> carries a deadline on silence instead.</param>
+    /// <param name="onOutput">Called for each block of stdout as it arrives.</param>
     private async Task<string> RunWslAsync(string commandText, CancellationToken ct,
-        int timeoutMs, string stage)
+        int timeoutMs, string stage, Action? onOutput = null)
     {
         // A call that goes quiet for longer than WSL ever needs to answer at all has WSL itself asked whether it is
         // alive (WslHealth, forced). A cold distro boot is silent too, but `wsl --list` still answers beside it; a
@@ -1283,12 +1297,12 @@ internal sealed class WslConnection : RemoteConnectionBase, ITreeUploader, ITree
         // whole budget (60s for the first call, ~3 minutes for a whole connect).
         using var quiet = CancellationTokenSource.CreateLinkedTokenSource(ct);
         WslHealthReport? hung = null;
-        var watchdog = timeoutMs > QuietBeforeRecheck.TotalMilliseconds
+        var watchdog = timeoutMs == Timeout.Infinite || timeoutMs > QuietBeforeRecheck.TotalMilliseconds
             ? WatchForHungWslAsync(quiet, r => hung = r)
             : Task.CompletedTask;
         try
         {
-            return await RunWslCoreAsync(commandText, quiet.Token, timeoutMs, stage).ConfigureAwait(false);
+            return await RunWslCoreAsync(commandText, quiet.Token, timeoutMs, stage, onOutput).ConfigureAwait(false);
         }
         catch (OperationCanceledException) when (hung is not null && !ct.IsCancellationRequested)
         {
@@ -1328,7 +1342,7 @@ internal sealed class WslConnection : RemoteConnectionBase, ITreeUploader, ITree
                WslHealth.ProbeTimeout, DateTimeOffset.UtcNow, Detail: ex.Message), "wsl:start", Host, ex)!;
 
     private async Task<string> RunWslCoreAsync(string commandText, CancellationToken ct,
-        int timeoutMs, string stage)
+        int timeoutMs, string stage, Action? onOutput)
     {
         using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
         timeoutCts.CancelAfter(timeoutMs);
@@ -1379,7 +1393,7 @@ internal sealed class WslConnection : RemoteConnectionBase, ITreeUploader, ITree
             // how "There is no distribution with the supplied name" reached the log unreadable.
             using var stdoutBuffer = new MemoryStream();
             using var stderrBuffer = new MemoryStream();
-            var stdoutTask = process.StandardOutput.BaseStream.CopyToAsync(stdoutBuffer, timeoutCts.Token);
+            var stdoutTask = CopyOutputAsync(process.StandardOutput.BaseStream, stdoutBuffer, onOutput, timeoutCts.Token);
             var stderrTask = process.StandardError.BaseStream.CopyToAsync(stderrBuffer, timeoutCts.Token);
             // WaitAsync: a read of a hung wsl.exe's pipe is not guaranteed to observe the token (see WslCli).
             await Task.WhenAll(stdoutTask, stderrTask).WaitAsync(timeoutCts.Token);
@@ -1407,7 +1421,7 @@ internal sealed class WslConnection : RemoteConnectionBase, ITreeUploader, ITree
                 {
                     WslHealth.Invalidate();
                     throw ConnectionFailedException.ForWsl(new WslHealthReport(wsl.State, [], TimeSpan.Zero,
-                            TimeSpan.FromMilliseconds(timeoutMs), DateTimeOffset.UtcNow, ErrorCode: wsl.Code,
+                            timeoutMs == Timeout.Infinite ? WslHealth.ProbeTimeout : TimeSpan.FromMilliseconds(timeoutMs), DateTimeOffset.UtcNow, ErrorCode: wsl.Code,
                             Distro: _config.Distro, Detail: $"exit {process.ExitCode}: {detail}"),
                         $"wsl:{stage}", Host)!;
                 }
@@ -1417,6 +1431,17 @@ internal sealed class WslConnection : RemoteConnectionBase, ITreeUploader, ITree
 
             return stdout;
         }).ConfigureAwait(false);
+    }
+
+    private static async Task CopyOutputAsync(Stream from, MemoryStream to, Action? onOutput, CancellationToken ct)
+    {
+        var block = new byte[4096];
+        int n;
+        while ((n = await from.ReadAsync(block, ct).ConfigureAwait(false)) > 0)
+        {
+            to.Write(block, 0, n);
+            onOutput?.Invoke();
+        }
     }
 
     /// <summary>

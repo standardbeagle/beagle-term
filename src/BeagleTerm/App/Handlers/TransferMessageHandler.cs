@@ -1,6 +1,7 @@
 using System.Collections.Concurrent;
 using System.Diagnostics;
 using System.Text.Json;
+using BeagleTerm.App.Transfers;
 using BeagleTerm.PowerShell;
 
 namespace BeagleTerm.App.Handlers;
@@ -34,9 +35,6 @@ internal sealed class TransferMessageHandler : IMessageHandler
     private readonly ConcurrentDictionary<string, string> _downloadedFolders = new();
     private readonly ConcurrentQueue<string> _downloadedOrder = new();
     internal const int MaxRememberedFolders = 64;
-
-    /// <summary>The bounds a folder download is held to (tests narrow them).</summary>
-    internal Pty.Transport.TreeDownloadLimits TreeLimits { get; init; } = Pty.Transport.TreeDownloadLimits.Default;
 
     /// <summary>Free space on the download disk; null asks the disk (tests pretend it is full).</summary>
     internal Func<long>? FreeSpaceProbe { get; init; }
@@ -308,7 +306,7 @@ internal sealed class TransferMessageHandler : IMessageHandler
             var sw = Stopwatch.StartNew();
             var parent = string.IsNullOrWhiteSpace(localDir) ? _downloadsDir() : localDir;
             using var staging = Pty.Transport.TreeDownloadStaging.Begin(parent, name);
-            var target = new Pty.Transport.TreeDownloadTarget(staging.StagingDir, TreeLimits, FreeSpaceProbe);
+            var target = new Pty.Transport.TreeDownloadTarget(staging.StagingDir, FreeSpaceProbe);
 
             // Synchronous and throttled: Progress<T> posts to the pool, so a late tick could land
             // after transfer:complete; and a tree of small files would otherwise send one per file.
@@ -333,10 +331,10 @@ internal sealed class TransferMessageHandler : IMessageHandler
             sw.Stop();
             RememberFolder(transferId, finalPath);
 
-            var links = result.Skipped.Where(s => s.Reason == "symlink").Select(s => s.Path).ToList();
-            if (result.Skipped.Count > 0)
+            var links = result.Skipped.Where(s => s.Reason == "symlink").Select(s => s.Path).Take(100).ToList();
+            if (result.SkippedTotal > 0)
             {
-                DiagnosticLog.Log($"[TransferMessageHandler] HandleDownloadTree '{name}': {result.Skipped.Count} " +
+                DiagnosticLog.Log($"[TransferMessageHandler] HandleDownloadTree '{name}': {result.SkippedTotal} " +
                     "entries not written: " + string.Join(", ", result.Skipped.Take(10).Select(s => $"{s.Path} ({s.Reason})")));
             }
             _sender.Send("transfer:complete", new Dictionary<string, object?>
@@ -347,8 +345,8 @@ internal sealed class TransferMessageHandler : IMessageHandler
                 ["method"] = result.Method, ["linksPreserved"] = result.LinksPreserved,
                 // Entries that were not written, and why (symlinks on SSH, unrepresentable names,
                 // devices): the download succeeded without them, so they ride the summary, not an error.
-                ["skippedLinks"] = links.Count, ["skippedLinkPaths"] = links.Take(100).ToList(),
-                ["skippedCount"] = result.Skipped.Count,
+                ["skippedLinks"] = result.SkippedSymbolicLinks, ["skippedLinkPaths"] = links,
+                ["skippedCount"] = result.SkippedTotal,
                 ["skipped"] = result.Skipped.Take(100).Select(s => new Dictionary<string, object?>
                     { ["path"] = s.Path, ["reason"] = s.Reason }).ToList(),
                 ["correlationId"] = ids.CorrelationId
@@ -445,6 +443,8 @@ internal sealed class TransferMessageHandler : IMessageHandler
     {
         var path = payload.TryGetProperty("path", out var pathEl) ? pathEl.GetString() : null;
         var localPath = payload.TryGetProperty("localPath", out var lpEl) ? lpEl.GetString() : null;
+        // "Save to this computer": the user's Downloads folder itself, which the page does not know the path of.
+        var saveToDownloads = payload.TryGetProperty("saveToDownloads", out var sdEl) && sdEl.ValueKind == JsonValueKind.True;
         var ids = RequestIds.From(payload);
         // The session the request NAMES, under either spelling. Reading `sessionId` alone sent a
         // request that named its session manager to the local default instead.
@@ -466,16 +466,17 @@ internal sealed class TransferMessageHandler : IMessageHandler
 
         var retry = RetryDescriptor("transfer:download", new Dictionary<string, object?>
         {
-            ["path"] = path, ["localPath"] = localPath, ["sessionId"] = sessionId
+            ["path"] = path, ["localPath"] = localPath, ["saveToDownloads"] = saveToDownloads, ["sessionId"] = sessionId
         });
-        var cts = new CancellationTokenSource();
+        using var cts = CancellationTokenSource.CreateLinkedTokenSource(GuiRequestCancellation.Token);
         _activeTransfers[transferId] = cts;
 
         try
         {
             var context = _contextResolver(sessionId);
-            var hostLabel = context.Host ?? "remote";
-            await DownloadViaSessionBridge(transferId, ids, path, localPath, hostLabel, context, retry, cts.Token);
+            var destDir = saveToDownloads ? _downloadsDir()
+                : localPath ?? Path.Combine(DefaultTransferDir, SanitizeHostLabel(context.Host ?? "remote"));
+            await DownloadFileAsync(transferId, ids, path, destDir, context, retry, cts.Token);
         }
         catch (OperationCanceledException)
         {
@@ -489,7 +490,6 @@ internal sealed class TransferMessageHandler : IMessageHandler
         finally
         {
             _activeTransfers.TryRemove(transferId, out _);
-            cts.Dispose();
         }
     }
 
@@ -564,20 +564,20 @@ internal sealed class TransferMessageHandler : IMessageHandler
 
         if (_activeTransfers.TryGetValue(transferId, out var cts))
         {
-            cts.Cancel();
+            try { cts.Cancel(); }
+            catch (ObjectDisposedException) { /* it ended between the look and the cancel */ }
         }
     }
 
     /// <summary>
-    /// Downloads a file from a remote host via the session bridge RPC.
+    /// Downloads one file from the session's host, whatever its size: slice by slice into a part file beside its
+    /// destination (<see cref="LocalFileSaver"/>), so only the disk bounds it. Every failure is a
+    /// <see cref="FileDownloadException"/>, answered by the caller, and leaves nothing behind.
     /// </summary>
-    private async Task DownloadViaSessionBridge(string transferId, RequestIds ids, string remotePath,
-        string? localPath, string hostLabel, ISessionContext context, object retry, CancellationToken ct)
+    private async Task DownloadFileAsync(string transferId, RequestIds ids, string remotePath,
+        string destDir, ISessionContext context, object retry, CancellationToken ct)
     {
         var fileName = GetRemoteFileName(remotePath);
-        var destDir = localPath ?? Path.Combine(DefaultTransferDir, SanitizeHostLabel(hostLabel));
-
-        EnsureDirectoryExists(destDir);
 
         // Dictionary, not an anonymous type: `fileName`/`filename` differ only by case.
         _sender.ReplyAs("transfer:started", ids, new Dictionary<string, object?>
@@ -587,100 +587,37 @@ internal sealed class TransferMessageHandler : IMessageHandler
         });
 
         var sw = Stopwatch.StartNew();
+        // Every slice names the same absolute path: a relative one would follow a `cd` made meanwhile.
+        if (!IsRootedRemotePath(remotePath)
+            && (await context.Files.ProbeFileAsync(remotePath, ct)).ResolvedPath is { Length: > 0 } resolved)
+            remotePath = resolved;
 
-        // Ranged first: a file past the whole-file cap can only arrive in slices. A host that
-        // predates ranges answers an error on the first slice and the whole-file path takes over.
-        var first = await context.Files.ServeRangeAsync(remotePath, 0, DownloadChunkBytes, ct);
-        if (first.Error is null && first.Content is not null)
-        {
-            await DownloadSlicesAsync(transferId, ids, remotePath, fileName, destDir, first.Content,
-                first.TotalSize, context, sw, retry, ct);
-            return;
-        }
+        var source = await HostFileStream.OpenAsync(
+            (offset, length, token) => context.Files.ServeSliceAsync(remotePath, offset, length, token), DownloadChunkBytes, ct);
 
-        var (bytes, _, error) = await context.Files.ServeFileAsync(remotePath, ct);
-
-        if (error is not null || bytes is null)
-        {
-            SendError(transferId, ids, error ?? "Missing file content", fileName, "download", retry);
-            return;
-        }
-
-        ct.ThrowIfCancellationRequested();
-
-        // The name is reserved and written in one step: picking a free name first and writing
-        // later let two concurrent downloads of the same file choose the same name and overwrite.
-        var destPath = await WriteUniqueLocalFileAsync(Path.Combine(destDir, fileName), bytes, ct);
-        sw.Stop();
-
-        _sender.Send("transfer:progress", new
-        {
-            transferId, bytesTransferred = (long)bytes.Length,
-            totalBytes = (long)bytes.Length, fileName
-        });
-
-        _sender.Send("transfer:complete", new
-        {
-            transferId, filesTransferred = 1, totalSize = (long)bytes.Length,
-            bytesTransferred = (long)bytes.Length, duration = sw.ElapsedMilliseconds, localPath = destPath
-        });
-    }
-
-    private const int DownloadChunkBytes = 4 * 1024 * 1024;
-
-    /// <summary>
-    /// Writes a remote file to disk slice by slice, so its size is bounded by the disk and not by
-    /// one RPC reply. Progress is real (bytes written / total). A partial file is removed on failure.
-    /// </summary>
-    private async Task DownloadSlicesAsync(string transferId, RequestIds ids, string remotePath, string fileName,
-        string destDir, byte[] firstSlice, long total, ISessionContext context, Stopwatch sw, object retry,
-        CancellationToken ct)
-    {
-        var (stream, destPath) = OpenUniqueLocalFile(Path.Combine(destDir, fileName));
-        long written = 0;
-        try
-        {
-            await using (stream)
+        long lastSentAt = -1, written = 0;
+        var destPath = await LocalFileSaver.SaveAsync(source, destDir, fileName,
+            new Pty.Transport.DiskRoom(destDir, FreeSpaceProbe), bytes =>
             {
-                var slice = firstSlice;
-                while (true)
+                written = bytes;
+                var now = sw.ElapsedMilliseconds;
+                if (lastSentAt >= 0 && now - lastSentAt < 100 && bytes < source.TotalSize) return;
+                lastSentAt = now;
+                _sender.Send("transfer:progress", new
                 {
-                    await stream.WriteAsync(slice, ct);
-                    written += slice.Length;
-                    _sender.Send("transfer:progress", new
-                    {
-                        transferId, bytesTransferred = written, totalBytes = total, fileName
-                    });
-                    if (written >= total || slice.Length == 0) break;
-                    ct.ThrowIfCancellationRequested();
-
-                    var next = await context.Files.ServeRangeAsync(remotePath, written, DownloadChunkBytes, ct);
-                    if (next.Error is not null || next.Content is null)
-                        throw new IOException(next.Error ?? "Missing file content");
-                    slice = next.Content;
-                }
-            }
-        }
-        catch (OperationCanceledException)
-        {
-            try { File.Delete(destPath); } catch { /* best effort */ }
-            throw;
-        }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
-        {
-            try { File.Delete(destPath); } catch { /* best effort */ }
-            DiagnosticLog.Log($"[TransferMessageHandler] ranged download failed: {ex}");
-            SendError(transferId, ids, "Could not download the file", fileName, "download", retry);
-            return;
-        }
-
+                    transferId, bytesTransferred = bytes, totalBytes = source.TotalSize, fileName
+                });
+            }, ct);
         sw.Stop();
+
         _sender.Send("transfer:complete", new
         {
             transferId, filesTransferred = 1, totalSize = written,
             bytesTransferred = written, duration = sw.ElapsedMilliseconds, localPath = destPath
         });
     }
+
+    private const int DownloadChunkBytes = 4 * 1024 * 1024;
 
     /// <summary>
     /// Uploads a local file to a remote host via the session bridge RPC.
@@ -800,61 +737,6 @@ internal sealed class TransferMessageHandler : IMessageHandler
             DiagnosticLog.Log($"[TransferMessageHandler] GetContext failed: {ex}");
             return Task.FromResult((false, 0L, (string?)ErrorSanitizer.ForClient(ex)));
         }
-    }
-
-    /// <summary>
-    /// Writes bytes to a NEW file on the local GUI machine, taking the first free name from
-    /// <paramref name="path"/> / "name (1)" / "name (2)" ... by creating it with
-    /// <see cref="FileMode.CreateNew"/>, so a concurrent writer can never be handed the same
-    /// name. Returns the path actually written; a partial file is removed on failure.
-    /// </summary>
-    internal static async Task<string> WriteUniqueLocalFileAsync(string path, byte[] bytes, CancellationToken ct)
-    {
-        var (stream, candidate) = OpenUniqueLocalFile(path);
-        try
-        {
-            await using (stream)
-                await stream.WriteAsync(bytes, ct);
-            return candidate;
-        }
-        catch
-        {
-            try { File.Delete(candidate); } catch { /* best effort */ }
-            throw;
-        }
-    }
-
-    /// <summary>Reserves the first free name (see <see cref="WriteUniqueLocalFileAsync"/>) and returns it open.</summary>
-    private static (FileStream Stream, string Path) OpenUniqueLocalFile(string path)
-    {
-        var dir = Path.GetDirectoryName(path) ?? ".";
-        var name = Path.GetFileNameWithoutExtension(path);
-        var ext = Path.GetExtension(path);
-
-        for (var i = 0; ; i++)
-        {
-            var candidate = i == 0 ? path
-                : i < 1000 ? Path.Combine(dir, $"{name} ({i}){ext}")
-                : Path.Combine(dir, $"{name}-{Guid.NewGuid():N}{ext}");
-            try
-            {
-                return (new FileStream(candidate, FileMode.CreateNew, FileAccess.Write, FileShare.None,
-                    64 * 1024, FileOptions.Asynchronous), candidate);
-            }
-            catch (IOException) when (File.Exists(candidate))
-            {
-                // lost the race for this name (or it already existed) -- try the next
-            }
-        }
-    }
-
-    /// <summary>
-    /// Ensures a directory exists on the local GUI machine.
-    /// </summary>
-    private static void EnsureDirectoryExists(string path)
-    {
-        if (!Directory.Exists(path))
-            Directory.CreateDirectory(path);
     }
 
     /// <summary>

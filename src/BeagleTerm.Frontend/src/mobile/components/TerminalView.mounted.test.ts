@@ -34,6 +34,7 @@ function fakeTransport(sent: string[]) {
   const transport: MobileTransport = {
     name: 'dev',
     start: async () => ({ kind: 'ready' }),
+    saveFile: async () => ({ name: '', size: 0 }),
     scopes: async () => ['observe', 'respond'],
     request: async <T,>(method: string, payload?: unknown): Promise<RpcOutcome<T>> => {
       sent.push(method);

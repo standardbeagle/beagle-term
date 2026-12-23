@@ -209,9 +209,8 @@ export function createFileBrowser(
       const imageType = imageTypeOf(name);
       if (imageType && (size === undefined || size <= IMAGE_MAX_BYTES)) {
         try {
-          const got = await downloadFromHost(path, route(), tryRequest);
+          const got = await downloadFromHost(path, route(), tryRequest, { maxBytes: IMAGE_MAX_BYTES });
           if (seq !== openSeq) return;
-          if (got.blob.size > IMAGE_MAX_BYTES) throw new TransferError('', 'too-large');
           let bitmap: ImageBitmap;
           try {
             bitmap = await decodeImage(new Blob([got.blob], { type: imageType }));

@@ -37,6 +37,10 @@ public sealed class MessageRouter : IDisposable, IAsyncDisposable
     private readonly SessionManager _sessionManager;
     private readonly SessionTransportRegistry _sessionTransportRegistry;
     private readonly WindowAttention? _attention;
+
+    /// <summary>Files on the hosts this backend reaches, for the web host's downloads.</summary>
+    internal Transfers.HostFileSource HostFiles { get; private set; }
+
     private bool _disposed;
 
     /// <param name="attention">
@@ -288,6 +292,7 @@ public sealed class MessageRouter : IDisposable, IAsyncDisposable
         // Jobs and modules are a session manager's own state: ask the host that owns it.
         var runtimeResolver = new SessionManagerBridgeResolver(
             _services.LocalBridgeManager, transportResolver, _sessionTransportRegistry);
+        HostFiles = new Transfers.HostFileSource(runtimeResolver);
         // What is a host's own reaches the page by a link to that host, which lives as long as the connection. The web host's
         // phones ask for themselves.
         var hostLinks = _options.RemoteWindow ? null : new HostLinks(_sessionTransportRegistry, _dispatcher.Sender, (bridge, hostId) =>
