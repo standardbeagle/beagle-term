@@ -163,6 +163,11 @@ export interface SpawnHandOver {
 
 /** A hand-over not adopted within this long is stale (a block closed, not one remounting). */
 const SPAWN_HANDOVER_MS = 5_000;
+/**
+ * A block that redraws while its program starts is back within moments. One that comes back later was taken away (put
+ * on the dock, hidden behind another tab): what the user typed meanwhile is theirs, not the program's.
+ */
+const SPAWN_REDRAW_MS = 1_000;
 /** A claim's typed-ahead text is taken only this soon after it: later, input text is the user's own. */
 export const SPAWN_SETTLE_MS = 10_000;
 
@@ -210,7 +215,7 @@ export function createCenterFocus(deps: CenterFocusDeps = defaultDeps) {
   let userAsked = 0;
   /** Terminals that existed at the last submit: none of them is the program it started. */
   let preexisting = new WeakSet<Element>();
-  /** The terminal of the program `lastSubmit` started, once it has had the keyboard. */
+  /** The terminal of the program `lastSubmit` started, once it has had the keyboard; its new one after a redraw. */
   let reached: Element | null = null;
   /**
    * The keys and pastes held for `current`. Whatever gives the awaited terminal or field the
@@ -598,6 +603,11 @@ export function createCenterFocus(deps: CenterFocusDeps = defaultDeps) {
     lastSubmit = null;
   }
 
+  function noteAttached(el: Element): void {
+    const xterm = el.querySelector('.xterm');
+    if (xterm) preexisting.add(xterm);
+  }
+
   /** Window focusin: remember, per desktop, what the user is in. */
   function onFocusIn(event: FocusEvent): void {
     const target = event.target;
@@ -731,6 +741,7 @@ export function createCenterFocus(deps: CenterFocusDeps = defaultDeps) {
      */
     noteSubmit(desktopId: string | null | undefined, text: SubmittedText | null = null): void {
       if (!desktopId) return;
+      endSubmit();
       spawnIntent = { desktopId, origin: deps.doc()?.activeElement ?? null, at: deps.now(), text };
       lastSubmit = spawnIntent;
       reached = null;
@@ -769,20 +780,13 @@ export function createCenterFocus(deps: CenterFocusDeps = defaultDeps) {
     },
 
     /**
-     * The user takes the terminal block of `executionId` out of the transcript (to the dock, a tile, another
-     * desktop). If it holds the program of the last submit, they are done starting it: a line typed after this is
-     * not for it, wherever its terminal shows again. Called while the block is still there.
+     * The block `el` shows a program that was running before it: a docked terminal put back, a restored one, a tab
+     * opened again. No submit started it, so it never gets a line typed after one.
      */
-    noteTakenOut(executionId: string): void {
-      for (const xterm of deps.doc()?.querySelectorAll<HTMLElement>('.xterm') ?? []) {
-        if (xterm.closest('[data-execution-id]')?.getAttribute('data-execution-id') !== executionId) continue;
-        const desktopId = desktopOf(xterm);
-        if (desktopId && inNewProgram(xterm, desktopId)) endSubmit();
-      }
-    },
+    noteAttached,
 
-    /** The hand-over for a block mounting on `desktopId` for process `key`, once. */
-    adoptSpawn(desktopId: string | null, key: string | null): SpawnHandOver | null {
+    /** The hand-over for a block (`el`) mounting on `desktopId` for process `key`, once. */
+    adoptSpawn(desktopId: string | null, key: string | null, el: Element | null = null): SpawnHandOver | null {
       if (!desktopId) return null;
       const h = handOvers.get(desktopId);
       if (!h) return null;
@@ -792,6 +796,10 @@ export function createCenterFocus(deps: CenterFocusDeps = defaultDeps) {
       }
       if (h.key !== null && key !== null && h.key !== key) return null;
       handOvers.delete(desktopId);
+      // Another command was submitted since: this block's program is not the one that starts.
+      if (el && lastSubmit && h.at < lastSubmit.at) noteAttached(el);
+      else if (deps.now() - h.at > SPAWN_REDRAW_MS) endSubmit();
+      if (reached && !reached.isConnected) reached = el?.querySelector('.xterm') ?? reached;
       return h.state;
     },
 

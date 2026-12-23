@@ -1651,7 +1651,7 @@
       // unconditionally on every fresh spawn, up to 30s after the submit if the route waited.
       // A block for this same process that unmounted while starting (re-keyed, regrouped) hands
       // its claim and held keys to this one.
-      const adopted = containerRef ? centerFocus.adoptSpawn(desktopOf(containerRef), attachSessionId ?? null) : null;
+      const adopted = containerRef ? centerFocus.adoptSpawn(desktopOf(containerRef), attachSessionId ?? null, containerRef) : null;
       if (adopted && containerRef) {
         if (adopted.pending) pendingInput.prepend(adopted.pending);
         ownClaim = adopted.claim;
@@ -1683,6 +1683,8 @@
           onFocus?.();
           watchFirstFocus(claim);
         }
+      } else if (containerRef) {
+        centerFocus.noteAttached(containerRef);
       }
 
       /**

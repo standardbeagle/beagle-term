@@ -40,7 +40,6 @@ vi.mock('$lib/stores/session-manager.svelte', () => ({
 import { desktopStore } from './desktop.svelte';
 import { processStore } from './process.svelte';
 import { dockStore } from './dock.svelte';
-import { centerFocus } from './center-focus.svelte';
 import { getConnectionStatus, onConnectionChange } from '$lib/stores/messages';
 import { processConnectionKey } from './connection.svelte';
 import { frontKindOf } from '$lib/utils/placeholder';
@@ -1205,25 +1204,6 @@ describe('docking an inline terminal', () => {
     expect(blocks).toHaveLength(1);
     expect(blocks[0].command).toBe('htop');
     expect(blocks[0].outputs.find((o) => o.type === 'pty')).toMatchObject({ sessionManagerId: 'sm-1' });
-  });
-
-  // Else the line typed on this desktop next went into the terminal when it was moved back.
-  it('docking a block and moving a tile end the typing ahead for its terminal', async () => {
-    restoreWslTab();
-    await Promise.resolve();
-    await Promise.resolve();
-    const takenOut = vi.spyOn(centerFocus, 'noteTakenOut');
-    const executionId = startInlinePty('process:htop');
-    const { processId: tileId } = desktopStore.dockTerminal(executionId) as { ok: true; processId: string };
-    expect(takenOut.mock.calls).toEqual([[executionId]]);
-
-    takenOut.mockClear();
-    const tileBlocks = desktopStore.executionsForDesktop('d1')
-      .filter((e) => e.outputs.some((o) => o.type === 'pty')).map((e) => e.id);
-    expect(tileBlocks).toHaveLength(1);
-    expect(desktopStore.moveProcess(tileId, desktopStore.createDesktop())).toBe(true);
-    expect(takenOut.mock.calls).toEqual([[tileBlocks[0]]]);
-    takenOut.mockRestore();
   });
 
   it('a tile with no shell on its session cannot go into the main panel, and stays', async () => {

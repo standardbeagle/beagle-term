@@ -335,35 +335,81 @@ describe('rule b: a terminal the user started', () => {
     expect(d1.input.value).toBe('');
   });
 
-  it('a line typed after docking the new program stays in the input when its terminal comes back', () => {
-    const store = createCenterFocus();
+  /** A program just started on d1 whose block unmounts, then a line typed into the command input. */
+  function blockTakenAway(): { store: ReturnType<typeof createCenterFocus>; d1: ReturnType<typeof desktop>; later(ms: number): void } {
+    let now = 1_000;
+    const store = createCenterFocus({ now: () => now, doc: () => document });
     install(store);
     const d1 = desktop('d1');
     d1.input.focus();
     store.noteSubmit('d1');
     const b = block(d1.out, 'e1');
+    const claim = store.claimSpawn(b.container, { spawned: true });
     b.helper.focus();
-    store.noteTakenOut('e1');
     b.container.remove();
+    store.handOverSpawn('d1', 'proc-1', { claim, pending: '', hadFocus: true });
     d1.input.focus();
     d1.input.value = 'git push';
+    return { store, d1, later: (ms) => { now += ms; } };
+  }
+
+  /** The program's block mounts again, as InlinePtyTerminal does it, and gets the keyboard. */
+  function mountAgain(store: ReturnType<typeof createCenterFocus>, d1: ReturnType<typeof desktop>): string {
     const back = block(d1.out, 'e2');
     const typed: string[] = [];
     disposers.push(store.registerTypeSink(back.container, (data) => typed.push(data)));
+    const adopted = store.adoptSpawn('d1', 'proc-1', back.container);
+    if (!adopted) store.noteAttached(back.container);
     back.helper.focus();
-    expect(typed.join('')).toBe('');
+    return typed.join('') + (adopted?.claim.takeTypeahead() ?? '');
+  }
+
+  // Docked, moved, another tab opened over it: the block is gone, and back once the user asks for it.
+  it.each([1_500, 4_000, 8_000])('a line typed while the program was away %i ms stays in the input when it comes back', (ms) => {
+    const { store, d1, later } = blockTakenAway();
+    later(ms);
+    expect(mountAgain(store, d1)).toBe('');
     expect(d1.input.value).toBe('git push');
   });
 
-  it('docking another terminal leaves the typing ahead of the one that is starting', () => {
+  it('a block back within moments of a redraw still gets what was typed for it, and leaving it again ends that', () => {
+    const { store, d1, later } = blockTakenAway();
+    later(200);
+    expect(mountAgain(store, d1)).toBe('git push');
+    d1.input.focus();
+    d1.input.value = 'next';
+    d1.out.querySelector<HTMLElement>('[data-execution-id="e2"] textarea')!.focus();
+    expect(d1.input.value).toBe('next');
+  });
+
+  it('a redrawn block gets nothing typed after a later submit: that is for the program it starts', () => {
+    const { store, d1, later } = blockTakenAway();
+    d1.input.value = '';
+    later(100);
+    store.noteSubmit('d1');
+    d1.input.value = 'early';
+    later(100);
+    expect(mountAgain(store, d1)).toBe('');
+    expect(d1.input.value).toBe('early');
+    // The new program still gets it.
+    const b = block(d1.out, 'e3');
+    const typed: string[] = [];
+    disposers.push(store.registerTypeSink(b.container, (data) => typed.push(data)));
+    b.helper.focus();
+    expect(typed.join('')).toBe('early');
+  });
+
+  it('a terminal attached while another program starts leaves the typing ahead to that one', () => {
     const store = createCenterFocus();
     install(store);
     const d1 = desktop('d1');
-    block(d1.out, 'old');
     d1.input.focus();
     store.noteSubmit('d1');
-    store.noteTakenOut('old');
     d1.input.value = 'early';
+    const old = block(d1.out, 'e-old');
+    store.noteAttached(old.container);
+    old.helper.focus();
+    expect(d1.input.value).toBe('early');
     const b = block(d1.out, 'e1');
     const typed: string[] = [];
     disposers.push(store.registerTypeSink(b.container, (data) => typed.push(data)));

@@ -43,7 +43,6 @@ import { tryRequest, silenceDeadline } from './rpc';
 import { noteDesktopEdit } from './desktop-edits';
 import type { ShutdownFailure, ShutdownOptions, ShutdownResult } from '$lib/utils/desktop-shutdown';
 import { sendToDock, type DockChordTarget } from './dock-chord';
-import { centerFocus } from './center-focus.svelte';
 import { processStore, type SpawnPlacement } from './process.svelte';
 import { CONTINUED_NOTE } from '$lib/utils/replace-flow';
 import { createProcessSessions } from './process-session';
@@ -597,8 +596,6 @@ function createDesktopStore() {
     if (!owner || owner.detached || owner.desktopId === toDesktopId) return false;
     if (!desktops.some((d) => d.id === toDesktopId)) return false;
     const process = owner.process;
-    // Its terminal unmounts here and mounts again there: what the user types on this desktop is not for it any more.
-    for (const e of processStates.get(processId)?.executions ?? []) centerFocus.noteTakenOut(e.id);
     panes.forgetProcess(owner.desktopId, processId);
     paneTabs.processLeft(owner.desktopId, processId);
     let fallback: string | null = null;
