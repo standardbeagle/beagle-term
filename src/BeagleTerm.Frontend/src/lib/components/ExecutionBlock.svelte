@@ -375,7 +375,7 @@
    */
   const commandChars = $derived(Math.min(tileName.length, 14));
   const whatWidth = $derived(
-    `calc(${commandChars + 8 + (showNoOutput ? 10 : 0)}ch + ${rowMachine ? 84 : 0}px)`);
+    `calc(${commandChars + 8 + (showNoOutput ? 10 : 0) + (execution.enhanced?.title.length ?? 0)}ch + ${rowMachine ? 84 : 0}px)`);
   // Header-only blocks (an `ls`-less `cd`, a silent command) sit tight against the next prompt.
   const hasContent = $derived(execution.outputs.length > 0 || !!execution.lostSessionId);
 
@@ -1345,6 +1345,9 @@
     color: var(--fg-muted);
     font-size: 0.8em;
     white-space: nowrap;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
   }
 
   .no-output {
