@@ -428,11 +428,8 @@ public sealed class PtyHostTests : IAsyncLifetime
         var options = NewOptions(_root);
         _pipes.Add(options.PipeName);
         PtyHostRouting.Start(options);
-        PtyHostClient? first = null;
-        var sw = Stopwatch.StartNew();
-        while ((first = await PtyHostClient.ConnectAsync(options.PipeName, TimeSpan.FromMilliseconds(500), CancellationToken.None)) is null)
-            Assert.True(sw.Elapsed < TestTimeouts.Hang, "the host did not answer");
-        await first.DisposeAsync();
+        await using (var first = await PtyHostClient.ConnectAsync(options.PipeName, TestTimeouts.Hang, CancellationToken.None))
+            Assert.NotNull(first);
 
         for (var i = 0; i < 500; i++)
         {
