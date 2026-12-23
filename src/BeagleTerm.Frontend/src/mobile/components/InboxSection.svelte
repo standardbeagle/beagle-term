@@ -24,7 +24,7 @@
     empty?: string;
     /** The row a tapped notification points at, if it is in this section. */
     focusKey?: string | null;
-    /** Offers "Clear all" for the section's clearable rows (Done). */
+    /** Offers "Clear all" for the section's clearable rows (Needs you, Done). */
     clearable?: boolean;
   }
 

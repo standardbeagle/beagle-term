@@ -20,7 +20,7 @@ public class HandoverTurnTests
 {
     private static readonly DateTime T0 = new(2026, 12, 20, 9, 0, 0, DateTimeKind.Utc);
 
-    private sealed class SilentPty : IPtyConnection
+    internal sealed class SilentPty : IPtyConnection
     {
         private readonly TaskCompletionSource _never = new(TaskCreationOptions.RunContinuationsAsynchronously);
         public SilentPty() => ReaderStream = new Silent(_never.Task);
@@ -224,7 +224,7 @@ public class HandoverTurnTests
         using (await held.WaitAsync(Helpers.TestTimeouts.Hang))
         {
             Assert.True(tick.IsCompleted || await Task.WhenAny(tick, Task.Delay(Helpers.TestTimeouts.Hang)) == tick);
-            adopter.Publisher.Restore("another", handed.Turn, T0);
+            adopter.Publisher.Restore("another", handed.Turn, T0, 0);
         }
         Assert.Equal(T0, adopter.Publisher.TurnStartedAt("another"));
     }

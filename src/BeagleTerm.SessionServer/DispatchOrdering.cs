@@ -243,6 +243,8 @@ internal static class DispatchOrdering
         // A read-only terminal's feed: its chunks stay in order, and a feed throttled behind a full buffer
         // holds only that terminal's feed chain — never the process chain its attach and kill ride.
         Add((r, _) => Scoped("feed", r.GetStringParam("processId")), "process.feed");
+        // Clear, Ignore and its undo of one terminal happen in the order pressed; never behind the terminal's own stream.
+        Add((r, _) => Scoped("attention", r.GetStringParam("processId")), "process.setAttention");
         Add(Process,
             "process.transcript", "process.kill", "process.input", "process.resize",
             // What was typed and never read, asked for after the last key.
