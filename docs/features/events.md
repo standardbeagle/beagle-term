@@ -188,6 +188,13 @@ is bound to (`desktop_processes.tags_json`, migration 15), so a restart keeps it
 a state change or an exit. The poll (`ActivityWaitPoll`) stays as the fallback for a verdict that
 changes between activity ticks. The wait is still decided by the daemon and the CLI does not poll.
 
+With `afterChange` the state counts only once it has changed since the wait began. The terminal counts its
+changes itself, at the moment a hook, a status (OSC 7501) or a report is made, and the wait compares two
+counts. A turn that is over before the wait looks again therefore ends it
+([activity-wait](../states/activity-wait.md)). A program that says nothing and only shows its state on
+the screen is known only when somebody reads that screen: work shorter than the poll can still be missed there.
+A change from before the wait began does not count.
+
 ## The window's Unplaced list on the bus
 
 The GUI backend subscribes every bridge it reaches (`DaemonDesktopBackend.SubscribeUnplacedAsync`,

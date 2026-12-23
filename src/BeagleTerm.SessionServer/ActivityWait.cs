@@ -7,7 +7,7 @@ namespace BeagleTerm.SessionServer;
 /// terminal missing from the list had exited - a decision about the daemon's own records that only
 /// the daemon can make. Pure: the handler feeds it one observation per tick.
 /// </summary>
-internal sealed class ActivityWait(string until, bool afterChange)
+internal sealed class ActivityWait(string until, bool afterChange, ManagedProcess.ActivityChanges? registered = null)
 {
     public const string Exited = "exited";
 
@@ -38,22 +38,24 @@ internal sealed class ActivityWait(string until, bool afterChange)
 
     public string Until { get; } = until;
 
-    // afterChange: a match counts only once the terminal has been seen in a DIFFERENT state - the way to
-    // wait for "idle" right after typing a prompt, which is still idle for the instant before it works.
-    private bool _seenDifferent = !afterChange;
-    private bool _everSeen;
+    // afterChange: a match counts only once the terminal's state has CHANGED since the first observation - the way to
+    // wait for "idle" right after typing a prompt, which is still idle for the instant before it works. The change is
+    // counted by the terminal, not by what this wait happens to see: work that is over before it looks again was missed,
+    // and the wait ran to its time limit.
+    private long? _changesAtStart;
 
-    /// <summary>One observation: is the terminal live, and if so in what state.</summary>
-    public Step Observe(bool live, string? state)
+    /// <summary>One observation: is the terminal live, and if so in what state, and how often that has changed
+    /// (<see cref="ManagedProcess.CurrentActivity(DateTime, out ManagedProcess.ActivityChanges)"/>).</summary>
+    public Step Observe(bool live, string? state, ManagedProcess.ActivityChanges changes)
     {
         if (!live)
         {
             if (Until == Exited) return Step.Reached;
-            return _everSeen ? Step.ExitedWhileWaiting : Step.NotFound;
+            return _changesAtStart is not null || registered is not null ? Step.ExitedWhileWaiting : Step.NotFound;
         }
-        _everSeen = true;
-        if (state != Until) _seenDifferent = true;
-        else if (_seenDifferent && Until != Exited) return Step.Reached;
-        return Step.Pending;
+        // The first look takes time too (it reads the screen): what was said during it is a change since the wait was
+        // registered. What the look itself found is not: that is the state the wait started in.
+        _changesAtStart ??= changes.All - (registered is { } r ? changes.Stated - r.Stated : 0);
+        return state == Until && Until != Exited && (!afterChange || changes.All != _changesAtStart) ? Step.Reached : Step.Pending;
     }
 }
