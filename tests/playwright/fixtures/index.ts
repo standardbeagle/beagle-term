@@ -477,7 +477,8 @@ export async function appMenu(page: Page, item: AppMenuItem): Promise<void> {
 /** Opens Settings the way a user does, from the app menu, and waits for the dialog. */
 export async function openSettings(page: Page): Promise<void> {
   await appMenu(page, "settings");
-  await expect(page.getByRole("dialog", { name: /Settings/i })).toBeVisible({ timeout: 5_000 });
+  // The first open loads the settings code, over 50 files from the dev server: 7s measured on a busy machine.
+  await expect(page.getByRole("dialog", { name: /Settings/i })).toBeVisible({ timeout: 30_000 });
 }
 
 /** A ⋯ menu item as a button: `click()` opens the menu and picks it. */
