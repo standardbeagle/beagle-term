@@ -53,7 +53,7 @@ sealed class QuestionAskedDriver : IScenarioDriver
         {
             Id = id, SessionManagerId = "sm-statewalk", Kind = ProcessKind.Pty, Command = command, Name = command,
             StartedAt = DateTime.UtcNow, Cols = 100, Rows = 30,
-        }, pty, onExited: null, hasScreen: true) 
+        }, pty, onExited: null, hasScreen: true)
         {
             ProcessTable = () => [], StatusClock = _time,
             UnderJobParent = true, StoppedProbe = _ => _job == "Stopped", ResumeSignal = _ => true,

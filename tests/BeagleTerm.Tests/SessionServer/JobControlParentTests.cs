@@ -259,6 +259,35 @@ public class JobControlParentTests
         Assert.True(rig.Proc.Draft.IsOpen(TestTimeouts.Hang));
     }
 
+    /// <summary>The other two keys a stopped program does not get: nobody acted on it with them either.</summary>
+    [Theory]
+    [InlineData(0x1A)]
+    [InlineData(0x1C)]
+    public void AnotherSignalKey_ThrownAwayAtAStoppedProgram_IsNotTheUserActing(byte key)
+    {
+        var rig = new Rig();
+        var acted = 0;
+        rig.Proc.UserTyped = _ => acted++;
+        rig.Stopped = true;
+
+        Type(rig.Proc, [key], fromUser: true);
+
+        Assert.Empty(rig.Written);
+        Assert.Equal(0, acted);
+    }
+
+    /// <summary>Text with a Ctrl+C behind it: the text is written, so it is the user's line; the key that would clear it is not.</summary>
+    [Fact]
+    public void TextWithASignalKey_AtAStoppedProgram_LeavesTheTextAsTheUsersLine()
+    {
+        var rig = new Rig { Stopped = true };
+
+        Type(rig.Proc, [.. "abc"u8, 0x03], fromUser: true);
+
+        Assert.Equal("abc"u8.ToArray(), rig.Written);
+        Assert.True(rig.Proc.Draft.IsOpen(TestTimeouts.Hang));
+    }
+
     private static void Type(ManagedProcess proc, byte[] keys, bool fromUser) =>
         proc.WriteInput(Convert.ToBase64String(keys), fromUser);
 
