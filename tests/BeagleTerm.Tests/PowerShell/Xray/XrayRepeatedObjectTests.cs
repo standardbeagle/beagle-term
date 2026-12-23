@@ -120,6 +120,8 @@ public class XrayRepeatedObjectTests
     [Fact]
     public void Cut_short_after_an_earlier_drop_only_the_earlier_one_counts()
     {
+        // The next stage has emitted something, so what it did not emit is no longer taken for held back.
+        _rec.Record(0, _b); _rec.Record(1, _b);
         _rec.Record(0, _a);
         _rec.Record(0, _a);
         _rec.BrokenByNext(0);
@@ -128,7 +130,7 @@ public class XrayRepeatedObjectTests
 
         Assert.Equal("filtered", stage.NextStage);
         Assert.Equal(1, stage.Dropped);
-        Assert.Equal([stage.Samples[0].Id], stage.DroppedSampleIds);
+        Assert.Equal([stage.Samples[1].Id], stage.DroppedSampleIds);
     }
 
     [Fact]
