@@ -604,7 +604,7 @@ public class ActivityClassifierTests
     [InlineData("claude", "claude")]
     [InlineData(@"C:\Program Files\x\codex.cmd /c", "codex")]
     [InlineData(@"C:\Program Files\x\Claude.EXE", "Claude")]
-    [InlineData(@"C:\My.Tools v1.2\agy.bat\t-p", "agy")]
+    [InlineData("C:\\My.Tools v1.2\\agy.bat\t-p", "agy")]
     [InlineData("run.command --x", "run")]
     [InlineData("./tool.example a.exe b", "tool.example a")]
     [InlineData("claude --note\nsee setup.exe", "claude")]
