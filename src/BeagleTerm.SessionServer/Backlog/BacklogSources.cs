@@ -58,12 +58,14 @@ internal sealed class BacklogSources : IDisposable
     private readonly SemaphoreSlim _renewing = new(1, 1);
     private ITimer? _pullTimer;
     private ITimer? _renewTimer;
+    private readonly DateTime _startedAt;
     private int _disposed;
 
     public BacklogSources(BacklogService service, IEnumerable<IBacklogSource> adapters, TimeProvider? time = null)
     {
         _service = service;
         _time = time ?? TimeProvider.System;
+        _startedAt = Now;
         _adapters = adapters.ToDictionary(a => a.Kind, StringComparer.Ordinal);
         service.Claim = ClaimAsync;
         service.LeaseEnded = OnLeaseEnded;
@@ -365,8 +367,8 @@ internal sealed class BacklogSources : IDisposable
         }
     }
 
-    /// <summary>A renewal period within reason: at least a minute, at most ten.</summary>
-    private static int RenewSeconds(TimeSpan every) => (int)Math.Clamp(every.TotalSeconds, 60, 600);
+    /// <summary>A renewal period within reason: no shorter than one pass of the timer, at most ten minutes.</summary>
+    private static int RenewSeconds(TimeSpan every) => (int)Math.Clamp(every.TotalSeconds, RenewTick.TotalSeconds, 600);
 
     private string? NoteFor(BacklogItem item)
     {
@@ -403,7 +405,10 @@ internal sealed class BacklogSources : IDisposable
                     EndLease(item, false, "its run is not going on", ifNothingRuns: true);
                     continue;
                 }
-                if ((lease.RenewedAt ?? lease.ClaimedAt) + TimeSpan.FromSeconds(Math.Max(60, lease.RenewEverySeconds)) > now) continue;
+                var last = lease.RenewedAt ?? lease.ClaimedAt;
+                // A lease from before this daemon may have ended with the last one's session, which leaves the task free to
+                // anyone: it is asked for again on the first pass, not when it would have been due.
+                if (last >= _startedAt && last + TimeSpan.FromSeconds(Math.Max(RenewTick.TotalSeconds, lease.RenewEverySeconds)) > now) continue;
                 await RenewOneAsync(item, lease, ct).ConfigureAwait(false);
             }
         }

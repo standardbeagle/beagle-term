@@ -586,7 +586,7 @@ func TestBacklogSourceRemove_SaysWhatWentAndWhyNot(t *testing.T) {
 func TestBacklogListSaysWhereAnImportCameFrom(t *testing.T) {
 	c := &fakeCaller{answers: map[string][]string{"backlog.list": {`{"items":[
  {"id":"bl_1","project":"k","projectName":"web","title":"From wt","priority":"normal","state":"running","processId":"p1",
-  "source":{"kind":"worktrack","ref":"019b","url":"https://t/ui/tasks/019b","sourceId":"src_1"},"lease":{"state":"held"}},
+  "source":{"kind":"worktrack","ref":"019b","url":"https://t/ui/t/019b","sourceId":"src_1"},"lease":{"state":"held"}},
  {"id":"bl_2","project":"k","projectName":"web","title":"Typed","priority":"normal","state":"queued","source":{"kind":"bctl"}}],
  "paused":{"global":false,"projects":[]},"maxRunning":2,"running":1}`}}}
 	code, out, _ := runBacklogTest(t, c, backlogTestEnv("", true, nil), "list")

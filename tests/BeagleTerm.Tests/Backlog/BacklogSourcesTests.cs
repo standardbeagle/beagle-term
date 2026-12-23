@@ -75,15 +75,17 @@ public sealed class BacklogSourcesTests : IDisposable
             if (Leases.TryGetValue(reference, out var other) && other != holder)
                 return Task.FromResult<SourceClaim>(new SourceClaim.Taken("someone else holds it"));
             Leases[reference] = holder;
-            return Task.FromResult<SourceClaim>(new SourceClaim.Claimed(new SourceLease("grant-" + reference, null, TimeSpan.FromMinutes(2))));
+            return Task.FromResult<SourceClaim>(new SourceClaim.Claimed(new SourceLease("grant-" + reference, null, RenewEvery)));
         }
 
         public Task<SourceRenewal> RenewAsync(BacklogSourceConfig source, string reference, string holder, CancellationToken ct)
         {
             Note("renew " + reference);
             Renewing?.Invoke();
-            return Task.FromResult(NextRenewal ?? new SourceRenewal.Renewed(new SourceLease(null, null, TimeSpan.FromMinutes(2))));
+            return Task.FromResult(NextRenewal ?? new SourceRenewal.Renewed(new SourceLease(null, null, RenewEvery)));
         }
+
+        public TimeSpan RenewEvery { get; set; } = TimeSpan.FromMinutes(2);
 
         public Task<string> CompleteAsync(BacklogSourceConfig source, string reference, string holder, CancellationToken ct)
         {
@@ -450,6 +452,47 @@ public sealed class BacklogSourcesTests : IDisposable
         service.OnExited(Only(service, "T-1").ProcessId!, 0);
         await sources.EndingsSettled();
         Assert.Empty(_fake.Completed);
+    }
+
+    [Fact]
+    public async Task AShortLease_IsRenewedAtTheSourcesOwnPace()
+    {
+        var (service, sources) = NewBacklog();
+        AddSource(sources);
+        _fake.RenewEvery = TimeSpan.FromSeconds(30);
+        _fake.Ready.Add(("T-1", "first", "normal"));
+        await sources.PullAsync(CancellationToken.None);
+        await service.TickAsync(CancellationToken.None);
+        Assert.Equal(30, Only(service, "T-1").Lease!.RenewEverySeconds);
+
+        _time.Advance(TimeSpan.FromSeconds(29));
+        await sources.RenewAsync(CancellationToken.None);
+        Assert.Equal(0, _fake.Count("renew"));
+        _time.Advance(TimeSpan.FromSeconds(1));
+        await sources.RenewAsync(CancellationToken.None);
+        Assert.Equal(1, _fake.Count("renew"));
+        Assert.Equal(30, Only(service, "T-1").Lease!.RenewEverySeconds);
+    }
+
+    [Fact]
+    public async Task ALeaseFromBeforeARestart_IsRenewedOnTheFirstPass()
+    {
+        var db = Path.Combine(_root, "backlog.db");
+        var (service, sources) = NewBacklog(db);
+        AddSource(sources);
+        _fake.Ready.Add(("T-1", "first", "normal"));
+        await sources.PullAsync(CancellationToken.None);
+        await service.TickAsync(CancellationToken.None);
+        Assert.Equal(BacklogStates.Running, Only(service, "T-1").State);
+        sources.Dispose();
+        service.Dispose();
+
+        _time.Advance(TimeSpan.FromSeconds(1)); // long before the lease is due
+        var (_, sourcesAgain) = NewBacklog(db);
+        await sourcesAgain.RenewAsync(CancellationToken.None);
+        Assert.Equal(1, _fake.Count("renew"));
+        await sourcesAgain.RenewAsync(CancellationToken.None);
+        Assert.Equal(1, _fake.Count("renew"));
     }
 
     [Fact]

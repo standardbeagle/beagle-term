@@ -11,9 +11,31 @@ namespace BeagleTerm.SessionServer.Backlog;
 /// <param name="Text">The text content, joined; a refusal's message.</param>
 internal sealed record McpToolResult(bool IsError, JsonElement? Structured, string Text)
 {
+    /// <summary>The answer as JSON: what the tool sent as structured content, or its text when that is a JSON value. Null: neither.</summary>
+    public JsonElement? Body
+    {
+        get
+        {
+            if (Structured is { } sent) return sent;
+            if (Text.AsSpan().TrimStart() is not ['{' or '[', ..]) return null;
+            try
+            {
+                using var doc = JsonDocument.Parse(Text);
+                return doc.RootElement.Clone();
+            }
+            catch (JsonException) { return null; }
+        }
+    }
+
+    /// <summary>What a refusal says to a person: the message of <c>{"problem":{"code","path","message"}}</c>, else the text as sent.</summary>
+    public string Reason =>
+        IsError && Body is { ValueKind: JsonValueKind.Object } b && b.TryGetProperty("problem", out var p) && p.ValueKind == JsonValueKind.Object
+        && p.TryGetProperty("message", out var m) && m.GetString() is { Length: > 0 } said ? said : Text;
+
     /// <summary>
     /// A refusal's code: the leading <c>snake_case</c> word of its text (<c>lease_held: …</c>, <c>lease_lost</c>), or the
-    /// <c>error</c> field of a JSON body (<c>{"error":"invalid_request",…}</c>). Empty when there is none.
+    /// <c>problem.code</c> or <c>error</c> field of a JSON body (<c>{"problem":{"code":"leased",…}}</c>,
+    /// <c>{"error":"invalid_request",…}</c>). Empty when there is none.
     /// </summary>
     public string Code
     {
@@ -25,6 +47,8 @@ internal sealed record McpToolResult(bool IsError, JsonElement? Structured, stri
                 try
                 {
                     using var doc = JsonDocument.Parse(t);
+                    if (doc.RootElement.TryGetProperty("problem", out var p) && p.ValueKind == JsonValueKind.Object
+                        && p.TryGetProperty("code", out var c) && c.ValueKind == JsonValueKind.String) return c.GetString() ?? "";
                     if (doc.RootElement.TryGetProperty("error", out var e) && e.ValueKind == JsonValueKind.String) return e.GetString() ?? "";
                 }
                 catch (JsonException) { }
