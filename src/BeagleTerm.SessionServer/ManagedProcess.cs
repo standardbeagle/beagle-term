@@ -2840,7 +2840,10 @@ internal sealed class ManagedProcess : IExitedPtyHolder
     }
 
     /// <summary>Output that follows the seeded screen, shown but not observed (<see cref="PtyOutputPump.SeedReplay"/>).</summary>
-    internal void SeedReplay(byte[] output) => _pump.SeedReplay(output);
+    internal void SeedReplay(IReadOnlyList<ReplayPiece> pieces)
+    {
+        foreach (var piece in pieces) _pump.SeedReplay(piece.Output, piece.Lost);
+    }
 
     /// <summary>The adopter's half: the donor's screen, before the first live byte.</summary>
     internal void SeedScreen(string? snapshot)

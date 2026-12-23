@@ -1,9 +1,9 @@
 namespace BeagleTerm.PtyHost;
 
 /// <summary>
-/// Whether the host may read more of a terminal's output, or has to wait because its ring is full of output nobody has
-/// taken yet. Waiting is what slows a program down: its terminal fills up and its next write blocks, exactly as when a
-/// session server reads the terminal itself. Without it the ring wrapped over output that had not been sent, and a
+/// Whether the host may keep what it has read of a terminal's output, or has to wait because its ring is full of output
+/// nobody has taken yet. It reads no further while it waits, and that is what slows a program down: its terminal fills up
+/// and its next write blocks, exactly as when a session server reads the terminal itself. Without it the ring wrapped over output that had not been sent, and a
 /// normal window lost lines out of the middle of a listing without a word.
 ///
 /// <para>
@@ -30,15 +30,15 @@ internal sealed class RingRoom(TimeProvider clock, int ringBytes, TimeSpan? long
     public bool RanOn { get; private set; }
 
     /// <summary>
-    /// How much longer to wait before the next read, or null when it may be made now.
+    /// How much longer to hold on to what was read, or null when it may be put into the ring now.
     /// </summary>
-    /// <param name="end">The offset the next byte read will get.</param>
+    /// <param name="end">The offset its first byte will get.</param>
     /// <param name="taken">The offset up to which the output was taken.</param>
-    /// <param name="next">The most the next read can return.</param>
-    public TimeSpan? Wait(long end, long taken, int next)
+    /// <param name="read">How many bytes were read.</param>
+    public TimeSpan? HoldFor(long end, long taken, int read)
     {
         if (RanOn) return null;
-        if (end + next - taken <= ringBytes)
+        if (end + read - taken <= ringBytes)
         {
             _fullSince = null;
             return null;

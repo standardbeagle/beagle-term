@@ -365,7 +365,8 @@ internal sealed class HostSession
     private readonly Action<HostSession> _forget;
     private readonly object _lock = new();
     private readonly byte[] _ring = new byte[RingBytes];
-    private readonly SemaphoreSlim _kick = new(0);
+    // Of the current attach: each has its own send loop.
+    private Channel<bool> _kick = NewKick();
     private readonly Channel<byte[]> _input = Channel.CreateUnbounded<byte[]>(new UnboundedChannelOptions { SingleReader = true });
     private readonly TimeProvider _clock = TimeProvider.System;
     private readonly RingRoom _room;
@@ -420,7 +421,6 @@ internal sealed class HostSession
         _pty.ProcessExited += OnExited;
         if (UnheardExit.Of(_pty) is not null) OnExited(this, null);
         _ = Task.Run(ReadLoopAsync);
-        _ = Task.Run(SendLoopAsync);
         _ = Task.Run(InputLoopAsync);
     }
 
@@ -432,6 +432,8 @@ internal sealed class HostSession
         bool gap;
         lock (_lock)
         {
+            Kick(); // the send loop of the attach before this one ends
+            _kick = NewKick();
             previous = _attached;
             var start = RingStart;
             gap = from < start;
@@ -452,10 +454,11 @@ internal sealed class HostSession
     {
         lock (_lock)
         {
-            if (_attached != client) return;
+            if (_attached != client || _ready) return;
             _ready = true;
+            var (no, kicks) = (_attachNo, _kick.Reader);
+            _ = Task.Run(() => SendLoopAsync(client, no, kicks));
         }
-        _kick.Release();
     }
 
     public void DetachIf(HostClient client)
@@ -464,6 +467,7 @@ internal sealed class HostSession
         {
             if (_attached == client) _attached = null;
         }
+        Kick();
     }
 
     /// <summary>
@@ -553,7 +557,8 @@ internal sealed class HostSession
             catch { /* already gone */ }
             HangUpSession(sid, groups);
             try { _pty.Dispose(); } catch { }
-            _kick.Release();
+            _log.Write($"session {Id} closed");
+            Kick();
         });
     }
 
@@ -602,9 +607,9 @@ internal sealed class HostSession
         var buffer = new byte[16 * 1024];
         try
         {
-            while (await ReadChunkAsync(buffer).ConfigureAwait(false)) _kick.Release();
+            while (await ReadChunkAsync(buffer).ConfigureAwait(false)) Kick();
             lock (_lock) _readDone = true;
-            _kick.Release();
+            Kick();
             await _closing.Task.ConfigureAwait(false);
             while (await _pty.ReaderStream.ReadAsync(buffer).ConfigureAwait(false) > 0) { }
         }
@@ -613,62 +618,53 @@ internal sealed class HostSession
             // The pseudoconsole closed under the read: the same end as EOF.
         }
         lock (_lock) _readDone = true;
-        _kick.Release();
+        Kick();
     }
 
-    /// <summary>One read into the ring. False when that was the end of the output.</summary>
+    /// <summary>One read, kept in the ring once that has room for it. False when that was the end of the output.</summary>
     private async Task<bool> ReadChunkAsync(byte[] buffer)
     {
-        await RoomAsync(buffer.Length).ConfigureAwait(false);
         var n = await _pty.ReaderStream.ReadAsync(buffer).ConfigureAwait(false);
         if (n <= 0) return false;
-        lock (_lock)
-        {
-            if (_readDone) return false; // the end was decided while this read waited
-            var at = (int)(_end % RingBytes);
-            var first = Math.Min(n, RingBytes - at);
-            Buffer.BlockCopy(buffer, 0, _ring, at, first);
-            if (first < n) Buffer.BlockCopy(buffer, first, _ring, 0, n - first);
-            _end += n;
-            _lastOutputAt = _clock.GetTimestamp();
-            // Here, not only when the quiet is looked at: a child that never stops writing pushes the program's
-            // own last output out of the ring long before that.
-            return !_exited || ExitDrain.Left(TimeSpan.Zero, TimeSpan.Zero, _end - _endAtExit, mayFlood: true) is not null;
-        }
-    }
-
-    /// <summary>Waits until the ring has room for <paramref name="next"/> more bytes, or may be written over (<see cref="RingRoom"/>).</summary>
-    private async Task RoomAsync(int next)
-    {
         while (true)
         {
             TimeSpan left;
             Task made;
-            var ranOn = false;
             lock (_lock)
             {
+                if (_readDone) return false; // the end was decided while this read waited
                 var ranOnBefore = _room.RanOn;
-                if (Volatile.Read(ref _closed) == 1 || _room.Wait(_end, _takenTo, next) is not { } wait)
+                // Asked where it is written: a session server that attached since the read was started may want output from
+                // further back than the one before it had taken.
+                if (Volatile.Read(ref _closed) == 1 || _room.HoldFor(_end, _takenTo, n) is not { } wait)
                 {
                     EndWaitLocked();
-                    ranOn = _room.RanOn && !ranOnBefore;
-                    left = default;
-                    made = Task.CompletedTask;
+                    if (_room.RanOn && !ranOnBefore)
+                        _log.Write($"session {Id}: no output was taken for {_room.Limit.TotalSeconds:0} s; the program runs on and its oldest output is lost");
+                    KeepLocked(buffer, n);
+                    // Here, not only when the quiet is looked at: a child that never stops writing pushes the program's
+                    // own last output out of the ring long before that.
+                    return !_exited || ExitDrain.Left(TimeSpan.Zero, TimeSpan.Zero, _end - _endAtExit, mayFlood: true) is not null;
                 }
-                else
-                {
-                    if (_roomMade is null) _waitingSince = _clock.GetTimestamp();
-                    _roomMade = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-                    made = _roomMade.Task;
-                    left = wait;
-                }
+                if (_roomMade is null) _waitingSince = _clock.GetTimestamp();
+                _roomMade = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+                made = _roomMade.Task;
+                left = wait;
             }
-            if (ranOn) _log.Write($"session {Id}: no output was taken for {_room.Limit.TotalSeconds:0} s; the program runs on and its oldest output is lost");
-            if (left == default) return;
             // A timer counts whole milliseconds: rounded up, or the last part of one is spent looking again and again.
             try { await made.WaitAsync(TimeSpan.FromMilliseconds(Math.Ceiling(left.TotalMilliseconds)), _clock).ConfigureAwait(false); }
             catch (TimeoutException) { }
         }
+    }
+
+    private void KeepLocked(byte[] buffer, int n)
+    {
+        var at = (int)(_end % RingBytes);
+        var first = Math.Min(n, RingBytes - at);
+        Buffer.BlockCopy(buffer, 0, _ring, at, first);
+        if (first < n) Buffer.BlockCopy(buffer, first, _ring, 0, n - first);
+        _end += n;
+        _lastOutputAt = _clock.GetTimestamp();
     }
 
     /// <summary>
@@ -703,7 +699,7 @@ internal sealed class HostSession
         }
         _log.Write($"session {Id} pid {Pid} exited ({_exitCode}{(_exitSignal != 0 ? $", signal {_exitSignal}" : "")})");
         _ = Task.Run(EndOutputWhenQuietAsync);
-        _kick.Release();
+        Kick();
     }
 
     /// <summary>
@@ -726,27 +722,27 @@ internal sealed class HostSession
             if (left is not { } wait) break;
             await Task.Delay(wait, _clock).ConfigureAwait(false);
         }
-        _kick.Release();
+        Kick();
     }
 
-    private async Task SendLoopAsync()
+    /// <summary>
+    /// Sends to the holder of attach <paramref name="attachNo"/>, until another takes its place. One loop per attach: a
+    /// session server that has stopped reading keeps its own loop waiting, never the one of its successor.
+    /// </summary>
+    private async Task SendLoopAsync(HostClient client, long attachNo, ChannelReader<bool> kicks)
     {
         while (true)
         {
-            await _kick.WaitAsync().ConfigureAwait(false);
-            if (Volatile.Read(ref _closed) == 1) return;
             while (true)
             {
-                HostClient? client;
-                byte[]? frame = null;
-                byte[]? gap = null;
-                long attachNo, takenTo;
+                Task<bool> sent;
+                long takenTo;
                 lock (_lock)
                 {
-                    attachNo = _attachNo;
-                    client = _ready ? _attached : null;
-                    if (client is null) break;
+                    if (Volatile.Read(ref _closed) == 1 || _attachNo != attachNo || _attached != client) return;
                     var start = RingStart;
+                    byte[]? frame = null;
+                    byte[]? gap = null;
                     if (_sentTo < start)
                     {
                         gap = PtyHostFrames.Control(new JsonObject { ["op"] = "gap", ["session"] = Id, ["from"] = _sentTo, ["to"] = start });
@@ -776,9 +772,11 @@ internal sealed class HostSession
                         break;
                     }
                     takenTo = _sentTo;
+                    // Started under the lock, so it has its place in the client's line of writes: if this client attaches
+                    // again, the reply to that comes after it and not before.
+                    sent = client.TrySendAsync(gap is null ? frame! : frame is null ? gap : [.. gap, .. frame]);
                 }
-                if (gap is not null && !await client.TrySendAsync(gap).ConfigureAwait(false)) { DetachIf(client); break; }
-                if (frame is not null && !await client.TrySendAsync(frame).ConfigureAwait(false)) { DetachIf(client); break; }
+                if (!await sent.ConfigureAwait(false)) { DetachIf(client); return; }
                 lock (_lock)
                 {
                     // An attach while this was sent has said itself from where it wants the output.
@@ -787,8 +785,15 @@ internal sealed class HostSession
                     RoomMayBeMadeLocked();
                 }
             }
+            await kicks.ReadAsync().ConfigureAwait(false);
         }
     }
+
+    /// <summary>There may be something to send, or to stop sending for.</summary>
+    private void Kick() => Volatile.Read(ref _kick).Writer.TryWrite(true);
+
+    /// <summary>One place: a kick that finds another waiting adds nothing.</summary>
+    private static Channel<bool> NewKick() => Channel.CreateBounded<bool>(new BoundedChannelOptions(1) { FullMode = BoundedChannelFullMode.DropWrite });
 
     private async Task InputLoopAsync()
     {

@@ -451,7 +451,7 @@ public sealed partial class SessionServer
     }
 
     private abstract record TakeOver(uint Session);
-    private sealed record Recovered(uint Session, CrashNote Note, HostPtyConnection Connection, byte[] Replay) : TakeOver(Session);
+    private sealed record Recovered(uint Session, CrashNote Note, HostPtyConnection Connection, IReadOnlyList<ReplayPiece> Replay) : TakeOver(Session);
     /// <summary>Cannot be taken over, now or later: its terminal is ended.</summary>
     private sealed record Ended(uint Session) : TakeOver(Session);
     /// <summary>Did not answer in time: left running, and tried again (<see cref="TakeOverLeftAsync"/>).</summary>
@@ -494,25 +494,37 @@ public sealed partial class SessionServer
 
             // What the last server had been sent is replayed onto the screen here, silently, before anything observes the
             // terminal: its bells and notifications were raised once already. What came after it is read live.
-            var replay = new MemoryStream();
+            var replay = new List<ReplayPiece>();
+            var output = new MemoryStream();
+            long missing = 0;
             var buffer = new byte[ManagedProcess.ReadBufferBytes];
             while (true)
             {
                 connection.SkipGap();
-                SayWhatIsMissing();
+                PassWhatIsMissing();
                 if (connection.Consumed >= kept.SentTo) break;
                 var want = (int)Math.Min(buffer.Length, kept.SentTo - connection.Consumed);
                 var n = await connection.ReaderStream.ReadAsync(buffer.AsMemory(0, want), step.Token).ConfigureAwait(false);
-                SayWhatIsMissing();
+                PassWhatIsMissing();
                 if (n == 0) break;
-                replay.Write(buffer, 0, n);
+                output.Write(buffer, 0, n);
             }
+            EndPiece();
 
-            void SayWhatIsMissing()
+            // Said by the screen when it gets there: how depends on what it shows by then.
+            void PassWhatIsMissing()
             {
-                if (connection!.TakeLost() is > 0 and var lost) replay.Write(PtyOutputPump.LostLine(lost));
+                if (connection!.TakeLost() is not (> 0 and var lost)) return;
+                EndPiece();
+                missing = lost;
             }
-            return new Recovered(session.Session, note, connection, replay.ToArray());
+            void EndPiece()
+            {
+                if (output.Length > 0 || missing > 0) replay.Add(new ReplayPiece(missing, output.ToArray()));
+                output.SetLength(0);
+                missing = 0;
+            }
+            return new Recovered(session.Session, note, connection, replay);
         }
         catch (Exception ex) when (ex is IOException or TimeoutException or OperationCanceledException or PtyHostRequestException or InvalidDataException)
         {

@@ -52,16 +52,17 @@ public sealed partial class HostOutputFlowTests : IAsyncLifetime
     // ── the program ──
 
     /// <summary>
-    /// Numbered lines, more than twice what the host keeps. In a Unix terminal each is one row of the screen: the rest of it are
+    /// Numbered lines, far more than the host keeps. In a Unix terminal each is one row of the screen: the rest of it are
     /// colour codes, so the screen still holds every line at the end. ConPTY takes such codes out, so there it is plain text.
+    /// Plain, for a pipes process, it is less than what the session server keeps of one (DetachBufferLimits.MaxBytes).
     /// </summary>
     private int WriteListing(bool plain)
     {
         var (lines, rest) = OperatingSystem.IsWindows()
-            ? (30_000, new string('x', 88))
-            : (450, plain ? new string('x', 5_000) : string.Concat(Enumerable.Repeat("\u001b[0m", 1_250)));
+            ? (plain ? 16_000 : 30_000, new string('x', 88))
+            : plain ? (330, new string('x', 5_000)) : (450, string.Concat(Enumerable.Repeat("\u001b[0m", 1_250)));
         File.WriteAllText(In("listing"), string.Concat(Enumerable.Range(1, lines).Select(i => $"line-{i:D6} {rest}\n")));
-        Assert.True(new FileInfo(In("listing")).Length > 2 * KeptByTheHost);
+        Assert.InRange(new FileInfo(In("listing")).Length, 3 * KeptByTheHost / 2, plain ? BeagleTerm.SessionServer.DetachBufferLimits.MaxBytes : long.MaxValue);
         return lines;
     }
 
@@ -85,6 +86,12 @@ public sealed partial class HostOutputFlowTests : IAsyncLifetime
         await UntilAsync(async () => (client = await PtyHostClient.ConnectAsync(_options!.PipeName, TimeSpan.FromMilliseconds(500), CancellationToken.None)) is not null,
             "the host to answer");
         return client!;
+    }
+
+    private bool HostSaid(string line)
+    {
+        using var log = new StreamReader(new FileStream(_options!.LogPath!, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete));
+        return log.ReadToEnd().Contains(line, StringComparison.Ordinal);
     }
 
     private static async Task<bool> WaitsAsync(PtyHostClient client) => (await client.ListAsync(CancellationToken.None)).Any(s => s.Waiting);
@@ -376,6 +383,31 @@ public sealed partial class HostOutputFlowTests : IAsyncLifetime
     }
 
     /// <summary>
+    /// A session server that has stopped reading, and has not gone, keeps nothing from the one that takes its place: the host
+    /// is still in the middle of a write to it. Some output may have gone to it, and is then said to be missing.
+    /// </summary>
+    [Fact]
+    public async Task AServerThatStoppedReading_DoesNotHoldUpTheOneThatTakesItsPlace()
+    {
+        var lines = WriteListing(plain: false);
+        var (app, args) = Program();
+        var program = PtyHostTests.Shell("");
+        (program.App, program.CommandLine) = (app, args);
+        var (session, pid) = await StartWithoutTakerAsync(program, "--longest-wait-ms", $"{4 * TestTimeouts.Hang.TotalMilliseconds:0}");
+        await using var stuck = await ConnectAsync();
+        await stuck.AttachAsync(session, 0, pid, CancellationToken.None);
+        stuck.ReadsHeldForTests = Task.Delay(Timeout.Infinite);
+        await using var client = await ConnectAsync();
+        Say("go");
+        Say("end");
+        await UntilAsync(() => WaitsAsync(client), "the program to be held up behind a server that does not read");
+
+        var taken = await client.AttachAsync(session, 0, pid, CancellationToken.None);
+
+        AssertInOrder(await ReadToEndAsync(taken), 0, lines, "the server that took its place");
+    }
+
+    /// <summary>
     /// The program has written its last bytes and ended, and the host has no room to read them. The end is not told as if the
     /// terminal had gone quiet: they are still in it.
     /// </summary>
@@ -383,9 +415,8 @@ public sealed partial class HostOutputFlowTests : IAsyncLifetime
     public async Task AProgramThatEndsWhileTheHostIsFull_IsReadToItsLastByte()
     {
         Skip.If(OperatingSystem.IsWindows(), "how much a terminal holds by itself is only known on Unix");
-        // Up to 16 KB are read at a time, so the reading stops this far before the ring is full; the rest fits in the terminal.
-        const int stopsAt = KeptByTheHost - 16 * 1024;
-        const int total = stopsAt + 6 * 1024;
+        // A little more than the ring holds: what does not fit is in the host's hand and in the terminal.
+        const int total = KeptByTheHost + 6 * 1024;
         var (session, pid) = await StartWithoutTakerAsync(PtyHostTests.Shell(
             $"stty -opost; while [ ! -e '{In("go")}' ]; do sleep 0.05; done; head -c {total - 4} /dev/zero | tr '\\0' x; printf LAST; : > '{In("done")}'"));
         await using var client = await ConnectAsync();
@@ -448,7 +479,7 @@ public sealed partial class HostOutputFlowTests : IAsyncLifetime
         else client.SendControl(new System.Text.Json.Nodes.JsonObject { ["op"] = "close", ["session"] = session });
 
         await UntilAsync(() => Task.FromResult(!LiveUpgradeTests.IsAlive(pid)), "the program to end");
-        if (how == "close") await UntilAsync(async () => (await client.ListAsync(CancellationToken.None)).Count == 0, "the host to let go of it");
+        if (how == "close") await UntilAsync(() => Task.FromResult(HostSaid($"session {session} closed")), "the host to be done with closing the terminal");
         else await ReadToEndAsync(await client.AttachAsync(session, 0, pid, CancellationToken.None));
     }
 }
