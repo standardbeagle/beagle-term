@@ -39,7 +39,7 @@ public sealed class MessageRouter : IDisposable, IAsyncDisposable
     private readonly WindowAttention? _attention;
 
     /// <summary>Files on the hosts this backend reaches, for the web host's downloads.</summary>
-    internal Transfers.HostFileSource HostFiles { get; }
+    internal Transfers.HostFileSource HostFiles { get; private set; }
 
     private bool _disposed;
 

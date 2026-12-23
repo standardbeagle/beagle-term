@@ -1,0 +1,157 @@
+/**
+ * Saves a file of any size from a terminal's computer to this device (DESIGN.md "Files"). A page would have to hold the
+ * whole file in memory before it could save it, so the browser's own download manager takes the bytes and writes them as
+ * they come: the page asks the web host for the file and gets a one-use token, posts it in a form (never in a URL), and
+ * then asks how far it is. The host sends the length first and breaks the connection on any failure, so the browser never
+ * keeps a part as if it were the file.
+ */
+import { TransferError } from '$lib/utils/host-file-transfer';
+
+const API = '/api/files/download/';
+const POLL_MS = 1000;
+/** A browser that has not asked for the file by now will not: it blocks downloads here, or has none to give. */
+export const START_WITHIN_MS = 20_000;
+/** How long the web host may be out of reach before the page stops saying how far the file is. */
+export const LOST_AFTER_MS = 120_000;
+
+export interface DeviceDownloadEnv {
+  fetch(path: string, init: RequestInit): Promise<Response>;
+  /** Hands the token to the browser: from here the bytes are its download, not the page's. Returns the clean-up. */
+  submit(action: string, token: string): () => void;
+  wait(ms: number): Promise<void>;
+  now(): number;
+}
+
+interface Status {
+  state: 'opening' | 'ready' | 'sending' | 'sent' | 'failed' | 'cancelled' | 'expired';
+  sent: number;
+  size: number;
+  error?: string | null;
+  message?: string | null;
+}
+
+/** Posts the token into a hidden frame: a refusal then shows nowhere and the app stays; the page asks for the reason. */
+export function submitToFrame(action: string, token: string, doc: Document = document): () => void {
+  const frame = doc.createElement('iframe');
+  frame.name = `download-${Math.random().toString(36).slice(2)}`;
+  frame.hidden = true;
+  const form = doc.createElement('form');
+  form.method = 'post';
+  form.action = action;
+  form.target = frame.name;
+  form.hidden = true;
+  const field = doc.createElement('input');
+  field.type = 'hidden';
+  field.name = 'token';
+  field.value = token;
+  form.append(field);
+  doc.body.append(frame, form);
+  form.submit();
+  form.remove();
+  return () => frame.remove();
+}
+
+const browserEnv: DeviceDownloadEnv = {
+  fetch: (path, init) => fetch(path, init),
+  submit: submitToFrame,
+  wait: (ms) => new Promise((done) => setTimeout(done, ms)),
+  now: () => Date.now()
+};
+
+const CODES: Record<string, string> = { scope: 'forbidden', 'not-found': 'too-old', busy: 'limit' };
+
+export async function downloadToDevice(
+  file: { path: string; processId?: string | null; sessionManagerId?: string | null },
+  options: { onProgress?: (sent: number, total: number, name: string) => void; signal?: AbortSignal } = {},
+  env: DeviceDownloadEnv = browserEnv
+): Promise<{ name: string; size: number }> {
+  const post = (verb: string, body: unknown) =>
+    env.fetch(API + verb, {
+      method: 'POST',
+      credentials: 'same-origin',
+      cache: 'no-store',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body)
+    });
+  const cancelled = () => new TransferError('Cancelled', 'cancelled');
+
+  let begun: Response;
+  try {
+    begun = await post('begin', {
+      path: file.path,
+      ...(file.processId ? { processId: file.processId } : {}),
+      ...(file.sessionManagerId ? { sessionManagerId: file.sessionManagerId } : {})
+    });
+  } catch {
+    throw new TransferError('Your computer could not be reached.', 'disconnected');
+  }
+  const answer = (await begun.json().catch(() => ({}))) as Record<string, unknown>;
+  if (!begun.ok) {
+    const word = String(answer.error ?? '');
+    // A refusal with words of its own is the host's about this file; without, it is the web host's about the request.
+    if (typeof answer.message === 'string') throw new TransferError(answer.message, word === 'too-old' ? 'host-too-old' : word);
+    throw new TransferError(word === 'no-session' ? 'This phone is signed out. Open BeagleTerm again, then try once more.' : '', CODES[word] ?? word);
+  }
+  const id = String(answer.id);
+  const name = String(answer.name);
+  const size = Number(answer.size);
+  const drop = () => post('cancel', { id }).catch(() => undefined);
+  if (options.signal?.aborted) {
+    void drop();
+    throw cancelled();
+  }
+
+  let wake: () => void = () => {};
+  const aborted = new Promise<void>((done) => (wake = done));
+  options.signal?.addEventListener('abort', wake, { once: true });
+  const cleanUp = env.submit(`${API}start`, String(answer.token));
+  const submitted = env.now();
+  let heard = submitted;
+  try {
+    options.onProgress?.(0, size, name);
+    for (;;) {
+      await Promise.race([env.wait(POLL_MS), aborted]);
+      if (options.signal?.aborted) {
+        await drop();
+        throw cancelled();
+      }
+      let status: Status | null = null;
+      try {
+        const reply = await post('status', { id });
+        if (reply.status === 404) throw new TransferError('BeagleTerm on your computer restarted. Save the file again.', 'restarted');
+        // Signed out for a moment (the sign-in is renewed while the file is sent) or the way there is down: ask again.
+        if (reply.ok) status = (await reply.json()) as Status;
+      } catch (err) {
+        if (err instanceof TransferError) throw err;
+      }
+      if (!status) {
+        if (env.now() - heard > LOST_AFTER_MS)
+          throw new TransferError("Your computer can't be reached, so how far the file is is not known. Look in your browser's downloads.", 'disconnected');
+        continue;
+      }
+      heard = env.now();
+      switch (status.state) {
+        case 'sent':
+          options.onProgress?.(size, size, name);
+          return { name, size };
+        case 'sending':
+          options.onProgress?.(status.sent, size, name);
+          break;
+        case 'cancelled':
+          throw new TransferError('The download was stopped. This phone may have been signed out, or may no longer transfer files.', 'stopped');
+        case 'failed':
+          throw new TransferError(status.message || 'The download failed.', status.error || 'failed');
+        case 'opening':
+        case 'ready':
+          if (heard - submitted < START_WITHIN_MS) break;
+          await drop();
+        // falls through
+        default:
+          throw new TransferError('This browser did not start the download. Allow downloads for this site, or open BeagleTerm in your browser instead of the installed app.', 'not-started');
+      }
+    }
+  } finally {
+    options.signal?.removeEventListener('abort', wake);
+    cleanUp();
+  }
+}

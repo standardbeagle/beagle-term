@@ -58,12 +58,28 @@ describe('mobile file transfer', () => {
 
   it('saves a file the terminal printed, resolved by its computer', async () => {
     const { t, calls } = transport(okHost);
-    const save = vi.fn();
+    const save = vi.fn(async (_file: unknown, options?: { onProgress?: (sent: number, total: number, name: string) => void }) => {
+      options?.onProgress?.(3 * 1024 ** 3, 6 * 1024 ** 3, 'a.txt');
+      expect(files.status).toMatchObject({ kind: 'busy', text: expect.stringContaining('50%') });
+      return { name: 'a.txt', size: 6 * 1024 ** 3 };
+    });
     const files = createFileTransfer(t, () => ({ processId: 'p1', sessionManagerId: null }), () => ['files'], { type: async () => true, save });
     expect(await files.download(' a.txt ')).toBe(true);
-    expect(calls[0]).toEqual({ method: 'files:download', payload: { path: 'a.txt', offset: 0, processId: 'p1' } });
-    expect(save).toHaveBeenCalledWith(expect.any(Blob), 'a.txt');
-    expect(files.status).toMatchObject({ kind: 'done', paths: ['/w/a.txt'] });
+    // Not over the socket: a page would hold the whole file.
+    expect(calls).toEqual([]);
+    expect(save).toHaveBeenCalledWith({ path: 'a.txt', processId: 'p1', sessionManagerId: null }, expect.anything());
+    expect(files.status).toMatchObject({ kind: 'done', text: expect.stringContaining('a.txt') });
+  });
+
+  it('cancels a save from its status line', async () => {
+    const { t } = transport(okHost);
+    const save = (_file: unknown, options?: { signal?: AbortSignal }) =>
+      new Promise<never>((_, fail) => options?.signal?.addEventListener('abort', () => fail(new TransferError('Cancelled', 'cancelled'))));
+    const files = createFileTransfer(t, () => ({ processId: 'p1', sessionManagerId: null }), () => ['files'], { type: async () => true, save });
+    const saving = files.download('a.txt');
+    files.status!.cancel!();
+    expect(await saving).toBe(false);
+    expect(files.status).toMatchObject({ kind: 'done', text: 'Cancelled.' });
   });
 
   it('words a refusal for the phone', () => {
