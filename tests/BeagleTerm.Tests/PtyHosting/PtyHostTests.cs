@@ -419,7 +419,8 @@ public sealed class PtyHostTests : IAsyncLifetime
 
     /// <summary>
     /// A session server connects while the one before it goes. The host listens all along: on Unix the pipe instances share
-    /// one listening socket, which closes with the last of them, and a connect that waited on it was dropped.
+    /// one listening socket, which closes with the last of them, and a connect that waited on it was dropped. On Windows a client
+    /// that leaves before the host waits for it fails that wait, which must not end the host.
     /// </summary>
     [Fact]
     public async Task AConnect_IsNotDropped_WhenTheClientBeforeItGoesAtOnce()

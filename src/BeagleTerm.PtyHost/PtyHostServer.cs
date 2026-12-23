@@ -55,7 +55,7 @@ internal sealed class PtyHostServer
         var idleWatch = WatchIdleAsync();
         NamedPipeServerStream server;
         try { server = Listen(first: true); }
-        catch (IOException)
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) // Windows says the second
         {
             _log.Write($"{_pipe} is already served by another host; exiting");
             return;
@@ -70,6 +70,15 @@ internal sealed class PtyHostServer
             {
                 await server.DisposeAsync().ConfigureAwait(false);
                 break;
+            }
+            catch (Exception ex)
+            {
+                // Windows: a client connected to the instance and left before the wait began. It must not end the terminals.
+                _log.Write($"a client left as it connected: {ex.GetType().Name}: {ex.Message}");
+                var failed = server;
+                server = Listen(first: false);
+                await failed.DisposeAsync().ConfigureAwait(false);
+                continue;
             }
             // The next instance listens before this client is served: on Unix they share one socket, which closes with the
             // last of them, so a client that left at once took the connects waiting on it along.

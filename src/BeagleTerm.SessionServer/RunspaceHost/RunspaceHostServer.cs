@@ -165,9 +165,9 @@ internal sealed class RunspaceHostServer
             try { await server.WaitForConnectionAsync(ct).ConfigureAwait(false); }
             catch
             {
-                await server.DisposeAsync().ConfigureAwait(false);
-                if (ct.IsCancellationRequested) return;
-                server = Listen();
+                var failed = server;
+                server = ct.IsCancellationRequested ? null : Listen();
+                await failed.DisposeAsync().ConfigureAwait(false);
                 continue;
             }
             // The next instance listens before this client is served, as in the PTY host (PtyHostServer.RunAsync): the
