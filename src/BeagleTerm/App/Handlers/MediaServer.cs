@@ -52,6 +52,9 @@ internal sealed class MediaServer : IDisposable
         return sessionId is null ? url : $"{url}&session={Uri.EscapeDataString(sessionId)}";
     }
 
+    /// <summary>Picks the port to try next. A test hands back one that is taken.</summary>
+    internal Func<int> ChoosePort { get; init; } = FreePort;
+
     private bool EnsureStarted()
     {
         lock (_lock)
@@ -60,7 +63,7 @@ internal sealed class MediaServer : IDisposable
             if (_started) return true;
             for (var attempt = 0; attempt < 8; attempt++)
             {
-                _port = FreePort();
+                _port = ChoosePort();
                 _listener.Prefixes.Clear();
                 _listener.Prefixes.Add($"http://127.0.0.1:{_port}/");
                 try
@@ -132,7 +135,7 @@ internal sealed class MediaServer : IDisposable
         context.Response.Close();
     }
 
-    private static int FreePort()
+    internal static int FreePort()
     {
         var l = new TcpListener(IPAddress.Loopback, 0);
         l.Start();

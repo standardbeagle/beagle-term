@@ -115,4 +115,21 @@ public sealed class MediaServerTests : IDisposable
         Assert.Equal("127.0.0.1", first.Host);
         Assert.NotEqual(first.AbsolutePath, second.AbsolutePath);
     }
+
+    [Fact]
+    public async Task APortTakenBeforeItIsBound_IsLeftForAnother()
+    {
+        var taken = new Uri(Url()).Port;
+        var free = MediaServer.FreePort();
+        var ports = new Queue<int>([taken, free]);
+        using var other = new MediaServer(new ViewFileServer(), _contexts) { ChoosePort = ports.Dequeue };
+
+        var url = other.UrlFor("/v/clip.mp4", "media-s");
+
+        Assert.NotNull(url);
+        Assert.Equal(free, new Uri(url).Port);
+        // It answers there: a request without the token is refused by the server, not by the socket.
+        using var reply = await _http.GetAsync($"http://127.0.0.1:{free}/");
+        Assert.Equal(HttpStatusCode.NotFound, reply.StatusCode);
+    }
 }
