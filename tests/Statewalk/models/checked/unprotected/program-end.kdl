@@ -1,0 +1,100 @@
+// UNPROTECTED VARIANT of ../program-end.kdl, for evidence only: the daemon starts to read without asking whether the program is over.
+// `statewalk check` on it must report `an-end-is-not-missed`; testwalk does not run it.
+model "unprotected-program-end"
+fixture "a-terminal-on-windows"
+
+actor "program" role="program"
+actor "daemon" role="daemon"
+
+machine "Program" {
+    state "Running" initial=#true terminal=#true observe="the program runs"
+    state "Over" terminal=#true observe="the program has ended"
+    instance "p"
+
+    action "endsUnheard" environment=#true description="the program ends and nobody listens: the word of it is lost" {
+        move from="Running" to="Over"
+        roles "program"
+        requires "d is Starting or d is Frozen" bound=#true
+    }
+    action "endsHeard" environment=#true description="the program ends and the connection says so to the daemon" {
+        move from="Running" to="Over"
+        roles "program"
+        requires "d is Listening or d is Reading" bound=#true
+        effect instance="w" from="None" to="Said"
+    }
+}
+
+machine "Word" {
+    state "None" initial=#true terminal=#true observe="the connection has told the daemon nothing"
+    state "Said" observe="the word of the end is on its way to the daemon"
+    state "Heard" terminal=#true observe="the daemon has heard the word"
+    instance "w"
+
+    action "tells" description="the word of the end arrives, with the exit code" {
+        move from="Said" to="Heard"
+        roles "daemon"
+        requires "c is Unknown" bound=#true
+        effect instance="c" from="Unknown" to="Known"
+    }
+    action "tellsWhatIsKnown" description="the word of an end the daemon has found by asking arrives: nothing changes" {
+        move from="Said" to="Heard"
+        roles "daemon"
+        requires "c is Known or c is Reported" bound=#true
+    }
+}
+
+machine "Daemon" {
+    state "Starting" initial=#true observe="it has started the program and does not listen for its end yet"
+    state "Listening" observe="it hears of an end from now on; it does not read the output yet"
+    state "Reading" terminal=#true observe="it reads the output, which does not end by itself"
+    state "Frozen" observe="it has stopped reading for a live upgrade"
+    instance "d"
+
+    action "listens" description="it asks to be told of the program's end" {
+        move from="Starting" to="Listening"
+        roles "daemon"
+    }
+    action "reads" description="it starts to read" {
+        move from="Listening" to="Reading"
+        roles "daemon"
+    }
+    action "thaws" description="the upgrade is called off and it reads on" {
+        move from="Frozen" to="Reading"
+        roles "daemon"
+    }
+    action "freezes" description="a live upgrade stops the reading" {
+        move from="Reading" to="Frozen"
+        roles "daemon"
+        requires "c is Unknown or c is Known" bound=#true
+    }
+}
+
+machine "Output" {
+    state "InThePipe" initial=#true terminal=#true observe="the program's last output is still in the pipe"
+    state "Delivered" terminal=#true observe="the window has the program's last output"
+    instance "o"
+
+    action "delivers" description="the daemon reads the output and passes it on" {
+        move from="InThePipe" to="Delivered"
+        roles "daemon"
+        requires "d is Reading" bound=#true
+    }
+}
+
+machine "End" {
+    state "Unknown" initial=#true terminal=#true observe="the daemon does not know of an end"
+    state "Known" observe="the daemon has the exit code; it reads what output is left, for two seconds at most"
+    state "Reported" terminal=#true observe="the window knows that the program ended"
+    state "ReportedAgain" terminal=#true observe="the window was told twice"
+    instance "c"
+
+    action "reports" description="what was left in the pipe is delivered: the reading stops and the end is reported" {
+        move from="Known" to="Reported"
+        roles "daemon"
+        requires "d is Reading and o is Delivered" bound=#true
+    }
+}
+
+invariant "an-end-is-not-missed" "(d is Reading and p is Over) => (w is Said or c is Known or c is Reported or c is ReportedAgain)"
+invariant "an-end-is-told-once" "not (c is ReportedAgain)"
+invariant "the-output-comes-first" "c is Reported => o is Delivered"
