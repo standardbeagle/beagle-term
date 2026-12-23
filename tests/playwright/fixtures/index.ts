@@ -613,15 +613,23 @@ async function expectInputTakesCommands(page: Page, command: string, timeoutMs =
 export async function runCommand(page: Page, command: string): Promise<void> {
   const ta = textarea(page);
   const pending = page.locator(`${active}.execution-block[data-execution-id^="pending-"]`);
-  const execsBefore = await page.locator(`${active}.execution-block`).count();
+  const shownIds = () => page.locator(`${active}.execution-block`)
+    .evaluateAll((blocks) => blocks.map((b) => b.getAttribute("data-execution-id") ?? ""));
+  const before = await shownIds();
   const pendingBefore = await pending.count();
   await expectInputTakesCommands(page, command);
   await ta.fill(command);
   await ta.press("Enter");
-  // Wait for the new execution to appear (command submitted)
-  await expect(page.locator(`${active}.execution-block`)).toHaveCount(execsBefore + 1, {
-    timeout: 15_000,
-  });
+  // Wait for the new execution to appear (command submitted). By id, not by how many blocks are shown: past twelve
+  // finished rows the list folds the oldest away (console-list.ts), so when a terminal ends just before Enter the
+  // count never reaches one more than before. An older `pending-…` block that gets its real id is not a new one.
+  await expect
+    .poll(async () => {
+      const now = await shownIds();
+      const renamed = before.filter((id) => id.startsWith("pending-") && !now.includes(id)).length;
+      return now.filter((id) => !before.includes(id)).length - renamed;
+    }, { timeout: 15_000, message: `"${command}" added no block` })
+    .toBe(1);
   // ...and for the daemon to have started it. A submitted command is a `pending-…` block until
   // `sm:exec:started`, and the placeholder below still reads "Enter command" in that window — so
   // on a cold session this helper returned before the command ran: `Set-Location` then `/acp`
