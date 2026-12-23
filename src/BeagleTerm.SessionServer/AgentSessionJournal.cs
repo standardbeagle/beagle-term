@@ -790,7 +790,7 @@ internal sealed class AgentSessionEntry
     private string? _replayingFor;
 
     /// <summary>
-    /// The attach is past its replay and writing the closing statement (<see cref="BeginStatement"/>). What arrives
+    /// The attach is past its replay and writing the closing statement (<see cref="TakeReplayBatch(long, ref long, int)"/>). What arrives
     /// from here on is live for the client, only later: it follows the statement, in the form a live client gets.
     /// </summary>
     private bool _stating;
@@ -976,18 +976,6 @@ internal sealed class AgentSessionEntry
         }
     }
 
-    /// <summary>
-    /// The replay of <paramref name="window"/> is done and its closing statement is composed next: what is raised from
-    /// now on is not in it and follows it. Call before reading the state the statement gives.
-    /// </summary>
-    public void BeginStatement(long window)
-    {
-        lock (_lock)
-        {
-            if (_replayWindow == window && _replayingFor is not null) _stating = true;
-        }
-    }
-
     /// <summary>Caller holds the lock. What was held is dropped: the next attach states how things stand.</summary>
     private void CloseWindowLocked()
     {
@@ -1012,6 +1000,7 @@ internal sealed class AgentSessionEntry
         {
             var evicted = _transcript.Dequeue();
             _bufferedBytes -= evicted.Bytes;
+            _liveForms.Remove(evicted.Seq);
             _dropped++;
         }
 
@@ -1067,7 +1056,9 @@ internal sealed class AgentSessionEntry
     /// <paramref name="cursor"/>. Null when that window is no longer the open one (a later attach
     /// superseded it, or its client detached) — the caller stops. Empty when everything recorded so
     /// far has been taken; the window stays OPEN (live sends stay held) until
-    /// <see cref="TryEndReplay"/>, so the caller can still write its closing statement inside it.
+    /// <see cref="TryEndReplay"/>, so the caller can still write its closing statement inside it. That statement
+    /// begins with the empty batch, under the same lock: whatever is raised from then on follows it. In two steps, a
+    /// question recorded between them came through and its answer, which is not recorded, did not.
     /// </summary>
     public IReadOnlyList<string>? TakeReplayBatch(long window, ref long cursor, int max = 256)
     {
@@ -1084,6 +1075,7 @@ internal sealed class AgentSessionEntry
                 cursor = seq + 1;
             }
             TakeHeldLocked(batch, _seqCounter);
+            if (batch.Count == 0) _stating = true;
             return batch;
         }
     }

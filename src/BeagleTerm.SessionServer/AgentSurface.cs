@@ -360,7 +360,6 @@ internal sealed partial class AgentSurface
                 if (!stated)
                 {
                     BeforeAttachedForTest?.Invoke(entry.SessionId);
-                    entry.BeginStatement(window);
                     await client.WriteLineAsync(statement(), ct).ConfigureAwait(false);
                     stated = true;
                     if (client.IsFaulted) return;

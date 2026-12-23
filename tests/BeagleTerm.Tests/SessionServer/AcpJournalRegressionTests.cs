@@ -607,29 +607,91 @@ public sealed class AcpJournalRegressionTests : IAsyncLifetime
     [Fact]
     public async Task AQueuedPromptSentWhileTheStatementGoesOut_ReachesTheWindowInItsLiveForm()
     {
-        var publish = typeof(AcpRpcHandler).GetMethod("PublishQueue", BindingFlags.Instance | BindingFlags.NonPublic)!;
-        var acp = typeof(AcpRpcHandler).GetField("_acp", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(_handler)!;
-        var promptSent = (Action<string, string>)typeof(BeagleTerm.Acp.AcpService)
-            .GetField("PromptSent", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(acp)!;
         var item = new ChatQueueItem { Id = "q1", Text = "queued words", CreatedAt = DateTimeOffset.UtcNow };
         var output = new HookedStream();
         output.OnLine["acp.attached"] = () =>
         {
-            publish.Invoke(_handler, ["s", ChatQueueSnapshot.Empty, item]);
-            promptSent("s", "queued words");
-            promptSent("s", "typed words");
+            PublishQueue(item);
+            PromptSent("queued words");
+            PromptSent("typed words");
         };
 
         var lines = await AttachAsync(output, "history");
 
         Assert.Equal(["acp.created", "history", "acp.attached", "acp.queue", "acp.prompted", "acp.prompted"], lines.Skip(1).Select(NoticeName));
-        string? QueuedId(string line) => JsonDocument.Parse(line).RootElement.GetProperty("params").GetProperty("queuedId").GetString();
-        Assert.Equal(item.Id, QueuedId(lines[^2]));
-        Assert.Null(QueuedId(lines[^1])); // only the queue's own prompt carries it
+        Assert.Equal((null, item.Id), PromptIds(lines[^2]));
+        Assert.Equal((null, null), PromptIds(lines[^1])); // only the queue's own prompt carries it
 
         // The transcript keeps the conversation's own form.
         var again = await AttachAsync(new HookedStream(), history: null);
         Assert.Equal(["acp.created", "history", "acp.update", "acp.update", "acp.attached"], again.Skip(1).Select(NoticeName));
+    }
+
+    /// <summary>The turn of a typed prompt drains the queue when it ends, still in the context the prompt was sent in.</summary>
+    [Fact]
+    public async Task AQueuedPrompt_DoesNotCarryTheIdOfThePromptWhoseTurnDrainedTheQueue()
+    {
+        var sending = (AsyncLocal<string?>)typeof(AcpRpcHandler).GetField("_sendingPromptId", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(_handler)!;
+        var output = new HookedStream();
+        output.OnLine["acp.attached"] = () =>
+        {
+            sending.Value = "typed-1";
+            PromptSent("typed words");
+            PublishQueue(new ChatQueueItem { Id = "q1", Text = "queued words", CreatedAt = DateTimeOffset.UtcNow });
+            PromptSent("queued words");
+        };
+
+        var lines = await AttachAsync(output, "history");
+
+        Assert.Equal(("typed-1", null), PromptIds(lines[^3]));
+        Assert.Equal((null, "q1"), PromptIds(lines[^1]));
+    }
+
+    /// <summary>A question asked and answered between the last of the replay and the statement: its end follows it.</summary>
+    [Fact]
+    public async Task AQuestionSettledJustBeforeTheStatement_IsNotLeftOpen()
+    {
+        _handler.SurfaceForTest.BeforeAttachedForTest = _ =>
+        {
+            SendGated("question");
+            _handler.SurfaceForTest.Announce("s", "acp.permissionResolved", new { sessionId = "s" });
+        };
+
+        var lines = await AttachAsync(new HookedStream(), "history");
+
+        Assert.Equal(["acp.created", "history", "acp.attached", "question", "acp.permissionResolved"], lines.Skip(1).Select(NoticeName));
+    }
+
+    /// <summary>A window that takes nothing while the statement goes out must not make the daemon keep more than the transcript.</summary>
+    [Fact]
+    public void WhatIsKeptForTheWindow_LeavesWithTheTranscriptsOwnLines()
+    {
+        var entry = new AgentSessionEntry("s", null, null);
+        var window = entry.Attach("c");
+        long cursor = 0;
+        Assert.Empty(entry.TakeReplayBatch(window, ref cursor)!);
+        for (var i = 0; i < AgentTranscriptLimits.MaxEntries + 100; i++) entry.Record("r", out _, live: "l");
+
+        var kept = (Dictionary<long, string>)typeof(AgentSessionEntry).GetField("_liveForms", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(entry)!;
+        Assert.Equal(AgentTranscriptLimits.MaxEntries, kept.Count);
+    }
+
+    private void PromptSent(string text)
+    {
+        var acp = typeof(AcpRpcHandler).GetField("_acp", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(_handler)!;
+        ((Action<string, string>)typeof(BeagleTerm.Acp.AcpService)
+            .GetField("PromptSent", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(acp)!)("s", text);
+    }
+
+    private void PublishQueue(ChatQueueItem sent) =>
+        typeof(AcpRpcHandler).GetMethod("PublishQueue", BindingFlags.Instance | BindingFlags.NonPublic)!
+            .Invoke(_handler, ["s", ChatQueueSnapshot.Empty, sent]);
+
+    private static (string? Prompt, string? Queued) PromptIds(string line)
+    {
+        var sent = JsonDocument.Parse(line).RootElement.GetProperty("params");
+        return (Id("promptId"), Id("queuedId"));
+        string? Id(string name) => sent.TryGetProperty(name, out var id) ? id.GetString() : null;
     }
 
     /// <summary>Attaches a new client to chat "s" (made on first use) and returns the lines it was sent, the reply first.</summary>

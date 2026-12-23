@@ -197,12 +197,15 @@ internal sealed partial class AcpRpcHandler : RpcHandlerBase, IAsyncDisposable
         {
             var queuedId = _sentQueueItem.Value;
             _sentQueueItem.Value = null;
+            // The end of a turn drains the queue, in the context that turn was started in: the id there is the prompt's
+            // that started it, not this one's.
+            var promptId = queuedId is null ? _sendingPromptId.Value : null;
             _surface.SendGated(sid, "acp.update", new
             {
                 sessionId = sid,
                 kind = "user_message_chunk",
                 update = new { sessionUpdate = "user_message_chunk", content = new { type = "text", text } },
-            }, "acp.prompted", new { sessionId = sid, content = text, promptId = _sendingPromptId.Value, queuedId });
+            }, "acp.prompted", new { sessionId = sid, content = text, promptId, queuedId });
         };
 
         _tracker.Track(() => _acp.PromptSent += onPromptSent, () => _acp.PromptSent -= onPromptSent);
