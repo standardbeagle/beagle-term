@@ -13,6 +13,12 @@ public static class ProjectWorkCapabilityMethods
     /// Read-only: nothing here writes to GitHub or worktrack.
     /// </summary>
     public const string Work = "project.work";
+    /// <summary>
+    /// What waits for the user, and what an agent should pick up: on the whole host, or in one project. The daemon decides
+    /// which is which, once, for every view. Read-only. GitHub is read for the one project asked about; for the whole
+    /// host the answer holds what was read before and says how many projects were not.
+    /// </summary>
+    public const string Attention = "project.attention";
 }
 
 /// <summary>Request for <c>project.work</c>.</summary>

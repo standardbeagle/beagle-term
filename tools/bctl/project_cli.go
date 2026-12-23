@@ -27,6 +27,7 @@ const projectUsage = `bctl project — this host's projects
                                     window's Projects lens (Trust / Ignore). --ask-again forgets this
                                     host's answer for the repository so the notice is posted again.
   bctl project work [PROJECT] [--refresh] [--json]
+  bctl project attention [PROJECT [--refresh]] [--json]
                                     The project's open pull requests (checks, review, conflicts, place in
                                     the merge queue) and open issues on GitHub, read with this host's own
                                     gh login and shared by everyone who asks: changes show within a
@@ -172,6 +173,8 @@ func runProject(c caller, sub string, args []string, asJSON bool, getwd func() (
 	switch sub {
 	case "work":
 		return runProjectWork(c, args, asJSON, getwd, out, errOut)
+	case "attention":
+		return runProjectAttention(c, args, asJSON, out, errOut)
 	case "config":
 		repo, args := takeStringFlag(args, "--repo")
 		askAgain := hasFlag(args, "--ask-again")

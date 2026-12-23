@@ -116,6 +116,37 @@ belong together. Only a fact joins them, and each part names it in `by`; nothing
 - Terminals and backlog items are those of the host that answers, so a piece without a terminal may have one elsewhere.
   At most 200 pieces are listed; `piecesTotal` counts them all.
 
+## What waits, and for whom: `project.attention`
+
+`project.attention {project?, refresh?}` answers for the whole host, or for one project, two lists. `bctl project attention`
+and the `project_attention` MCP tool show them. The daemon decides once which list a thing is in
+(`Capabilities/ProjectWork/NeedsYou.cs`), so every view and every agent says the same. It stores nothing: it reads what
+the notices, surfaces, terminals and GitHub's last answer say now.
+
+**`needsYou`** holds only what nobody else can end:
+
+| `kind` | What |
+|---|---|
+| `question` | An open question, or an agent's turn that ended on one and was not read yet |
+| `decision` | A notice or card with a choice to make: a review, a consent, trusting a project's settings, a sign-in |
+| `permission` | A program stopped at a prompt that could be read from its screen |
+| `waiting` | A terminal that waits for the user. With `guess`, a model read that off the screen |
+| `outage` | Something of BeagleTerm's own does not work for the user now |
+
+**`forAgents`** holds what is stuck and is not the user's: pull requests with failed checks (`checks-failed`), sent back
+(`changes-requested`), in conflict (`conflicts`), or passed and neither merged nor queued (`not-merged`); notices that want
+something done and ask no question (`notice`); agents gone quiet in the middle of their work (`quiet`). `owner` is the
+terminal that has it in hand. Without one, nobody on this host has.
+
+- **One wait is one entry.** A card and the notice that announces it are one; so are an agent's card and its terminal's
+  waiting. A prompt on the screen counts beside a card, because answering the card does not answer the prompt.
+- **What the user put away stays away**: a dismissed notice, a cleared wait, an ignored terminal.
+- **Empty is an answer.** Drafts, running checks and pull requests in the merge queue are in neither list.
+- For one project GitHub is read as for `project.work`. For the whole host the answer holds what was read before, and
+  `projectsNotRead` counts the projects it was never read for. `readAt` on a pull request is how old the statement is.
+- Longest waiting first, at most 200 in each list; the totals count all.
+- **Missing:** a permission question inside a chat panel (`/acp`, `/copilot`) is known only to the window that shows it.
+
 ## Prompts: `turn.report`
 
 **Installed on every host, with no setup.** The hooks ship inside the agent plugin that every package and every

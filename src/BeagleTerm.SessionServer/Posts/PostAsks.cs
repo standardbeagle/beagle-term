@@ -120,7 +120,7 @@ internal static partial class PostAsks
     internal static bool TakesAnswer(Post n) =>
         n.Asks ? n.State == Post.Open && n.Answer is null && n.Resolved is null : IsReplyable(n);
 
-    private static bool EndsAsking(string? s) => s?.TrimEnd() is { Length: > 0 } t && (t.EndsWith('?') || t.EndsWith('？'));
+    internal static bool EndsAsking(string? s) => s?.TrimEnd() is { Length: > 0 } t && (t.EndsWith('?') || t.EndsWith('？'));
 
     private static string? LastLine(string? body)
     {
