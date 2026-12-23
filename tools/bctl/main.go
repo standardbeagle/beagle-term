@@ -322,6 +322,8 @@ Usage:
   bctl project config [--repo <dir>] [--ask-again] [--json]   The repository's BeagleTerm config
                                 (.beagleterm/*.kdl) as this host's daemon reads it: files, trust, errors,
                                 recognizers (bctl project --help)
+  bctl project work [PROJECT] [--refresh] [--json]   The project's open pull requests with their checks, and
+                                its open issues, on GitHub, from one shared read
   bctl docs [list|view|review] [<file|dir>]   Browse plans and dev docs beside this terminal and review them:
                                 Approve / Request changes is written back to the doc (bctl docs --help)
   bctl interview ask|wait|summary|done|close   Ask the user rounds of questions in a page beside this

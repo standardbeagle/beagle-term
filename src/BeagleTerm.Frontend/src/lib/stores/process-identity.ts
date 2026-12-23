@@ -27,6 +27,7 @@ import { processConnectionKey } from '$lib/stores/connection.svelte';
 import { projectsStore } from '$lib/stores/projects.svelte';
 import { surfaces } from '$lib/stores/surfaces.svelte';
 import { pendingOf, reviewPlaceName } from '$lib/utils/review-list';
+import { askText } from '$lib/utils/ask-text';
 import { hostLabelOf } from '$lib/utils/host-name';
 import { formatUserVars } from '$lib/terminal/user-vars';
 import { processActivityState } from '$lib/utils/process-activity-state';
@@ -469,7 +470,7 @@ export function processHoverRows(
     state: f.state,
     stateSince: processActivity.statusCell?.(id)?.since,
     now: activityClock.now,
-    waitingOn: daemon?.state === 'needs-input' ? daemon.evidence : chat?.session.pendingInputRequest?.question,
+    waitingOn: daemon?.state === 'needs-input' ? askText(daemon.evidence) ?? undefined : chat?.session.pendingInputRequest?.question,
     status: daemon?.status ?? (chat?.session.status || undefined),
     lastLine: lastLineOf(process, chat),
     interruption: interrupted ? INTERRUPTION_LABEL[interrupted] ?? interrupted : undefined,

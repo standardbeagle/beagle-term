@@ -154,7 +154,7 @@ export type DockAction =
   | 'dock:leave';
 
 /** The command line's own keys while a line is typed (context: `command`). Dispatched by CommandInput. */
-export type CommandAction = 'command:alternate';
+export type CommandAction = 'command:alternate' | 'command:clear-error';
 
 export type KeyContext = 'global' | 'command' | 'tree' | 'blocks' | 'rail' | 'git' | 'dock';
 
@@ -352,6 +352,7 @@ const DOCK_BINDINGS: KeyBinding<DockAction>[] = [
  */
 const COMMAND_BINDINGS: KeyBinding<CommandAction>[] = [
   { keys: 'Ctrl+Enter', action: 'command:alternate', description: 'Run the standard command instead of its enhanced view (or the other way round); any other line runs in a new pane', context: 'command' },
+  { keys: 'Esc', action: 'command:clear-error', description: "Clear the last command's error, when nothing is typed or open", context: 'command' },
 ];
 
 /** All bindings, by context. */

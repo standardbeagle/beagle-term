@@ -31,6 +31,7 @@ public sealed class DaemonRoutingTests
             Assert.Empty(unrouted);
             Assert.NotNull(server.HandlerFor("project.summary"));
             Assert.NotNull(server.HandlerFor("turn.report"));
+            Assert.IsType<BeagleTerm.SessionServer.Capabilities.ProjectWork.ProjectWorkRpcHandler>(server.HandlerFor("project.work"));
             Assert.NotSame(server.HandlerFor("project.list"), server.HandlerFor("project.summary"));
         }
         finally
