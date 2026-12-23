@@ -50,6 +50,7 @@ import { railStore } from '$lib/stores/rail.svelte';
 import { authPromptStore } from '$lib/stores/auth-prompts.svelte';
 import { serverReplacePromptStore } from '$lib/stores/server-replace-prompt.svelte';
 import { inboxStore } from '$lib/stores/inbox.svelte';
+import { clearedAsks } from '$lib/stores/cleared-asks.svelte';
 
 let host: HTMLElement | null = null;
 let mounted: Record<string, unknown> | null = null;
@@ -95,6 +96,8 @@ beforeEach(() => {
   authPromptStore.reset();
   serverReplacePromptStore.reset();
   inboxStore().reset();
+  // Kept across a reload by design; the tests reuse request ids, the backend never does.
+  clearedAsks.reset();
   unsubs = authPromptStore.subscribe();
   mockSend.mockClear();
 });
