@@ -1,6 +1,7 @@
 // Heavy (marked + KaTeX + its CSS + DOMPurify): never import this statically from startup code.
 // Chats reach it through `markdown-renderer.svelte.ts`, which loads it on first use.
-import { count } from '$lib/utils/formats.svelte';
+import { count, full, moment } from '$lib/utils/formats.svelte';
+import { linkedInstant } from '$lib/utils/time-link';
 import { Marked, type MarkedExtension, type TokenizerExtension, type RendererExtension } from 'marked';
 import katex from 'katex';
 import 'katex/dist/katex.min.css';
@@ -312,6 +313,19 @@ export function renderDocument(
   return resolveImages(clean, options.image);
 }
 
+// --- Moments in a body ---
+//
+// `[Wed 1:55 PM CST](time:2026-12-23T19:55:00Z)`: the sender's words are for a plain terminal, and
+// for a window without this rule (it drops the unknown scheme and keeps the words). This window says
+// the moment in the reader's own zone and formats instead, with the zone on hover.
+
+/** The `<time>` for a `time:` link; false (marked's own link) for any other, or for no real moment. */
+function momentLink(href: string): string | false {
+  const at = linkedInstant(href);
+  if (at === null) return false;
+  return `<time datetime="${new Date(at).toISOString()}" title="${escapeHtml(full(at))}">${escapeHtml(moment(at, Date.now()))}</time>`;
+}
+
 // --- Surfaces (docs/features/surfaces.md) ---
 //
 // A surface's markdown comes from a program, not from the user: held to the document rules, and
@@ -326,6 +340,9 @@ const surfaceMarked = new Marked(
     renderer: {
       html({ text }) {
         return escapeHtml(text);
+      },
+      link({ href }) {
+        return momentLink(href);
       },
       code({ text, lang }) {
         const encoded = btoa(unescape(encodeURIComponent(text)));
@@ -428,6 +445,9 @@ const noticeMarked = new Marked(
     renderer: {
       html({ text }) {
         return escapeHtml(text);
+      },
+      link({ href }) {
+        return momentLink(href);
       },
       code({ text, lang }) {
         const language = (lang ?? '').trim().split(/\s+/)[0].toLowerCase();

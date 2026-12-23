@@ -84,6 +84,11 @@
      */
     onQueueMessage?: (session: AiChatSession, content: string, interrupt: boolean) => void;
     /**
+     * Alt+Enter: start the message in its own thread (docs/design/chat-threads.md), whether or not a turn runs. The
+     * composer has been cleared, as for a queued one. Omitted: Alt+Enter is Enter.
+     */
+    onNewThread?: (session: AiChatSession, content: string) => void;
+    /**
      * How many prompts wait in the daemon's queue for this chat (design §6.1). Shown beside the title so a
      * collapsed or scrolled chat still says work is waiting; 0 (or omitted) shows nothing.
      */
@@ -159,7 +164,7 @@
 
   let {
     session, surfaceOwner = null, provider, onSetup, onSendMessage, onAbortRequest, onStopSettled,
-    inputEnabledDuringProcessing = false, onQueueMessage, queuedCount = 0, processingPlaceholder,
+    inputEnabledDuringProcessing = false, onQueueMessage, onNewThread, queuedCount = 0, processingPlaceholder,
     desktopId,
     onClose, onEnd, onBackground, onInsertCommand,
     headerExtra, headerRightExtra, messagesExtra, belowMessages, foldRowDetail, overlays,
@@ -473,13 +478,18 @@
     void sendMessage();
   }
 
-  /** @param modifier Ctrl/Cmd held: Interrupt & send, for a provider with a queue. */
-  async function sendMessage(modifier = false) {
+  /** @param modifier Ctrl/Cmd held: Interrupt & send, for a provider with a queue. @param newThread Alt held: its own thread. */
+  async function sendMessage(modifier = false, newThread = false) {
     const content = session.inputValue.trim();
     if (content && runLocalCommand(content)) return;
     if (!content || !session.sessionId) return;
     if (onQueueMessage) {
-      const action = composerSendAction(session.isProcessing, modifier);
+      const action = composerSendAction(session.isProcessing, modifier, newThread && onNewThread != null);
+      if (action === 'thread') {
+        session.inputValue = '';
+        onNewThread!(session, content);
+        return;
+      }
       if (action !== 'send') {
         session.inputValue = '';
         onQueueMessage(session, content, action === 'interrupt');
@@ -514,7 +524,7 @@
   function handleKeyDownInner(event: KeyboardEvent) {
     if (event.key === 'Enter' && !event.shiftKey) {
       event.preventDefault();
-      sendMessage(event.ctrlKey || event.metaKey);
+      sendMessage(event.ctrlKey || event.metaKey, event.altKey);
     }
     if (event.key === 'Escape') {
       // resolveChatEscapeAction: abort > background > close. A processing turn with no
@@ -1025,7 +1035,8 @@
       aria-label={session.isProcessing && onQueueMessage ? 'Queue the message' : 'Send the message'}
       onclick={() => sendMessage()}
       disabled={sendDisabled}
-      title={session.isProcessing && onQueueMessage ? 'Queue (Enter) · Interrupt and send (Ctrl+Enter)' : 'Send (Enter)'}
+      title={(session.isProcessing && onQueueMessage ? 'Queue (Enter) · Interrupt and send (Ctrl+Enter)' : 'Send (Enter)')
+        + (onNewThread ? ' · New thread (Alt+Enter)' : '')}
     >
       {#if session.isProcessing && !openDuringTurn}
         <span class="spinner"></span>

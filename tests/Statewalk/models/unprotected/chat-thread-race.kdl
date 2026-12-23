@@ -1,0 +1,183 @@
+// UNPROTECTED VARIANT of ../chat-thread-race.kdl, for evidence only: the thread's agent is given the message as soon as the
+// thread's queue has it, before the chat's queue has let go. `statewalk check` on it must report the violation; testwalk does
+// not run it.
+model "unprotected-chat-thread-race"
+fixture "chat-with-a-waiting-message"
+
+actor "daemon" role="daemon"
+
+machine "Turn" {
+    state "Running" initial=#true observe="the turn that was under way when the message was typed"
+    state "Over" terminal=#true observe="it ended, or the session server was restarted"
+    instance "turn"
+
+    action "turnEnds" environment=#true description="the turn ends and no message may be sent here" {
+        move from="Running" to="Over"
+        roles "daemon"
+        requires "not (m1 in (Waiting, Saved))" bound=#true
+    }
+    action "turnEndsAndSends" environment=#true description="the turn ends: the waiting message is the next one" {
+        move from="Running" to="Over"
+        roles "daemon"
+        requires "m1 is Waiting" bound=#true
+        effect instance="m1" from="Waiting" to="SentHere"
+        effect instance="here" from="None" to="Has"
+    }
+}
+
+machine "ChatAgent" {
+    state "None" initial=#true terminal=#true observe="the chat's agent was not given the message"
+    state "Has" terminal=#true observe="it was, once"
+    instance "here"
+}
+
+machine "ThreadAgent" {
+    state "None" initial=#true terminal=#true observe="no thread's agent was given the message"
+    state "Has" terminal=#true observe="one was, once"
+    instance "there"
+}
+
+machine "Earlier" {
+    state "None" initial=#true terminal=#true observe="nothing is left of a request the user undid"
+    state "Making" observe="its folder is still being made"
+    state "Starting" observe="its agent is still being started"
+    instance "earlier"
+
+    action "earlierFolderComes" environment=#true description="the folder of the undone request is ready: it is removed" {
+        move from="Making" to="None"
+        roles "daemon"
+        requires "not (m1 is Saved)" bound=#true
+    }
+    action "earlierAgentStarts" environment=#true description="the agent of the undone request is up: it is given nothing" {
+        move from="Starting" to="None"
+        roles "daemon"
+        requires "not (m1 is Saved)" bound=#true
+    }
+}
+
+machine "Undo" {
+    state "None" initial=#true terminal=#true observe="not pressed while the message changes hands"
+    state "Waits" observe="pressed between the two saves: not answered yet"
+    state "Refused" terminal=#true observe="answered: the message is the thread's"
+    instance "undo"
+
+    action "undoMeanwhile" environment=#true description="Undo, between the two saves" {
+        move from="None" to="Waits"
+        roles "daemon"
+        requires "m1 is Saved" bound=#true
+    }
+}
+
+machine "Message" {
+    state "Waiting" initial=#true observe="in the chat's queue, next to be sent"
+    state "Held" observe="in the chat's queue, which is paused and says why"
+    state "Asked" observe="marked for a thread, its folder is being made"
+    state "Ready" observe="its folder is made, no window has started the agent"
+    state "Starting" observe="a window is starting the thread's agent"
+    state "Saved" observe="on disk in the thread's queue, and still marked in the chat's"
+    state "InThread" terminal=#true observe="gone from the chat's queue; the chat lists the thread"
+    state "SentHere" terminal=#true observe="gone from the chat's queue; no thread"
+    instance "m1"
+
+    action "ask" environment=#true description="New thread" {
+        move from="Waiting" to="Asked"
+        roles "daemon"
+    }
+    action "folderMade" environment=#true description="git made the worktree" {
+        move from="Asked" to="Ready"
+        roles "daemon"
+    }
+    action "folderFails" environment=#true description="git could not" {
+        move from="Asked" to="Held"
+        roles "daemon"
+    }
+    action "nobodyStarts" environment=#true description="two minutes pass and no window starts the agent" {
+        move from="Ready" to="Held"
+        roles "daemon"
+    }
+    action "claim" environment=#true description="a window starts the agent (process.spawn threadOf)" {
+        move from="Ready" to="Starting"
+        roles "daemon"
+    }
+    action "startFails" environment=#true description="the agent did not start" {
+        move from="Starting" to="Held"
+        roles "daemon"
+    }
+    action "save" environment=#true description="the agent runs: the message is saved in its queue" {
+        move from="Starting" to="Saved"
+        roles "daemon"
+        effect instance="there" from="None" to="Has"
+    }
+    action "letGo" environment=#true description="the chat's queue lets go of it on disk, and it is sent" {
+        move from="Saved" to="InThread"
+        roles "daemon"
+        requires "undo is None" bound=#true
+    }
+    action "letGoAndRefuse" environment=#true description="the same, and then the Undo that waited is answered" {
+        move from="Saved" to="InThread"
+        roles "daemon"
+        requires "undo is Waits" bound=#true
+        effect instance="undo" from="Waits" to="Refused"
+    }
+    action "undoAsked" environment=#true description="Undo while the folder is being made" {
+        move from="Asked" to="Waiting"
+        roles "daemon"
+        requires "turn is Running and earlier is None" bound=#true
+        effect instance="earlier" from="None" to="Making"
+    }
+    action "undoReady" environment=#true description="Undo before a window starts the agent" {
+        move from="Ready" to="Waiting"
+        roles "daemon"
+        requires "turn is Running" bound=#true
+    }
+    action "undoStarting" environment=#true description="Undo while the agent starts" {
+        move from="Starting" to="Waiting"
+        roles "daemon"
+        requires "turn is Running and earlier is None" bound=#true
+        effect instance="earlier" from="None" to="Starting"
+    }
+    action "undoAskedAndSend" environment=#true description="the same with the chat's turn over: it is sent here at once" {
+        move from="Asked" to="SentHere"
+        roles "daemon"
+        requires "turn is Over and earlier is None" bound=#true
+        effect instance="earlier" from="None" to="Making"
+        effect instance="here" from="None" to="Has"
+    }
+    action "undoReadyAndSend" environment=#true description="the same with the chat's turn over: it is sent here at once" {
+        move from="Ready" to="SentHere"
+        roles "daemon"
+        requires "turn is Over" bound=#true
+        effect instance="here" from="None" to="Has"
+    }
+    action "undoStartingAndSend" environment=#true description="the same with the chat's turn over: it is sent here at once" {
+        move from="Starting" to="SentHere"
+        roles "daemon"
+        requires "turn is Over and earlier is None" bound=#true
+        effect instance="earlier" from="None" to="Starting"
+        effect instance="here" from="None" to="Has"
+    }
+    action "resume" environment=#true description="Resume, while the turn runs" {
+        move from="Held" to="Waiting"
+        roles "daemon"
+        requires "turn is Running" bound=#true
+    }
+    action "resumeAndSend" environment=#true description="Resume, with the turn over" {
+        move from="Held" to="SentHere"
+        roles "daemon"
+        requires "turn is Over" bound=#true
+        effect instance="here" from="None" to="Has"
+    }
+    action "restart" environment=#true description="the session server dies with its agents; the next one reads the files" {
+        move from="Asked" to="Held"
+        move from="Ready" to="Held"
+        move from="Starting" to="Held"
+        move from="Saved" to="Held"
+        roles "daemon"
+        requires "earlier is None and undo is None" bound=#true
+        effect instance="turn" from="Running" to="Over"
+    }
+}
+
+invariant "sent-once" "not (here is Has and there is Has)"
+invariant "never-lost" "(m1 is SentHere => here is Has) and (m1 is InThread => there is Has)"
+invariant "waits-unsent" "not (m1 in (SentHere, InThread)) => here is None and there is None"

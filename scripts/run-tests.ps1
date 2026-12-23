@@ -260,7 +260,11 @@ if ($Runner -eq 'dotnet') {
     # the one that stops the run and therefore still gets to record it. tman kills only its direct
     # child; dotnet -> vstest.console -> testhost then survive as orphans, which is why this kills
     # the whole tree itself. ArgumentList (not a joined string) because the filter carries & ! ~.
-    $watchdog = if ($env:BEAGLE_TEST_WATCHDOG) { [TimeSpan]::Parse($env:BEAGLE_TEST_WATCHDOG) } else { [TimeSpan]::FromMinutes(17) }
+    # 25m: the suite ends with the tests that run alone, which a larger booking does not shorten. On
+    # the 6-core machine that part took about 8 of a finished run's 13-14 minutes, so a busy first
+    # part alone passed 17m: four runs with no failed test were stopped there in one day. A stall is
+    # not what this waits for: blame ends the run after $hangTimeout without progress.
+    $watchdog = if ($env:BEAGLE_TEST_WATCHDOG) { [TimeSpan]::Parse($env:BEAGLE_TEST_WATCHDOG) } else { [TimeSpan]::FromMinutes(25) }
     $psi = [System.Diagnostics.ProcessStartInfo]::new('dotnet')
     foreach ($a in $allArgs) { $psi.ArgumentList.Add([string]$a) }
     $psi.UseShellExecute = $false

@@ -13,6 +13,7 @@
  * already has a card in the dock rail, and none of them is in a pane's scroll — a docked terminal
  * leaves the transcript, and a backgrounded block counts as ended there.
  */
+import { askText } from '$lib/utils/ask-text';
 import type { Execution, TerminalOutput } from '$lib/types/terminal';
 import { resolveActivityState, STALL_AFTER_MS, type ActivityState, type Quiet } from '$lib/utils/activity-state';
 import { stripAnsi } from '$lib/utils/claude-pty';
@@ -238,7 +239,7 @@ export function executionShelfLine(
   max = SHELF_LINE_MAX
 ): string {
   if (!outputs.some((o) => o.type === 'pty')) return lastOutputLine(outputs, max);
-  if (daemon?.state === 'needs-input' && daemon.evidence) return cleanLine(daemon.evidence, max);
+  if (daemon?.state === 'needs-input' && daemon.evidence) return cleanLine(askText(daemon.evidence) ?? daemon.evidence, max);
   if (daemon?.status) return cleanLine(daemon.status, max);
   return lastLineOf(previewLines?.join('\n'), max);
 }

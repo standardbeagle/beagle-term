@@ -23,6 +23,7 @@ import type { Post } from '$lib/stores/post-model';
 import type { Surface } from '$lib/stores/surfaces.svelte';
 import type { InboxEntry } from './inbox-items';
 import type { RailNode } from './rail-nodes';
+import { withLocalTimes } from './time-link';
 
 interface QuestionBase {
   key: string;
@@ -56,7 +57,7 @@ function sinceOf(text: string | null | undefined, fallback: number): number {
 
 function postTitle(p: Post): string {
   return p.title?.trim()
-    || p.body?.replace(/\s+/g, ' ').trim().slice(0, 80)
+    || (p.body && withLocalTimes(p.body))?.replace(/\s+/g, ' ').trim().slice(0, 80)
     || 'Question';
 }
 

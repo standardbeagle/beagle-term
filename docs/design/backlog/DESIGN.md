@@ -283,7 +283,7 @@ The backlog adds no second channel.
 - A running item's `activity` comes from the terminal's live classifier. The panel draws it with the
   same `StateRing` as everything else, so a backlog agent waiting on the user shows `needs-input` in the
   backlog, on its dock card and in the Inbox at once.
-- The row then shows what is asked, from `why`, and its button reads "Answer in its terminal". The button
+- The row then shows what is asked, from `why`, and its button reads "Open its terminal". The button
   shows the terminal wherever it is: a terminal no desktop shows goes on the desktop in front.
 - The Inbox lists a waiting terminal that no desktop shows, so a backlog agent stopped at a start-up
   question ("trust this folder") is raised there as well. The backlog never answers it.

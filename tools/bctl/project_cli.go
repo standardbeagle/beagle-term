@@ -26,8 +26,16 @@ const projectUsage = `bctl project — this host's projects
                                     An untrusted config is ignored and asks you once, as a notice in the
                                     window's Projects lens (Trust / Ignore). --ask-again forgets this
                                     host's answer for the repository so the notice is posted again.
+  bctl project work [PROJECT] [--refresh] [--json]
+                                    The project's open pull requests (checks, review, conflicts, place in
+                                    the merge queue) and open issues on GitHub, read with this host's own
+                                    gh login and shared by everyone who asks: changes show within a
+                                    minute, a finished check that is run again within five.
+                                    PROJECT is a project's name or key, or a folder; default the current
+                                    directory. --refresh reads again now, for right after a push or merge.
+                                    Exit 125 when this host has no such project.
 
-Every command takes --host. docs/features/project-config.md has the schema.`
+Every command takes --host. docs/features/project-config.md has the config's schema.`
 
 // projectConfigReply is project.config's reply.
 type projectConfigReply struct {
@@ -159,6 +167,8 @@ func runProject(c caller, sub string, args []string, asJSON bool, getwd func() (
 		return 1
 	}
 	switch sub {
+	case "work":
+		return runProjectWork(c, args, asJSON, getwd, out, errOut)
 	case "config":
 		repo, args := takeStringFlag(args, "--repo")
 		askAgain := hasFlag(args, "--ask-again")

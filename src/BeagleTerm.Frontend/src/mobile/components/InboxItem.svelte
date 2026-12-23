@@ -15,6 +15,7 @@
    *
    * What the user has picked or typed is this row's own state until it is sent; the store holds the rest.
    */
+  import { askText } from '$lib/utils/ask-text';
   import StateRing from '$lib/components/StateRing.svelte';
   import RichBody from '$lib/components/rich/RichBody.svelte';
   import { hostLabelOf } from '$lib/utils/host-name';
@@ -222,7 +223,7 @@
   {#if ring}<StateRing state={ring} announce={false} />{/if}
 
   {#if consent}
-    <div class="meta-id"><CardHeader {identity} disambiguator={tell} trailing={when} /></div>
+    <div class="meta-id"><CardHeader {identity} disambiguator={tell} trailing={when} trailingAt={row.at} /></div>
     <h3 class="headline" data-swipe-handle={onswipe ? '' : undefined}>{consent.title ?? 'Allow another client to use this terminal?'}</h3>
     {#if consent.markdown}
       <RichBody class="body" markdown={consent.markdown} maxDiagrams={0} />
@@ -239,7 +240,7 @@
       <p class="note">Each answer asks for Face ID or your fingerprint. Leaving it declines it.</p>
     {/if}
   {:else if post}
-    <div class="meta-id"><CardHeader {identity} disambiguator={tell} trailing={when} /></div>
+    <div class="meta-id"><CardHeader {identity} disambiguator={tell} trailing={when} trailingAt={row.at} /></div>
     <h3 class="headline" data-swipe-handle={onswipe ? '' : undefined}>{postHeadline(post)}</h3>
 
     {#if ended}<GivenNote item={ended} hostKey={post.hostKey} list={store.given} />{/if}
@@ -314,13 +315,13 @@
       <p class="outcome" data-testid="mobile-answered">{answerSummary(post) ?? 'Done.'}</p>
     {/if}
   {:else if activity}
-    <div class="meta-id"><CardHeader {identity} disambiguator={tell} trailing={when} /></div>
+    <div class="meta-id"><CardHeader {identity} disambiguator={tell} trailing={when} trailingAt={row.at} /></div>
     <h3 class="headline" data-swipe-handle={onswipe ? '' : undefined}>{terminalWord}</h3>
     {#if task}<p class="task" data-testid="mobile-card-task" title={task}>{task}</p>{/if}
     {#if row.kind === 'outcome' && activity.outcome?.said}
       <p class="said">{activity.outcome.said}</p>
-    {:else if row.section === 'needs' && activity.evidence}
-      <p class="said">{activity.evidence}</p>
+    {:else if row.section === 'needs' && askText(activity.evidence)}
+      <p class="said">{askText(activity.evidence)}</p>
     {/if}
     {#if row.section === 'needs' && preview?.length}
       <pre class="preview" data-testid="mobile-preview">{preview.join('\n')}</pre>

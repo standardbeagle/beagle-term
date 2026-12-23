@@ -1126,6 +1126,24 @@ public sealed class GitRpcHandlerTests
         finally { DeleteTree(root); }
     }
 
+    [Theory]
+    [InlineData("rev-parse", "was not found")] // our own words, which name what to do
+    [InlineData("rebase", "Git command failed")] // git's words, which never reach a client
+    public async Task Rebase_SendsOurOwnRefusal_AndNeverGitsStderr(string failing, string expected)
+    {
+        using var rootTmp = TestTempDir.Create("git-rebase-refusal");
+        var handler = new GitRpcHandler(new GitService((_, args, _, _) => Task.FromResult(
+            args.Contains(failing) ? ("", "fatal: PRIVATE detail", 1)
+            : args.Contains("rev-parse") ? (rootTmp.Path, "", 0) : ("", "", 0))));
+
+        var result = await InvokeAsync(handler, GitCapabilityMethods.Rebase,
+            new { cwd = rootTmp.Path, onto = "main", interactive = false });
+
+        Assert.False(result.GetProperty("success").GetBoolean());
+        Assert.Contains(expected, result.GetProperty("error").GetString());
+        Assert.DoesNotContain("PRIVATE", result.GetRawText());
+    }
+
     [Fact]
     public async Task RebaseContinue_HasExactLegacyShapeAndCompletionFlag()
     {
@@ -1762,10 +1780,15 @@ public sealed class GitRpcHandlerTests
         try
         {
             InitGit(root);
+            RunGit(root, "-c user.name=t -c user.email=t@example.com -c commit.gpgsign=false commit --quiet --allow-empty -m base");
+            RunGit(root, "branch -M main");
+            var commit = File.ReadAllText(Path.Combine(root, ".git", "refs", "heads", "main")).Trim();
             var stateDir = Directory.CreateDirectory(Path.Combine(root, ".git", "rebase-merge")).FullName;
             File.WriteAllText(Path.Combine(stateDir, "interactive"), "");
             File.WriteAllText(Path.Combine(stateDir, "msgnum"), "2");
             File.WriteAllText(Path.Combine(stateDir, "end"), "5");
+            File.WriteAllText(Path.Combine(stateDir, "stopped-sha"), commit);
+            File.WriteAllText(Path.Combine(stateDir, "onto"), commit);
             var handler = new GitRpcHandler(new GitService());
 
             var result = await InvokeAsync(handler, GitCapabilityMethods.RebaseState,
@@ -1776,6 +1799,10 @@ public sealed class GitRpcHandlerTests
             Assert.Equal(2, result.GetProperty("currentStep").GetInt32());
             Assert.Equal(5, result.GetProperty("totalSteps").GetInt32());
             Assert.False(result.TryGetProperty("state", out _));
+            // Both replies that describe a rebase name its sides.
+            Assert.Equal("base", result.GetProperty("currentSubject").GetString());
+            Assert.Equal("base", result.GetProperty("ontoSubject").GetString());
+            Assert.Equal("main", result.GetProperty("ontoName").GetString());
         }
         finally { DeleteTree(root); }
     }

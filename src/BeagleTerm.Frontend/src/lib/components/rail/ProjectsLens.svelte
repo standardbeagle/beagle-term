@@ -95,6 +95,7 @@
   import { projectRegistry, type RegistryProject } from '$lib/stores/project-registry.svelte';
   import { cdCommand, startSessionRunning } from '$lib/utils/start-session';
   import type { ContextMenuItem } from '../ContextMenu.svelte';
+  import When from '../When.svelte';
   import NodeRow from './NodeRow.svelte';
   import HostTag from './HostTag.svelte';
   import RailIcon from './rail-icons.svelte';
@@ -605,7 +606,7 @@
               <span class="rk" aria-hidden="true"><RailIcon name={r.kind} size={11} /></span>
               <span class="rn">{r.name}</span>
               <span class="rs">{runText(r)}</span>
-              <span class="ra" aria-hidden="true">{shortAgo(r.endedAt ?? r.startedAt)}</span>
+              <span class="ra" aria-hidden="true"><When at={r.endedAt ?? r.startedAt}>{shortAgo(r.endedAt ?? r.startedAt)}</When></span>
             </div>
             {#if row.last && row.group.moreRuns > 0}
               <div class="run-more" aria-hidden="true">+{row.group.moreRuns} more</div>
@@ -686,7 +687,7 @@
               <span class="tx">
                 <span class="l1"><span class="t">{row.recent.name}</span>{@render unreadBadge(row.recent.key)}</span>
                 <span class="m">
-                  {#if st === 'connecting'}connecting…{:else if st}<span class="err">{st.failed}</span>{:else}<span title={recentHostsTitle(row.recent)}>{recentHosts(row.recent)}</span> · {agoText(row.recent.lastActive)}{/if}
+                  {#if st === 'connecting'}connecting…{:else if st}<span class="err">{st.failed}</span>{:else}<span title={recentHostsTitle(row.recent)}>{recentHosts(row.recent)}</span> · <When at={row.recent.lastActive}>{agoText(row.recent.lastActive)}</When>{/if}
                 </span>
               </span>
               {#if st !== 'connecting'}

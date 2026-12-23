@@ -22,6 +22,8 @@ func TestMain(m *testing.M) {
 	for _, info := range pathSettingInfos {
 		os.Unsetenv(info.Variable)
 	}
+	// The developer's own session server must not decide what a test reads.
+	userFormats = func() viewerFormats { return viewerFormats{Locale: "en-GB", TimeZone: "UTC", HourCycle: "h23"} }
 	os.Exit(m.Run())
 }
 
