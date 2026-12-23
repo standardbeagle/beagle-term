@@ -1,5 +1,6 @@
 using System.Net;
 using System.Net.Http.Json;
+using System.Net.Sockets;
 using System.Net.WebSockets;
 using System.Text;
 using System.Text.Json;
@@ -149,6 +150,36 @@ public sealed class WebHostPairingFlowTests : IAsyncLifetime
         Assert.Equal(HttpStatusCode.Unauthorized, cs);
         Assert.Equal("unknown-device", challenge.GetProperty("error").GetString());
         await Assert.ThrowsAnyAsync<WebSocketException>(() => ConnectAsync(cookie));
+    }
+
+    /// <summary>
+    /// A phone that never answers the close is still told why, and its connection is ended in order (FIN), not cut (RST):
+    /// Windows throws away what the phone has received and not read yet when a connection is cut, the 4403 with it.
+    /// </summary>
+    [Fact]
+    public async Task ARevokedDevice_ThatNeverAnswersTheClose_IsSent4403_AndItsConnectionEndsInOrder()
+    {
+        using var device = new TestDevice();
+        var id = await PairAsync(device);
+        var cookie = await SignInAsync(device, id);
+        using var cts = TestTimeouts.HangToken();
+        using var tcp = new TcpClient();
+        await tcp.ConnectAsync(IPAddress.Loopback, _host!.Port, cts.Token);
+        var stream = tcp.GetStream();
+        await stream.WriteAsync(Encoding.ASCII.GetBytes(
+            $"GET /ws HTTP/1.1\r\nHost: 127.0.0.1:{_host.Port}\r\nOrigin: {Origin}\r\nCookie: {cookie}\r\n"
+            + "Connection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: AAAAAAAAAAAAAAAAAAAAAA==\r\n\r\n"), cts.Token);
+        while (_host.Auth.Hub.SocketCount == 0) await Task.Delay(10, cts.Token);
+
+        Assert.Equal((true, 1), _host.Auth.Revoke(id));
+
+        // Everything until the host ends the connection. A cut one throws here instead of ending.
+        using var all = new MemoryStream();
+        await stream.CopyToAsync(all, cts.Token);
+        var received = all.ToArray();
+        var body = received.AsSpan(received.AsSpan().IndexOf("\r\n\r\n"u8) + 4).ToArray();
+        byte[] close = [0x88, 9, 4403 >> 8, 4403 & 0xff, .. "revoked"u8];
+        Assert.Equal(close, body[^close.Length..]);
     }
 
     [Fact]
