@@ -84,6 +84,7 @@ internal sealed class UserDraft
     private long _keySeq;
     private long _otherSeq;
     private long _answerSeq;
+    private long _interruptSeq;
     /// <summary>Reads the keys in what others write (an agent's send may hold an arrow too); null in that reader itself.</summary>
     private readonly UserDraft? _others;
 
@@ -121,6 +122,9 @@ internal sealed class UserDraft
         // While a string sequence may still turn out to be a terminal's reply, its text is not keys yet.
         get { lock (_lock) return (_replyOpen ? _replyAnswerSeq : _answerSeq) + (_others?.AnswerSeq ?? 0); }
     }
+
+    /// <summary>Bumped on every Ctrl+C, by anyone, in each form a terminal is sent it; the same byte inside a paste is text.</summary>
+    internal long InterruptSeq { get { lock (_lock) return _interruptSeq + (_others?.InterruptSeq ?? 0); } }
 
     /// <summary>
     /// Counts every key a person typed here, whatever it is: a key that draws text at the prompt without leaving a draft
@@ -423,6 +427,7 @@ internal sealed class UserDraft
         {
             _count = 0;
             if (code is not (21 or 117)) _answerSeq++; // Ctrl-U only empties the line
+            if (code is 3 or 99) _interruptSeq++;
             return;
         }
         if (bits == 0 && code == 27) { _answerSeq++; return; } // Esc, as kitty and win32 input mode send it

@@ -72,8 +72,23 @@ public static class PtyHostProtocol
         /// </summary>
         public const string Note = "note";
 
-        public static readonly string[] All = [List, KillTree, Detach, Stdio, Note];
+        /// <summary>
+        /// <c>spawn</c>/<c>attach {acks: true}</c>: the holder acknowledges this session's output with <c>ack {session,
+        /// offset}</c> once it is in its screen. The offset is an absolute output position; one that was never sent, or lies
+        /// behind the last, is ignored. The host then reads no further ahead than its ring holds, so a session server that
+        /// goes away has lost nothing that is not still here, and <c>list {notes: true}</c> also returns <c>acked</c>. It says
+        /// nothing about a window having shown the output. A holder that does not say <c>acks</c> is treated as before.
+        /// </summary>
+        public const string Ack = "ack";
+
+        public static readonly string[] All = [List, KillTree, Detach, Stdio, Note, Ack];
     }
+
+    /// <summary>
+    /// Whether an input frame of this many bytes is continued by the next one of its session: a full frame is, so a paste of many
+    /// frames is still one input. One that ends with a full frame is ended by an empty one (<c>PtyHostClient.SendInput</c>).
+    /// </summary>
+    public static bool InputContinues(int bytes) => bytes == MaxOutputChunk;
 
     /// <summary>
     /// The host's pipe for one BeagleTerm instance and protocol version. Pipe names are machine-wide on

@@ -121,6 +121,46 @@ public class PtyOutputFlowControlTests
     }
 
     [Fact]
+    public async Task ReadingOnWithoutTheHolder_IsForThatBacklogOnly()
+    {
+        var pump = NewPump();
+        await using var client = NewClient();
+        pump.BindInitial(client);
+        pump.AckOutput(client, 0);
+        await SendAsync(pump, 3); // 1200
+        var wait = ReaderWindow(pump);
+        Assert.False(wait.IsCompleted);
+
+        Assert.True(pump.StopWaitingForBacklog());
+
+        await wait.WaitAsync(Bound);
+        await SendAsync(pump, 5); // 3200, and the program writes on
+        Assert.True(ReaderWindow(pump).IsCompletedSuccessfully);
+        pump.AckOutput(client, 1100);
+        Assert.True(ReaderWindow(pump).IsCompletedSuccessfully);
+        pump.AckOutput(client, 100); // what was there then is read: 2000 left, twice the window
+        wait = ReaderWindow(pump);
+        Assert.False(wait.IsCompleted);
+        Assert.True(pump.OutputAcksEnabled);
+        pump.AckOutput(client, 1000);
+        await wait.WaitAsync(Bound);
+    }
+
+    [Fact]
+    public async Task ReadingOnWithoutTheHolder_WhenNothingIsHeld_ChangesNothing()
+    {
+        var pump = NewPump();
+        await using var client = NewClient();
+        Assert.False(pump.StopWaitingForBacklog());
+        pump.BindInitial(client);
+        Assert.False(pump.StopWaitingForBacklog());
+        pump.AckOutput(client, 0);
+        Assert.False(pump.StopWaitingForBacklog());
+        await SendAsync(pump, 3);
+        Assert.False(ReaderWindow(pump).IsCompleted);
+    }
+
+    [Fact]
     public async Task AStoppedTerminal_LetsTheReaderGo()
     {
         var pump = NewPump();
