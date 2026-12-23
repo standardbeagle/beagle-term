@@ -360,8 +360,8 @@ public class PipelineXrayRunspaceTests : IClassFixture<SharedPowerShellHostFixtu
 
     /// <summary>
     /// Runs <paramref name="command"/> with the daemon's own prompt broker; its question is dismissed or never
-    /// answered. The stop that follows is held back until the command is over: the prompt breaks the pipeline off by
-    /// itself, and in the daemon nothing makes the stop get there first.
+    /// answered. The daemon's stop that follows is held back until the command is over, as nothing makes it get there
+    /// first: PowerShell itself marks the pipeline as stopping when a host's prompt ends like that.
     /// </summary>
     private async Task<XrayReport> PromptEnded(string command, bool timedOut)
     {
@@ -399,11 +399,15 @@ public class PipelineXrayRunspaceTests : IClassFixture<SharedPowerShellHostFixtu
     }
 
     [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public async Task A_question_nobody_answered_names_nobody(bool timedOut)
+    [InlineData("Read-Host", false)]
+    [InlineData("Read-Host", true)]
+    [InlineData("Read-Host -AsSecureString", false)]
+    [InlineData("Get-Credential", false)]
+    [InlineData("Write-Error", false)] // a mandatory parameter nobody gave
+    [InlineData("$Host.UI.PromptForChoice('c', 'm', [System.Management.Automation.Host.ChoiceDescription[]]('&a', '&b'), 0)", false)]
+    public async Task A_question_nobody_answered_names_nobody(string question, bool timedOut)
     {
-        var report = await PromptEnded("1..3 | ForEach-Object { Read-Host } | Sort-Object", timedOut);
+        var report = await PromptEnded($"1..3 | ForEach-Object {{ {question} }} | Sort-Object", timedOut);
 
         Assert.Equal(3, report.Stages.Count);
         Assert.All(report.Stages, s => Assert.Null(s.StoppedBy));
