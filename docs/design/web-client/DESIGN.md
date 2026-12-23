@@ -491,7 +491,7 @@ could not pair with it. User decision (2026-12-10): **the window pairs it remote
   signed-in device's cookie and the files scope, and one another site caused is refused. It must be opened within a minute
   by the sign-in that asked, works for a day after that, and is in none of our logs. The host sends `Content-Length` first and breaks
   the connection on any failure, so a browser never keeps a part as the file. A part (206) is sent only for a range that
-  names the version the browser has, and only while the host still finds that file (or it has just grown); anything else
+  names the version the browser has, and only while the host still finds that file unchanged; anything else
   gets the whole file as it is now. A slow browser holds the reading back to one slice; after five minutes of taking
   nothing its connection ends, and it can go on later. Revoking the device, taking the
   scope away or signing out ends it at once. `TerminalView.openFiles(path)` is the hook a tapped path uses.

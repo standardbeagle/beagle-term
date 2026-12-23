@@ -47,8 +47,16 @@ internal sealed class HostFileSource(SessionManagerBridgeResolver routes)
                 throw FileDownloadException.Refused($"File not found: {path}");
             path = absolute;
         }
-        var content = await HostFileStream.OpenAsync(async (offset, length, token) => HostFileSlice.From(
-            await bridge.SendRequestAsync("file.serve", HostFileSlice.Request(path, null, offset, length), token), offset), SliceBytes, ct);
+        var content = await HostFileStream.OpenAsync(async (offset, length, token) =>
+        {
+            var reply = await bridge.SendRequestAsync("file.serve", HostFileSlice.Request(path, null, offset, length), token);
+            try { return HostFileSlice.From(reply, offset); }
+            catch (FileDownloadException ex) when (ex.Reason == FileDownloadFailure.Refused && path != target.Path && ex.Message.Contains(path))
+            {
+                // The device named the file its own way, and learns no more about the host's folders than that.
+                throw FileDownloadException.Refused(ex.Message.Replace(path, target.Path));
+            }
+        }, SliceBytes, ct);
         var name = path.Replace('\\', '/').TrimEnd('/').Split('/')[^1];
         return new OpenHostFile(name.Length == 0 ? "download" : name, content);
     }

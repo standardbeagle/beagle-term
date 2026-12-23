@@ -118,6 +118,7 @@ internal sealed class WebApi
                 _auth.Sessions.End(ending);
                 // After the end: a download begun meanwhile is either cut here or finds its session gone (DownloadAsync).
                 if (leaving is not null) _auth.Downloads?.Cut(leaving.DeviceId);
+                else if (!string.IsNullOrEmpty(ending) && ending.Length <= 128) _auth.Downloads?.CutSession(DeviceSessions.SessionIdOf(ending));
                 // Signing out ends what the session allowed: its "Type anyway" grants go with it.
                 if (!string.IsNullOrEmpty(ending) && ending.Length <= 128)
                     _auth.Hub.Grants.ForgetSession(DeviceSessions.SessionIdOf(ending));

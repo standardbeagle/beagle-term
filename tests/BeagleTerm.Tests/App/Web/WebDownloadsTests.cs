@@ -36,6 +36,8 @@ public sealed class WebDownloadsTests : IAsyncLifetime
     private long _length = 1000;
     private string? _version = "v1", _identity = "file-1";
     private string _name = "a.bin";
+    /// <summary>Other content under the same length and name.</summary>
+    private int _salt;
     private Func<long, Task<HostFileSlice?>>? _answer;
     private long _readTo;
 
@@ -69,7 +71,7 @@ public sealed class WebDownloadsTests : IAsyncLifetime
     {
         if (_answer is not null && await _answer(offset).WaitAsync(ct) is { } answer) return answer;
         var bytes = new byte[Math.Min(wanted, _length - offset)];
-        for (var i = 0; i < bytes.Length; i++) bytes[i] = (byte)((offset + i) % 251);
+        for (var i = 0; i < bytes.Length; i++) bytes[i] = (byte)((offset + i + _salt) % 251);
         Interlocked.Exchange(ref _readTo, offset + bytes.Length);
         return new HostFileSlice { Content = bytes, TotalSize = _length, Version = _version, Identity = _identity };
     }
@@ -151,7 +153,8 @@ public sealed class WebDownloadsTests : IAsyncLifetime
         while (_auth.Downloads!.StatusOf(_id, id)!.Sent < bytes) await Task.Delay(10, hang.Token);
     }
 
-    private static byte[] Bytes(long from, long to) => Enumerable.Range(0, (int)(to - from)).Select(i => (byte)((from + i) % 251)).ToArray();
+    private static byte[] Bytes(long from, long to, int salt = 0) =>
+        Enumerable.Range(0, (int)(to - from)).Select(i => (byte)((from + i + salt) % 251)).ToArray();
 
     private async Task<(string State, string? Error)> Status(string id, string cookie)
     {
@@ -320,6 +323,7 @@ public sealed class WebDownloadsTests : IAsyncLifetime
     [InlineData("rewritten")]
     [InlineData("shrunk")]
     [InlineData("replaced")]
+    [InlineData("rewritten and longer")]
     public async Task AFileThatChangedMeanwhile_IsSentWhole_NeverMixed(string how)
     {
         _length = 40 * Slice;
@@ -329,22 +333,29 @@ public sealed class WebDownloadsTests : IAsyncLifetime
         {
             "rewritten" => ("v2", _length, _identity),
             "shrunk" => ("v2", _length - 10, _identity),
+            // As a log that grew: nothing the host says tells the two apart.
+            "rewritten and longer" => ("v2", _length + 10, _identity),
             _ => ("v2", _length + 10, "file-2"),
         };
+        _salt = 7;
         using var whole = await Resume(link, cookie, etag, $"bytes={Slice}-");
         Assert.Equal(HttpStatusCode.OK, whole.StatusCode);
         Assert.Equal(_length, whole.Content.Headers.ContentLength);
         Assert.NotEqual(etag, whole.Headers.ETag!.ToString());
-        Assert.Equal(Bytes(0, _length), await ReadAll(whole));
+        Assert.Equal(Bytes(0, _length, _salt), await ReadAll(whole));
     }
 
     [Fact]
-    public async Task AFileThatGrewMeanwhile_KeepsTheLengthItWasOfferedWith()
+    public async Task AFileThatGrowsAfterItWentOn_KeepsTheLengthItWasOfferedWith()
     {
         var length = _length = 40 * Slice;
         var cookie = SignIn();
         var (id, link, etag) = await Interrupted(cookie);
-        (_version, _length) = ("v2", length + 1000);
+        _answer = offset =>
+        {
+            if (offset >= 3 * Slice) (_version, _length) = ("v2", length + 1000);
+            return Task.FromResult<HostFileSlice?>(null);
+        };
         using var rest = await Resume(link, cookie, etag, $"bytes={Slice}-");
         Assert.Equal(HttpStatusCode.PartialContent, rest.StatusCode);
         Assert.Equal(length, rest.Content.Headers.ContentRange!.Length);
@@ -368,6 +379,42 @@ public sealed class WebDownloadsTests : IAsyncLifetime
         using var again = await Resume(link, cookie, null, "bytes=100-");
         Assert.Equal(HttpStatusCode.OK, again.StatusCode);
         Assert.Equal(Bytes(0, Slice), await ReadAll(again));
+    }
+
+    /// <summary>An extra connection that finds another file is refused, and the ones that are sending go on.</summary>
+    [Theory]
+    [InlineData("bytes=20000000-")]
+    [InlineData("bytes=999999999999-")]
+    public async Task AnExtraConnection_NeverStartsTheFileOver(string range)
+    {
+        _length = 40 * Slice;
+        var cookie = SignIn();
+        var (id, link) = await Begin(cookie);
+        var gate = new TaskCompletionSource<HostFileSlice?>(TaskCreationOptions.RunContinuationsAsynchronously);
+        _answer = offset => offset >= 4 * Slice ? gate.Task : Task.FromResult<HostFileSlice?>(null);
+        using var first = await Start(link, cookie);
+        await Handed(id, 4 * Slice);
+        _answer = null;
+        (_version, _length) = ("v2", _length + 10);
+        using var second = await Resume(link, cookie, first.Headers.ETag!.ToString(), range, "If-Match");
+        Assert.Equal(HttpStatusCode.PreconditionFailed, second.StatusCode);
+        gate.SetResult(null);
+        Assert.Equal(Bytes(0, 40 * Slice), await ReadAll(first));
+        await Ends(id, cookie, "sent");
+    }
+
+    [Fact]
+    public async Task MoreConnectionsThanAllowed_EndTheOnesThatStoodStillLongest()
+    {
+        _length = 10L << 40;
+        var cookie = SignIn();
+        var (id, link) = await Begin(cookie);
+        using var first = await Start(link, cookie);
+        var etag = first.Headers.ETag!.ToString();
+        var rest = await Task.WhenAll(Enumerable.Range(1, 3 * WebDownloads.MaxConnections).Select(i => Resume(link, cookie, etag, $"bytes={i}-")));
+        Assert.InRange(_auth.Downloads!.ConnectionsOf(id), 1, WebDownloads.MaxConnections);
+        foreach (var r in rest) r.Dispose();
+        Assert.Equal("sending", (await Status(id, cookie)).State);
     }
 
     /// <summary>Chrome on Android fetches one file over several connections, and names the version with If-Match.</summary>
@@ -457,6 +504,40 @@ public sealed class WebDownloadsTests : IAsyncLifetime
         foreach (var id in ids.Skip(1)) Assert.Equal("interrupted", (await Status(id, cookie)).State);
         Assert.Equal("sending", (await Status(running, cookie)).State);
         Assert.Equal("ready", (await Status(ready, cookie)).State);
+    }
+
+    /// <summary>One that was sent goes first, stays "sent" for the page, and only its link stops working.</summary>
+    [Fact]
+    public async Task WhatWasSent_MakesRoomBeforeWhatWasInterrupted()
+    {
+        var cookie = SignIn();
+        var (sent, sentLink) = await Begin(cookie);
+        using (var response = await Start(sentLink, cookie)) await ReadAll(response);
+        await Ends(sent, cookie, "sent");
+        _length = 40 * Slice;
+        List<string> ids = [];
+        for (var i = 0; i < WebDownloads.MaxIdlePerDevice; i++) ids.Add((await Interrupted(cookie)).Id);
+        Assert.Equal("sent", (await Status(sent, cookie)).State);
+        foreach (var id in ids) Assert.Equal("interrupted", (await Status(id, cookie)).State);
+        using var again = await Start(sentLink, cookie);
+        Assert.Equal(HttpStatusCode.Gone, again.StatusCode);
+    }
+
+    /// <summary>The download goes on after its sign-in ran out; signing out afterwards still ends it.</summary>
+    [Fact]
+    public async Task SigningOutOfASignInThatRanOut_EndsItsDownload()
+    {
+        _length = 10L << 40;
+        var gate = new TaskCompletionSource<HostFileSlice?>();
+        var cookie = SignIn();
+        var (id, link) = await Begin(cookie);
+        _answer = offset => offset >= 2 * Slice ? gate.Task : Task.FromResult<HostFileSlice?>(null);
+        using var response = await Start(link, cookie);
+        await Handed(id, 2 * Slice);
+        _time.Advance(DeviceSessions.SessionLifetime + TimeSpan.FromMinutes(1));
+        await Post("/api/session/end", new { }, cookie);
+        await Assert.ThrowsAnyAsync<Exception>(() => ReadAll(response));
+        Assert.Equal("cancelled", _auth.Downloads!.StatusOf(_id, id)!.State);
     }
 
     [Fact]

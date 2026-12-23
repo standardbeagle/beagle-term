@@ -88,7 +88,8 @@ internal sealed partial class HostFileStream
 
     /// <summary>
     /// Another reader of the same download, for the bytes from <paramref name="offset"/> up to <paramref name="end"/>. Its first
-    /// slice is read here, so whether the file is still the one the download began with is known before anything is sent.
+    /// slice is read here, so whether the file is still the one the download began with is known before anything is sent. Growth is
+    /// refused here, unlike between slices: a file rewritten and longer looks the same, and hours may lie between the two looks.
     /// </summary>
     /// <exception cref="FileDownloadException">The file changed, or the host refused.</exception>
     public async Task<HostFileStream> ResumeAsync(long offset, long end, CancellationToken ct)
@@ -98,7 +99,7 @@ internal sealed partial class HostFileStream
         ArgumentOutOfRangeException.ThrowIfGreaterThan(end, TotalSize);
         if (!CanResume) throw FileDownloadException.Changed();
         var stream = new HostFileStream(_read, _sliceBytes, _pause, MimeType, _source, offset, end);
-        await stream.FillAsync(ct);
+        await stream.FillAsync(ct, unchanged: true);
         return stream;
     }
 
@@ -113,11 +114,13 @@ internal sealed partial class HostFileStream
         return slice;
     }
 
-    private async Task FillAsync(CancellationToken ct)
+    private async Task FillAsync(CancellationToken ct, bool unchanged = false)
     {
         // Before the read: another reader may see the file longer while this one waits for its answer.
         var before = _source.Last;
-        Take(await ReadAsync(_read, _offset, Math.Min(_sliceBytes, _end - _offset), _pause, ct), before);
+        var slice = await ReadAsync(_read, _offset, Math.Min(_sliceBytes, _end - _offset), _pause, ct);
+        if (unchanged && (slice.Changed || slice.TotalSize != before.Length || slice.Version != before.Version)) throw FileDownloadException.Changed();
+        Take(slice, before);
     }
 
     private void Take(HostFileSlice slice, Look before)

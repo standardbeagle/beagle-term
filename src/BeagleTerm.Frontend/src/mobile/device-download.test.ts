@@ -124,6 +124,16 @@ describe('downloadToDevice', () => {
     expect(h.verbs()).not.toContain('cancel');
   });
 
+  it('counts in the size of the version being sent', async () => {
+    const h = host([at('interrupted', GB), at('sending', 0, { size: 5 * GB }), at('sent', 5 * GB, { size: 5 * GB })]);
+    await expect(downloadToDevice({ path: 'x' }, {}, h.env)).resolves.toMatchObject({ size: 5 * GB });
+  });
+
+  it('does not blame the browser for a started download that can no longer go on', async () => {
+    const h = host([at('sending', GB), at('expired', GB, { error: 'expired', message: 'The download can no longer be continued.' })]);
+    await expect(downloadToDevice({ path: 'x' }, {}, h.env)).rejects.toMatchObject({ code: 'expired', message: 'The download can no longer be continued.' });
+  });
+
   it('opens the link in a hidden frame', () => {
     const cleanUp = openInFrame('/api/files/download/file/secret');
     const frame = document.querySelector('iframe')!;

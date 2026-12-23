@@ -114,7 +114,9 @@ export async function downloadToDevice(
   }
   const id = String(answer.id);
   const name = String(answer.name);
-  const size = Number(answer.size);
+  // Of the version being sent: the browser is given the whole file anew when it changed while the connection was lost.
+  let size = Number(answer.size);
+  let started = false;
   const drop = () => post('cancel', { id }).catch(() => undefined);
   if (options.signal?.aborted) {
     void drop();
@@ -160,6 +162,8 @@ export async function downloadToDevice(
       }
       heard = env.now();
       if (status.state !== 'interrupted') brokenSince = null;
+      if (status.size > 0) size = status.size;
+      if (['sending', 'interrupted'].includes(status.state)) started = true;
       switch (status.state) {
         case 'sent':
           goesOn = true;
@@ -182,6 +186,7 @@ export async function downloadToDevice(
         case 'failed':
           throw new TransferError(status.message || 'The download failed.', status.error || 'failed');
         default:
+          if (started) throw new TransferError(status.message || 'The download can no longer be continued. Save the file again.', 'expired');
           // The browser has not asked for the file yet.
           if (status.state !== 'expired' && heard - opened < START_WITHIN_MS) break;
           await drop();

@@ -74,6 +74,8 @@ internal sealed class WebDownloads : IDisposable
     private sealed class Download(string id, DeviceSession session, DownloadTarget target, DateTimeOffset since)
     {
         public readonly string Id = id, DeviceId = session.DeviceId, SessionId = session.SessionId;
+        /// <summary>The sign-in that last asked for its bytes.</summary>
+        public string LastSessionId = session.SessionId;
         public readonly DownloadTarget Target = target;
         public readonly CancellationTokenSource Stop = new();
         public readonly List<Connection> Connections = [];
@@ -88,7 +90,7 @@ internal sealed class WebDownloads : IDisposable
         public string? Error, Message;
         public DateTimeOffset? AsOf;
         public bool Running => State is "opening" or "ready" or "sending";
-        public bool Idle => State is "interrupted" or "sent";
+        public bool Idle => State is "interrupted" or "sent" && LinkHash is not null;
         public bool Over => !Running && !Idle;
         public long Sent => Handed.Sum(r => r.To - r.From);
 
@@ -102,6 +104,17 @@ internal sealed class WebDownloads : IDisposable
                 Handed.RemoveAt(i);
             }
             Handed.Insert(i, (from, to));
+        }
+
+        /// <summary>The byte before <paramref name="end"/> may never have arrived, so all is not with the browser.</summary>
+        public void Doubt(long end)
+        {
+            var i = Handed.FindIndex(r => r.From < end && r.To >= end);
+            if (i < 0) return;
+            var (from, to) = Handed[i];
+            Handed.RemoveAt(i);
+            if (to > end) Handed.Insert(i, (end, to));
+            if (end - 1 > from) Handed.Insert(i, (from, end - 1));
         }
     }
 
@@ -131,11 +144,11 @@ internal sealed class WebDownloads : IDisposable
                 _downloads.Remove(old.Id);
             _downloads[d.Id] = d;
         }
-        // Listed before this look at the table: access taken away from here on finds the download (Cut).
-        if (_auth.Store.GetWebDevice(d.DeviceId) is not { IsActive: true } device || !device.Scopes.Contains(DeviceGate.Files))
-            Cut(d.DeviceId);
         try
         {
+            // Listed before this look at the table: access taken away from here on finds the download (Cut).
+            if (_auth.Store.GetWebDevice(d.DeviceId) is not { IsActive: true } device || !device.Scopes.Contains(DeviceGate.Files))
+                Cut(d.DeviceId);
             using var stop = CancellationTokenSource.CreateLinkedTokenSource(d.Stop.Token, ct);
             var file = await _open(target, stop.Token).ConfigureAwait(false);
             var link = Random(32);
@@ -185,10 +198,15 @@ internal sealed class WebDownloads : IDisposable
                 if (active.Count >= MaxInAll || active.Count(x => x.DeviceId == d.DeviceId) >= MaxPerDevice) return (503, "busy");
             }
             if (first) d.Started = now;
-            (d.State, d.Error, d.Message, d.AsOf) = ("sending", null, null, null);
+            (d.State, d.Error, d.Message, d.AsOf, d.LastSessionId) = ("sending", null, null, null, session.SessionId);
             connection = new Connection(stop, now);
             // A connection the phone lost without a word looks alive for minutes; the one that has stood still longest makes room.
-            if (d.Connections.Count >= MaxConnections) dropped.Add(d.Connections.MinBy(c => c.Moved)!);
+            while (d.Connections.Count >= MaxConnections)
+            {
+                var stillest = d.Connections.MinBy(c => c.Moved)!;
+                d.Connections.Remove(stillest);
+                dropped.Add(stillest);
+            }
             d.Connections.Add(connection);
             (file, etag) = (d.File!, d.ETag);
         }
@@ -209,6 +227,8 @@ internal sealed class WebDownloads : IDisposable
                     from = part.From;
                 }
                 catch (FileDownloadException ex) when (ex.Reason == FileDownloadFailure.Changed) { }
+            // One of several connections to one version, which the others go on sending.
+            if (content is null && Named(context.Request.Headers)) return (412, "changed");
             if (content is null)
             {
                 // The whole file, as it is now: another version, so what is being sent of the last one ends.
@@ -218,6 +238,7 @@ internal sealed class WebDownloads : IDisposable
                 {
                     if (d.State != "sending" || !d.Connections.Contains(connection)) return Gone;
                     dropped = d.Connections.Where(c => c != connection).ToList();
+                    d.Connections.RemoveAll(dropped.Contains);
                     Take(d, file);
                     etag = d.ETag;
                 }
@@ -256,6 +277,8 @@ internal sealed class WebDownloads : IDisposable
                     either.Token.ThrowIfCancellationRequested();
                     lock (_lock)
                     {
+                        // Dropped for another connection, or for another version.
+                        if (!d.Connections.Contains(connection)) throw new OperationCanceledException();
                         d.Hand(connection.At, connection.At + piece.Length);
                         (connection.At, connection.Moved) = (connection.At + piece.Length, _auth.Time.GetUtcNow());
                     }
@@ -278,7 +301,12 @@ internal sealed class WebDownloads : IDisposable
                 End(d, "failed", "failed", ErrorSanitizer.ForClient(ex));
                 Cancel(d.Stop);
             }
-            return started ? null : d.Stop.IsCancellationRequested ? Gone : (503, "unavailable");
+            if (started) return null;
+            // The refusal is not the file.
+            response.ContentLength = null;
+            foreach (var name in (string[])["Content-Disposition", "Content-Range", "Accept-Ranges", "ETag"]) response.Headers.Remove(name);
+            response.Headers.XFrameOptions = "DENY";
+            return d.Stop.IsCancellationRequested ? Gone : (503, "unavailable");
         }
         finally { Leave(d, connection, whole: false); }
     }
@@ -301,8 +329,8 @@ internal sealed class WebDownloads : IDisposable
     private static (long From, long End, bool Mismatch)? Wanted(IHeaderDictionary headers, string etag, long size)
     {
         var (ifRange, ifMatch) = (headers.IfRange, headers.IfMatch);
-        if (ifMatch.Count > 0 && ifMatch != etag) return (0, 0, true);
-        if (ifRange.Count > 0 ? ifRange != etag : ifMatch.Count == 0) return null;
+        if (Named(headers) && ifMatch != etag) return (0, 0, true);
+        if (ifRange.Count > 0 ? ifRange != etag : !Named(headers)) return null;
         if (headers.Range.Count != 1 || !RangeHeaderValue.TryParse(headers.Range.ToString(), out var range)
             || !range.Unit.Equals("bytes", StringComparison.OrdinalIgnoreCase) || range.Ranges.Count != 1) return null;
         var one = range.Ranges.First();
@@ -310,15 +338,20 @@ internal sealed class WebDownloads : IDisposable
         return (from, Math.Min(one.To ?? long.MaxValue - 1, size - 1) + 1, false);
     }
 
+    /// <summary>Whether the request is for one version only (<c>If-Match</c>); <c>*</c> is any.</summary>
+    private static bool Named(IHeaderDictionary headers) => headers.IfMatch.Count > 0 && headers.IfMatch != "*";
+
     /// <summary>The connection is done. The last one decides: the file is with the browser, or can be asked for again.</summary>
     private void Leave(Download d, Connection connection, bool whole, string? error = null, string? message = null)
     {
         lock (_lock)
         {
-            if (!d.Connections.Remove(connection) || d.State != "sending" || d.Connections.Count > 0) return;
-            d.Since = _auth.Time.GetUtcNow();
+            if (!d.Connections.Remove(connection) || d.State != "sending") return;
             // Broken off after its last byte, that byte may not have arrived.
-            if (d.Sent == d.Size && (whole || connection.At < connection.End)) (d.State, d.AsOf) = ("sent", d.File!.Content.AsOf);
+            if (!whole && connection.At == connection.End) d.Doubt(connection.End);
+            if (d.Connections.Count > 0) return;
+            d.Since = _auth.Time.GetUtcNow();
+            if (d.Sent == d.Size && (whole || d.Size > 0)) (d.State, d.AsOf) = ("sent", d.File!.Content.AsOf);
             else
                 (d.State, d.Error, d.Message) = ("interrupted", error ?? "disconnected",
                     message ?? "The browser stopped the download, or the connection to this device was lost.");
@@ -326,13 +359,17 @@ internal sealed class WebDownloads : IDisposable
         }
     }
 
-    /// <summary>Forgets the oldest of what is not being sent, over the bounds; one that was sent has the least to lose.</summary>
+    /// <summary>
+    /// Over the bounds, forgets the oldest of what is not being sent, and first those that were sent, which have the least to lose:
+    /// they stay "sent" for the page and only their link goes.
+    /// </summary>
     private void TrimLocked(string deviceId)
     {
-        var idle = _downloads.Values.Where(x => x.Idle).OrderBy(x => x.Since).ToList();
+        var idle = _downloads.Values.Where(x => x.Idle).OrderBy(x => x.State == "interrupted").ThenBy(x => x.Since).ToList();
         var mine = idle.Where(x => x.DeviceId == deviceId).ToList();
-        foreach (var d in mine.Take(mine.Count - MaxIdlePerDevice).Union(idle.Take(idle.Count - MaxIdleInAll)))
-            EndLocked(d, "expired", "expired", "The download can no longer be continued.");
+        foreach (var d in mine.Take(mine.Count - MaxIdlePerDevice).Union(idle.Take(idle.Count - MaxIdleInAll)).ToList())
+            if (d.State == "sent") (d.LinkHash, d.File) = (null, null);
+            else EndLocked(d, "expired", "expired", "The download can no longer be continued.");
     }
 
     private void Take(Download d, OpenHostFile file)
@@ -365,6 +402,11 @@ internal sealed class WebDownloads : IDisposable
             return Of(deviceId, id) is { } d ? new DownloadStatus(d.State, d.Sent, d.Size, d.Error, d.Message, d.AsOf) : null;
     }
 
+    internal int ConnectionsOf(string id)
+    {
+        lock (_lock) return _downloads[id].Connections.Count;
+    }
+
     public void Cancel(string deviceId, string? id)
     {
         Download? d;
@@ -378,6 +420,17 @@ internal sealed class WebDownloads : IDisposable
         List<Download> mine;
         lock (_lock) mine = _downloads.Values.Where(d => d.DeviceId == deviceId && !d.Over).ToList();
         Stop(mine);
+    }
+
+    /// <summary>
+    /// Ends every download of the device a sign-in was on, for one that ran out before its owner signed out: the downloads it
+    /// started go on after that.
+    /// </summary>
+    public void CutSession(string sessionId)
+    {
+        string? device;
+        lock (_lock) device = _downloads.Values.FirstOrDefault(d => !d.Over && (d.SessionId == sessionId || d.LastSessionId == sessionId))?.DeviceId;
+        if (device is not null) Cut(device);
     }
 
     /// <summary>The devices with a download that is being sent or can be asked for again.</summary>
