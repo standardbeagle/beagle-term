@@ -377,6 +377,54 @@ public sealed class PostTests : IDisposable
         Assert.Null(rig.Handler.Store.Get(id)!.Answer);
     }
 
+    private static object FileAlert(string cwd) => new
+    {
+        cwd, kind = "action", title = "The nightly check found a problem", actions = new[] { new { id = "show", label = "Show details", effect = "open-file:/w/app/report.md" } },
+    };
+
+    private static async Task<JsonElement> ListedAsync(Rig rig, string id) =>
+        Result(await CallAsync(rig, rig.Window, "post.list", new { })).GetProperty("posts").EnumerateArray().Single(p => p.GetProperty("id").GetString() == id);
+
+    [Fact]
+    public async Task A_notice_whose_terminal_ended_offers_no_reply_and_leaves_once_it_is_read()
+    {
+        var alive = true;
+        var rig = NewRig(alive: () => alive);
+        var id = Result(await CallAsync(rig, rig.Agent, "notice.post", FileAlert(Repo("app")))).GetProperty("notice").GetProperty("id").GetString()!;
+        Assert.True((await ListedAsync(rig, id)).GetProperty("replyable").GetBoolean());
+
+        alive = false;
+        var gone = await ListedAsync(rig, id);
+        Assert.False(gone.GetProperty("replyable").GetBoolean());
+        Assert.False(gone.GetProperty("answerable").GetBoolean());
+        // Nobody has seen it, and its button still opens the file: it waits for the user until it is read.
+        Assert.True(InboxRule.IsOpen(rig.Handler.Store.Get(id)!));
+
+        Result(await CallAsync(rig, rig.Window, "post.read", new { ids = new[] { id } }));
+        Assert.Equal(InboxRule.PosterGoneReason, rig.Handler.Store.Get(id)!.Resolved?.Reason);
+        // It is the record now, and the button on it still works.
+        Result(await CallAsync(rig, rig.Window, "post.action", new { id, actionId = "show" }));
+        Result(await CallAsync(rig, rig.Window, "post.dismiss", new { ids = new[] { id } }));
+        Assert.DoesNotContain(rig.Handler.Store.List(), p => p.Id == id && p.InQueue);
+    }
+
+    [Fact]
+    public async Task A_reply_typed_while_the_terminal_ended_is_refused_and_the_notice_stops_asking()
+    {
+        var alive = true;
+        var rig = NewRig(alive: () => alive);
+        var id = Result(await CallAsync(rig, rig.Agent, "notice.post", FileAlert(Repo("app")))).GetProperty("notice").GetProperty("id").GetString()!;
+        alive = false;
+
+        Assert.Equal("poster-gone", Reason(await CallAsync(rig, rig.Window, "post.answer", new { id, text = "run it again" })));
+        var kept = rig.Handler.Store.Get(id)!;
+        Assert.Null(kept.Answer);
+        Assert.Equal(InboxRule.PosterGoneReason, kept.Resolved?.Reason);
+        Assert.Empty(rig.Mail);
+        // The next one, from a window that has not heard, is told the same and not that it was no question.
+        Assert.Equal("poster-gone", Reason(await CallAsync(rig, rig.Window, "post.answer", new { id, text = "run it again" })));
+    }
+
     [Fact]
     public async Task Dismissing_a_question_tells_the_poster_and_keeps_it_closed_as_the_record()
     {
