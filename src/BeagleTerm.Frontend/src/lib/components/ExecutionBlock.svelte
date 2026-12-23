@@ -368,6 +368,13 @@
   const showNoOutput = $derived(
     !!execution.endTime && execution.outputs.length === 0 && !execution.backgrounded && !execution.dismissed
   );
+  /**
+   * The room the header asks for beside its buttons before they go to a line of their own: a readable start of the
+   * command (all of a short one), its marks, and the labels that never shrink. Never the last line of the output or the
+   * place, which change while a command runs: the header's height must not follow them.
+   */
+  const whatWidth = $derived(
+    `calc(${Math.min(tileName.length, 14) + 8 + (showNoOutput ? 10 : 0)}ch + ${rowMachine ? 84 : 0}px)`);
   // Header-only blocks (an `ls`-less `cd`, a silent command) sit tight against the next prompt.
   const hasContent = $derived(execution.outputs.length > 0 || !!execution.lostSessionId);
 
@@ -588,6 +595,7 @@
         showWhere
         flow={tileFlow} />
     {:else}
+    <div class="what" style:flex-basis={whatWidth}>
     <button
       type="button"
       class="collapse-toggle"
@@ -653,6 +661,7 @@
       <span class="enhanced-as" data-testid="execution-enhanced"
         title={execution.enhanced.view === false ? `Ran ${execution.enhanced.title} instead of the standard command` : `Opened as ${execution.enhanced.title} instead of the standard command's text`}>{execution.enhanced.title}</span>
     {/if}
+    </div>
     <div class="controls">
       {#if stopControl}
         <button
@@ -1014,7 +1023,7 @@
   }
 
   .last-line {
-    flex: 1 1 0;
+    flex: 1 1 auto;
     min-width: 0;
     overflow: hidden;
     text-overflow: ellipsis;
@@ -1063,12 +1072,20 @@
     outline: none;
   }
 
-  /* In a narrow pane the buttons go to a line of their own instead of squeezing the command to nothing. Whether they do
-     depends on the width and on which buttons there are, never on the last line or the place shown beside the command:
-     those two ask for no room of their own. */
+  /* In a narrow pane the buttons go to a line of their own instead of squeezing the command to nothing: when `.what`
+     has less room beside them than it asks for (whatWidth). */
   .command-header:not(.tile-row) {
     flex-wrap: wrap;
     row-gap: 2px;
+  }
+
+  /* Everything that says what ran and how it went. One line, always. */
+  .what {
+    display: flex;
+    align-items: center;
+    gap: var(--spacing-sm);
+    flex: 1 1 auto;
+    min-width: 0;
   }
 
   .command-header.has-content {
@@ -1115,14 +1132,10 @@
     font-weight: bold;
   }
 
-  /* Asks for a readable start of the command (or all of a short one), then takes most of the free room: a long command
-     leaves a part to the last line or the place beside it. */
   .command {
     color: var(--fg-primary);
     position: relative; /* anchors the help card */
-    flex: 3 1 8em;
     min-width: 0;
-    max-width: max-content;
     display: flex;
   }
 
@@ -1145,7 +1158,7 @@
     align-items: center;
     gap: var(--spacing-xs);
     min-width: 0;
-    flex: 1 1 0;
+    flex: 1 1 auto;
     overflow: hidden;
     font-size: 0.8em;
     color: var(--fg-muted);

@@ -25,6 +25,7 @@ const measure = (header: Locator) =>
       text: text.width,
       line: text.height,
       height: box.height,
+      rows: new Set(buttons.map((b) => Math.round(b.getBoundingClientRect().top))).size,
       buttons: buttons.length,
       below: buttons.filter((b) => b.getBoundingClientRect().top >= text.bottom).length,
       outside: buttons
@@ -56,6 +57,8 @@ test('in a narrow window the command stays readable and its buttons go below it'
     const m = await measure(header);
     expect(m.text, `at ${width} px the command is readable: ${JSON.stringify(m)}`).toBeGreaterThan(180);
     expect(m.outside, `at ${width} px every button is inside the header`).toEqual([]);
+    expect(m.height, `at ${width} px the header is taller by its button lines only: ${JSON.stringify(m)}`)
+      .toBeLessThan(wide.height + m.rows * (wide.height + 4));
     await shoot(page, `window-${width}`);
   }
 
@@ -68,6 +71,18 @@ test('in a narrow window the command stays readable and its buttons go below it'
   expect((await measure(header)).text, 'and so does the command').toBeGreaterThan(120);
   await shoot(page, 'collapsed-390');
   await header.locator('.collapse-toggle').click();
+
+  // A command without output says so beside itself, on the command's line; a short one keeps its buttons beside it longer.
+  await runCommand(page, "$exampleVariable = 'a value that is long enough to be cut in a narrow pane'");
+  const silent = page.locator('.execution-block .command-header:visible').last();
+  await expect(silent.locator('.no-output')).toBeVisible({ timeout: 30_000 });
+  const tops = await silent.evaluate((el) => ['.command-text', '.no-output'].map((q) => {
+    const r = el.querySelector(q)!.getBoundingClientRect();
+    return Math.round((r.top + r.bottom) / 2);
+  }));
+  expect(Math.abs(tops[0] - tops[1]), 'the label is on the line of the command').toBeLessThan(6);
+  expect((await measure(silent)).text, 'a silent command is readable').toBeGreaterThan(90);
+  await shoot(page, 'silent-390');
 
   await page.setViewportSize({ width: 1400, height: 820 });
   await expect.poll(async () => (await measure(header)).height).toBe(wide.height);
