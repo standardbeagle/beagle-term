@@ -450,7 +450,7 @@ public class WindowsShellTests
                 case "a paste that looks like a terminal's reply": p.WriteInput(Typed($"\u001bP>|{Secret}\u001b\\"), fromUser: true); break;
                 case "a terminal's reply": p.WriteInput(Typed("\u001b[1;1R"), fromUser: true); break;
                 case "a restored screen": p.SeedScreen(Typed(Secret + "\r\n")); break;
-                case "replayed output": p.SeedReplay(Encoding.UTF8.GetBytes(Secret + "\r\n")); break;
+                case "replayed output": p.SeedReplay([new ReplayPiece(0, Encoding.UTF8.GetBytes(Secret + "\r\n"))]); break;
             }
         }, how == "a Rerun line, as arguments" ? ["/k", Secret] : null, prints: $"'{Secret}' is not recognized");
 

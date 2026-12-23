@@ -122,6 +122,10 @@ export function parseClaudeOutputLines(data: string): unknown[] {
   return results;
 }
 
+/** A record this app makes of the daemon's plain line about output it could not keep (`PtyOutputPump.NotKeptLocked`). */
+export const OUTPUT_MISSING_SUBTYPE = 'beagleterm_output_missing';
+const OUTPUT_MISSING_LINE = /^\[(earlier output is missing[^\]]*)\]$/;
+
 /**
  * Stateful parser for a chunked byte stream of the CLI's output.
  *
@@ -152,7 +156,8 @@ export function createClaudeOutputParser(): ClaudeOutputParser {
     try {
       return [JSON.parse(trimmed)];
     } catch {
-      return []; // non-JSON noise
+      const missing = OUTPUT_MISSING_LINE.exec(trimmed);
+      return missing ? [{ type: 'system', subtype: OUTPUT_MISSING_SUBTYPE, detail: missing[1] }] : []; // else non-JSON noise
     }
   };
 

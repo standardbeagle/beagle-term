@@ -36,6 +36,7 @@
   } from '$lib/utils/claude-messages';
   import {
     createClaudeOutputParser,
+    OUTPUT_MISSING_SUBTYPE,
     buildClaudeSpawnArgs,
     buildClaudeUserMessage,
     CLAUDE_INPUT_EOL,
@@ -936,6 +937,10 @@
           // conversation, not in this transcript. The init that follows must name the same conversation.
           resumedFrom = msg.sessionId ?? null;
           systemNote('Continued in a terminal. What happened there is part of the conversation but is not shown here.');
+          break;
+        }
+        if (msg.subtype === OUTPUT_MISSING_SUBTYPE) {
+          systemNote(`Part of this chat is not shown here (${msg.detail}).`);
           break;
         }
         // Compaction is reported as a status (`compacting`) and then a boundary. One line in the

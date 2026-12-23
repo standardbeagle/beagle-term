@@ -1,0 +1,105 @@
+// Output on its way from a program in the PTY host to its window (PtyHostServer.cs, RingRoom.cs, HostPtyConnection.cs,
+// PtyOutputPump.OutputMissing). What happens at the program's end is last-output.kdl.
+//
+// The host keeps a program's last output, and sends it to the session server as that takes it. What it keeps is full when the
+// program writes faster than that. The host then stops reading, and the program waits at its next write. It waits a limited time:
+// nobody may be attached, or a session server that hangs. After sixty seconds without anything taken the program runs on, and its
+// oldest output is written over. The session server learns that from the place the next output has, and says it there.
+//
+// Safety: output is only written over once the time has run out (`only-the-limit-loses-output`); a window that is shown later output
+// has the earlier output, or a line that says it is missing (`nothing-is-lost-in-silence`). No program waits for ever: a program that
+// is held up with nothing left that can happen is a deadlock, which the check reports.
+// Not modelled: output the session server had accepted when it crashed; how much a window that reads slowly holds up the session
+// server (PtyOutputPump's own window); closing a terminal, which reads the rest at once.
+// Unprotected variants: unprotected/host-output-flow.kdl reads on without waiting; unprotected/host-output-flow-no-limit.kdl waits
+// without a limit; unprotected/host-output-flow-silent.kdl only logs what is missing.
+//
+// Checked only: the driver has no session server it can hold still. RingRoomTests and HostOutputFlowTests hold each step.
+model "host-output-flow"
+fixture "a-program-that-writes-a-lot"
+
+actor "host" role="host"
+actor "daemon" role="daemon"
+
+machine "SessionServer" {
+    state "Takes" initial=#true terminal=#true observe="the session server takes output from the host"
+    state "Behind" observe="the session server is attached and takes nothing for now"
+    state "Gone" terminal=#true observe="no session server takes this program's output any more"
+    instance "d"
+
+    action "fallsBehind" environment=#true description="the session server is busy, or its window is slow" {
+        move from="Takes" to="Behind"
+        roles "daemon"
+    }
+    action "catchesUp" environment=#true description="the session server takes output again" {
+        move from="Behind" to="Takes"
+        roles "daemon"
+    }
+    action "stops" environment=#true description="the session server hangs, or ends with none to follow it" {
+        move from="Takes" to="Gone"
+        move from="Behind" to="Gone"
+        roles "daemon"
+    }
+}
+
+machine "Program" {
+    state "Writes" initial=#true terminal=#true observe="the program writes, and the host has room for it"
+    state "Waits" observe="the host is full of output that nobody took; the program waits at its next write"
+    state "RunsOn" terminal=#true observe="nothing was taken for sixty seconds; the program writes, over output that was not sent"
+    instance "p"
+
+    action "isHeldUp" description="what the host keeps is full of output that was not taken: it stops reading" {
+        move from="Writes" to="Waits"
+        roles "host"
+        requires "(d is Behind or d is Gone) and o is Kept" bound=#true
+    }
+    action "goesOn" description="output was taken: there is room again" {
+        move from="Waits" to="Writes"
+        roles "host"
+        requires "d is Takes" bound=#true
+    }
+    action "runsOn" description="sixty seconds without anything taken: the host reads on" {
+        move from="Waits" to="RunsOn"
+        roles "host"
+        requires "d is Behind or d is Gone" bound=#true
+    }
+}
+
+machine "Earlier" {
+    state "Kept" initial=#true terminal=#true observe="the host keeps a line that was not taken yet"
+    state "WrittenOver" terminal=#true observe="newer output has taken the line's place"
+    state "Shown" terminal=#true observe="the window, the screen and the record have the line"
+    state "SaidMissing" terminal=#true observe="the window, the screen and the record have a line that says output is missing here"
+    instance "o"
+
+    action "isWrittenOver" description="newer output takes the place of the oldest" {
+        move from="Kept" to="WrittenOver"
+        roles "host"
+        requires "p is RunsOn" bound=#true
+    }
+    action "isTaken" description="the session server takes the line and passes it on" {
+        move from="Kept" to="Shown"
+        roles "daemon"
+        requires "d is Takes" bound=#true
+    }
+    action "isMissed" description="the next output starts further on than the last ended: the session server says so in its place" {
+        move from="WrittenOver" to="SaidMissing"
+        roles "daemon"
+        requires "d is Takes" bound=#true
+    }
+}
+
+machine "Later" {
+    state "Kept" initial=#true terminal=#true observe="the host keeps the output that came after the line"
+    state "Shown" terminal=#true observe="the window, the screen and the record have the output that came after the line"
+    instance "n"
+
+    action "isTaken" description="the session server takes the output after the line" {
+        move from="Kept" to="Shown"
+        roles "daemon"
+        requires "d is Takes and (o is Shown or o is SaidMissing)" bound=#true
+    }
+}
+
+invariant "only-the-limit-loses-output" "o is WrittenOver => p is RunsOn"
+invariant "nothing-is-lost-in-silence" "n is Shown => (o is Shown or o is SaidMissing)"

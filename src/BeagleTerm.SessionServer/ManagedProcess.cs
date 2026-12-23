@@ -2933,6 +2933,7 @@ internal sealed class ManagedProcess : IExitedPtyHolder
                 catch (ObjectDisposedException) { break; }
                 catch (IOException) { released = true; break; }
 
+                if (_connection is PtyHost.HostPtyConnection inHost && inHost.TakeLost() is > 0 and var lost) _pump.OutputMissing(lost);
                 if (bytesRead == 0) { released = true; break; }
 
                 if (OpeningQuery is { } opening)
@@ -3078,10 +3079,10 @@ internal sealed class ManagedProcess : IExitedPtyHolder
     }
 
     /// <summary>Output that follows the seeded screen, shown but not observed (<see cref="PtyOutputPump.SeedReplay"/>).</summary>
-    internal void SeedReplay(byte[] output)
+    internal void SeedReplay(IReadOnlyList<ReplayPiece> pieces)
     {
         _screenHoldsMore = true;
-        _pump.SeedReplay(output);
+        foreach (var piece in pieces) _pump.SeedReplay(piece.Output, piece.Lost);
     }
 
     /// <summary>The adopter's half: the donor's screen, before the first live byte.</summary>
