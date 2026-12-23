@@ -51,13 +51,14 @@ internal sealed class SmartCdEngine : IDisposable
     internal static SmartCdEngine? Current { get; set; }
 
     public SmartCdEngine(FrecencyStore store, Func<string?>? pathVariable = null, string? home = null, TimeProvider? time = null,
-        Func<string, bool>? directoryExists = null)
+        Func<string, bool>? directoryExists = null, SmartCdFoldersAbove? foldersAbove = null)
     {
         _directoryExists = directoryExists ?? Directory.Exists;
         _store = store;
         _pathVariable = pathVariable ?? (() => Environment.GetEnvironmentVariable("PATH"));
         _home = FrecencyStore.Normalize(home ?? Environment.GetFolderPath(Environment.SpecialFolder.UserProfile));
         _time = time ?? TimeProvider.System;
+        FoldersAbove = foldersAbove ?? new SmartCdFoldersAbove(_directoryExists, _time);
         _worker = Task.Run(DrainAsync);
     }
 
@@ -73,6 +74,9 @@ internal sealed class SmartCdEngine : IDisposable
     internal static void StartForDaemon() => Current = CreateForDaemon();
 
     internal FrecencyStore Store => _store;
+
+    /// <summary>The folders a word names in the directories above.</summary>
+    internal SmartCdFoldersAbove FoldersAbove { get; }
 
     public SmartCdMode Mode
     {
@@ -151,7 +155,7 @@ internal sealed class SmartCdEngine : IDisposable
 
     /// <summary>
     /// What <paramref name="words"/> mean from <paramref name="cwd"/> (<see cref="SmartCdResolver"/>), gathered from this
-    /// host's frecency database and project registry, and from every other host the window reaches. The shell has
+    /// host's frecency database, project registry and the directories above, and from every other host the window reaches. The shell has
     /// already found that the words are not a directory.
     /// </summary>
     public async Task<SmartCdResolution> ResolveAsync(IReadOnlyList<string> words, string? cwd, bool interactive,
@@ -160,6 +164,7 @@ internal sealed class SmartCdEngine : IDisposable
         if (!Enabled) return SmartCdResolution.Nothing;
         // Asked at once, beside this host's own lookup: a host that is slow costs its own budget, not this one's.
         var others = AskOtherHostsAsync(words, ct);
+        var foldersAbove = FoldersAbove.FindAsync(words, cwd, all: interactive, ct);
         var zoxide = Zoxide is not null;
         var matches = await CandidatesAsync(words, cwd, interactive ? SmartCdResolver.MaxChoices : 20, ct).ConfigureAwait(false);
         var frecency = matches
@@ -190,7 +195,8 @@ internal sealed class SmartCdEngine : IDisposable
             projects,
             interactive,
             c => !c.IsLocal || (_directoryExists(c.Path) && (here is null || !FrecencyStore.PathComparer.Equals(FrecencyStore.Normalize(c.Path), here))),
-            remoteFrecency);
+            remoteFrecency,
+            (await foldersAbove.ConfigureAwait(false)).Select(p => new SmartCdCandidate(p, SmartCdSources.Above, 0)).ToList());
     }
 
     private async Task<IReadOnlyList<SmartCdRemoteHost>> AskOtherHostsAsync(IReadOnlyList<string> words, CancellationToken ct)

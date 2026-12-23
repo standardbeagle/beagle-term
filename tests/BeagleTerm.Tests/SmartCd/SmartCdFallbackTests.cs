@@ -29,7 +29,8 @@ public sealed class SmartCdFallbackTests : IDisposable
         _localProj = Directory.CreateDirectory(Path.Combine(_base, "proj")).FullName;
         _frecentProj = Directory.CreateDirectory(Path.Combine(_root.Path, "far", "proj")).FullName;
         _elsewhere = Directory.CreateDirectory(Path.Combine(_root.Path, "far", "agnt")).FullName;
-        _engine = new SmartCdEngine(new FrecencyStore(null), () => Path.Combine(_root.Path, "no-bin"), home: "/nohome");
+        _engine = new SmartCdEngine(new FrecencyStore(null), () => Path.Combine(_root.Path, "no-bin"), home: "/nohome",
+            foldersAbove: new SmartCdFoldersAbove { Limit = TestTimeouts.Hang });
         // The record knows both "proj" (elsewhere) and "agnt": a lookup for either would succeed.
         _engine.Store.Add(_frecentProj);
         _engine.Store.Add(_frecentProj);

@@ -11,6 +11,8 @@ internal static class SmartCdSources
     internal const string Frecency = "frecency";
     /// <summary>A checkout of a project the daemon knows (<see cref="ProjectRegistry"/>).</summary>
     internal const string Project = "project";
+    /// <summary>A folder of that name in a directory above the current one (<see cref="SmartCdFoldersAbove"/>).</summary>
+    internal const string Above = "folder above";
 }
 
 /// <summary>Another host a directory is on, as the window reaches it (what its console would target).</summary>
@@ -61,6 +63,10 @@ internal sealed record SmartCdResolution(SmartCdVerdict Verdict, SmartCdCandidat
 /// <item>a project whose NAME is exactly the one word typed, when that names one project: its checkouts (every
 /// worktree and the main tree). One checkout, or one the user visits clearly more than the rest
 /// (<see cref="ClearWinnerRatio"/>), is gone to; near-equal ones are offered to choose from;</item>
+/// <item>a folder of exactly that name in a directory above the current one, the nearest: it is found by where the user
+/// is, so it means the same however often anything was visited, and a visited folder of the same name elsewhere does not
+/// take its place. One directly below the root (<c>/tmp</c>, <c>/bin</c>) is above every directory, so there alone the
+/// best frecency match goes first when it has exactly that name;</item>
 /// <item>the host's frecency matches (zoxide's, else the built-in record): the best one, as <c>z</c> does;</item>
 /// <item>projects whose name or checkout path matches the words: one is gone to, several are offered;</item>
 /// <item>other hosts' frecency matches (relayed by the window): one clearly ahead is gone to, else offered.</item>
@@ -87,6 +93,7 @@ internal static class SmartCdResolver
     /// <param name="usable">Whether a project checkout may be offered: one of this host that no longer exists, or the
     /// directory the user is already in, may not.</param>
     /// <param name="otherHostsFrecency">Other hosts' frecency matches, the last resort.</param>
+    /// <param name="above">The folders the word names in the directories above, nearest first.</param>
     internal static SmartCdResolution Decide(
         IReadOnlyList<string> words,
         IReadOnlyList<SmartCdCandidate> frecency,
@@ -94,8 +101,10 @@ internal static class SmartCdResolver
         IReadOnlyList<(ProjectEntry Entry, SmartCdHost? Host)> projects,
         bool interactive,
         Func<SmartCdCandidate, bool>? usable = null,
-        IReadOnlyList<SmartCdCandidate>? otherHostsFrecency = null)
+        IReadOnlyList<SmartCdCandidate>? otherHostsFrecency = null,
+        IReadOnlyList<SmartCdCandidate>? above = null)
     {
+        above ??= [];
         otherHostsFrecency ??= [];
         usable ??= static _ => true;
         var exact = words.Count == 1 ? ExactProject(words[0], projects, frecencyScoreOf, usable) : [];
@@ -103,18 +112,25 @@ internal static class SmartCdResolver
 
         if (interactive)
         {
-            var all = Dedupe(exact.Concat(frecency).Concat(fuzzy).Concat(otherHostsFrecency.OrderByDescending(c => c.Score)))
+            var all = Dedupe(exact.Concat(above).Concat(frecency).Concat(fuzzy).Concat(otherHostsFrecency.OrderByDescending(c => c.Score)))
                 .Take(MaxChoices).ToList();
             return all.Count == 0 ? SmartCdResolution.Nothing : new SmartCdResolution(SmartCdVerdict.Pick, null, all);
         }
 
         if (exact.Count > 0) return Choose(exact);
+        if (above.Count > 0 && !YieldsToVisited(above[0], words[0], frecency))
+            return new SmartCdResolution(SmartCdVerdict.Go, above[0], above.Take(MaxChoices).ToList());
         if (frecency.Count > 0) return new SmartCdResolution(SmartCdVerdict.Go, frecency[0], frecency.Take(MaxChoices).ToList());
         if (fuzzy.Count > 0) return Choose(fuzzy);
         if (otherHostsFrecency.Count > 0)
             return Choose(Dedupe(otherHostsFrecency).OrderByDescending(c => c.Score).ToList());
         return SmartCdResolution.Nothing;
     }
+
+    /// <summary>A folder directly below the root is above every directory: a visited one of exactly the name goes first.</summary>
+    private static bool YieldsToVisited(SmartCdCandidate above, string word, IReadOnlyList<SmartCdCandidate> frecency) =>
+        frecency.Count > 0 && SmartCdFoldersAbove.IsBelowRoot(above.Path)
+        && Path.GetFileName(frecency[0].Path.TrimEnd('/', '\\')).Equals(word, StringComparison.OrdinalIgnoreCase);
 
     /// <summary>One candidate, or one clearly ahead, is gone to; otherwise the user chooses.</summary>
     private static SmartCdResolution Choose(IReadOnlyList<SmartCdCandidate> ranked)
