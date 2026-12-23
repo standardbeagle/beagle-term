@@ -149,7 +149,7 @@ public sealed class FileTransferHandlerTests : IDisposable
     [Fact]
     public async Task ARefusedDownload_DoesNotSayWhereTheHostHasTheFile()
     {
-        var rig = new Rig(_root);
+        var rig = new Rig(_root) { Bridge = { ServesFiles = true } };
         var gone = Path.Combine(_root, "private-folder", "gone.txt");
         rig.Bridge.On("process.resolvePath", JsonSerializer.Serialize(new { exists = true, path = gone }));
         var source = new BeagleTerm.App.Transfers.HostFileSource(
@@ -330,6 +330,9 @@ public sealed class FileTransferHandlerTests : IDisposable
         public void On(string method, string resultJson)
             => _answers[method] = new JsonRpcResponse(1L, JsonDocument.Parse(resultJson).RootElement.Clone(), null);
 
+        /// <summary>Otherwise file.serve is as on a host that does not know it.</summary>
+        public bool ServesFiles { get; set; }
+
         public string Host => "stub";
         public event EventHandler<WorkspaceNotificationEventArgs>? NotificationReceived { add { } remove { } }
         public event EventHandler<TransportDisconnectedEventArgs>? Disconnected { add { } remove { } }
@@ -341,7 +344,7 @@ public sealed class FileTransferHandlerTests : IDisposable
             if (_answers.TryGetValue(method, out var scripted)) return scripted;
             // The daemon's real handlers for what the phone's browser reaches; anything else unscripted is an older host.
             RpcHandlerBase? real = method.StartsWith("paste.", StringComparison.Ordinal) ? paste
-                : method is "file.read" or "file.write" or "file.serve" ? _file : null;
+                : method is "file.read" or "file.write" || (method == "file.serve" && ServesFiles) ? _file : null;
             if (real is not null)
             {
                 using var output = new MemoryStream();
