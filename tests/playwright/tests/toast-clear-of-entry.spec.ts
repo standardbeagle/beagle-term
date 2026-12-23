@@ -213,7 +213,7 @@ test.describe('a notification that waits keeps clear of the command bar', () => 
       await expect.poll(async () => (await bar(page).boundingBox())?.width).toBeLessThanOrEqual(150);
       await expectAllFree(page, 'a pane 150px wide', 'narrow-pane');
     } finally {
-      await narrow.evaluate((el) => el.remove());
+      await narrow.evaluate((el) => (el as HTMLStyleElement).remove());
     }
 
     await connectionFailed(page, 'staging-database-replica-2');
