@@ -78,12 +78,14 @@ async function systemName(page: Page): Promise<string> {
 
 /** What the window shows for the terminal, surface by surface. */
 async function windowNames(page: Page, project: string): Promise<void> {
-  // The header's title is its template (project, branch, machine by default); the name is in its accessible name
-  // and its tooltip.
+  // The header's title is its template: project, then what the agent is on and which agent it is.
   const header = page.locator(`.desktop-content:not(.hidden) [data-block-header][aria-label*="${TOPIC}"]`);
   await expect(header, 'the pane header never named the terminal').toHaveCount(1, { timeout: 60_000 });
   // The command line is the title's tooltip, never its text.
   await expect(header.getByTestId('tile-title')).toHaveAttribute('title', /claude/);
+
+  await expect(header.getByTestId('pane-title')).toHaveText(TOPIC);
+  await expect(header.getByTestId('pane-agent')).toHaveText('Claude Code');
 
   await openLens(page, 'inbox');
   const card = desktopSidebar(page).locator('[data-testid="inbox-working"] li.row').filter({ hasText: TOPIC });
@@ -149,4 +151,16 @@ test('an agent that titles itself is called the same on the pane, the Inbox, the
   // A reload keeps it: the name is the daemon's, not the page's.
   await waitForSession(page, page.url());
   await windowNames(page, project);
+
+  // Shutting the desktop down says which work ends, not only how much.
+  await page.evaluate(async () => {
+    const at = '/src/lib/stores/';
+    const { desktopStore } = (await import(`${at}desktop.svelte.ts`)) as { desktopStore: { activeDesktop: { id: string; name: string } } };
+    const { desktopShutdowns } = (await import(`${at}desktop-shutdowns.svelte.ts`)) as { desktopShutdowns: { one(t: { id: string; name: string }): Promise<boolean> } };
+    void desktopShutdowns.one({ id: desktopStore.activeDesktop.id, name: desktopStore.activeDesktop.name });
+  });
+  const rows = page.getByTestId('shutdown-work-row');
+  await expect(rows.filter({ hasText: `${TOPIC} · Claude Code` })).toHaveCount(1, { timeout: 30_000 });
+  await page.screenshot({ path: testInfo.outputPath('terminal-names-shutdown.png') });
+  await page.getByTestId('shutdown-desktop-keep').click();
 });

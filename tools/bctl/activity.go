@@ -234,6 +234,9 @@ type backgroundTask struct {
 // maxHookTasks bounds what one report carries; the daemon bounds it again.
 const maxHookTasks = 256
 
+// maxPastStatuses bounds the statuses named past maxHookTasks: Claude Code has fewer than ten.
+const maxPastStatuses = 32
+
 // backgroundReportParams reads a Stop / SubagentStop hook's stdin and returns the
 // process.reportActivity params that say what still runs behind the turn. ok is false when the
 // payload carries no `background_tasks` at all (a Claude Code too old to say): then nothing is
@@ -241,15 +244,22 @@ const maxHookTasks = 256
 // is running" — and is sent. The daemon decides what counts as running; the CLI only relays.
 func backgroundReportParams(processID string, in io.Reader) (map[string]any, bool) {
 	var h struct {
-		BackgroundTasks *[]backgroundTask `json:"background_tasks"`
+		BackgroundTasks *[]backgroundTask  `json:"background_tasks"`
+		SessionCrons    *[]json.RawMessage `json:"session_crons"`
 	}
 	if err := json.NewDecoder(io.LimitReader(in, 4<<20)).Decode(&h); err != nil || h.BackgroundTasks == nil {
 		return nil, false
 	}
 	tasks := make([]map[string]any, 0, len(*h.BackgroundTasks))
+	past := map[string]bool{}
 	for i, t := range *h.BackgroundTasks {
-		if i == maxHookTasks {
-			break
+		if i >= maxHookTasks {
+			// Past the bound only the statuses are sent, each once: whether anything there still runs.
+			if status := clipCell(t.Status, 64); !past[status] && len(past) < maxPastStatuses {
+				past[status] = true
+				tasks = append(tasks, map[string]any{"type": "other", "status": status})
+			}
+			continue
 		}
 		task := map[string]any{"type": clipCell(t.Type, 64), "status": clipCell(t.Status, 64)}
 		// The task's id is what closes the status record the agent opened for it once it has ended
@@ -265,7 +275,26 @@ func backgroundReportParams(processID string, in io.Reader) (map[string]any, boo
 		}
 		tasks = append(tasks, task)
 	}
-	return map[string]any{"processId": processID, "background": map[string]any{"tasks": tasks}}, true
+	background := map[string]any{"tasks": tasks}
+	// The wake-ups the agent scheduled for itself (/loop, ScheduleWakeup, CronCreate): only how many, never their
+	// prompts. A Claude Code that does not say leaves it out, which the daemon reads as "not told", never as none.
+	if h.SessionCrons != nil {
+		background["wakeups"] = len(*h.SessionCrons)
+	}
+	return map[string]any{"processId": processID, "background": background}, true
+}
+
+// addClosingWords adds the end of the turn's closing message to a main Stop's background report: the daemon decides
+// from it whether the turn ended on a question to the user (one rule, TextQuestion), and keeps none of it. An empty
+// message is an answer too; a hook that does not carry the field says nothing.
+func addClosingWords(background map[string]any, raw []byte) {
+	var h struct {
+		LastMessage *string `json:"last_assistant_message"`
+	}
+	if json.Unmarshal(raw, &h) != nil || h.LastMessage == nil {
+		return
+	}
+	background["said"] = closingTail(*h.LastMessage)
 }
 
 // hookEvents maps `bctl activity hook <event>` to the Claude Code hook it is installed under.
@@ -295,6 +324,9 @@ type hookPayload struct {
 	Message          string `json:"message"`
 	ToolName         string `json:"tool_name"`
 	ToolUseID        string `json:"tool_use_id"`
+	// SessionID is the Claude session the hook fired in: what tells the terminal's own agent from a `claude -p` it runs
+	// as a tool, which inherits the terminal's identity and this plugin.
+	SessionID string `json:"session_id"`
 	// Cwd is where the agent works when the hook fires (Claude Code's common input field cwd): the daemon's first
 	// source for the terminal's place while the agent is in front.
 	Cwd string `json:"cwd"`
@@ -390,7 +422,7 @@ var agentScopedEvents = map[string]bool{
 // is running (AgentWork.cs). The daemon decides what they mean; the CLI only bounds them.
 func hookFacts(params map[string]any, hookName string, h hookPayload) {
 	params["event"] = hookName
-	for key, v := range map[string]string{"toolUseId": h.ToolUseID, "toolName": h.ToolName, "agentId": h.AgentID, "agentType": h.AgentType} {
+	for key, v := range map[string]string{"toolUseId": h.ToolUseID, "toolName": h.ToolName, "agentId": h.AgentID, "agentType": h.AgentType, "session": h.SessionID, "sessionSource": h.Source} {
 		if v != "" && len(v) <= 128 && !strings.ContainsAny(v, "\x00\r\n\t") {
 			params[key] = v
 		}
@@ -425,7 +457,11 @@ func activityHook(args []string, in io.Reader, errOut io.Writer, connect func() 
 	params := map[string]any{"processId": process, "at": firedAt}
 	if event == "stop" || event == "subagent-stop" {
 		if bg, ok := backgroundReportParams(process, strings.NewReader(string(raw))); ok {
-			params["background"] = bg["background"]
+			background := bg["background"].(map[string]any)
+			if event == "stop" {
+				addClosingWords(background, raw)
+			}
+			params["background"] = background
 		}
 	}
 	var h hookPayload

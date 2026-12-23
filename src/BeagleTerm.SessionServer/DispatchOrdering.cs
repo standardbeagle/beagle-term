@@ -219,12 +219,14 @@ internal static class DispatchOrdering
         Add(Manager,
             "sm.attach", "sm.reconcile", "sm.exec", "sm.execRouted", "sm.cancel", "sm.getHistory", "sm.clearOutput", "sm.markCleared", "sm.markExecutionsCleared",
             "sm.listProcesses", "sm.get-env", "sm.disconnect", "sm.getCompletions", "sm.getChildren", "sm.commandHelp", "sm.historySearch", SmRpcHandler.LaunchCheckMethod,
-            "sm.jobs.list", "sm.jobs.output", "sm.jobs.stop", "sm.jobs.remove", "sm.variable.get",
+            "sm.jobs.list", "sm.jobs.output", "sm.jobs.stop", "sm.jobs.seen", "sm.jobs.remove", "sm.variable.get",
             "sm.widget.get", "sm.status", "sm.modules.list", "sm.modules.installed",
             "sm.grid.select", "sm.grid.editable", "sm.grid.editPlan", "sm.grid.styled", "sm.form.read", "sm.form.build", "sm.form.explain",
             "sm.modules.import", "sm.modules.remove", "sm.modules.addPath", "sm.modules.install",
             "ps.execute", "ps.cancel", "ps.getCompletions", "ps.getChildren", "ps.resolveCommand", "ps.resolveLaunch",
             "ps.getEnvironment", "ps.getEnvVars", "ps.setEnvVar", "ps.deleteEnvVar");
+        // Read a typed line and the session's alias table (without waiting for its runspace); they change nothing.
+        Add(Unordered, SmRpcHandler.EnhancePreviewMethod, SmRpcHandler.EnhanceRulesMethod);
         // Read an environment (the named session's SessionEnvironment store, else the daemon's) or
         // the PSReadLine history file; never a session's runspace or per-client state.
         Add(Unordered, "ps.resolveEditor", "ps.getHistory");
@@ -241,6 +243,8 @@ internal static class DispatchOrdering
         Add((r, _) => Scoped("feed", r.GetStringParam("processId")), "process.feed");
         Add(Process,
             "process.transcript", "process.kill", "process.input", "process.resize",
+            // What was typed and never read, asked for after the last key.
+            "process.takeUnread",
             "process.background", "process.foreground", "process.detach", "process.attach",
             "process.resume",
             // A /claude chat's prompt queue (§6.1): its conversation IS the process's stream.
@@ -274,6 +278,8 @@ internal static class DispatchOrdering
             // A retry polls tman and may re-book a hold: unordered for the same reasons. The run
             // history's stats read a copy taken under the history's own lock; no stream either.
             "fleet.retry", "fleet.stats");
+        // One bounded read of this host's tman, shared by whoever asks at once.
+        Add(Unordered, "fleet.hostRead");
         // An agent's answer to an over-use incident: one field set under the check's own lock. The queue
         // controls (start-now, prio) are one tman call on another machine each: no stream of ours to order.
         Add(Unordered, "fleet.overuseReply", "fleet.startNow", "fleet.prio");
@@ -291,6 +297,8 @@ internal static class DispatchOrdering
             "process.watch", "process.unwatch",
             // Reads the process index and the desktop rows; owns no stream.
             "process.unplaced",
+            // A rule over a command line and the config on disk: no stream.
+            "process.describeWork",
             // A display name set under the process's own volatile field and the desktop's lock: no stream of its.
             "process.rename",
             "process.resolvePath",
@@ -463,6 +471,14 @@ internal static class DispatchOrdering
             BeagleTerm.Capabilities.ServeCapabilityMethods.Detect,
             BeagleTerm.Capabilities.ServeCapabilityMethods.WaitListening);
 
+        // Claude accounts: one login per folder is ClaudeLogins' own rule, under its lock; a wait lasts as long as the user
+        // takes, so nothing may queue behind it.
+        Add(Unordered,
+            BeagleTerm.Capabilities.ClaudeAccountMethods.State, BeagleTerm.Capabilities.ClaudeAccountMethods.Usage,
+            BeagleTerm.Capabilities.ClaudeAccountMethods.Login, BeagleTerm.Capabilities.ClaudeAccountMethods.LoginWait,
+            BeagleTerm.Capabilities.ClaudeAccountMethods.LoginCancel, BeagleTerm.Capabilities.ClaudeAccountMethods.Resume,
+            BeagleTerm.Capabilities.ClaudeAccountMethods.Announce);
+
         // Code intelligence: reads of a provider's index. Which index server serves a root is the
         // provider's state, shared by every client and safe for concurrent use, so none of these
         // owns a stream. Chaining them would put a slow summary of one project ahead of a search in
@@ -571,7 +587,7 @@ internal static class DispatchOrdering
     /// Never add a method that mutates state: a cancel can land at any point in its handler.
     /// </summary>
     public static bool IsCancellable(string method) =>
-        method is "sm.getCompletions" or "ps.getCompletions" or "sm.commandHelp"
+        method is "sm.getCompletions" or "ps.getCompletions" or "sm.commandHelp" or SmRpcHandler.EnhancePreviewMethod
             // A search the user has typed past: stopping it frees the index server for the next.
             or BeagleTerm.Capabilities.CodeIntelCapabilityMethods.Search
             // The panel's Cancel. Its only effects are the exchange itself and a history entry; a

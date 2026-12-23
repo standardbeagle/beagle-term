@@ -26,7 +26,7 @@ public class PortaPtySpawnTests
             CommandLine = ["-c", "printf 'one\\ntwo\\n'; stty -a"],
             Cols = 120,
             Rows = 30,
-            Cwd = Path.GetTempPath(),
+            Cwd = AppContext.BaseDirectory,
             Environment = new Dictionary<string, string> { ["PATH"] = "/usr/bin:/bin", ["TERM"] = "xterm-256color" },
         };
 
@@ -47,7 +47,7 @@ public class PortaPtySpawnTests
             CommandLine = ["-c", "exec sleep 30"],
             Cols = 80,
             Rows = 24,
-            Cwd = Path.GetTempPath(),
+            Cwd = AppContext.BaseDirectory,
             Environment = new Dictionary<string, string> { ["PATH"] = "/usr/bin:/bin" },
         }, CancellationToken.None).WaitAsync(Budget);
 
@@ -67,7 +67,7 @@ public class PortaPtySpawnTests
             CommandLine = ["30"],
             Cols = 80,
             Rows = 24,
-            Cwd = Path.GetTempPath(),
+            Cwd = AppContext.BaseDirectory,
             Environment = new Dictionary<string, string> { ["PATH"] = "/usr/bin:/bin" },
         }, CancellationToken.None).WaitAsync(Budget);
 

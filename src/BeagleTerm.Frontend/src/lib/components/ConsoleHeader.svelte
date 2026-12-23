@@ -9,6 +9,7 @@
   import ContextMenu, { type ContextMenuItem } from './ContextMenu.svelte';
   import { portal } from '$lib/actions/portal';
   import { consoleMoves } from '$lib/stores/console-moves.svelte';
+  import { connectionStore } from '$lib/stores/connection.svelte';
   import type { ConsoleMachine } from '$lib/utils/console-target';
 
   interface Props {
@@ -34,6 +35,9 @@
     return { labels: ordered.slice(0, 3).map((m) => m.label), more: Math.max(0, ordered.length - 3) };
   });
 
+  /** The count is what the daemon last said: without a link to it, it is old news and reads as such. */
+  const linkDown = $derived(connectionStore.bridgeStatus !== 'connected');
+
   let moreBtn = $state<HTMLButtonElement | undefined>(undefined);
   let menu = $state<{ x: number; y: number } | null>(null);
 
@@ -55,15 +59,16 @@
   }
 </script>
 
-<div class="console-header" data-testid="console-header">
+<div class="console-header" class:stale={linkDown} data-testid="console-header">
   <!-- The shell's own header (its title template, #450) names the console; this row carries its machines, counts and ⋯. -->
   {#each shown().labels as label, i (label)}{#if i > 0}<span class="sep">·</span>{/if}<span class="machine" title={label}>{label}</span>{/each}
   {#if shown().more > 0}<span class="sep">·</span><span class="machine">+{shown().more} machines</span>{/if}
   {#if live > 0 || needsYou > 0}
     <span class="sep">·</span>
-    <button type="button" class="count" data-testid="console-header-count" title="Everything this console started that is running: here, docked, moved"
+    <button type="button" class="count" data-testid="console-header-count" title={linkDown ? 'What was running when BeagleTerm lost its link. It is reconnecting.'
+        : 'Everything this console started that is running: here, docked, moved'}
       onclick={onOpenLiveList}>
-      {live} live{needsYou > 0 ? ` · ${needsYou} needs you` : ''}
+      {live} live{needsYou > 0 ? ` · ${needsYou} needs you` : ''}{linkDown ? ', last known' : ''}
     </button>
   {/if}
   {#if liveOnly}
@@ -91,6 +96,10 @@
     color: var(--fg-muted, #9aa0a6);
     border-bottom: 1px solid var(--border-color, #3c4043);
     flex-shrink: 0;
+  }
+  .console-header.stale .machine,
+  .console-header.stale .count {
+    opacity: 0.6;
   }
   .machine {
     max-width: 80px;

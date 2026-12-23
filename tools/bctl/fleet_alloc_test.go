@@ -12,7 +12,7 @@ import (
 const allocSnapshot = `{"rev":4,"at":1764590400000,"machines":[
  {"name":"hub","role":"hub","reach":"local","state":"ok","host":"hub","os":"linux","surface":"native",
   "queues":[{"name":"agents","budget":{"cores":4,"memMb":4096,"slots":4},"booked":{"cores":1,"memMb":1024,"slots":2},"free":{"cores":3,"memMb":3072,"slots":2},"waitingCount":1}]},
- {"name":"buildhost3","role":"runner","reach":"ssh","state":"unreachable","error":"did not answer in time","host":"buildhost3","os":"linux","surface":"native","queues":[]}],
+ {"name":"buildhost3","role":"runner","reach":"ssh","state":"unreachable","error":"ssh: connect to host buildhost3 port 22: Connection timed out","polledAt":1764590395000,"downSince":1764586680000,"answeredAt":1764586620000,"host":"buildhost3","os":"linux","surface":"native","queues":[]}],
  "allocations":[{"id":"fa-1","machine":"hub","queue":"agents","kind":"agent","state":"waiting","agentLabel":"lead","position":1,
    "owner":{"host":"hub","processId":"p1","name":"claude"},"slots":1,"queuedAt":1764590390000,"source":"beagleterm","actions":["unreserve","cancel"]}]}`
 
@@ -24,10 +24,27 @@ func TestFleetTop_ShowsMachinesQueuesAndAllocations(t *testing.T) {
 		t.Fatalf("exit %d: %s", code, errOut)
 	}
 	s := out.String()
-	for _, want := range []string{"agents 2/4 slots +1", "unreachable (did not answer in time)", "fa-1", "wait#1", "lead", "claude@hub 10s"} {
+	for _, want := range []string{"agents 2/4 slots +1", "fa-1", "wait#1", "lead", "claude@hub 10s"} {
 		if !strings.Contains(s, want) {
 			t.Errorf("top lacks %q:\n%s", want, s)
 		}
+	}
+	// The table keeps its columns whatever the error says; the error has its own line, with since when.
+	since := clockText(time.UnixMilli(1764586680000), time.UnixMilli(1764590400000))
+	for _, want := range []string{"buildhost3           runner   offline 1h2m  buildhost3", "buildhost3 offline since " + since + " (1h2m): ssh: connect to host buildhost3 port 22: Connection timed out"} {
+		if !strings.Contains(s, want) {
+			t.Errorf("top lacks %q:\n%s", want, s)
+		}
+	}
+}
+
+func TestFleetTop_RoundsWhatItPrints(t *testing.T) {
+	snap := `{"rev":1,"at":1764590400000,"machines":[{"name":"hub","role":"hub","state":"ok","host":"hub",
+	  "queues":[{"name":"default","budget":{"cores":5.9507068776808,"memMb":1},"booked":{"cores":1.9000000000000008,"memMb":1},"free":{"cores":3,"memMb":1}}]}],
+	  "allocations":[{"id":"r1","machine":"hub","kind":"test","state":"running","cores":0.30000000000000004,"memMb":100},{"id":"s1","machine":"hub","kind":"other","state":"running","cores":0.04,"memMb":64}]}`
+	cli, out, _ := newFleetCLI(&fakeFleet{replies: map[string][]string{"fleet.allocation": {snap}}})
+	if code := cli.run([]string{"top"}); code != 0 || !strings.Contains(out.String(), "default 1.9/6") || !strings.Contains(out.String(), "0.3c 100M") || !strings.Contains(out.String(), "0.04c 64M") {
+		t.Fatalf("exit %d:\n%s", code, out)
 	}
 }
 
@@ -159,7 +176,7 @@ const statsOutcomeReply = `{"days":1,"from":"2026-12-04","to":"2026-12-04","time
  "hosts":[],
  "fleet":{"host":"fleet","machines":["build-x"],"capacityCores":32,"days":[],"total":{"date":"total","runs":40,"kinds":{"test":40},"failures":5,"cancelled":2,
    "cpuHours":10,"wallHours":4,"bookedCoreHours":21,"waited":15,"passed":20,"verdicts":15,"infraFailures":4,"infraCauses":{"queue-timeout":3,"lost":1},
-   "cancelledBySystem":1,"fleetFaults":5,"infraFailureRate":0.119,"unclassifiedRuns":0,"unclassifiedFailures":0,"bookedOverUsedCores":2.1,"bookedOverPeakMem":3.4,"unmeasuredCoreHours":9.5,"unmeasuredRuns":3}},
+   "cancelledBySystem":1,"fleetFaults":5,"infraFailureRate":0.119,"unclassifiedRuns":0,"unclassifiedFailures":0,"bookedOverUsedCores":2.1,"bookedOverPeakMem":3.4,"unknown":7,"unmeasuredCoreHours":9.5,"unmeasuredRuns":3}},
  "trend":{"verdict":"steady","windowDays":3},"collection":[],"storedHours":1,"retentionDays":400}`
 
 func TestFleetStats_ShowsFleetFaultsApartFromVerdicts_AndTheirCauses(t *testing.T) {
@@ -170,7 +187,8 @@ func TestFleetStats_ShowsFleetFaultsApartFromVerdicts_AndTheirCauses(t *testing.
 	}
 	s := out.String()
 	for _, want := range []string{"total         40       5    12%      15     2", "2.1x   3.4x", "fleet faults by cause: lost 1, queue-timeout 3",
-		"9.5 of the booked hours are 3 runs whose CPU tman cannot see (Windows jobs booked from WSL): not in BK/CPU or UTIL"} {
+		"9.5 of the booked hours are 3 runs whose CPU tman cannot see (Windows jobs booked from WSL): not in BK/CPU or UTIL",
+		"7 runs ended without an exit status anybody saw: neither passed nor failed"} {
 		if !strings.Contains(s, want) {
 			t.Errorf("stats lacks %q:\n%s", want, s)
 		}
@@ -323,10 +341,32 @@ func TestFleetQueueMCPTools_SendTheRPCs(t *testing.T) {
 	}
 }
 
-func TestFleetStatus_SaysWhenTheMachinesCannotBeRead(t *testing.T) {
-	f := &fakeFleet{replies: map[string][]string{"fleet.status": {`{"resources":[],"leases":[]}`}, "fleet.allocation": {"!unreachable"}}}
-	cli, out, _ := newFleetCLI(f)
-	if code := cli.run([]string{"status"}); code != 0 || !strings.Contains(out.String(), "Machines: could not be read (") {
+func TestFleetTop_SaysWhatItLeavesOut_AndWhoseClockIsWrong(t *testing.T) {
+	snap := `{"rev":1,"at":1764590400000,"allocationsOmitted":400,"machines":[
+	 {"name":"box","role":"runner","state":"ok","error":"its run list could not be read: did not answer in time","host":"box","os":"linux","clockAheadSeconds":10800,"queues":[]},
+	 {"name":"slow","role":"runner","state":"ok","host":"slow","os":"linux","clockAheadSeconds":-120,"queues":[]}],
+	 "allocations":[{"id":"r1","machine":"box","kind":"test","state":"running"}]}`
+	cli, out, _ := newFleetCLI(&fakeFleet{replies: map[string][]string{"fleet.allocation": {snap}}})
+	code := cli.run([]string{"top"})
+	for _, want := range []string{"400 more not shown", "box: its run list could not be read: did not answer in time", "box: its clock is 3h0m ahead", "slow: its clock is 2m behind"} {
+		if code != 0 || !strings.Contains(out.String(), want) {
+			t.Errorf("exit %d, lacks %q:\n%s", code, want, out)
+		}
+	}
+}
+
+func TestFleetTop_AnAsleepMachineIsNotAFault(t *testing.T) {
+	snap := `{"rev":1,"at":1764590400000,"machines":[{"name":"box-linux","role":"runner","state":"asleep","error":"box is in windows mode; it runs in linux mode","host":"box","os":"linux","queues":[]}],"allocations":[]}`
+	cli, out, _ := newFleetCLI(&fakeFleet{replies: map[string][]string{"fleet.allocation": {snap}}})
+	if code := cli.run([]string{"top"}); code != 0 || !strings.Contains(out.String(), "box-linux asleep: box is in windows mode; it runs in linux mode") {
+		t.Fatalf("exit %d:\n%s", code, out)
+	}
+}
+
+func TestFleetTop_SaysWhyAMachineHasNoCoresToGive(t *testing.T) {
+	snap := `{"rev":1,"at":1764590400000,"machines":[{"name":"box-win","role":"e2e","state":"ok","host":"box","os":"windows","noCoresWhy":"box has 11 of the machine's 12 cores","queues":[]}],"allocations":[]}`
+	cli, out, _ := newFleetCLI(&fakeFleet{replies: map[string][]string{"fleet.allocation": {snap}}})
+	if code := cli.run([]string{"top"}); code != 0 || !strings.Contains(out.String(), "box-win: no cores to give now: box has 11 of the machine's 12 cores") {
 		t.Fatalf("exit %d:\n%s", code, out)
 	}
 }
@@ -346,6 +386,14 @@ func TestFleetTop_SaysWhatAQueueBooksForTheMachinesOtherSide(t *testing.T) {
 	 {"name":"win","state":"ok","host":"box","os":"windows","fromPeer":{"cores":6,"memMb":1},"queues":[{"name":"default","budget":{"cores":8,"memMb":1},"booked":{"cores":3,"memMb":1},"free":{"cores":0,"memMb":1},"forPeer":{"cores":2,"memMb":1}}]}],"allocations":[]}`
 	cli, out, _ = newFleetCLI(&fakeFleet{replies: map[string][]string{"fleet.allocation": {two}}})
 	if code := cli.run([]string{"top"}); code != 0 || !strings.Contains(out.String(), "default 1/8 (+2 for wsl-a) (+6 booked by wsl-b)") {
+		t.Fatalf("exit %d:\n%s", code, out)
+	}
+}
+
+func TestFleetStatus_SaysWhenTheMachinesCannotBeRead(t *testing.T) {
+	f := &fakeFleet{replies: map[string][]string{"fleet.status": {`{"resources":[],"leases":[]}`}, "fleet.allocation": {"!unreachable"}}}
+	cli, out, _ := newFleetCLI(f)
+	if code := cli.run([]string{"status"}); code != 0 || !strings.Contains(out.String(), "Machines: could not be read (") {
 		t.Fatalf("exit %d:\n%s", code, out)
 	}
 }

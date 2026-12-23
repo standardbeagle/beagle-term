@@ -12,7 +12,8 @@ namespace BeagleTerm.Tests.Layout;
 /// </summary>
 public sealed class MoveCarriesAttachmentsTests : IDisposable
 {
-    private readonly string _dbPath = Path.Combine(Path.GetTempPath(), $"beagle-move-attach-{Guid.NewGuid():N}.db");
+    private readonly TestTempDir _temp = TestTempDir.Create("move-attach");
+    private string _dbPath => _temp.File("move.db");
     private readonly SessionStore _store;
 
     public MoveCarriesAttachmentsTests() => _store = new SessionStore(TempStore.Migrated(_dbPath));
@@ -20,7 +21,7 @@ public sealed class MoveCarriesAttachmentsTests : IDisposable
     public void Dispose()
     {
         _store.Dispose();
-        try { File.Delete(_dbPath); } catch { /* best effort */ }
+        _temp.Dispose();
     }
 
     private static DesktopProcess Proc(string id, string desktopId) => new()

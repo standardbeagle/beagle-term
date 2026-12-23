@@ -115,6 +115,9 @@
         {/each}
       </tbody>
     </table>
+    {#if stats.fleet.total.unknown}
+      <p class="note" data-testid="fleet-stats-unknown">{stats.fleet.total.unknown} runs ended without an exit status anybody saw: neither passed nor failed.</p>
+    {/if}
     {#if stats.fleet.total.unmeasuredRuns}
       <p class="note" data-testid="fleet-stats-unmeasured">{stats.fleet.total.unmeasuredCoreHours} of the {stats.fleet.total.bookedCoreHours} booked core-hours are {stats.fleet.total.unmeasuredRuns}
         runs whose CPU tman cannot see (Windows jobs booked from WSL): not in Used or Booked.</p>

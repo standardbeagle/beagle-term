@@ -12,9 +12,10 @@ namespace BeagleTerm.Tests.PowerShell;
 /// </summary>
 public class HistoryFileReaderTests : IDisposable
 {
-    private readonly string _file = Path.Combine(Path.GetTempPath(), $"beagle-histread-{Guid.NewGuid():N}.txt");
+    private readonly TestTempDir _dir = TestTempDir.Create("histread");
+    private string _file => _dir.File("history.txt");
 
-    public void Dispose() { try { File.Delete(_file); } catch { } }
+    public void Dispose() => _dir.Dispose();
 
     /// <summary>The original whole-file parse, kept here as the oracle.</summary>
     private static List<string> FullParse(string path, int max)

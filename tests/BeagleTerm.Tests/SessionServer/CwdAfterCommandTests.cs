@@ -17,13 +17,19 @@ namespace BeagleTerm.Tests.Sessions;
 [Collection("IntegrationServer")]
 public sealed class CwdAfterCommandTests : IDisposable
 {
-    private static readonly string Elsewhere = Path.GetTempPath().TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+    // A real directory to move to that is not where the session starts: the test's own.
+    private readonly TestTempDir _elsewhere = TestTempDir.Create("cwd");
+    private string Elsewhere => _elsewhere.Path;
 
     private readonly SessionManagerInstance _sm = new("cwd-after-command", "test");
 
     public CwdAfterCommandTests() => Assert.NotEqual(Elsewhere, _sm.Cwd);
 
-    public void Dispose() => _sm.Dispose();
+    public void Dispose()
+    {
+        _sm.Dispose();
+        _elsewhere.Dispose();
+    }
 
     private Task RunAsync(string command, CancellationToken ct = default) =>
         _sm.ExecuteAsync(command, _ => { }, _ => { }, _ => { }, ct).WaitAsync(TestTimeouts.Hang);
@@ -107,8 +113,8 @@ public sealed class PsCancelNamesItsCommandTests : IAsyncLifetime
     {
         Assert.Equal((0, false), await CompleteAsync("late", "$null"));
 
-        var marker = Path.Combine(Path.GetTempPath(), $"bt-cancel-{Guid.NewGuid():N}");
-        try
+        using var dir = TestTempDir.Create("cancel");
+        var marker = dir.File("marker");
         {
             // Runs until the marker appears, so the cancel lands while it runs.
             var next = StartAsync("next", $"while (-not (Test-Path '{marker}')) {{ Start-Sleep -Milliseconds 20 }}");
@@ -121,7 +127,6 @@ public sealed class PsCancelNamesItsCommandTests : IAsyncLifetime
             await File.WriteAllTextAsync(marker, "");
             Assert.Equal((0, false), await next.Ending.WaitAsync(TestTimeouts.Hang));
         }
-        finally { File.Delete(marker); }
     }
 
     [Fact]

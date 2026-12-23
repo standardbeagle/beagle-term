@@ -50,6 +50,8 @@ says the same thing:
   `running-cap`, `capacity` or `no-session`.
 - `activity` is the running terminal's state in the shared vocabulary: `working`, `needs-input` or
   `ready`.
+- `slot` is there while a running item's agent idles: `{held, idleSince, text}`. `held: false` is an agent that
+  finished and waits for the user, and `text` says so; an idle agent that keeps its slot says why (§5.2).
 
 **Persistence.** `backlog.db` (SQLite, WAL) sits beside `desktops.db` and `projects.db` in the daemon's
 data directory, and is loaded whole at start (`BacklogStore`).
@@ -95,8 +97,8 @@ retry, or an item's terminal exiting. Ticks never overlap.
    daemon, it is finished with reason `interrupted` after a 30-second adoption grace, because a live
    upgrade hands terminals over and keeps their ids. It is never re-run on its own, since it may have
    done half its work.
-2. **Running cap.** While fewer than `MaxRunning` items are `starting` or `running`, the loop considers
-   the next item. `BEAGLE_BACKLOG_MAX_RUNNING` sets the cap; the default is 2 (open decision 2).
+2. **Running cap.** While fewer than `MaxRunning` items hold a slot, the loop considers the next item. A
+   `starting` or `running` item holds one, unless its agent has finished and waits for the user (§5.2). `BEAGLE_BACKLOG_MAX_RUNNING` sets the cap; the default is 2 (open decision 2).
 3. **Capacity.** Ask the provider about that item: `IBacklogCapacity.Check(item)` returns `free`, `full`
    (with a sentence) or `unknown`. `full` stops the tick, and the head waits with `waitingFor: capacity`.
 4. **Book, then start.** Book the room with `AcquireAsync` (bounded to 2 minutes), mark the item
@@ -162,7 +164,8 @@ special once it runs.
 - A restart that catches an item `starting` puts it back in the queue, with reason `interrupted`.
 
 **The end.** When the terminal exits, its item is `finished` with the exit code. The exit frees its
-place, and the next item is admitted at once.
+place, and the next item is admitted at once. An agent that is done but whose terminal is still open gives
+its place up earlier (§5.2).
 
 ### 5.1 Worktrees: only when items of one project run at once
 
@@ -173,9 +176,10 @@ item still works in that checkout gets a fresh worktree.**
 
 - **Decided by the service** (`BacklogService.TryStartNextAsync`), under its lock, at the moment the item
   is marked `starting`: its checkout is its `cwd`, else the project's root on this host. If another
-  `starting` or `running` item of the same project holds that same checkout (`HoldsCheckout`: active, no
-  worktree of its own), this item needs a worktree. An item already in a worktree does not hold the
-  checkout, so after the checkout's item exits the next item of the project is back in the checkout.
+  `starting` or `running` item, of any project, works in that same working tree (`WorksIn`: its worktree, else its
+  checkout; a folder inside a tree is in it), this item needs a worktree. An item already in a worktree does not hold the
+  checkout, so after the checkout's item exits the next item of the project is back in the checkout. A root that
+  is itself an item's worktree stands for the checkout that worktree was made from.
 - **Made by `IBacklogWorktrees`** (`GitBacklogWorktrees`, over the host's `git`):
   `git worktree add -b bl/<id> <parent>/<repo>-bl-<id> <HEAD>`, beside the checkout rather than inside
   it. The worktree is recorded on the item (`worktree {path, branch, baseSha, checkout}`, state
@@ -198,6 +202,56 @@ A check that fails keeps the worktree (`kept: its state could not be read`): "co
 "nothing to lose". A kept worktree is the user's to finish, push or remove; "Clear finished" forgets the
 item, never its worktree. Cleanup runs off the admission loop and announces the item again when it
 settles.
+
+### 5.2 A finished agent gives its slot up; its terminal stays
+
+An agent that has done its work sits at its prompt until the user closes its terminal. Its slot used to be held
+until then, so two finished agents could keep every queued item waiting for as long as nobody looked.
+
+**The rule** (`BacklogSlotRule`, decided by the service on every tick): an agent that is done, and stays so for
+`BacklogService.IdleGrace` (2 minutes), stops counting towards the running cap. The item stays `running` and is
+shown as **"finished, waiting for you"**. Its terminal is never closed, and it keeps its worktree or checkout: the
+user may still have a word for it, so a new item of the same project gets a worktree (§5.1). The project's most
+recently active checkout may be such an agent's worktree: an item that names no folder is then placed against the
+checkout behind it, never in the worktree.
+
+**When it works again** it counts again, from that tick. That can put the host over its cap: nothing running is
+stopped, and new items wait until the count is back under it.
+
+**Idle is not done.** An idle agent is done only when all of this is known:
+
+| Fact | From |
+|---|---|
+| its turn ended, by its own word and not by its screen | the `Stop` hook; an interrupt, an API error or usage limit (`StopFailure`) or the idle reminder alone is not that word |
+| nothing runs behind its turn | `background_tasks` on the hook, and its subagents and tool calls |
+| it did not schedule itself to go on | `session_crons` on the hook; and the daemon is not about to continue a turn that a restart cut |
+| it asked nothing | its closing message (`last_assistant_message`) does not end on a question, no question or review of its is open, its state is not `needs-input` |
+| no terminal it started still runs | who started each terminal: the program whose token came with the spawn, split, new window or respawn |
+
+Any other idle agent keeps its slot. Where the reason is known, `slot.text` names it ("a background job of its
+still runs"). Where the daemon cannot tell (an agent without hooks, such as `agy`, or an older Claude Code that
+leaves a field out), the slot is kept too and the text says what is missing. The item waiting for the cap names the
+holders and since when: `2 of 2 backlog agents running; “Port the parser” idle since Dec 21 14:05: only its screen
+says that its turn is over`.
+
+- `bctl` sends the counts and the closing message's tail (at most 8 KB) with a `Stop`; the prompts of scheduled
+  wake-ups are not sent. The daemon reads the tail for a question and keeps only the answer.
+- Only a `Stop` gives an account, and each one replaces the last, with "did not say" where it carries nothing. It is
+  one report with its background list, applied whole or not at all. Hooks land out of order, so they are ordered by when
+  they fired (`at`): one from before the turn's newest report is ignored. The idle reminder does not count as newer, as
+  it only repeats that the turn is over: a `Stop` that lands after it still gives its account. A `Stop` gives none
+  when a subagent that stopped after it saw work still running: the `Stop` did not know of it.
+- A Claude that the agent runs itself (`claude -p` in a tool call) inherits the terminal's identity and its hooks. The
+  hooks name their session (`session`), and while the terminal's own session works, or has work behind its turn, another
+  session's hooks are ignored. Otherwise a new session takes over. One the user starts at the prompt (`/clear`, or
+  `/resume` with no tool call running: `sessionSource`) takes over even then, as the end of the old one may be lost.
+- Taking a slot takes a while (room, the source's lease, a worktree). The cap is checked once more just before the
+  terminal starts, and an item whose slot went back to its agent meanwhile waits on, with no attempt counted. Its lease
+  is given back first: until the source has answered, the item is not claimed again.
+- The account and who started what are handed over in a live upgrade. After a restart the grace starts afresh.
+- A capacity provider keeps its own count: the fleet's `agents` booking (§4) still ends with the terminal.
+- The lifecycle is modelled in `tests/Statewalk/models/backlog-slot.kdl`; its unprotected variant frees the slot of
+  any idle agent, and the check on it fails.
 
 ## 6. Pause
 
@@ -435,7 +489,8 @@ exactly the source-adapter pull, so adapters should accept "delegated to BeagleT
 | `backlog.clear` | `{project?}`: forgets ended items ("Clear finished"); replies `{removed}` |
 
 - Subscribers hear `backlog.changed {item}`, `backlog.removed {id}` and
-  `backlog.state {paused, maxRunning, running, capacity}`.
+  `backlog.state {paused, maxRunning, running, finishedWaiting, capacity}`. `running` counts the slots held (§5.2),
+  `finishedWaiting` the agents that finished and wait for the user.
 - Refusals carry `data.reason`: `bad-request`, `not-found`, `unknown-project`, `ambiguous-project`
   (with `candidates`), `bad-agent`, `bad-cwd`, `too-many`, `starting`, `not-queued` or `not-ended`.
 - None of the methods starts work on the request path: admission starts work on its own loop.
@@ -451,7 +506,8 @@ The MCP tools are `backlog_add`, `backlog_list`, `backlog_remove`, `backlog_reor
 
 **The window.** The rail has a **Backlog** lens. It shows:
 
-- a global pause toggle, and "running N of M" with the capacity sentence;
+- a global pause toggle, and "running N of M" (with "K waiting for you" for finished agents) and the capacity
+  sentence;
 - one section per project, each with its own pause toggle and an Add form (prompt, agent, priority,
   title);
 - rows with a `StateRing`, the title, a priority badge, why it waits or why it failed, and actions to
@@ -460,8 +516,9 @@ The MCP tools are `backlog_add`, `backlog_list`, `backlog_remove`, `backlog_reor
 
 ## 10. Decisions (resolved 2026-12-08)
 
-1. **When a running item stops counting against capacity:** when its terminal exits, as built. An
-   idle-time release (an agent `ready` for a while counts as done) can come later.
+1. **When a running item stops counting against the running cap:** when its terminal exits, or when its agent has
+   finished and waits for the user (§5.2, added 2026-12-22: finished agents held every slot for a day). A capacity
+   provider's booking still ends with the terminal.
 2. **Default running cap with no capacity provider:** 2 per host (`BEAGLE_BACKLOG_MAX_RUNNING`).
 3. **Scope:** one backlog per host. A cross-host "next free host" dispatcher can come later, on the same
    seam.

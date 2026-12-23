@@ -18,7 +18,7 @@
   const TIER_WORDS = { full: 'full motion', calm: 'calm (lit, nothing moving)', static: 'still icons' } as const;
   /** What Auto chose right now, and why: the host's answer (MotionTierDecider), never the page's guess. */
   const autoNow = $derived(motion.tier
-    ? `Now: ${TIER_WORDS[motion.tier]}${motion.reasons.length > 0 ? ` — ${motion.reasons.join(', ')}` : ''}.`
+    ? `Now: ${TIER_WORDS[motion.tier]}${motion.reasons.length > 0 ? ` — ${motion.reasons.join(', ')}` : ''}.${motion.tier === 'full' ? '' : ' Always animate keeps every ring moving whatever the machine says.'}`
     : '');
 
   // THEMES is a plain array that import/remove mutate; the pane renders a copy refreshed after each change.
@@ -257,7 +257,7 @@
 <SettingGroup title="Motion">
   <SettingRow
     label="Motion"
-    description="How much the window moves. Auto turns rings only while there is something to see, keeps them lit and still on battery, a remote desktop or a busy machine, and shows still icons in power saver, with reduced motion, on a low battery or a hot machine. Nothing moves while the window is minimized, whatever this says."
+    description="How much the window moves. Auto turns a working ring for as long as its turn is open (slowly and dimmed while an agent waits on its own background work), keeps rings lit and still on battery, a remote desktop or a busy machine, and shows still icons in power saver, with reduced motion, on a low battery or a hot machine. A ring's hover card says why it is still. Nothing moves while the window is minimized, whatever this says."
     stacked
     modified={settingsStore.motionPreference !== 'auto'}
     onReset={() => settingsStore.setMotionPreference('auto')}

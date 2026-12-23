@@ -26,7 +26,8 @@ public sealed class PtyHostCollection { }
 [Collection("PtyHost")]
 public sealed class PtyHostTests : IAsyncLifetime
 {
-    private readonly string _root = Path.Combine(Path.GetTempPath(), "bt-ptyhost-" + Guid.NewGuid().ToString("N")[..8]);
+    private readonly ShortSocketDir _temp = ShortSocketDir.Create("ptyhost"); // h.sock goes in it
+    private string _root => Path.Combine(_temp.Path, "r");
     private readonly List<PtyHostClient> _clients = [];
     private readonly List<string> _pipes = [];
 
@@ -53,15 +54,27 @@ public sealed class PtyHostTests : IAsyncLifetime
             catch (Exception) { /* already gone */ }
         }
         foreach (var c in _clients) await c.DisposeAsync();
-        try { Directory.Delete(_root, recursive: true); } catch (IOException) { } catch (UnauthorizedAccessException) { }
+        _temp.Dispose();
     }
 
     /// <summary>
-    /// The hosts' logs: small, one per host, kept for the rest of the run (they are what explains a failure
-    /// here) under the run's temp root, which goes when the run does. They used to go to a fixed directory
-    /// in the shared temp directory that nothing emptied: 3,600 files on one CI runner.
+    /// The hosts' logs, kept after the test and after the run (they are what explains a failure here): small,
+    /// one per host, named by its pipe. Under the tree's <c>test-results/ptyhost</c> (gitignored), as
+    /// <c>RunspaceHostTestSetup</c> keeps its hosts' — the run's temp root is removed when the run ends, pass or
+    /// fail, which took them with it. They used to go to a fixed directory in the shared temp directory that
+    /// nothing emptied: 3,600 files on one CI runner. Without a source tree (a copied test binary) they go in a
+    /// directory of this test host's own.
     /// </summary>
-    internal static readonly string LogDir = Path.Combine(TestTemp.Root, "ptyhost-logs");
+    internal static readonly string LogDir = TestResultsDir() is { } results
+        ? Path.Combine(results, "ptyhost")
+        : TestTemp.CreateSubdirectory("ptyhost-logs-").FullName;
+
+    private static string? TestResultsDir()
+    {
+        for (var dir = new DirectoryInfo(AppContext.BaseDirectory); dir is not null; dir = dir.Parent)
+            if (File.Exists(Path.Combine(dir.FullName, "BeagleTerm.sln"))) return Path.Combine(dir.FullName, "test-results");
+        return null;
+    }
 
     internal static PtyHostRouting.Options NewOptions(string root, params string[] extra)
     {
@@ -122,13 +135,13 @@ public sealed class PtyHostTests : IAsyncLifetime
     private static PtyOptions Shell(string script) => OperatingSystem.IsWindows()
         ? new PtyOptions
         {
-            Name = "ptyhost-test", Cols = 80, Rows = 24, Cwd = Path.GetTempPath(),
+            Name = "ptyhost-test", Cols = 80, Rows = 24, Cwd = AppContext.BaseDirectory,
             App = "powershell.exe", CommandLine = ["-NoLogo", "-NoProfile", "-Command", script],
             Environment = new Dictionary<string, string>(),
         }
         : new PtyOptions
         {
-            Name = "ptyhost-test", Cols = 80, Rows = 24, Cwd = Path.GetTempPath(),
+            Name = "ptyhost-test", Cols = 80, Rows = 24, Cwd = AppContext.BaseDirectory,
             App = "/bin/sh", CommandLine = ["-c", script],
             Environment = new Dictionary<string, string>(),
         };
@@ -282,7 +295,7 @@ public sealed class PtyHostTests : IAsyncLifetime
             ? ("powershell.exe", new[] { "-NoLogo", "-NoProfile", "-Command",
                 "while (($l = [Console]::In.ReadLine()) -ne $null) { [Console]::Out.WriteLine(\"got:$l\"); [Console]::Error.WriteLine('err'); [Console]::Out.Flush() }" })
             : ("/bin/sh", new[] { "-c", "while IFS= read -r l; do echo \"got:$l\"; echo err >&2; done" });
-        var connection = await first.SpawnStdioAsync(app, args, Path.GetTempPath(), null, CancellationToken.None);
+        var connection = await first.SpawnStdioAsync(app, args, AppContext.BaseDirectory, null, CancellationToken.None);
         var pid = connection.Pid;
         connection.WriterStream.Write("one\n"u8);
         // Exactly what the child wrote — its own line ending, never a terminal's echo of the input or its CR translation.

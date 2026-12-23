@@ -8,6 +8,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 )
 
 func backlogTestEnv(stdin string, tty bool, files map[string]string) backlogEnv {
@@ -265,6 +266,22 @@ func TestBacklogListPrintsAGroupedTable_HidingFinished(t *testing.T) {
 	_, out, _ = runBacklogTest(t, c, backlogTestEnv("", true, nil), "list", "--all")
 	if !strings.Contains(out, "bl_3") || !strings.Contains(out, "exit 0") {
 		t.Errorf("--all must list finished items:\n%s", out)
+	}
+}
+
+func TestBacklogListNamesAnIdleAgentsSlot(t *testing.T) {
+	c := &fakeCaller{answers: map[string][]string{"backlog.list": {`{"items":[
+ {"id":"bl_1","project":"k","title":"Merged","state":"running","activity":"ready","slot":{"held":false,"idleSince":"2026-12-21T14:05:00Z","text":"finished, waiting for you"}},
+ {"id":"bl_2","project":"k","title":"Hm","state":"running","activity":"ready","slot":{"held":true,"idleSince":"2026-12-21T14:05:00Z","text":"idle, keeps its slot: only its screen says that its turn is over"}},
+ {"id":"bl_3","project":"k","title":"New","state":"running","activity":"ready","slot":{"held":true,"idleSince":"2026-12-21T14:05:00Z","text":null}}
+],"paused":{"global":false,"projects":[]},"maxRunning":2,"running":2,"finishedWaiting":1}`}}}
+	_, out, _ := runBacklogTest(t, c, backlogTestEnv("", true, nil), "list")
+	at := time.Date(2026, 12, 21, 14, 5, 0, 0, time.UTC).Local().Format("Jan 2 15:04")
+	for _, want := range []string{"running 2/2, 1 finished and waiting for you", at + ": finished, waiting for you",
+		at + ": idle, keeps its slot: only its screen says that its turn is over"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("missing %q in\n%s", want, out)
+		}
 	}
 }
 

@@ -91,7 +91,7 @@ public class BashAliasExpansionTests
     {
         var inv = (BashAliasExpansion.SimpleInvocation)invocation;
         Assert.Equal(line, BashAliasExpansion.ToCommandLine(inv));
-        var ctx = new LaunchContext(_ => null, Path.Combine(Path.GetTempPath(), "beagle-nowhere-" + Guid.NewGuid().ToString("N")), "/home/u");
+        var ctx = new LaunchContext(_ => null, Path.Combine(Path.GetFullPath("/nonexistent"), "beagle-nowhere-" + Guid.NewGuid().ToString("N")), "/home/u");
         Assert.Equal(BashAliasExpansion.ToArgv(inv), BashWordExpansion.ExpandLine(line, ctx));
     }
 

@@ -285,7 +285,7 @@ internal sealed class TerminalInputWriter
             if (policy.EnterRetries > 0 && payload is { Submits: true, IsTurnStart: false, Text: { } line })
                 return await TypeAndConfirmAsync(target, line, policy, state, draft, ct).ConfigureAwait(false);
             if (payload.IsTurnStart) target.WriteTurnStart(payload.Base64);
-            else target.WriteInput(payload.Base64, policy.FromUser);
+            else target.WriteInput(payload.Base64, policy.FromUser, payload.Typist);
         }
         catch (ArgumentException ex) { return Failed(InputOutcome.BadInput, ex); }
         catch (InputDeliveryUncertainException ex) { return Failed(InputOutcome.DeliveryUncertain, ex); }
@@ -666,6 +666,13 @@ internal sealed record InputPolicy(
         LogName: "input.autoContinue", EnterRetries: TerminalInputWriter.DefaultEnterRetries);
 
     /// <summary>
+    /// The user pressed Resume for a Claude session that stopped on a limit (<c>claudeacct.resume</c>): any state, since
+    /// the limit message can read as a question, but an agent at its prompt and never over the user's unsent text.
+    /// </summary>
+    public static readonly InputPolicy UserResume = new(true, ActivityGate.Any, true, false, DraftRule.WaitThenSkip,
+        LogName: "input.userResume", EnterRetries: TerminalInputWriter.DefaultEnterRetries);
+
+    /// <summary>
     /// A <c>/claude</c> chat's prompt queue (<see cref="ClaudeChatQueueAgent"/>): the daemon writes a queued prompt
     /// (or the interrupt of Interrupt &amp; send) into the chat's stdin on the user's behalf. A pipes process has no
     /// screen, no activity verdict to gate on and no draft; the queue decided the moment (a turn's end), and the
@@ -680,6 +687,9 @@ internal sealed record InputPayload(string Base64, bool Submits, bool IsTurnStar
 {
     /// <summary>A <see cref="Line"/> payload's text, without its Enter (what a confirmed submit types first).</summary>
     public string? Text { get; init; }
+
+    /// <summary>The terminal block of the window that typed it, which gets unread keys back (<see cref="UnreadTyping"/>).</summary>
+    public string? Typist { get; init; }
 
     /// <summary>The caller's bytes as given (base64). <paramref name="turnStart"/>: a /claude turn's prompt (B11).</summary>
     public static InputPayload Raw(string base64, bool turnStart = false) =>

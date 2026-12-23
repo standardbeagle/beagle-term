@@ -24,7 +24,8 @@ public class SessionEnvironmentContractTests : IAsyncLifetime
     private ISessionBridge _bridge = null!;
     private CancellationTokenSource _cts = null!;
     private Task _handler = null!;
-    private readonly string _dir = Directory.CreateTempSubdirectory("beagle-b10-").FullName;
+    private readonly TestTempDir _temp = TestTempDir.Create("b10");
+    private string _dir => _temp.Path;
 
     public async Task InitializeAsync()
     {
@@ -57,7 +58,7 @@ public class SessionEnvironmentContractTests : IAsyncLifetime
         foreach (var sm in Managers.Values) sm.Dispose();
         // The daemon too: its state root (desktops.db, transcripts, ...) goes only with its DisposeAsync.
         await _server.DisposeAsync();
-        try { Directory.Delete(_dir, recursive: true); } catch (IOException) { } catch (UnauthorizedAccessException) { }
+        _temp.Dispose();
     }
 
     private ConcurrentDictionary<string, SessionManagerInstance> Managers =>
@@ -302,25 +303,41 @@ public class SessionEnvironmentContractTests : IAsyncLifetime
         var (id, sm) = await ConnectAsync("b10-busy");
         await RunAsync(sm, "$env:BEAGLE_B10_BUSY = 'readable'");
 
-        // The command runs until the test lets it go, so the proof is the outcome — the panel answered
-        // while it was still running — never how fast the answer came.
-        var gate = Path.Combine(Path.GetTempPath(), $"b10-busy-{Guid.NewGuid():N}");
+        // The command says when it is running and runs until the test lets it go, so the proof is the
+        // outcome — the panel answered while it was still running — never how fast either came.
+        var gate = _temp.File("gate");
+        var started = _temp.File("started");
+        var running = sm.ExecuteAsync(
+            $"& {{ Set-Content '{started}' 1; while (-not (Test-Path '{gate}')) {{ Start-Sleep -Milliseconds 50 }} }}",
+            _ => { }, _ => { }, _ => { });
         try
         {
-            var running = sm.ExecuteAsync(
-                $"& {{ while (-not (Test-Path '{gate}')) {{ Start-Sleep -Milliseconds 50 }} }}", _ => { }, _ => { }, _ => { });
-            await Task.Delay(500);
-            Assert.False(running.IsCompleted);
-            var variables = await PanelVariablesAsync(id).WaitAsync(TestTimeouts.Hang);
+            using var hang = new CancellationTokenSource(TestTimeouts.Hang);
+            while (!File.Exists(started) && !running.IsCompleted) await Task.Delay(20, hang.Token);
+            Assert.False(running.IsCompleted, "the command ended before the test let it go");
+
+            JsonElement variables;
+            try
+            {
+                variables = await PanelVariablesAsync(id).WaitAsync(TestTimeouts.Hang);
+            }
+            catch (OperationCanceledException)
+            {
+                // The bridge gives up after 30 s with neither an answer nor a heartbeat. Seen once on a
+                // Windows runner, cause unknown: these say whether the thread pool was the one stuck.
+                throw new TimeoutException("the daemon was silent while a command ran " +
+                    $"(command ended: {running.IsCompleted}, pool threads: {ThreadPool.ThreadCount}, " +
+                    $"queued work: {ThreadPool.PendingWorkItemCount}, client loop ended: {_handler.IsCompleted})");
+            }
             Assert.False(running.IsCompleted, "the panel answered only once the command had ended");
             Assert.Equal("readable", variables.GetProperty("BEAGLE_B10_BUSY").GetString());
-            File.WriteAllText(gate, "");
-            await running.WaitAsync(TestTimeouts.Hang);
         }
         finally
         {
-            File.Delete(gate);
+            // Also when the test fails: a command left running would hold the runspace through the teardown.
+            File.WriteAllText(gate, "");
         }
+        await running.WaitAsync(TestTimeouts.Hang);
     }
 
     [Fact]

@@ -45,7 +45,8 @@ public sealed class LegacyCopilotTranscriptsTests : IAsyncLifetime
         ("system", "The Copilot session ended."),
     ];
 
-    private readonly string _root = TestTemp.NewPath("beagleterm-tests-legacy-copilot-");
+    private readonly TestTempDir _temp = TestTempDir.Create("legacy-copilot");
+    private string _root => _temp.File("root");
     private TranscriptStore _store = null!;
 
     public Task InitializeAsync()
@@ -57,7 +58,7 @@ public sealed class LegacyCopilotTranscriptsTests : IAsyncLifetime
     public async Task DisposeAsync()
     {
         await _store.DisposeAsync();
-        try { Directory.Delete(_root, recursive: true); } catch { }
+        _temp.Dispose();
     }
 
     [Fact]
