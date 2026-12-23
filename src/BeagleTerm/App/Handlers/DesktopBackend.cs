@@ -5,6 +5,7 @@ using BeagleTerm.Layout;
 using BeagleTerm.Pty.Transport;
 using BeagleTerm.Store;
 using BeagleTerm.Terminal;
+using BeagleTerm.Utilities;
 
 namespace BeagleTerm.App.Handlers;
 
@@ -269,6 +270,9 @@ internal sealed partial class DaemonDesktopBackend : IDesktopBackend
     /// or wait on one: a host that misses the budget is greyed out and asked again later.
     /// </summary>
     private readonly TimeSpan _listBudget;
+
+    /// <summary>The instance this window is, which decides whether <see cref="ClearAsync"/> may end terminals.</summary>
+    internal string Instance { get; init; } = BeagleTermPaths.InstanceName;
 
     /// <summary>Told the host the user opened something on and the disconnects their window had heard of. Null: no host is ever held.</summary>
     public Action<string, IReadOnlyCollection<string>>? HostOpenedByUser { get; init; }
