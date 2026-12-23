@@ -432,6 +432,9 @@ internal sealed class HostSession
     // Up to where the output is taken: what the holder acknowledged if it acknowledges, else what its pipe has accepted. It stays
     // when the holder goes, so what a session server had not stored is still here for the next one.
     private long _takenTo;
+    // The furthest any holder acknowledged. An attach starts _takenTo again from the last note; this stays, so a server that
+    // goes while it takes over leaves the next one the same mark between what is replayed and what is new.
+    private long _storedTo;
     private bool _acks;
     private bool _badAckLogged;
     private long _attachNo;
@@ -534,6 +537,7 @@ internal sealed class HostSession
             if (offset > _takenTo && offset <= _sentTo)
             {
                 _takenTo = offset;
+                _storedTo = Math.Max(_storedTo, offset);
                 RoomMayBeMadeLocked();
             }
             else if (!_badAckLogged)
@@ -668,7 +672,7 @@ internal sealed class HostSession
             {
                 described["note"] = _note;
                 described["sent"] = _sentTo;
-                if (_acks) described["acked"] = _takenTo;
+                if (_acks) described["acked"] = Math.Max(_storedTo, _takenTo);
             }
             return described;
         }

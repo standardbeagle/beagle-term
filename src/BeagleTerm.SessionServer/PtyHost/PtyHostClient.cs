@@ -438,7 +438,7 @@ internal sealed record HostSessionInfo(uint Session, int Pid, bool Attached, boo
 
 /// <summary>A session's note, and the offset its output was sent up to to the client that wrote it.</summary>
 /// <param name="SentTo">Up to where output was sent to the last holder.</param>
-/// <param name="StoredTo">Up to where the last holder had it in its screen; <paramref name="SentTo"/> when it did not say.</param>
+/// <param name="StoredTo">Up to where a holder has had it in its screen; <paramref name="SentTo"/> when it did not say.</param>
 internal sealed record HostSessionNote(string Note, long SentTo, long StoredTo);
 
 /// <summary>The host answered with a protocol this build cannot drive.</summary>

@@ -418,6 +418,35 @@ public sealed partial class HostOutputFlowTests : IAsyncLifetime
         return Encoding.UTF8.GetString(all.ToArray());
     }
 
+    /// <summary>
+    /// The next server replays silently what one before it had stored, and takes the rest as new. One that goes while it takes
+    /// over has acknowledged nothing yet: that must not turn a bell that was raised into a new one.
+    /// </summary>
+    [SkippableFact]
+    public async Task WhatWasStored_StaysSo_WhenTheNextServerGoesBeforeItSaysAnything()
+    {
+        Skip.If(OperatingSystem.IsWindows(), "how much a program's output is in the host is only known on Unix");
+        _options = PtyHostTests.NewOptions(Root);
+        PtyHostRouting.Start(_options);
+        uint session;
+        int pid;
+        await using (var first = await ConnectAsync())
+        {
+            var connection = await first.SpawnAsync(PtyHostTests.Shell("stty -opost; printf hello; sleep 600"), CancellationToken.None);
+            (session, pid) = (connection.Session, connection.Pid);
+            Assert.True(await first.NoteAsync(session, "note", CancellationToken.None));
+            var buffer = new byte[16];
+            while (connection.Consumed < 5) Assert.NotEqual(0, await connection.ReaderStream.ReadAsync(buffer).AsTask().WaitAsync(TestTimeouts.Hang));
+            connection.Stored();
+            await UntilAsync(async () => (await first.ReadNoteAsync(session, CancellationToken.None))?.StoredTo == 5, "the host to hear it");
+        }
+        await using (var second = await ConnectAsync())
+            await second.AttachAsync(session, 0, pid, CancellationToken.None);
+
+        await using var third = await ConnectAsync();
+        Assert.Equal(5, (await third.ReadNoteAsync(session, CancellationToken.None))?.StoredTo);
+    }
+
     [Fact]
     public async Task AServerThatAttaches_EndsTheWaitAtOnce_AndGetsEverything()
     {

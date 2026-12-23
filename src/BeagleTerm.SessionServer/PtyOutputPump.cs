@@ -370,6 +370,8 @@ internal sealed class PtyOutputPump
     /// The reader goes on without waiting for the holder until the holder has read what it was sent so far. For Ctrl+C: whoever
     /// presses it wants out of the output, and the program only gets the key (Windows), or its last line is only reached, once
     /// the rest has been read. What the holder's buffer then cannot keep is said in the terminal, with its current screen.
+    /// It counts too when the reader is not held at that instant: with a slow window it is held again a moment later, by the same
+    /// backlog.
     /// </summary>
     /// <returns>Whether the reader was held until now.</returns>
     public bool StopWaitingForBacklog()
