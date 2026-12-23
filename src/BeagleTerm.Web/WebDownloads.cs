@@ -67,6 +67,8 @@ internal sealed class WebDownloads : IDisposable
         public readonly CancellationTokenSource Stop = stop;
         public DateTimeOffset Moved = now;
         public long At, End;
+        /// <summary>Only this connection's end tells whether its last byte arrived: no other has brought that byte.</summary>
+        public bool LastInDoubt;
     }
 
     /// <summary>
@@ -124,11 +126,13 @@ internal sealed class WebDownloads : IDisposable
             }
         }
 
-        /// <summary>A connection that is over; broken off after its last byte, that byte may never have arrived.</summary>
+        /// <summary>
+        /// A connection that is over; broken off after its last byte, that byte may never have arrived, unless another brought it.
+        /// </summary>
         public bool Remove(Connection connection, bool whole)
         {
             if (!Connections.Remove(connection)) return false;
-            if (!whole && connection.End > 0 && connection.At == connection.End) Lack(connection.End - 1, connection.End);
+            if (!whole && connection.LastInDoubt) Lack(connection.End - 1, connection.End);
             return true;
         }
 
@@ -144,10 +148,21 @@ internal sealed class WebDownloads : IDisposable
             _unsure.Add((from, to));
         }
 
-        public void Took(long from, long to)
+        public void Took(Connection connection, long to)
         {
+            var from = connection.At;
             _unsure.Remove((from, to));
+            // A last byte that was in doubt with another connection is now in doubt with this one, if it ends there too, and else not.
+            var inDoubt = !Handed.Any(r => r.From < to && to <= r.To);
+            foreach (var c in Connections)
+                if (c.LastInDoubt && from < c.End && c.End <= to)
+                {
+                    inDoubt |= c.End == to;
+                    c.LastInDoubt = false;
+                }
+            connection.LastInDoubt = to == connection.End && inDoubt;
             Hand(from, to);
+            connection.At = to;
         }
 
         /// <summary>The browser goes on from here with the copy it has: what a lost connection gave it up to here did arrive.</summary>
@@ -363,8 +378,8 @@ internal sealed class WebDownloads : IDisposable
                     {
                         // Dropped for another connection, or for another version.
                         if (!d.Connections.Contains(connection)) throw new OperationCanceledException();
-                        d.Took(connection.At, connection.At + piece.Length);
-                        (connection.At, connection.Moved) = (connection.At + piece.Length, _auth.Time.GetUtcNow());
+                        d.Took(connection, connection.At + piece.Length);
+                        connection.Moved = _auth.Time.GetUtcNow();
                     }
                 }
             // Every byte went to a connection that was up. The browser may leave with the last one, before the answer is done.

@@ -1,0 +1,112 @@
+// The last byte of a file saved on a paired phone, when two connections carry it (BeagleTerm.Web/WebDownloads.cs, Download.Took and
+// Remove). phone-download.kdl has the download as a whole.
+//
+// A connection that was handed every byte and never ends, because the browser takes nothing for too long or it has to make room,
+// may have lost its last byte. The browser can have asked for the end of the file again on a second connection meanwhile. The byte
+// is in doubt only with the connection that brought it last.
+//
+// Safety: a byte the second connection delivered stays delivered when the first one breaks (`a-delivered-byte-stays`), and a byte
+// that may be lost is never counted (`a-lost-byte-is-missing`, `a-byte-only-lost-is-missing`). Unprotected the first connection
+// takes the byte off the record whoever brought it, and statewalk check finds: ask, bring, finish the second, break the first.
+//
+// Not here: a piece in the middle whose connection broke while it was handed over. It counts once the browser goes on from it
+// (If-Range). One of several connections (If-Match) starts anywhere, so its start is no such sign, and the piece is asked for again.
+//
+// Check and TLC only: WebDownloadsTests forces each order, with a browser that decides what comes first.
+model "phone-download-last-byte"
+
+actor "phone" role="phone"
+actor "host" role="host"
+
+machine "First" {
+    state "Hanging" initial=#true observe="every byte is handed over, and the answer is not done"
+    state "Done" terminal=#true observe="the answer is done, or the browser closed after its last byte"
+    state "Broken" terminal=#true observe="it took nothing for too long, or made room for another"
+    instance "first"
+
+    action "finishFirst" environment=#true description="the browser has all of it" {
+        move from="Hanging" to="Done"
+        roles "phone"
+        requires "byte is ByFirst" bound=#true
+        effect instance="byte" from="ByFirst" to="Here"
+    }
+    action "finishFirstLate" environment=#true description="the same, after the browser asked for the byte again" {
+        move from="Hanging" to="Done"
+        roles "phone"
+        requires "byte in (Missing, BySecond, Here)" bound=#true
+    }
+    action "breakFirst" environment=#true description="only this connection brought the byte: it may be lost" {
+        move from="Hanging" to="Broken"
+        roles "host"
+        requires "byte is ByFirst" bound=#true
+        effect instance="byte" from="ByFirst" to="Missing"
+    }
+    action "breakFirstLate" environment=#true description="the byte is missing already, or in doubt with the other connection" {
+        move from="Hanging" to="Broken"
+        roles "host"
+        requires "byte in (Missing, BySecond)" bound=#true
+    }
+    action "breakFirstAfterDelivery" environment=#true description="the other connection has delivered the byte" {
+        move from="Hanging" to="Broken"
+        roles "host"
+        requires "byte is Here" bound=#true
+    }
+}
+
+machine "Second" {
+    state "Away" initial=#true terminal=#true observe="not asked for"
+    state "Sending" observe="the browser asked for the end of the file again; its last byte is not handed over"
+    state "AtItsEnd" observe="every byte is handed over, and the answer is not done"
+    state "Done" terminal=#true observe="the answer is done, or the browser closed after its last byte"
+    state "Broken" terminal=#true observe="lost, still for too long, or it made room for another"
+    instance "second"
+
+    action "ask" description="the browser asks for the end again while the first connection hangs" {
+        move from="Away" to="Sending"
+        roles "phone"
+        requires "byte is ByFirst" bound=#true
+        effect instance="byte" from="ByFirst" to="Missing"
+    }
+    action "askForTheMissing" description="the same, after the first connection broke" {
+        move from="Away" to="Sending"
+        roles "phone"
+        requires "byte is Missing" bound=#true
+    }
+    action "askOnceMore" description="the same, after the first connection was done" {
+        move from="Away" to="Sending"
+        roles "phone"
+        requires "byte is Here" bound=#true
+        effect instance="byte" from="Here" to="Missing"
+    }
+    action "bring" environment=#true description="the last byte is handed to this connection" {
+        move from="Sending" to="AtItsEnd"
+        roles "host"
+        effect instance="byte" from="Missing" to="BySecond"
+    }
+    action "loseSecond" environment=#true description="the connection is lost on the way" {
+        move from="Sending" to="Broken"
+        roles "phone"
+    }
+    action "finishSecond" environment=#true description="the browser has all of it" {
+        move from="AtItsEnd" to="Done"
+        roles "phone"
+        effect instance="byte" from="BySecond" to="Here"
+    }
+    action "breakSecond" environment=#true description="this connection hangs too" {
+        move from="AtItsEnd" to="Broken"
+        roles "host"
+        effect instance="byte" from="BySecond" to="Missing"
+    }
+}
+
+machine "LastByte" {
+    state "ByFirst" initial=#true observe="handed to the first connection, and in doubt until that one ends"
+    state "Missing" terminal=#true observe="asked for again, or lost: the download is not sent"
+    state "BySecond" observe="handed to the second connection, and in doubt until that one ends"
+    state "Here" terminal=#true observe="with the browser"
+    instance "byte"
+}
+
+invariant "a-delivered-byte-stays" "not (second is Done and not (byte is Here))"
+invariant "a-lost-byte-is-missing" "not (second is Broken and not (byte is Missing))"
+invariant "a-byte-only-lost-is-missing" "not (first is Broken and second is Away and not (byte is Missing))"
