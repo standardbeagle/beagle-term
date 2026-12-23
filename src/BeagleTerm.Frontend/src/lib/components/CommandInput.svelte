@@ -255,7 +255,8 @@
   $effect(() => {
     if (!shellCardOpen) return;
     const onDown = (e: PointerEvent) => { if (!shellLabelEl?.parentElement?.contains(e.target as Node)) shellCardOpen = false; };
-    const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') { shellCardOpen = false; shellLabelEl?.focus(); } };
+    // Stopped here: the card is the top layer, so the same Escape must not also reach the line or its error.
+    const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); shellCardOpen = false; shellLabelEl?.focus(); } };
     window.addEventListener('pointerdown', onDown, true);
     window.addEventListener('keydown', onKey, true);
     return () => { window.removeEventListener('pointerdown', onDown, true); window.removeEventListener('keydown', onKey, true); };
@@ -1150,7 +1151,8 @@
         dismissCommandHelp();
         return;
       }
-      if (event.defaultPrevented) return;
+      // An input method that is composing keeps Escape: it cancels its own text.
+      if (event.defaultPrevented || event.isComposing) return;
       // Nothing open to close: Esc clears the typed line (kept as the line in progress for ↑).
       if (historyKeys.handleKey(event) === 'handled') {
         event.preventDefault();
@@ -1158,7 +1160,7 @@
       }
       // Last of all, on an empty line: the error of the last command. So Escape peels one layer per press: reverse
       // search, the launch question, the completion list, the help popup, the typed line, then this message.
-      if (!event.isComposing && keybindingsStore.matchCommandAction(event) === 'command:clear-error' && clearFailure()) {
+      if (keybindingsStore.matchCommandAction(event) === 'command:clear-error' && clearFailure()) {
         event.preventDefault();
         return;
       }
@@ -1555,6 +1557,7 @@
     </button>
     <button type="button" class="failed-clear" data-testid="command-failed-clear" aria-label="Clear this error" aria-keyshortcuts="Escape"
       title={`Clear this error (${clearErrorKey}). The command and its output stay.`}
+      onmousedown={(e) => e.preventDefault()}
       onclick={() => { clearFailure(); if (!inputMode.touch) inputElement?.focus(); }}>
       <svg viewBox="0 0 10 10" width="10" height="10" aria-hidden="true"><path d="M2 2l6 6M8 2l-6 6" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" /></svg>
     </button>
@@ -2091,6 +2094,7 @@
   .failed-clear:hover { background: var(--bg-hover); color: var(--text-primary); }
   .failed-clear:focus-visible { outline: 1px solid var(--intent-warning); outline-offset: 0; }
   @media (pointer: coarse) { .failed-clear { width: 44px; height: 44px; margin: -6px 0; } }
+  :global([data-input-mode='touch']) .failed-clear { width: 44px; height: 44px; margin: -6px 0; }
   .failed-line {
     flex: 0 1 auto;
     margin-right: auto;

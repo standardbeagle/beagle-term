@@ -84,7 +84,7 @@ test.describe('failed commands on a local session', () => {
     await expectClear(page);
   });
 
-  test('the X and Escape clear the message only, and it stays cleared after a reload', async ({ localPage: page }) => {
+  test('the X and Escape clear the message only: the command and its output stay, also after a reload', async ({ localPage: page }) => {
     const command = `Get-Item ${missing()}`;
     const clear = bar(page).getByTestId('command-failed-clear');
     const block = page.locator('.desktop-content:not(.hidden) .execution-block', { hasText: command });

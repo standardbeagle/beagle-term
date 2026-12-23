@@ -170,7 +170,32 @@ describe("clearing the last command's error from the bar", () => {
     expect(message()).toBeNull();
   });
 
+  it('marks the Escape it used, so a panel beside it does not close on the same press', async () => {
+    const seen: boolean[] = [];
+    const panel = (e: KeyboardEvent) => { seen.push(e.defaultPrevented); };
+    window.addEventListener('keydown', panel);
+    try {
+      press('Escape');
+      await tick();
+      press('Escape');
+    } finally {
+      window.removeEventListener('keydown', panel);
+    }
+    expect(seen).toEqual([true, false]);
+  });
+
+  it('a press on the X leaves the keyboard where it is, as a tap while typing must', () => {
+    const down = new MouseEvent('mousedown', { bubbles: true, cancelable: true });
+    host.querySelector('[data-testid="command-failed-clear"]')!.dispatchEvent(down);
+    expect(down.defaultPrevented).toBe(true);
+  });
+
   it('leaves Escape to an input method that is composing', async () => {
+    line = 'git';
+    press('Escape', { isComposing: true });
+    await tick();
+    expect(line).toBe('git');
+    line = '';
     press('Escape', { isComposing: true });
     await tick();
     expect(message()).not.toBeNull();
