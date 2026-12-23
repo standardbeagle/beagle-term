@@ -3,7 +3,7 @@
   import { hasCompactCommand } from '$lib/utils/chat-compaction';
   import { expandOneShot, oneShotCommands } from '$lib/utils/chat-one-shots';
   import { onMount, tick, untrack, flushSync } from 'svelte';
-  import { handleMarkdownClick } from '$lib/utils/markdown-actions';
+  import { copyClickedCode, handleMarkdownClick } from '$lib/utils/markdown-actions';
   import { linkifyPaths, pathLinkFromEvent, resolveAgentPath } from '$lib/utils/agent-path-links';
   import type { Attachment } from 'svelte/attachments';
   // marked + KaTeX load on first use, not at app start; until then replies render as plain text.
@@ -632,7 +632,7 @@
     const result = handleMarkdownClick(event);
     if (!result) return;
     if (result.action === 'copy') {
-      navigator.clipboard.writeText(result.code);
+      void copyClickedCode(event);
     } else if (result.action === 'insert') {
       onInsertCommand?.(result.code);
     }

@@ -21,7 +21,7 @@
    * <RichBody markdown={notice.body} />
    */
   import { markdownRenderer } from '$lib/utils/markdown-renderer.svelte';
-  import { handleMarkdownClick } from '$lib/utils/markdown-actions';
+  import { copyClickedCode } from '$lib/utils/markdown-actions';
 
   interface Props {
     markdown: string;
@@ -52,7 +52,7 @@
 {#if html}
   <!-- Sanitized by renderNoticeMarkdown: raw HTML escaped, forms, frames and scripts removed. -->
   <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
-  <div class="rich-body {className}" data-testid={testid} bind:this={el} onclick={(e) => handleMarkdownClick(e)}>{@html html}</div>
+  <div class="rich-body {className}" data-testid={testid} bind:this={el} onclick={(e) => void copyClickedCode(e)}>{@html html}</div>
 {:else if markdown}
   <pre class="rich-body plain {className}" data-testid={testid}>{markdown}</pre>
 {/if}
