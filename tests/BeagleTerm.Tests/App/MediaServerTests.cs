@@ -1,4 +1,5 @@
 using System.Net;
+using System.Net.Sockets;
 using System.Text.Json;
 using BeagleTerm.App.Handlers;
 using BeagleTerm.PowerShell;
@@ -119,17 +120,23 @@ public sealed class MediaServerTests : IDisposable
     [Fact]
     public async Task APortTakenBeforeItIsBound_IsLeftForAnother()
     {
-        var taken = new Uri(Url()).Port;
-        var free = MediaServer.FreePort();
-        var ports = new Queue<int>([taken, free]);
-        using var other = new MediaServer(new ViewFileServer(), _contexts) { ChoosePort = ports.Dequeue };
+        using var holder = new TcpListener(IPAddress.Loopback, 0);
+        holder.Start();
+        var taken = ((IPEndPoint)holder.LocalEndpoint).Port;
+        var asked = 0;
+        using var other = new MediaServer(new ViewFileServer(), _contexts)
+        {
+            ChoosePort = () => asked++ == 0 ? taken : MediaServer.FreePort()
+        };
 
         var url = other.UrlFor("/v/clip.mp4", "media-s");
 
         Assert.NotNull(url);
-        Assert.Equal(free, new Uri(url).Port);
+        Assert.True(asked > 1);
+        var port = new Uri(url).Port;
+        Assert.NotEqual(taken, port);
         // It answers there: a request without the token is refused by the server, not by the socket.
-        using var reply = await _http.GetAsync($"http://127.0.0.1:{free}/");
+        using var reply = await _http.GetAsync($"http://127.0.0.1:{port}/").WaitAsync(TestTimeouts.Hang);
         Assert.Equal(HttpStatusCode.NotFound, reply.StatusCode);
     }
 }
