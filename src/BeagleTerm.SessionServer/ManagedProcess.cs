@@ -2177,6 +2177,13 @@ internal sealed class ManagedProcess : IExitedPtyHolder
     /// </summary>
     internal UserDraft Draft { get; private set; } = new();
 
+    /// <summary>
+    /// The last question on this terminal's screen that a press answered (<c>process.answerPrompt</c>). Kept so that the same
+    /// press from a second device is told so, and so that a question which stays up after its answer is not offered again.
+    /// </summary>
+    internal AnsweredPrompt? AnsweredPrompt { get => Volatile.Read(ref _answeredPrompt); set => Volatile.Write(ref _answeredPrompt, value); }
+    private AnsweredPrompt? _answeredPrompt;
+
     /// <summary>Test seam: a draft tracker on a fake clock.</summary>
     internal void UseDraftForTest(UserDraft draft) => Draft = draft;
 

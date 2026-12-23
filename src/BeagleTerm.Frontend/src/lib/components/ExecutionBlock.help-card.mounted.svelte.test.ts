@@ -59,7 +59,12 @@ function render(running: boolean) {
 const command = () => host!.querySelector('.command') as HTMLElement;
 const cardShown = () => command().classList.contains('has-card');
 function hover(on: boolean) {
+  hoverHeader(on);
   command().dispatchEvent(new MouseEvent(on ? 'mouseenter' : 'mouseleave'));
+  flushSync();
+}
+function hoverHeader(on: boolean) {
+  host!.querySelector('.command-header')!.dispatchEvent(new MouseEvent(on ? 'mouseenter' : 'mouseleave'));
   flushSync();
 }
 function wait(ms: number) {
@@ -122,6 +127,18 @@ describe('help card on the command', () => {
     expect(cardShown()).toBe(true);
   });
 
+  it('stays while the pointer is elsewhere on the header, on its way to the card', () => {
+    render(false);
+    hover(true);
+    wait(650);
+    command().dispatchEvent(new MouseEvent('mouseleave'));
+    wait(1000);
+    expect(cardShown()).toBe(true);
+    hoverHeader(false);
+    wait(450);
+    expect(cardShown()).toBe(false);
+  });
+
   it('goes a moment after the pointer leaves', () => {
     render(false);
     hover(true);
@@ -129,7 +146,7 @@ describe('help card on the command', () => {
     hover(false);
     wait(100);
     expect(cardShown()).toBe(true);
-    wait(200);
+    wait(350);
     expect(cardShown()).toBe(false);
   });
 });

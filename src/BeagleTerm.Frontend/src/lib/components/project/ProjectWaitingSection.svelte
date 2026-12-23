@@ -4,13 +4,16 @@
    * (`why.detail`, the one rule every view shows), who asks it and for how long, and one button that opens the
    * terminal at the question. The longest wait comes first and carries the one filled button.
    *
-   * It never answers: the choices are the agent's own prompt, on its own screen.
+   * When the session server read the whole question off the screen (`prompt`), its choices stand here as equal buttons
+   * and the terminal is the quieter way in. Any other question is answered in its terminal only.
    */
-  import type { ProjectView } from '$lib/types/project-summary';
+  import type { ProjectView, PromptChoice } from '$lib/types/project-summary';
+  import type { PromptAnswerResult } from '$lib/utils/prompt-answer';
   import { hostLabelOf } from '$lib/utils/host-name';
   import { durationText } from '$lib/utils/project-summary';
   import { shownOn, wouldPlaceOn } from '$lib/stores/show-terminal';
   import StateRing from '../StateRing.svelte';
+  import PromptChoices from './PromptChoices.svelte';
   import ShowTerminalButton from './ShowTerminalButton.svelte';
 
   interface Props {
@@ -18,9 +21,11 @@
     terminals: ProjectView['terminals'];
     now: number;
     onFocusTerminal?: (processId: string, hostKey: string) => boolean;
+    /** Sends a pressed choice; absent where nothing can be answered from here. */
+    onAnswer?: (terminal: { hostKey: string; processId: string }, promptId: string, choice: PromptChoice) => Promise<PromptAnswerResult>;
   }
 
-  let { terminals, now, onFocusTerminal }: Props = $props();
+  let { terminals, now, onFocusTerminal, onAnswer }: Props = $props();
 
   /** Where the press goes, when it is somewhere other than in front already. */
   function whereOf(processId: string): string | null {
@@ -34,10 +39,11 @@
 <ul class="waiting" data-testid="project-waiting">
   {#each terminals as t, i (t.hostKey + '/' + t.processId)}
     {@const where = whereOf(t.processId)}
-    <li class:first={i === 0} data-testid="project-waiting-row" data-process-id={t.processId}>
+    {@const prompt = onAnswer ? (t.prompt ?? null) : null}
+    <li class:first={i === 0} class:answerable={prompt !== null} data-testid="project-waiting-row" data-process-id={t.processId}>
       <span class="ring-dot" aria-hidden="true"><StateRing state="needs-input" announce={false} /></span>
       <div class="what">
-        <p class="ask" data-testid="project-ask">{t.why?.detail ?? 'It asks something in its terminal.'}</p>
+        <p class="ask" data-testid="project-ask">{prompt?.question ?? t.why?.detail ?? 'It asks something in its terminal.'}</p>
         <p class="who">
           <span class="name">{t.name}</span>
           {#if t.agent && t.agent !== t.name}<span>{t.agent}</span>{/if}
@@ -45,12 +51,16 @@
           {#if t.hostKey !== 'local'}<span>on {hostLabelOf(t.hostKey, t.hostLabel)}</span>{/if}
           {#if t.stateSinceMs !== null}<span>waiting {durationText(now - t.stateSinceMs)}</span>{/if}
         </p>
-        {#if t.root}<p class="where">Working in <span class="mono">{t.root}</span></p>{/if}
+        {#if t.root && !prompt?.detail.includes(t.root)}<p class="where">Working in <span class="mono">{t.root}</span></p>{/if}
+        {#if onAnswer}
+          <PromptChoices {prompt} agent={t.agent} onAnswer={(promptId, choice) => onAnswer(t, promptId, choice)} />
+        {/if}
       </div>
       {#if onFocusTerminal}
         <div class="go">
-          <ShowTerminalButton processId={t.processId} primary={i === 0} label="Answer in its terminal"
-            ariaLabel={`Answer in its terminal: ${t.name}`} onShow={() => onFocusTerminal(t.processId, t.hostKey)} />
+          <ShowTerminalButton processId={t.processId} primary={i === 0 && !prompt}
+            label={prompt ? 'Open its terminal' : 'Answer in its terminal'}
+            ariaLabel={`${prompt ? 'Open its terminal' : 'Answer in its terminal'}: ${t.name}`} onShow={() => onFocusTerminal(t.processId, t.hostKey)} />
           {#if where}<span class="hint">{where}</span>{/if}
         </div>
       {/if}
@@ -140,6 +150,20 @@
 
   .hint {
     color: var(--text-muted);
+  }
+
+  /* With the choices drawn, they have the row's full width and the way to the terminal goes under them. */
+  .answerable .what {
+    flex-basis: calc(100% - 20px);
+  }
+
+  .answerable .go {
+    flex-basis: 100%;
+    flex-direction: row;
+    align-items: baseline;
+    gap: 10px;
+    max-width: none;
+    padding-left: 20px;
   }
 
   /* Narrow: the button goes under the question it answers, at the same left edge. */
