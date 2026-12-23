@@ -59,8 +59,8 @@ internal static class LocalFileSaver
     }
 
     /// <summary>
-    /// "name", then "name (1)", "name (2)"… The move itself refuses a taken name, so two downloads that finish together
-    /// cannot take the same one.
+    /// "name", then "name (1)", "name (2)"… The name is taken by creating it, which only one of two downloads that
+    /// finish together can do: on Linux a move that must not overwrite looks first and then renames, so both could win.
     /// </summary>
     internal static string MoveToFreeName(string part, string folder, string name)
     {
@@ -74,12 +74,22 @@ internal static class LocalFileSaver
             if (Path.Exists(target)) continue;
             try
             {
-                File.Move(part, target, overwrite: false);
-                return target;
+                using var taken = new FileStream(target, FileMode.CreateNew, FileAccess.Write);
             }
             catch (IOException) when (i <= 10_000 && Path.Exists(target))
             {
                 // Taken since it was looked at: the next name.
+                continue;
+            }
+            try
+            {
+                File.Move(part, target, overwrite: true);
+                return target;
+            }
+            catch
+            {
+                Remove(target);
+                throw;
             }
         }
     }

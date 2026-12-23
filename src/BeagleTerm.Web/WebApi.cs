@@ -35,6 +35,11 @@ internal sealed class WebApi
             await ErrorAsync(context, 405, "method-not-allowed");
             return;
         }
+        if (path == WebDownloads.StartPath)
+        {
+            await StartDownloadAsync(context, post, origin);
+            return;
+        }
         // A POST must say where it came from, exactly; a GET may come without an Origin (same-origin fetch).
         if (post ? origin is null || !_policy.OriginAllowed(origin) : !_policy.OriginAllowed(origin))
         {
@@ -101,8 +106,14 @@ internal sealed class WebApi
             case "/api/prompt/answer":
                 await ApprovalsAsync(context, path, root, origin!);
                 break;
+            case WebDownloads.BeginPath:
+            case WebDownloads.StatusPath:
+            case WebDownloads.CancelPath:
+                await DownloadAsync(context, path, root);
+                break;
             case "/api/session/end":
                 var ending = request.Cookies[DeviceSessions.CookieName];
+                if (_auth.Sessions.Validate(ending) is { } leaving) _auth.Downloads?.Cut(leaving.DeviceId);
                 _auth.Sessions.End(ending);
                 // Signing out ends what the session allowed: its "Type anyway" grants go with it.
                 if (!string.IsNullOrEmpty(ending) && ending.Length <= 128)
@@ -114,6 +125,90 @@ internal sealed class WebApi
                 await ErrorAsync(context, 404, "not-found");
                 break;
         }
+    }
+
+    /// <summary>Asks for a file, how far it is, or its end. The bytes themselves come from <see cref="StartDownloadAsync"/>.</summary>
+    private async Task DownloadAsync(HttpContext context, string path, JsonElement root)
+    {
+        if (await DownloaderAsync(context) is not { } asked) return;
+        var (downloads, session) = asked;
+        switch (path)
+        {
+            case WebDownloads.BeginPath:
+                if (Str(root, "path") is not { Length: > 0 and <= WebDownloads.MaxPathChars } file
+                    || Str(root, "processId") is { Length: > WebDownloads.MaxIdChars }
+                    || Str(root, "sessionManagerId") is { Length: > WebDownloads.MaxIdChars })
+                {
+                    await ErrorAsync(context, 400, "bad-request");
+                    return;
+                }
+                var begun = await downloads.BeginAsync(session, new DownloadTarget(file, Str(root, "processId"), Str(root, "sessionManagerId")),
+                    context.RequestAborted);
+                if (begun.Error is { } error) await JsonAsync(context, error == "busy" ? 429 : 409, new { error, message = begun.Message });
+                else await JsonAsync(context, 200, new { id = begun.Id, token = begun.Token, name = begun.Name, size = begun.Size });
+                return;
+            case WebDownloads.CancelPath:
+                downloads.Cancel(session.DeviceId, Str(root, "id"));
+                context.Response.StatusCode = 204;
+                return;
+            default:
+                if (downloads.StatusOf(session.DeviceId, Str(root, "id")) is { } status)
+                    await JsonAsync(context, 200, new { state = status.State, sent = status.Sent, size = status.Size, error = status.Error, message = status.Message });
+                else await ErrorAsync(context, 404, "not-found");
+                return;
+        }
+    }
+
+    /// <summary>
+    /// The file, to the browser's own download manager: a form POST, so its one-use token is in the body and never in a URL,
+    /// the history or a Referer. This host's pages send no referrer, and a form then says <c>Origin: null</c>; so that is
+    /// allowed here only, where the token (which only a request with the exact Origin can get), the SameSite=Strict cookie and
+    /// <c>Sec-Fetch-Site</c> say who asks. A browser that asks again, or for a part, is refused: never a file cut short.
+    /// </summary>
+    private async Task StartDownloadAsync(HttpContext context, bool post, string? origin)
+    {
+        var request = context.Request;
+        if (!post)
+        {
+            context.Response.Headers.Allow = "POST";
+            await ErrorAsync(context, 405, "method-not-allowed");
+            return;
+        }
+        var site = request.Headers["Sec-Fetch-Site"].ToString();
+        if ((origin is not null and not "null" && !_policy.OriginAllowed(origin)) || site is not ("" or "same-origin"))
+        {
+            await ErrorAsync(context, 403, "bad-origin");
+            return;
+        }
+        if (request.QueryString.HasValue || request.Headers.Range.Count > 0)
+        {
+            await ErrorAsync(context, 400, "bad-request");
+            return;
+        }
+        if (await DownloaderAsync(context) is not { } asked) return;
+        if (request.ContentType is not { } ct || !ct.StartsWith("application/x-www-form-urlencoded", StringComparison.OrdinalIgnoreCase))
+        {
+            await ErrorAsync(context, 415, "unsupported-media-type");
+            return;
+        }
+        // One field, unescaped by nature: base64url letters.
+        var body = new byte[WebDownloads.MaxFormBytes + 1];
+        var n = await request.Body.ReadAtLeastAsync(body, body.Length, throwOnEndOfStream: false, context.RequestAborted);
+        var form = n > WebDownloads.MaxFormBytes ? "" : System.Text.Encoding.ASCII.GetString(body, 0, n);
+        if (!form.StartsWith("token=", StringComparison.Ordinal)
+            || !await asked.Downloads.StreamAsync(context, asked.Session, form["token=".Length..]))
+            await ErrorAsync(context, 410, "gone");
+    }
+
+    /// <summary>The device asking, when it is signed in and may transfer files; else answers the refusal and is null.</summary>
+    private async Task<(WebDownloads Downloads, DeviceSession Session)?> DownloaderAsync(HttpContext context)
+    {
+        if (_auth.Downloads is not { } downloads) await ErrorAsync(context, 404, "not-found");
+        else if (_auth.Sessions.Validate(context.Request.Cookies[DeviceSessions.CookieName]) is not { } session)
+            await ErrorAsync(context, 401, "no-session");
+        else if (!session.Scopes.Contains(DeviceGate.Files)) await ErrorAsync(context, 403, "scope");
+        else return (downloads, session);
+        return null;
     }
 
     private async Task PairAsync(HttpContext context, JsonElement root)
