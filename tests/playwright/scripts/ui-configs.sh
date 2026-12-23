@@ -22,8 +22,7 @@ pnpm --dir tests/playwright install --frozen-lockfile >/dev/null || exit 2
 pnpm --dir tests/playwright exec playwright install chromium >/dev/null || exit 2
 
 # Every app location in a throwaway root, one worker, and an instance and ports of this run's own whatever the caller's
-# environment says: nothing of a developer's (or another run's)
-# database, sockets or daemon is touched.
+# environment says: nothing of a developer's (or another run's) database, sockets or daemon is touched.
 export BEAGLE_DATA_DIR=$app/data BEAGLE_STATE_DIR=$app/state BEAGLE_LOG_DIR=$app/logs BEAGLE_CRASH_DIR=$app/crash
 export BEAGLE_TRANSCRIPT_DIR=$app/transcripts BEAGLE_PLUGINS_DIR=$app/plugins BEAGLE_HISTORY_FILE=$app/history.txt
 export BEAGLE_PATHS_FILE=$app/paths.conf.absent
