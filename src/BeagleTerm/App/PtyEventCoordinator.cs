@@ -12,8 +12,10 @@ namespace BeagleTerm.App;
 internal interface IPtyCreatedAnnouncer
 {
     /// <summary>Marks <paramref name="sessionId"/> as announced, runs
-    /// <paramref name="sendCreated"/>, then sends any <c>pty:exited</c> held back for it.</summary>
-    void AnnounceCreated(string sessionId, Action sendCreated);
+    /// <paramref name="sendCreated"/>, then sends any <c>pty:exited</c> held back for it.
+    /// False when the window has already been told that the session ended: nothing is sent and
+    /// nothing stays registered, so the caller owes its request an answer that says so.</summary>
+    bool AnnounceCreated(string sessionId, Action sendCreated);
 }
 
 /// <summary>
@@ -28,6 +30,11 @@ internal sealed class PtyEventCoordinator : IPtyCreatedAnnouncer, IDisposable
 
     // Track which PTY sessions are backgrounded (sessionId -> isBackgrounded)
     private readonly ConcurrentDictionary<string, bool> _backgroundedPtySessions = new();
+
+    // Whether created or the exit is told first is decided under this lock; nothing is sent while it is held.
+    private readonly object _order = new();
+    // Created is on its way out: an exit that comes now waits for it. Under _order.
+    private readonly HashSet<string> _announcing = [];
 
     // Buffer pty:exited events that arrive before pty:created is sent
     private readonly ConcurrentDictionary<string, int?> _deferredPtyExits = new();
@@ -67,7 +74,11 @@ internal sealed class PtyEventCoordinator : IPtyCreatedAnnouncer, IDisposable
     {
         Action<string> handler = sessionId =>
         {
-            _ptyCreatedSent.TryRemove(sessionId, out _);
+            lock (_order)
+            {
+                _announcing.Remove(sessionId);
+                _ptyCreatedSent.TryRemove(sessionId, out _);
+            }
             _backgroundedPtySessions.TryRemove(sessionId, out _);
         };
         _tracker.Track(
@@ -82,31 +93,42 @@ internal sealed class PtyEventCoordinator : IPtyCreatedAnnouncer, IDisposable
     public void MarkPtyCreatedSent(string sessionId)
         => _ptyCreatedSent[sessionId] = 0;
 
-    public void AnnounceCreated(string sessionId, Action sendCreated)
+    public bool AnnounceCreated(string sessionId, Action sendCreated)
     {
-        if (ForgetToldExit(sessionId)) return;
-        MarkPtyCreatedSent(sessionId);
-        sendCreated();
-
-        if (!_deferredPtyExits.TryRemove(sessionId, out var exitCode))
+        bool told;
+        lock (_order)
         {
-            ForgetToldExit(sessionId); // told while created went out
-            return;
+            told = _exitsToldFirst.TryRemove(sessionId, out _);
+            if (!told) _announcing.Add(sessionId);
         }
-        _deferredPtyExitTimes.TryRemove(sessionId, out _);
-        _ptyCreatedSent.TryRemove(sessionId, out _);
+        if (told)
+        {
+            _unregisterSession(sessionId); // registered since the exit was told
+            return false;
+        }
+
+        try { sendCreated(); }
+        finally { ReleaseHeldExit(sessionId); }
+        return true;
+    }
+
+    /// <summary>Created is out: an exit that came before or meanwhile follows it, a later one goes straight through.</summary>
+    private void ReleaseHeldExit(string sessionId)
+    {
+        int? exitCode;
+        lock (_order)
+        {
+            var open = _announcing.Remove(sessionId); // false: closed meanwhile
+            if (!_deferredPtyExits.TryRemove(sessionId, out exitCode))
+            {
+                if (open) MarkPtyCreatedSent(sessionId);
+                return;
+            }
+            _deferredPtyExitTimes.TryRemove(sessionId, out _);
+        }
         // An exit held here came before the caller had registered the session: the exit's own unregister found nothing.
         _unregisterSession(sessionId);
         _send("pty:exited", new { sessionId, exitCode });
-    }
-
-    /// <summary>True for a session whose end the window has been told: what was registered for it since is dropped.</summary>
-    private bool ForgetToldExit(string sessionId)
-    {
-        if (!_exitsToldFirst.TryRemove(sessionId, out _)) return false;
-        _ptyCreatedSent.TryRemove(sessionId, out _);
-        _unregisterSession(sessionId);
-        return true;
     }
 
     private void WireSessionExited()
@@ -117,11 +139,19 @@ internal sealed class PtyEventCoordinator : IPtyCreatedAnnouncer, IDisposable
             _unregisterSession(e.SessionId);
             DiagnosticLog.Log($"pty:exited sessionId={e.SessionId} exitCode={e.ExitCode}");
 
-            if (!_ptyCreatedSent.TryRemove(e.SessionId, out var _))
+            bool held;
+            lock (_order)
+            {
+                held = !_ptyCreatedSent.TryRemove(e.SessionId, out var _);
+                if (held)
+                {
+                    _deferredPtyExits[e.SessionId] = e.ExitCode;
+                    _deferredPtyExitTimes[e.SessionId] = Environment.TickCount64;
+                }
+            }
+            if (held)
             {
                 DiagnosticLog.Log($"pty:exited DEFERRED (pty:created not yet sent) sessionId={e.SessionId}");
-                _deferredPtyExits[e.SessionId] = e.ExitCode;
-                _deferredPtyExitTimes[e.SessionId] = Environment.TickCount64;
 
                 var capturedSessionId = e.SessionId;
                 _ = Task.Run(async () =>
@@ -195,15 +225,14 @@ internal sealed class PtyEventCoordinator : IPtyCreatedAnnouncer, IDisposable
     /// </summary>
     internal void FlushDeferredPtyExit(string sessionId)
     {
-        // Noted before the exit is taken, so an announcement always finds one or the other.
-        _exitsToldFirst[sessionId] = Environment.TickCount64;
-        if (!_deferredPtyExits.TryRemove(sessionId, out var exitCode))
+        int? exitCode;
+        lock (_order)
         {
-            _exitsToldFirst.TryRemove(sessionId, out _);
-            return;
+            if (_announcing.Contains(sessionId)) return; // created is going out and takes the exit along
+            if (!_deferredPtyExits.TryRemove(sessionId, out exitCode)) return;
+            _deferredPtyExitTimes.TryRemove(sessionId, out _);
+            _exitsToldFirst[sessionId] = Environment.TickCount64;
         }
-
-        _deferredPtyExitTimes.TryRemove(sessionId, out _);
         _unregisterSession(sessionId);
 
         DiagnosticLog.Log($"pty:exited TIMEOUT (deferred exit not consumed within 10s) sessionId={sessionId} exitCode={exitCode}");

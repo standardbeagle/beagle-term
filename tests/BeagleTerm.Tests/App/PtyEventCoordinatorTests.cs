@@ -88,10 +88,34 @@ public class PtyEventCoordinatorTests
         ptyManager.RaiseSessionExited("attached", 7);
         coordinator.FlushDeferredPtyExit("attached");
         registered.Add("attached");
-        coordinator.AnnounceCreated("attached", () => sent.Add("a late created"));
+        coordinator.FlushDeferredPtyExit("attached"); // the sweep comes by as well, and changes nothing
+        Assert.False(coordinator.AnnounceCreated("attached", () => sent.Add("a late created")));
 
         Assert.Equal(["pty:created", "pty:exited"], sent); // the timeout's own two
         Assert.Empty(registered);
+        Assert.False(coordinator.PtyCreatedSent.ContainsKey("attached"));
+    }
+
+    // The timeout comes while created is on its way out: the exit waits for created and is told once.
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void AnnounceCreated_WhileTheTimeoutComes_TellsCreatedFirstAndTheExitOnce(bool endedBefore)
+    {
+        using var ptyManager = new PtySessionManager();
+        var sent = new List<string>();
+        using var coordinator = new PtyEventCoordinator(ptyManager, (type, _) => sent.Add(type), _ => { });
+
+        if (endedBefore) ptyManager.RaiseSessionExited("attached", 7);
+        Assert.True(coordinator.AnnounceCreated("attached", () =>
+        {
+            if (!endedBefore) ptyManager.RaiseSessionExited("attached", 7);
+            coordinator.FlushDeferredPtyExit("attached");
+            sent.Add("pty:created");
+        }));
+        coordinator.FlushDeferredPtyExit("attached");
+
+        Assert.Equal(["pty:created", "pty:exited"], sent);
         Assert.False(coordinator.PtyCreatedSent.ContainsKey("attached"));
     }
 
