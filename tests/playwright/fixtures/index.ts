@@ -1359,6 +1359,18 @@ export async function resetAppState(page: Page): Promise<void> {
     await page.waitForTimeout(150);
   }
 
+  // ── Step 0b: close a dialog an earlier spec left open ───────────────────────
+  // It covers the window, so the click on the desktop tab below waited out this hook's whole 30s and the
+  // NEXT spec failed: `history` whenever `fleet-queue`, which ends with its fleet panel open, ran before it.
+  const openDialog = page.locator('[role="dialog"][aria-modal="true"]:visible');
+  for (let i = 0; i < 3 && (await openDialog.count()) > 0; i++) {
+    const before = await openDialog.count();
+    await page.keyboard.press("Escape");
+    await expect.poll(() => openDialog.count(), { timeout: 2_000 }).toBeLessThan(before).catch(() => {});
+  }
+  if ((await openDialog.count()) > 0)
+    console.log(`[resetAppState] still open after Escape: ${await openDialog.first().getAttribute("data-testid")}`);
+
   // ── Step 1: Close extra tabs and switch to Desktop 1 FIRST ──────────────────
   // Do this before any other UI cleanup so we always operate on the correct
   // (first) desktop. If Desktop 2+ is active and we try to click buttons on
