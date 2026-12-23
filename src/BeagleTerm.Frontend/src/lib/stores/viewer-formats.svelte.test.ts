@@ -34,13 +34,10 @@ const AT = Date.parse('2026-12-21T19:55:00Z');
 
 describe('viewer formats', () => {
   let clock = 0;
-  let focused = true;
   let store: ReturnType<typeof createViewerFormatsStore>;
 
   beforeEach(() => {
     clock = 1_000_000;
-    focused = true;
-    vi.spyOn(document, 'hasFocus').mockImplementation(() => focused);
     store = createViewerFormatsStore(() => clock);
     store.start();
     sent.length = 0;
@@ -55,7 +52,7 @@ describe('viewer formats', () => {
     formatTimeZone.set('Asia/Kolkata');
     formatLocale.set('en-GB');
     flushSync();
-    expect(reports().at(-1)).toMatchObject({ locale: 'en-GB', timeZone: 'Asia/Kolkata', hourCycle: 'h23', firstDay: 1, used: true });
+    expect(reports().at(-1)).toMatchObject({ locale: 'en-GB', timeZone: 'Asia/Kolkata', hourCycle: 'h23', firstDay: 1 });
     expect(time(AT)).toBe('01:25');
     formatClock.set('h12');
     flushSync();
@@ -72,21 +69,32 @@ describe('viewer formats', () => {
     expect(reports()).toEqual([]);
   });
 
-  it('a window says it is in use when it is focused, and while used at most every five minutes', () => {
+  it('a window says it is in use when it gains focus, and while used at most every five minutes', () => {
     window.dispatchEvent(new KeyboardEvent('keydown', { key: 'a' }));
-    expect(reports()).toEqual([]);
+    expect(reports()).toHaveLength(1);
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'a' }));
+    expect(reports()).toHaveLength(1);
     clock += 5 * 60_000;
     window.dispatchEvent(new KeyboardEvent('keydown', { key: 'a' }));
-    expect(reports()).toHaveLength(1);
-    window.dispatchEvent(new Event('focus'));
     expect(reports()).toHaveLength(2);
-    expect(reports().every((r) => r.used === true)).toBe(true);
+    window.dispatchEvent(new Event('focus'));
+    expect(reports()).toHaveLength(3);
+    expect(reports().every((r) => r.usedAgoMs === 0)).toBe(true);
   });
 
-  it('a backend that came back is told again, without a claim to be in use from the background', () => {
-    focused = false;
-    for (const h of connection) h({ status: 'connected' });
+  it('a backend that came back is told when the window was last used, not that it is in use', () => {
+    const back = () => { for (const h of connection) h({ status: 'connected' }); return reports().at(-1)!; };
+    expect(back()).not.toHaveProperty('usedAgoMs');
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'a' }));
+    clock += 60_000;
+    expect(back()).toMatchObject({ usedAgoMs: 60_000 });
+  });
+
+  it('a choice that arrives while nobody uses the window is told all the same', () => {
+    formatTimeZone.set('Asia/Kolkata');
+    flushSync();
     expect(reports()).toHaveLength(1);
-    expect(reports()[0]).toMatchObject({ used: false });
+    expect(reports()[0]).toMatchObject({ timeZone: expect.stringMatching(/^Asia\/(Kolkata|Calcutta)$/) });
+    expect(reports()[0]).not.toHaveProperty('usedAgoMs');
   });
 });
