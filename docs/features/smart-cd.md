@@ -28,7 +28,8 @@ The shell function passes only the words and the current directory. The daemon o
    project: the main tree and each worktree. If there is one checkout, or one you visit clearly more than the rest
    (at least twice the score), `cd` goes there. If several are near-equal, `cd` shows the picker and does not guess.
    An exact project name beats a fuzzy frecency match. The projects are every host's the window reaches (see
-   *Other hosts*), each checkout scored by its own host's frecency.
+   *Other hosts*), each checkout scored by its own host's frecency. A project checked out only on other hosts comes
+   after step 3, so `cd` does not leave this host while a folder above you has the name.
 3. **A folder of that name above you.** For one plain word, each directory above the current one is looked at,
    nearest first, for a folder of that name (see *Folders above*).
 4. **The best frecency match on this host**, as `z` would pick it.
@@ -45,9 +46,10 @@ From `~/work/core/dev-setup`, `cd personal` looks for `~/work/core/personal`, `~
 on up to the root (`SmartCdFoldersAbove`). It does not need a visit or a project.
 
 - **It goes before frecency**, even when a folder of exactly that name elsewhere is visited a lot. Where you are
-  decides, so the same words from the same place always mean the same folder. `zi personal` lists both.
+  decides, not how often you were somewhere. `zi personal` lists both.
 - **One exception:** a folder directly below the root (`/tmp`, `/bin`, `D:\data`) is above every directory. There the
-  best frecency match goes first when its own name is exactly the word.
+  best frecency match goes first when its own name is the word (upper and lower case ignored), and so does another
+  host's project of that name.
 - **Upper and lower case:** the exact name first, at every level. If no level has it, the name ignoring case counts,
   but only when a single folder has it.
 - **Hidden folders** are found only by their exact name.
@@ -55,6 +57,13 @@ on up to the root (`SmartCdFoldersAbove`). It does not need a visit or a project
 - **It is bounded:** 32 levels, 5,000 entries of one directory, half a second in all. A slow or dead network folder on
   the way up costs that half second, and the lookup goes on without this step.
 - It is part of the smart cd: with the setting `off`, or `zoxide` on a host without zoxide, nothing is looked up.
+
+### How long it may take
+
+A `cd` waits at most five seconds for its answer, and Tab two for the visited folders. Whether a visited folder or a
+checkout still exists is asked of its disk, and a dead network mount can hold that question for minutes: the plain `cd`
+then runs instead. At most eight lookups are left waiting for such a disk; until one returns, the next are answered
+"nothing" at once. A folder above you is gone to without asking other hosts.
 
 ## Other hosts
 
@@ -106,7 +115,8 @@ The daemon records a visit whenever a session's directory changes. It records tw
 - A terminal shell's own OSC 7 report of a directory on this host (`ManagedProcess`).
 
 Visits are queued and written by one worker, never on the command path. If the queue is full, the oldest
-visit is dropped. Home is not recorded, matching zoxide's default.
+visit is dropped. Home is not recorded, matching zoxide's default. A daemon that stops, or hands its terminals to a newer
+one (a live upgrade), writes the queued visits first, for up to two seconds.
 
 ## Tab completion
 
@@ -129,6 +139,9 @@ Settings › Shell › Console › **Smart cd (zoxide)** (`settings.console.smar
 - `on`: the default. Uses zoxide where it is installed and the built-in record elsewhere.
 - `zoxide`: zoxide only, on hosts where it is installed.
 - `off`: plain `cd`, and nothing is recorded.
+
+Each host's daemon keeps the last setting it was sent in `smart-cd.json`, so one that restarts does not record for a user
+who chose `off` before a window connects.
 
 The setting is sent on `sm:connect`, so it reaches a host the next time a session connects to it.
 
