@@ -286,6 +286,14 @@ function watchRequests(page: Page): void {
   });
 }
 
+/** The refusals that are right on this set-up, by screen; any other one, or one of these elsewhere, fails its screen. */
+const RIGHTLY_REFUSED: Record<string, readonly string[]> = {
+  // The sweep's shell isn't in a repository, so there are no worktrees to go to.
+  goto: ["git:worktree:list ('cwd' must be inside an existing Git worktree)"],
+  // Only the web host watches remote hosts; the development backend these pages come from doesn't (mobile-inbox.svelte.ts).
+  'phone-inbox': ['hosts:list (Unknown message type: hosts:list)'],
+};
+
 /**
  * Notes what the page has asked so far. The function it returns waits until everything asked since then is answered, and
  * fails on a refused request. While the link is down the page holds its requests back, so then nothing counts as answered.
@@ -301,7 +309,7 @@ function fromHere(page: Page): (id: string) => Promise<void> {
       quiet = waiting.length ? 0 : quiet + 1;
       return waiting.length ? waiting.join(', ') : quiet >= 3 ? 'all answered' : 'settling';
     }, { message: `${id}: what it asked for is answered`, intervals: [100], timeout: 20_000 }).toBe('all answered');
-    const refused = state.failed.filter(([x]) => !before.has(x)).map(([, type]) => type);
+    const refused = state.failed.filter(([x]) => !before.has(x)).map(([, type]) => type).filter((r) => !RIGHTLY_REFUSED[id]?.includes(r));
     if (refused.length) throw new Error(`${id}: the backend refused ${[...new Set(refused)].join(', ')}`);
   };
 }
