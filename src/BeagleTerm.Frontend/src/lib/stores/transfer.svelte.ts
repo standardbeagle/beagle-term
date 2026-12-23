@@ -35,6 +35,8 @@ export interface TransferEntry {
   files?: number;
   /** Where a completed download landed on this computer. */
   localPath?: string;
+  /** When the saved copy was the whole file, if the file has grown since (ISO time). */
+  asOf?: string;
   /** Entries of a downloaded folder that were not written (symlinks on SSH, unrepresentable names, devices). */
   skipped?: { path: string; reason: string }[];
   skippedCount?: number;
@@ -75,6 +77,7 @@ interface TransferCompletePayload {
   duration: number;
   filesTransferred?: number;
   localPath?: string;
+  asOf?: string | null;
   folder?: boolean;
   skipped?: { path: string; reason: string }[];
   skippedCount?: number;
@@ -181,6 +184,7 @@ class TransferStore {
           completedAt: Date.now(),
           ...(typeof payload.filesTransferred === 'number' ? { files: payload.filesTransferred } : {}),
           ...(payload.localPath ? { localPath: payload.localPath } : {}),
+          ...(payload.asOf ? { asOf: payload.asOf } : {}),
           ...(payload.folder ? { folder: true } : {}),
           ...(payload.skipped ? { skipped: payload.skipped, skippedCount: payload.skippedCount ?? payload.skipped.length } : {}),
         };

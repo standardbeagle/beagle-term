@@ -1,6 +1,7 @@
 <script lang="ts">
   import { transferStore, calculateSpeed, formatBytes, formatSpeed, formatEta, formatDuration } from '$lib/stores/transfer.svelte';
   import { calculatePercent } from '$lib/utils/progress';
+  import { grewNote } from '$lib/utils/transfer-note';
   import { onMount } from 'svelte';
 
   interface Props {
@@ -104,6 +105,7 @@
       <span class="transfer-name" data-testid="transfer-name" title={filename}>{filename}</span>
       <span class="transfer-detail">({formatBytes(bytesTransferred)}{#if duration}, {duration}{/if})</span>
     </div>
+    {#if entry?.asOf}<div class="transfer-note" data-testid="transfer-grew">{grewNote(entry.asOf)}</div>{/if}
   </div>
 {:else if status === 'error'}
   <div class="widget transfer-error">

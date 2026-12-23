@@ -95,6 +95,12 @@ describe('downloadToDevice', () => {
     expect(h.verbs().at(-1)).toBe('cancel');
   });
 
+  it('passes on that the file has grown since', async () => {
+    const asOf = '2026-12-23T10:00:00+00:00';
+    const h = host([at('sent', 9 * GB, { asOf })]);
+    await expect(downloadToDevice({ path: 'live.log' }, {}, h.env)).resolves.toEqual({ name: 'big.iso', size: 9 * GB, asOf });
+  });
+
   it('keeps asking over a short break or a renewed sign-in, and gives up on silence', async () => {
     const back = host([new Error('offline'), { status: 401, body: {} }, at('sent')]);
     await expect(downloadToDevice({ path: 'x' }, {}, back.env)).resolves.toMatchObject({ name: 'big.iso' });

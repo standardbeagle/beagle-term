@@ -163,7 +163,7 @@ internal sealed class WebApi
                 return;
             default:
                 if (downloads.StatusOf(session.DeviceId, Str(root, "id")) is { } status)
-                    await JsonAsync(context, 200, new { state = status.State, sent = status.Sent, size = status.Size, error = status.Error, message = status.Message });
+                    await JsonAsync(context, 200, new { state = status.State, sent = status.Sent, size = status.Size, error = status.Error, message = status.Message, asOf = status.AsOf });
                 else await ErrorAsync(context, 404, "not-found");
                 return;
         }
