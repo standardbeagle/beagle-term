@@ -190,7 +190,7 @@ public sealed class PtyHostTests : IAsyncLifetime
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { return false; }
     }
 
-    private static bool IsAlive(int pid)
+    internal static bool IsAlive(int pid)
     {
         try
         {

@@ -1,0 +1,136 @@
+// Typed input and Ctrl+C at a terminal whose output is held up because its window is slow or has stopped (RingRoom.cs,
+// PtyHostServer.cs, PtyOutputPump.cs). That output is held up at all is host-output-flow.kdl.
+//
+// On Windows a program is given a key only while its output is being read. The host therefore keeps a reserve that output alone may
+// not fill, and each input lets it read a little further. The reserve is there again as soon as output is acknowledged. When it is
+// used up, keys wait in order until the window follows or the session server stops waiting for it, five seconds at the most.
+// Ctrl+C does not wait: the session server stops waiting for the window at once, until that backlog is gone.
+//
+// Safety: keys reach the program in the order they were typed (`keys-stay-in-order`). A key or a Ctrl+C that waits with nothing
+// left that can happen is a deadlock, which the check reports. The five seconds are far longer than a key takes from the reserve
+// and than the session server takes to see a Ctrl+C, so they never pass first here: they must not be what lets either through.
+// Unprotected variants: unprotected/host-held-input.kdl has no reserve; unprotected/host-held-input-ctrl-c.kdl treats Ctrl+C as
+// any other key.
+//
+// Checked only: the driver cannot hold a window still between two steps of the host.
+model "host-held-input"
+fixture "a-flood-in-a-slow-window"
+
+actor "host" role="host"
+actor "daemon" role="daemon"
+actor "user" role="user"
+
+machine "Window" {
+    state "Follows" initial=#true terminal=#true observe="the window takes the output as it comes"
+    state "Slow" observe="too much output is unacknowledged; the session server waits for the window"
+    state "Stopped" observe="the window takes nothing more; the session server waits for it"
+    state "NotWaitedFor" terminal=#true observe="the session server reads on without the window, which gets the current screen"
+    instance "w"
+
+    action "fallsBehind" environment=#true description="output comes faster than the window draws it" {
+        move from="Follows" to="Slow"
+        roles "daemon"
+    }
+    action "stops" environment=#true description="the window hangs" {
+        move from="Slow" to="Stopped"
+        roles "daemon"
+    }
+    action "catchesUp" environment=#true description="the window has acknowledged enough" {
+        move from="Slow" to="Follows"
+        move from="NotWaitedFor" to="Follows"
+        roles "daemon"
+    }
+    action "isGivenUp" description="five seconds without an acknowledgement" {
+        move from="Stopped" to="NotWaitedFor"
+        roles "daemon"
+        requires "v is UsedUp or (a is Untyped or a is Taken) and (b is Untyped or b is Taken)" bound=#true
+        requires "c is Unpressed or c is Taken" bound=#true
+    }
+    action "isPassedOver" description="Ctrl+C: the session server stops waiting until this backlog is gone" {
+        move from="Slow" to="NotWaitedFor"
+        move from="Stopped" to="NotWaitedFor"
+        roles "daemon"
+        requires "c is Pressed" bound=#true
+    }
+}
+
+machine "Reserve" {
+    state "Left" initial=#true terminal=#true observe="the host may still read further for an input"
+    state "UsedUp" observe="the host reads no further, whatever is typed"
+    instance "v"
+
+    action "isUsedUp" environment=#true description="many inputs, and the program answers each with much output" {
+        move from="Left" to="UsedUp"
+        roles "host"
+        requires "(w is Slow or w is Stopped) and a is Taken" bound=#true
+    }
+    action "isRefilled" description="output was acknowledged: the reserve first, then room for more output" {
+        move from="UsedUp" to="Left"
+        roles "host"
+        requires "w is Follows or w is NotWaitedFor" bound=#true
+    }
+}
+
+machine "First" {
+    state "Untyped" initial=#true terminal=#true observe="nothing is typed"
+    state "Waits" observe="a key is typed, and the program does not have it"
+    state "Taken" terminal=#true observe="the program has the key"
+    instance "a"
+
+    action "isTyped" environment=#true description="the user presses a key" {
+        move from="Untyped" to="Waits"
+        roles "user"
+    }
+    action "isTaken" description="the host reads output, so the program is given the key" {
+        move from="Waits" to="Taken"
+        roles "host"
+        requires "w is Follows or w is NotWaitedFor" bound=#true
+    }
+    action "isTakenFromReserve" description="the host reads a little further for this input" {
+        move from="Waits" to="Taken"
+        roles "host"
+        requires "(w is Slow or w is Stopped) and v is Left" bound=#true
+    }
+}
+
+machine "Second" {
+    state "Untyped" initial=#true terminal=#true observe="no second key is typed"
+    state "Waits" observe="a second key is typed, and the program does not have it"
+    state "Taken" terminal=#true observe="the program has the second key"
+    instance "b"
+
+    action "isTyped" environment=#true description="the user presses another key, or holds the first one down" {
+        move from="Untyped" to="Waits"
+        roles "user"
+        requires "a is Waits or a is Taken" bound=#true
+    }
+    action "isTaken" description="the host reads output, so the program is given the key" {
+        move from="Waits" to="Taken"
+        roles "host"
+        requires "(w is Follows or w is NotWaitedFor) and a is Taken" bound=#true
+    }
+    action "isTakenFromReserve" description="the host reads a little further for this input" {
+        move from="Waits" to="Taken"
+        roles "host"
+        requires "(w is Slow or w is Stopped) and v is Left and a is Taken" bound=#true
+    }
+}
+
+machine "CtrlC" {
+    state "Unpressed" initial=#true terminal=#true observe="Ctrl+C is not pressed"
+    state "Pressed" observe="Ctrl+C is pressed, and the program does not have it"
+    state "Taken" terminal=#true observe="the program has the Ctrl+C"
+    instance "c"
+
+    action "isPressed" environment=#true description="the user wants out of the flood" {
+        move from="Unpressed" to="Pressed"
+        roles "user"
+    }
+    action "isTaken" description="the host reads output, so the program is given it, after the keys before it" {
+        move from="Pressed" to="Taken"
+        roles "host"
+        requires "(w is Follows or w is NotWaitedFor) and (a is Untyped or a is Taken) and (b is Untyped or b is Taken)" bound=#true
+    }
+}
+
+invariant "keys-stay-in-order" "b is Taken => a is Taken"
