@@ -316,7 +316,7 @@
   {:else if activity}
     <div class="meta-id"><CardHeader {identity} disambiguator={tell} trailing={when} /></div>
     <h3 class="headline" data-swipe-handle={onswipe ? '' : undefined}>{terminalWord}</h3>
-    {#if task}<p class="task" data-testid="mobile-card-task">{task}</p>{/if}
+    {#if task}<p class="task" data-testid="mobile-card-task" title={task}>{task}</p>{/if}
     {#if row.kind === 'outcome' && activity.outcome?.said}
       <p class="said">{activity.outcome.said}</p>
     {:else if row.section === 'needs' && activity.evidence}
