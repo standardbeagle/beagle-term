@@ -8,7 +8,7 @@
  * The rule: the lowest place that holds the whole stack without touching a bar in its column. Where no place holds
  * all of it, the tallest free one, and the stack scrolls inside it (`maxHeight`). The leader's menu counts as a bar
  * while that leaves room to read a notification; in a window too short for both, the menu lies over the stack.
- * Where no place has room to read one at all (a window about 320px high with a tall bar; one 720px high with a long
+ * Where no place has room to read one at all (a window under 400px high with a tall bar; one 720px high with a long
  * question in one pane and a command of many lines in another), the stack keeps its least
  * height and reaches over the bar: a notification that nobody can read or close helps less.
  */

@@ -90,7 +90,7 @@
     inset: auto 0 0 0;
     align-items: stretch;
     box-sizing: border-box;
-    max-height: min(100%, 100vh - 180px);
+    max-height: min(100%, max(100vh - 180px, 18em));
     padding: 8px;
     background-color: transparent;
   }
@@ -110,7 +110,7 @@
     display: flex;
     flex-direction: column;
     box-sizing: border-box;
-    max-height: min(100%, 100vh - 180px);
+    max-height: min(100%, max(100vh - 180px, 18em));
     overflow-y: auto;
     background-color: var(--surface-raised);
     border: 1px solid var(--category-accent);
@@ -168,6 +168,10 @@
   .actions {
     display: flex;
     flex-shrink: 0;
+    /* In a chat too low for the smallest card the whole card scrolls: under these. */
+    position: sticky;
+    bottom: 0;
+    background-color: var(--surface-raised);
     justify-content: flex-end;
     gap: 8px;
     margin-top: 20px;

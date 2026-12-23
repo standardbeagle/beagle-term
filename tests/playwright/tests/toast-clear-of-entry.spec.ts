@@ -261,11 +261,13 @@ test.describe('a notification that waits keeps clear of the command bar', () => 
     await say('/ask long');
     await expect(question).toBeVisible({ timeout: 15_000 });
     await expectAllFree(page, 'a long question', 'claude-question-long');
-    // A field dragged to its tallest, in a short window: the text and the field give way, not the buttons.
+    // A field dragged to its tallest, in short windows: the text and the field give way, not the buttons.
     await question.locator('textarea').evaluate((el) => { el.style.height = '200px'; });
-    await page.setViewportSize({ width: 900, height: 420 });
-    for (const name of ['Send', 'Cancel']) {
-      await expect(question.getByRole('button', { name })).toBeInViewport({ ratio: 1 });
+    for (const height of [420, 360]) {
+      await page.setViewportSize({ width: 900, height });
+      for (const name of ['Send', 'Cancel']) {
+        await expect(question.getByRole('button', { name }), `${name} at ${height} px`).toBeInViewport({ ratio: 1 });
+      }
     }
     await page.setViewportSize({ width: 1280, height: 720 });
     await question.getByRole('button', { name: 'Cancel' }).click({ timeout: 5_000 });
