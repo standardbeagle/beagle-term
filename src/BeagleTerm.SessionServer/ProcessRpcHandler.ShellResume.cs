@@ -281,7 +281,9 @@ internal sealed partial class ProcessRpcHandler
         if (Ledger?.PutBack(held.Decision, held.Argv, managed.Id, held.NextByHand) == false) return;
         var posted = PostResumeNote(managed, held, why, press: false);
         // Refused by a full note store, there is no later try: the notification is where the command is then.
-        Notify(managed.Id, NotResumed(held), posted ? why : $"{why} To resume it: {string.Join(" ; ", CommandsOf(managed, held))}", "resume-held");
+        if (posted) Notify(managed.Id, NotResumed(held), why, "resume-held");
+        else Notify(managed.Id, NotResumed(held), $"{why} To resume it: {string.Join(" ; ", CommandsOf(managed, held))}", "resume-held",
+            eventBody: ShortLinesOf(held) is { Count: > 0 } lines ? $"{why} To resume it: {string.Join(" ; ", lines)}" : why);
     }
 
     /// <summary>False when the note store took no more: the reason is not told yet.</summary>
@@ -310,6 +312,14 @@ internal sealed partial class ProcessRpcHandler
         : refused is not null ? "The terminal did not take the command yet." : null;
 
     private static string NotResumed(HeldShellResume held) => (held.Agent == "agy" ? "Antigravity" : "Claude") + " was not resumed";
+
+    private static List<string> ShortLinesOf(HeldShellResume held)
+    {
+        var lines = new List<string>();
+        for (var h = held.Handed(); h is not null; h = h.Then)
+            if (ShellAgentResume.ShortLine(h.Argv) is { } line) lines.Add(line);
+        return lines;
+    }
 
     private static IEnumerable<string> CommandsOf(ManagedProcess managed, HeldShellResume held)
     {

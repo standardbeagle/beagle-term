@@ -200,10 +200,15 @@ logged with its reason. `BEAGLE_AUTO_RESTART=off` stops all of it.
   conversation of the directory it runs in (`Shutdown/ShellAgentResume.cs`) - and records `claude … --resume <id>`. The
   next daemon types that into the restarted shell once it is at its prompt, then continues it as any agent. It types
   only on proof that the shell itself is at its prompt (`ShellPromptProbe`): never into a question its start-up files ask (a
-  key's passphrase, a `[Y/n]`), and not where it can't tell, as at a themed prompt that does not mark itself (`OSC 133;A`). Until then it holds the line, and after 10 seconds a note on the
-  terminal says that Claude was not resumed, why, and the command, with **Resume now** to type it at once. A held line goes
-  on to the next daemon; a shell that ends first leaves the note with the command. Nothing
-  found: the shell comes back as a shell, and the log says why (`no-claude-process`, `no-conversation-found`, ...).
+  key's passphrase, a `[Y/n]`), and not where it can't tell. On Linux the kernel says whether the shell itself is in
+  front and edits a command line, and the line it drew must be a prompt of a common shape or carry the shell's own mark
+  (`OSC 133;A`). On Windows and macOS there is no such answer from the kernel: only the prompt's shape (or that mark) is
+  judged, so a question that looks just like a common prompt is not told apart there. A themed prompt without the
+  `OSC 133;A` mark always needs the **Resume now** press, on every system. Until the prompt is proven the daemon holds the
+  line, and after 10 seconds a note on the terminal says that Claude was not resumed, why, and the command, with
+  **Resume now** to type it at once. A held line goes on to the next daemon; a shell that ends first leaves the note with
+  the command. The logs name the agent and the conversation id, never the command: it can hold the user's own words.
+  Nothing found: the shell comes back as a shell, and the log says why (`no-claude-process`, `no-conversation-found`, ...).
 
 ## CLI / MCP
 

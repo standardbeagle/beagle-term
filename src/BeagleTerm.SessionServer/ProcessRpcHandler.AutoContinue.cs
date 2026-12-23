@@ -221,7 +221,8 @@ internal sealed partial class ProcessRpcHandler
         return false;
     }
 
-    private void Notify(string processId, string title, string body, string reason)
+    /// <param name="eventBody">What the event says instead: events are kept in a log file, where a command line may not go.</param>
+    private void Notify(string processId, string title, string body, string reason, string? eventBody = null)
     {
         if (!_processIndex.TryGetValue(processId, out var managed)) return;
         if (TryGetOwnerClient(processId, out var owner))
@@ -234,7 +235,7 @@ internal sealed partial class ProcessRpcHandler
                 reason,
             }), CancellationToken.None);
         Bus?.Emit(Events.EventTypes.ProcessNotify, EventSubjectOf(managed),
-            new { title = Events.EventTypes.Bound(title, 256), body = Events.EventTypes.Bound(body), reason });
+            new { title = Events.EventTypes.Bound(title, 256), body = Events.EventTypes.Bound(eventBody ?? body), reason });
     }
 
     private static string Escape(string s) =>

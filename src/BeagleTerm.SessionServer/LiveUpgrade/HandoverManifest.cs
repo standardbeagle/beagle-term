@@ -204,7 +204,8 @@ internal sealed record HandedShellResume
     {
         if (then is null) return null;
         if (left > 0) return then with { Then = Shorten(then.Then, left - 1) };
-        ServerLog.Log($"shellResume: more than {MaxWaiting} conversations wait for one shell: {then.Agent} {string.Join(' ', then.Argv)} is not kept");
+        for (var gone = then; gone is not null; gone = gone.Then)
+            ServerLog.Log($"shellResume: more than {MaxWaiting} conversations wait for one shell: {gone.Agent} {Shutdown.ShellAgentResume.ConversationId(gone.Argv) ?? "-"} is not kept");
         return null;
     }
 }

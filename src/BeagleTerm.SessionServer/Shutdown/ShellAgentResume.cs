@@ -146,6 +146,16 @@ internal static class ShellAgentResume
         return ["claude"];
     }
 
+    /// <summary>The conversation the line names, or null: agy's names none. All a log may say of it: the rest can be the user's own words.</summary>
+    internal static string? ConversationId(IReadOnlyList<string> argv) => ClaudeTurnTail.FromArgv(argv)?.SessionId;
+
+    /// <summary>
+    /// The shortest line that brings the conversation back, for where the user's own words may not go (the event log is a
+    /// file): the agent and what names its conversation, without its other arguments. Null when nothing names it.
+    /// </summary>
+    internal static string? ShortLine(IReadOnlyList<string> argv) =>
+        ConversationId(argv) is { } id ? $"claude --resume {id}" : argv is ["agy", ..] ? "agy --continue" : null;
+
     /// <summary>
     /// The line typed into the shell: each word quoted only when it must be, in the shell's own quoting (PowerShell's
     /// <c>''</c>, else POSIX <c>'\''</c>), program first.

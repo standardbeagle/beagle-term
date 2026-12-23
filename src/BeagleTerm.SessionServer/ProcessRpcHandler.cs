@@ -2295,8 +2295,9 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
         var outcome = ExitOutcome(exitCode, exitCodeKnown, lostWithHost, exiting?.Model.Command);
         ServerLog.Log($"process.exited: processId={processId} exitCode={exitCode}{(lostWithHost ? " (lost with the PTY host)" : exitCodeKnown ? "" : " (unknown)")}");
         // A Windows shell that ends as it starts says why only on its own screen (interop's error, a policy's
-        // refusal), which the window may never have drawn: kept in the log, and only from before anyone could type.
-        if (exiting is { ShellTitle: not null } && exitCode != 0 && DateTime.UtcNow - exiting.Model.StartedAt < TimeSpan.FromSeconds(3))
+        // refusal), which the window may never have drawn: kept in the log, and only when nothing was typed into it, by the
+        // user or by the daemon (the line that resumes its agent).
+        if (exiting is { ShellTitle: not null, Draft: { UserInputSeq: 0, OtherInputSeq: 0 } } && exitCode != 0 && DateTime.UtcNow - exiting.Model.StartedAt < TimeSpan.FromSeconds(3))
             ServerLog.Log($"process.exited: {exiting.Model.Command} ended as it started, in {exiting.Model.Cols}x{exiting.Model.Rows}: {exiting.Preview()?.ReplaceLineEndings(" | ") ?? "(nothing on its screen)"}");
         _feeders.TryRemove(processId, out _);
         TileStarts.Ended(processId, exitCodeKnown ? exitCode : null);

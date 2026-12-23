@@ -401,12 +401,84 @@ public sealed class ShellResumeQuestionTests
         rig.Processes.Bus = new EventBus();
         rig.FillNotes();
         rig.Pty.Draw("Password: ");
-        var resume = rig.Resume();
+        var resume = rig.Processes.ResumeAgentInShellAsync(rig.Shell, new HeldShellResume(Decision, ClaudeLine));
         await rig.LooksAgain();
         rig.Shell.Dispose();
         await resume.WaitAsync(TestTimeouts.Hang);
         Assert.Contains(rig.Processes.Bus.Recent(EventFilter.Everything), e => e.Type == EventTypes.ProcessNotify
-            && System.Text.Json.JsonSerializer.Serialize(e.Data).Contains(Line, StringComparison.Ordinal));
+            && System.Text.Json.JsonSerializer.Serialize(e.Data).Contains("claude --resume " + Conversation, StringComparison.Ordinal));
+    }
+
+    private const string Words = "words-only-the-user-knows", Conversation = "11111111-2222-3333-4444-555555555555";
+    private static readonly string[] AgyLine = ["agy", "--add-dir", Words, "--continue"];
+    private static readonly string[] ClaudeLine = ["claude", "--resume", Conversation, "--append-system-prompt", Words];
+
+    /// <summary>
+    /// The command can hold the user's own words. No log says it, whatever becomes of the line; the logs name the agent and
+    /// the conversation. The event log is a file too: with no note to hold the command, its event has the short line only.
+    /// </summary>
+    [Fact]
+    public async Task NoLogSaysTheCommand()
+    {
+        // More conversations than one shell keeps: the last two are dropped, an agy and a claude.
+        HandedShellResume? waiting = null;
+        for (var i = 0; i < HandedShellResume.MaxWaiting + 2; i++)
+            waiting = new HeldShellResume(Decision with { Agent = i == 1 ? "claude" : "agy", Then = waiting }, i == 1 ? ClaudeLine : AgyLine).Handed();
+        var kept = 0;
+        for (var h = waiting!.Waiting(); h is not null; h = h.Then) kept++;
+        Assert.Equal(HandedShellResume.MaxWaiting, kept);
+
+        // Recorded, taken, held, then lost with its shell while no note has room.
+        await using (var rig = new Rig { Tty = ReadsALine })
+        {
+            rig.Processes.Bus = new EventBus();
+            rig.UseLedger("before");
+            rig.Processes.Ledger!.PutBack(Decision with { Agent = "agy", Cut = "before" }, AgyLine, "p-old", byHand: false);
+            rig.FillNotes();
+            rig.Pty.Draw("Password: ");
+            var behind = new HeldShellResume(Decision, ClaudeLine).Handed().Waiting();
+            var resume = rig.Processes.ResumeAgentInShellAsync(rig.Shell, new HeldShellResume(Decision with { Agent = "agy", Then = behind }, AgyLine));
+            await rig.LooksAgain();
+            rig.Shell.Dispose();
+            await resume.WaitAsync(TestTimeouts.Hang);
+            var told = string.Join('\n', rig.Processes.Bus.Recent(EventFilter.Everything).Select(e => System.Text.Json.JsonSerializer.Serialize(e.Data)));
+            Assert.Contains("agy --continue", told);
+            Assert.Contains("claude --resume " + Conversation, told);
+            Assert.DoesNotContain(Words, told);
+        }
+
+        // Held with a note, then typed by the press.
+        await using (var rig = new Rig { Tty = ReadsALine })
+        {
+            rig.Pty.Draw("Name> ");
+            var resume = rig.Processes.ResumeAgentInShellAsync(rig.Shell, new HeldShellResume(Decision with { Agent = "agy" }, AgyLine));
+            await Until(() => rig.Note is not null);
+            Assert.Contains(Words, rig.NoteText); // the user is told all of it
+            rig.Pty.Draw("\r\nuser@host:~$ ");
+            rig.Tty = AtPrompt;
+            await resume.WaitAsync(TestTimeouts.Hang);
+            Assert.Contains(Words, rig.Pty.Typed);
+        }
+
+        var log = ServerLog.ReadAllForTests();
+        Assert.Contains($"conversations wait for one shell: claude {Conversation} is not kept", log);
+        Assert.Contains("conversations wait for one shell: agy - is not kept", log);
+        Assert.DoesNotContain(Words, log);
+    }
+
+    /// <summary>A Windows shell that ends as it starts has its screen logged, for the reason it shows; not once the line was typed there.</summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task AShellThatEndsAtOnce_HasItsScreenLogged_UnlessTheLineWasTyped(bool typed)
+    {
+        var shown = "screen-" + Guid.NewGuid().ToString("N");
+        await using var rig = new Rig(shellTitle: "PowerShell") { Tty = AtPrompt };
+        rig.Pty.Draw(shown + "\r\nuser@host:~$ ");
+        await Until(() => rig.Shell.Preview()?.Contains(shown, StringComparison.Ordinal) == true);
+        if (typed) await rig.Resume().WaitAsync(TestTimeouts.Hang);
+        rig.Processes.OnProcessExited("sm", rig.Shell.Id, 1);
+        Assert.Equal(!typed, ServerLog.ReadAllForTests().Contains(shown, StringComparison.Ordinal));
     }
 
     /// <summary>
@@ -621,7 +693,7 @@ public sealed class ShellResumeQuestionTests
         private int _looks;
         private Action? _afterNextLook;
 
-        public Rig(int cols = 100, string command = "bash")
+        public Rig(int cols = 100, string command = "bash", string? shellTitle = null)
         {
             Processes = new ProcessRpcHandler(new(), new ConcurrentDictionary<string, ServerClient>()) { ShellResumeClock = new JumpingTimeProvider() };
             _wired = Processes.WireAutoContinue(new AutoContinue { Enabled = true }, _surfaces);
@@ -631,6 +703,7 @@ public sealed class ShellResumeQuestionTests
                 StartedAt = DateTime.UtcNow, Cols = cols, Rows = 30,
             }, Pty, onExited: null)
             {
+                ShellTitle = shellTitle,
                 ShellTtyReader = _ =>
                 {
                     Interlocked.Increment(ref _looks);
