@@ -812,6 +812,51 @@ public sealed class WebDownloadsTests : IAsyncLifetime
         await Ends(id, cookie, "sent");
     }
 
+    /// <summary>Whoever asks for the whole file starts another copy: its bytes are not in the one that is gone on with.</summary>
+    [Fact]
+    public async Task AnInterruptedCopy_IsNotSent_WithBytesOfAnotherCopyStartedSince()
+    {
+        _length = 3 * Slice;
+        const int piece = 64 * 1024;
+        var cookie = SignIn();
+        var (id, link) = await Begin(cookie);
+        var first = LeavesAfter(Slice);
+        await Send(first, cookie, link);
+        await Send(LeavesAfter(2 * Slice + 2 * piece), cookie, link);
+        await Send(new Browser(), cookie, link, first.ETag, $"bytes={2 * Slice}-", "If-Match");
+        await Ends(id, cookie, "interrupted", "disconnected");
+        await Send(new Browser(), cookie, link, first.ETag, $"bytes={Slice - piece}-{2 * Slice - 1}", "If-Match");
+        await Ends(id, cookie, "sent");
+    }
+
+    /// <summary>A phone that lost its network without a word starts over, and the server still writes into the connection it left.</summary>
+    [Fact]
+    public async Task ACopyStartedOver_IsNotSent_WithBytesOfAConnectionTheBrowserLeft()
+    {
+        _length = 2 * Slice;
+        const int piece = 64 * 1024;
+        var cookie = SignIn();
+        var (id, link) = await Begin(cookie);
+        TaskCompletionSource writing = new(), go = new();
+        var stale = new Browser();
+        stale.Took = _ =>
+        {
+            if (stale.Taken >= Slice + 2 * piece) stale.Leave();
+            writing.TrySetResult();
+            return go.Task;
+        };
+        var sending = Send(stale, cookie, link);
+        await writing.Task.WaitAsync(TestTimeouts.Hang);
+        var again = LeavesAfter(2 * piece);
+        await Send(again, cookie, link);
+        await Send(new Browser(), cookie, link, again.ETag, $"bytes={Slice}-", "If-Match");
+        go.SetResult();
+        await sending;
+        await Ends(id, cookie, "interrupted", "disconnected");
+        await Send(new Browser(), cookie, link, again.ETag, $"bytes={piece}-{Slice - 1}", "If-Match");
+        await Ends(id, cookie, "sent");
+    }
+
     private static Browser LeavesAfter(long bytes)
     {
         var browser = new Browser();
