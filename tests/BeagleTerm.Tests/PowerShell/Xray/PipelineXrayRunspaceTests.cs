@@ -421,6 +421,33 @@ public class PipelineXrayRunspaceTests : IClassFixture<SharedPowerShellHostFixtu
     }
 
     [Fact]
+    public async Task A_cancel_claims_no_drop_of_what_a_stage_held_back()
+    {
+        var report = await CancelledDuring(
+            $"{Rows} | Select-Object -SkipLast 2 | ForEach-Object {{ $_; if ($_.N -eq 3) {{ CANCEL }} }}");
+
+        var held = report.Stages[1];
+        Assert.Equal((5L, 3L), (held.Count, report.Stages[2].Count));
+        Assert.Equal(("stopped", (long?)null), (held.NextStage, held.Dropped));
+    }
+
+    [Theory]
+    [InlineData("Where-Object { $_ }", "filtered", 1L)]
+    [InlineData("Where-Object { $true }", "passed", 0L)]
+    public async Task A_null_is_followed_like_any_object(string filter, string next, long dropped)
+    {
+        // Followed by a stage of its own and as the last one: a tap records the first, the engine the other.
+        foreach (var after in new[] { "", " | Where-Object { $true }" })
+        {
+            var (_, _, errors, report) = await Run($"$null, 'x' | {filter}{after}");
+
+            Assert.Empty(errors);
+            Assert.Equal(2, report!.Stages[0].Count);
+            Assert.Equal((next, (long?)dropped), (report.Stages[0].NextStage, report.Stages[0].Dropped));
+        }
+    }
+
+    [Fact]
     public async Task A_cancel_after_a_First_does_not_blame_the_stage_that_was_running()
     {
         var report = await CancelledDuring($"{Rows} | Select-Object -First 3 | Sort-Object N | ForEach-Object {{ $_; CANCEL }}");
