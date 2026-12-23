@@ -1298,10 +1298,6 @@ reading `sm:disconnected` as "gone" must skip `retained`. A named shell with unn
 left is marked `ReleaseWhenIdle` for the sweep; a reattach or adoption clears the mark. Transcripts
 go only for what was named. No client decides "last user" — the page cannot see detached desktops or
 other windows — and only the test reset (`closeAllSessions`) sends `allProcesses`.
-That reset names only the sessions the window has a context for, and a terminal tile has none, so on a
-test instance (`BeagleTermPaths.IsTestInstance`: `e2e`, its lanes, `ci`) it then asks each daemon to end
-everything it has left (`sm.resetForTests`). The daemon registers that method on a test instance only;
-never widen the rule, it is what keeps a reset from ending the terminals of `default` or `dev`.
 
 `EnsureAtLeastOneAttachedDesktop` tests **attached** desktops, not rows. Detaching the last tab
 leaves rows behind by design, so a row-count test would hand the user an empty window with their

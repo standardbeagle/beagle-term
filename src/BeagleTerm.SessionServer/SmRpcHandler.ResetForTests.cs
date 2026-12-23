@@ -12,6 +12,12 @@ namespace BeagleTerm.SessionServer;
 /// It exists on a test instance's daemon only (<see cref="BeagleTermPaths.IsTestInstance"/>). On any other the method is
 /// never registered, so no caller, with any argument, can end the terminals of the instance somebody works in.
 /// </para>
+///
+/// <para>
+/// The reset (<c>closeAllSessions</c>) first ends what the window names, then asks each daemon for this. Never widen the
+/// rule for which instance is a test instance (<c>e2e</c>, its lanes, <c>ci</c>): it is what keeps a reset from ending the
+/// terminals of <c>default</c> or <c>dev</c>.
+/// </para>
 /// </summary>
 internal sealed partial class SmRpcHandler
 {
