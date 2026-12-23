@@ -59,7 +59,7 @@ public class SmartCdResolverTests
     [Fact]
     public void AFolderBelowTheRoot_YieldsToAVisitedOneOfExactlyThatName()
     {
-        var root = Path.GetPathRoot(Path.GetTempPath())!;
+        var root = Path.GetFullPath("/");
         var tmp = Above(Path.Combine(root, "tmp"));
         Assert.Equal("/w/a/Tmp", SmartCdResolver.Decide(["tmp"], [Frecent("/w/a/Tmp", 1)], Scores(), [], false, above: [tmp]).Target!.Path);
         Assert.Equal(tmp.Path, SmartCdResolver.Decide(["tmp"], [Frecent("/w/tmpfiles", 90)], Scores(), [], false, above: [tmp]).Target!.Path);
@@ -80,7 +80,7 @@ public class SmartCdResolverTests
         var both = Local(Project("personal", "/p/personal"));
         both.AddRange(remote);
         Assert.Equal(SmartCdVerdict.Pick, SmartCdResolver.Decide(["personal"], [], Scores(), both, false, above: [Above("/w/personal")]).Verdict);
-        var belowRoot = Above(Path.Combine(Path.GetPathRoot(Path.GetTempPath())!, "personal"));
+        var belowRoot = Above(Path.Combine(Path.GetFullPath("/"), "personal"));
         Assert.Equal(Devbox, SmartCdResolver.Decide(["personal"], [], Scores(), remote, false, above: [belowRoot]).Target!.Host);
     }
 
