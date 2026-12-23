@@ -1,6 +1,7 @@
 using BeagleTerm.PowerShell;
 using BeagleTerm.PowerShell.Types;
 using BeagleTerm.PowerShell.Xray;
+using BeagleTerm.Tests.Helpers;
 using Xunit;
 
 namespace BeagleTerm.Tests.PowerShell.Xray;
@@ -181,6 +182,41 @@ public class PipelineXrayRunspaceTests : IClassFixture<SharedPowerShellHostFixtu
 
         Assert.Empty(errors);
         Assert.All(report!.Stages, s => Assert.Null(s.StoppedBy));
+    }
+
+    /// <summary>A stage that breaks off the whole command cuts the taps after it short too: they say nothing of who did it.</summary>
+    [Theory]
+    [InlineData("throw 'broken'")]
+    [InlineData("throw [System.Management.Automation.PipelineStoppedException]::new()")] // as a question that was cancelled does
+    public async Task A_stage_that_ends_the_command_is_not_blamed_on_the_next_one(string end)
+    {
+        XrayReport? report = null;
+        await Record.ExceptionAsync(() => _host.ExecuteAsync(
+            $"Get-ChildItem -LiteralPath {Quoted} | ForEach-Object {{ {end} }} | Sort-Object Name",
+            _ => { }, _ => { }, _ => { }, CancellationToken.None, r => report = r).WaitAsync(TestTimeouts.Hang));
+
+        Assert.NotNull(report);
+        Assert.Equal(3, report!.Stages.Count);
+        Assert.Equal(1, report.Stages[0].Count);
+        Assert.All(report.Stages, s => Assert.Null(s.StoppedBy));
+        // Nor is the object the stage ended on one it dropped.
+        Assert.Equal(("stopped", 0L), (report.Stages[0].NextStage, report.Stages[0].Dropped));
+    }
+
+    /// <summary>The pipeline was over, stopped by its own -First, when the cancel came: that changes nothing about who stopped it.</summary>
+    [Fact]
+    public async Task A_cancel_after_the_pipeline_ended_leaves_the_stopper_named()
+    {
+        using var cancel = new CancellationTokenSource();
+        XrayReport? report = null;
+        // Two format records and one row: a table without widths is held back until the pipeline has ended.
+        await Record.ExceptionAsync(() => _host.ExecuteAsync(
+            "1..100 | ForEach-Object { [pscustomobject]@{ N = $_ } } | Format-Table | Select-Object -First 3",
+            _ => cancel.Cancel(), _ => { }, _ => { }, cancel.Token, r => report = r).WaitAsync(TestTimeouts.Hang));
+
+        Assert.True(cancel.IsCancellationRequested);
+        Assert.NotNull(report);
+        Assert.Equal(3, report!.Stages[2].StoppedBy);
     }
 
     [Fact]

@@ -196,20 +196,19 @@ public sealed class XrayRecorder
     }
 
     /// <summary>Builds the report and lets go of every object reference the recorder held.</summary>
-    /// <param name="cancelled">
-    /// The command was cancelled (Ctrl+C): every stage was cut short by that, not by a stage, so no stage is named
-    /// as having stopped the pipeline.
+    /// <param name="brokenOff">
+    /// The pipeline did not run to its end: it was cancelled (Ctrl+C), or an error ended it. That cut every stage
+    /// short, the ones after the culprit too, so the taps do not say who did it and no stage is named.
     /// </param>
-    public XrayReport Build(IReadOnlyList<string> stageTexts, IReadOnlyList<bool> captured, bool cancelled = false)
+    public XrayReport Build(IReadOnlyList<string> stageTexts, IReadOnlyList<bool> captured, bool brokenOff = false)
     {
         lock (_lock)
         {
             // A tapped stage whose tap never reached its end was cut short. The deepest one is the stage the pipeline
             // was stopped in; the stage after it stopped it. (The last stage has no tap: the engine records it.)
             var cut = -1;
-            if (!cancelled)
-                for (var i = _stages.Length - 2; i >= 0; i--)
-                    if (i < captured.Count && captured[i] && !_stages[i].Completed) { cut = i; break; }
+            for (var i = _stages.Length - 2; i >= 0; i--)
+                if (i < captured.Count && captured[i] && !_stages[i].Completed) { cut = i; break; }
             bool CutShort(int i) => cut >= 0 && i <= cut && !_stages[i].Completed;
 
             var stages = new List<XrayStage>(_stages.Length);
@@ -240,7 +239,8 @@ public sealed class XrayRecorder
                     long notReached = 0;
                     foreach (var (key, reached) in s.Seen) if (!reached && Counts(key)) notReached++;
                     dropped = notReached;
-                    next = notReached > 0 ? "filtered" : i == cut ? "stopped" : "passed";
+                    var cutOff = inFlight is not null && s.Seen.TryGetValue(inFlight, out var taken) && !taken;
+                    next = notReached > 0 ? "filtered" : i == cut || cutOff ? "stopped" : "passed";
                     foreach (var (row, key) in s.Samples)
                         if (key is not null && s.Seen.TryGetValue(key, out var r) && !r && Counts(key)) droppedIds.Add(row.Id);
                 }
@@ -258,7 +258,7 @@ public sealed class XrayRecorder
                     NextStage = next,
                     Dropped = dropped,
                     DroppedSampleIds = droppedIds,
-                    StoppedBy = CutShort(i) ? cut + 1 : null,
+                    StoppedBy = !brokenOff && CutShort(i) ? cut + 1 : null,
                 });
             }
 

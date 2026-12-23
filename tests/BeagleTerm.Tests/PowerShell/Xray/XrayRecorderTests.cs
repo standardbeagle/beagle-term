@@ -167,13 +167,18 @@ public class XrayRecorderTests
     }
 
     [Fact]
-    public void A_cancelled_command_names_no_stopper()
+    public void A_command_broken_off_names_no_stopper_and_no_drop()
     {
         var rec = new XrayRecorder(2, Row);
         var items = Items(2);
         foreach (var i in items) rec.Record(0, i);
 
-        Assert.All(rec.Build(["a", "b"], [true, true], cancelled: true).Stages, s => Assert.Null(s.StoppedBy));
+        rec.Record(1, items[0]); // the second was being handed on when the command broke off
+
+        var stages = rec.Build(["a", "b"], [true, true], brokenOff: true).Stages;
+
+        Assert.All(stages, s => Assert.Null(s.StoppedBy));
+        Assert.Equal(("stopped", 0L), (stages[0].NextStage, stages[0].Dropped));
     }
 
     [Fact]
