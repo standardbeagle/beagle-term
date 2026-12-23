@@ -37,6 +37,8 @@ export interface SendStatus {
   text: string;
   /** Refused because another window holds the terminal: "type anyway" resends with this holder named. */
   holderClientId?: string | null;
+  /** Said of a program Ctrl+Z has stopped: no longer so once it runs again, whoever resumed it. */
+  whileStopped?: boolean;
 }
 
 interface WatchEventPush {
@@ -125,6 +127,8 @@ export function createTerminalView(transport: MobileTransport, initial: Terminal
   const inputType = (): 'screen:input' | 'screen:inputAny' =>
     !target.agent && scopes.includes('terminal') ? 'screen:inputAny' : 'screen:input';
 
+  const isStopped = (): boolean => screen?.state === 'suspended';
+
   function setStatus(next: SendStatus | null): void {
     status = next;
     flushSync();
@@ -132,7 +136,12 @@ export function createTerminalView(transport: MobileTransport, initial: Terminal
 
   function refused(code: string | null | undefined, message: string | undefined, data?: Record<string, unknown>): void {
     const holder = typeof data?.holderClientId === 'string' ? data.holderClientId : null;
-    setStatus({ kind: 'refused', text: refusalText(code, message), holderClientId: code === 'held' ? holder : null });
+    setStatus({
+      kind: 'refused',
+      text: refusalText(code, message),
+      holderClientId: code === 'held' ? holder : null,
+      whileStopped: code === 'program-stopped'
+    });
   }
 
   /** Types `bytes` at the terminal; resolves to whether the server took them (else `status` says why not). */
@@ -295,7 +304,9 @@ export function createTerminalView(transport: MobileTransport, initial: Terminal
       unsubs.push(
         transport.on<WatchEventPush>('screen:event', (p) => {
           if (!p || p.watchId !== watchId || watchId === null) return;
+          const wasStopped = isStopped();
           screen = applyWatchEvent(screen, p.event);
+          if (wasStopped && !isStopped() && status?.whileStopped) status = null;
           flushSync();
         }),
         transport.onLink((link, reconnected) => {
@@ -346,9 +357,14 @@ export function createTerminalView(transport: MobileTransport, initial: Terminal
         processId: target.processId,
         ...routing()
       });
-      if (!outcome.ok) refused(codeOf(outcome.error), outcome.error.message, payloadOf(outcome.error));
-      else if (outcome.value.suspended) setStatus({ kind: 'refused', text: 'It is still paused. Try again.' });
-      else setStatus(null);
+      // Resumed at the computer before the answer came: a Resume that did not take has nothing left to say.
+      if (!isStopped() || (outcome.ok && !outcome.value.suspended)) setStatus(null);
+      else
+        setStatus({
+          kind: 'refused',
+          text: outcome.ok ? 'It is still paused. Try again.' : refusalText(codeOf(outcome.error), outcome.error.message),
+          whileStopped: true
+        });
     },
 
     /** "Type anyway": repeat the refused send, naming the window that holds the terminal. */

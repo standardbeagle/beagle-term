@@ -271,12 +271,16 @@ internal sealed record HandedActivity
     public List<string>? RunningTasks { get; init; }
     /// <summary>The user's unsent line in the terminal, which a typed message waits for: how long it is and their last key, never its text.</summary>
     public HandedDraft? Draft { get; init; }
+    /// <summary>Job control had the program stopped: what it prints as it is resumed is it drawing itself again.</summary>
+    public bool Suspended { get; init; }
+    /// <summary>Keys typed at the stopped program, which can answer its question once it reads them.</summary>
+    public HandedUnread? Unread { get; init; }
 
     [JsonIgnore]
     internal bool IsEmpty => Lifecycle is null && Reported is null && !HasReportedBackground && HeldFor is null
         && UserWaits is null && LapsedWait is null && LastOutputAt is null && Tools is null && Subagents is null
         && LastHookAt is null && SessionEndedAt is null && Announced is null && EndedSubagents is null && SubagentSawWorkAt is null && Screen is null && Steps is null
-        && RunningTasks is null && Draft is null;
+        && RunningTasks is null && Draft is null && !Suspended && Unread is null;
 }
 
 internal sealed record HandedReading(string State, string? Evidence);
@@ -284,6 +288,9 @@ internal sealed record HandedReading(string State, string? Evidence);
 internal sealed record HandedSteps(int Done, int Total);
 
 internal sealed record HandedDraft(int Count, DateTimeOffset LastKey);
+
+/// <summary>How many keys that can answer a question a stopped program has not read, and when the last was typed (null: none was one).</summary>
+internal sealed record HandedUnread(long Count, DateTime? At);
 
 /// <summary>
 /// What the daemon's activity tick kept about a terminal's turns (<see cref="ActivityPublisher"/>), none of which any

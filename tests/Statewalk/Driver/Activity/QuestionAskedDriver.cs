@@ -17,7 +17,9 @@ namespace BeagleTerm.Statewalk;
 ///   redraw       the program draws its choice one line down
 ///   answer(Again) "y"
 ///   askAgain     both programs report needs-input again
-///   suspend      both read as stopped by job control (ManagedProcess.StoppedProbe); resume: as running again
+///   typeAhead(Again) "y" while both are stopped
+///   suspend      both read as stopped by job control (ManagedProcess.StoppedProbe)
+///   resume       both read as running again, and draw themselves again
 ///   ctrlC        Ctrl-C, which must not reach either
 /// Observed: process.listActivity's state from the window. The two must agree: NeedsYou, Quiet, or Split (a fault).
 /// Output is stamped by the machine's clock as it is read, so the test clock is kept at or ahead of it.
@@ -89,27 +91,30 @@ sealed class QuestionAskedDriver : IScenarioDriver
                 _arrow = "Pressed";
                 return Reply.Done();
             case "redraw":
-                foreach (var t in new[] { _claude, _shell })
-                {
-                    var before = t.Term.LastOutputAt;
-                    t.Pty.Feed("  staging\r\n> production\r\n");
-                    for (var until = DateTime.UtcNow.AddSeconds(20); t.Term.LastOutputAt == before; await Task.Delay(1))
-                        if (DateTime.UtcNow > until) return Reply.Fault("the redraw was never read");
-                }
+                if (await DrawAsync("  staging\r\n> production\r\n") is { } undrawn) return undrawn;
                 _arrow = "Redrawn";
                 return Reply.Done();
             case "answer" or "answerAgain":
                 if (await TypeAsync("y") is { } no) return no;
                 _question = r.Action == "answer" ? "Answered" : "AnsweredAgain";
                 return Reply.Done();
+            case "typeAhead" or "typeAheadAgain":
+                if (await TypeAsync("y") is { } held) return held;
+                _question = r.Action == "typeAhead" ? "Typed" : "TypedAgain";
+                return Reply.Done();
             case "askAgain":
                 if (await AskAsync() is { } not) return not;
                 _question = "AskedAgain";
                 return Reply.Done();
-            case "suspend" or "resume":
-                _job = r.Action == "suspend" ? "Stopped" : "Continued";
+            case "suspend":
+                _job = "Stopped";
                 foreach (var t in new[] { _claude, _shell }) t.Term.RefreshSuspended();
                 return Reply.Done();
+            case "resume":
+                _job = "Continued";
+                foreach (var t in new[] { _claude, _shell }) t.Term.RefreshSuspended();
+                _question = _question switch { "Typed" => "Answered", "TypedAgain" => "AnsweredAgain", var q => q };
+                return await DrawAsync("Which host?\r\n> staging\r\n  production\r\n") is { } blank ? blank : Reply.Done();
             case "ctrlC":
                 var got = new[] { _claude.Pty.Typed, _shell.Pty.Typed };
                 if (await TypeAsync("\u0003") is { } unheard) return unheard;
@@ -118,6 +123,18 @@ sealed class QuestionAskedDriver : IScenarioDriver
             default:
                 return Reply.Unsupported($"no binding for {r.Machine}.{r.Action}");
         }
+    }
+
+    private async Task<Reply?> DrawAsync(string lines)
+    {
+        foreach (var t in new[] { _claude, _shell })
+        {
+            var before = t.Term.LastOutputAt;
+            t.Pty.Feed(lines);
+            for (var until = DateTime.UtcNow.AddSeconds(20); t.Term.LastOutputAt == before; await Task.Delay(1))
+                if (DateTime.UtcNow > until) return Reply.Fault("what the program drew was never read");
+        }
+        return null;
     }
 
     private async Task<Reply?> AskAsync()
