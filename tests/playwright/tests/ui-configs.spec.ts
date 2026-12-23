@@ -398,7 +398,9 @@ async function openWindow(browser: Browser, baseURL: string | undefined, look: B
 /** The restored window holds the work it is measured with: `desktops` desktops and every terminal started on them. */
 async function expectWork(page: Page, desktops: number, terminals: number): Promise<void> {
   await expect(tabs(page), 'the desktops restored').toHaveCount(desktops, { timeout: 60_000 });
-  await expect(page.locator('.execution-block[data-command*="/claude-"]'), 'the terminals restored').toHaveCount(terminals, { timeout: 60_000 });
+  const blocks = page.locator('.execution-block[data-command*="/claude-"]');
+  await expect(blocks).toHaveCount(terminals, { timeout: 60_000 })
+    .catch(async () => { throw new Error(`${await blocks.count()} of ${terminals} terminals restored: ${(await blocks.evaluateAll((all) => all.map((x) => /claude-\w+-?\d*/.exec(x.getAttribute('data-command')!)?.[0]))).sort().join(' ')}`); });
 }
 
 // ---- the work on screen ---------------------------------------------------------------------------------------------
@@ -508,7 +510,7 @@ test.describe('ui configurations', () => {
       try {
         page = await openWindow(browser, baseURL, config.context);
         const p = page;
-        await expectWork(p, NAMES.length, 9);
+        await expectWork(p, NAMES.length, 12); // nine in the consoles, three docked
         await tabs(p).first().click();
         await applyPrefs(p, config.prefs ?? {});
         for (const screen of SCREENS.filter((x) => x.in.includes(config.screens)
