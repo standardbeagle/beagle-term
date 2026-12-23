@@ -1,3 +1,4 @@
+using BeagleTerm.SessionServer.LiveUpgrade;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using System.Text.RegularExpressions;
@@ -57,6 +58,11 @@ internal sealed record LedgerTerminal(string ProcessId, string State, string? Ag
     /// </summary>
     public IReadOnlyList<string>? ShellResume { get; init; }
 
+    /// <summary>The line may have been typed already, or an agent was started by hand since: only the user's press types it.</summary>
+    public bool ResumeByHand { get; init; }
+    /// <summary>A conversation that still waits for this shell behind the agent recorded here.</summary>
+    public HandedShellResume? Then { get; init; }
+
     /// <summary>Why <see cref="ShellResume"/> is null for a shell that ran an agent, for the log.</summary>
     public string? ShellResumeWhy { get; init; }
 
@@ -90,6 +96,10 @@ internal sealed record LedgerDecision(string ProcessId, bool Restart, bool Conti
     public int Attempt { get; init; } = 1;
     public IReadOnlyList<string> PriorOperationIds { get; init; } = [];
     public IReadOnlyList<string>? ShellResume { get; init; }
+    /// <summary>Offered at a press, never typed by itself (<see cref="LedgerTerminal.ResumeByHand"/>).</summary>
+    public bool ResumeByHand { get; init; }
+    /// <summary>A conversation that still waits for this shell behind the agent recorded here.</summary>
+    public HandedShellResume? Then { get; init; }
     public string? ShellResumeWhy { get; init; }
     /// <summary>Where its work was at the cut (<see cref="LedgerTerminal.Cwd"/>): where its restart starts.</summary>
     public string? Cwd { get; init; }
@@ -192,6 +202,8 @@ internal sealed class ShutdownLedger
     private readonly TimeProvider _time;
     private readonly object _gate = new();
     private Dictionary<string, Entry>? _entries;
+    /// <summary>The stop is final: this daemon's records are its successor's now.</summary>
+    private bool _leaving;
 
     public ShutdownLedger(string path, string? instanceId = null, TimeProvider? time = null)
     {
@@ -224,7 +236,9 @@ internal sealed class ShutdownLedger
             var added = 0;
             foreach (var t in terminals)
             {
-                if (entries.TryGetValue(t.ProcessId, out var had) && had.Cut == _instanceId) continue;
+                if (entries.TryGetValue(t.ProcessId, out var had) && had.Cut == _instanceId && had.Held != true) continue;
+                // Just restarted and not holding its line yet: the line is still only in the record.
+                var kept = had is { Held: true } && had.Cut == _instanceId && t is { Agent: null, ShellResume: null, Then: null } ? had : null;
                 var noRerun = NoRerunOf(t);
                 var relaunch = t.Relaunch is { } r && r.GetRawText().Length <= MaxRelaunchChars ? r.Clone() : (System.Text.Json.JsonElement?)null;
                 if (t.Relaunch is not null && relaunch is null)
@@ -233,8 +247,8 @@ internal sealed class ShutdownLedger
                 {
                     Cut = _instanceId,
                     Action = action,
-                    State = t.State,
-                    Agent = t.Agent,
+                    State = kept?.State ?? t.State,
+                    Agent = kept?.Agent ?? t.Agent,
                     NoRerun = noRerun,
                     RecordedAt = now,
                     Kind = t.Kind == LedgerKinds.Terminal ? null : t.Kind,
@@ -242,7 +256,9 @@ internal sealed class ShutdownLedger
                     Relaunch = relaunch,
                     Attempt = t.Attempt > 1 ? t.Attempt : null,
                     PriorOperationIds = t.PriorOperationIds is { Count: > 0 } prior ? prior.TakeLast(MaxPriorOperationIds).ToList() : null,
-                    ShellResume = t.ShellResume is { Count: > 0 and <= Osc7577.MaxArgs } sr ? sr.ToList() : null,
+                    ShellResume = t.ShellResume is { Count: > 0 and <= Osc7577.MaxArgs } sr ? sr.ToList() : kept?.ShellResume,
+                    ResumeByHand = t.ResumeByHand ? true : kept?.ResumeByHand,
+                    Then = t.Then ?? kept?.Then,
                     ShellResumeWhy = t.ShellResumeWhy,
                     Cwd = t.Cwd is { Length: > 0 and <= MaxCwdChars } cwd && !cwd.Any(char.IsControl) ? cwd : null,
                     Chat = t.Chat ? true : null,
@@ -300,7 +316,8 @@ internal sealed class ShutdownLedger
         {
             var entries = Load();
             var live = liveIds as IReadOnlySet<string> ?? liveIds.ToHashSet(StringComparer.Ordinal);
-            var gone = entries.Where(e => e.Value.Cut == _instanceId && !live.Contains(e.Key)).Select(e => e.Key).ToList();
+            _leaving = true;
+            var gone = entries.Where(e => IsOwnCut(e.Value) && !live.Contains(e.Key)).Select(e => e.Key).ToList();
             if (gone.Count == 0) return;
             foreach (var id in gone)
             {
@@ -322,7 +339,7 @@ internal sealed class ShutdownLedger
         lock (_gate)
         {
             var entries = Load();
-            var moved = entries.Where(e => e.Value.Cut == _instanceId && processIds.Contains(e.Key)).Select(e => e.Key).ToList();
+            var moved = entries.Where(e => IsOwnCut(e.Value) && processIds.Contains(e.Key)).Select(e => e.Key).ToList();
             if (moved.Count == 0) return;
             foreach (var id in moved) entries.Remove(id);
             Save(entries);
@@ -338,7 +355,8 @@ internal sealed class ShutdownLedger
         lock (_gate)
         {
             var entries = Load();
-            var own = entries.Where(e => e.Value.Cut == _instanceId).ToList();
+            _leaving = false;
+            var own = entries.Where(e => IsOwnCut(e.Value)).ToList();
             if (own.Count == 0) return [];
             foreach (var (id, _) in own) entries.Remove(id);
             ServerLog.Log($"shutdownLedger: the shutdown was cancelled; {own.Count} record(s) dropped");
@@ -346,6 +364,15 @@ internal sealed class ShutdownLedger
             return own.Select(e => Decide(e.Key, e.Value)).ToList();
         }
     }
+
+    /// <summary>The final stop has recorded what runs: from now on those records are the successor's.</summary>
+    public void Leaving()
+    {
+        lock (_gate) _leaving = true;
+    }
+
+    private bool IsOwnCut(Entry e) => e.Cut == _instanceId && e.Held != true;
+    private bool IsHeldHere(Entry e) => e.Cut == _instanceId && e.Held == true;
 
     // ---- the daemon that comes next ----------------------------------------------------------------------------
 
@@ -378,18 +405,103 @@ internal sealed class ShutdownLedger
 
     /// <summary>
     /// A restart names the record it continues: the record is taken (once — a second spawn naming it finds nothing)
-    /// and its decision returned. Null when there is none to take.
+    /// and its decision returned. Null when there is none to take. A line that resumes an agent in the shell isn't typed
+    /// yet: it stays recorded in the same write, as held by <paramref name="heldBy"/>, until <see cref="Release"/>.
     /// </summary>
-    public LedgerDecision? Take(string processId)
+    public LedgerDecision? Take(string processId, string? heldBy = null, bool autoContinueOff = false)
     {
         lock (_gate)
         {
             var entries = Load();
             if (!entries.TryGetValue(processId, out var e) || e.Cut == _instanceId) return null;
-            entries.Remove(processId);
-            Save(entries);
             var decision = Decide(processId, e);
+            entries.Remove(processId);
+            if (heldBy is not null && (e.ShellResume is { Count: > 0 } || e.Then is not null))
+                entries[heldBy] = new Entry
+                {
+                    Cut = _instanceId, Held = true, Action = e.Action, Agent = e.Agent, RecordedAt = _time.GetUtcNow(),
+                    State = autoContinueOff ? ActivityClassifier.Idle : e.State,
+                    ShellResume = e.ShellResume, ResumeByHand = true, Then = autoContinueOff ? e.Then?.NotContinued() : e.Then, Cwd = e.Cwd,
+                };
+            Save(entries);
             ServerLog.Log($"shutdownLedger: {processId} taken by its restart: continue={decision.Continue} ({decision.Why})");
+            return decision;
+        }
+    }
+
+    /// <summary>
+    /// A taken record whose resume line was never typed goes back under its own id: a restart of the lost terminal can
+    /// still take it. False when this daemon is going and has recorded <paramref name="runningAs"/>, the terminal that held
+    /// the line, for its successor: that record carries it. A record of a stop that may still be cancelled carries nothing.
+    /// </summary>
+    public bool PutBack(LedgerDecision decision, IReadOnlyList<string> shellResume, string runningAs, bool byHand)
+    {
+        lock (_gate)
+        {
+            var entries = Load();
+            if (entries.TryGetValue(runningAs, out var own) && _leaving && IsOwnCut(own) && (own.ShellResume is { Count: > 0 } || own.Then is not null)) return false;
+            if (own is not null && IsHeldHere(own)) entries.Remove(runningAs);
+            entries.TryAdd(decision.ProcessId, new Entry
+            {
+                Cut = decision.Cut, Action = decision.Action, Agent = decision.Agent, RecordedAt = _time.GetUtcNow(),
+                State = decision.Continue ? ActivityClassifier.Working : ActivityClassifier.Idle,
+                ShellResume = [.. shellResume], ResumeByHand = byHand ? true : null, Then = decision.Then, Cwd = decision.Cwd,
+            });
+            Trim(entries);
+            Save(entries);
+            return true;
+        }
+    }
+
+    /// <summary>
+    /// The line a running terminal still holds, on disk while it is held: a daemon that dies without a word leaves it to
+    /// the next one. Asked at every look, written only when it isn't there or is getting old. A stop's own record stands:
+    /// a line typed during its grace period runs there, and is what the next daemon brings back.
+    /// </summary>
+    public void Hold(string runningAs, HeldShellResume held, bool replace = false)
+    {
+        lock (_gate)
+        {
+            if (held.IsOver) return;
+            var entries = Load();
+            var now = _time.GetUtcNow();
+            if (entries.TryGetValue(runningAs, out var had) && had.Cut == _instanceId
+                && (had.Held != true || !replace && now - had.RecordedAt < HeldRefresh)) return;
+            entries[runningAs] = new Entry
+            {
+                Cut = _instanceId, Held = true, Action = held.Decision.Action, Agent = held.Agent, RecordedAt = now,
+                State = held.Decision.Continue ? ActivityClassifier.Working : ActivityClassifier.Idle,
+                ShellResume = [.. held.Argv], ResumeByHand = true, Then = held.Decision.Then, Cwd = held.Decision.Cwd,
+            };
+            Trim(entries);
+            Save(entries);
+        }
+    }
+
+    private static readonly TimeSpan HeldRefresh = TimeSpan.FromHours(1);
+
+    /// <summary>Nothing is held for this terminal any more: the line was typed. An announced stop's own record stands, as in <see cref="Hold"/>.</summary>
+    public void Release(string runningAs)
+    {
+        lock (_gate)
+        {
+            var entries = Load();
+            if (!entries.TryGetValue(runningAs, out var had) || !IsHeldHere(had)) return;
+            entries.Remove(runningAs);
+            Save(entries);
+        }
+    }
+
+    /// <summary>The line a daemon that died held for a terminal this one took over still running. It stays recorded, as held here.</summary>
+    public LedgerDecision? TakeHeld(string processId)
+    {
+        lock (_gate)
+        {
+            var entries = Load();
+            if (!entries.TryGetValue(processId, out var e) || e.Held != true || e.Cut == _instanceId) return null;
+            var decision = Decide(processId, e);
+            (e.Cut, e.RecordedAt) = (_instanceId, _time.GetUtcNow());
+            Save(entries);
             return decision;
         }
     }
@@ -425,6 +537,8 @@ internal sealed class ShutdownLedger
             Attempt = e.Attempt ?? 1,
             PriorOperationIds = e.PriorOperationIds ?? [],
             ShellResume = e.ShellResume,
+            ResumeByHand = e.ResumeByHand == true,
+            Then = e.Then,
             ShellResumeWhy = e.ShellResumeWhy,
             Cwd = e.Cwd,
             Ready = restart && agent && idle && e.Resumable == true,
@@ -526,7 +640,7 @@ internal sealed class ShutdownLedger
     private void Trim(Dictionary<string, Entry> entries)
     {
         while (entries.Count > MaxEntries)
-            entries.Remove(entries.MinBy(kv => kv.Value.RecordedAt).Key);
+            entries.Remove(entries.MinBy(kv => (IsHeldHere(kv.Value), kv.Value.RecordedAt)).Key); // a line still held goes last
     }
 
     private Dictionary<string, Entry> Load()
@@ -547,7 +661,7 @@ internal sealed class ShutdownLedger
             }
         }
         var now = _time.GetUtcNow();
-        var expired = _entries.Where(e => now - e.Value.RecordedAt > Ttl).ToList();
+        var expired = _entries.Where(e => now - e.Value.RecordedAt > Ttl && !IsHeldHere(e.Value)).ToList();
         if (expired.Count > 0)
         {
             foreach (var (id, e) in expired)
@@ -601,6 +715,10 @@ internal sealed class ShutdownLedger
         [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public List<string>? PriorOperationIds { get; set; }
         [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public List<string>? ShellResume { get; set; }
         [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public string? ShellResumeWhy { get; set; }
+        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public bool? ResumeByHand { get; set; }
+        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public HandedShellResume? Then { get; set; }
+        /// <summary>Not cut off: a running terminal's line that is not typed yet, kept in case the daemon goes without a word.</summary>
+        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public bool? Held { get; set; }
         [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public string? Cwd { get; set; }
         [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public bool? Chat { get; set; }
         [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public bool? Resumable { get; set; }

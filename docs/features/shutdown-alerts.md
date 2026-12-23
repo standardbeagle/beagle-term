@@ -198,7 +198,11 @@ logged with its reason. `BEAGLE_AUTO_RESTART=off` stops all of it.
 - **Claude inside a shell tile.** A Claude the user started at a bash prompt has no resume record of its own. At the
   announcement the daemon finds it under the shell and its conversation - the id in its argv, else the newest
   conversation of the directory it runs in (`Shutdown/ShellAgentResume.cs`) - and records `claude … --resume <id>`. The
-  next daemon types that into the restarted shell once it is at its prompt, then continues it as any agent. Nothing
+  next daemon types that into the restarted shell once it is at its prompt, then continues it as any agent. It types
+  only on proof that the shell itself is at its prompt (`ShellPromptProbe`): never into a question its start-up files ask (a
+  key's passphrase, a `[Y/n]`), and not where it can't tell, as at a themed prompt that does not mark itself (`OSC 133;A`). Until then it holds the line, and after 10 seconds a note on the
+  terminal says that Claude was not resumed, why, and the command, with **Resume now** to type it at once. A held line goes
+  on to the next daemon; a shell that ends first leaves the note with the command. Nothing
   found: the shell comes back as a shell, and the log says why (`no-claude-process`, `no-conversation-found`, ...).
 
 ## CLI / MCP

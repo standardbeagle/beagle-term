@@ -62,18 +62,18 @@ internal sealed partial class ProcessRpcHandler
     /// The record a restart names (<c>process.spawn {continueOf}</c>), taken as soon as the program runs — once: a second
     /// spawn naming it finds nothing. Taken before the spawn's reply, which tells a pipes chat (<c>/claude</c>) what to
     /// send to continue: a pipe has no prompt for the daemon to type at, so its window sends it (<see cref="ContinueFor"/>).
+    /// A line that resumes an agent in the shell stays recorded, under <paramref name="heldBy"/>, until it is typed.
     /// </summary>
-    internal Shutdown.LedgerDecision? TakeContinuation(string? continueOf, bool autoContinueOff = false) =>
-        continueOf is null ? null : WithholdWhenOff(Ledger?.Take(continueOf), autoContinueOff);
+    internal Shutdown.LedgerDecision? TakeContinuation(string? continueOf, bool autoContinueOff = false, string? heldBy = null) =>
+        continueOf is null ? null : WithholdWhenOff(Ledger?.Take(continueOf, heldBy, autoContinueOff), autoContinueOff);
 
     /// <summary>
     /// The user's setting (<c>process.spawn {autoContinue: false}</c>) applied to a taken record: it is still this
     /// restart's — a claude in a shell is still resumed — but nothing is typed or sent to continue it.
     /// </summary>
     internal static Shutdown.LedgerDecision? WithholdWhenOff(Shutdown.LedgerDecision? decision, bool autoContinueOff) =>
-        autoContinueOff && decision is { Continue: true }
-            ? decision with { Continue = false, Why = "auto-continue is off for this window" }
-            : decision;
+        !autoContinueOff || decision is null ? decision
+            : (decision.Continue ? decision with { Continue = false, Why = "auto-continue is off for this window" } : decision) with { Then = decision.Then?.NotContinued() };
 
     /// <summary>The spawn's <c>autoContinue: false</c>: the user turned auto-continue off.</summary>
     internal static bool AutoContinueOff(JsonRpcRequest request) =>
@@ -90,7 +90,7 @@ internal sealed partial class ProcessRpcHandler
     /// Claude resumed in it first (<see cref="Shutdown.ShellAgentResume"/>). Otherwise the spawn's own
     /// <c>autoContinue</c> request, on the conversation's evidence.
     /// </summary>
-    private void ArmAutoContinue(ManagedProcess managed, (AutoContinueRequest Request, CutEvidence Evidence)? armed,
+    internal void ArmAutoContinue(ManagedProcess managed, (AutoContinueRequest Request, CutEvidence Evidence)? armed,
         string? continueOf = null, Shutdown.LedgerDecision? taken = null)
     {
         if (continueOf is not null && taken is { } decision)
@@ -100,9 +100,13 @@ internal sealed partial class ProcessRpcHandler
                 || (decision.Agent is { } recorded && ActivityClassifier.ProgramName(managed.Model.Command)?.ToLowerInvariant() == recorded);
             if (decision.ShellResume is { Count: > 0 } resume && managed.HasScreen && !spawnedClaude)
             {
-                _ = ResumeAgentInShellAsync(managed, decision, resume);
+                _ = ResumeAgentInShellAsync(managed, new HeldShellResume(decision, resume));
                 return;
             }
+            // What ran in the shell last can't be typed back in, but a conversation was waiting behind it.
+            if (HeldShellResume.From(decision.Then?.Waiting()) is not { } waiting) Ledger?.Release(managed.Id);
+            else if (managed.HasScreen && !spawnedClaude) _ = ResumeAgentInShellAsync(managed, waiting);
+            else GiveUpResume(managed, waiting, "This terminal runs an agent directly now, so there is no shell to type the command into.");
             if (decision.Agent is "claude" or "agy" && decision.ShellResumeWhy is { } why && !spawnedClaude)
                 ServerLog.Log($"autoContinue: {managed.Id} (restart of {continueOf}) comes back as a shell: its {decision.Agent} could not be resumed ({why})");
             if (!decision.Continue)
@@ -120,55 +124,6 @@ internal sealed partial class ProcessRpcHandler
         }
         if (armed is not { } a || AutoContinue is not { } coordinator || !managed.HasScreen) return;
         _ = coordinator.Arm(new ManagedProcessTarget(this, managed), a.Request, a.Evidence);
-    }
-
-    /// <summary>How long a Claude typed into a restarted shell is given to come up at its prompt before the continuation.</summary>
-    internal static readonly TimeSpan ShellAgentStartWait = TimeSpan.FromSeconds(60);
-
-    /// <summary>
-    /// Types <c>claude … --resume &lt;id&gt;</c> into the restarted shell once it is at its prompt, waits for that Claude to
-    /// be up and idle, then arms the continuation as for any agent. Logged at each step.
-    /// </summary>
-    private async Task ResumeAgentInShellAsync(ManagedProcess managed, Shutdown.LedgerDecision decision, IReadOnlyList<string> resume)
-    {
-        var agent = decision.Agent ?? "claude";
-        try
-        {
-            var line = Shutdown.ShellAgentResume.CommandLine(resume, managed.Model.Command);
-            var ready = await Shutdown.ShellAgentResume.WaitUntilReadyAsync(managed.Preview, () => managed.IsRunning).ConfigureAwait(false);
-            if (!ready)
-            {
-                ServerLog.Log($"autoContinue: {managed.Id} (restart of {decision.ProcessId}): the shell ended before its {agent} could be resumed");
-                return;
-            }
-            // Through the one writer: its guards (a screen, the user's unsent text) apply to this line too.
-            var outcome = await Input.WriteAsync(managed, InputPayload.Line(line, submit: true), InputPolicy.ShellResume,
-                caller: null, CancellationToken.None).ConfigureAwait(false);
-            if (!outcome.Written)
-            {
-                ServerLog.Log($"autoContinue: {managed.Id} (restart of {decision.ProcessId}): its {agent} was not resumed: {outcome.Reason}");
-                return;
-            }
-            ServerLog.Log($"autoContinue: {managed.Id} (restart of {decision.ProcessId}): resumed its {agent} in the shell");
-            if (!decision.Continue)
-            {
-                ServerLog.Log($"autoContinue: {managed.Id} (restart of {decision.ProcessId}) not armed: {decision.Why}");
-                return;
-            }
-            var deadline = DateTime.UtcNow + ShellAgentStartWait;
-            while (DateTime.UtcNow < deadline)
-            {
-                if (!managed.IsRunning) return;
-                var verdict = managed.CurrentActivity(DateTime.UtcNow);
-                if (managed.DetectedAgent == agent && verdict is { State: ActivityClassifier.Idle, Generic: false }) break;
-                await Task.Delay(500).ConfigureAwait(false);
-            }
-            ArmFromLedger(managed, decision);
-        }
-        catch (Exception ex)
-        {
-            ServerLog.Log($"autoContinue: {managed.Id}: resuming its {decision.Agent ?? "agent"} in the shell failed: {ex.GetType().Name}");
-        }
     }
 
     /// <summary>
@@ -227,6 +182,7 @@ internal sealed partial class ProcessRpcHandler
     private bool AnswerAutoContinueNote(string ownerProcessId, string id, string? actionId)
     {
         if (_autoContinueNotes is not { } store || store.Get(ownerProcessId, id) is null) return false;
+        if (id == ShellResumeNoteId) return AnswerResumeNote(store, ownerProcessId, actionId);
         if (actionId is null)
         {
             store.Remove(ownerProcessId, id, "dismissed");
@@ -246,20 +202,23 @@ internal sealed partial class ProcessRpcHandler
     internal bool AnswerAutoContinueNoteForTest(string ownerProcessId, string id, string? actionId) =>
         AnswerAutoContinueNote(ownerProcessId, id, actionId);
 
-    private void PostAutoContinueNote(string processId, string title, string markdown, bool withTurnOff)
-    {
-        if (_autoContinueNotes is not { } store) return;
-        var id = AutoContinueNotePrefix + Interlocked.Increment(ref _autoContinueNoteSeq);
-        var data = JsonSerializer.SerializeToElement(new { markdown });
-        List<SurfaceAction> actions = withTurnOff
+    private void PostAutoContinueNote(string processId, string title, string markdown, bool withTurnOff) =>
+        PutAutoContinueNote(AutoContinueNotePrefix + Interlocked.Increment(ref _autoContinueNoteSeq), processId, title, markdown, withTurnOff
             ? [new SurfaceAction(AutoContinueTurnOffAction, "Turn off for this agent", null, new SurfaceEffect("event", null, null), null)]
-            : [];
+            : []);
+
+    /// <summary>False when the store took no more notes; true without a store, where nobody reads any.</summary>
+    private bool PutAutoContinueNote(string id, string processId, string title, string markdown, List<SurfaceAction> actions)
+    {
+        if (_autoContinueNotes is not { } store) return true;
+        var data = JsonSerializer.SerializeToElement(new { markdown });
         // The consent carrier: the daemon's own, which no emitter may update or close.
         var record = new SurfaceRecord(id, processId, new SurfaceEmitter(UserConsent.Carrier, "BeagleTerm", null),
             UserConsent.Carrier, "markdown", title, "pinned", data, actions, "fresh", store.NextSeq(), DateTime.UtcNow,
             markdown.Length + 256);
-        if (store.Put(record, byUser: true) != SurfaceStore.PutResult.Ok)
-            ServerLog.Log($"autoContinue: note on {processId} not posted");
+        if (store.Put(record, byUser: true) == SurfaceStore.PutResult.Ok) return true;
+        ServerLog.Log($"autoContinue: note on {processId} not posted");
+        return false;
     }
 
     private void Notify(string processId, string title, string body, string reason)

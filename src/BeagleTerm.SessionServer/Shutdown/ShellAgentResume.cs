@@ -8,7 +8,7 @@ namespace BeagleTerm.SessionServer.Shutdown;
 /// gives a fresh shell. When the replace is announced, the daemon that is going finds the Claude under the shell and the
 /// conversation it was in — its argv when that names one, else the newest conversation of the directory it runs in —
 /// and records <c>claude … --resume &lt;id&gt;</c> (<see cref="ClaudeResumeArgv"/>, the one resume rule). The daemon
-/// that comes next types that into the restarted shell once it is at its prompt (<see cref="WaitUntilReadyAsync"/>),
+/// that comes next types that into the restarted shell once it is proven to be at its prompt (<see cref="HeldShellResume"/>),
 /// then the continuation follows as for any agent. No conversation found: the shell comes back as it is, and the log
 /// says why.
 /// </summary>
@@ -125,6 +125,18 @@ internal static class ShellAgentResume
         return null;
     }
 
+    /// <summary>
+    /// Whether the agent under the shell is the one <paramref name="resume"/> brings back: Claude by its conversation id;
+    /// agy, which names none, by the very same command line. Another conversation is another agent.
+    /// </summary>
+    internal static bool Runs(int rootPid, IReadOnlyList<AgentProcessDetector.ProcInfo> table, IReadOnlyList<string> resume)
+    {
+        if (rootPid <= 0 || table.Count == 0) return false;
+        if (ClaudeTurnTail.FromArgv(resume) is { SessionId: { } id })
+            return FindClaude(rootPid, table) is { } claude && ClaudeTurnTail.FromArgv(ClaudeArgv(claude)) is { SessionId: { } running } && running == id;
+        return resume is ["agy", ..] && FindAgent(rootPid, table, "agy") is { } agy && agy.Args.SequenceEqual(resume.Skip(1));
+    }
+
     /// <summary>Claude's own argv, program first: an interpreter-hosted one (<c>node …/claude …</c>) starts at its script.</summary>
     private static List<string> ClaudeArgv(AgentProcessDetector.ProcInfo p)
     {
@@ -153,31 +165,8 @@ internal static class ShellAgentResume
         return sb.ToString();
     }
 
-    /// <summary>How long a restarted shell is given to draw its prompt, and how long it must then stay quiet.</summary>
+    /// <summary>How long a restarted shell may take to come to its prompt before the user is told the line is held.</summary>
     internal static readonly TimeSpan ReadyWait = TimeSpan.FromSeconds(10);
+    /// <summary>How long the prompt must stand unchanged before the line is typed at it.</summary>
     internal static readonly TimeSpan Quiet = TimeSpan.FromMilliseconds(600);
-
-    /// <summary>
-    /// Waits until the shell has drawn something and gone quiet — its prompt — or <see cref="ReadyWait"/> has passed
-    /// regardless: a terminal's input is queued until the shell reads it, so a slow rc file delays the command, it does
-    /// not lose it. False when the shell ended first. The line itself is typed through the daemon's one input writer.
-    /// </summary>
-    internal static async Task<bool> WaitUntilReadyAsync(Func<string?> screen, Func<bool> alive,
-        TimeProvider? time = null, CancellationToken ct = default)
-    {
-        time ??= TimeProvider.System;
-        var start = time.GetUtcNow();
-        string? last = null;
-        var since = start;
-        while (time.GetUtcNow() - start < ReadyWait)
-        {
-            if (!alive()) return false;
-            var now = time.GetUtcNow();
-            var tail = screen();
-            if (tail != last) { last = tail; since = now; }
-            else if (!string.IsNullOrWhiteSpace(tail) && now - since >= Quiet) break;
-            await Task.Delay(TimeSpan.FromMilliseconds(150), time, ct).ConfigureAwait(false);
-        }
-        return alive();
-    }
 }

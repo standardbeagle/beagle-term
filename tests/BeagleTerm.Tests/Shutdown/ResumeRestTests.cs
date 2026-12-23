@@ -421,26 +421,6 @@ public sealed class ResumeRestTests : IDisposable
         Assert.Equal("no-conversation-found", none.ShellResumeWhy);
     }
 
-    /// <summary>The resume waits for the shell to draw its prompt and go quiet, and is never typed into a shell that ended.</summary>
-    [Fact]
-    public async Task TheResume_WaitsForTheShellsPrompt()
-    {
-        var screens = new Queue<string?>([null, "", "user@host:~$ "]);
-        string? last = null;
-        var quietReads = 0;
-        var ready = await ShellAgentResume.WaitUntilReadyAsync(() =>
-        {
-            if (screens.Count > 0) last = screens.Dequeue();
-            else quietReads++;
-            return last;
-        }, () => true);
-        Assert.True(ready);
-        Assert.Empty(screens);
-        Assert.True(quietReads >= 1);
-
-        Assert.False(await ShellAgentResume.WaitUntilReadyAsync(() => "$ ", () => false));
-    }
-
     /// <summary>The line is quoted in the shell's own way only when a word needs it.</summary>
     [Fact]
     public void TheLine_IsQuotedForTheShell()
