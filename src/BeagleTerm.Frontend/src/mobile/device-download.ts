@@ -146,12 +146,10 @@ export async function downloadToDevice(
           throw new TransferError('The download was stopped. This phone may have been signed out, or may no longer transfer files.', 'stopped');
         case 'failed':
           throw new TransferError(status.message || 'The download failed.', status.error || 'failed');
-        case 'opening':
-        case 'ready':
-          if (heard - submitted < START_WITHIN_MS) break;
-          await drop();
-        // falls through
         default:
+          // The browser has not asked for the file yet.
+          if (status.state !== 'expired' && heard - submitted < START_WITHIN_MS) break;
+          await drop();
           throw new TransferError('This browser did not start the download. Allow downloads for this site, or open BeagleTerm in your browser instead of the installed app.', 'not-started');
       }
     }

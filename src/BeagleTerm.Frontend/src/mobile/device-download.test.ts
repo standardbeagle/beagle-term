@@ -1,3 +1,4 @@
+// @vitest-environment happy-dom
 import { describe, expect, it, vi } from 'vitest';
 import { downloadToDevice, LOST_AFTER_MS, START_WITHIN_MS, submitToFrame, type DeviceDownloadEnv } from './device-download';
 
