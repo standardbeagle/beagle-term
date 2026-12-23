@@ -6,7 +6,7 @@
  */
 import path from 'node:path';
 import { test, expect, type Locator, type Page } from '@playwright/test';
-import { runCommand, waitForSession } from '../fixtures';
+import { closeAllSessions, runCommand, waitForSession } from '../fixtures';
 
 const shots = process.env.BEAGLE_NARROW_HEADER_SHOTS;
 const COMMAND = 'Write-Output "the quick brown fox jumps over the lazy dog and runs home"';
@@ -36,6 +36,11 @@ const measure = (header: Locator) =>
         .map((b) => b.textContent?.trim()),
     };
   });
+
+// The list folds all but its last 12 commands, so what an earlier test ran must not be counted.
+test.beforeEach(async () => {
+  await closeAllSessions();
+});
 
 test('in a narrow window the command stays readable and its buttons go below it', async ({ page }) => {
   await page.setViewportSize({ width: 1400, height: 820 });
