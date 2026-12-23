@@ -233,6 +233,15 @@ describe('labels', () => {
     expect(groupByProject('local', [done, { ...kept, id: 'b' }])[0].running).toBe(1);
   });
 
+  it('says the question before the slot, and the slot where the question is not known', () => {
+    const asking = (why: unknown) => parseBacklogItem({
+      id: 'a', project: 'p', state: 'running', activity: 'needs-input', why,
+      slot: { held: true, idleSince: null, text: 'idle, keeps its slot: it asked you a question' }
+    })!;
+    expect(backlogDetail(asking({ level: 'needs-you', rank: 0, headline: 'Waiting on you', detail: 'Trust this folder?' }))).toBe('Trust this folder?');
+    expect(backlogDetail(asking(undefined))).toBe('idle, keeps its slot: it asked you a question');
+  });
+
   it('offers retry and the terminal only where they apply', () => {
     expect(canRetry({ state: 'failed' })).toBe(true);
     expect(canRetry({ state: 'finished' })).toBe(true);
