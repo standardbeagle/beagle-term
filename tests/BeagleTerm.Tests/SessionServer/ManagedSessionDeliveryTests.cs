@@ -156,7 +156,7 @@ public class ManagedSessionDeliveryTests
     }
 
     private static ManagedSession NewSession(FakePtyConnection pty)
-        => new("sess-1", "test", "bash", "/tmp", pty);
+        => new("sess-1", "test", "bash", "/work", pty);
 
     private static async Task PollAsync(Func<bool> cond)
     {

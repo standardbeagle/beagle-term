@@ -130,6 +130,8 @@ internal sealed class BacklogRpcHandler : RpcHandlerBase
             waitingText = text,
             processId = i.ProcessId,
             activity = i.State == BacklogStates.Running && i.ProcessId is { } pid ? Service.ActivityOf(pid) : null,
+            // What its terminal is asking, and since when, in the words every other surface shows (ActivityWhy).
+            why = i.State == BacklogStates.Running && i.ProcessId is { } asked ? Service.WhyOf(asked)?.Wire(DateTime.UtcNow) : null,
             // A running item whose agent is not working: whether it still counts towards the running cap, since when it
             // is idle, and the words to show (DESIGN.md §5.2). Null while it works.
             slot = slot is null ? null : new { held = !slot.Finished, idleSince = slot.Since, text = slot.Text },

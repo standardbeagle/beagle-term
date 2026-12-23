@@ -4,7 +4,7 @@ import type { UserOpened } from './user-open';
 import { flushSync, tick } from 'svelte';
 import { reportedExitCode, type ExitReport } from '$lib/utils/exit-status';
 import { send, on, onConnectionChange } from '$lib/stores/messages';
-import { silenceDeadline } from '$lib/stores/rpc';
+import { silenceDeadline, tryRequest, type RpcOutcome } from '$lib/stores/rpc';
 import { interruptions } from '$lib/stores/interruptions.svelte';
 import { isRemoteSessionManager } from '$lib/utils/source';
 import type { ProcessModel, ProcessModelState, ProcessKind } from '$lib/types/session-models';
@@ -86,6 +86,15 @@ export const WHEN_RENDERED_BOUND_MS = 2_000;
 export interface SendInputOptions {
   /** This write starts a `/claude` turn (B11): the daemon counts it. Never set for an answer or an interrupt. */
   turnStart?: boolean;
+  /** Who types, so keys the program never read can come back to them (unread-typing.svelte.ts). */
+  typist?: string;
+}
+
+/** What was typed into a program and never read, once it has ended. */
+export interface UnreadTypingAnswer {
+  text: string;
+  /** Some typing was not read, and may have been hidden input: it is told of, never shown. */
+  withheld: boolean;
 }
 
 /** How a {@link processStore.killProcess} ended. Never a silent no-op. */
@@ -664,8 +673,19 @@ function createProcessStore() {
     const smId = sessionManagerId ?? processes.get(processId)?.sessionManagerId;
     if (smId) payload.sessionManagerId = smId;
     if (opts?.turnStart) payload.turnStart = true;
+    if (opts?.typist) payload.typist = opts.typist;
     send('process:input', payload);
     return correlationId;
+  }
+
+  /**
+   * What `typist` typed into a program that has ended and that it never read. The daemon answers once, in the order of
+   * the keys, so nothing typed after the asking is missed and nothing comes back twice.
+   */
+  function takeUnread(processId: string, typist: string, sessionManagerId?: string): Promise<RpcOutcome<UnreadTypingAnswer>> {
+    const smId = sessionManagerId ?? processes.get(processId)?.sessionManagerId;
+    return tryRequest<UnreadTypingAnswer>('process:take-unread',
+      { processId, typist, ...(smId ? { sessionManagerId: smId } : {}) });
   }
 
   /**
@@ -1087,6 +1107,7 @@ function createProcessStore() {
     foregroundProcess,
     killProcess,
     sendInput,
+    takeUnread,
     resizeProcess,
     ackOutput,
     onOutput,

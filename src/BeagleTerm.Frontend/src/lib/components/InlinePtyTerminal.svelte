@@ -61,6 +61,8 @@
   import { slotWaitStore } from '$lib/stores/slot-waits.svelte';
   import SlotWaitStrip from './SlotWaitStrip.svelte';
   import DrainHoldStrip from './DrainHoldStrip.svelte';
+  import UnreadTypingStrip from './UnreadTypingStrip.svelte';
+  import { TYPIST, unreadTyping } from '$lib/stores/unread-typing.svelte';
   import { replaceFlows } from '$lib/stores/replace-flows.svelte';
   import { spawnedLaunch, type SpawnedLaunch } from '$lib/stores/launch';
   import { on } from '$lib/stores/messages';
@@ -103,7 +105,13 @@
     continueOf?: string;
     /** Attached, but a program the user's own command started (`sm:terminal`): may take the keyboard. */
     fromCommand?: boolean;
+    /** When the command that started it was submitted (ms). */
+    submittedAt?: number;
+    /** No typed line opened it (Execution.untyped). */
+    untyped?: boolean;
     executionId: string;
+    /** The desktop process whose pane holds this block: its command box gets what the program never read. */
+    ownerProcessId?: string | null;
     isFullscreen?: boolean;
     completed?: boolean;
     refreshToken?: number;
@@ -124,9 +132,9 @@
 
   let {
     command, args = [], psSessionId: _psSessionId, attachSessionId, sessionManagerId, cwd, cwdOf, respawnOf, continueOf,
-    fromCommand = false, executionId: _executionId, isFullscreen = false, completed = false,
+    fromCommand = false, executionId: _executionId, ownerProcessId = null, isFullscreen = false, completed = false,
     refreshToken = 0,
-    onSessionCreated, onSessionExited, onFocus, onBlur, cardSize = null, onUserSized
+    onSessionCreated, onSessionExited, onFocus, onBlur, cardSize = null, onUserSized, submittedAt, untyped = false
   }: Props = $props();
 
   let containerRef: HTMLDivElement;
@@ -161,7 +169,9 @@
   const inputCorrelations = new Set<string>();
   const INPUT_CORRELATIONS_MAX = 64;
   function sendTyped(id: string, data: string) {
-    const correlationId = processStore.sendInput(id, data, routeManager(id));
+    const manager = routeManager(id);
+    unreadTyping.noteTyped({ executionId: _executionId, processId: id, ownerProcessId, sessionManagerId: manager, program: programName });
+    const correlationId = processStore.sendInput(id, data, manager, { typist: TYPIST });
     inputCorrelations.add(correlationId);
     if (inputCorrelations.size > INPUT_CORRELATIONS_MAX) {
       const oldest = inputCorrelations.values().next().value;
@@ -1193,6 +1203,12 @@
         }
       }
 
+      /** The program never started: say that what was held for it went nowhere. */
+      function noteNeverSent() {
+        if (!pendingInput.take().data) return;
+        unreadTyping.neverSent({ executionId: _executionId, ownerProcessId, program: programName });
+      }
+
       /** This stream's flow-control acks, made on first use once the process id is known. */
       function flowFor(id: string | null): OutputFlow | null {
         if (!id || exited || destroyed) return null;
@@ -1522,6 +1538,7 @@
         const early = processStore.takeEarlyExit(payload.processId) ?? payload.ended;
         if (early) {
           if (!exited) handleExit(early.exitCode ?? null);
+          unreadTyping.ended(payload.processId, true);
         } else if (payload.existing) {
           // Another window started it (the daemon starts a tile's command once): this one attaches, which paints its screen.
           attachCorrelationId = processStore.attachProcess(boundId, routeManager(boundId), lastCols, lastRows);
@@ -1549,6 +1566,9 @@
           if (verdict === 'gone') {
             pty?.terminal.writeln(`\x1b[90m[process no longer running]\x1b[0m`);
             handleExit(-1);
+            unreadTyping.ended(target, false);
+          } else if (verdict === 'ended') {
+            unreadTyping.ended(target, false);
           } else if (verdict === 'restarted') {
             desktopStore.reportProcessesLostWithDaemon([target]);
           } else if (verdict === 'undelivered') {
@@ -1577,6 +1597,7 @@
             // onSessionExited) forget its restore record.
             pty?.terminal.writeln(`\x1b[90m[process no longer running]\x1b[0m`);
             handleExit(-1);
+            unreadTyping.ended(attachTarget, false);
           } else if (verdict === 'failed') {
             // Not proven gone: an `unverified` interruption, never a raw error line. The block keeps
             // its screen and record; it is retried quietly, then its pane marker (below) offers
@@ -1595,6 +1616,7 @@
         if (payload.code === 'session-manager-gone' || payload.code === 'slot-cancelled') return;
         spawnFailure = payload.error;
         pty?.terminal.writeln(`\x1b[31m${payload.error}\x1b[0m`);
+        noteNeverSent();
         handleExit(-1);
       });
 
@@ -1604,6 +1626,7 @@
         if (ourSessionCreated || !spawnCorrelationId || exited) return;
         spawnCorrelationId = null;
         slotCorrelationId = null;
+        noteNeverSent();
         handleExit(-1);
       });
 
@@ -1651,7 +1674,7 @@
       // unconditionally on every fresh spawn, up to 30s after the submit if the route waited.
       // A block for this same process that unmounted while starting (re-keyed, regrouped) hands
       // its claim and held keys to this one.
-      const adopted = containerRef ? centerFocus.adoptSpawn(desktopOf(containerRef), attachSessionId ?? null) : null;
+      const adopted = containerRef ? centerFocus.adoptSpawn(desktopOf(containerRef), attachSessionId ?? null, containerRef) : null;
       if (adopted && containerRef) {
         if (adopted.pending) pendingInput.prepend(adopted.pending);
         ownClaim = adopted.claim;
@@ -1669,7 +1692,7 @@
         // refuses when the user has moved on since submitting, the desktop is not on screen, or the
         // block is only re-attaching (a restore, a tmux pane, a reconnect). It used to focus itself
         // unconditionally on every fresh spawn, up to 30s after the submit if the route waited.
-        const claim = centerFocus.claimSpawn(containerRef, { spawned: !attachSessionId });
+        const claim = centerFocus.claimSpawn(containerRef, { spawned: !attachSessionId, key: attachSessionId, submittedAt, untyped });
         if (claim.granted) {
           ownClaim = claim;
           ownClaimAt = Date.now();
@@ -1683,6 +1706,8 @@
           onFocus?.();
           watchFirstFocus(claim);
         }
+      } else if (containerRef) {
+        centerFocus.noteAttached(containerRef);
       }
 
       /**
@@ -1805,6 +1830,8 @@
   $effect(() => () => stopHeightDrag?.());
 
 </script>
+
+<UnreadTypingStrip executionId={_executionId} />
 
 <!-- svelte-ignore a11y_click_events_have_key_events -->
 <!-- svelte-ignore a11y_no_static_element_interactions -->

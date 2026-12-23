@@ -47,6 +47,8 @@ export interface WorkItem extends WorkDescription {
   host: string | null;
   running: boolean;
   needsUser: boolean;
+  /** What it asks, in the session server's words; null when it asks nothing or cannot say. */
+  asks?: string | null;
   /** It ended, and not well: it stays until the user has seen it. */
   failed: boolean;
   /** The user has seen how it ended; kept with its record by who holds it. */

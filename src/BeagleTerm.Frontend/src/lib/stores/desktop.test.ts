@@ -1344,6 +1344,29 @@ describe("a pane header's Split right / Split down", () => {
     }));
   });
 
+  it('leaves the front where it is when another command was submitted before the pane came up', async () => {
+    const { centerFocus } = await import('./center-focus.svelte');
+    restoreTwoShells();
+    setupSessionManager('sm-new', 'local', null);
+    try {
+      centerFocus.noteSubmit('d1');
+      const place = { beside: 'd1-p1', split: { dir: 'h' as const } };
+      const late = desktopStore.createPtyProcess('d1', undefined, undefined, 'sm-new', { ...place, submittedAt: Date.now() - 5_000 });
+      expect(desktopStore.visiblePaneLayout('d1')!.root).toMatchObject({
+        children: [{ id: 'd1-p0' }, { children: [{ id: 'd1-p1' }, { id: late }] }]
+      });
+      expect(desktopStore.desktops[0].foregroundProcessId).toBe('d1-p1');
+      // Also when the later command was typed in another shell than the pane opens beside.
+      desktopStore.createPtyProcess('d1', undefined, undefined, 'sm-new', { ...place, beside: 'd1-p0', submittedAt: Date.now() - 5_000 });
+      expect(desktopStore.desktops[0].foregroundProcessId).toBe('d1-p1');
+      // The last command's own pane comes up in front.
+      const last = desktopStore.createPtyProcess('d1', undefined, undefined, 'sm-new', { ...place, submittedAt: Date.now() });
+      expect(desktopStore.desktops[0].foregroundProcessId).toBe(last);
+    } finally {
+      centerFocus.reset();
+    }
+  });
+
   it('splits a process shown alone into a layout of two, the new terminal on the right', () => {
     emit('desktop:restored', {
       desktops: [{ id: 'd1', name: 'd1', sortOrder: 0, isActive: true,

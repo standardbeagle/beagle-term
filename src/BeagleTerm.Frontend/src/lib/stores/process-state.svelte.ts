@@ -8,6 +8,7 @@ import { panelTileId } from '$lib/utils/pane-tabs';
 import { refusedWhileLinkDown } from '$lib/stores/send-refusals';
 import { connectFailedStatus, setupOf } from '$lib/utils/host-setup';
 import { connectOptions } from './user-open';
+import { centerFocus } from './center-focus.svelte';
 import { send } from '$lib/stores/messages';
 import { sendLayoutCommand } from './layout-commands';
 import { environmentStore } from '$lib/stores/environment.svelte';
@@ -39,7 +40,7 @@ export interface ProcessStateDeps {
   createDesktopPtyTerminal(
     processId: string,
     tile: TileCommandSource,
-    opts: { sessionManagerId: string; attachSessionId?: string; cwd?: string; cwdOf?: string }
+    opts: { sessionManagerId: string; attachSessionId?: string; cwd?: string; cwdOf?: string; submittedAt?: number; untyped?: true }
   ): string | null;
   /** Show `processId` beside the desktop's foreground process (desktop.svelte `splitWith`). */
   splitWith?(desktopId: string, processId: string): void;
@@ -314,7 +315,7 @@ export function createProcessState(ctx: DesktopContext, deps: ProcessStateDeps) 
       /**
        * With `beside`: split THAT pane this way (desktop-panes `addPane`, tmux split-window's path)
        * and give the new terminal the focus, as split-window does — a pane header's Split right /
-       * Split down. Without it, `beside` keeps the old two-way split and the keyboard where it was.
+       * Split down — unless a command was submitted after `submittedAt`. Without it, `beside` keeps the old two-way split and the keyboard where it was.
        */
       split?: SplitOptions;
       /**
@@ -324,6 +325,10 @@ export function createProcessState(ctx: DesktopContext, deps: ProcessStateDeps) 
       docked?: boolean;
       /** The user asked for this terminal on this host (user-open.ts). */
       byUser?: boolean;
+      /** When the line that opens it was submitted (ExecutionTarget.submittedAt). Left out: no typed line does. */
+      submittedAt?: number;
+      /** Set here for the connect's second pass, where `submittedAt` is filled in: no typed line opens it. */
+      untyped?: true;
     },
     processId?: string,
     /** The key `sessionManagerId` was connected under, when this module chose it. */
@@ -339,6 +344,11 @@ export function createProcessState(ctx: DesktopContext, deps: ProcessStateDeps) 
       // AND never disconnected on kill — one orphaned runspace leaks per PTY.
       const pid = processId ?? crypto.randomUUID();
       const src = options?.source;
+      // Asked for now, however long the connect takes: a command submitted meanwhile is a later one (claimSpawn).
+      const asked = {
+        ...options,
+        ...(options?.submittedAt === undefined ? { submittedAt: Date.now(), untyped: true as const } : {})
+      };
       sessionManagerStore.createSessionManager(src?.kind ?? 'local', src?.uri ?? null, undefined, pid,
         ...connectOptions(undefined, options?.byUser)).then((result) => {
         // The desktop was closed (detached) or shut down while the connect was out. The tile was
@@ -348,7 +358,7 @@ export function createProcessState(ctx: DesktopContext, deps: ProcessStateDeps) 
           void sessionManagerStore.disconnect(result.sessionManagerId, { desktopId, processId: pid, type: 'pty', sessionKey: pid });
           return;
         }
-        createPtyProcess(desktopId, command, args, result.sessionManagerId, options, pid, pid);
+        createPtyProcess(desktopId, command, args, result.sessionManagerId, asked, pid, pid);
       }).catch((err: Error) => {
         console.error('[process-state] createSessionManager failed (PTY):', err.message);
         notificationStore.showToast('Connection failed', err.message, 'error',
@@ -398,7 +408,10 @@ export function createProcessState(ctx: DesktopContext, deps: ProcessStateDeps) 
       if (options?.split) {
         // Past the pane limit the layout refuses, and the tile is a tab of its own, in front.
         deps.addPane?.(desktopId, resolvedProcessId, beside, options.split);
-        ctx.setForeground(desktopId, resolvedProcessId);
+        // The front is what the command input types into: after a later command it goes back to what it was, which can
+        // be another shell than `beside`.
+        const later = options.submittedAt !== undefined && centerFocus.submittedAfter(desktopId, options.submittedAt);
+        ctx.setForeground(desktopId, later ? (previousForeground ?? beside) : resolvedProcessId);
       } else {
         deps.splitWith?.(desktopId, resolvedProcessId);
       }
@@ -406,7 +419,9 @@ export function createProcessState(ctx: DesktopContext, deps: ProcessStateDeps) 
     deps.createDesktopPtyTerminal(resolvedProcessId, { command: process.command, args: process.args }, {
       sessionManagerId,
       ...(options?.cwd ? { cwd: options.cwd } : {}),
-      ...(options?.cwdOf ? { cwdOf: options.cwdOf } : {})
+      ...(options?.cwdOf ? { cwdOf: options.cwdOf } : {}),
+      ...(options?.submittedAt !== undefined ? { submittedAt: options.submittedAt } : {}),
+      ...(options?.untyped ? { untyped: true } : {})
     });
 
     return resolvedProcessId;

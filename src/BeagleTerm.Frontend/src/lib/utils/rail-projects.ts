@@ -1,5 +1,5 @@
 /**
- * The Projects lens's grouping (spec v11 §6, phase 3): the same nodes the Sessions lens shows,
+ * The Projects lens's grouping (spec v11 §6, phase 3): the same nodes the Desktops lens shows,
  * regrouped by repository → checkout. Pure: the store resolves each node's binding (its host, its
  * path and the `RepoIdentity` the daemon read for it) and this decides where it goes.
  *

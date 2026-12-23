@@ -1,6 +1,6 @@
 /**
  * One terminal, described once, for every card and row that shows it (docs/design/terminal-names.md, Decision 4):
- * the desktop Inbox, the phone's cards, the dock and the Sessions rail all build from {@link terminalDescriptor} and
+ * the desktop Inbox, the phone's cards, the dock and the Desktops rail all build from {@link terminalDescriptor} and
  * differ only in layout — {@link inboxCardModel} shows all of it, {@link phoneCardModel} a compact subset.
  *
  * Every fact is the daemon's (the `process.activity` push and `process.listActivity`): the NAME it resolved

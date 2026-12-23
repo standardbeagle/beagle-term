@@ -743,6 +743,13 @@ function createDesktopStore() {
     return { desktopId: found.desktopId, processId: found.processId, executionId: found.executionId };
   }
 
+  /** The DETACHED desktop holding a daemon process, when one does: reattaching it is how to see the process. */
+  function detachedDesktopShowing(daemonProcessId: string): { desktopId: string; name: string } | undefined {
+    const found = findDaemonProcessOwner(daemonProcessId);
+    const entry = found?.detached ? detachedDesktops.find((d) => d.id === found.desktopId) : undefined;
+    return entry ? { desktopId: entry.id, name: entry.name } : undefined;
+  }
+
   /**
    * The open desktop showing a daemon process — as a tile, or as the live terminal of a block (a
    * program run from the command bar). Activity is reported by daemon process id; only this store
@@ -2602,6 +2609,12 @@ function createDesktopStore() {
     setInputOf(processId: string, value: string): void {
       updateProcessStateFn(processId, (s) => { s.inputBuffer = value; });
     },
+    /** A pane's command box: its text and its desktop. Null where there is none (a terminal tile, a chat, a page). */
+    commandBoxOf(processId: string): { desktopId: string; text: string } | null {
+      const owner = membership.ownerOf(processId);
+      if (!owner || frontKindOf(owner.process) !== 'session') return null;
+      return { desktopId: owner.desktopId, text: processStates.get(processId)?.inputBuffer ?? '' };
+    },
     get connectionStatus() { return connectionStatus; },
 
     initialize,
@@ -2931,6 +2944,7 @@ function createDesktopStore() {
     adoptAttachedPty: adoptCreatedPty,
     locateDaemonProcess,
     locateDaemonProcessPane,
+    detachedDesktopShowing,
     sessionManagerOfSource,
     daemonProcessesInPane,
     resolveNotificationTarget,

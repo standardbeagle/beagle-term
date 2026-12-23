@@ -106,6 +106,8 @@
   import FleetPanel from '$lib/components/fleet/FleetPanel.svelte';
   import { fleetPanel } from '$lib/stores/fleet-allocation.svelte';
   import { projectPanel } from '$lib/stores/project-summary.svelte';
+  import { showTerminal } from '$lib/stores/show-terminal';
+  import { unplacedStore } from '$lib/stores/unplaced.svelte';
   import type { FleetAgent } from '$lib/types/fleet';
   import ReportProblem from '$lib/components/ReportProblem.svelte';
   import ClipboardPrompt from '$lib/components/ClipboardPrompt.svelte';
@@ -327,13 +329,9 @@
     return true;
   }
 
-  /** The project panel's terminal and prompt rows: the terminal, wherever this window shows it. */
+  /** The project panel's terminal and prompt rows: the terminal, put on this desktop when it is on none. */
   function focusProjectTerminal(processId: string): boolean {
-    const pane = desktopStore.locateDaemonProcessPane(processId);
-    if (!pane) return false;
-    desktopStore.setActiveDesktop(pane.desktopId);
-    desktopStore.foregroundProcess(pane.desktopId, pane.processId);
-    centerFocus.request(pane.desktopId, { executionId: pane.executionId });
+    if (!showTerminal(processId)) return false;
     projectPanel.close();
     return true;
   }
@@ -1144,7 +1142,9 @@
       // dock (`window:call`, window-call-wiring.ts).
       startWindowCalls(overlayManager),
       // Usage statistics: the backend's answer, and the first-run card while it says "ask".
-      telemetryStore.start()
+      telemetryStore.start(),
+      // Terminals on no desktop: the Inbox lists the ones waiting on you, dock open or not.
+      unplacedStore.start()
     ];
 
     // Jobs are listed per manager as each connects (background-jobs.svelte.ts); the `job:list` replies

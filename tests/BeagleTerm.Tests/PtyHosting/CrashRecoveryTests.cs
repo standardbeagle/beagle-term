@@ -21,7 +21,8 @@ namespace BeagleTerm.Tests.PtyHosting;
 [Collection("PtyHost")]
 public sealed class CrashRecoveryTests : IAsyncLifetime
 {
-    private readonly string _root = Path.Combine(Path.GetTempPath(), "bt-crash-" + Guid.NewGuid().ToString("N")[..8]);
+    private readonly TestTempDir _temp = TestTempDir.Create("crash");
+    private string _root => _temp.File("r");
     private PtyHostRouting.Options _options = null!;
 
     public Task InitializeAsync() => Task.CompletedTask;
@@ -57,7 +58,7 @@ public sealed class CrashRecoveryTests : IAsyncLifetime
         }
         catch (Exception) { /* the host is gone */ }
         await PtyHostRouting.ResetForTestsAsync();
-        try { Directory.Delete(_root, recursive: true); } catch (IOException) { } catch (UnauthorizedAccessException) { }
+        _temp.Dispose();
 
         var sw = Stopwatch.StartNew();
         while (programs.Any(Runs) && sw.Elapsed < TestTimeouts.Hang) await Task.Delay(100);

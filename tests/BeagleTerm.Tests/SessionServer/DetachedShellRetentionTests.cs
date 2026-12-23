@@ -60,7 +60,8 @@ public class DetachedShellRetentionTests
     public async Task AnAgedIdleUserShellSurvivesTheSweepWithItsVariablesFunctionsCwdAndEnv()
     {
         var server = NewServer();
-        var dir = Directory.CreateTempSubdirectory("beagle-b02-").FullName;
+        using var temp = TestTempDir.Create("b02");
+        var dir = temp.Path;
         try
         {
             const string sessionKey = "desktop-pane-b02-kept";
@@ -110,7 +111,6 @@ public class DetachedShellRetentionTests
         finally
         {
             await server.DisposeAsync();
-            try { Directory.Delete(dir, recursive: true); } catch { /* a runspace may still hold it */ }
         }
     }
 

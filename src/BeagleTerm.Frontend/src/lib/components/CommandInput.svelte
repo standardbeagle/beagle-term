@@ -321,6 +321,26 @@
   }
 
   /**
+   * Where a line submitted now runs, with the submit on record. Called at the keypress: a later submit is later.
+   * `draft`: a line was already in the entry (a Rerun), so what is there is not typed ahead for this one.
+   */
+  function submitTarget(draft = false): ExecutionTarget | null {
+    const target = desktopStore.captureExecutionTarget();
+    // If this turns into a terminal (vim, htop, ssh), that terminal takes the keyboard when it
+    // binds — unless the user has moved on by then (center-focus claimSpawn).
+    // What is typed after this submit lives in THIS process's buffer, wherever the foreground goes.
+    const submitter = target?.processId ?? null;
+    typingAhead = submitter && target?.desktopId
+      ? { processId: submitter, desktopId: target.desktopId, at: Date.now(), asked: centerFocus.userAskedSeq }
+      : null;
+    centerFocus.noteSubmit(target?.desktopId, submitter ? {
+      read: () => draft ? '' : desktopStore.inputOf(submitter),
+      clear: () => desktopStore.setInputOf(submitter, '')
+    } : null);
+    return target ? { ...target, submittedAt: Date.now() } : null;
+  }
+
+  /**
    * Handle command execution with /x interception.
    * If the command is a /x command and the handler is available, it will be
    * handled by the Terminal component. Otherwise, normal execution proceeds.
@@ -335,18 +355,7 @@
     // below and into the PTY route. The backend's routing can wait up to 30s behind a running
     // command; reading the active tab after it sent the command to whatever the user had switched
     // to in the meantime — possibly a different host.
-    const target = from ?? desktopStore.captureExecutionTarget();
-    // If this turns into a terminal (vim, htop, ssh), that terminal takes the keyboard when it
-    // binds — unless the user has moved on by then (center-focus claimSpawn).
-    // What is typed after this submit lives in THIS process's buffer, wherever the foreground goes.
-    const submitter = target?.processId ?? null;
-    typingAhead = submitter && target?.desktopId
-      ? { processId: submitter, desktopId: target.desktopId, at: Date.now(), asked: centerFocus.userAskedSeq }
-      : null;
-    centerFocus.noteSubmit(target?.desktopId, submitter ? {
-      read: () => desktopStore.inputOf(submitter),
-      clear: () => desktopStore.setInputOf(submitter, '')
-    } : null);
+    const target = from ?? submitTarget();
     // The keypress is when the user submitted, and what fe.cmd.* measure from.
     const submittedAt = performance.now();
     // Bash mode preference from this desktop's overlay, read at the same moment for the same
@@ -393,17 +402,17 @@
   async function runAlternate(line: string) {
     // Before the entry is emptied: a line that cannot be sent stays in it.
     if (holdWhileLinkDown(line)) return;
-    const target = desktopStore.captureExecutionTarget();
     const cliRow = isCli ? cli : undefined;
     const known = previewed?.line === line ? previewed.match : undefined;
     const ask = enhanceQuestion(line);
     clearCompletions();
     desktopStore.setInput('');
     if (!line.trim()) return;
+    const target = submitTarget();
     // Elsewhere than the CLI, Ctrl+Enter without a rule is Enter: the host needs no asking.
     const match = !cliRow ? true : known !== undefined ? known : await fetchEnhancedPreview(ask.sessionManagerId, ask.command, ask.bashMode, { timeoutMs: 2_000 });
     if (match && target) await handleExecute(line, 'other', target);
-    else if (cliRow) await runInPane(line, cliRow);
+    else if (cliRow) await runInPane(line, cliRow, target?.submittedAt);
   }
 
   /** The line as its host will read it: an `@machine` in front names the host and is not part of the command. */
@@ -445,7 +454,7 @@
    * The CLI's Ctrl+Enter: the line runs as a terminal in a new pane to the right, on the effective target (the force-PTY path
    * with a pane placement), accepted in the CLI's order like any command.
    */
-  async function runInPane(line: string, cliRow: NonNullable<typeof cli>) {
+  async function runInPane(line: string, cliRow: NonNullable<typeof cli>, submittedAt: number | undefined) {
     if (!line.trim() || !desktopId) return;
     if (holdWhileLinkDown(line, cliRow.id)) return;
     const token = parseOneShot(line);
@@ -461,7 +470,7 @@
     const source = sm && sm.connectionKind !== 'local' && sm.connectionUri ? { kind: sm.connectionKind, uri: sm.connectionUri } : undefined;
     const [executable, ...args] = parseCommandLine(command);
     desktopStore.createPtyProcess(desktopId, executable, args, undefined, {
-      name: command, byUser: true, ...(source ? { source } : {}), beside: cliRow.id, split: splitOptionsFor('right')
+      name: command, byUser: true, ...(submittedAt !== undefined ? { submittedAt } : {}), ...(source ? { source } : {}), beside: cliRow.id, split: splitOptionsFor('right')
     });
   }
 
@@ -507,7 +516,7 @@
             : `No machine named ${token.name}.`,
           actions: [
             { label: `Run it as typed on ${home?.label ?? 'this machine'}`, run: () => { entryQuestion = null; void dispatch(target, home, line, submittedAt, enhance); } },
-            { label: 'Cancel', run: () => { entryQuestion = null; desktopStore.setInput(line); } }
+            { label: 'Cancel', run: () => { entryQuestion = null; keepLine(line, target.processId); } }
           ]
         };
         return;
@@ -535,8 +544,8 @@
       entryQuestion = {
         text: `${machine.label} is disconnected.`,
         actions: [
-          { label: 'Pick another machine', run: () => { entryQuestion = null; desktopStore.setInput(command); consoleUi.openTarget(); } },
-          { label: 'Dismiss', run: () => { entryQuestion = null; desktopStore.setInput(command); } }
+          { label: 'Pick another machine', run: () => { entryQuestion = null; keepLine(command, target.processId); consoleUi.openTarget(); } },
+          { label: 'Dismiss', run: () => { entryQuestion = null; keepLine(command, target.processId); } }
         ]
       };
       return;
@@ -550,7 +559,7 @@
           text: `PsBash didn't load on ${machine.label}.`,
           actions: [
             { label: 'Run this as pwsh', run: () => { entryQuestion = null; void dispatch(target, machine, command, submittedAt, enhance, true, typed); } },
-            { label: 'Cancel', run: () => { entryQuestion = null; desktopStore.setInput(command); } }
+            { label: 'Cancel', run: () => { entryQuestion = null; keepLine(command, target.processId); } }
           ]
         };
         return;
@@ -1480,13 +1489,10 @@
 
   /** Runs `line` as if typed and submitted here: a block's Rerun goes the same way as Enter (`enhance`: handleExecute). */
   export function runLine(line: string, enhance: EnhanceKey | null) {
-    if (!line.trim()) return;
+    if (!line.trim() || holdWhileLinkDown(line)) return;
     inputElement?.focus();
-    // A line being typed is not the user's to lose to a Rerun: it is back once the rerun is sent.
-    const draft = desktopStore.inputBuffer;
-    void handleExecute(line, enhance).then(() => {
-      if (draft && !desktopStore.inputBuffer) desktopStore.setInput(draft);
-    });
+    // A line being typed is not the user's to lose to a Rerun, nor the rerun's program's to get.
+    void handleExecute(line, enhance, desktopStore.inputBuffer ? submitTarget(true) : null);
   }
 
   /**

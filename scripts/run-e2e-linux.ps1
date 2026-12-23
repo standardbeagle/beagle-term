@@ -210,6 +210,10 @@ function Invoke-Run {
     if (-not (Wait-Url "http://127.0.0.1:$frontendPort/" 120)) { $run.reason = "frontend (:$frontendPort) did not come up in 2 min"; Say $run.reason Red; $script:result = 2; return }
     $run.setupMinutes = [math]::Round(((Get-Date) - $setupBegan).TotalMinutes, 1)
 
+    # This run's Vite is always a fresh one, and its first page load transforms the whole app: on a busy
+    # runner longer than a spec waits for a page. global-setup.ts loads it once, on its own budget.
+    $env:BEAGLE_E2E_COLD_FRONTEND = '1'
+
     # ── Batches ─────────────────────────────────────────────────────────────────────────
     $batchSize = if ($env:BEAGLE_E2E_BATCH) { [int]$env:BEAGLE_E2E_BATCH } else { 8 }
     $run.batchSize = $batchSize
@@ -227,6 +231,7 @@ function Invoke-Run {
         $b = Get-Date
         & pnpm exec playwright test '--reporter=./fixtures/agent-refusals-reporter.ts,list,json' @batch @extra
         $code = $LASTEXITCODE
+        Remove-Item Env:BEAGLE_E2E_COLD_FRONTEND -ErrorAction SilentlyContinue # warm from here on
         $record = [ordered]@{ batch = $n; specs = $batch; exitCode = $code; minutes = [math]::Round(((Get-Date) - $b).TotalMinutes, 1)
                               passed = $null; failed = $null; skipped = $null; failures = @(); endedAt = (Get-Date).ToString('o') }
         if (Test-Path $json) {

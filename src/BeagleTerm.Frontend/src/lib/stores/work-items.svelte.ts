@@ -39,7 +39,8 @@ const DAEMON_STATES: readonly string[] = ['needs-input', 'working', 'idle'];
 
 export function unplacedState(p: UnplacedProcess) {
   const daemon = (DAEMON_STATES.includes(p.state) ? p.state : 'unknown') as DaemonActivity;
-  return processActivityState({ isAgent: !!p.agent, exited: false, daemon, suspended: false, executing: false });
+  // `isAgent` is a chat tile's: an agent running in a terminal has no chat, and its state is the daemon's.
+  return processActivityState({ isAgent: false, exited: false, daemon, suspended: false, executing: false });
 }
 
 /** The desktop process a session's work belongs to, on this desktop or another. */
@@ -78,7 +79,7 @@ function terminalEntry(process: UnplacedProcess, host: UnplacedHost): WorkEntry 
       name: process.title || process.agent ? unplacedLabel(process) : null,
       project: process.project?.name ?? null,
       host: host.uri ? hostLabelOf(host.key, host.label) : null,
-      running: true, needsUser: state === 'needs-input', failed: false, seen: false, alarm: false, state, ended: null,
+      running: true, needsUser: state === 'needs-input', asks: state === 'needs-input' ? process.evidence ?? null : null, failed: false, seen: false, alarm: false, state, ended: null,
       startedAt: at(process.startedAt), endedAt: null, agent: process.agent ?? null
     }
   };
