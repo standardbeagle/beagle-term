@@ -280,7 +280,7 @@ export function createMobileInbox(transport: MobileTransport, options: MobileInb
     // A late frame never undoes a newer one.
     if (prior && prior.updatedAt > p.updatedAt) return;
     // Posted again in place: what was typed was for the one before.
-    if (prior && prior.createdAt !== p.createdAt) setDraft(`post:${p.id}`, '');
+    if (prior && prior.postedAt !== p.postedAt) setDraft(`post:${p.id}`, '');
     posts = { ...posts, [p.id]: p };
   }
 

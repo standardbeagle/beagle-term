@@ -443,13 +443,13 @@ internal sealed class PostStore
             if (at >= 0)
             {
                 var old = _posts[at];
-                stored = draft with { Id = old.Id, CreatedAt = old.CreatedAt, UpdatedAt = now, ReadAt = null, Pressed = null, Resolved = null, Answer = null, State = Post.Open, DismissedAt = null };
+                stored = draft with { Id = old.Id, CreatedAt = old.CreatedAt, UpdatedAt = now, PostedAt = now, ReadAt = null, Pressed = null, Resolved = null, Answer = null, State = Post.Open, DismissedAt = null };
                 _posts.RemoveAt(at);
                 replaced = true;
             }
             else
             {
-                stored = draft with { Id = string.IsNullOrEmpty(draft.Id) ? NewId() : draft.Id, CreatedAt = now, UpdatedAt = now, ReadAt = null, Pressed = null, Resolved = null, Answer = null, State = Post.Open, DismissedAt = null };
+                stored = draft with { Id = string.IsNullOrEmpty(draft.Id) ? NewId() : draft.Id, CreatedAt = now, UpdatedAt = now, PostedAt = now, ReadAt = null, Pressed = null, Resolved = null, Answer = null, State = Post.Open, DismissedAt = null };
                 replaced = false;
             }
             _posts.Add(stored);
@@ -1029,6 +1029,8 @@ internal sealed class PostStore
         from = new { processId = n.From.ProcessId, name = n.From.Name, agent = n.From.Agent, paneId = n.From.PaneId },
         createdAt = n.CreatedAt,
         updatedAt = n.UpdatedAt,
+        // Changes only when it is posted (again): a client drops what was written for the one before.
+        postedAt = n.PostedAt ?? n.CreatedAt,
         readAt = n.ReadAt,
         pressed = n.Pressed is { } p ? new { actionId = p.ActionId, at = p.At } : null,
         resolved = n.Resolved is { } r ? new { reason = r.Reason, at = r.At, on = r.On } : null,

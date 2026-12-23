@@ -100,9 +100,10 @@
   const unsent = $derived(post && text.trim() ? unsentWord(post) : null);
   let seeded = $state<string | null>(null);
   $effect(() => {
-    // Start from the poster's recommendation, once per question.
-    if (post && question && seeded !== post.id) {
-      seeded = post.id;
+    // Start from the poster's recommendation, once per question: one posted again in place is another.
+    const asked = post ? `${post.id}\u0000${post.postedAt}` : null;
+    if (question && seeded !== asked) {
+      seeded = asked;
       picked = initialChoices(question);
     }
   });

@@ -479,6 +479,33 @@ public sealed class PostTests : IDisposable
     }
 
     [Fact]
+    public async Task What_the_window_tells_a_draft_by_changes_only_when_a_post_is_posted_again()
+    {
+        var rig = NewRig();
+        async Task<string> PostAsync() => Result(await CallAsync(rig, rig.Agent, "notice.post", new
+        {
+            cwd = Repo("app"), kind = "action", key = "nightly", title = "The nightly check failed",
+        })).GetProperty("notice").GetProperty("id").GetString()!;
+        async Task<(DateTime Created, DateTime Posted)> TimesAsync(string post)
+        {
+            var wire = await ListedAsync(rig, post);
+            return (wire.GetProperty("createdAt").GetDateTime(), wire.GetProperty("postedAt").GetDateTime());
+        }
+        var id = await PostAsync();
+        var first = await TimesAsync(id);
+
+        _time.Advance(TimeSpan.FromMinutes(1));
+        Result(await CallAsync(rig, rig.Window, "post.read", new { ids = new[] { id } }));
+        Assert.Equal(first, await TimesAsync(id));
+
+        _time.Advance(TimeSpan.FromMinutes(1));
+        Assert.Equal(id, await PostAsync());
+        var again = await TimesAsync(id);
+        Assert.Equal(first.Created, again.Created);
+        Assert.Equal(first.Posted + TimeSpan.FromMinutes(2), again.Posted);
+    }
+
+    [Fact]
     public async Task A_reply_typed_while_the_terminal_ended_is_refused_and_the_notice_stops_asking()
     {
         var alive = true;

@@ -91,7 +91,7 @@
   let sending = $state(false);
   let draftFor = '';
   $effect(() => {
-    const key = `${post.hostKey}\u0000${post.id}\u0000${post.createdAt}`;
+    const key = `${post.hostKey}\u0000${post.id}\u0000${post.postedAt}`;
     if (key === draftFor) return;
     draftFor = key;
     draft = draftOfChoices(initialChoices(post.question), post.question?.multiple === true);

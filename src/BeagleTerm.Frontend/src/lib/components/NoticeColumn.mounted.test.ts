@@ -690,6 +690,20 @@ describe("the rail's queue: a TL;DR and a link, never the body", () => {
       await settle();
       return column()!;
     }
+    const replyBox = () => column()!.querySelector<HTMLTextAreaElement>('[data-testid="post-reply"]')!;
+
+    it('keeps the words when the notice is only read, and drops them when another is posted in its place', async () => {
+      await typed();
+      const changed = async (over: Record<string, unknown>) => {
+        await listed([wire('g1', { ...alert, updatedAt: '2026-12-01T09:06:00Z', ...over })]);
+        await settle();
+      };
+      await changed({ readAt: '2026-12-01T09:06:00Z', postedAt: '2026-12-01T09:00:00Z' });
+      expect(replyBox().value).toBe(words);
+      await changed({ title: 'Runner buildhost2 is over its booking', postedAt: '2026-12-01T09:06:00Z' });
+      expect(replyBox().value).toBe('');
+    });
+
     const button = (label: string) => [...column()!.querySelectorAll('button')].find((b) => b.textContent?.trim() === label);
 
     it('says the refused reply was not sent, keeps its words, leaves Needs you, and is dismissed in one press', async () => {

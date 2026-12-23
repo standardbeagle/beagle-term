@@ -185,7 +185,8 @@ describe('mobile inbox store', () => {
       const t = fakeTransport({
         'post:list': () => ok({ sessionManagerId: 'sm-1', posts: [notice()] }),
         'post:answer': () => refusal,
-        'post:get': () => ok({ post: reread })
+        'post:get': () => ok({ post: reread }),
+        'post:dismiss': (p) => ok({ dismissed: 1, ids: p.ids })
       });
       const store = createMobileInbox(t.transport, { now: () => NOW, visible: () => false });
       store.start();
@@ -225,7 +226,7 @@ describe('mobile inbox store', () => {
     store.setDraft('post:n-ask', 'until six');
     t.emit('post:changed', { sessionManagerId: 'sm-1', post: askPost({ updatedAt: at(1), readAt: at(1) }) });
     expect(store.draft('post:n-ask')).toBe('until six');
-    t.emit('post:changed', { sessionManagerId: 'sm-1', post: askPost({ createdAt: at(2), updatedAt: at(2) }) });
+    t.emit('post:changed', { sessionManagerId: 'sm-1', post: askPost({ postedAt: at(2), updatedAt: at(2) }) });
     expect(store.draft('post:n-ask')).toBe('');
 
     store.setDraft('post:n-ask', 'until seven');
