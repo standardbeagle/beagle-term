@@ -354,6 +354,7 @@ test.describe('b. processes the user starts', () => {
   });
 
   test('a line typed after docking the program stays in the input when the program is put back', async ({ localPage: page }) => {
+    test.setTimeout(90_000); // a reload, a program, the dock and back: over 30s on a slow machine
     const d1 = await activeDesktopId(page);
     const sent = captureTerminalInput(page);
     await page.reload();

@@ -8,6 +8,7 @@ import { panelTileId } from '$lib/utils/pane-tabs';
 import { refusedWhileLinkDown } from '$lib/stores/send-refusals';
 import { connectFailedStatus, setupOf } from '$lib/utils/host-setup';
 import { connectOptions } from './user-open';
+import { centerFocus } from './center-focus.svelte';
 import { send } from '$lib/stores/messages';
 import { sendLayoutCommand } from './layout-commands';
 import { environmentStore } from '$lib/stores/environment.svelte';
@@ -314,7 +315,7 @@ export function createProcessState(ctx: DesktopContext, deps: ProcessStateDeps) 
       /**
        * With `beside`: split THAT pane this way (desktop-panes `addPane`, tmux split-window's path)
        * and give the new terminal the focus, as split-window does — a pane header's Split right /
-       * Split down. Without it, `beside` keeps the old two-way split and the keyboard where it was.
+       * Split down — unless a command was submitted after `submittedAt`. Without it, `beside` keeps the old two-way split and the keyboard where it was.
        */
       split?: SplitOptions;
       /**
@@ -402,7 +403,10 @@ export function createProcessState(ctx: DesktopContext, deps: ProcessStateDeps) 
       if (options?.split) {
         // Past the pane limit the layout refuses, and the tile is a tab of its own, in front.
         deps.addPane?.(desktopId, resolvedProcessId, beside, options.split);
-        ctx.setForeground(desktopId, resolvedProcessId);
+        // The front is what the command input types into: after a later command it goes back to what it was, which can
+        // be another shell than `beside`.
+        const later = options.submittedAt !== undefined && centerFocus.submittedAfter(desktopId, options.submittedAt);
+        ctx.setForeground(desktopId, later ? (previousForeground ?? beside) : resolvedProcessId);
       } else {
         deps.splitWith?.(desktopId, resolvedProcessId);
       }

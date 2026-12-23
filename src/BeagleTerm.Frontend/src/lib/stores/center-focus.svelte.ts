@@ -217,6 +217,8 @@ export function createCenterFocus(deps: CenterFocusDeps = defaultDeps) {
    * command input since the submit was meant for it.
    */
   let lastSubmit: SpawnIntent | null = null;
+  /** Per desktop: when its last command was submitted. Unlike `lastSubmit`, never ended. */
+  const submittedOn = new Map<string, number>();
   /** How many times the user has asked for the keyboard somewhere ({@link request}): what typed-ahead keys compare. */
   let userAsked = 0;
   /** Terminals that existed at the last submit: none of them is the program it started. */
@@ -755,9 +757,16 @@ export function createCenterFocus(deps: CenterFocusDeps = defaultDeps) {
       const now = deps.now();
       spawnIntent = { n: ++submits, desktopId, origin: deps.doc()?.activeElement ?? null, at: now, submittedAt: now, text };
       lastSubmit = spawnIntent;
+      submittedOn.set(desktopId, now);
       reached = null;
       preexisting = new WeakSet(deps.doc()?.querySelectorAll('.xterm') ?? []);
     },
+
+    /**
+     * Whether another command was submitted on `desktopId` after the one submitted at `at`: the user has gone on in the
+     * command input, and what that earlier one opens comes up beside it, not in front of it.
+     */
+    submittedAfter: (desktopId: string, at: number): boolean => (submittedOn.get(desktopId) ?? 0) > at,
 
     /**
      * A terminal block (`el`) for a command just started. Granted once per submit, on the desktop
@@ -953,6 +962,7 @@ export function createCenterFocus(deps: CenterFocusDeps = defaultDeps) {
       deferredDialogs.clear();
       spawnIntent = null;
       lastSubmit = null;
+      submittedOn.clear();
       reached = null;
       typeahead = [];
       heldFor = null;
