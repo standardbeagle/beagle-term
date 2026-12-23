@@ -123,9 +123,11 @@ test('each is what it is, project first, a miniature where there is something to
   await expect(sidebar(page).getByTestId('dock-background')).toHaveCount(0);
   expect(await overflowing(page)).toEqual([]);
   await expect(item(page, 'command:b-lint')).toHaveAttribute('aria-label', /^[^:]+: work, running 31m, pnpm eslint/);
-  // Off: a menu button inside a pressable card, which is how every card of the dock is built (DockCard, DockIcon), and the
-  // rule that would have the output a miniature shows be part of its name.
-  const axe = await new AxeBuilder({ page }).include('.dock-work-items').disableRules(['nested-interactive', 'label-content-name-mismatch']).analyze();
+  // Every card of the dock, a docked terminal's (as a miniature and as an icon) and background work's. The name rule is an
+  // experimental one of axe's, off unless it is asked for.
+  await expect(page.locator('aside.dock-sidebar .dock-card')).toHaveCount(7);
+  const axe = await new AxeBuilder({ page }).include('.dock-card')
+    .options({ rules: { 'label-content-name-mismatch': { enabled: true } } }).analyze();
   expect(axe.violations.map((v) => `${v.id}: ${v.nodes.map((n) => n.target.join(' ')).join(' | ')}`)).toEqual([]);
   await close();
 });

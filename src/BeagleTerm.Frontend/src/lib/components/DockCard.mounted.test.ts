@@ -383,6 +383,28 @@ describe('DockCard identity and details', () => {
     expect(card.hasAttribute('title')).toBe(false);
   });
 
+  it('is named by the words it shows, in the order it shows them', async () => {
+    h.activity.set('d2', { state: 'working', agent: 'claude', title: '✳ Fix the dock' });
+    render({ process: pty });
+    await settle();
+    const name = host!.querySelector('[aria-label^="Claude Code: "]')!.getAttribute('aria-label')!;
+    let from = 0;
+    for (const part of ['dock-lead', 'dock-state', 'dock-branch']) {
+      const shown = host!.querySelector(`[data-testid="${part}"]`)!.textContent!.trim();
+      const at = name.toLowerCase().indexOf(shown.toLowerCase(), from);
+      expect(at, `"${shown}" is not in "${name}" after what is shown before it`).toBeGreaterThanOrEqual(0);
+      from = at + shown.length;
+    }
+  });
+
+  it('has its own controls beside the button that brings it back, never inside one', async () => {
+    render({ process: pty, onShutdown: vi.fn(), menuItems: () => [] });
+    await settle();
+    const controls = [...host!.querySelectorAll('button')];
+    expect(controls.length).toBeGreaterThan(1);
+    expect(controls.filter((b) => b.parentElement!.closest('button, [role="button"]'))).toEqual([]);
+  });
+
   it('opens the details after a short rest, keeps them while the pointer is on them, and never on a pass-over', async () => {
     vi.useFakeTimers();
     h.activity.set('d2', { state: 'needs-input', agent: 'claude', evidence: 'Allow edit?' });
