@@ -10,7 +10,8 @@
  * tailnet name on a machine on one, and the phone opens its code on loopback either way.
  */
 import { spawn, type ChildProcess } from 'node:child_process';
-import { existsSync } from 'node:fs';
+import { closeSync, existsSync, mkdtempSync, openSync, readSync, rmSync, statSync, truncateSync, writeFileSync, appendFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { devices, type Page } from '@playwright/test';
 import { test, expect } from '../fixtures/shared';
@@ -103,6 +104,36 @@ test('a phone pairs with a code, is allowed on the desktop, and a revoked phone 
 
     const session = await phone.evaluate(async () => (await fetch('/api/session')).json());
     expect(session.scopes).toEqual(['observe', 'respond']);
+
+    // A file far above what a page could be sent before (50 MB), saved by the browser itself: sparse, with a mark at each end.
+    const dir = mkdtempSync(path.join(tmpdir(), 'beagle-save-'));
+    try {
+      const big = path.join(dir, 'big file.bin');
+      const size = 120 * 1024 * 1024;
+      writeFileSync(big, 'first');
+      truncateSync(big, size);
+      appendFileSync(big, 'last!');
+      await desktop.getByTestId('remote-device').filter({ hasText: 'iPhone' }).getByTestId('remote-files').check();
+      await phone.getByTestId('mobile-terminal-card').filter({ hasText: 'node' }).first().tap();
+      await phone.getByTestId('terminal-files').tap();
+      const sheet = phone.getByTestId('mobile-files-sheet');
+      await sheet.getByTestId('mobile-files-path').fill(big);
+      const downloading = phone.waitForEvent('download', { timeout: 30_000 });
+      await sheet.getByTestId('mobile-files-download').tap();
+      const download = await downloading;
+      expect(download.suggestedFilename()).toBe('big file.bin');
+      expect(download.url()).not.toContain('token');
+      const saved = await download.path();
+      expect(statSync(saved).size).toBe(size + 5);
+      const end = Buffer.alloc(5);
+      const fd = openSync(saved, 'r');
+      readSync(fd, end, 0, 5, size);
+      closeSync(fd);
+      expect(end.toString()).toBe('last!');
+      await expect(sheet.getByTestId('mobile-files-status')).toHaveAttribute('data-kind', 'done', { timeout: 15_000 });
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
 
     // The cookie is HttpOnly: the page never sees it, the socket still carries it.
     expect(await phone.evaluate(() => document.cookie)).toBe('');

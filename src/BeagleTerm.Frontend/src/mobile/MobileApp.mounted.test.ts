@@ -74,6 +74,7 @@ function transport(session: SessionState, sent: Array<[string, Record<string, un
     on: () => () => {},
     onLink: () => () => {},
     linkStatus: () => 'connected',
+    saveFile: async () => ({ name: '', size: 0 }),
     scopes: async () => ['observe', 'respond']
   };
 }

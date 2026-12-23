@@ -60,9 +60,14 @@ const browserEnv: DeviceDownloadEnv = {
 
 const CODES: Record<string, string> = { scope: 'forbidden', 'not-found': 'too-old', busy: 'limit' };
 
-export async function downloadToDevice(
+export type SaveFile = (
   file: { path: string; processId?: string | null; sessionManagerId?: string | null },
-  options: { onProgress?: (sent: number, total: number, name: string) => void; signal?: AbortSignal } = {},
+  options?: { onProgress?: (sent: number, total: number, name: string) => void; signal?: AbortSignal }
+) => Promise<{ name: string; size: number }>;
+
+export async function downloadToDevice(
+  file: Parameters<SaveFile>[0],
+  options: NonNullable<Parameters<SaveFile>[1]> = {},
   env: DeviceDownloadEnv = browserEnv
 ): Promise<{ name: string; size: number }> {
   const post = (verb: string, body: unknown) =>

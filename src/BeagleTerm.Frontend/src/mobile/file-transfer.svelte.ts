@@ -21,7 +21,7 @@ import {
   type AttachedFile,
   type TryRequest
 } from '$lib/utils/host-file-transfer';
-import { downloadToDevice } from './device-download';
+import type { SaveFile } from './device-download';
 import type { MobileTransport } from './transport';
 import { holdUpdates } from './update-holds';
 
@@ -46,7 +46,7 @@ export interface FileTransferTarget {
 export interface FileTransferDeps {
   /** Types text at the terminal's prompt the way the view's key bar does; resolves to whether it was typed. */
   type(text: string): Promise<boolean>;
-  save?: typeof downloadToDevice;
+  save?: SaveFile;
 }
 
 /** The phone's words for a transfer that did not happen. */
@@ -172,7 +172,7 @@ export function createFileTransfer(
       const busy = (text: string) => set({ kind: 'busy', text, cancel: () => stop.abort() });
       busy(`Getting ${p}…`);
       try {
-        const file = await (deps.save ?? downloadToDevice)({ path: p, ...target() }, {
+        const file = await (deps.save ?? transport.saveFile)({ path: p, ...target() }, {
           signal: stop.signal,
           onProgress: (sent, total, name) => busy(`Saving ${name}… ${progressText(sent, total)}`)
         });

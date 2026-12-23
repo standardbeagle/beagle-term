@@ -12,6 +12,7 @@ function fakeTransport(handlers: Record<string, Handler>) {
   const transport: MobileTransport = {
     name: 'dev',
     start: async () => ({ kind: 'ready' }),
+    saveFile: async () => ({ name: '', size: 0 }),
     scopes: async () => ['observe', 'respond'],
     request: async <T,>(method: string, payload: Record<string, unknown> = {}) => {
       sent.push({ method, payload });

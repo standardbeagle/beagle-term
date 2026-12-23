@@ -10,6 +10,7 @@
  * pairing screen.
  */
 import { currentSession, ensureDeviceSession, type SessionState as DeviceSession } from '$lib/web/device-auth';
+import { downloadToDevice } from './device-download';
 import { wireTransport, type MobileTransport, type SessionState } from './transport';
 
 export const UNPAIRED_MESSAGE =
@@ -54,6 +55,7 @@ export function pairedTransport(ensure: () => Promise<DeviceSession> = () => ens
     async scopes() {
       return (await currentSession())?.scopes ?? ['observe'];
     },
+    saveFile: downloadToDevice,
     onSessionLost(handler) {
       lost.add(handler);
       return () => lost.delete(handler);

@@ -5,6 +5,7 @@ using BeagleTerm.App.Handlers;
 using BeagleTerm.App.Transfers;
 using BeagleTerm.Web.Auth;
 using Microsoft.AspNetCore.Http;
+using Microsoft.AspNetCore.Server.Kestrel.Core.Features;
 using Microsoft.AspNetCore.Http.Features;
 using Microsoft.Net.Http.Headers;
 
