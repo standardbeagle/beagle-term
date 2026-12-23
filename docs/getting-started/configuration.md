@@ -105,6 +105,21 @@ logs    = ~/beagle-logs
 | `history` | `BEAGLE_HISTORY_FILE` | The command history file (a file, not a folder) | PSReadLine's own history file |
 | `plugins` | `BEAGLE_PLUGINS_DIR` | Plugins, with `plugins.kdl` inside this folder | `~/.beagleterm/plugins` (with `plugins.kdl` next to it) |
 
+The session server keeps at most 10 log files of 10 MB each (`BEAGLE_SERVER_LOG_FILES`, 2 to 100). It removes an older
+file 21 days after its last line (`BEAGLE_SERVER_LOG_DAYS`, 1 to 365), and starts a new file every 6 days, so no line
+stays longer than four weeks. A file from an older version that doesn't say when it began ends at the first check.
+
+The window's debug logs (`debug-*.log`) go 21 days after their last line too. Of the newer ones it keeps the 10 newest,
+and others for 7 days up to 64 MB. A window left open starts a new file every 6 days.
+
+The program that keeps terminals running across updates writes `ptyhost/ptyhost.log` in the instance's `data` folder. The
+session server's limits and settings apply to it too. It also holds what programs without a terminal, such as a `/claude`
+chat, write as error text. That text can contain anything. At most 1,000 characters of a line and 256 KB per program and day
+are kept.
+
+All of them look for old files when they start and every 6 hours while they run. The logs of an instance you never start
+again stay until you delete them.
+
 Rules for values:
 
 - A value must be an absolute path. `~` or `~/` at the start means your home folder.

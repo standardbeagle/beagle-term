@@ -1,10 +1,12 @@
 using BeagleTerm.PtyHost;
 using BeagleTerm.PtyHost.Protocol;
+using BeagleTerm.Utilities;
 
 // BeagleTerm.PtyHost --pipe <name> [--lock <path>] [--log <path>] [--idle-seconds <n>]
-//                    [--advertise-protocol <n>] [--advertise-features <a,b>]
-// The last two exist for the compatibility tests: they make this host say what an older (or newer)
-// host would, so a daemon's handling of one is tested without keeping old binaries around.
+//                    [--advertise-protocol <n>] [--advertise-features <a,b>] [--longest-wait-ms <n>]
+// The --advertise ones exist for the compatibility tests: they make this host say what an older (or newer)
+// host would, so a daemon's handling of one is tested without keeping old binaries around. --longest-wait-ms
+// shortens RingRoom.Longest for a test of a real host.
 
 string? Arg(string name)
 {
@@ -27,7 +29,9 @@ if (string.IsNullOrEmpty(pipe))
     return 2;
 }
 
-var log = new HostLog(Arg("--log"));
+using var log = new BoundedLineLog(Arg("--log"), $"ptyhost {Environment.ProcessId}",
+    LogFiles.ParseFiles(Environment.GetEnvironmentVariable(LogFiles.FilesEnvVar)),
+    LogFiles.ParseDays(Environment.GetEnvironmentVariable(LogFiles.DaysEnvVar)));
 FileStream? lockFile = null;
 if (Arg("--lock") is { } lockPath)
 {
@@ -50,7 +54,8 @@ var features = Arg("--advertise-features") is { } list
     ? list.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
     : PtyHostProtocol.Features.All;
 
-var server = new PtyHostServer(pipe, log, idle, protocol, features);
+var server = new PtyHostServer(pipe, log, idle, protocol, features,
+    int.TryParse(Arg("--longest-wait-ms"), out var ms) && ms > 0 ? TimeSpan.FromMilliseconds(ms) : null);
 try
 {
     await server.RunAsync();

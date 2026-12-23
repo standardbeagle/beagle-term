@@ -1,6 +1,7 @@
 <script lang="ts">
   import { transferStore, calculateSpeed, formatBytes, formatSpeed, formatEta, formatDuration } from '$lib/stores/transfer.svelte';
   import { calculatePercent } from '$lib/utils/progress';
+  import { grewNote } from '$lib/utils/transfer-note';
   import { onMount } from 'svelte';
 
   interface Props {
@@ -63,9 +64,15 @@
     if (skipped.length === 0) return '';
     const counts = new Map<string, number>();
     for (const s of skipped) counts.set(s.reason, (counts.get(s.reason) ?? 0) + 1);
+    // Copied, unlike the rest, so said on its own.
+    const changed = counts.get('changed') ?? 0;
+    counts.delete('changed');
+    const note = changed ? `${changed} ${changed === 1 ? 'file' : 'files'} changed while being copied, so the copy may be mixed.` : '';
+    // The changed ones are listed first, so a list of nothing else may only be its start.
+    if (counts.size === 0) return (entry?.skippedCount ?? 0) > skipped.length ? `At least ${note}` : note;
     const parts = [...counts].map(([reason, n]) => `${n} ${SKIP_REASONS[reason] ?? reason}`);
     const more = (entry?.skippedCount ?? skipped.length) - skipped.length;
-    return `Not copied: ${parts.join(', ')}${more > 0 ? ` and ${more} more` : ''}.`;
+    return `Not copied: ${parts.join(', ')}${more > 0 ? ` and ${more} more` : ''}. ${note}`.trim();
   });
 </script>
 
@@ -98,6 +105,7 @@
       <span class="transfer-name" data-testid="transfer-name" title={filename}>{filename}</span>
       <span class="transfer-detail">({formatBytes(bytesTransferred)}{#if duration}, {duration}{/if})</span>
     </div>
+    {#if entry?.asOf}<div class="transfer-note" data-testid="transfer-grew">{grewNote(entry.asOf)}</div>{/if}
   </div>
 {:else if status === 'error'}
   <div class="widget transfer-error">

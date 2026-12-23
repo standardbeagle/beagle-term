@@ -159,7 +159,7 @@ internal sealed class PtyHostClient : IAsyncDisposable
             onReply: r =>
             {
                 var session = r["session"]!.GetValue<uint>();
-                _holders[session] = new HostPtyConnection(this, session, r["pid"]?.GetValue<int>() ?? 0, consumed: 0);
+                _holders[session] = new HostPtyConnection(this, session, r["pid"]?.GetValue<int>() ?? 0, wanted: 0, start: 0);
             }).ConfigureAwait(false);
         return _holders[reply["session"]!.GetValue<uint>()];
     }
@@ -171,17 +171,15 @@ internal sealed class PtyHostClient : IAsyncDisposable
     public async Task<HostPtyConnection> AttachAsync(uint session, long from, int pid, CancellationToken ct)
     {
         HostPtyConnection? created = null;
-        var reply = await RequestAsync(new JsonObject { ["op"] = "attach", ["session"] = session, ["from"] = from },
+        await RequestAsync(new JsonObject { ["op"] = "attach", ["session"] = session, ["from"] = from },
             TimeSpan.FromSeconds(30), ct, expectOp: "attached",
             onReply: r =>
             {
                 var offset = r["offset"]?.GetValue<long>() ?? from;
-                created = new HostPtyConnection(this, session, r["pid"]?.GetValue<int>() ?? pid, consumed: offset);
+                created = new HostPtyConnection(this, session, r["pid"]?.GetValue<int>() ?? pid, wanted: from, start: offset);
                 if (_holders.TryGetValue(session, out var previous) && previous != created) previous.OnTaken();
                 _holders[session] = created;
             }).ConfigureAwait(false);
-        if (reply["gap"]?.GetValue<bool>() == true)
-            ServerLog.Log($"ptyhost: session {session} resumed with a gap (from {from}, the host kept {reply["offset"]})");
         return created!;
     }
 
@@ -208,7 +206,8 @@ internal sealed class PtyHostClient : IAsyncDisposable
             s["pid"]?.GetValue<int>() ?? 0,
             s["attached"]?.GetValue<bool>() ?? false,
             s["exited"]?.GetValue<bool>() ?? false,
-            s["noted"]?.GetValue<bool>() ?? false)).ToList() ?? [];
+            s["noted"]?.GetValue<bool>() ?? false,
+            s["waiting"]?.GetValue<bool>() ?? false)).ToList() ?? [];
     }
 
     /// <summary>
@@ -311,12 +310,16 @@ internal sealed class PtyHostClient : IAsyncDisposable
         public void Fail(Exception ex) => inner.TrySetException(ex);
     }
 
+    /// <summary>Test seam: nothing is read from the host while this is not completed, as when this server is busy.</summary>
+    internal Task? ReadsHeldForTests { get; set; }
+
     private async Task ReadLoopAsync()
     {
         try
         {
             while (true)
             {
+                if (ReadsHeldForTests is { } held) await held.WaitAsync(_stop.Token).ConfigureAwait(false);
                 var frame = await PtyHostFrames.ReadAsync(_pipe, _stop.Token).ConfigureAwait(false);
                 if (frame is not { } f) break;
                 if (f.Kind == PtyHostProtocol.KindOutput)
@@ -350,9 +353,7 @@ internal sealed class PtyHostClient : IAsyncDisposable
                     case "stderr":
                         ServerLog.Log($"pipe-process pid={target?.Pid} stderr: {msg["line"]?.GetValue<string>()}");
                         break;
-                    case "gap":
-                        ServerLog.Log($"ptyhost: session {sessionId} lost output {msg["from"]}..{msg["to"]} (the host's ring wrapped)");
-                        break;
+                    // "gap" says nothing the offset of the output after it does not (HostPtyConnection.Deliver).
                 }
             }
         }
@@ -415,7 +416,8 @@ internal sealed class PtyHostClient : IAsyncDisposable
     }
 }
 
-internal sealed record HostSessionInfo(uint Session, int Pid, bool Attached, bool Exited, bool Noted = false);
+/// <param name="Waiting">Its program is held up: the host keeps all the output it can, and none of it was taken yet. An older host never says so.</param>
+internal sealed record HostSessionInfo(uint Session, int Pid, bool Attached, bool Exited, bool Noted = false, bool Waiting = false);
 
 /// <summary>A session's note, and the offset its output was sent up to to the client that wrote it.</summary>
 internal sealed record HostSessionNote(string Note, long SentTo);

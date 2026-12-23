@@ -21,27 +21,32 @@ namespace BeagleTerm.PtyHost;
 /// the last <see cref="HostSession.RingBytes"/>. A client attaches FROM an offset — the next byte it
 /// has not consumed — so a daemon taking over from another resumes exactly where the old one's screen
 /// stops, and bytes the old one received but never read are sent again rather than lost.</para>
+///
+/// <para><b>Output that was not sent is not written over.</b> While the ring is full of it the host does not
+/// read, so the program waits, for a limited time (<see cref="RingRoom"/>).</para>
 /// </summary>
 internal sealed class PtyHostServer
 {
     private readonly string _pipe;
-    private readonly HostLog _log;
+    private readonly BoundedLineLog _log;
     private readonly TimeSpan _idle;
     private readonly int _protocol;
     private readonly string[] _features;
+    private readonly TimeSpan _longestWait;
     private readonly ConcurrentDictionary<uint, HostSession> _sessions = new();
     private readonly ConcurrentDictionary<HostClient, byte> _clients = new();
     private readonly CancellationTokenSource _stop = new();
     private int _nextSession;
     private DateTime _idleSince = DateTime.UtcNow;
 
-    public PtyHostServer(string pipe, HostLog log, TimeSpan idle, int protocol, string[] features)
+    public PtyHostServer(string pipe, BoundedLineLog log, TimeSpan idle, int protocol, string[] features, TimeSpan? longestWait = null)
     {
         _pipe = pipe;
         _log = log;
         _idle = idle;
         _protocol = protocol;
         _features = features;
+        _longestWait = longestWait ?? RingRoom.Longest;
     }
 
     public async Task RunAsync()
@@ -144,13 +149,13 @@ internal sealed class PtyHostServer
             {
                 case "hello":
                     client.Name = $"{msg["client"]?.GetValue<string>() ?? "client"}/{msg["pid"]?.GetValue<int>() ?? 0}";
-                    await Reply(client, req, "welcome", new JsonObject
+                    Reply(client, req, "welcome", new JsonObject
                     {
                         ["protocol"] = _protocol,
                         ["features"] = new JsonArray(_features.Select(x => (JsonNode)JsonValue.Create(x)!).ToArray()),
                         ["hostPid"] = Environment.ProcessId,
                         ["hostBuild"] = typeof(PtyHostServer).Assembly.GetName().Version?.ToString(),
-                    }).ConfigureAwait(false);
+                    });
                     _log.Write($"client {client.Name} connected");
                     break;
 
@@ -165,12 +170,12 @@ internal sealed class PtyHostServer
                     try { child = StdioChild.Start(app, argv, msg["cwd"]?.GetValue<string>(), env, msg["inheritEnv"]?.GetValue<bool>() ?? true); }
                     catch (Exception ex) when (CommandLog.StartFault(app, argv, ex) is { } fault) { throw fault; }
                     var id = (uint)Interlocked.Increment(ref _nextSession);
-                    var session = new HostSession(id, child, 0, 0, _log, s => _sessions.TryRemove(s.Id, out _), stdio: true);
+                    var session = new HostSession(id, child, 0, 0, _log, s => _sessions.TryRemove(s.Id, out _), _longestWait, stdio: true);
                     _sessions[id] = session;
                     session.Attach(client, 0);
                     child.StartStderr(session.Stderr);
                     session.Start();
-                    await Reply(client, req, "spawned", new JsonObject { ["session"] = id, ["pid"] = child.Pid }).ConfigureAwait(false);
+                    Reply(client, req, "spawned", new JsonObject { ["session"] = id, ["pid"] = child.Pid });
                     session.Ready(client);
                     _log.Write($"spawned session {id} pid {child.Pid} ({CommandLog.Program(app)}, stdio) for {client.Name}");
                     break;
@@ -196,11 +201,11 @@ internal sealed class PtyHostServer
                     // Its message quotes the whole command line, and the failure below logs and answers it.
                     catch (Exception ex) when (CommandLog.StartFault(options.App, options.CommandLine, ex) is { } fault) { throw fault; }
                     var id = (uint)Interlocked.Increment(ref _nextSession);
-                    var session = new HostSession(id, pty, options.Cols, options.Rows, _log, s => _sessions.TryRemove(s.Id, out _));
+                    var session = new HostSession(id, pty, options.Cols, options.Rows, _log, s => _sessions.TryRemove(s.Id, out _), _longestWait);
                     _sessions[id] = session;
                     session.Attach(client, 0);
                     session.Start();
-                    await Reply(client, req, "spawned", new JsonObject { ["session"] = id, ["pid"] = pty.Pid }).ConfigureAwait(false);
+                    Reply(client, req, "spawned", new JsonObject { ["session"] = id, ["pid"] = pty.Pid });
                     session.Ready(client);
                     _log.Write($"spawned session {id} pid {pty.Pid} ({CommandLog.Program(options.App)}) for {client.Name}");
                     break;
@@ -213,7 +218,7 @@ internal sealed class PtyHostServer
                     var (offset, gap, previous) = session.Attach(client, from);
                     if (previous is not null && previous != client)
                         _ = previous.TrySendAsync(PtyHostFrames.Control(new JsonObject { ["op"] = "taken", ["session"] = session.Id }));
-                    await Reply(client, req, "attached", new JsonObject
+                    Reply(client, req, "attached", new JsonObject
                     {
                         ["session"] = session.Id,
                         ["pid"] = session.Pid,
@@ -221,7 +226,7 @@ internal sealed class PtyHostServer
                         ["gap"] = gap,
                         ["cols"] = session.Cols,
                         ["rows"] = session.Rows,
-                    }).ConfigureAwait(false);
+                    });
                     session.Ready(client);
                     _log.Write($"session {session.Id} attached by {client.Name} from {from} (sending from {offset}{(gap ? ", gap" : "")})");
                     break;
@@ -244,7 +249,7 @@ internal sealed class PtyHostServer
                     var tree = msg["tree"]?.GetValue<bool>() ?? false;
                     var grace = msg["graceMs"]?.GetValue<int>() is { } ms ? TimeSpan.FromMilliseconds(ms) : (TimeSpan?)null;
                     await session.KillAsync(tree, grace).ConfigureAwait(false);
-                    if (req is not null) await Reply(client, req, "killed", new JsonObject { ["session"] = session.Id }).ConfigureAwait(false);
+                    if (req is not null) Reply(client, req, "killed", new JsonObject { ["session"] = session.Id });
                     break;
                 }
 
@@ -260,7 +265,7 @@ internal sealed class PtyHostServer
                 {
                     var session = Session(msg);
                     var kept = session.SetNote(client, msg["note"]?.GetValue<string>());
-                    if (req is not null) await Reply(client, req, "noted", new JsonObject { ["session"] = session.Id, ["kept"] = kept }).ConfigureAwait(false);
+                    if (req is not null) Reply(client, req, "noted", new JsonObject { ["session"] = session.Id, ["kept"] = kept });
                     break;
                 }
 
@@ -269,23 +274,23 @@ internal sealed class PtyHostServer
                     // With notes, one session at a time may be asked for: many full notes would not fit one frame.
                     var withNotes = msg["notes"]?.GetValue<bool>() == true;
                     var only = msg["session"]?.GetValue<uint>();
-                    await Reply(client, req, "listed", new JsonObject
+                    Reply(client, req, "listed", new JsonObject
                     {
                         ["sessions"] = new JsonArray(_sessions.Values.Where(x => only is null || x.Id == only)
                             .OrderBy(x => x.Id).Select(x => (JsonNode)x.Describe(withNotes && only is not null)).ToArray()),
-                    }).ConfigureAwait(false);
+                    });
                     break;
                 }
 
                 default:
-                    if (req is not null) await ReplyError(client, req, $"unknown op '{op}'").ConfigureAwait(false);
+                    if (req is not null) ReplyError(client, req, $"unknown op '{op}'");
                     break;
             }
         }
         catch (Exception ex) when (ex is not OperationCanceledException and not IOException)
         {
             _log.Write($"{op} for {client.Name} failed: {ex.GetType().Name}: {ex.Message}");
-            if (req is not null) await ReplyError(client, req, ex.Message).ConfigureAwait(false);
+            if (req is not null) ReplyError(client, req, ex.Message);
         }
     }
 
@@ -294,15 +299,19 @@ internal sealed class PtyHostServer
             ? session
             : throw new KeyNotFoundException("no such session");
 
-    private static Task Reply(HostClient client, long? req, string op, JsonObject body)
+    /// <summary>
+    /// Queued, not waited for: a session server that does not read its replies can still press a key or end a terminal.
+    /// What is sent to it afterwards comes after the reply.
+    /// </summary>
+    private static void Reply(HostClient client, long? req, string op, JsonObject body)
     {
         body["op"] = op;
         if (req is not null) body["req"] = req;
-        return client.SendAsync(PtyHostFrames.Control(body));
+        client.Queue(PtyHostFrames.Control(body));
     }
 
-    private static Task ReplyError(HostClient client, long? req, string message) =>
-        client.TrySendAsync(PtyHostFrames.Control(new JsonObject { ["op"] = "error", ["req"] = req, ["message"] = message }));
+    private static void ReplyError(HostClient client, long? req, string message) =>
+        client.Queue(PtyHostFrames.Control(new JsonObject { ["op"] = "error", ["req"] = req, ["message"] = message }));
 }
 
 /// <summary>One connected session server. Frames are written one at a time.</summary>
@@ -310,15 +319,25 @@ internal sealed class HostClient : IDisposable
 {
     private readonly SemaphoreSlim _write = new(1, 1);
     private int _dead;
+    private long _queued;
 
-    public HostClient(Stream stream, HostLog log)
+    /// <summary>
+    /// Bytes of replies that may wait for a session server. One frame's worth, so a reply of any size is sent when none
+    /// is waiting, and only one that no longer reads gets there.
+    /// </summary>
+    internal const long MaxQueuedBytes = PtyHostProtocol.MaxFrameBytes;
+
+    /// <summary>What a waiting reply costs beside its bytes, so that many small ones are bounded too.</summary>
+    private const int ReplyOverhead = 1024;
+
+    public HostClient(Stream stream, BoundedLineLog log)
     {
         Stream = stream;
         Log = log;
     }
 
     public Stream Stream { get; }
-    public HostLog Log { get; }
+    public BoundedLineLog Log { get; }
     public string Name { get; set; } = "client";
     public bool IsDead => Volatile.Read(ref _dead) == 1;
 
@@ -342,6 +361,28 @@ internal sealed class HostClient : IDisposable
         }
     }
 
+    /// <summary>
+    /// Sends a reply without waiting for it, in its turn. A session server that asks for more than
+    /// <see cref="MaxQueuedBytes"/> without reading is let go of; its terminals stay.
+    /// </summary>
+    public void Queue(byte[] frame)
+    {
+        var cost = frame.Length + ReplyOverhead;
+        if (Interlocked.Add(ref _queued, cost) - cost > MaxQueuedBytes)
+        {
+            Log.Write($"client {Name} does not read its replies ({MaxQueuedBytes} bytes wait); letting it go");
+            Dispose();
+            return;
+        }
+        _ = SendQueuedAsync();
+
+        async Task SendQueuedAsync()
+        {
+            await TrySendAsync(frame).ConfigureAwait(false);
+            Interlocked.Add(ref _queued, -cost);
+        }
+    }
+
     public async Task<bool> TrySendAsync(byte[] frame)
     {
         try { await SendAsync(frame).ConfigureAwait(false); return true; }
@@ -362,30 +403,44 @@ internal sealed class HostSession
     internal const int RingBytes = 1024 * 1024;
 
     private readonly IPtyConnection _pty;
-    private readonly HostLog _log;
+    private readonly BoundedLineLog _log;
+    private readonly ErrorOutputAllowance _errorOutput = new();
     private readonly Action<HostSession> _forget;
     private readonly object _lock = new();
     private readonly byte[] _ring = new byte[RingBytes];
-    private readonly SemaphoreSlim _kick = new(0);
+    // Of the current attach: each has its own send loop.
+    private Channel<bool> _kick = NewKick();
     private readonly Channel<byte[]> _input = Channel.CreateUnbounded<byte[]>(new UnboundedChannelOptions { SingleReader = true });
+    private readonly TimeProvider _clock = TimeProvider.System;
+    private readonly RingRoom _room;
     private long _end;
-    private long _lastOutputAt = Stopwatch.GetTimestamp();
+    private long _lastOutputAt;
     private HostClient? _attached;
     // False from an attach until its reply has been sent: output must not reach a client before the reply
     // that makes it the holder, or the client drops it as output for a session it does not hold.
     private bool _ready;
     private long _sentTo;
+    // Up to where the holder's pipe has accepted the output. Behind _sentTo while a send waits.
+    private long _takenTo;
+    private long _attachNo;
+    // Set while the reader waits for room, and completed by whatever may have made some.
+    private TaskCompletionSource? _roomMade;
+    private long _waitingSince;
     private string? _note;
     private bool _readDone;
     private bool _exited;
     private long _endAtExit;
+    private long _exitedAt;
     private int _exitCode;
     private int _exitSignal;
     private HostClient? _exitToldTo;
     private int _closed;
+    private readonly TaskCompletionSource _closing = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
-    public HostSession(uint id, IPtyConnection pty, int cols, int rows, HostLog log, Action<HostSession> forget, bool stdio = false)
+    public HostSession(uint id, IPtyConnection pty, int cols, int rows, BoundedLineLog log, Action<HostSession> forget, TimeSpan longestWait, bool stdio = false)
     {
+        _room = new RingRoom(_clock, RingBytes, longestWait);
+        _lastOutputAt = _clock.GetTimestamp();
         Id = id;
         Stdio = stdio;
         _pty = pty;
@@ -409,7 +464,6 @@ internal sealed class HostSession
         _pty.ProcessExited += OnExited;
         if (UnheardExit.Of(_pty) is not null) OnExited(this, null);
         _ = Task.Run(ReadLoopAsync);
-        _ = Task.Run(SendLoopAsync);
         _ = Task.Run(InputLoopAsync);
     }
 
@@ -421,6 +475,8 @@ internal sealed class HostSession
         bool gap;
         lock (_lock)
         {
+            Kick(); // the send loop of the attach before this one ends
+            _kick = NewKick();
             previous = _attached;
             var start = RingStart;
             gap = from < start;
@@ -428,7 +484,10 @@ internal sealed class HostSession
             _attached = client;
             _ready = false;
             _sentTo = offset;
+            _takenTo = offset;
+            _attachNo++;
             _exitToldTo = null;
+            RoomMayBeMadeLocked();
         }
         return (offset, gap, previous);
     }
@@ -438,10 +497,11 @@ internal sealed class HostSession
     {
         lock (_lock)
         {
-            if (_attached != client) return;
+            if (_attached != client || _ready) return;
             _ready = true;
+            var (no, kicks) = (_attachNo, _kick.Reader);
+            _ = Task.Run(() => SendLoopAsync(client, no, kicks));
         }
-        _kick.Release();
     }
 
     public void DetachIf(HostClient client)
@@ -450,6 +510,7 @@ internal sealed class HostSession
         {
             if (_attached == client) _attached = null;
         }
+        Kick();
     }
 
     /// <summary>
@@ -524,6 +585,10 @@ internal sealed class HostSession
         if (Interlocked.Exchange(ref _closed, 1) == 1) return;
         _forget(this);
         _input.Writer.TryComplete();
+        // Read on to the end from here, whatever the ring holds: on Windows closing a pseudoconsole waits until its output
+        // has been read.
+        lock (_lock) RoomMayBeMadeLocked();
+        _closing.TrySetResult();
         _ = Task.Run(async () =>
         {
             // The session id is the leader's pid; it outlives the leader, so it finds the rest after the program's own kill.
@@ -535,7 +600,8 @@ internal sealed class HostSession
             catch { /* already gone */ }
             HangUpSession(sid, groups);
             try { _pty.Dispose(); } catch { }
-            _kick.Release();
+            _log.Write($"session {Id} closed");
+            Kick();
         });
     }
 
@@ -555,6 +621,7 @@ internal sealed class HostSession
                 ["rows"] = Rows,
                 ["stdio"] = Stdio,
                 ["noted"] = _note is not null,
+                ["waiting"] = _roomMade is not null,
             };
             if (withNote)
             {
@@ -566,12 +633,14 @@ internal sealed class HostSession
     }
 
     /// <summary>
-    /// One stderr line of a stdio child: logged here, and told to the holder (whose log is where people look). Not
-    /// kept for a later holder: it is diagnostics, never the protocol stream.
+    /// One stderr line of a stdio child: logged here (within <see cref="ErrorOutputAllowance"/>), and told to the holder
+    /// (whose log is where people look). Not kept for a later holder: it is diagnostics, never the protocol stream.
     /// </summary>
     public void Stderr(string line)
     {
-        _log.Write($"session {Id} pid {Pid} stderr: {line}");
+        string? logged;
+        lock (_errorOutput) logged = _errorOutput.Take(line, DateTime.UtcNow);
+        if (logged is not null) _log.Write($"session {Id} pid {Pid} stderr: {logged}");
         HostClient? client;
         lock (_lock) client = _ready ? _attached : null;
         if (client is not null)
@@ -583,33 +652,83 @@ internal sealed class HostSession
         var buffer = new byte[16 * 1024];
         try
         {
-            while (true)
-            {
-                var n = await _pty.ReaderStream.ReadAsync(buffer).ConfigureAwait(false);
-                if (n <= 0) break;
-                lock (_lock)
-                {
-                    if (_readDone) return; // the end was decided while this read waited
-                    var at = (int)(_end % RingBytes);
-                    var first = Math.Min(n, RingBytes - at);
-                    Buffer.BlockCopy(buffer, 0, _ring, at, first);
-                    if (first < n) Buffer.BlockCopy(buffer, first, _ring, 0, n - first);
-                    _end += n;
-                    _lastOutputAt = Stopwatch.GetTimestamp();
-                    // Here, not only when the quiet is looked at: a child that never stops writing pushes the program's
-                    // own last output out of the ring long before that.
-                    if (_exited && ExitDrain.Left(TimeSpan.Zero, TimeSpan.Zero, _end - _endAtExit, mayFlood: true) is null)
-                        break;
-                }
-                _kick.Release();
-            }
+            while (await ReadChunkAsync(buffer).ConfigureAwait(false)) Kick();
+            lock (_lock) _readDone = true;
+            Kick();
+            await _closing.Task.ConfigureAwait(false);
+            while (await _pty.ReaderStream.ReadAsync(buffer).ConfigureAwait(false) > 0) { }
         }
         catch (Exception ex) when (ex is IOException or ObjectDisposedException or OperationCanceledException or InvalidOperationException)
         {
             // The pseudoconsole closed under the read: the same end as EOF.
         }
         lock (_lock) _readDone = true;
-        _kick.Release();
+        Kick();
+    }
+
+    /// <summary>One read, kept in the ring once that has room for it. False when that was the end of the output.</summary>
+    private async Task<bool> ReadChunkAsync(byte[] buffer)
+    {
+        var n = await _pty.ReaderStream.ReadAsync(buffer).ConfigureAwait(false);
+        if (n <= 0) return false;
+        while (true)
+        {
+            TimeSpan left;
+            Task made;
+            lock (_lock)
+            {
+                if (_readDone) return false; // the end was decided while this read waited
+                var ranOnBefore = _room.RanOn;
+                // Asked where it is written: a session server that attached since the read was started may want output from
+                // further back than the one before it had taken.
+                if (Volatile.Read(ref _closed) == 1 || _room.HoldFor(_end, _takenTo, n) is not { } wait)
+                {
+                    EndWaitLocked();
+                    if (_room.RanOn && !ranOnBefore)
+                        _log.Write($"session {Id}: no output was taken for {_room.Limit.TotalSeconds:0} s; the program runs on and its oldest output is lost");
+                    KeepLocked(buffer, n);
+                    // Here, not only when the quiet is looked at: a child that never stops writing pushes the program's
+                    // own last output out of the ring long before that.
+                    return !_exited || ExitDrain.Left(TimeSpan.Zero, TimeSpan.Zero, _end - _endAtExit, mayFlood: true) is not null;
+                }
+                if (_roomMade is null) _waitingSince = _clock.GetTimestamp();
+                _roomMade = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+                made = _roomMade.Task;
+                left = wait;
+            }
+            // A timer counts whole milliseconds: rounded up, or the last part of one is spent looking again and again.
+            try { await made.WaitAsync(TimeSpan.FromMilliseconds(Math.Ceiling(left.TotalMilliseconds)), _clock).ConfigureAwait(false); }
+            catch (TimeoutException) { }
+        }
+    }
+
+    private void KeepLocked(byte[] buffer, int n)
+    {
+        var at = (int)(_end % RingBytes);
+        var first = Math.Min(n, RingBytes - at);
+        Buffer.BlockCopy(buffer, 0, _ring, at, first);
+        if (first < n) Buffer.BlockCopy(buffer, first, _ring, 0, n - first);
+        _end += n;
+        _lastOutputAt = _clock.GetTimestamp();
+    }
+
+    /// <summary>
+    /// The time spent waiting for room says nothing about the terminal, which may have had output all along: it counts
+    /// neither as quiet nor as time since the exit.
+    /// </summary>
+    private void EndWaitLocked()
+    {
+        if (_roomMade is null) return;
+        _roomMade = null;
+        var now = _clock.GetTimestamp();
+        _lastOutputAt = now;
+        if (_exited) _exitedAt += now - Math.Max(_waitingSince, _exitedAt);
+    }
+
+    private void RoomMayBeMadeLocked()
+    {
+        _room.Progress();
+        _roomMade?.TrySetResult();
     }
 
     private void OnExited(object? sender, PtyExitedEventArgs? e)
@@ -619,19 +738,22 @@ internal sealed class HostSession
             if (_exited) return;
             _exited = true;
             _endAtExit = _end;
+            _exitedAt = _clock.GetTimestamp();
             _exitCode = e?.ExitCode ?? _pty.ExitCode;
             _exitSignal = e?.ExitSignal ?? 0;
         }
-        _log.Write($"session {Id} pid {Pid} exited ({_exitCode}{(_exitSignal != 0 ? $", signal {_exitSignal}" : "")})");
-        _ = Task.Run(() => EndOutputWhenQuietAsync(Stopwatch.GetTimestamp()));
-        _kick.Release();
+        string leftOut;
+        lock (_errorOutput) leftOut = _errorOutput.LeftOut();
+        _log.Write($"session {Id} pid {Pid} exited ({_exitCode}{(_exitSignal != 0 ? $", signal {_exitSignal}" : "")}){(leftOut.Length > 0 ? $"; {leftOut}" : "")}");
+        _ = Task.Run(EndOutputWhenQuietAsync);
+        Kick();
     }
 
     /// <summary>
     /// The read normally reaches the end of the output once the child is gone. If a pseudoconsole keeps its pipe open, the
     /// exit is told when nothing more has come for a while (<see cref="ExitDrain"/>) rather than never.
     /// </summary>
-    private async Task EndOutputWhenQuietAsync(long exitedAt)
+    private async Task EndOutputWhenQuietAsync()
     {
         while (true)
         {
@@ -639,32 +761,35 @@ internal sealed class HostSession
             lock (_lock)
             {
                 if (_readDone) return;
-                left = ExitDrain.Left(Stopwatch.GetElapsedTime(Math.Max(_lastOutputAt, exitedAt)),
-                    Stopwatch.GetElapsedTime(exitedAt), _end - _endAtExit, mayFlood: true);
+                // While the reader waits for room nothing is known about what the terminal still has.
+                left = _roomMade is not null ? ExitDrain.Quiet : ExitDrain.Left(_clock.GetElapsedTime(Math.Max(_lastOutputAt, _exitedAt)),
+                    _clock.GetElapsedTime(_exitedAt), _end - _endAtExit, mayFlood: true);
                 if (left is null) _readDone = true;
             }
             if (left is not { } wait) break;
-            await Task.Delay(wait).ConfigureAwait(false);
+            await Task.Delay(wait, _clock).ConfigureAwait(false);
         }
-        _kick.Release();
+        Kick();
     }
 
-    private async Task SendLoopAsync()
+    /// <summary>
+    /// Sends to the holder of attach <paramref name="attachNo"/>, until another takes its place. One loop per attach: a
+    /// session server that has stopped reading keeps its own loop waiting, never the one of its successor.
+    /// </summary>
+    private async Task SendLoopAsync(HostClient client, long attachNo, ChannelReader<bool> kicks)
     {
         while (true)
         {
-            await _kick.WaitAsync().ConfigureAwait(false);
-            if (Volatile.Read(ref _closed) == 1) return;
             while (true)
             {
-                HostClient? client;
-                byte[]? frame = null;
-                byte[]? gap = null;
+                Task<bool> sent;
+                long takenTo;
                 lock (_lock)
                 {
-                    client = _ready ? _attached : null;
-                    if (client is null) break;
+                    if (Volatile.Read(ref _closed) == 1 || _attachNo != attachNo || _attached != client) return;
                     var start = RingStart;
+                    byte[]? frame = null;
+                    byte[]? gap = null;
                     if (_sentTo < start)
                     {
                         gap = PtyHostFrames.Control(new JsonObject { ["op"] = "gap", ["session"] = Id, ["from"] = _sentTo, ["to"] = start });
@@ -693,12 +818,29 @@ internal sealed class HostSession
                     {
                         break;
                     }
+                    takenTo = _sentTo;
+                    // Started under the lock, so it has its place in the client's line of writes: if this client attaches
+                    // again, the reply to that comes after it and not before.
+                    sent = client.TrySendAsync(gap is null ? frame! : frame is null ? gap : [.. gap, .. frame]);
                 }
-                if (gap is not null && !await client.TrySendAsync(gap).ConfigureAwait(false)) { DetachIf(client); break; }
-                if (frame is not null && !await client.TrySendAsync(frame).ConfigureAwait(false)) { DetachIf(client); break; }
+                if (!await sent.ConfigureAwait(false)) { DetachIf(client); return; }
+                lock (_lock)
+                {
+                    // An attach while this was sent has said itself from where it wants the output.
+                    if (_attachNo != attachNo || _takenTo == takenTo) continue;
+                    _takenTo = takenTo;
+                    RoomMayBeMadeLocked();
+                }
             }
+            await kicks.ReadAsync().ConfigureAwait(false);
         }
     }
+
+    /// <summary>There may be something to send, or to stop sending for.</summary>
+    private void Kick() => Volatile.Read(ref _kick).Writer.TryWrite(true);
+
+    /// <summary>One place: a kick that finds another waiting is refused, and adds nothing.</summary>
+    private static Channel<bool> NewKick() => Channel.CreateBounded<bool>(1);
 
     private async Task InputLoopAsync()
     {
@@ -714,28 +856,5 @@ internal sealed class HostSession
         {
             _log.Write($"session {Id} input ended: {ex.GetType().Name}");
         }
-    }
-}
-
-/// <summary>Appends to the host's log file, if it has one. Never writes to the console: the host has none worth writing to.</summary>
-internal sealed class HostLog(string? path)
-{
-    private readonly object _lock = new();
-    private bool _dirMade;
-
-    public void Write(string line)
-    {
-        if (path is null) return;
-        try
-        {
-            lock (_lock)
-            {
-                if (!_dirMade && Path.GetDirectoryName(Path.GetFullPath(path)) is { } dir) Directory.CreateDirectory(dir);
-                _dirMade = true;
-                File.AppendAllText(path, $"{DateTime.UtcNow:O} [ptyhost {Environment.ProcessId}] {line}{Environment.NewLine}");
-            }
-        }
-        catch (IOException) { }
-        catch (UnauthorizedAccessException) { }
     }
 }

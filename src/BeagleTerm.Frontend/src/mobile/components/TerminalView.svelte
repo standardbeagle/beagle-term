@@ -380,7 +380,11 @@
   {#if files.status && !filesOpen}
     <div class="status" data-kind={files.status.kind === 'error' ? 'refused' : 'sent'} role="status" data-testid="terminal-files-status">
       <span>{files.status.text}</span>
-      <button type="button" class="link" onclick={() => files.dismiss()} aria-label="Dismiss">✕</button>
+      {#if files.status.cancel}
+        <button type="button" class="link" onclick={files.status.cancel} data-testid="terminal-files-cancel">Cancel</button>
+      {:else}
+        <button type="button" class="link" onclick={() => files.dismiss()} aria-label="Dismiss">✕</button>
+      {/if}
     </div>
   {/if}
 </section>

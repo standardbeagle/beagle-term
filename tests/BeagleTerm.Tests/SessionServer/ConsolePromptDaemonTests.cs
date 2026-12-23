@@ -20,6 +20,7 @@ public sealed class ConsolePromptDaemonTests : IAsyncLifetime
     private InProcessSessionServer _server = null!;
     private ISessionBridge _bridge = null!;
     private string _smId = null!;
+    private readonly string _sessionKey = "prompt-" + Guid.NewGuid().ToString("N");
     private readonly ConcurrentQueue<(string Method, JsonElement Params)> _seen = new();
     private readonly ConcurrentDictionary<string, TaskCompletionSource<JsonElement>> _waits = new();
 
@@ -28,7 +29,7 @@ public sealed class ConsolePromptDaemonTests : IAsyncLifetime
         (_server, _bridge) = await InProcessSessionServer.CreateAsync();
         _bridge.NotificationReceived += OnNotification;
         var connected = await _bridge.SendRequestAsync("sm.connect",
-            new { connectionKind = "local", sessionKey = "prompt-" + Guid.NewGuid().ToString("N") });
+            new { connectionKind = "local", sessionKey = _sessionKey });
         Assert.False(connected.IsError, connected.Error?.Message);
         _smId = connected.Result!.Value.GetProperty("sessionManagerId").GetString()!;
     }
@@ -140,6 +141,174 @@ public sealed class ConsolePromptDaemonTests : IAsyncLifetime
         {
             _server.Server.ConsolePrompts.AnswerBudget = BeagleTerm.SessionServer.ConsolePromptBroker.DefaultAnswerBudget;
         }
+    }
+
+    /// <summary>
+    /// Holds a command's stop back until the test lets it go, so the command is always over before it. Holding a callback
+    /// on the command's token up instead is not enough: a command that is over takes its token with it, and a callback
+    /// that had not begun by then is never called.
+    /// </summary>
+    private sealed class HeldStop
+    {
+        private readonly TaskCompletionSource _release = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        private readonly TaskCompletionSource<Task> _sent = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        public HeldStop(BeagleTerm.SessionServer.SessionServer server) =>
+            server.SendStopForTest = cts =>
+            {
+                var delivery = DeliverAsync(cts);
+                _sent.TrySetResult(delivery);
+                return delivery;
+            };
+
+        /// <summary>The daemon sent the stop, which has not arrived.</summary>
+        public bool Sent => _sent.Task.IsCompleted;
+
+        /// <summary>Lets the stop go, and says whether it still found the command there.</summary>
+        public async Task<bool> ArrivesAsync()
+        {
+            _release.TrySetResult();
+            var delivery = await _sent.Task.WaitAsync(TestTimeouts.Hang);
+            try { await delivery.WaitAsync(TestTimeouts.Hang); }
+            catch (ObjectDisposedException) { return false; }
+            return true;
+        }
+
+        private async Task DeliverAsync(CancellationTokenSource cts)
+        {
+            await _release.Task.WaitAsync(TestTimeouts.Hang);
+            await cts.CancelAsync();
+        }
+    }
+
+    [Theory]
+    [InlineData(true, "Cancelled by user")]
+    [InlineData(false, "Nobody answered the prompt")]
+    public async Task ACommandEndedAtItsPrompt_IsCancelled_EvenWhenItEndsBeforeTheStopArrives(bool byUser, string why)
+    {
+        // The clock is the test's, so the budget passes only once the stop is held.
+        var clock = new Microsoft.Extensions.Time.Testing.FakeTimeProvider();
+        _server.Server.ConsolePrompts.UseClockForTest(clock);
+        var stop = new HeldStop(_server.Server);
+        var execId = await Exec("Read-Host 'name'; 'after'");
+        var opened = await Wait("sm.promptOpened", execId).Task.WaitAsync(TestTimeouts.Hang);
+        if (byUser)
+        {
+            var cancel = await _bridge.SendRequestAsync("sm.promptAnswer", new
+            {
+                sessionId = _smId,
+                promptId = opened.GetProperty("prompt").GetProperty("promptId").GetString(),
+                cancel = true,
+            });
+            Assert.False(cancel.IsError, cancel.Error?.Message);
+        }
+        else
+        {
+            await LetTheBudgetPass(clock, stop);
+        }
+
+        // Finished while the stop is still held.
+        var complete = await Wait("sm.complete", execId).Task.WaitAsync(TestTimeouts.Hang);
+        Assert.True(complete.GetProperty("cancelled").GetBoolean(), complete.GetRawText());
+        Assert.Equal(-1, complete.GetProperty("exitCode").GetInt32());
+        var error = await Wait("sm.error", execId).Task.WaitAsync(TestTimeouts.Hang);
+        Assert.Contains(why, error.GetProperty("error").GetString());
+        Assert.DoesNotContain("\"after\"", Everything);
+
+        // The next command runs, so this one is over and forgotten; its stop then finds nothing to stop.
+        var next = await Exec("'next'");
+        var nextComplete = await Wait("sm.complete", next).Task.WaitAsync(TestTimeouts.Hang);
+        Assert.False(nextComplete.GetProperty("cancelled").GetBoolean(), nextComplete.GetRawText());
+        Assert.False(await stop.ArrivesAsync());
+        Assert.Single(_seen, s => s.Method == "sm.complete" && s.Params.GetProperty("executionId").GetString() == execId);
+    }
+
+    /// <summary>Again until it is heard: the budget starts a moment after the prompt is announced.</summary>
+    private Task LetTheBudgetPass(Microsoft.Extensions.Time.Testing.FakeTimeProvider clock, HeldStop stop) => Until(() =>
+    {
+        clock.Advance(_server.Server.ConsolePrompts.AnswerBudget);
+        return Task.FromResult(stop.Sent);
+    });
+
+    /// <summary>
+    /// The window goes away with the prompt open. The prompt stays open (another window or the phone may answer it), and
+    /// when nobody does, the timeline a returning window reads says so, with the stop held up here too.
+    /// </summary>
+    [Fact]
+    public async Task ACommandWhoseWindowLeftAtItsPrompt_IsRecordedAsUnanswered()
+    {
+        var clock = new Microsoft.Extensions.Time.Testing.FakeTimeProvider();
+        _server.Server.ConsolePrompts.UseClockForTest(clock);
+        var stop = new HeldStop(_server.Server);
+        var execId = await Exec("Read-Host 'name'; 'after'");
+        await Wait("sm.promptOpened", execId).Task.WaitAsync(TestTimeouts.Hang);
+        await _server.FirstClientLeavesAsync();
+        Assert.Single(_server.Server.ConsolePrompts.OpenFor(_smId));
+
+        await LetTheBudgetPass(clock, stop);
+
+        // The window comes back, under the key its shell has.
+        var back = await _server.ConnectAnotherAsync();
+        var connected = await Result(back, "sm.connect", new { connectionKind = "local", sessionKey = _sessionKey });
+        Assert.Equal(_smId, connected.GetProperty("sessionManagerId").GetString());
+        var history = "";
+        await Until(async () =>
+        {
+            history = (await Result(back, "sm.getHistory", new { sessionId = _smId })).GetRawText();
+            return history.Contains("\"complete\"", StringComparison.OrdinalIgnoreCase);
+        });
+        Assert.Contains("Nobody answered the prompt", history);
+    }
+
+    private static async Task<JsonElement> Result(ISessionBridge bridge, string method, object args)
+    {
+        var reply = await bridge.SendRequestAsync(method, args);
+        Assert.False(reply.IsError, reply.Error?.Message);
+        return reply.Result!.Value;
+    }
+
+    private static async Task Until(Func<Task<bool>> met)
+    {
+        using var bound = new CancellationTokenSource(TestTimeouts.Hang);
+        while (!await met()) await Task.Delay(20, bound.Token);
+    }
+
+    /// <summary>The command itself stopped (<c>sm.cancel</c>) with its prompt open: cancelled, with no reason to give.</summary>
+    [Fact]
+    public async Task ACommandStoppedAtItsPrompt_IsCancelled_AndClosesThePrompt()
+    {
+        var execId = await Exec("Read-Host 'name'; 'after'");
+        await Wait("sm.promptOpened", execId).Task.WaitAsync(TestTimeouts.Hang);
+        var stopped = await _bridge.SendRequestAsync("sm.cancel", new { sessionId = _smId, executionId = execId });
+        Assert.False(stopped.IsError, stopped.Error?.Message);
+
+        var complete = await Wait("sm.complete", execId).Task.WaitAsync(TestTimeouts.Hang);
+        Assert.True(complete.GetProperty("cancelled").GetBoolean(), complete.GetRawText());
+        await Wait("sm.promptClosed", execId).Task.WaitAsync(TestTimeouts.Hang);
+        Assert.DoesNotContain("Cancelled by user", Everything);
+        Assert.DoesNotContain("Nobody answered", Everything);
+    }
+
+    /// <summary>A command that fails by itself right after its prompt was answered is a failure, never a cancel.</summary>
+    [Fact]
+    public async Task ACommandThatFailsAfterAnAnsweredPrompt_IsReportedAsFailed()
+    {
+        var execId = await Exec("$n = Read-Host 'name'; throw \"broken by $n\"");
+        var opened = await Wait("sm.promptOpened", execId).Task.WaitAsync(TestTimeouts.Hang);
+        var prompt = opened.GetProperty("prompt");
+        var answered = await _bridge.SendRequestAsync("sm.promptAnswer", new
+        {
+            sessionId = _smId,
+            promptId = prompt.GetProperty("promptId").GetString(),
+            values = new Dictionary<string, string> { [prompt.GetProperty("fields")[0].GetProperty("name").GetString()!] = "ada" },
+        });
+        Assert.False(answered.IsError, answered.Error?.Message);
+
+        var complete = await Wait("sm.complete", execId).Task.WaitAsync(TestTimeouts.Hang);
+        Assert.False(complete.GetProperty("cancelled").GetBoolean(), complete.GetRawText());
+        Assert.NotEqual(0, complete.GetProperty("exitCode").GetInt32());
+        var error = await Wait("sm.error", execId).Task.WaitAsync(TestTimeouts.Hang);
+        Assert.Contains("broken by ada", error.GetProperty("error").GetString());
     }
 
     /// <summary>A caller that cannot draw a prompt (no <c>prompts</c> flag: MCP, bctl, an older window) fails at once.</summary>

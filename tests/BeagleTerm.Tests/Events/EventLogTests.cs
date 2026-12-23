@@ -1,5 +1,6 @@
 using BeagleTerm.SessionServer;
 using BeagleTerm.SessionServer.Events;
+using BeagleTerm.Terminal;
 using Microsoft.Extensions.Time.Testing;
 using Xunit;
 using BeagleTerm.Tests.Helpers;
@@ -62,6 +63,46 @@ public sealed class EventLogTests : IDisposable
         Assert.Contains("\"state\":\"idle\"", file);
         Assert.Contains("published", file);
         Assert.Equal(3, file.Trim().Split('\n').Length);
+    }
+
+    /// <summary>
+    /// A lease holder's name is its terminal's title, which a shell sets to the command line it runs; reasons are free
+    /// text. The disk keeps their length and the program, while subscribers and the ring have them in full.
+    /// </summary>
+    [Fact]
+    public async Task ALeasesHolderAndReason_AreOnlyALengthOnDisk_AndTheProgramIsNamed()
+    {
+        var at = new DateTimeOffset(2026, 11, 28, 12, 0, 0, TimeSpan.Zero);
+        await using var log = new EventLog(_dir, time: new FakeTimeProvider(at));
+        var bus = new EventBus();
+        var table = new BeagleTerm.SessionServer.Fleet.FleetLeaseTable(null, [new("basebox-win", "e2e-windows")]);
+        using (var fleet = new BeagleTerm.SessionServer.Fleet.FleetRpcHandler(table, null, new DesktopChangeFeed(), _ => true, _ => "claude")
+               { Bus = bus, ProgramOf = pid => pid == "p4" ? "npm" : null })
+        {
+            var holder = new BeagleTerm.SessionServer.Fleet.FleetHolder("local", "p4", "npm run e2e --token=SECRET");
+            table.Request(holder, "basebox-win", "because SECRET");
+            table.Request(holder, "e2e-windows", "also SECRET");
+            table.Request(new("other-host", "p4", "SECRET"), "basebox-win", null);
+            fleet.OnProcessGone("p4");
+        }
+        var leases = bus.Recent(EventFilter.Everything);
+        Assert.Equal([EventTypes.FleetLeased, EventTypes.FleetQueued, EventTypes.FleetReleased], leases.Select(e => e.Type).Distinct().Order());
+        Assert.Contains(leases, e => JsonRpcProtocol.SerializeValue(e.Wire()).Contains("--token=SECRET", StringComparison.Ordinal));
+
+        var host = new BeagleTerm.SessionServer.Shutdown.DaemonShutdownHost(null!, null!, bus, () => [], _ => Task.CompletedTask);
+        foreach (var type in new[] { "server.shutdownPending", "server.shutdownCancelled", "server.shutdownProceeding" })
+            host.Emit(type, new { action = "stop", reason = "SECRET" });
+        foreach (var e in bus.Recent(EventFilter.Everything)) log.Append(e with { At = at.ToUnixTimeMilliseconds() });
+        log.Append(new("e-9", 9, at.ToUnixTimeMilliseconds(), EventTypes.ProcessNotify, new EventSubject("p1"), new { reason = "paused" }, null));
+        await log.FlushAsync().WaitAsync(TestTimeouts.Hang);
+
+        var lines = (await File.ReadAllTextAsync(Path.Combine(_dir, "2026-11-28.jsonl"))).Trim().Split('\n');
+        Assert.Equal(leases.Count + 4, lines.Length);
+        Assert.DoesNotContain(lines, l => l.Contains("SECRET", StringComparison.Ordinal));
+        Assert.Contains(lines, l => l.Contains("\"holderName\":\"(26 chars)\"", StringComparison.Ordinal)
+            && l.Contains("\"holderProgram\":\"npm\"", StringComparison.Ordinal) && l.Contains("\"holderProcessId\":\"p4\"", StringComparison.Ordinal));
+        Assert.All(lines.Where(l => l.Contains("other-host", StringComparison.Ordinal)), l => Assert.DoesNotContain("\"npm\"", l));
+        Assert.Contains(lines, l => l.Contains("\"reason\":\"paused\"", StringComparison.Ordinal));
     }
 
     [Fact]

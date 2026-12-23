@@ -1809,6 +1809,17 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
                     await client.WriteErrorAsync(request.Id, JsonRpcProtocol.InvalidParams, DeviceRefusalMessage(outcome.Reason),
                         new { processId, code = outcome.Reason, reason = outcome.Reason, state = outcome.State }, cancellationToken);
                 return;
+            case InputOutcome.ProgramStopped:
+                if (request.IsNotification) return;
+                // The user's window shows the stop itself, and an error there reads as a terminal that lost its keys.
+                if (client.IsLocalWindow && !device)
+                    await client.WriteResponseAsync(request.Id,
+                        new { processId, written = false, reason = InputOutcome.ProgramStopped }, cancellationToken);
+                else
+                    await client.WriteErrorAsync(request.Id, JsonRpcProtocol.InvalidParams,
+                        "Not sent. This program is stopped and gets no Ctrl+C, Ctrl+\\ or Ctrl+Z until it is resumed",
+                        new { processId, code = InputOutcome.ProgramStopped, reason = InputOutcome.ProgramStopped }, cancellationToken);
+                return;
             case InputOutcome.DeliveryUncertain:
                 // Part of the input may have reached the program. Not retried; the chat says "may not
                 // have been sent" and the turn is uncertain.
@@ -1846,6 +1857,7 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
                 {
                     processId,
                     written = true,
+                    signalKeysDropped = outcome.SignalKeysDropped ? true : (bool?)null,
                     waitedForDraftMs = draft.Held ? (long?)draft.Waited.TotalMilliseconds : null,
                     draftExpired = draft.Expired ? true : (bool?)null,
                 },
@@ -2608,4 +2620,7 @@ internal static class InputRefusalCodes
 
     /// <summary>The program is no longer running; nothing was written.</summary>
     public const string ProcessExited = "process-exited";
+
+    /// <summary>The program is stopped (Ctrl+Z) and gets no Ctrl+C, Ctrl+\ or Ctrl+Z until it is resumed; nothing was written.</summary>
+    public const string ProgramStopped = "program-stopped";
 }

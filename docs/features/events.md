@@ -38,7 +38,7 @@ Producers emit where the fact is already known; none of them polls for it:
 | `operation.finished` | `OperationRpcHandler.PushFinished` | `operationId`, `state`, `exitCode` |
 | `desktop.changed` | `DesktopChangeFeed.Publish` | `op`, `rev` |
 | `pane.opened` / `pane.closed` | `PaneRegistry.Changed` | `window`, `title` |
-| `fleet.queued` / `fleet.leased` / `fleet.released` | `FleetRpcHandler.Announce`, on the daemon that owns the lease table ([fleet-leases.md](fleet-leases.md)) | `leaseId`, `resource`, `kind`, `target`, `state`, `holderHost`, `holderProcessId`, `holderName`, `reason` (bounded), `why` (`released`, `released-by-user`, `expired`, `holder-exited`) |
+| `fleet.queued` / `fleet.leased` / `fleet.released` | `FleetRpcHandler.Announce`, on the daemon that owns the lease table ([fleet-leases.md](fleet-leases.md)) | `leaseId`, `resource`, `kind`, `target`, `state`, `holderHost`, `holderProcessId`, `holderName`, `holderProgram` (the program that runs in the holder's terminal, its name only; null for a holder on another host or one that is gone), `reason` (bounded), `why` (`released`, `released-by-user`, `expired`, `holder-exited`) |
 | `check.started` / `check.updated` / `check.finished` | `CheckRpcHandler.OnChanged`, for every change the check store makes ([checks.md](checks.md)); `updated` is throttled | `checkId`, `kind` (`build`/`test`/`lint`), `tool`, `state`, `repoRoot`, `errors`, `warnings`, `passed`, `failed`, `skipped`, `durationMs` — never the command line |
 | `fleet.waiting` / `fleet.admitted` / `fleet.ended` | `FleetRpcHandler.AnnounceHold`, on the daemon that supervises the hold — an agent slot, a subagent or a reservation in a host's tman ([fleet-allocation.md](fleet-allocation.md)) | `allocationId`, `machine`, `kind`, `state` (`waiting`, `held`, `ended`), `queue`, `program` (the name only, never its arguments), `holderHost`, `holderProcessId`, `position`, `why` |
 | `fleet.cancelled` | `FleetRpcHandler.AnnounceCancel`, when `fleet.cancel` ends an allocation | `allocationId`, `machine`, `source` (`tman`, `lease`, `beagleterm`), `by` (`user`, `agent`), `kind` |
@@ -46,12 +46,21 @@ Producers emit where the fact is already known; none of them polls for it:
 | `server.shutdownPending` / `server.shutdownCancelled` / `server.shutdownProceeding` | `ShutdownPlanner`, when the session server is announced as about to stop or be replaced ([shutdown-alerts.md](shutdown-alerts.md)); no subject | `id`, `action` (`stop`, `replace`), `reason`, plus: Pending `requestedBy`, `deadline` (unix ms), `graceSeconds`, `whenIdle`, `working`, `terminals[]` (`processId`, `paneId`, `name`, `state`); Cancelled `by`; Proceeding `trigger` (`deadline`, `idle`, `immediately`, `nothing-running`) |
 | `custom` | `events.emit` | `name`, `payload` |
 
+**A very short state change can make no event.** `process.state`, `process.turnEnded` and
+`process.programStatus` come from the activity tick, which looks at every terminal once a second
+(`ActivityPublisher.PollInterval`), and sooner after some changes (`Nudge`). The tick compares what it
+sees with what it saw last. A state that comes and goes between two looks is therefore never
+reported, and no `events.gap` says so. `bctl term wait <id> --until idle --after-change` does count
+work that starts and ends between two looks, but only from the moment the wait began (`ActivityWait`).
+
 **Events never carry terminal output, message text or command arguments.** They are written to a log,
 so carrying those would make the log a second transcript, and a command line can hold a token. Free
 text that is carried (`evidence`, `said`, `title`, `body`) is reduced to one line and bounded
 (`EventTypes.Bound`). Subscribers get that text, and so does `events.query` for the events still in
 memory. The log on disk keeps only its length (`"(42 chars)"`), as it does for `msg`, `value` and the
-names in `terminals[]`, which a program can set as its terminal's title. A
+names in `terminals[]`, which a program can set as its terminal's title. For the same reason it keeps only
+the length of a lease's `holderName` and `reason` (`holderProgram` says what held it) and of the `reason` in
+`server.shutdown*`. A
 `custom` event is logged as it was sent, so don't put a secret in its `payload`.
 
 ## The event (schema v1)

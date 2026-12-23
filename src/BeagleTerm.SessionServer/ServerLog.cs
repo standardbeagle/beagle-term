@@ -3,6 +3,7 @@ using System.Runtime.CompilerServices;
 using System.Text;
 using System.Threading.Channels;
 using BeagleTerm.Utilities;
+using static BeagleTerm.Utilities.LogFiles;
 
 namespace BeagleTerm.SessionServer;
 
@@ -54,6 +55,14 @@ namespace BeagleTerm.SessionServer;
 /// so the default keeps several days, and still most of a day at the worst rate seen.
 /// </para>
 /// <para>
+/// Age is a second bound (<see cref="Days"/>, 21 by default; <see cref="DaysEnvVar"/>): size alone kept a quiet
+/// host's lines for years. A backup last written longer ago than that is removed, and a current file that began
+/// more than <see cref="CurrentFileAge"/> ago is rotated so its lines can age at all; so a line is kept four
+/// weeks at most, enough to trace a fault from the last few weeks. A file that does not say when it began (an older
+/// build's) is rotated at the first check. Checked at start and every <see cref="AgeCheckEvery"/>, by the writer
+/// thread, and written down like a rotation.
+/// </para>
+/// <para>
 /// A rotation can fail — on Windows another process holding the file refuses the move. That
 /// used to be retried on EVERY subsequent line, so an oversized file held open by a second
 /// daemon of the same instance cost a failed <c>File.Move</c> per log call for as long as it
@@ -64,34 +73,11 @@ namespace BeagleTerm.SessionServer;
 /// </summary>
 internal static class ServerLog
 {
-    /// <summary>Rotate once the current file reaches this size.</summary>
-    internal const long MaxBytes = 10L * 1024 * 1024;
-
-    /// <summary>
-    /// Files the log keeps by default, the current one included: <c>server.log</c> and
-    /// <c>server.log.1</c> … <c>server.log.9</c>, at most <see cref="BoundBytes"/> together.
-    /// </summary>
-    internal const int DefaultFiles = 10;
-
-    /// <summary>The fewest and most files <see cref="FilesEnvVar"/> may ask for.</summary>
-    internal const int MinFiles = 2;
-    internal const int MaxFiles = 100;
-
-    /// <summary>Changes how many files (current + backups) the log keeps; see <see cref="ParseFiles"/>.</summary>
-    internal const string FilesEnvVar = "BEAGLE_SERVER_LOG_FILES";
-
     /// <summary>Files this process keeps (<see cref="FilesEnvVar"/>, else <see cref="DefaultFiles"/>).</summary>
     internal static readonly int Files = ParseFiles(Environment.GetEnvironmentVariable(FilesEnvVar));
 
-    /// <summary>
-    /// The file count <paramref name="raw"/> asks for: unset or unparseable is the default, and a
-    /// number is clamped to <see cref="MinFiles"/>..<see cref="MaxFiles"/> — a bound is never lifted
-    /// by a typo.
-    /// </summary>
-    internal static int ParseFiles(string? raw) =>
-        int.TryParse(raw?.Trim(), System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out var n)
-            ? Math.Clamp(n, MinFiles, MaxFiles)
-            : DefaultFiles;
+    /// <summary>Days this process keeps a backup (<see cref="DaysEnvVar"/>, else <see cref="DefaultDays"/>).</summary>
+    internal static readonly int Days = ParseDays(Environment.GetEnvironmentVariable(DaysEnvVar));
 
     /// <summary>
     /// The most the log's files hold together in steady state: <paramref name="files"/> × <see cref="MaxBytes"/>.
@@ -100,8 +86,8 @@ internal static class ServerLog
     internal static long BoundBytes(int files) => files * MaxBytes;
 
     /// <summary>The bound in words, for the start banner.</summary>
-    internal static string BoundDescription(int files) =>
-        $"log bound: {files} files of up to {MaxBytes / (1024 * 1024)} MB ({BoundBytes(files) / (1024 * 1024)} MB; {FilesEnvVar} sets the count)";
+    internal static string BoundDescription(int files, int days) =>
+        $"log bound: {files} files of up to {MaxBytes / (1024 * 1024)} MB ({BoundBytes(files) / (1024 * 1024)} MB; {FilesEnvVar} sets the count), older ones for {days} days ({DaysEnvVar})";
 
     /// <summary>
     /// Absolute path of the log file, overriding the instance-derived default. Set by the test
@@ -212,10 +198,11 @@ internal static class ServerLog
             // tailing the log to debug it. A failed rotation is now what it is in steady state:
             // recorded in the backoff, retried later, and appended past in the meantime.
             _writer = OpenForStartup(LogPath!, Backoff, DateTime.UtcNow);
+            _writer = KeepWithinAge(LogPath!, _writer, Backoff, DateTime.UtcNow, Files, Days);
             try
             {
                 _writer?.Write(
-                    $"=== session-server started {DateTime.UtcNow:O} pid={Environment.ProcessId} instance={BeagleTermPaths.InstanceName} {BoundDescription(Files)} ==={Environment.NewLine}");
+                    $"=== session-server started {DateTime.UtcNow:O} pid={Environment.ProcessId} instance={BeagleTermPaths.InstanceName} {BoundDescription(Files, Days)} ==={Environment.NewLine}");
             }
             catch
             {
@@ -236,11 +223,21 @@ internal static class ServerLog
 
         var reader = Queue.Reader;
         var batch = new StringBuilder();
+        var sinceAgeCheck = Stopwatch.StartNew();
         while (true)
         {
             try
             {
-                if (!reader.WaitToReadAsync().AsTask().GetAwaiter().GetResult()) return;
+                var more = reader.WaitToReadAsync().AsTask();
+                // A daemon with nothing to log still lets its old files go.
+                while (!more.IsCompleted || sinceAgeCheck.Elapsed >= AgeCheckEvery)
+                {
+                    var left = AgeCheckEvery - sinceAgeCheck.Elapsed;
+                    if (left > TimeSpan.Zero && more.Wait(left)) break;
+                    lock (Lock) _writer = KeepWithinAge(LogPath!, _writer, Backoff, DateTime.UtcNow, Files, Days);
+                    sinceAgeCheck.Restart();
+                }
+                if (!more.GetAwaiter().GetResult()) return;
             }
             catch { return; }
 
@@ -305,7 +302,7 @@ internal static class ServerLog
         try
         {
             var length = File.Exists(path) ? new FileInfo(path).Length : 0;
-            var rotation = RotateKeeping(path, MaxBytes, Files - 1);
+            var rotation = RotateOversized(path);
             if (rotation.Rotated)
                 note = RotationNote(Path.GetFileName(path), length, Files - 1, rotation.Removed, BoundBytes(Files));
             backoff.RecordSuccess();
@@ -339,77 +336,56 @@ internal static class ServerLog
         => BeagleTermPaths.ServerLogPathFor(overridePath, instanceName, homeDirectory, PathSettings.Current);
 
     /// <summary>
-    /// Moves <paramref name="path"/> to <c>path.1</c> (replacing an existing backup) once it has
-    /// reached <paramref name="maxBytes"/>. Returns whether a rotation happened. Callers hold no
-    /// open handle on the file when they call this. One backup: for small side logs (the secrets
-    /// backup hook's); the daemon's own log keeps <see cref="Files"/> through <see cref="RotateKeeping"/>.
+    /// The age bound, applied: rotates a current file that began too long ago, or that does not say when it began (at
+    /// every check, not only at the start: a start that finds the file held would leave it there for good; the file after
+    /// it has its date), removes the backups past their days, and writes down what it did. Returns the writer to go on with, always a newly opened one: another daemon of this
+    /// instance may have moved the file since the last check. Best effort, on the writer thread; what fails is tried
+    /// again at the next check.
     /// </summary>
-    internal static bool RotateIfOversized(string path, long maxBytes) => RotateKeeping(path, maxBytes, backups: 1).Rotated;
+    internal static StreamWriter? KeepWithinAge(string path, StreamWriter? writer, RotateBackoff backoff, DateTime now, int files, int days)
+    {
+        var notes = new StringBuilder();
+        try
+        {
+            writer?.Dispose();
+            using var alone = HoldFiles(path);
+            var length = File.Exists(path) ? new FileInfo(path).Length : 0;
+            if (length > 0 && (BeganAt(path) is not { } began || now - began > CurrentFileAge))
+            {
+                var rotation = RotateKeeping(path, maxBytes: 0, files - 1);
+                backoff.RecordSuccess();
+                notes.Append(RotationNote(Path.GetFileName(path), length, files - 1, rotation.Removed, BoundBytes(files)));
+            }
+            if (RemoveExpired(path, days, now) is { Count: > 0 } removed)
+                notes.Append($"[{now:O}] [Rotate] removed {string.Join(", ", removed)}: last written more than {days} days ago ({DaysEnvVar} sets the days){Environment.NewLine}");
+        }
+        catch (Exception ex)
+        {
+            notes.Append($"[{now:O}] [Rotate] the check for old files could not finish ({ex.GetType().Name}); trying again later{Environment.NewLine}");
+        }
 
-    /// <summary>What a <see cref="RotateKeeping"/> did: whether it rotated, and the backups it removed (file names).</summary>
-    internal readonly record struct Rotation(bool Rotated, IReadOnlyList<string> Removed);
+        try
+        {
+            writer = Open(path);
+            if (notes.Length > 0) WriteLine(writer, notes.ToString());
+            return writer;
+        }
+        catch { return null; } // the next batch reopens
+    }
+
+    /// <summary>The size bound for the daemon's own log: <see cref="RotateKeeping"/> with the files held.</summary>
+    private static Rotation RotateOversized(string path)
+    {
+        using var alone = HoldFiles(path);
+        return RotateKeeping(path, MaxBytes, Files - 1);
+    }
 
     /// <summary>
-    /// Once <paramref name="path"/> has reached <paramref name="maxBytes"/>: moves it aside to <c>path.0</c>, then
-    /// makes it <c>path.1</c> (<see cref="ShiftBackups"/>). Aside FIRST, and that move throws when it fails (the
-    /// caller's backoff owns retrying): it is the one another process refuses by holding the file, and with the
-    /// backups shifted before it, every retry cost the oldest of them until none was left. A shift that fails after
-    /// it leaves the file at <c>path.0</c>, and the next rotation finishes that before it moves anything else.
-    /// Only <c>path.&lt;number&gt;</c> files are this log's history; nothing else in the directory is touched.
+    /// The <c>[Rotate]</c> line a rotation leaves at the top of the fresh file. It carries the full date: that is what
+    /// <see cref="BeganAt"/> reads.
     /// </summary>
-    internal static Rotation RotateKeeping(string path, long maxBytes, int backups)
-    {
-        var info = new FileInfo(path);
-        if (!info.Exists || info.Length < maxBytes) return new Rotation(false, []);
-        backups = Math.Max(1, backups);
-
-        var removed = new List<string>();
-        if (File.Exists(path + ".0")) ShiftBackups(path, backups, removed);
-        File.Move(path, path + ".0");
-        try { ShiftBackups(path, backups, removed); }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { /* finished by the next rotation */ }
-        return new Rotation(true, removed);
-    }
-
-    /// <summary>
-    /// Moves <c>path.0</c> to <c>path.1</c>, and each backup in its way up one number, oldest first, as far as the first
-    /// free number. With none free the oldest makes room; what a larger bound left past <paramref name="backups"/> goes too.
-    /// </summary>
-    private static void ShiftBackups(string path, int backups, List<string> removed)
-    {
-        var numbered = Backups(path);
-        var free = Enumerable.Range(1, backups).FirstOrDefault(n => !numbered.ContainsKey(n));
-        foreach (var (n, file) in numbered)
-        {
-            if (n < backups || (n == backups && free != 0)) continue;
-            File.Delete(file);
-            removed.Add(Path.GetFileName(file));
-        }
-        for (var n = (free == 0 ? backups : free) - 1; n >= 0; n--)
-            File.Move($"{path}.{n}", $"{path}.{n + 1}");
-    }
-
-    /// <summary>The numbered backups of <paramref name="path"/>, one still on its way (<c>.0</c>) included.</summary>
-    private static SortedDictionary<int, string> Backups(string path)
-    {
-        var dir = Path.GetDirectoryName(Path.GetFullPath(path))!;
-        var name = Path.GetFileName(path);
-        var numbered = new SortedDictionary<int, string>();
-        // The search pattern is only a prefilter: .NET's "name.*" also matches "name" itself.
-        foreach (var file in Directory.EnumerateFiles(dir, name + ".*"))
-        {
-            var fileName = Path.GetFileName(file);
-            if (fileName.Length <= name.Length + 1 || !fileName.StartsWith(name + ".", StringComparison.Ordinal)) continue;
-            var suffix = fileName[(name.Length + 1)..];
-            if (int.TryParse(suffix, out var n) && n >= 0 && suffix == n.ToString(System.Globalization.CultureInfo.InvariantCulture))
-                numbered[n] = file;
-        }
-        return numbered;
-    }
-
-    /// <summary>The <c>[Rotate]</c> line a rotation leaves at the top of the fresh file.</summary>
     internal static string RotationNote(string fileName, long length, int backups, IReadOnlyList<string> removed, long boundBytes) =>
-        $"[{DateTime.UtcNow:HH:mm:ss.fff}] [Rotate] {fileName} reached {length} bytes and moved to {fileName}.1; " +
+        $"[{DateTime.UtcNow:O}] [Rotate] {fileName} moved to {fileName}.1 at {length} bytes; " +
         $"keeping {backups} older file(s), {boundBytes / (1024 * 1024)} MB in all ({FilesEnvVar} sets the count)" +
         (removed.Count > 0 ? $"; removed {string.Join(", ", removed)}" : "") + Environment.NewLine;
 
@@ -549,7 +525,7 @@ internal static class ServerLog
         Rotation rotation;
         try
         {
-            rotation = RotateKeeping(LogPath!, MaxBytes, Files - 1);
+            rotation = RotateOversized(LogPath!);
             Backoff.RecordSuccess();
             _hardCapNoted = false;
         }

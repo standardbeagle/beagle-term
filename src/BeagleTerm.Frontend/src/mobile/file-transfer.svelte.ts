@@ -1,7 +1,7 @@
 /**
  * Files on the phone (DESIGN.md "Files"): attach a file to a terminal — it is put on the terminal's host and its path
  * typed at the prompt, as a file pasted or dropped into a terminal is on the desktop — send one to the computer
- * without typing anything, and save a file from the terminal's host to the phone. One mechanism with the desktop
+ * without typing anything, and save a file from the terminal's host to the phone (`device-download.ts`). One mechanism with the desktop
  * (`$lib/utils/host-file-transfer`): the host decides where a file goes, how its path is typed, and what a path a
  * terminal printed means.
  *
@@ -12,16 +12,17 @@
  * is still on the computer and the sheet says where.
  */
 import { flushSync } from 'svelte';
+import { formatBytes } from '$lib/utils/format-bytes';
 import type { RpcOptions, RpcOutcome } from '$lib/stores/rpc';
 import {
   attachToHost,
-  downloadFromHost,
   insertTextFor,
-  saveBlob,
   TransferError,
   type AttachedFile,
   type TryRequest
 } from '$lib/utils/host-file-transfer';
+import type { SaveFile } from './device-download';
+import { grewNote } from '$lib/utils/transfer-note';
 import type { MobileTransport } from './transport';
 import { holdUpdates } from './update-holds';
 
@@ -33,6 +34,8 @@ export interface FileTransferStatus {
   text: string;
   /** Where the files went, when they did. */
   paths?: string[];
+  /** Stops it, while it is busy and can be stopped. */
+  cancel?: () => void;
 }
 
 export interface FileTransferTarget {
@@ -44,7 +47,7 @@ export interface FileTransferTarget {
 export interface FileTransferDeps {
   /** Types text at the terminal's prompt the way the view's key bar does; resolves to whether it was typed. */
   type(text: string): Promise<boolean>;
-  save?: (blob: Blob, name: string) => void;
+  save?: SaveFile;
 }
 
 /** The phone's words for a transfer that did not happen. */
@@ -66,6 +69,12 @@ export function transferRefusalText(err: unknown): string {
   }
 }
 
+/** How far a file is: its share once there is one to tell, and its sizes. */
+function progressText(sent: number, total: number): string {
+  if (total <= 0) return '';
+  return `${Math.floor((sent / total) * 100)}% of ${formatBytes(total)}`;
+}
+
 export function createFileTransfer(
   transport: MobileTransport,
   target: () => FileTransferTarget,
@@ -73,6 +82,7 @@ export function createFileTransfer(
   deps: FileTransferDeps
 ) {
   let status = $state<FileTransferStatus | null>(null);
+  let getting: AbortController | null = null;
 
   const tryRequest: TryRequest = <T>(method: string, payload?: Record<string, unknown>, options?: RpcOptions) =>
     transport.request<T>(method, payload, options) as Promise<RpcOutcome<T>>;
@@ -153,25 +163,30 @@ export function createFileTransfer(
 
     /**
      * Saves a file from the terminal's computer to the phone. `path` may be as the terminal printed it: the computer
-     * resolves it from where the terminal's programs are working.
+     * resolves it from where the terminal's programs are working. Any size: the browser's download manager writes it.
      */
     async download(path: string): Promise<boolean> {
       const p = path.trim();
       if (!p || !allowed()) return false;
-      set({ kind: 'busy', text: `Getting ${p}…` });
+      // Another save may still run: it goes on, and this one takes the status line until it ends.
+      const stop = (getting = new AbortController());
+      const shown = () => getting === stop || getting === null;
+      const busy = (text: string) => { if (shown()) set({ kind: 'busy', text, cancel: () => stop.abort() }); };
+      busy(`Getting ${p}…`);
       try {
-        const file = await downloadFromHost(p, route(), tryRequest, {
-          processId: target().processId,
-          onProgress: (got, total) => {
-            if (total > 512 * 1024) set({ kind: 'busy', text: `Getting ${p}… ${Math.floor((got / total) * 100)}%` });
-          }
+        const file = await (deps.save ?? transport.saveFile)({ path: p, ...target() }, {
+          signal: stop.signal,
+          onProgress: (sent, total, name) => busy(`Saving ${name}… ${progressText(sent, total)}`)
         });
-        (deps.save ?? saveBlob)(file.blob, file.name);
-        set({ kind: 'done', text: `Saved ${file.name}.`, paths: [file.path] });
+        if (shown()) set({ kind: 'done', text: `${file.name} is in your browser's downloads (${formatBytes(file.size)}). ${grewNote(file.asOf)}`.trim() });
         return true;
       } catch (err) {
-        set({ kind: 'error', text: transferRefusalText(err) });
+        if (!shown()) return false;
+        if (err instanceof TransferError && err.code === 'cancelled') set({ kind: 'done', text: 'Cancelled.' });
+        else set({ kind: 'error', text: transferRefusalText(err) });
         return false;
+      } finally {
+        if (getting === stop) getting = null;
       }
     },
 

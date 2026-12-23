@@ -86,7 +86,7 @@ public class ServerLogTests
         var path = Path.Combine(dir.Path, "server.log");
         File.WriteAllText(path, "short");
 
-        Assert.False(ServerLog.RotateIfOversized(path, maxBytes: 1024));
+        Assert.False(LogFiles.RotateIfOversized(path, maxBytes: 1024));
         Assert.True(File.Exists(path));
         Assert.False(File.Exists(path + ".1"));
     }
@@ -95,7 +95,7 @@ public class ServerLogTests
     public void AMissingFileIsNotRotated()
     {
         using var dir = TestTempDir.Create("serverlog");
-        Assert.False(ServerLog.RotateIfOversized(Path.Combine(dir.Path, "server.log"), maxBytes: 1));
+        Assert.False(LogFiles.RotateIfOversized(Path.Combine(dir.Path, "server.log"), maxBytes: 1));
     }
 
     // ---- log path override --------------------------------------------------------------------
@@ -184,7 +184,7 @@ public class ServerLogTests
         File.WriteAllText(path + ".1", "old backup");
         File.WriteAllText(path, new string('x', 64));
 
-        Assert.True(ServerLog.RotateIfOversized(path, maxBytes: 64));
+        Assert.True(LogFiles.RotateIfOversized(path, maxBytes: 64));
 
         Assert.False(File.Exists(path), "the current file moves aside so a fresh one starts");
         Assert.Equal(new string('x', 64), File.ReadAllText(path + ".1"));
@@ -199,22 +199,22 @@ public class ServerLogTests
     public void TheDefaultBoundHoldsDaysOfHistory_NotMinutes()
     {
         // Measured on a busy hub: ~10-30 MB a day at normal volume, 5 MB in 27 minutes at a peak.
-        Assert.True(ServerLog.DefaultFiles >= 10, $"files={ServerLog.DefaultFiles}");
-        Assert.True(ServerLog.BoundBytes(ServerLog.DefaultFiles) >= 100L * 1024 * 1024,
-            $"bound={ServerLog.BoundBytes(ServerLog.DefaultFiles)}");
-        Assert.Equal(ServerLog.DefaultFiles * ServerLog.MaxBytes, ServerLog.BoundBytes(ServerLog.DefaultFiles));
+        Assert.True(LogFiles.DefaultFiles >= 10, $"files={LogFiles.DefaultFiles}");
+        Assert.True(ServerLog.BoundBytes(LogFiles.DefaultFiles) >= 100L * 1024 * 1024,
+            $"bound={ServerLog.BoundBytes(LogFiles.DefaultFiles)}");
+        Assert.Equal(LogFiles.DefaultFiles * LogFiles.MaxBytes, ServerLog.BoundBytes(LogFiles.DefaultFiles));
     }
 
     [Theory]
-    [InlineData(null, ServerLog.DefaultFiles)]
-    [InlineData("", ServerLog.DefaultFiles)]
-    [InlineData("junk", ServerLog.DefaultFiles)]
-    [InlineData("0", ServerLog.MinFiles)]
-    [InlineData("1", ServerLog.MinFiles)]
+    [InlineData(null, LogFiles.DefaultFiles)]
+    [InlineData("", LogFiles.DefaultFiles)]
+    [InlineData("junk", LogFiles.DefaultFiles)]
+    [InlineData("0", LogFiles.MinFiles)]
+    [InlineData("1", LogFiles.MinFiles)]
     [InlineData("25", 25)]
-    [InlineData("100000", ServerLog.MaxFiles)]
+    [InlineData("100000", LogFiles.MaxFiles)]
     public void TheFileCountComesFromItsVariable_ClampedToItsLimits(string? raw, int expected)
-        => Assert.Equal(expected, ServerLog.ParseFiles(raw));
+        => Assert.Equal(expected, LogFiles.ParseFiles(raw));
 
     [Fact]
     public void ARotationShiftsEveryBackup_AndDropsOnlyTheOldest()
@@ -228,7 +228,7 @@ public class ServerLogTests
             File.WriteAllText(path + ".1", "old");
             File.WriteAllText(path, new string('x', 64));
 
-            var rotation = ServerLog.RotateKeeping(path, maxBytes: 64, backups: 3);
+            var rotation = LogFiles.RotateKeeping(path, maxBytes: 64, backups: 3);
 
             Assert.True(rotation.Rotated);
             Assert.False(File.Exists(path));
@@ -252,7 +252,7 @@ public class ServerLogTests
             File.WriteAllText(path + ".notanumber", "unrelated");
             File.WriteAllText(path, new string('x', 64));
 
-            var rotation = ServerLog.RotateKeeping(path, maxBytes: 64, backups: 2);
+            var rotation = LogFiles.RotateKeeping(path, maxBytes: 64, backups: 2);
 
             Assert.Equal(new string('x', 64), File.ReadAllText(path + ".1"));
             Assert.Equal("b1", File.ReadAllText(path + ".2"));
@@ -275,15 +275,15 @@ public class ServerLogTests
         Directory.CreateDirectory(path + ".1"); // refuses the move to it, on every system
 
         // The first try gets the file aside; the rest find it there and leave the next one alone.
-        Assert.True(ServerLog.RotateKeeping(path, maxBytes: 64, backups: 3).Rotated);
+        Assert.True(LogFiles.RotateKeeping(path, maxBytes: 64, backups: 3).Rotated);
         File.WriteAllText(path, full + "next");
         for (var i = 0; i < 5; i++)
-            Assert.ThrowsAny<Exception>(() => ServerLog.RotateKeeping(path, maxBytes: 64, backups: 3));
+            Assert.ThrowsAny<Exception>(() => LogFiles.RotateKeeping(path, maxBytes: 64, backups: 3));
         Assert.Equal("older", File.ReadAllText(path + ".2"));
         Assert.Equal("oldest", File.ReadAllText(path + ".3"));
 
         Directory.Delete(path + ".1");
-        Assert.True(ServerLog.RotateKeeping(path, maxBytes: 64, backups: 3).Rotated);
+        Assert.True(LogFiles.RotateKeeping(path, maxBytes: 64, backups: 3).Rotated);
         Assert.Equal(full + "next", File.ReadAllText(path + ".1"));
         Assert.Equal(full, File.ReadAllText(path + ".2"));
         Assert.Equal("older", File.ReadAllText(path + ".3"));
@@ -301,7 +301,7 @@ public class ServerLogTests
 
         using (new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite))
             for (var i = 0; i < 5; i++)
-                Assert.ThrowsAny<IOException>(() => ServerLog.RotateKeeping(path, maxBytes: 64, backups: 3));
+                Assert.ThrowsAny<IOException>(() => LogFiles.RotateKeeping(path, maxBytes: 64, backups: 3));
 
         for (var i = 1; i <= 3; i++) Assert.Equal($"b{i}", File.ReadAllText($"{path}.{i}"));
     }
@@ -315,7 +315,7 @@ public class ServerLogTests
             var path = Path.Combine(dir.FullName, "server.log");
             File.WriteAllText(path + ".1", "old");
             File.WriteAllText(path, "small");
-            var rotation = ServerLog.RotateKeeping(path, maxBytes: 1024, backups: 3);
+            var rotation = LogFiles.RotateKeeping(path, maxBytes: 1024, backups: 3);
             Assert.False(rotation.Rotated);
             Assert.Empty(rotation.Removed);
             Assert.Equal("old", File.ReadAllText(path + ".1"));
@@ -332,7 +332,7 @@ public class ServerLogTests
         Assert.Contains("server.log.1", note);
         Assert.Contains("removed server.log.9", note);
         Assert.Contains("100 MB", note);
-        Assert.Contains(ServerLog.FilesEnvVar, note);
+        Assert.Contains(LogFiles.FilesEnvVar, note);
 
         var first = ServerLog.RotationNote("server.log", 10_485_800, backups: 9, removed: [], boundBytes: 100L * 1024 * 1024);
         Assert.DoesNotContain("removed", first);
@@ -341,10 +341,171 @@ public class ServerLogTests
     [Fact]
     public void TheStartBannerStatesTheBound()
     {
-        var bound = ServerLog.BoundDescription(10);
+        var bound = ServerLog.BoundDescription(10, days: 21);
+        Assert.Contains("21 days", bound);
+        Assert.Contains(LogFiles.DaysEnvVar, bound);
         Assert.Contains("10 files", bound);
         Assert.Contains("100 MB", bound);
-        Assert.Contains(ServerLog.FilesEnvVar, bound);
+        Assert.Contains(LogFiles.FilesEnvVar, bound);
+    }
+
+    [Theory]
+    [InlineData(null, 21)]
+    [InlineData("", 21)]
+    [InlineData("soon", 21)]
+    [InlineData("-3", 21)]
+    [InlineData("0", 1)]
+    [InlineData(" 40 ", 40)]
+    [InlineData("9999", 365)]
+    public void TheDaysComeFromTheirVariable_ClampedToTheirLimits(string? raw, int expected) =>
+        Assert.Equal(expected, LogFiles.ParseDays(raw));
+
+    [Fact]
+    public void OnlyThisLogsBackupsPastTheAgeAreRemoved()
+    {
+        using var dir = TestTempDir.Create("serverlog");
+        var path = Path.Combine(dir.Path, "server.log");
+        var now = new DateTime(2026, 6, 30, 12, 0, 0, DateTimeKind.Utc);
+        void Make(string name, double daysAgo)
+        {
+            File.WriteAllText(Path.Combine(dir.Path, name), name);
+            File.SetLastWriteTimeUtc(Path.Combine(dir.Path, name), now.AddDays(-daysAgo));
+        }
+        Make("server.log", 90); // the current file, however old
+        Make("server.log.1", 20.9);
+        Make("server.log.2", 21.1);
+        Make("server.log.12", 60);
+        Make("server.log.old", 90);
+        Make("server-e2e.log", 90);
+        Make("server.log.2.gz", 90);
+
+        Assert.Equal(["server.log.2", "server.log.12"], LogFiles.RemoveExpired(path, days: 21, now));
+        Assert.Equal(["server-e2e.log", "server.log", "server.log.1", "server.log.2.gz", "server.log.old"],
+            Directory.GetFiles(dir.Path).Select(Path.GetFileName).Order(StringComparer.Ordinal));
+        Assert.Empty(LogFiles.RemoveExpired(path, days: 21, now));
+    }
+
+    [Fact]
+    public void AFileSaysWhenItBegan_InItsBannerOrItsRotationNote()
+    {
+        using var dir = TestTempDir.Create("serverlog");
+        var path = Path.Combine(dir.Path, "server.log");
+        Assert.Null(LogFiles.BeganAt(path));
+
+        File.WriteAllText(path, "=== session-server started 2026-05-01T08:09:10.1234567Z pid=1 ===\n=== session-server started 2026-06-01T00:00:00Z pid=2 ===\n");
+        Assert.Equal(new DateTime(2026, 5, 1, 8, 9, 10, DateTimeKind.Utc), LogFiles.BeganAt(path)!.Value, TimeSpan.FromSeconds(1));
+
+        var before = DateTime.UtcNow;
+        File.WriteAllText(path, ServerLog.RotationNote("server.log", 5, backups: 9, removed: [], boundBytes: 100));
+        Assert.True(LogFiles.BeganAt(path) >= before.AddSeconds(-1));
+
+        // An older build's note had the time of day only: its age is unknown, never guessed from a later line.
+        File.WriteAllText(path, "[08:09:10.123] [Rotate] server.log reached 5 bytes\n=== session-server started 2026-06-01T00:00:00Z ===\n");
+        Assert.Null(LogFiles.BeganAt(path));
+    }
+
+    [Fact]
+    public void AQuietLogIsRotatedAfterSixDays_AndItsLinesAreGoneWithinFourWeeks()
+    {
+        using var dir = TestTempDir.Create("serverlog");
+        var path = Path.Combine(dir.Path, "server.log");
+        var backoff = new ServerLog.RotateBackoff(TimeSpan.FromSeconds(60), growth: 1000);
+        var start = DateTime.UtcNow;
+        File.WriteAllText(path, $"=== session-server started {start:O} ===\nfirst days\n");
+
+        StreamWriter? Check(double day, StreamWriter? writer) =>
+            ServerLog.KeepWithinAge(path, writer, backoff, start.AddDays(day), files: 10, days: 21);
+
+        var writer = Check(5.9, ServerLog.Open(path));
+        Assert.False(File.Exists(path + ".1"));
+
+        writer = Check(6.1, writer);
+        Assert.Contains("first days", File.ReadAllText(path + ".1"));
+        ServerLog.WriteLine(writer!, "later days\n");
+        writer!.Dispose();
+        Assert.DoesNotContain("first days", File.ReadAllText(path));
+        // The fresh file began now, on this machine's clock: set back, so only the backup's age is at stake below.
+        File.SetLastWriteTimeUtc(path + ".1", start.AddDays(6.25));
+        File.WriteAllText(path, $"[{start.AddDays(27):O}] [Rotate]\nlater days\n");
+
+        Check(27.2, null)?.Dispose();
+        Assert.True(File.Exists(path + ".1"));
+        Check(27.5, null)?.Dispose();
+        Assert.False(File.Exists(path + ".1"));
+        var log = File.ReadAllText(path);
+        Assert.Contains("later days", log);
+        Assert.Contains("removed server.log.1: last written more than 21 days ago", log);
+        Assert.Contains(LogFiles.DaysEnvVar, log);
+    }
+
+    [Fact]
+    public void AFileThatDoesNotSayWhenItBegan_EndsAtTheFirstCheck_Once()
+    {
+        using var dir = TestTempDir.Create("serverlog");
+        var path = Path.Combine(dir.Path, "server.log");
+        var backoff = new ServerLog.RotateBackoff(TimeSpan.FromSeconds(60), growth: 1000);
+        var now = DateTime.UtcNow;
+        void Check(double day = 0) =>
+            ServerLog.KeepWithinAge(path, null, backoff, now.AddDays(day), files: 10, days: 21)?.Dispose();
+
+        Check(); // no file, then an empty one: nothing to end
+        Check();
+        Assert.False(File.Exists(path + ".1"));
+
+        File.WriteAllText(path, "[08:09:10.123] [Rotate] server.log reached 5 bytes\nundated\n");
+        Check();
+        Assert.Contains("undated", File.ReadAllText(path + ".1"));
+        Assert.NotNull(LogFiles.BeganAt(path));
+
+        Check(); // the new file has its date and stays
+        Assert.False(File.Exists(path + ".2"));
+        Check(day: 22);
+        Assert.DoesNotContain("undated", string.Concat(Directory.GetFiles(dir.Path, "server.log*").Select(File.ReadAllText)));
+    }
+
+    [Fact]
+    public void WhileAnotherDaemonMovesTheFiles_NothingIsMovedOrRemoved_AndTheLogGoesOn()
+    {
+        using var dir = TestTempDir.Create("serverlog");
+        var path = Path.Combine(dir.Path, "server.log");
+        var backoff = new ServerLog.RotateBackoff(TimeSpan.FromSeconds(60), growth: 1000);
+        var now = DateTime.UtcNow;
+        File.WriteAllText(path, $"=== session-server started {now.AddDays(-30):O} ===\n");
+        File.WriteAllText(path + ".1", "old");
+        File.SetLastWriteTimeUtc(path + ".1", now.AddDays(-30));
+
+        using (new FileStream(path + ".lock", FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None))
+        {
+            using var writer = ServerLog.KeepWithinAge(path, ServerLog.Open(path), backoff, now, files: 10, days: 21);
+            ServerLog.WriteLine(writer!, "goes on\n");
+        }
+        Assert.Equal("old", File.ReadAllText(path + ".1"));
+        Assert.Contains("could not finish", File.ReadAllText(path));
+        Assert.Contains("goes on", File.ReadAllText(path));
+
+        ServerLog.KeepWithinAge(path, null, backoff, now, files: 10, days: 21)?.Dispose();
+        Assert.Contains("goes on", File.ReadAllText(path + ".1"));
+        Assert.False(File.Exists(path + ".2"), "the old one was past its days");
+    }
+
+    [Fact]
+    public void AStartThatFindsTheFilesHeld_LeavesTheUndatedFileToTheNextCheck_NotForGood()
+    {
+        using var dir = TestTempDir.Create("serverlog");
+        var path = Path.Combine(dir.Path, "server.log");
+        var backoff = new ServerLog.RotateBackoff(TimeSpan.FromSeconds(60), growth: 1000);
+        var now = DateTime.UtcNow;
+        void Check(double hours) =>
+            ServerLog.KeepWithinAge(path, null, backoff, now.AddHours(hours), files: 10, days: 21)?.Dispose();
+        File.WriteAllText(path, "[08:09:10.123] [Rotate] server.log reached 5 bytes\nundated\n");
+
+        using (new FileStream(path + ".lock", FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None))
+            Check(0);
+        Assert.False(File.Exists(path + ".1"));
+
+        Check(6);
+        Assert.Contains("undated", File.ReadAllText(path + ".1"));
+        Assert.DoesNotContain("undated", File.ReadAllText(path));
     }
 
     [Fact]
@@ -359,7 +520,7 @@ public class ServerLogTests
         var path = Path.Combine(dir.Path, "server.log");
         // Sized, not filled: SetLength gets an oversized file without allocating 5 MB.
         using (var seed = new FileStream(path, FileMode.Create, FileAccess.Write))
-            seed.SetLength(ServerLog.MaxBytes + 1);
+            seed.SetLength(LogFiles.MaxBytes + 1);
 
         using var holder = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
         var backoff = new ServerLog.RotateBackoff(TimeSpan.FromSeconds(60), growth: 1000);

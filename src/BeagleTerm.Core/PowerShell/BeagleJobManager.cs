@@ -126,7 +126,7 @@ public sealed class BeagleJob : IDisposable
         _onStateChanged = onStateChanged;
         _onOutputAvailable = onOutputAvailable;
 
-        var iss = InitialSessionState.CreateDefault();
+        var iss = DefaultSessionState.Create();
         if (environment is not null)
         {
             iss.Providers.Remove(SessionEnvironmentProvider.ProviderName, null);

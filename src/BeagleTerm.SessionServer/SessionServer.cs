@@ -2,6 +2,7 @@ using System.Collections.Concurrent;
 using System.Net.Sockets;
 using System.Text;
 using BeagleTerm.Layout;
+using BeagleTerm.PowerShell;
 using BeagleTerm.Sessions;
 using BeagleTerm.Store;
 using BeagleTerm.Terminal;
@@ -262,9 +263,13 @@ public sealed partial class SessionServer : IAsyncDisposable
 
     /// <summary>The console prompts of this daemon's commands (tests shorten its budgets).</summary>
     internal ConsolePromptBroker ConsolePrompts => _smHandler.Prompts;
+
+    /// <inheritdoc cref="SmRpcHandler.SendStop"/>
+    internal Func<CancellationTokenSource, Task> SendStopForTest { set => _smHandler.SendStop = value; }
     // The daemon's one ready-built PowerShell host (SpareHostPool). Only Program enables it.
     private SpareHostPool<SpareHost>? _spareHosts;
     private readonly SmRuntimeRpcHandler _smRuntimeHandler;
+    internal SmRuntimeRpcHandler SmRuntime => _smRuntimeHandler;
     private readonly NetRpcHandler _netHandler;
     private readonly Secrets.SecretRpcHandler _secretHandler;
     private readonly WebDeviceRpcHandler _webDeviceHandler;
@@ -1407,6 +1412,7 @@ public sealed partial class SessionServer : IAsyncDisposable
             Bus = _events,
             HolderOf = _processHandler.HolderClientIdOf,
             ProjectOf = pid => _processHandler.TryGetLiveProcess(pid, out var p) ? _processHandler.ProjectOf(p)?.Name : null,
+            ProgramOf = pid => _processHandler.TryGetLiveProcess(pid, out var p) ? CommandLog.Program(p.Model.Command) : null,
         };
         _processHandler.Allocations = allocations;
         if (allocations is not null) _backlogHandler.Service.Capacity = new Fleet.FleetBacklogCapacity(allocations);
@@ -2336,6 +2342,7 @@ public sealed partial class SessionServer : IAsyncDisposable
         // Release — never close — this client's agent chats. They keep running detached, exactly
         // like its PTY sessions and PTY processes, and it reclaims them with acp.attach /
         // ai.attach on reconnect. See .claude/rules/tmux-architecture.md.
+        RunCleanupStep("modules", () => _smRuntimeHandler.CleanupClient(client.Id));
         RunCleanupStep("ai", () => _aiHandler.CleanupClient(client.Id));
         RunCleanupStep("acp", () => _acpHandler.CleanupClient(client.Id));
 
@@ -2943,16 +2950,20 @@ internal static class RpcErrorScrub
         ServerLog.Log($"{context}: {CommandLog.Fault(ex)}");
 
     /// <summary>
-    /// Logs the raw fault server-side and writes an opaque InternalError to the client. The
-    /// exception message is never serialized into the response.
+    /// Logs the raw fault server-side and writes an InternalError to the client: opaque, except for a fault
+    /// whose type carries one fixed sentence for the user (<see cref="PublicMessage"/>).
     /// </summary>
     public static Task WriteInternalErrorAsync(ServerClient client, object? id,
         string context, Exception ex, CancellationToken cancellationToken)
     {
         LogFault(context, ex);
         return client.WriteErrorAsync(id, JsonRpcProtocol.InternalError,
-            PublicInternalError, cancellationToken);
+            PublicMessage(ex), cancellationToken);
     }
+
+    /// <summary>What the client may read. Allowlisted by type, never by text: the type fixes its message.</summary>
+    internal static string PublicMessage(Exception ex) =>
+        ex is BuiltInProvidersMissingException ? ex.Message : PublicInternalError;
 }
 
 /// <summary>Where a window connection is (<see cref="ServerClient.WindowOrigin"/>).</summary>

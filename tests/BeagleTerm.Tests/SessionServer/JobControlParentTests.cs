@@ -3,6 +3,7 @@ using System.Text;
 using System.Text.Json;
 using BeagleTerm.SessionServer;
 using BeagleTerm.Sessions;
+using Microsoft.Extensions.Time.Testing;
 using Porta.Pty;
 using Xunit;
 using BeagleTerm.Tests.Helpers;
@@ -82,7 +83,8 @@ public class JobControlParentTests
 
     private sealed class QuietPty : IPtyConnection
     {
-        private readonly TaskCompletionSource _never = new();
+        private readonly System.Threading.Channels.Channel<byte[]> _printed = System.Threading.Channels.Channel.CreateUnbounded<byte[]>();
+        public void Feed(string text) => _printed.Writer.TryWrite(Encoding.UTF8.GetBytes(text));
         public Stream ReaderStream { get; }
         public Stream WriterStream { get; } = new MemoryStream();
         public int Pid => 4242;
@@ -100,8 +102,9 @@ public class JobControlParentTests
         {
             public override async ValueTask<int> ReadAsync(Memory<byte> b, CancellationToken ct = default)
             {
-                await p._never.Task.WaitAsync(ct);
-                return 0;
+                var chunk = await p._printed.Reader.ReadAsync(ct);
+                chunk.CopyTo(b);
+                return chunk.Length;
             }
             public override int Read(byte[] b, int o, int c) => 0;
             public override bool CanRead => true; public override bool CanSeek => false; public override bool CanWrite => false;
@@ -119,6 +122,7 @@ public class JobControlParentTests
         public readonly MemoryStream Sink = new();
         private readonly QuietPty _pty = new();
         public byte[] Written => ((MemoryStream)_pty.WriterStream).ToArray();
+        public void Feed(string text) => _pty.Feed(text);
         public readonly ServerClient Owner;
         public volatile bool Stopped;
         public readonly List<int> Continued = [];
@@ -217,6 +221,305 @@ public class JobControlParentTests
         rig.Proc.WriteInput(Convert.ToBase64String([0x03]));
         Assert.Equal([(byte)'a', 0x03], rig.Written);
     }
+
+    /// <summary>A key that is thrown away did nothing: what the program asks is still open, and so is what waits in the Inbox.</summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void ASignalKey_ThrownAwayAtAStoppedProgram_AnswersNothing(bool fromUser)
+    {
+        var rig = new Rig();
+        var acted = 0;
+        rig.Proc.UserTyped = _ => acted++;
+        rig.Proc.ReportActivity(ActivityClassifier.NeedsInput, "Delete the branch?", DateTime.UtcNow);
+        rig.Stopped = true;
+
+        Type(rig.Proc, [0x03], fromUser);
+
+        Assert.Empty(rig.Written);
+        Assert.Equal(ActivityClassifier.NeedsInput, rig.Proc.CurrentActivity(DateTime.UtcNow)?.State);
+        Assert.Equal(0, acted);
+
+        // The same key at the running program does answer.
+        rig.Stopped = false;
+        Type(rig.Proc, [0x03], fromUser);
+
+        Assert.Equal([0x03], rig.Written);
+        Assert.NotEqual(ActivityClassifier.NeedsInput, rig.Proc.CurrentActivity(DateTime.UtcNow)?.State);
+        Assert.Equal(fromUser ? 1 : 0, acted);
+    }
+
+    /// <summary>
+    /// What a program does as it is resumed is draw itself again. That is no sign it went on from the question it had
+    /// reported (<c>bctl activity report</c>): only what it prints later is.
+    /// </summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task ARedrawOnResume_LeavesTheQuestionAsked(bool onResume)
+    {
+        var rig = new Rig();
+        var clock = Clock(rig);
+        rig.Proc.AttachAndStartReading(null);
+        await AskAsync(rig, "report");
+        clock.Advance(TimeSpan.FromSeconds(10));
+        Stop(rig);
+        clock.Advance(TimeSpan.FromSeconds(10));
+
+        Resume(rig);
+        rig.Proc.Pump.NoteOutputAtForTest(clock.GetUtcNow().UtcDateTime.AddSeconds(onResume ? 0.5 : 5));
+
+        Assert.Equal(onResume, State(rig) == ActivityClassifier.NeedsInput);
+    }
+
+    /// <summary>
+    /// A key typed at a stopped program waits in its terminal: the question stands until the program runs again and
+    /// reads it. Whichever way the program asked, and whether or not the stop had been noticed.
+    /// </summary>
+    [Theory]
+    [InlineData("report", true, true)]
+    [InlineData("report", false, false)]
+    [InlineData("alias", true, true)]
+    [InlineData("alias", false, true)]
+    [InlineData("hook", true, true)]
+    [InlineData("hook", false, false)]
+    public async Task AnAnswerTypedAtAStoppedProgram_CountsWhenItRunsAgain(string how, bool noticed, bool fromUser)
+    {
+        var rig = new Rig();
+        Clock(rig);
+        rig.Proc.AttachAndStartReading(null);
+        await AskAsync(rig, how);
+        if (noticed) Stop(rig); else rig.Stopped = true;
+
+        Type(rig.Proc, "y"u8.ToArray(), fromUser);
+
+        Assert.Equal("y"u8.ToArray(), rig.Written);
+        Assert.Equal(ActivityClassifier.NeedsInput, State(rig));
+
+        Resume(rig);
+        Assert.NotEqual(ActivityClassifier.NeedsInput, State(rig));
+    }
+
+    /// <summary>The program read the held key and asked its next question before anyone had noticed that it runs again.</summary>
+    [Theory]
+    [InlineData("report")]
+    [InlineData("hook")]
+    public async Task AQuestionAskedAfterTheHeldAnswer_IsANewOne(string how)
+    {
+        var rig = new Rig();
+        var clock = Clock(rig);
+        await AskAsync(rig, how);
+        Stop(rig);
+        Type(rig.Proc, "y"u8.ToArray(), fromUser: true);
+        clock.Advance(TimeSpan.FromSeconds(1));
+        await AskAsync(rig, how);
+
+        Resume(rig);
+
+        Assert.Equal(ActivityClassifier.NeedsInput, State(rig));
+        Type(rig.Proc, "y"u8.ToArray(), fromUser: true);
+        Assert.NotEqual(ActivityClassifier.NeedsInput, State(rig));
+    }
+
+    /// <summary>A live upgrade in between: the next daemon knows of the unread answer.</summary>
+    [Theory]
+    [InlineData("report")]
+    [InlineData("hook")]
+    public async Task TheHeldAnswer_SurvivesALiveUpgrade(string how)
+    {
+        var old = new Rig();
+        Clock(old);
+        await AskAsync(old, how);
+        Stop(old);
+        Type(old.Proc, "y"u8.ToArray(), fromUser: true);
+
+        var rig = new Rig { Stopped = true };
+        Clock(rig);
+        rig.Proc.RestoreActivity(JsonSerializer.Deserialize<BeagleTerm.SessionServer.LiveUpgrade.HandedActivity>(
+            JsonSerializer.Serialize(old.Proc.DescribeActivity())), DateTime.UtcNow);
+
+        Assert.True(rig.Proc.IsSuspended);
+        Assert.Equal(ActivityClassifier.NeedsInput, State(rig));
+        Resume(rig);
+        Assert.NotEqual(ActivityClassifier.NeedsInput, State(rig));
+    }
+
+    /// <summary>A minute ahead, so what the test itself prints is never read as printed long after the question.</summary>
+    private static FakeTimeProvider Clock(Rig rig)
+    {
+        var clock = new FakeTimeProvider(DateTimeOffset.UtcNow.AddMinutes(1));
+        rig.Proc.StatusClock = clock;
+        return clock;
+    }
+
+    private static async Task AskAsync(Rig rig, string how)
+    {
+        var now = rig.Proc.StatusClock.GetUtcNow().UtcDateTime;
+        if (how == "report") rig.Proc.ReportActivity(ActivityClassifier.NeedsInput, "Which host?", now);
+        else if (how == "hook") rig.Proc.ReportLifecycle(ActivityClassifier.NeedsInput, "hook:Notification", "Which host?", now);
+        else await PrintAsync(rig, "\u001b]1337;BeagleState=needs-input\u0007");
+        Assert.Equal(ActivityClassifier.NeedsInput, State(rig));
+    }
+
+    private static string? State(Rig rig) => rig.Proc.CurrentActivity(rig.Proc.StatusClock.GetUtcNow().UtcDateTime)?.State;
+
+    private static void Stop(Rig rig)
+    {
+        rig.Stopped = true;
+        Assert.True(rig.Proc.RefreshSuspended());
+    }
+
+    private static void Resume(Rig rig)
+    {
+        rig.Stopped = false;
+        Assert.True(rig.Proc.RefreshSuspended());
+    }
+
+    /// <summary>Output the program prints now, waited for (it is stamped as it is read).</summary>
+    private static async Task PrintAsync(Rig rig, string text)
+    {
+        var before = rig.Proc.LastOutputAt;
+        rig.Feed(text);
+        for (var until = DateTime.UtcNow + TestTimeouts.Hang; rig.Proc.LastOutputAt == before; await Task.Delay(5))
+            Assert.True(DateTime.UtcNow < until, "the output was never read");
+    }
+
+    /// <summary>The line the user had begun is still in the program when the Ctrl+C that would have cleared it was thrown away.</summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void ASignalKey_ThrownAwayAtAStoppedProgram_LeavesTheUsersLine(bool fromUser)
+    {
+        var rig = new Rig();
+        Type(rig.Proc, "half a li"u8.ToArray(), fromUser: true);
+        Assert.True(rig.Proc.Draft.IsOpen(TestTimeouts.Hang));
+        rig.Stopped = true;
+
+        Type(rig.Proc, [0x03], fromUser);
+
+        Assert.True(rig.Proc.Draft.IsOpen(TestTimeouts.Hang));
+    }
+
+    /// <summary>The other two keys a stopped program does not get settle nothing in the Inbox either.</summary>
+    [Theory]
+    [InlineData(0x1A)]
+    [InlineData(0x1C)]
+    public void AnotherSignalKey_ThrownAwayAtAStoppedProgram_SettlesNothingInTheInbox(byte key)
+    {
+        var rig = new Rig();
+        var acted = 0;
+        rig.Proc.UserTyped = _ => acted++;
+        rig.Stopped = true;
+
+        Type(rig.Proc, [key], fromUser: true);
+
+        Assert.Empty(rig.Written);
+        Assert.Equal(0, acted);
+    }
+
+    /// <summary>
+    /// The automatic "continue" after a restart is called off by what the user does, not by what the program receives: a key
+    /// that was thrown away calls it off as well, and so does one another client sent.
+    /// </summary>
+    [Theory]
+    [InlineData(0x03, true)]
+    [InlineData(0x1A, true)]
+    [InlineData(0x1C, true)]
+    [InlineData(0x03, false)]
+    public async Task ASignalKey_ThrownAwayAtAStoppedProgram_StillCallsOffTheAutomaticContinue(byte key, bool fromUser)
+    {
+        var rig = new Rig();
+        rig.Proc.ReportActivity(ActivityClassifier.Working, null, DateTime.UtcNow); // not at its prompt: nothing is typed yet
+        var time = new FakeTimeProvider(DateTimeOffset.UtcNow);
+        var run = new AutoContinue(time) { Enabled = true }.Arm(new ManagedProcessTarget(rig.Handler, rig.Proc),
+            new("continue", "cut-1"), new CutEvidence(TurnAtCut.Open, "claude:p1", "test"));
+        rig.Stopped = true;
+
+        Type(rig.Proc, [key], fromUser);
+        time.Advance(AutoContinue.ArmWait); // a key that was not noticed leaves it armed until its time is up
+
+        Assert.Equal(fromUser ? AutoContinue.Outcome.UserTyped : AutoContinue.Outcome.OtherInput, await run.WaitAsync(TestTimeouts.Hang));
+        Assert.Empty(rig.Written);
+    }
+
+    /// <summary>Text with a Ctrl+C behind it: the text is written, so it is the user's line; the key that would clear it is not.</summary>
+    [Fact]
+    public void TextWithASignalKey_AtAStoppedProgram_LeavesTheTextAsTheUsersLine()
+    {
+        var rig = new Rig { Stopped = true };
+
+        Type(rig.Proc, [.. "abc"u8, 0x03], fromUser: true);
+
+        Assert.Equal("abc"u8.ToArray(), rig.Written);
+        Assert.True(rig.Proc.Draft.IsOpen(TestTimeouts.Hang));
+    }
+
+    /// <summary>Whoever sends a key that a stopped program does not get is told so, never that it was written.</summary>
+    [Theory]
+    [InlineData(0x03)]
+    [InlineData(0x1A)]
+    [InlineData(0x1C)]
+    public async Task ASenderWhoseKeyWasThrownAway_IsRefused_WithTheReason(byte key)
+    {
+        var rig = new Rig { Stopped = true };
+
+        var reply = await Input(rig, [key], new { });
+
+        Assert.Empty(rig.Written);
+        var data = reply.GetProperty("error").GetProperty("data");
+        Assert.Equal("program-stopped", data.GetProperty("reason").GetString());
+        Assert.Equal("program-stopped", data.GetProperty("code").GetString());
+
+        rig.Stopped = false;
+        Assert.True((await Input(rig, [key], new { })).GetProperty("result").GetProperty("written").GetBoolean());
+        Assert.Equal([key], rig.Written);
+    }
+
+    /// <summary>Text with such a key: the text was written, so it is no refusal (the sender would type it twice), but the key is named as missing.</summary>
+    [Fact]
+    public async Task ASenderWhoseTextWasWrittenWithoutItsKey_IsToldBoth()
+    {
+        var rig = new Rig { Stopped = true };
+
+        var result = (await Input(rig, [.. "abc"u8, 0x03], new { })).GetProperty("result");
+
+        Assert.Equal("abc"u8.ToArray(), rig.Written);
+        Assert.True(result.GetProperty("written").GetBoolean());
+        Assert.True(result.GetProperty("signalKeysDropped").GetBoolean());
+        Assert.False((await Input(rig, "d"u8.ToArray(), new { })).GetProperty("result").TryGetProperty("signalKeysDropped", out _));
+    }
+
+    /// <summary>The user's window shows the stop itself. An error there reads as a lost terminal, so it gets a plain "not written".</summary>
+    [Fact]
+    public async Task TheUsersWindow_IsToldWithoutAnError()
+    {
+        var rig = new Rig { Stopped = true };
+
+        var result = (await Input(rig, [0x03], new { window = true })).GetProperty("result");
+
+        Assert.False(result.GetProperty("written").GetBoolean());
+        Assert.Equal("program-stopped", result.GetProperty("reason").GetString());
+    }
+
+    /// <summary>process.input from the terminal's holder, and its reply.</summary>
+    private static async Task<JsonElement> Input(Rig rig, byte[] keys, object client)
+    {
+        var sink = new MemoryStream();
+        var sender = rig.NewClient(sink);
+        rig.Handler.SeedOwnerForTest("p1", sender.Id);
+        var args = JsonSerializer.SerializeToNode(client)!.AsObject();
+        args["processId"] = "p1";
+        args["data"] = Convert.ToBase64String(keys);
+        var request = BeagleTerm.Terminal.JsonRpcProtocol.TryParseRequest(
+            BeagleTerm.Terminal.JsonRpcProtocol.SerializeRequest(7, "process.input", args))!;
+        sender.TryDeclareWindow(request); // only when it says window: the GUI does so in an earlier call
+        await rig.Handler.HandleAsync("process.input", sender, request, CancellationToken.None);
+        return Encoding.UTF8.GetString(sink.ToArray()).Split('\n', StringSplitOptions.RemoveEmptyEntries)
+            .Select(l => JsonDocument.Parse(l).RootElement).Single(e => e.TryGetProperty("id", out _));
+    }
+
+    private static void Type(ManagedProcess proc, byte[] keys, bool fromUser) =>
+        proc.WriteInput(Convert.ToBase64String(keys), fromUser);
 
     [Theory]
     [InlineData(true)]   // the user's window: a phone resumes what the desktop shows

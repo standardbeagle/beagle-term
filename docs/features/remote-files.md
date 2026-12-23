@@ -107,9 +107,9 @@ Windows refuses to create is skipped and listed. On an SSH session, links are ne
 computer. They are skipped, and the completion summary lists how many there were. Hard links to a
 file inside the folder become copies of it.
 
-**Limits and safety.** Before anything is copied, the host reports how big the folder is, and the
-download is refused if it holds more than 64 GiB or 500,000 files and folders, or if this computer
-does not have enough free space for it. The same limits are checked again while the files arrive.
+**Free space and safety.** A folder has no size limit. Before anything is copied, the host reports how
+big the folder is, and the download is refused if this computer does not have enough free space for
+it. The free space is checked again while the files arrive.
 An SSH archive is unpacked without trusting it: an entry with an absolute path or `..`, or one that
 would land outside the download folder, stops the download and nothing is kept. Devices, pipes, and
 names that Windows cannot store (such as `a:b` or `CON`) are skipped and listed.
@@ -118,8 +118,8 @@ names that Windows cannot store (such as `a:b` or `CON`) are skipped and listed.
 
 The file viewer and the editor each have a **Save to computer** button. It saves a copy of the file
 in the `Downloads` folder under your user profile on the machine running BeagleTerm, under the
-file's own name (`name (2).ext` if that name is taken), and a notice says where. Files up to 50 MB
-can be saved this way.
+file's own name (`name (1).ext` if that name is taken), and a notice says where. There is no size limit: the
+file is written as it arrives, and the progress shows in the transfers list, where you can cancel it.
 
 In the editor, if you have unsaved changes, the button asks which one to save: **Your edits** (the
 text as it is on screen) or **The file on disk** (without your edits). Neither choice changes the
@@ -182,7 +182,10 @@ closed, the command is rejected rather than guessed at.
 
 ## When a download fails
 
+No download has a size limit. What stops one is a disk without enough free space (some is always
+left for the system), a file that changed on the host while it was read, a lost connection, or you.
+
 A failed download shows "Could not download the file" with a **Retry** button, and the partly
-written file is removed. A failed folder download says why (the folder was not found, it is too
-large, there is not enough free space, some files could not be read on the host) and also has a
+written file is removed. A failed folder download says why (the folder was not found,
+there is not enough free space, some files could not be read on the host) and also has a
 **Retry** button; its staging folder is removed.

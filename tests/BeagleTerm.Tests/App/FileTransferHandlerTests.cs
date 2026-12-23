@@ -33,14 +33,14 @@ public sealed class FileTransferHandlerTests : IDisposable
 
         public readonly string SaveDir;
 
-        public Rig(string root)
+        public Rig(string root, BeagleTerm.App.Transfers.FinishedDownload.Steps? saveSteps = null)
         {
             SaveDir = Path.Combine(root, "Downloads");
             Bridge = new DaemonBridge(new PasteRpcHandler(Path.Combine(root, "pasted-images")));
             var sender = new MessageSender(Transport, new JsonSerializerOptions { PropertyNamingPolicy = JsonNamingPolicy.CamelCase });
             var registry = new SessionTransportRegistry();
             new FileTransferHandler(sender, new SessionManagerBridgeResolver(new StubManager(Bridge), null, registry), () => null,
-                () => SaveDir)
+                () => SaveDir) { SaveSteps = saveSteps }
                 .Register((t, h) => _routes[t] = h);
         }
 
@@ -107,7 +107,7 @@ public sealed class FileTransferHandlerTests : IDisposable
         Assert.Contains("\"processId\":\"p1\"", resolve);
         var serve = Assert.Single(rig.Bridge.Requests, r => r.Method == "file.serve").Params;
         Assert.Contains("\"path\":\"/w/proj/out/report.pdf\"", serve);
-        Assert.Contains("\"capped\":true", serve);
+        Assert.DoesNotContain("capped", serve);
         Assert.Contains($"\"length\":{FileTransferHandler.DownloadSliceBytes}", serve);
     }
 
@@ -148,27 +148,6 @@ public sealed class FileTransferHandlerTests : IDisposable
     // -- files:saveLocal ---------------------------------------------------------
 
     [Fact]
-    public async Task SaveLocal_OfAHostFile_WritesItIntoTheSaveFolder_UnderAFreeName_AndSaysWhere()
-    {
-        var rig = new Rig(_root);
-        Directory.CreateDirectory(rig.SaveDir);
-        await File.WriteAllTextAsync(Path.Combine(rig.SaveDir, "report.pdf"), "an older one");
-        rig.Bridge.On("process.resolvePath", """{"path":"/w/proj/out/report.pdf","exists":true}""");
-        rig.Bridge.On("file.serve", """{"content":"AQID","mimeType":"application/pdf","size":3,"offset":0,"totalSize":3}""");
-
-        var (type, payload) = await rig.SendAsync("files:saveLocal", new { correlationId = "c1", path = "out/report.pdf", processId = "p1" });
-
-        Assert.Equal("files:saveLocal:result", type);
-        var saved = payload.GetProperty("savedTo").GetString()!;
-        Assert.Equal(Path.Combine(rig.SaveDir, "report (2).pdf"), saved);
-        Assert.Equal(new byte[] { 1, 2, 3 }, await File.ReadAllBytesAsync(saved));
-        Assert.Equal("an older one", await File.ReadAllTextAsync(Path.Combine(rig.SaveDir, "report.pdf")));
-        Assert.Equal(3, payload.GetProperty("bytes").GetInt64());
-        Assert.Contains("\"capped\":true", Assert.Single(rig.Bridge.Requests, r => r.Method == "file.serve").Params);
-        Assert.Empty(Directory.GetFiles(rig.SaveDir, "*.part"));
-    }
-
-    [Fact]
     public async Task SaveLocal_OfABuffer_WritesTheTextGiven_AndTheNameIsOnlyAName()
     {
         var rig = new Rig(_root);
@@ -178,42 +157,37 @@ public sealed class FileTransferHandlerTests : IDisposable
         Assert.Equal(Path.Combine(rig.SaveDir, "notes.md"), saved);
         Assert.Equal("edited ✓\n", await File.ReadAllTextAsync(saved));
         Assert.Empty(rig.Bridge.Requests);
+
+        (_, payload) = await rig.SendAsync("files:saveLocal", new { correlationId = "c2", text = "again", name = "notes.md" });
+        Assert.Equal(Path.Combine(rig.SaveDir, "notes (1).md"), payload.GetProperty("savedTo").GetString());
+        Assert.Equal("edited ✓\n", await File.ReadAllTextAsync(saved));
+        Assert.Empty(Directory.GetFiles(rig.SaveDir, "*.part"));
     }
 
+    /// <summary>The edited text exists nowhere else once the editor closes: a refused rename must not delete it.</summary>
     [Fact]
-    public async Task SaveLocal_OverTheCap_IsRefusedBeforeAnythingIsWritten()
+    public async Task SaveLocal_OfABuffer_ThatCannotBeRenamed_KeepsTheText_AndSaysWhere()
     {
-        var rig = new Rig(_root);
-        rig.Bridge.On("file.serve", $$"""{"content":"AQID","size":3,"offset":0,"totalSize":{{FileTransferHandler.MaxSaveBytes + 1}}}""");
-        var (type, payload) = await rig.SendAsync("files:saveLocal", new { correlationId = "c1", path = "/w/big.iso" });
-        Assert.Equal("files:saveLocal:error", type);
-        Assert.Equal("too-large", payload.GetProperty("code").GetString());
-        Assert.False(Directory.Exists(rig.SaveDir) && Directory.EnumerateFileSystemEntries(rig.SaveDir).Any());
-    }
+        var rig = new Rig(_root, new((_, _) => throw new UnauthorizedAccessException("denied"), (_, _) => Task.CompletedTask));
+        var (type, payload) = await rig.SendAsync("files:saveLocal", new { correlationId = "c1", text = "edited", name = "notes.md" });
 
-    [Fact]
-    public async Task SaveLocal_OfAFileThatChangedUnderTheRead_KeepsNothing()
-    {
-        var rig = new Rig(_root);
-        // The host says 10 bytes and keeps answering 3-byte slices: what arrives is not the file it described.
-        rig.Bridge.On("file.serve", """{"content":"AQID","size":3,"offset":0,"totalSize":10}""");
-        var (type, payload) = await rig.SendAsync("files:saveLocal", new { correlationId = "c1", path = "/w/log.txt" });
         Assert.Equal("files:saveLocal:error", type);
-        Assert.Equal("changed", payload.GetProperty("code").GetString());
-        Assert.Empty(Directory.EnumerateFileSystemEntries(rig.SaveDir));
+        Assert.Equal("kept", payload.GetProperty("code").GetString());
+        var kept = Assert.Single(Directory.GetFiles(rig.SaveDir));
+        Assert.Equal("edited", await File.ReadAllTextAsync(kept));
+        Assert.EndsWith(kept, payload.GetProperty("error").GetString());
+        File.SetAttributes(kept, FileAttributes.Normal);
     }
 
     [Fact]
     public async Task SaveLocal_WithNothingToSave_IsABadRequest()
     {
         var rig = new Rig(_root);
-        var (type, payload) = await rig.SendAsync("files:saveLocal", new { correlationId = "c1" });
+        // A host's file is a transfer (transfer:download), never this message's.
+        var (type, payload) = await rig.SendAsync("files:saveLocal", new { correlationId = "c1", path = "/etc/hosts" });
         Assert.Equal("files:saveLocal:error", type);
         Assert.Equal("bad-request", payload.GetProperty("code").GetString());
     }
-
-    [Fact]
-    public void TheSaveCap_IsTheDaemonsFileCap() => Assert.Equal(FileRpcHandler.MaxFileBytes, FileTransferHandler.MaxSaveBytes);
 
     [Theory]
     [InlineData("report.pdf", "report.pdf")]

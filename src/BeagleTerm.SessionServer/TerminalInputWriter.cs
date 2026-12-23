@@ -291,7 +291,8 @@ internal sealed class TerminalInputWriter
                 if (target.WriteInputUnless(() => ShellRefusal(target, policy, state, writing: true), payload.Base64) is { } no) return no with { Draft = draft };
             }
             else if (payload.IsTurnStart) target.WriteTurnStart(payload.Base64);
-            else target.WriteInput(payload.Base64, policy.FromUser, payload.Typist);
+            else if (target.WriteInput(payload.Base64, policy.FromUser, payload.Typist) is { } notAll)
+                return notAll with { State = state, Draft = draft };
         }
         catch (ArgumentException ex) { return Failed(InputOutcome.BadInput, ex); }
         catch (InputDeliveryUncertainException ex) { return Failed(InputOutcome.DeliveryUncertain, ex); }
@@ -800,7 +801,15 @@ internal sealed record InputOutcome(bool Written, string? Reason = null, string?
     /// </summary>
     public bool? Submitted { get; init; }
 
+    /// <summary>
+    /// Written, except for its Ctrl+C, Ctrl+\ or Ctrl+Z: the program is stopped and did not get them. A write that was
+    /// nothing else is refused as <see cref="ProgramStopped"/>.
+    /// </summary>
+    public bool SignalKeysDropped { get; init; }
+
     public const string NothingToWrite = "nothing-to-write";
+    /// <summary>The program is stopped (Ctrl+Z), and nothing but keys it cannot get then was sent.</summary>
+    public const string ProgramStopped = InputRefusalCodes.ProgramStopped;
     public const string NoTerminal = "no-terminal";
     /// <summary>A read-only terminal: fed by its creator, never typed into.</summary>
     public const string ReadOnly = "read-only";

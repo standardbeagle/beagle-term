@@ -1,3 +1,4 @@
+using BeagleTerm.Core.Utilities;
 using System.Text;
 using System.Text.Json;
 using BeagleTerm.Capabilities;
@@ -61,7 +62,7 @@ internal sealed class FileRpcHandler : RpcHandlerBase
 
     /// <summary>
     /// Whether <paramref name="resolved"/> is something read/serve/write may open. Checked by
-    /// <c>stat</c> WITHOUT opening (see <see cref="Capabilities.DbFileClassifier"/>), before any
+    /// <c>stat</c> WITHOUT opening (see <see cref="HostFileClassifier"/>), before any
     /// budget is charged: <c>File.Exists</c> is true for a FIFO, <c>open(2)</c> on one blocks until
     /// a writer appears, and its zero length was charged the full cap — so one <c>mkfifo</c>'d path
     /// parked a call forever with the lease held, and every later file.read/serve from every client
@@ -69,7 +70,7 @@ internal sealed class FileRpcHandler : RpcHandlerBase
     /// for the same reason: some block on open, and none is a file anyone is viewing.
     /// </summary>
     private static bool IsRegularFile(string resolved)
-        => Capabilities.DbFileClassifier.Classify(resolved) == Capabilities.DbFileKind.Regular;
+        => HostFileClassifier.Classify(resolved) == HostFileKind.Regular;
 
     internal static readonly TimeSpan DefaultBudgetWait = TimeSpan.FromSeconds(30);
 
@@ -82,6 +83,9 @@ internal sealed class FileRpcHandler : RpcHandlerBase
     /// leaves this null.
     /// </summary>
     internal Func<string, Task>? BeforeWriteForTest { get; set; }
+
+    /// <summary>Test seam: called with the path and "opened" before a slice is read, and "read" after.</summary>
+    internal Func<string, string, Task>? DuringSliceForTest { get; set; }
 
     /// <summary>
     /// Test seam: awaited inside a conditional <c>file.write</c> after the replacement is written to
@@ -389,7 +393,7 @@ internal sealed class FileRpcHandler : RpcHandlerBase
             // Something already there that is not a regular file (a FIFO, a device, a directory)
             // is refused rather than replaced: the atomic rename would swap a regular file in for
             // it. Nothing there at all is a new file, as before.
-            if (Capabilities.DbFileClassifier.Classify(resolved) == Capabilities.DbFileKind.Other)
+            if (HostFileClassifier.Classify(resolved) == HostFileKind.Other)
             {
                 await client.WriteErrorAsync(request.Id, JsonRpcProtocol.InvalidParams,
                     NotRegularFileMessage, cancellationToken);
@@ -592,23 +596,22 @@ internal sealed class FileRpcHandler : RpcHandlerBase
     /// (<c>content</c>, <c>size</c> = its length), where it starts (<c>offset</c>) and the file's
     /// whole length (<c>totalSize</c>) so the caller can build a <c>Content-Range</c>. Only the slice
     /// is charged to the budget.
+    /// <para>
+    /// A download is many of these, so the reply also says which file the slice came from
+    /// (<c>version</c>, <see cref="VersionOf"/>) and whether that file changed while the slice was read
+    /// (<c>changed</c>): a caller that joins slices compares them and never saves a mix of two files.
+    /// <c>identity</c> (<see cref="OpenFileIdentity"/>, null where unknown) and <c>grew</c> (it changed by getting longer) let it
+    /// keep a file that is only being added to, such as a live log.
+    /// Length, version and bytes all come from the one open handle, never from the path again.
+    /// </para>
     /// </summary>
     private async Task ServeRangeAsync(ServerClient client, JsonRpcRequest request, string resolved,
         long total, long offset, long length, CancellationToken cancellationToken)
     {
-        // A download in slices (`capped: true`, a phone saving a file) is still a whole file: held to the same cap as
-        // an unranged serve, so slicing is never the way around it. A media element's ranges are not capped.
-        if (request.GetParam("capped") is { ValueKind: JsonValueKind.True } && total > MaxFileBytes)
-        {
-            await client.WriteErrorAsync(request.Id, JsonRpcProtocol.InvalidParams,
-                $"File exceeds the {MaxFileBytes / (1024 * 1024)} MB limit ({total} bytes)", new { code = "too-large" },
-                cancellationToken);
-            return;
-        }
         if (offset < 0 || length <= 0 || (offset >= total && total > 0) || (total == 0 && offset > 0))
         {
             await client.WriteErrorAsync(request.Id, JsonRpcProtocol.InvalidParams,
-                RangeNotSatisfiableMessage, cancellationToken);
+                RangeNotSatisfiableMessage, new { code = RangeCode }, cancellationToken);
             return;
         }
 
@@ -616,15 +619,31 @@ internal sealed class FileRpcHandler : RpcHandlerBase
         using var lease = await _budget.AcquireAsync(ServeCostFactor * count, BudgetWait, cancellationToken);
         if (lease is null)
         {
-            await client.WriteErrorAsync(request.Id, JsonRpcProtocol.InternalError, BusyMessage, cancellationToken);
+            // Coded: a download that is part way through waits and asks again instead of failing.
+            await client.WriteErrorAsync(request.Id, JsonRpcProtocol.InternalError, BusyMessage,
+                new { code = BusyCode }, cancellationToken);
             return;
         }
 
-        var buffer = new byte[count];
+        byte[] buffer;
+        string version;
+        string? identity;
+        bool changed, grew;
         await using (var stream = new FileStream(resolved, FileMode.Open, FileAccess.Read,
             FileShare.ReadWrite, 64 * 1024, useAsync: true))
         {
+            (total, version) = LookAt(stream);
+            identity = OpenFileIdentity.Of(stream.SafeFileHandle);
+            if (offset >= total && offset > 0)
+            {
+                await client.WriteErrorAsync(request.Id, JsonRpcProtocol.InvalidParams,
+                    RangeNotSatisfiableMessage, new { code = RangeCode }, cancellationToken);
+                return;
+            }
+            // Never more than was charged, also when the file grew since it was measured.
+            buffer = new byte[Math.Min(count, total - offset)];
             stream.Seek(offset, SeekOrigin.Begin);
+            if (DuringSliceForTest is { } opened) await opened(resolved, "opened");
             var read = 0;
             while (read < buffer.Length)
             {
@@ -632,7 +651,21 @@ internal sealed class FileRpcHandler : RpcHandlerBase
                 if (n == 0) break; // the file shrank under us: return what is there
                 read += n;
             }
-            if (read < buffer.Length) Array.Resize(ref buffer, read);
+            var cutShort = read < buffer.Length;
+            if (cutShort) Array.Resize(ref buffer, read);
+            if (DuringSliceForTest is { } done) await done(resolved, "read");
+            var now = LookAt(stream);
+            // An append sets the write time a moment before the length: look again before calling it written to in place.
+            for (var i = 0; i < 3 && now.Length == total && now.Version != version; i++)
+            {
+                await Task.Delay(5, cancellationToken);
+                now = LookAt(stream);
+            }
+            changed = version != now.Version;
+            // Read to its end before the length it had: it was cut, however long it is by now.
+            grew = changed && !cutShort && now.Length > total;
+            // What the file is after the read, so the next slice is compared with the longest it was seen.
+            if (grew) (total, version) = now;
         }
 
         await client.WriteResponseAsync(request.Id,
@@ -643,8 +676,35 @@ internal sealed class FileRpcHandler : RpcHandlerBase
                 size = (long)buffer.Length,
                 offset,
                 totalSize = total,
+                version,
+                changed,
+                identity,
+                grew,
             }, cancellationToken);
     }
+
+    /// <summary><c>data.code</c> of a refusal that only means "not now" (<see cref="BusyMessage"/>).</summary>
+    internal const string BusyCode = "busy";
+
+    /// <summary><c>data.code</c> of <see cref="RangeNotSatisfiableMessage"/>: the file ends before the slice asked for.</summary>
+    internal const string RangeCode = "range";
+
+    /// <summary>
+    /// Which file, in which state, an open handle reads: length, last write and creation time. Creation time is what
+    /// tells a file replaced by another of the same length and write time (<c>cp -p</c>, a restored backup) apart.
+    /// </summary>
+    private static (long Length, string Version) LookAt(FileStream stream)
+    {
+        while (true)
+        {
+            var length = stream.Length;
+            var version = VersionOf(stream, length);
+            if (stream.Length == length) return (length, version);
+        }
+    }
+
+    private static string VersionOf(FileStream stream, long length)
+        => FormattableString.Invariant($"{length:x}-{File.GetLastWriteTimeUtc(stream.SafeFileHandle).Ticks:x}-{File.GetCreationTimeUtc(stream.SafeFileHandle).Ticks:x}");
 
     /// <summary>
     /// Bytes a call is charged for: the file's reported length, capped by the call's read limit.
@@ -864,7 +924,7 @@ internal sealed class FileRpcHandler : RpcHandlerBase
     /// <see cref="RpcHandlerBase.GetIntParam"/>: a bad number yields null rather than throwing,
     /// since the dispatch loop has no per-request catch.
     /// </summary>
-    private static long? GetLongParam(JsonRpcRequest request, string name)
+    internal static long? GetLongParam(JsonRpcRequest request, string name)
     {
         var element = request.GetParam(name);
         if (element is not { } el) return null;

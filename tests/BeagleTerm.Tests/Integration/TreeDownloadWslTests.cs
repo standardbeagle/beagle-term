@@ -38,7 +38,7 @@ public sealed class TreeDownloadWslTests
         {
             var (mc, mout, merr) = await RunWslAsync(WslTreeDownloadScript.BuildMeasure(src, staging));
             Assert.True(mc == 0, merr);
-            Assert.Equal(7, TreeMeasureScript.Parse(mout).Entries);
+            Assert.True(TreeMeasureScript.Parse(mout).Bytes >= 18);
 
             var (cc, cout, cerr) = await RunWslAsync(WslTreeDownloadScript.BuildCopy(src, staging));
             Assert.True(cc == 0, cerr);

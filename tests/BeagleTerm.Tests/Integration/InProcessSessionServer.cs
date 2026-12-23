@@ -124,6 +124,15 @@ internal sealed class InProcessSessionServer : IAsyncDisposable
         return bridge;
     }
 
+    /// <summary>The first client goes away, as a closed window does: its connection ends and the daemon runs on.</summary>
+    public async Task FirstClientLeavesAsync()
+    {
+        _bridge.Dispose();
+        await _clientToServerWrite.DisposeAsync();
+        await _serverToClientRead.DisposeAsync();
+        await _clientTask.WaitAsync(TestTimeouts.Hang);
+    }
+
     public async ValueTask DisposeAsync()
     {
         if (Interlocked.Exchange(ref _disposed, 1) == 1) return;

@@ -6,8 +6,8 @@ namespace BeagleTerm.Tests.App;
 /// <summary>
 /// The GUI's debug logs carry the <c>[UiProbe]</c> stall lines a "the window froze" report is
 /// read from. Ten runs used to be the whole rule, so a day of restarts rotated out the run that
-/// froze a few days earlier. Now the newest ten always stay, a week stays besides them, and the
-/// kept set has a byte ceiling.
+/// froze a few days earlier. Now the newest ten stay for three weeks, a week stays besides them, the
+/// kept set has a byte ceiling, and nothing stays longer: a window left open starts a new file.
 /// </summary>
 public class DiagnosticLogRetentionTests
 {
@@ -38,11 +38,59 @@ public class DiagnosticLogRetentionTests
     }
 
     [Fact]
-    public void TheNewestTenStayWhateverTheirAge()
+    public void TheNewestTenStayForThreeWeeks_AndNoLonger()
     {
-        var logs = Enumerable.Range(0, 10).Select(i => Log(24 * 30 + i)).ToList();
+        Assert.Empty(DiagnosticLog.LogsToPrune(Enumerable.Range(0, 10).Select(i => Log(24 * 21 - i)), Now));
 
-        Assert.Empty(DiagnosticLog.LogsToPrune(logs, Now));
+        Assert.Equal(["debug-505.log"], DiagnosticLog.LogsToPrune([Log(1), Log(24 * 21), Log(24 * 21 + 1)], Now));
+    }
+
+    [Fact]
+    public void AWindowLeftOpen_StartsANewFile_AndItsFirstLinesAreGoneWithinFourWeeks()
+    {
+        using var dir = TestTempDir.Create("debuglog");
+        var path = Path.Combine(dir.Path, "debug-20261201-080000-42.log");
+        var start = DateTime.UtcNow;
+        File.WriteAllText(path, "first days\n");
+        string[] Ended() => Directory.GetFiles(dir.Path, "*-until-*.log");
+
+        Assert.Equal(start, DiagnosticLog.KeepWithinAge(path, start, start.AddDays(5.9)));
+        Assert.Empty(Ended());
+
+        var rolled = start.AddDays(6.2);
+        Assert.Equal(rolled, DiagnosticLog.KeepWithinAge(path, start, rolled));
+        var ended = Assert.Single(Ended());
+        Assert.Contains("first days", File.ReadAllText(ended));
+        Assert.DoesNotContain("first days", File.ReadAllText(path));
+        Assert.Contains(Path.GetFileName(ended), File.ReadAllText(path));
+        File.SetLastWriteTimeUtc(ended, rolled);
+
+        // One of the ten newest, and still it goes. The file being written stays, however old its last line is.
+        DiagnosticLog.KeepWithinAge(path, start.AddDays(27), start.AddDays(27.1));
+        Assert.True(File.Exists(ended));
+        DiagnosticLog.KeepWithinAge(path, start.AddDays(27), start.AddDays(27.4));
+        Assert.False(File.Exists(ended));
+        Assert.True(File.Exists(path));
+    }
+
+    [Fact]
+    public void AMoveThatIsRefused_IsTriedAgain_AndTheLogGoesOn()
+    {
+        using var dir = TestTempDir.Create("debuglog");
+        var path = Path.Combine(dir.Path, "debug-20261201-080000-42.log");
+        var start = DateTime.UtcNow;
+        var now = start.AddDays(7);
+        File.WriteAllText(path, "first days\n");
+        // A folder in the way of the new name refuses the move on every system.
+        var inTheWay = Path.Combine(dir.Path, $"debug-20261201-080000-42-until-{now.ToLocalTime():yyyyMMdd-HHmmss}.log");
+        Directory.CreateDirectory(inTheWay);
+
+        Assert.Equal(start, DiagnosticLog.KeepWithinAge(path, start, now));
+        Assert.Contains("first days", File.ReadAllText(path));
+
+        var next = now.AddHours(6);
+        Assert.Equal(next, DiagnosticLog.KeepWithinAge(path, start, next));
+        Assert.DoesNotContain("first days", File.ReadAllText(path));
     }
 
     [Fact]

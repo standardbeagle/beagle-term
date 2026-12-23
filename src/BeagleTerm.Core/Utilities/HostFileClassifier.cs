@@ -1,20 +1,20 @@
 using System.Runtime.InteropServices;
 
-namespace BeagleTerm.SessionServer.Capabilities;
+namespace BeagleTerm.Utilities;
 
-internal enum DbFileKind
+public enum HostFileKind
 {
     /// <summary>Nothing at the path, or it could not be examined.</summary>
     Missing,
-    /// <summary>An ordinary file: the only kind db.connect will open.</summary>
+    /// <summary>An ordinary file: the only kind a download, a ranged read or db.connect will open.</summary>
     Regular,
     /// <summary>A directory, FIFO, socket, character or block device, or a Windows device path.</summary>
     Other
 }
 
 /// <summary>
-/// Says what a path names WITHOUT opening it, so db.connect can refuse anything that is not a
-/// regular file before the header sniff or SQLite touches it.
+/// Says what a path names WITHOUT opening it, so a reader can refuse anything that is not a regular
+/// file before it touches it (db.connect, file.*, a local folder download).
 ///
 /// <para>
 /// The case that matters is a FIFO: open(2) with O_RDONLY blocks until a writer appears, and
@@ -45,41 +45,41 @@ internal enum DbFileKind
 /// <c>DbRpcHandlerHardeningTests.Connect_RejectsAFifoWithoutBlocking</c>.
 /// </para>
 /// </summary>
-internal static class DbFileClassifier
+public static class HostFileClassifier
 {
     private const int StatusBufferBytes = 512;   // FileStatus is ~130 bytes; room to grow.
     private const int ModeOffset = 4;            // int32 Flags; int32 Mode; ...
     private const int TypeMask = 0xF000;         // S_IFMT
     private const int RegularType = 0x8000;      // S_IFREG
 
-    public static DbFileKind Classify(string path)
+    public static HostFileKind Classify(string path)
     {
-        if (string.IsNullOrWhiteSpace(path)) return DbFileKind.Missing;
+        if (string.IsNullOrWhiteSpace(path)) return HostFileKind.Missing;
         return OperatingSystem.IsWindows() ? ClassifyWindows(path) : ClassifyUnix(path);
     }
 
-    private static DbFileKind ClassifyWindows(string path)
+    private static HostFileKind ClassifyWindows(string path)
     {
         // \\.\ is the device namespace (NUL, COM1, pipes, physical drives); \\?\ can reach it
         // too (\\?\GLOBALROOT\Device\...). Nothing the browser offers produces either prefix.
         if (path.StartsWith(@"\\.\", StringComparison.Ordinal) || path.StartsWith(@"\\?\", StringComparison.Ordinal)
             || path.StartsWith("//./", StringComparison.Ordinal) || path.StartsWith("//?/", StringComparison.Ordinal))
-            return DbFileKind.Other;
+            return HostFileKind.Other;
         try
         {
             var attributes = File.GetAttributes(path);
             return (attributes & (FileAttributes.Directory | FileAttributes.Device)) != 0
-                ? DbFileKind.Other
-                : DbFileKind.Regular;
+                ? HostFileKind.Other
+                : HostFileKind.Regular;
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException
                                        or NotSupportedException)
         {
-            return DbFileKind.Missing;
+            return HostFileKind.Missing;
         }
     }
 
-    private static DbFileKind ClassifyUnix(string path)
+    private static HostFileKind ClassifyUnix(string path)
     {
         var status = new byte[StatusBufferBytes];
         int result;
@@ -91,11 +91,11 @@ internal static class DbFileClassifier
         catch (Exception ex) when (ex is DllNotFoundException or EntryPointNotFoundException)
         {
             // Fail closed: without a type check a FIFO can hang the chain.
-            return DbFileKind.Other;
+            return HostFileKind.Other;
         }
-        if (result != 0) return DbFileKind.Missing;
+        if (result != 0) return HostFileKind.Missing;
         var mode = BitConverter.ToInt32(status, ModeOffset);
-        return (mode & TypeMask) == RegularType ? DbFileKind.Regular : DbFileKind.Other;
+        return (mode & TypeMask) == RegularType ? HostFileKind.Regular : HostFileKind.Other;
     }
 
     // A pinned blittable byte[] is written through in place; UTF-8 is what the PAL expects.

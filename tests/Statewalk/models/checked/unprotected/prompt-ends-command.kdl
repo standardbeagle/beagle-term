@@ -1,0 +1,81 @@
+// UNPROTECTED VARIANT of ../prompt-ends-command.kdl, for evidence only: the report asks whether the stop was seen
+// `statewalk check` on it must report the invariant violation; testwalk does not run it.
+model "unprotected-prompt-ends-command"
+fixture "one-command-at-a-prompt"
+
+actor "user" role="user"
+actor "daemon" role="daemon"
+
+machine "Prompt" {
+    state "Open" initial=#true observe="sm.promptOpened; sm.prompts lists it" description="The command waits for an answer."
+    state "Answered" terminal=#true observe="sm.promptClosed with outcome answered" description="The command got its answer and runs on."
+    state "Ended" terminal=#true observe="sm.promptClosed with outcome cancelled or timed out" description="The user cancelled the prompt or nobody answered it; the execution holds the reason."
+    state "Stopped" terminal=#true observe="sm.promptClosed with outcome stopped" description="The command was stopped from outside while the prompt was open."
+    instance "p"
+
+    action "answer" description="the answer reaches the command" {
+        move from="Open" to="Answered"
+        roles "user"
+    }
+    action "endWithReason" environment=#true description="the user cancels the prompt or its time runs out: the reason is recorded, then the stop is sent" {
+        move from="Open" to="Ended"
+        roles "daemon"
+        effect instance="s" from="NotSent" to="OnItsWay"
+    }
+    action "stopFromOutside" environment=#true description="sm.cancel or the manager's stop reaches the engine, which closes the prompt" {
+        move from="Open" to="Stopped"
+        roles "daemon"
+        effect instance="s" from="NotSent" to="Seen"
+    }
+}
+
+machine "Stop" {
+    state "NotSent" initial=#true terminal=#true observe="the execution's token is not cancelled" description="Nobody stopped the command."
+    state "OnItsWay" terminal=#true observe="the execution's token is cancelled, the engine's is not yet" description="The stop was sent; the engine has not seen it."
+    state "Seen" terminal=#true observe="the engine's token is cancelled" description="The engine knows the command was stopped."
+    instance "s"
+
+    action "arrive" environment=#true description="the stop reaches the engine, before or after the pipeline is over" {
+        move from="OnItsWay" to="Seen"
+        roles "daemon"
+    }
+}
+
+machine "Command" {
+    state "Running" initial=#true observe="no sm.complete yet" description="The command runs or waits at its prompt."
+    state "CancelledWithReason" terminal=#true observe="sm.complete with cancelled true, after sm.error with the reason" description="Reported as cancelled, saying who or what ended it."
+    state "Cancelled" terminal=#true observe="sm.complete with cancelled true and no sm.error" description="Reported as cancelled."
+    state "Failed" terminal=#true observe="sm.complete with cancelled false and an exit code other than 0" description="Reported as failed."
+    state "Done" terminal=#true observe="sm.complete with exit code 0" description="Reported as finished."
+    instance "c"
+
+    action "reportPromptEnding" description="the pipeline is over and the engine has seen the stop: cancelled" {
+        move from="Running" to="CancelledWithReason"
+        roles "daemon"
+        requires "p is Ended and s is Seen"
+    }
+    action "reportTooEarly" environment=#true description="the pipeline is over before the engine has seen the stop: failed, without the reason" {
+        move from="Running" to="Failed"
+        roles "daemon"
+        requires "p is Ended and s is OnItsWay"
+    }
+    action "reportStop" description="the pipeline was stopped from outside" {
+        move from="Running" to="Cancelled"
+        roles "daemon"
+        requires "p is Stopped" bound=#true
+    }
+    action "reportFailure" environment=#true description="the command fails by itself after the answer" {
+        move from="Running" to="Failed"
+        roles "daemon"
+        requires "p is Answered"
+    }
+    action "reportDone" environment=#true description="the command finishes after the answer" {
+        move from="Running" to="Done"
+        roles "daemon"
+        requires "p is Answered"
+    }
+}
+
+invariant "ended-at-the-prompt-is-cancelled" "not (p is Ended and c is Failed)"
+invariant "the-reason-is-the-prompts" "p is Ended => c in (Running, CancelledWithReason)"
+invariant "a-failure-stays-a-failure" "p is Answered => not (c in (Cancelled, CancelledWithReason))"

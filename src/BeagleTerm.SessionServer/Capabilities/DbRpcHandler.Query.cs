@@ -1,3 +1,4 @@
+using BeagleTerm.Utilities;
 using System.Globalization;
 using System.Text;
 using System.Text.Json;
@@ -11,7 +12,7 @@ namespace BeagleTerm.SessionServer.Capabilities;
 /// <remarks>
 /// Known and deliberately out of scope here (noted so they are not rediscovered as new):
 /// <list type="bullet">
-/// <item>The header sniff and <see cref="DbFileClassifier"/> vet the main database file only. A
+/// <item>The header sniff and <see cref="HostFileClassifier"/> vet the main database file only. A
 /// WAL database's <c>-wal</c> / <c>-shm</c> siblings are opened by SQLite itself, so a FIFO planted
 /// under one of those names could still block an open. The same uid can already do worse to its
 /// own files; closing it needs a VFS-level check.</item>
@@ -70,18 +71,25 @@ internal sealed partial class DbRpcHandler
     /// synchronously, so only an interrupt of the native handle stops a runaway statement (an
     /// unbounded recursive CTE, a cross join of the schema) mid-step; it surfaces as
     /// SQLITE_INTERRUPT. Every failure maps to one allowlisted message — never an exception's text.
+    /// The deadline is kept by <see cref="QueryDeadlines"/>, not by a pool timer: this method holds a
+    /// pool thread, and a limit that needs another one is late when there is none.
     /// </summary>
     private (T? Value, string? Error) RunInterruptible<T>(SqliteConnection connection,
         CancellationToken cancellationToken, Func<CancellationToken, T> work, string timedOut, string rejected)
         where T : class
     {
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-        timeout.CancelAfter(_queryTimeout);
-        using var interrupt = timeout.Token.Register(static state =>
+        void Interrupt()
         {
-            if (state is SqliteConnection c && c.Handle is { } handle)
-                raw.sqlite3_interrupt(handle);
-        }, connection);
+            if (connection.Handle is { } handle) raw.sqlite3_interrupt(handle);
+        }
+        // The caller's cancel. The deadline interrupts by itself, again and again until the work has ended.
+        using var interrupt = timeout.Token.Register(Interrupt);
+        using var deadline = _deadlines.Start(_queryTimeout, () =>
+        {
+            timeout.Cancel();
+            Interrupt();
+        });
 
         try
         {
@@ -146,6 +154,9 @@ internal sealed partial class DbRpcHandler
             while (true)
             {
                 cancellationToken.ThrowIfCancellationRequested();
+#if STATEWALK_SEAMS
+                StatewalkSeams.At("db.query.stepping");
+#endif
                 rc = raw.sqlite3_step(statement);
                 if (rc == raw.SQLITE_DONE) break;
                 if (rc != raw.SQLITE_ROW) throw new QueryLimitException(StepFailureMessage(rc));

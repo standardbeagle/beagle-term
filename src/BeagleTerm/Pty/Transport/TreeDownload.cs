@@ -1,7 +1,10 @@
+using BeagleTerm.App.Transfers;
 using System.Formats.Tar;
 using System.Globalization;
 using System.IO.Compression;
 using System.Text;
+using System.Text.RegularExpressions;
+using BeagleTerm.Utilities;
 
 namespace BeagleTerm.Pty.Transport;
 
@@ -9,7 +12,8 @@ namespace BeagleTerm.Pty.Transport;
 public sealed record TreeDownloadProgress(long BytesTransferred, long TotalBytes, int FilesTransferred, string? CurrentItem);
 
 /// <summary>
-/// An entry of the remote tree that was NOT written to this computer, and why. Reported in the
+/// An entry of the remote tree that was NOT written to this computer (or, for <c>changed</c>, not as one state of the
+/// file), and why. Reported in the
 /// completion summary; a download never fails for these.
 /// </summary>
 /// <param name="Path">The entry's path relative to the downloaded folder, with <c>/</c> separators.</param>
@@ -17,30 +21,66 @@ public sealed record TreeDownloadProgress(long BytesTransferred, long TotalBytes
 /// <c>symlink</c> (a link in an SSH archive: never created on this computer), <c>hardlink</c> (a hard
 /// link whose target is not a file of this download), <c>special</c> (a device, FIFO or sparse file),
 /// <c>name</c> (a name this computer's file system cannot hold), <c>link-unsupported</c> (a link the
-/// local or WSL copy could not recreate — on Windows, creating one needs Developer Mode).
+/// local or WSL copy could not recreate — on Windows, creating one needs Developer Mode),
+/// <c>changed</c> (a file that changed while it was read: its copy is there and may hold parts of both states).
 /// </param>
 public sealed record TreeDownloadSkip(string Path, string Reason);
 
+/// <summary>
+/// The entries of a tree that were not written here: how many, and the first of them by name. A tree may hold any
+/// number of them, so only a sample is kept.
+/// </summary>
+internal sealed class TreeDownloadSkips
+{
+    internal const int SampleSize = 1000;
+
+    private readonly List<TreeDownloadSkip> _sample = [];
+
+    public IReadOnlyList<TreeDownloadSkip> Sample => _sample;
+    public long Total { get; private set; }
+    public long SymbolicLinks { get; private set; }
+
+    public void Add(string path, string reason)
+    {
+        Total++;
+        if (reason == "symlink") SymbolicLinks++;
+        if (_sample.Count < SampleSize) _sample.Add(new TreeDownloadSkip(path, reason));
+    }
+
+    public TreeDownloadResult Result(int files, long bytes, string method, int linksPreserved)
+        => new(files, bytes, method, Sample, linksPreserved) { SkippedTotal = Total, SkippedSymbolicLinks = SymbolicLinks };
+}
+
 /// <summary>What a tree download did.</summary>
 /// <param name="Method"><c>copy</c> (local), <c>rsync</c> / <c>cp</c> (inside the WSL distro), <c>tar-ssh</c>.</param>
+/// <param name="Skipped">The first entries that were not written; <see cref="SkippedTotal"/> counts them all.</param>
 /// <param name="LinksPreserved">Symbolic links recreated as links (local and WSL only).</param>
-public sealed record TreeDownloadResult(
+public sealed partial record TreeDownloadResult(
     int FilesTransferred, long TotalBytes, string Method,
-    IReadOnlyList<TreeDownloadSkip> Skipped, int LinksPreserved);
-
-/// <summary>What the host says a folder holds before any byte moves: the basis of every bound below.</summary>
-public readonly record struct TreeDownloadEstimate(long Bytes, long Entries);
-
-/// <summary>
-/// The bounds a downloaded tree must fit (AGENTS.md security requirement 2: validate bounds before
-/// allocating). They are checked against the host's own estimate BEFORE anything is written, and
-/// again against what actually arrives — an estimate is the host's word, the stream is the fact.
-/// </summary>
-public sealed record TreeDownloadLimits(long MaxBytes, long MaxEntries)
+    IReadOnlyList<TreeDownloadSkip> Skipped, int LinksPreserved)
 {
-    /// <summary>64 GiB and 500,000 entries: far past any project folder, short of a whole disk.</summary>
-    public static TreeDownloadLimits Default { get; } = new(64L * 1024 * 1024 * 1024, 500_000);
+    public long SkippedTotal { get; init; } = Skipped.Count;
+    public long SkippedSymbolicLinks { get; init; } = Skipped.Count(s => s.Reason == "symlink");
+
+    /// <summary>This result, also naming the files the host's tar saw change while it read them (its stderr).</summary>
+    internal TreeDownloadResult WithChanged(string tarStderr)
+    {
+        var changed = ChangedAsRead().Matches(tarStderr).Select(m => new TreeDownloadSkip(m.Groups[1].Value, "changed")).ToList();
+        if (changed.Count == 0) return this;
+        return this with
+        {
+            // First, so a long list of links cannot push them out of what is shown.
+            Skipped = [.. changed.Concat(Skipped).Take(TreeDownloadSkips.SampleSize)],
+            SkippedTotal = SkippedTotal + changed.Count,
+        };
+    }
+
+    [GeneratedRegex(@"^[^:\r\n]*tar: (?:\./)?(.+?): file changed as we read it\r?$", RegexOptions.Multiline)]
+    private static partial Regex ChangedAsRead();
 }
+
+/// <summary>What the host says a folder holds before any byte moves: what the free space is checked against.</summary>
+public readonly record struct TreeDownloadEstimate(long Bytes);
 
 /// <summary>Why a tree download stopped. Each value has one fixed sentence (<see cref="TreeDownloadException"/>).</summary>
 public enum TreeDownloadFailure
@@ -49,8 +89,6 @@ public enum TreeDownloadFailure
     NotADirectory,
     FileSystemRoot,
     Overlap,
-    TooLarge,
-    TooManyEntries,
     NotEnoughSpace,
     UnsafeEntry,
     ReadFailed,
@@ -68,21 +106,19 @@ public sealed class TreeDownloadException : IOException
 {
     public TreeDownloadFailure Reason { get; }
 
-    public TreeDownloadException(TreeDownloadFailure reason, long limit = 0, long needed = 0, Exception? inner = null)
-        : base(Compose(reason, limit, needed), inner)
+    public TreeDownloadException(TreeDownloadFailure reason, long free = 0, long needed = 0, Exception? inner = null)
+        : base(Compose(reason, free, needed), inner)
     {
         Reason = reason;
     }
 
-    private static string Compose(TreeDownloadFailure reason, long limit, long needed) => reason switch
+    private static string Compose(TreeDownloadFailure reason, long free, long needed) => reason switch
     {
         TreeDownloadFailure.NotFound => "The folder was not found on the host",
         TreeDownloadFailure.NotADirectory => "That is a file, not a folder; use /download for a single file",
         TreeDownloadFailure.FileSystemRoot => "Choose a folder below the root of the file system",
         TreeDownloadFailure.Overlap => "The folder contains this computer's download location; choose a folder inside it",
-        TreeDownloadFailure.TooLarge => $"The folder holds more than {FormatBytes(limit)}, the most a folder download can bring",
-        TreeDownloadFailure.TooManyEntries => $"The folder holds more than {limit.ToString("N0", CultureInfo.InvariantCulture)} files and folders, the most a folder download can bring",
-        TreeDownloadFailure.NotEnoughSpace => $"Not enough free space on this computer: the folder needs about {FormatBytes(needed)} and {FormatBytes(limit)} is free",
+        TreeDownloadFailure.NotEnoughSpace => $"Not enough free space on this computer: the folder needs about {DiskRoom.Describe(needed, free)}",
         TreeDownloadFailure.UnsafeEntry => "The host sent an entry that would land outside the download folder; the download was stopped and nothing was kept",
         TreeDownloadFailure.ReadFailed => "Some files in the folder could not be read on the host",
         TreeDownloadFailure.HostFailed => "The host could not send the folder",
@@ -91,16 +127,7 @@ public sealed class TreeDownloadException : IOException
         _ => "The folder could not be downloaded",
     };
 
-    internal static string FormatBytes(long bytes)
-    {
-        string[] units = ["B", "KB", "MB", "GB", "TB"];
-        double value = Math.Max(0, bytes);
-        var unit = 0;
-        while (value >= 1024 && unit < units.Length - 1) { value /= 1024; unit++; }
-        return unit == 0
-            ? $"{bytes} B"
-            : value.ToString(value >= 100 ? "0" : "0.#", CultureInfo.InvariantCulture) + " " + units[unit];
-    }
+    internal static string FormatBytes(long bytes) => DiskRoom.FormatBytes(bytes);
 }
 
 /// <summary>
@@ -128,72 +155,63 @@ public interface ITreeDownloader
 }
 
 /// <summary>
-/// Where a tree download writes, and the checks every transport makes before and while it writes:
-/// the size and entry bounds, and the free space on the destination's disk.
+/// Where a tree download writes, and the one thing that bounds its size: the free space on that disk, asked before
+/// anything is copied and again while it is. A folder of any size may be downloaded.
 /// </summary>
 public sealed class TreeDownloadTarget
 {
-    /// <summary>Kept free beyond the folder's own size, so a download never fills the disk to the last byte.</summary>
-    internal const long FreeSpaceMargin = 64L * 1024 * 1024;
+    /// <summary>How much is written between two looks at the free space.</summary>
+    internal const int RoomCheckEveryBytes = 16 * 1024 * 1024;
 
-    private readonly Func<long> _freeSpace;
+    private readonly DiskRoom _room;
 
-    public TreeDownloadTarget(string stagingDir, TreeDownloadLimits? limits = null, Func<long>? freeSpace = null)
+    public TreeDownloadTarget(string stagingDir, Func<long>? freeSpace = null)
     {
         StagingDir = stagingDir;
-        Limits = limits ?? TreeDownloadLimits.Default;
-        _freeSpace = freeSpace ?? (() => AvailableFreeSpace(stagingDir));
+        _room = new DiskRoom(stagingDir, freeSpace);
     }
 
     public string StagingDir { get; }
-    public TreeDownloadLimits Limits { get; }
 
     /// <summary>The host's estimate, checked before anything is copied.</summary>
-    public void Admit(TreeDownloadEstimate estimate)
-    {
-        if (estimate.Entries > Limits.MaxEntries)
-            throw new TreeDownloadException(TreeDownloadFailure.TooManyEntries, Limits.MaxEntries);
-        if (estimate.Bytes > Limits.MaxBytes)
-            throw new TreeDownloadException(TreeDownloadFailure.TooLarge, Limits.MaxBytes);
-        EnsureRoomFor(estimate.Bytes);
-    }
+    public void Admit(TreeDownloadEstimate estimate) => EnsureRoomFor(estimate.Bytes);
 
-    /// <summary>Throws when <paramref name="bytes"/> more would leave less than the margin free.</summary>
+    /// <summary>Throws when <paramref name="bytes"/> more would eat into the space this computer keeps free.</summary>
     public void EnsureRoomFor(long bytes)
     {
-        var free = _freeSpace();
-        if (free >= 0 && bytes + FreeSpaceMargin > free)
-            throw new TreeDownloadException(TreeDownloadFailure.NotEnoughSpace, Math.Max(0, free), bytes);
+        if (!_room.HasRoomFor(bytes, out var free))
+            throw new TreeDownloadException(TreeDownloadFailure.NotEnoughSpace, free, bytes);
     }
 
-    /// <summary>What actually arrived, checked as it arrives.</summary>
-    public void CheckArrived(long bytes, long entries)
-    {
-        if (entries > Limits.MaxEntries)
-            throw new TreeDownloadException(TreeDownloadFailure.TooManyEntries, Limits.MaxEntries);
-        if (bytes > Limits.MaxBytes)
-            throw new TreeDownloadException(TreeDownloadFailure.TooLarge, Limits.MaxBytes);
-    }
-
-    private static long AvailableFreeSpace(string path)
-    {
-        try { return new DriveInfo(Path.GetPathRoot(Path.GetFullPath(path))!).AvailableFreeSpace; }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException)
-        {
-            return -1; // unknown: the write itself will say if the disk fills (see IsDiskFull)
-        }
-    }
+    /// <summary>The failure for a write that found the disk full.</summary>
+    internal TreeDownloadException Full(long needed, Exception? inner = null)
+        => new(TreeDownloadFailure.NotEnoughSpace, _room.Free, needed, inner);
 
     /// <summary>
-    /// True for the write failure a full disk produces: ERROR_DISK_FULL / ERROR_HANDLE_DISK_FULL on
-    /// Windows, ENOSPC on Unix (whose IOException carries the raw errno).
+    /// Writes at most <paramref name="length"/> bytes of <paramref name="input"/> through <paramref name="buffer"/>,
+    /// looking at the free space as it goes, and returns how many there were. The bound is what keeps a file that
+    /// grows as fast as it is read from never ending.
     /// </summary>
-    internal static bool IsDiskFull(Exception ex)
+    internal async Task<long> CopyAsync(Stream input, string path, FileMode mode, long length, byte[] buffer,
+        Action<int> onBytes, CancellationToken ct)
     {
-        if (ex is not IOException io || ex is TreeDownloadException) return false;
-        return OperatingSystem.IsWindows()
-            ? (io.HResult & 0xFFFF) is 0x70 or 0x27
-            : io.HResult == 28; // ENOSPC
+        EnsureRoomFor(length);
+        long copied = 0, checkedAt = 0;
+        await using var output = new FileStream(path, mode, FileAccess.Write, FileShare.None, 1, FileOptions.Asynchronous);
+        while (copied < length)
+        {
+            var n = await input.ReadAsync(buffer.AsMemory(0, (int)Math.Min(buffer.Length, length - copied)), ct);
+            if (n == 0) break;
+            await output.WriteAsync(buffer.AsMemory(0, n), ct);
+            copied += n;
+            onBytes(n);
+            if (copied - checkedAt >= RoomCheckEveryBytes)
+            {
+                checkedAt = copied;
+                EnsureRoomFor(length - copied);
+            }
+        }
+        return copied;
     }
 }
 
@@ -206,7 +224,8 @@ public sealed class TreeDownloadStaging : IDisposable
 {
     internal const string StagingPrefix = ".beagle-download-";
 
-    private bool _committed;
+    /// <summary>The tree has its name, or was kept without one: either way it is the user's now.</summary>
+    private bool _settled;
 
     private TreeDownloadStaging(string parentDir, string name, string stagingDir)
     {
@@ -234,36 +253,36 @@ public sealed class TreeDownloadStaging : IDisposable
 
     /// <summary>
     /// Renames the staged tree to the first free name of <c>name</c>, <c>name (2)</c>, <c>name (3)</c>…
-    /// and returns it. An existing folder of that name is never entered: the rename either creates
-    /// the name or fails, and a failure moves on to the next one.
+    /// and returns it. An existing folder of that name is never entered. A tree that arrived whole and
+    /// cannot be renamed is kept, and the exception says where.
     /// </summary>
-    public string Commit()
+    internal async Task<string> CommitAsync(CancellationToken ct, FinishedDownload.Steps? steps = null)
     {
-        for (var i = 1; i < 10_000; i++)
+        try
         {
-            var candidate = Path.Combine(ParentDir, CandidateName(Name, i));
-            if (Directory.Exists(candidate) || File.Exists(candidate)) continue;
-            try
-            {
-                Directory.Move(StagingDir, candidate);
-                _committed = true;
-                return candidate;
-            }
-            catch (IOException) when (Directory.Exists(candidate) || File.Exists(candidate))
-            {
-                // lost the name to a concurrent writer: take the next one
-            }
+            var final = await FinishedDownload.PlaceAsync(StagingDir, ParentDir,
+                i => FinishedDownload.FitName(Name, i == 0 ? "" : i < 10_000 ? $" ({i + 1})" : $" ({Guid.NewGuid():N})", ""),
+                steps ?? FinishedDownload.Steps.ForFolder, ct);
+            _settled = true;
+            return final;
         }
-        throw new IOException("No free name for the downloaded folder");
+        catch (FileDownloadException ex) when (ex.Reason == FileDownloadFailure.Kept)
+        {
+            _settled = true;
+            throw;
+        }
+        catch (OperationCanceledException)
+        {
+            // Whatever held the rename up may refuse the delete too, and nothing looks for a staging directory later.
+            await FinishedDownload.DiscardAsync(() => Directory.Delete(StagingDir, recursive: true), steps?.Wait);
+            throw;
+        }
     }
 
-    /// <summary>The i-th name tried: <c>name</c>, then <c>name (2)</c>, <c>name (3)</c>…</summary>
-    public static string CandidateName(string name, int i) => i <= 1 ? name : $"{name} ({i})";
-
-    /// <summary>Deletes the staging directory unless it was committed. Never throws.</summary>
+    /// <summary>Deletes the staging directory unless the tree was placed or kept. Never throws.</summary>
     public void Dispose()
     {
-        if (_committed) return;
+        if (_settled) return;
         try
         {
             // Recursive delete removes a symbolic link as a link; it never follows one.
@@ -369,11 +388,10 @@ public static class TarEntryPath
 /// <item>a hard link becomes a copy only when its target is a file this archive already placed here;
 /// otherwise it is reported (<c>hardlink</c>);</item>
 /// <item>devices, FIFOs and sparse files are never created (<c>special</c>);</item>
-/// <item>bytes and entries are bounded (<see cref="TreeDownloadLimits"/>) as they arrive, and free space is
-/// checked before each file.</item>
+/// <item>free space is checked before each file and while it is written (<see cref="TreeDownloadTarget.CopyAsync"/>).</item>
 /// </list>
-/// It reads the stream once, in order, holding one entry's 80 KB buffer at a time: a tree of any size
-/// streams through without the archive ever being in memory.
+/// It reads the stream once, in order, holding one 80 KB buffer and no list of what it placed: a tree of any size
+/// streams through in constant memory.
 /// </summary>
 public static class SafeTarExtractor
 {
@@ -388,11 +406,20 @@ public static class SafeTarExtractor
         var root = Path.TrimEndingDirectorySeparator(Path.GetFullPath(target.StagingDir));
         var rootPrefix = root + Path.DirectorySeparatorChar;
         var comparison = OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
-        var placedFiles = new HashSet<string>(OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal);
-        var skipped = new List<TreeDownloadSkip>();
-        long bytes = 0, entries = 0, lastReported = 0;
+        var skipped = new TreeDownloadSkips();
+        long bytes = 0, lastReported = 0;
         var files = 0;
         var buffer = new byte[81920];
+
+        async Task<long> WriteAsync(Stream input, string full, FileMode mode, long length, string rel)
+            => await target.CopyAsync(input, full, mode, length, buffer, n =>
+            {
+                bytes += n;
+                onActivity?.Invoke();
+                if (bytes - lastReported < ProgressEveryBytes) return;
+                lastReported = bytes;
+                progress?.Report(new TreeDownloadProgress(bytes, Math.Max(bytes, estimatedBytes), files, rel));
+            }, ct);
 
         try
         {
@@ -404,15 +431,13 @@ public static class SafeTarExtractor
                 onActivity?.Invoke();
                 if (entry.EntryType is TarEntryType.GlobalExtendedAttributes or TarEntryType.ExtendedAttributes)
                     continue;
-                entries++;
-                target.CheckArrived(bytes, entries);
 
                 var verdict = TarEntryPath.Classify(entry.Name, windows, out var rel);
                 if (verdict == TarEntryPath.Verdict.Root) continue;
                 if (verdict == TarEntryPath.Verdict.Unsafe) throw new TreeDownloadException(TreeDownloadFailure.UnsafeEntry);
                 if (verdict == TarEntryPath.Verdict.Unrepresentable)
                 {
-                    skipped.Add(new TreeDownloadSkip(SafeLabel(entry.Name), "name"));
+                    skipped.Add(SafeLabel(entry.Name), "name");
                     continue;
                 }
 
@@ -427,37 +452,14 @@ public static class SafeTarExtractor
 
                     case TarEntryType.RegularFile or TarEntryType.V7RegularFile or TarEntryType.ContiguousFile:
                     {
-                        if (bytes + entry.Length > target.Limits.MaxBytes)
-                            throw new TreeDownloadException(TreeDownloadFailure.TooLarge, target.Limits.MaxBytes);
-                        target.EnsureRoomFor(entry.Length);
                         EnsureNoLinks(root, full);
                         if (Directory.Exists(full)) throw new TreeDownloadException(TreeDownloadFailure.UnsafeEntry);
+                        target.EnsureRoomFor(entry.Length);
                         Directory.CreateDirectory(Path.GetDirectoryName(full)!);
-                        long copied = 0;
-                        await using (var output = new FileStream(full, FileMode.Create, FileAccess.Write, FileShare.None,
-                                         81920, FileOptions.Asynchronous))
-                        {
-                            if (entry.DataStream is { } data)
-                            {
-                                int n;
-                                while ((n = await data.ReadAsync(buffer, ct)) > 0)
-                                {
-                                    await output.WriteAsync(buffer.AsMemory(0, n), ct);
-                                    bytes += n;
-                                    copied += n;
-                                    onActivity?.Invoke();
-                                    if (bytes - lastReported >= ProgressEveryBytes)
-                                    {
-                                        lastReported = bytes;
-                                        progress?.Report(new TreeDownloadProgress(bytes, Math.Max(bytes, estimatedBytes), files, rel));
-                                    }
-                                }
-                            }
-                        }
+                        var copied = await WriteAsync(entry.DataStream ?? Stream.Null, full, FileMode.Create, entry.Length, rel);
                         // A stream that ends inside a file is a cut archive, not a short file.
                         if (copied != entry.Length) throw new TreeDownloadException(TreeDownloadFailure.Damaged);
                         TrySetTime(full, entry.ModificationTime);
-                        placedFiles.Add(rel);
                         files++;
                         break;
                     }
@@ -468,41 +470,37 @@ public static class SafeTarExtractor
                         // multiply-linked file) becomes a copy of a file this archive already placed.
                         // Its target is held to exactly the rules its own name is.
                         var linkVerdict = TarEntryPath.Classify(entry.LinkName, windows, out var linkRel);
-                        if (linkVerdict == TarEntryPath.Verdict.Ok && placedFiles.Contains(linkRel))
+                        var source = linkVerdict == TarEntryPath.Verdict.Ok ? Contained(root, rootPrefix, linkRel, comparison) : null;
+                        if (source is not null && IsPlacedFile(root, source))
                         {
-                            var source = Contained(root, rootPrefix, linkRel, comparison);
-                            var length = new FileInfo(source).Length;
-                            if (bytes + length > target.Limits.MaxBytes)
-                                throw new TreeDownloadException(TreeDownloadFailure.TooLarge, target.Limits.MaxBytes);
-                            target.EnsureRoomFor(length);
                             EnsureNoLinks(root, full);
                             Directory.CreateDirectory(Path.GetDirectoryName(full)!);
-                            File.Copy(source, full, overwrite: false);
-                            bytes += length;
-                            placedFiles.Add(rel);
+                            await using var input = new FileStream(source, FileMode.Open, FileAccess.Read, FileShare.Read, 1,
+                                FileOptions.Asynchronous | FileOptions.SequentialScan);
+                            await WriteAsync(input, full, FileMode.CreateNew, input.Length, rel);
                             files++;
                         }
                         else
                         {
-                            skipped.Add(new TreeDownloadSkip(rel, "hardlink"));
+                            skipped.Add(rel, "hardlink");
                         }
                         break;
                     }
 
                     case TarEntryType.SymbolicLink:
-                        skipped.Add(new TreeDownloadSkip(rel, "symlink"));
+                        skipped.Add(rel, "symlink");
                         break;
 
                     default:
                         // Character/block devices, FIFOs, sparse files and anything newer: never created.
-                        skipped.Add(new TreeDownloadSkip(rel, "special"));
+                        skipped.Add(rel, "special");
                         break;
                 }
             }
         }
-        catch (Exception ex) when (TreeDownloadTarget.IsDiskFull(ex))
+        catch (Exception ex) when (DiskRoom.IsDiskFull(ex))
         {
-            throw new TreeDownloadException(TreeDownloadFailure.NotEnoughSpace, 0, Math.Max(estimatedBytes, bytes), ex);
+            throw target.Full(Math.Max(estimatedBytes, bytes), ex);
         }
         catch (Exception ex) when (ex is InvalidDataException or FormatException or EndOfStreamException)
         {
@@ -510,7 +508,17 @@ public static class SafeTarExtractor
         }
 
         progress?.Report(new TreeDownloadProgress(bytes, Math.Max(bytes, estimatedBytes), files, null));
-        return new TreeDownloadResult(files, bytes, "tar-ssh", skipped, 0);
+        return skipped.Result(files, bytes, "tar-ssh", 0);
+    }
+
+    /// <summary>
+    /// Whether this archive placed a file at <paramref name="full"/>. The staging directory starts empty and holds only
+    /// what the archive put there, so the disk itself is the record: no list grows with the tree.
+    /// </summary>
+    private static bool IsPlacedFile(string root, string full)
+    {
+        EnsureNoLinks(root, full);
+        return File.Exists(full);
     }
 
     /// <summary>The full path of <paramref name="rel"/> under the root, or <see cref="TreeDownloadFailure.UnsafeEntry"/>.</summary>
@@ -580,16 +588,16 @@ public static class LocalTreeDownload
         var estimate = await Task.Run(() => Measure(source, ct), ct);
         target.Admit(estimate);
 
-        long bytes = 0, entries = 0;
+        long bytes = 0, lastReported = 0;
         var files = 0;
         var links = 0;
-        var skipped = new List<TreeDownloadSkip>();
+        var skipped = new TreeDownloadSkips();
+        var buffer = new byte[81920];
         try
         {
             foreach (var (path, kind) in Walk(source, ct))
             {
                 ct.ThrowIfCancellationRequested();
-                entries++;
                 var rel = Path.GetRelativePath(source, path);
                 var dest = Path.Combine(target.StagingDir, rel);
                 switch (kind)
@@ -599,20 +607,26 @@ public static class LocalTreeDownload
                         break;
                     case EntryKind.Link:
                         if (TryRecreateLink(path, dest)) links++;
-                        else skipped.Add(new TreeDownloadSkip(rel.Replace('\\', '/'), "link-unsupported"));
+                        else skipped.Add(rel.Replace('\\', '/'), "link-unsupported");
+                        break;
+                    case EntryKind.Special:
+                        skipped.Add(rel, "special");
                         break;
                     default:
                     {
-                        var length = new FileInfo(path).Length;
-                        target.CheckArrived(bytes + length, entries);
-                        target.EnsureRoomFor(length);
                         await using (var input = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite,
-                                         81920, FileOptions.Asynchronous | FileOptions.SequentialScan))
-                        await using (var output = new FileStream(dest, FileMode.CreateNew, FileAccess.Write, FileShare.None,
-                                         81920, FileOptions.Asynchronous))
+                                         1, FileOptions.Asynchronous | FileOptions.SequentialScan))
                         {
-                            await input.CopyToAsync(output, ct);
-                            bytes += output.Length;
+                            var (length, written) = (input.Length, File.GetLastWriteTimeUtc(input.SafeFileHandle));
+                            var copied = await target.CopyAsync(input, dest, FileMode.CreateNew, length, buffer, n =>
+                            {
+                                bytes += n;
+                                if (bytes - lastReported < ProgressEveryBytes) return;
+                                lastReported = bytes;
+                                progress?.Report(new TreeDownloadProgress(bytes, Math.Max(bytes, estimate.Bytes), files, rel));
+                            }, ct);
+                            if (copied != length || input.Length != length || File.GetLastWriteTimeUtc(input.SafeFileHandle) != written)
+                                skipped.Add(rel.Replace('\\', '/'), "changed");
                         }
                         try { File.SetLastWriteTimeUtc(dest, File.GetLastWriteTimeUtc(path)); }
                         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
@@ -623,19 +637,22 @@ public static class LocalTreeDownload
                 }
             }
         }
-        catch (Exception ex) when (TreeDownloadTarget.IsDiskFull(ex))
+        catch (Exception ex) when (DiskRoom.IsDiskFull(ex))
         {
-            throw new TreeDownloadException(TreeDownloadFailure.NotEnoughSpace, 0, estimate.Bytes, ex);
+            throw target.Full(Math.Max(estimate.Bytes, bytes), ex);
         }
-        catch (UnauthorizedAccessException ex)
+        catch (Exception ex) when (ex is UnauthorizedAccessException or FileNotFoundException or DirectoryNotFoundException)
         {
             throw new TreeDownloadException(TreeDownloadFailure.ReadFailed, inner: ex);
         }
 
-        return new TreeDownloadResult(files, bytes, "copy", skipped, links);
+        return skipped.Result(files, bytes, "copy", links);
     }
 
-    private enum EntryKind { File, Directory, Link }
+    private const int ProgressEveryBytes = 256 * 1024;
+
+    /// <summary><c>Special</c>: a device, FIFO or socket. Reading one may never end, so none is ever opened.</summary>
+    private enum EntryKind { File, Directory, Link, Special }
 
     /// <summary>Every entry under <paramref name="dir"/>, parents first; a link is yielded, never entered.</summary>
     private static IEnumerable<(string Path, EntryKind Kind)> Walk(string dir, CancellationToken ct)
@@ -656,20 +673,21 @@ public static class LocalTreeDownload
             }
             else
             {
-                yield return (entry, EntryKind.File);
+                // On Windows the attributes above already tell a file from a device.
+                var special = !OperatingSystem.IsWindows() && HostFileClassifier.Classify(entry) == HostFileKind.Other;
+                yield return (entry, special ? EntryKind.Special : EntryKind.File);
             }
         }
     }
 
     internal static TreeDownloadEstimate Measure(string dir, CancellationToken ct)
     {
-        long bytes = 0, entries = 0;
+        long bytes = 0;
         foreach (var (path, kind) in Walk(dir, ct))
         {
-            entries++;
             if (kind == EntryKind.File) bytes += new FileInfo(path).Length;
         }
-        return new TreeDownloadEstimate(bytes, entries);
+        return new TreeDownloadEstimate(bytes);
     }
 
     private static bool TryRecreateLink(string link, string dest)
@@ -693,9 +711,11 @@ public static class LocalTreeDownload
 
 /// <summary>
 /// What a host says about a folder before it is copied: whether it is there and a folder, and how
-/// many entries and bytes it holds — the input to <see cref="TreeDownloadTarget.Admit"/>. One POSIX
+/// many bytes it holds — the input to <see cref="TreeDownloadTarget.Admit"/>. One POSIX
 /// script for WSL and SSH alike; <c>du -sb</c> where the host has it (GNU, busybox), <c>du -sk</c>
 /// otherwise (BSD, macOS), which rounds up to disk blocks — an estimate, as it only needs to be.
+/// While it counts it says WAIT every ten seconds, so the caller's deadline on silence tells a folder that takes long to
+/// count from a host that is gone.
 /// </summary>
 public static class TreeMeasureScript
 {
@@ -718,28 +738,29 @@ public static class TreeMeasureScript
             sb.Append("case \"$D/\" in \"$R\"/*) echo STATE=overlap; exit 0;; esac; ");
         }
         sb.Append("echo STATE=ok; ");
-        sb.Append("echo \"ENTRIES=$(find . 2>/dev/null | wc -l)\"; ");
+        // The sleep must not hold stdout open after the script ends; a closed stdout ends the loop.
+        sb.Append("( trap 'kill $S 2>/dev/null; exit' TERM; while :; do sleep 10 >/dev/null 2>&1 </dev/null & S=$!; wait $S; echo WAIT || exit; done ) 2>/dev/null & H=$!; ");
         sb.Append("if B=$(du -sb . 2>/dev/null); then echo \"BYTES=${B%%[!0-9]*}\"; ");
-        sb.Append("else K=$(du -sk . 2>/dev/null); echo \"KBYTES=${K%%[!0-9]*}\"; fi");
+        sb.Append("else K=$(du -sk . 2>/dev/null); echo \"KBYTES=${K%%[!0-9]*}\"; fi; ");
+        sb.Append("kill $H 2>/dev/null; exit 0");
         return sb.ToString();
     }
 
-    /// <summary>The estimate, or the failure the host reported. <c>find .</c> counts the root itself, which is not an entry.</summary>
+    /// <summary>The estimate, or the failure the host reported.</summary>
     public static TreeDownloadEstimate Parse(string stdout)
     {
         string? state = null;
-        long entries = 0, bytes = 0;
+        long bytes = 0;
         foreach (var raw in stdout.Split('\n'))
         {
             var line = raw.Trim();
             if (line.StartsWith("STATE=", StringComparison.Ordinal)) state = line[6..];
-            else if (line.StartsWith("ENTRIES=", StringComparison.Ordinal)) _ = long.TryParse(line[8..], out entries);
             else if (line.StartsWith("BYTES=", StringComparison.Ordinal)) _ = long.TryParse(line[6..], out bytes);
             else if (line.StartsWith("KBYTES=", StringComparison.Ordinal) && long.TryParse(line[7..], out var kb)) bytes = kb * 1024;
         }
         return state switch
         {
-            "ok" => new TreeDownloadEstimate(Math.Max(0, bytes), Math.Max(0, entries - 1)),
+            "ok" => new TreeDownloadEstimate(Math.Max(0, bytes)),
             "missing" => throw new TreeDownloadException(TreeDownloadFailure.NotFound),
             "notdir" => throw new TreeDownloadException(TreeDownloadFailure.NotADirectory),
             "root" => throw new TreeDownloadException(TreeDownloadFailure.FileSystemRoot),
@@ -803,29 +824,96 @@ public static class SshTreeDownloadCommand
 }
 
 /// <summary>
-/// Watches a staging directory fill while a copy that reports nothing (a WSL <c>rsync</c>) runs, and
-/// turns its size into progress — and into the bounds check, since the host's estimate is only its word.
+/// Watches a staging directory fill while a copy that reports nothing (a WSL <c>rsync</c>) runs: its growth is the
+/// progress, the proof that the copy is alive, and — with the free space — what stops it.
 /// </summary>
 internal static class StagingWatcher
 {
+    /// <summary>What a staging directory holds so far.</summary>
+    internal readonly record struct Tally(int Files, long Bytes, int Links);
+
+    /// <param name="onStop">Called once, with why the copy has to end; the watch then ends too.</param>
+    /// <param name="silence">
+    /// How long nothing may be added. Judged only on a finished count, so counting a large tree slowly is never taken
+    /// for a copy that stopped (a count that fails has seen nothing grow); a single large file counts through its length.
+    /// </param>
     public static async Task WatchAsync(TreeDownloadTarget target, long estimatedBytes,
-        IProgress<TreeDownloadProgress>? progress, Action<Exception> onLimit, TimeSpan interval, CancellationToken ct)
+        IProgress<TreeDownloadProgress>? progress, Action<Exception> onStop, TimeSpan interval, TimeSpan silence,
+        TimeProvider time, CancellationToken ct)
     {
-        while (!ct.IsCancellationRequested)
+        var last = default(Tally);
+        var lastGrowth = time.GetTimestamp();
+        var delay = interval;
+        try
         {
-            try
+            while (true)
             {
-                await Task.Delay(interval, ct).ConfigureAwait(false);
-                var (files, bytes, _) = LocalTreeInventory.Measure([target.StagingDir], ct);
-                try { target.CheckArrived(bytes, files); }
-                catch (TreeDownloadException ex) { onLimit(ex); return; }
-                progress?.Report(new TreeDownloadProgress(bytes, Math.Max(bytes, estimatedBytes), files, null));
-            }
-            catch (OperationCanceledException) { return; }
-            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
-            {
-                // A file renamed or removed mid-walk (rsync's temp files): the next tick measures again.
+                await Task.Delay(delay, time, ct).ConfigureAwait(false);
+                // Before the count, which may take long: the disk must not fill during it.
+                try { target.EnsureRoomFor(0); }
+                catch (TreeDownloadException) { onStop(target.Full(Math.Max(estimatedBytes, last.Bytes))); return; }
+
+                var started = time.GetTimestamp();
+                // A count that failed (a file was renamed under it) saw nothing grow; the silence still runs.
+                var now = last;
+                try { now = await Task.Run(() => Measure(target.StagingDir, ct), ct).ConfigureAwait(false); }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
+
+                if (now != last)
+                {
+                    last = now;
+                    lastGrowth = time.GetTimestamp();
+                    progress?.Report(new TreeDownloadProgress(now.Bytes, Math.Max(now.Bytes, estimatedBytes), now.Files, null));
+                }
+                else if (time.GetElapsedTime(lastGrowth) >= silence)
+                {
+                    onStop(new TimeoutException($"nothing was added for {silence.TotalSeconds:0}s"));
+                    return;
+                }
+                // A tree that takes long to count is counted less often.
+                var spent = time.GetElapsedTime(started) * 4;
+                delay = spent < interval ? interval : spent > MaxInterval ? MaxInterval : spent;
             }
         }
+        catch (OperationCanceledException) { }
+    }
+
+    private static readonly TimeSpan MaxInterval = TimeSpan.FromSeconds(30);
+
+    /// <summary>
+    /// Counts <paramref name="dir"/> without following a link. An entry that is gone by the time it is looked at
+    /// (rsync renames its temporary files) is not counted.
+    /// </summary>
+    internal static Tally Measure(string dir, CancellationToken ct)
+    {
+        var files = 0;
+        var links = 0;
+        long bytes = 0;
+        var pending = new Stack<string>([dir]);
+        while (pending.TryPop(out var current))
+        {
+            ct.ThrowIfCancellationRequested();
+            try
+            {
+                foreach (var entry in Directory.EnumerateFileSystemEntries(current))
+                {
+                    ct.ThrowIfCancellationRequested();
+                    try
+                    {
+                        var attributes = File.GetAttributes(entry);
+                        if ((attributes & FileAttributes.ReparsePoint) != 0) links++;
+                        else if ((attributes & FileAttributes.Directory) != 0) pending.Push(entry);
+                        else
+                        {
+                            bytes += new FileInfo(entry).Length;
+                            files++;
+                        }
+                    }
+                    catch (Exception ex) when (ex is FileNotFoundException or DirectoryNotFoundException) { }
+                }
+            }
+            catch (DirectoryNotFoundException) when (current != dir) { }
+        }
+        return new Tally(files, bytes, links);
     }
 }

@@ -75,7 +75,10 @@ internal sealed class ConsolePromptBroker
         Action<string> StopExecution);
 
     private readonly ConcurrentDictionary<string, OpenPrompt> _open = new(StringComparer.Ordinal);
-    private readonly TimeProvider _time;
+    private TimeProvider _time;
+
+    /// <summary>Puts prompts opened from now on under the test's clock.</summary>
+    internal void UseClockForTest(TimeProvider time) => _time = time;
 
     public ConsolePromptBroker(TimeProvider? time = null)
     {

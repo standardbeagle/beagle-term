@@ -483,9 +483,14 @@ could not pair with it. User decision (2026-12-10): **the window pairs it remote
   a directory listing still copy into that directory. Download stays `transfer:download` (listing rows, the viewer).
 - **Phone.** The terminal view's Files sheet: Attach (types the path; with no typing allowed here it sends the file
   and shows the path), and Save a file from the computer by its path as printed — the host resolves it
-  (`process.resolvePath`, the same rule a desktop click uses) and serves it in 1 MB slices (`file.serve {offset, length,
-  capped: true}` — `capped` holds a sliced read to the same 50 MB as a whole one). `TerminalView.openFiles(path)` is the
-  hook a tapped path uses.
+  (`process.resolvePath`, the same rule a desktop click uses) and serves it in 1 MB slices (`file.serve {offset, length}`).
+  Any size: a page would have to hold the whole file, so the browser's own download takes the bytes (`WebDownloads`,
+  `mobile/device-download.ts`). The page asks for the file (`POST /api/files/download/begin`) and gets a token for this
+  device, this sign-in and this one file, good once and for a minute; a form posts it (`…/start`, never a URL, so it is
+  in no log, history or Referer) and the page asks `…/status` how far it is. The host sends `Content-Length` first and
+  breaks the connection on any failure, so a browser never keeps a part as the file; a resume is refused. A slow browser
+  holds the reading back to one slice, and ends after five minutes of taking nothing. Revoking the device, taking the
+  scope away or signing out ends it at once. `TerminalView.openFiles(path)` is the hook a tapped path uses.
 - **Scope.** All of it is the per-device **files** scope ("Transfer files"), off until granted in Settings › Remote
   access (`remote:setFiles`, and `remote:hostSetScope` for another computer's web host). Typing the path is the typing
   scopes' (`screen:input` for an agent, `screen:inputAny` with Full terminal) and the daemon's device rules: never a

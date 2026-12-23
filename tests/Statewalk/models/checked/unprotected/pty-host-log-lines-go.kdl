@@ -1,0 +1,30 @@
+// UNPROTECTED VARIANT of ../pty-host-log-lines-go.kdl, for evidence only: only the start of a new host ends the file, and
+// the old one runs on. `statewalk check` on it must report the stuck state; testwalk does not run it.
+model "unprotected-pty-host-log-lines-go"
+fixture "one-old-host"
+
+actor "host" role="host"
+actor "server" role="server"
+
+machine "OldHost" {
+    state "HasALineToWrite" initial=#true observe="its terminals run" description="A build without a bound on its log."
+    state "RunsOn" terminal=#true observe="ptyhost.log has the line" description="Its last terminal may stay open for months."
+    instance "h"
+
+    action "write" description="opens the file by name, or makes a new one, and adds a line" {
+        move from="HasALineToWrite" to="RunsOn"
+        roles "host"
+    }
+}
+
+machine "OldLines" {
+    state "InTheCurrentFile" initial=#true observe="ptyhost.log has them" description="Written by the old host."
+    state "InABackup" observe="ptyhost.log.1 has them" description="The file has ended; its days run."
+    state "Gone" terminal=#true observe="no file has them" description="Removed after their days."
+    instance "l"
+
+    action "removeExpired" environment=#true description="21 days later a check removes the backup" {
+        move from="InABackup" to="Gone"
+        roles "server"
+    }
+}

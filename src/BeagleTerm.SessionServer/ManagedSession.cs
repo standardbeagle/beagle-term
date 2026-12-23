@@ -373,6 +373,7 @@ internal sealed class ManagedSession : IExitedPtyHolder
                     break;
                 }
 
+                if (_connection is PtyHost.HostPtyConnection inHost && inHost.TakeLost() is > 0 and var lost) _pump.OutputMissing(lost);
                 if (bytesRead == 0)
                 {
                     ServerLog.Log($"Session {Id} EOF on reader (0 bytes)");

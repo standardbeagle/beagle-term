@@ -118,6 +118,9 @@ public static class BeagleTermPaths
     /// </summary>
     public static string SecretsDirectory => Path.Combine(DataDirectory, "secrets");
 
+    /// <summary>Module packages on their way from the gallery to a host. Not the temp folder: that can be memory.</summary>
+    public static string ModuleDownloadsDirectory => Path.Combine(DataDirectory, "module-downloads");
+
     /// <summary>The key by which this computer's phone service is known to the user's hosts (<see cref="Messaging.CourierProof"/>).</summary>
     public static string CourierKeyPath => Path.Combine(DataDirectory, "courier-key");
 

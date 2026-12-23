@@ -16,6 +16,12 @@ internal sealed partial class SmRpcHandler
     /// <summary>The open prompts of every console command on this daemon.</summary>
     internal ConsolePromptBroker Prompts { get; } = new();
 
+    /// <summary>
+    /// Sends a running command its stop. Tests hold it up, so that the command is over first — which otherwise happens
+    /// now and then, as a prompt ends its command without waiting for the stop.
+    /// </summary>
+    internal Func<CancellationTokenSource, Task> SendStop { get; set; } = static cts => cts.CancelAsync();
+
     private void RegisterPrompts()
     {
         Register(PromptAnswerMethod, RpcWork.Plumbing, HandleSmPromptAnswer);

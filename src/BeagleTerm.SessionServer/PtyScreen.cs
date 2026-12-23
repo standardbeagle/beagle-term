@@ -220,6 +220,23 @@ internal sealed class PtyScreen
     /// <summary>A full-screen program is in front (htop, vim): the alternate buffer is the one shown.</summary>
     public bool IsAlternateScreen => _terminal.IsAlternateBufferActive;
 
+    public int Cols => _terminal.Cols;
+
+    /// <summary>
+    /// What writes <paramref name="text"/> over the last row of the screen and puts the cursor back. Without DECSC: the
+    /// program has one saved cursor, and may still go back to it. The region and the origin mode it set stay as they are;
+    /// its colours are reset, as by a repaint. A wrap that was due at the end of a full row is not kept: the program moved
+    /// the cursor in the output that is gone, so what follows starts at a place it does not know in any case.
+    /// </summary>
+    public string OverLastRow(string text)
+    {
+        var buffer = _terminal.Buffer;
+        var origin = _terminal.OriginMode;
+        var row = origin ? buffer.Y - buffer.ScrollTop : buffer.Y;
+        return string.Create(System.Globalization.CultureInfo.InvariantCulture,
+            $"{(origin ? "\u001b[?6l" : "")}\u001b[{_terminal.Rows};1H\u001b[0;2m\u001b[2K{text}\u001b[0m{(origin ? "\u001b[?6h" : "")}\u001b[{row + 1};{buffer.X + 1}H");
+    }
+
     /// <summary>
     /// The text of the row the cursor is on, right-trimmed — where a program that is waiting on a line
     /// of input has left its prompt. Null while the alternate screen is active (a full-screen program's

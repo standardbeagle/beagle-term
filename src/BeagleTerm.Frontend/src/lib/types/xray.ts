@@ -12,7 +12,7 @@ export interface XrayTypeCount {
 /** What the NEXT stage did with a stage's objects. */
 /**
  * `stopped`: the pipeline was stopped early (`Select-Object -First`) before the next stage had handed on everything
- * — what is missing was cut off, not dropped (`dropped` is 0, or null when nothing can be told apart).
+ * (`dropped` is 0, or null when what it dropped and what was cut off cannot be told apart).
  */
 export type XrayNextStage = 'passed' | 'filtered' | 'stopped' | 'transformed' | 'unknown' | 'final';
 

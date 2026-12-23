@@ -235,6 +235,26 @@ public class TransferMessageHandlerTests
     }
 
     [Fact]
+    public async Task Download_SaveToDownloads_LandsInTheDownloadsFolder_UnderAFreeName_AndSaysWhere()
+    {
+        using var tmp = TestTempDir.Create("transfer");
+        var downloads = tmp.File("downloads");
+        Directory.CreateDirectory(downloads);
+        File.WriteAllText(Path.Combine(downloads, "report.txt"), "an older one");
+        var source = tmp.File("report.txt");
+        File.WriteAllText(source, "new");
+        new TransferMessageHandler(_sender, _ => new LocalFileContext(), downloads).Register((type, handler) => _routes[type] = handler);
+
+        await Dispatch("transfer:download", new { path = source, saveToDownloads = true });
+
+        var complete = Assert.Single(GetMessages(), m => m.Type == "transfer:complete");
+        var saved = Path.Combine(downloads, "report (1).txt");
+        Assert.Equal(saved, complete.Payload.GetProperty("localPath").GetString());
+        Assert.Equal("new", File.ReadAllText(saved));
+        Assert.Equal("an older one", File.ReadAllText(Path.Combine(downloads, "report.txt")));
+    }
+
+    [Fact]
     public async Task Download_LocalFile_Success()
     {
         using var tmp = TestTempDir.Create("transfer");
@@ -277,41 +297,7 @@ public class TransferMessageHandlerTests
         var complete = Assert.Single(GetMessages(), m => m.Type == "transfer:complete");
         Assert.Equal(bytes.Length, complete.Payload.GetProperty("totalSize").GetInt64());
         Assert.Equal(bytes, await File.ReadAllBytesAsync(Path.Combine(dest, "big.bin")));
-        Assert.True(GetMessages().Count(m => m.Type == "transfer:progress") >= 3, "progress per slice");
-    }
-
-    [Fact]
-    public async Task WriteUniqueLocalFile_ConcurrentWritersNeverShareAName()
-    {
-        using var dirTmp = TestTempDir.Create("unique");
-        var dir = dirTmp.Path;
-        var target = Path.Combine(dir, "same.bin");
-        var payloads = Enumerable.Range(0, 24).Select(i => new byte[] { (byte)i, (byte)i, (byte)i }).ToArray();
-
-        var written = await Task.WhenAll(payloads
-            .Select(p => Task.Run(() => TransferMessageHandler.WriteUniqueLocalFileAsync(target, p, CancellationToken.None)))
-            .ToArray()).WaitAsync(TestTimeouts.Hang);
-
-        Assert.Equal(payloads.Length, written.Distinct(StringComparer.OrdinalIgnoreCase).Count());
-        Assert.Equal(payloads.Length, Directory.GetFiles(dir).Length);
-        // Every payload survived intact in exactly one file: nothing was overwritten.
-        var onDisk = Directory.GetFiles(dir).Select(f => File.ReadAllBytes(f)[0]).Order().ToArray();
-        Assert.Equal(Enumerable.Range(0, 24).Select(i => (byte)i).ToArray(), onDisk);
-    }
-
-    [Fact]
-    public async Task WriteUniqueLocalFile_ExistingFile_IsNeverOverwritten()
-    {
-        using var dirTmp = TestTempDir.Create("unique");
-        var dir = dirTmp.Path;
-        var target = Path.Combine(dir, "keep.txt");
-        await File.WriteAllTextAsync(target, "original");
-
-        var written = await TransferMessageHandler.WriteUniqueLocalFileAsync(target, [1, 2, 3], CancellationToken.None);
-
-        Assert.NotEqual(target, written);
-        Assert.Equal("original", await File.ReadAllTextAsync(target));
-        Assert.Equal(new byte[] { 1, 2, 3 }, await File.ReadAllBytesAsync(written));
+        Assert.True(GetMessages().Count(m => m.Type == "transfer:progress") >= 2, "progress at the start and the end");
     }
 
     [Theory]
@@ -873,6 +859,18 @@ public class TransferMessageHandlerTests
             fs.Seek(offset, SeekOrigin.Begin);
             await fs.ReadExactlyAsync(buf, ct);
             return (buf, "application/octet-stream", total, null);
+        }
+
+        /// <summary>As a current host answers: each slice says which state of the file it came from.</summary>
+        public async Task<HostFileSlice> ServeSliceAsync(string path, long offset, long length, CancellationToken ct = default)
+        {
+            var (content, mime, total, error) = await ServeRangeAsync(path, offset, length, ct);
+            if (error is null)
+                return new HostFileSlice { Content = content, MimeType = mime!, TotalSize = total, Version = "1" };
+            var (whole, wholeMime, wholeError) = await ServeFileAsync(path, ct);
+            return whole is null
+                ? HostFileSlice.Failed(wholeError ?? error)
+                : new HostFileSlice { Content = whole, MimeType = wholeMime!, TotalSize = whole.LongLength, WholeFile = true };
         }
 
         public async Task<(bool Success, string? Path, string? Error)> WriteFileBytesAsync(

@@ -164,7 +164,8 @@ internal sealed partial class PasteRpcHandler
         try
         {
             var final = Path.Combine(upload.Directory, upload.Name);
-            File.Move(upload.PartPath, final, overwrite: false);
+            // The folder is this upload's own, so a refusal is a scanner on the file just written, not a taken name.
+            SharedFile.Retry(() => { File.Move(upload.PartPath, final, overwrite: false); return true; }, renameOrDelete: true);
             var path = Path.GetFullPath(final);
             await client.WriteResponseAsync(request.Id, new SavedFileResponse(path, upload.Size, InsertText(path), upload.Name), ct);
         }

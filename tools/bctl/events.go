@@ -20,6 +20,8 @@ const eventsUsage = `bctl events — what happens on this host's daemon, as it h
   bctl events watch [--select S]... [--type T]... [--since <id>] [--count N] [--timeout <s>] [--json]
         Print events as they arrive. --since resumes after an id you saw (a gap is reported when
         the daemon no longer holds it, or restarted). Exit 0 after --count events, 124 on --timeout.
+        Terminal states are looked at about once a second: a state that comes and goes between two
+        looks makes no process.state event.
   bctl events query [--select S]... [--type T]... [--since <when>] [--until <when>] [--limit N] [--json]
         Events already past: the daemon's recent ring, then its event log for older windows.
         <when> is a duration ago (10m, 2h, 3d), an RFC 3339 time or unix milliseconds.

@@ -1,3 +1,4 @@
+using BeagleTerm.Utilities;
 using System.Collections.Concurrent;
 using System.Text.Json;
 using BeagleTerm.Capabilities;
@@ -85,15 +86,17 @@ internal sealed partial class DbRpcHandler : CapabilityHandler, IDisposable
     // DefaultQueryTimeout; the size-budget tests widen it so a loaded machine cannot turn the
     // refusal they assert into a timeout (the deadline has its own tests, at the production value).
     private readonly TimeSpan _queryTimeout;
+    private readonly QueryDeadlines _deadlines;
     private readonly ITimer _sweepTimer;
     private int _disposed;
 
     public DbRpcHandler(Func<string, SqliteConnection>? open = null, TimeProvider? time = null,
-        TimeSpan? queryTimeout = null)
+        TimeSpan? queryTimeout = null, QueryDeadlines? deadlines = null)
     {
         _open = open ?? OpenReadOnly;
         _time = time ?? TimeProvider.System;
         _queryTimeout = queryTimeout ?? DefaultQueryTimeout;
+        _deadlines = deadlines ?? new QueryDeadlines();
         _sweepTimer = TimeProvider.System.CreateTimer(static state => ((DbRpcHandler)state!).SweepIdleConnections(),
             this, SweepInterval, SweepInterval);
         Register(DbCapabilityMethods.Connect, RpcWork.Plumbing, Connect);
@@ -131,7 +134,7 @@ internal sealed partial class DbRpcHandler : CapabilityHandler, IDisposable
                 ? JsonSerializer.Deserialize<DbConnectRequest>(value.GetRawText())!
                 : throw new ArgumentException("Database connection parameters are required.");
             // Type first, WITHOUT opening: a FIFO would block the header sniff forever.
-            if (DbFileClassifier.Classify(parameters.Path) != DbFileKind.Regular || !HasSqliteHeader(parameters.Path))
+            if (HostFileClassifier.Classify(parameters.Path) != HostFileKind.Regular || !HasSqliteHeader(parameters.Path))
                 throw new ArgumentException("Database file must be an existing regular SQLite file.");
         }
         catch (Exception ex) when (ex is ArgumentException or JsonException or IOException or UnauthorizedAccessException)
