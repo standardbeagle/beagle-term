@@ -570,6 +570,29 @@ describe('sessionManagerStore', () => {
       expect(failure('sm-o')).toEqual({ kind: 'failed', executionId: 'e3', exitCode: 3 });
     });
 
+    it('a cleared error is hidden, not forgotten; the same report keeps it cleared and a new one shows', async () => {
+      await connected('sm-c', '/home/dev');
+      expect(sessionManagerStore.clearFailureMessage('sm-c')).toBe(false);
+      const fail = (executionId: string) =>
+        emit('sm:complete', { sessionId: 'sm-c', executionId, exitCode: 1, cwd: '/home/dev', commandFailure: { kind: 'folder-change', command: 'cd', cwd: '/home/dev', exitCode: 1 } });
+      const cleared = () => sessionManagerStore.getSessionManager('sm-c')!.lastFailureCleared;
+      emit('sm:exec:started', { sessionId: 'sm-c', executionId: 'e1' });
+      fail('e1');
+      expect(sessionManagerStore.clearFailureMessage('sm-c')).toBe(true);
+      // A program started now still asks first: the verdict is what that question reads.
+      expect(failure('sm-c')?.kind).toBe('folder-change');
+      expect(cleared()).toBe(true);
+      expect(sessionManagerStore.clearFailureMessage('sm-c')).toBe(false);
+      fail('e1');
+      expect(cleared()).toBe(true);
+
+      emit('sm:exec:started', { sessionId: 'sm-c', executionId: 'e2' });
+      expect(cleared()).toBeUndefined();
+      fail('e2');
+      expect(failure('sm-c')?.executionId).toBe('e2');
+      expect(cleared()).toBeUndefined();
+    });
+
     it('reads nothing into a malformed field', () => {
       expect(parseCommandFailure(undefined, 'e')).toBeUndefined();
       expect(parseCommandFailure({ kind: 'other' }, 'e')).toBeUndefined();
