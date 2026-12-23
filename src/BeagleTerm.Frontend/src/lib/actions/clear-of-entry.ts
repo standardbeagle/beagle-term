@@ -113,14 +113,16 @@ function whenMoved(el: HTMLElement, moved: () => void): IntersectionObserver | n
   if (typeof IntersectionObserver !== 'function' || right <= left || bottom <= top) return null;
   const { clientWidth, clientHeight } = document.documentElement;
   const inset = [top, clientWidth - right, clientHeight - bottom, left].map((px) => `${-Math.floor(px)}px`);
+  // One step per pixel: a card that creeps along with a scrolled terminal is noticed at each.
+  const steps = Math.min(2000, Math.ceil(Math.max(right - left, bottom - top)));
   // Its first call only reports what is there now: a part of `el` can be cut off by the pane around it.
   let atRest: number | null = null;
   const observer = new IntersectionObserver(
     ([entry]) => {
       if (atRest === null) atRest = entry.intersectionRatio;
-      else if (Math.abs(entry.intersectionRatio - atRest) > 0.01) moved();
+      else if (Math.abs(entry.intersectionRatio - atRest) > 0.5 / steps) moved();
     },
-    { rootMargin: inset.join(' '), threshold: Array.from({ length: 21 }, (_, i) => i / 20) }
+    { rootMargin: inset.join(' '), threshold: Array.from({ length: steps + 1 }, (_, i) => i / steps) }
   );
   observer.observe(el);
   return observer;

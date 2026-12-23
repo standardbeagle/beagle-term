@@ -316,6 +316,15 @@ test.describe('a notification that waits keeps clear of the command bar', () => 
     const question = page.getByTestId('clipboard-question');
     await expect(question).toBeVisible({ timeout: 10_000 });
     await expectAllFree(page, 'the clipboard question', 'clipboard');
+    // As when its terminal is scrolled slowly: a pixel at a time, towards the notification.
+    await question.evaluate(async (card: HTMLElement) => {
+      const step = document.querySelector('.toast-container')!.getBoundingClientRect().top < card.getBoundingClientRect().top ? -1 : 1;
+      for (let i = 1; i <= 14; i++) {
+        card.style.marginTop = `${i * step}px`;
+        await new Promise((next) => requestAnimationFrame(() => requestAnimationFrame(next)));
+      }
+    });
+    await expectAllFree(page, 'the clipboard question, moved a little', 'clipboard-moved');
     await question.getByRole('button', { name: 'Deny' }).click({ timeout: 5_000 });
     await expect(question).toHaveCount(0);
   });
