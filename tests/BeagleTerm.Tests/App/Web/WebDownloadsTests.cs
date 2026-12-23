@@ -356,7 +356,7 @@ public sealed class WebDownloadsTests : IAsyncLifetime
     [Fact]
     public async Task AHostWithoutVersions_OffersNoResume()
     {
-        (_length, _version, _identity) = (40 * Slice, null, null);
+        (_length, _version, _identity) = (Slice, null, null);
         var cookie = SignIn();
         var (_, link) = await Begin(cookie);
         using (var first = await Start(link, cookie))
@@ -367,6 +367,7 @@ public sealed class WebDownloadsTests : IAsyncLifetime
         }
         using var again = await Resume(link, cookie, null, "bytes=100-");
         Assert.Equal(HttpStatusCode.OK, again.StatusCode);
+        Assert.Equal(Bytes(0, Slice), await ReadAll(again));
     }
 
     /// <summary>Chrome on Android fetches one file over several connections, and names the version with If-Match.</summary>
@@ -440,13 +441,12 @@ public sealed class WebDownloadsTests : IAsyncLifetime
     [Fact]
     public async Task OnlySoManyWait_AndTheOldestGoes_NeverOneBeingSent()
     {
-        _length = 40 * Slice;
+        // One host, so one file: too long for any of these to finish.
+        _length = 10L << 40;
         var cookie = SignIn();
         var (ready, _) = await Begin(cookie);
-        _length = 10L << 40;
         var (running, runningLink) = await Begin(cookie);
         using var response = await Start(runningLink, cookie);
-        _length = 40 * Slice;
         List<string> ids = [];
         for (var i = 0; i <= WebDownloads.MaxIdlePerDevice; i++)
         {
