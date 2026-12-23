@@ -464,6 +464,21 @@ public sealed class PostTests : IDisposable
     }
 
     [Fact]
+    public async Task A_press_is_not_reported_as_delivered_when_the_terminal_ends_before_it_is_told()
+    {
+        var alive = true;
+        var rig = NewRig(alive: () => alive);
+        var id = Result(await CallAsync(rig, rig.Agent, "notice.post", new
+        {
+            cwd = Repo("app"), kind = "action", title = "Run it again?", actions = new object[] { new { id = "again", label = "Run it again" } },
+        })).GetProperty("notice").GetProperty("id").GetString()!;
+        rig.Handler.Pressed = _ => { alive = false; return false; };
+
+        Assert.Equal("poster-gone", Reason(await CallAsync(rig, rig.Window, "post.action", new { id, actionId = "again" })));
+        Assert.False(InboxRule.IsOpen(rig.Handler.Store.Get(id)!));
+    }
+
+    [Fact]
     public async Task A_reply_typed_while_the_terminal_ended_is_refused_and_the_notice_stops_asking()
     {
         var alive = true;

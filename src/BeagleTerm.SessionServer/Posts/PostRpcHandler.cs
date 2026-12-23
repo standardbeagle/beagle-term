@@ -581,7 +581,7 @@ internal sealed partial class PostRpcHandler : RpcHandlerBase
             return;
         }
         // A button that only tells the poster is refused as a reply is, when nobody would hear it.
-        if (id is not null && Store.Get(id) is { } post && !Store.Hears(post) && post.Actions.Any(a => a.Id == actionId && PostStore.TellsPoster(post, a)))
+        if (id is not null && Store.Get(id) is { } post && Unheard(post))
         {
             var refusal = NobodyHears(post);
             await RefuseAsync(client, request, refusal.Message!, refusal.Data!, ct);
@@ -596,7 +596,16 @@ internal sealed partial class PostRpcHandler : RpcHandlerBase
         catch (Exception ex) { ServerLog.Log($"post {id}: press handler failed ({ex.GetType().Name})"); }
         // Reported back to the poster: as an event under its thread, and to whoever waits on it.
         Delivery.Pressed(updated, actionId);
+        // Its terminal may have ended since the check above: a press nobody heard is not reported as delivered.
+        if (Unheard(updated))
+        {
+            var unheard = NobodyHears(updated);
+            await RefuseAsync(client, request, unheard.Message!, unheard.Data!, ct);
+            return;
+        }
         await client.ReplyAsync(request, new { delivered = true, id, actionId }, ct);
+
+        bool Unheard(Post n) => !Store.Hears(n) && n.Actions.Any(a => a.Id == actionId && PostStore.TellsPoster(n, a));
     }
 
     // ---- the poster's -------------------------------------------------------------------------------
