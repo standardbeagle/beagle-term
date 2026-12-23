@@ -68,6 +68,13 @@ export interface PtyRequestEvent {
    */
   ownerProcessId?: string | null;
   /**
+   * A `/claude` chat's thread: the chat (its process id) and the waiting message it is for (docs/design/chat-threads.md).
+   * It opens behind what the user is looking at.
+   */
+  thread?: { threadOf: string; threadItem: string; title: string };
+  /** A `/claude` chat that runs already: attached to, not started. */
+  attachProcessId?: string;
+  /**
    * A `/claude` chat that resumes a conversation: the whole command line the daemon built for it (stream-json flags,
    * `--resume <id>`), run as given. A recovered Claude-through-ACP chat's "Continue in /claude".
    */
@@ -554,14 +561,14 @@ export function createOverlayManager(onBackground: () => void): OverlayManager {
 
   /**
    * Gives a chat the `agent` process that presents it. A new chat gets a new process in front, as
-   * a new terminal does.
+   * a new terminal does. A thread (`threadTitle`) goes behind: the user is still in the chat it came from.
    */
-  function linkNewChat(desktopId: string | undefined, overlay: DesktopOverlayState, slot: AgentChatSlot): void {
+  function linkNewChat(desktopId: string | undefined, overlay: DesktopOverlayState, slot: AgentChatSlot, threadTitle?: string): void {
     telemetryStore.note(`agent.${slot.kind}`);
     if (!desktopId) return;
     const index = Math.max(0, overlay.chatsOf(slot.kind).findIndex((s) => s.id === slot.id));
     const processId = desktopStore.addAgentProcess(desktopId, {
-      kind: slot.kind, name: agentChatLabel(slot, index), foreground: true
+      kind: slot.kind, name: threadTitle ?? agentChatLabel(slot, index), foreground: threadTitle === undefined
     });
     if (processId) overlay.setChatProcess(slot.id, processId);
   }
@@ -636,13 +643,15 @@ export function createOverlayManager(onBackground: () => void): OverlayManager {
         ? desktop?.processes.find((p) => p.sessionManagerId === event.sessionManagerId)?.id
         : desktop?.foregroundProcessId) ?? null;
       // Read at the press: the chat sends it with its create (user-open.ts). A chat an agent opened (no focus) carries none.
-      const asked = opts.focus === false ? {} : userOpened();
+      const asked = opts.focus === false && !event.thread ? {} : userOpened();
       let slot: AgentChatSlot;
       if (event.type === 'claude') {
         slot = overlay.openChat('claude',
           { args: event.args, initialPrompt: event.initialPrompt, sessionManagerId: event.sessionManagerId, ...asked,
             ...(event.cwd ? { cwd: event.cwd } : {}),
-            ...(event.resumeArgv?.length ? { resumeArgv: event.resumeArgv } : {}) },
+            ...(event.resumeArgv?.length ? { resumeArgv: event.resumeArgv } : {}),
+            ...(event.attachProcessId ? { attachProcessId: event.attachProcessId } : {}),
+            ...(event.thread ? { thread: event.thread } : {}) },
           { ownerProcessId });
       } else {
         // `command` is the CLI the ACP pipe attaches to (`/acp opencode`). Dropping it here
@@ -657,10 +666,10 @@ export function createOverlayManager(onBackground: () => void): OverlayManager {
           ...(event.openedByCaller ? { openedByCaller: true } : {})
         }, { ownerProcessId });
       }
-      linkNewChat(desktop?.id, overlay, slot);
+      linkNewChat(desktop?.id, overlay, slot, event.thread?.title);
       // Typed `/claude` (or opened from a button): the new chat takes the keyboard when it mounts.
       // A chat an agent opened does not — it shows, rings and waits.
-      if (opts.focus !== false) slot.session.requestFocus();
+      if (opts.focus !== false && !event.thread) slot.session.requestFocus();
     }
   }
 

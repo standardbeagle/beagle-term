@@ -15,78 +15,19 @@ src/BeagleTerm.Core/PowerShell/Prompts/BeagleHost.cs::private readonly CultureIn
 src/BeagleTerm.Core/PowerShell/Prompts/BeagleHost.cs::public override CultureInfo CurrentCulture => _culture;  # the session's own culture, as PowerShell asks its host for it
 src/BeagleTerm.Core/PowerShell/Styling/StrataHtmlRenderer.cs::IFormattable f => f.ToString(null, CultureInfo.CurrentCulture),  # debt: a cell of a user's own object, in the host's culture
 src/BeagleTerm.Core/Telemetry/TelemetryPayload.cs::["day"] = day.ToString("yyyy-MM-dd", System.Globalization.CultureInfo.InvariantCulture),  # wire: the day a count belongs to
-src/BeagleTerm.Frontend/src/lib/components/AiChat.svelte::return date.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });  # debt: goes through the owner with the window sweep
-src/BeagleTerm.Frontend/src/lib/components/AttachSessionDialog.svelte::return date.toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' });  # debt: goes through the owner with the window sweep
-src/BeagleTerm.Frontend/src/lib/components/ModulesPanel.svelte::<span class="downloads">↓ {result.downloadCount.toLocaleString()}</span>  # debt: goes through the owner with the window sweep
-src/BeagleTerm.Frontend/src/lib/components/ModulesPanel.svelte::<span class="published">{new Date(result.publishedDate).toLocaleDateString()}</span>  # debt: goes through the owner with the window sweep
-src/BeagleTerm.Frontend/src/lib/components/WorkOutputPanel.svelte::<p class="note">Output limit reached: {job.dropped.toLocaleString()} later {job.dropped === 1 ? 'entry was' : 'entries were'} discarded to bound memory.</p>  # debt: goes through the owner with the window sweep
-src/BeagleTerm.Frontend/src/lib/components/WorkOutputPanel.svelte::<p class="note">Showing the most recent output only: {command.dropped.toLocaleString()} earlier {command.dropped === 1 ? 'entry was' : 'entries were'} discarded  # debt: goes through the owner with the window sweep
-src/BeagleTerm.Frontend/src/lib/components/file-listing/FileDetails.svelte::<dd>{@render fileSize(entry)}{#if entry.sizeBytes !== null && entry.sizeUnit} <span class="unit">{entry.sizeBytes.toLocaleString()} bytes</span>{/if}</dd>  # debt: goes through the owner with the window sweep
-src/BeagleTerm.Frontend/src/lib/components/file-listing/file-entry.ts::const collator = new Intl.Collator(undefined, { numeric: true, sensitivity: 'base' });  # debt: goes through the owner with the window sweep
-src/BeagleTerm.Frontend/src/lib/components/file-listing/file-entry.ts::dateFull: mtime !== null ? new Date(mtime).toLocaleString() : rawDate,  # debt: goes through the owner with the window sweep
-src/BeagleTerm.Frontend/src/lib/components/file-listing/file-entry.ts::return `${head} ${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;  # debt: goes through the owner with the window sweep
-src/BeagleTerm.Frontend/src/lib/components/marks/MessageList.svelte::{#if m.sentAt !== null}<time class="when" datetime={new Date(m.sentAt).toISOString()} title={new Date(m.sentAt).toLocaleString()}>{ago(new Date(m.sentAt).toISOS  # debt: goes through the owner with the window sweep
-src/BeagleTerm.Frontend/src/lib/components/object-grid/grid-view.ts::const collator = new Intl.Collator(undefined, { numeric: true, sensitivity: 'base' });  # debt: goes through the owner with the window sweep
-src/BeagleTerm.Frontend/src/lib/components/object-grid/xray-strip.ts::return n.toLocaleString('en-US');  # debt: a number in en-US; goes with the window sweep
-src/BeagleTerm.Frontend/src/lib/components/rail/ReviewsSection.svelte::return Number.isNaN(t.getTime()) ? iso : t.toLocaleString();  # debt: goes through the owner with the window sweep
-src/BeagleTerm.Frontend/src/lib/components/settings/PrivacySettings.svelte::return `${new Date(e.at).toLocaleString()} · ${what} · ${e.outcome}${e.status ? ` (${e.status})` : ''}`;  # debt: goes through the owner with the window sweep
-src/BeagleTerm.Frontend/src/lib/components/settings/RemoteAccessSettings.svelte::return Number.isFinite(t) ? new Date(t).toLocaleString() : '';  # debt: goes through the owner with the window sweep
-src/BeagleTerm.Frontend/src/lib/components/settings/SecretsBackupSettings.svelte::<p data-testid="recovery-status">Set: <strong>Key {st.recovery.shortId}</strong>, made {new Date(st.recovery.createdAt).toLocaleDateString()}.  # debt: goes through the owner with the window sweep
-src/BeagleTerm.Frontend/src/lib/components/settings/SecretsBackupSettings.svelte::<p data-testid="restore-from">From {preview.from.machine} ({preview.from.instance}), written {new Date(preview.from.createdAt).toLocaleString()}:  # debt: goes through the owner with the window sweep
-src/BeagleTerm.Frontend/src/lib/components/settings/SecretsSettings.svelte::return `Last lent to ${host === LOCAL_CONNECTION_KEY ? 'this computer' : hostLabelOf(host)}, ${new Date(when).toLocaleString()}`;  # debt: goes through the owner with the window sweep
-src/BeagleTerm.Frontend/src/lib/components/viewers/TextViewer.svelte::{#if content !== null}{lines.length.toLocaleString()} {lines.length === 1 ? 'line' : 'lines'}{/if}{#if totalSize !== null} · {sizeLabel(totalSize)}{/if}  # debt: goes through the owner with the window sweep
-src/BeagleTerm.Frontend/src/lib/components/widgets/CodeSummaryWidget.svelte::const fmt = (n: number) => (n >= 10_000 ? `${Math.round(n / 1000)}k` : n.toLocaleString());  # debt: goes through the owner with the window sweep
-src/BeagleTerm.Frontend/src/lib/components/widgets/ModuleMapWidget.svelte::{selected.node.language || 'unknown'} · {selected.node.files} files · {selected.node.symbols} symbols · {selected.node.loc.toLocaleString()} lines  # debt: goes through the owner with the window sweep
-src/BeagleTerm.Frontend/src/lib/components/widgets/git-blame.ts::return d.toLocaleDateString(undefined, { year: 'numeric', month: 'short', day: 'numeric' });  # debt: goes through the owner with the window sweep
-src/BeagleTerm.Frontend/src/lib/components/widgets/git-dag.ts::return d.toLocaleDateString(undefined, { month: 'short', day: 'numeric' });  # debt: goes through the owner with the window sweep
-src/BeagleTerm.Frontend/src/lib/components/widgets/git-dag.ts::return d.toLocaleDateString(undefined, { year: 'numeric', month: 'short', day: 'numeric' });  # debt: goes through the owner with the window sweep
-src/BeagleTerm.Frontend/src/lib/components/widgets/git-dag.ts::return d.toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' });  # debt: goes through the owner with the window sweep
-src/BeagleTerm.Frontend/src/lib/stores/agent-stats.svelte.ts::: `Context: ${s.contextTokens.toLocaleString()} tokens`,  # debt: goes through the owner with the window sweep
-src/BeagleTerm.Frontend/src/lib/stores/agent-stats.svelte.ts::? `Context window: ${s.contextTokens.toLocaleString()} of ${s.contextLimit.toLocaleString()} tokens`  # debt: goes through the owner with the window sweep
-src/BeagleTerm.Frontend/src/lib/stores/agent-stats.svelte.ts::title: [`${q.label} limit`, left, reset && `${reset} (${new Date(q.resetsAt!).toLocaleString()})`].filter(Boolean).join(' · '),  # debt: goes through the owner with the window sweep
-src/BeagleTerm.Frontend/src/lib/stores/agent-stats.svelte.ts::title: `Tokens in ${tokIn.toLocaleString()}${cache}; out ${(s.outputTokens ?? 0).toLocaleString()}`  # debt: goes through the owner with the window sweep
-src/BeagleTerm.Frontend/src/lib/stores/execution-output-cap.ts::const kept = `[… ${cut.toLocaleString('en-US')} earlier characters of this output were trimmed]\n${text.slice(cut)}`;  # debt: a number in en-US; goes with the window sweep
-src/BeagleTerm.Frontend/src/lib/stores/host-desktops.svelte.ts::return `last seen ${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;  # debt: goes through the owner with the window sweep
-src/BeagleTerm.Frontend/src/lib/stores/secret-backup.svelte.ts::const rtf = new Intl.RelativeTimeFormat('en', { numeric: 'auto' });  # debt: goes through the owner with the window sweep
-src/BeagleTerm.Frontend/src/lib/stores/secrets.svelte.ts::const rtf = new Intl.RelativeTimeFormat('en', { numeric: 'auto' });  # debt: goes through the owner with the window sweep
-src/BeagleTerm.Frontend/src/lib/utils/backlog.ts::const when = at.toLocaleString(undefined, { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' });  # debt: goes through the owner with the window sweep
-src/BeagleTerm.Frontend/src/lib/utils/build-status.ts::return new Date(t).toLocaleString(undefined, { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' });  # debt: goes through the owner with the window sweep
-src/BeagleTerm.Frontend/src/lib/utils/card-identity.ts::return `started ${pad(d.getHours())}:${pad(d.getMinutes())}${seconds ? ':' + pad(d.getSeconds()) : ''}`;  # debt: goes through the owner with the window sweep
-src/BeagleTerm.Frontend/src/lib/utils/claude-accounts.ts::const time = d.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });  # debt: goes through the owner with the window sweep
-src/BeagleTerm.Frontend/src/lib/utils/claude-accounts.ts::return at - now < 20 * 3_600_000 && at > now ? time : `${d.toLocaleDateString([], { weekday: 'short' })} ${time}`;  # debt: goes through the owner with the window sweep
-src/BeagleTerm.Frontend/src/lib/utils/connection-summary.ts::const time = seen.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });  # debt: goes through the owner with the window sweep
-src/BeagleTerm.Frontend/src/lib/utils/connection-summary.ts::if (seen.toDateString() === now.toDateString()) return `last seen ${time}`;  # debt: goes through the owner with the window sweep
-src/BeagleTerm.Frontend/src/lib/utils/connection-summary.ts::return `last seen ${seen.toLocaleDateString([], { month: 'short', day: 'numeric' })}, ${time}`;  # debt: goes through the owner with the window sweep
-src/BeagleTerm.Frontend/src/lib/utils/file-grid.ts::+ ' ' + d.toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' });  # debt: goes through the owner with the window sweep
-src/BeagleTerm.Frontend/src/lib/utils/file-grid.ts::return d.toLocaleDateString(undefined, { year: 'numeric', month: 'short', day: 'numeric' })  # debt: goes through the owner with the window sweep
-src/BeagleTerm.Frontend/src/lib/utils/fleet-view.ts::const time = d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });  # debt: goes through the owner with the window sweep
-src/BeagleTerm.Frontend/src/lib/utils/fleet-view.ts::return d.toDateString() === new Date(now).toDateString() ? time : `${d.toLocaleDateString([], { month: 'short', day: 'numeric' })}, ${time}`;  # debt: goes through the owner with the window sweep
-src/BeagleTerm.Frontend/src/lib/utils/markdown.ts::if (text.length > cap) return noticeCodeBlock(text, kind, `Not drawn: a ${kind} block is limited to ${cap.toLocaleString('en-US')} characters.`);  # debt: a number in en-US; goes with the window sweep
-src/BeagleTerm.Frontend/src/lib/utils/service-grid.ts::+ ' ' + d.toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit', second: '2-digit' });  # debt: goes through the owner with the window sweep
-src/BeagleTerm.Frontend/src/lib/utils/service-grid.ts::return d.toLocaleDateString(undefined, { year: 'numeric', month: 'short', day: 'numeric' })  # debt: goes through the owner with the window sweep
-src/BeagleTerm.Frontend/src/lib/utils/transcript-restore.ts::const dropped = typeof d.dropped === 'number' && d.dropped > 0 ? `${d.dropped.toLocaleString('en-US')} more` : 'The rest';  # debt: a number in en-US; goes with the window sweep
-src/BeagleTerm.Frontend/src/lib/utils/transcript-restore.ts::const kept = typeof d.kept === 'number' ? d.kept.toLocaleString('en-US') : 'some';  # debt: a number in en-US; goes with the window sweep
-src/BeagleTerm.Frontend/src/lib/utils/transfer-note.ts::const day = start.toDateString() === now.toDateString() ? '' : `${start.toLocaleDateString()} `;  # debt: goes through the owner with the window sweep
-src/BeagleTerm.Frontend/src/lib/utils/transfer-note.ts::return `The file grew while downloading; you have it as of ${day}${start.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' })}.`;  # debt: goes through the owner with the window sweep
-src/BeagleTerm.Frontend/src/mobile/components/BuildInfo.svelte::return d.toLocaleString(undefined, { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' });  # debt: goes through the owner with the window sweep
-src/BeagleTerm.Frontend/src/mobile/components/WhatsNew.svelte::: d.toLocaleDateString(undefined, { month: 'short', day: 'numeric', ...(year ? { year: 'numeric' } : {}) });  # debt: goes through the owner with the window sweep
-src/BeagleTerm.Frontend/src/mobile/file-view-model.ts::const byName = new Intl.Collator(undefined, { numeric: true, sensitivity: 'base' });  # debt: goes through the owner with the window sweep
-src/BeagleTerm.SessionServer/Backlog/BacklogService.cs::.ToString("MMM d HH:mm", System.Globalization.CultureInfo.InvariantCulture);  # debt: host text; goes through the owner with the host texts
 src/BeagleTerm.SessionServer/Capabilities/Http/HttpClientStore.cs::var aside = $"{file}.bad-{_time.GetUtcNow():yyyyMMddHHmmss}";  # a file or folder name
 src/BeagleTerm.SessionServer/Capabilities/PasteRpcHandler.Files.cs::var dir = Path.Combine(_filesDirectory, $"{now:yyyyMMdd-HHmmss}-{id[..8]}");  # a file or folder name
 src/BeagleTerm.SessionServer/Capabilities/PasteRpcHandler.cs::var name = $"paste-{now:yyyyMMdd-HHmmss}-{Convert.ToHexString(RandomNumberGenerator.GetBytes(4)).ToLowerInvariant()}.{extension}";  # a file or folder name
 src/BeagleTerm.SessionServer/DeliveryStore.cs::private static string Stamp(DateTime at) => at.ToUniversalTime().ToString("yyyy-MM-ddTHH:mm:ss.fffffffZ", CultureInfo.InvariantCulture);  # storage: a sortable instant
 src/BeagleTerm.SessionServer/Events/EventLog.cs::if (DateOnly.TryParseExact(Path.GetFileNameWithoutExtension(path), "yyyy-MM-dd", CultureInfo.InvariantCulture,  # a file or folder name
 src/BeagleTerm.SessionServer/Events/EventLog.cs::private string FileFor(DateOnly day) => Path.Combine(Directory, day.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture) + ".jsonl");  # a file or folder name
-src/BeagleTerm.SessionServer/Fleet/FleetRunCollector.cs::return FleetRunStats.Build(History.Rows(), days, _time.GetUtcNow(), zone ?? TimeZoneInfo.Local, Collection());  # debt: the host's zone when the caller names none
 src/BeagleTerm.SessionServer/Fleet/FleetRunStats.cs::dayWires.Add(acc.Wire(d.ToString("yyyy-MM-dd", System.Globalization.CultureInfo.InvariantCulture), hours));  # wire: a day
 src/BeagleTerm.SessionServer/Fleet/FleetRunStats.cs::fleetDayWires.Add(acc.Wire(d.ToString("yyyy-MM-dd", System.Globalization.CultureInfo.InvariantCulture), hours));  # wire: a day
 src/BeagleTerm.SessionServer/Fleet/FleetRunStats.cs::return new FleetRunStatsWire(days, first.ToString("yyyy-MM-dd", System.Globalization.CultureInfo.InvariantCulture), today.ToString("yyyy-MM-dd", System.Globaliz  # wire: a day
 src/BeagleTerm.SessionServer/InstanceDirSweeper.cs::log($"instance dir sweep: removed {path} (instance '{instance}', last used {lastUse:yyyy-MM-dd}, no live daemon)");  # a log line
 src/BeagleTerm.SessionServer/Posts/AnswerMail.cs::return $" {said} ago ({at:yyyy-MM-dd HH:mm} UTC)";  # mail to an agent; says UTC
-src/BeagleTerm.SessionServer/Posts/HostNotices.cs::var line = $"- {m.SentAt:yyyy-MM-dd}, {m.From} to {m.To}: {m.Begins}";  # debt: host text; goes through the owner with the host texts
+src/BeagleTerm.SessionServer/Posts/TimeLink.cs::return string.Create(CultureInfo.InvariantCulture, $"[{utc:yyyy-MM-dd HH:mm} UTC](time:{utc:yyyy-MM-dd'T'HH:mm:ss'Z'})");  # the owner of the time: link: its words for windows that do not know it, and its wire instant
 src/BeagleTerm.SessionServer/ProgramQuestion/PostRound.cs::private static string Iso(DateTime t) => t.ToUniversalTime().ToString("yyyy-MM-dd'T'HH:mm:ss'Z'");  # wire: an instant
-src/BeagleTerm.SessionServer/Secrets/SecretBackupFile.cs::$"created {wrap.CreatedAt.UtcDateTime:yyyy-MM-dd}); nothing was restored");  # debt: an error a person reads; goes through the owner with the host texts
 src/BeagleTerm.SessionServer/Secrets/SecretBackupFile.cs::$"{Prefix(instance, machine)}{at.UtcDateTime:yyyyMMdd-HHmmss}Z{Extension}";  # a file name
 src/BeagleTerm.SessionServer/Secrets/SecretBackupFile.cs::return DateTimeOffset.TryParseExact(stamp, "yyyyMMdd-HHmmss'Z'", System.Globalization.CultureInfo.InvariantCulture,  # a file name
 src/BeagleTerm.SessionServer/Secrets/SecretBackupHook.cs::psi.Environment["BEAGLE_BACKUP_CREATED_AT"] = run.CreatedAt.UtcDateTime.ToString("yyyy-MM-ddTHH:mm:ssZ");  # wire: an instant for the hook
@@ -96,7 +37,6 @@ src/BeagleTerm.SessionServer/ServerLog.cs::$"[{DateTime.UtcNow:HH:mm:ss.fff}] [R
 src/BeagleTerm.SessionServer/ServerLog.cs::$"[{DateTime.UtcNow:HH:mm:ss.fff}] [Rotate] log rotation failed ({ex.GetType().Name}: {ex.Message}); " +  # a log line
 src/BeagleTerm.SessionServer/ServerLog.cs::WriteLine(_writer, $"[{DateTime.UtcNow:HH:mm:ss.fff}] [DiskSpace] {transition}{Environment.NewLine}");  # a log line
 src/BeagleTerm.SessionServer/ServerLog.cs::var line = $"[{DateTime.UtcNow:HH:mm:ss.fff}] [{caller}] {message}{Environment.NewLine}";  # a log line
-src/BeagleTerm.SessionServer/Shutdown/ShutdownPlanner.cs::var by = DateTimeOffset.FromUnixTimeMilliseconds(deadlineMs).UtcDateTime.ToString("HH:mm:ss'Z'", CultureInfo.InvariantCulture);  # debt: host text; goes through the owner with the host texts
 src/BeagleTerm/App/Crash/CrashReport.cs::sb.AppendLine($"When: {At:yyyy-MM-dd HH:mm:ss zzz} ({At.UtcDateTime:O})");  # a report for the developers: ISO with its offset
 src/BeagleTerm/App/Crash/CrashReport.cs::var path = Path.Combine(reports, $"crash-{At:yyyyMMdd-HHmmss}-{Environment.ProcessId}.txt");  # a file name
 src/BeagleTerm/App/DiagnosticLog.cs::sb.Append($"[{DateTime.UtcNow:HH:mm:ss.fff}] [LogQueue] {dropped} line(s) dropped: the log could not keep up (a slow or busy disk){Environment.NewLine}");  # a log line
@@ -111,18 +51,9 @@ src/BeagleTerm/App/Telemetry/TelemetryStore.cs::public static string Day(DateOnl
 src/BeagleTerm/Services/Diagnostics/BeagleTrace.cs::var date = utcNow.ToString("yyyyMMdd");  # a log file's name
 tools/bctl/agent_here.go::stamp := h.now().Format("20060102-1504")  # a file name
 tools/bctl/agent_plugin.go::backup := file + ".beagle-bak-" + a.now.Format("20060102-150405")  # a file name
-tools/bctl/backlog.go::return s.IdleSince.Local().Format("Jan 2 15:04") + ": " + text  # debt: command-line text; goes through the owner with the host texts
 tools/bctl/cliname.go::backup := file + ".beagle-bak-" + now.Format("20060102-150405")  # a file name
 tools/bctl/docs.go::day := now.Format("2006-01-02")  # a generated document's day
-tools/bctl/events.go::return strings.TrimRight(fmt.Sprintf("%s %-18s %-24s %s", time.UnixMilli(e.At).Format("15:04:05.000"), e.Type, who, data), " ")  # a stream read line by line: 24-hour with milliseconds on purpose
-tools/bctl/fleet.go::fmt.Fprintf(f.errOut, "bctl: fleet: %s: %s; trying again until %s\n", what, rpcErr.Message, deadline.Format("15:04:05"))  # debt: command-line text; goes through the owner with the host texts
-tools/bctl/fleet.go::fmt.Fprintf(f.out, "%s\t%s\t%s until %s\n", l.ID, l.Resource, l.State, time.UnixMilli(l.ExpiresAt).Format("15:04:05"))  # debt: command-line text; goes through the owner with the host texts
-tools/bctl/fleet.go::l.Resource, l.ID, time.UnixMilli(l.ExpiresAt).Format("15:04:05"), l.ID, l.ID)  # debt: command-line text; goes through the owner with the host texts
-tools/bctl/fleet_alloc.go::if t.Format("20060102") == now.Format("20060102") {  # debt: command-line text; goes through the owner with the host texts
-tools/bctl/fleet_alloc.go::return t.Format("15:04")  # debt: command-line text; goes through the owner with the host texts
-tools/bctl/fleet_alloc.go::return t.Format("Jan 2 15:04")  # debt: command-line text; goes through the owner with the host texts
+tools/bctl/events.go::return strings.TrimRight(fmt.Sprintf("%s %-18s %-24s %s", userFormats().in(time.UnixMilli(e.At)).Format("15:04:05.000"), e.Type, who, data), " ")  # a stream read line by line: 24-hour with milliseconds on purpose
 tools/bctl/hooks.go::backup := path + ".beagle-bak-" + now.Format("20060102-150405")  # a file name
-tools/bctl/notice_cli.go::return t.Local().Format("2006-01-02")  # debt: command-line text; goes through the owner with the host texts
-tools/bctl/secret_backup.go::return t.Format("2006-01-02")  # debt: command-line text; goes through the owner with the host texts
 tools/bctl/skill.go::backup := path + ".beagle-bak-" + now.Format("20060102-150405")  # a file name
 tools/bctl/window.go::out = "beagleterm-" + now.Format("20060102-150405") + ".png"  # a file name

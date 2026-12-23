@@ -266,6 +266,25 @@ describe('overlay lifetime across detach and shutdown', () => {
    * process when no owner is given, so opening the same path from the file tree with another
    * tab in front used to reset editorContent/editorDirty — silently dropping the dirty buffer.
    */
+  it('opens a thread behind the chat it came from, under its own title; a typed /claude comes to the front', () => {
+    const manager = createOverlayManager(() => {});
+    const overlay = manager.getOrCreateOverlay('d1');
+    const desktop = () => desktopStore.desktops.find((d) => d.id === 'd1')!;
+    manager.handlePtyRequest(overlay, { type: 'claude', args: [] });
+    const front = desktop().foregroundProcessId;
+    expect(front).toBe(overlay.chatsOf('claude')[0].processId);
+
+    manager.handlePtyRequest(overlay, {
+      type: 'claude', args: [], ownerProcessId: front,
+      thread: { threadOf: 'chat-1', threadItem: 'item-1', title: 'rename the flag' }
+    });
+
+    const thread = overlay.chatsOf('claude')[1];
+    expect(thread.processId).toBeTruthy();
+    expect(desktop().foregroundProcessId).toBe(front);
+    expect(desktop().processes.find((p) => p.id === thread.processId)?.name).toBe('rename the flag');
+  });
+
   it('keeps the dirty buffer when the same file is reopened under another owner', () => {
     const manager = createOverlayManager(() => {});
     const overlay = manager.getOrCreateOverlay('d1');

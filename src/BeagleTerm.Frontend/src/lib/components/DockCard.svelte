@@ -12,6 +12,7 @@
    * that module: the three agent chats and the widget panels each grew their own notion of
    * busy/stale/stuck before it existed, and they disagreed.
    */
+  import { askText } from '$lib/utils/ask-text';
   import { processTitle } from '$lib/stores/process-title';
   import { isViewProcess, type DesktopProcess } from '$lib/types/desktop';
   import { ACTIVITY_STATE_LABEL } from '$lib/utils/activity-state';
@@ -418,8 +419,8 @@
         {/if}
       {:else if interrupted}
         <span class="dock-detail interrupted">{INTERRUPTION_LABEL[interrupted] ?? interrupted}</span>
-      {:else if waitingOnUser && daemonActivity?.evidence}
-        <span class="dock-detail waiting" title={daemonActivity.evidence}>{daemonActivity.evidence}</span>
+      {:else if waitingOnUser && askText(daemonActivity?.evidence)}
+        <span class="dock-detail waiting" title={askText(daemonActivity?.evidence)}>{askText(daemonActivity?.evidence)}</span>
       {:else if suspended}
         <span class="dock-detail suspended" data-testid="dock-suspended">suspended — restore to resume</span>
       {:else if process.state === 'exited'}

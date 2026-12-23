@@ -17,6 +17,7 @@ vi.mock('svelte', async () => {
 
 import { flushSync } from 'svelte';
 import type { ObjectData } from '$lib/types';
+import { resolveFormats, useFormats } from '$lib/utils/formats.svelte';
 import { FileListingState, type VisibleRow } from './file-listing-state.svelte';
 
 function row(i: number, dir = false): ObjectData {
@@ -60,6 +61,22 @@ describe('FileListingState.visibleRows', () => {
     flushSync();
     expect(rows[0].entry.name).toBe('file-0299');
     expect(rows.slice(1, -1).every((r) => before.has(r))).toBe(true);
+    stop();
+  });
+
+  it('says rows already listed in a newly chosen locale and clock', () => {
+    useFormats(resolveFormats({ locale: 'en-US', timeZone: 'America/Chicago', hourCycle: 'h12' }));
+    const file = row(1234567);
+    file.properties!.LastModified = '2026-12-21T19:55:00Z';
+    const ls = new FileListingState(() => [file], () => undefined);
+    let rows: VisibleRow[] = [];
+    const stop = $effect.root(() => { $effect(() => { rows = ls.visibleRows; }); });
+    flushSync();
+    expect(rows[0].entry.dateFull).toMatch(/Dec 21, 2026.*1:55\sPM/);
+
+    useFormats(resolveFormats({ locale: 'en-IN', timeZone: 'Asia/Kolkata', hourCycle: 'h23' }));
+    flushSync();
+    expect(rows[0].entry.dateFull).toMatch(/22 Dec,? 2026.*01:25/);
     stop();
   });
 });

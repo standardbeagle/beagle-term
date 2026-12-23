@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { count } from '$lib/utils/formats.svelte';
   import { createGridState } from '$lib/utils/grid-state.svelte';
   import GridPager from './GridPager.svelte';
   import {
@@ -115,7 +116,7 @@
                   <td class="numeric cpu-cell">
                     <!-- A row with no CPU figure (a ps row, a process that exited mid-read) is "-":
                          calling toFixed on it threw and took the whole grid down. -->
-                    <span class="cpu-value">{cpu === null ? '-' : `${cpu.toFixed(1)}%`}</span>
+                    <span class="cpu-value">{cpu === null ? '-' : `${count(cpu, 1)}%`}</span>
                     <span class="cpu-bar-track">
                       <span class="cpu-bar-fill" style="width: {cpuBarWidth(cpu ?? 0)}%;"></span>
                     </span>

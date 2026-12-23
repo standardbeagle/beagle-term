@@ -56,6 +56,17 @@ public sealed partial record ViewerFormats(string Locale, string TimeZone, strin
     public string Clock(DateTimeOffset at, DateTimeOffset now) =>
         In(at).Date == In(now).Date ? Say(at, TimePattern) : DayClock(at, now);
 
+    /// <summary>The time to the second with its zone, "1:55:30 PM UTC-6": for a deadline, which someone in another zone may read too.</summary>
+    public string ExactClock(DateTimeOffset at) =>
+        Say(at, WithSeconds(TimePattern)) + (Zone is null ? "" : " " + ZoneLabel(at));
+
+    /// <summary>A pattern whose separator is a word ("HH 'h' mm" in fr-CA) has no place for seconds; digits and colons are read everywhere.</summary>
+    private static string WithSeconds(string pattern)
+    {
+        var exact = Minutes().Replace(pattern, "$1mm$1ss");
+        return exact != pattern ? exact : Is12Hour(pattern) ? "h:mm:ss tt" : "HH:mm:ss";
+    }
+
     /// <summary>The viewer's calendar day, in their short date form.</summary>
     public string Day(DateTimeOffset at) =>
         // A host without ICU has only the invariant culture, whose month-first date would mislead most of its readers.
@@ -73,7 +84,10 @@ public sealed partial record ViewerFormats(string Locale, string TimeZone, strin
     /// <summary>The viewer's zone; null when this host has no data for it (no tzdata, a zone newer than its copy).</summary>
     private TimeZoneInfo? Zone => TimeZoneInfo.TryFindSystemTimeZoneById(TimeZone, out var z) ? z : null;
 
-    private DateTimeOffset In(DateTimeOffset at) => TimeZoneInfo.ConvertTime(at, Zone ?? TimeZoneInfo.Utc);
+    /// <summary>The viewer's zone, or UTC on a host without data for it.</summary>
+    public TimeZoneInfo ZoneOrUtc() => Zone ?? TimeZoneInfo.Utc;
+
+    private DateTimeOffset In(DateTimeOffset at) => TimeZoneInfo.ConvertTime(at, ZoneOrUtc());
 
     /// <summary>
     /// The name this host knows the zone by, or null for what is no zone. Browsers still report some zones by the name
@@ -145,6 +159,9 @@ public sealed partial record ViewerFormats(string Locale, string TimeZone, strin
         try { return CultureInfo.GetCultureInfo(ext < 0 ? locale : locale[..ext]); }
         catch (CultureNotFoundException) { return null; }
     }
+
+    [GeneratedRegex(@"([:.])mm", RegexOptions.CultureInvariant)]
+    private static partial Regex Minutes();
 
     [GeneratedRegex(@"^[A-Za-z]{2,3}(-[A-Za-z0-9]{1,8}){0,8}\z", RegexOptions.CultureInvariant)]
     private static partial Regex LocaleTag();

@@ -4,6 +4,7 @@
    * median duration and direction, all the daemon's), the tests that failed and later passed (flaky
    * suspects), and the most recent runs with their counts. Data: the host's CheckStore (bounded history).
    */
+  import When from '$lib/components/When.svelte';
   import type { ProjectView } from '$lib/types/project-summary';
   import { agoText, durationText, runText, TREND_WORD } from '$lib/utils/project-summary';
   import ProjectRunSparkline from './ProjectRunSparkline.svelte';
@@ -41,7 +42,7 @@
         {#each c.flaky as f (f.tool + '/' + f.name)}
           <li data-testid="project-flaky">
             <span class="mono">{f.name}</span>
-            <span class="muted">failed {f.failures} of {f.runs} runs · last {agoText(f.lastFailedAtMs, now)}</span>
+            <span class="muted">failed {f.failures} of {f.runs} runs · last <When at={f.lastFailedAtMs}>{agoText(f.lastFailedAtMs, now)}</When></span>
           </li>
         {/each}
       </ul>
@@ -53,7 +54,7 @@
         <li class="run state-{r.state}" data-testid="project-run" data-run-id={r.id}>
           <span class="status">{r.state}</span>
           <span>{runText(r)}</span>
-          <span class="muted">{agoText(r.startedAtMs, now)}</span>
+          <span class="muted"><When at={r.startedAtMs}>{agoText(r.startedAtMs, now)}</When></span>
         </li>
       {/each}
     </ul>

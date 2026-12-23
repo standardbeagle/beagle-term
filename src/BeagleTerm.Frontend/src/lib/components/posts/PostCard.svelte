@@ -18,6 +18,7 @@
    * The body is drawn by RichBody, the one body renderer for notices and questions (markdown, diagrams,
    * charts, trees and math, sanitized).
    */
+  import When from '$lib/components/When.svelte';
   import { posts, inQueue, type Post } from '$lib/stores/posts.svelte';
   import { surfaces } from '$lib/stores/surfaces.svelte';
   import { hostLabelOf } from '$lib/utils/host-name';
@@ -158,7 +159,7 @@
   <div class="scroll" class:stale={!live}>
     <article class="doc">
       <p class="meta">
-        {#if post.category}{post.category} · {/if}{ago(post.updatedAt, railClock.now)}{#if post.updatedAt !== post.createdAt} (updated){/if}{#if noticeStateWord(post)} · {noticeStateWord(post)}{/if}
+        {#if post.category}{post.category} · {/if}<When at={post.updatedAt}>{ago(post.updatedAt, railClock.now)}</When>{#if post.updatedAt !== post.createdAt} (updated){/if}{#if noticeStateWord(post)} · {noticeStateWord(post)}{/if}
       </p>
       {#if post.summary && post.title && post.summary !== noticeHeadline(post)}<p class="summary" data-testid="notice-column-summary">{post.summary}</p>{/if}
       {#if post.body && !(liveSurface && live)}

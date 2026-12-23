@@ -8,6 +8,7 @@
    * success for the fleet, drawn in a neutral colour). Asked of the daemon as `fleet:stats`, which
    * computes every figure from its hourly run history (FleetRunStats.cs); this only draws the answer.
    */
+  import { upTo } from '$lib/utils/formats.svelte';
   import { onMount } from 'svelte';
   import { tryRequest } from '$lib/stores/rpc';
   import type { FleetRunStats } from '$lib/types/fleet';
@@ -57,7 +58,7 @@
   }));
 
   function perDay(n: number, of: number): string {
-    return of > 0 ? String(Math.round((n / of) * 10) / 10) : '0';
+    return of > 0 ? upTo(n / of, 1) : '0';
   }
 </script>
 

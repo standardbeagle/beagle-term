@@ -4,6 +4,7 @@
    * waiting on the user and idle (a stacked bar, the share in words beside it), and when an agent last
    * waited on the user (while one waits, ProjectWaitingSection says so instead). The daemon measured it (its activity tick).
    */
+  import When from '$lib/components/When.svelte';
   import type { ProjectView } from '$lib/types/project-summary';
   import { agoText, durationText, timeShares } from '$lib/utils/project-summary';
 
@@ -30,7 +31,7 @@
     <dt>Last waited on you</dt>
     <dd data-testid="project-needs-input">
       {#if t.lastNeedsInputAtMs !== null}
-        {agoText(t.lastNeedsInputAtMs, now)}
+        <When at={t.lastNeedsInputAtMs}>{agoText(t.lastNeedsInputAtMs, now)}</When>
       {:else}
         not since this session server started
       {/if}

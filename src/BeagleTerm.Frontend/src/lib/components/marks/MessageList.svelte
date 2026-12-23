@@ -4,6 +4,7 @@
    * The window's popover and the phone's sheet draw this one list. Reading here tells the agent nothing and takes
    * nothing from it; one the agent reads meanwhile stays, and says so.
    */
+  import { full } from '$lib/utils/formats.svelte';
   import { ago } from '$lib/utils/review-list';
   import type { ShownMessage } from '$lib/utils/unread-messages';
 
@@ -25,7 +26,7 @@
           <span class="from" data-testid="message-from">{m.from}</span>
           {#if m.alert}<span class="kind">alert</span>{/if}
           {#if m.to}<span class="to">to {m.to}</span>{/if}
-          {#if m.sentAt !== null}<time class="when" datetime={new Date(m.sentAt).toISOString()} title={new Date(m.sentAt).toLocaleString()}>{ago(new Date(m.sentAt).toISOString(), now)}</time>{/if}
+          {#if m.sentAt !== null}<time class="when" datetime={new Date(m.sentAt).toISOString()} title={full(m.sentAt)}>{ago(new Date(m.sentAt).toISOString(), now)}</time>{/if}
         </span>
         <span class="text">{m.text}</span>
         {#if m.readSince}<span class="state" data-testid="message-read">Read by the agent</span>{/if}

@@ -9,6 +9,7 @@
    * (DESIGN.md, "Pairing from another computer"): it registers with that computer's session server, this window asks
    * it for a code through that session server, and its "Allow this device?" card appears in this window.
    */
+  import { full } from '$lib/utils/formats.svelte';
   import { onMount } from 'svelte';
   import { request } from '$lib/stores/rpc';
   import { encodeQr, qrSvgPath } from '$lib/utils/qr-code';
@@ -235,8 +236,7 @@
   });
 
   function when(iso: string): string {
-    const t = Date.parse(iso);
-    return Number.isFinite(t) ? new Date(t).toLocaleString() : '';
+    return full(Date.parse(iso));
   }
 </script>
 

@@ -369,7 +369,7 @@ describe('MobileApp', () => {
     expect(sheet.querySelector('[data-testid="mobile-project-summary"] .card')?.getAttribute('data-testid')).toBe('mobile-summary-waiting');
     const ask = sheet.querySelector('[data-testid="mobile-summary-ask"]') as HTMLButtonElement;
     expect(ask.textContent).toContain('Trust this folder?');
-    expect(ask.textContent).toContain('Answer in its terminal');
+    expect(ask.textContent).toContain('Open its terminal');
     expect(sheet.querySelector('[data-testid="prompt-choice"]')).toBeNull();
     ask.click();
     await vi.waitFor(async () => {

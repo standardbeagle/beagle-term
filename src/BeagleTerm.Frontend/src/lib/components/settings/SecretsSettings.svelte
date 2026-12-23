@@ -4,6 +4,7 @@
    * key once; every terminal on a host its scope allows starts with it. Values go out in one
    * `secret:put` and are never shown again — changing one means typing a new one.
    */
+  import { full } from '$lib/utils/formats.svelte';
   import { onMount } from 'svelte';
   import {
     secretsStore,
@@ -195,7 +196,7 @@
     if (entries.length === 0) return 'Not used yet';
     entries.sort((a, b) => b[1].localeCompare(a[1]));
     const [host, when] = entries[0];
-    return `Last lent to ${host === LOCAL_CONNECTION_KEY ? 'this computer' : hostLabelOf(host)}, ${new Date(when).toLocaleString()}`;
+    return `Last lent to ${host === LOCAL_CONNECTION_KEY ? 'this computer' : hostLabelOf(host)}, ${full(new Date(when).getTime())}`;
   }
 
   const protectionText = $derived(
