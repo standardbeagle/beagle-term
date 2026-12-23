@@ -51,11 +51,12 @@ test('in a narrow window the command stays readable and its buttons go below it'
   expect(wide.outside).toEqual([]);
   await shoot(page, 'wide');
 
-  for (const width of [390, 320]) {
+  // Some 23 and 19 letters: the whole line but the marks beside the command.
+  for (const [width, readable] of [[390, 180], [320, 150]]) {
     await page.setViewportSize({ width, height: 820 });
     await expect.poll(async () => (await measure(header)).below, { message: `at ${width} px the buttons are below the command` }).toBe(wide.buttons);
     // The panes beside it close over a moment, and the header grows while they do.
-    await expect.poll(async () => (await measure(header)).text, { message: `at ${width} px the command is readable` }).toBeGreaterThan(180);
+    await expect.poll(async () => (await measure(header)).text, { message: `at ${width} px the command is readable` }).toBeGreaterThan(readable);
     const m = await measure(header);
     expect(m.outside, `at ${width} px every button is inside the header`).toEqual([]);
     expect(m.height, `at ${width} px the header is taller by its button lines only: ${JSON.stringify(m)}`)
