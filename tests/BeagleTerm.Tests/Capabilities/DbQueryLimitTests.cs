@@ -72,7 +72,7 @@ public sealed class DbQueryLimitTests : IDisposable
 
         for (var i = 0; i < 3; i++)
         {
-            Assert.Equal(DbErrorMessages.QueryTimedOut, ErrorOf(await Dispatch(handler, client, output,
+            Assert.Equal(DbErrorMessages.QueryTimedOut, ErrorOf(await Ask(handler, client, output,
                 DbCapabilityMethods.Query, new { connectionId = id, sql = Endless })));
         }
         var closed = await Dispatch(handler, client, output, DbCapabilityMethods.Close, new { connectionId = id });
@@ -85,7 +85,14 @@ public sealed class DbQueryLimitTests : IDisposable
     [Fact]
     public async Task ASlowQuery_DoesNotHoldUpAnotherConnection_AndTheCallersCancelStopsIt()
     {
-        using var handler = new DbRpcHandler(queryTimeout: TestTimeouts.Hang * 2);
+        using var running = new ManualResetEventSlim();
+        using var handler = new DbRpcHandler(file =>
+        {
+            var connection = new SqliteConnection($"Data Source={file};Mode=ReadOnly;Pooling=False");
+            connection.Open();
+            connection.CreateFunction("running", () => { running.Set(); return 1; });
+            return connection;
+        }, queryTimeout: TestTimeouts.Hang * 2);
         await using var client = CreateClient(out var output);
         await using var other = CreateClient(out var otherOutput);
         var path = CreateDatabase();
@@ -95,14 +102,15 @@ public sealed class DbQueryLimitTests : IDisposable
         using var cancel = new CancellationTokenSource();
         var request = JsonRpcProtocol.TryParseRequest(JsonSerializer.Serialize(new
         {
-            jsonrpc = "2.0", id = 1, method = DbCapabilityMethods.Query, @params = new { connectionId = id, sql = Endless }
+            jsonrpc = "2.0", id = 1, method = DbCapabilityMethods.Query, @params = new { connectionId = id, sql = Endless.Replace("SELECT 1 ", "SELECT running() ") }
         }))!;
         var slow = Task.Run(() => handler.HandleAsync(DbCapabilityMethods.Query, client, request, cancel.Token));
+        Assert.True(running.Wait(TestTimeouts.Hang), "the slow query never ran");
 
         for (var i = 0; i < 5; i++)
         {
-            var quick = await Dispatch(handler, other, otherOutput, DbCapabilityMethods.Query,
-                new { connectionId = otherId, sql = "SELECT 7" }).WaitAsync(TestTimeouts.Hang);
+            var quick = await Ask(handler, other, otherOutput, DbCapabilityMethods.Query,
+                new { connectionId = otherId, sql = "SELECT 7" });
             Assert.True(quick.TryGetProperty("result", out _), quick.ToString());
         }
         Assert.False(slow.IsCompleted);
@@ -202,11 +210,14 @@ public sealed class DbQueryLimitTests : IDisposable
         hold.CommandText = "BEGIN EXCLUSIVE";
         hold.ExecuteNonQuery();
 
-        var reply = await Dispatch(handler, client, output, DbCapabilityMethods.Schema, new { connectionId = id })
-            .WaitAsync(TestTimeouts.Hang);
+        var reply = await Ask(handler, client, output, DbCapabilityMethods.Schema, new { connectionId = id });
 
         Assert.Equal(DbErrorMessages.SchemaTimedOut, ErrorOf(reply));
     }
+
+    /// <summary>A request runs on its caller's thread to the end; here on another, so one that never ends fails its test.</summary>
+    private static Task<JsonElement> Ask(DbRpcHandler handler, ServerClient client, MemoryStream output, string method, object parameters) =>
+        Task.Run(() => Dispatch(handler, client, output, method, parameters)).WaitAsync(TestTimeouts.Hang);
 
     private static string? ErrorOf(JsonElement reply) =>
         reply.TryGetProperty("error", out var error) ? error.GetProperty("message").GetString() : $"no error: {reply}";
@@ -262,12 +273,12 @@ public sealed class DbQueryLimitTests : IDisposable
 
         /// <summary>
         /// The pool has all its threads, and none of them comes for the items still queued. The test host
-        /// keeps a thread or two blocked itself, so the held ones alone never add up to the whole pool.
+        /// keeps a thread or two blocked itself, so the held ones alone need not add up to the whole pool.
         /// </summary>
         private bool IsTaken(int threads)
         {
             var held = Volatile.Read(ref _held);
-            if (held == 0 || ThreadPool.ThreadCount < threads) return false;
+            if (ThreadPool.ThreadCount < threads) return false;
             Thread.Sleep(200);
             return held == Volatile.Read(ref _held) && ThreadPool.PendingWorkItemCount > 0;
         }
