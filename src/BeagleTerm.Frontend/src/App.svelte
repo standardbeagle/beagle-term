@@ -107,6 +107,7 @@
   import { fleetPanel } from '$lib/stores/fleet-allocation.svelte';
   import { projectPanel } from '$lib/stores/project-summary.svelte';
   import { showTerminal } from '$lib/stores/show-terminal';
+  import { unplacedStore } from '$lib/stores/unplaced.svelte';
   import type { FleetAgent } from '$lib/types/fleet';
   import ReportProblem from '$lib/components/ReportProblem.svelte';
   import ClipboardPrompt from '$lib/components/ClipboardPrompt.svelte';
@@ -1136,7 +1137,9 @@
       // dock (`window:call`, window-call-wiring.ts).
       startWindowCalls(overlayManager),
       // Usage statistics: the backend's answer, and the first-run card while it says "ask".
-      telemetryStore.start()
+      telemetryStore.start(),
+      // Terminals on no desktop: the Inbox lists the ones waiting on you, dock open or not.
+      unplacedStore.start()
     ];
 
     // Jobs are listed per manager as each connects (background-jobs.svelte.ts); the `job:list` replies
