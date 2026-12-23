@@ -51,6 +51,12 @@ test.describe('the order of the docked cards', () => {
     await expect(dockSidebar(page).locator('.sortable-item.dragging')).toHaveCount(1);
     await page.mouse.up();
     await expect.poll(ids).toEqual([second, first]);
+    // The card that was dragged has the keyboard, so its keys act on it at once.
+    await expect(dockOpen(dockCards(page).first())).toBeFocused();
+    await page.keyboard.press('Alt+ArrowDown');
+    await expect.poll(ids).toEqual([first, second]);
+    await page.keyboard.press('Alt+ArrowUp');
+    await expect.poll(ids).toEqual([second, first]);
     // Released: nothing is left lifted.
     await expect(dockSidebar(page).locator('.sortable-item.dragging')).toHaveCount(0);
 

@@ -106,6 +106,19 @@ describe('DockSidebar — the dock key context', () => {
     expect(card('c').getAttribute('aria-describedby')).toContain('dock-keys-d1');
   });
 
+  it('a press on a card gives its button the keyboard, as a drag of it does', async () => {
+    render();
+    await settle();
+    // What the browser focuses for a press on the card's words: the nearest element that can take it.
+    card('b').closest<HTMLElement>('.dock-card')!.focus();
+    await settle();
+    expect(document.activeElement).toBe(card('b'));
+    expect(card('b').tabIndex).toBe(0);
+    press('ArrowDown');
+    await settle();
+    expect(document.activeElement).toBe(card('c'));
+  });
+
   it('arrows, Home and End walk the cards', async () => {
     render();
     dockStore.requestFocus('d1', 'c');

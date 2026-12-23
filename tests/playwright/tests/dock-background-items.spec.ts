@@ -125,11 +125,19 @@ test('each is what it is, project first, a miniature where there is something to
   expect(await overflowing(page)).toEqual([]);
   await expect(dockOpen(item(page, 'command:b-lint'))).toHaveAttribute('aria-label', /^[^:]+: work, running 31m, pnpm eslint/);
   // Every card of the dock, a docked terminal's (as a miniature and as an icon) and background work's. The name rule is an
-  // experimental one of axe's, off unless it is asked for.
+  // experimental one of axe's, off unless it is asked for. It reads a control's own text, and a card's button has none (its
+  // words lie under it), so what the button is called is held to the card's words below.
   await expect(page.locator('aside.dock-sidebar .dock-card')).toHaveCount(7);
   const axe = await new AxeBuilder({ page }).include('.dock-card')
     .options({ rules: { 'label-content-name-mismatch': { enabled: true } } }).analyze();
   expect(axe.violations.map((v) => `${v.id}: ${v.nodes.map((n) => n.target.join(' ')).join(' | ')}`)).toEqual([]);
+  const named = await page.locator('aside.dock-sidebar .dock-card').evaluateAll((cards) => cards.map((card) => {
+    const name = card.querySelector('.dock-open')!.getAttribute('aria-label')!.toLowerCase();
+    const words = ['dock-lead', 'dock-state', 'dock-branch', 'dock-icon-caption', 'dock-icon-state', 'dock-work-lead', 'dock-work-about', 'dock-work-state']
+      .flatMap((id) => [...card.querySelectorAll(`[data-testid="${id}"]`)].map((el) => el.textContent!.trim().toLowerCase()));
+    return { name, shown: words.length, missing: words.filter((w) => !name.includes(w)) };
+  }));
+  expect(named.filter((n) => n.shown < 2 || n.missing.length)).toEqual([]);
   await close();
 });
 
