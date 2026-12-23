@@ -7,15 +7,20 @@
 // line's own echo in the output (`collectsText` asks for Shown). The unread line is read back only when nobody holds the
 // terminal any more: a child the program left behind may still read it.
 //
-// Safety: a line that was read is never given back (`read-or-returned`), a line is given back once (`once`), and a line
-// that did not show is told of but never shown (`hidden-stays-hidden`).
+// The exit event can arrive just as the output ends. Whoever reports the exit closes the record, so the read loop looks at
+// the terminal before it says that the output ended (`publishes`, PtyExitTracker.cs); only then may the event report.
+//
+// Safety: a line that was read is never given back (`read-or-returned`), a line is given back once (`once`), a line that
+// did not show is told of but never shown (`hidden-stays-hidden`), and an unread line is never taken for read
+// (`never-lost-silently`).
 // Unprotected variants: unprotected/unread-typing.kdl trusts the two mode readings without the echo;
 // unprotected/unread-typing-child-reads.kdl reads the terminal when the program ends, not when its last holder does;
-// unprotected/unread-typing-twice.kdl answers a second question with the text again.
+// unprotected/unread-typing-twice.kdl answers a second question with the text again;
+// unprotected/unread-typing-exit-event.kdl says that the output ended before it looks at the terminal.
 //
 // Checked only: the race is between the kernel, the program and the daemon, which the daemon's driver does not host.
-// UnreadTypingTests, UnreadTypingDaemonTests (a program that keeps switching echo among them), unread-typing.test.ts and
-// second-shell-keys.spec.ts drive the cases.
+// PtyExitTrackerTests, UnreadTypingTests, UnreadTypingDaemonTests (a program that keeps switching echo among them),
+// unread-typing.test.ts and second-shell-keys.spec.ts drive the cases.
 model "unread-typing"
 fixture "a-program-that-will-end"
 
@@ -151,6 +156,11 @@ machine "Record" {
         roles "daemon"
         requires "p is Closed and (k is Untyped or k is Read)" bound=#true
     }
+    action "eventCloses" environment=#true description="an exit event reports the end while the record is open: what is left counts as read" {
+        move from="Open" to="Nothing"
+        roles "daemon"
+        requires "x is Published" bound=#true
+    }
     action "keepsRefused" description="keys that came too late, for a terminal that was not left hiding what is typed" {
         move from="Open" to="Text"
         move from="Nothing" to="Text"
@@ -166,16 +176,36 @@ machine "Record" {
     action "givesText" description="the window that typed it asks and gets the line" {
         move from="Text" to="Taken"
         roles "window"
+        requires "x is Reported" bound=#true
         effect instance="w" from="Without" to="HasText"
     }
     action "tells" description="the window that typed it asks and is told that some typing was not read" {
         move from="Withheld" to="Taken"
         roles "window"
+        requires "x is Reported" bound=#true
         effect instance="w" from="Without" to="Told"
     }
     action "asksAgain" description="a second question, after a reconnect or a second exit report: nothing is left to give" {
         move from="Taken" to="Over"
         roles "window"
+    }
+}
+
+machine "Exit" {
+    state "OutputEnding" initial=#true observe="the read loop is at the end of the output; an exit event leaves the report to it"
+    state "Published" observe="the read loop has said that the output ended; from here an exit event may report too"
+    state "Reported" terminal=#true observe="the window knows that the program ended"
+    instance "x"
+
+    action "publishes" description="the read loop has looked at what is left in the terminal, and says that the output ended" {
+        move from="OutputEnding" to="Published"
+        roles "daemon"
+        requires "p is Closed and (r is Text or r is Withheld or r is Nothing)" bound=#true
+    }
+    action "reports" description="the read loop or an exit event, whichever is first, tells the window" {
+        move from="Published" to="Reported"
+        roles "daemon"
+        requires "r is Text or r is Withheld or r is Nothing" bound=#true
     }
 }
 
@@ -191,3 +221,4 @@ invariant "read-or-returned" "k is Read => w is Without"
 invariant "once" "w is Without or w is HasText or w is Told"
 invariant "hidden-stays-hidden" "k is Unshown => (w is Without or w is Told)"
 invariant "hidden-refused-stays-hidden" "(k is Refused and e is Off) => (w is Without or w is Told)"
+invariant "never-lost-silently" "r is Nothing => (k is Untyped or k is Read or k is Refused)"

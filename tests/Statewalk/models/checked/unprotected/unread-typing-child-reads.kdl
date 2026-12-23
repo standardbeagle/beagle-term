@@ -135,6 +135,11 @@ machine "Record" {
         roles "daemon"
         requires "p is Closed and (k is Untyped or k is Read)" bound=#true
     }
+    action "eventCloses" environment=#true description="an exit event reports the end while the record is open: what is left counts as read" {
+        move from="Open" to="Nothing"
+        roles "daemon"
+        requires "x is Published" bound=#true
+    }
     action "keepsRefused" description="keys that came too late, for a terminal that was not left hiding what is typed" {
         move from="Open" to="Text"
         move from="Nothing" to="Text"
@@ -150,16 +155,36 @@ machine "Record" {
     action "givesText" description="the window that typed it asks and gets the line" {
         move from="Text" to="Taken"
         roles "window"
+        requires "x is Reported" bound=#true
         effect instance="w" from="Without" to="HasText"
     }
     action "tells" description="the window that typed it asks and is told that some typing was not read" {
         move from="Withheld" to="Taken"
         roles "window"
+        requires "x is Reported" bound=#true
         effect instance="w" from="Without" to="Told"
     }
     action "asksAgain" description="a second question, after a reconnect or a second exit report: nothing is left to give" {
         move from="Taken" to="Over"
         roles "window"
+    }
+}
+
+machine "Exit" {
+    state "OutputEnding" initial=#true observe="the read loop is at the end of the output; an exit event leaves the report to it"
+    state "Published" observe="the read loop has said that the output ended; from here an exit event may report too"
+    state "Reported" terminal=#true observe="the window knows that the program ended"
+    instance "x"
+
+    action "publishes" description="the read loop has looked at what is left in the terminal, and says that the output ended" {
+        move from="OutputEnding" to="Published"
+        roles "daemon"
+        requires "p is Closed and (r is Text or r is Withheld or r is Nothing)" bound=#true
+    }
+    action "reports" description="the read loop or an exit event, whichever is first, tells the window" {
+        move from="Published" to="Reported"
+        roles "daemon"
+        requires "r is Text or r is Withheld or r is Nothing" bound=#true
     }
 }
 
@@ -175,3 +200,4 @@ invariant "read-or-returned" "k is Read => w is Without"
 invariant "once" "w is Without or w is HasText or w is Told"
 invariant "hidden-stays-hidden" "k is Unshown => (w is Without or w is Told)"
 invariant "hidden-refused-stays-hidden" "(k is Refused and e is Off) => (w is Without or w is Told)"
+invariant "never-lost-silently" "r is Nothing => (k is Untyped or k is Read or k is Refused)"
