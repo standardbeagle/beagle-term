@@ -623,13 +623,14 @@ export async function runCommand(page: Page, command: string): Promise<void> {
   // Wait for the new execution to appear (command submitted). By id, not by how many blocks are shown: past twelve
   // finished rows the list folds the oldest away (console-list.ts), so when a terminal ends just before Enter the
   // count never reaches one more than before. An older `pending-…` block that gets its real id is not a new one.
+  // At least one: a command can add more, as a `/workspace` that fails adds the entry saying why.
   await expect
     .poll(async () => {
       const now = await shownIds();
       const renamed = before.filter((id) => id.startsWith("pending-") && !now.includes(id)).length;
       return now.filter((id) => !before.includes(id)).length - renamed;
     }, { timeout: 15_000, message: `"${command}" added no block` })
-    .toBe(1);
+    .toBeGreaterThan(0);
   // ...and for the daemon to have started it. A submitted command is a `pending-…` block until
   // `sm:exec:started`, and the placeholder below still reads "Enter command" in that window — so
   // on a cold session this helper returned before the command ran: `Set-Location` then `/acp`
