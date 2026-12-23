@@ -247,15 +247,17 @@ public class JobControlParentTests
     }
 
     /// <summary>The line the user had begun is still in the program when the Ctrl+C that would have cleared it was thrown away.</summary>
-    [Fact]
-    public void ASignalKey_ThrownAwayAtAStoppedProgram_LeavesTheUsersLine()
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void ASignalKey_ThrownAwayAtAStoppedProgram_LeavesTheUsersLine(bool fromUser)
     {
         var rig = new Rig();
         Type(rig.Proc, "half a li"u8.ToArray(), fromUser: true);
         Assert.True(rig.Proc.Draft.IsOpen(TestTimeouts.Hang));
         rig.Stopped = true;
 
-        Type(rig.Proc, [0x03], fromUser: true);
+        Type(rig.Proc, [0x03], fromUser);
 
         Assert.True(rig.Proc.Draft.IsOpen(TestTimeouts.Hang));
     }
