@@ -38,19 +38,15 @@ internal sealed partial class SmRpcHandler
         }
 
         SessionManagerInstance sm;
-        var turn = await _buildTurn.WaitAsync(PowerShellWarmup.MaxWait, ct).ConfigureAwait(false);
         try
         {
-            sm = new SessionManagerInstance(handed.Id, HandoverClientId, kind, handed.ConnectionUri);
+            sm = await Builds.BuildAsync(() => new SessionManagerInstance(handed.Id, HandoverClientId, kind, handed.ConnectionUri), ct)
+                .ConfigureAwait(false);
         }
-        catch (Exception ex)
+        catch (Exception ex) when (ex is not OperationCanceledException || !ct.IsCancellationRequested)
         {
             ServerLog.Log($"live-upgrade: rebuilding session manager {handed.Id[..Math.Min(8, handed.Id.Length)]} failed: {ex.GetType().Name}: {ex.Message}");
             return null;
-        }
-        finally
-        {
-            if (turn) _buildTurn.Release();
         }
 
         try

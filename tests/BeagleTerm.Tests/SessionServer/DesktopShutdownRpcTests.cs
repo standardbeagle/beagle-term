@@ -158,6 +158,29 @@ public sealed class DesktopShutdownRpcTests : IAsyncLifetime
         Assert.Contains("main", ids);
     }
 
+    /// <summary>Its terminals can sit in several sessions, and one may end with another before its turn: all were closed.</summary>
+    [Fact]
+    [Trait("Category", "Integration")]
+    public async Task Shutdown_CountsEveryTerminalAsClosed_FromTheFirstOneOn()
+    {
+        var first = _managers[await Connect("tab-1")];
+        var second = _managers[await Connect("tab-2")];
+        ManagedProcess child = null!;
+        bool? closed = null;
+        AddChild(first, "parent", new RecordingPty { OnKill = () => closed ??= child.Closed });
+        child = AddChild(second, "child", new RecordingPty());
+        await Desktop("desktop.create", new { id = "d1", name = "Work" });
+        await AddProcess("d1", new { id = "tab-1", name = "pwsh", type = "powershell", sourceKind = "local" });
+        await AddProcess("d1", new { id = "tab-2", name = "pwsh", type = "powershell", sourceKind = "local" });
+        await Desktop("desktop.recordAttachment", new { desktopId = "d1", id = "parent", kind = "pty", ownerProcessId = "tab-1" });
+        await Desktop("desktop.recordAttachment", new { desktopId = "d1", id = "child", kind = "pty", ownerProcessId = "tab-2" });
+
+        var reply = await Desktop("desktop.shutdown", new { id = "d1" });
+
+        Assert.False(reply.TryGetProperty("error", out _), reply.ToString());
+        Assert.True(closed);
+    }
+
     [Fact]
     [Trait("Category", "Integration")]
     public async Task Shutdown_WhoseStopFails_KeepsTheDesktop_AndSaysWhat()
@@ -442,6 +465,7 @@ public sealed class DesktopShutdownRpcTests : IAsyncLifetime
         public bool Killed { get; private set; }
         public bool FailKill { get; init; }
         public bool HasExited { get; init; } = true;
+        public Action? OnKill { get; init; }
         public Stream ReaderStream { get; } = new MemoryStream();
         public Stream WriterStream { get; } = new MemoryStream();
         public int Pid => 4242;
@@ -452,6 +476,7 @@ public sealed class DesktopShutdownRpcTests : IAsyncLifetime
         public bool WaitForExit(int ms) => HasExited;
         public void Kill()
         {
+            OnKill?.Invoke();
             if (FailKill) throw new IOException("Kill failed");
             Killed = true;
         }

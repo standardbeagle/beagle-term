@@ -96,8 +96,10 @@ internal sealed class SessionReconcileHandler : IMessageHandler
                         reconciled++;
                         break;
                     case ReconcileVerdict.Exited exitedVerdict:
-                        // The one verdict that ends a process: the daemon that owns it says so.
-                        _sender.Send("process:exited", new { processId, exitCode = exitedVerdict.ExitCode });
+                        // The one verdict that ends a process: the daemon that owns it says so. It ended while this
+                        // window was away, so its last output was never seen: the daemon hands that over with the exit.
+                        if (!await LastScreenComesAsync(bridge, processId))
+                            _sender.Send("process:exited", new { processId, exitCode = exitedVerdict.ExitCode });
                         ended++;
                         break;
                     case ReconcileVerdict.DaemonRestarted r:
@@ -136,6 +138,26 @@ internal sealed class SessionReconcileHandler : IMessageHandler
         }
 
         DiagnosticLog.Log($"[SessionReconcileHandler] Bridge reconcile: {reconciled} alive, {ended} ended, {interrupted} lost to a daemon restart");
+    }
+
+    /// <summary>
+    /// Whether the daemon still has the last screen of a terminal that has ended. Attaching then brings the screen and
+    /// after it the <c>process.exited</c>, both over the usual way, so nothing is announced here. False when it has none
+    /// (too long ago, a pipe, an older daemon) or did not answer.
+    /// </summary>
+    private static async Task<bool> LastScreenComesAsync(ISessionBridge bridge, string processId)
+    {
+        try
+        {
+            using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(20));
+            var reply = await bridge.SendRequestAsync("process.attach", new { processId }, cts.Token);
+            return reply.Error is null;
+        }
+        catch (Exception ex)
+        {
+            DiagnosticLog.Log($"[SessionReconcileHandler] {processId} ended; its last screen was not handed over: {ex.GetType().Name}");
+            return false;
+        }
     }
 
     private static List<string> ReadStringArray(JsonElement parent, string name)

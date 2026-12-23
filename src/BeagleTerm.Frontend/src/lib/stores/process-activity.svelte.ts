@@ -53,7 +53,7 @@ export interface ProcessActivity {
   /**
    * `background`: the daemon says the agent's turn is over but work it started still runs and will wake
    * it (`ActivityClassifier.HoldForBackground`). The state stays `working` — nothing is owed by the user —
-   * and this says why, so a row can read "working in background" instead of spinning like a live turn.
+   * and this says why, so a row can draw the slow background orb instead of spinning like a live turn.
    */
   phase?: 'background';
   /** The screen line that justified it (the question being asked), shown so a wrong guess is visible. */
