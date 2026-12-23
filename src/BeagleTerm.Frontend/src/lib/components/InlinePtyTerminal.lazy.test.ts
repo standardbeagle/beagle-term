@@ -648,6 +648,54 @@ describe('an inline terminal with no box on screen', () => {
     expect(sent('process:spawn')).toHaveLength(1);
   });
 
+  it('a request that failed while it waited to be seen is not sent again', async () => {
+    let failed!: (message: string) => void;
+    const spy = vi.spyOn(desktopStore, 'onInlineSpawnFailed').mockImplementation((_id, listener) => { failed = listener; return () => {}; });
+    mountBlock({ executionId: 'exec-unseen-refused' });
+    await vi.waitFor(() => expect(failed).toBeTypeOf('function'));
+    failed('no');
+    await new Promise((resolve) => setTimeout(resolve, 900));
+    expect(sent('process:spawn')).toHaveLength(0);
+    spy.mockRestore();
+  });
+
+  it('a request sent again under a new id tells the program the real size with its answer', async () => {
+    let resent!: (correlationId: string) => void;
+    const spy = vi.spyOn(desktopStore, 'onInlineSpawnResent').mockImplementation((_id, listener) => { resent = listener; return () => {}; });
+    mountBlock({ executionId: 'exec-unseen-resent' });
+    await vi.waitFor(() => expect(resent).toBeTypeOf('function'));
+    resent('corr-again');
+    // It may be answered and draw before it is seen.
+    expect(FakeTerminal.instances.at(-1)).toMatchObject({ cols: 120, rows: 32 });
+    box(808, 300);
+    await vi.waitFor(() => expect(FakeTerminal.instances.at(-1)!.cols).toBe(99));
+    deliver('process:spawned', { correlationId: 'corr-again', processId: 'proc-again', pid: 9, sessionManagerId: 'sm-1' });
+    await tick();
+    expect(sent('process:resize')).toEqual([expect.objectContaining({ processId: 'proc-again', cols: 99, rows: 18 })]);
+    expect(sent('process:spawn')).toHaveLength(0);
+    spy.mockRestore();
+  });
+
+  it('follows a pane dragged right after it is first seen', async () => {
+    const observers: Array<(entries: unknown[]) => void> = [];
+    vi.stubGlobal('ResizeObserver', class {
+      constructor(callback: (entries: unknown[]) => void) { observers.push(callback); }
+      observe() {} unobserve() {} disconnect() {}
+    });
+    try {
+      mountBlock({ executionId: 'exec-unseen-drag' });
+      await vi.waitFor(() => expect(sent('process:spawn')).toHaveLength(1), { timeout: 3000 });
+      const before = observers.length;
+      deliver('process:spawned', { correlationId: sent('process:spawn')[0].correlationId, processId: 'proc-drag', pid: 9, sessionManagerId: 'sm-1' });
+      await vi.waitFor(() => expect(observers.length).toBeGreaterThan(before), { timeout: 4000 });
+      box(808, 300);
+      await vi.waitFor(() => expect(sent('process:resize').at(-1)).toMatchObject({ cols: 99 }));
+      box(1010, 300);
+      for (const notify of observers) notify([{ contentRect: { width: 1010, height: 300 } }]);
+      await vi.waitFor(() => expect(sent('process:resize').at(-1)).toMatchObject({ processId: 'proc-drag', cols: 125 }));
+    } finally { vi.unstubAllGlobals(); }
+  });
+
   it('attaches to nothing until it is seen: the program runs already', async () => {
     mountBlock({ executionId: 'exec-unseen-attach', attachSessionId: 'proc-runs' });
     await new Promise((resolve) => setTimeout(resolve, 800));

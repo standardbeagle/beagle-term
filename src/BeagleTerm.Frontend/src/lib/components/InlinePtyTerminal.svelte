@@ -1441,7 +1441,8 @@
         lastCols = result.cols;
         lastRows = result.rows;
         if (cellsEstimated) refitOnceMeasured();
-        ignoreResizeUntil = Date.now() + 2000;
+        // A program that runs already (started unseen) follows every size from here on.
+        if (!ourSessionCreated) ignoreResizeUntil = Date.now() + 2000;
         beginLiveFit(rect.height);
 
         if (ourSessionCreated || spawnCorrelationId) {
@@ -1476,6 +1477,8 @@
 
       /** Ask for the program at `lastCols` x `lastRows`. */
       function startProgram() {
+        // The store ended this block while it waited for a box (its spawn was refused or cancelled): it stays ended.
+        if (completed) return;
         // A spawn already in flight for this block means this component is the REPLACEMENT for
         // one that asked for it and was unmounted before the reply came back (a foreground
         // switch, a refresh — the window is spawn-latency wide). Adopt its correlation id
@@ -1502,14 +1505,19 @@
             ...(continueOf ? { continueOf } : {}), ...(cwdOf ? { cwdOf } : {}) });
       }
 
-      /** Start the program of a terminal that has no box, at the size such a program gets (UNMEASURED_SPAWN). */
-      function startUnseen() {
+      /** The size of a program whose terminal has no box yet (UNMEASURED_SPAWN). */
+      function sizeUnseen() {
         lastCols = UNMEASURED_SPAWN.cols;
         lastRows = UNMEASURED_SPAWN.rows;
         // The emulator is the size the program draws for, so what it draws before it is seen is not wrapped wrong.
         pty?.terminal.resize(lastCols, lastRows);
-        startProgram();
+      }
+
+      /** Start the program of a terminal that has no box. */
+      function startUnseen() {
+        sizeUnseen();
         spawnAdopted = true;
+        startProgram();
       }
 
       // Kick off the first layout pass on the next frame when we can, but never
@@ -1648,8 +1656,9 @@
 
       // The store ended this block's spawn — the link dropped, or the backend went silent past the
       // spawn's deadline. The error is on the block already; stop waiting and close the pane.
+      // The request may be one this terminal has not adopted yet (it still waits for a box).
       unsubSpawnFailed = desktopStore.onInlineSpawnFailed(_executionId, () => {
-        if (ourSessionCreated || !spawnCorrelationId || exited) return;
+        if (ourSessionCreated || exited) return;
         spawnCorrelationId = null;
         slotCorrelationId = null;
         noteNeverSent();
@@ -1662,6 +1671,9 @@
         if (ourSessionCreated || exited) return;
         spawnCorrelationId = correlationId;
         slotCorrelationId = correlationId;
+        // Sent again as it was asked for first, which can be before this terminal was measured.
+        if (!lastCols) sizeUnseen();
+        spawnAdopted = true;
       });
 
       pty.terminal.onData((data: string) => {
