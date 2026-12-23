@@ -875,6 +875,49 @@ public sealed class WebDownloadsTests : IAsyncLifetime
         await Ends(id, cookie, "sent");
     }
 
+    /// <summary>A browser that goes on with the copy that was sent has all of it but what it asks for.</summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task ASentCopy_GoneOnWithAfterAnotherLook_IsSentAgain(bool theLookHasItAll)
+    {
+        _length = 3 * Slice;
+        var cookie = SignIn();
+        var (id, link) = await Begin(cookie);
+        var first = new Browser();
+        await Send(first, cookie, link);
+        await Send(theLookHasItAll ? new Browser() : LeavesAfter(2 * Slice), cookie, link);
+        await Ends(id, cookie, theLookHasItAll ? "sent" : "interrupted", theLookHasItAll ? null : "disconnected");
+        await Send(new Browser(), cookie, link, first.ETag, $"bytes={Slice}-");
+        await Ends(id, cookie, "sent");
+    }
+
+    /// <summary>The browser went on from a byte this connection was to bring, so what the server still writes into it reaches nobody.</summary>
+    [Fact]
+    public async Task ABrokenResume_IsNotSent_WithBytesOfTheConnectionItReplaced()
+    {
+        _length = 3 * Slice;
+        const int piece = 64 * 1024;
+        var cookie = SignIn();
+        var (id, link) = await Begin(cookie);
+        TaskCompletionSource writing = new(), go = new();
+        var stale = new Browser();
+        stale.Took = _ =>
+        {
+            if (stale.Taken < Slice + piece) return Task.CompletedTask;
+            writing.TrySetResult();
+            return go.Task;
+        };
+        var sending = Send(stale, cookie, link);
+        await writing.Task.WaitAsync(TestTimeouts.Hang);
+        await Send(LeavesAfter(Slice), cookie, link, stale.ETag, $"bytes={Slice}-");
+        go.SetResult();
+        await sending;
+        await Ends(id, cookie, "interrupted", "disconnected");
+        await Send(new Browser(), cookie, link, stale.ETag, $"bytes={2 * Slice}-");
+        await Ends(id, cookie, "sent");
+    }
+
     /// <summary>However often the link is looked at, the copy that has most can still be gone on with.</summary>
     [Fact]
     public async Task ManyLooks_LeaveTheCopyThatHasMost()
