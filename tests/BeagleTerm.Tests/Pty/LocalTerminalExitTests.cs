@@ -24,7 +24,8 @@ public sealed class LocalTerminalExitTests : IDisposable
         transport.ProcessExited += (_, code) => told.Add(code);
 
         transport.Listen(pty);
-        pty.RaiseExited(); // the event comes as well
+        Assert.Equal([4], told); // without the event, which nobody heard
+        pty.RaiseExited(); // and it comes as well
 
         Assert.Equal([4], told);
     }
