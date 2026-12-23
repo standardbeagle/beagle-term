@@ -2,7 +2,7 @@
   /**
    * A project's time: how long it has had terminals, how its agents' observed time split between working,
    * waiting on the user and idle (a stacked bar, the share in words beside it), and when an agent last
-   * waited on the user — or, while one waits, since when. The daemon measured it (its activity tick).
+   * waited on the user (while one waits, ProjectWaitingSection says so instead). The daemon measured it (its activity tick).
    */
   import type { ProjectView } from '$lib/types/project-summary';
   import { agoText, durationText, timeShares } from '$lib/utils/project-summary';
@@ -24,18 +24,19 @@
     <dt>Active</dt>
     <dd>{t.activeSinceMs !== null ? durationText(now - t.activeSinceMs) : 'nothing open'}</dd>
   </div>
+  <!-- While one waits, the panel's first section says what for and how long: once is enough. -->
+  {#if t.needsInputSinceMs === null}
   <div>
-    <dt>Waiting on you</dt>
+    <dt>Last waited on you</dt>
     <dd data-testid="project-needs-input">
-      {#if t.needsInputSinceMs !== null}
-        <strong class="attention">now, for {durationText(now - t.needsInputSinceMs)}</strong>
-      {:else if t.lastNeedsInputAtMs !== null}
-        last {agoText(t.lastNeedsInputAtMs, now)}
+      {#if t.lastNeedsInputAtMs !== null}
+        {agoText(t.lastNeedsInputAtMs, now)}
       {:else}
         not since this session server started
       {/if}
     </dd>
   </div>
+  {/if}
   <div class="split">
     <dt>Agents' time</dt>
     <dd>
@@ -77,10 +78,6 @@
   dd {
     margin: 0;
     font-variant-numeric: tabular-nums;
-  }
-
-  .attention {
-    color: var(--accent-orange);
   }
 
   .bar {

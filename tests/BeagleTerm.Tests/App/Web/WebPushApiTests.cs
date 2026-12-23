@@ -16,7 +16,8 @@ namespace BeagleTerm.Tests.App.Web;
 /// </summary>
 public sealed class WebPushApiTests : IAsyncLifetime
 {
-    private readonly string _dir = Path.Combine(Path.GetTempPath(), "bt-webpush-" + Guid.NewGuid().ToString("N"));
+    private readonly TestTempDir _dirTmp = TestTempDir.Create("webpush");
+    private string _dir => _dirTmp.Path;
     private readonly SessionStore _store = TempStore.Create();
     private readonly FakePushService _service = new();
     private readonly HttpClient _pushHttp;
@@ -47,7 +48,7 @@ public sealed class WebPushApiTests : IAsyncLifetime
         _push?.Dispose();
         _pushHttp.Dispose();
         _store.Dispose();
-        try { Directory.Delete(_dir, recursive: true); } catch (IOException) { }
+        _dirTmp.Dispose();
     }
 
     private async Task<(HttpStatusCode Status, JsonElement Body)> SendAsync(HttpMethod method, string path, object? body = null,

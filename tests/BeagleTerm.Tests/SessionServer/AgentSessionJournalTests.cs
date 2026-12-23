@@ -336,33 +336,30 @@ public class AgentSessionJournalTests
     [Fact]
     public async Task Forget_WhoseTranscriptDeleteFails_KeepsTheEntry_AndCanBeRetried()
     {
-        var root = Path.Combine(Path.GetTempPath(), $"beagle-journal-forget-{Guid.NewGuid():N}");
-        try
-        {
-            await using var store = new TranscriptStore(root);
-            var journal = new AgentSessionJournal("acp", store);
-            journal.Register("s1", "client-a", null, null);
-            await store.FlushAsync().WaitAsync(TestTimeouts.Hang);
+        using var temp = TestTempDir.Create("journal-forget");
+        var root = temp.File("root");
+        await using var store = new TranscriptStore(root);
+        var journal = new AgentSessionJournal("acp", store);
+        journal.Register("s1", "client-a", null, null);
+        await store.FlushAsync().WaitAsync(TestTimeouts.Hang);
 
-            // A non-empty directory where the transcript file was: File.Delete refuses it on
-            // every platform, which an open handle does not (Unix unlinks an open file).
-            var file = Assert.Single(Directory.GetFiles(Path.Combine(root, "acp")));
-            File.Delete(file);
-            Directory.CreateDirectory(file);
-            File.WriteAllText(Path.Combine(file, "blocker"), "");
+        // A non-empty directory where the transcript file was: File.Delete refuses it on
+        // every platform, which an open handle does not (Unix unlinks an open file).
+        var file = Assert.Single(Directory.GetFiles(Path.Combine(root, "acp")));
+        File.Delete(file);
+        Directory.CreateDirectory(file);
+        File.WriteAllText(Path.Combine(file, "blocker"), "");
 
-            await Assert.ThrowsAnyAsync<Exception>(
-                () => journal.ForgetAsync("s1").WaitAsync(TestTimeouts.Hang));
-            Assert.True(journal.TryGet("s1", out _));
+        await Assert.ThrowsAnyAsync<Exception>(
+            () => journal.ForgetAsync("s1").WaitAsync(TestTimeouts.Hang));
+        Assert.True(journal.TryGet("s1", out _));
 
-            Directory.Delete(file, recursive: true);
-            Assert.True(await journal.ForgetAsync("s1").WaitAsync(TestTimeouts.Hang));
-            Assert.False(journal.TryGet("s1", out _));
+        Directory.Delete(file, recursive: true);
+        Assert.True(await journal.ForgetAsync("s1").WaitAsync(TestTimeouts.Hang));
+        Assert.False(journal.TryGet("s1", out _));
 
-            // The failed delete is also remembered for the next flush; consume it so disposal is clean.
-            try { await store.FlushAsync().WaitAsync(TimeSpan.FromSeconds(10)); } catch (Exception) { }
-        }
-        finally { if (Directory.Exists(root)) Directory.Delete(root, true); }
+        // The failed delete is also remembered for the next flush; consume it so disposal is clean.
+        try { await store.FlushAsync().WaitAsync(TimeSpan.FromSeconds(10)); } catch (Exception) { }
     }
 
     /// <summary>Drains a replay the way <see cref="AgentSessionAttach"/> does, capturing it.</summary>

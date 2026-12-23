@@ -15,6 +15,8 @@
   import { setFocusTrapFallback } from '$lib/utils/focus-trap';
   import { menuKeys } from '$lib/utils/menu-keys';
   import { centerFocus } from '$lib/stores/center-focus.svelte';
+  import { openNode } from '$lib/utils/rail-open';
+  import { workFocusOf, type ActivateRef } from '$lib/utils/rail-nodes';
   import { paneTabs } from '$lib/stores/pane-tabs.svelte';
   import { isTerminalEscapeChord, isTerminalFocused, shouldYieldToTerminal } from '$lib/utils/terminal-focus';
   import { attentionStore } from '$lib/stores/attention.svelte';
@@ -35,6 +37,7 @@
   import ModulesPanel from '$lib/components/ModulesPanel.svelte';
   import PluginsPanel from '$lib/components/PluginsPanel.svelte';
   import NotificationToast from '$lib/components/NotificationToast.svelte';
+  import ClaudeAccountCard from '$lib/components/ClaudeAccountCard.svelte';
   import LinkMenu from '$lib/components/LinkMenu.svelte';
   import { fileTreeReveal } from '$lib/stores/file-tree-reveal.svelte';
   import { installLinkHandling } from '$lib/stores/link-open.svelte';
@@ -81,6 +84,7 @@
   import ShutdownDesktopDialog from '$lib/components/ShutdownDesktopDialog.svelte';
   import ReplaceServerChoiceDialog from '$lib/components/ReplaceServerChoiceDialog.svelte';
   import { replaceChoice } from '$lib/stores/replace-choice.svelte';
+  import { claudeAccounts } from '$lib/stores/claude-accounts.svelte';
   import { localHolder } from '$lib/stores/local-holder.svelte';
   import { localServer } from '$lib/stores/local-server.svelte';
   import { liveUpgradeStore } from '$lib/stores/live-upgrade.svelte';
@@ -102,6 +106,7 @@
   import FleetPanel from '$lib/components/fleet/FleetPanel.svelte';
   import { fleetPanel } from '$lib/stores/fleet-allocation.svelte';
   import { projectPanel } from '$lib/stores/project-summary.svelte';
+  import { showTerminal } from '$lib/stores/show-terminal';
   import type { FleetAgent } from '$lib/types/fleet';
   import ReportProblem from '$lib/components/ReportProblem.svelte';
   import ClipboardPrompt from '$lib/components/ClipboardPrompt.svelte';
@@ -140,7 +145,7 @@
   import NewDesktopPrompt from '$lib/components/NewDesktopPrompt.svelte';
   import { newDesktop } from '$lib/stores/new-desktop.svelte';
   import { consoleStore, cliOf } from '$lib/stores/console.svelte';
-  import { splitOptionsFor } from '$lib/stores/pane-actions';
+  import { newTerminalPlaceFor, splitOptionsFor } from '$lib/stores/pane-actions';
   import { consoleMoves } from '$lib/stores/console-moves.svelte';
   import { restoreStatus } from '$lib/stores/restore-status.svelte';
   import { modelHistoryStore } from '$lib/stores/model-history.svelte';
@@ -250,6 +255,7 @@
 
   // --- Sidebar collapse (exposed for the leader's sidebar command) ---
   let sidebarRef: DesktopSidebar | undefined = $state();
+  let appMenuRef: AppMenu | undefined = $state();
 
   // --- Modal overlays (not per-desktop --- they are transient popups, not persistent overlay state) ---
   let showKeybindingsHelp = $state(false);
@@ -312,22 +318,23 @@
     if (!pane) return false;
     desktopStore.setActiveDesktop(pane.desktopId);
     desktopStore.foregroundProcess(pane.desktopId, pane.processId);
-    centerFocus.request(pane.desktopId);
+    centerFocus.request(pane.desktopId, { executionId: pane.executionId });
     fleetPanel.close();
     return true;
   }
 
-  /** The project panel's terminal and prompt rows: the terminal, wherever this window shows it. */
+  /** The project panel's terminal and prompt rows: the terminal, put on this desktop when it is on none. */
   function focusProjectTerminal(processId: string): boolean {
-    const pane = desktopStore.locateDaemonProcessPane(processId);
-    if (!pane) return false;
-    desktopStore.setActiveDesktop(pane.desktopId);
-    desktopStore.foregroundProcess(pane.desktopId, pane.processId);
-    centerFocus.request(pane.desktopId);
+    if (!showTerminal(processId)) return false;
     projectPanel.close();
     return true;
   }
 
+  /** Go to and the desktop overview: the terminal or chat a row names, with the keyboard in it. */
+  function openPlace(activate: ActivateRef) {
+    openNode(activate, overlayManager);
+    centerFocus.request(activate.desktopId, workFocusOf(activate));
+  }
   function openGoto(states: GotoState[], query = '') { gotoStates = states; gotoQuery = query; showGoto = true; }
   /**
    * Ctrl+Alt+J: the next item that needs you, in Inbox order (spec v11 §3.8) — the same walk the
@@ -477,9 +484,9 @@
   consoleUi.setConnectOther(() => { showConnectionPopup = true; });
 
   /**
-   * New process (Shift+Alt+N, the leader's New terminal) with one CLI per desktop (docs/features/cli.md, Decision 7): a terminal pane
-   * beside the CLI, running pwsh on the CLI's target machine — never a second console. False when the desktop has no
-   * CLI yet (the Connection picker opens, as before).
+   * New process (Shift+Alt+N, the leader's New terminal) with one CLI per desktop (docs/features/cli.md,
+   * Decision 7): a terminal pane beside the CLI, running pwsh on the CLI's target machine in the folder its shell
+   * there is in — never a second console. False when the desktop has no CLI yet (the Connection picker opens, as before).
    */
   function openTerminalPane(command = 'pwsh'): boolean {
     const desktop = desktopStore.activeDesktop;
@@ -488,9 +495,11 @@
     const target = consoleStore.targetOf(cli);
     const smId = consoleStore.sessionManagerOf(target, cli);
     const sm = smId ? sessionManagerStore.getSessionManager(smId) : undefined;
-    const source = sm && sm.connectionKind !== 'local' && sm.connectionUri ? { kind: sm.connectionKind, uri: sm.connectionUri } : undefined;
+    const place = newTerminalPlaceFor(
+      { sessionManagerId: smId, startCwd: target?.home ? cli.startCwd : undefined }, sm, (id) => sessionManagerStore.getCwd(id)
+    );
     desktopStore.createPtyProcess(desktop.id, command, [], undefined, {
-      name: command, byUser: true, ...(source ? { source } : {}), beside: cli.id, split: splitOptionsFor('right')
+      name: command, byUser: true, ...place, beside: cli.id, split: splitOptionsFor('right')
     });
     return true;
   }
@@ -628,6 +637,7 @@
       case 'code:modules': void openCodePanel('codeModules'); break;
       case 'assist:tour': assistTourControl.start(); break;
       case 'assist:xray': xrayEnabled.set(!xrayEnabled.value); break;
+      case 'app:menu': appMenuRef?.openFromKeyboard(); break;
       case 'leader:cheatsheet': leaderStore.openCheatSheet(); break;
       case 'leader:reoptimize': leaderStore.proposeReoptimize(); break;
       case 'app:report': reportDialog.show(); break;
@@ -726,12 +736,13 @@
    * next. A desktop with no command input yet (the connection picker) still takes focus OUT of
    * the rail, so the global keys (Ctrl+Up/Down, Ctrl+W) mean what they did before a click.
    */
-  function focusWork(opts: { restore?: boolean } = {}) {
+  function focusWork(opts: { restore?: boolean; executionId?: string } = {}) {
     railStore.rememberReturn(null);
     // The center takes it once the opened desktop's front is mounted (a chat moved into its pane,
     // a docked terminal's block re-attached) — whatever kind of process is in front. A desktop
-    // row (rather than one of its processes) goes back to where focus last was on it.
-    centerFocus.request(desktopStore.activeDesktopId, { restore: opts.restore === true });
+    // row (rather than one of its processes) goes back to where focus last was on it. A terminal
+    // named by its block gets it itself, not the newest one beside it.
+    centerFocus.request(desktopStore.activeDesktopId, { restore: opts.restore === true, executionId: opts.executionId });
     void tick().then(() => {
       if (sidebarRef?.hasRailFocus()) (document.activeElement as HTMLElement | null)?.blur();
     });
@@ -940,6 +951,8 @@
     const stopReplaceFlows = replaceFlows.initialize();
     // This computer's session socket held by a daemon the window will not use (elevated / another session): say so.
     const stopLocalHolder = localHolder.initialize();
+    // A Claude account running out: the card that offers the next one.
+    const stopClaudeAccounts = claudeAccounts.initialize();
     const stopLocalServer = localServer.initialize();
     // A host's session server upgraded live with nothing cut off: a status on its badge, never a message.
     const stopLiveUpgrades = liveUpgradeStore.initialize();
@@ -1126,7 +1139,7 @@
       telemetryStore.start()
     ];
 
-    // Jobs are listed per manager as each connects (BackgroundJobList); the `job:list` replies
+    // Jobs are listed per manager as each connects (background-jobs.svelte.ts); the `job:list` replies
     // reach the handler above.
     authPromptStore.resync();
 
@@ -1155,6 +1168,7 @@
       stopSlotWaits();
       stopReplaceFlows();
       stopLocalHolder();
+      stopClaudeAccounts();
       stopLocalServer();
       stopLiveUpgrades();
       stopProcessLook();
@@ -1188,7 +1202,7 @@
       onGoto={(q) => openGoto([], q)}
     >
       {#snippet menuButton()}
-        <AppMenu desktopName={desktopStore.activeDesktop?.name} onAct={runAppMenuAct} />
+        <AppMenu bind:this={appMenuRef} desktopName={desktopStore.activeDesktop?.name} onAct={runAppMenuAct} />
       {/snippet}
     </DesktopSidebar>
     </IsolatedRegion>
@@ -1333,7 +1347,7 @@
         <!-- Docked terminals in a column that is closed: how many, whether one needs you, and the way back. -->
         <button type="button" class="status-btn dock-hidden-btn" class:needs={h.needsUser > 0} data-testid="status-dock-hidden"
           data-count={h.count} data-needs={h.needsUser || undefined}
-          title="Docked terminals and background work in dock columns you closed. Click to show them again."
+          title="Docked terminals, background work and tasks you hid in the dock. Click to show them again."
           onclick={() => { if (desktopStore.activeDesktopId) dockStore.showHidden(desktopStore.activeDesktopId); }}
         >{h.needsUser > 0 ? `${h.needsUser} in the dock ${h.needsUser === 1 ? 'needs' : 'need'} you` : `${h.count} hidden in the dock`}</button>
         <span class="status-separator">|</span>
@@ -1407,16 +1421,16 @@
                 Dock: {DOCK_VIEW_LABEL[v].toLowerCase()} {#if dockStore.view === v}<small>now</small>{/if}
               </button>
             {/each}
-            <!-- Empty, the Background column takes no room; this shows it anyway (dock.svelte.ts backgroundDrawn). -->
+            <!-- Commands, jobs and terminals with no tile, among the docked terminals (dock-work.svelte.ts). -->
             <button type="button" role="menuitemcheckbox" class="dock-background-toggle" data-testid="status-menu-background"
-              aria-checked={dockStore.visible && dockStore.backgroundDrawn}
+              aria-checked={dockStore.visible && !dockStore.workHidden}
               onclick={() => {
                 showMoreMenu = false;
-                if (dockStore.visible && dockStore.backgroundDrawn) dockStore.setBackgroundColumn('hidden');
-                else { dockStore.setBackgroundColumn('shown'); if (!dockStore.visible) dockStore.open(); }
+                if (dockStore.visible && !dockStore.workHidden) dockStore.setWorkHidden(true);
+                else { dockStore.setWorkHidden(false); if (!dockStore.visible) dockStore.open(); }
               }}>
-              {dockStore.visible && dockStore.backgroundDrawn ? 'Hide' : 'Show'} the Background column
-              <small>tasks, background work, unplaced terminals{dockStore.backgroundItems > 0 ? ` · ${dockStore.backgroundItems}` : ''}</small>
+              {dockStore.visible && !dockStore.workHidden ? 'Hide' : 'Show'} background work in the dock
+              <small>commands, jobs, terminals with no tile{dockStore.backgroundItems > 0 ? ` · ${dockStore.backgroundItems}` : ''}</small>
             </button>
             <button type="button" role="menuitemcheckbox" aria-checked={showPlugins} class="plg-btn" data-testid="status-menu-plugins"
               onclick={() => { showMoreMenu = false; showPlugins = !showPlugins; }}>
@@ -1439,6 +1453,7 @@
     {/snippet}
   </StatusBar>
   </IsolatedRegion>
+  <IsolatedRegion name="claude account"><ClaudeAccountCard /></IsolatedRegion>
   <IsolatedRegion name="notifications"><NotificationToast /></IsolatedRegion>
   <LinkMenu />
   {#if leaderStore.state.shown}
@@ -1481,7 +1496,7 @@
       activeDesktopId={desktopStore.activeDesktopId}
       initialStates={gotoStates}
       initialQuery={gotoQuery}
-      onGoto={(did, pid) => { desktopStore.setActiveDesktop(did); desktopStore.foregroundProcess(did, pid); centerFocus.request(did); showGoto = false; }}
+      onGoto={(activate) => { openPlace(activate); showGoto = false; }}
       onClose={() => { showGoto = false; }}
       resolveProject={() => { ensureBuiltinSearchSources(); return currentCodeProject(); }}
       onActivate={(activate, project) => activateSearchHit(activate, project, overlayManager)}
@@ -1492,7 +1507,7 @@
       desktops={desktopStore.desktops}
       activeDesktopId={desktopStore.activeDesktopId}
       onSelectDesktop={(did) => { desktopStore.setActiveDesktop(did); centerFocus.request(did); showDesktopOverview = false; }}
-      onSelectProcess={(did, pid) => { desktopStore.setActiveDesktop(did); desktopStore.foregroundProcess(did, pid); centerFocus.request(did); showDesktopOverview = false; }}
+      onOpen={(activate) => { openPlace(activate); showDesktopOverview = false; }}
       onNewDesktop={() => desktopStore.createDesktop()}
       onCloseDesktop={(did) => desktopStore.closeDesktop(did)}
       onKillProcess={(did, pid) => desktopStore.killProcess(did, pid)}

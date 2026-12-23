@@ -22,9 +22,11 @@ import { shutdownAlerts } from './shutdown-alerts.svelte';
 import { railClock, railGraph } from './rail.svelte';
 import { turnOutcomes } from './turn-outcomes.svelte';
 import { processActivity } from './process-activity.svelte';
+import { noStatusWord } from '$lib/utils/activity-why';
 import type { ProgramStatusRecord } from '$lib/terminal/program-status';
 import { reviews } from './reviews.svelte';
 import { notices } from './posts.svelte';
+import { processRef } from '$lib/utils/needs-you';
 import { postSection } from './post-model';
 import { reviewPlaceName } from '$lib/utils/review-list';
 import { titleWorthShowing } from '$lib/utils/terminal-context';
@@ -135,7 +137,7 @@ export function appInboxSources(returnedAt: InboxSources['returnedAt']): InboxSo
         asker: s.emitter?.name ?? null,
         project: reviewPlaceName(r.repo, r.cwd),
         desktopName: pane ? desktops.find((d) => d.id === pane.desktopId)?.name ?? null : null,
-        ref: pane ? { to: 'process', desktopId: pane.desktopId, processId: pane.processId } : null,
+        ref: pane ? processRef(pane) : null,
         since: Date.parse(r.since) || railClock.now,
         interview: isInterview(s)
       };
@@ -147,6 +149,7 @@ export function appInboxSources(returnedAt: InboxSources['returnedAt']): InboxSo
       projectName: n.projectName,
       kind: n.kind,
       section: postSection(n),
+      severity: n.severity,
       title: n.title ?? n.body?.replace(/\s+/g, ' ').trim().slice(0, 80) ?? (n.hasHtml ? 'Page' : 'Notice'),
       from: n.from.name ?? n.from.agent,
       since: Date.parse(n.updatedAt) || railClock.now
@@ -154,6 +157,10 @@ export function appInboxSources(returnedAt: InboxSources['returnedAt']): InboxSo
     describe: describeTerminal,
     backgroundOf: (id) => processActivity.telemetryCell(id)?.background,
     inBackground: (id) => processActivity.telemetryCell(id)?.phase === 'background',
+    noStatusOf: (id) => {
+      const cell = processActivity.telemetryCell(id);
+      return noStatusWord(cell?.agent, processActivity.statusCell(id)?.state, cell?.why);
+    },
     returnedAt,
     now: railClock.now
   };
@@ -209,7 +216,7 @@ function heldElsewhereSource(id: string, sessionId: string | undefined, full: In
     sessionId,
     hostKey,
     holderClientId: full?.holderClientId,
-    ref: pane ? { to: 'process', desktopId: pane.desktopId, processId: pane.processId } : null,
+    ref: pane ? processRef(pane) : null,
     desktopName: where?.desktopName ?? null,
     label: where?.label ?? null
   };

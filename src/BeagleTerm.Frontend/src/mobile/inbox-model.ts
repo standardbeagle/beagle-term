@@ -21,6 +21,7 @@ import { promptIdOf } from './console-prompt';
 import { asks, isCurrent, type Post } from '$lib/stores/post-model';
 import { unreadOf } from '$lib/utils/unread-messages';
 import type { Quiet } from '$lib/utils/activity-state';
+import { noStatusWord, readWhy, type ActivityWhy } from '$lib/utils/activity-why';
 
 export type DaemonState = 'needs-input' | 'working' | 'idle' | 'unknown';
 
@@ -56,6 +57,8 @@ export interface TerminalActivity {
   background: boolean;
   /** The screen line that justified the state (the question being asked). */
   evidence: string | null;
+  /** The daemon's one line on it (`ActivityWhy.cs`); absent from an older daemon. */
+  why?: ActivityWhy;
   /** The window title the program set: for Claude Code, what the session is about. */
   title: string | null;
   /** The agent CLI the daemon found running in it (`claude`, `codex`, …). */
@@ -114,7 +117,7 @@ export interface InboxHost {
  * read — listed only on that project's sheet (Messages), never in the inbox's sections: the inbox is what waits on
  * the user or finished, and the project queue is everything the project's agents posted, read or not.
  */
-export type InboxSection = 'needs' | 'done' | 'working' | 'idle' | 'notice';
+export type InboxSection = 'needs' | 'done' | 'working' | 'no-status' | 'idle' | 'notice';
 
 /** The session server's consent questions (`UserConsent`): `beagle-consent-<n>` surfaces it posts on a held terminal. */
 export const CONSENT_PREFIX = 'beagle-consent-';
@@ -168,6 +171,8 @@ export interface MobileInbox {
   needs: InboxRow[];
   done: InboxRow[];
   working: InboxRow[];
+  /** Agents whose state the daemon does not know. */
+  noStatus: InboxRow[];
   idle: InboxRow[];
   /** Hosts the page cannot reach: their rows above are what was last heard. */
   unreachable: InboxHost[];
@@ -265,6 +270,7 @@ export function buildMobileInbox(input: InboxInput): MobileInbox {
   const needs: InboxRow[] = [];
   const done: InboxRow[] = [];
   const working: InboxRow[] = [];
+  const noStatus: InboxRow[] = [];
   const idle: InboxRow[] = [];
 
   // Processes that have a question listed for them already.
@@ -300,6 +306,8 @@ export function buildMobileInbox(input: InboxInput): MobileInbox {
     } else if (a.state === 'idle' && a.agent) {
       // An idle agent is waiting for its next prompt; an idle shell is just a shell, and not listed.
       idle.push({ kind: 'terminal', key, section: 'idle', at: a.since, activity: a, stalled: false });
+    } else if (noStatusWord(a.agent, a.state, a.why)) {
+      noStatus.push({ kind: 'terminal', key, section: 'no-status', at: a.since, activity: a, stalled: false });
     }
   }
 
@@ -307,12 +315,14 @@ export function buildMobileInbox(input: InboxInput): MobileInbox {
   needs.sort((x, y) => x.at - y.at || (x.key < y.key ? -1 : 1));
   done.sort((x, y) => y.at - x.at || (x.key < y.key ? -1 : 1));
   working.sort((x, y) => x.at - y.at || (x.key < y.key ? -1 : 1));
+  noStatus.sort((x, y) => x.at - y.at || (x.key < y.key ? -1 : 1));
   idle.sort((x, y) => x.at - y.at || (x.key < y.key ? -1 : 1));
 
   return {
     needs,
     done: done.slice(0, DONE_LIMIT),
     working,
+    noStatus,
     idle,
     unreachable: input.hosts.filter((h) => !h.reachable)
   };
@@ -376,6 +386,7 @@ export function parseActivity(raw: unknown, now: number, prev?: TerminalActivity
     state,
     background: state === 'working' && p.phase === 'background',
     evidence: str(p.evidence),
+    why: readWhy(p.why),
     title: str(p.title),
     agent: str(p.agent),
     lastOutputAt: last ? time(last) || null : null,
@@ -454,7 +465,7 @@ export function ago(at: number, now: number): string {
  */
 export function rowKeyForRef(ref: string | null, inbox: MobileInbox): string | null {
   if (!ref) return null;
-  const rows = [...inbox.needs, ...inbox.done, ...inbox.working, ...inbox.idle];
+  const rows = [...inbox.needs, ...inbox.done, ...inbox.working, ...inbox.noStatus, ...inbox.idle];
   if (rows.some((r) => r.key === ref)) return ref;
   if (ref.startsWith('term:')) {
     const pid = ref.slice('term:'.length);

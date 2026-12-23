@@ -24,7 +24,19 @@ internal sealed partial class ProcessRpcHandler
     {
         var facts = process.WhyFacts(verdict, now);
         return ActivityWhy.Decide(new ActivityWhy.Facts(verdict, quiet, facts.LastActivityAt, facts.RunningTool,
-            facts.Tools, facts.Subagents, process.IsSuspended, facts.ChildBusy, Waits.Of(process.Model.Id, now), now, facts.Steps));
+            facts.Tools, facts.Subagents, process.IsSuspended, facts.ChildBusy, Waits.Of(process.Model.Id, now), now, facts.Steps,
+            process.DetectedAgent is not null));
+    }
+
+    /// <summary>One live terminal as <c>project.summary</c> reads it: its state and its why-line from one verdict.</summary>
+    internal Capabilities.ProjectView.LiveTerminal ProjectTerminalOf(ManagedProcess process)
+    {
+        var m = process.Model;
+        var now = ActivityClock.GetUtcNow().UtcDateTime;
+        var verdict = process.CurrentActivity(now);
+        return new Capabilities.ProjectView.LiveTerminal(m.Id, NameOf(m.Id) ?? m.Name, process.DetectedAgent,
+            verdict?.State ?? ActivityClassifier.Unknown, m.StartedAt, m.Pid, process.LaunchCwd,
+            WhyOf(process, verdict, process.QuietOf(verdict, now), now));
     }
 
     /// <summary>

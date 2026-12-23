@@ -116,12 +116,13 @@ public class TerminalNamingTests
 /// </summary>
 public class TerminalNameMemoryTests : IDisposable
 {
-    private readonly string _dir = Path.Combine(Path.GetTempPath(), "bt-names-" + Guid.NewGuid().ToString("N")[..8]);
+    private readonly TestTempDir _temp = TestTempDir.Create("names");
+    private string _dir => _temp.File("names");
     private string File => Path.Combine(_dir, "terminal-names.json");
 
     public void Dispose()
     {
-        try { Directory.Delete(_dir, recursive: true); } catch (IOException) { }
+        _temp.Dispose();
     }
 
     private const string Session = "0b0f7d1e-1f2a-4c3b-9d4e-5f6a7b8c9d0e";

@@ -1,18 +1,44 @@
 /**
- * The app's real answers for `buildGotoEntries`: what the daemon says a terminal is doing, whether
- * an interruption holds it, and which host it runs on. One place, so the overlay, the status-bar
- * summary and the jump shortcut can never disagree about a terminal's state.
+ * The app's real answers for `buildGotoEntries`: the rail's nodes, and what the daemon says of each —
+ * its agent, its project, its own words. One place, so the overlay, the desktop overview and the
+ * status bar's count can never disagree about a terminal.
  */
-import { interruptions } from '$lib/stores/interruptions.svelte';
+import { hostLabelOf } from '$lib/utils/host-name';
+import { agentFace } from '$lib/utils/dock-identity';
+import { projectNameOf } from '$lib/utils/rail-projects';
+import { branchForCwd, type GotoFacts, type GotoLookups } from '$lib/utils/goto-entries';
+import type { RailNode } from '$lib/utils/rail-nodes';
+import type { Desktop } from '$lib/types/desktop';
 import { processActivity } from '$lib/stores/process-activity.svelte';
-import { getConnectionKind, getHostname } from '$lib/utils/source';
+import { sessionManagerStore } from '$lib/stores/session-manager.svelte';
 import { taskStore } from '$lib/stores/tasks.svelte';
-import { branchForCwd, type GotoLookups } from '$lib/utils/goto-entries';
+import { railGraph } from '$lib/stores/rail.svelte';
 
-export const gotoLookups: GotoLookups = {
-  activity: (key) => processActivity.get(key),
-  interruption: (id) => interruptions.forOwner(id),
-  host: (p) =>
-    getConnectionKind(p.sessionManagerId) !== 'local' ? getHostname(p.sessionManagerId) || undefined : undefined,
-  branch: (p, desktopId) => branchForCwd(taskStore.tasksFor(desktopId), p.startCwd ?? p.source?.cwd)
-};
+function factsOf(node: RailNode, desktop: Desktop): GotoFacts {
+  const ownerId = node.kind === 'process' ? node.processId
+    : node.kind === 'terminal' || node.kind === 'agent' ? node.ownerProcessId : null;
+  const owner = ownerId ? desktop.processes.find((p) => p.id === ownerId) : undefined;
+  const ownId = node.kind === 'process' || node.kind === 'terminal' ? node.activityId : null;
+  const activity = ownId ? processActivity.get(ownId) : undefined;
+  const name = node.kind === 'agent' ? node.provider : activity?.agent;
+  // A shell, and a chat opened from one, is where that shell's session is; a terminal says its own place.
+  const place = ownId ? processActivity.placeOf(ownId)?.project : undefined;
+  const isShell = node.kind === 'agent' || (node.kind === 'process' && !node.tile);
+  const repo = isShell && owner?.sessionManagerId
+    ? sessionManagerStore.getSessionManager(owner.sessionManagerId)?.repo : undefined;
+  const branch = place?.branch
+    ?? (node.kind === 'process' ? branchForCwd(taskStore.tasksFor(desktop.id), owner?.startCwd ?? owner?.source?.cwd) : undefined);
+  return {
+    agent: name ? agentFace(name).label : undefined,
+    project: place?.name ?? activity?.project?.name ?? (repo ? projectNameOf(repo) : undefined),
+    host: node.hostKey ? hostLabelOf(node.hostKey, node.hostLabel) : undefined,
+    branch: branch ?? (node.kind === 'task' ? node.detail : undefined),
+    detail: activity?.status || activity?.evidence || undefined
+  };
+}
+
+/** Called in a component's script, never in its markup: the first caller creates the rail's graph. */
+export function gotoLookups(): GotoLookups {
+  const graph = railGraph();
+  return { nodesOf: (id) => graph.nodesOf(id), factsOf };
+}

@@ -97,8 +97,10 @@ public sealed class CommandHelpReader
     internal const int MaxTextChars = 600;
     private const int MaxCacheEntries = 64;
 
-    private static readonly TimeSpan CommandBudget = TimeSpan.FromMilliseconds(1500);
-    private static readonly TimeSpan HelpBudget = TimeSpan.FromMilliseconds(1500);
+    internal static readonly TimeSpan DefaultBudget = TimeSpan.FromMilliseconds(1500);
+
+    /// <summary>How long one pipeline may hold the runspace. A test of what is read sets a longer one than a user would wait.</summary>
+    internal TimeSpan Budget { get; init; } = DefaultBudget;
 
     // The parameters every advanced command has. Listing them in every set is noise; the syntax
     // line keeps its "[<CommonParameters>]" marker instead.
@@ -282,7 +284,7 @@ public sealed class CommandHelpReader
         var info = Invoke<CommandInfo>(ps => ps
             .AddCommand("Microsoft.PowerShell.Core\\Get-Command")
             .AddParameter("Name", name)
-            .AddParameter("ErrorAction", "Ignore"), CommandBudget, cancellationToken).FirstOrDefault();
+            .AddParameter("ErrorAction", "Ignore"), Budget, cancellationToken).FirstOrDefault();
         if (info is null) return null;
 
         string? aliasOf = null;
@@ -436,7 +438,7 @@ public sealed class CommandHelpReader
         var help = Invoke<PSObject>(ps => ps
             .AddCommand("Microsoft.PowerShell.Core\\Get-Help")
             .AddParameter("Name", info is FunctionInfo ? info.Name : QualifiedName(info))
-            .AddParameter("ErrorAction", "Ignore"), HelpBudget, cancellationToken, unwrap: false).FirstOrDefault();
+            .AddParameter("ErrorAction", "Ignore"), Budget, cancellationToken, unwrap: false).FirstOrDefault();
         if (help is null) return (null, null, parameters);
 
         var synopsis = Clip(Text(help.Properties["Synopsis"]?.Value));

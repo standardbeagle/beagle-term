@@ -12,6 +12,7 @@
   import { createMobileInbox, type MobileInboxStore } from './mobile-inbox.svelte';
   import GivenSection from '$lib/components/posts/GivenSection.svelte';
   import InboxSection from './components/InboxSection.svelte';
+  import { NO_STATUS_WORD } from '$lib/utils/activity-why';
   import TerminalView from './components/TerminalView.svelte';
   import { hostLabelOf } from '$lib/utils/host-name';
   import { rowKeyForRef, terminalName, type InboxHost } from './inbox-model';
@@ -354,6 +355,9 @@
       <InboxSection {store} {focusKey} id="done" title="Done" rows={inbox.done} clearable empty="Nothing finished in the last day." />
       {#if inbox.working.length}
         <InboxSection {store} {focusKey} id="working" title="Working" rows={inbox.working} />
+      {/if}
+      {#if inbox.noStatus.length}
+        <InboxSection {store} {focusKey} id="no-status" title={NO_STATUS_WORD} rows={inbox.noStatus} />
       {/if}
       {#if inbox.idle.length}
         <InboxSection {store} {focusKey} id="idle" title="Idle" rows={inbox.idle} />

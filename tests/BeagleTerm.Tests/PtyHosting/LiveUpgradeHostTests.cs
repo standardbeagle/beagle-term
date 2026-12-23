@@ -20,7 +20,8 @@ namespace BeagleTerm.Tests.PtyHosting;
 [Collection("PtyHost")]
 public sealed class LiveUpgradeHostTests : IAsyncLifetime
 {
-    private readonly string _root = Path.Combine(Path.GetTempPath(), "bt-luhost-" + Guid.NewGuid().ToString("N")[..8]);
+    private readonly TestTempDir _temp = TestTempDir.Create("luhost");
+    private string _root => _temp.File("r");
     private PtyHostRouting.Options _options = null!;
 
     public Task InitializeAsync()
@@ -46,7 +47,7 @@ public sealed class LiveUpgradeHostTests : IAsyncLifetime
         }
         catch (Exception) { /* the host is gone */ }
         await PtyHostRouting.ResetForTestsAsync();
-        try { Directory.Delete(_root, recursive: true); } catch (IOException) { } catch (UnauthorizedAccessException) { }
+        _temp.Dispose();
     }
 
     private static void SkipUnlessShell() =>

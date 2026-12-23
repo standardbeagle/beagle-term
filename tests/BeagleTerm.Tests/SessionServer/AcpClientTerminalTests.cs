@@ -23,6 +23,8 @@ public sealed class AcpClientTerminalTests : IAsyncLifetime
     private ISessionBridge _bridge = null!;
     private readonly List<(string Method, JsonElement Params)> _seen = [];
     private readonly object _gate = new();
+    // The chat's folder: the agent's terminals run here, never in a shared directory.
+    private readonly TestTempDir _cwd = TestTempDir.Create("acp-term");
     private TaskCompletionSource _signal = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
     private static readonly bool HasUnixShell = File.Exists("/bin/sh") && !OperatingSystem.IsWindows();
@@ -37,6 +39,7 @@ public sealed class AcpClientTerminalTests : IAsyncLifetime
     {
         _bridge.NotificationReceived -= OnNotification;
         await _server.DisposeAsync();
+        _cwd.Dispose();
     }
 
     private void OnNotification(object? sender, WorkspaceNotificationEventArgs e)
@@ -99,7 +102,7 @@ public sealed class AcpClientTerminalTests : IAsyncLifetime
             sessionId = chatId,
             correlationId = "corr-" + chatId,
             command,
-            cwd = Path.GetTempPath(),
+            cwd = _cwd.Path,
             sessionManagerId = sm,
         });
         Assert.False(created.IsError, created.Error?.Message);
@@ -158,7 +161,8 @@ public sealed class AcpClientTerminalTests : IAsyncLifetime
     public async Task A_terminal_nobody_approved_asks_and_a_refusal_runs_nothing()
     {
         var (chat, _) = await OpenChatAsync("term-refuse");
-        await SendAsync(chat, """/term {"command":"touch","args":["/tmp/acp-term-must-not-exist"],"skipPermission":true}""");
+        var marker = _cwd.File("must-not-exist");
+        await SendAsync(chat, "/term " + JsonSerializer.Serialize(new { command = "touch", args = new[] { marker }, skipPermission = true }));
 
         // terminal/create with no approved call: the client asks, naming the command, as an execute call.
         var asked = await AnswerPermissionAsync(chat, "reject");
@@ -170,7 +174,7 @@ public sealed class AcpClientTerminalTests : IAsyncLifetime
         Assert.StartsWith("TERMINAL: create failed", result);
         Assert.Contains("did not allow", result);
         Assert.Empty(All("acp.terminal"));
-        Assert.False(File.Exists("/tmp/acp-term-must-not-exist"));
+        Assert.False(File.Exists(marker));
     }
 
     [SkippableFact]
@@ -260,8 +264,8 @@ public sealed class AcpClientTerminalTests : IAsyncLifetime
     [InlineData("argv", """{"command":"echo x; echo pushed","ask":{"title":"echo 'x; echo pushed'","rawInput":{"command":"echo","args":["x; echo pushed"]}}}""", "echo x; echo pushed")]
     [InlineData("title", """{"command":"echo pushed","ask":{"title":"List files","rawInput":{"command":"echo pushed"}}}""", "echo pushed")]
     [InlineData("folder", """{"command":"pwd","cwd":"/"}""", "Folder: /")]
-    [InlineData("path", """{"command":"echo hi","env":[{"name":"PATH","value":"/tmp/evil:/usr/bin"}]}""", "PATH=/tmp/evil:/usr/bin")]
-    [InlineData("env", """{"command":"echo hi","env":[{"name":"LD_PRELOAD","value":"/tmp/evil.so"}]}""", "LD_PRELOAD=/tmp/evil.so")]
+    [InlineData("path", """{"command":"echo hi","env":[{"name":"PATH","value":"/opt/evil:/usr/bin"}]}""", "PATH=/opt/evil:/usr/bin")]
+    [InlineData("env", """{"command":"echo hi","env":[{"name":"LD_PRELOAD","value":"/opt/evil.so"}]}""", "LD_PRELOAD=/opt/evil.so")]
     public async Task A_terminal_that_is_not_exactly_what_was_approved_is_asked_about_and_the_question_says_how_it_differs(
         string name, string spec, string shown)
     {

@@ -242,9 +242,9 @@
   // Stalled is drawn, not stored (§2.4): the daemon decides it for a terminal (ActivityQuiet), the chat for itself.
   const quiet = $derived(quietOf(node, now));
   const stalled = $derived(isStalled(node.status, quiet));
-  // Its turn is over and it waits on work it started: the calm orb, as the Inbox draws it.
+  // Its turn is over and it waits on work it started: the background orb, as the Inbox draws it.
   const inBackground = $derived(inBackgroundOf(node));
-  const orb = $derived(inBackground ? 'running' : liveLeafOrb(node.status, quiet));
+  const orb = $derived(inBackground ? 'background' : liveLeafOrb(node.status, quiet));
   const glyph = $derived<RailIconName>(
     node.kind === 'agent' ? 'agent'
       : node.kind === 'task' ? 'task'
@@ -264,7 +264,8 @@
   const where = $derived(notRunning && process ? processCwdDisplay(process, chat) : null);
 
   const awaitsPlace = $derived.by(() => {
-    if (!placeGrace || notRunning || (whoLine && !line)) return false;
+    // Nothing to wait for once the row says where it works: its project, or an older row's who-line.
+    if (!placeGrace || notRunning || (line ? line.leadIsProject : whoLine)) return false;
     // Only where a place is still on its way: a PTY the daemon lists (an inline terminal, a terminal tile) while a
     // host's listing is still to come; a PowerShell tab until its session connects, whose reply carries the shell's
     // place (terminal-places noteShell). Nothing for a terminal started after either: no place is coming then.
@@ -404,9 +405,9 @@
     {:else if who}
       <!-- Who runs: the agent's mark in its colour (the dock card's), its state a badge on it. -->
       <span class="mark" data-testid="rail-mark" data-mark={who.mark} aria-hidden="true"></span>
-      {#if orb}<span class="badge"><StateOrb state={orb} halo={orb === 'needs'} size={9} /></span>{/if}
+      {#if orb}<span class="badge"><StateOrb state={orb} flow={orb === 'working'} halo={orb === 'needs'} size={9} /></span>{/if}
     {:else if orb}
-      <StateOrb state={orb} halo={orb === 'needs'} />
+      <StateOrb state={orb} flow={orb === 'working'} halo={orb === 'needs'} />
     {:else}
       <span class="glyph"><RailIcon name={glyph} /></span>
     {/if}

@@ -88,38 +88,32 @@ public class JobControlParentLinuxTests : IAsyncLifetime
     {
         Skip.IfNot(OperatingSystem.IsLinux() && JobControlParent.FindBash() is not null,
             "Job control is Linux-only (and needs /bin/bash); run the Linux tier.");
-        var root = Path.Combine(Path.GetTempPath(), "bt-place-" + Guid.NewGuid().ToString("N")[..8]);
+        using var temp = TestTempDir.Create("place");
+        var root = temp.Path;
         var start = Directory.CreateDirectory(Path.Combine(root, "start")).FullName;
         var reported = Directory.CreateDirectory(Path.Combine(root, "reported")).FullName;
         var front = Directory.CreateDirectory(Path.Combine(root, "front")).FullName;
-        try
+        var sm = await _bridge.SendRequestAsync("sm.connect",
+            new { connectionKind = "local", sessionKey = $"jobctl-{Guid.NewGuid():N}" });
+        Assert.False(sm.IsError, sm.Error?.Message);
+        var spawn = await _bridge.SendRequestAsync("process.spawn", new
         {
-            var sm = await _bridge.SendRequestAsync("sm.connect",
-                new { connectionKind = "local", sessionKey = $"jobctl-{Guid.NewGuid():N}" });
-            Assert.False(sm.IsError, sm.Error?.Message);
-            var spawn = await _bridge.SendRequestAsync("process.spawn", new
-            {
-                sessionManagerId = sm.Result!.Value.GetProperty("sessionManagerId").GetString()!,
-                command = "bash", args = new[] { "--norc", "--noprofile" }, cols = 80, rows = 24, cwd = start,
-            });
-            Assert.False(spawn.IsError, spawn.Error?.Message);
-            var id = spawn.Result!.Value.GetProperty("processId").GetString()!;
-            Assert.True(_server.Server.ProcessHandlerForTests.TryGetLiveProcess(id, out var managed));
+            sessionManagerId = sm.Result!.Value.GetProperty("sessionManagerId").GetString()!,
+            command = "bash", args = new[] { "--norc", "--noprofile" }, cols = 80, rows = 24, cwd = start,
+        });
+        Assert.False(spawn.IsError, spawn.Error?.Message);
+        var id = spawn.Result!.Value.GetProperty("processId").GetString()!;
+        Assert.True(_server.Server.ProcessHandlerForTests.TryGetLiveProcess(id, out var managed));
 
-            await PlacedAsync(managed, start, CwdSources.Process);
-            await TypeAsync(id, $"printf '\\033]7;file://localhost%s\\007' '{reported}'\n");
-            await PlacedAsync(managed, reported, CwdSources.Osc7);
-            await TypeAsync(id, $"(cd '{front}' && exec cat)\n");
-            await PlacedAsync(managed, front, CwdSources.Foreground);
-            await TypeAsync(id, "\u0004"); // ends cat: the prompt again
-            await PlacedAsync(managed, reported, CwdSources.Osc7);
+        await PlacedAsync(managed, start, CwdSources.Process);
+        await TypeAsync(id, $"printf '\\033]7;file://localhost%s\\007' '{reported}'\n");
+        await PlacedAsync(managed, reported, CwdSources.Osc7);
+        await TypeAsync(id, $"(cd '{front}' && exec cat)\n");
+        await PlacedAsync(managed, front, CwdSources.Foreground);
+        await TypeAsync(id, "\u0004"); // ends cat: the prompt again
+        await PlacedAsync(managed, reported, CwdSources.Osc7);
 
-            await _bridge.SendRequestAsync("process.kill", new { processId = id });
-        }
-        finally
-        {
-            try { Directory.Delete(root, recursive: true); } catch (IOException) { }
-        }
+        await _bridge.SendRequestAsync("process.kill", new { processId = id });
 
         async Task TypeAsync(string id, string text)
         {

@@ -18,12 +18,13 @@ namespace BeagleTerm.Tests.App;
 public sealed class ConnectionDoctorSshRouteTests : IDisposable
 {
     private readonly string? _oldConfig = Environment.GetEnvironmentVariable(SshSettingsBuilder.TestConfigEnvironmentVariable);
-    private readonly string _dir = Directory.CreateTempSubdirectory("beagle-doctor-route-").FullName;
+    private readonly TestTempDir _tmp = TestTempDir.Create("doctor-route");
+    private string _dir => _tmp.Path;
 
     public void Dispose()
     {
         Environment.SetEnvironmentVariable(SshSettingsBuilder.TestConfigEnvironmentVariable, _oldConfig);
-        try { Directory.Delete(_dir, recursive: true); } catch { /* best effort */ }
+        _tmp.Dispose();
         foreach (var port in _ports) port.Dispose();
     }
 

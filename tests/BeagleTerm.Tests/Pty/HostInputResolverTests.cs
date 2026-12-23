@@ -166,7 +166,7 @@ public class HostInputResolverTests
     {
         // What the box shows is what is connected to: the URI goes through the transport's own parse.
         var r = HostInputResolver.Resolve("beagle@10.0.0.7:2222", [], "andy");
-        var config = Assert.IsType<WorkspaceTransportConfig>(TransportConfig.Parse(r.Uri, sshConfigPath: Path.Combine(Path.GetTempPath(), "no-such-ssh-config-" + Guid.NewGuid())));
+        var config = Assert.IsType<WorkspaceTransportConfig>(TransportConfig.Parse(r.Uri, sshConfigPath: Path.Combine(Path.GetFullPath("/nonexistent"), "no-such-ssh-config-" + Guid.NewGuid())));
         Assert.Equal("10.0.0.7", config.Hostname);
         Assert.Equal("beagle", config.Username);
         Assert.Equal(2222, config.Port);

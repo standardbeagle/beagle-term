@@ -92,7 +92,7 @@ public class PaneRpcTests
         var window = NewPeer(clients);
         handler.SeedOwnerForTest("p1", window.Client.Id);
         var number = handler.Panes.Allocate();
-        handler.Panes.Bind("p1", number, number, cwd: Path.GetTempPath());
+        handler.Panes.Bind("p1", number, number, cwd: AppContext.BaseDirectory);
 
         var rig = new Rig
         {
@@ -153,7 +153,7 @@ public class PaneRpcTests
     public async Task Split_JoinsTheSourcesWindow_AndTellsTheWindowHoldingIt()
     {
         var rig = NewRig();
-        var cwd = Path.GetTempPath();
+        var cwd = AppContext.BaseDirectory;
         var reply = await CallAsync(rig, "pane.split", new { target = LeaderId(rig), argv = new[] { "cat" }, cwd });
 
         var result = reply.GetProperty("result");
@@ -292,7 +292,7 @@ public class PaneRpcTests
     {
         var rig = NewRig();
         await CallAsync(rig, "pane.respawn", new { target = LeaderId(rig), kill = true, caller = LeaderId(rig) });
-        Assert.Equal(Path.GetTempPath(), Assert.Single(rig.Spawns).Cwd);
+        Assert.Equal(AppContext.BaseDirectory, Assert.Single(rig.Spawns).Cwd);
     }
 
     [Fact]
@@ -435,37 +435,30 @@ public class PaneRpcTests
     public async Task Split_FromATemplate_StartsItsArgv_NamedAndTagged()
     {
         var rig = NewRig();
-        var dir = Path.Combine(Path.GetTempPath(), "beagle-pane-templates-" + Guid.NewGuid().ToString("N")[..8]);
-        Directory.CreateDirectory(dir);
-        try
-        {
-            File.WriteAllText(Path.Combine(dir, "reviewer.kdl"),
-                "command \"claude\" \"--append-system-prompt\" \"{role}\"\nrole \"Read only.\"\nenv \"MODE\" \"review\"\nname-prefix \"rev\"\n");
-            rig.Handler.Templates = new BeagleTerm.SessionServer.Templates.AgentTemplateStore(() => dir);
-            const string task = "look at \"x\" $(id)\nthen y";
+        using var temp = TestTempDir.Create("pane-templates");
+        var dir = temp.Path;
+        File.WriteAllText(Path.Combine(dir, "reviewer.kdl"),
+            "command \"claude\" \"--append-system-prompt\" \"{role}\"\nrole \"Read only.\"\nenv \"MODE\" \"review\"\nname-prefix \"rev\"\n");
+        rig.Handler.Templates = new BeagleTerm.SessionServer.Templates.AgentTemplateStore(() => dir);
+        const string task = "look at \"x\" $(id)\nthen y";
 
-            var reply = await CallAsync(rig, "pane.split", new { target = LeaderId(rig), template = "reviewer", task });
+        var reply = await CallAsync(rig, "pane.split", new { target = LeaderId(rig), template = "reviewer", task });
 
-            var result = reply.GetProperty("result");
-            var spawn = Assert.Single(rig.Spawns);
-            Assert.Equal("claude", spawn.Command);
-            Assert.Equal(["--append-system-prompt", "Read only.", task], spawn.Args);
-            Assert.Equal("review", spawn.Env!["MODE"]);
-            var processId = result.GetProperty("processId").GetString()!;
-            Assert.Contains("template:reviewer", rig.Handler.TagsOf(processId));
-            Assert.True(rig.Handler.Panes.TryGet(processId, out var pane));
-            Assert.Equal($"rev-{pane.Number}", pane.Title);
+        var result = reply.GetProperty("result");
+        var spawn = Assert.Single(rig.Spawns);
+        Assert.Equal("claude", spawn.Command);
+        Assert.Equal(["--append-system-prompt", "Read only.", task], spawn.Args);
+        Assert.Equal("review", spawn.Env!["MODE"]);
+        var processId = result.GetProperty("processId").GetString()!;
+        Assert.Contains("template:reviewer", rig.Handler.TagsOf(processId));
+        Assert.True(rig.Handler.Panes.TryGet(processId, out var pane));
+        Assert.Equal($"rev-{pane.Number}", pane.Title);
 
-            var missing = await CallAsync(rig, "pane.split", new { target = LeaderId(rig), template = "nope", task });
-            Assert.Equal("template-not-found", missing.GetProperty("error").GetProperty("data").GetProperty("reason").GetString());
-            var both = await CallAsync(rig, "pane.split", new { target = LeaderId(rig), template = "reviewer", argv = new[] { "cat" } });
-            Assert.Equal("template-and-command", both.GetProperty("error").GetProperty("data").GetProperty("reason").GetString());
-            Assert.Single(rig.Spawns); // neither refusal started anything
-        }
-        finally
-        {
-            Directory.Delete(dir, recursive: true);
-        }
+        var missing = await CallAsync(rig, "pane.split", new { target = LeaderId(rig), template = "nope", task });
+        Assert.Equal("template-not-found", missing.GetProperty("error").GetProperty("data").GetProperty("reason").GetString());
+        var both = await CallAsync(rig, "pane.split", new { target = LeaderId(rig), template = "reviewer", argv = new[] { "cat" } });
+        Assert.Equal("template-and-command", both.GetProperty("error").GetProperty("data").GetProperty("reason").GetString());
+        Assert.Single(rig.Spawns); // neither refusal started anything
     }
 
     [Fact]
@@ -725,6 +718,31 @@ public class PaneRpcTests
         (await CallAsync(rig, "pane.split", new { target = LeaderId(rig), caller = LeaderId(rig) }))
         .GetProperty("result").GetProperty("paneId").GetString()!;
 
+    /// <summary>What runs under an agent keeps its backlog slot, so only a pane its own program opened may count.</summary>
+    [Fact]
+    public async Task APane_IsTheChildOfTheProgramThatAskedForIt_NotOfThePaneItWasOpenedFrom()
+    {
+        var rig = NewRig();
+        int Children(string id) => rig.Handler.BacklogFactsOf(id)!.Children;
+
+        await CallAsync(rig, "pane.split", new { target = LeaderId(rig) }); // t1: a client that proves nobody
+        await CallAsync(rig, "pane.newWindow", new { target = LeaderId(rig) }); // t2
+        Assert.Equal(0, Children("p1"));
+
+        var mate = await SplitAsync(rig); // t3: the leader's own program
+        Assert.Equal(1, Children("p1"));
+
+        // The mate respawns itself: still the leader's. The leader's respawn is the leader's own start.
+        foreach (var (asker, id) in new[] { (mate, "t4"), (LeaderId(rig), "t5") })
+        {
+            await CallAsync(rig, "pane.respawn", new { target = mate, kill = true, caller = asker });
+            Assert.Equal(id, rig.Handler.Panes.ResolveProcess(mate));
+            // The replaced one counts until its own exit lands, a moment after the reply.
+            for (var i = 0; i < 1000 && Children("p1") != 1; i++) await Task.Delay(10);
+            Assert.Equal(1, Children("p1"));
+        }
+    }
+
     [Fact]
     public async Task ALeader_KillsAndRespawnsItsOwnTeammates_ThoughTheWindowHoldsThem()
     {
@@ -966,6 +984,76 @@ public class PaneRpcTests
             .Single(p => p.GetProperty("processId").GetString() == "a1");
         Assert.Equal("claude", row.GetProperty("agent").GetString());
         Assert.Equal("demo", row.GetProperty("project").GetProperty("name").GetString());
+    }
+
+    [Fact]
+    public async Task Unplaced_SaysWhatEachTerminalIs_AndHowToDrawIt()
+    {
+        var rig = NewRig();
+        rig.Handler.UnplacedGrace = TimeSpan.Zero;
+        rig.Handler.RecordedOnDesktops = () => new HashSet<string> { "p1" };
+        rig.Handler.SeedProcessForTest(NewProcess("m1", "htop", new KillablePty()));
+        rig.Handler.SeedProcessForTest(NewProcess("s1", "pnpm", new KillablePty(), ["dev"]));
+
+        var rows = (await CallAsync(rig, "process.unplaced", new { })).GetProperty("result").GetProperty("processes")
+            .EnumerateArray().ToDictionary(p => p.GetProperty("processId").GetString()!);
+        Assert.Equal(("monitor", "mini", "htop"), Work(rows["m1"]));
+        Assert.Equal(("server", "icon", "pnpm dev"), Work(rows["s1"]));
+    }
+
+    private static (string?, string?, string?) Work(JsonElement row) =>
+        (row.GetProperty("kind").GetString(), row.GetProperty("view").GetString(), row.GetProperty("commandKey").GetString());
+
+    [Fact]
+    public async Task DescribeWork_AnswersForCommandsAndJobsThisDaemonDoesNotRun_WithTheHostsConfig()
+    {
+        var rig = NewRig();
+        var asked = new List<string?>();
+        rig.Handler.DockLinesFor = cwd =>
+        {
+            asked.Add(cwd);
+            return [new BeagleTerm.SessionServer.Projects.DockLine(["kw", "serve"], "server", null, "t.kdl", 1)];
+        };
+        using var temp = TestTempDir.Create("describe-work");
+        var here = temp.Path;
+        var kinds = (await CallAsync(rig, "process.describeWork", new
+        {
+            items = new object[]
+            {
+                new { key = "b1", command = "pnpm eslint src --watch", cwd = here },
+                new { key = "j1", command = "Backup-Database", job = true },
+                new { key = "k1", command = "kw serve", cwd = "not/absolute" },
+            },
+        })).GetProperty("result").GetProperty("kinds");
+        Assert.Equal("lint", kinds.GetProperty("b1").GetProperty("kind").GetString());
+        Assert.Equal("job", kinds.GetProperty("j1").GetProperty("kind").GetString());
+        Assert.Equal("server", kinds.GetProperty("k1").GetProperty("kind").GetString());
+        Assert.Equal([here, null, null], asked);
+    }
+
+    [Fact]
+    public async Task DescribeWork_CountsWhatAFailedRunFound_FromTheOutputSentWithIt()
+    {
+        var rig = NewRig();
+        var result = (await CallAsync(rig, "process.describeWork", new
+        {
+            items = new object[]
+            {
+                new { key = "t1", command = "pytest", output = "\u001b[31m= 2 failed, 30 passed in 1.24s =\u001b[0m\n" },
+                new { key = "t2", command = "pytest" },
+            },
+        })).GetProperty("result");
+        Assert.Equal("test", result.GetProperty("kinds").GetProperty("t2").GetProperty("kind").GetString());
+        var found = Assert.Single(result.GetProperty("findings").EnumerateObject());
+        Assert.Equal(("t1", 2), (found.Name, found.Value.GetProperty("failed").GetInt32()));
+    }
+
+    [Fact]
+    public async Task DescribeWork_RefusesMoreThanItsLimit()
+    {
+        var rig = NewRig();
+        var items = Enumerable.Range(0, ProcessRpcHandler.MaxDescribed + 1).Select(i => new { key = "k" + i, command = "ls" }).ToArray();
+        Assert.True((await CallAsync(rig, "process.describeWork", new { items })).TryGetProperty("error", out _));
     }
 
     [Fact]

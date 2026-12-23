@@ -8,17 +8,16 @@ public class FileSystemServiceTests : IDisposable
 {
     private readonly FileSystemService _sut = new();
     private readonly string _testDir;
+    private readonly TestTempDir _testDirTmp = TestTempDir.Create("fs");
 
     public FileSystemServiceTests()
     {
-        _testDir = Path.Combine(Path.GetTempPath(), $"BeagleTermFsTests_{Guid.NewGuid():N}");
-        Directory.CreateDirectory(_testDir);
+        _testDir = _testDirTmp.Path;
     }
 
     public void Dispose()
     {
-        if (Directory.Exists(_testDir))
-            Directory.Delete(_testDir, true);
+        _testDirTmp.Dispose();
     }
 
     /// <summary>

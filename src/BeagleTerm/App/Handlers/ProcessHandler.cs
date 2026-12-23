@@ -121,6 +121,7 @@ internal sealed class ProcessHandler : IMessageHandler, IDisposable
     {
         register("process:spawn", HandleProcessSpawnAsync);
         register("process:input", HandleProcessInputAsync);
+        register("process:take-unread", HandleTakeUnreadAsync);
         register("process:resize", HandleProcessResizeAsync);
         register("process:ack-output", HandleAckOutputAsync);
         register("process:kill", HandleProcessKillAsync);
@@ -136,6 +137,7 @@ internal sealed class ProcessHandler : IMessageHandler, IDisposable
         // The one Copilot message left: a recorded Copilot SDK chat read back, read-only (LegacyCopilotTranscripts).
         register("copilot:transcript", HandleCopilotTranscriptAsync);
         register("process:preview", HandleProcessPreviewAsync);
+        register("process:describe-work", HandleDescribeWorkAsync);
         register("process:resolve-path", HandleResolvePathAsync);
         register("process:settle-outcome", HandleSettleOutcomeAsync);
         register("process:spawnInProject", HandleSpawnInProjectAsync);
@@ -645,7 +647,11 @@ internal sealed class ProcessHandler : IMessageHandler, IDisposable
         // turnStart (B11) survives this hop: the chat marks the write that starts a /claude turn,
         // and the daemon counts it. Rebuilding the params without it was the same loss usePty had.
         var turnStart = payload.TryGetProperty("turnStart", out var turnEl) && turnEl.ValueKind == JsonValueKind.True;
-        object rpcParams = turnStart ? new { processId, data, turnStart } : new { processId, data };
+        // typist: the terminal block that typed it, which may get unread keys back (process:take-unread).
+        var typist = TypistOf(payload);
+        object rpcParams = turnStart ? new { processId, data, turnStart }
+            : typist is not null ? new { processId, data, typist }
+            : new { processId, data };
         var reply = await _pipeline.CallAsync(bridge, "process.input", rpcParams, scope);
         // The daemon's own refusal names the process: the daemon reached it and said no. Its code
         // and holder ride along as the attach path's do, so the chat can say WHY it was not sent.
@@ -658,6 +664,43 @@ internal sealed class ProcessHandler : IMessageHandler, IDisposable
             scope.Error(reply.Refusal!.Message ?? "process.input failed", code,
                 Fields(("processId", processId), ("holderClientId", holder)));
         }
+    }
+
+    private static string? TypistOf(JsonElement payload) =>
+        payload.TryGetProperty("typist", out var el) && el.ValueKind == JsonValueKind.String ? el.GetString() : null;
+
+    /// <summary>
+    /// What this terminal block typed and its program, now ended, never read: the daemon's answer, once. The same bridge
+    /// lookup as the keys themselves, so it cannot overtake them. The text is never logged on the way.
+    /// </summary>
+    private async Task HandleTakeUnreadAsync(JsonElement payload)
+    {
+        var ids = RequestIds.From(payload);
+        var sessionManagerId = SessionManagerIdOf(ids);
+        var scope = ReplyScope.ForMethod(_sender, "process:take-unread", ids);
+        var processId = ProcessIdOf(payload);
+        var typist = TypistOf(payload);
+        if (processId is null || typist is null)
+        {
+            scope.Error("Missing required 'processId' and/or 'typist' parameter");
+            return;
+        }
+        var bridge = await GetConnectedBridgeForInputAsync(sessionManagerId, processId, scope);
+        if (bridge is null) return;
+
+        var reply = await _pipeline.CallAsync(bridge, "process.takeUnread", new { processId, typist }, scope);
+        if (reply.Answered) return;
+        if (reply.IsRefused || !reply.TryGetResult(out var result))
+        {
+            scope.Error("process.takeUnread failed");
+            return;
+        }
+        var text = result.TryGetProperty("text", out var el) ? el.GetString() ?? "" : "";
+        var withheld = result.TryGetProperty("withheld", out var w) && w.ValueKind == JsonValueKind.True;
+        scope.Result(new Dictionary<string, object?>(StringComparer.Ordinal)
+        {
+            ["processId"] = processId, ["text"] = text, ["withheld"] = withheld
+        });
     }
 
     /// <summary>
@@ -1019,6 +1062,41 @@ internal sealed class ProcessHandler : IMessageHandler, IDisposable
             return;
         }
 
+        scope.Result(new Dictionary<string, object?>(StringComparer.Ordinal)
+        {
+            ["sessionManagerId"] = sessionManagerId,
+            ["result"] = result.Clone(),
+        });
+    }
+
+    /// <summary>
+    /// What each background command or job is and how the dock first draws it: decided by the daemon of the host it
+    /// runs on (<c>process.describeWork</c>), whose config may name more commands. The window keeps those lists, so it
+    /// passes the command lines. An older daemon has no such method; the dock then shows them as plain commands.
+    /// </summary>
+    private async Task HandleDescribeWorkAsync(JsonElement payload)
+    {
+        var ids = RequestIds.From(payload);
+        var sessionManagerId = SessionManagerIdOf(ids);
+        var scope = ReplyScope.ForMethod(_sender, "process:describe-work", ids);
+        if (!payload.TryGetProperty("items", out var items) || items.ValueKind != JsonValueKind.Array)
+        {
+            scope.Error("Missing required 'items' parameter");
+            return;
+        }
+        var reply = await _pipeline.SendAsync(sessionManagerId, "process.describeWork",
+            new Dictionary<string, object?> { ["items"] = items.Clone() }, scope);
+        if (reply.Answered) return;
+        if (reply.IsRefused)
+        {
+            scope.Error(reply.Refusal!.Message ?? "process.describeWork failed");
+            return;
+        }
+        if (!reply.TryGetResult(out var result))
+        {
+            scope.Error(BridgeRefusals.NoResult("process.describeWork"));
+            return;
+        }
         scope.Result(new Dictionary<string, object?>(StringComparer.Ordinal)
         {
             ["sessionManagerId"] = sessionManagerId,

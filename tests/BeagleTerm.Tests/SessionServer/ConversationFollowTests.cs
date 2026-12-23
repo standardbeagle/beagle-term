@@ -26,7 +26,8 @@ public sealed class ConversationFollowTests : IDisposable
     private const string Uuid = "3de68b43-1c2d-4e5f-8a9b-0c1d2e3f4a5b";
     private const string OtherUuid = "7aa1f0c2-5b6d-4c3e-9f10-aabbccddeeff";
 
-    private readonly string _dir = Directory.CreateTempSubdirectory("bt-follow-").FullName;
+    private readonly TestTempDir _temp = TestTempDir.Create("follow");
+    private string _dir => _temp.Path;
     private readonly FakeTimeProvider _time = new(DateTimeOffset.UtcNow);
     private readonly string _tag = Guid.NewGuid().ToString("N")[..8];
     private readonly List<Rig> _rigs = [];
@@ -34,7 +35,7 @@ public sealed class ConversationFollowTests : IDisposable
     public void Dispose()
     {
         foreach (var r in _rigs) r.Dispose();
-        Directory.Delete(_dir, recursive: true);
+        _temp.Dispose();
     }
 
     // ---- the rig -------------------------------------------------------------------------------------
@@ -122,7 +123,7 @@ public sealed class ConversationFollowTests : IDisposable
             var gone = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
             Processes.ProcessGone = pid =>
             {
-                Messages.OnProcessGone();
+                Messages.OnProcessGone(pid);
                 Surfaces.OnProcessGone(pid);
                 Follow.Changed(pid);
                 if (pid == id) gone.TrySetResult();
@@ -328,8 +329,14 @@ public sealed class ConversationFollowTests : IDisposable
         await rig.EndAsync(P("old"));
 
         Assert.True((await AnswerAsync(rig, post)).TryGetProperty("error", out _));
-        Assert.Equal(0, rig.Messages.Mailboxes.HeldCount);
         Assert.Null(Notice(rig));
+        // Held only until its sender has been told.
+        var until = DateTime.UtcNow + TestTimeouts.Hang;
+        while (rig.Messages.Mailboxes.HeldCount > 0)
+        {
+            Assert.True(DateTime.UtcNow < until, "its mail is still held");
+            await Task.Delay(10);
+        }
     }
 
     [Fact]

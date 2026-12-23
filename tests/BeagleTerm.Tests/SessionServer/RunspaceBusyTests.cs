@@ -67,7 +67,7 @@ public class RunspaceBusyTests : IAsyncLifetime
         var response = await _bridge.SendRequestAsync("sm.getChildren", new
         {
             sessionManagerId = _slowSmId,
-            path = Path.GetTempPath()
+            path = TestTemp.Root
         });
 
         Assert.True(response.IsError, "a read against a busy runspace must not pretend to succeed");
@@ -93,7 +93,9 @@ public class RunspaceBusyTests : IAsyncLifetime
             if (e.Method == "sm.complete" && xid == secondId) second.TrySetResult(p.Clone());
         };
 
-        var tempDir = Path.GetTempPath().TrimEnd(Path.DirectorySeparatorChar);
+        // The run's own temp root, not a TestTempDir: it lives for the whole run, so the process directory
+        // PowerShell moves along with the runspace is never a folder deleted under a later test.
+        var tempDir = TestTemp.Root.TrimEnd(Path.DirectorySeparatorChar);
         var exec = await _bridge.SendRequestAsync("sm.exec", new
         {
             command = "Get-Location | Select-Object -ExpandProperty Path",

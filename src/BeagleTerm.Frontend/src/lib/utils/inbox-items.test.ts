@@ -314,6 +314,12 @@ describe('project notices', () => {
     title: 'Build is green', from: 'claude · app', since: NOW - 30_000, ...over
   });
 
+  it('an error an agent posted is drawn as a failure, not with the done tick', () => {
+    const [failed, fine] = buildInbox(sources({ projectNotices: [notice({ severity: 'error', title: 'Deploy failed' }), notice({ id: 'n2', severity: 'info' })] })).review;
+    expect(failed).toMatchObject({ orb: 'fail', phrases: ['failed', 'claude · app'] });
+    expect(fine).toMatchObject({ orb: 'done', phrases: ['update', 'claude · app'] });
+  });
+
   it('lists an update or an answer under To review, filed under its project; opening reads the queue', () => {
     const lists = buildInbox(sources({ projectNotices: [notice(), notice({ id: 'n2', kind: 'answer', title: 'Why it failed' })] }));
     expect(lists.needs).toEqual([]);
@@ -586,8 +592,8 @@ describe('ended turns in To review', () => {
     expect(lists.needs).toEqual([]);
     const row = lists.working[0];
     expect(row.phrases).toEqual(['working', 'waiting on 2 subagents, 1 shell']);
-    // The calm orb: not the live turn's spinning one, and nothing for the pulse.
-    expect(row.orb).toBe('running');
+    // The background orb (slow, dimmed): not the live turn's, and nothing for the pulse.
+    expect(row.orb).toBe('background');
     expect(row.subagents).toEqual(subagents);
     expect(eligibleOf(lists)).toEqual([]);
   });
@@ -726,5 +732,32 @@ describe('a terminal held in another window', () => {
     expect(card.where).toEqual(['api-server', 'buildhost2']);
     expect(card.act).toEqual({ act: 'open', ref });
     expect(card.dismiss).toEqual({ act: 'dismiss', interruptionId: 'h1' });
+  });
+});
+
+describe('an agent whose state the daemon does not know', () => {
+  // The daemon's word for it is "No status" (ActivityWhy.cs). The Inbox listed it under Working as "running" while the
+  // phone counted the same terminal as idle.
+  const agent = (over: Partial<RailNode> = {}) => node({
+    key: 'terminal:e1', kind: 'terminal', pty: true, activityId: 'pty-1', startedAt: NOW - 60 * 60_000, ...over
+  } as Partial<RailNode> & { key: string; kind: 'terminal' });
+  const noStatusOf = (id: string) => (id === 'pty-1' ? 'No status' : null);
+
+  it('is under No status, never Working', () => {
+    const lists = buildInbox(sources({ nodes: { d1: [agent()] }, noStatusOf }));
+    expect(lists.working).toEqual([]);
+    expect(lists.noStatus.map((e) => [e.section, e.orb, e.phrases[0]])).toEqual([['no-status', 'pending', 'No status']]);
+  });
+
+  it('keeps a dev server the daemon has no word for in Working', () => {
+    const lists = buildInbox(sources({ nodes: { d1: [agent({ activityId: 'pty-2' } as Partial<RailNode>)] }, noStatusOf }));
+    expect(lists.working).toHaveLength(1);
+    expect(lists.noStatus).toEqual([]);
+  });
+
+  it('still needs you when it is asking', () => {
+    const lists = buildInbox(sources({ nodes: { d1: [agent({ status: 'needs', blockedSince: NOW - 1000 })] }, noStatusOf }));
+    expect(lists.needs).toHaveLength(1);
+    expect(lists.noStatus).toEqual([]);
   });
 });

@@ -46,6 +46,9 @@ internal static class ErrorSanitizer
         // Transports raise this only when they have mapped a bootstrap failure to a
         // ConnectionFailureReason and written a user-facing message for it.
         typeof(ConnectionFailedException),
+        // What a Claude account switch cannot do, composed by the switcher, or the window's own words
+        // for the reason a host names (ClaudeAccountReasons).
+        typeof(Capabilities.ClaudeAccountsException),
         // "A connection to <host> is already open using <policy>; ..." — host label and policy
         // names only, composed by the connection manager.
         typeof(ConnectionPolicyConflictException),

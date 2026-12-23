@@ -27,22 +27,22 @@ const ACTIVE = '.desktop-content:not(.hidden)';
 
 /**
  * Starts a long inline terminal on the active desktop (live-shelf.spec's way: it holds no runspace, so several run).
- * Its own block has the Stop: the terminal before it has moved to the dock and left nothing above the command bar.
+ * It is up once it holds the keyboard. Its block and its Stop show while it is still launching, and a line typed
+ * then goes to the starting program (type-ahead), so the next terminal would never start.
  */
 async function startInlineTerminal(page: Page, command: string): Promise<void> {
   await textarea(page).fill(command);
   await textarea(page).press('Enter');
   const block = page.locator(`${ACTIVE} .execution-block[data-command*="${command.replace(/^\/x /, '')}"]`);
-  await expect(block.locator('[data-testid="execution-stop"]')).toHaveCount(1, { timeout: 30_000 });
+  await expect(block.locator('.xterm-helper-textarea')).toBeFocused({ timeout: 30_000 });
 }
 
 const railRowTexts = (page: Page) =>
   desktopSidebar(page).locator('[role="treeitem"]').evaluateAll((els) =>
     els.map((e) => {
       const text = (sel: string) => (e.querySelector(sel)?.textContent ?? '').replace(/\s+/g, ' ').trim();
-      // What leads the row and what it is about, never the age: two windows read the clock a moment apart.
-      return [e.getAttribute('aria-level'), (e as HTMLElement).dataset.kind ?? '', text('[data-testid="rail-lead"], .t'),
-        text('[data-testid="rail-about"], .m')].join('|');
+      // What the row leads with and the line below, never the age: two windows read the clock a moment apart.
+      return `${e.getAttribute('aria-level')}|${(e as HTMLElement).dataset.kind ?? ''}|${text('[data-testid="rail-lead"], .t')}|${text('[data-testid="rail-about"], .m')}`;
     }));
 
 async function expandAll(page: Page): Promise<void> {
@@ -192,7 +192,7 @@ test('rail rows do not move while their place, project and activity load', async
     // Every terminal row ends up leading with where it works: the project the shells were started in.
     const terminalTexts = finalTexts.filter((x) => x.includes('|terminal|'));
     expect(terminalTexts.length).toBeGreaterThanOrEqual(SHELLS);
-    for (const t of terminalTexts) expect(t, `a terminal row without its place: ${t}`).toContain(`|terminal|${project}|`);
+    for (const t of terminalTexts) expect(t, `a terminal row without its place: ${t}`).toContain(`|${project}|`);
 
     // No row moved after first paint.
     const first = new Map(samples[0].rows.map((r) => [r.key, r]));

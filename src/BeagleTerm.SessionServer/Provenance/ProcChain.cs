@@ -54,9 +54,23 @@ internal static class ProcChain
         "done\n";
 
     /// <summary>The probe's output as one chain per start pid, nearest first. Malformed lines are skipped.</summary>
-    public static IReadOnlyList<IReadOnlyList<ProcStep>> Parse(string? output)
+    public static IReadOnlyList<IReadOnlyList<ProcStep>> Parse(string? output) => ParseStarts(output).Select(c => c.Chain).ToList();
+
+    /// <summary>
+    /// The probe's output by start pid: the chain each <c>B &lt;start&gt;</c> line opens, empty for a process that is gone.
+    /// A start pid the probe printed twice keeps its first chain.
+    /// </summary>
+    public static IReadOnlyDictionary<int, IReadOnlyList<ProcStep>> ParseByStart(string? output)
     {
-        var chains = new List<IReadOnlyList<ProcStep>>();
+        var byStart = new Dictionary<int, IReadOnlyList<ProcStep>>();
+        foreach (var (start, chain) in ParseStarts(output))
+            if (start > 0) byStart.TryAdd(start, chain);
+        return byStart;
+    }
+
+    private static List<(int Start, IReadOnlyList<ProcStep> Chain)> ParseStarts(string? output)
+    {
+        var chains = new List<(int Start, IReadOnlyList<ProcStep> Chain)>();
         if (string.IsNullOrEmpty(output)) return chains;
         List<ProcStep>? chain = null;
         (int Pid, int Ppid, string Comm)? at = null;
@@ -76,7 +90,7 @@ internal static class ProcChain
             {
                 Flush();
                 chain = [];
-                chains.Add(chain);
+                chains.Add((int.TryParse(line.AsSpan(2), out var start) ? start : 0, chain));
             }
             else if (line.StartsWith("P ", StringComparison.Ordinal) && chain is not null)
             {
