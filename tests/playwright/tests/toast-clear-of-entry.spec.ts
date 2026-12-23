@@ -22,7 +22,7 @@ const bar = (page: Page) => page.locator(`${ACTIVE} .command-input`);
 const toast = (page: Page) => page.locator('.toast-container .toast');
 const SHOTS = process.env.BEAGLE_TOAST_SHOTS;
 
-/** The notification a failed connect leaves, as long as a real one. Another `host` is another notification. */
+/** The notification a failed connect leaves, as long as a real one, once it has slid in. Another `host` is another one. */
 async function connectionFailed(page: Page, host = 'build-farm-eu-west-1'): Promise<void> {
   const before = await toast(page).count();
   await page.evaluate(async (name) => {
@@ -35,6 +35,7 @@ async function connectionFailed(page: Page, host = 'build-farm-eu-west-1'): Prom
       'error', { demand: 'Decide', groupKey: `connection:failed:${name}` });
   }, host);
   await expect(toast(page)).toHaveCount(before + 1);
+  await toast(page).evaluateAll((all) => Promise.all(all.flatMap((el) => el.getAnimations().map((a) => a.finished))));
 }
 
 async function inputPosition(page: Page, at: 'top' | 'bottom'): Promise<void> {
@@ -110,6 +111,8 @@ async function expectAllFree(page: Page, when: string, picture: string): Promise
 test.describe('a notification that waits keeps clear of the command bar', () => {
   test.beforeEach(async ({ localPage }) => {
     await resetAppState(localPage);
+    // The page is shared: a cd that failed in an earlier test has the next launch ask first.
+    await runCommand(localPage, 'cd ~');
   });
   test.afterEach(async ({ localPage: page }) => {
     await dismissAll(page).catch(() => {});
