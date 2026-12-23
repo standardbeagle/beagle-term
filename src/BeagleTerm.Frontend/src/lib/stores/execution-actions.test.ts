@@ -1713,6 +1713,14 @@ describe('explicit execution targets', () => {
     actions.createPtyExecutionOn(target, '/x bash', { command: 'bash', args: [], sessionManagerId: 'sm-local' });
 
     expect(ctx.processStates.get('p-local')!.executions[0].submittedAt?.getTime()).toBe(target.submittedAt);
+    expect(ctx.processStates.get('p-local')!.executions[0].untyped).toBeUndefined();
+  });
+
+  it('a PTY block or command no typed line started says so', () => {
+    const { ctx, actions } = setup();
+    actions.createPtyExecutionForProcess('p-local', 'claude', { command: 'claude', args: [], respawnOf: 'r-1' });
+    actions.executeOn(actions.captureTarget()!, 'htop', false);
+    expect(ctx.processStates.get('p-local')!.executions.map((e) => e.untyped)).toEqual([true, true]);
   });
 
   it('does not open a routed PTY block anywhere when the captured tab is gone', () => {

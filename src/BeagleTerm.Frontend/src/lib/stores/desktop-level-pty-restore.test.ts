@@ -773,6 +773,7 @@ describe('recording a desktop-level PTY', () => {
       clock.mockRestore();
     }
     expect(tileBlock().first.submittedAt?.getTime()).toBe(expected);
+    expect(tileBlock().first.untyped).toBe(submittedAt === undefined ? true : undefined);
   });
 
   it('records nothing when the session key is unknown (a wrong session would read it as exited)', () => {

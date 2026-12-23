@@ -556,7 +556,7 @@ export function createExecutionActions(ctx: DesktopContext, deps: ExecutionActio
       sessionId: proc.sessionId,
       sessionManagerId,
       startTime: new Date(),
-      ...(opts?.submittedAt !== undefined ? { submittedAt: new Date(opts.submittedAt) } : {}),
+      ...(opts?.submittedAt !== undefined ? { submittedAt: new Date(opts.submittedAt) } : { untyped: true }),
       ...(opts?.shell ? { hostKey: opts.shell.hostKey } : {}),
       ...(opts?.consoleSeq ? { consoleSeq: opts.consoleSeq } : {}),
       // A re-run after a server replace says so at the top of its block: the user did not type it this time.
@@ -897,7 +897,7 @@ export function createExecutionActions(ctx: DesktopContext, deps: ExecutionActio
   function createPtyExecutionForProcess(
     processId: string,
     command: string,
-    ptyInfo: { command?: string; args: string[]; psSessionId?: string; attachSessionId?: string; sessionManagerId?: string; cwd?: string; cwdOf?: string; respawnOf?: string; continueOf?: string; tileStart?: TileStart; submittedAt?: number }
+    ptyInfo: { command?: string; args: string[]; psSessionId?: string; attachSessionId?: string; sessionManagerId?: string; cwd?: string; cwdOf?: string; respawnOf?: string; continueOf?: string; tileStart?: TileStart; submittedAt?: number; untyped?: true }
   ): string | null {
     const foregroundProcessId = processId;
     const ownerState = ctx.getProcessState(foregroundProcessId);
@@ -939,6 +939,8 @@ export function createExecutionActions(ctx: DesktopContext, deps: ExecutionActio
       sessionId: ownerSessionId ?? ctx.getActiveSessionId() ?? '',
       startTime: now,
       ...(ptyInfo.submittedAt !== undefined ? { submittedAt: new Date(ptyInfo.submittedAt) } : {}),
+      // Every typed line carries when it was submitted (CommandInput `submitTarget`).
+      ...(ptyInfo.untyped || ptyInfo.submittedAt === undefined ? { untyped: true } : {}),
       outputs: [{
         type: 'pty' as const,
         command: ptyInfo.command,
@@ -993,7 +995,7 @@ export function createExecutionActions(ctx: DesktopContext, deps: ExecutionActio
   function createDesktopPtyTerminal(
     processId: string,
     tile: TileCommandSource,
-    opts: { sessionManagerId: string; attachSessionId?: string; cwd?: string; cwdOf?: string; continueOf?: string; submittedAt?: number }
+    opts: { sessionManagerId: string; attachSessionId?: string; cwd?: string; cwdOf?: string; continueOf?: string; submittedAt?: number; untyped?: true }
   ): string | null {
     const argv = tileArgv(tile);
     // The tile's process as this window sees it now, when it decides to start one: another window that decided the same
@@ -1007,6 +1009,7 @@ export function createExecutionActions(ctx: DesktopContext, deps: ExecutionActio
       ...(opts.continueOf ? { continueOf: opts.continueOf } : {}),
       ...(opts.cwdOf ? { cwdOf: opts.cwdOf } : {}),
       ...(opts.submittedAt !== undefined ? { submittedAt: opts.submittedAt } : {}),
+      ...(opts.untyped ? { untyped: true } : {}),
       ...(opts.attachSessionId
         ? { attachSessionId: opts.attachSessionId }
         : { tileStart: { startOf: processId, ...(replaces ? { replaces } : {}) } })

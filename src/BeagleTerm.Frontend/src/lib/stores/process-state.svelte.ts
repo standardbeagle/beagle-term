@@ -40,7 +40,7 @@ export interface ProcessStateDeps {
   createDesktopPtyTerminal(
     processId: string,
     tile: TileCommandSource,
-    opts: { sessionManagerId: string; attachSessionId?: string; cwd?: string; cwdOf?: string }
+    opts: { sessionManagerId: string; attachSessionId?: string; cwd?: string; cwdOf?: string; submittedAt?: number; untyped?: true }
   ): string | null;
   /** Show `processId` beside the desktop's foreground process (desktop.svelte `splitWith`). */
   splitWith?(desktopId: string, processId: string): void;
@@ -325,8 +325,10 @@ export function createProcessState(ctx: DesktopContext, deps: ProcessStateDeps) 
       docked?: boolean;
       /** The user asked for this terminal on this host (user-open.ts). */
       byUser?: boolean;
-      /** When the line that opens it was submitted (ExecutionTarget.submittedAt). */
+      /** When the line that opens it was submitted (ExecutionTarget.submittedAt). Left out: no typed line does. */
       submittedAt?: number;
+      /** Set here for the connect's second pass, where `submittedAt` is filled in: no typed line opens it. */
+      untyped?: true;
     },
     processId?: string,
     /** The key `sessionManagerId` was connected under, when this module chose it. */
@@ -343,7 +345,10 @@ export function createProcessState(ctx: DesktopContext, deps: ProcessStateDeps) 
       const pid = processId ?? crypto.randomUUID();
       const src = options?.source;
       // Asked for now, however long the connect takes: a command submitted meanwhile is a later one (claimSpawn).
-      const asked = { ...options, submittedAt: options?.submittedAt ?? Date.now() };
+      const asked = {
+        ...options,
+        ...(options?.submittedAt === undefined ? { submittedAt: Date.now(), untyped: true as const } : {})
+      };
       sessionManagerStore.createSessionManager(src?.kind ?? 'local', src?.uri ?? null, undefined, pid,
         ...connectOptions(undefined, options?.byUser)).then((result) => {
         // The desktop was closed (detached) or shut down while the connect was out. The tile was
@@ -415,7 +420,8 @@ export function createProcessState(ctx: DesktopContext, deps: ProcessStateDeps) 
       sessionManagerId,
       ...(options?.cwd ? { cwd: options.cwd } : {}),
       ...(options?.cwdOf ? { cwdOf: options.cwdOf } : {}),
-      ...(options?.submittedAt !== undefined ? { submittedAt: options.submittedAt } : {})
+      ...(options?.submittedAt !== undefined ? { submittedAt: options.submittedAt } : {}),
+      ...(options?.untyped ? { untyped: true } : {})
     });
 
     return resolvedProcessId;

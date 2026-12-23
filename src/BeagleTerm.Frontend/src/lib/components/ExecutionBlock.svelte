@@ -833,6 +833,7 @@
             continueOf={group.continueOf}
             fromCommand={group.fromCommand}
             submittedAt={(execution.submittedAt ?? execution.startTime).getTime()}
+            untyped={execution.untyped}
             executionId={execution.id}
             isFullscreen={filled}
             {refreshToken}

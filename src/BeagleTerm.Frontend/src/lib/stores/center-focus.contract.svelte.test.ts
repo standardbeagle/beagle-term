@@ -455,6 +455,22 @@ describe('rule b: a terminal the user started', () => {
     expect(store.claimSpawn(later.container, { key: 'proc-2', submittedAt: 2_000 })).toMatchObject({ granted: true, typeahead: 'echo next' });
   });
 
+  it('a shell opened with Split right while a program starts leaves the typing ahead to that program', () => {
+    let clock = 1_000;
+    const store = createCenterFocus({ now: () => clock, doc: () => document });
+    install(store);
+    const d1 = desktop('d1');
+    d1.input.focus();
+    store.noteSubmit('d1');
+    d1.input.value = 'for the program';
+    clock += 1_000;
+    const shell = block(d1.out, 'e1');
+    expect(store.claimSpawn(shell.container, { spawned: true, submittedAt: 2_000, untyped: true })).toMatchObject({ granted: false, typeahead: '' });
+    expect(d1.input.value).toBe('for the program');
+    const program = block(d1.out, 'e2');
+    expect(store.claimSpawn(program.container, { spawned: true, submittedAt: 1_000 })).toMatchObject({ granted: true, typeahead: 'for the program' });
+  });
+
   it('a new program is not taken for one put away just before it: it gets what is typed ahead', () => {
     const { store, d1, later } = blockTakenAway();
     d1.input.value = '';

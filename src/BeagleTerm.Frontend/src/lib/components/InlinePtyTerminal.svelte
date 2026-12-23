@@ -105,6 +105,8 @@
     fromCommand?: boolean;
     /** When the command that started it was submitted (ms). */
     submittedAt?: number;
+    /** No typed line opened it (Execution.untyped). */
+    untyped?: boolean;
     executionId: string;
     isFullscreen?: boolean;
     completed?: boolean;
@@ -128,7 +130,7 @@
     command, args = [], psSessionId: _psSessionId, attachSessionId, sessionManagerId, cwd, cwdOf, respawnOf, continueOf,
     fromCommand = false, executionId: _executionId, isFullscreen = false, completed = false,
     refreshToken = 0,
-    onSessionCreated, onSessionExited, onFocus, onBlur, cardSize = null, onUserSized, submittedAt
+    onSessionCreated, onSessionExited, onFocus, onBlur, cardSize = null, onUserSized, submittedAt, untyped = false
   }: Props = $props();
 
   let containerRef: HTMLDivElement;
@@ -1671,7 +1673,7 @@
         // refuses when the user has moved on since submitting, the desktop is not on screen, or the
         // block is only re-attaching (a restore, a tmux pane, a reconnect). It used to focus itself
         // unconditionally on every fresh spawn, up to 30s after the submit if the route waited.
-        const claim = centerFocus.claimSpawn(containerRef, { spawned: !attachSessionId, key: attachSessionId, submittedAt });
+        const claim = centerFocus.claimSpawn(containerRef, { spawned: !attachSessionId, key: attachSessionId, submittedAt, untyped });
         if (claim.granted) {
           ownClaim = claim;
           ownClaimAt = Date.now();

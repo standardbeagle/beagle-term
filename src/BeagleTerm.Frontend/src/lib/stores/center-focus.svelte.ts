@@ -825,12 +825,13 @@ export function createCenterFocus(deps: CenterFocusDeps = defaultDeps) {
       return h.state;
     },
 
-    claimSpawn(el: Element, opts: { spawned?: boolean; key?: string | null; submittedAt?: number } = {}): SpawnClaim {
+    claimSpawn(el: Element, opts: { spawned?: boolean; key?: string | null; submittedAt?: number; untyped?: boolean } = {}): SpawnClaim {
       const none: SpawnClaim = { granted: false, typeahead: '', takeTypeahead: () => '' };
       const doc = deps.doc();
       if (!doc) return none;
       // Its command waited in the queue while a later one was submitted: the latest submit, and what is typed since, is not its own.
-      const earlier = !!lastSubmit && opts.submittedAt !== undefined && opts.submittedAt < lastSubmit.submittedAt;
+      // The same for a terminal no typed line opened (a pane's Split): the submit is still for the program it starts.
+      const earlier = opts.untyped || (!!lastSubmit && opts.submittedAt !== undefined && opts.submittedAt < lastSubmit.submittedAt);
       if (earlier) noteAttached(el);
       if (opts.key) {
         const started = startedBy.get(opts.key);
