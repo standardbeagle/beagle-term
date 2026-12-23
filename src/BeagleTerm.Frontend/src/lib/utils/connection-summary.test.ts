@@ -82,9 +82,11 @@ describe('an absent host', () => {
   });
 
   it('is away and tried again, with no count of tries', () => {
+    useFormats(resolveFormats({ locale: 'en-US', hourCycle: 'h23' }));
     const seen = new Date();
+    seen.setHours(1, 30);
     expect(hostPhrases('prod-db', { state: 'reconnecting', attempt: 44, away: true, lastSeen: seen.getTime() }))
-      .toEqual(['prod-db is away', `last seen ${clock(seen)}`, 'trying again']);
+      .toEqual(['prod-db is away', 'last seen 01:30', 'trying again']);
     expect(hostPhrases('prod-db', { state: 'reconnecting', away: true })).toEqual(['prod-db is away', 'trying again']);
   });
 
