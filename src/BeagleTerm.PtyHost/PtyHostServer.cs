@@ -4,6 +4,7 @@ using System.IO.Pipes;
 using System.Text.Json.Nodes;
 using System.Threading.Channels;
 using BeagleTerm.PtyHost.Protocol;
+using BeagleTerm.Utilities;
 using Porta.Pty;
 
 namespace BeagleTerm.PtyHost;
@@ -159,8 +160,10 @@ internal sealed class PtyHostServer
                     var app = msg["app"]?.GetValue<string>() ?? throw new InvalidDataException("spawn without app");
                     var argv = msg["args"]?.AsArray().Select(a => a?.GetValue<string>() ?? "").ToArray() ?? [];
                     var env = msg["env"]?.AsObject().ToDictionary(kv => kv.Key, kv => kv.Value?.GetValue<string>() ?? "") ?? [];
-                    _log.Write($"spawning {app} (stdio) for {client.Name}");
-                    var child = StdioChild.Start(app, argv, msg["cwd"]?.GetValue<string>(), env, msg["inheritEnv"]?.GetValue<bool>() ?? true);
+                    _log.Write($"spawning {CommandLog.Name(app, argv)} (stdio) for {client.Name}");
+                    StdioChild child;
+                    try { child = StdioChild.Start(app, argv, msg["cwd"]?.GetValue<string>(), env, msg["inheritEnv"]?.GetValue<bool>() ?? true); }
+                    catch (Exception ex) when (CommandLog.StartFault(app, argv, ex) is { } fault) { throw fault; }
                     var id = (uint)Interlocked.Increment(ref _nextSession);
                     var session = new HostSession(id, child, 0, 0, _log, s => _sessions.TryRemove(s.Id, out _), stdio: true);
                     _sessions[id] = session;
@@ -169,7 +172,7 @@ internal sealed class PtyHostServer
                     session.Start();
                     await Reply(client, req, "spawned", new JsonObject { ["session"] = id, ["pid"] = child.Pid }).ConfigureAwait(false);
                     session.Ready(client);
-                    _log.Write($"spawned session {id} pid {child.Pid} ({app}, stdio) for {client.Name}");
+                    _log.Write($"spawned session {id} pid {child.Pid} ({CommandLog.Program(app)}, stdio) for {client.Name}");
                     break;
                 }
 
@@ -187,8 +190,11 @@ internal sealed class PtyHostServer
                         InheritEnvironment = msg["inheritEnv"]?.GetValue<bool>() ?? true,
                         Environment = msg["env"]?.AsObject().ToDictionary(kv => kv.Key, kv => kv.Value?.GetValue<string>() ?? "") ?? [],
                     };
-                    _log.Write($"spawning {options.App} for {client.Name}");
-                    var pty = await PtyProvider.SpawnAsync(options, _stop.Token).ConfigureAwait(false);
+                    _log.Write($"spawning {CommandLog.Name(options.App, options.CommandLine)} for {client.Name}");
+                    IPtyConnection pty;
+                    try { pty = await PtyProvider.SpawnAsync(options, _stop.Token).ConfigureAwait(false); }
+                    // Its message quotes the whole command line, and the failure below logs and answers it.
+                    catch (Exception ex) when (CommandLog.StartFault(options.App, options.CommandLine, ex) is { } fault) { throw fault; }
                     var id = (uint)Interlocked.Increment(ref _nextSession);
                     var session = new HostSession(id, pty, options.Cols, options.Rows, _log, s => _sessions.TryRemove(s.Id, out _));
                     _sessions[id] = session;
@@ -196,7 +202,7 @@ internal sealed class PtyHostServer
                     session.Start();
                     await Reply(client, req, "spawned", new JsonObject { ["session"] = id, ["pid"] = pty.Pid }).ConfigureAwait(false);
                     session.Ready(client);
-                    _log.Write($"spawned session {id} pid {pty.Pid} ({options.App}) for {client.Name}");
+                    _log.Write($"spawned session {id} pid {pty.Pid} ({CommandLog.Program(options.App)}) for {client.Name}");
                     break;
                 }
 

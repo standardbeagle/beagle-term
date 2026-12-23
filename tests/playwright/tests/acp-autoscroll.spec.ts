@@ -1,3 +1,4 @@
+// e2e: linux
 import type { Locator, Page } from '@playwright/test';
 import { test, expect } from '../fixtures/shared';
 import {

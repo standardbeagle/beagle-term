@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { labelWidth, lensesNeedIcons } from './LensTabs.svelte';
+import { countIsDot, labelWidth, lensesNeedIcons } from './LensTabs.svelte';
 
 describe('LensTabs measurement', () => {
   it('reads a shown label by its box and a hidden one by its content', () => {
@@ -24,4 +24,9 @@ describe('LensTabs measurement', () => {
     // An equal share would be 63 px, which "Desktops" and its padding is not. All five together need 312.
     expect(lensesNeedIcons(words, 311)).toBe(true);
   });
+});
+
+describe('countIsDot — the number wherever it fits beside five icons', () => {
+  it.each([[1, 104, true], [1, 105, false], [12, 111, true], [12, 112, false], [120, 118, true], [120, 119, false]])(
+    '%i waiting in %i px: %j', (count, width, dot) => expect(countIsDot(count, 5, width)).toBe(dot));
 });

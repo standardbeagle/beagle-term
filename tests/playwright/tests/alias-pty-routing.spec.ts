@@ -1,3 +1,4 @@
+// e2e: windows: drives WSL
 /**
  * A user's alias must land in the same terminal the aliased command would.
  *

@@ -1,3 +1,4 @@
+// e2e: linux
 /**
  * A program launched from the bar says where it runs, and never starts unseen in the wrong place after a failed `cd`.
  *

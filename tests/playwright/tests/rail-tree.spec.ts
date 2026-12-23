@@ -1,3 +1,4 @@
+// e2e: linux
 /**
  * The rail's "Open desktops" tree (spec v11 §4.1, §4.3, §5.1, §5.3): child rows under each
  * desktop, the keyboard tree, and the close toast that says what kept running.

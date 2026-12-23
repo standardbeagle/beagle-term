@@ -29,6 +29,8 @@ namespace BeagleTerm.SessionServer;
 /// <item><b>Agent prompt</b> (<see cref="InputPolicy.RequireAgentPrompt"/>): a token, an agent CLI the
 /// classifier recognises, prompt rules that tell a question from idle, and a non-generic verdict
 /// (<c>not-an-agent</c>, <c>no-prompt-rules</c>).</item>
+/// <item><b>The shell's prompt</b> (<see cref="ShellPromptRule"/>): only a shell that is at its own prompt, by the kernel's word
+/// and the screen's, not a question and not a start-up file (<c>question</c>, <c>not-at-prompt</c>).</item>
 /// <item><b>Ownership</b> (<see cref="InputPolicy.CheckOwnership"/>): nobody holds it, the caller does,
 /// a related terminal (same tmux session, proven report-to link) is typing, or the caller named the
 /// holder in <c>force</c>; a terminal the user's window holds takes the user's Allow, asked in the
@@ -284,7 +286,11 @@ internal sealed class TerminalInputWriter
         {
             if (policy.EnterRetries > 0 && payload is { Submits: true, IsTurnStart: false, Text: { } line })
                 return await TypeAndConfirmAsync(target, line, policy, state, draft, ct).ConfigureAwait(false);
-            if (payload.IsTurnStart) target.WriteTurnStart(payload.Base64);
+            if (policy.Shell != ShellPromptRule.Unchecked)
+            {
+                if (target.WriteInputUnless(() => ShellRefusal(target, policy, state, writing: true), payload.Base64) is { } no) return no with { Draft = draft };
+            }
+            else if (payload.IsTurnStart) target.WriteTurnStart(payload.Base64);
             else target.WriteInput(payload.Base64, policy.FromUser, payload.Typist);
         }
         catch (ArgumentException ex) { return Failed(InputOutcome.BadInput, ex); }
@@ -472,7 +478,28 @@ internal sealed class TerminalInputWriter
             ActivityGate.IdleOrNeedsInput => AtPrompt(verdict, needsInputCounts: true),
             _ => true,
         };
-        return allowed ? null : InputOutcome.Refused(InputOutcome.Busy, state);
+        if (!allowed) return InputOutcome.Refused(InputOutcome.Busy, state);
+        return policy.Shell == ShellPromptRule.Unchecked ? null : ShellRefusal(target, policy, state, writing: false);
+    }
+
+    /// <summary>
+    /// A line meant for the shell itself, asked again right before the write, with the terminal's input held
+    /// (<paramref name="writing"/>): what was a prompt a moment ago may be a question now, or have the user's text after it.
+    /// </summary>
+    private static InputOutcome? ShellRefusal(ManagedProcess target, InputPolicy policy, string? state, bool writing)
+    {
+        // Being handed to another daemon: its screen stands still here.
+        if (target.IsFrozen) return InputOutcome.Refused(InputOutcome.NotAtPrompt, state) with { Detail = "frozen" };
+        if (writing && target.Draft.Length > 0) return InputOutcome.Refused(InputOutcome.DraftPresent, state);
+        if (writing && policy.ShellKeys is { } seen && seen != target.Draft.LineSeq)
+            return InputOutcome.Refused(InputOutcome.NotAtPrompt, state) with { Detail = "answered" };
+        return target.ShellPrompt() switch
+        {
+            ShellPromptState.AtPrompt => null,
+            ShellPromptState.Unproven when policy.Shell == ShellPromptRule.UsersWord => null,
+            ShellPromptState.Question => InputOutcome.Refused(InputOutcome.Question, state),
+            var at => InputOutcome.Refused(InputOutcome.NotAtPrompt, state) with { Detail = at.ToString() },
+        };
     }
 
     /// <summary>
@@ -505,6 +532,16 @@ internal enum ActivityGate
     IdleOrNeedsInput,
     /// <summary>Idle only — never needs-input, where Enter would answer the highlighted choice.</summary>
     IdleOnly,
+}
+
+/// <summary>What input needs to know of the shell it goes to.</summary>
+internal enum ShellPromptRule
+{
+    Unchecked,
+    /// <summary>Only on proof that the shell itself is at its prompt.</summary>
+    Proven,
+    /// <summary>The user said it is; refused only where it is known not to be.</summary>
+    UsersWord,
 }
 
 /// <summary>What the user's unfinished line in the terminal (<see cref="UserDraft"/>) does to a write.</summary>
@@ -548,6 +585,8 @@ internal enum DraftRule
 /// </param>
 /// <param name="AgentOnly">Only into a terminal running an agent CLI the daemon recognises (<c>not-an-agent</c>).</param>
 /// <param name="RefuseSecretPrompt">Never into a terminal whose cursor row asks for a secret (<c>secret-prompt</c>).</param>
+/// <param name="Shell">Only into a shell that is at its prompt (<see cref="ShellPromptProbe"/>), read right before the write
+/// (<c>question</c>, <c>not-at-prompt</c>).</param>
 /// <param name="HolderMustBeNamed">
 /// With <paramref name="CheckOwnership"/>: a held terminal is written only when the caller named its holder in
 /// <c>force</c> — no related-terminal pass, no consent question (<see cref="RemoteUserKeys"/>).
@@ -555,7 +594,8 @@ internal enum DraftRule
 internal sealed record InputPolicy(
     bool RequireScreen, ActivityGate Activity, bool RequireAgentPrompt, bool CheckOwnership,
     DraftRule Draft, bool FromUser = false, string? LogName = null, TimeSpan? ReadyWait = null, int EnterRetries = 0,
-    bool HolderMustBeNamed = false, bool AgentOnly = false, bool RefuseSecretPrompt = false)
+    bool HolderMustBeNamed = false, bool AgentOnly = false, bool RefuseSecretPrompt = false,
+    ShellPromptRule Shell = ShellPromptRule.Unchecked, long? ShellKeys = null)
 {
     /// <summary>The longest a when-ready typed message may be held.</summary>
     public static readonly TimeSpan MaxReadyWait = TimeSpan.FromHours(24);
@@ -651,10 +691,17 @@ internal sealed record InputPolicy(
     /// <summary>
     /// The resume line BeagleTerm types into a shell restarted after a server replace, for the Claude that ran in it
     /// (<see cref="Shutdown.ShellAgentResume"/>): a screen, any live state (a shell just drawn is not yet "idle"), no
-    /// holder check (the restart is the user's terminal coming back), never over the user's unsent text.
+    /// holder check (the restart is the user's terminal coming back), never over the user's unsent text, and only at the
+    /// shell's own prompt: an rc file's passphrase or [Y/n] would take the line as its answer.
     /// </summary>
     public static readonly InputPolicy ShellResume = new(true, ActivityGate.Any, false, false, DraftRule.WaitThenSkip,
-        LogName: "input.shellResume");
+        LogName: "input.shellResume", Shell: ShellPromptRule.Proven);
+
+    /// <summary>
+    /// The same line when the user presses "Resume now" on its note: they see the terminal, so a prompt BeagleTerm cannot
+    /// prove is enough. Still never into a question or a running program, nor after unsent text.
+    /// </summary>
+    public static readonly InputPolicy ShellResumeNow = ShellResume with { Draft = DraftRule.RefuseIfPresent, Shell = ShellPromptRule.UsersWord };
 
     /// <summary>
     /// Auto-continue (<see cref="AutoContinue"/>): the line BeagleTerm types into an agent resumed after its turn
@@ -664,6 +711,15 @@ internal sealed record InputPolicy(
     /// </summary>
     public static readonly InputPolicy AutoContinue = new(true, ActivityGate.IdleOnly, true, false, DraftRule.WaitThenSkip,
         LogName: "input.autoContinue", EnterRetries: TerminalInputWriter.DefaultEnterRetries);
+
+    /// <summary>
+    /// A key of a press on an answer button (<c>process.answerPrompt</c>): an arrow to the choice the user pressed, or its
+    /// Enter. Only the user's window can ask for one, so there is no holder check: another window of theirs may hold the
+    /// terminal. The activity is not read here; <see cref="PromptReader"/> reads the question itself off the screen right
+    /// before each key. Never beside the user's unsent text, which an Enter would send if the question had just gone.
+    /// </summary>
+    public static readonly InputPolicy PromptAnswer = new(true, ActivityGate.Unchecked, false, false, DraftRule.RefuseIfPresent,
+        LogName: "input.promptAnswer", AgentOnly: true, RefuseSecretPrompt: true);
 
     /// <summary>
     /// The user pressed Resume for a Claude session that stopped on a limit (<c>claudeacct.resume</c>): any state, since
@@ -753,6 +809,10 @@ internal sealed record InputOutcome(bool Written, string? Reason = null, string?
     public const string NotAnAgent = "not-an-agent";
     /// <summary>The cursor's row asks for a secret: a paired device never types into it.</summary>
     public const string SecretPrompt = "secret-prompt";
+    /// <summary>The cursor's row asks for something, which the input would have answered.</summary>
+    public const string Question = "question";
+    /// <summary>The shell is not at its prompt, or nothing proves that it is.</summary>
+    public const string NotAtPrompt = "not-at-prompt";
     public const string NoPromptRules = "no-prompt-rules";
     public const string Held = "held";
     public const string UserHeld = "user-held";

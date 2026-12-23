@@ -1,3 +1,4 @@
+// e2e: windows: needs bctl or the tmux shim beside the dev daemon, which only a Windows Debug build makes
 /**
  * The fake tmux, end to end: a terminal is a tmux pane to the programs in it, and what an agent
  * does to panes (Claude Code's agent teams: split-window, send-keys, capture-pane, kill-pane) is

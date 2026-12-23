@@ -1,3 +1,5 @@
+using BeagleTerm.Utilities;
+
 namespace BeagleTerm.Acp;
 
 /// <summary>
@@ -50,8 +52,17 @@ public sealed class AcpAuthMethod
 /// user. Never a host path the client did not name, never an inner exception's message.
 /// </para>
 /// </summary>
-public class AcpUserFacingException : Exception
+public class AcpUserFacingException : Exception, IQuotesCommand
 {
+    private readonly string? _logMessage;
+
+    /// <param name="logMessage">What a log says instead, when <paramref name="message"/> quotes a command line.</param>
+    public AcpUserFacingException(string message, string? logMessage, Exception? inner = null) : base(message, inner) => _logMessage = logMessage;
+
+    public string LogMessage => _logMessage ?? Message;
+
+    public override string ToString() => CommandLog.Trace(this);
+
     public AcpUserFacingException(string message) : base(message) { }
     public AcpUserFacingException(string message, Exception? inner) : base(message, inner) { }
 }
@@ -61,7 +72,7 @@ public class AcpUserFacingException : Exception
 /// <c>"ACP error: "</c> prefix every existing reader matches on; <see cref="Code"/> is what
 /// <see cref="AcpSignIn"/> reads to recognise ACP's auth-required error (-32000).
 /// </summary>
-public sealed class AcpRpcErrorException : InvalidOperationException
+public sealed class AcpRpcErrorException : InvalidOperationException, IQuotesCommand
 {
     public AcpRpcErrorException(int? code, string? agentMessage)
         : base($"ACP error: {agentMessage}")
@@ -75,6 +86,11 @@ public sealed class AcpRpcErrorException : InvalidOperationException
 
     /// <summary>The agent's own message, unprefixed. Used to classify, never echoed by itself.</summary>
     public string? AgentMessage { get; }
+
+    /// <summary>The agent's words can repeat what the user typed; its code says what a log needs.</summary>
+    public string LogMessage => $"the agent answered with error {Code?.ToString() ?? "(no code)"}";
+
+    public override string ToString() => CommandLog.Trace(this);
 }
 
 /// <summary>

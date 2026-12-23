@@ -86,6 +86,19 @@ export function onContentResize(state: StickState, m: ScrollMetrics): { state: S
   };
 }
 
+/**
+ * The reader opened or folded something and the view was kept on what they pressed: they are where they put
+ * themselves, so following goes on only if that is the end.
+ */
+export function onReaderHeld(state: StickState, m: ScrollMetrics): StickState {
+  return {
+    following: distanceFromBottom(m) <= 1,
+    unseen: state.unseen,
+    lastScrollTop: m.scrollTop,
+    lastScrollHeight: m.scrollHeight,
+  };
+}
+
 /** Resume following from wherever the view is (the button, a sent prompt, opening the chat). */
 export function onJumpToEnd(state: StickState, m: ScrollMetrics): StickState {
   return { following: true, unseen: false, lastScrollTop: state.lastScrollTop, lastScrollHeight: m.scrollHeight };
@@ -97,9 +110,18 @@ export interface StickToBottom {
   jumpToEnd(smooth?: boolean): void;
   /** Restore a saved position (a remount); follows only if that position is at the end. */
   restore(scrollTop: number): void;
-  /** Keep pinned through this element's size changes too. Returns the release. */
-  watch(target: Element): () => void;
+  /**
+   * Keep pinned through this element's size changes too (not with `pin: false`). `held` is asked at each of them:
+   * what the reader pressed to cause it, when the view belongs on that instead of on the end. Returns the release.
+   */
+  watch(target: Element, options?: { held?: () => Held | null; pin?: boolean }): () => void;
   dispose(): void;
+}
+
+/** What the reader pressed, and where it was on the screen before the size changed. */
+export interface Held {
+  element: Element;
+  top: number;
 }
 
 export interface StickOptions {
@@ -153,6 +175,21 @@ export function attachStickToBottom(
     state = { ...state, lastScrollTop: el.scrollTop };
   };
 
+  const watched = new Map<Element, { held?: () => Held | null; pin?: boolean }>();
+  const sizesChanged = (entries: readonly ResizeObserverEntry[] = []) => {
+    for (const { target } of entries) {
+      const held = watched.get(target)?.held?.();
+      if (!held) continue;
+      // Even at the end, and whatever else grew in the same frame: what someone just opened stays in view. The
+      // browser's scroll anchoring has already run and may have kept something below it in place instead.
+      if (held.element.isConnected) el.scrollTop += held.element.getBoundingClientRect().top - held.top;
+      state = onReaderHeld(state, metrics());
+      report();
+      return;
+    }
+    if (entries.length === 0 || entries.some(({ target }) => watched.get(target)?.pin !== false)) contentChanged();
+  };
+
   const contentChanged = () => {
     const r = onContentResize(state, metrics());
     state = r.state;
@@ -187,7 +224,7 @@ export function attachStickToBottom(
 
   // Sizes, not messages: the container (a permission card or plan below it shrinks the viewport)
   // and each direct child (streamed text, a fold opening, an image decoding).
-  const resize = typeof ResizeObserver === 'function' ? new ResizeObserver(contentChanged) : null;
+  const resize = typeof ResizeObserver === 'function' ? new ResizeObserver(sizesChanged) : null;
   if (resize) {
     resize.observe(el);
     if (watchChildren) for (const child of Array.from(el.children)) resize.observe(child);
@@ -222,9 +259,10 @@ export function attachStickToBottom(
       state = { ...state, following: isNearBottom(m), unseen: false, lastScrollTop: m.scrollTop, lastScrollHeight: m.scrollHeight };
       report();
     },
-    watch(target: Element) {
+    watch(target: Element, options = {}) {
+      watched.set(target, options);
       resize?.observe(target);
-      return () => resize?.unobserve(target);
+      return () => { watched.delete(target); resize?.unobserve(target); };
     },
     dispose() {
       resize?.disconnect();

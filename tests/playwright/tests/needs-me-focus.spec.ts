@@ -1,3 +1,4 @@
+// e2e: linux
 /**
  * "What needs me" (the leader's `goto:blocked`, which also works inside a focused terminal) puts the
  * keyboard in the terminal that asks (docs/features/focus.md, rule i). One console holds two live

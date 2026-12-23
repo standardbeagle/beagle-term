@@ -1,3 +1,4 @@
+// e2e: linux
 import { test, expect, type Page } from '@playwright/test';
 
 // Theme is applied purely client-side at load (main.ts -> themeStore.init()),

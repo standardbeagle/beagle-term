@@ -1,3 +1,4 @@
+// e2e: linux
 /**
  * The question panel sits beside the desktop's tiles when there is room, and above them at full width when the window
  * is narrow or portrait (`utils/notice-placement.ts`, NoticeFrame). One real terminal posts two questions with bctl and
@@ -9,7 +10,8 @@
  *   3. The handle, above and beside, by keyboard and pointer; a window made wide during a drag moves the panel at its end.
  *   4. Answer the first above and the second beside: both reach the terminal, which still takes typing.
  *   5. A very small window: the question can be read and answered.
- *   6. A tall surface the terminal posts beside its output leaves the terminal its room under the panel.
+ *   6. A tall panel the terminal's program opens is a tab of its pane: under the question both it and the terminal keep
+ *      their room, the terminal loses no rows, and going between the tabs does not resize it.
  *
  * Screenshots of each size are saved in the test's output directory. bctl is built from source (question-advance.spec.ts).
  */
@@ -255,7 +257,7 @@ test.describe('the question panel beside the terminals, or above them', () => {
     await page.keyboard.press('Enter');
     await expect.poll(async () => (await terminalNow(term)).text, { timeout: 20_000 }).toContain(`typed-${token}`);
 
-    // ---- a tall surface of the terminal's own, under the panel: the terminal keeps its rows ------------------------------
+    // ---- a tall panel of the terminal's own, under the question: a tab of the pane, and the terminal keeps its rows ------
     // The panel went with the last answer, so a third question opens it again; it is withdrawn at the end.
     await page.keyboard.type(`${ask('three')} | Out-Null; Write-Host 'asked3-${token}'`);
     await page.keyboard.press('Enter');
@@ -263,18 +265,52 @@ test.describe('the question panel beside the terminals, or above them', () => {
     await page.locator(active).getByTestId('post-marker').first().click();
     await expect(card).toContainText(`Which store for three ${token}?`, { timeout: 15_000 });
     await term.click();
+    const untabbed = await terminalNow(term);
     const data = join(dir, 'tall.json');
     writeFileSync(data, JSON.stringify({ markdown: Array.from({ length: 60 }, (_, i) => `${i + 1}. step ${i + 1}`).join('\n') }));
     await page.keyboard.type(`Get-Content -Raw ${psQuote(data)} | & ${psQuote(bc)} surface post tall-${token} --kind markdown --title Steps --placement panel --data -`);
     await page.keyboard.press('Enter');
-    const strip = page.locator(active).locator('[data-testid="surface-strip"], [data-testid="agent-carousel"]').filter({ hasText: 'step 1' });
-    await expect(strip).toBeVisible({ timeout: 30_000 });
+    const tab = (kind: 'cli' | 'surface') => page.locator(`${active} [data-testid="pane-tab"][data-tab-kind="${kind}"]`);
+    const steps = page.locator(`${active} [data-testid="pane-panel-view"]`);
+    await expect(tab('surface')).toContainText('Steps', { timeout: 30_000 });
+    await expect(tab('surface')).toHaveAttribute('aria-selected', 'true');
+    await expect(steps).toContainText('step 1');
+    await page.waitForTimeout(400);
+    // A terminal with a panel tab has the whole pane, no longer a card in a transcript: it may gain rows, never lose them.
+    const behind = await terminalNow(term);
+    expect(behind.rows, 'the panel took rows from the terminal').toBeGreaterThanOrEqual(untabbed.rows);
+    // Going between the tabs leaves it as it is: its program sees no resize.
+    await tab('cli').locator('.glyph.own').click();
+    await expect(tab('cli')).toHaveAttribute('aria-selected', 'true');
+    await expect(steps).toHaveCount(0);
+    await page.waitForTimeout(400);
+    const infront = await terminalNow(term);
+    await tab('surface').getByText('Steps').click();
+    await expect(steps).toContainText('step 1');
+    await page.waitForTimeout(400);
+    const again = await terminalNow(term);
+    for (const [when, now] of [['in front', infront], ['behind again', again]] as const) {
+      expect({ rows: now.rows, resizes: now.resizes }, `the terminal was resized by its tab (${when})`)
+        .toEqual({ rows: behind.rows, resizes: behind.resizes });
+    }
     await page.setViewportSize({ width: 700, height: 900 });
     await expect(panel).toHaveAttribute('data-placement', 'top');
     await page.waitForTimeout(400);
-    await shoot('700x900-top-with-surface');
-    const [room, shown] = [await box(tiles), await box(strip)];
-    expect(room.y + room.height - (shown.y + shown.height), 'the surface left the terminal no room').toBeGreaterThan(160);
+    await shoot('700x900-top-with-panel-tab');
+    /** How much of `of` is inside the tiles' area, and how far it hangs out below it. */
+    const roomOf = async (of: Locator) => {
+      const [room, shown] = [await box(tiles), await box(of)];
+      const bottom = room.y + room.height;
+      return { height: Math.min(bottom, shown.y + shown.height) - Math.max(room.y, shown.y), over: shown.y + shown.height - bottom };
+    };
+    const panelRoom = await roomOf(steps);
+    expect(panelRoom.height, 'the question left the panel no room').toBeGreaterThan(160);
+    expect(panelRoom.over, 'the tall panel hangs out of its pane').toBeLessThanOrEqual(1);
+    await tab('cli').locator('.glyph.own').click();
+    await expect(tab('cli')).toHaveAttribute('aria-selected', 'true');
+    await expect(steps).toHaveCount(0);
+    await shoot('700x900-top-terminal-tab');
+    expect((await roomOf(term)).height, 'the panel left the terminal no room').toBeGreaterThan(160);
     await term.click();
     await page.keyboard.type(`& ${psQuote(bc)} notice withdraw --key ${token}-three`);
     await page.keyboard.press('Enter');

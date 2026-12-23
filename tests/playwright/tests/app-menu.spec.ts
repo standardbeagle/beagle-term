@@ -1,3 +1,4 @@
+// e2e: linux
 /**
  * The app menu (≡, top left of the rail) holds Settings and the ways of leaving the window, which used
  * to be the status bar's ⚙ Settings and ⏻ Exit…. It is a menu button: keyboard first, and nothing acts

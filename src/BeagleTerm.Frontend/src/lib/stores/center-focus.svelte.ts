@@ -119,14 +119,22 @@ export interface SubmittedText {
 }
 
 interface SpawnIntent {
+  /** Which submit this is, counted from 1. */
+  n: number;
   desktopId: string;
   origin: Element | null;
+  /** When it was submitted; moves to the claim once a terminal has claimed it. */
   at: number;
+  /** When it was submitted. */
+  submittedAt: number;
   text: SubmittedText | null;
+  /** The user has been in the program and left it: what they type now is their own. */
+  over?: boolean;
 }
 
 /** The text typed since `intent`'s submit, taken (cleared where it was). */
 function takeSubmitted(intent: SpawnIntent): string {
+  if (intent.over) return '';
   // The submitting process's buffer is the source when it is known; the field only mirrors it
   // (and lags a take by a render), so reading the field after the buffer was taken handed the
   // same text over twice.
@@ -160,6 +168,11 @@ export interface SpawnHandOver {
 
 /** A hand-over not adopted within this long is stale (a block closed, not one remounting). */
 const SPAWN_HANDOVER_MS = 5_000;
+/**
+ * A block that redraws while its program starts is back within moments. One that comes back later was taken away (put
+ * on the dock, hidden behind another tab): what the user typed meanwhile is theirs, not the program's.
+ */
+const SPAWN_REDRAW_MS = 1_000;
 /** A claim's typed-ahead text is taken only this soon after it: later, input text is the user's own. */
 export const SPAWN_SETTLE_MS = 10_000;
 
@@ -196,6 +209,7 @@ export function createCenterFocus(deps: CenterFocusDeps = defaultDeps) {
   const namedTerminal = (req: CenterFocusRequest | null): string | null =>
     req && !req.auto && req.spec?.kind === 'xterm' ? req.spec.executionId : null;
   let spawnIntent: SpawnIntent | null = null;
+  let submits = 0;
   /**
    * The last submit, kept (unlike the intent, which a claim spends) until its typed-ahead text has
    * gone to a terminal or SPAWN_SETTLE_MS has passed. However the program's terminal ends up with
@@ -203,10 +217,14 @@ export function createCenterFocus(deps: CenterFocusDeps = defaultDeps) {
    * command input since the submit was meant for it.
    */
   let lastSubmit: SpawnIntent | null = null;
+  /** Per desktop: when its last command was submitted. Unlike `lastSubmit`, never ended. */
+  const submittedOn = new Map<string, number>();
   /** How many times the user has asked for the keyboard somewhere ({@link request}): what typed-ahead keys compare. */
   let userAsked = 0;
   /** Terminals that existed at the last submit: none of them is the program it started. */
   let preexisting = new WeakSet<Element>();
+  /** The terminal of the program `lastSubmit` started, once it has had the keyboard; its new one after a redraw. */
+  let reached: Element | null = null;
   /**
    * The keys and pastes held for `current`. Whatever gives the awaited terminal or field the
    * keyboard, they go in at that moment (landHeld), so no later key is ahead of them.
@@ -239,6 +257,10 @@ export function createCenterFocus(deps: CenterFocusDeps = defaultDeps) {
   let quiet: { desktopId: string; at: number } | null = null;
   /** Per desktop: a granted spawn claim whose block unmounted before its terminal settled. */
   const handOvers = new Map<string, { key: string | null; at: number; state: SpawnHandOver }>();
+  /** The submit a granted claim came from: a hand-over knows by it whose program its block shows. */
+  const claimedFor = new WeakMap<SpawnClaim, SpawnIntent>();
+  /** Per process a command in a shell started: the submit it came from ({@link SpawnIntent.n}, 0: none). Its block can mount again long after that. */
+  const startedBy = new Map<string, number>();
 
   /**
    * Records a hand-over for the next block of process `key` on `desktopId`. Two for the SAME process
@@ -577,6 +599,27 @@ export function createCenterFocus(deps: CenterFocusDeps = defaultDeps) {
     replay(target, text);
   }
 
+  /**
+   * Focus just entered `target`. Once the new program has had the keyboard, a field the user goes to is one they
+   * chose: a line typed there is not typing ahead, and going back to the program must not type it in. A block that
+   * remounts while it starts is no such move: its terminal is gone by then.
+   */
+  function noteLeftProgram(target: HTMLElement, newProgram: boolean): void {
+    if (newProgram) reached = target.closest('.xterm');
+    else if (reached?.isConnected && isTypingTarget(target)) endSubmit();
+  }
+
+  /** Text typed from now on is not for the program of the last submit. */
+  function endSubmit(): void {
+    if (lastSubmit) lastSubmit.over = true;
+    lastSubmit = null;
+  }
+
+  function noteAttached(el: Element): void {
+    const xterm = el.querySelector('.xterm');
+    if (xterm) preexisting.add(xterm);
+  }
+
   /** Window focusin: remember, per desktop, what the user is in. */
   function onFocusIn(event: FocusEvent): void {
     const target = event.target;
@@ -593,6 +636,7 @@ export function createCenterFocus(deps: CenterFocusDeps = defaultDeps) {
       target.blur();
       return;
     }
+    noteLeftProgram(target, newProgram);
     // In the order it was typed: the command input's text, then what was held once that was gone.
     passSubmittedText(target, desktopId);
     if (current?.desktopId === desktopId || heldFor === desktopId) landHeld(target, newProgram, awaited);
@@ -709,10 +753,20 @@ export function createCenterFocus(deps: CenterFocusDeps = defaultDeps) {
      */
     noteSubmit(desktopId: string | null | undefined, text: SubmittedText | null = null): void {
       if (!desktopId) return;
-      spawnIntent = { desktopId, origin: deps.doc()?.activeElement ?? null, at: deps.now(), text };
+      endSubmit();
+      const now = deps.now();
+      spawnIntent = { n: ++submits, desktopId, origin: deps.doc()?.activeElement ?? null, at: now, submittedAt: now, text };
       lastSubmit = spawnIntent;
+      submittedOn.set(desktopId, now);
+      reached = null;
       preexisting = new WeakSet(deps.doc()?.querySelectorAll('.xterm') ?? []);
     },
+
+    /**
+     * Whether another command was submitted on `desktopId` after the one submitted at `at`: the user has gone on in the
+     * command input, and what that earlier one opens comes up beside it, not in front of it.
+     */
+    submittedAfter: (desktopId: string, at: number): boolean => (submittedOn.get(desktopId) ?? 0) > at,
 
     /**
      * A terminal block (`el`) for a command just started. Granted once per submit, on the desktop
@@ -736,15 +790,23 @@ export function createCenterFocus(deps: CenterFocusDeps = defaultDeps) {
      * The user asked to see a running terminal that is about to mount on `desktopId` as a block
      * attached to process `key` (a docked terminal put back into the main panel): it takes the
      * keyboard when it mounts, as a terminal the user just started does. An attached block takes
-     * none on its own (claimSpawn), and this one was asked for.
+     * none on its own (claimSpawn), and this one was asked for. It is not the program a submit is
+     * starting, so what is in the command input stays there.
      */
     giveToAttach(desktopId: string | null, key: string): void {
       if (!desktopId) return;
+      if (lastSubmit?.desktopId === desktopId) endSubmit();
       handOver(desktopId, key, { claim: ATTACH_GRANT, pending: '', hadFocus: true });
     },
 
-    /** The hand-over for a block mounting on `desktopId` for process `key`, once. */
-    adoptSpawn(desktopId: string | null, key: string | null): SpawnHandOver | null {
+    /**
+     * The block `el` shows a program that was running before it: a docked terminal put back, a restored one, a tab
+     * opened again. No submit started it, so it never gets a line typed after one.
+     */
+    noteAttached,
+
+    /** The hand-over for a block (`el`) mounting on `desktopId` for process `key`, once. */
+    adoptSpawn(desktopId: string | null, key: string | null, el: Element | null = null): SpawnHandOver | null {
       if (!desktopId) return null;
       const h = handOvers.get(desktopId);
       if (!h) return null;
@@ -753,15 +815,34 @@ export function createCenterFocus(deps: CenterFocusDeps = defaultDeps) {
         return null;
       }
       if (h.key !== null && key !== null && h.key !== key) return null;
+      // A block with no process yet, and a submit nobody claimed: it is that submit's program, not the one handed over.
+      if (h.key !== null && key === null && spawnIntent?.desktopId === desktopId) return null;
       handOvers.delete(desktopId);
+      // Another command was submitted since its own: this block's program is not the one that starts.
+      if (lastSubmit && claimedFor.get(h.state.claim) !== lastSubmit) { if (el) noteAttached(el); }
+      else if (deps.now() - h.at > SPAWN_REDRAW_MS) endSubmit();
+      if (reached && !reached.isConnected) reached = el?.querySelector('.xterm') ?? reached;
       return h.state;
     },
 
-    claimSpawn(el: Element, opts: { spawned?: boolean } = {}): SpawnClaim {
+    claimSpawn(el: Element, opts: { spawned?: boolean; key?: string | null; submittedAt?: number; untyped?: boolean } = {}): SpawnClaim {
       const none: SpawnClaim = { granted: false, typeahead: '', takeTypeahead: () => '' };
       const doc = deps.doc();
       if (!doc) return none;
-      const intent = spawnIntent;
+      // Its command waited in the queue while a later one was submitted: the latest submit, and what is typed since, is not its own.
+      // The same for a terminal no typed line opened (a pane's Split): the submit is still for the program it starts.
+      const earlier = opts.untyped || (!!lastSubmit && opts.submittedAt !== undefined && opts.submittedAt < lastSubmit.submittedAt);
+      if (earlier) noteAttached(el);
+      if (opts.key) {
+        const started = startedBy.get(opts.key);
+        // Its own submit is over, or a later command was submitted: this program is not the one that starts.
+        if (started !== undefined && started !== lastSubmit?.n) {
+          noteAttached(el);
+          return none;
+        }
+        startedBy.set(opts.key, started ?? (earlier ? 0 : spawnIntent?.n ?? 0));
+      }
+      const intent = earlier ? null : spawnIntent;
       if (!intent || desktopOf(el) !== intent.desktopId) {
         // No submit behind it. A block that SPAWNS its process is only ever made by the user (a
         // typed command, its "Start again" button, a task); with nothing to tie it to a submit it
@@ -797,7 +878,9 @@ export function createCenterFocus(deps: CenterFocusDeps = defaultDeps) {
         if (now !== origin && !el.contains(now) && !lost(now, doc)) return '';
         return takeSubmitted(intent);
       };
-      return { granted: true, typeahead: takeTypeahead(), takeTypeahead };
+      const claim: SpawnClaim = { granted: true, typeahead: takeTypeahead(), takeTypeahead };
+      claimedFor.set(claim, intent);
+      return claim;
     },
 
     /**
@@ -880,6 +963,8 @@ export function createCenterFocus(deps: CenterFocusDeps = defaultDeps) {
       deferredDialogs.clear();
       spawnIntent = null;
       lastSubmit = null;
+      submittedOn.clear();
+      reached = null;
       typeahead = [];
       heldFor = null;
       openIntents.clear();

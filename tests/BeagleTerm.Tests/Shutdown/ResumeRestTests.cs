@@ -359,6 +359,20 @@ public sealed class ResumeRestTests : IDisposable
         Assert.Equal(["claude", "--resume", id], argv);
     }
 
+    /// <summary>A copy (<c>--fork-session</c>) is resumed as itself, not as the conversation it was made from.</summary>
+    [Fact]
+    public void AForkedClaude_IsResumedAsItself()
+    {
+        const string source = "44444444-4444-4444-4444-444444444444", copy = "55555555-5555-5555-5555-555555555555";
+        var now = DateTime.UtcNow;
+        Conversation(Work, source, now.AddHours(-2));
+        Conversation(Work, copy, now.AddMinutes(-1));
+        IReadOnlyList<string>? Resume(params string[] args) => ShellAgentResume.Find(100,
+            [P(100, 1, "bash"), P(200, 100, "claude", args)], Projects, _ => Work, now).Argv;
+        Assert.Equal(["claude", "--resume", copy], Resume("--resume", source, "--fork-session", "--session-id", copy));
+        Assert.Equal(["claude", "--resume", copy], Resume("--resume", source, "--fork-session"));
+    }
+
     /// <summary>No conversation to find, or no Claude at all: the shell comes back as it is, and says why.</summary>
     [Fact]
     public void WithoutAConversation_TheShellStaysAShell()
@@ -420,48 +434,6 @@ public sealed class ResumeRestTests : IDisposable
         var none = next.Take("p-bash2")!;
         Assert.Null(none.ShellResume);
         Assert.Equal("no-conversation-found", none.ShellResumeWhy);
-    }
-
-    /// <summary>The resume waits for the shell to draw its prompt and go quiet, and is never typed into a shell that ended.</summary>
-    [Fact]
-    public async Task TheResume_WaitsForTheShellsPrompt()
-    {
-        var screens = new Queue<string?>([null, "", "user@host:~$ "]);
-        string? last = null;
-        var quietReads = 0;
-        var clock = new JumpingTimeProvider(); // the wait's own time: on a real clock a stalled machine used up the limit, with no quiet read
-        var ready = await ShellAgentResume.WaitUntilReadyAsync(() =>
-        {
-            if (screens.Count > 0) last = screens.Dequeue();
-            else quietReads++;
-            return last;
-        }, () => true, clock);
-        Assert.True(ready);
-        Assert.Empty(screens);
-        Assert.True(quietReads >= 1);
-        Assert.Equal(TimeSpan.FromMilliseconds(300) + ShellAgentResume.Quiet, clock.Elapsed); // two polls to the prompt, then the quiet
-
-        Assert.False(await ShellAgentResume.WaitUntilReadyAsync(() => "$ ", () => false, new JumpingTimeProvider()));
-    }
-
-    /// <summary>
-    /// A shell that never goes quiet, or draws nothing, is typed into once the wait is over: its terminal keeps the line until
-    /// the shell reads it. Not one that ended meanwhile.
-    /// </summary>
-    [Theory]
-    [InlineData(true)]
-    [InlineData(false)]
-    public async Task TheResume_IsTypedAnywayOnceTheWaitIsOver(bool draws)
-    {
-        foreach (var lives in new[] { true, false })
-        {
-            var clock = new JumpingTimeProvider();
-            var reads = 0;
-            var ready = await ShellAgentResume.WaitUntilReadyAsync(() => draws ? $"loading {++reads}" : null,
-                () => lives || clock.Elapsed < ShellAgentResume.ReadyWait, clock);
-            Assert.Equal(lives, ready);
-            Assert.Equal(TimeSpan.FromMilliseconds(10_050), clock.Elapsed); // the first look, one each 150 ms, past the ten seconds
-        }
     }
 
     /// <summary>The line is quoted in the shell's own way only when a word needs it.</summary>

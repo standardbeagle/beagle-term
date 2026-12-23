@@ -60,6 +60,12 @@ internal sealed partial class AcpRpcHandler : RpcHandlerBase, IAsyncDisposable
     private readonly AsyncLocal<string?> _sendingPromptId = new();
 
     /// <summary>
+    /// The queue item whose prompt is about to be raised as sent: set by <see cref="PublishQueue"/>, read by
+    /// onPromptSent, which <c>StartTurn</c> raises right after it on the same thread.
+    /// </summary>
+    private readonly AsyncLocal<string?> _sentQueueItem = new();
+
+    /// <summary>
     /// The daemon-owned prompt queue (design §6.1): what is typed while the agent is mid-turn, sent one per
     /// turn end. Fed the agent's facts from the events below; told the user's ops by <c>acp.queue</c>.
     /// </summary>
@@ -188,12 +194,21 @@ internal sealed partial class AcpRpcHandler : RpcHandlerBase, IAsyncDisposable
         // other way round. One delivery, raised before the agent is handed the prompt: a window hears it exactly once,
         // ahead of anything the agent says in answer.
         Action<string, string> onPromptSent = (sid, text) =>
+        {
+            var queuedId = _sentQueueItem.Value;
+            _sentQueueItem.Value = null;
+            // The end of a turn drains the queue, in the context that turn was started in: the id there is the prompt's
+            // that started it, not this one's.
+            var promptId = queuedId is null ? _sendingPromptId.Value : null;
             _surface.SendGated(sid, "acp.update", new
             {
                 sessionId = sid,
                 kind = "user_message_chunk",
                 update = new { sessionUpdate = "user_message_chunk", content = new { type = "text", text } },
-            }, "acp.prompted", new { sessionId = sid, content = text, promptId = _sendingPromptId.Value });
+            }, "acp.prompted", new { sessionId = sid, content = text, promptId, queuedId },
+                // The chat passes over a prompt without an id as one it sent itself, which a window still attaching did not.
+                behindAttach: promptId is not null || queuedId is not null);
+        };
 
         _tracker.Track(() => _acp.PromptSent += onPromptSent, () => _acp.PromptSent -= onPromptSent);
         _tracker.Track(() => _acp.DeltaReceived += onDelta, () => _acp.DeltaReceived -= onDelta);
@@ -328,13 +343,14 @@ internal sealed partial class AcpRpcHandler : RpcHandlerBase, IAsyncDisposable
     /// <summary>Every change to a chat's queue, to its window: unjournaled, on the chat's chain.</summary>
     private void PublishQueue(string sessionId, ChatQueueSnapshot queue, ChatQueueItem? sent)
     {
+        if (sent is not null) _sentQueueItem.Value = sent.Id;
         _surface.SendUnjournaled(sessionId, "acp.queue", new
         {
             sessionId,
             queue = queue.ToWire(),
             // The prompt the daemon just handed to the agent: the window shows it as the user's message. Whoever follows
             // the chat without holding it (a phone, acp.watch) hears of it as of any prompt, from onPromptSent — which
-            // carries no promptId for this one, so the holder, having shown `sent`, passes over it.
+            // carries this item's id for this one, so the holder, having shown `sent`, passes over it.
             sent = sent?.ToWire(),
         });
     }
@@ -966,9 +982,10 @@ internal sealed partial class AcpRpcHandler : RpcHandlerBase, IAsyncDisposable
         _turns.Forget(sessionId);
         _chatSessionManagers.TryRemove(sessionId, out _);
         EndChatCaller(sessionId);
+        // Marked first: an attach being answered right now drops the announcement and states this instead.
+        _journal.MarkExited(sessionId);
         _surface.Announce(sessionId, "acp.closed", new { sessionId });
         _surface.EndWatchesOfSession(sessionId);
-        _journal.MarkExited(sessionId);
         // The user's own end of the chat: its queue goes with it. A file left behind is logged, never a failed close.
         try { await _queue.ForgetAsync(sessionId, ct); }
         catch (Exception ex) when (ex is not OperationCanceledException) { RpcErrorScrub.LogFault("acp queue forget", ex); }

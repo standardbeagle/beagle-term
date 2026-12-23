@@ -131,7 +131,7 @@ desktop record and an interruption, with no single list showing live and ended p
 Every push except `operation.*` goes to "the owner", and the owner is always a GUI. A CLI or second
 client learns state by asking: `term wait` (and the MCP `terminal_wait`) sends one
 `process.waitActivity`, which the daemon answers when the state is reached (`ActivityWait` owns the
-rule; it polls its own records, bounded at an hour, under the `$/progress` heartbeat). `operation.subscribe` is the one fan-out subscription that already exists,
+rule over the count of changes the terminal keeps; it is woken by events, polls beside them, and is bounded at an hour, under the `$/progress` heartbeat). `operation.subscribe` is the one fan-out subscription that already exists,
 and it is bounded per client (`MaxSubscriptionsPerClient = 256`).
 
 **Gap (ask 3):** there is no event stream a non-owner can subscribe to, no event that carries host

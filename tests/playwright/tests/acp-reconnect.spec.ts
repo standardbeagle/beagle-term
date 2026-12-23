@@ -1,3 +1,4 @@
+// e2e: linux
 import { test, expect } from '@playwright/test';
 import {
   closeAllSessions,

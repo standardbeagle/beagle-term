@@ -160,8 +160,54 @@ internal sealed record HandedProcess
     public HandedTurn? Turn { get; init; }
     /// <summary>Whether its parent was told it needs input (the note is sent once per wait); absent when it never waited.</summary>
     public HandedAttention? Attention { get; init; }
+    /// <summary>The line that resumes its agent, while it is held (<see cref="HeldShellResume"/>); absent when none is, and from an older donor.</summary>
+    public HandedShellResume? HeldResume { get; init; }
     /// <summary>A pipes process: its line-protocol state.</summary>
     public HandedPipeState? PipeState { get; init; }
+}
+
+/// <summary>An agent's resume line not yet typed into its restarted shell: the ledger decision it came from, and the command.</summary>
+internal sealed record HandedShellResume
+{
+    public required string ProcessId { get; init; }
+    public string? Agent { get; init; }
+    public bool Continue { get; init; }
+    public string Why { get; init; } = "";
+    public string Cut { get; init; } = "";
+    public string Action { get; init; } = "";
+    public string? Cwd { get; init; }
+    public bool ByHandOnly { get; init; }
+    /// <summary>It may have been typed already: the successor offers it, and does not type it by itself.</summary>
+    public bool MayBeTyped { get; init; }
+    /// <summary>The user closed its note: the successor does not put it back.</summary>
+    public bool NoteClosed { get; init; }
+    public List<string> Argv { get; init; } = [];
+    /// <summary>The conversation this shell held before another agent was started in it by hand: offered once this one is resumed.</summary>
+    public HandedShellResume? Then { get; init; }
+
+    /// <summary>How many conversations one shell keeps waiting behind each other.</summary>
+    internal const int MaxWaiting = 8;
+
+    /// <summary>
+    /// For a daemon that can't know whether it was typed already: only the user's press types it. A note closed while the
+    /// line would still have been typed by itself comes back, for now it takes a press.
+    /// </summary>
+    internal HandedShellResume LeftToUser() => this with { MayBeTyped = true, NoteClosed = NoteClosed && (MayBeTyped || ByHandOnly) };
+
+    /// <summary>For the time another agent runs in the shell: the user's to resume, with a note of its own.</summary>
+    internal HandedShellResume Waiting() => this with { ByHandOnly = true, NoteClosed = false, Then = Shorten(Then, MaxWaiting - 1) };
+
+    /// <summary>The user turned auto-continue off: resumed when they press, and told nothing then. Those behind it too.</summary>
+    internal HandedShellResume NotContinued() => this with { Continue = false, Then = Then?.NotContinued() };
+
+    private static HandedShellResume? Shorten(HandedShellResume? then, int left)
+    {
+        if (then is null) return null;
+        if (left > 0) return then with { Then = Shorten(then.Then, left - 1) };
+        for (var gone = then; gone is not null; gone = gone.Then)
+            ServerLog.Log($"shellResume: more than {MaxWaiting} conversations wait for one shell: {gone.Agent} {Shutdown.ShellAgentResume.ConversationId(gone.Argv) ?? "-"} is not kept");
+        return null;
+    }
 }
 
 /// <summary>

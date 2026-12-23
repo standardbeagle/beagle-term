@@ -1,3 +1,4 @@
+// e2e: linux
 import { test, expect } from '../fixtures/shared';
 import { closeDockedProcesses, leaveOneShell, resetAppState, textarea } from '../fixtures/index';
 import { addSecondProcess, contextMenuAction, dockCards, dockSidebar, emptyDock } from '../fixtures/dock';

@@ -1,3 +1,4 @@
+// e2e: windows: drives WSL
 /**
  * The Desktops rail's rows hold still while their details load.
  *

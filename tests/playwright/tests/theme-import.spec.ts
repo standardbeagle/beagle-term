@@ -1,3 +1,4 @@
+// e2e: linux
 /**
  * Settings > Appearance imports a Ghostty colour scheme: the terminal colours change, the choice is
  * remembered, and deleting it puts the app back on System. Stored in this browser profile's localStorage.

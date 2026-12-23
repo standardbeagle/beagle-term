@@ -1,3 +1,4 @@
+// e2e: linux
 /**
  * Raw loading tests — cold start, no session reuse.
  * These are the ONLY tests that navigate to a fresh page per test.

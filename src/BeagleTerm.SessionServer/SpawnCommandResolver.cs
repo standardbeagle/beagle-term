@@ -184,7 +184,7 @@ internal static class SpawnCommandResolver
 /// plus the command name the client itself sent (length-capped), so it is safe to return over
 /// the wire (security rule 3) — and it says what to do, which "Internal error" never did.
 /// </summary>
-internal class ExecutableNotFoundException : Exception
+internal class ExecutableNotFoundException : Exception, IQuotesCommand
 {
     public ExecutableNotFoundException(string command, Exception? inner = null)
         : base(BuildMessage(command), inner)
@@ -200,6 +200,9 @@ internal class ExecutableNotFoundException : Exception
     }
 
     public string Command { get; }
+
+    public string LogMessage => $"{CommandLog.Program(Command)} cannot be started here ({Reason})";
+    public override string ToString() => CommandLog.Trace(this);
 
     /// <summary>The refusal's <c>data.reason</c>.</summary>
     public string Reason { get; } = "not-found";

@@ -102,7 +102,9 @@ export function formatPlacePath(
   if (full === '~' || full.startsWith('~/') || full.startsWith('~\\')) { head = '~' + sep; rest = full.slice(2); }
   else if (drive) { head = drive[0]; rest = full.slice(drive[0].length); }
   else if (full.startsWith('/') || full.startsWith('\\')) { head = sep; rest = full.slice(1); }
-  const segments = rest.split(/[\\/]/).filter(Boolean);
+  // Off Windows a backslash is part of a folder's name (`/srv/client\api`), not a separator.
+  const posix = /^~?\//.test(full) && !isCaseInsensitivePlatform(platform);
+  const segments = rest.split(posix ? '/' : /[\\/]/).filter(Boolean);
   if (segments.length === 0) return full;
   const lead = head + '…' + sep;
   for (let k = segments.length - 1; k >= 1; k--) {

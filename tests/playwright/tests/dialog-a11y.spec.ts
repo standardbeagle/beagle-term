@@ -1,3 +1,4 @@
+// e2e: windows: Linux headless rendering fails axe color-contrast (Linux tier run 2026-12-13)
 import type { Page } from '@playwright/test';
 import { test, expect } from '../fixtures/shared';
 import { AxeBuilder } from '@axe-core/playwright';

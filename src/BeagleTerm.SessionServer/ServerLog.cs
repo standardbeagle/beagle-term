@@ -350,13 +350,12 @@ internal static class ServerLog
     internal readonly record struct Rotation(bool Rotated, IReadOnlyList<string> Removed);
 
     /// <summary>
-    /// Once <paramref name="path"/> has reached <paramref name="maxBytes"/>: removes every numbered
-    /// backup that would land past <paramref name="backups"/> (the oldest, and any a larger bound
-    /// left behind), moves each remaining <c>path.N</c> to <c>path.N+1</c> oldest first, and the
-    /// current file to <c>path.1</c>. Only <c>path.&lt;number&gt;</c> files are this log's history;
-    /// nothing else in the directory is touched. A move that fails throws (the caller's backoff
-    /// owns retrying); what moved before it stays moved, and a retry carries on from there, so a
-    /// failure can cost a backup slot but never overwrites a newer file with an older one.
+    /// Once <paramref name="path"/> has reached <paramref name="maxBytes"/>: moves it aside to <c>path.0</c>, then
+    /// makes it <c>path.1</c> (<see cref="ShiftBackups"/>). Aside FIRST, and that move throws when it fails (the
+    /// caller's backoff owns retrying): it is the one another process refuses by holding the file, and with the
+    /// backups shifted before it, every retry cost the oldest of them until none was left. A shift that fails after
+    /// it leaves the file at <c>path.0</c>, and the next rotation finishes that before it moves anything else.
+    /// Only <c>path.&lt;number&gt;</c> files are this log's history; nothing else in the directory is touched.
     /// </summary>
     internal static Rotation RotateKeeping(string path, long maxBytes, int backups)
     {
@@ -364,6 +363,35 @@ internal static class ServerLog
         if (!info.Exists || info.Length < maxBytes) return new Rotation(false, []);
         backups = Math.Max(1, backups);
 
+        var removed = new List<string>();
+        if (File.Exists(path + ".0")) ShiftBackups(path, backups, removed);
+        File.Move(path, path + ".0");
+        try { ShiftBackups(path, backups, removed); }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { /* finished by the next rotation */ }
+        return new Rotation(true, removed);
+    }
+
+    /// <summary>
+    /// Moves <c>path.0</c> to <c>path.1</c>, and each backup in its way up one number, oldest first, as far as the first
+    /// free number. With none free the oldest makes room; what a larger bound left past <paramref name="backups"/> goes too.
+    /// </summary>
+    private static void ShiftBackups(string path, int backups, List<string> removed)
+    {
+        var numbered = Backups(path);
+        var free = Enumerable.Range(1, backups).FirstOrDefault(n => !numbered.ContainsKey(n));
+        foreach (var (n, file) in numbered)
+        {
+            if (n < backups || (n == backups && free != 0)) continue;
+            File.Delete(file);
+            removed.Add(Path.GetFileName(file));
+        }
+        for (var n = (free == 0 ? backups : free) - 1; n >= 0; n--)
+            File.Move($"{path}.{n}", $"{path}.{n + 1}");
+    }
+
+    /// <summary>The numbered backups of <paramref name="path"/>, one still on its way (<c>.0</c>) included.</summary>
+    private static SortedDictionary<int, string> Backups(string path)
+    {
         var dir = Path.GetDirectoryName(Path.GetFullPath(path))!;
         var name = Path.GetFileName(path);
         var numbered = new SortedDictionary<int, string>();
@@ -373,22 +401,10 @@ internal static class ServerLog
             var fileName = Path.GetFileName(file);
             if (fileName.Length <= name.Length + 1 || !fileName.StartsWith(name + ".", StringComparison.Ordinal)) continue;
             var suffix = fileName[(name.Length + 1)..];
-            if (suffix.All(char.IsAsciiDigit) && int.TryParse(suffix, out var n) && n > 0)
+            if (int.TryParse(suffix, out var n) && n >= 0 && suffix == n.ToString(System.Globalization.CultureInfo.InvariantCulture))
                 numbered[n] = file;
         }
-
-        var removed = new List<string>();
-        foreach (var (n, file) in numbered)
-        {
-            if (n < backups) continue;
-            File.Delete(file);
-            removed.Add(Path.GetFileName(file));
-        }
-        foreach (var n in numbered.Keys.Where(n => n < backups).OrderDescending())
-            File.Move(numbered[n], $"{path}.{n + 1}", overwrite: true);
-
-        File.Move(path, path + ".1", overwrite: true);
-        return new Rotation(true, removed);
+        return numbered;
     }
 
     /// <summary>The <c>[Rotate]</c> line a rotation leaves at the top of the fresh file.</summary>

@@ -124,7 +124,8 @@
         <ProjectMessages {store} rows={messages} {shown} />
       {:else if group.key}
         <ProjectSummary load={(p) => store.projectSummary(p)} project={{ hostKey: group.hostKey, key: group.key }}
-          active={shown} onjump={jump} />
+          active={shown} onjump={jump}
+          onanswer={scopes.includes('respond') ? (at, promptId, choice) => store.pressChoice(at, promptId, choice) : undefined} />
       {:else}
         <p class="muted" data-testid="mobile-project-summary-none">These terminals are in no project, so there is no summary.</p>
       {/if}

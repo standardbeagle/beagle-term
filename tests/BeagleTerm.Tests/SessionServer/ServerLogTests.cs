@@ -264,6 +264,49 @@ public class ServerLogTests
     }
 
     [Fact]
+    public void ARotationThatKeepsFailing_CostsNoBackup()
+    {
+        using var dir = TestTempDir.Create("serverlog");
+        var path = Path.Combine(dir.Path, "server.log");
+        var full = new string('x', 64);
+        File.WriteAllText(path, full);
+        File.WriteAllText(path + ".2", "older");
+        File.WriteAllText(path + ".3", "oldest");
+        Directory.CreateDirectory(path + ".1"); // refuses the move to it, on every system
+
+        // The first try gets the file aside; the rest find it there and leave the next one alone.
+        Assert.True(ServerLog.RotateKeeping(path, maxBytes: 64, backups: 3).Rotated);
+        File.WriteAllText(path, full + "next");
+        for (var i = 0; i < 5; i++)
+            Assert.ThrowsAny<Exception>(() => ServerLog.RotateKeeping(path, maxBytes: 64, backups: 3));
+        Assert.Equal("older", File.ReadAllText(path + ".2"));
+        Assert.Equal("oldest", File.ReadAllText(path + ".3"));
+
+        Directory.Delete(path + ".1");
+        Assert.True(ServerLog.RotateKeeping(path, maxBytes: 64, backups: 3).Rotated);
+        Assert.Equal(full + "next", File.ReadAllText(path + ".1"));
+        Assert.Equal(full, File.ReadAllText(path + ".2"));
+        Assert.Equal("older", File.ReadAllText(path + ".3"));
+        Assert.False(File.Exists(path + ".0"));
+    }
+
+    [Fact]
+    public void AFileAnotherProgramHolds_CostsNoBackupOnWindows()
+    {
+        if (!OperatingSystem.IsWindows()) return; // elsewhere an open file can be moved
+        using var dir = TestTempDir.Create("serverlog");
+        var path = Path.Combine(dir.Path, "server.log");
+        File.WriteAllText(path, new string('x', 64));
+        for (var i = 1; i <= 3; i++) File.WriteAllText($"{path}.{i}", $"b{i}");
+
+        using (new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite))
+            for (var i = 0; i < 5; i++)
+                Assert.ThrowsAny<IOException>(() => ServerLog.RotateKeeping(path, maxBytes: 64, backups: 3));
+
+        for (var i = 1; i <= 3; i++) Assert.Equal($"b{i}", File.ReadAllText($"{path}.{i}"));
+    }
+
+    [Fact]
     public void ASmallFileIsNotRotatedByTheBoundedRotationEither()
     {
         var dir = TestTemp.CreateSubdirectory("serverlog-");

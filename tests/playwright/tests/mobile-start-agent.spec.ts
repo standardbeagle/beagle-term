@@ -1,3 +1,4 @@
+// e2e: linux
 /**
  * "Start agent" on the phone (docs/design/web-client/DESIGN.md, "Spawning from the phone"): from a project's sheet the
  * phone queues a claude or agy session on that project's host, through the host's backlog, and the sheet follows the

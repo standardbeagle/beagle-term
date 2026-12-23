@@ -121,6 +121,15 @@ internal sealed class UserDraft
         get { lock (_lock) return (_replyOpen ? _replyAnswerSeq : _answerSeq) + (_others?.AnswerSeq ?? 0); }
     }
 
+    /// <summary>
+    /// Counts every key a person typed here, whatever it is: a key that draws text at the prompt without leaving a draft
+    /// this can read (an arrow that recalls a command) still means the line is not the empty one it was.
+    /// </summary>
+    internal long LineSeq
+    {
+        get { lock (_lock) return (_replyOpen ? _replyKeySeq + _replyAnswerSeq : _keySeq + _answerSeq) + (_others?.LineSeq ?? 0); }
+    }
+
     /// <summary>The open line as a live upgrade carries it (never its text); null when there is none.</summary>
     internal LiveUpgrade.HandedDraft? ForHandover()
     {

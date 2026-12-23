@@ -1,0 +1,87 @@
+// UNPROTECTED VARIANT of ../prompt-answer-race.kdl, for evidence only: a press is typed on its first check, whatever the screen shows by then.
+// `statewalk check` on it must report the violation; testwalk does not run it.
+// A press on an answer button for a question an agent program asks on its own screen (PromptReader,
+// ProcessRpcHandler.Prompts: process.answerPrompt). The project panel and the phone show the question and its choices. The
+// program knows nothing of either: it takes keys, and it may ask something else, or end, at any moment. Both devices may
+// have been pressed while the question stood there.
+//
+// The protection: the press names the question it was drawn from. The daemon reads the screen again under the terminal's
+// lock for typed input, right before it types, and types only if that same question still stands there and nobody has
+// typed since. Otherwise nothing is typed and the press is refused.
+//
+// Safety: a question hears at most one press (`one-answer`), and a question nobody was shown hears none (`right-question`).
+// Without it, statewalk check finds: checked, changes, stale; and checked on both, first, second.
+//
+// Driven with one pause point: `prompt.answer.checked`, after the first check and before the lock.
+// Not modelled: the milliseconds between the last look at the screen and the Enter key, in which the program could still
+// change its question. The daemon does not control the program and cannot close that gap.
+model "unprotected-prompt-answer-race"
+fixture "one-prompt-on-two-devices"
+
+actor "daemon" role="daemon"
+
+machine "Question" {
+    state "Open" initial=#true terminal=#true observe="the program shows the question the devices were given; it has heard nothing"
+    state "Changed" terminal=#true observe="the program shows another question; it has heard nothing"
+    state "Answered" terminal=#true observe="the first question heard one press"
+    state "AnsweredTwice" terminal=#true observe="the program heard two presses"
+    state "AnsweredWrong" terminal=#true observe="the other question heard a press that was meant for the first"
+    state "Ended" terminal=#true observe="the program has ended; it heard nothing"
+    instance "prompt"
+
+    action "changes" environment=#true description="the program asks something else" {
+        move from="Open" to="Changed"
+        roles "daemon"
+    }
+    action "ends" environment=#true description="the program ends" {
+        move from="Open" to="Ended"
+        move from="Changed" to="Ended"
+        roles "daemon"
+    }
+}
+
+machine "Press" {
+    state "Unsent" initial=#true terminal=#true observe="nothing was pressed on this device"
+    state "Checked" observe="the press passed the first check and stands before the lock"
+    state "Given" terminal=#true observe="the device was told that it was sent"
+    state "Refused" terminal=#true observe="the device was told that nothing was sent"
+    instance "window"
+    instance "phone"
+
+    action "checked" environment=#true description="the user presses while the question stands there" {
+        move from="Unsent" to="Checked"
+        roles "daemon"
+        requires "prompt is Open" bound=#true
+    }
+    action "first" environment=#true description="the press is typed" {
+        move from="Checked" to="Given"
+        roles "daemon"
+        requires "prompt is Open" bound=#true
+        effect instance="prompt" from="Open" to="Answered"
+    }
+    action "second" environment=#true description="the question was answered since the press was checked, and this one is typed too" {
+        move from="Checked" to="Given"
+        roles "daemon"
+        requires "prompt is Answered" bound=#true
+        effect instance="prompt" from="Answered" to="AnsweredTwice"
+    }
+    action "stale" environment=#true description="the program asked something else since the press was checked, and the press answers that" {
+        move from="Checked" to="Given"
+        roles "daemon"
+        requires "prompt is Changed" bound=#true
+        effect instance="prompt" from="Changed" to="AnsweredWrong"
+    }
+    action "gone" environment=#true description="the program ended since the press was checked" {
+        move from="Checked" to="Refused"
+        roles "daemon"
+        requires "prompt is Ended" bound=#true
+    }
+    action "late" environment=#true description="a device that still shows the old question is pressed" {
+        move from="Unsent" to="Refused"
+        roles "daemon"
+        requires "prompt is Answered or prompt is Changed or prompt is Ended" bound=#true
+    }
+}
+
+invariant "one-answer" "count(Question, AnsweredTwice) == 0"
+invariant "right-question" "count(Question, AnsweredWrong) == 0"

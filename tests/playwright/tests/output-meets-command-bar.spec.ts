@@ -1,3 +1,4 @@
+// e2e: linux
 /**
  * Nothing renders between a pane's output and its command bar: the output's last line sits directly on the bar.
  *

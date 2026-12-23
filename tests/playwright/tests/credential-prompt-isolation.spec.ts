@@ -1,3 +1,4 @@
+// e2e: windows: branches on win32
 import type { Page } from '@playwright/test';
 import { test, expect } from '@playwright/test';
 import { waitForSession, checkSshFixture, checkWorkspaceServer, closeAllSessions } from '../fixtures';
