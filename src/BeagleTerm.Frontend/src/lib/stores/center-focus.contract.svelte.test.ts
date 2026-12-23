@@ -335,6 +335,58 @@ describe('rule b: a terminal the user started', () => {
     expect(d1.input.value).toBe('');
   });
 
+  it('a line typed after docking the new program stays in the input when its terminal comes back', () => {
+    const store = createCenterFocus();
+    install(store);
+    const d1 = desktop('d1');
+    d1.input.focus();
+    store.noteSubmit('d1');
+    const b = block(d1.out, 'e1');
+    b.helper.focus();
+    store.noteTakenOut('e1');
+    b.container.remove();
+    d1.input.focus();
+    d1.input.value = 'git push';
+    const back = block(d1.out, 'e2');
+    const typed: string[] = [];
+    disposers.push(store.registerTypeSink(back.container, (data) => typed.push(data)));
+    back.helper.focus();
+    expect(typed.join('')).toBe('');
+    expect(d1.input.value).toBe('git push');
+  });
+
+  it('docking another terminal leaves the typing ahead of the one that is starting', () => {
+    const store = createCenterFocus();
+    install(store);
+    const d1 = desktop('d1');
+    block(d1.out, 'old');
+    d1.input.focus();
+    store.noteSubmit('d1');
+    store.noteTakenOut('old');
+    d1.input.value = 'early';
+    const b = block(d1.out, 'e1');
+    const typed: string[] = [];
+    disposers.push(store.registerTypeSink(b.container, (data) => typed.push(data)));
+    b.helper.focus();
+    expect(typed.join('')).toBe('early');
+  });
+
+  it('a docked terminal put back while another program starts does not get the text typed for that one', () => {
+    const store = createCenterFocus();
+    install(store);
+    const d1 = desktop('d1');
+    d1.input.focus();
+    store.noteSubmit('d1');
+    d1.input.value = 'early';
+    store.giveToAttach('d1', 'process:old');
+    const b = block(d1.out, 'e-old');
+    const typed: string[] = [];
+    disposers.push(store.registerTypeSink(b.container, (data) => typed.push(data)));
+    b.helper.focus();
+    expect(typed.join('')).toBe('');
+    expect(d1.input.value).toBe('early');
+  });
+
   it('reads the text from the submitting process, not the field (which shows the new foreground)', () => {
     const store = createCenterFocus();
     install(store);

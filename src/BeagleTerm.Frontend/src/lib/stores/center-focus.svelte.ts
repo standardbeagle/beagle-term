@@ -589,10 +589,13 @@ export function createCenterFocus(deps: CenterFocusDeps = defaultDeps) {
    */
   function noteLeftProgram(target: HTMLElement, newProgram: boolean): void {
     if (newProgram) reached = target.closest('.xterm');
-    else if (lastSubmit && reached?.isConnected && isTypingTarget(target)) {
-      lastSubmit.over = true;
-      lastSubmit = null;
-    }
+    else if (reached?.isConnected && isTypingTarget(target)) endSubmit();
+  }
+
+  /** Text typed from now on is not for the program of the last submit. */
+  function endSubmit(): void {
+    if (lastSubmit) lastSubmit.over = true;
+    lastSubmit = null;
   }
 
   /** Window focusin: remember, per desktop, what the user is in. */
@@ -756,11 +759,26 @@ export function createCenterFocus(deps: CenterFocusDeps = defaultDeps) {
      * The user asked to see a running terminal that is about to mount on `desktopId` as a block
      * attached to process `key` (a docked terminal put back into the main panel): it takes the
      * keyboard when it mounts, as a terminal the user just started does. An attached block takes
-     * none on its own (claimSpawn), and this one was asked for.
+     * none on its own (claimSpawn), and this one was asked for. It is not the program a submit is
+     * starting, so what is in the command input stays there.
      */
     giveToAttach(desktopId: string | null, key: string): void {
       if (!desktopId) return;
+      if (lastSubmit?.desktopId === desktopId) endSubmit();
       handOver(desktopId, key, { claim: ATTACH_GRANT, pending: '', hadFocus: true });
+    },
+
+    /**
+     * The user takes the terminal block of `executionId` out of the transcript (to the dock, a tile, another
+     * desktop). If it holds the program of the last submit, they are done starting it: a line typed after this is
+     * not for it, wherever its terminal shows again. Called while the block is still there.
+     */
+    noteTakenOut(executionId: string): void {
+      for (const xterm of deps.doc()?.querySelectorAll<HTMLElement>('.xterm') ?? []) {
+        if (xterm.closest('[data-execution-id]')?.getAttribute('data-execution-id') !== executionId) continue;
+        const desktopId = desktopOf(xterm);
+        if (desktopId && inNewProgram(xterm, desktopId)) endSubmit();
+      }
     },
 
     /** The hand-over for a block mounting on `desktopId` for process `key`, once. */

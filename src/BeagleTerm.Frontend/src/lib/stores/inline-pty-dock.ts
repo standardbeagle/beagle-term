@@ -31,6 +31,7 @@ import type { DesktopContext } from './desktop-shared';
 import { successorForegroundProcessId } from './desktop-shared';
 import type { TileCommandSource } from '$lib/utils/desktop-pty-tile';
 import { turnIndex, ptyWorkKey } from './turn-index.svelte';
+import { centerFocus } from './center-focus.svelte';
 
 export interface InlinePtyDockDeps {
   ctx: DesktopContext;
@@ -249,6 +250,8 @@ export function createInlinePtyDock(deps: InlinePtyDockDeps) {
     // retire below leaves the turn alone.
     turnIndex.adopt(ptyWorkKey(daemonProcessId), { processId: tileId });
 
+    // A line typed into the prompt from here on is the prompt's, also when this terminal comes back.
+    centerFocus.noteTakenOut(executionId);
     // Out of the transcript without ending the process: the binding is taken, not killed, and
     // the block's own unmount is a detach.
     ctx.takeLiveInlinePtySession(executionId);

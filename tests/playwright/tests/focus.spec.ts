@@ -25,6 +25,7 @@ import {
   tabs,
   textarea,
   waitForSession, addShellProcess } from '../fixtures';
+import { dockCards, unfoldDock } from '../fixtures/dock';
 import { E2E_INSTANCE } from '../fixtures/remote-layout';
 import { e2eTmpdir } from '../fixtures/temp';
 
@@ -349,6 +350,36 @@ test.describe('b. processes the user starts', () => {
     await page.keyboard.type('after-exit');
     await expectSentinelOnlyIn(page, d1, 'after-exit');
     await expectOnlyIn(page, { 'after-exit': d1, 'ahead-sentinel': null, 'live-sentinel': null });
+  });
+
+  test('a line typed after docking the program stays in the input when the program is put back', async ({ localPage: page }) => {
+    const d1 = await activeDesktopId(page);
+    const sent = captureTerminalInput(page);
+    await page.reload();
+    await expect(textarea(page)).toHaveAttribute('placeholder', /Enter command/, { timeout: 60_000 });
+    await startMockTui(page);
+    await expect.poll(() => focusedWhere(page)).toBe(`xterm:${d1}`);
+
+    const block = await page.locator('.xterm').last().evaluate((el) => el.closest('[data-execution-id]')?.getAttribute('data-execution-id') ?? '');
+    const docked = await page.evaluate(async (id) => {
+      const { desktopStore } = (await import('/src/lib/stores/desktop.svelte.ts' as string)) as {
+        desktopStore: { dockTerminal(id: string): { ok: boolean; reason?: string } } };
+      return desktopStore.dockTerminal(id);
+    }, block);
+    expect(docked, JSON.stringify(docked)).toMatchObject({ ok: true });
+    await unfoldDock(page);
+    await expect(dockCards(page)).toHaveCount(1, { timeout: 10_000 });
+
+    await textarea(page).click();
+    await page.keyboard.type('next-command');
+    await dockCards(page).locator('.dock-restore').click();
+    await expect.poll(() => focusedWhere(page), { timeout: 15_000 }).toBe(`xterm:${d1}`);
+    await expectSentinelOnlyIn(page, d1, 'next-command');
+    // The keyboard is in the program, and what is typed now is all it gets.
+    await page.keyboard.type('exit\n');
+    await expect.poll(sent, { timeout: 15_000 }).toContain('exit');
+    expect(sent(), 'the line typed into the command input went to the program').not.toContain('next-command');
+    await clearInputs(page);
   });
 
   test('the same beside another tab whose terminal is still running, after a reload', async ({ localPage: page }) => {
