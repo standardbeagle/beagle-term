@@ -2,6 +2,7 @@
  * The two-way grid's view of a result: filter, sort and group, all inline and all on the rows the page already
  * holds (nothing re-runs). Pure, so the table and its tests share one definition of what a cell "says".
  */
+import { compareNames, count, stamp } from '$lib/utils/formats.svelte';
 import type { ColumnDef, ObjectData } from '$lib/types';
 
 export type SortDir = 'asc' | 'desc';
@@ -31,11 +32,34 @@ export function formatCellValue(value: unknown): string {
   return String(value);
 }
 
+/** An ISO instant that names its zone. Without one ("2026-12-18T14:14:00") nobody knows which moment it is. */
+const INSTANT = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(:\d{2}(\.\d+)?)?(Z|[+-]\d{2}:\d{2})$/;
+
+/** The moment a property holds, or null. */
+function instantOf(value: unknown): number | null {
+  if (typeof value !== 'string' || !INSTANT.test(value)) return null;
+  const at = Date.parse(value);
+  return Number.isNaN(at) ? null : at;
+}
+
+/** What the reader's own formats make of a property. The host's text for the cell is in the host's. */
+function ownText(obj: ObjectData, col: string): string | null {
+  const prop = obj.properties?.[col];
+  const at = instantOf(prop);
+  if (at !== null) return stamp(at);
+  if (typeof prop !== 'number') return null;
+  if (col === 'Length' && obj.kind === 'fileInfo') return count(prop);
+  if (col === 'CPU' && obj.kind === 'process') return count(prop, 2);
+  return null;
+}
+
 /**
  * The value for a header column on a row, by COLUMN IDENTITY, not grid position: a row's own columns, then its
  * property bag, then (for Name) its display name. Children can carry a different schema than the root listing.
  */
 export function cellText(obj: ObjectData, col: Pick<ColumnDef, 'name'>): string {
+  const own = ownText(obj, col.name);
+  if (own !== null) return own;
   const cols = obj.columns;
   if (cols && cols.length) {
     const idx = cols.findIndex(c => c.name === col.name);
@@ -47,10 +71,12 @@ export function cellText(obj: ObjectData, col: Pick<ColumnDef, 'name'>): string 
   return '';
 }
 
-/** The raw value sorting uses: the property when it is a number, else the cell text. */
+/** The raw value sorting uses: the property when it is a number or a moment, else the cell text. */
 function sortValue(obj: ObjectData, col: string): number | string {
   const prop = obj.properties?.[col];
   if (typeof prop === 'number') return prop;
+  const at = instantOf(prop);
+  if (at !== null) return at;
   const text = cellText(obj, { name: col });
   const n = parseSortableNumber(text);
   return n ?? text;
@@ -69,7 +95,6 @@ export function parseSortableNumber(text: string): number | null {
   return m[2] ? n * SIZE_UNITS[m[2].toLowerCase()] : n;
 }
 
-const collator = new Intl.Collator(undefined, { numeric: true, sensitivity: 'base' });
 
 export function compareRows(a: ObjectData, b: ObjectData, col: string): number {
   const va = sortValue(a, col);
@@ -80,7 +105,7 @@ export function compareRows(a: ObjectData, b: ObjectData, col: string): number {
   if (typeof vb === 'number') return 1;
   if (va === '' && vb !== '') return 1;
   if (vb === '' && va !== '') return -1;
-  return collator.compare(va, vb);
+  return compareNames(va, vb);
 }
 
 interface ParsedFilter { column: string | null; text: string }

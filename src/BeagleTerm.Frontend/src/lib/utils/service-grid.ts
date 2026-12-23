@@ -1,3 +1,5 @@
+import { count, stamp } from '$lib/utils/formats.svelte';
+
 export type ViewType = 'service' | 'log';
 
 export interface ColumnDef {
@@ -81,9 +83,9 @@ export function formatMemory(bytes: unknown): string {
   const n = Number(bytes);
   if (isNaN(n) || n === 0) return '0 B';
   if (n < 1024) return n + ' B';
-  if (n < 1048576) return (n / 1024).toFixed(1) + ' KB';
-  if (n < 1073741824) return (n / 1048576).toFixed(1) + ' MB';
-  return (n / 1073741824).toFixed(1) + ' GB';
+  if (n < 1048576) return count(n / 1024, 1) + ' KB';
+  if (n < 1073741824) return count(n / 1048576, 1) + ' MB';
+  return count(n / 1073741824, 1) + ' GB';
 }
 
 /** Format a .NET TimeSpan string for display. */
@@ -111,8 +113,7 @@ export function formatTimestamp(value: unknown): string {
   if (!value) return '';
   const d = new Date(String(value));
   if (isNaN(d.getTime())) return String(value);
-  return d.toLocaleDateString(undefined, { year: 'numeric', month: 'short', day: 'numeric' })
-    + ' ' + d.toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit', second: '2-digit' });
+  return stamp(d.getTime(), true);
 }
 
 /** Calculate CPU bar width as a percentage (0-100). */

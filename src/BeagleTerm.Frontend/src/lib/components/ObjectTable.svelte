@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { count } from '$lib/utils/formats.svelte';
   import { flushSync, onMount } from 'svelte';
   import type { ObjectData, ChildrenResultPayload, ColumnDef } from '$lib/types';
   import { send, on } from '$lib/stores/messages';
@@ -638,7 +639,7 @@
   // Get live CPU value for a process
   function getLiveCpu(obj: ObjectData): string | null {
     const cpu = liveUpdate(obj)?.cpuPercent;
-    return cpu == null ? null : cpu.toFixed(1);
+    return cpu == null ? null : count(cpu, 1);
   }
 
   function getLiveMemory(obj: ObjectData): string | null {

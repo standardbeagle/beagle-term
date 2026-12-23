@@ -1,5 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import type { ObjectData, ObjectActionDef } from '$lib/types';
+import { resolveFormats, useFormats } from '$lib/utils/formats.svelte';
 import {
   actionLabel,
   actionsWidth,
@@ -22,6 +23,7 @@ import {
   type FileEntry
 } from './file-entry';
 
+useFormats(resolveFormats({ locale: 'en-US', hourCycle: 'h23' }));
 const NOW = Date.parse('2026-11-17T12:00:00');
 
 function action(actionType: string, label = actionType): ObjectActionDef {
@@ -77,7 +79,7 @@ describe('toFileEntry', () => {
     expect(e.perms).toBe('-rw-r--r--');
     expect(e.owner).toBe('u');
     expect(e.group).toBe('staff');
-    expect(e.dateLabel).toBe('Nov 17 09:30');
+    expect(e.dateLabel).toBe('Nov 17, 09:30');
     expect(e.age).toBe('day');
     expect(e.suffix).toBe('');
   });
@@ -90,7 +92,7 @@ describe('toFileEntry', () => {
     expect(e.sizeBytes).toBeNull();
     expect(e.listPath).toBe('/home/u/src');
     // Older than six months: the year replaces the time, like ls.
-    expect(e.dateLabel).toBe('Jan  2  2025');
+    expect(e.dateLabel).toBe('Jan 2, 2025');
   });
 
   it('reads a ps-bash fileEntry row', () => {
@@ -166,9 +168,9 @@ describe('sizes and dates', () => {
     expect(humanSize(-1).bucket).toBe('none');
   });
 
-  it('lsDate pads the day and switches to the year past six months', () => {
-    expect(lsDate(Date.parse('2026-11-05T07:08:00'), NOW)).toBe('Nov  5 07:08');
-    expect(lsDate(Date.parse('2024-03-15T07:08:00'), NOW)).toBe('Mar 15  2024');
+  it('lsDate switches to the year past six months', () => {
+    expect(lsDate(Date.parse('2026-11-05T07:08:00'), NOW)).toBe('Nov 5, 07:08');
+    expect(lsDate(Date.parse('2024-03-15T07:08:00'), NOW)).toBe('Mar 15, 2024');
   });
 });
 

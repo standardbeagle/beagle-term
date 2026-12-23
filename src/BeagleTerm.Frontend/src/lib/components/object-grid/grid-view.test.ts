@@ -1,5 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import type { ColumnDef, ObjectData } from '$lib/types';
+import { resolveFormats, useFormats } from '$lib/utils/formats.svelte';
 import {
   EMPTY_VIEW, applyView, cellText, groupRows, isDefaultView, nextSort, parseFilter, parseSortableNumber
 } from './grid-view';
@@ -85,5 +86,32 @@ describe('grid view', () => {
     const odd = { id: 'x', typeName: 'T', displayName: 'shown', kind: 'generic', properties: { Extra: 5 }, columns: [], columnValues: [] } as unknown as ObjectData;
     expect(cellText(odd, { name: 'Extra' })).toBe('5');
     expect(cellText(odd, { name: 'Name' })).toBe('shown');
+  });
+});
+
+describe('the reader\'s own formats', () => {
+  const file = (id: string, at: string, length: number) => ({
+    id, typeName: 'System.IO.FileInfo', displayName: id, kind: 'fileInfo',
+    properties: { LastWriteTime: at, Length: length },
+    columns: [{ name: 'LastWriteTime', label: 'LastWriteTime' }, { name: 'Length', label: 'Length' }],
+    columnValues: ['12/18/2026 8:14 PM', '1,234,567']
+  }) as unknown as ObjectData;
+  const cell = (o: ObjectData, name: string) => cellText(o, { name });
+
+  it('writes a file\'s time and size for the reader, not the host', () => {
+    useFormats({ locale: 'de-DE', timeZone: 'Asia/Kolkata', hourCycle: 'h23', firstDay: 1 });
+    const f = file('a', '2026-12-18T20:14:00.0000000Z', 1234567);
+    expect(cell(f, 'LastWriteTime')).toMatch(/19\. Dez\. 2026.*01:44/);
+    expect(cell(f, 'Length')).toBe('1.234.567');
+    useFormats(resolveFormats());
+  });
+
+  it('keeps the host\'s text for a time that names no zone', () => {
+    expect(cell(file('a', '2026-12-18T20:14:00.0000000', 1), 'LastWriteTime')).toBe('12/18/2026 8:14 PM');
+  });
+
+  it('sorts times as moments', () => {
+    const files = [file('new', '2026-12-18T20:14:00Z', 1), file('old', '2026-02-01T09:00:00+01:00', 1), file('mid', '2026-11-30T00:00:00Z', 1)];
+    expect(applyView(files, files[0].columns!, { ...EMPTY_VIEW, sortBy: 'LastWriteTime' }).map(f => f.id)).toEqual(['old', 'mid', 'new']);
   });
 });

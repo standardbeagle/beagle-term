@@ -6,6 +6,7 @@
  * physical host, splitting a bar into the segments the snapshot already accounts for, filtering
  * and sorting rows the user asked to see.
  */
+import { count, dayTime } from '$lib/utils/formats.svelte';
 import type {
   FleetAgent, FleetAllocation, FleetAction, FleetCapacity, FleetHost, FleetMachine, FleetQueue,
   FleetRunDay, FleetSnapshot, FleetTime
@@ -44,9 +45,7 @@ export function ageText(since: FleetTime | null | undefined, now: number): strin
 
 /** "21:52", or "Dec 18, 21:52" on another day. */
 export function clockText(at: number, now: number): string {
-  const d = new Date(at);
-  const time = d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
-  return d.toDateString() === new Date(now).toDateString() ? time : `${d.toLocaleDateString([], { month: 'short', day: 'numeric' })}, ${time}`;
+  return dayTime(at, now);
 }
 
 type Contact = Pick<FleetMachine, 'state' | 'downSince' | 'answeredAt' | 'polledAt'>;
@@ -72,7 +71,7 @@ export function offlineText(m: Contact, now: number): string | null {
 export function memText(mb: number | undefined | null): string {
   if (mb === undefined || mb === null || !Number.isFinite(mb)) return '';
   if (Math.abs(mb) < 1024) return `${Math.round(mb)} MB`;
-  return `${(mb / 1024).toFixed(1)} GB`;
+  return `${count(mb / 1024, 1)} GB`;
 }
 
 /** "1.2 GB", "340 MB", "12 KB". */
@@ -82,7 +81,7 @@ export function bytesText(bytes: number | undefined | null): string {
   let v = bytes;
   let i = 0;
   while (Math.abs(v) >= 1024 && i < units.length - 1) { v /= 1024; i++; }
-  return i === 0 ? `${v} B` : `${v.toFixed(v >= 100 ? 0 : 1)} ${units[i]}`;
+  return i === 0 ? `${v} B` : `${count(v, v >= 100 ? 0 : 1)} ${units[i]}`;
 }
 
 /** Cores with at most one decimal: 3, 0.5, 2.3. */

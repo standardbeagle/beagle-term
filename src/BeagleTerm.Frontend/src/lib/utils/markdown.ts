@@ -1,5 +1,6 @@
 // Heavy (marked + KaTeX + its CSS + DOMPurify): never import this statically from startup code.
 // Chats reach it through `markdown-renderer.svelte.ts`, which loads it on first use.
+import { count } from '$lib/utils/formats.svelte';
 import { Marked, type MarkedExtension, type TokenizerExtension, type RendererExtension } from 'marked';
 import katex from 'katex';
 import 'katex/dist/katex.min.css';
@@ -412,7 +413,7 @@ function noticeCodeBlock(text: string, lang: string | undefined, note: string | 
 function noticeRichBlock(kind: 'mermaid' | 'chart', text: string): string {
   const cap = Math.min(NOTICE_MAX_RICH_SOURCE[kind], noticeLimits?.maxSourceChars ?? Infinity);
   const maxBlocks = Math.min(NOTICE_MAX_RICH_BLOCKS, noticeLimits?.maxBlocks ?? Infinity);
-  if (text.length > cap) return noticeCodeBlock(text, kind, `Not drawn: a ${kind} block is limited to ${cap.toLocaleString('en-US')} characters.`);
+  if (text.length > cap) return noticeCodeBlock(text, kind, `Not drawn: a ${kind} block is limited to ${count(cap)} characters.`);
   if (noticeRichBlocks >= maxBlocks) {
     return noticeCodeBlock(text, kind, `Not drawn: at most ${maxBlocks} diagrams and charts are drawn here.`);
   }

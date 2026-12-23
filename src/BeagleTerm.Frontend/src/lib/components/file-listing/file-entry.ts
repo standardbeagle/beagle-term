@@ -11,6 +11,7 @@
  *     `LastModified` (a host-formatted string).
  * Everything below reads either, and degrades to what the row's own columns say.
  */
+import { count, compareNames, dateText, dateTime, full } from '$lib/utils/formats.svelte';
 import type { ObjectActionDef, ObjectData } from '$lib/types';
 
 /** eza-style type families. Drives the name colour and the tile badge. */
@@ -126,22 +127,16 @@ export function humanSize(bytes: number): { num: string; unit: string; bucket: S
   let value = bytes;
   let i = 0;
   while (value >= 1024 && i < UNITS.length - 1) { value /= 1024; i++; }
-  const num = i === 0 ? String(Math.round(value)) : value < 10 ? value.toFixed(1) : String(Math.round(value));
+  const num = i === 0 ? String(Math.round(value)) : value < 10 ? count(value, 1) : String(Math.round(value));
   const bucket: SizeBucket = i === 0 ? 'b' : i === 1 ? 'k' : i === 2 ? 'm' : 'g';
   return { num, unit: UNITS[i], bucket };
 }
 
-const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
 const SIX_MONTHS = 182 * 24 * 3600 * 1000;
 
+/** Like `ls`: the time within six months, the year beyond. */
 export function lsDate(ms: number, now: number): string {
-  const d = new Date(ms);
-  const day = String(d.getDate()).padStart(2, ' ');
-  const head = `${MONTHS[d.getMonth()]} ${day}`;
-  if (Math.abs(now - ms) < SIX_MONTHS) {
-    return `${head} ${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
-  }
-  return `${head}  ${d.getFullYear()}`;
+  return Math.abs(now - ms) < SIX_MONTHS ? dateTime(ms) : dateText(ms);
 }
 
 export function ageBucket(ms: number | null, now: number): AgeBucket {
@@ -252,7 +247,7 @@ export function toFileEntry(obj: ObjectData, now: number): FileEntry {
     sizeBucket: size.bucket,
     mtime,
     dateLabel: mtime !== null ? lsDate(mtime, now) : rawDate,
-    dateFull: mtime !== null ? new Date(mtime).toLocaleString() : rawDate,
+    dateFull: mtime !== null ? full(mtime) : rawDate,
     age: ageBucket(mtime, now),
     perms,
     owner: str(p.Owner) || str(p.User),
@@ -265,7 +260,6 @@ export function toFileEntry(obj: ObjectData, now: number): FileEntry {
 export type SortKey = 'none' | 'name' | 'ext' | 'size' | 'mtime';
 export interface SortSpec { key: SortKey; desc: boolean }
 
-const collator = new Intl.Collator(undefined, { numeric: true, sensitivity: 'base' });
 
 /**
  * Sorts a copy. `none` keeps the host's order — the user may have piped through Sort-Object,
@@ -274,11 +268,11 @@ const collator = new Intl.Collator(undefined, { numeric: true, sensitivity: 'bas
 export function sortEntries(entries: readonly FileEntry[], sort: SortSpec): FileEntry[] {
   if (sort.key === 'none') return entries.slice();
   const dir = sort.desc ? -1 : 1;
-  const byName = (a: FileEntry, b: FileEntry) => collator.compare(a.name, b.name);
+  const byName = (a: FileEntry, b: FileEntry) => compareNames(a.name, b.name);
   const cmp = (a: FileEntry, b: FileEntry): number => {
     switch (sort.key) {
       case 'name': return byName(a, b);
-      case 'ext': return collator.compare(a.ext, b.ext) || byName(a, b);
+      case 'ext': return compareNames(a.ext, b.ext) || byName(a, b);
       // Directories have no size: they sort below every file, either direction.
       case 'size': {
         if (a.sizeBytes === null || b.sizeBytes === null) {

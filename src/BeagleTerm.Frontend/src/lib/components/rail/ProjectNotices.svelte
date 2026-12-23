@@ -14,6 +14,7 @@
    * here. The daemon of the posting terminal's host owns every notice; this only renders and sends
    * the user's acts.
    */
+  import When from '$lib/components/When.svelte';
   import { tick, untrack } from 'svelte';
   import { notices, type Notice } from '$lib/stores/posts.svelte';
   import { noticeColumn } from '$lib/stores/notice-column.svelte';
@@ -138,7 +139,7 @@
             <span class="dot" aria-hidden="true"></span>
             <span class="kind" class:warn={n.severity !== 'info'}>{KIND_WORD[n.kind]}</span>
             <span class="grow"></span>
-            <span class="when">{ago(n.updatedAt, railClock.now)}</span>
+            <span class="when"><When at={n.updatedAt}>{ago(n.updatedAt, railClock.now)}</When></span>
           </span>
           <span class="t">{headline}</span>
           {#if tldr}<span class="tldr" data-testid="notice-tldr">{tldr}</span>{/if}

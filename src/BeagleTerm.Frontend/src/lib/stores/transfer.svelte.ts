@@ -1,3 +1,4 @@
+import { count } from '$lib/utils/formats.svelte';
 import { flushSync } from 'svelte';
 import { on, send, onConnectionChange } from '$lib/stores/messages';
 import { tryRequest } from '$lib/stores/rpc';
@@ -422,6 +423,6 @@ export function formatEta(remainingBytes: number, bytesPerSec: number): string {
 export function formatDuration(ms: number): string {
   const seconds = ms / 1000;
   if (seconds < 1) return `${Math.round(ms)}ms`;
-  if (seconds < 60) return `${seconds.toFixed(1)}s`;
+  if (seconds < 60) return `${count(seconds, 1)}s`;
   return `${Math.floor(seconds / 60)}m ${Math.ceil(seconds % 60)}s`;
 }

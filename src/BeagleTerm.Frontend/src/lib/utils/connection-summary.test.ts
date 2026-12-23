@@ -1,3 +1,4 @@
+import { resolveFormats, useFormats } from '$lib/utils/formats.svelte';
 import { hostNames } from '$lib/stores/host-names.svelte';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { SessionManagerState } from '$lib/types/session-models';
@@ -70,14 +71,13 @@ describe('hostPhrases', () => {
 
 describe('an absent host', () => {
   const now = new Date(2026, 11, 19, 8, 0);
-  const clock = (d: Date) => d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
 
   it('says when it was last seen as a time, with the day when that was another one', () => {
     const today = new Date(2026, 11, 19, 1, 30);
     const before = new Date(2026, 11, 18, 22, 14);
-    expect(lastSeenText(today.getTime(), now)).toBe(`last seen ${clock(today)}`);
-    const day = before.toLocaleDateString([], { month: 'short', day: 'numeric' });
-    expect(lastSeenText(before.getTime(), now)).toBe(`last seen ${day}, ${clock(before)}`);
+    useFormats(resolveFormats({ locale: 'en-US', hourCycle: 'h23' }));
+    expect(lastSeenText(today.getTime(), now)).toBe('last seen 01:30');
+    expect(lastSeenText(before.getTime(), now)).toBe('last seen Dec 18, 22:14');
     expect(lastSeenText(null, now)).toBeNull();
   });
 

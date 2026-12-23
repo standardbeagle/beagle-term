@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { dayTime } from '$lib/utils/formats.svelte';
   import { hostLabelOf } from '$lib/utils/host-name';
   import { onMount, flushSync } from 'svelte';
   import { sessionManagerStore } from '$lib/stores/session-manager.svelte';
@@ -222,12 +223,7 @@
 
   function formatTime(iso?: string): string {
     if (!iso) return '--';
-    try {
-      const date = new Date(iso);
-      return date.toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' });
-    } catch {
-      return iso;
-    }
+    return dayTime(Date.parse(iso), Date.now()) || iso;
   }
 
   onMount(() => {

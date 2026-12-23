@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { time } from '$lib/utils/formats.svelte';
   import { getChatPaneControls } from './chat-pane-context';
   import { hasCompactCommand } from '$lib/utils/chat-compaction';
   import { expandOneShot, oneShotCommands } from '$lib/utils/chat-one-shots';
@@ -639,7 +640,7 @@
   }
 
   function formatTime(date: Date): string {
-    return date.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+    return time(date.getTime());
   }
 
   onMount(() => {
