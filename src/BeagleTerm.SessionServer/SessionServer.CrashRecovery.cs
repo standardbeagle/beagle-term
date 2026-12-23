@@ -497,7 +497,7 @@ public sealed partial class SessionServer
             if (!session.Exited) note = note with { Attempts = note.Attempts + 1 };
             await client.NoteAsync(session.Session, note.Write(), step.Token).ConfigureAwait(false);
 
-            // What the last server had been sent is replayed onto the screen here, silently, before anything observes the
+            // What the last server had put into its screen is replayed onto the screen here, silently, before anything observes the
             // terminal: its bells and notifications were raised once already. What came after it is read live.
             var replay = new List<ReplayPiece>();
             var output = new MemoryStream();
@@ -507,8 +507,8 @@ public sealed partial class SessionServer
             {
                 connection.SkipGap();
                 PassWhatIsMissing();
-                if (connection.Consumed >= kept.SentTo) break;
-                var want = (int)Math.Min(buffer.Length, kept.SentTo - connection.Consumed);
+                if (connection.Consumed >= kept.StoredTo) break;
+                var want = (int)Math.Min(buffer.Length, kept.StoredTo - connection.Consumed);
                 var n = await connection.ReaderStream.ReadAsync(buffer.AsMemory(0, want), step.Token).ConfigureAwait(false);
                 PassWhatIsMissing();
                 if (n == 0) break;
