@@ -137,6 +137,10 @@ machine.
 - Past 12 finished rows on the far side of the oldest live one, the oldest fold under `▸ N earlier commands`.
 - Nothing live is ever collapsed or folded. Commands waiting for a machine that is still connecting show as
   `◌ cargo test · waiting for build-a` in the pane's corner, over the list and never in it, until they start.
+- **Opening and folding** keep the reader's place. At the end, opening or folding the last row leaves them at the end.
+  Any other row stays where it was pressed, also at the end; the next command typed takes them to the end again, as
+  after a scroll up. (Folding an older row at the very end can leave too little below it: the list then comes down to
+  the entry.) Output drawn late moves only a reader who is at the end.
 - **Entry at the top** mirrors the list: newest first, anchored at the top. A new row appears directly under the entry;
   a reader scrolled away keeps their place (the browser's scroll anchoring compensates for rows inserted above).
 
