@@ -977,6 +977,7 @@ function createDesktopStore() {
     ctx,
     findDaemonProcessOwner,
     createDesktopPtyTerminal: exec.createDesktopPtyTerminal,
+    bringUp: (desktopId, tileId) => { void restore.bringBackDesktopPty(desktopId, tileId); },
     panes,
     createDesktop: (name, host, opts) => core.createDesktop(name, host, opts),
     moveProcess: moveProcessToDesktop,

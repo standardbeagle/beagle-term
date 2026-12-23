@@ -5,9 +5,10 @@ const { d, u, sms } = vi.hoisted(() => ({
     activeDesktopId: 'd1', desktops: [{ id: 'd1', name: 'Desktop 1' }],
     panes: new Map<string, { desktopId: string; processId: string; executionId?: string }>(),
     detached: new Map<string, { desktopId: string; name: string }>(),
-    calls: [] as string[], adopts: true
+    calls: [] as string[], adopts: true,
+    adopted: [] as Array<{ pane: Record<string, unknown>; source?: unknown }>
   },
-  u: { hosts: [] as unknown[], afterRefresh: null as unknown[] | null },
+  u: { hosts: [] as unknown[], afterRefresh: null as unknown[] | null, onHost: new Map<string, string>(), routes: new Map<string, string>() },
   sms: new Map<string, unknown>()
 }));
 
@@ -25,8 +26,9 @@ vi.mock('./desktop.svelte', () => ({
       onShown?.();
     },
     showTerminalInline: () => false,
-    adoptTerminal: (id: string, t: { processId: string }) => {
+    adoptTerminal: (id: string, t: { processId: string }, source?: unknown) => {
       if (!d.adopts) return false;
+      d.adopted.push({ pane: t, source });
       d.calls.push(`adopt ${id}/${t.processId}`);
       d.panes.set(t.processId, { desktopId: id, processId: `pane-${t.processId}` });
       return true;
@@ -49,7 +51,9 @@ vi.mock('$lib/utils/reveal-latest', () => ({
 vi.mock('./readonly-terminals.svelte', () => ({ readonlyTerminals: { note: vi.fn() } }));
 vi.mock('./session-manager.svelte', () => ({ sessionManagerStore: { getSessionManager: (id: string) => sms.get(id) } }));
 
-import { pressShowTerminal, shownOn, showTerminal, wouldPlaceOn } from './show-terminal';
+vi.mock('./host-links.svelte', () => ({ hostLinks: { managerOn: (k: string) => u.onHost.get(k), routeTo: (k: string) => u.routes.get(k) } }));
+
+import { pressShowTerminal, routeToTerminal, shownOn, showTerminal, wouldPlaceOn } from './show-terminal';
 
 const listed = (uri: string | null, processId = 'p1') => [{
   key: uri ? 'ssh:box' : 'local', label: uri ? 'box' : 'This computer', uri,
@@ -61,9 +65,12 @@ beforeEach(() => {
   d.detached.clear();
   d.calls.length = 0;
   d.adopts = true;
+  d.adopted.length = 0;
   u.hosts = [];
   u.afterRefresh = null;
   sms.clear();
+  u.onHost.clear();
+  u.routes.clear();
 });
 
 describe('showing a terminal', () => {
@@ -100,12 +107,36 @@ describe('showing a terminal', () => {
     expect(d.calls).toContain('adopt d1/p1');
   });
 
-  it('never places another host\'s terminal through this computer: it says which host to open', async () => {
+  it('opens another host\'s terminal whose own session this window does not know, on that host', async () => {
+    // A terminal started from the backlog has a session of its own, which no window ever connected to.
     u.hosts = listed('workspace://u@box:22');
-    expect(await pressShowTerminal('p1', () => showTerminal('p1'))).toMatch(/no session open on box/);
-    expect(d.calls).toEqual([]);
-    sms.set('sm1', { connectionKind: 'ssh', connectionUri: 'workspace://u@box:22' });
+    expect(await pressShowTerminal('p1', () => showTerminal('p1'))).toBeNull();
+    expect(d.calls).toEqual(['adopt d1/p1', 'forget p1', 'terminal d1/pane-p1', 'focus d1']);
+    // Named by its host, and by no session: an id this window does not know is asked of this computer's daemon.
+    expect(d.adopted[0].source).toEqual({ kind: 'ssh', uri: 'workspace://u@box:22' });
+    expect(d.adopted[0].pane.sessionManagerId).toBeUndefined();
+  });
+
+  it('says which daemon runs it, by another session on that host, so an end meanwhile is told from a restart', () => {
+    u.hosts = listed('workspace://u@box:22');
+    u.onHost.set('ssh:box', 'tab');
+    sms.set('tab', { id: 'tab', daemonInstanceId: 'daemon-1' });
+    showTerminal('p1');
+    expect(d.adopted[0].pane.daemonInstanceId).toBe('daemon-1');
+  });
+
+  it('attaches through the terminal\'s own session when this window has it', () => {
+    u.hosts = listed('workspace://u@box:22');
+    sms.set('sm1', { id: 'sm1', connectionKind: 'ssh', connectionUri: 'workspace://u@box:22' });
     expect(showTerminal('p1')).toBe(true);
+    expect(d.adopted[0]).toMatchObject({ pane: { sessionManagerId: 'sm1' }, source: { kind: 'ssh', uri: 'workspace://u@box:22' } });
+  });
+
+  it('a terminal of this computer whose session the window does not know gets a session of its own too', () => {
+    u.hosts = listed(null);
+    expect(showTerminal('p1')).toBe(true);
+    expect(d.adopted[0].pane.sessionManagerId).toBeUndefined();
+    expect(d.adopted[0].source).toBeUndefined();
   });
 
   it('says so when it is nowhere to be found, or could not be drawn', async () => {
@@ -114,5 +145,22 @@ describe('showing a terminal', () => {
     d.adopts = false;
     expect(showTerminal('p1')).toBe(false);
     expect(d.calls).toEqual([]);
+  });
+});
+
+describe('the id a terminal is asked through', () => {
+  const p = { processId: 'p1', command: 'claude', sessionManagerId: 'sm1' };
+  const box = { key: 'ssh:box', uri: 'workspace://u@box:22' };
+
+  it('is its own session, else its host, and never this computer for another host\'s terminal', () => {
+    expect(routeToTerminal(p, box)).toBeUndefined();
+    u.routes.set('ssh:box', 'host:ssh:box');
+    expect(routeToTerminal(p, box)).toBe('host:ssh:box');
+    sms.set('sm1', { id: 'sm1' });
+    expect(routeToTerminal(p, box)).toBe('sm1');
+  });
+
+  it('for a terminal here that this window has no session for, is the terminal\'s own id', () => {
+    expect(routeToTerminal(p, { key: 'local', uri: null })).toBe('sm1');
   });
 });

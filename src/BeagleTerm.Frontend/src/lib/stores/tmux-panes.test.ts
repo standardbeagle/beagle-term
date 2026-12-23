@@ -64,6 +64,7 @@ function setup(initial: Desktop[], opts: { active?: string; detached?: string[];
       return undefined;
     }),
     createDesktopPtyTerminal: vi.fn(() => 'exec-1'),
+    bringUp: vi.fn(),
     panes: layouts,
     createDesktop: vi.fn((name: string, _host: string | undefined, o: { id: string; activate: boolean }) => {
       if (!desktops.some((d) => d.id === o.id)) desktops = [...desktops, desktop(o.id, [], { name })];
@@ -485,9 +486,16 @@ describe('tmux panes: adopt (the dock\'s Unplaced section)', () => {
     expect(find('d1').processes.find((p) => p.daemonProcessId === 'd-top')?.readonly).toBeUndefined();
   });
 
-  it('refuses a terminal with no session manager to attach through', () => {
-    const { panes, find } = setup([desktop('d1', [proc('lead')])]);
-    expect(panes.adopt('d1', pane('d-y', { sessionManagerId: undefined }))).toBe(false);
-    expect(find('d1').processes).toHaveLength(1);
+  it('a terminal whose session the window does not know is brought up on its host, as after a reload', () => {
+    const { panes, deps, find } = setup([desktop('d1', [proc('lead')])]);
+    const source = { kind: 'ssh', uri: 'workspace://u@box:22' } as DesktopProcess['source'];
+    expect(panes.adopt('d1', pane('d-y', { sessionManagerId: undefined }), source)).toBe(true);
+    const tile = find('d1').processes.find((p) => p.id === 'tile-1')!;
+    expect(tile).toMatchObject({ daemonProcessId: 'd-y', source });
+    expect(tile.sessionManagerId).toBeUndefined();
+    expect(find('d1').foregroundProcessId).toBe('tile-1');
+    // Nothing is attached before the tile's session is connected: it would be asked of this computer.
+    expect(deps.createDesktopPtyTerminal).not.toHaveBeenCalled();
+    expect(deps.bringUp).toHaveBeenCalledWith('d1', 'tile-1');
   });
 });
