@@ -1454,7 +1454,9 @@ internal sealed class ProcessHandler : IMessageHandler, IDisposable
          // Its activity is flowing (ActivityFlow): the working ring turns. process:flow carries the changes after this.
          "flowing",
          // Is it stuck, and on what (the daemon's ActivityWhy), and the newest sign of life it is measured from.
-         "why", "lastActivityAt"];
+         "why", "lastActivityAt",
+         // What the user cleared or ignored of its wait (WaitAttention): without it a reload brings a cleared entry back.
+         "attention"];
 
     /// <summary>
     /// <c>process:messages {processId}</c> → <c>msg.waiting</c>: the messages that wait unread in a terminal's mailbox,
