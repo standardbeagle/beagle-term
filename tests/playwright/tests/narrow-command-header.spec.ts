@@ -161,3 +161,14 @@ test('the help card opens below the buttons in a narrow pane, and the pointer re
   await page.waitForTimeout(600); // longer than the card stays once the pointer has left it
   await expect(card).toBeVisible();
 });
+
+test('the header of a running terminal still sticks to the top of its pane', async ({ page }) => {
+  await waitForSession(page, '/?auto-session');
+  const input = page.locator('.command-input textarea:visible').first();
+  await input.fill('/x bash --noprofile --norc');
+  await input.press('Enter');
+  const header = page.locator('.running-terminal:visible > .command-header').last();
+  await expect(header).toBeVisible({ timeout: 30_000 });
+  await expect(header).toHaveCSS('position', 'sticky');
+  await page.keyboard.type('exit\n');
+});

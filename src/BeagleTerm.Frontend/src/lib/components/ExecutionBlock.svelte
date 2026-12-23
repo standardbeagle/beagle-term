@@ -1077,10 +1077,13 @@
     outline: none;
   }
 
+  /* Anchors the help card: under the whole header, never over its buttons. `:where`, so a running terminal's header
+     stays sticky (above), which anchors it as well. */
+  .command-header:where(:not(.tile-row)) { position: relative; }
+
   /* In a narrow pane the buttons go to a line of their own instead of squeezing the command to nothing: when `.what`
      has less room beside them than it asks for (whatWidth). */
   .command-header:not(.tile-row) {
-    position: relative; /* anchors the help card: under the whole header, never over its buttons */
     flex-wrap: wrap;
     row-gap: 2px;
   }
