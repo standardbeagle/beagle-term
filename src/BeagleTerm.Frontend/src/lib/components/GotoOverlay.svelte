@@ -210,7 +210,7 @@
           <span class="dot {e.state}" title={GOTO_STATE_LABEL[e.state]}></span>
           <span class="name">{e.name}</span>
           <span class="where">{[gotoWhere(e), e.desktopName].filter(Boolean).join(' · ')}</span>
-          {#if e.detail}<span class="detail">{e.detail}</span>{/if}
+          {#if e.detail}<span class="detail" title={e.detail}>{e.detail}</span>{/if}
         </button>
       {:else}
         {#if sections.length === 0}
@@ -236,7 +236,7 @@
               {#if hit.badge}<span class="badge">{hit.badge}</span>{/if}
               <span class="name">{hit.title}</span>
               {#if hit.subtitle}<span class="where">{hit.subtitle}</span>{/if}
-              {#if hit.detail}<span class="detail">{hit.detail}</span>{/if}
+              {#if hit.detail}<span class="detail" title={hit.detail}>{hit.detail}</span>{/if}
             </button>
           {:else}
             <div class="row info" role="note">

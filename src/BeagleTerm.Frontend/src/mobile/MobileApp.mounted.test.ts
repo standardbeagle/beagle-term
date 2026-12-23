@@ -162,6 +162,23 @@ describe('MobileApp', () => {
     expect(sent.some(([m]) => m === 'process:listActivity')).toBe(true);
   });
 
+  it("a terminal's card holds what it is doing in full, for a pointer and for a screen reader", async () => {
+    const doing = 'Comparing the restored invoices of every region with the ledger before the switch to the new database';
+    const host = await render(transport({ kind: 'ready' }, [], {
+      'process:listActivity': () => ({ processes: [{ processId: 'p-long', sessionManagerId: 'sm-1', state: 'working', name: 'Nightly check',
+        nameSource: 'user', agent: 'claude', status: doing, project: { key: 'repo:demo', name: 'demo' } }] })
+    }));
+    (host.querySelector('[data-testid="mobile-tab-terminals"]') as HTMLButtonElement).click();
+    const card = await vi.waitFor(async () => {
+      await tick();
+      const el = host.querySelector('[data-testid="mobile-terminal-card"][data-process-id="p-long"]');
+      expect(el).not.toBeNull();
+      return el!;
+    });
+    expect(card.querySelector<HTMLElement>('[data-testid="mobile-card-task"]')?.title).toBe(doing);
+    expect(host.querySelector(`#${card.getAttribute('aria-describedby')}`)?.textContent).toBe(doing);
+  });
+
   it('the Terminals tab lists every terminal by project — an idle shell too — and offers a new one where none runs', async () => {
     const sent: Array<[string, Record<string, unknown>]> = [];
     const host = await render(transport({ kind: 'ready' }, sent));
