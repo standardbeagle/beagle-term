@@ -187,6 +187,57 @@ public sealed class ProcessHandlerInputConnectivityTests
         Assert.Empty(Messages());
     }
 
+    // ── Typing the program never read (process:take-unread) ────────────────────────────────────
+
+    [Fact]
+    public async Task Input_NamesItsTypist_AndTheAnswerGoesOnlyToTheQuestionThatAsked()
+    {
+        _registry.Register("sm-w", new WslTransportConfig { Distro = "Ubuntu" });
+        var bridge = new RecordingBridge();
+        var routes = Routes(new ProbeManager(live: null), new ProbeManager(live: bridge));
+
+        await routes["process:input"](Json("""{ "sessionManagerId": "sm-w", "processId": "p1", "data": "bA==", "typist": "page-1" }"""));
+        bridge.Result = """{"processId":"p1","text":"ls\n","withheld":true}""";
+        await routes["process:take-unread"](Json("""{ "sessionManagerId": "sm-w", "processId": "p1", "typist": "page-1", "correlationId": "t1" }"""));
+
+        Assert.Equal(new[] { "process.input", "process.takeUnread" }, bridge.Sent);
+        Assert.All(bridge.Params, p => Assert.Equal("page-1", Json(p).GetProperty("typist").GetString()));
+        var answer = Assert.Single(Messages());
+        Assert.Equal("process:take-unread:result", answer.Type);
+        Assert.Equal("t1", answer.Payload.GetProperty("correlationId").GetString());
+        Assert.Equal("ls\n", answer.Payload.GetProperty("text").GetString());
+        Assert.True(answer.Payload.GetProperty("withheld").GetBoolean());
+    }
+
+    /// <summary>Never a connect for it, never the daemon's words, and never without saying who typed.</summary>
+    [Theory]
+    [InlineData("""{ "sessionManagerId": "sm-w", "processId": "p1", "correlationId": "t1" }""", true)]
+    [InlineData("""{ "sessionManagerId": "sm-w", "processId": "p1", "typist": "page-1", "correlationId": "t1" }""", false)]
+    public async Task TakeUnread_ThatCannotBeAsked_IsAnError_WithoutConnecting(string payload, bool hostUp)
+    {
+        _registry.Register("sm-w", new WslTransportConfig { Distro = "Ubuntu" });
+        var bridge = new RecordingBridge();
+        var wsl = new ProbeManager(live: hostUp ? bridge : null);
+
+        await Routes(new ProbeManager(live: null), wsl)["process:take-unread"](Json(payload)).WaitAsync(TestTimeouts.Hang);
+
+        Assert.Equal(0, wsl.ConnectCalls);
+        Assert.Empty(bridge.Sent);
+        Assert.Equal("t1", Assert.Single(Messages()).Payload.GetProperty("correlationId").GetString());
+    }
+
+    [Fact]
+    public async Task TakeUnread_RefusedByTheDaemon_SaysNothingOfWhatItSaid()
+    {
+        _registry.Register("sm-w", new WslTransportConfig { Distro = "Ubuntu" });
+        var bridge = new RecordingBridge { Refusal = new JsonRpcError(-32603, "typed: hunter2") };
+
+        await Routes(new ProbeManager(live: null), new ProbeManager(live: bridge))["process:take-unread"](
+            Json("""{ "sessionManagerId": "sm-w", "processId": "p1", "typist": "page-1", "correlationId": "t1" }"""));
+
+        Assert.DoesNotContain("hunter2", Assert.Single(Messages()).Payload.GetRawText(), StringComparison.Ordinal);
+    }
+
     /// <summary>
     /// Flow-control acks ride the live bridge as notifications and never answer the page: an ack
     /// sent by a closing terminal after the host went away is nobody's error.
@@ -384,8 +435,10 @@ public sealed class ProcessHandlerInputConnectivityTests
             Params.Add(JsonSerializer.Serialize(@params));
             return Task.FromResult(Refusal is { } refusal
                 ? new JsonRpcResponse(1L, null, refusal)
-                : new JsonRpcResponse(1L, JsonDocument.Parse("{}").RootElement.Clone(), null));
+                : new JsonRpcResponse(1L, JsonDocument.Parse(Result).RootElement.Clone(), null));
         }
+
+        public string Result { get; set; } = "{}";
 
         /// <summary>When set, every request is answered with this error.</summary>
         public JsonRpcError? Refusal { get; set; }

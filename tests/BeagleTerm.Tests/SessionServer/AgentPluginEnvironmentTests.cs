@@ -11,7 +11,8 @@ namespace BeagleTerm.Tests.Sessions;
 public sealed class AgentPluginEnvironmentTests : IDisposable
 {
     private const string Var = AgentPluginEnvironment.ClaudePluginDirsVar;
-    private readonly string _dir = Path.Combine(Path.GetTempPath(), "beagle-agentplugin-" + Guid.NewGuid().ToString("N"));
+    private readonly TestTempDir _temp = TestTempDir.Create("agentplugin");
+    private string _dir => _temp.File("dir");
     private string Plugin => AgentPluginEnvironment.PluginDirectory(_dir);
     private static string Sep => Path.PathSeparator.ToString();
 
@@ -24,7 +25,7 @@ public sealed class AgentPluginEnvironmentTests : IDisposable
 
     public void Dispose()
     {
-        try { Directory.Delete(_dir, recursive: true); } catch (IOException) { }
+        _temp.Dispose();
     }
 
     [Fact]

@@ -12,11 +12,12 @@
   }
 
   /**
-   * Labels or icons, decided by measurement (spec v11 §7.7): icons as soon as ANY label plus its
-   * padding is wider than its segment. Pure, so the rule is tested without a layout engine.
+   * Labels or icons, decided by measurement (spec v11 §7.7): icons as soon as the labels, with their counts and
+   * padding, are together wider than the bar. Each tab is as wide as its own word needs, so a long word takes the
+   * room a short one leaves. Pure, so the rule is tested without a layout engine.
    */
-  export function lensesNeedIcons(segments: { labelWidth: number; segmentWidth: number }[], padding = 16): boolean {
-    return segments.some((s) => s.labelWidth + padding > s.segmentWidth);
+  export function lensesNeedIcons(tabs: { labelWidth: number; countWidth: number }[], barWidth: number, padding = 16, gap = 4): boolean {
+    return tabs.reduce((sum, t) => sum + t.labelWidth + (t.countWidth ? gap + t.countWidth : 0) + padding, 0) > barWidth;
   }
 
   /**
@@ -33,7 +34,7 @@
 <script lang="ts">
   /**
    * The rail's lens switcher: `role=tablist aria-label="Sidebar view"`, which holds lens tabs and
-   * never a desktop row (§5.3). Phase 1b ships one lens, Sessions; Inbox (2a) and Projects (3) join
+   * never a desktop row (§5.3). Phase 1b ships one lens, Desktops (id `sessions`); Inbox (2a) and Projects (3) join
    * this list. The tabs never carry the class `tab` — `.tab-bar .tab` means desktops to the E2E suite.
    *
    * The header switches to icon tabs by MEASURING its labels with a ResizeObserver, not by a
@@ -56,17 +57,19 @@
 
   let { lenses, selected, iconsOnly = false, onSelect, idPrefix = 'rail' }: Props = $props();
 
+  /** The bar's own left and right padding (`.lens`). */
+  const BAR_PADDING = 4;
   let listEl = $state<HTMLDivElement | undefined>();
   let measuredIcons = $state(false);
   const icons = $derived(iconsOnly || measuredIcons);
 
   function measure() {
     if (!listEl) return;
-    const segments = [...listEl.querySelectorAll<HTMLButtonElement>('button[role="tab"]')].map((b) => ({
+    const tabs = [...listEl.querySelectorAll<HTMLButtonElement>('button[role="tab"]')].map((b) => ({
       labelWidth: labelWidth(b.querySelector<HTMLElement>('.lbl')),
-      segmentWidth: b.clientWidth
+      countWidth: b.querySelector<HTMLElement>('.cnt')?.offsetWidth ?? 0
     }));
-    measuredIcons = lensesNeedIcons(segments);
+    measuredIcons = lensesNeedIcons(tabs, listEl.clientWidth - BAR_PADDING);
   }
 
   onMount(() => {
@@ -90,6 +93,12 @@
     };
   });
 
+  // A count that comes, goes or gets another digit changes what fits, and resizes neither the bar nor a label.
+  $effect(() => {
+    void lenses.map((l) => l.count);
+    measure();
+  });
+
   function handleKeydown(e: KeyboardEvent) {
     if (lenses.length < 2) return;
     const at = lenses.findIndex((l) => l.id === selected);
@@ -107,7 +116,7 @@
   role="tablist"
   aria-label="Sidebar view"
   tabindex="-1"
-  style:grid-template-columns="repeat({lenses.length}, 1fr)"
+  style:grid-template-columns="repeat({lenses.length}, {icons ? '1fr' : 'auto'})"
   onkeydown={handleKeydown}
   data-testid="rail-lenses"
 >
@@ -122,7 +131,7 @@
       aria-label={icons || lens.count ? `${lens.label}${lens.count ? `, ${lens.count} need you` : ''}` : undefined}
       tabindex={lens.id === selected ? 0 : -1}
       data-lens={lens.id}
-      title={lens.tip}
+      title={lens.count ? `${lens.tip} (${lens.count} need${lens.count === 1 ? 's' : ''} you)` : lens.tip}
       onclick={() => onSelect(lens.id)}
     >
       <RailIcon name={lens.icon} class="lens-ic" />
@@ -134,6 +143,7 @@
 
 <style>
   .lens {
+    container: lens-tabs / inline-size;
     flex: 1;
     min-width: 0;
     display: grid;
@@ -203,6 +213,23 @@
     font-weight: 600;
     line-height: 14px;
     font-variant-numeric: tabular-nums;
+  }
+
+  /* Five icons in the narrowest rail leave no room beside one: the count is a dot on the icon's corner there, and the
+     number is in the tab's name and tooltip. */
+  @container lens-tabs (max-width: 150px) {
+    .lens.icons .cnt {
+      position: absolute;
+      top: 1px;
+      right: 0;
+      width: 7px;
+      min-width: 0;
+      height: 7px;
+      padding: 0;
+      border-radius: 50%;
+      font-size: 0;
+      box-shadow: 0 0 0 1px var(--surface-base);
+    }
   }
 
   /* Kept measurable while hidden: out of flow, invisible and ZERO-WIDTH with its overflow clipped,

@@ -250,7 +250,9 @@ public class SmConnectTests : IAsyncLifetime
     [Fact]
     public async Task SmConnect_ValidCwd_UsesThatCwd()
     {
-        var tempDir = Path.GetTempPath().TrimEnd(Path.DirectorySeparatorChar);
+        // The run's own temp root, not a TestTempDir: it lives for the whole run, so the process directory
+        // PowerShell moves along with the runspace is never a folder deleted under a later test.
+        var tempDir = TestTemp.Root.TrimEnd(Path.DirectorySeparatorChar);
         var response = await _bridge.SendRequestAsync("sm.connect",
             new { connectionKind = "local", requestedCwd = tempDir });
 

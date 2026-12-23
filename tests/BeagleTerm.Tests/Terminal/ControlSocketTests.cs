@@ -39,7 +39,7 @@ public class ControlSocketTests : IAsyncLifetime
 
         _socket.SessionListHandler = () =>
         [
-            new ControlSessionInfo { Id = "session-1", Name = "Default", Cwd = "/tmp" }
+            new ControlSessionInfo { Id = "session-1", Name = "Default", Cwd = "/work" }
         ];
 
         _socket.StatusHandler = (sessionId) => Task.FromResult(new ControlStatusResult
@@ -229,11 +229,11 @@ public class ControlSocketInfoTests
     public void WriteAndRead_RoundTrips()
     {
         using var paths = PrivatePaths.Create();
-        ControlSocketInfo.Write("/tmp/test.sock", "test-key-123", 12345, paths: paths);
+        ControlSocketInfo.Write("/work/test.sock", "test-key-123", 12345, paths: paths);
 
         var info = ControlSocketInfo.Read(paths: paths);
         Assert.NotNull(info);
-        Assert.Equal("/tmp/test.sock", info.SocketPath);
+        Assert.Equal("/work/test.sock", info.SocketPath);
         Assert.Equal("test-key-123", info.AuthKey);
         Assert.Equal(12345, info.Pid);
 

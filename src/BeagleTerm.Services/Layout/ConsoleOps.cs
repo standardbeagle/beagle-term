@@ -102,7 +102,9 @@ public static class ConsoleOps
     private static ConsoleOpResult DoTarget(LayoutService layout, JsonElement p)
     {
         var hostKey = p.TryGetProperty("hostKey", out var h) && h.ValueKind == JsonValueKind.String ? HostKey(p, "hostKey") : null;
-        var (desktopId, settings) = layout.SetConsoleTarget(Id(p, "consoleId"), HostKey(p, "homeHostKey"), hostKey, Word(p, "shell"));
+        // Present when the caller acts on what it last saw (a failed connect): it must not undo a newer choice.
+        var ifTarget = p.TryGetProperty("ifTarget", out var t) && t.ValueKind == JsonValueKind.String ? HostKey(p, "ifTarget") : null;
+        var (desktopId, settings) = layout.SetConsoleTarget(Id(p, "consoleId"), HostKey(p, "homeHostKey"), hostKey, Word(p, "shell"), ifTarget);
         return new(desktopId, new { console = settings }, true);
     }
 

@@ -50,7 +50,9 @@ public class SpareHostAdoptionTests
         await ConnectAsync(bridge, "spare-seed");
         await WaitForSpare(pool);
 
-        var cwd = Path.GetTempPath().TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+        // The run's own temp root, not a TestTempDir: it lives for the whole run, so the process directory
+        // PowerShell moves along with the runspace is never a folder deleted under a later test.
+        var cwd = TestTemp.Root.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
         var adopted = await ConnectAsync(bridge, "spare-adopter", cwd);
 
         // The manager IS the spare: it took the id the spare was built under.

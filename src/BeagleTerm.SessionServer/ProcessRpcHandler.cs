@@ -347,6 +347,7 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
         Register("process.list", RpcWork.Plumbing, HandleProcessList);
         Register("process.kill", RpcWork.Plumbing, HandleProcessKill);
         Register("process.input", RpcWork.Plumbing, HandleProcessInput);
+        Register("process.takeUnread", RpcWork.Plumbing, HandleTakeUnread);
         // W5: `device: true` on process.input and msg.send holds a paired phone's typing to the device rules (agent
         // terminals unless fullTerminal, never a secret prompt, never beside a desktop draft). A relay types for a
         // phone only into a daemon that says so: an older one would ignore the flag and take the W1 rules.
@@ -1728,8 +1729,10 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
             return;
         }
 
+        var typist = TypistOf(client, request);
         if (!_processIndex.TryGetValue(processId, out var managed))
         {
+            HoldRefusedTyping(processId, typist, data);
             await client.ReplyErrorAsync(request, JsonRpcProtocol.InvalidParams,
                 $"Process '{processId}' not found", ProcessNotFoundData(processId), cancellationToken);
             return;
@@ -1759,7 +1762,7 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
         InputOutcome outcome;
         try
         {
-            outcome = await Input.WriteAsync(managed, InputPayload.Raw(data, turnStart),
+            outcome = await Input.WriteAsync(managed, InputPayload.Raw(data, turnStart) with { Typist = typist },
                 InputPolicy.KeysFrom(client, device, fullTerminal), caller, cancellationToken);
         }
         catch (OperationCanceledException) { return; }
@@ -2281,6 +2284,7 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
     internal void OnProcessExited(string sessionManagerId, string processId, int exitCode)
     {
         _processIndex.TryGetValue(processId, out var exiting);
+        if (exiting?.Unread is { } typing) _heldTyping.Hold(processId, typing);
         // A placeholder code (-1 from a terminal adopted in a live upgrade) is said to be one, never
         // passed off as the program's: the window then says "ended", not "failed with -1".
         var exitCodeKnown = exiting?.ExitCodeKnown ?? true;
@@ -2411,6 +2415,7 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
     /// </summary>
     internal int PruneExitedProcesses()
     {
+        _heldTyping.Expire();
         var pruned = 0;
         foreach (var (processId, managed) in _processIndex)
         {

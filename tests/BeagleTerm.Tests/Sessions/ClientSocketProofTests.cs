@@ -22,19 +22,11 @@ namespace BeagleTerm.Tests.Sessions;
 /// </summary>
 public sealed class ClientSocketProofTests : IDisposable
 {
-    private readonly string _root;
+    // Short (a Unix socket path is capped at ~100 bytes) and the test's own: ShortSocketDir.
+    private readonly ShortSocketDir _short = ShortSocketDir.Create("bc");
+    private string _root => _short.Path;
 
-    public ClientSocketProofTests()
-    {
-        // Short and directly under the temp root: a Unix socket path is capped at ~100 bytes.
-        _root = Path.Combine(Path.GetTempPath(), "bc" + Guid.NewGuid().ToString("N")[..8]);
-        Assert.True(PrivateDirectory.TryEnsure(_root));
-    }
-
-    public void Dispose()
-    {
-        try { Directory.Delete(_root, recursive: true); } catch { }
-    }
+    public void Dispose() => _short.Dispose();
 
     private string Dir(string name, UnixFileMode? mode)
     {

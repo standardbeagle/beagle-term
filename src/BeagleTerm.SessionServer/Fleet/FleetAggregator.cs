@@ -48,7 +48,13 @@ internal sealed record FleetMachineWire(
     // Whether its jobs are losing time now, by tman's own judge (TmanPressure): the over-use check's input.
     [property: System.Text.Json.Serialization.JsonIgnore] TmanPressure? Pressure = null,
     // What the host's other surface has booked for work that runs on this one (FleetPairs.FromPeers); absent when nothing.
-    FleetCostWire? FromPeer = null);
+    FleetCostWire? FromPeer = null,
+    // While it does not answer: since when, and when it last did (absent when it never answered this daemon). Absent while it answers.
+    long? DownSince = null, long? AnsweredAt = null,
+    // How far its clock is ahead of the daemon's (behind: negative); the times it gave are corrected by it. Absent when it is right.
+    long? ClockAheadSeconds = null,
+    // Why its queue has no cores to give while it runs nothing itself: its sibling has them (NoCoresWhyOf). Absent when it has some.
+    string? NoCoresWhy = null);
 
 internal sealed record FleetHostWire(string Name, double? Cores, long? MemMb, FleetCostWire? UserReserve, List<string> Surfaces,
     FleetHostRunsWire? Runs = null, FleetSplitWire? Split = null);
@@ -128,6 +134,8 @@ internal sealed record FleetSnapshotWire(
     List<FleetHostWire> Hosts, List<FleetMachineWire> Machines,
     List<FleetAllocationWire> Allocations, List<FleetAgentWire> Agents,
     string? InventoryProblem = null, FleetUsageWire? Usage = null,
+    // Allocations beyond MaxAllocations, not in the list; they are in the hosts' counts. Absent when it is whole.
+    int? AllocationsOmitted = null,
     // Services held to account (FleetOveruse, OveruseRule.ServiceOver): the last day's, for the Fleet panel and the state review.
     List<FleetServiceFlagWire>? ServiceFlags = null);
 
@@ -201,7 +209,10 @@ internal static class FleetAggregator
                 capacity, reserve, queues, leases.Count > 0 ? leases : null, spec.AgentSlots, spec.Ssh,
                 volume is null ? null : [volume], diskAlerts is { Count: > 0 } ? diskAlerts : null,
                 q?.Queues.Select(x => x.Measured?.Mode).FirstOrDefault(m => m is not null), q?.Pressure,
-                onHost.Count > 1 ? FleetPairs.FromPeers(onHost.FindIndex(m => ReferenceEquals(m.Spec, spec)), onHost) : null));
+                onHost.Count > 1 ? FleetPairs.FromPeers(onHost.FindIndex(m => ReferenceEquals(m.Spec, spec)), onHost) : null,
+                poll.DownSince?.ToUnixTimeMilliseconds(), poll.AnsweredAt?.ToUnixTimeMilliseconds(),
+                poll.ClockAhead == TimeSpan.Zero ? null : (long)poll.ClockAhead.TotalSeconds,
+                NoCoresWhyOf(q, spec, onHost)));
 
             // tman's runs and holds on this machine, the queue report joined with ls (which has the session and pid).
             var byId = new Dictionary<string, TmanEntry>(StringComparer.Ordinal);
@@ -254,14 +265,15 @@ internal static class FleetAggregator
                 l.RequestedAt.ToUnixTimeMilliseconds(), l.GrantedAt?.ToUnixTimeMilliseconds(), l.Position,
                 Hold: false, Service: false, Exclusive: true, "lease", Reason: l.Reason, Actions: ["cancel"]));
         }
-        if (allocations.Count > MaxAllocations) allocations = allocations.Take(MaxAllocations).ToList();
         allocations = FleetEstimates.Apply(allocations, f.At);
 
         // Builds, tests and CI: each run's group and wait state, summed per host (FleetLiveRuns).
         var hostOfMachine = machines.GroupBy(m => m.Name, StringComparer.OrdinalIgnoreCase)
             .ToDictionary(g => g.Key, g => g.First().Host, StringComparer.OrdinalIgnoreCase);
         var (marked, runsByHost) = FleetLiveRuns.Apply(allocations, m => hostOfMachine.GetValueOrDefault(m), f.At, f.StalledAfter ?? FleetLiveRuns.StalledAfter);
-        allocations = marked;
+        // Counted first, cut after: a host's figures are its own however long the list is.
+        var omitted = Math.Max(0, marked.Count - MaxAllocations);
+        allocations = omitted > 0 ? marked.Take(MaxAllocations).ToList() : marked;
 
         var agents = BuildAgents(f, allocations);
         var hosts = machines.GroupBy(m => m.Host, StringComparer.OrdinalIgnoreCase)
@@ -281,7 +293,19 @@ internal static class FleetAggregator
             .ToList();
 
         return new FleetSnapshotWire(rev, f.At.ToUnixTimeMilliseconds(), f.InstanceId, hosts, machines, allocations, agents, f.InventoryProblem,
-            f.Usage?.Wire(f.At, machines, hosts));
+            f.Usage?.Wire(f.At, machines, hosts), omitted > 0 ? omitted : null);
+    }
+
+    /// <summary>
+    /// A surface's budget is what its sibling leaves of the machine, so "0/0" on a healthy Windows box means its WSL side has the
+    /// cores. Said in whole cores: tenths would make a new revision of every poll.
+    /// </summary>
+    internal static string? NoCoresWhyOf(TmanQueueReport? q, FleetMachineSpec spec, IReadOnlyList<(FleetMachineSpec Spec, MachinePoll Poll)> onHost)
+    {
+        if (q?.Physical is not { Cores: { } all, Peer: { } peer } || q.Queues.Count == 0 || q.Queues.Any(x => x.Budget.Cores >= 0.1)) return null;
+        var has = Math.Round((peer.Booked?.Cores ?? 0) + (peer.Outside?.Cores ?? 0), MidpointRounding.AwayFromZero);
+        var sibling = onHost.FirstOrDefault(m => m.Spec.Os != spec.Os).Spec?.Name;   // tman's peer is the side under the other OS
+        return has < 1 || sibling is null ? null : FormattableString.Invariant($"{sibling} has {has} of the machine's {all:0.#} cores");
     }
 
     private static List<FleetAgentWire> BuildAgents(FleetFacts f, List<FleetAllocationWire> allocations)

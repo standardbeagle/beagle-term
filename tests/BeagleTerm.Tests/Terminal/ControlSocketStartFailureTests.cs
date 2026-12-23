@@ -26,23 +26,17 @@ public class ControlSocketStartFailureTests
     {
         // A regular file standing where the socket's parent directory must be: CreateDirectory
         // fails, which is the shape of every real-world start failure here.
-        var blocker = Path.Combine(Path.GetTempPath(), $"beagle-ctl-blocker-{Guid.NewGuid():N}");
+        using var dir = TestTempDir.Create("ctl");
+        var blocker = dir.File("blocker");
         await File.WriteAllTextAsync(blocker, "not a directory");
 
-        try
-        {
-            await using var socket = new ControlSocket(Path.Combine(blocker, "control.sock"), paths: PrivatePaths.Scratch());
+        await using var socket = new ControlSocket(Path.Combine(blocker, "control.sock"), paths: PrivatePaths.Scratch());
 
-            // Fire-and-forget callers cannot observe an exception, so it must not escape...
-            await socket.StartAsync();
+        // Fire-and-forget callers cannot observe an exception, so it must not escape...
+        await socket.StartAsync();
 
-            // ...but the failure must be visible, or the caller advertises a dead socket.
-            Assert.False(socket.IsListening);
-        }
-        finally
-        {
-            File.Delete(blocker);
-        }
+        // ...but the failure must be visible, or the caller advertises a dead socket.
+        Assert.False(socket.IsListening);
     }
 
     [Fact]
@@ -61,21 +55,15 @@ public class ControlSocketStartFailureTests
     [Fact]
     public async Task StartAsync_AfterFailure_IsNotListening_SoTheSocketIsNeverAdvertised()
     {
-        var blocker = Path.Combine(Path.GetTempPath(), $"beagle-ctl-blocker-{Guid.NewGuid():N}");
+        using var dir = TestTempDir.Create("ctl");
+        var blocker = dir.File("blocker");
         await File.WriteAllTextAsync(blocker, "not a directory");
 
-        try
-        {
-            await using var socket = new ControlSocket(Path.Combine(blocker, "control.sock"), paths: PrivatePaths.Scratch());
-            await socket.StartAsync();
+        await using var socket = new ControlSocket(Path.Combine(blocker, "control.sock"), paths: PrivatePaths.Scratch());
+        await socket.StartAsync();
 
-            // Disposing a never-started socket must also be clean (the failure path leaves no
-            // half-initialized listener behind).
-            Assert.False(socket.IsListening);
-        }
-        finally
-        {
-            File.Delete(blocker);
-        }
+        // Disposing a never-started socket must also be clean (the failure path leaves no
+        // half-initialized listener behind).
+        Assert.False(socket.IsListening);
     }
 }

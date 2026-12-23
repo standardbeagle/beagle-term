@@ -285,7 +285,7 @@ internal sealed class TerminalInputWriter
             if (policy.EnterRetries > 0 && payload is { Submits: true, IsTurnStart: false, Text: { } line })
                 return await TypeAndConfirmAsync(target, line, policy, state, draft, ct).ConfigureAwait(false);
             if (payload.IsTurnStart) target.WriteTurnStart(payload.Base64);
-            else target.WriteInput(payload.Base64, policy.FromUser);
+            else target.WriteInput(payload.Base64, policy.FromUser, payload.Typist);
         }
         catch (ArgumentException ex) { return Failed(InputOutcome.BadInput, ex); }
         catch (InputDeliveryUncertainException ex) { return Failed(InputOutcome.DeliveryUncertain, ex); }
@@ -696,6 +696,9 @@ internal sealed record InputPayload(string Base64, bool Submits, bool IsTurnStar
 {
     /// <summary>A <see cref="Line"/> payload's text, without its Enter (what a confirmed submit types first).</summary>
     public string? Text { get; init; }
+
+    /// <summary>The terminal block of the window that typed it, which gets unread keys back (<see cref="UnreadTyping"/>).</summary>
+    public string? Typist { get; init; }
 
     /// <summary>The caller's bytes as given (base64). <paramref name="turnStart"/>: a /claude turn's prompt (B11).</summary>
     public static InputPayload Raw(string base64, bool turnStart = false) =>

@@ -1,0 +1,37 @@
+// The status items of a session server that was replaced while its link stayed up, as a live upgrade does, in a window
+// (status-items.svelte.ts, put). The window keeps each server's items under its instance id. The new server has a new id,
+// and no disconnect came to drop what the old one had sent.
+//
+// Safety: a host shows the items of one server at a time (`a-host-shows-one-servers-items`): hearing the new server on the
+// host's session managers drops the old one's items.
+// The unprotected variant (unprotected/status-items-replaced.kdl) only adds the new ones, as before: statewalk check finds
+// hear alone, and the bar shows the same item twice, one of them never updated again.
+//
+// Not covered: an answer the old server sent before it was replaced and the window reads after the new one's. It puts the
+// old items back in place of the new ones, never beside them, until the new server's next change, which carries its whole list.
+// Checked only: status-items.svelte.test.ts drives it.
+model "status-items-replaced"
+fixture "one-host-replaced"
+
+actor "daemon" role="daemon"
+actor "window" role="window"
+
+machine "OldItems" {
+    state "Shown" initial=#true terminal=#true observe="the replaced server's items are on the status bar"
+    state "Dropped" terminal=#true observe="they are not"
+    instance "old"
+}
+
+machine "NewItems" {
+    state "Unheard" initial=#true terminal=#true observe="the window has nothing from the new server"
+    state "Shown" terminal=#true observe="the new server's items are on the status bar"
+    instance "new"
+
+    action "hear" description="the new server's list arrives on one of the host's session managers" {
+        move from="Unheard" to="Shown"
+        roles "window"
+        effect instance="old" from="Shown" to="Dropped"
+    }
+}
+
+invariant "a-host-shows-one-servers-items" "not (old is Shown and new is Shown)"
