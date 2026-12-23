@@ -167,6 +167,12 @@ test('the help card opens below the buttons in a narrow pane, and the pointer re
   await block.getByTestId('execution-rerun').hover();
   await page.waitForTimeout(600); // a slow pointer rests on a button on its way
   await expect(card).toBeVisible();
+  // ... or in the empty space beside the buttons.
+  const row = (await block.getByTestId('execution-rerun').boundingBox())!;
+  const head = (await block.locator('.command-header').boundingBox())!;
+  await page.mouse.move(head.x + 6, row.y + row.height / 2);
+  await page.waitForTimeout(600);
+  await expect(card).toBeVisible();
   await card.hover();
   await page.waitForTimeout(600); // longer than the card stays once the pointer has left it
   await expect(card).toBeVisible();

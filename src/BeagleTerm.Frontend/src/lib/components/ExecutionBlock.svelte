@@ -373,7 +373,8 @@
    * command (all of a short one), its marks and its labels (the start of a long one). Never the last line of the output or the
    * place, which change while a command runs: the header's height must not follow them.
    */
-  const commandChars = $derived(Math.min(tileName.length, 14));
+  // A Chinese, Japanese or Korean character is as wide as two others.
+  const commandChars = $derived(Math.min(tileName.length + (tileName.match(/[\u2e80-\uffff]/g)?.length ?? 0), 14));
   const labelChars = $derived(
     (showNoOutput ? 10 : 0) + (execution.endTime ? 5 + String(execution.exitCode ?? '').length : 0) + (execution.recovered ? 14 : 0)
     + (execution.dismissed || execution.abandoned || execution.cancelled || execution.backgrounded ? 12 : 0));
@@ -392,10 +393,10 @@
   const hasObjects = $derived(execution.outputs.some(o => o.type === 'object'));
 
   let hoveringCommand = $state(false);
-  function hoverCommand(on: boolean) {
-    hoveringCommand = on;
+  // The card is part of the header and opens under its buttons, so it stays while the pointer is anywhere on the header.
+  function leaveHeader() {
     clearTimeout(helpTimer);
-    if (!on) helpTimer = setTimeout(() => { showHelpCard = false; }, 400); // time to cross the buttons to the card
+    helpTimer = setTimeout(() => { showHelpCard = false; }, 400);
   }
   // The card is for a pointer resting on the command, including one that arrived while the block was still running:
   // the browser does not send another mouseenter when the block finishes, so the hover is remembered, not re-asked.
@@ -572,6 +573,8 @@
     data-process-id={tileMode && headerTestId ? ownerProcessId : undefined}
     data-state={tileFacts?.state.orb}
     onpointerdown={onHeaderDrag ? (e) => onHeaderDrag(e, e.currentTarget as HTMLElement) : undefined}
+    onmouseenter={() => clearTimeout(helpTimer)}
+    onmouseleave={leaveHeader}
     ondblclick={tileMode && !fillsPane && onToggleFullscreen ? (e) => {
       if (!(e.target as HTMLElement).closest('button, a, input, [role="button"], [role="dialog"]')) onToggleFullscreen();
     } : undefined}
@@ -613,7 +616,7 @@
     <span class="prompt">$</span>
     <!-- A long preview of the output beside it takes no more than what is left of the line. -->
     <!-- svelte-ignore a11y_no_static_element_interactions -->
-    <span class="command" class:has-card={showHelpCard} style:min-width="min({commandChars}ch, 100%)" onmouseenter={() => hoverCommand(true)} onmouseleave={() => hoverCommand(false)}>
+    <span class="command" class:has-card={showHelpCard} style:min-width="min({commandChars}ch, 100%)" onmouseenter={() => { hoveringCommand = true; }} onmouseleave={() => { hoveringCommand = false; }}>
       {#if daemonName}<span class="command-text" data-testid="pty-name" title={execution.command}>{daemonName.name}</span>{:else}<span class="command-text" title={execution.command}>{execution.command}</span>{/if}
       {#if showHelpCard}
         <HelpCard line={execution.command} sessionManagerId={execution.sessionManagerId} onClose={() => { showHelpCard = false; hoveringCommand = false; }} />
@@ -667,9 +670,7 @@
         title={execution.enhanced.view === false ? `Ran ${execution.enhanced.title} instead of the standard command` : `Opened as ${execution.enhanced.title} instead of the standard command's text`}>{execution.enhanced.title}</span>
     {/if}
     </div>
-    <!-- Between the command and its help card in a narrow pane: the card stays while the pointer is on the buttons. -->
-    <!-- svelte-ignore a11y_no_static_element_interactions -->
-    <div class="controls" onmouseenter={() => clearTimeout(helpTimer)} onmouseleave={() => hoverCommand(false)}>
+    <div class="controls">
       {#if stopControl}
         <button
           type="button"
