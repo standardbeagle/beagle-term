@@ -613,7 +613,7 @@ internal sealed class TransferMessageHandler : IMessageHandler
         _sender.Send("transfer:complete", new
         {
             transferId, filesTransferred = 1, totalSize = written,
-            bytesTransferred = written, duration = sw.ElapsedMilliseconds, localPath = destPath
+            bytesTransferred = written, duration = sw.ElapsedMilliseconds, localPath = destPath, asOf = source.AsOf
         });
     }
 

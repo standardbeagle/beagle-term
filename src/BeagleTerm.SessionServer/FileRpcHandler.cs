@@ -1,3 +1,4 @@
+using BeagleTerm.Core.Utilities;
 using System.Text;
 using System.Text.Json;
 using BeagleTerm.Capabilities;
@@ -82,6 +83,9 @@ internal sealed class FileRpcHandler : RpcHandlerBase
     /// leaves this null.
     /// </summary>
     internal Func<string, Task>? BeforeWriteForTest { get; set; }
+
+    /// <summary>Test seam: called with the path and "opened" before a slice is read, and "read" after.</summary>
+    internal Func<string, string, Task>? DuringSliceForTest { get; set; }
 
     /// <summary>
     /// Test seam: awaited inside a conditional <c>file.write</c> after the replacement is written to
@@ -596,6 +600,8 @@ internal sealed class FileRpcHandler : RpcHandlerBase
     /// A download is many of these, so the reply also says which file the slice came from
     /// (<c>version</c>, <see cref="VersionOf"/>) and whether that file changed while the slice was read
     /// (<c>changed</c>): a caller that joins slices compares them and never saves a mix of two files.
+    /// <c>identity</c> (<see cref="OpenFileIdentity"/>, null where unknown) and <c>grew</c> (it changed by getting longer) let it
+    /// keep a file that is only being added to, such as a live log.
     /// Length, version and bytes all come from the one open handle, never from the path again.
     /// </para>
     /// </summary>
@@ -621,12 +627,13 @@ internal sealed class FileRpcHandler : RpcHandlerBase
 
         byte[] buffer;
         string version;
-        bool changed;
+        string? identity;
+        bool changed, grew;
         await using (var stream = new FileStream(resolved, FileMode.Open, FileAccess.Read,
             FileShare.ReadWrite, 64 * 1024, useAsync: true))
         {
-            total = stream.Length;
-            version = VersionOf(stream);
+            (total, version) = LookAt(stream);
+            identity = OpenFileIdentity.Of(stream.SafeFileHandle);
             if (offset >= total && offset > 0)
             {
                 await client.WriteErrorAsync(request.Id, JsonRpcProtocol.InvalidParams,
@@ -636,6 +643,7 @@ internal sealed class FileRpcHandler : RpcHandlerBase
             // Never more than was charged, also when the file grew since it was measured.
             buffer = new byte[Math.Min(count, total - offset)];
             stream.Seek(offset, SeekOrigin.Begin);
+            if (DuringSliceForTest is { } opened) await opened(resolved, "opened");
             var read = 0;
             while (read < buffer.Length)
             {
@@ -643,8 +651,21 @@ internal sealed class FileRpcHandler : RpcHandlerBase
                 if (n == 0) break; // the file shrank under us: return what is there
                 read += n;
             }
-            if (read < buffer.Length) Array.Resize(ref buffer, read);
-            changed = version != VersionOf(stream);
+            var cutShort = read < buffer.Length;
+            if (cutShort) Array.Resize(ref buffer, read);
+            if (DuringSliceForTest is { } done) await done(resolved, "read");
+            var now = LookAt(stream);
+            // An append sets the write time a moment before the length: look again before calling it written to in place.
+            for (var i = 0; i < 3 && now.Length == total && now.Version != version; i++)
+            {
+                await Task.Delay(5, cancellationToken);
+                now = LookAt(stream);
+            }
+            changed = version != now.Version;
+            // Read to its end before the length it had: it was cut, however long it is by now.
+            grew = changed && !cutShort && now.Length > total;
+            // What the file is after the read, so the next slice is compared with the longest it was seen.
+            if (grew) (total, version) = now;
         }
 
         await client.WriteResponseAsync(request.Id,
@@ -657,6 +678,8 @@ internal sealed class FileRpcHandler : RpcHandlerBase
                 totalSize = total,
                 version,
                 changed,
+                identity,
+                grew,
             }, cancellationToken);
     }
 
@@ -670,8 +693,18 @@ internal sealed class FileRpcHandler : RpcHandlerBase
     /// Which file, in which state, an open handle reads: length, last write and creation time. Creation time is what
     /// tells a file replaced by another of the same length and write time (<c>cp -p</c>, a restored backup) apart.
     /// </summary>
-    private static string VersionOf(FileStream stream)
-        => FormattableString.Invariant($"{stream.Length:x}-{File.GetLastWriteTimeUtc(stream.SafeFileHandle).Ticks:x}-{File.GetCreationTimeUtc(stream.SafeFileHandle).Ticks:x}");
+    private static (long Length, string Version) LookAt(FileStream stream)
+    {
+        while (true)
+        {
+            var length = stream.Length;
+            var version = VersionOf(stream, length);
+            if (stream.Length == length) return (length, version);
+        }
+    }
+
+    private static string VersionOf(FileStream stream, long length)
+        => FormattableString.Invariant($"{length:x}-{File.GetLastWriteTimeUtc(stream.SafeFileHandle).Ticks:x}-{File.GetCreationTimeUtc(stream.SafeFileHandle).Ticks:x}");
 
     /// <summary>
     /// Bytes a call is charged for: the file's reported length, capped by the call's read limit.

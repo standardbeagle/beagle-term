@@ -40,8 +40,9 @@
   // A completed transfer has said what it needed to; it goes on its own.
   $effect(() => {
     for (const t of shown) {
-      // A downloaded folder stays until dismissed: its "Open folder" is the point of looking.
-      if (t.status !== 'complete' || t.folder || timers.has(t.transferId)) continue;
+      // A downloaded folder stays until dismissed: its "Open folder" is the point of looking. So does a file that grew: its
+      // note is the only place that says which part of it was saved.
+      if (t.status !== 'complete' || t.folder || t.asOf || timers.has(t.transferId)) continue;
       timers.set(t.transferId, setTimeout(() => {
         timers.delete(t.transferId);
         if (!destroyed) dismiss(t.transferId);

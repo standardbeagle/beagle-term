@@ -19,6 +19,7 @@ public sealed class FileDownloadTests : IDisposable
     {
         public long Length = length;
         public string? Version = "v1";
+        public string? Identity = "file-1";
         public int Reads;
         public long LargestAsked;
         public Func<long, long, HostFileSlice?>? Answer;
@@ -32,7 +33,7 @@ public sealed class FileDownloadTests : IDisposable
             if (offset > 0 && offset >= Length) return Task.FromResult(HostFileSlice.Failed("past the end", "range"));
             var bytes = new byte[Math.Min(wanted, Length - offset)];
             for (var i = 0; i < bytes.Length; i++) bytes[i] = (byte)((offset + i) % 251);
-            return Task.FromResult(new HostFileSlice { Content = bytes, TotalSize = Length, Version = Version });
+            return Task.FromResult(new HostFileSlice { Content = bytes, TotalSize = Length, Version = Version, Identity = Identity });
         }
     }
 
@@ -104,7 +105,9 @@ public sealed class FileDownloadTests : IDisposable
         Assert.Equal((5L << 30, 7L), asked[^1]);
     }
 
-    public static TheoryData<string> Changes => new() { "version", "length", "shorter", "during" };
+    /// <summary>"during" is a slice the host saw change while reading it, by more than growing.</summary>
+    public static TheoryData<string> Changes => new()
+        { "version", "shorter", "during", "replaced", "replaced by a longer one", "longer, on a host that names no file" };
 
     [Theory]
     [MemberData(nameof(Changes))]
@@ -113,14 +116,68 @@ public sealed class FileDownloadTests : IDisposable
         var host = new Host(5000);
         var stream = await Open(host);
         if (how == "version") host.Version = "v2";
-        else if (how == "length") host.Length = 6000;
         else if (how == "shorter") host.Length = 500;
+        else if (how == "replaced") (host.Version, host.Identity) = ("v2", "file-2");
+        else if (how == "replaced by a longer one") (host.Version, host.Identity, host.Length) = ("v2", "file-2", 6000);
+        else if (how.StartsWith("longer")) (host.Version, host.Identity, host.Length) = ("v2", null, 6000);
         else host.Answer = (_, n) => new HostFileSlice { Content = new byte[n], TotalSize = 5000, Version = "v1", Changed = true };
 
         var ex = await Assert.ThrowsAsync<FileDownloadException>(() => Save(stream));
 
         Assert.Equal(FileDownloadFailure.Changed, ex.Reason);
         AssertNothingLeft();
+    }
+
+    /// <summary>A live log: the length is fixed when the download starts, and it is that part of the file which is saved.</summary>
+    [Fact]
+    public async Task AFileThatOnlyGrows_IsSavedAsItWasAtTheStart_AndSaysSo()
+    {
+        var host = new Host(5000);
+        var stream = await Open(host);
+        var grown = 0;
+
+        var saved = await Save(stream, progress: _ => (host.Length, host.Version) = (host.Length + 700, $"v{++grown + 1}"));
+
+        Assert.Equal(5000, new FileInfo(saved).Length);
+        Assert.Equal((byte)(4999 % 251), (await File.ReadAllBytesAsync(saved))[^1]);
+        Assert.Equal(5000, stream.TotalSize);
+        Assert.NotNull(stream.AsOf);
+    }
+
+    [Fact]
+    public async Task AFileThatGrowsWhileOnlyOneSliceIsRead_SaysSoToo()
+    {
+        var host = new Host(1) { Answer = (_, _) => new HostFileSlice
+            { Content = new byte[1], TotalSize = 1, Version = "v1", Identity = "file-1", Changed = true, Grew = true } };
+        var stream = await Open(host);
+
+        Assert.Equal(1, new FileInfo(await Save(stream)).Length);
+        Assert.NotNull(stream.AsOf);
+    }
+
+    [Fact]
+    public async Task AFileThatDoesNotChange_HasNothingToSay()
+    {
+        var stream = await Open(new Host(5000));
+        await Save(stream);
+        Assert.Null(stream.AsOf);
+    }
+
+    /// <summary>What a log cut back in place and written again does: longer than at the start, but shorter than it has been.</summary>
+    [Theory]
+    [InlineData(5500, "v3")] // shorter than the slice before saw
+    [InlineData(6000, "v3")] // written to without getting longer
+    public async Task AfterItGrew_AnythingButGrowing_EndsTheDownload(long length, string version)
+    {
+        var host = new Host(5000);
+        var stream = await Open(host);
+        await stream.NextAsync(default);
+        (host.Length, host.Version) = (6000, "v2");
+        await stream.NextAsync(default);
+        (host.Length, host.Version) = (length, version);
+
+        var ex = await Assert.ThrowsAsync<FileDownloadException>(() => stream.NextAsync(default));
+        Assert.Equal(FileDownloadFailure.Changed, ex.Reason);
     }
 
     [Fact]
