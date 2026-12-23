@@ -39,6 +39,11 @@
   </ItemGroup>
 
   <ItemGroup>
+    <!-- "Has it ended already?": the one rule the PTY host, the session server and the window all ask. -->
+    <Compile Include="..\BeagleTerm.PtyHost\UnheardExit.cs" Link="PtyHost\UnheardExit.cs" />
+  </ItemGroup>
+
+  <ItemGroup>
     <ProjectReference Include="..\BeagleTerm.Capabilities\BeagleTerm.Capabilities.csproj" />
     <ProjectReference Include="..\BeagleTerm.Core\BeagleTerm.Core.csproj" />
     <ProjectReference Include="..\BeagleTerm.Services\BeagleTerm.Services.csproj" />

@@ -13,16 +13,16 @@ namespace BeagleTerm.Tests.Services;
 /// </summary>
 public sealed class GitWorktreeStateTests : IDisposable
 {
-    private readonly string _root = Path.Combine(Path.GetTempPath(), "beagle-wt-" + Guid.NewGuid().ToString("N"));
+    private readonly TestTempDir _rootTemp = TestTempDir.Create("wt");
+    private string _root => _rootTemp.Path;
 
-    public GitWorktreeStateTests() => Directory.CreateDirectory(_root);
     public void Dispose()
     {
-        if (!Directory.Exists(_root)) return;
         // Loose objects under .git/objects are written read-only; Windows refuses those on delete.
-        foreach (var file in Directory.EnumerateFiles(_root, "*", SearchOption.AllDirectories))
-            File.SetAttributes(file, FileAttributes.Normal);
-        try { Directory.Delete(_root, recursive: true); } catch { }
+        if (Directory.Exists(_root))
+            foreach (var file in Directory.EnumerateFiles(_root, "*", SearchOption.AllDirectories))
+                File.SetAttributes(file, FileAttributes.Normal);
+        _rootTemp.Dispose();
     }
 
     [Fact]

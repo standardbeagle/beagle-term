@@ -12,7 +12,9 @@ describe('monogram', () => {
     ['', '?'],
     ['   ', '?'],
     ['🚀 launch', '🚀L'],
-    ['ünïcode', 'ÜN']
+    ['ünïcode', 'ÜN'],
+    ['ßß', 'SS'],
+    ['ﬁx web', 'FW']
   ])('%j → %j', (name, expected) => {
     expect(monogram(name)).toBe(expected);
   });

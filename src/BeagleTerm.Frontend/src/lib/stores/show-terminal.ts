@@ -70,8 +70,7 @@ function unplaced(processId: string): { process: UnplacedProcess; host: Unplaced
 function goTo(processId: string): boolean {
   const pane = desktopStore.locateDaemonProcessPane(processId);
   if (!pane) return false;
-  desktopStore.setActiveDesktop(pane.desktopId);
-  desktopStore.foregroundProcess(pane.desktopId, pane.processId);
+  desktopStore.goToTerminal(pane.desktopId, pane.processId);
   // A console can show several terminals: this one gets the keyboard, and its latest output is scrolled into view.
   if (pane.executionId) requestRevealLatest(pane.desktopId, pane.processId, pane.executionId);
   centerFocus.request(pane.desktopId, { executionId: pane.executionId });

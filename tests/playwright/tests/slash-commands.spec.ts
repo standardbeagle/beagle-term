@@ -27,6 +27,7 @@ import {
   cmEditor,
   cmContent,
 } from '../fixtures';
+import { unfoldDock } from '../fixtures/dock';
 
 // Not serial: each test resets its own state, and a serial file skips everything after the first
 // failure, which hides the breakages soft assertions exist to report together.
@@ -178,14 +179,27 @@ test.describe('/claude command', () => {
     await say(page, 'What word did I just say?');
     await expect.soft(chatMessages(page), 'recalls the word').toContainText(/pineapple|Echo/i, { timeout: 30_000 });
 
-    // Close returns to the terminal; reopening gives a working panel again.
+    // The × puts the chat on the dock and leaves its CLI running (panel-close.ts), so the shell is back.
     await chatCloseBtn(page).click();
     await expect.soft(claudeChat(page), 'panel closed').not.toBeVisible({ timeout: 5_000 });
+    await unfoldDock(page); // folded, or showing icons only, a card has no buttons
+    const docked = page.locator('[data-testid="dock-card"][data-process-type="agent"]');
+    await expect(docked.getByTestId('dock-shutdown'), 'the closed chat is on the dock, still running').toHaveCount(1, { timeout: 5_000 });
     await expect.soft(textarea(page), 'shell input visible').toBeVisible(SOFT);
     await expect.soft(textarea(page), 'shell input enabled').toBeEnabled(SOFT);
 
+    // Shut down from its card, it is gone; /claude then opens a new conversation that works.
+    page.once('dialog', (d) => void d.accept());
+    await docked.getByTestId('dock-shutdown').click();
+    await expect(docked, 'its card is gone').toHaveCount(0, { timeout: 10_000 });
+    await expect(claudeChat(page), 'the ended chat is gone').toHaveCount(0, { timeout: 10_000 });
     await openClaude(page);
-    await expect.soft(chatHeader(page), 'reopened header').toContainText('Claude', SOFT);
+    await expect.soft(chatHeader(page), 'new chat header').toContainText('Claude', SOFT);
+    await say(page, 'second-chat');
+    await expect(chatMessages(page), 'the new chat answers').toContainText('Echo: second-chat', { timeout: 30_000 });
+    await expect(chatMessages(page), 'the old conversation is not shown').not.toContainText('pineapple');
+    // What the mock says first when it was started with --resume (fixtures/mock-claude.js).
+    await expect(chatMessages(page), 'the old conversation was not resumed').not.toContainText('Resumed session');
   });
 
   // The host control protocol (`--permission-prompt-tool stdio`). The mock speaks the shapes the
@@ -195,13 +209,14 @@ test.describe('/claude command', () => {
   test('host control: Approve, Deny, a question, and Stop each reach the CLI', async ({ localPage: page }) => {
     await openClaude(page);
 
-    const permission = page.getByRole('dialog', { name: 'Permission request' });
+    // Drawn in the chat itself, because the chat is on screen (question-placement.ts): a group, not a dialog.
+    const permission = claudeChat(page).getByRole('group', { name: 'Permission request' });
 
     await say(page, '/permission');
     await expect(permission, "the CLI's permission prompt never reached the chat").toBeVisible({ timeout: 15_000 });
     await expect.soft(permission, 'prompt names the tool').toContainText('Write');
     await permission.getByRole('button', { name: 'Approve' }).click();
-    await expect.soft(permission, 'dialog closed after Approve').toHaveCount(0, SOFT);
+    await expect.soft(permission, 'prompt closed after Approve').toHaveCount(0, SOFT);
     await expect.soft(chatMessages(page), 'Approve reached the CLI').toContainText('PERMISSION: allow', { timeout: 15_000 });
 
     await say(page, '/permission');
@@ -209,7 +224,7 @@ test.describe('/claude command', () => {
     await permission.getByRole('button', { name: 'Deny' }).click();
     await expect.soft(chatMessages(page), 'Deny reached the CLI').toContainText('PERMISSION: deny', { timeout: 15_000 });
 
-    const question = page.getByRole('dialog', { name: 'Claude is asking a question' });
+    const question = claudeChat(page).getByRole('group', { name: 'Claude is asking a question' });
     await say(page, '/ask');
     await expect(question, "the CLI's question never reached the chat").toBeVisible({ timeout: 15_000 });
     await expect.soft(question, 'question text').toContainText('Which color?');

@@ -66,6 +66,8 @@
   -->
   <ItemGroup>
     <Compile Include="..\BeagleTerm.PtyHost\Protocol\PtyHostProtocol.cs" Link="PtyHost\PtyHostProtocol.cs" />
+    <!-- "Has it ended already?": the one rule the host, the session server and the window all ask. -->
+    <Compile Include="..\BeagleTerm.PtyHost\UnheardExit.cs" Link="PtyHost\UnheardExit.cs" />
     <ProjectReference Include="..\BeagleTerm.PtyHost\BeagleTerm.PtyHost.csproj"
                       ReferenceOutputAssembly="false" OutputItemType="PtyHostAssembly"
                       GlobalPropertiesToRemove="SelfContained" />

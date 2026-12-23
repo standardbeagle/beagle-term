@@ -259,13 +259,13 @@ public sealed class ChatTurnFoldTests
     public void Wire_IsCamelCase_AndWhole()
     {
         var f = NewFold();
-        f.ToolStarted("x", "execute", "ls", "/tmp", "completed");
+        f.ToolStarted("x", "execute", "ls", "/work", "completed");
         var json = JsonSerializer.Serialize(f.Snapshot().ToWire());
         using var doc = JsonDocument.Parse(json);
         var root = doc.RootElement;
         Assert.Equal("running", root.GetProperty("state").GetString());
         Assert.Equal(1, root.GetProperty("counts").GetProperty("commands").GetInt32());
-        Assert.Equal("/tmp", root.GetProperty("rows")[0].GetProperty("path").GetString());
+        Assert.Equal("/work", root.GetProperty("rows")[0].GetProperty("path").GetString());
         Assert.True(root.GetProperty("hasFold").GetBoolean());
     }
 
@@ -279,7 +279,7 @@ public sealed class ChatTurnFoldTests
         var f = NewFold();
         AcpTurnMapper.Apply(f, "agent_message_chunk", Json("""{"content":{"type":"text","text":"Checking."}}"""), out var seg0);
         Assert.True(AcpTurnMapper.Apply(f, "tool_call",
-            Json("""{"toolCallId":"t1","title":"bash","kind":"execute","status":"pending","locations":[{"path":"/tmp"}]}"""), out _));
+            Json("""{"toolCallId":"t1","title":"bash","kind":"execute","status":"pending","locations":[{"path":"/work"}]}"""), out _));
         Assert.Null(f.OpenSegmentKey);
         Assert.True(AcpTurnMapper.Apply(f, "tool_call_update",
             Json("""{"toolCallId":"t1","title":"ls","status":"in_progress","content":[{"type":"content","text":"a"}]}"""), out _));
@@ -293,7 +293,7 @@ public sealed class ChatTurnFoldTests
         var row = Assert.Single(s.Rows);
         Assert.Equal("ls", row.Title);
         Assert.Equal("execute", row.Kind);
-        Assert.Equal("/tmp", row.Path);
+        Assert.Equal("/work", row.Path);
         Assert.Equal("completed", row.Status);
         Assert.Equal("1:0", seg0);
         Assert.Equal("1:1", seg1);

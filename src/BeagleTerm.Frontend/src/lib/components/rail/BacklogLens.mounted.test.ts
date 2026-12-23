@@ -45,6 +45,7 @@ import { backlogStore } from '$lib/stores/backlog.svelte';
 import { projectRegistry } from '$lib/stores/project-registry.svelte';
 import { sessionManagerStore } from '$lib/stores/session-manager.svelte';
 import { desktopStore } from '$lib/stores/desktop.svelte';
+import { unplacedStore } from '$lib/stores/unplaced.svelte';
 
 const APP = 'origin:github.com/acme/app';
 const WEB = 'origin:github.com/acme/web';
@@ -182,7 +183,7 @@ describe('BacklogLens', () => {
   it('shows a running item\'s activity ring, and its link opens its terminal', async () => {
     await seed([wire('bl_run', { state: 'running', activity: 'needs-input', processId: 'p9' })]);
     const locate = vi.spyOn(desktopStore, 'locateDaemonProcessPane').mockReturnValue({ desktopId: 'dA', processId: 't1' });
-    const activate = vi.spyOn(desktopStore, 'setActiveDesktop').mockImplementation(() => {});
+    const goTo = vi.spyOn(desktopStore, 'goToTerminal').mockImplementation(() => {});
     await render();
 
     const r = row('bl_run');
@@ -190,17 +191,28 @@ describe('BacklogLens', () => {
     expect(r.textContent).toContain('needs you');
     click(r.querySelector('[data-testid="backlog-open-terminal"]'));
     expect(locate).toHaveBeenCalledWith('p9');
-    expect(activate).toHaveBeenCalledWith('dA');
-    expect(onFocusWork).toHaveBeenCalled();
+    expect(goTo).toHaveBeenCalledWith('dA', 't1');
+    await vi.waitFor(() => expect(onFocusWork).toHaveBeenCalled());
   });
 
-  it('says where to look when the terminal is on no open desktop', async () => {
+  it('says what a running item asks, and names its button for it', async () => {
+    const why = { level: 'needs-you', rank: 0, headline: 'Waiting on you', detail: 'Trust this folder?', ageStyle: 'headline', ageFrom: Date.now() - 6 * 60_000 };
+    await seed([wire('bl_run', { state: 'running', activity: 'needs-input', processId: 'p9', why })]);
+    await render();
+    const r = row('bl_run');
+    expect(r.querySelector('[data-testid="backlog-ask"]')!.textContent).toBe('Trust this folder? · 6m');
+    expect(r.textContent!.match(/needs you/gi)).toHaveLength(1);
+    expect(r.querySelector('[data-testid="backlog-open-terminal"]')!.textContent).toContain('Answer in its terminal');
+  });
+
+  it('says where to look when no desktop shows the terminal and none could be given it', async () => {
     await seed([wire('bl_run', { state: 'finished', exitCode: 0, processId: 'p9' })]);
     vi.spyOn(desktopStore, 'locateDaemonProcessPane').mockReturnValue(undefined);
+    vi.spyOn(unplacedStore, 'refresh').mockResolvedValue(undefined);
     await render();
     click(row('bl_run').querySelector('[data-testid="backlog-open-terminal"]'));
     await settle();
-    expect(host!.querySelector('[data-testid="backlog-error"]')!.textContent).toContain('Unplaced');
+    expect(host!.querySelector('[data-testid="backlog-error"]')!.textContent).toContain('on no desktop');
     expect(onFocusWork).not.toHaveBeenCalled();
   });
 

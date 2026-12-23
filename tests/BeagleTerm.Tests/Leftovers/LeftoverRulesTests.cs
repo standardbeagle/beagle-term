@@ -50,7 +50,7 @@ public class LeftoverRulesTests
     {
         // claude (pid 50) ran in terminal t1 and exited; its Monitor's tail and ugrep were reparented to init.
         var shell = P(10, 1, "/bin/bash", start: 10);
-        var tail = P(70, 1, "tail", start: 60, args: ["-n", "+1", "-F", "/tmp/claude-1000/p/s/tasks/x.output"],
+        var tail = P(70, 1, "tail", start: 60, args: ["-n", "+1", "-F", "/work/claude-1000/p/s/tasks/x.output"],
             env: [Term("t1"), Inst("default"), Agent(50), Session("s1")]);
         var ugrep = P(71, 1, "ugrep", start: 60, args: ["-G", "--line-buffered", "ready"],
             env: [Term("t1"), Inst("default"), Agent(50), Session("s1")]);
@@ -313,27 +313,21 @@ public class LeftoverRulesTests
     [InlineData(256 * 1024, false)]     // past what is read at all
     public void ReadEnv_ReadsAnEnvironmentOfAnySizeUpToItsLimit(int before, bool found)
     {
-        var path = Path.GetTempFileName();
-        try
-        {
-            File.WriteAllText(path, "PAD=" + new string('x', before) + "\0CLAUDE_PID=50\0");
-            Assert.Equal(found ? "50" : null, LinuxLeftoverHost.ReadEnv(path, LeftoverRules.Keys).GetValueOrDefault("CLAUDE_PID"));
-        }
-        finally { File.Delete(path); }
+        using var temp = TestTempDir.Create("leftover-env");
+        var path = temp.File("environ");
+        File.WriteAllText(path, "PAD=" + new string('x', before) + "\0CLAUDE_PID=50\0");
+        Assert.Equal(found ? "50" : null, LinuxLeftoverHost.ReadEnv(path, LeftoverRules.Keys).GetValueOrDefault("CLAUDE_PID"));
     }
 
     [Fact]
     public void ReadEnv_MakesNoLargeArrayPerProcess()
     {
-        var path = Path.GetTempFileName();
-        try
-        {
-            File.WriteAllText(path, "PATH=/bin\0CLAUDE_PID=50\0");
-            LinuxLeftoverHost.ReadEnv(path, LeftoverRules.Keys);
-            var before = GC.GetAllocatedBytesForCurrentThread();
-            for (var i = 0; i < 50; i++) LinuxLeftoverHost.ReadEnv(path, LeftoverRules.Keys);
-            Assert.InRange(GC.GetAllocatedBytesForCurrentThread() - before, 0, 50 * 8 * 1024);
-        }
-        finally { File.Delete(path); }
+        using var temp = TestTempDir.Create("leftover-env");
+        var path = temp.File("environ");
+        File.WriteAllText(path, "PATH=/bin\0CLAUDE_PID=50\0");
+        LinuxLeftoverHost.ReadEnv(path, LeftoverRules.Keys);
+        var before = GC.GetAllocatedBytesForCurrentThread();
+        for (var i = 0; i < 50; i++) LinuxLeftoverHost.ReadEnv(path, LeftoverRules.Keys);
+        Assert.InRange(GC.GetAllocatedBytesForCurrentThread() - before, 0, 50 * 8 * 1024);
     }
 }

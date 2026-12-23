@@ -8,7 +8,7 @@ Run builds and tests through `tman`, not raw `dotnet test` or `pnpm dev`. Every 
 
 ```powershell
 tman gate        # build plus the unit test gate (about a minute of tests)
-tman check       # svelte-check
+tman check       # type check: the app and the browser tests
 tman vitest      # frontend unit tests
 tman affected    # unit tests that mention what you changed
 tman e2e1 tests/pty.spec.ts   # one Playwright spec (dev servers must be up)

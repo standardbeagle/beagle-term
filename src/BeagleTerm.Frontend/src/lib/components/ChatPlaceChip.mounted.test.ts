@@ -97,7 +97,7 @@ describe('the chat place chip (§6.3)', () => {
 
   it('offers no git panel outside a repository, and compact has no menu', async () => {
     const outside = await chip({
-      place: { cwd: '/tmp/x', folder: 'tmp/x', isLinkedWorktree: false, detached: false, git: null },
+      place: { cwd: '/work/x', folder: 'tmp/x', isLinkedWorktree: false, detached: false, git: null },
       onGitPanel: vi.fn(), onOpenFolder: vi.fn()
     });
     outside.querySelector<HTMLButtonElement>('[data-testid="chat-place-button"]')!.click();

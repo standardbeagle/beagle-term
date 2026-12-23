@@ -1,6 +1,6 @@
 /**
- * The CLI's live items (docs/features/cli.md): once a strip between the entry and the list, now the pane's corner
- * (PaneCorner.svelte, its needs-you cluster) and the live list. Everything alive the CLI started, where it is and whether it
+ * The CLI's live items (docs/features/cli.md): once a strip between the entry and the list, now the console
+ * header's needs-you buttons (ConsoleHeader.svelte) and the live list. Everything alive the CLI started, where it is and whether it
  * needs you, in five fixed zones — the needs-you cluster, live chips grouped by machine, `⊘ N` disconnected, `+N
  * more`, then the `All │ Live` filter and the count. Pure layout; the states come from the activity vocabulary.
  */
@@ -22,7 +22,7 @@ export interface StripItem {
 
 export interface StripLayout {
   needsYou: StripItem[];
-  /** Needs-you items past the first when the cluster alone does not fit: `+N need you`. */
+  /** Needs-you items not shown when the cluster alone does not fit: `+N need you`. */
   needsYouMore: number;
   groups: { machineNumber: number; machineLabel: string; items: StripItem[] }[];
   disconnected: number;
@@ -37,7 +37,7 @@ const RANK: Partial<Record<ActivityState, number>> = { working: 0, stalled: 1, r
 
 /**
  * Lays the strip out for `slots` chips of room. A needs-you chip never overflows into `+N`; when the cluster alone
- * is too wide it shows its first chip and `+N need you`. `+N more` counts only working, quiet and idle items.
+ * is too wide, `+N need you` takes the place of its last chip. `+N more` counts only working, quiet and idle items.
  */
 export function layoutStrip(items: StripItem[], slots: number): StripLayout {
   const needs = items.filter((i) => i.state === 'needs-input');
@@ -52,8 +52,8 @@ export function layoutStrip(items: StripItem[], slots: number): StripLayout {
   let needsShown = needs;
   let needsYouMore = 0;
   if (needs.length > room) {
-    needsShown = needs.slice(0, 1);
-    needsYouMore = needs.length - 1;
+    needsShown = needs.slice(0, Math.max(1, room - 1));
+    needsYouMore = needs.length - needsShown.length;
     room = 0;
   } else {
     room -= needs.length;
@@ -75,6 +75,13 @@ export function layoutStrip(items: StripItem[], slots: number): StripLayout {
     needsYouCount: needs.length,
     multiMachine
   };
+}
+
+/** What the console header's row has room for at `width` px: how many needs-you buttons, and whether its count and its
+ *  filter say the short form. At 400 px the long forms alone pushed the filter and the ⋯ out of the pane. Under 340 px (a
+ *  phone with the dock open leaves 212) `tiny` also leaves out the machine names and draws the rest closer. */
+export function headerRoom(width: number): { needsYou: number; short: boolean; tiny: boolean } {
+  return { needsYou: width >= 900 ? 3 : width >= 640 ? 2 : 1, short: width < 760, tiny: width < 340 };
 }
 
 /** `5 live · 1 needs you`: the one count vocabulary (live counts every alive item; disconnected apart). */

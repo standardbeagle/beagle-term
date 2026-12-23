@@ -277,6 +277,7 @@ public class ScreenSnapshotReattachTests
         private readonly ConcurrentQueue<byte[]> _pending = new();
         private readonly SemaphoreSlim _available = new(0);
         private volatile bool _eof;
+        public bool Ended => _eof;
 
         public void Emit(byte[] data)
         {
@@ -340,7 +341,7 @@ public class ScreenSnapshotReattachTests
 
         public void Resize(int cols, int rows) { }
         public void Kill() { }
-        public bool WaitForExit(int milliseconds) => true;
+        public bool WaitForExit(int milliseconds) => Reader.Ended;
         public void Dispose() { Reader.SignalEof(); Reader.Dispose(); WriterStream.Dispose(); }
     }
 }

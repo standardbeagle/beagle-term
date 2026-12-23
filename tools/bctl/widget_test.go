@@ -44,7 +44,7 @@ func TestWidgetPublishTakesTheDocumentInlineOrFromAFile(t *testing.T) {
 	if doc, _ := c.last("surface.publish")["document"].(map[string]any); doc["kind"] != "list" {
 		t.Fatalf("inline doc %v", doc)
 	}
-	if code, _, e := runWidgetTest(t, c, "", map[string]string{"/tmp/w.json": incidentsDoc}, "publish", "w", "--file", "/tmp/w.json"); code != 0 {
+	if code, _, e := runWidgetTest(t, c, "", map[string]string{"/work/w.json": incidentsDoc}, "publish", "w", "--file", "/work/w.json"); code != 0 {
 		t.Fatalf("file: %s", e)
 	}
 	if doc, _ := c.last("surface.publish")["document"].(map[string]any); doc["kind"] != "table" {

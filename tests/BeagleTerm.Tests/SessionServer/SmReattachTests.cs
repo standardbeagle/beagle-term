@@ -632,7 +632,7 @@ public class SmReattachTests
 #pragma warning disable CS0067 // Never raised: this process is meant to stay running.
         public event EventHandler<PtyExitedEventArgs>? ProcessExited;
 #pragma warning restore CS0067
-        public bool WaitForExit(int ms) => true;
+        public bool WaitForExit(int ms) => Disposed;
         public void Kill() { }
         public void Resize(int cols, int rows) { }
         public void Dispose() => Disposed = true;

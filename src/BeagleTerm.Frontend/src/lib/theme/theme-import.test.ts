@@ -72,6 +72,13 @@ describe('theme import', () => {
     expect(light.tokens['surface-base']).toBe(lightTheme.tokens['surface-base']);
   });
 
+  it('gives a dark scheme that names no selection background a mid blue, whatever its own background is', () => {
+    const scheme = (more: string) => paletteToTheme(parseGhostty(`background = 264f78\nforeground = d4d4d4\n${more}`), 'x', { dark: darkTheme, light: lightTheme }).tokens;
+    expect(scheme('')['term-selection-bg']).toBe('#569cd6');
+    expect(scheme('selection-foreground = 000000')).toMatchObject({ 'term-selection-bg': '#569cd6', 'term-selection-fg': '#000000' });
+    expect(scheme('selection-background = 334455')['term-selection-bg']).toBe('#334455');
+  });
+
   it('keeps imported ids clear of the shipped ones', () => {
     expect(customThemeId('Dark')).toBe('custom-dark');
     expect(customThemeId('  !!  ')).toBe('custom-theme');

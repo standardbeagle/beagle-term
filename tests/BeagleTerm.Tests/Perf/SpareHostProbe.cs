@@ -135,12 +135,11 @@ public class SpareHostProbe
         Line($"'Get-Proc' first on warmed spare   : {spareMs,6} ms  native={spareNative}");
     }
 
-    /// <summary>To the test output and to %TEMP%\beagle-spare-host-probe.txt (a green run's TRX is not kept).</summary>
+    /// <summary>To the test output and to test-results/perf/beagle-spare-host-probe.txt (a green run's TRX is not kept).</summary>
     private void Line(string text)
     {
         _out.WriteLine(text);
-        try { File.AppendAllLines(Path.Combine(Path.GetTempPath(), "beagle-spare-host-probe.txt"), [text]); }
-        catch (IOException) { }
+        ProbeReport.Append("beagle-spare-host-probe.txt", [text]);
     }
 
     /// <summary>

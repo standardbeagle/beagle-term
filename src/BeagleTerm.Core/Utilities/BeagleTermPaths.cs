@@ -39,6 +39,21 @@ public static class BeagleTermPaths
         string.Equals(InstanceName, DefaultInstance, StringComparison.Ordinal);
 
     /// <summary>
+    /// Whether <paramref name="instance"/> is one the browser tests run on: <c>e2e</c>, a lane beside it
+    /// (<c>e2e-w1</c>, <c>e2e-w2</c>, ...) or CI's <c>ci</c>. A list of names and not a pattern anybody can fall into:
+    /// what this allows ends every terminal of the instance, so <c>default</c>, <c>dev</c> and any name a user picks
+    /// are never one.
+    /// </summary>
+    public static bool IsTestInstance(string? instance)
+    {
+        const string lane = "e2e-w";
+        var name = Normalize(instance);
+        return name is "e2e" or "ci"
+            || (name.Length > lane.Length && name.StartsWith(lane, StringComparison.Ordinal)
+                && name.AsSpan(lane.Length).IndexOfAnyExceptInRange('0', '9') < 0);
+    }
+
+    /// <summary>
     /// Reduces a caller-supplied instance name to something safe to put in a path. Anything outside
     /// <c>[A-Za-z0-9._-]</c> becomes a hyphen, the result is lower-cased and length-capped, and an
     /// empty result falls back to the default rather than producing a nameless directory.

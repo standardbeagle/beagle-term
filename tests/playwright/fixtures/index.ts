@@ -477,7 +477,8 @@ export async function appMenu(page: Page, item: AppMenuItem): Promise<void> {
 /** Opens Settings the way a user does, from the app menu, and waits for the dialog. */
 export async function openSettings(page: Page): Promise<void> {
   await appMenu(page, "settings");
-  await expect(page.getByRole("dialog", { name: /Settings/i })).toBeVisible({ timeout: 5_000 });
+  // The first open loads the settings code, over 50 files from the dev server: 7s measured on a busy machine.
+  await expect(page.getByRole("dialog", { name: /Settings/i })).toBeVisible({ timeout: 30_000 });
 }
 
 /** A ⋯ menu item as a button: `click()` opens the menu and picks it. */
@@ -1358,6 +1359,18 @@ export async function resetAppState(page: Page): Promise<void> {
     await authOverlay.locator(".cancel-btn").first().click({ timeout: 2_000 }).catch(() => {});
     await page.waitForTimeout(150);
   }
+
+  // ── Step 0b: close a dialog an earlier spec left open ───────────────────────
+  // It covers the window, so the click on the desktop tab below waited out this hook's whole 30s and the
+  // NEXT spec failed: `history` whenever `fleet-queue`, which ends with its fleet panel open, ran before it.
+  const openDialog = page.locator('[role="dialog"][aria-modal="true"]:visible');
+  for (let i = 0; i < 3 && (await openDialog.count()) > 0; i++) {
+    const before = await openDialog.count();
+    await page.keyboard.press("Escape");
+    await expect.poll(() => openDialog.count(), { timeout: 2_000 }).toBeLessThan(before).catch(() => {});
+  }
+  if ((await openDialog.count()) > 0)
+    console.log(`[resetAppState] still open after Escape: ${await openDialog.first().getAttribute("data-testid")}`);
 
   // ── Step 1: Close extra tabs and switch to Desktop 1 FIRST ──────────────────
   // Do this before any other UI cleanup so we always operate on the correct

@@ -122,21 +122,15 @@ public class WslCliTests
     {
         Skip.IfNot(OperatingSystem.IsLinux(), "reads /proc");
 
-        var pidFile = Path.Combine(Path.GetTempPath(), $"wslcli-{Guid.NewGuid():N}.pid");
-        try
-        {
-            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => WslCli.RunCapturedAsync("sh",
-                ["-c", $"echo $$ > '{pidFile}'; exec sleep 60"], TimeSpan.FromMilliseconds(500), default));
+        using var dir = TestTempDir.Create("wslcli");
+        var pidFile = dir.File("sh.pid");
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => WslCli.RunCapturedAsync("sh",
+            ["-c", $"echo $$ > '{pidFile}'; exec sleep 60"], TimeSpan.FromMilliseconds(500), default));
 
-            var pid = int.Parse((await File.ReadAllTextAsync(pidFile)).Trim(), System.Globalization.CultureInfo.InvariantCulture);
-            for (var i = 0; i < 100 && IsRunning(pid); i++)
-                await Task.Delay(50);
-            Assert.False(IsRunning(pid), $"pid {pid} still running");
-        }
-        finally
-        {
-            File.Delete(pidFile);
-        }
+        var pid = int.Parse((await File.ReadAllTextAsync(pidFile)).Trim(), System.Globalization.CultureInfo.InvariantCulture);
+        for (var i = 0; i < 100 && IsRunning(pid); i++)
+            await Task.Delay(50);
+        Assert.False(IsRunning(pid), $"pid {pid} still running");
 
         static bool IsRunning(int pid)
         {

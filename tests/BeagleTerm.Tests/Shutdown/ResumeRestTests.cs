@@ -17,12 +17,13 @@ namespace BeagleTerm.Tests.Shutdown;
 /// </summary>
 public sealed class ResumeRestTests : IDisposable
 {
-    private readonly string _dir = TestTemp.NewPath("beagle-resume-rest-tests-");
+    private readonly TestTempDir _dirTemp = TestTempDir.Create("resume-rest-test");
+    private string _dir => _dirTemp.Path;
     private string LedgerPath => Path.Combine(_dir, ShutdownLedger.FileName);
 
     public void Dispose()
     {
-        try { Directory.Delete(_dir, recursive: true); } catch { }
+        _dirTemp.Dispose();
     }
 
     private ShutdownLedger Daemon(string instance) => new(LedgerPath, instance) { AutoRestart = true, ExtraNoRerun = "" };

@@ -5,10 +5,12 @@
   import Self from './FileTreeNode.svelte';
   import ContextMenu, { type ContextMenuItem } from './ContextMenu.svelte';
   import { transferStore } from '$lib/stores/transfer.svelte';
+  import { portal } from '$lib/actions/portal';
   import ServeMenu from './ServeMenu.svelte';
   import { hasServeEntries, serveStore } from '$lib/stores/serve.svelte';
   import { uiActionsStore } from '$lib/stores/ui-actions.svelte';
   import { actionContextItems } from '$lib/stores/ui-actions-wiring';
+  import { desktopStore } from '$lib/stores/desktop.svelte';
 
   interface Props {
     sessionManagerId: string;
@@ -113,6 +115,14 @@
   // host decides, the tree keeps no list of extensions) and opens the Serve submenu where this one was.
   let menu = $state<{ x: number; y: number } | null>(null);
   let serveAt = $state<{ x: number; y: number } | null>(null);
+  // Drawn outside its desktop, a menu would stay up over the next one and start its server there: it closes with a switch.
+  let openedOn: string | null = null;
+  $effect(() => {
+    if (!menu && !serveAt) { openedOn = null; return; }
+    const active = desktopStore.activeDesktopId;
+    openedOn ??= active;
+    if (active !== openedOn) { menu = null; serveAt = null; }
+  });
   const serveState = $derived(serveStore.get(sessionManagerId, entry.path));
   const actionPlace = $derived({ sessionManagerId, target: 'folder' as const, path: entry.path });
   const menuItems = $derived<ContextMenuItem[]>([
@@ -182,7 +192,7 @@
       <span class="twisty placeholder"></span>
     {/if}
     <span class="icon">{isDir ? '📁' : '📄'}</span>
-    <span class="name" class:broken={entry.broken}>{entry.name}</span>
+    <span class="name" class:broken={entry.broken} title={entry.name}>{entry.name}</span>
     {#if entry.link}<span class="link-mark" data-testid="filetree-link"
         title={entry.broken ? `Broken link → ${entry.linkTarget ?? ''}` : `Link → ${entry.linkTarget ?? ''}`}>↪</span>{/if}
     {#if loading}<span class="hint">…</span>{/if}
@@ -190,11 +200,16 @@
 </div>
 
 {#if menu}
-  <ContextMenu items={menuItems} x={menu.x} y={menu.y} label={isDir ? 'Folder actions' : 'File actions'} onClose={() => (menu = null)} />
+  <!-- Out of the tree: over the work, the tree is a layer of its own that a panel in front would cover. -->
+  <div use:portal>
+    <ContextMenu items={menuItems} x={menu.x} y={menu.y} label={isDir ? 'Folder actions' : 'File actions'} onClose={() => (menu = null)} />
+  </div>
 {/if}
 {#if serveAt}
   <!-- The tree is the window's, not a desktop's: the terminal goes on the active desktop, beside what is in front. -->
-  <ServeMenu {sessionManagerId} path={entry.path} x={serveAt.x} y={serveAt.y} onClose={() => (serveAt = null)} />
+  <div use:portal>
+    <ServeMenu {sessionManagerId} path={entry.path} x={serveAt.x} y={serveAt.y} onClose={() => (serveAt = null)} />
+  </div>
 {/if}
 
 {#if isDir && expanded}

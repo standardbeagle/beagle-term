@@ -103,6 +103,39 @@ public sealed class SmExecOwnershipTests : IAsyncLifetime
         Assert.True(_managers[id].IsOwnedBy(_client.Id));
     }
 
+    /// <summary>
+    /// The client hears "finished" before the daemon drops the execution's record. A clear sent on that word found the
+    /// record, took the command for running and left its output; a stop in the same moment would have run it again.
+    /// </summary>
+    [Fact]
+    public async Task ACommandReportedFinished_IsClearedAndNotRunAgain_WhileItsRecordIsStillHeld()
+    {
+        var id = await ConnectAsync("clear-on-finished");
+        var exec = await Call("sm.exec", new { sessionId = id, command = "'clear-' + 'me'", bashMode = false });
+        var executionId = exec.GetProperty("result").GetProperty("executionId").GetString()!;
+        var deadline = DateTime.UtcNow + Bound;
+        while (_handler.TrackedExecutionCount > 0 && DateTime.UtcNow < deadline) await Task.Delay(20);
+        Assert.Equal(0, _handler.TrackedExecutionCount);
+
+        // The moment between the two: the record is back, unfinished first, then settled.
+        using var cts = new CancellationTokenSource();
+        var record = new SmExecutionRecord(id, cts) { Command = "'clear-' + 'me'" };
+        var field = typeof(SmRpcHandler).GetField("_runningExecutions", BindingFlags.Instance | BindingFlags.NonPublic)!;
+        ((ConcurrentDictionary<string, SmExecutionRecord>)field.GetValue(_handler)!)[executionId] = record;
+
+        Assert.Single(_handler.RunningWork());
+        var early = await Call("sm.clearOutput", new { sessionId = id, processIds = new[] { id } });
+        Assert.Equal(0, early.GetProperty("result").GetProperty("cleared").GetInt32());
+
+        Assert.True(record.TrySettle(() => { }));
+
+        Assert.Empty(_handler.RunningWork());
+        var clear = await Call("sm.clearOutput", new { sessionId = id, processIds = new[] { id } });
+        Assert.Equal(1, clear.GetProperty("result").GetProperty("cleared").GetInt32());
+        var history = await Call("sm.getHistory", new { sessionId = id });
+        Assert.DoesNotContain(executionId, history.GetProperty("result").GetProperty("entries").GetRawText());
+    }
+
     [Fact]
     public async Task UntargetedCancel_RefusesAManagerAnotherLiveWindowHolds()
     {

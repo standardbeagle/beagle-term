@@ -125,7 +125,7 @@ tman run --name frontend --replace --alias frontend   # http://127.0.0.1:5273
 ```bash
 tman gate      # per-change gate: ~4000 tests; ~55-65 s test phase plus the build
 tman vitest    # frontend unit tests
-tman check     # svelte-check
+tman check     # type check: the app and the browser tests
 tman e2e       # full browser E2E suite (needs the dev servers and Docker fixtures)
 ```
 

@@ -105,7 +105,8 @@ import type { Execution } from '$lib/types';
   import { reportDialog } from '$lib/stores/report-dialog.svelte';
   import { feedbackDialog } from '$lib/stores/feedback-dialog.svelte';
   import LiveShelf from './LiveShelf.svelte';
-  import PaneCorner, { type MovedItem } from './PaneCorner.svelte';
+  import PaneCorner from './PaneCorner.svelte';
+  import { wayTo, type ConsoleLive, type MovedItem } from '$lib/stores/console-live-items';
   import HostSetupCard from './HostSetupCard.svelte';
   import ConsoleHeader from './ConsoleHeader.svelte';
   import { cleanLine } from '$lib/utils/live-shelf';
@@ -1097,6 +1098,7 @@ import type { Execution } from '$lib/types';
     return out;
   });
   const cliLive = $derived(cliInFront ? renderedExecutions.filter((r) => !r.parked && !r.execution.endTime).map((r) => r.execution) : []);
+  let consoleHeader = $state<{ focusNeedsYou: () => boolean } | undefined>(undefined);
   let paneCorner = $state<{ focusCorner: () => boolean; openLiveList: () => void; focusLiveList: () => boolean } | undefined>(undefined);
   const cliPlan = $derived(cliInFront
     ? planList(renderedExecutions.filter((r) => !r.parked && (!liveOnly || !r.execution.endTime)), {
@@ -1625,6 +1627,12 @@ import type { Execution } from '$lib/types';
     centerFocus.request(desktopId ?? desktopStore.activeDesktopId);
   }
 
+  /** The keyboard goes back from the header or the corner: to the entry, or to what covers it (a full-screen terminal). */
+  function leaveToWork() {
+    if (inputHiddenNow) focusForeground();
+    else focusInput();
+  }
+
   // --- Keyboard navigation through the history blocks ---------------------------------------
   // Focus is the cursor (a DOM fact that is meaningless across a desktop switch, so it is not
   // kept in a store); each block's header is the focus target. See KEYMAP.blocks.
@@ -1979,18 +1987,36 @@ import type { Execution } from '$lib/types';
     if (outcome.ok) consoleMoves.forget(stub.daemonProcessId);
     else desktopStore.addSystemError('bring back', outcome.reason);
   }
+  // Its desktop was closed and is opening again: the terminal comes to the front once it is there, unless the user has
+  // gone to another desktop by then.
+  let showWhenOpen = $state<string | null>(null);
+  $effect(() => {
+    const at = showWhenOpen ? desktopStore.locateDaemonProcessPane(showWhenOpen) : undefined;
+    if (!at) return;
+    showWhenOpen = null;
+    if (untrack(() => desktopStore.activeDesktopId) === at.desktopId) desktopStore.goToTerminal(at.desktopId, at.processId);
+  });
   function showMoved(target: { daemonProcessId?: string; executionId?: string }): void {
+    showWhenOpen = null;
     if (target.executionId) {
+      if (desktopId) desktopStore.setActiveDesktop(desktopId); // the user stays here: a desktop still reopening does not come forward
       // As the shelf's jump did: the block comes into view and its header takes the keyboard (block keys, then on).
       const block = outputContainer?.querySelector<HTMLElement>(`[data-execution-id="${CSS.escape(target.executionId)}"]`);
       block?.scrollIntoView({ block: 'nearest' });
       block?.querySelector<HTMLElement>('[data-block-header]')?.focus({ preventScroll: true });
       return;
     }
-    const at = target.daemonProcessId ? desktopStore.locateDaemonProcessPane(target.daemonProcessId) : undefined;
-    if (!at) return;
-    desktopStore.setActiveDesktop(at.desktopId);
-    desktopStore.foregroundProcess(at.desktopId, at.processId);
+    const id = target.daemonProcessId;
+    if (!id) return;
+    const way = wayTo(desktopStore.locateDaemonProcessPane(id), cliMoved.find((m) => m.stub.daemonProcessId === id)?.place, desktopStore.detachedDesktops);
+    if (way.to === 'pane') {
+      desktopStore.goToTerminal(way.desktopId, way.processId);
+    } else if (way.to === 'reopen') {
+      showWhenOpen = id;
+      desktopStore.reattachDesktop(way.desktopId);
+    } else {
+      desktopStore.addSystemError('go to', `It is on ${way.name}, which is not open in this window.`);
+    }
   }
   /** Docks a console's block and records the move: by Dock and by its × alike, it stays in the console's live list. */
   function dockRecorded(executionId: string) {
@@ -2363,6 +2389,12 @@ import type { Execution } from '$lib/types';
   let mainShelf: { jumpFirst: () => boolean } | undefined = $state();
   const paneShelves: Record<string, { jumpFirst: () => boolean }> = $state({});
   const liveSessionOf = (executionId: string) => desktopStore.getLiveInlinePtySession(executionId) ?? undefined;
+  /** What the console in front runs: its header's needs-you buttons and its live list read it. */
+  const consoleLive = $derived<ConsoleLive | null>(cliInFront && !splitActive ? {
+    live: cliLive, moved: cliMoved, waiting: waitingRows, machines: cliMachinesShown, liveSessionOf, onGoTo: showMoved,
+    onBringBack: bringBack,
+    onStop: (executionId) => desktopStore.stopExecution(executionId)
+  } : null);
 
   // --- The agent detail view ---------------------------------------------------------------------
   // A pane whose newest live terminal is an agent (the daemon's `agent` on its activity: claude, agy,
@@ -2446,7 +2478,12 @@ import type { Execution } from '$lib/types';
   export function jumpToLive(): boolean {
     // With the CLI in front, Ctrl+Alt+L focuses the pane's corner (it carries what the live strip did that has no
     // other home: needs-you items, the undo offer, the live list).
-    if (cliInFront && !splitActive) return paneCorner?.focusCorner() ?? false;
+    if (cliInFront && !splitActive) {
+      const went = consoleHeader?.focusNeedsYou() || (paneCorner?.focusCorner() ?? false);
+      // Both lie under a full-screen terminal, and so does what they go to.
+      if (went && fullscreenExecutionId !== null) toggleFullscreen(fullscreenExecutionId);
+      return went;
+    }
     if (!shelfActive) return false;
     const shelf = splitActive && foregroundId ? paneShelves[foregroundId] : mainShelf;
     return shelf?.jumpFirst() ?? false;
@@ -2725,10 +2762,8 @@ import type { Execution } from '$lib/types';
       active={shelfActive} onHeightChange={(h) => shelfChanged(MAIN, h)} focusFallback={focusInput} />
     {/if}
   {/if}
-  {#if cliInFront && !splitActive && cliRow}
-    <ConsoleHeader machines={cliMachinesShown} target={consoleStore.targetOf(cliRow)} live={cliLive.length + cliMoved.length}
-      needsYou={[...cliLive.map((e) => liveSessionOf(e.id)), ...cliMoved.map((m) => m.stub.daemonProcessId)]
-        .filter((id) => processActivity.get(id)?.state === 'needs-input').length}
+  {#if consoleLive && cliRow}
+    <ConsoleHeader bind:this={consoleHeader} machines={cliMachinesShown} target={consoleStore.targetOf(cliRow)} cli={consoleLive} onLeave={leaveToWork}
       {liveOnly} finishedHidden={renderedExecutions.filter((r) => !r.parked && r.execution.endTime).length}
       olderDaemon={consoleStore.isUnsupported(cliRow.id)}
       onToggleFilter={() => (liveOnly = !liveOnly)} onOpenLiveList={() => paneCorner?.openLiveList()}
@@ -2770,12 +2805,8 @@ import type { Execution } from '$lib/types';
   >
     <!-- Floating, never a row: the output's last line sits directly on the command bar (PaneCorner). -->
     <PaneCorner bind:this={paneCorner} entryAtTop={settingsStore.inputPosition === 'top'} viewHeight={listViewHeight}
-      scroller={() => outputContainer} onLeave={focusInput}
-      cli={cliInFront && !splitActive ? {
-        live: cliLive, moved: cliMoved, waiting: waitingRows, machines: cliMachinesShown, liveSessionOf, onGoTo: showMoved,
-        onBringBack: bringBack,
-        onStop: (executionId) => desktopStore.stopExecution(executionId)
-      } : null} />
+      scroller={() => outputContainer} onLeave={leaveToWork}
+      cli={consoleLive} />
     <!-- What stands in for the pane's content, at the list's far end from the entry: never between the output and the bar. -->
     {#snippet paneNotices()}
       {#if setupFailure?.setup}

@@ -70,6 +70,11 @@ export const agentProcesses = {
     return currentFront === noted.anchorId;
   },
 
+  /** The user went to a process on this desktop: what its restore noted no longer takes the front, also over the anchor itself. */
+  dropRestoredFront(desktopId: string): void {
+    restoredFronts.delete(desktopId);
+  },
+
   /** Ends the chat an agent process presents (the overlay then removes the process). */
   closeChat(desktopId: string, processId: string): void {
     closer?.(desktopId, processId);

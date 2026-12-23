@@ -49,7 +49,13 @@ describe('tokens', () => {
     expect(tokens['--font-mono']).toBe('B');
     // Terminal size and line height are NOT tokens: they go to xterm options, not to CSS.
     expect(tokens['--font-size']).toBe('15px');
-    expect(Object.keys(tokens)).toHaveLength(3);
+    expect(Object.keys(tokens)).toHaveLength(4);
+  });
+
+  it('gives a word gap the width of the interface font\'s space', () => {
+    const gap = (uiFamily: string) => typographyTokens({ ...DEFAULT_TYPOGRAPHY, uiFamily })['--word-gap'];
+    for (const font of UI_FONTS) expect(gap(font.stack), font.id).toBe(font.mono ? '0.6em' : '0.3em');
+    for (const font of MONO_FONTS) expect(gap(font.stack), font.id).toBe('0.6em');
   });
 });
 

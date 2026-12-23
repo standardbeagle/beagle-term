@@ -172,7 +172,7 @@ func TestVersionNeedsNoDaemon(t *testing.T) {
 }
 
 func TestPassthroughForAPerson(t *testing.T) {
-	for _, args := range [][]string{{}, {"new-session", "-s", "x"}, {"attach"}, {"-S", "/tmp/s", "a"}, {"-u"}} {
+	for _, args := range [][]string{{}, {"new-session", "-s", "x"}, {"attach"}, {"-S", "/work/s", "a"}, {"-u"}} {
 		_, passthrough, _, _ := runTmux(t, newFakeDaemon(), args...)
 		if !passthrough {
 			t.Errorf("%v should go to the real tmux", args)
@@ -559,7 +559,7 @@ func TestKillPaneRefusal_SaysWhy(t *testing.T) {
 func TestANamedServer_IsNeverBeagleTerms(t *testing.T) {
 	// `tmux -L test kill-pane -t %1` is meant for the script's own tmux server, never BeagleTerm's %1.
 	for _, args := range [][]string{
-		{"-L", "test", "kill-pane", "-t", "%1"}, {"-Ltest", "kill-pane"}, {"-S", "/tmp/s", "send-keys", "x"},
+		{"-L", "test", "kill-pane", "-t", "%1"}, {"-Ltest", "kill-pane"}, {"-S", "/work/s", "send-keys", "x"},
 	} {
 		d := newFakeDaemon()
 		_, passthrough, _, _ := runTmux(t, d, args...)
