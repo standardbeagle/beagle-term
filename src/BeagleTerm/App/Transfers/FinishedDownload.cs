@@ -45,10 +45,13 @@ internal static class FinishedDownload
             }
             catch (Exception ex) when (ex is not OperationCanceledException)
             {
-                if (!Path.Exists(arrived)) throw; // somebody removed it: nothing is left to keep
+                // Somebody removed it: nothing is left to keep. A folder that cannot be reached (a network share that drops)
+                // makes the file look missing too, and says nothing about it.
+                var unreachable = !Directory.Exists(folder);
+                if (!unreachable && ex is (FileNotFoundException or DirectoryNotFoundException) && !Path.Exists(arrived)) throw;
                 // Taken since it was looked at: the next name, at once.
                 if (Path.Exists(target)) { i++; continue; }
-                if (!HeldRename.MayPass(ex) || waited >= HeldRename.Waits.Count)
+                if (!(unreachable || HeldRename.MayPass(ex)) || waited >= HeldRename.Waits.Count)
                     throw Keep(arrived, folder, nameAt(0), steps, ex);
             }
             await steps.Wait(HeldRename.Waits[waited++], ct);

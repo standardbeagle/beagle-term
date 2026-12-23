@@ -235,6 +235,53 @@ public sealed class FinishedDownloadTests : IDisposable
         Assert.Equal("whole", await File.ReadAllTextAsync(Path.Combine(Folder, Assert.Single(Names()))));
     }
 
+    /// <summary>A network share that drops makes the file look deleted. It is waited for, and the file is not given up.</summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task AFolderThatCannotBeReachedForAMoment_IsWaitedFor(bool saysNotFound)
+    {
+        var away = Folder + "-away";
+        var steps = Refusing((n, _) =>
+        {
+            if (n > 1) return null;
+            Directory.Move(Folder, away);
+            return saysNotFound ? new DirectoryNotFoundException() : new IOException("The network path was not found.");
+        }, whileWaiting: () => Directory.Move(away, Folder));
+
+        var saved = await Save(steps);
+
+        Assert.Equal("report.zip", Path.GetFileName(saved));
+        Assert.Equal("whole", await File.ReadAllTextAsync(saved));
+        Assert.Single(_waits);
+    }
+
+    /// <summary>One that stays away: the user is told that the download is complete and where it was left.</summary>
+    [Fact]
+    public async Task AFolderThatStaysAway_IsReportedAsKept()
+    {
+        var away = Folder + "-away";
+        var ex = await Assert.ThrowsAsync<FileDownloadException>(() => Save(Refusing((n, _) =>
+        {
+            if (n == 1) Directory.Move(Folder, away);
+            return new DirectoryNotFoundException();
+        })));
+        Directory.Move(away, Folder);
+
+        Assert.Equal(FileDownloadFailure.Kept, ex.Reason);
+        Assert.Equal("whole", await File.ReadAllTextAsync(Path.Combine(Folder, Assert.Single(Names()))));
+    }
+
+    /// <summary>A file somebody deleted is not reported as kept.</summary>
+    [Fact]
+    public async Task AFileSomebodyRemoved_IsNotSaidToBeKept()
+    {
+        await Assert.ThrowsAsync<FileNotFoundException>(() => FinishedDownload.PlaceAsync(
+            Path.Combine(Folder, "gone.part"), Folder, _ => "report.zip",
+            Refusing((_, _) => new FileNotFoundException()), CancellationToken.None));
+        Assert.Empty(_waits);
+    }
+
     /// <summary>A folder where files can be made but not renamed or removed: one empty file is left, not one per name.</summary>
     [Fact]
     public async Task AReservedNameThatCannotBeRemoved_IsNotTakenForSomebodyElses()
