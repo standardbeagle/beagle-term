@@ -86,31 +86,49 @@ public sealed class PowerShellFirstBuildTests(ITestOutputHelper output)
         Assert.False(string.IsNullOrEmpty(where));
     }
 
-    /// <summary>The SDK's own race, without our guard. The day this fails, the guard can go.</summary>
+    /// <summary>
+    /// The SDK's own race, without our guard: still there, gone (then the guard can go), or this test could not tell.
+    /// Only a second build that came back out of the gap WITH its FileSystem says it is gone.
+    /// </summary>
+    /// <remarks>
+    /// Both builds load the core assembly alone (CreateDefault2). A full default state also reads the providers of other
+    /// assemblies, which Windows has (Certificate, WSMan) and Linux has not, and for each of them the SDK asks its provider
+    /// cache for its Count: that takes every lock held here, so on Windows the second build waited for this test.
+    /// </remarks>
     [Fact]
     public void TheSdkStillNeedsThis()
     {
-        // The other assemblies of a default state go through the same locks: loaded before those are held.
-        InitialSessionState.CreateDefault();
         using var sdk = new SdkCaches();
         InitialSessionState? second = null;
-        Exception? failed = null;
-        var first = Build(() => InitialSessionState.CreateDefault(), e => failed = e);
-        var meanwhile = Build(() => second = InitialSessionState.CreateDefault(), e => failed = e);
-        bool cameBack;
+        Exception? firstFailed = null, secondFailed = null;
+        var first = Build(() => InitialSessionState.CreateDefault2(), e => firstFailed = e);
+        var meanwhile = Build(() => second = InitialSessionState.CreateDefault2(), e => secondFailed = e);
+        bool inTheGap, cameBack = false;
         using (sdk.StopBetweenTheTwoWrites())
         {
             first.Start();
-            Assert.True(SpinWait.SpinUntil(() => sdk.CmdletsAreIn || !first.IsAlive, TestTimeouts.Hang), "the first load never came to the caches");
-            meanwhile.Start();
-            cameBack = meanwhile.Join(TestTimeouts.Hang);
+            SpinWait.SpinUntil(() => sdk.CmdletsAreIn || !first.IsAlive, TestTimeouts.Hang);
+            inTheGap = sdk.CmdletsAreIn && !sdk.ProvidersAreIn && first.IsAlive;
+            if (inTheGap)
+            {
+                meanwhile.Start();
+                cameBack = meanwhile.Join(TestTimeouts.Hang);
+            }
         }
-        Assert.True(first.Join(TestTimeouts.Hang) && meanwhile.Join(TestTimeouts.Hang));
-        Assert.Null(failed);
-        Assert.True(cameBack && second!.Commands.Count > 0 && second.Providers["FileSystem"].Count == 0,
-            "This SDK no longer gives a state without providers while the first load runs: PowerShell #28533 is fixed. " +
+        Assert.True(first.Join(TestTimeouts.Hang), CouldNotTell + "the first build never ended.");
+        Assert.True(firstFailed is null, CouldNotTell + $"the first build failed: {firstFailed}");
+        Assert.True(inTheGap, CouldNotTell + "the first build never stood between its two writes.");
+        Assert.True(cameBack, CouldNotTell + "the second build did not come back while the first stood between its two writes. Either it " +
+            "needs something this test holds, or the SDK now makes it wait for the first. A stack of its thread says which.");
+        Assert.True(secondFailed is null, CouldNotTell + $"the second build failed: {secondFailed}");
+        Assert.True(second!.Commands["Get-Command"].Count > 0, CouldNotTell + "the second build has no cmdlets either.");
+        Assert.True(second.Providers["FileSystem"].Count == 0,
+            "PowerShell #28533 is fixed in this SDK: a second build had its FileSystem while the first load was still running. " +
             "Remove LoadOnce, DefaultSessionState's load, this class and the statewalk model powershell-load-race.");
     }
+
+    private const string CouldNotTell =
+        "Could not tell whether this SDK still has PowerShell #28533. This does NOT say it is fixed: keep LoadOnce, and repair this test. ";
 
     /// <summary>What src builds without the guard (an empty state, a remote runspace's types) must not start the load either.</summary>
     [Fact]
