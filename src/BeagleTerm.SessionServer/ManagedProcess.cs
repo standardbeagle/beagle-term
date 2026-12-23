@@ -477,7 +477,7 @@ internal sealed class ManagedProcess : IExitedPtyHolder
             // A question was on the screen when it was last read and no key has answered it: only the screen can say
             // whether it still is, whatever a hook (of another tool call, say) reports. Not once another state has been in
             // force since: that question is history.
-            if (!read && _handedState == ActivityClassifier.NeedsInput && _activityMatch is { State: ActivityClassifier.NeedsInput, Generic: false } && Draft.AnswerSeq == _activityMatchAnswers) return;
+            if (!read && _handedState == ActivityClassifier.NeedsInput && _activityMatch is { State: ActivityClassifier.NeedsInput, Generic: false } && AnswersReadLocked == _activityMatchAnswers) return;
             verdict = read && _pump.HasScreen
                 ? ActivityClassifier.Decide(_activityMatch, sinceOutput, _lastClassified) : ActivityClassifier.Verdict.UnknownVerdict;
             if (lifecycle is not null) verdict = LifecycleVerdictLocked(lifecycle, verdict, sinceOutput, utcNow).Verdict;
@@ -788,16 +788,25 @@ internal sealed class ManagedProcess : IExitedPtyHolder
     private (string State, string? Evidence, DateTime At)? _reported;
     // The last input that answered nothing (an arrow, a focus event). What the program prints right after it is that
     // key's effect — the choice redrawn one line down — not the program moving on from what it reported.
+    // Being resumed counts as one too: what follows is the program drawing itself again.
     private DateTime? _movedAt;
+
+    // Keys that can answer a question, written while job control had the program stopped: they wait in its terminal, and
+    // count once it runs again (ReleaseUnreadLocked). ReadThrough is Draft.AnswerSeq before the first of them; At is when
+    // the last one was written, null while none has turned out to be such a key.
+    private (long ReadThrough, DateTime? At)? _unreadAnswers;
+
+    /// <summary>How many keys that can answer a question the program has been able to read. Under _activityLock.</summary>
+    private long AnswersReadLocked => _unreadAnswers?.ReadThrough ?? Draft.AnswerSeq;
 
     /// <summary>Whether output at <paramref name="output"/> says the program went on after what it stated at <paramref name="said"/>. Under _activityLock.</summary>
     private bool PrintedPastLocked(DateTime said, DateTime output) =>
-        output > said + ReportGrace && !(_movedAt is { } moved && moved > said && output <= moved + ReportGrace);
+        output > said + ReportGrace && !IsSuspended && !(_movedAt is { } moved && moved > said && output <= moved + ReportGrace);
 
     /// <summary>
     /// An explicit statement from the program (via its hook) of what it is doing. Wins over the
     /// screen classifier until someone presses a key that can answer it (<see cref="UserDraft.AnswerSeq"/>), or it
-    /// prints something after the report that is not the redraw of an arrow key.
+    /// prints something after the report that is not the redraw of an arrow key, or of being resumed.
     /// </summary>
     internal void ReportActivity(string state, string? evidence, DateTime now)
     {
@@ -1440,7 +1449,7 @@ internal sealed class ManagedProcess : IExitedPtyHolder
 
     private (ActivityClassifier.Verdict Verdict, string Source) LifecycleVerdictLocked(LifecycleReport lifecycle,
         ActivityClassifier.Verdict screen, TimeSpan? sinceOutput, DateTime utcNow) =>
-        AgentLifecycle.Decide(lifecycle, screen, sinceOutput, InputCount != lifecycle.InputMark, Draft.AnswerSeq != lifecycle.AnswerMark, utcNow);
+        AgentLifecycle.Decide(lifecycle, screen, sinceOutput, InputCount != lifecycle.InputMark, AnswersReadLocked > lifecycle.AnswerMark, utcNow);
 
     /// <summary>
     /// What this process is doing right now (see <see cref="ActivityClassifier"/>), or null once it
@@ -1478,7 +1487,7 @@ internal sealed class ManagedProcess : IExitedPtyHolder
         var program = EffectiveProgram(utcNow);
         bool stale;
         long answers;
-        lock (_activityLock) (stale, answers) = (ticks != _activityForTicks || program != _activityForProgram, Draft.AnswerSeq);
+        lock (_activityLock) (stale, answers) = (ticks != _activityForTicks || program != _activityForProgram, AnswersReadLocked);
 
         ActivityClassifier.Verdict? computed = null;
         if (stale)
@@ -1691,7 +1700,7 @@ internal sealed class ManagedProcess : IExitedPtyHolder
 
         _turns.CommitTurnStart(overlapped, _turnSink);
         // A prompt is an answer to whatever the program had asked.
-        SettleReported(said.Reported, said.Records, answered: true);
+        SettleReported(said.Reported, said.Records, answered: true, unreadSince: null);
     }
 
     /// <summary>
@@ -2304,28 +2313,31 @@ internal sealed class ManagedProcess : IExitedPtyHolder
         }
         // What was in force before the key: a question the program asks in reply to it is a new one, and stays.
         var (reported, records) = ReportedNow();
+        var at = StatusClock.GetUtcNow().UtcDateTime;
         if (WriteBytes(bytes, out var written, typist, refuse) is { } refused) return refused;
         // A key a stopped program never got answered nothing and cleared no line. Pressing it was still an act.
         if (written.Length < bytes.Length && _pump.HasScreen) Draft.ObserveThrownAway(fromUser);
         if (written.Length == 0 && bytes.Length > 0) return InputOutcome.Refused(InputOutcome.ProgramStopped);
         var partly = written.Length < bytes.Length ? new InputOutcome(true) { SignalKeysDropped = true } : null;
         bytes = written;
+        // Before the keys are counted: counted first, a reading in between would see the question answered, then asked again.
+        var waits = WaitsUnread();
         if (!_pump.HasScreen)
         {
             // No screen, so no keys to tell apart: whatever is written answers.
-            SettleReported(reported, records, answered: true);
+            SettleReported(reported, records, answered: true, waits ? at : null);
             return partly;
         }
         var answers = Draft.AnswerSeq;
         if (!fromUser)
         {
             Draft.ObserveOther(bytes);
-            SettleReported(reported, records, Draft.AnswerSeq != answers);
+            SettleReported(reported, records, Draft.AnswerSeq != answers, waits ? at : null);
             return partly;
         }
         var before = Draft.UserInputSeq;
         Draft.ObserveUser(bytes);
-        SettleReported(reported, records, Draft.AnswerSeq != answers);
+        SettleReported(reported, records, Draft.AnswerSeq != answers, waits ? at : null);
         if (Draft.UserInputSeq == before || UserTyped is not { } typed) return partly;
         try { typed(this); }
         catch (Exception ex) { ServerLog.Log($"Process {Model.Id} user-typed observer failed: {ex.GetType().Name}"); }
@@ -2343,16 +2355,47 @@ internal sealed class ManagedProcess : IExitedPtyHolder
     /// An OSC 7501 record does not: the program that set it replaces it. Any other input — an arrow that moves the
     /// choice, a focus event, a terminal's reply — leaves the question asked, and so does the redraw it causes.
     /// </summary>
-    private void SettleReported((string, string?, DateTime)? reported, IReadOnlyList<ProgramStatusView> records, bool answered)
+    /// <param name="unreadSince">When the input was written to a stopped program: it answers once the program runs again.</param>
+    private void SettleReported((string, string?, DateTime)? reported, IReadOnlyList<ProgramStatusView> records, bool answered, DateTime? unreadSince)
     {
         lock (_activityLock)
         {
             if (!answered) { _movedAt = StatusClock.GetUtcNow().UtcDateTime; return; }
+            // None unread any more: it was resumed since the write, and has the key.
+            if (unreadSince is { } at && _unreadAnswers is { } unread) { _unreadAnswers = unread with { At = at }; return; }
             if (_reported == reported) _reported = null;
             _programStatus.RemoveWhere(rec => rec.Source == ProgramStatusProtocol.SourceBeagleState
                 && records.Any(had => ReferenceEquals(had.Record, rec)));
             CountStatementLocked(StatusClock.GetUtcNow().UtcDateTime);
         }
+    }
+
+    /// <summary>Whether what was just written waits in the terminal of a stopped program; if so, no key counted from now on is read.</summary>
+    private bool WaitsUnread()
+    {
+        if (!UnderJobParent) return false;
+        lock (_suspendLock)
+        {
+            if (Model.State == ProcessModelState.Exited || !StoppedProbe(_connection.Pid)) return false;
+            lock (_activityLock) _unreadAnswers ??= (Draft.AnswerSeq, null);
+        }
+        RefreshSuspended();
+        return true;
+    }
+
+    /// <summary>
+    /// The program runs again, so what was typed at it while it was stopped counts as read: it answers what the program had
+    /// stated by then. (One that empties its terminal's input as it resumes never sees the key, and nothing here can tell.)
+    /// Under _activityLock.
+    /// </summary>
+    private void ReleaseUnreadLocked()
+    {
+        if (_unreadAnswers is not { } unread) return;
+        _unreadAnswers = null;
+        if (unread.At is not { } typed) return;
+        if (_reported is { } said && said.At <= typed) _reported = null;
+        _programStatus.RemoveWhere(rec => rec.Source == ProgramStatusProtocol.SourceBeagleState && rec.UpdatedAt <= typed);
+        CountStatementLocked(StatusClock.GetUtcNow().UtcDateTime);
     }
 
     /// <summary>
@@ -2605,6 +2648,8 @@ internal sealed class ManagedProcess : IExitedPtyHolder
     internal OpeningCursorQuery? OpeningQuery { get; init; }
 
     private int _suspended;
+    // One look at whether the program is stopped, with what follows from it. Taken before _activityLock.
+    private readonly Lock _suspendLock = new();
 
     /// <summary>The program is stopped by job control (Ctrl+Z) and waiting to be resumed.</summary>
     public bool IsSuspended => Volatile.Read(ref _suspended) == 1;
@@ -2627,9 +2672,18 @@ internal sealed class ManagedProcess : IExitedPtyHolder
     internal bool RefreshSuspended()
     {
         if (!UnderJobParent) return false;
-        var now = Model.State != ProcessModelState.Exited && StoppedProbe(_connection.Pid);
-        var was = Interlocked.Exchange(ref _suspended, now ? 1 : 0) == 1;
-        if (was == now) return false;
+        bool now;
+        lock (_suspendLock)
+        {
+            now = Model.State != ProcessModelState.Exited && StoppedProbe(_connection.Pid);
+            lock (_activityLock)
+            {
+                var was = Interlocked.Exchange(ref _suspended, now ? 1 : 0) == 1;
+                if (was && !now) _movedAt = StatusClock.GetUtcNow().UtcDateTime;
+                if (!now) ReleaseUnreadLocked();
+                if (was == now) return false;
+            }
+        }
         ServerLog.Log($"Process {Id}: {(now ? "suspended (job control stop)" : "resumed")}");
         SuspensionChanged?.Invoke(this);
         SignalActivityChange(); // a watcher's state line (ProcessRpcHandler.Watch) says suspended
@@ -2662,7 +2716,8 @@ internal sealed class ManagedProcess : IExitedPtyHolder
     {
         if (!UnderJobParent || Model.State == ProcessModelState.Exited) return false;
         var pid = _connection.Pid;
-        if (!IsSuspended && !StoppedProbe(pid)) return false;
+        // Noted before it is continued: how it draws itself again is told by the stop having been seen.
+        if (!RefreshSuspended() && !IsSuspended) return false;
         if (!ResumeSignal(pid)) return false;
         var deadline = DateTime.UtcNow + SuspendWatchWindow;
         while (DateTime.UtcNow < deadline)
@@ -3193,6 +3248,8 @@ internal sealed class ManagedProcess : IExitedPtyHolder
                 Steps = _steps is { } steps ? new LiveUpgrade.HandedSteps(steps.Done, steps.Total) : null,
                 RunningTasks = _runningTaskIds?.ToList(),
                 Draft = Draft.ForHandover(),
+                Suspended = IsSuspended,
+                Unread = _unreadAnswers is { } unread ? new LiveUpgrade.HandedUnread(Math.Max(0, Draft.AnswerSeq - unread.ReadThrough), unread.At) : null,
             };
             return activity.IsEmpty ? null : activity;
         }
@@ -3235,10 +3292,13 @@ internal sealed class ManagedProcess : IExitedPtyHolder
                 _userWaitLapsed = (new UserWait(lapsed.Thread, Clip(lapsed.Evidence) ?? ""), at);
             if (state.Screen is { } read && !string.IsNullOrEmpty(read.State))
                 _lastClassified = new ActivityClassifier.Verdict(read.State, read.Evidence);
+            if (state.Unread is { } unread) _unreadAnswers = (Draft.AnswerSeq - Math.Max(0, unread.Count), unread.At);
+            if (UnderJobParent && state.Suspended) Volatile.Write(ref _suspended, 1);
             if (state.RunningTasks is { } running) _runningTaskIds = running.ToHashSet(StringComparer.Ordinal);
         }
         if (state.Steps is { } steps) ReportSteps(steps.Done, steps.Total);
         Draft.Restore(state.Draft);
+        RefreshSuspended(); // it may have been resumed while nobody looked
         SignalActivityChange();
 
         static string? Clip(string? s) => s is null ? null : s.Length > MaxReportedEvidenceChars ? s[..MaxReportedEvidenceChars] : s;

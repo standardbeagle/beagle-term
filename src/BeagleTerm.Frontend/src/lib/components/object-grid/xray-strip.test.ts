@@ -22,7 +22,7 @@ describe('x-ray strip labels', () => {
     expect(edge?.title).toContain('stopped early');
     expect(edge?.title).toContain('dropped none');
     // Ahead of a Sort the stop cut off what it had not emitted yet: no count is claimed.
-    expect(edgeLabel(stage({ nextStage: 'stopped', dropped: null }))?.title).toContain('cut off, not dropped');
+    expect(edgeLabel(stage({ nextStage: 'stopped', dropped: null }))?.title).toContain('is not known');
   });
 
   it('names the stage that stopped the pipeline on each stage it cut short', () => {

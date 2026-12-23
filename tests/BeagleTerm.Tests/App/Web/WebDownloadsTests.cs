@@ -71,7 +71,7 @@ public sealed class WebDownloadsTests : IAsyncLifetime
         var bytes = new byte[Math.Min(wanted, _length - offset)];
         for (var i = 0; i < bytes.Length; i++) bytes[i] = (byte)((offset + i) % 251);
         Interlocked.Exchange(ref _readTo, offset + bytes.Length);
-        return new HostFileSlice { Content = bytes, TotalSize = _length, Version = _version };
+        return new HostFileSlice { Content = bytes, TotalSize = _length, Version = _version, Identity = "file-1" };
     }
 
     private void AddDevice(string id, TestDevice device, string[] scopes)
@@ -296,13 +296,39 @@ public sealed class WebDownloadsTests : IAsyncLifetime
         var gate = new TaskCompletionSource<HostFileSlice?>(TaskCreationOptions.RunContinuationsAsynchronously);
         var cookie = SignIn();
         var (id, token) = await Begin(cookie);
-        _answer = offset => offset == Slice ? gate.Task : Task.FromResult<HostFileSlice?>(null);
+        var secondAsked = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        _answer = offset =>
+        {
+            if (offset != Slice) return Task.FromResult<HostFileSlice?>(null);
+            secondAsked.TrySetResult();
+            return gate.Task;
+        };
         using var response = await Start(token, cookie);
+        // The clock may jump only while the server waits for its host: a piece the browser has not taken by then has waited
+        // longer than ReceiverPatience, and rightly ends the download.
+        var body = await response.Content.ReadAsStreamAsync();
+        await body.ReadExactlyAsync(new byte[Slice], TestTimeouts.HangToken().Token);
+        await secondAsked.Task.WaitAsync(TestTimeouts.Hang);
         _time.Advance(DeviceSessions.SessionLifetime + TimeSpan.FromMinutes(1));
         _auth.Sweep();
         gate.SetResult(null);
-        Assert.Equal(_length, (await ReadAll(response)).Length);
+        await body.ReadExactlyAsync(new byte[Slice], TestTimeouts.HangToken().Token);
+        Assert.Equal(0, await body.ReadAsync(new byte[1], TestTimeouts.HangToken().Token));
         await Ends(id, SignIn(), "sent");
+    }
+
+    [Fact]
+    public async Task ALogThatGrows_IsSentAtTheLengthItWasOffered_AndThePageIsTold()
+    {
+        _length = 3 * Slice;
+        var cookie = SignIn();
+        var (id, token) = await Begin(cookie);
+        _answer = offset => { if (offset > 0) (_length, _version) = (_length + 10, _version + "+"); return Task.FromResult<HostFileSlice?>(null); };
+        using var response = await Start(token, cookie);
+        Assert.Equal(3 * Slice, (await ReadAll(response)).Length);
+        await Ends(id, cookie, "sent");
+        var (_, body) = await Post(WebDownloads.StatusPath, new { id }, cookie);
+        Assert.Equal(JsonValueKind.String, body.GetProperty("asOf").ValueKind);
     }
 
     [Fact]

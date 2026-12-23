@@ -7,6 +7,7 @@
 import { tryRequest } from '$lib/stores/rpc';
 import { transferStore } from '$lib/stores/transfer.svelte';
 import { notificationStore } from '$lib/stores/notifications.svelte';
+import { grewNote } from './transfer-note';
 import type { PathMatch } from './agent-path-links';
 import type { MenuLink } from './link-actions';
 
@@ -48,7 +49,8 @@ export async function saveToComputer(request: SaveLocalRequest, sessionManagerId
       if (!/cancell?ed$/i.test(saved.error)) notSaved(saved.error);
       return null;
     }
-    return saved.localPath ? whereIs(saved.localPath) : 'It is in the Downloads folder.';
+    const where = saved.localPath ? whereIs(saved.localPath) : 'It is in the Downloads folder.';
+    return [where, grewNote(saved.entry.asOf)].filter(Boolean).join(' ');
   }
   const outcome = await tryRequest<SaveLocalReply>('files:saveLocal', { ...request, ...session }, { timeoutMs: 60_000 });
   if (!outcome.ok) {

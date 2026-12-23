@@ -302,7 +302,7 @@ internal sealed class PowerShellExecutionEngine : IDisposable
                 try
                 {
                     _runspace.SessionStateProxy.SetVariable(XrayTapCommand.RecorderVariable, null);
-                    onXray!(recorder.Build(xrayPlan.StageTexts, xrayPlan.Captured, cancelled: linkedCts.IsCancellationRequested));
+                    onXray!(recorder.Build(xrayPlan.StageTexts, xrayPlan.Captured));
                 }
                 catch (Exception ex)
                 {

@@ -83,7 +83,8 @@ public class JobControlParentTests
 
     private sealed class QuietPty : IPtyConnection
     {
-        private readonly TaskCompletionSource _never = new();
+        private readonly System.Threading.Channels.Channel<byte[]> _printed = System.Threading.Channels.Channel.CreateUnbounded<byte[]>();
+        public void Feed(string text) => _printed.Writer.TryWrite(Encoding.UTF8.GetBytes(text));
         public Stream ReaderStream { get; }
         public Stream WriterStream { get; } = new MemoryStream();
         public int Pid => 4242;
@@ -101,8 +102,9 @@ public class JobControlParentTests
         {
             public override async ValueTask<int> ReadAsync(Memory<byte> b, CancellationToken ct = default)
             {
-                await p._never.Task.WaitAsync(ct);
-                return 0;
+                var chunk = await p._printed.Reader.ReadAsync(ct);
+                chunk.CopyTo(b);
+                return chunk.Length;
             }
             public override int Read(byte[] b, int o, int c) => 0;
             public override bool CanRead => true; public override bool CanSeek => false; public override bool CanWrite => false;
@@ -120,6 +122,7 @@ public class JobControlParentTests
         public readonly MemoryStream Sink = new();
         private readonly QuietPty _pty = new();
         public byte[] Written => ((MemoryStream)_pty.WriterStream).ToArray();
+        public void Feed(string text) => _pty.Feed(text);
         public readonly ServerClient Owner;
         public volatile bool Stopped;
         public readonly List<int> Continued = [];
@@ -244,6 +247,141 @@ public class JobControlParentTests
         Assert.Equal([0x03], rig.Written);
         Assert.NotEqual(ActivityClassifier.NeedsInput, rig.Proc.CurrentActivity(DateTime.UtcNow)?.State);
         Assert.Equal(fromUser ? 1 : 0, acted);
+    }
+
+    /// <summary>
+    /// What a program does as it is resumed is draw itself again. That is no sign it went on from the question it had
+    /// reported (<c>bctl activity report</c>): only what it prints later is.
+    /// </summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task ARedrawOnResume_LeavesTheQuestionAsked(bool onResume)
+    {
+        var rig = new Rig();
+        var clock = Clock(rig);
+        rig.Proc.AttachAndStartReading(null);
+        await AskAsync(rig, "report");
+        clock.Advance(TimeSpan.FromSeconds(10));
+        Stop(rig);
+        clock.Advance(TimeSpan.FromSeconds(10));
+
+        Resume(rig);
+        rig.Proc.Pump.NoteOutputAtForTest(clock.GetUtcNow().UtcDateTime.AddSeconds(onResume ? 0.5 : 5));
+
+        Assert.Equal(onResume, State(rig) == ActivityClassifier.NeedsInput);
+    }
+
+    /// <summary>
+    /// A key typed at a stopped program waits in its terminal: the question stands until the program runs again and
+    /// reads it. Whichever way the program asked, and whether or not the stop had been noticed.
+    /// </summary>
+    [Theory]
+    [InlineData("report", true, true)]
+    [InlineData("report", false, false)]
+    [InlineData("alias", true, true)]
+    [InlineData("alias", false, true)]
+    [InlineData("hook", true, true)]
+    [InlineData("hook", false, false)]
+    public async Task AnAnswerTypedAtAStoppedProgram_CountsWhenItRunsAgain(string how, bool noticed, bool fromUser)
+    {
+        var rig = new Rig();
+        Clock(rig);
+        rig.Proc.AttachAndStartReading(null);
+        await AskAsync(rig, how);
+        if (noticed) Stop(rig); else rig.Stopped = true;
+
+        Type(rig.Proc, "y"u8.ToArray(), fromUser);
+
+        Assert.Equal("y"u8.ToArray(), rig.Written);
+        Assert.Equal(ActivityClassifier.NeedsInput, State(rig));
+
+        Resume(rig);
+        Assert.NotEqual(ActivityClassifier.NeedsInput, State(rig));
+    }
+
+    /// <summary>The program read the held key and asked its next question before anyone had noticed that it runs again.</summary>
+    [Theory]
+    [InlineData("report")]
+    [InlineData("hook")]
+    public async Task AQuestionAskedAfterTheHeldAnswer_IsANewOne(string how)
+    {
+        var rig = new Rig();
+        var clock = Clock(rig);
+        await AskAsync(rig, how);
+        Stop(rig);
+        Type(rig.Proc, "y"u8.ToArray(), fromUser: true);
+        clock.Advance(TimeSpan.FromSeconds(1));
+        await AskAsync(rig, how);
+
+        Resume(rig);
+
+        Assert.Equal(ActivityClassifier.NeedsInput, State(rig));
+        Type(rig.Proc, "y"u8.ToArray(), fromUser: true);
+        Assert.NotEqual(ActivityClassifier.NeedsInput, State(rig));
+    }
+
+    /// <summary>A live upgrade in between: the next daemon knows of the unread answer.</summary>
+    [Theory]
+    [InlineData("report")]
+    [InlineData("hook")]
+    public async Task TheHeldAnswer_SurvivesALiveUpgrade(string how)
+    {
+        var old = new Rig();
+        Clock(old);
+        await AskAsync(old, how);
+        Stop(old);
+        Type(old.Proc, "y"u8.ToArray(), fromUser: true);
+
+        var rig = new Rig { Stopped = true };
+        Clock(rig);
+        rig.Proc.RestoreActivity(JsonSerializer.Deserialize<BeagleTerm.SessionServer.LiveUpgrade.HandedActivity>(
+            JsonSerializer.Serialize(old.Proc.DescribeActivity())), DateTime.UtcNow);
+
+        Assert.True(rig.Proc.IsSuspended);
+        Assert.Equal(ActivityClassifier.NeedsInput, State(rig));
+        Resume(rig);
+        Assert.NotEqual(ActivityClassifier.NeedsInput, State(rig));
+    }
+
+    /// <summary>A minute ahead, so what the test itself prints is never read as printed long after the question.</summary>
+    private static FakeTimeProvider Clock(Rig rig)
+    {
+        var clock = new FakeTimeProvider(DateTimeOffset.UtcNow.AddMinutes(1));
+        rig.Proc.StatusClock = clock;
+        return clock;
+    }
+
+    private static async Task AskAsync(Rig rig, string how)
+    {
+        var now = rig.Proc.StatusClock.GetUtcNow().UtcDateTime;
+        if (how == "report") rig.Proc.ReportActivity(ActivityClassifier.NeedsInput, "Which host?", now);
+        else if (how == "hook") rig.Proc.ReportLifecycle(ActivityClassifier.NeedsInput, "hook:Notification", "Which host?", now);
+        else await PrintAsync(rig, "\u001b]1337;BeagleState=needs-input\u0007");
+        Assert.Equal(ActivityClassifier.NeedsInput, State(rig));
+    }
+
+    private static string? State(Rig rig) => rig.Proc.CurrentActivity(rig.Proc.StatusClock.GetUtcNow().UtcDateTime)?.State;
+
+    private static void Stop(Rig rig)
+    {
+        rig.Stopped = true;
+        Assert.True(rig.Proc.RefreshSuspended());
+    }
+
+    private static void Resume(Rig rig)
+    {
+        rig.Stopped = false;
+        Assert.True(rig.Proc.RefreshSuspended());
+    }
+
+    /// <summary>Output the program prints now, waited for (it is stamped as it is read).</summary>
+    private static async Task PrintAsync(Rig rig, string text)
+    {
+        var before = rig.Proc.LastOutputAt;
+        rig.Feed(text);
+        for (var until = DateTime.UtcNow + TestTimeouts.Hang; rig.Proc.LastOutputAt == before; await Task.Delay(5))
+            Assert.True(DateTime.UtcNow < until, "the output was never read");
     }
 
     /// <summary>The line the user had begun is still in the program when the Ctrl+C that would have cleared it was thrown away.</summary>

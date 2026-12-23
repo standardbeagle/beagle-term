@@ -5,7 +5,8 @@ namespace BeagleTerm.App.Transfers;
 
 /// <summary>
 /// Saves a host's file on this computer: into a hidden part file in the destination folder, then renamed to the first free
-/// name once every byte has arrived. It never overwrites, and nothing is left behind when it fails or is cancelled.
+/// name once every byte has arrived. It never overwrites. A download that fails or is cancelled leaves nothing behind; one that
+/// arrived whole and only could not be renamed is kept (<see cref="FileDownloadFailure.Kept"/>).
 /// </summary>
 internal static class LocalFileSaver
 {
@@ -17,13 +18,15 @@ internal static class LocalFileSaver
 
     /// <returns>The path the file was saved to.</returns>
     /// <param name="progress">Called on the caller's thread after each slice, with the bytes written so far.</param>
-    /// <exception cref="FileDownloadException">With the reason; the part file is gone.</exception>
+    /// <exception cref="FileDownloadException">With the reason; the part file is gone unless the reason is <see cref="FileDownloadFailure.Kept"/>.</exception>
     public static async Task<string> SaveAsync(HostFileStream source, string folder, string name, DiskRoom room,
-        Action<long>? progress, CancellationToken ct)
+        Action<long>? progress, CancellationToken ct, FinishedDownload.Steps? steps = null)
     {
+        name = FileTransferHandler.SafeFileName(name);
         RequireRoom(room, source.TotalSize);
-        var part = Path.Combine(folder, $"{PartPrefix}{Guid.NewGuid():N}{PartSuffix}");
+        var part = PartPath(folder, name);
         long written = 0;
+        var keep = false;
         try
         {
             Directory.CreateDirectory(folder);
@@ -40,7 +43,12 @@ internal static class LocalFileSaver
                 await file.FlushAsync(ct);
             }
             ct.ThrowIfCancellationRequested();
-            return MoveToFreeName(part, folder, FileTransferHandler.SafeFileName(name));
+            return await MoveToFreeNameAsync(part, folder, name, ct, steps);
+        }
+        catch (FileDownloadException ex) when (ex.Reason == FileDownloadFailure.Kept)
+        {
+            keep = true;
+            throw;
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException && ex is not FileDownloadException)
         {
@@ -49,7 +57,7 @@ internal static class LocalFileSaver
         }
         finally
         {
-            Remove(part);
+            if (!keep) await FinishedDownload.DiscardAsync(() => File.Delete(part), steps?.Wait);
         }
     }
 
@@ -59,38 +67,41 @@ internal static class LocalFileSaver
     }
 
     /// <summary>
-    /// "name", then "name (1)", "name (2)"… The name is taken by creating it, which only one of two downloads that
-    /// finish together can do: on Linux a move that must not overwrite looks first and then renames, so both could win.
+    /// Renames a finished part file to "name", or "name (1)", "name (2)"… when that is taken.
     /// </summary>
-    internal static string MoveToFreeName(string part, string folder, string name)
+    /// <exception cref="FileDownloadException"><see cref="FileDownloadFailure.Kept"/>: the part file must stay.</exception>
+    internal static Task<string> MoveToFreeNameAsync(string part, string folder, string name, CancellationToken ct,
+        FinishedDownload.Steps? steps = null)
     {
         var stem = Path.GetFileNameWithoutExtension(name);
         var ext = Path.GetExtension(name);
         // ".bashrc" is all extension: number it after the name, not before the dot.
         if (stem.Length == 0) (stem, ext) = (name, "");
-        for (var i = 0; ; i++)
+        return FinishedDownload.PlaceAsync(part, folder,
+            i => FinishedDownload.FitName(stem, i == 0 ? "" : i < 10_000 ? $" ({i})" : $" ({Guid.NewGuid():N})", ext),
+            steps ?? FinishedDownload.Steps.ForFile, ct);
+    }
+
+    /// <summary>
+    /// A new part file's path. It carries the file's name, because a finished download that cannot be renamed stays there.
+    /// </summary>
+    internal static string PartPath(string folder, string name)
+    {
+        // In bytes and short: some encrypted file systems take names of only 143 bytes.
+        var shown = FinishedDownload.Cut(name, 60, utf16: false);
+        return Path.Combine(folder, $"{PartPrefix}{Guid.NewGuid():N}-{shown}{PartSuffix}");
+    }
+
+    /// <summary>
+    /// Marks a part file that holds a whole download, so no later download removes it as a leftover. Setting an
+    /// attribute works even while another program holds the file, which is why it is not a rename.
+    /// </summary>
+    internal static void MarkKept(string part)
+    {
+        try { File.SetAttributes(part, File.GetAttributes(part) | FileAttributes.ReadOnly); }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
-            var target = Path.Combine(folder, i == 0 ? name : i < 10_000 ? $"{stem} ({i}){ext}" : $"{stem} ({Guid.NewGuid():N}){ext}");
-            if (Path.Exists(target)) continue;
-            try
-            {
-                using var taken = new FileStream(target, FileMode.CreateNew, FileAccess.Write);
-            }
-            catch (IOException) when (i <= 10_000 && Path.Exists(target))
-            {
-                // Taken since it was looked at: the next name.
-                continue;
-            }
-            try
-            {
-                File.Move(part, target, overwrite: true);
-                return target;
-            }
-            catch
-            {
-                Remove(target);
-                throw;
-            }
+            DiagnosticLog.Log($"[LocalFileSaver] could not mark a kept download: {ex.GetType().Name}");
         }
     }
 
@@ -99,7 +110,8 @@ internal static class LocalFileSaver
         try
         {
             foreach (var path in Directory.EnumerateFiles(folder, PartPrefix + "*" + PartSuffix))
-                if (DateTime.UtcNow - File.GetLastWriteTimeUtc(path) > StalePartAge) Remove(path);
+                if (DateTime.UtcNow - File.GetLastWriteTimeUtc(path) > StalePartAge
+                    && (File.GetAttributes(path) & FileAttributes.ReadOnly) == 0) Remove(path);
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
@@ -107,7 +119,7 @@ internal static class LocalFileSaver
         }
     }
 
-    private static void Remove(string path)
+    internal static void Remove(string path)
     {
         try { File.Delete(path); }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
