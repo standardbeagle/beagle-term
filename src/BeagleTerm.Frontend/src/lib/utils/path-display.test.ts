@@ -83,6 +83,9 @@ describe('formatPlacePath — keep the head and the end', () => {
     ['~/work/a-very-long-experimental-component-name', null, 'linux', 22, '~/…/a-very…ent-name'],
     ['/srv/data/client-site', null, 'linux', 17, '/…/client-site'],
     ['/srv/data/a-very-long-experimental-component-name', null, 'linux', 12, '…ent-name'],
+    ['/srv/data/x/client\\api', null, 'linux', 14, '/…/client\\api'],
+    ['~/data/x/client\\api', null, undefined, 15, '~/…/client\\api'],
+    ['~/data\\x\\client\\api', null, 'windows', 14, '~/…/client/api'],
   ])('%s at %s ch', (path, home, platform, max, shown) => {
     expect(formatPlacePath(path, home, platform, max)).toBe(shown);
   });
