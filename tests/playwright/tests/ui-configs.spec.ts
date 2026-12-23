@@ -44,7 +44,7 @@ const TABLETS = /^tablet-/;
 const SMALL_ON_A_TABLET = [
   'questions-queue-open', 'questions-pill', 'pane-title-split-right', 'pane-title-split-down', 'pane-close', 'focus-hint',
   'dock-tile-menu', 'dock-hide', 'dock-collapse', 'dock-view-menu', 'dock-shutdown', 'console-more', 'execution-form',
-  'execution-clear', 'filetree-row', 'build-chip', 'status-more', 'working-count',
+  'execution-clear', 'filetree-row', 'build-chip', 'status-more', 'working-count', 'pane-title-zoom',
 ];
 const KNOWN: readonly KnownFault[] = [
   { rule: 'contrast', screens: INBOX, detail: /contrast of (3\.[1-9]|4\.)/,
