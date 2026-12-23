@@ -100,7 +100,12 @@ public sealed partial class HostOutputFlowTests : IAsyncLifetime
         return log.ReadToEnd().Contains(line, StringComparison.Ordinal);
     }
 
-    private static async Task<bool> WaitsAsync(PtyHostClient client) => (await client.ListAsync(CancellationToken.None)).Any(s => s.Waiting);
+    /// <summary>Whether the host holds a program up. False as well when its answer took longer than the client waits: ask again.</summary>
+    private static async Task<bool> WaitsAsync(PtyHostClient client)
+    {
+        try { return (await client.ListAsync(CancellationToken.None)).Any(s => s.Waiting); }
+        catch (TimeoutException) { return false; }
+    }
 
     private static async Task UntilAsync(Func<Task<bool>> condition, string what)
     {
