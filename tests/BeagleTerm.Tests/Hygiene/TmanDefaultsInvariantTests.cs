@@ -13,6 +13,8 @@ namespace BeagleTerm.Tests.Hygiene;
 public class TmanDefaultsInvariantTests
 {
     private static readonly Regex DefaultsBlock = new(@"^defaults\s*\{(?<body>[^}]*)\}", RegexOptions.Multiline);
+    // test-affected.ps1 hands its tests to run-tests.ps1.
+    private static readonly Regex RunsDotnetTests = new(@"scripts/(run-tests\.ps1"" ""dotnet|test-affected\.ps1)");
     private static readonly Regex MaxCpu = new(@"^\s*max-cpu\b", RegexOptions.Multiline);
 
     [Fact]
@@ -30,6 +32,33 @@ public class TmanDefaultsInvariantTests
     [InlineData("alias \"x\" {\n    max-cpu 50\n}\ndefaults {\n    max-mem 8192\n}\n", true)]
     public void TheRule_ReadsTheDefaultsBlockAsMeant(string kdl, bool clean) =>
         Assert.Equal(clean, WhyNot(kdl) is null);
+
+    /// <summary>
+    /// tman's limit stays above the run-tests watchdog, in the defaults and in every alias that runs the script:
+    /// the watchdog has to fire first, because only it records the run. The defaults count because tman's PATH shim
+    /// makes the script's own <c>dotnet test</c> a run without an alias.
+    /// </summary>
+    [Fact]
+    public void TmansLimit_StaysAboveTheRunTestsWatchdog()
+    {
+        var kdl = File.ReadAllText(Path.Combine(RepoRoot(), ".tman.kdl")).Replace("\r\n", "\n");
+        var script = File.ReadAllText(Path.Combine(RepoRoot(), "scripts", "run-tests.ps1"));
+        var watchdog = int.Parse(Regex.Match(script, @"\$watchdog = .*FromMinutes\((\d+)\)").Groups[1].Value);
+
+        var blocks = Regex.Matches(kdl, @"^(?<name>defaults|alias ""[^""]+"") \{(?<body>.*?)^\}", RegexOptions.Multiline | RegexOptions.Singleline)
+            .Where(b => b.Groups["name"].Value == "defaults" || RunsDotnetTests.IsMatch(b.Groups["body"].Value))
+            .ToList();
+        Assert.Contains(blocks, b => b.Groups["name"].Value == "defaults");
+        Assert.Contains(blocks, b => b.Groups["name"].Value == "alias \"gate\"");
+        Assert.Contains(blocks, b => b.Groups["name"].Value == "alias \"affected\"");
+
+        var tooShort = blocks
+            .Select(b => (Name: b.Groups["name"].Value, Limit: Regex.Match(b.Groups["body"].Value, @"^\s*max-time ""(?:(\d+)m""|)", RegexOptions.Multiline)))
+            .Where(b => b.Name == "defaults" || b.Limit.Success) // an alias without its own limit takes the defaults'
+            .Where(b => !int.TryParse(b.Limit.Groups[1].Value, out var minutes) || minutes <= watchdog) // not in minutes fails too
+            .Select(b => b.Name);
+        Assert.Empty(tooShort);
+    }
 
     private static string? WhyNot(string kdl)
     {
