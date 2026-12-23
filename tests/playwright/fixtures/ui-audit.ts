@@ -92,7 +92,8 @@ export async function auditUi(page: Page, opts: { touch?: boolean } = {}): Promi
       const lost = Math.max(-r.l, -r.t, r.r - vw, r.b - vh);
       if (lost > 2) cut ??= `${Math.round(lost)}px outside the ${vw}x${vh} window`;
       r = { l: Math.max(r.l, 0), t: Math.max(r.t, 0), r: Math.min(r.r, vw), b: Math.min(r.b, vh) };
-      return { rect: r.r - r.l > 1 && r.b - r.t > 1 ? r : null, cut };
+      // Under 2 px its middle is less than one pixel from the edge, and the browser's rounding decides who is hit there.
+      return { rect: r.r - r.l > 2 && r.b - r.t > 2 ? r : null, cut };
     }
 
     // ---- what is in front ----
@@ -164,7 +165,8 @@ export async function auditUi(page: Page, opts: { touch?: boolean } = {}): Promi
         const label = (el as HTMLInputElement).labels?.[0];
         if (top && !el.contains(top) && !top.contains(el) && !label?.contains(top) && getComputedStyle(el).pointerEvents !== 'none'
           && !movable(top, el)) {
-          report('covered', el, `under ${name(top)}`);
+          const strip = Math.min(rect.r - rect.l, rect.b - rect.t);
+          report('covered', el, `under ${name(top)}${strip < 8 ? `, ${strip.toFixed(1)}px of it showing` : ''}`);
         }
       }
       if (touch && !(el as HTMLButtonElement).disabled) {
