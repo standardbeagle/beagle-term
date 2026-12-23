@@ -1,3 +1,4 @@
+using System.IO.Pipelines;
 using System.Net;
 using System.Text;
 using System.Text.Json;
@@ -7,6 +8,8 @@ using BeagleTerm.Store;
 using BeagleTerm.Tests.Helpers;
 using BeagleTerm.Web;
 using BeagleTerm.Web.Auth;
+using Microsoft.AspNetCore.Http;
+using Microsoft.AspNetCore.Http.Features;
 using Microsoft.Extensions.Time.Testing;
 using Xunit;
 
@@ -427,6 +430,202 @@ public sealed class WebDownloadsTests : IAsyncLifetime
         Assert.Equal(Bytes(Slice, length), await ReadAll(rest));
         await Ends(id, cookie, "sent");
         Assert.NotNull(_auth.Downloads!.StatusOf(_id, id)!.AsOf);
+    }
+
+    [Fact]
+    public async Task ABrowserThatLeavesWithTheLastByte_BeforeTheServerIsDone_HasTheFile()
+    {
+        _length = 2 * Slice + 17;
+        var cookie = SignIn();
+        var (id, link) = await Begin(cookie);
+        var browser = new Browser();
+        browser.Completing = async ct =>
+        {
+            browser.Leave();
+            await Task.Delay(Timeout.Infinite, ct);
+        };
+        await Send(browser, cookie, link);
+        Assert.Equal(_length, browser.Taken);
+        await Ends(id, cookie, "sent");
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task APieceTakenJustBeforeTheConnectionBroke_IsNotMissingOnceTheRestIsSent(bool theWriteFails)
+    {
+        _length = 3 * Slice;
+        var cookie = SignIn();
+        var (id, link) = await Begin(cookie);
+        var lost = new Browser();
+        lost.Took = _ =>
+        {
+            if (lost.Taken < Slice) return Task.CompletedTask;
+            lost.Leave();
+            return theWriteFails ? Task.FromException(new IOException("the connection is gone")) : Task.CompletedTask;
+        };
+        await Send(lost, cookie, link);
+        Assert.Equal(Slice, lost.Taken);
+        await Ends(id, cookie, "interrupted", "disconnected");
+
+        var rest = new Browser();
+        await Send(rest, cookie, link, lost.ETag, $"bytes={Slice}-");
+        Assert.Equal(_length - Slice, rest.Taken);
+        await Ends(id, cookie, "sent");
+    }
+
+    [Fact]
+    public async Task APieceTakenByAConnectionThatStillHangs_IsNotMissingOnceTheRestIsSent()
+    {
+        _length = 3 * Slice;
+        var cookie = SignIn();
+        var (id, link) = await Begin(cookie);
+        TaskCompletionSource taken = new(), go = new();
+        var hangs = new Browser();
+        hangs.Took = _ =>
+        {
+            if (hangs.Taken < Slice) return Task.CompletedTask;
+            taken.TrySetResult();
+            return go.Task;
+        };
+        var sending = Send(hangs, cookie, link);
+        await taken.Task.WaitAsync(TestTimeouts.Hang);
+        await Send(new Browser(), cookie, link, hangs.ETag, $"bytes={Slice}-");
+        go.SetException(new IOException("the connection is gone"));
+        await sending;
+        await Ends(id, cookie, "sent");
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task APieceThatNeverArrived_IsMissing_ThoughAnotherConnectionSentTheRest(bool restFirst)
+    {
+        const int piece = 64 * 1024;
+        _length = 2 * piece;
+        var cookie = SignIn();
+        var (id, link) = await Begin(cookie);
+        TaskCompletionSource writing = new(), go = new();
+        var lost = new Browser { Took = _ => { writing.TrySetResult(); return go.Task; } };
+        var sending = Send(lost, cookie, link);
+        await writing.Task.WaitAsync(TestTimeouts.Hang);
+        var broken = new IOException("the connection is gone");
+        if (!restFirst)
+        {
+            go.SetException(broken);
+            await sending;
+        }
+        await Send(new Browser(), cookie, link, lost.ETag, $"bytes={piece}-", "If-Match");
+        if (restFirst)
+        {
+            go.SetException(broken);
+            await sending;
+        }
+        await Ends(id, cookie, "interrupted", "disconnected");
+        await Send(new Browser(), cookie, link, lost.ETag, $"bytes=0-{piece - 1}", "If-Match");
+        await Ends(id, cookie, "sent");
+    }
+
+    [Fact]
+    public async Task ALostLastPiece_ThatAnotherConnectionBroughtSince_IsNotMissing()
+    {
+        _length = 2 * Slice;
+        const int piece = 64 * 1024;
+        var cookie = SignIn();
+        var (id, link) = await Begin(cookie);
+        TaskCompletionSource writing = new(), go = new();
+        var lost = new Browser();
+        lost.Took = _ =>
+        {
+            if (lost.Taken < _length) return Task.CompletedTask;
+            writing.TrySetResult();
+            return go.Task;
+        };
+        var sending = Send(lost, cookie, link);
+        await writing.Task.WaitAsync(TestTimeouts.Hang);
+        await Send(new Browser(), cookie, link, lost.ETag, $"bytes={_length - piece}-");
+        go.SetException(new IOException("the connection is gone"));
+        await sending;
+        await Ends(id, cookie, "sent");
+    }
+
+    /// <summary>Whether the last piece went out before the break is not known, or it is known that the browser stopped taking.</summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task ALastPieceThatMayBeLost_IsNotSent(bool breaks)
+    {
+        _length = 2 * Slice;
+        var cookie = SignIn();
+        var (id, link) = await Begin(cookie);
+        var browser = new Browser();
+        if (breaks)
+            browser.Took = _ =>
+            {
+                if (browser.Taken == _length) browser.Leave();
+                return Task.CompletedTask;
+            };
+        else
+            browser.Completing = async ct =>
+            {
+                _time.Advance(TimeSpan.FromMinutes(6));
+                await Task.Delay(Timeout.Infinite, ct);
+            };
+        await Send(browser, cookie, link);
+        await Ends(id, cookie, "interrupted", "disconnected");
+
+        var last = new Browser();
+        await Send(last, cookie, link, browser.ETag, $"bytes={Slice}-");
+        await Ends(id, cookie, "sent");
+    }
+
+    private async Task Send(Browser browser, string cookie, string link, string? etag = null, string? range = null, string header = "If-Range")
+    {
+        var context = browser.Context;
+        if (range is not null) (context.Request.Headers[header], context.Request.Headers.Range) = (etag, range);
+        var session = _auth.Sessions.Validate(cookie[(cookie.IndexOf('=') + 1)..])!;
+        Assert.Null(await _auth.Downloads!.SendAsync(context, session, link).WaitAsync(TestTimeouts.Hang));
+    }
+
+    /// <summary>A browser without a socket, so that a test decides what comes first: a byte taken, the connection gone, the answer done.</summary>
+    private sealed class Browser : MemoryStream, IHttpResponseBodyFeature
+    {
+        private sealed class Response : HttpResponseFeature
+        {
+            public bool Started;
+            public override bool HasStarted => Started;
+        }
+
+        private readonly CancellationTokenSource _gone = new();
+        private readonly Response _response = new();
+
+        public Browser()
+        {
+            Context.Features.Set<IHttpResponseFeature>(_response);
+            Context.Features.Set<IHttpResponseBodyFeature>(this);
+            Context.RequestAborted = _gone.Token;
+        }
+
+        public DefaultHttpContext Context { get; } = new();
+        public long Taken { get; private set; }
+        public string ETag => Context.Response.Headers.ETag.ToString();
+        public Func<CancellationToken, Task>? Took, Completing;
+
+        public void Leave() => _gone.Cancel();
+
+        public override async ValueTask WriteAsync(ReadOnlyMemory<byte> buffer, CancellationToken cancellationToken = default)
+        {
+            Taken += buffer.Length;
+            if (Took is { } took) await took(cancellationToken);
+        }
+
+        public Stream Stream => this;
+        public PipeWriter Writer => throw new NotSupportedException();
+        public void DisableBuffering() { }
+        public Task StartAsync(CancellationToken cancellationToken = default) { _response.Started = true; return Task.CompletedTask; }
+        public Task SendFileAsync(string path, long offset, long? count, CancellationToken cancellationToken = default) => throw new NotSupportedException();
+        // As the server's own: without a token, so the caller bounds it.
+        public Task CompleteAsync() => Completing?.Invoke(_gone.Token) ?? Task.CompletedTask;
     }
 
     [Fact]
