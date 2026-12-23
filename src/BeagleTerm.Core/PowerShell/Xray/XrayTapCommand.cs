@@ -9,7 +9,7 @@ namespace BeagleTerm.PowerShell.Xray;
 /// <c>$null</c>. With no recorder in the session (someone typed it) it is a plain pass-through.
 /// </summary>
 [Cmdlet(VerbsLifecycle.Invoke, "BeagleXrayTap")]
-public sealed class XrayTapCommand : PSCmdlet
+public sealed class XrayTapCommand : PSCmdlet, IDisposable
 {
     /// <summary>The session variable the engine sets to the running command's recorder.</summary>
     public const string RecorderVariable = "__BeagleXray";
@@ -52,6 +52,13 @@ public sealed class XrayTapCommand : PSCmdlet
     /// </summary>
     protected override void EndProcessing() => _recorder?.Completed(Stage);
 
-    /// <summary>A cancel while this pipeline runs; PowerShell never calls it for <c>-First</c>, nor once the pipeline is over.</summary>
-    protected override void StopProcessing() => _recorder?.Cancelled();
+    /// <summary>
+    /// PowerShell disposes a pipeline's commands as soon as it is over: if the run is being cancelled then, the cancel
+    /// came while this pipeline ran. <c>StopProcessing</c> cannot tell: past a <c>-First</c> it is never called, and
+    /// otherwise it can come after the pipeline has broken off. A cancel in a later statement comes after this.
+    /// </summary>
+    public void Dispose()
+    {
+        if (Stopping) _recorder?.Cancelled();
+    }
 }

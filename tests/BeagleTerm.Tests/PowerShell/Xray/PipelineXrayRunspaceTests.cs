@@ -302,6 +302,53 @@ public class PipelineXrayRunspaceTests : IClassFixture<SharedPowerShellHostFixtu
         Assert.Equal(1, first.Stages[0].StoppedBy);
     }
 
+    private const string Rows = "1..100 | ForEach-Object { [pscustomobject]@{ N = $_ } }";
+
+    /// <summary>
+    /// The user's Ctrl+C while the pipeline runs, fired by one of its stages, which then blocks until it takes
+    /// effect. Past a <c>-First</c> PowerShell tells the commands of the pipeline nothing of such a cancel.
+    /// </summary>
+    private async Task<XrayReport> CancelledDuring(string pipeline)
+    {
+        using var cancel = new CancellationTokenSource();
+        XrayLateCancel.Source = cancel;
+        XrayReport? report = null;
+        await Record.ExceptionAsync(() => _host.ExecuteAsync(
+            pipeline.Replace("CANCEL", $"[{typeof(XrayLateCancel).FullName}]::Fire(); Start-Sleep 600"),
+            _ => { }, _ => { }, _ => { }, cancel.Token, r => report = r).WaitAsync(TestTimeouts.Hang));
+        Assert.True(cancel.IsCancellationRequested);
+        Assert.NotNull(report);
+        return report!;
+    }
+
+    [Fact]
+    public async Task A_cancel_while_the_pipeline_runs_names_nobody()
+    {
+        var report = await CancelledDuring("1..100 | ForEach-Object { CANCEL } | Sort-Object");
+
+        Assert.All(report.Stages, s => Assert.Null(s.StoppedBy));
+    }
+
+    [Fact]
+    public async Task A_cancel_after_a_First_does_not_blame_the_stage_that_was_running()
+    {
+        var report = await CancelledDuring($"{Rows} | Select-Object -First 3 | Sort-Object N | ForEach-Object {{ $_; CANCEL }}");
+
+        Assert.Equal([2, 2, null, null, null], report.Stages.Select(s => s.StoppedBy));
+    }
+
+    /// <summary>The last stage was still handing on what it had held: the rest of that was cut off, not dropped.</summary>
+    [Fact]
+    public async Task A_cancel_after_a_First_claims_no_drop_of_what_the_last_stage_still_held()
+    {
+        await Run("function Invoke-XrayHold([scriptblock]$Then) { end { $held = @($input); $held[0]; & $Then } }");
+        var report = await CancelledDuring($"{Rows} | Select-Object -First 3 | Invoke-XrayHold -Then {{ CANCEL }}");
+
+        var first = report.Stages[2];
+        Assert.Equal((3L, 1L), (first.Count, report.Stages[3].Count));
+        Assert.Equal(("stopped", (long?)null), (first.NextStage, first.Dropped));
+    }
+
     [Fact]
     public async Task A_single_command_has_no_xray_and_the_recorder_is_cleared()
     {
