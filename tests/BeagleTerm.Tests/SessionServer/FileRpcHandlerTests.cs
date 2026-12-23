@@ -1,3 +1,4 @@
+using BeagleTerm.Utilities;
 using System.Diagnostics;
 using System.Text;
 using System.Text.Json;
@@ -340,7 +341,7 @@ public sealed class FileRpcHandlerTests : IDisposable
 
         Assert.Equal(FileRpcHandler.NotRegularFileMessage, response.GetProperty("error").GetProperty("message").GetString());
         Assert.Equal(0, budget.InUse);
-        Assert.Equal(DbFileKind.Other, DbFileClassifier.Classify(fifo)); // still a pipe: not replaced
+        Assert.Equal(HostFileKind.Other, HostFileClassifier.Classify(fifo)); // still a pipe: not replaced
     }
 
     /// <summary>

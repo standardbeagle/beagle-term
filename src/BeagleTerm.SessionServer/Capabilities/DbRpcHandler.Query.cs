@@ -1,3 +1,4 @@
+using BeagleTerm.Utilities;
 using System.Globalization;
 using System.Text;
 using System.Text.Json;
@@ -11,7 +12,7 @@ namespace BeagleTerm.SessionServer.Capabilities;
 /// <remarks>
 /// Known and deliberately out of scope here (noted so they are not rediscovered as new):
 /// <list type="bullet">
-/// <item>The header sniff and <see cref="DbFileClassifier"/> vet the main database file only. A
+/// <item>The header sniff and <see cref="HostFileClassifier"/> vet the main database file only. A
 /// WAL database's <c>-wal</c> / <c>-shm</c> siblings are opened by SQLite itself, so a FIFO planted
 /// under one of those names could still block an open. The same uid can already do worse to its
 /// own files; closing it needs a VFS-level check.</item>

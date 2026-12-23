@@ -1,3 +1,4 @@
+using BeagleTerm.Utilities;
 using System.Diagnostics;
 using System.Text;
 using System.Text.Json;
@@ -306,7 +307,7 @@ public sealed class DbRpcHandlerHardeningTests : IDisposable
         using (var mkfifo = Process.Start(new ProcessStartInfo("mkfifo", [fifo]) { UseShellExecute = false })!)
             await mkfifo.WaitForExitAsync();
         Assert.True(File.Exists(fifo), "mkfifo did not create the FIFO");
-        Assert.Equal(DbFileKind.Other, DbFileClassifier.Classify(fifo));
+        Assert.Equal(HostFileKind.Other, HostFileClassifier.Classify(fifo));
 
         var opened = false;
         using var handler = new DbRpcHandler(_ => { opened = true; throw new InvalidOperationException(); });
@@ -325,7 +326,7 @@ public sealed class DbRpcHandlerHardeningTests : IDisposable
     {
         // /dev/null reports a zero length, which the header sniff treats as an empty database.
         Skip.If(OperatingSystem.IsWindows(), "/dev/null is a Unix character device");
-        Assert.Equal(DbFileKind.Other, DbFileClassifier.Classify("/dev/null"));
+        Assert.Equal(HostFileKind.Other, HostFileClassifier.Classify("/dev/null"));
         var opened = false;
         using var handler = new DbRpcHandler(_ => { opened = true; throw new InvalidOperationException(); });
         await using var client = CreateClient(out var output);
@@ -341,9 +342,9 @@ public sealed class DbRpcHandlerHardeningTests : IDisposable
     {
         var file = CreateDatabase();
 
-        Assert.Equal(DbFileKind.Regular, DbFileClassifier.Classify(file));
-        Assert.Equal(DbFileKind.Other, DbFileClassifier.Classify(_directory));
-        Assert.Equal(DbFileKind.Missing, DbFileClassifier.Classify(Path.Combine(_directory, "absent.db")));
+        Assert.Equal(HostFileKind.Regular, HostFileClassifier.Classify(file));
+        Assert.Equal(HostFileKind.Other, HostFileClassifier.Classify(_directory));
+        Assert.Equal(HostFileKind.Missing, HostFileClassifier.Classify(Path.Combine(_directory, "absent.db")));
     }
 
     // ── (e) every SQLite quote form ─────────────────────────────────────────────────────────

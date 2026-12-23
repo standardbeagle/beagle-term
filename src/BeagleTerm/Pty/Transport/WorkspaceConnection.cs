@@ -142,8 +142,18 @@ public sealed class WorkspaceConnection : RemoteConnectionBase, ITreeUploader, I
             TreeDownloadEstimate estimate;
             using (var measure = await client.ExecuteAsync(SshTreeDownloadCommand.BuildMeasure(remotePath), deadline.Token))
             {
-                var (stdout, _) = await measure.ReadToEndAsStringAsync(readStdout: true, readStderr: true, deadline.Token);
-                estimate = TreeMeasureScript.Parse(stdout);
+                // Read as it arrives: the host says WAIT while it counts, and each word restarts the deadline.
+                using var said = new MemoryStream();
+                var stream = new SshProcessStream(measure);
+                var block = new byte[4096];
+                int read;
+                while ((read = await stream.ReadAsync(block, deadline.Token)) > 0)
+                {
+                    deadline.Touch();
+                    said.Write(block, 0, read);
+                    if (said.Length > MaxMeasureOutput) throw new TreeDownloadException(TreeDownloadFailure.HostFailed);
+                }
+                estimate = TreeMeasureScript.Parse(Encoding.UTF8.GetString(said.GetBuffer(), 0, (int)said.Length));
             }
             target.Admit(estimate);
             progress?.Report(new TreeDownloadProgress(0, estimate.Bytes, 0, null));
@@ -197,6 +207,9 @@ public sealed class WorkspaceConnection : RemoteConnectionBase, ITreeUploader, I
             throw new TreeDownloadException(TreeDownloadFailure.HostFailed, inner: ex);
         }
     }
+
+    /// <summary>The measure script says a few words and one WAIT every ten seconds; this much is days of them.</summary>
+    private const int MaxMeasureOutput = 256 * 1024;
 
     /// <summary>
     /// Reads both streams to the end of a process that may be DISPOSED meanwhile (a deadline or a

@@ -76,6 +76,9 @@ internal static class ErrorSanitizer
         // One fixed sentence per TreeDownloadFailure, composed by the constructor from the reason
         // and integers (a limit, a byte count). Never a host's output, never a path.
         typeof(TreeDownloadException),
+        // The same for one file: a fixed sentence per FileDownloadFailure with byte counts, or the daemon's own allowlisted
+        // refusal. Its constructor is private, so nothing else can be put in it.
+        typeof(Transfers.FileDownloadException),
     };
 
     /// <summary>

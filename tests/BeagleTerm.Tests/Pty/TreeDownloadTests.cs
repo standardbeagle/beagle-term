@@ -1,3 +1,4 @@
+using Microsoft.Extensions.Time.Testing;
 using System.Diagnostics;
 using System.Formats.Tar;
 using System.IO.Compression;
@@ -117,9 +118,9 @@ public sealed class TreeDownloadTests : IDisposable
         }
     }
 
-    private Task<TreeDownloadResult> Extract(MemoryStream archive, string staging, TreeDownloadLimits? limits = null,
+    private Task<TreeDownloadResult> Extract(MemoryStream archive, string staging,
         Func<long>? freeSpace = null, bool? windowsRules = null)
-        => SafeTarExtractor.ExtractAsync(archive, new TreeDownloadTarget(staging, limits, freeSpace ?? (() => long.MaxValue / 4)),
+        => SafeTarExtractor.ExtractAsync(archive, new TreeDownloadTarget(staging, freeSpace ?? (() => long.MaxValue / 4)),
             0, null, CancellationToken.None, windowsRules: windowsRules);
 
     [Fact]
@@ -233,32 +234,27 @@ public sealed class TreeDownloadTests : IDisposable
         Assert.Equal(new TreeDownloadSkip("a:b.txt", "name"), Assert.Single(result.Skipped));
     }
 
+    /// <summary>There is no size at which a folder is refused: 100 TB is admitted where 101 TB is free.</summary>
     [Fact]
-    public async Task Extract_Oversized_StopsBeforeWritingTheFile()
+    public void Admit_HasNoCapButTheFreeSpace()
     {
-        var staging = NewDir("staging");
-        var archive = new ArchiveBuilder().File("./small.txt", "12345").File("./big.bin", new byte[100]).Build();
+        const long tb = 1L << 40;
+        new TreeDownloadTarget("x", () => 101 * tb).Admit(new TreeDownloadEstimate(100 * tb));
 
-        var ex = await Assert.ThrowsAsync<TreeDownloadException>(
-            () => Extract(archive, staging, new TreeDownloadLimits(MaxBytes: 50, MaxEntries: 100)));
-
-        Assert.Equal(TreeDownloadFailure.TooLarge, ex.Reason);
-        Assert.False(File.Exists(Path.Combine(staging, "big.bin")));
-        Assert.Contains("50 B", ex.Message);
+        var refused = Assert.Throws<TreeDownloadException>(
+            () => new TreeDownloadTarget("x", () => 2 * tb).Admit(new TreeDownloadEstimate(3 * tb)));
+        Assert.Equal(TreeDownloadFailure.NotEnoughSpace, refused.Reason);
+        Assert.Contains("3 TB", refused.Message);
+        Assert.Contains("2 TB is free", refused.Message);
     }
 
+    /// <summary>The reserve stays free: a folder that would fit exactly is refused.</summary>
     [Fact]
-    public async Task Extract_TooManyEntries_Stops()
+    public void Admit_KeepsTheReserveFree()
     {
-        var staging = NewDir("staging");
-        var builder = new ArchiveBuilder();
-        for (var i = 0; i < 10; i++) builder.File($"./f{i}.txt", "x");
-
-        var ex = await Assert.ThrowsAsync<TreeDownloadException>(
-            () => Extract(builder.Build(), staging, new TreeDownloadLimits(MaxBytes: 1 << 20, MaxEntries: 4)));
-
-        Assert.Equal(TreeDownloadFailure.TooManyEntries, ex.Reason);
-        Assert.True(Directory.GetFiles(staging).Length <= 4);
+        var target = new TreeDownloadTarget("x", () => DiskRoom.Reserve + 1000);
+        target.Admit(new TreeDownloadEstimate(1000));
+        Assert.Throws<TreeDownloadException>(() => target.Admit(new TreeDownloadEstimate(1001)));
     }
 
     /// <summary>A disk that fills mid-download: the next file is refused before a byte of it is written.</summary>
@@ -267,11 +263,9 @@ public sealed class TreeDownloadTests : IDisposable
     {
         var staging = NewDir("staging");
         var archive = new ArchiveBuilder().File("./a.bin", new byte[1000]).File("./b.bin", new byte[1000]).Build();
-        var free = TreeDownloadTarget.FreeSpaceMargin + 1500;
-        var calls = 0;
 
         var ex = await Assert.ThrowsAsync<TreeDownloadException>(() => Extract(archive, staging,
-            freeSpace: () => calls++ == 0 ? free : free - 1000));
+            freeSpace: () => DiskRoom.Reserve + 1500 - StagingWatcher.Measure(staging, default).Bytes));
 
         Assert.Equal(TreeDownloadFailure.NotEnoughSpace, ex.Reason);
         Assert.True(File.Exists(Path.Combine(staging, "a.bin")));
@@ -279,28 +273,43 @@ public sealed class TreeDownloadTests : IDisposable
         Assert.Contains("free space", ex.Message);
     }
 
+    /// <summary>One large file on a disk that something else fills: noticed while the file is written.</summary>
+    [Fact]
+    public async Task Extract_DiskFillingDuringOneFile_StopsInsideIt()
+    {
+        var staging = NewDir("staging");
+        const int size = 3 * TreeDownloadTarget.RoomCheckEveryBytes;
+        var archive = new ArchiveBuilder().File("./big.bin", new byte[size]).Build();
+        var looks = 0;
+
+        var ex = await Assert.ThrowsAsync<TreeDownloadException>(() => Extract(archive, staging,
+            freeSpace: () => ++looks <= 2 ? long.MaxValue / 4 : DiskRoom.Reserve));
+
+        Assert.Equal(TreeDownloadFailure.NotEnoughSpace, ex.Reason);
+        Assert.InRange(new FileInfo(Path.Combine(staging, "big.bin")).Length, 1, size - 1);
+    }
+
+    /// <summary>What was skipped is counted in full and listed in part: the list must not grow with the tree.</summary>
+    [Fact]
+    public void Skips_KeepASampleAndCountThemAll()
+    {
+        var skips = new TreeDownloadSkips();
+        for (var i = 0; i < 600_000; i++) skips.Add("x", i % 2 == 0 ? "symlink" : "special");
+
+        var result = skips.Result(0, 0, "copy", 0);
+
+        Assert.Equal(TreeDownloadSkips.SampleSize, result.Skipped.Count);
+        Assert.Equal(600_000, result.SkippedTotal);
+        Assert.Equal(300_000, result.SkippedSymbolicLinks);
+    }
+
     /// <summary>The write failing with the OS's own "disk full" reads as the same failure.</summary>
     [Fact]
     public void DiskFullWriteError_IsRecognised()
     {
         var hr = OperatingSystem.IsWindows() ? unchecked((int)0x80070070) : 28;
-        Assert.True(TreeDownloadTarget.IsDiskFull(new IOException("disk full", hr)));
-        Assert.False(TreeDownloadTarget.IsDiskFull(new IOException("other", 5)));
-    }
-
-    [Fact]
-    public void Admit_RefusesAnEstimateOverEveryBound()
-    {
-        var staging = NewDir("staging");
-        var target = new TreeDownloadTarget(staging, new TreeDownloadLimits(1000, 10), () => 1_000_000_000);
-        target.Admit(new TreeDownloadEstimate(1000, 10));
-        Assert.Equal(TreeDownloadFailure.TooLarge,
-            Assert.Throws<TreeDownloadException>(() => target.Admit(new TreeDownloadEstimate(1001, 1))).Reason);
-        Assert.Equal(TreeDownloadFailure.TooManyEntries,
-            Assert.Throws<TreeDownloadException>(() => target.Admit(new TreeDownloadEstimate(1, 11))).Reason);
-        var full = new TreeDownloadTarget(staging, null, () => 100);
-        Assert.Equal(TreeDownloadFailure.NotEnoughSpace,
-            Assert.Throws<TreeDownloadException>(() => full.Admit(new TreeDownloadEstimate(1, 1))).Reason);
+        Assert.True(DiskRoom.IsDiskFull(new IOException("disk full", hr)));
+        Assert.False(DiskRoom.IsDiskFull(new IOException("other", 5)));
     }
 
     [Fact]
@@ -322,7 +331,7 @@ public sealed class TreeDownloadTests : IDisposable
         using var cts = new CancellationTokenSource();
         cts.Cancel();
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() => SafeTarExtractor.ExtractAsync(
-            archive, new TreeDownloadTarget(staging, null, () => long.MaxValue / 4), 0, null, cts.Token));
+            archive, new TreeDownloadTarget(staging, () => long.MaxValue / 4), 0, null, cts.Token));
     }
 
     private static byte[] RandomBytes(int n)
@@ -414,7 +423,7 @@ public sealed class TreeDownloadTests : IDisposable
         var src = MakeSourceTree(out var hasLink);
         var staging = NewDir("staging");
 
-        var result = await LocalTreeDownload.CopyAsync(src, new TreeDownloadTarget(staging, null, () => long.MaxValue / 4),
+        var result = await LocalTreeDownload.CopyAsync(src, new TreeDownloadTarget(staging, () => long.MaxValue / 4),
             null, CancellationToken.None);
 
         Assert.Equal("alpha", File.ReadAllText(Path.Combine(staging, "a.txt")));
@@ -435,27 +444,110 @@ public sealed class TreeDownloadTests : IDisposable
     public async Task LocalCopy_RefusesAFile_AMissingPath_AndAFolderHoldingTheDestination()
     {
         var src = MakeSourceTree(out _);
-        var target = new TreeDownloadTarget(NewDir("staging"), null, () => long.MaxValue / 4);
+        var target = new TreeDownloadTarget(NewDir("staging"), () => long.MaxValue / 4);
 
         Assert.Equal(TreeDownloadFailure.NotADirectory, (await Assert.ThrowsAsync<TreeDownloadException>(() =>
             LocalTreeDownload.CopyAsync(Path.Combine(src, "a.txt"), target, null, default))).Reason);
         Assert.Equal(TreeDownloadFailure.NotFound, (await Assert.ThrowsAsync<TreeDownloadException>(() =>
             LocalTreeDownload.CopyAsync(Path.Combine(src, "nope"), target, null, default))).Reason);
 
-        var inside = new TreeDownloadTarget(Path.Combine(src, "empty"), null, () => long.MaxValue / 4);
+        var inside = new TreeDownloadTarget(Path.Combine(src, "empty"), () => long.MaxValue / 4);
         Assert.Equal(TreeDownloadFailure.Overlap, (await Assert.ThrowsAsync<TreeDownloadException>(() =>
             LocalTreeDownload.CopyAsync(src, inside, null, default))).Reason);
     }
 
     [Fact]
-    public async Task LocalCopy_ChecksBoundsBeforeCopying()
+    public async Task LocalCopy_ChecksTheRoomBeforeCopying()
     {
         var src = MakeSourceTree(out _);
         var staging = NewDir("staging");
         var ex = await Assert.ThrowsAsync<TreeDownloadException>(() => LocalTreeDownload.CopyAsync(src,
-            new TreeDownloadTarget(staging, new TreeDownloadLimits(10, 1000), () => long.MaxValue / 4), null, default));
-        Assert.Equal(TreeDownloadFailure.TooLarge, ex.Reason);
+            new TreeDownloadTarget(staging, () => DiskRoom.Reserve + 10), null, default));
+        Assert.Equal(TreeDownloadFailure.NotEnoughSpace, ex.Reason);
         Assert.Empty(Directory.GetFileSystemEntries(staging));
+    }
+
+    /// <summary>Opening a FIFO waits for a writer that never comes: it is reported, never opened.</summary>
+    [SkippableFact]
+    public async Task LocalCopy_SkipsAFifo_AndEnds()
+    {
+        Skip.If(OperatingSystem.IsWindows(), "no FIFO in a Windows folder");
+        var src = NewDir("fifo");
+        File.WriteAllText(Path.Combine(src, "a.txt"), "alpha");
+        var (code, _, stderr) = await RunSh($"mkfifo '{Path.Combine(src, "pipe")}'");
+        Assert.True(code == 0, stderr);
+
+        var result = await LocalTreeDownload.CopyAsync(src, new TreeDownloadTarget(NewDir("staging"), () => long.MaxValue / 4),
+            null, TestTimeouts.HangToken().Token).WaitAsync(TestTimeouts.Hang);
+
+        Assert.Equal(1, result.FilesTransferred);
+        Assert.Equal(new TreeDownloadSkip("pipe", "special"), Assert.Single(result.Skipped));
+    }
+
+    /// <summary>A source that grows as fast as it is read ends at the length it had when it was opened.</summary>
+    [Fact]
+    public async Task CopyAsync_StopsAtTheLengthItWasGiven()
+    {
+        var path = Path.Combine(NewDir("staging"), "f");
+        var target = new TreeDownloadTarget(Path.GetDirectoryName(path)!, () => long.MaxValue / 4);
+
+        var copied = await target.CopyAsync(new EndlessStream(), path, FileMode.CreateNew, 200_001, new byte[4096], _ => { },
+            CancellationToken.None).WaitAsync(TestTimeouts.Hang);
+
+        Assert.Equal(200_001, copied);
+        Assert.Equal(200_001, new FileInfo(path).Length);
+    }
+
+    private sealed class EndlessStream : MemoryStream
+    {
+        public override ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken ct = default) => new(buffer.Length);
+    }
+
+    // ---- watching a copy that reports nothing ----
+
+    private static async Task<(Exception? Stop, FakeTimeProvider Time)> Watch(string staging, Func<long> free, Action<int> eachTick, int ticks)
+    {
+        var time = new FakeTimeProvider();
+        Exception? stop = null;
+        using var cts = TestTimeouts.HangToken();
+        var watch = StagingWatcher.WatchAsync(new TreeDownloadTarget(staging, free), 1000, null, ex => stop = ex,
+            TimeSpan.FromSeconds(1), TimeSpan.FromSeconds(60), time, cts.Token);
+        for (var i = 0; i < ticks && !watch.IsCompleted; i++)
+        {
+            eachTick(i);
+            time.Advance(TimeSpan.FromSeconds(1));
+            await Task.WhenAny(watch, Task.Delay(5, cts.Token));
+        }
+        cts.Cancel();
+        await watch.WaitAsync(TestTimeouts.Hang);
+        return (stop, time);
+    }
+
+    [Fact]
+    public async Task Watcher_StopsACopyThatAddsNothing()
+    {
+        var staging = NewDir("staging");
+        File.WriteAllText(Path.Combine(staging, "a"), "x");
+        var (stop, _) = await Watch(staging, () => long.MaxValue / 4, _ => { }, 5000);
+        Assert.IsType<TimeoutException>(stop);
+    }
+
+    /// <summary>One very large file that keeps growing is progress, for as long as it takes.</summary>
+    [Fact]
+    public async Task Watcher_CountsOneGrowingFileAsProgress()
+    {
+        var staging = NewDir("staging");
+        var file = Path.Combine(staging, "big");
+        var (stop, time) = await Watch(staging, () => long.MaxValue / 4, _ => File.AppendAllText(file, "x"), 400);
+        Assert.Null(stop);
+        Assert.True(time.GetUtcNow() - time.Start > TimeSpan.FromSeconds(120));
+    }
+
+    [Fact]
+    public async Task Watcher_StopsWhenOnlyTheReserveIsLeft()
+    {
+        var (stop, _) = await Watch(NewDir("staging"), () => DiskRoom.Reserve - 1, _ => { }, 5000);
+        Assert.Equal(TreeDownloadFailure.NotEnoughSpace, Assert.IsType<TreeDownloadException>(stop).Reason);
     }
 
     // ---- the host scripts, run in a real sh ----
@@ -479,7 +571,7 @@ public sealed class TreeDownloadTests : IDisposable
     }
 
     [SkippableFact]
-    public async Task MeasureScript_ReportsEntriesAndBytes_AndEachRefusal()
+    public async Task MeasureScript_ReportsBytes_AndEachRefusal()
     {
         Skip.IfNot(HasSh, "needs a POSIX sh (the WSL integration test covers Windows)");
         var src = MakeSourceTree(out _);
@@ -487,7 +579,6 @@ public sealed class TreeDownloadTests : IDisposable
         var (code, stdout, _) = await RunSh(TreeMeasureScript.Build(src, null));
         Assert.Equal(0, code);
         var estimate = TreeMeasureScript.Parse(Encoding.UTF8.GetString(stdout));
-        Assert.Equal(LocalTreeDownload.Measure(src, default).Entries, estimate.Entries);
         Assert.True(estimate.Bytes >= 5 + 7 + 6, $"bytes {estimate.Bytes}");
 
         async Task<TreeDownloadFailure> Refusal(string path, string? dest = null)
@@ -516,7 +607,7 @@ public sealed class TreeDownloadTests : IDisposable
         var (code, stdout, stderr) = await RunSh(SshTreeDownloadCommand.BuildScript(src));
         Assert.True(code == 0, stderr);
         var result = await SafeTarExtractor.ExtractAsync(new MemoryStream(stdout),
-            new TreeDownloadTarget(staging, null, () => long.MaxValue / 4), 0, null, default);
+            new TreeDownloadTarget(staging, () => long.MaxValue / 4), 0, null, default);
 
         Assert.Equal("alpha", File.ReadAllText(Path.Combine(staging, "a.txt")));
         Assert.Equal("unicode", File.ReadAllText(Path.Combine(staging, "nested", "deeper", "ünï cødé.txt")));
@@ -551,7 +642,7 @@ public sealed class TreeDownloadTests : IDisposable
 
         var (mcode, mout, merr) = await RunSh(WslTreeDownloadScript.BuildMeasure(src, staging), bin);
         Assert.True(mcode == 0, merr);
-        Assert.True(TreeMeasureScript.Parse(Encoding.UTF8.GetString(mout)).Entries >= 6);
+        Assert.True(TreeMeasureScript.Parse(Encoding.UTF8.GetString(mout)).Bytes >= 18);
 
         var (code, stdout, stderr) = await RunSh(WslTreeDownloadScript.BuildCopy(src, staging), bin);
         Assert.True(code == 0, stderr);
@@ -566,6 +657,11 @@ public sealed class TreeDownloadTests : IDisposable
         Assert.Equal(TreeDownloadFailure.Overlap, Assert.Throws<TreeDownloadException>(
             () => TreeMeasureScript.Parse(Encoding.UTF8.GetString(oout))).Reason);
     }
+
+    /// <summary>The words that keep the caller's deadline from expiring are not part of the answer.</summary>
+    [Fact]
+    public void Measure_IgnoresTheWaitWords()
+        => Assert.Equal(12, TreeMeasureScript.Parse("STATE=ok\nWAIT\nWAIT\nBYTES=12\n").Bytes);
 
     [Fact]
     public void Failures_HaveFixedUserFacingMessages()
