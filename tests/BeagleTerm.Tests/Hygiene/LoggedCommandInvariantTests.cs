@@ -38,6 +38,8 @@ public class LoggedCommandInvariantTests
         ["src/BeagleTerm.SessionServer/SmartCd/ZoxideClient.cs::$\"smart cd: zoxide {args[0]} gave no answer in {RunTimeout.TotalSeconds:0}s; skipped\""] =
             "our own subcommand (add, query)",
         ["src/BeagleTerm.SessionServer/Program.cs::$\"--hash-dir: not a directory: {args[1]}\""] = "answers the person who typed it, on their terminal",
+        ["src/BeagleTerm.SessionServer/LiveUpgrade/HandoverManifest.cs::$\"shellResume: more than {MaxWaiting} conversations wait for one shell: {gone.Agent} {Shutdown.ShellAgentResume.ConversationId(gone.Argv) ?? \"-\"} is not kept\""] =
+            "the conversation's id, which is only ever a UUID (ClaudeTurnTail.FromArgv), and nothing else of the line",
         ["src/BeagleTerm.Web/Program.cs::$\"beagle-web: unknown or incomplete argument {args[i]}\""] = "answers the person who typed it, on their terminal",
         ["src/BeagleTerm/App/Handlers/RemoteAccessMessageHandler.cs::$\"[RemoteAccess] revoked {deviceId} on a web host on {Str(payload, \"connectionKey\")}\""] =
             "one id of the payload",
