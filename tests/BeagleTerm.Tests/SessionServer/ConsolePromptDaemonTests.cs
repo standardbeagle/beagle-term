@@ -197,11 +197,11 @@ public sealed class ConsolePromptDaemonTests : IAsyncLifetime
         else
         {
             // Again until it is heard: the budget starts a moment after the prompt is announced.
-            for (var i = 0; i < 1000 && !stop.Reached.IsCompleted; i++)
+            await Until(() =>
             {
                 clock.Advance(_server.Server.ConsolePrompts.AnswerBudget);
-                await Task.WhenAny(stop.Reached, Task.Delay(20));
-            }
+                return Task.FromResult(stop.Reached.IsCompleted);
+            });
         }
 
         // Finished while the stop is still held.
@@ -212,6 +212,50 @@ public sealed class ConsolePromptDaemonTests : IAsyncLifetime
         var error = await Wait("sm.error", execId).Task.WaitAsync(TestTimeouts.Hang);
         Assert.Contains(why, error.GetProperty("error").GetString());
         Assert.DoesNotContain("\"after\"", Everything);
+    }
+
+    /// <summary>
+    /// The window goes away with the prompt open. The prompt stays open (another window or the phone may answer it), and
+    /// when nobody does, the timeline a returning window reads says so, with the stop held up here too.
+    /// </summary>
+    [Fact]
+    public async Task ACommandWhoseWindowLeftAtItsPrompt_IsRecordedAsUnanswered()
+    {
+        var clock = new Microsoft.Extensions.Time.Testing.FakeTimeProvider();
+        _server.Server.ConsolePrompts.UseClockForTest(clock);
+        var execId = await Exec("Read-Host 'name'; 'after'");
+        await Wait("sm.promptOpened", execId).Task.WaitAsync(TestTimeouts.Hang);
+        var other = await _server.ConnectAnotherAsync();
+        _bridge.Dispose();
+        await Until(async () => (await Result(other, "health", new { })).GetProperty("detachedSessionManagers").GetInt32() == 1);
+        Assert.Single((await Result(other, "sm.prompts", new { sessionId = _smId })).GetProperty("prompts").EnumerateArray());
+
+        using var stop = new HeldStop(_server.Server.ExecutionTokenForTest(execId)).Arm();
+        await Until(() =>
+        {
+            clock.Advance(_server.Server.ConsolePrompts.AnswerBudget);
+            return Task.FromResult(stop.Reached.IsCompleted);
+        });
+        var history = "";
+        await Until(async () =>
+        {
+            history = (await Result(other, "sm.getHistory", new { sessionId = _smId })).GetRawText();
+            return history.Contains("\"complete\"", StringComparison.OrdinalIgnoreCase);
+        });
+        Assert.Contains("Nobody answered the prompt", history);
+    }
+
+    private static async Task<JsonElement> Result(ISessionBridge bridge, string method, object args)
+    {
+        var reply = await bridge.SendRequestAsync(method, args);
+        Assert.False(reply.IsError, reply.Error?.Message);
+        return reply.Result!.Value;
+    }
+
+    private static async Task Until(Func<Task<bool>> met)
+    {
+        using var bound = new CancellationTokenSource(TestTimeouts.Hang);
+        while (!await met()) await Task.Delay(20, bound.Token);
     }
 
     /// <summary>The command itself stopped (<c>sm.cancel</c>) with its prompt open: cancelled, with no reason to give.</summary>
