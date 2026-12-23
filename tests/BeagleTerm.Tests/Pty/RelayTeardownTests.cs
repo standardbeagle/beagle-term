@@ -19,25 +19,35 @@ public sealed class RelayTeardownTests
     private sealed class PipeConnection : RemoteConnectionBase
     {
         private readonly TaskCompletionSource _relayClosed = new(TaskCreationOptions.RunContinuationsAsynchronously);
-        private int _readEnded;
+        private readonly TaskCompletionSource _readEnded = new(TaskCreationOptions.RunContinuationsAsynchronously);
         public int CloseRelayCalls;
 
-        public bool ReadEnded => Volatile.Read(ref _readEnded) == 1;
+        public Task ReadEnded => _readEnded.Task;
 
-        public void Open() => WireBridge(new SessionBridge(
-            async _ =>
-            {
-                // Ignores its token, like a read on an anonymous pipe.
-                await _relayClosed.Task.ConfigureAwait(false);
-                Volatile.Write(ref _readEnded, 1);
-                return null;
-            },
-            (_, _) => Task.CompletedTask,
-            "pipe"));
+        /// <summary>The teardown's steps, in the order the tearing-down thread took them.</summary>
+        public List<string> Steps { get; } = [];
+
+        public void Open()
+        {
+            var bridge = new SessionBridge(
+                async _ =>
+                {
+                    // Ignores its token, like a read on an anonymous pipe.
+                    await _relayClosed.Task.ConfigureAwait(false);
+                    _readEnded.TrySetResult();
+                    return null;
+                },
+                (_, _) => Task.CompletedTask,
+                "pipe");
+            // Raised by the bridge's Dispose, after its join.
+            bridge.Closed += (_, _) => Steps.Add("bridge disposed");
+            WireBridge(bridge);
+        }
 
         protected override void CloseRelay()
         {
             Interlocked.Increment(ref CloseRelayCalls);
+            Steps.Add("relay closed");
             _relayClosed.TrySetResult();
         }
 
@@ -56,7 +66,7 @@ public sealed class RelayTeardownTests
     }
 
     [Fact]
-    public void Teardown_ClosesTheRelayBeforeJoiningTheReadLoop_AndRaisesNoDisconnect()
+    public async Task Teardown_ClosesTheRelayBeforeJoiningTheReadLoop_AndRaisesNoDisconnect()
     {
         var connection = new PipeConnection();
         connection.Open();
@@ -65,8 +75,10 @@ public sealed class RelayTeardownTests
 
         connection.Dispose();
 
-        // The join found a loop the closed relay had already ended — not one it gave up on.
-        Assert.True(connection.ReadEnded, "the bridge was disposed before its relay was closed");
+        // The order itself, not whether the read loop had ended by now: the loop needs a pool thread to go on once
+        // the relay closes, and on a busy machine the join can give up before it gets one.
+        Assert.Equal(["relay closed", "bridge disposed"], connection.Steps);
+        await connection.ReadEnded.WaitAsync(Bound);
         Assert.Equal(1, connection.CloseRelayCalls);
         // Closing the relay ended the read loop, but a deliberate teardown is not a drop.
         Assert.Equal(0, Volatile.Read(ref disconnects));
