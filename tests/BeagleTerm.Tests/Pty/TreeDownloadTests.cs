@@ -384,12 +384,16 @@ public sealed class TreeDownloadTests : IDisposable
         Assert.Empty(Directory.GetFileSystemEntries(downloads));
     }
 
-    [Theory]
-    [InlineData(1, "proj")]
-    [InlineData(2, "proj (2)")]
-    [InlineData(10, "proj (10)")]
-    public void CandidateName_AppendsTheCounterFromTwo(int i, string expected)
-        => Assert.Equal(expected, TreeDownloadStaging.CandidateName("proj", i));
+    [Fact]
+    public async Task ATakenFolderName_IsCountedFromTwo()
+    {
+        var downloads = NewDir("Counted");
+        Directory.CreateDirectory(Path.Combine(downloads, "proj"));
+        Directory.CreateDirectory(Path.Combine(downloads, "proj (2)"));
+        using var staging = TreeDownloadStaging.Begin(downloads, "proj");
+
+        Assert.Equal(Path.Combine(downloads, "proj (3)"), await staging.CommitAsync(TestTimeouts.HangToken().Token));
+    }
 
     [Theory]
     [InlineData("proj", false, "proj")]
