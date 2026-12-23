@@ -5,14 +5,13 @@
  * A stand-in for `claude` (`fixtures/fake-claude-menu.js`) draws the menus and writes down every key it is given.
  * Everything after that is real: the daemon reads the screen, moves the pointer, checks, and presses Enter.
  */
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
 import { join, resolve } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import type { Page, TestInfo } from '@playwright/test';
 import { test, expect } from '../fixtures/shared';
 import { resetAppState, closeDockedProcesses, isWindows } from '../fixtures/index';
-import { e2eTmpdir } from '../fixtures/temp';
 
 const FAKE = resolve(__dirname, '../fixtures/fake-claude-menu.js');
 
@@ -57,13 +56,13 @@ async function shoot(page: Page, info: TestInfo, name: string): Promise<void> {
   await info.attach(name, { path, contentType: 'image/png' });
 }
 
-test('the panel offers the menu’s own choices, sends the pressed one, and nothing once the question changed', async ({ localPage: page }, info) => {
+test('the panel offers the menu’s own choices, sends the pressed one, and nothing once the question changed', async ({ localPage: page, tempDir }, info) => {
   test.setTimeout(180_000);
   await resetAppState(page);
   const token = randomUUID().slice(0, 8);
-  const repo = mkdtempSync(join(e2eTmpdir(), `bt-answer-${token}-`));
+  const repo = tempDir.file(`bt-answer-${token}`);
   execFileSync('git', ['init', '-q', repo]);
-  const dir = join(e2eTmpdir(), `beagle-answer-${token}`);
+  const dir = tempDir.file('bin');
   const heard = () => (existsSync(join(dir, 'heard.txt')) ? readFileSync(join(dir, 'heard.txt'), 'utf8').trim().split('\n') : []);
   const pid = await spawnUnplaced(page, makeFake(dir), repo);
 
