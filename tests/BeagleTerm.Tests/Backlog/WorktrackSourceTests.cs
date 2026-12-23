@@ -386,6 +386,7 @@ public sealed class WorktrackSourceTests
     {
         _wt.Add("T1", "Fix login");
         await Claim();
+        LetTheLeaseRunOut();
         _wt.GiveTo("T1", "someone");
 
         Assert.Equal("someone else holds it", Assert.IsType<SourceRenewal.Lost>(await Renew()).Why);
@@ -488,6 +489,7 @@ public sealed class WorktrackSourceTests
         _wt.BeforeUpdate = () =>
         {
             _wt.Reconnect("s2");
+            LetTheLeaseRunOut();
             _wt.GiveTo("T1", "someone");
             _wt.Tasks["T1"].Version++;
         };
@@ -710,6 +712,7 @@ public sealed class WorktrackSourceTests
     {
         _wt.Add("T1", "Fix login", status: "doing");
         _wt.GiveTo("T1", "someone");
+        LetTheLeaseRunOut();
 
         Assert.Equal("not held: someone else holds it", await Release());
         Assert.Equal("left as it is: someone else holds it", await Complete());
