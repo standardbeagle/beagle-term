@@ -34,6 +34,7 @@ internal static class PtyHostRouting
     private static Options? _options;
     private static PtyHostClient? _client;
     private static DateTime _retryAfter;
+    private static Timer? _logCheck;
 
     public static bool Enabled => Volatile.Read(ref _options) is not null;
     public static Options? Current => Volatile.Read(ref _options);
@@ -64,12 +65,32 @@ internal static class PtyHostRouting
     {
         Volatile.Write(ref _options, options);
         _retryAfter = DateTime.MinValue;
+        Interlocked.Exchange(ref _logCheck, options?.LogPath is { } log
+            ? new Timer(_ => KeepLogWithinLimits(log), null, TimeSpan.Zero, LogFiles.AgeCheckEvery)
+            : null)?.Dispose();
         if (_client is { } c && (options is null || c.PipeName != options.PipeName))
         {
             _client = null;
             _ = c.DisposeAsync().AsTask();
         }
         if (options is not null) ServerLog.Log($"ptyhost: terminals go to the PTY host at {options.PipeName}");
+    }
+
+    /// <summary>
+    /// The host bounds its own log while it runs (<see cref="BoundedLineLog"/>). This is for the times it does not: a
+    /// host of an older build, which has no bound and runs until its last terminal ends, and no host at all.
+    /// </summary>
+    internal static void KeepLogWithinLimits(string path)
+    {
+        try
+        {
+            if (LogFiles.KeepWithinLimits(path, ServerLog.Files, ServerLog.Days, DateTime.UtcNow) is { } said)
+                ServerLog.Log($"ptyhost: log: {said}");
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            ServerLog.Log($"ptyhost: the check for old log files could not finish ({ex.GetType().Name}); trying again later");
+        }
     }
 
     /// <summary>The connected host, starting it when none runs. Null when routing is off or the host cannot be had.</summary>
