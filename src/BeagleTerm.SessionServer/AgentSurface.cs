@@ -101,11 +101,14 @@ internal sealed partial class AgentSurface
         var shown = live is { } l ? JsonRpcProtocol.SerializeNotification(l.Method, l.Payload) : null;
         var recorded = notification;
         notification = shown ?? notification;
-        long seq = -1;
-        ToHolder(sessionId, notification,
-            () => Journal.RecordAndResolveOwner(sessionId, recorded, out seq, live is { BehindAttach: true } ? shown : null));
-        // A chat's watchers (acp.watch) hear what its holder hears, each on its own ordered chain.
-        DeliverToWatchers(sessionId, notification, seq);
+        ToHolder(sessionId, notification, () =>
+        {
+            var holder = Journal.RecordAndResolveOwner(sessionId, recorded, out var seq, live is { BehindAttach: true } ? shown : null);
+            // A chat's watchers (acp.watch) hear what its holder hears, each on its own ordered chain. Queued before the
+            // holder can have it: the holder's answer to a question is told them at once, and must not overtake the question.
+            DeliverToWatchers(sessionId, notification, seq);
+            return holder;
+        });
     }
 
     /// <summary>
@@ -128,7 +131,7 @@ internal sealed partial class AgentSurface
     {
         lock (_sendChainLock)
         {
-            if (!Journal.TryGet(sessionId, out var entry)) return;
+            if (!Journal.TryGet(sessionId, out var entry)) { holder(); return; }
             var attach = entry.LastAttach;
             if (holder() is { } ownerId && _clients.TryGetValue(ownerId, out var client))
                 EnqueueWrite(sessionId, client, notification, entry, attach);
@@ -171,7 +174,8 @@ internal sealed partial class AgentSurface
     {
         lock (_sendChainLock)
         {
-            if (entry.LastAttach != attach) return Task.CompletedTask;
+            // The exited sweep may have put a recovered entry in this one's place; it counts on from there.
+            if ((Journal.TryGet(sessionId, out var current) ? current : entry).LastAttach != attach) return Task.CompletedTask;
             var write = WriteQuietlyAsync(client, notification);
             _writing[sessionId] = (client.Id, write);
             return write;

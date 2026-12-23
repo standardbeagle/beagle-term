@@ -867,6 +867,7 @@ internal sealed class AgentSessionEntry
             recovered._dropped += _dropped;
             recovered.LastActivity = LastActivity;
             recovered.OwnerClientId = OwnerClientId;
+            recovered._replayWindow = _replayWindow; // a line still queued for an earlier attach stays recognisable
             recovered.DetachedAt = DetachedAt;
             recovered.ExitedAt = ExitedAt;
             return recovered;

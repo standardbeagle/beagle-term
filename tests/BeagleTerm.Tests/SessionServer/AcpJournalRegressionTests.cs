@@ -650,6 +650,55 @@ public sealed class AcpJournalRegressionTests : IAsyncLifetime
         Assert.Equal(["acp.created", "first", "second", "acp.attached"], lines.Skip(2).Select(NoticeName));
     }
 
+    /// <summary>The same when the exited sweep has put a recovered entry in the chat's place in between.</summary>
+    [Fact]
+    public async Task ALineQueuedBeforeTheExitedSweep_IsNotShownAgain_AfterTheNextAttach()
+    {
+        var first = HolderWithTwoLinesOnTheirWay(new HookedStream(), out var release);
+        _journal.DetachClient(first.Id);
+        var output = new HookedStream();
+        var client = Client(output);
+        await StartAttach(client).WaitAsync(TestTimeouts.Hang);
+        SendGated("third"); // behind the other client's stuck write
+
+        _journal.MarkExited("s");
+        Assert.Equal(1, _journal.PruneExited(DateTime.UtcNow.AddMinutes(1)));
+        await StartAttach(client).WaitAsync(TestTimeouts.Hang);
+        release.SetResult();
+        if (Chain() is { } tail) await tail.WaitAsync(TestTimeouts.Hang);
+
+        var lines = await WaitForLinesAsync(output, _ => true);
+        Assert.Equal(["acp.created", "first", "second", "acp.attached"], lines.Skip(1).Take(4).Select(NoticeName));
+        Assert.Equal(["acp.created", "first", "second", "third", "acp.attached"], lines.Skip(6).Select(NoticeName));
+    }
+
+    /// <summary>A watching phone hears a question before its answer, however fast the holder answers.</summary>
+    [Fact]
+    public async Task AWatcher_HearsAQuestionBeforeItsAnswer()
+    {
+        var output = new HookedStream();
+        var holder = Client(output);
+        _handler.SeedAttachedJournalSessionForTest("s", holder.Id);
+        _handler.MarkCreatedForTest("s");
+        var phoneOutput = new HookedStream();
+        await _handler.HandleAsync("acp.watch", Client(phoneOutput), JsonRpcProtocol.TryParseRequest(
+            JsonRpcProtocol.SerializeRequest(4, "acp.watch", new { sessionId = "s", correlationId = "w" }))!, CancellationToken.None);
+
+        Task answered = Task.CompletedTask;
+        output.OnLine["acp.permissionRequest"] = () => answered = Task.Run(() =>
+            _handler.SurfaceForTest.Announce("s", "acp.permissionResolved", new { sessionId = "s", requestId = "r1" }));
+        output.OnLine["acp.permissionRequest"] += () =>
+            Assert.True(SpinWait.SpinUntil(() => Told().Contains("acp.permissionResolved"), TestTimeouts.Hang));
+        _handler.SurfaceForTest.SendGated("s", "acp.permissionRequest", new { sessionId = "s", requestId = "r1" });
+        await answered.WaitAsync(TestTimeouts.Hang);
+
+        await WaitForLinesAsync(phoneOutput, _ => Told().Count == 2);
+        Assert.Equal(["acp.permissionRequest", "acp.permissionResolved"], Told());
+
+        List<string> Told() => Encoding.UTF8.GetString(phoneOutput.ToArray()).Split('\n', StringSplitOptions.RemoveEmptyEntries)
+            .SelectMany(l => new[] { "acp.permissionRequest", "acp.permissionResolved" }.Where(m => l.Contains($"\"{m}\"", StringComparison.Ordinal))).ToList();
+    }
+
     /// <summary>A client holding chat "s", with "first" being written to it until <paramref name="release"/> and "second" queued.</summary>
     private ServerClient HolderWithTwoLinesOnTheirWay(HookedStream output, out TaskCompletionSource release)
     {
