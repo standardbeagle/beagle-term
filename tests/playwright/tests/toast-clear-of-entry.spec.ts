@@ -67,6 +67,28 @@ async function expectClear(page: Page, when: string, other: Locator = bar(page))
   }, { message: when, timeout: 5_000 }).toBe('clear');
 }
 
+/**
+ * Buttons sticking out of a chat's question card, or with text cut off, in panes 85 and 200 px wide: past the left
+ * edge a button can't be scrolled to.
+ */
+function cutButtons(card: Locator): Promise<string[]> {
+  return card.evaluate((el: HTMLElement) => {
+    const overlay = el.parentElement!;
+    const cut: string[] = [];
+    for (const width of [200, 85]) {
+      overlay.style.right = 'auto';
+      overlay.style.width = `${width}px`;
+      const box = el.getBoundingClientRect();
+      for (const button of el.querySelectorAll('button')) {
+        const { left, right } = button.getBoundingClientRect();
+        if (left < box.left || right > box.right || button.scrollWidth > button.clientWidth) cut.push(`${button.textContent?.trim()} at ${width} px`);
+      }
+    }
+    overlay.style.right = overlay.style.width = '';
+    return cut;
+  });
+}
+
 /** What is wrong, in words: a button under a notification, a notification's × under something else, a shared pixel. */
 function covered(entrySelector: string): string[] {
   const wrong: string[] = [];
@@ -252,6 +274,7 @@ test.describe('a notification that waits keeps clear of the command bar', () => 
     await say('/ask');
     await expect(question).toBeVisible({ timeout: 15_000 });
     await expectAllFree(page, 'the question', 'claude-question');
+    expect(await cutButtons(question), 'buttons cut in a narrow question card').toEqual([]);
     await question.locator('textarea').fill('blue');
     await question.getByRole('button', { name: 'Send' }).click({ timeout: 5_000 });
     await expect(chatMessages(page)).toContainText('ANSWER: blue', { timeout: 15_000 });
@@ -283,19 +306,7 @@ test.describe('a notification that waits keeps clear of the command bar', () => 
     await say('/permission');
     await expect(permission).toBeVisible({ timeout: 15_000 });
     await expectAllFree(page, 'the permission prompt', 'claude-permission');
-    // In a pane as narrow as this the buttons take a second line: pushed out at the left, Deny can't be scrolled to.
-    const outside = await permission.evaluate((card: HTMLElement) => {
-      card.style.minWidth = '0';
-      card.style.width = '200px';
-      const box = card.getBoundingClientRect();
-      const cut = [...card.querySelectorAll('button')].filter((button) => {
-        const { left, right } = button.getBoundingClientRect();
-        return left < box.left || right > box.right;
-      }).map((button) => button.textContent);
-      card.style.minWidth = card.style.width = '';
-      return cut;
-    });
-    expect(outside, 'buttons outside a permission card 200 px wide').toEqual([]);
+    expect(await cutButtons(permission), 'buttons cut in a narrow permission card').toEqual([]);
     await permission.getByRole('button', { name: 'Approve' }).click({ timeout: 5_000 });
     await expect(chatMessages(page)).toContainText('PERMISSION: allow', { timeout: 15_000 });
     await expect(toast(page), 'the notification still waits for the user').toBeVisible();

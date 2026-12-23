@@ -91,7 +91,7 @@
   .question-overlay.in-place .question-card {
     max-width: none;
     width: 100%;
-    padding: 12px 16px;
+    padding: 12px min(16px, 5%);
     box-sizing: border-box;
     border-color: var(--accent-orange);
     box-shadow: 0 -2px 12px var(--scrim-overlay);
@@ -108,7 +108,7 @@
     background-color: var(--surface-raised);
     border: 1px solid var(--category-accent);
     border-radius: 8px;
-    padding: 24px 32px;
+    padding: 24px min(32px, 8%);
     max-width: 450px;
     width: 90%;
     box-shadow: 0 8px 32px var(--scrim-overlay);
@@ -171,8 +171,11 @@
     margin-top: 16px;
   }
 
+  /* In a pane a few letters wide a button is as wide as the card, not wider: cut at the left it can't be scrolled to. */
   .cancel-btn, .submit-btn {
-    padding: 6px 16px;
+    max-width: 100%;
+    padding: 6px min(16px, 5%);
+    overflow-wrap: anywhere;
     border-radius: 4px;
     font-size: 0.9em;
     cursor: pointer;
