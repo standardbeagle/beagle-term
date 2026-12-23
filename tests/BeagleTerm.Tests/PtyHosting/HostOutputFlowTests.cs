@@ -298,6 +298,27 @@ public sealed partial class HostOutputFlowTests : IAsyncLifetime
     }
 
     /// <summary>
+    /// A window that stopped holds its program up only until the session server gives up on it (OutputAckStallLimit). The host's
+    /// own limit is longer than this test waits, so nothing else can let the program go on.
+    /// </summary>
+    [Fact]
+    public async Task AWindowThatStopped_HoldsTheProgramUp_OnlyUntilTheServerGivesUpOnIt()
+    {
+        WriteListing(plain: false);
+        UseHost("--longest-wait-ms", $"{4 * TestTimeouts.Hang.TotalMilliseconds:0}");
+        await using var daemon = Daemon.CreateIsolatedForTests();
+        await using var window = await Window.OpenAsync(daemon);
+        await window.SpawnAsync(Program(), usePty: true);
+        await using var looker = await ConnectAsync();
+
+        Say("go"); // and the window never says that it has shown anything
+        await UntilAsync(() => WaitsAsync(looker), "the program to be held up");
+        Assert.False(Wrote, "held up, the program still has output to write");
+        await UntilAsync(() => Task.FromResult(Wrote), "the program to go on without the window");
+        Say("end");
+    }
+
+    /// <summary>
     /// The server goes while the program is held up. The next one goes on where the output ends that the first had in its screen;
     /// what the first had accepted and not read is still in the host.
     /// </summary>
