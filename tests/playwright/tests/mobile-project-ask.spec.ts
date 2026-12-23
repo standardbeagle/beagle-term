@@ -1,3 +1,4 @@
+// e2e: linux
 /**
  * The phone's project Summary leads with what the project waits on the user for: the question in the daemon's words,
  * and one tap to its terminal. Two cards wait, so the longest wait comes first.

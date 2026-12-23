@@ -1,3 +1,4 @@
+// e2e: linux
 /**
  * Background work in the dock: a monitor, a linter, a dev server, a script and a job, beside two agents. Each is an item
  * among the docked terminals, with the mark of its kind, as a miniature or an icon.

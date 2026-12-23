@@ -1,3 +1,4 @@
+// e2e: linux
 /**
  * A console pane (the CLI wrapper) says where its shell is ONCE: on the prompt line at its foot. Its header names the
  * shell and its machine and repeats no place (pane-header.ts) — and never borrows a terminal's place.

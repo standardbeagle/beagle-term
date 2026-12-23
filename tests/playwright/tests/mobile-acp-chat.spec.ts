@@ -1,3 +1,4 @@
+// e2e: linux
 /**
  * The phone's `/acp` agent chat (Agent chats scope): the phone WATCHES a chat the desktop holds — never takes it — and
  * both show the same conversation live. A prompt sent from the phone shows on the desktop as the user's; a permission

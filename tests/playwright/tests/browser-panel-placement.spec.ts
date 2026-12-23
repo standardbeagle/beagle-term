@@ -1,3 +1,4 @@
+// e2e: linux
 /**
  * A browser panel is placed like a terminal tile: it opens as a pane beside what is in front, docks
  * into the drawer (a card with its title and address) and comes back, floats as a modal and is

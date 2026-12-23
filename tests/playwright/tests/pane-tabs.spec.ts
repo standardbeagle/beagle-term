@@ -1,3 +1,4 @@
+// e2e: linux
 /**
  * A command's panel takes its pane, and its command line is the tab beside it (model `pane-tabs`).
  *

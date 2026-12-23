@@ -1,3 +1,4 @@
+// e2e: linux
 /**
  * What is typed into a program that ends without reading it, when it cannot go straight into the command box
  * (`second-shell-keys.spec.ts` has the empty box): one line in the ended program's own block, never between the output

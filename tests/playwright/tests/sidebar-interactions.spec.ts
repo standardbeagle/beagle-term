@@ -1,3 +1,4 @@
+// e2e: linux
 /**
  * Desktop sidebar: context menu, collapse/resize, reorder, keyboard, activity indicators.
  *

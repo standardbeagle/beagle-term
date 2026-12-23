@@ -1,3 +1,4 @@
+// e2e: linux
 /**
  * A terminal the user just started is built once. Its process id and directory are written on the block's record when
  * the spawn is answered, and that write used to destroy the terminal on screen and build another in its place, a

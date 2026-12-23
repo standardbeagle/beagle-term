@@ -1,3 +1,4 @@
+// e2e: linux
 /**
  * What is typed is on screen: within a few seconds of a command, another shell brought to the front takes its own
  * keys. They used to be moved into the previous shell's prompt (the hand-over meant for a submit's own program), so
