@@ -63,9 +63,13 @@ internal sealed class McpStdioClient : IMcpToolCaller, IDisposable
     internal const int MaxFrameChars = 8 * 1024 * 1024;
     private const string ProtocolVersion = "2025-06-18";
 
+    /// <summary>How long one request may go unanswered, unless the caller says otherwise.</summary>
+    internal static readonly TimeSpan DefaultCallTimeout = TimeSpan.FromSeconds(60);
+
     private readonly Func<CancellationToken, Task<Connection>> _connect;
     private readonly string _serverName;
     private readonly TimeSpan _callTimeout;
+    private readonly TimeProvider _time;
     private readonly SemaphoreSlim _starting = new(1, 1);
     private Connection? _connection;
     private int _disposed;
@@ -107,12 +111,14 @@ internal sealed class McpStdioClient : IMcpToolCaller, IDisposable
     {
     }
 
-    /// <summary>Test seam: a connection made by the caller (in-memory streams).</summary>
-    internal McpStdioClient(Func<CancellationToken, Task<Connection>> connect, string serverName, TimeSpan? callTimeout = null)
+    /// <summary>Test seam: a connection made by the caller (in-memory streams), and the clock the call limit runs on.</summary>
+    internal McpStdioClient(Func<CancellationToken, Task<Connection>> connect, string serverName, TimeSpan? callTimeout = null,
+        TimeProvider? time = null)
     {
         _connect = connect;
         _serverName = serverName;
-        _callTimeout = callTimeout ?? TimeSpan.FromSeconds(60);
+        _callTimeout = callTimeout ?? DefaultCallTimeout;
+        _time = time ?? TimeProvider.System;
     }
 
     /// <summary>Whether a session is up now (it may still die before the next call).</summary>
@@ -225,7 +231,7 @@ internal sealed class McpStdioClient : IMcpToolCaller, IDisposable
         try
         {
             await WriteAsync(connection, JsonSerializer.Serialize(new { jsonrpc = "2.0", id, method, @params }), ct).ConfigureAwait(false);
-            return await waiter.Task.WaitAsync(_callTimeout, ct).ConfigureAwait(false);
+            return await waiter.Task.WaitAsync(_callTimeout, _time, ct).ConfigureAwait(false);
         }
         catch (TimeoutException)
         {
