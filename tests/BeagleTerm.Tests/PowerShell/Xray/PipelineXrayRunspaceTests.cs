@@ -47,6 +47,31 @@ public class PipelineXrayRunspaceTests : IClassFixture<SharedPowerShellHostFixtu
     private string Quoted => ObjectEditMap.Quote(_dir);
 
     [Fact]
+    public async Task The_same_object_twice_is_dropped_twice()
+    {
+        var (objects, _, errors, report) = await Run("@([pscustomobject]@{ N = 1 }) * 2 | Where-Object N -gt 5");
+
+        Assert.Empty(errors);
+        Assert.Empty(objects);
+        var source = report!.Stages[0];
+        Assert.Equal(2, source.Count);
+        Assert.Equal(2, source.Dropped);
+        Assert.Equal(source.Samples.Select(s => s.Id), source.DroppedSampleIds);
+    }
+
+    [Fact]
+    public async Task The_same_object_held_back_when_the_pipeline_is_cut_short_is_no_drop()
+    {
+        var (objects, _, errors, report) = await Run(
+            "@([pscustomobject]@{ N = 1 }) * 3 | Select-Object -SkipLast 1 | Select-Object -First 2");
+
+        Assert.Empty(errors);
+        Assert.Equal(2, objects.Count);
+        Assert.Equal("stopped", report!.Stages[0].NextStage);
+        Assert.Equal(0, report.Stages[0].Dropped);
+    }
+
+    [Fact]
     public async Task A_filter_stage_reports_its_counts_and_what_it_dropped()
     {
         var (objects, _, errors, report) = await Run($"Get-ChildItem -LiteralPath {Quoted} | Where-Object Length -gt 5 | Sort-Object Name");
