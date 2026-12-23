@@ -1,5 +1,6 @@
 using System.Collections.Concurrent;
 using BeagleTerm.Pty.Transport;
+using BeagleTerm.Utilities;
 
 namespace BeagleTerm.SessionServer;
 
@@ -15,9 +16,6 @@ internal sealed class ModulePackageUploads(Func<string> folder, Func<string, Dis
 
     /// <summary>Packages one client may have on the way at a time.</summary>
     internal const int MaxPerClient = 8;
-
-    private const string Prefix = ".beagleterm-package-";
-    private static readonly TimeSpan LeftBehindAfter = TimeSpan.FromDays(1);
 
     private readonly ConcurrentDictionary<(string Client, string Id), Upload> _uploads = new();
 
@@ -46,10 +44,9 @@ internal sealed class ModulePackageUploads(Func<string> folder, Func<string, Dis
             if (_uploads.Keys.Count(k => k.Client == client) >= MaxPerClient) return "Too many modules are being installed at once; try again";
             var dir = folder();
             Directory.CreateDirectory(dir);
-            RemoveLeftBehind(dir);
             var disk = room?.Invoke(dir) ?? new DiskRoom(dir);
             if (!disk.HasRoomFor(length, out var free)) return NoSpace(length, free);
-            var created = new Upload(Open(Path.Combine(dir, Prefix + key.Item2)), disk, length);
+            var created = new Upload(ModulePackageFile.Create(dir, parsed), disk, length);
             if (!_uploads.TryAdd(key, created))
             {
                 await created.File.DisposeAsync();
@@ -64,7 +61,7 @@ internal sealed class ModulePackageUploads(Func<string> folder, Func<string, Dis
         }
         catch (OperationCanceledException)
         {
-            Drop(client, id); // The connection ended, maybe between its clean-up and this upload being listed.
+            Drop(client, id);
             throw;
         }
         try
@@ -141,32 +138,6 @@ internal sealed class ModulePackageUploads(Func<string> folder, Func<string, Dis
             upload.File.Dispose();
             upload.Turn.Release();
         }, TaskScheduler.Default);
-
-    private static FileStream Open(string path)
-    {
-        var options = new FileStreamOptions
-        {
-            Mode = FileMode.CreateNew, Access = FileAccess.ReadWrite, Share = FileShare.None,
-            Options = FileOptions.DeleteOnClose | FileOptions.Asynchronous, BufferSize = 0,
-        };
-        if (!OperatingSystem.IsWindows()) options.UnixCreateMode = UnixFileMode.UserRead | UnixFileMode.UserWrite;
-        return new FileStream(path, options);
-    }
-
-    /// <summary>On Unix a server that was killed leaves its files behind; nothing sends one package for a day.</summary>
-    private static void RemoveLeftBehind(string dir)
-    {
-        try
-        {
-            foreach (var path in Directory.EnumerateFiles(dir, Prefix + "*"))
-                if (DateTime.UtcNow - File.GetLastWriteTimeUtc(path) > LeftBehindAfter)
-                    File.Delete(path);
-        }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
-        {
-            // Only housekeeping; the upload itself says if the folder cannot be written.
-        }
-    }
 
     internal static string NoSpace(long needed, long free)
         => $"Not enough disk space on this host: the module package needs {DiskRoom.Describe(needed, free)}";

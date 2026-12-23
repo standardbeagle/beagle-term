@@ -54,18 +54,16 @@ internal static class ModulePackageInstaller
             expected = response.Content.Headers.ContentLength ?? 0;
             RequireRoom(expected);
 
-            file = new FileStream(Path.Combine(folder, $"beagleterm-package-{Guid.NewGuid():N}"), new FileStreamOptions
-            {
-                Mode = FileMode.CreateNew, Access = FileAccess.ReadWrite, Share = FileShare.None,
-                Options = FileOptions.DeleteOnClose | FileOptions.Asynchronous,
-            });
+            file = ModulePackageFile.Create(folder, Guid.NewGuid());
             await using var stream = await response.Content.ReadAsStreamAsync(silence.Token);
             var buffer = new byte[81920];
             long nextCheck = 0;
             while (true)
             {
                 silence.CancelAfter(stall);
-                var read = await stream.ReadAsync(buffer, silence.Token);
+                int read;
+                try { read = await stream.ReadAsync(buffer, silence.Token); }
+                catch (IOException ex) { throw new HttpRequestException("The connection was lost", ex); }
                 if (read <= 0) break;
                 if (file.Length >= nextCheck)
                 {
@@ -123,10 +121,11 @@ internal static class ModulePackageInstaller
             long declaredTotal = 0;
             foreach (var e in archive.Entries)
             {
-                declaredTotal += e.Length;
-                if (declaredTotal > maxExtractedBytes)
+                // Compared before adding: an entry can declare any length, and a sum could wrap.
+                if (e.Length < 0 || e.Length > maxExtractedBytes - declaredTotal)
                     throw new InvalidDataException(
                         $"This module unpacks to more than {DiskRoom.FormatBytes(maxExtractedBytes)}, the most BeagleTerm installs. Nothing was extracted.");
+                declaredTotal += e.Length;
             }
             var opened = archive;
             archive = null;

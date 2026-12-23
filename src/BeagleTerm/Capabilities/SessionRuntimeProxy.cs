@@ -134,6 +134,11 @@ internal sealed class SessionRuntimeProxy
             handedOver = !result.IsError;
             return result;
         }
+        catch (IOException ex)
+        {
+            DiagnosticLog.Log($"[SessionRuntimeProxy] sending a module package ended: {ex}");
+            return new(null, "The connection to this host was lost during the install. Once it is back, check the module list and try again.");
+        }
         finally
         {
             if (!handedOver) await DropUploadAsync(uploadId).ConfigureAwait(false);
@@ -153,7 +158,11 @@ internal sealed class SessionRuntimeProxy
     /// <summary>Best effort: a host that cannot be told drops it when the connection ends.</summary>
     private async Task DropUploadAsync(string uploadId)
     {
-        try { await SendAsync("sm.modules.dropUpload", new { uploadId }, CancellationToken.None).ConfigureAwait(false); }
+        try
+        {
+            var reply = await SendAsync("sm.modules.dropUpload", new { uploadId }, CancellationToken.None).ConfigureAwait(false);
+            if (reply.Error is { } error) DiagnosticLog.Log($"[SessionRuntimeProxy] a module package was not dropped: {error.Code}");
+        }
         catch (Exception ex) { DiagnosticLog.Log($"[SessionRuntimeProxy] a module package was not dropped: {ex.GetType().Name}"); }
     }
 

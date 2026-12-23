@@ -269,6 +269,7 @@ public sealed partial class SessionServer : IAsyncDisposable
     // The daemon's one ready-built PowerShell host (SpareHostPool). Only Program enables it.
     private SpareHostPool<SpareHost>? _spareHosts;
     private readonly SmRuntimeRpcHandler _smRuntimeHandler;
+    internal SmRuntimeRpcHandler SmRuntime => _smRuntimeHandler;
     private readonly NetRpcHandler _netHandler;
     private readonly Secrets.SecretRpcHandler _secretHandler;
     private readonly WebDeviceRpcHandler _webDeviceHandler;

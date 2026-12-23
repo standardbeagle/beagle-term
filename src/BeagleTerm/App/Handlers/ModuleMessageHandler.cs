@@ -375,20 +375,23 @@ internal sealed class ModuleMessageHandler : IMessageHandler
         }
     }
 
-    private Task<InstallOutcome> InstallWithDependenciesAsync(
-        SessionRuntimeProxy proxy, string name, string? version, Dictionary<string, List<string>> installed)
+    /// <summary>Ends with the running request: closing the panel stops the download and the transfer.</summary>
+    internal static Task<InstallOutcome> InstallWithDependenciesAsync(
+        SessionRuntimeProxy proxy, string name, string? version, Dictionary<string, List<string>> installed,
+        HttpClient? gallery = null, string? downloads = null)
         => InstallWithDependenciesAsync(name, version, installed,
             async (n, v, range) =>
             {
                 var (resolved, url) = await ResolveGalleryPackageAsync(n, v, range);
-                return (resolved, await ModulePackageInstaller.DownloadAsync(GalleryHttpClient, url, Path.GetTempPath()));
+                return (resolved, await ModulePackageInstaller.DownloadAsync(
+                    gallery ?? GalleryHttpClient, url, downloads ?? BeagleTermPaths.ModuleDownloadsDirectory, GuiRequestCancellation.Token));
             },
             async (n, v, package) =>
             {
                 // Extracted on the session's own host. It used to be extracted HERE and this
                 // machine's module path handed to the session, with a failure to register it
                 // swallowed — a WSL/SSH session was told "installed" and never received a file.
-                var result = await proxy.InstallModuleAsync(n, v, package);
+                var result = await proxy.InstallModuleAsync(n, v, package, GuiRequestCancellation.Token);
                 if (result.Value is not { } value) return result.Error ?? "The operation failed";
                 if (value.TryGetProperty("success", out var ok) && ok.ValueKind == JsonValueKind.True) return null;
                 return value.TryGetProperty("error", out var e) && e.GetString() is { Length: > 0 } message
@@ -439,6 +442,11 @@ internal sealed class ModuleMessageHandler : IMessageHandler
             catch (TimeoutException)
             {
                 return (null, $"The download of '{module}' from the PowerShell Gallery stalled; try again");
+            }
+            catch (HttpRequestException ex) when (ex.StatusCode is null)
+            {
+                DiagnosticLog.Log($"[ModuleMessageHandler] download of {module} ended: {ex}");
+                return (null, $"The connection to the PowerShell Gallery was lost while downloading {module}; try again");
             }
             catch (InvalidDataException ex)
             {
@@ -521,7 +529,7 @@ internal sealed class ModuleMessageHandler : IMessageHandler
         }
 
         var infoUrl = $"https://www.powershellgallery.com/api/v2/FindPackagesById()?id='{moduleName}'&$filter=IsLatestVersion";
-        var infoDoc = System.Xml.Linq.XDocument.Parse(await GalleryHttpClient.GetStringAsync(infoUrl));
+        var infoDoc = System.Xml.Linq.XDocument.Parse(await GalleryHttpClient.GetStringAsync(infoUrl, GuiRequestCancellation.Token));
 
         var latest = ReadGalleryVersions(infoDoc).FirstOrDefault();
         if (latest.Version is null)
@@ -537,7 +545,7 @@ internal sealed class ModuleMessageHandler : IMessageHandler
         string? page = $"https://www.powershellgallery.com/api/v2/FindPackagesById()?id='{moduleName}'";
         for (var pages = 0; page is not null && pages < MaxVersionPages; pages++)
         {
-            var doc = System.Xml.Linq.XDocument.Parse(await GalleryHttpClient.GetStringAsync(page));
+            var doc = System.Xml.Linq.XDocument.Parse(await GalleryHttpClient.GetStringAsync(page, GuiRequestCancellation.Token));
             candidates.AddRange(ReadGalleryVersions(doc));
             page = NextGalleryPage(doc);
         }

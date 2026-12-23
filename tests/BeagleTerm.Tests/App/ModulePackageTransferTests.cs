@@ -1,6 +1,8 @@
 using System.Net;
 using System.Text.Json;
+using BeagleTerm.App;
 using BeagleTerm.App.Capabilities;
+using BeagleTerm.App.Handlers;
 using BeagleTerm.Pty.Transport;
 using BeagleTerm.SessionServer;
 using BeagleTerm.Terminal;
@@ -73,6 +75,38 @@ public class ModulePackageTransferTests : IDisposable
         await using var large = new ZeroStream(SessionRuntimeProxy.WholePackageBytes + 1);
         Assert.Contains("too old", (await new SessionRuntimeProxy(bridge, "sm").InstallModuleAsync("M", "1.0", large)).Error);
         Assert.DoesNotContain("sm.modules.install", bridge.Methods);
+    }
+
+    [Fact]
+    public async Task CancellingTheRequest_StopsItsDownload()
+    {
+        var requests = new GuiRequestCancellation();
+        using var request = requests.Begin("panel");
+        var body = new ZeroStream(Large) { OnRead = total => { if (total > 1_000_000) requests.Cancel("panel"); } };
+        using var gallery = Serving(body);
+        var bridge = new Bridge();
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => ModuleMessageHandler.InstallWithDependenciesAsync(
+            new SessionRuntimeProxy(bridge, "sm"), "Mod", "1.0", [], gallery, _dir));
+
+        Assert.Empty(bridge.Methods);
+        Assert.Empty(Directory.GetFiles(_dir));
+    }
+
+    [Fact]
+    public async Task AConnectionLostMidWay_IsSaidInWords()
+    {
+        var bridge = new Bridge { Refuse = (_, n) => n == 2 ? throw new IOException("pipe 0x1234 broke") : null };
+        await using var package = new ZeroStream(Large);
+        var result = await new SessionRuntimeProxy(bridge, "sm").InstallModuleAsync("M", "1.0", package);
+        Assert.Contains("connection to this host was lost", result.Error);
+        Assert.DoesNotContain("0x1234", result.Error);
+
+        using var http = Serving(new ZeroStream(Large) { OnRead = total => { if (total > 1_000_000) throw new IOException("reset"); } });
+        var lost = await Assert.ThrowsAsync<HttpRequestException>(
+            () => ModulePackageInstaller.DownloadAsync(http, "http://gallery/", _dir, room: Room(long.MaxValue)));
+        Assert.Null(lost.StatusCode);
+        Assert.Empty(Directory.GetFiles(_dir));
     }
 
     [Fact]

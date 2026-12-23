@@ -39,10 +39,17 @@ internal sealed partial class SmRuntimeRpcHandler : RpcHandlerBase
 
     private readonly ConcurrentDictionary<string, SessionManagerInstance> _sessionManagers;
 
-    private readonly ModulePackageUploads _uploads = new(SmModuleScripts.UserModulesPath);
+    private readonly ModulePackageUploads _uploads;
+
+    /// <summary>Where packages are received and installed; a test names its own.</summary>
+    internal Func<string> ModulesFolder { get; set; } = SmModuleScripts.UserModulesPath;
+
+    /// <summary>Packages on their way in, of every client.</summary>
+    internal int UploadCount => _uploads.Count;
 
     public SmRuntimeRpcHandler(ConcurrentDictionary<string, SessionManagerInstance> sessionManagers)
     {
+        _uploads = new ModulePackageUploads(() => ModulesFolder());
         _sessionManagers = sessionManagers;
 
         Register("sm.jobs.list", RpcWork.Plumbing, HandleJobsList);
@@ -546,17 +553,19 @@ internal sealed partial class SmRuntimeRpcHandler : RpcHandlerBase
                 RpcErrorScrub.LogFault("sm.modules.upload", ex);
                 error = CouldNotWrite;
             }
+            // Its clean-up may have run before this upload was listed.
+            if (LateRegistration.UndoIfClientGone(client, () => _uploads.DropAll(client.Id))) return;
 
             if (error is null) await client.WriteResponseAsync(request.Id, new { success = true }, ct);
             else await client.WriteErrorAsync(request.Id, JsonRpcProtocol.InvalidParams, error, ct);
         });
 
-    private Task HandleModulesDropUpload(ServerClient client, JsonRpcRequest request, CancellationToken ct) =>
-        WithManager(client, request, ct, async _ =>
-        {
-            _uploads.Drop(client.Id, request.GetStringParam("uploadId") ?? "");
-            await client.WriteResponseAsync(request.Id, new { success = true }, ct);
-        });
+    /// <summary>Asks for no session manager: a session that was closed is one reason to give up.</summary>
+    private async Task HandleModulesDropUpload(ServerClient client, JsonRpcRequest request, CancellationToken ct)
+    {
+        _uploads.Drop(client.Id, request.GetStringParam("uploadId") ?? "");
+        await client.WriteResponseAsync(request.Id, new { success = true }, ct);
+    }
 
     /// <summary>The client is gone, and with it what it had not finished sending.</summary>
     internal void CleanupClient(string clientId) => _uploads.DropAll(clientId);
@@ -596,7 +605,7 @@ internal sealed partial class SmRuntimeRpcHandler : RpcHandlerBase
             {
                 // Zip extraction is synchronous disk work; keep it off the dispatch thread.
                 await Task.Run(() => ModulePackageInstaller.InstallStaged(
-                    package, SmModuleScripts.UserModulesPath(), name, version), ct);
+                    package, ModulesFolder(), name, version), ct);
             }
             catch (InvalidDataException ex)
             {
