@@ -247,7 +247,8 @@ describe('closing a desktop detaches it', () => {
 
     it('a reply the backend still reports detached leaves the entry, no longer pending', async () => {
       detachedOld();
-      desktopStore.reattachDesktop('d-old');
+      const onShown = vi.fn();
+      desktopStore.reattachDesktop('d-old', onShown);
       const [req] = sent('desktop:reattach');
 
       emit('desktop:reattached', {
@@ -256,6 +257,7 @@ describe('closing a desktop detaches it', () => {
       });
       await Promise.resolve();
       await Promise.resolve();
+      expect(onShown).not.toHaveBeenCalled();
 
       expect(desktopStore.desktops.map((d) => d.id)).not.toContain('d-old');
       expect(desktopStore.detachedDesktops).toEqual([

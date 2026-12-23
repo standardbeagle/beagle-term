@@ -198,8 +198,8 @@ export function createDesktopCore(ctx: DesktopContext) {
         const activate = wanted?.id === id && wanted.from === ctx.getActiveDesktopId() && wanted.front === frontOf(wanted.from);
         const shown = wanted?.onShown;
         ctx.renderReattachedDesktop(id, outcome.value.desktops ?? [], { activate });
-        // Back as a tab: its foreground takes the keyboard once it is on screen.
-        if (activate) {
+        // Back as a tab: its foreground takes the keyboard once it is on screen. The reply can still say it is closed.
+        if (activate && ctx.getActiveDesktopId() === id) {
           centerFocus.request(id);
           shown?.();
         }
