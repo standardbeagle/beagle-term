@@ -27,6 +27,7 @@ import {
   cmEditor,
   cmContent,
 } from '../fixtures';
+import { unfoldDock } from '../fixtures/dock';
 
 // Not serial: each test resets its own state, and a serial file skips everything after the first
 // failure, which hides the breakages soft assertions exist to report together.
@@ -181,6 +182,7 @@ test.describe('/claude command', () => {
     // The × puts the chat on the dock and leaves its CLI running (panel-close.ts), so the shell is back.
     await chatCloseBtn(page).click();
     await expect.soft(claudeChat(page), 'panel closed').not.toBeVisible({ timeout: 5_000 });
+    await unfoldDock(page); // folded, or showing icons only, a card has no buttons
     const docked = page.locator('[data-testid="dock-card"][data-process-type="agent"]');
     await expect(docked.getByTestId('dock-shutdown'), 'the closed chat is on the dock, still running').toHaveCount(1, { timeout: 5_000 });
     await expect.soft(textarea(page), 'shell input visible').toBeVisible(SOFT);
