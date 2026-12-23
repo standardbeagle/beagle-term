@@ -6,7 +6,7 @@
     switch (act.act) {
       case 'open': return 'Open';
       case 'go-terminal': return 'Go to terminal';
-      case 'show-terminal': return 'Answer in its terminal';
+      case 'show-terminal': return 'Open its terminal';
       case 'open-review': return 'Review';
       case 'answer-interview': return 'Answer';
       case 'answer-in-chat': return 'Answer in chat';
@@ -40,6 +40,7 @@
    * roving tab stop over every item: ↑↓ Home End move, Enter opens (never approves), Ctrl+Enter
    * opens and stays. The card's button is its own Tab stop inside the item.
    */
+  import { askText } from '$lib/utils/ask-text';
   import { onMount, tick } from 'svelte';
   import { openNode } from '$lib/utils/rail-open';
   import type { ActivateRef } from '$lib/utils/rail-nodes';
@@ -377,11 +378,11 @@
    * `bctl activity report --evidence`). "terminal waits for input" said that something waited, not what.
    */
   function askOf(entry: InboxEntry): string | null {
-    if (entry.item.kind === 'unplaced') return entry.item.ask;
+    if (entry.item.kind === 'unplaced') return askText(entry.item.ask);
     if (entry.section !== 'needs' || entry.item.kind !== 'thread') return null;
     const id = (entry.item.node as { activityId?: string | null }).activityId;
     const a = id ? processActivity.get(id) : undefined;
-    return a?.state === 'needs-input' && a.evidence ? a.evidence : null;
+    return a?.state === 'needs-input' ? askText(a.evidence) : null;
   }
 
   function metaOf(entry: InboxEntry): MetaPhrase[] {

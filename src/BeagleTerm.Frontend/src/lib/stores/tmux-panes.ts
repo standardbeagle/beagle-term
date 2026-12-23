@@ -446,7 +446,8 @@ export function createTmuxPanes(deps: TmuxPanesDeps) {
   /**
    * Shows a running terminal no desktop shows (the dock's Unplaced section) as a pane on
    * `desktopId`, beside the pane in front, and brings it forward. `source` puts the tile on the
-   * terminal's host; without a `sessionManagerId` the tile connects a session of its own there. True when the page changed; a terminal already on a tab is focused there.
+   * terminal's host; without a `sessionManagerId` the tile connects a session of its own there. True when the
+   * page changed; a terminal already on a tab is focused there.
    */
   function adopt(desktopId: string, pane: TmuxPaneWire, source?: DesktopProcess['source']): boolean {
     if (!pane?.processId) return false;

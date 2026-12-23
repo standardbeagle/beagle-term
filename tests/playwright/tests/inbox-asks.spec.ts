@@ -86,7 +86,7 @@ test('the Inbox raises the question of a terminal no desktop shows, opens it the
   await desktopSidebar(page).locator('[data-testid="rail-lenses"] [data-lens="inbox"]').click();
   const card = needs.locator('[data-kind="unplaced"]').filter({ hasText: ASK });
   await expect(card, 'the Inbox never raised the question').toHaveCount(1, { timeout: 60_000 });
-  await expect(card.getByTestId('inbox-act')).toContainText('Answer in its terminal');
+  await expect(card.getByTestId('inbox-act')).toContainText('Open its terminal');
   // Where it is stands in the text column, on one line.
   const place = card.getByText('not on a desktop', { exact: true });
   const [placeBox, askBox] = await Promise.all([place.boundingBox(), card.getByTestId('inbox-ask').boundingBox()]);

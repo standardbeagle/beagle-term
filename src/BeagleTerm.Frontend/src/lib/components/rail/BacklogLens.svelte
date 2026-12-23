@@ -624,7 +624,7 @@
                     {#if hasTerminal(item)}
                       <button type="button" class="link" data-testid="backlog-open-terminal"
                         class:answer={asks}
-                        title="Show its terminal" onclick={() => openTerminal(item)}><RailIcon name="open" /> {asks ? 'Answer in its terminal' : 'Terminal'}</button>
+                        title="Show its terminal" onclick={() => openTerminal(item)}><RailIcon name="open" /> {asks ? 'Open its terminal' : 'Terminal'}</button>
                     {/if}
                     <button type="button" class="icon" aria-label={`Remove ${item.title}`} title="Remove from the backlog" data-testid="backlog-remove"
                       disabled={busy[item.id] || item.state === 'starting'} onclick={() => remove(s, item)}><RailIcon name="x" /></button>

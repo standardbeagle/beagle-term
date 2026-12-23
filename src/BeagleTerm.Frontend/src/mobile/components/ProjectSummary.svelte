@@ -9,6 +9,7 @@
    * for a thumb: whole rows are the targets (at least 44px), the time split and run history are drawn wide enough to
    * read, and an agent or a prompt's turn opens its terminal in one tap.
    */
+  import { ASKS_UNKNOWN, askText } from '$lib/utils/ask-text';
   import { cardAgent } from '$lib/utils/card-identity';
   import { onDestroy, untrack } from 'svelte';
   import type { ProjectView, PromptChoice } from '$lib/types/project-summary';
@@ -133,12 +134,12 @@
             data-testid="mobile-summary-ask" data-process-id={term.processId}>
             <span class="ring" aria-hidden="true"><StateRing state="needs-input" announce={false} /></span>
             <span class="who">
-              <span class="ask">{prompt?.question ?? term.why?.detail ?? 'It asks something in its terminal.'}</span>
+              <span class="ask">{prompt?.question ?? askText(term.why?.detail) ?? ASKS_UNKNOWN}</span>
               <span class="muted small">
                 {term.name}{term.agent ? ` · ${cardAgent(term.agent).label}` : ''}{term.stateSinceMs !== null ? ` · waiting ${durationText(now - term.stateSinceMs)}` : ''}
                 {#if term.hostKey !== 'local'} · {hostLabelOf(term.hostKey, term.hostLabel)}{/if}
               </span>
-              <span class="answer" class:quiet={prompt !== null}>{prompt ? 'Open its terminal' : 'Answer in its terminal'}</span>
+              <span class="answer" class:quiet={prompt !== null}>Open its terminal</span>
             </span>
             <span class="go" aria-hidden="true">›</span>
           </button>
