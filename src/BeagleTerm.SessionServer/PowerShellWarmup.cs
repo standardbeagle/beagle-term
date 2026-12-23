@@ -26,8 +26,10 @@ namespace BeagleTerm.SessionServer;
 /// </para>
 ///
 /// <para>
-/// The wait is bounded. A prewarm that hangs must never be able to block sessions forever, and
-/// building concurrently is slow, not wrong — so on timeout we proceed anyway.
+/// The wait is bounded. A prewarm that hangs must never be able to block sessions forever, so on timeout
+/// we proceed anyway. Two builds at once are slow, not wrong, because the one part that must not overlap,
+/// the SDK's first load of its own cmdlets and providers, has its own guard (<c>DefaultSessionState</c>).
+/// That one is taken inside this gate, never the other way round.
 /// </para>
 /// </summary>
 internal static class PowerShellWarmup

@@ -2,6 +2,7 @@ using System.Collections.Concurrent;
 using System.Net.Sockets;
 using System.Text;
 using BeagleTerm.Layout;
+using BeagleTerm.PowerShell;
 using BeagleTerm.Sessions;
 using BeagleTerm.Store;
 using BeagleTerm.Terminal;
@@ -2943,16 +2944,20 @@ internal static class RpcErrorScrub
         ServerLog.Log($"{context}: {CommandLog.Fault(ex)}");
 
     /// <summary>
-    /// Logs the raw fault server-side and writes an opaque InternalError to the client. The
-    /// exception message is never serialized into the response.
+    /// Logs the raw fault server-side and writes an InternalError to the client: opaque, except for a fault
+    /// whose type carries one fixed sentence for the user (<see cref="PublicMessage"/>).
     /// </summary>
     public static Task WriteInternalErrorAsync(ServerClient client, object? id,
         string context, Exception ex, CancellationToken cancellationToken)
     {
         LogFault(context, ex);
         return client.WriteErrorAsync(id, JsonRpcProtocol.InternalError,
-            PublicInternalError, cancellationToken);
+            PublicMessage(ex), cancellationToken);
     }
+
+    /// <summary>What the client may read. Allowlisted by type, never by text: the type fixes its message.</summary>
+    internal static string PublicMessage(Exception ex) =>
+        ex is BuiltInProvidersMissingException ? ex.Message : PublicInternalError;
 }
 
 /// <summary>Where a window connection is (<see cref="ServerClient.WindowOrigin"/>).</summary>

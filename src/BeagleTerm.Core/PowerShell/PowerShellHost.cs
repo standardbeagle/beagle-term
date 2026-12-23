@@ -145,7 +145,7 @@ public sealed class PowerShellHost : IDisposable
             return delta;
         }
 
-        var iss = InitialSessionState.CreateDefault();
+        var iss = DefaultSessionState.Create();
         if (OperatingSystem.IsWindows())
             iss.ExecutionPolicy = Microsoft.PowerShell.ExecutionPolicy.Bypass;
 
