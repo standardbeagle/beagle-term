@@ -2303,10 +2303,7 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
         // a missing program or a kill is the machinery's and alerts. Decided here; the window renders it.
         var outcome = ExitOutcome(exitCode, exitCodeKnown, lostWithHost, exiting?.Model.Command);
         ServerLog.Log($"process.exited: processId={processId} exitCode={exitCode}{(lostWithHost ? " (lost with the PTY host)" : exitCodeKnown ? "" : " (unknown)")}");
-        // A Windows shell that ends as it starts says why only on its own screen (interop's error, a policy's
-        // refusal), which the window may never have drawn: kept in the log, and only from before anyone could type.
-        if (exiting is { ShellTitle: not null } && exitCode != 0 && DateTime.UtcNow - exiting.Model.StartedAt < TimeSpan.FromSeconds(3))
-            ServerLog.Log($"process.exited: {CommandLog.Program(exiting.Model.Command)} ended as it started, in {exiting.Model.Cols}x{exiting.Model.Rows}: {exiting.Preview()?.ReplaceLineEndings(" | ") ?? "(nothing on its screen)"}");
+        if (exiting?.EndedAsItStarted(exitCode, DateTime.UtcNow) is { } ended) ServerLog.Log($"process.exited: {ended}");
         _feeders.TryRemove(processId, out _);
         TileStarts.Ended(processId, exitCodeKnown ? exitCode : null);
         OnChatExited(processId);

@@ -383,4 +383,111 @@ public class WindowsShellTests
         var refused = await Assert.ThrowsAsync<WindowsShellUnavailableException>(() => sm.SpawnProcessAsync("windows:cmd", null, 80, 24, null));
         Assert.Equal("windows-elevated", refused.Reason);
     }
+
+    // ---- what the log says of a shell that ended as it started ----
+
+    private const string Refusal = "This program is blocked by group policy.";
+    private const string Secret = "s3cret-typed-ahead";
+
+    private static async Task<string?> EndedAsItStarted(Action<ManagedProcess>? before = null, string[]? args = null,
+        string prints = Refusal, int exitCode = 5, double ranSeconds = 1, string? title = "Command Prompt", bool interopAsks = false)
+    {
+        var pty = new FeedConnectionStandIn((interopAsks ? "\u001b[6n" : "") + prints);
+        var start = DateTime.UtcNow;
+        using var managed = new ManagedProcess(new ProcessModel
+        {
+            Id = "proc-win", SessionManagerId = "sm", Kind = ProcessKind.Pty, Command = "windows:cmd", Args = args ?? [],
+            Name = "cmd", Cols = 80, Rows = 24, StartedAt = start,
+        }, pty, onExited: null) { ShellTitle = title, OpeningQuery = interopAsks ? new OpeningCursorQuery() : null };
+        before?.Invoke(managed);
+        managed.AttachAndStartReading(null);
+        await EventWaiters.WaitForConditionAsync(() => managed.Preview()?.Contains(prints) == true, TestTimeouts.Hang, "its output on its screen");
+        if (interopAsks) Assert.Equal(OpeningCursorQuery.Answer, ((MemoryStream)pty.WriterStream).ToArray());
+        return managed.EndedAsItStarted(exitCode, start.AddSeconds(ranSeconds));
+    }
+
+    private static string Typed(string text) => Convert.ToBase64String(Encoding.UTF8.GetBytes(text));
+
+    [Fact]
+    public async Task AShellThatEndedAsItStarted_IsLoggedWithWhatItPrintedItself()
+    {
+        Assert.Contains(Refusal, await EndedAsItStarted());
+        // The daemon's own answer to interop's opening question is not anyone's text: the reason is still given.
+        Assert.Contains(Refusal, await EndedAsItStarted(interopAsks: true));
+
+        Assert.Null(await EndedAsItStarted(exitCode: 0));
+        Assert.Null(await EndedAsItStarted(ranSeconds: 4));
+        Assert.Null(await EndedAsItStarted(title: null));
+    }
+
+    [Theory]
+    [InlineData("the user's keys")]
+    [InlineData("a paste")]
+    [InlineData("another agent's text")]
+    [InlineData("an agent's turn-start signal")]
+    [InlineData("BeagleTerm's own line, then its Enter")]
+    [InlineData("a Rerun line, typed")]
+    [InlineData("a Rerun line, as arguments")]
+    [InlineData("text after a terminal's reply")]
+    [InlineData("a paste that looks like a terminal's reply")]
+    [InlineData("a terminal's reply")] // looks like one: not proof that it is one
+    [InlineData("a restored screen")]
+    [InlineData("replayed output")]
+    public async Task AScreenThatCanShowTheUsersText_IsNeverQuotedInTheLog(string how)
+    {
+        var said = await EndedAsItStarted(p =>
+        {
+            switch (how)
+            {
+                case "the user's keys": p.WriteInput(Typed(Secret + "\r"), fromUser: true); break;
+                case "a paste": p.WriteInput(Typed($"\u001b[200~{Secret}\u001b[201~"), fromUser: true); break;
+                case "another agent's text": p.WriteInput(Typed(Secret + "\r"), fromUser: false, "proc-agent"); break;
+                case "an agent's turn-start signal": p.WriteTurnStart(Typed(Secret + "\r")); break;
+                case "BeagleTerm's own line, then its Enter": p.WriteInput(Typed(Secret), fromUser: false); p.WriteInput(Typed("\r"), fromUser: false); break;
+                case "a Rerun line, typed": p.WriteInput(Typed(Secret + "\r"), fromUser: false); break;
+                case "text after a terminal's reply": p.WriteInput(Typed("\u001b[1;1R" + Secret), fromUser: true); break;
+                case "a paste that looks like a terminal's reply": p.WriteInput(Typed($"\u001bP>|{Secret}\u001b\\"), fromUser: true); break;
+                case "a terminal's reply": p.WriteInput(Typed("\u001b[1;1R"), fromUser: true); break;
+                case "a restored screen": p.SeedScreen(Typed(Secret + "\r\n")); break;
+                case "replayed output": p.SeedReplay(Encoding.UTF8.GetBytes(Secret + "\r\n")); break;
+            }
+        }, how == "a Rerun line, as arguments" ? ["/k", Secret] : null, prints: $"'{Secret}' is not recognized");
+
+        Assert.NotNull(said);
+        Assert.DoesNotContain(Secret, said);
+        Assert.DoesNotContain("recognized", said);
+        Assert.Contains("exit code 5 after 1000 ms", said);
+        Assert.Matches(@"\b[12] line\(s\)", said);
+    }
+
+    /// <summary>A terminal that prints one text and then waits, and takes whatever is written to it.</summary>
+    private sealed class FeedConnectionStandIn(string prints) : IPtyConnection
+    {
+        private readonly OneText _reader = new(Encoding.UTF8.GetBytes(prints));
+        public Stream ReaderStream => _reader;
+        public Stream WriterStream { get; } = new MemoryStream();
+        public int Pid => 4321;
+        public int ExitCode => 0;
+#pragma warning disable CS0067 // Not needed by these tests.
+        public event EventHandler<PtyExitedEventArgs>? ProcessExited;
+#pragma warning restore CS0067
+        public bool WaitForExit(int milliseconds) => _reader.Ended.Task.IsCompleted;
+        public void Resize(int cols, int rows) { }
+        public void Kill() => _reader.Ended.TrySetResult();
+        public void Dispose() => _reader.Ended.TrySetResult();
+
+        private sealed class OneText(byte[] text) : MemoryStream
+        {
+            private int _given;
+            public TaskCompletionSource Ended { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+            public override async ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken ct = default)
+            {
+                if (Interlocked.Exchange(ref _given, 1) == 0) { text.CopyTo(buffer); return text.Length; }
+                await Ended.Task.WaitAsync(ct);
+                return 0;
+            }
+            public override Task<int> ReadAsync(byte[] b, int o, int c, CancellationToken ct) => ReadAsync(b.AsMemory(o, c), ct).AsTask();
+            public override int Read(byte[] b, int o, int c) => ReadAsync(b.AsMemory(o, c)).AsTask().GetAwaiter().GetResult();
+        }
+    }
 }
