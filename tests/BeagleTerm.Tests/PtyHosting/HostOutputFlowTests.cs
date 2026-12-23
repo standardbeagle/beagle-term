@@ -418,12 +418,20 @@ public sealed partial class HostOutputFlowTests : IAsyncLifetime
     public async Task AProgramThatEndsWhileTheHostIsFull_IsReadToItsLastByte()
     {
         Skip.If(OperatingSystem.IsWindows(), "how much a terminal holds by itself is only known on Unix");
-        // A little more than the ring holds: what does not fit is in the host's hand and in the terminal.
-        const int total = KeptByTheHost + 6 * 1024;
+        // In three steps, each into a terminal with room for it. All at once, the last write sometimes sleeps until somebody
+        // reads again, although it would fit, and the program doesn't end.
+        const int fill = KeptByTheHost - 1024, over = 2048;
+        const int total = fill + over + 4;
+        string Wait(string word) => $"while [ ! -e '{In(word)}' ]; do sleep 0.05; done";
         var (session, pid) = await StartWithoutTakerAsync(PtyHostTests.Shell(
-            $"stty -opost; while [ ! -e '{In("go")}' ]; do sleep 0.05; done; head -c {total - 4} /dev/zero | tr '\\0' x; printf LAST; : > '{In("done")}'"));
+            $"stty -opost; {Wait("go")}; head -c {fill} /dev/zero | tr '\\0' x; : > '{In("filled")}'; " +
+            $"{Wait("more")}; head -c {over} /dev/zero | tr '\\0' x; {Wait("last")}; printf LAST; : > '{In("done")}'"));
         await using var client = await ConnectAsync();
         Say("go");
+        await UntilAsync(() => Task.FromResult(File.Exists(In("filled"))), "the ring to be nearly full");
+        Say("more");
+        await UntilAsync(() => WaitsAsync(client), "the host to be full");
+        Say("last");
         await UntilAsync(async () => Wrote && await WaitsAsync(client), "the program to end while the host is full");
         await Task.Delay(BeagleTerm.PtyHost.ExitDrain.Quiet + TimeSpan.FromSeconds(1));
 
