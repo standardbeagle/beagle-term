@@ -126,16 +126,7 @@ public sealed class TreeDownloadException : IOException
         _ => "The folder could not be downloaded",
     };
 
-    internal static string FormatBytes(long bytes)
-    {
-        string[] units = ["B", "KB", "MB", "GB", "TB"];
-        double value = Math.Max(0, bytes);
-        var unit = 0;
-        while (value >= 1024 && unit < units.Length - 1) { value /= 1024; unit++; }
-        return unit == 0
-            ? $"{bytes} B"
-            : value.ToString(value >= 100 ? "0" : "0.#", CultureInfo.InvariantCulture) + " " + units[unit];
-    }
+    internal static string FormatBytes(long bytes) => DiskRoom.FormatBytes(bytes);
 }
 
 /// <summary>

@@ -95,12 +95,72 @@ internal sealed class SessionRuntimeProxy
     public Task<SessionRuntimeResult> AddModulePathAsync(string path, CancellationToken ct = default)
         => CallAsync("sm.modules.addPath", new { path }, ct);
 
-    /// <summary>Installs a downloaded module package on the manager's own host.</summary>
-    public Task<SessionRuntimeResult> InstallModuleAsync(string name, string version, byte[] package,
+    /// <summary>What one request of an upload carries (the daemon takes no more).</summary>
+    internal const int PackageSliceBytes = 1024 * 1024;
+
+    /// <summary>What a host from before slices takes, in the one request it knows.</summary>
+    internal const long WholePackageBytes = 50L * 1024 * 1024;
+
+    /// <summary>
+    /// Installs a downloaded module package on the manager's own host. The package goes there in slices, each sent once the
+    /// one before is written, so its size costs neither side memory nor the other traffic on the connection its turn.
+    /// </summary>
+    public async Task<SessionRuntimeResult> InstallModuleAsync(string name, string version, Stream package,
         CancellationToken ct = default)
-        => CallAsync("sm.modules.install", new { name, version, package = Convert.ToBase64String(package) }, ct);
+    {
+        var uploadId = Guid.NewGuid().ToString("N");
+        var length = package.Length;
+        var buffer = new byte[(int)Math.Min(PackageSliceBytes, Math.Max(1, length))];
+        var handedOver = false;
+        package.Position = 0;
+        try
+        {
+            for (long offset = 0; offset < length;)
+            {
+                var read = await package.ReadAtLeastAsync(buffer, buffer.Length, throwOnEndOfStream: false, ct).ConfigureAwait(false);
+                if (read == 0) return new(null, "The downloaded module package could not be read back");
+                var reply = await SendAsync("sm.modules.upload",
+                    new { uploadId, offset, length, data = Convert.ToBase64String(buffer, 0, read) }, ct).ConfigureAwait(false);
+                if (offset == 0 && reply.Error?.Code == JsonRpcProtocol.MethodNotFound)
+                {
+                    handedOver = true;
+                    return await InstallWholeAsync(name, version, package, ct).ConfigureAwait(false);
+                }
+                var sent = ToResult("sm.modules.upload", reply);
+                if (sent.IsError) return sent;
+                offset += read;
+            }
+            var result = await CallAsync("sm.modules.install", new { name, version, uploadId }, ct).ConfigureAwait(false);
+            handedOver = !result.IsError;
+            return result;
+        }
+        finally
+        {
+            if (!handedOver) await DropUploadAsync(uploadId).ConfigureAwait(false);
+        }
+    }
+
+    private async Task<SessionRuntimeResult> InstallWholeAsync(string name, string version, Stream package, CancellationToken ct)
+    {
+        if (package.Length > WholePackageBytes)
+            return new(null, "This host's BeagleTerm server is too old for a module package this large. Reconnect to update it, then install the module again.");
+        var whole = new byte[package.Length];
+        package.Position = 0;
+        await package.ReadExactlyAsync(whole, ct).ConfigureAwait(false);
+        return await CallAsync("sm.modules.install", new { name, version, package = Convert.ToBase64String(whole) }, ct).ConfigureAwait(false);
+    }
+
+    /// <summary>Best effort: a host that cannot be told drops it when the connection ends.</summary>
+    private async Task DropUploadAsync(string uploadId)
+    {
+        try { await SendAsync("sm.modules.dropUpload", new { uploadId }, CancellationToken.None).ConfigureAwait(false); }
+        catch (Exception ex) { DiagnosticLog.Log($"[SessionRuntimeProxy] a module package was not dropped: {ex.GetType().Name}"); }
+    }
 
     private async Task<SessionRuntimeResult> CallAsync(string method, object extra, CancellationToken ct)
+        => ToResult(method, await SendAsync(method, extra, ct).ConfigureAwait(false));
+
+    private Task<JsonRpcResponse> SendAsync(string method, object extra, CancellationToken ct)
     {
         // The extra fields ride beside the manager id. `sessionManagerId` is what the daemon reads,
         // and what the dispatcher's ordering key falls back to, so these calls chain with that
@@ -113,7 +173,11 @@ internal sealed class SessionRuntimeProxy
         }
         fields["sessionManagerId"] = _sessionManagerId;
 
-        var response = await _bridge.SendRequestAsync(method, fields, ct).ConfigureAwait(false);
+        return _bridge.SendRequestAsync(method, fields, ct);
+    }
+
+    private static SessionRuntimeResult ToResult(string method, JsonRpcResponse response)
+    {
         if (response.IsError)
             return new(null, string.IsNullOrEmpty(response.Error?.Message) ? $"{method} failed" : response.Error!.Message);
         if (response.Result is not { } result)

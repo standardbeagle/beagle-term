@@ -35,9 +35,6 @@ internal sealed class ModuleMessageHandler : IMessageHandler
         _resolver = resolver;
     }
 
-    /// <summary>The largest package that fits one bridge request (the daemon's file-size bound).</summary>
-    internal const long MaxBridgePackageBytes = 50L * 1024 * 1024;
-
     /// <summary>The proxy for the session manager the request names, or its default.</summary>
     private Task<SessionRuntimeProxy> ProxyForAsync(RequestIds ids)
         => _resolver.GetProxyAsync(_resolver.Resolve(ids));
@@ -384,8 +381,7 @@ internal sealed class ModuleMessageHandler : IMessageHandler
             async (n, v, range) =>
             {
                 var (resolved, url) = await ResolveGalleryPackageAsync(n, v, range);
-                return (resolved, await ModulePackageInstaller.ReadBoundedAsync(
-                    GalleryHttpClient, url, MaxBridgePackageBytes));
+                return (resolved, await ModulePackageInstaller.DownloadAsync(GalleryHttpClient, url, Path.GetTempPath()));
             },
             async (n, v, package) =>
             {
@@ -421,8 +417,8 @@ internal sealed class ModuleMessageHandler : IMessageHandler
     /// </param>
     internal static async Task<InstallOutcome> InstallWithDependenciesAsync(
         string name, string? version, Dictionary<string, List<string>> installed,
-        Func<string, string?, ModuleVersionRange, Task<(string Version, byte[] Package)>> download,
-        Func<string, string, byte[], Task<string?>> install)
+        Func<string, string?, ModuleVersionRange, Task<(string Version, Stream Package)>> download,
+        Func<string, string, Stream, Task<string?>> install)
     {
         // Cycle detection only: the modules on the current path, and the version each resolved to.
         var installing = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
@@ -435,7 +431,7 @@ internal sealed class ModuleMessageHandler : IMessageHandler
                 return (null, $"'{name}' needs more than {MaxPackagesPerInstall} packages; install its dependencies separately");
 
             string resolved;
-            byte[] package;
+            Stream package;
             try
             {
                 (resolved, package) = await download(module, wanted, range);
@@ -444,13 +440,23 @@ internal sealed class ModuleMessageHandler : IMessageHandler
             {
                 return (null, $"The download of '{module}' from the PowerShell Gallery stalled; try again");
             }
+            catch (InvalidDataException ex)
+            {
+                return (null, ex.Message); // The installer's own fixed words (a full disk, an invalid name).
+            }
+            await using var _ = package;
             if (!range.IsSatisfiedBy(resolved))
                 return (null, $"'{module}' {resolved} is outside the version range required ({range})");
+
+            // Also refuses a package over the install limits, before it is sent anywhere.
+            IReadOnlyList<ModuleDependency> needs;
+            try { needs = ModulePackageInstaller.ReadDependencies(package); }
+            catch (InvalidDataException ex) { return (null, ex.Message); }
 
             installing[module] = resolved;
             try
             {
-                foreach (var dependency in ModulePackageInstaller.ReadDependencies(package))
+                foreach (var dependency in needs)
                 {
                     if (installed.TryGetValue(dependency.Name, out var have) && have.Any(dependency.Range.IsSatisfiedBy))
                         continue;

@@ -891,7 +891,7 @@ internal sealed class FileRpcHandler : RpcHandlerBase
     /// <see cref="RpcHandlerBase.GetIntParam"/>: a bad number yields null rather than throwing,
     /// since the dispatch loop has no per-request catch.
     /// </summary>
-    private static long? GetLongParam(JsonRpcRequest request, string name)
+    internal static long? GetLongParam(JsonRpcRequest request, string name)
     {
         var element = request.GetParam(name);
         if (element is not { } el) return null;
