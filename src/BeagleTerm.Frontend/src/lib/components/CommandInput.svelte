@@ -2247,8 +2247,8 @@
     .focus-hint-label { display: none; }
     .focus-hint { padding: 0; }
     .focus-hint kbd { padding: 0; border: 0; }
-    .param-hints { display: none; }
-    .input-wrapper:has(> [data-testid='focus-hint']) > .input::placeholder { opacity: 0; }
+    .param-hints, .enhanced-hint { display: none; }
+    .input-wrapper:has(> [data-testid='focus-hint']) > .entry-placeholder { visibility: hidden; }
   }
 
   .mode-toggle {
@@ -2553,8 +2553,11 @@
     background-color: var(--border-color);
     margin: 2px 0;
   }
-  .enhanced-hint { pointer-events: none; }
-  /* Never more than half the entry: the rest is for the line being typed. The needed ones come first. */
+  /* These two never take more than half the entry: the rest is for the line being typed. */
+  .enhanced-hint { max-width: 50%; pointer-events: none; }
+  .enhanced-hint .focus-hint-label { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+  .enhanced-hint kbd { flex: none; }
+  /* The needed ones come first. */
   .param-hints { max-width: 50%; gap: 4px; pointer-events: auto;
     /* One line of whole buttons: one that does not fit goes to a second line, which is not shown. */
     flex-wrap: wrap; align-content: flex-start; box-sizing: border-box; height: calc(15 * var(--px) + 8px); }
