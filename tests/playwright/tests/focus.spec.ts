@@ -400,7 +400,10 @@ test.describe('b. processes the user starts', () => {
     await clearInputs(page);
   });
 
-  test('a program whose host answered late leaves a line typed after a later command alone', async ({ localPage: page }) => {
+  for (const { key, line, waitsFor } of [
+    { key: 'Enter', line: `/x node "${MOCK_TUI}"`, waitsFor: '"pty:resolveLaunch"' },
+    { key: 'Control+Enter', line: `node "${MOCK_TUI}"`, waitsFor: '"pane-right"' },
+  ]) test(`a program whose host answered late leaves a line typed after a later command alone (${key})`, async ({ localPage: page }) => {
     const sent = captureTerminalInput(page);
     const held: (() => void)[] = [];
     let holding = true;
@@ -408,15 +411,15 @@ test.describe('b. processes the user starts', () => {
       const server = ws.connectToServer();
       server.onMessage((m) => ws.send(m));
       ws.onMessage((m) => {
-        if (holding && String(m).includes('"pty:resolveLaunch"')) held.push(() => server.send(m));
+        if (holding && String(m).includes(waitsFor)) held.push(() => server.send(m));
         else server.send(m);
       });
     });
     await page.reload();
     await expect(textarea(page)).toHaveAttribute('placeholder', /Enter command/, { timeout: 60_000 });
     const before = await page.locator('.xterm').count();
-    await textarea(page).fill(`/x node "${MOCK_TUI}"`);
-    await textarea(page).press('Enter');
+    await textarea(page).fill(line);
+    await textarea(page).press(key);
     await expect.poll(() => held.length, { timeout: 15_000 }).toBe(1);
     await textarea(page).fill('Write-Output queued');
     await textarea(page).press('Enter');

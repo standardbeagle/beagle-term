@@ -390,6 +390,7 @@
   async function runAlternate(line: string) {
     // Before the entry is emptied: a line that cannot be sent stays in it.
     if (holdWhileLinkDown(line)) return;
+    const submittedAt = Date.now();
     const target = desktopStore.captureExecutionTarget();
     const cliRow = isCli ? cli : undefined;
     const known = previewed?.line === line ? previewed.match : undefined;
@@ -400,7 +401,7 @@
     // Elsewhere than the CLI, Ctrl+Enter without a rule is Enter: the host needs no asking.
     const match = !cliRow ? true : known !== undefined ? known : await fetchEnhancedPreview(ask.sessionManagerId, ask.command, ask.bashMode, { timeoutMs: 2_000 });
     if (match && target) await handleExecute(line, 'other', target);
-    else if (cliRow) await runInPane(line, cliRow);
+    else if (cliRow) await runInPane(line, cliRow, submittedAt);
   }
 
   /** The line as its host will read it: an `@machine` in front names the host and is not part of the command. */
@@ -442,7 +443,7 @@
    * The CLI's Ctrl+Enter: the line runs as a terminal in a new pane to the right, on the effective target (the force-PTY path
    * with a pane placement), accepted in the CLI's order like any command.
    */
-  async function runInPane(line: string, cliRow: NonNullable<typeof cli>) {
+  async function runInPane(line: string, cliRow: NonNullable<typeof cli>, submittedAt: number) {
     if (!line.trim() || !desktopId) return;
     if (holdWhileLinkDown(line, cliRow.id)) return;
     const token = parseOneShot(line);
@@ -458,7 +459,7 @@
     const source = sm && sm.connectionKind !== 'local' && sm.connectionUri ? { kind: sm.connectionKind, uri: sm.connectionUri } : undefined;
     const [executable, ...args] = parseCommandLine(command);
     desktopStore.createPtyProcess(desktopId, executable, args, undefined, {
-      name: command, byUser: true, ...(source ? { source } : {}), beside: cliRow.id, split: splitOptionsFor('right')
+      name: command, byUser: true, submittedAt, ...(source ? { source } : {}), beside: cliRow.id, split: splitOptionsFor('right')
     });
   }
 
