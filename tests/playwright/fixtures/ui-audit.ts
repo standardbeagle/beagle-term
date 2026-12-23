@@ -49,7 +49,7 @@ export async function auditUi(page: Page, opts: { touch?: boolean; secret?: stri
       .replace(/\s+/g, ' ').trim().slice(0, 60);
     const report = (rule: string, el: Element, detail: string) => {
       const what = name(el);
-      const key = `${rule}|${what}|${rule === 'small-target' ? '' : detail.slice(0, 40)}`;
+      const key = `${rule}|${what}|${rule === 'small-target' ? detail.split('px')[0] : detail.slice(0, 40)}`;
       if (seen.has(key)) return;
       seen.add(key);
       faults.push({ rule, what, detail: `"${text(el)}" ${detail}` });

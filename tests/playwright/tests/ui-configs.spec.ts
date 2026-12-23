@@ -35,25 +35,32 @@ const cliDir = resolve(__dirname, '../../../tools/bctl');
 /**
  * Faults that are accepted or wait for another change, each no wider than what was seen: a new control, a new screen
  * or a worse measurement is a fault again. `configs` and `screens` are tested against the ids, `detail` against the
- * measurement.
+ * measurement, and a control smaller than `least` is a fault again.
  */
-interface KnownFault { rule: UiFault['rule'] | 'contrast'; what: RegExp; detail?: RegExp; screens?: RegExp; configs?: RegExp; why: string }
+type Size = readonly [width: number, height: number];
+interface KnownFault { rule: UiFault['rule'] | 'contrast'; what: RegExp; detail?: RegExp; least?: Size; screens?: RegExp; configs?: RegExp; why: string }
 const INBOX = /^(rail-inbox|forty-rail-inbox|forty-overview|older-servers)$/;
 const TABLETS = /^tablet-/;
-/** Each control under 24 px on a tablet. They need one rule for touch, not one fix each. */
-const SMALL_ON_A_TABLET = [
-  'questions-queue-open', 'questions-pill', 'pane-title-split-right', 'pane-title-split-down', 'pane-close', 'focus-hint',
-  'dock-tile-menu', 'dock-hide', 'dock-collapse', 'dock-view-menu', 'dock-shutdown', 'console-more', 'execution-form',
-  'execution-clear', 'filetree-row', 'build-chip', 'status-more', 'working-count', 'pane-title-zoom',
-];
+/** Each control under 24 px on a tablet, with its size as measured (a wide one: 24). They need one rule for touch, not one fix each. */
+const SMALL_ON_A_TABLET: Readonly<Record<string, Size>> = {
+  'button[questions-queue-open]': [15, 20], 'button[questions-pill]': [24, 20], 'button[pane-title-split-right]': [20, 20],
+  'button[pane-title-split-down]': [20, 20], 'button[pane-title-zoom]': [20, 20], 'button[pane-close]': [22, 18],
+  'button[focus-hint]': [24, 15], 'button[dock-tile-menu]': [17, 15], 'button[dock-hide]': [22, 22], 'button[dock-collapse]': [22, 22],
+  'button[dock-view-menu]': [22, 22], 'button[dock-shutdown]': [12, 15], 'button[console-more]': [16, 18], 'button[execution-form]': [24, 19],
+  'button[execution-clear]': [24, 19], 'button[filetree-row]': [24, 18], 'button[build-chip]': [24, 17], 'button[status-more]': [24, 17],
+  'button[working-count]': [24, 17], 'dock-card > button.dock-restore': [20, 15],
+};
+const exactly = (what: string) => new RegExp(`^${what.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`);
 const KNOWN: readonly KnownFault[] = [
   { rule: 'contrast', screens: INBOX, detail: /contrast of (3\.[1-9]|4\.)/,
     what: /(inbox-card-context|^span\[title="[^"]+ · claude-(ask|work|notices)[\w-]*"\]$)/,
     why: "an Inbox card's context line, drawn at 85 % opacity: several open changes are in InboxLens.svelte" },
   { rule: 'contrast', screens: INBOX, detail: /contrast of 4\.4/, what: /\.needs\.sg$/,
     why: 'the needs-you mark on a light Inbox card, 4.45:1: with the line above' },
-  { rule: 'small-target', configs: TABLETS, what: new RegExp(`^button\\[(${SMALL_ON_A_TABLET.join('|')})\\]$`), why: 'see SMALL_ON_A_TABLET' },
-  { rule: 'small-target', configs: TABLETS, what: /^(button\.close-btn|ports-panel > button\.x|dock-card > button\.dock-restore)$/, why: 'see SMALL_ON_A_TABLET' },
+  ...Object.entries(SMALL_ON_A_TABLET).map(([what, least]): KnownFault => (
+    { rule: 'small-target', configs: TABLETS, what: exactly(what), least, why: 'see SMALL_ON_A_TABLET' })),
+  { rule: 'small-target', configs: TABLETS, screens: /^modules$/, what: exactly('button.close-btn'), least: [20, 20], why: 'see SMALL_ON_A_TABLET' },
+  { rule: 'small-target', configs: TABLETS, screens: /^ports$/, what: exactly('ports-panel > button.x'), least: [10, 11], why: 'see SMALL_ON_A_TABLET' },
   { rule: 'unreachable', what: /^button\[pty-links-button\]$/, detail: /^"Links on this screen" [1-8]px cut by /,
     why: 'the links button in a terminal of one or two lines: 7 px of its foot is cut' },
   { rule: 'covered', what: /textarea\.input$/, detail: /^"Enter command\.\.\." under (focus-hint > kbd|button\[focus-hint\])$/,
@@ -144,14 +151,13 @@ const lens = (id: string): Screen => ({
 });
 /** `heading` is the category's own: an id the dialog does not know draws an empty one over an empty body. */
 const settings = (category: string, heading: string, tight = false): Screen => ({
-  id: `settings-${category}`, in: tight ? ['tight', 'all'] : ['all'], shows: '.settings-card',
-  open: async (p) => {
-    await withStore(p, '/src/lib/stores/settings-dialog.svelte.ts', (m, c) => m.settingsDialog.open({ category: c }), category);
-    await expect(p.locator('.settings-card .content-header h2')).toHaveText(heading);
-    await expect(p.locator('.settings-card .content-body')).toHaveText(/\S/);
-  },
+  id: `settings-${category}`, in: tight ? ['tight', 'all'] : ['all'],
+  shows: `.settings-card:has(.content-header h2:text-is("${heading}")):has(.content-body :text-matches("\\\\S"))`,
+  open: (p) => withStore(p, '/src/lib/stores/settings-dialog.svelte.ts', (m, c) => m.settingsDialog.open({ category: c }), category),
   close: (p) => withStore(p, '/src/lib/stores/settings-dialog.svelte.ts', (m) => m.settingsDialog.close()),
 });
+/** A panel that has its answer: while it waits for one there is nothing to measure. */
+const loaded = (panel: string) => `${panel}:not(:has(.loading))`;
 const toggled = (id: string, group: string, action: string, shows: string, tight = false): Screen => ({
   id, in: tight ? ['tight', 'all'] : ['all'], shows,
   open: (p) => runLeader(p, group, action),
@@ -188,9 +194,9 @@ const SCREENS: readonly Screen[] = [
   { id: 'connections', in: ['tight', 'all'], shows: '[role="dialog"][aria-label="Manage Connections"]', open: async (p) => { await openConnectionPicker(p); await p.getByRole('button', { name: 'Manage Connections' }).click(); } },
   toggled('file-tree', 'files', 'files:tree', `${FRONT} .filetree .node`, true),
   toggled('ports', 'files', 'files:ports', '[data-testid="ports-panel"]'),
-  toggled('environment', 'files', 'files:env', '.env-panel', true),
-  toggled('modules', 'files', 'files:modules', '.modules-panel'),
-  toggled('plugins', 'system', 'plugins:open', '.plugins-panel'),
+  toggled('environment', 'files', 'files:env', loaded('.env-panel'), true),
+  toggled('modules', 'files', 'files:modules', loaded('.modules-panel')),
+  toggled('plugins', 'system', 'plugins:open', loaded('.plugins-panel')),
   {
     id: 'password', in: ['tight', 'all'], shows: '[aria-label="Authentication required"]',
     open: (p) => deliver(p, 'auth:required', { requestId: 'ui-sweep-pw', prompt: `Password for ${LONG_HOST}`, connectionKey: `${LONG_HOST}:22`, hostLabel: LONG_HOST, offerRemember: true }),
@@ -252,7 +258,7 @@ async function openScreen(page: Page, screen: Screen): Promise<void> {
     try {
       // Still coming from the first try: a second press would close it again.
       if (attempt === 1 || !(await it.isVisible())) await screen.open(page);
-      await expect(it, `${screen.id} is on the page`).toBeVisible({ timeout: 10_000 });
+      await expect(it, `${screen.id} is on the page`).toBeVisible({ timeout: 20_000 });
       return;
     } catch (e) {
       if (attempt === 2) throw e;
@@ -297,7 +303,12 @@ async function contrast(page: Page, config: string, screen: string, found: Found
   }
 }
 
-const known = (f: Found) => KNOWN.some((k) => k.rule === f.rule && k.what.test(f.what) && (k.detail?.test(f.detail) ?? true)
+/** The measured `WIDTHxHEIGHTpx` of a small target's `detail`; a pixel is what rounding makes of the same control. */
+const noSmaller = (detail: string, [width, height]: Size) => {
+  const m = /" (\d+)x(\d+)px, next to /.exec(detail);
+  return m !== null && Number(m[1]) >= width - 1 && Number(m[2]) >= height - 1;
+};
+const known = (f: Found) => KNOWN.some((k) => k.rule === f.rule && k.what.test(f.what) && (k.detail?.test(f.detail) ?? true) && (!k.least || noSmaller(f.detail, k.least))
   && (k.screens?.test(f.screen) ?? true) && (k.configs?.test(f.config) ?? true));
 
 function settle(name: string, found: Found[], notes: string[]): void {
@@ -357,7 +368,7 @@ async function newWindow(browser: Browser, baseURL: string | undefined, look: Br
   return page;
 }
 
-/** Puts the preferences back (they are the user's, kept by the backend) and closes the window. */
+/** Puts the defaults back (the backend keeps the preferences, and the next spec of this stack starts from them) and closes the window. */
 async function done(page: Page | undefined, id: string, notes: string[]): Promise<void> {
   if (!page) return;
   await applyPrefs(page, {}).catch((e) => { notes.push(`${id}, putting the preferences back: ${firstLine(e)}`); });
@@ -366,17 +377,28 @@ async function done(page: Page | undefined, id: string, notes: string[]): Promis
 
 async function openWindow(browser: Browser, baseURL: string | undefined, look: BrowserContextOptions, url = '/'): Promise<Page> {
   const page = await newWindow(browser, baseURL, look);
-  if (url.includes('auto-session')) await waitForSession(page, url);
-  else {
-    // The restored consoles are busy (that is the point of the content), so none of them says "Enter command".
-    await page.goto(url);
-    await expect(page.locator('nav.sidebar')).toBeVisible({ timeout: 90_000 });
-    await showSessions(page); // the window remembers the view it was left on
-    await expect(tabs(page).first()).toBeVisible({ timeout: 90_000 });
-    if (narrowWindow(page)) await setRail(page, false);
-    await waitForRestoreSettled(page, 90_000);
+  try {
+    if (url.includes('auto-session')) await waitForSession(page, url);
+    else {
+      // The restored consoles are busy (that is the point of the content), so none of them says "Enter command".
+      await page.goto(url);
+      await expect(page.locator('nav.sidebar')).toBeVisible({ timeout: 90_000 });
+      await showSessions(page); // the window remembers the view it was left on
+      await expect(tabs(page).first()).toBeVisible({ timeout: 90_000 });
+      if (narrowWindow(page)) await setRail(page, false);
+      await waitForRestoreSettled(page, 90_000);
+    }
+    return page;
+  } catch (e) {
+    await page.close(); // the caller never gets it, and a window left open holds the terminals of the next one
+    throw e;
   }
-  return page;
+}
+
+/** The restored window holds the work it is measured with: `desktops` desktops and every terminal started on them. */
+async function expectWork(page: Page, desktops: number, terminals: number): Promise<void> {
+  await expect(tabs(page), 'the desktops restored').toHaveCount(desktops, { timeout: 60_000 });
+  await expect(page.locator('.execution-block[data-command*="/claude-"]'), 'the terminals restored').toHaveCount(terminals, { timeout: 60_000 });
 }
 
 // ---- the work on screen ---------------------------------------------------------------------------------------------
@@ -486,7 +508,7 @@ test.describe('ui configurations', () => {
       try {
         page = await openWindow(browser, baseURL, config.context);
         const p = page;
-        await expect(tabs(p), 'the desktops restored').toHaveCount(NAMES.length, { timeout: 30_000 });
+        await expectWork(p, NAMES.length, 9);
         await tabs(p).first().click();
         await applyPrefs(p, config.prefs ?? {});
         for (const screen of SCREENS.filter((x) => x.in.includes(config.screens)
@@ -559,6 +581,7 @@ test.describe('ui configurations', () => {
         await page.goto('/');
         await expect(page.locator('nav.sidebar')).toBeVisible({ timeout: 90_000 });
         await waitForRestoreSettled(page, 90_000);
+        expect(await page.evaluate(async (d) => (await import(d)).desktopStore.desktops.length, DESKTOP), 'one desktop, none from before').toBe(1);
         await expect(page.locator('.execution-block'), 'no work from before').toHaveCount(0);
         await applyPrefs(page, c.prefs ?? {});
         await look(page, c.id, 'first-run', c.touch === true, found, c.context.forcedColors === 'active');
@@ -585,7 +608,7 @@ test.describe('ui configurations', () => {
       let page: Page | undefined;
       try {
         page = await openWindow(browser, baseURL, c.context);
-        await expect(tabs(page), 'the desktops restored').toHaveCount(10, { timeout: 60_000 });
+        await expectWork(page, 10, 40);
         for (const screen of SCREENS.filter((x) => ['rail-sessions', 'rail-inbox', 'overview', 'goto'].includes(x.id))) {
           try {
             await openScreen(page, screen);

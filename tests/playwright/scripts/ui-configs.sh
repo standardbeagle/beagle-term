@@ -12,6 +12,7 @@ set -uo pipefail
 root=$(cd "$(dirname "$0")/../../.." && pwd) || exit 2
 OUT=${OUT:-$root/ui-configs-out}
 mkdir -p "$OUT" || exit 2
+OUT=$(cd "$OUT" && pwd) || exit 2 # the spec runs in another folder
 if [ -n "$(ls -A "$OUT")" ]; then echo "ui-configs: $OUT is not empty; name another folder in OUT or empty it" >&2; exit 2; fi
 app=$(mktemp -d "${TMPDIR:-/tmp}/beagle-ui-configs-app.XXXXXX") || exit 2
 trap 'rm -rf "$app"' EXIT
@@ -25,7 +26,7 @@ pnpm --dir tests/playwright exec playwright install chromium >/dev/null || exit 
 # environment says: nothing of a developer's (or another run's) database, sockets or daemon is touched.
 export BEAGLE_DATA_DIR=$app/data BEAGLE_STATE_DIR=$app/state BEAGLE_LOG_DIR=$app/logs BEAGLE_CRASH_DIR=$app/crash
 export BEAGLE_TRANSCRIPT_DIR=$app/transcripts BEAGLE_PLUGINS_DIR=$app/plugins BEAGLE_HISTORY_FILE=$app/history.txt
-export BEAGLE_PATHS_FILE=$app/paths.conf.absent
+export BEAGLE_PATHS_FILE=$app/paths.conf.absent BEAGLE_DEV_TOKEN_FILE=$app/devserver.token
 export BEAGLE_PLAYWRIGHT_BUILD_ROOT=${BEAGLE_PLAYWRIGHT_BUILD_ROOT:-$app/build} BEAGLE_SKIP_SESSION_SERVER_BUILD=true BEAGLE_SKIP_FIXTURE_SETUP=true
 export CI=true BEAGLE_E2E_WORKERS=1 BEAGLE_E2E_INSTANCE=ui$$
 free=($(node -e 'const n=require("net"),a=n.createServer(),b=n.createServer();a.listen(0,"127.0.0.1",()=>b.listen(0,"127.0.0.1",()=>{console.log(`${a.address().port} ${b.address().port}`);a.close();b.close()}))'))
