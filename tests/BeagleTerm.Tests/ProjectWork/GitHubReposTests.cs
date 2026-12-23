@@ -40,16 +40,16 @@ public sealed class GitHubReposTests
         private readonly List<IReadOnlyList<string>> _calls = [];
         public string Body = Work(Pr());
         public string ETag = "W/\"one\"";
-        public Func<IReadOnlyList<string>, GitHubCliAnswer?>? Instead;
+        public Func<IReadOnlyList<string>, CliAnswer?>? Instead;
         public bool Installed = true;
 
-        public Task<GitHubCliAnswer?> RunAsync(IReadOnlyList<string> args, CancellationToken ct)
+        public Task<CliAnswer?> RunAsync(IReadOnlyList<string> args, CancellationToken ct)
         {
             lock (_gate) _calls.Add(args);
-            if (!Installed) return Task.FromResult<GitHubCliAnswer?>(null);
-            if (Instead?.Invoke(args) is { } answer) return Task.FromResult<GitHubCliAnswer?>(answer);
-            if (args[1] == "graphql") return Task.FromResult<GitHubCliAnswer?>(new(Body, "", 0));
-            return Task.FromResult<GitHubCliAnswer?>(args.Contains("If-None-Match: " + ETag)
+            if (!Installed) return Task.FromResult<CliAnswer?>(null);
+            if (Instead?.Invoke(args) is { } answer) return Task.FromResult<CliAnswer?>(answer);
+            if (args[1] == "graphql") return Task.FromResult<CliAnswer?>(new(Body, "", 0));
+            return Task.FromResult<CliAnswer?>(args.Contains("If-None-Match: " + ETag)
                 ? new("HTTP/2.0 304 Not Modified\r\nEtag: " + ETag + "\r\n\r\n", "gh: HTTP 304\n", 1)
                 : new("HTTP/2.0 200 OK\r\nContent-Type: application/json\r\nEtag: " + ETag + "\r\n\r\n[{\"body\":\"\\nEtag: W/\\\"fake\\\"\"}]", "", 0));
         }
@@ -328,7 +328,7 @@ public sealed class GitHubReposTests
     public async Task TheMethod_FindsTheProject_AndRefusesPlainly()
     {
         var web = new ProjectEntry("origin:" + Origin, "git", "web", Origin, "/w/web", null, [], default, default, false);
-        var handler = new ProjectWorkRpcHandler(_gh, _time)
+        var handler = new ProjectWorkRpcHandler(_gh, _time, new WorktrackTasksTests.Worktrack { Installed = false })
         {
             Find = r => r switch { "web" => (web, []), "two" => (null, [web, web with { Key = "repo:/x" }]), _ => (null, []) },
         };
@@ -345,6 +345,7 @@ public sealed class GitHubReposTests
         var result = (await Call(new { project = "web" })).GetProperty("result");
         Assert.Equal("origin:" + Origin, result.GetProperty("key").GetString());
         Assert.Equal(12, result.GetProperty("github").GetProperty("pullRequests")[0].GetProperty("number").GetInt32());
+        Assert.Equal("not-installed", result.GetProperty("tasks").GetProperty("state").GetString());
         await Call(new { project = "web", refresh = true });
         Assert.Equal(2, _gh.Reads);
         foreach (var (args, reason) in new (object, string)[] { (new { project = "x" }, "not-found"), (new { project = "two" }, "ambiguous"), (new { project = "" }, "bad-request"), (new { }, "bad-request") })

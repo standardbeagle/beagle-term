@@ -68,6 +68,20 @@ project's open pull requests, open issues and recently merged pull requests on G
 `github.text` says what to do about it. A read that fails keeps the lists of the last good one: `readAt` is when they
 were read, `checkedAt` when GitHub last confirmed them.
 
+**Tasks.** Where the host has worktrack (a task tracker with its own server), `tasks` holds the project's open tasks, read
+through the `worktrack` program with that host's own settings and login. BeagleTerm never reads the token.
+
+- A workspace belongs to the project whose repository it names. A project without one, or a host without worktrack,
+  loses nothing else: `tasks.state` says so (`no-workspace`, `not-installed`, `not-connected`, `not-signed-in`, `reading`, `error`).
+- `ok` with no tasks means none are open.
+- Tasks come by status (doing, blocked, todo, backlog), then the most urgent, then the oldest first. The first 200 are
+  listed; `total` and `counts` cover all that were read. `more` says there are others: one read stops after 20 pages of
+  100 tasks or a minute for a workspace, the least urgent last.
+- An answer up to 60 seconds old is shared by everyone who asks. `refresh` and failed reads work as for GitHub.
+  A new workspace shows after up to 5 minutes, or at once with `refresh`.
+- A slow server holds nothing back: after 5 seconds the answer goes out with `reading` and the last tasks, if any, while
+  the read goes on for the next ask.
+
 ## Prompts: `turn.report`
 
 **Installed on every host, with no setup.** The hooks ship inside the agent plugin that every package and every
