@@ -140,6 +140,37 @@ public sealed class BacklogRpcTests : IDisposable
     }
 
     [Fact]
+    public async Task List_says_which_idle_agent_holds_a_slot_and_which_gave_it_up()
+    {
+        var peer = NewPeer();
+        await CallAsync(peer, "backlog.add", new { project = "beagle-term", prompt = "a" });
+        await CallAsync(peer, "backlog.add", new { project = "origin:github.com/jdoe/app", prompt = "b" });
+        var service = _handler.Service;
+        var other = Directory.CreateDirectory(Path.Combine(_root, "other")).FullName;
+        service.ProjectRoot = key => key.EndsWith("/app", StringComparison.Ordinal) ? other : _root;
+        service.IsLive = _ => true;
+        service.Start = (item, _, _, _) => Task.FromResult(BacklogStartResult.Started("p-" + item.Prompt));
+        var since = _time.GetUtcNow().UtcDateTime;
+        service.FactsOf = pid => pid == "p-a"
+            ? new BacklogAgentFacts("ready", OwnWord: true, TurnEnded: true, WakeUps: 0, Asked: false, IdleSince: since)
+            : new BacklogAgentFacts("ready", IdleSince: since);
+        await service.TickAsync(CancellationToken.None);
+        await service.TickAsync(CancellationToken.None);
+        _time.Advance(BacklogService.IdleGrace);
+        await service.TickAsync(CancellationToken.None);
+
+        var result = (await CallAsync(peer, "backlog.list", new { })).GetProperty("result");
+        JsonElement Slot(string pid) => result.GetProperty("items").EnumerateArray()
+            .Single(i => i.GetProperty("processId").GetString() == pid).GetProperty("slot");
+        Assert.False(Slot("p-a").GetProperty("held").GetBoolean());
+        Assert.Equal(BacklogSlot.FinishedText, Slot("p-a").GetProperty("text").GetString());
+        Assert.True(Slot("p-b").GetProperty("held").GetBoolean());
+        Assert.Contains("screen", Slot("p-b").GetProperty("text").GetString());
+        Assert.Equal(since, Slot("p-b").GetProperty("idleSince").GetDateTime().ToUniversalTime());
+        Assert.Equal((1, 1), (result.GetProperty("running").GetInt32(), result.GetProperty("finishedWaiting").GetInt32()));
+    }
+
+    [Fact]
     public async Task A_subscribed_window_hears_adds_removals_and_pauses()
     {
         var window = NewPeer(window: true);
@@ -194,5 +225,27 @@ public sealed class BacklogRpcTests : IDisposable
         var resumed = await CallAsync(peer, "backlog.resume", new { });
         Assert.False(resumed.GetProperty("result").GetProperty("paused").GetProperty("global").GetBoolean());
         Assert.Equal("unknown-project", Reason(await CallAsync(peer, "backlog.pause", new { project = "nope" })));
+    }
+
+    [Fact]
+    public async Task A_running_item_says_what_its_terminal_asks_and_a_queued_one_says_nothing()
+    {
+        var service = _handler.Service;
+        service.ProjectRoot = _ => _root;
+        service.IsLive = _ => true;
+        service.ActivityOf = _ => "needs-input";
+        service.WhyOf = pid => pid == "p-1"
+            ? new ActivityWhy.Why(ActivityWhy.NeedsYou, "Waiting on you", "Trust this folder?", null, null, null) : null;
+        service.Start = (_, _, _, _) => Task.FromResult(BacklogStartResult.Started("p-1"));
+        var peer = NewPeer();
+        var queued = (await CallAsync(peer, "backlog.add", new { project = "beagle-term", prompt = "x" })).GetProperty("result").GetProperty("item");
+        Assert.True(!queued.TryGetProperty("why", out var none) || none.ValueKind == JsonValueKind.Null);
+
+        await service.TickAsync(CancellationToken.None);
+
+        var item = (await CallAsync(peer, "backlog.list", new { })).GetProperty("result").GetProperty("items")[0];
+        Assert.Equal("running", item.GetProperty("state").GetString());
+        Assert.Equal("Trust this folder?", item.GetProperty("why").GetProperty("detail").GetString());
+        Assert.Equal("needs-you", item.GetProperty("why").GetProperty("level").GetString());
     }
 }

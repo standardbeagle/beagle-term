@@ -6,6 +6,7 @@
     switch (act.act) {
       case 'open': return 'Open';
       case 'go-terminal': return 'Go to terminal';
+      case 'show-terminal': return 'Answer in its terminal';
       case 'open-review': return 'Review';
       case 'answer-interview': return 'Answer';
       case 'answer-in-chat': return 'Answer in chat';
@@ -22,12 +23,13 @@
     }
   }
 
-  /** Every focusable row in Inbox order: Needs you, To review, then Working when unfolded. */
+  /** Every focusable row in Inbox order: Needs you, To review, then Working and No status when unfolded. */
   export function inboxOrder(
-    lists: { needs: InboxEntry[]; review: InboxEntry[]; working: InboxEntry[] },
-    workingOpen: boolean
+    lists: { needs: InboxEntry[]; review: InboxEntry[]; working: InboxEntry[]; noStatus?: InboxEntry[] },
+    workingOpen: boolean,
+    noStatusOpen = true
   ): InboxEntry[] {
-    return [...lists.needs, ...lists.review, ...(workingOpen ? lists.working : [])];
+    return [...lists.needs, ...lists.review, ...(workingOpen ? lists.working : []), ...(noStatusOpen ? lists.noStatus ?? [] : [])];
   }
 </script>
 
@@ -64,6 +66,7 @@
   import { actGoes, performInboxAct } from '$lib/utils/inbox-open';
   import { isStalled, LEAF_TONE, shortAge, stalledWord, type LeafStatus, type Quiet } from '$lib/utils/rail-nodes';
   import { quietOf } from '$lib/stores/rail.svelte';
+  import { NO_STATUS_WORD } from '$lib/utils/activity-why';
   import type { OrbState } from './StateOrb.svelte';
   import StateOrb from './StateOrb.svelte';
   import CountMark from '../marks/CountMark.svelte';
@@ -87,7 +90,8 @@
   const lists = $derived(inbox.lists);
   // Open by default: what is running is the first thing worth a glance; the header still folds it.
   let workingOpen = $state(true);
-  const order = $derived(inboxOrder(lists, workingOpen));
+  let noStatusOpen = $state(true);
+  const order = $derived(inboxOrder(lists, workingOpen, noStatusOpen));
   const empty = $derived(lists.needs.length === 0 && lists.review.length === 0);
 
   // The clock runs only while the lens is mounted (ages, countdowns).
@@ -132,9 +136,10 @@
     return true;
   }
 
-  /** Put focus on one entry, opening Working if it is folded there. */
+  /** Put focus on one entry, opening the section it is folded in. */
   export async function reveal(key: string): Promise<boolean> {
     if (lists.working.some((e) => e.key === key)) workingOpen = true;
+    if (lists.noStatus.some((e) => e.key === key)) noStatusOpen = true;
     await tick();
     if (!rowEl(key)) return false;
     await focusKey(key);
@@ -312,6 +317,8 @@
         if (n.kind === 'process') return n.tile ? 'tty' : 'shell';
         return 'folder';
       }
+      case 'unplaced':
+        return 'agent';
       case 'request':
         return it.request === 'credential' ? 'key' : 'server';
       case 'host':
@@ -353,7 +360,9 @@
     const stalled = stalledOf(entry);
     const [state, ...rest] = entry.phrases;
     if (state) out.push(stalled ? stalledPhrase(stalled) : { key: 'p0', text: state, tone: toneOf(entry) });
-    if (card.said && card.said !== state) out.push({ key: 'said', text: card.said, title: card.said, elide: true });
+    // The question has its own line below: a title that only repeats it is not said twice.
+    const asked = card.said ? askOf(entry)?.toLowerCase().includes(card.said.toLowerCase()) : false;
+    if (card.said && card.said !== state && !asked) out.push({ key: 'said', text: card.said, title: card.said, elide: true });
     if (card.onTask) out.push({ key: 'task', text: card.onTask });
     rest.forEach((text, i) => {
       if (text !== card.said) out.push({ key: `p${i + 1}`, text });
@@ -368,6 +377,7 @@
    * `bctl activity report --evidence`). "terminal waits for input" said that something waited, not what.
    */
   function askOf(entry: InboxEntry): string | null {
+    if (entry.item.kind === 'unplaced') return entry.item.ask;
     if (entry.section !== 'needs' || entry.item.kind !== 'thread') return null;
     const id = (entry.item.node as { activityId?: string | null }).activityId;
     const a = id ? processActivity.get(id) : undefined;
@@ -404,6 +414,7 @@
   /** The terminal a row is about, when it is about one. */
   function terminalOf(entry: InboxEntry): string | null {
     const it = entry.item;
+    if (it.kind === 'unplaced') return it.daemonProcessId;
     return (it.kind === 'thread' || it.kind === 'outcome') && 'activityId' in it.node ? it.node.activityId : null;
   }
   /** Messages that terminal's agent has not read (the daemon's count). */
@@ -516,6 +527,7 @@
                   <button
                     type="button"
                     class="act"
+                    class:answer={askOf(entry) !== null}
                     tabindex={entry.key === stop ? 0 : -1}
                     onclick={() => run(entry.act)}
                     data-testid="inbox-act"
@@ -558,6 +570,32 @@
       {#if workingOpen}
         <ul>
           {#each lists.working as entry (entry.key)}
+            {@render row(entry)}
+          {/each}
+        </ul>
+      {/if}
+    </section>
+  {/if}
+
+  {#if lists.noStatus.length > 0}
+    <section aria-labelledby="inbox-sec-no-status" data-testid="inbox-no-status">
+      <h3 class="sec">
+        <button
+          type="button"
+          class="fold"
+          id="inbox-sec-no-status"
+          title="Agents that have not said whether they are working or done"
+          aria-expanded={noStatusOpen}
+          onclick={() => { noStatusOpen = !noStatusOpen; }}
+        >
+          <span class="chev" class:open={noStatusOpen}><RailIcon name="chev" /></span>
+          <span>{NO_STATUS_WORD}</span><span class="n">{lists.noStatus.length}</span>
+        </button>
+        <span class="line"></span>
+      </h3>
+      {#if noStatusOpen}
+        <ul>
+          {#each lists.noStatus as entry (entry.key)}
             {@render row(entry)}
           {/each}
         </ul>
@@ -739,7 +777,7 @@
     display: flex;
     align-items: center;
     gap: 6px;
-    padding: 0 8px 6px 28px;
+    padding: 0 8px 6px 36px; /* the text column: the body's 8, the 22 px mark and its 6 px gap */
   }
 
   .status {
@@ -779,6 +817,13 @@
   .act.quiet {
     background: transparent;
     color: var(--text-muted);
+  }
+
+  /* The way to the question on the card: after the question itself, the first thing to see. */
+  .act.answer {
+    padding: 3px 12px;
+    border-color: var(--accent-orange);
+    font-weight: 600;
   }
 
   .act.small {
@@ -935,6 +980,7 @@
     overflow: hidden;
     margin-top: 2px;
     font-size: var(--fs-meta);
+    font-weight: 600;
     line-height: 1.4;
     color: var(--text-primary);
   }

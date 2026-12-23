@@ -18,6 +18,8 @@ export interface UnplacedProcess {
   /** The daemon's activity verdict: needs-input, working, idle or unknown. */
   state: string;
   evidence?: string | null;
+  /** Why it is in that state, as the daemon says it (`activity-why.ts` reads it); absent from an older daemon. */
+  why?: unknown;
   startedAt: string;
   lastOutputAt?: string | null;
   title?: string | null;

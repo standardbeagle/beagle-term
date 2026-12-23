@@ -77,6 +77,9 @@ daemon process has no test clock a client can move. The model's fixture picks th
   clock's), its hooks sent as `bctl activity hook` sends them, observed through `process.listActivity`.
 - `one-prompt-on-two-devices` (`Activity/PromptAnswerDriver`): one claude terminal whose program the driver plays (it draws a
   menu, moves its highlight on an arrow, and notes what it was asked and heard on Enter), pressed from a window and a phone.
+- `backlog-one-slot` (`Backlog/BacklogSlotDriver`): a backlog with a running cap of one whose item runs a claude terminal,
+  its hooks sent as `bctl activity hook` sends them, with the service's tick after every step. The items behind it start in
+  fake terminals; handler, terminal and service read one test clock.
 - `claude-turn-hooks` (`Activity/HookOrderDriver`) and `agent-turns` (`Activity/OutcomeSettleDriver`): a claude
   terminal whose hooks (each stamped with when it fired) and reads land in the order the model says; the order of
   arrival is the interleaving, so no pause point is needed.
