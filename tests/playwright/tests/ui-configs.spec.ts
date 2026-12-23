@@ -275,14 +275,14 @@ function watchRequests(page: Page): void {
     if (!type || m.type === 'rpc:progress') return;
     state.open.delete(id);
     const { error, ok, success } = m.payload!;
-    if (/(^|:)error$/.test(m.type) || error || ok === false || success === false) state.failed.push([id, type]);
+    if (/(^|:)error$/.test(m.type) || error || ok === false || success === false) state.failed.push([id, `${type} (${String(m.payload!.message ?? m.payload!.reason ?? error ?? m.type).slice(0, 120)})`]);
   };
   page.on('websocket', (ws) => {
     if (new URL(ws.url()).pathname !== '/ws') return; // Vite's
     state.links++;
     ws.on('framesent', (f) => read(f, true));
     ws.on('framereceived', (f) => read(f, false));
-    ws.on('close', () => { state.links--; state.failed.push(...state.open); state.open.clear(); });
+    ws.on('close', () => { state.links--; state.failed.push(...[...state.open].map(([id, type]): [string, string] => [id, `${type} (link lost)`])); state.open.clear(); });
   });
 }
 
@@ -301,7 +301,8 @@ function fromHere(page: Page): (id: string) => Promise<void> {
       quiet = waiting.length ? 0 : quiet + 1;
       return waiting.length ? waiting.join(', ') : quiet >= 3 ? 'all answered' : 'settling';
     }, { message: `${id}: what it asked for is answered`, intervals: [100], timeout: 20_000 }).toBe('all answered');
-    expect(state.failed.filter(([x]) => !before.has(x)).map(([, type]) => type), `${id}: requests the backend refused`).toEqual([]);
+    const refused = state.failed.filter(([x]) => !before.has(x)).map(([, type]) => type);
+    if (refused.length) throw new Error(`${id}: the backend refused ${[...new Set(refused)].join(', ')}`);
   };
 }
 
