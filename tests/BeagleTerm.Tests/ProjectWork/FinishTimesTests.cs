@@ -13,7 +13,7 @@ public sealed class FinishTimesTests
     /// <summary>A repository whose merged pull requests took these hours, with one open since <paramref name="openFor"/> hours.</summary>
     private static GitHubWork GitHub(double? openFor, params double[] took) => new(GitHubWorkStates.Ok)
     {
-        Merged = took.Select((h, i) => new GitHubMergedPullRequest(i + 1, "m", "b", Now - (long)(h * Hour), Now, Now, false)).ToList(),
+        Merged = took.Select((h, i) => new GitHubMergedPullRequest(i + 1, "m", "b", Now - (long)(h * Hour), Now - (long)(h * Hour), Now, false)).ToList(),
         PullRequests = [new(99, "open", "u", "ann", false, Now, 2, "topic", "abc", false, "yes", null, [], GitHubChecks.None, null, [],
             FirstCommitAt: openFor is { } h ? Now - (long)(h * Hour) : null)],
     };
@@ -43,7 +43,7 @@ public sealed class FinishTimesTests
     }
 
     [Fact]
-    public void TheUsualTime_IsOneThatWasMeasured_AndAMergeBeforeItsFirstCommitIsNone() =>
+    public void TheUsualTime_IsOneThatWasMeasured_AndAMergeBeforeItsStartIsNone() =>
         Assert.Equal(new UsualTime(5, 3 * Hour, 4 * Hour), FinishTimes.Usual(GitHub(null, 5, 1, 4, 2, 3, -1)));
 
     [Fact]
