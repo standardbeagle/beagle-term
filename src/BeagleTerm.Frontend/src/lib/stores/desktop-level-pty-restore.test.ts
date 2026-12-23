@@ -18,6 +18,8 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 
 const handlers = new Map<string, Set<(payload: unknown) => void>>();
 const mockSend = vi.fn();
+// Hoisted: stores subscribe while they are imported.
+const socketListeners = vi.hoisted(() => new Set<(change: unknown) => void>());
 
 vi.mock('$lib/stores/messages', () => ({
   send: (...args: unknown[]) => mockSend(...args),
@@ -27,7 +29,10 @@ vi.mock('$lib/stores/messages', () => ({
     return () => { handlers.get(type)?.delete(handler); };
   }),
   discardQueued: vi.fn(),
-  onConnectionChange: vi.fn(() => () => {}),
+  onConnectionChange: (listener: (change: unknown) => void) => {
+    socketListeners.add(listener);
+    return () => { socketListeners.delete(listener); };
+  },
   getConnectionStatus: vi.fn(() => 'connected')
 }));
 
@@ -87,6 +92,11 @@ async function settle() {
 function reconnectLink(connectionKey: string) {
   emit('connection:stateChanged', { connectionKey, state: 'disconnected' });
   emit('connection:stateChanged', { connectionKey, state: 'connected' });
+}
+
+/** The whole window's socket drops and comes back: every process is bound again, connecting or not. */
+function reconnectSocket() {
+  for (const listener of [...socketListeners]) listener({ status: 'connected', reconnected: true });
 }
 
 /** Every PTY block (not tombstone) on d1's foreground process. */
@@ -1055,7 +1065,8 @@ describe('a desktop-level PTY tile acted on while its verify is in flight', () =
     mockCreateSessionManager.mockImplementation(() => new Promise((r) => { resolves.push(r); }));
     restoreDesktopWithPtyTile(LINKED);
     await settle();
-    reconnectLink('local');
+    // One host's link coming back skips a tile whose first connect is still out; the whole socket's does not.
+    reconnectSocket();
     await settle();
     expect(resolves, 'the restore and the reconnect both connect').toHaveLength(2);
     desktopStore.killProcess('d1', 'tile');
