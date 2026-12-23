@@ -202,14 +202,14 @@ internal static class ModulePackageInstaller
             ExtractContained(nupkgBytes, staging);
 
             var backup = Directory.Exists(moduleDir) ? $"{staging}.old" : null;
-            if (backup != null) Directory.Move(moduleDir, backup);
+            if (backup != null) HeldRename.Run(() => Directory.Move(moduleDir, backup));
             try
             {
-                Directory.Move(staging, moduleDir);
+                HeldRename.Run(() => Directory.Move(staging, moduleDir));
             }
             catch
             {
-                if (backup != null && !Directory.Exists(moduleDir)) Directory.Move(backup, moduleDir);
+                if (backup != null && !Directory.Exists(moduleDir)) HeldRename.Run(() => Directory.Move(backup, moduleDir));
                 throw;
             }
             if (backup != null)

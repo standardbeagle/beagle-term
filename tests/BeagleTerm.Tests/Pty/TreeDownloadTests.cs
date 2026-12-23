@@ -344,7 +344,7 @@ public sealed class TreeDownloadTests : IDisposable
     // ---- staging and naming ----
 
     [Fact]
-    public void Staging_CommitTakesTheFirstFreeName_AndNeverEntersAnExistingFolder()
+    public async Task Staging_CommitTakesTheFirstFreeName_AndNeverEntersAnExistingFolder()
     {
         var downloads = NewDir("Downloads");
         Directory.CreateDirectory(Path.Combine(downloads, "proj"));
@@ -353,7 +353,7 @@ public sealed class TreeDownloadTests : IDisposable
 
         using var staging = TreeDownloadStaging.Begin(downloads, "proj");
         File.WriteAllText(Path.Combine(staging.StagingDir, "theirs.txt"), "new");
-        var final = staging.Commit();
+        var final = await staging.CommitAsync(TestTimeouts.HangToken());
 
         Assert.Equal(Path.Combine(downloads, "proj (3)"), final);
         Assert.Equal("new", File.ReadAllText(Path.Combine(final, "theirs.txt")));
@@ -363,12 +363,12 @@ public sealed class TreeDownloadTests : IDisposable
     }
 
     [Fact]
-    public void Staging_AFileOfTheSameName_IsAlsoACollision()
+    public async Task Staging_AFileOfTheSameName_IsAlsoACollision()
     {
         var downloads = NewDir("Downloads");
         File.WriteAllText(Path.Combine(downloads, "proj"), "a file");
         using var staging = TreeDownloadStaging.Begin(downloads, "proj");
-        Assert.Equal(Path.Combine(downloads, "proj (2)"), staging.Commit());
+        Assert.Equal(Path.Combine(downloads, "proj (2)"), await staging.CommitAsync(TestTimeouts.HangToken()));
     }
 
     [Fact]
