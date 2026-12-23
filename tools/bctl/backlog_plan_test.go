@@ -36,7 +36,7 @@ func TestBacklogPlan_SendsTheMoveAndShowsWhatItChanges(t *testing.T) {
 }
 
 func TestBacklogPlan_RefusesAMoveWithoutAPlaceOrAnItem(t *testing.T) {
-	for _, args := range [][]string{{"--move", "bl_a"}, {"--top"}, {"--move", "bl_a", "--top", "--bottom"}, {"--move", "bl_a", "--priority", "low"}, {"--move", "bl_a", "--rank", "5"}, {"--move", "bl_a", "--rank", "x", "--priority", "low"}, {"bl_a"}} {
+	for _, args := range [][]string{{"--move", "bl_a"}, {"--top"}, {"--move", "bl_a", "--top", "--bottom"}, {"--move", "bl_a", "--priority", "low"}, {"--move", "bl_a", "--rank", "5"}, {"--move", "bl_a", "--rank", "5", "--priority", "low"}, {"--move", "bl_a", "--top", "--from", "low:5"}, {"--move", "bl_a", "--rank", "x", "--priority", "low"}, {"bl_a"}} {
 		c := &fakeCaller{}
 		if code, _, errOut := runBacklogTest(t, c, backlogTestEnv("", true, nil), append([]string{"plan"}, args...)...); code != 1 || !strings.Contains(errOut, "usage") || len(c.calls) != 0 {
 			t.Errorf("%v: exit %d, %q, %d calls", args, code, errOut, len(c.calls))
@@ -46,17 +46,17 @@ func TestBacklogPlan_RefusesAMoveWithoutAPlaceOrAnItem(t *testing.T) {
 
 func TestBacklogMove_PrintsTheMoveThatUndoesIt(t *testing.T) {
 	c := &fakeCaller{answers: map[string][]string{"backlog.reorder": {
-		`{"item":{"id":"bl_a","priority":"normal"},"undo":{"id":"bl_a","priority":"low","rank":2048.0009765625}}`}}}
+		`{"item":{"id":"bl_a","priority":"normal"},"undo":{"id":"bl_a","priority":"low","rank":2048.0009765625,"from":{"priority":"normal","rank":-512.5}}}`}}}
 	env := backlogTestEnv("", true, nil)
 	env.host = "devbox"
 	code, out, errOut := runBacklogTest(t, c, env, "move", "bl_a", "--top")
-	if code != 0 || strings.TrimSpace(out) != "bl_a" || !strings.HasSuffix(errOut, "undo: bctl backlog move bl_a --priority low --rank 2048.0009765625 --host devbox\n") {
+	if code != 0 || strings.TrimSpace(out) != "bl_a" || !strings.HasSuffix(errOut, "undo: bctl backlog move bl_a --priority low --rank 2048.0009765625 --from normal:-512.5 --host devbox\n") {
 		t.Errorf("exit %d out %q err %q", code, out, errOut)
 	}
-	if code, _, _ := runBacklogTest(t, c, env, "move", "bl_a", "--priority", "low", "--rank", "2048.0009765625"); code != 0 {
+	if code, _, _ := runBacklogTest(t, c, env, "move", "bl_a", "--priority", "low", "--rank", "2048.0009765625", "--from", "normal:-512.5", "--order", "0a1b"); code != 0 {
 		t.Fatalf("exit %d", code)
 	}
-	if p := c.last("backlog.reorder"); fmt.Sprint(p["rank"]) != "2048.0009765625" || p["priority"] != "low" {
+	if p := c.last("backlog.reorder"); fmt.Sprint(p["rank"]) != "2048.0009765625" || p["priority"] != "low" || fmt.Sprint(p["from"]) != "map[priority:normal rank:-512.5]" || p["order"] != "0a1b" {
 		t.Errorf("params %v", p)
 	}
 }

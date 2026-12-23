@@ -494,6 +494,40 @@ public sealed class BacklogServiceTests : IDisposable
     }
 
     [Fact]
+    public void An_undo_leaves_a_later_move_by_somebody_else_as_it_is()
+    {
+        var s = NewService(maxRunning: 1);
+        var first = Add(s, "a");
+        var second = Add(s, "a");
+        var third = Add(s, "a");
+        var undo = s.Reorder(new(third.Id, first.Id, null)).Undo!;
+        s.Reorder(new(third.Id, second.Id, null));
+
+        Assert.Equal(BacklogService.Outcome.Changed, s.Plan(undo).Outcome);
+        Assert.Equal(BacklogService.Outcome.Changed, s.Reorder(undo).Outcome);
+        Assert.Equal([first.Id, third.Id, second.Id], BacklogOrder.WithinProject(s.List()).Select(i => i.Id));
+
+        undo = s.Reorder(new(third.Id, first.Id, null)).Undo!;
+        s.Update(third.Id, BacklogPriority.Low, null, null);
+        Assert.Equal(BacklogService.Outcome.Changed, s.Reorder(undo).Outcome);
+        Assert.Equal(BacklogPriority.Low, s.List().Single(i => i.Id == third.Id).Priority);
+    }
+
+    [Fact]
+    public void A_move_is_refused_once_the_queue_it_was_previewed_on_has_changed()
+    {
+        var s = NewService(maxRunning: 1);
+        var low = Add(s, "a", priority: BacklogPriority.Low);
+        var normal = Add(s, "a");
+        var seen = BacklogOrder.Token(s.Plan(new(low.Id, normal.Id, null)).Input!.Items);
+        s.Update(normal.Id, BacklogPriority.Urgent, null, null);
+
+        Assert.Equal(BacklogService.Outcome.Changed, s.Reorder(new(low.Id, normal.Id, null, Order: seen)).Outcome);
+        Assert.Equal(BacklogPriority.Low, s.List().Single(i => i.Id == low.Id).Priority);
+        Assert.Equal(BacklogService.Outcome.Done, s.Reorder(new(low.Id, normal.Id, null, Order: BacklogOrder.Token(s.List()))).Outcome);
+    }
+
+    [Fact]
     public async Task A_run_is_measured_once_when_its_place_comes_free_with_the_time_it_waited()
     {
         var facts = new Dictionary<string, BacklogAgentFacts>();

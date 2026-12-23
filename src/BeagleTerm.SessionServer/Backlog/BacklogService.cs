@@ -657,7 +657,7 @@ internal sealed class BacklogService : IDisposable
         return item;
     }
 
-    internal enum Outcome { Done, NotFound, Busy, NotQueued }
+    internal enum Outcome { Done, NotFound, Busy, NotQueued, Changed }
 
     public Outcome Remove(string id)
     {
@@ -748,13 +748,22 @@ internal sealed class BacklogService : IDisposable
 
     /// <summary>
     /// A move, as facts: just above <paramref name="BeforeId"/>, the top or bottom of <paramref name="Priority"/> (its own when
-    /// null), or the <paramref name="Rank"/> in that priority an earlier move's undo named.
+    /// null), or the <paramref name="Rank"/> in that priority an earlier move's undo named. It is refused as
+    /// <see cref="Outcome.Changed"/> when the item is no longer at <paramref name="From"/> (somebody moved it since), or the
+    /// queue is no longer the one <paramref name="Order"/> names (<see cref="BacklogOrder.Token"/>).
     /// </summary>
-    internal sealed record MoveRequest(string Id, string? BeforeId, string? Position, string? Priority = null, double? Rank = null);
+    internal sealed record MoveRequest(string Id, string? BeforeId, string? Position, string? Priority = null, double? Rank = null,
+        MovePlace? From = null, string? Order = null)
+    {
+        public bool Holds(BacklogItem item, IReadOnlyList<BacklogItem> items) =>
+            (From is null || From == new MovePlace(item.Priority, item.Rank)) && (Order is null || Order == BacklogOrder.Token(items));
+    }
+
+    internal sealed record MovePlace(string Priority, double Rank);
 
     /// <summary>
     /// Moves a queued item. <c>Undo</c> is the move that puts it back, read under the same lock: the priority and rank it had
-    /// (<see cref="BacklogOrder.PutBack"/>).
+    /// (<see cref="BacklogOrder.PutBack"/>), good only while it stays where this move put it.
     /// </summary>
     public (Outcome Outcome, BacklogItem? Item, MoveRequest? Undo) Reorder(MoveRequest move)
     {
@@ -765,10 +774,11 @@ internal sealed class BacklogService : IDisposable
             if (_store.Get(move.Id) is not { } item) return (Outcome.NotFound, null, null);
             if (item.State != BacklogStates.Queued) return (Outcome.NotQueued, item, null);
             var items = _store.List();
+            if (!move.Holds(item, items)) return (Outcome.Changed, item, null);
             if (BacklogOrder.Move(items, item, move.BeforeId, move.Position, move.Priority, move.Rank) is not { } to) return (Outcome.NotFound, null, null);
             moved = to;
             var (priority, rank) = BacklogOrder.PutBack(items, item, moved);
-            undo = new MoveRequest(item.Id, null, null, priority, rank);
+            undo = new MoveRequest(item.Id, null, null, priority, rank, new MovePlace(moved.Item.Priority, moved.Item.Rank));
             _store.Put([.. moved.Respaced, moved.Item]);
         }
         foreach (var r in moved.Respaced) Changed?.Invoke(r);
@@ -796,6 +806,7 @@ internal sealed class BacklogService : IDisposable
         if (move is null) return (Outcome.Done, input, BacklogPlan.Of(input), null);
         if (input.Items.FirstOrDefault(i => i.Id == move.Id) is not { } item) return (Outcome.NotFound, null, null, null);
         if (item.State != BacklogStates.Queued) return (Outcome.NotQueued, null, null, null);
+        if (!move.Holds(item, input.Items)) return (Outcome.Changed, null, null, null);
         if (BacklogOrder.Move(input.Items, item, move.BeforeId, move.Position, move.Priority, move.Rank) is not { } moved) return (Outcome.NotFound, null, null, null);
         var changed = moved.Respaced.Append(moved.Item).ToDictionary(i => i.Id, StringComparer.Ordinal);
         var after = input with { Items = input.Items.Select(i => changed.GetValueOrDefault(i.Id) ?? i).ToList() };

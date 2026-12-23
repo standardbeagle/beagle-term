@@ -487,7 +487,7 @@ exactly the source-adapter pull, so adapters should accept "delegated to BeagleT
 | `backlog.add` | `{project?, cwd?, agent?, prompt, title?, priority?, estimate?, desktop?, source?}` |
 | `backlog.list` | `{project?, subscribe?, window?}` |
 | `backlog.remove` | `{id}` |
-| `backlog.reorder` | `{id, beforeId? \| position?, priority?}`, or `{id, priority, rank}` from an `undo` |
+| `backlog.reorder` | `{id, beforeId? \| position?, priority?}`, or `{id, priority, rank, from}` from an `undo`; `order?` |
 | `backlog.plan` | `{project?, move?: {id, beforeId? \| position?, priority?}}` (§9.1) |
 | `backlog.update` | `{id, priority?, title?, prompt?}` |
 | `backlog.pause` / `backlog.resume` | `{project?}` |
@@ -540,8 +540,12 @@ end, as a range: half of the time by one moment, 8 in 10 by another. It changes 
   With a `project`, `affectedElsewhere` counts the affected items of others.
 - **`assumptions`** says in words what the ranges rest on, among them a machine that is full now.
 
-`backlog.reorder` moves queued items only and answers with `undo` (`{id, priority, rank}`), the move that puts the item
-back. It is the place itself and not a neighbour, which may have moved, changed its priority or started by then.
+`backlog.reorder` moves queued items only and answers with `undo` (`{id, priority, rank, from}`), the move that puts the item
+back. It is the place itself and not a neighbour, which may have moved, changed its priority or started by then. `from`
+is where the move put the item: once somebody else has moved it, the undo is refused with `changed` and their move stands.
+
+A plan answers with `order`, a short text that names the queued items' places. A move that passes it on is refused with
+`changed` when they are no longer the ones the preview was made from.
 
 ## 10. Decisions (resolved 2026-12-08)
 

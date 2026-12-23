@@ -39,10 +39,11 @@ const backlogUsage = `bctl backlog — queue agent sessions for a project; they 
                                     When each item is likely to start and end, as measured on earlier
                                     runs here. With --move: what that move would make earlier and
                                     later. Nothing is changed.
-  bctl backlog move ID (--before ID | --top | --bottom | --rank N) [--priority P]
+  bctl backlog move ID (--before ID | --top | --bottom) [--priority P] [--order T]
                                     Reorder: just above another item (taking its priority), or to the
                                     top or bottom of its priority, or of the one given; prints the
-                                    move that undoes it (--rank is the exact place it names)
+                                    move that undoes it, refused once somebody else has moved the
+                                    item. --order: only if the queue is still the one a plan showed
   bctl backlog pause [--project P]     Stop starting queued items (every project, or one);
   bctl backlog resume [--project P]    agents already running carry on
   bctl backlog retry ID        Queue a failed or finished item again
@@ -649,11 +650,15 @@ func runBacklog(c caller, sub string, args []string, env backlogEnv, out, errOut
 		return 0
 
 	case "move":
-		params, rest, err := takeMove(flags)
+		order, rest := takeStringFlag(flags, "--order")
+		params, rest, err := takeMove(rest)
 		if err != nil || params == nil || len(rest) != 1 || strings.HasPrefix(rest[0], "--") {
-			return fail("usage: bctl backlog move ID (--before ID | --top | --bottom | --rank N) [--priority P]")
+			return fail("usage: bctl backlog move ID (--before ID | --top | --bottom) [--priority P] [--order T]")
 		}
 		params["id"] = rest[0]
+		if order != "" {
+			params["order"] = order
+		}
 		raw, code := call("backlog.reorder", params)
 		if code != 0 {
 			return code

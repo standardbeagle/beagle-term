@@ -1,3 +1,7 @@
+using System.Globalization;
+using System.Security.Cryptography;
+using System.Text;
+
 namespace BeagleTerm.SessionServer.Backlog;
 
 /// <summary>What is paused: everything (<see cref="Global"/>) and/or named projects.</summary>
@@ -112,8 +116,8 @@ internal static class BacklogOrder
     /// <summary>
     /// The place that puts an item back after <paramref name="moved"/>: the priority and rank it had, so nothing that happens
     /// to its neighbours meanwhile changes what an undo means. When the move spread the ranks of its own band, the rank
-    /// between the same two neighbours there. (A spread by a LATER move can leave it a place or two off: that takes some 50
-    /// moves into one gap.)
+    /// between the same two neighbours there. A spread by a LATER move changes the ranks this one names; the service then
+    /// refuses the undo (<see cref="BacklogService.Outcome.Changed"/>), since the item is no longer where this move put it.
     /// </summary>
     public static (string Priority, double Rank) PutBack(IEnumerable<BacklogItem> items, BacklogItem item, Moved moved)
     {
@@ -123,6 +127,17 @@ internal static class BacklogOrder
         return (item.Priority, after is null
             ? moved.Respaced.Max(i => i.Rank) + RankStep
             : RankBefore(moved.Respaced, moved.Respaced.First(i => i.Id == after.Id), item.Id)!.Value);
+    }
+
+    /// <summary>
+    /// The queued items' places as a short text, equal while no item was added, started, removed or moved: a caller that
+    /// previewed a move names the one it saw.
+    /// </summary>
+    public static string Token(IEnumerable<BacklogItem> items)
+    {
+        var places = string.Join('\n', items.Where(i => i.State == BacklogStates.Queued).OrderBy(i => i.Id, StringComparer.Ordinal)
+            .Select(i => string.Create(CultureInfo.InvariantCulture, $"{i.Id} {i.Priority} {i.Rank:R}")));
+        return Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(places)))[..16];
     }
 
     /// <summary>A new item's rank: after everything of its project and priority.</summary>

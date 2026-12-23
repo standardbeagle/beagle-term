@@ -251,12 +251,17 @@ public sealed class BacklogRpcTests : IDisposable
             .Select(i => (i.GetProperty("id").GetString()!, i.TryGetProperty("effect", out var e) ? e.GetString() : null)));
         Assert.Equal([b, a, c], BacklogOrder.WithinProject(_handler.Service.List()).Select(i => i.Id));
         await CallAsync(peer, "backlog.remove", new { id = c });
+        // The queue is no longer the one that plan showed.
+        Assert.Equal("changed", Reason(await CallAsync(peer, "backlog.reorder", new { id = a, position = "top", order = plan.GetProperty("order").GetString() })));
 
         // A move answers with the one that puts it back.
         var undo = (await CallAsync(peer, "backlog.reorder", new { id = a, position = "top", priority = "high" })).GetProperty("result").GetProperty("undo");
         await CallAsync(peer, "backlog.reorder", undo);
         Assert.Equal([(b, "normal"), (a, "normal")], BacklogOrder.WithinProject(_handler.Service.List()).Select(i => (i.Id, i.Priority)));
+        Assert.Equal("changed", Reason(await CallAsync(peer, "backlog.reorder", undo)));
         Assert.Equal("bad-request", Reason(await CallAsync(peer, "backlog.reorder", new { id = a, rank = 5 })));
+        Assert.Equal("bad-request", Reason(await CallAsync(peer, "backlog.reorder", new { id = a, rank = 5, priority = "high" })));
+        Assert.Equal("bad-request", Reason(await CallAsync(peer, "backlog.reorder", new { id = a, rank = 5, priority = "high", from = new { priority = "high" } })));
         Assert.Equal("bad-request", Reason(await CallAsync(peer, "backlog.reorder", new { id = a, rank = "5", priority = "high" })));
         Assert.Equal("bad-request", Reason(await CallAsync(peer, "backlog.reorder", new { id = a, rank = 5, priority = "high", beforeId = b })));
 

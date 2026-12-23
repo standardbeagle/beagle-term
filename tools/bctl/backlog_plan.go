@@ -13,11 +13,12 @@ import (
 )
 
 // takeMove takes the flags that say where a backlog item goes. Nil without any of them. --rank with --priority is the
-// exact place an earlier move's undo names.
+// exact place an earlier move's undo names, good only while the item is still at --from.
 func takeMove(flags []string) (map[string]any, []string, error) {
 	before, rest := takeStringFlag(flags, "--before")
 	priority, rest := takeStringFlag(rest, "--priority")
 	rank, rest := takeStringFlag(rest, "--rank")
+	from, rest := takeStringFlag(rest, "--from")
 	top, bottom := hasFlag(rest, "--top"), hasFlag(rest, "--bottom")
 	rest = dropFlag(dropFlag(rest, "--top"), "--bottom")
 	params := map[string]any{}
@@ -34,11 +35,15 @@ func takeMove(flags []string) (map[string]any, []string, error) {
 		params["position"] = "bottom"
 		picked++
 	}
-	if rank != "" {
-		if _, err := strconv.ParseFloat(rank, 64); err != nil || priority == "" {
-			return nil, rest, errors.New("--rank is a number, with --priority")
+	if rank != "" || from != "" {
+		fromPriority, fromRank, _ := strings.Cut(from, ":")
+		_, err := strconv.ParseFloat(rank, 64)
+		_, fromErr := strconv.ParseFloat(fromRank, 64)
+		if err != nil || fromErr != nil || priority == "" || fromPriority == "" {
+			return nil, rest, errors.New("--rank is a number, with --priority and --from PRIORITY:RANK")
 		}
 		params["rank"] = json.Number(rank)
+		params["from"] = map[string]any{"priority": fromPriority, "rank": json.Number(fromRank)}
 		picked++
 	}
 	if picked == 0 && priority == "" {
@@ -60,6 +65,10 @@ func undoLine(raw json.RawMessage, host string) string {
 			ID       string      `json:"id"`
 			Priority string      `json:"priority"`
 			Rank     json.Number `json:"rank"`
+			From     struct {
+				Priority string      `json:"priority"`
+				Rank     json.Number `json:"rank"`
+			} `json:"from"`
 		} `json:"undo"`
 	}
 	if json.Unmarshal(raw, &r) != nil || r.Undo == nil || r.Undo.Rank == "" {
@@ -69,7 +78,8 @@ func undoLine(raw json.RawMessage, host string) string {
 	if host != "" {
 		on = " --host " + host
 	}
-	return fmt.Sprintf("undo: bctl backlog move %s --priority %s --rank %s%s\n", r.Undo.ID, r.Undo.Priority, r.Undo.Rank, on)
+	return fmt.Sprintf("undo: bctl backlog move %s --priority %s --rank %s --from %s:%s%s\n", r.Undo.ID, r.Undo.Priority, r.Undo.Rank,
+		r.Undo.From.Priority, r.Undo.From.Rank, on)
 }
 
 // priorityIgnored says so when a session server from before moves took a priority left the item's as it was.

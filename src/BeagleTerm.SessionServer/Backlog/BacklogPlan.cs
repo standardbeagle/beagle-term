@@ -135,6 +135,7 @@ internal static class BacklogPlan
         return own.Count >= MinRuns ? ("project", own) : ("host", host.Count >= MinRuns ? host : []);
     }
 
+    /// <summary>Each sort's durations, shortest first: a draw is by place, so it must not depend on the order the store kept them in.</summary>
     private sealed class Samples(IReadOnlyList<BacklogRun> runs)
     {
         private readonly Dictionary<(string, string), double[]> _of = [];
@@ -142,7 +143,7 @@ internal static class BacklogPlan
         public double[] For(BacklogItem item)
         {
             if (!_of.TryGetValue((item.Project, item.Agent), out var held))
-                _of[(item.Project, item.Agent)] = held = Like(runs, item.Project, item.Agent).Runs.Select(r => r.HeldSeconds).ToArray();
+                _of[(item.Project, item.Agent)] = held = Like(runs, item.Project, item.Agent).Runs.Select(r => r.HeldSeconds).Order().ToArray();
             return held;
         }
     }

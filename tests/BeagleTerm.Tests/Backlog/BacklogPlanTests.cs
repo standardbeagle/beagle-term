@@ -39,6 +39,14 @@ public sealed class BacklogPlanTests
     }
 
     [Fact]
+    public void The_order_the_runs_are_kept_in_changes_nothing()
+    {
+        BacklogItem[] items = [Item("a"), Item("a"), Item("b")];
+        BacklogRun[] runs = [.. Runs("a", 10, 45, 20, 90, 30), .. Runs("b", 5, 60, 15)];
+        Assert.Equal(BacklogPlan.Of(Input(items, runs)), BacklogPlan.Of(Input(items, [.. runs.Reverse()])));
+    }
+
+    [Fact]
     public void With_too_few_measured_runs_no_end_is_named_and_nothing_starts_after_it()
     {
         var (a, b) = (Item("a"), Item("a"));

@@ -18,7 +18,7 @@ namespace BeagleTerm.SessionServer.Backlog;
 /// a subscriber then hears <c>backlog.changed {item}</c>, <c>backlog.removed {id}</c> and <c>backlog.state</c>.</item>
 /// <item><c>backlog.plan {project?, move?: {id, beforeId? | position?, priority?}}</c> → when each item is likely to start and
 /// end, and with a move what it would make earlier and later; changes nothing (DESIGN.md §9.1).</item>
-/// <item><c>backlog.remove {id}</c>, <c>backlog.reorder {id, beforeId? | position?, priority? | priority, rank}</c> → <c>{item, undo}</c>,
+/// <item><c>backlog.remove {id}</c>, <c>backlog.reorder {id, beforeId? | position?, priority? | priority, rank, from, order?}</c> → <c>{item, undo}</c>,
 /// <c>backlog.update {id, priority?, title?, prompt?}</c>, <c>backlog.retry {id}</c>,
 /// <c>backlog.clear {project?}</c> (forgets ended items: "Clear finished").</item>
 /// <item><c>backlog.pause {project?}</c> / <c>backlog.resume {project?}</c>: global without a project.</item>
@@ -474,6 +474,8 @@ internal sealed class BacklogRpcHandler : RpcHandlerBase
         outcome switch
         {
             BacklogService.Outcome.NotFound => RefuseAsync(client, request, "No such backlog item", "not-found", ct),
+            BacklogService.Outcome.Changed => RefuseAsync(client, request, "The queue has changed since; look at it again before you move this item",
+                "changed", ct),
             BacklogService.Outcome.Busy => RefuseAsync(client, request, "That item is starting; try again in a moment", "starting", ct),
             _ => RefuseAsync(client, request, "That item has already started", "not-queued", ct),
         };
@@ -495,12 +497,12 @@ internal sealed class BacklogRpcHandler : RpcHandlerBase
             await RefuseAsync(client, request, wrong!, "bad-request", ct);
             return;
         }
-        var (outcome, item, undo) = Service.Reorder(move);
+        var (outcome, item, undo) = Service.Reorder(move with { Order = Clean(request.GetStringParam("order"), MaxIdChars) });
         if (outcome != BacklogService.Outcome.Done) await RefuseOutcomeAsync(client, request, outcome, ct);
         else await client.ReplyAsync(request, new
         {
             item = Wire(item!),
-            undo = new { id = undo!.Id, priority = undo.Priority, rank = undo.Rank },
+            undo = new { id = undo!.Id, priority = undo.Priority, rank = undo.Rank, from = new { priority = undo.From!.Priority, rank = undo.From.Rank } },
         }, ct);
     }
 
@@ -512,8 +514,9 @@ internal sealed class BacklogRpcHandler : RpcHandlerBase
         if (get("rank") is { ValueKind: not (JsonValueKind.Null or JsonValueKind.Undefined) } told)
         {
             if (told.ValueKind != JsonValueKind.Number || !told.TryGetDouble(out var rank) || !double.IsFinite(rank)) return (null, "The rank is invalid");
-            if (before is not null || position is not null || priority is null) return (null, "A rank goes with a priority alone: it is the place a move's undo names");
-            return BacklogPriority.IsValid(priority) ? (new(id, null, null, priority, rank), null) : (null, "The priority is invalid");
+            if (before is not null || position is not null || priority is null || ReadPlace(get("from")) is not { } from)
+                return (null, "A rank goes with a priority and from: they are the places a move's undo names");
+            return BacklogPriority.IsValid(priority) ? (new(id, null, null, priority, rank, from), null) : (null, "The priority is invalid");
         }
         if (before is null && position is not ("top" or "bottom")) return (null, "Give beforeId, or position top or bottom");
         if (priority is null) return (new(id, before, position), null);
@@ -521,6 +524,12 @@ internal sealed class BacklogRpcHandler : RpcHandlerBase
         return BacklogPriority.IsValid(priority) ? (new(id, null, position, priority), null) : (null, "The priority is invalid");
         string? Text(string name) => get(name) is { ValueKind: JsonValueKind.String } v ? v.GetString() : null;
     }
+
+    private static BacklogService.MovePlace? ReadPlace(JsonElement? place) =>
+        place is { ValueKind: JsonValueKind.Object } p
+        && p.TryGetProperty("priority", out var priority) && priority.ValueKind == JsonValueKind.String && BacklogPriority.IsValid(priority.GetString()!)
+        && p.TryGetProperty("rank", out var told) && told.ValueKind == JsonValueKind.Number && told.TryGetDouble(out var rank) && double.IsFinite(rank)
+            ? new(priority.GetString()!, rank) : null;
 
     // ---- the plan (DESIGN.md §9.1) ----------------------------------------------------------------------------------
 
@@ -555,6 +564,7 @@ internal sealed class BacklogRpcHandler : RpcHandlerBase
         return new
         {
             at = Ms(input.Now),
+            order = BacklogOrder.Token(input.Items),
             items = shown.Select(r => new
             {
                 id = r.Plan.Item.Id,

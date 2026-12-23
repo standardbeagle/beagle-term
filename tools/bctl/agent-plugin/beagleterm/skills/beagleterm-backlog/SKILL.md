@@ -76,7 +76,8 @@ unpushed is removed; one that holds work is kept and its state says why (`kept: 
     bctl backlog clear                               # forget finished and failed items
 
 MCP: `backlog_list`, `backlog_plan`, `backlog_reorder` (`before_id` or `position`), `backlog_remove`, `backlog_retry`, `backlog_clear`.
-`--before` puts an item just above another and gives it that item's priority. A move prints the command that undoes it (MCP: pass the reply's `undo` priority and rank).
+`--before` puts an item just above another and gives it that item's priority. A move prints the command that undoes it (MCP: pass the reply's `undo` priority, rank and from); it is refused once somebody else has moved the item.
+To move only if the queue is still the one a plan showed, pass that plan's `order` (`--order`, from `--json`).
 Before you move an item ahead of others, look at what it makes later. Times are ranges measured on earlier runs
 here; "no basis yet" means too few runs were measured, so don't state a time.
 
