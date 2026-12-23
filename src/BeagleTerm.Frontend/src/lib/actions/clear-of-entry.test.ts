@@ -1,5 +1,6 @@
 // @vitest-environment happy-dom
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import { tick } from 'svelte';
 import { clearOfEntry } from './clear-of-entry';
 
 /** happy-dom lays nothing out: each element's place is what the test says. */
@@ -70,17 +71,20 @@ describe('clearOfEntry', () => {
     expect(bottom()).toBe('36px');
   });
 
-  it('makes room for a menu that opens, and takes the place back when it closes', () => {
+  it('makes room for a menu that opens, and takes the place back when it closes', async () => {
     box(entry(), 0, 60, 1280, 40);
     action = clearOfEntry(stack(), false);
     const menu = document.createElement('div');
     menu.className = 'leader-menu';
     box(menu, 260, 400, 760, 328);
+    // As in the window: the notifications are told first, and the menu is drawn or removed after that.
+    action.update();
     document.body.append(menu);
-    action.update();
+    await tick();
     expect(bottom()).toBe('408px');
-    menu.remove();
     action.update();
+    menu.remove();
+    await tick();
     expect(bottom()).toBe('36px');
   });
 
@@ -114,9 +118,12 @@ describe('clearOfEntry', () => {
     expect(bottom()).toBe('292px');
   });
 
-  it('lets go of everything when the last notification goes', () => {
+  it('lets go of everything when the last notification goes', async () => {
     box(entry(), 0, 700, 1280, 60);
-    clearOfEntry(stack()).destroy();
+    const last = clearOfEntry(stack());
+    last.update();
+    last.destroy();
+    await tick();
     expect(observed.size + watchedPlaces.size).toBe(0);
   });
 });

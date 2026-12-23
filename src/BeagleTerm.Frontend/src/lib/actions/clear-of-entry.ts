@@ -1,3 +1,4 @@
+import { tick } from 'svelte';
 import { placeToasts, type Box } from '$lib/utils/toast-placement';
 
 /** The places the user types in: a terminal's command bar, a chat's entry. */
@@ -46,12 +47,20 @@ export function clearOfEntry(node: HTMLElement, _trigger?: unknown) {
     node.style.setProperty('--toast-max-height', `${maxHeight}px`);
   }
 
+  let gone = false;
+  /** The leader's menu comes after the notifications in the window, so it is drawn, or removed, only after this. */
+  async function placeOnceDrawn() {
+    await tick();
+    if (!gone) place();
+  }
+
   place();
   window.addEventListener('resize', place);
   document.addEventListener('focusin', place);
   return {
-    update: place,
+    update: placeOnceDrawn,
     destroy() {
+      gone = true;
       sizes?.disconnect();
       for (const observer of moves) observer.disconnect();
       window.removeEventListener('resize', place);
