@@ -179,7 +179,8 @@
     // A side panel sits beside a live terminal that can keep focus; Escape typed there is the
     // program's (vim, Claude Code), not a request to close this panel.
     if (shouldYieldToTerminal(e)) return;
-    if (e.key === 'Escape') {
+    // Escape that the command bar used (a typed line, its error) is used up: one press does one thing.
+    if (e.key === 'Escape' && !e.defaultPrevented) {
       if (editingVar) {
         cancelEdit();
       } else if (showNewForm) {
