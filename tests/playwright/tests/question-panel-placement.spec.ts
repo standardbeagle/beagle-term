@@ -1,3 +1,4 @@
+// e2e: linux
 /**
  * The question panel sits beside the desktop's tiles when there is room, and above them at full width when the window
  * is narrow or portrait (`utils/notice-placement.ts`, NoticeFrame). One real terminal posts two questions with bctl and

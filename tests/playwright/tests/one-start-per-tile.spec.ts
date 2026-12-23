@@ -1,3 +1,4 @@
+// e2e: windows: not yet tried on Linux
 /**
  * One terminal tile in two windows (AGENTS.md, "A tile's command is started once"): the user opens a second window
  * just after `/tile`, when the tile is on its desktop and its command has not started. Both windows ask for it. The command

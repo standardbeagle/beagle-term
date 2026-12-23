@@ -740,6 +740,9 @@ public sealed partial class SessionServer
         }
     }
 
+    /// <summary>Lines that resume an agent, held by the last server: waited on again. Once this one serves.</summary>
+    internal void StartHeldResumes() => _processHandler.StartHeldResumes();
+
     /// <summary>
     /// The adopter's last step, after this daemon has bound the socket: every handed terminal becomes
     /// a <see cref="ManagedProcess"/> / <see cref="ManagedSession"/> of this daemon over its adopted

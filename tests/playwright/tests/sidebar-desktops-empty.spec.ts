@@ -1,3 +1,4 @@
+// e2e: linux
 /**
  * The rail before it has desktops (spec v11 §4.4, phase 1b): "Loading desktops…" while the layout
  * request is out, "Could not load your desktops." with a Retry when every attempt failed, and the

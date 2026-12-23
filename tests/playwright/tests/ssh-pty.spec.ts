@@ -1,3 +1,4 @@
+// e2e: windows: branches on win32
 import type { BrowserContext, Page } from '@playwright/test';
 import { resolve } from 'path';
 import * as fs from 'fs';

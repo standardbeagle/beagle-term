@@ -1,3 +1,4 @@
+// e2e: windows: not yet tried on Linux
 /**
  * The phone's "What's new" sheet (`src/mobile/components/WhatsNew.svelte`) reads on a phone: nothing runs off the
  * side, and the text sits inset from the screen's edges, in portrait and in landscape.

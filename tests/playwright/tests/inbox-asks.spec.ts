@@ -1,3 +1,4 @@
+// e2e: linux
 /**
  * A terminal no desktop shows stops at a question, as an agent the backlog started does. The Inbox raises it with the
  * daemon's words, its button brings the terminal here, and it leaves the Inbox once the user has answered.

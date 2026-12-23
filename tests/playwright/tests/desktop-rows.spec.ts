@@ -1,3 +1,4 @@
+// e2e: linux
 /**
  * The sidebar's Desktops tab: its name, and what a desktop's row says first.
  *

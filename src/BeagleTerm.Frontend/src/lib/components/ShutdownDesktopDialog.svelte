@@ -184,7 +184,7 @@
   }
 
   .go-btn {
-    color: var(--intent-error);
+    color: var(--tx-error);
     border-color: var(--intent-error);
   }
 

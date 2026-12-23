@@ -1,3 +1,4 @@
+// e2e: linux
 /**
  * A machine that cannot be reached (docs/features/cli.md, Decision 7): the console says why, in the output, with what
  * to do next, and the command line goes back to the machine that works. The host name is reserved never to resolve.

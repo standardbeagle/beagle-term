@@ -101,12 +101,16 @@ internal static class ClaudeResumeArgv
     /// </summary>
     internal static ResumeCommand? ForNamedSession(IReadOnlyList<string> argv, string? cwd)
     {
-        var id = argv.TakeWhile(a => a != "--").Contains("--fork-session", StringComparer.Ordinal)
-            ? GivenSessionId(argv) : ClaudeTurnTail.FromArgv(argv)?.SessionId;
+        var id = OwnSessionId(argv);
         return id is not null && Build(argv, id, keepPrint: false) is { } resume
             ? new ResumeCommand(resume, cwd) { Synthesized = true }
             : null;
     }
+
+    /// <summary>The conversation this argv runs in, not one it only copies; null when it does not say.</summary>
+    internal static string? OwnSessionId(IReadOnlyList<string> argv) =>
+        argv.TakeWhile(a => a != "--").Contains("--fork-session", StringComparer.Ordinal)
+            ? GivenSessionId(argv) : ClaudeTurnTail.FromArgv(argv)?.SessionId;
 
     private static string? GivenSessionId(IReadOnlyList<string> argv)
     {
