@@ -136,7 +136,7 @@ export const readableNames = (rows: Locator, lead = ''): Promise<Record<string, 
       return r.left >= box.left - 1 && r.right <= box.right + 1 && r.bottom <= pair.bottom + 2 ? text.textContent![i] : '';
     });
     // A cut part spends its last letter's room on the ellipsis.
-    if (part.scrollWidth > part.clientWidth + 1) inside.splice(part.matches('.pt') ? inside.findIndex(Boolean) : inside.findLastIndex(Boolean), 1);
+    if (part.scrollWidth > part.clientWidth + 1) inside.splice(part.matches('.pt') ? inside.findIndex(Boolean) : inside.length - 1 - [...inside].reverse().findIndex(Boolean), 1);
     return inside.join('');
   });
   const { processId, rowKey } = (e as HTMLElement).dataset;
