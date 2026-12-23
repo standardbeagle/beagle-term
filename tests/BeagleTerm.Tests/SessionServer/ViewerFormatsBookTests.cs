@@ -2,6 +2,7 @@ using System.Text;
 using System.Text.Json;
 using BeagleTerm.Formatting;
 using BeagleTerm.SessionServer;
+using BeagleTerm.Terminal;
 using BeagleTerm.Tests.Helpers;
 using Microsoft.Extensions.Time.Testing;
 using Xunit;
