@@ -58,7 +58,15 @@ internal sealed class ModulePackageUploads(Func<string> folder, Func<string, Dis
         }
 
         if (!_uploads.TryGetValue(key, out var upload)) return "The module package is no longer being received; install it again";
-        await upload.Turn.WaitAsync(ct);
+        try
+        {
+            await upload.Turn.WaitAsync(ct);
+        }
+        catch (OperationCanceledException)
+        {
+            Drop(client, id); // The connection ended, maybe between its clean-up and this upload being listed.
+            throw;
+        }
         try
         {
             if (!_uploads.ContainsKey(key)) return "The module package is no longer being received; install it again";
@@ -81,7 +89,6 @@ internal sealed class ModulePackageUploads(Func<string> folder, Func<string, Dis
         finally
         {
             upload.Turn.Release();
-            // The connection may have ended between its clean-up and this upload being listed.
             if (ct.IsCancellationRequested) Drop(client, id);
         }
     }
