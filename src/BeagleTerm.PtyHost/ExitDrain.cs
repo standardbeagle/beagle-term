@@ -18,7 +18,7 @@ namespace BeagleTerm.PtyHost;
 ///
 /// <para>
 /// The one place this is decided, for the PTY host, the session server and the window (the last two through
-/// BeagleTerm.Core). Model: tests/Statewalk/models/checked/program-end.kdl.
+/// BeagleTerm.Core). Models: tests/Statewalk/models/checked/program-end.kdl, last-output.kdl.
 /// </para>
 /// </summary>
 internal sealed class ExitDrain(TimeProvider clock, bool mayFlood) : IDisposable
@@ -29,8 +29,12 @@ internal sealed class ExitDrain(TimeProvider clock, bool mayFlood) : IDisposable
     /// <summary>All the time spent waiting for output after the exit, bytes or not.</summary>
     public static readonly TimeSpan EmptyLimit = TimeSpan.FromSeconds(10);
 
-    /// <summary>All that is read after the exit from a terminal something may still write to.</summary>
-    public const long MaxAfterExit = 1024 * 1024;
+    /// <summary>
+    /// Once more than this was read after the exit, a terminal something may still write to is not read again (so one read
+    /// goes past it). Half of what the PTY host keeps: a child that never stops cannot push the program's own last output
+    /// out of it.
+    /// </summary>
+    public const long MaxAfterExit = 512 * 1024;
 
     /// <summary>
     /// How much longer to wait for output, or null when that was all of it.

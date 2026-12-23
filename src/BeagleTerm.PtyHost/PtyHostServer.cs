@@ -372,6 +372,7 @@ internal sealed class HostSession
     private string? _note;
     private bool _readDone;
     private bool _exited;
+    private long _endAtExit;
     private int _exitCode;
     private int _exitSignal;
     private HostClient? _exitToldTo;
@@ -582,12 +583,17 @@ internal sealed class HostSession
                 if (n <= 0) break;
                 lock (_lock)
                 {
+                    if (_readDone) return; // the end was decided while this read waited
                     var at = (int)(_end % RingBytes);
                     var first = Math.Min(n, RingBytes - at);
                     Buffer.BlockCopy(buffer, 0, _ring, at, first);
                     if (first < n) Buffer.BlockCopy(buffer, first, _ring, 0, n - first);
                     _end += n;
                     _lastOutputAt = Stopwatch.GetTimestamp();
+                    // Here, not only when the quiet is looked at: a child that never stops writing pushes the program's
+                    // own last output out of the ring long before that.
+                    if (_exited && ExitDrain.Left(TimeSpan.Zero, TimeSpan.Zero, _end - _endAtExit, mayFlood: true) is null)
+                        break;
                 }
                 _kick.Release();
             }
@@ -602,17 +608,16 @@ internal sealed class HostSession
 
     private void OnExited(object? sender, PtyExitedEventArgs? e)
     {
-        long endAtExit;
         lock (_lock)
         {
             if (_exited) return;
             _exited = true;
-            endAtExit = _end;
+            _endAtExit = _end;
             _exitCode = e?.ExitCode ?? _pty.ExitCode;
             _exitSignal = e?.ExitSignal ?? 0;
         }
         _log.Write($"session {Id} pid {Pid} exited ({_exitCode}{(_exitSignal != 0 ? $", signal {_exitSignal}" : "")})");
-        _ = Task.Run(() => EndOutputWhenQuietAsync(endAtExit, Stopwatch.GetTimestamp()));
+        _ = Task.Run(() => EndOutputWhenQuietAsync(Stopwatch.GetTimestamp()));
         _kick.Release();
     }
 
@@ -620,7 +625,7 @@ internal sealed class HostSession
     /// The read normally reaches the end of the output once the child is gone. If a pseudoconsole keeps its pipe open, the
     /// exit is told when nothing more has come for a while (<see cref="ExitDrain"/>) rather than never.
     /// </summary>
-    private async Task EndOutputWhenQuietAsync(long endAtExit, long exitedAt)
+    private async Task EndOutputWhenQuietAsync(long exitedAt)
     {
         while (true)
         {
@@ -629,7 +634,7 @@ internal sealed class HostSession
             {
                 if (_readDone) return;
                 left = ExitDrain.Left(Stopwatch.GetElapsedTime(Math.Max(_lastOutputAt, exitedAt)),
-                    Stopwatch.GetElapsedTime(exitedAt), _end - endAtExit, mayFlood: true);
+                    Stopwatch.GetElapsedTime(exitedAt), _end - _endAtExit, mayFlood: true);
                 if (left is null) _readDone = true;
             }
             if (left is not { } wait) break;
