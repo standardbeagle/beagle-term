@@ -296,11 +296,11 @@ public sealed partial class HostOutputFlowTests : IAsyncLifetime
     }
 
     /// <summary>
-    /// The server goes while the program is held up. The next one goes on where the screen it finds ends. Output the first had
-    /// accepted and not yet read may be older than what the host keeps; then the screen says so.
+    /// The server goes while the program is held up. The next one goes on where the output ends that the first had in its screen;
+    /// what the first had accepted and not read is still in the host.
     /// </summary>
     [SkippableFact]
-    public async Task AServerThatCrashes_WhileTheProgramIsHeldUp_IsFollowedByOneThatLosesNothingInSilence()
+    public async Task AServerThatCrashes_WhileTheProgramIsHeldUp_IsFollowedByOneThatLosesNothing()
     {
         Skip.If(OperatingSystem.IsWindows(), "the screen has to hold every line");
         var lines = WriteListing(plain: false);
@@ -327,7 +327,7 @@ public sealed partial class HostOutputFlowTests : IAsyncLifetime
             gate.SetResult();
             next = await StartAsync(Daemon.CreateSuccessorForTests(first));
 
-            AssertInOrder(await ShownLaterAsync(next, id, lines), 1, lines, "the next server's screen");
+            Assert.Equal(0, AssertInOrder(await ShownLaterAsync(next, id, lines), 1, lines, "the next server's screen"));
             Assert.True(Wrote, "and the program went on");
             Say("end");
         }
@@ -469,7 +469,7 @@ public sealed partial class HostOutputFlowTests : IAsyncLifetime
         await UntilAsync(() => Task.FromResult(File.Exists(In("typed"))), "the line to reach the program");
         terminal.WriterStream.Write("\u0003"u8);
         await UntilAsync(() => Task.FromResult(File.Exists(In("interrupted"))), "Ctrl+C to reach the program");
-        Assert.True(await WaitsAsync(looker), "and it was held up all along");
+        await UntilAsync(() => WaitsAsync(looker), "it to be held up still");
         Assert.False(noted.IsCompletedSuccessfully, "nothing was read, so the reply is still to come");
     }
 

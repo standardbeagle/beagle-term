@@ -39,6 +39,29 @@ public class UserDraftTests
     [InlineData("\u001b[67;46;3;1;8;1_")] // win32-input-mode Ctrl-C
     public void EnterCtrlCAndCtrlU_EndTheDraft(string clear) => Assert.Equal(0, Draft("hey", clear));
 
+    [Theory]
+    [InlineData("\u0003", 1)]
+    [InlineData("\u0003\u0003", 2)]
+    [InlineData("\u001b[99;5u", 1)]              // kitty
+    [InlineData("\u001b[99;5:1u\u001b[99;5:3u", 1)] // kitty, press and release
+    [InlineData("\u001b[99;133u", 1)]            // kitty, Num Lock on
+    [InlineData("\u001b[99;69u", 1)]             // kitty, Caps Lock on
+    [InlineData("\u001b[67;46;3;1;8;1_\u001b[67;46;3;0;8;1_", 1)] // win32-input-mode, press and release
+    [InlineData("\u001b[67;46;3;1;4;1_", 1)]     // win32-input-mode, right Ctrl
+    [InlineData("\u001b[200~a\u0003b\u001b[201~", 0)] // inside a paste it is text
+    [InlineData("\u001b[99u\u001b[99;6uc\r\u0015\u0004", 0)]
+    public void CtrlC_IsCountedInEachFormATerminalIsSent(string input, int times)
+    {
+        var user = new UserDraft(new FakeTimeProvider());
+        user.ObserveUser(Encoding.UTF8.GetBytes(input));
+        var other = new UserDraft(new FakeTimeProvider());
+        other.ObserveOther(Encoding.UTF8.GetBytes(input));
+        var split = new UserDraft(new FakeTimeProvider());
+        foreach (var b in Encoding.UTF8.GetBytes(input)) split.ObserveUser([b]);
+
+        Assert.Equal([times, times, times], new[] { user.InterruptSeq, other.InterruptSeq, split.InterruptSeq });
+    }
+
     [Fact]
     public void Backspace_TakesCharactersBack() => Assert.Equal(0, Draft("hi\u007f\b\u007f"));
 
