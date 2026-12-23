@@ -1,5 +1,6 @@
 using System.Reflection;
 using BeagleTerm.SessionServer;
+using Microsoft.Extensions.Time.Testing;
 using Porta.Pty;
 using Xunit;
 using BeagleTerm.Tests.Helpers;
@@ -46,6 +47,25 @@ public class ManagedSessionExitTests
 
         Assert.Equal(4, await reported.Task.WaitAsync(TestTimeouts.Hang));
         Assert.NotNull(session.ExitedAt);
+    }
+
+    /// <summary>
+    /// The code is known and the last output still on its way: a window that asks now is told "running", because "ended"
+    /// would come without the code and read as a success.
+    /// </summary>
+    [Fact]
+    public void UntilTheExitIsReported_TheSessionIsSaidToRun()
+    {
+        var pty = new FakePty { ReaderStream = new NeverEndingStream() };
+        using var session = new ManagedSession("s-ending", "cmd", "cmd", "/", pty) { DrainClock = new FakeTimeProvider() };
+        session.StartReading();
+        Assert.True(session.EndNotReported);
+
+        pty.ExitNow(4);
+
+        Assert.False(session.IsRunning);
+        Assert.True(session.EndNotReported);
+        Assert.Null(session.ExitCode);
     }
 
     /// <summary>A live upgrade that is called off reads on: an end nobody told of meanwhile is asked for again.</summary>

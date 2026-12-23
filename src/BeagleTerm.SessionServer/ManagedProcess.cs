@@ -292,14 +292,18 @@ internal sealed class ManagedProcess : IExitedPtyHolder
     public IReadOnlyList<string> PriorOperationIds { get; set; } = [];
 
     /// <summary>
-    /// The <c>process.*</c> spelling of a final exit: the model is <see cref="ProcessModelState.Exited"/>
-    /// (whose transition stamps <c>ExitedAt</c>). Detached and Backgrounded are alive — not
+    /// The <c>process.*</c> spelling of a final exit: the model is <see cref="ProcessModelState.Exited"/>, and the
+    /// exit has been reported (<see cref="ExitReported"/>). The retention counts from that report, not from the
+    /// program's end: a window far behind takes the last output for longer than the retention lasts, and the sweep
+    /// ended the terminal under it. Detached and Backgrounded are alive — not
     /// <see cref="IsRunning"/>, and never reaped. The same rule for a pipes process (<c>/claude</c>)
     /// as for a PTY: disposing an exited pipe drops its in-memory ring, not its transcript file,
     /// which <c>process.transcript</c> still reopens.
     /// </summary>
     DateTime? IExitedPtyHolder.ExitFinalisedAt =>
-        Model.State == ProcessModelState.Exited ? Model.ExitedAt : null;
+        Model.State != ProcessModelState.Exited || (_readTask is not null && !ExitReported) ? null
+        : Interlocked.Read(ref _exitReportedAt) is var at and > 0 ? new DateTime(at, DateTimeKind.Utc)
+        : Model.ExitedAt;
 
     /// <summary>
     /// The exit has been REPORTED: the read loop has finished, so <c>onExited</c> has run (or
@@ -319,6 +323,7 @@ internal sealed class ManagedProcess : IExitedPtyHolder
         || (_readTask is { IsCompleted: true } && PendingExitCode is null);
 
     private int _exitReported;
+    private long _exitReportedAt; // UTC ticks
     private readonly TaskCompletionSource _exitSettled = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
     /// <summary>
@@ -2578,9 +2583,8 @@ internal sealed class ManagedProcess : IExitedPtyHolder
     /// </summary>
     public bool TryClaim(ServerClient client, int? cols, int? rows, string? takeover = null, CellPixelSize? cell = null)
     {
-        if (Model.State == ProcessModelState.Exited)
-            return false;
-
+        // A program that has ended is still attached to while its last output is on its way: the window that comes back in
+        // that moment gets the rest and then the end. After that there is nothing to hold (EndedScreens has the screen).
         // The state transition is the claim's own admission, decided under the pump's lock after
         // the holder check, so a refused transition leaves the holder untouched. Ownership is
         // checked independently of state: Background() keeps the holder, so a Backgrounded
@@ -2588,6 +2592,7 @@ internal sealed class ManagedProcess : IExitedPtyHolder
         // claim it without naming the holder.
         if (!_pump.TryClaim(client, takeover, holdForPaint: true,
                 admit: () => Model.State == ProcessModelState.Running
+                    || (Model.State == ProcessModelState.Exited && !_pump.Ended && Volatile.Read(ref _disposed) == 0)
                     || ProcessModelStateTransitions.TryTransition(Model, ProcessModelState.Running),
                 out var displaced))
         {
@@ -2608,7 +2613,7 @@ internal sealed class ManagedProcess : IExitedPtyHolder
             }), CancellationToken.None);
         }
 
-        if (TerminalGeometry.IsValid(cols, rows))
+        if (TerminalGeometry.IsValid(cols, rows) && Model.State != ProcessModelState.Exited)
         {
             try
             {
@@ -2727,8 +2732,19 @@ internal sealed class ManagedProcess : IExitedPtyHolder
             Model.ExitCode ??= exitCode;
             if (Model.State != ProcessModelState.Exited)
                 ProcessModelStateTransitions.TryTransition(Model, ProcessModelState.Exited);
-            ReportExitOnce(exitCode);
+            await EndThenReportAsync(exitCode);
         }
+    }
+
+    /// <summary>The window takes what is left, and only then hears of the end.</summary>
+    private async Task EndThenReportAsync(int exitCode)
+    {
+        if (Volatile.Read(ref _disposed) == 0)
+        {
+            try { await _pump.EndAsync(); }
+            catch (Exception ex) { ServerLog.Log($"Process {Id}: its last output was not delivered: {ex.GetType().Name}: {ex.Message}"); }
+        }
+        ReportExitOnce(exitCode);
     }
 
     /// <summary>The secret names this process was started with (empty for none).</summary>
@@ -3036,12 +3052,13 @@ internal sealed class ManagedProcess : IExitedPtyHolder
         Model.ExitCode = exitCode;
         ProcessModelStateTransitions.TryTransition(Model, ProcessModelState.Exited);
         SignalActivityChange();
+        _pump.ProgramEnded();
         // The output may never end by itself (a Windows pseudoconsole keeps it open), so from now on its silence ends it.
         _drain.Known();
 
         // The read loop already ended without a code, so it reported nothing and never will.
         if (readEnded && Volatile.Read(ref _disposed) == 0)
-            ReportExitOnce(exitCode);
+            _ = EndThenReportAsync(exitCode);
     }
 
     private void ReportExitOnce(int exitCode)
@@ -3069,6 +3086,7 @@ internal sealed class ManagedProcess : IExitedPtyHolder
         {
             // Set only after the callback: ExitReported gates the index prune, and a prune
             // landing between the claim and the callback would drop the owner it notifies.
+            Interlocked.Exchange(ref _exitReportedAt, DateTime.UtcNow.Ticks);
             Volatile.Write(ref _exitReported, 1);
             _exitSettled.TrySetResult();
         }

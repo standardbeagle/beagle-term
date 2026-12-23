@@ -51,7 +51,23 @@ internal sealed class ManagedSession : IExitedPtyHolder
     public string Cwd { get; }
     public int Pid => _connection.Pid;
     public bool IsRunning => Volatile.Read(ref _isRunning) == 1;
+    /// <summary>
+    /// What a window is told: running until the exit is reported with its code. In between, while the last output is still
+    /// being delivered, "not running" would come without a code and read as a success.
+    /// </summary>
+    internal bool EndNotReported => IsRunning || ExitedAt is null && PendingExitCode is not null;
     public int? ExitCode { get; private set; }
+
+    private readonly TaskCompletionSource _exitSettled = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+    /// <summary>Completes once the exit has been reported (<see cref="Exited"/> has run) or the session was disposed.</summary>
+    internal Task ExitSettled => _exitSettled.Task;
+
+    /// <summary>
+    /// The holder has been given the last output and its exit is on its way. A window that took the terminal over now
+    /// would be told of the exit before it has been given a screen, so an attach waits for <see cref="ExitSettled"/>.
+    /// </summary>
+    internal bool IsEnding => _pump.Ended && !_exitSettled.Task.IsCompleted;
 
     /// <summary>
     /// UTC time the exit was finalised (exit code known, <see cref="Exited"/> about to fire).
@@ -170,7 +186,7 @@ internal sealed class ManagedSession : IExitedPtyHolder
     /// <c>ManagedProcess.AttachAsync</c>: one GUI must not be able to silently steal another's
     /// terminal. A null or faulted holder (a GUI that died without its disconnect cleanup having
     /// run yet) is taken over, and re-attaching the client that already holds the session is
-    /// always allowed.
+    /// always allowed. Also false while the exit is being reported (<see cref="IsEnding"/>).
     /// </returns>
     public bool Attach(ServerClient client, bool expectPaint = true, string? takeover = null)
     {
@@ -179,6 +195,7 @@ internal sealed class ManagedSession : IExitedPtyHolder
         if (!_pump.TryClaim(client, takeover, holdForPaint: expectPaint,
                 admit: () =>
                 {
+                    if (IsEnding) return false;
                     OwnerClientId = client.Id;
                     LastAttached = DateTime.UtcNow;
                     return true;
@@ -397,8 +414,19 @@ internal sealed class ManagedSession : IExitedPtyHolder
         if (known is { } exitCode)
         {
             Volatile.Write(ref _isRunning, 0);
-            ReportExitOnce(exitCode);
+            await EndThenReportAsync(exitCode);
         }
+    }
+
+    /// <summary>The window takes what is left, and only then hears of the end.</summary>
+    private async Task EndThenReportAsync(int exitCode)
+    {
+        if (Volatile.Read(ref _disposed) == 0)
+        {
+            try { await _pump.EndAsync(); }
+            catch (Exception ex) { ServerLog.Log($"Session {Id}: its last output was not delivered: {ex.GetType().Name}: {ex.Message}"); }
+        }
+        ReportExitOnce(exitCode);
     }
 
     private void ReportExitOnce(int exitCode)
@@ -407,7 +435,8 @@ internal sealed class ManagedSession : IExitedPtyHolder
         ExitCode = exitCode;
         ExitedAt = DateTime.UtcNow;
         ServerLog.Log($"Session {Id} firing Exited with code {exitCode}");
-        Exited?.Invoke(Id, exitCode);
+        try { Exited?.Invoke(Id, exitCode); }
+        finally { _exitSettled.TrySetResult(); }
     }
 
     private void OnProcessExited(object? sender, PtyExitedEventArgs e) => OnExited(e.ExitCode);
@@ -419,6 +448,7 @@ internal sealed class ManagedSession : IExitedPtyHolder
         Secrets.SecretUsage.Process.Forget(Id);
         var readEnded = _exit.OnExitEvent(exitCode);
         Volatile.Write(ref _isRunning, 0);
+        _pump.ProgramEnded();
         // Don't fire Exited here — ReadOutputAsync will fire it after
         // draining all remaining output from the PTY stream. The PTY master may not
         // EOF until Dispose(), so from now on the output's silence ends it too.
@@ -427,7 +457,7 @@ internal sealed class ManagedSession : IExitedPtyHolder
         // The read loop already ended without a code (output hit EOF while the child lived on),
         // so it reported nothing and never will: this event is the last chance.
         if (readEnded && Volatile.Read(ref _disposed) == 0)
-            ReportExitOnce(exitCode);
+            _ = EndThenReportAsync(exitCode);
     }
 
     public void Dispose()
@@ -457,5 +487,6 @@ internal sealed class ManagedSession : IExitedPtyHolder
         // drain) and they never return.
 
         Volatile.Write(ref _isRunning, 0);
+        _exitSettled.TrySetResult();
     }
 }

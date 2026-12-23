@@ -88,7 +88,13 @@ internal sealed class PtyScreen
         _terminal.Resize(cols, rows);
         _feed = new XTerm.TerminalByteFeed(_terminal);
         _terminal.OscReceived += payload => OscObserver?.Invoke(payload);
-        _terminal.FullReset += () => ResetObserver?.Invoke();
+        _terminal.FullReset += () =>
+        {
+            LinesTrimmed = false; // the terminal starts anew, and so does what it can have lost
+            ResetObserver?.Invoke();
+        };
+        // The normal buffer: the alternate one keeps no lines past its screen.
+        _terminal.Buffer.Trimmed += _ => LinesTrimmed = true;
         _terminal.AltScreenLayerRestored += () => AltScreenRestores++;
         _terminal.AltScreenLayerDropped += reason => ServerLog.Log($"{_ownerId} screen: {reason}");
     }
@@ -207,6 +213,9 @@ internal sealed class PtyScreen
             return null;
         }
     }
+
+    /// <summary>More lines were printed than the scrollback keeps: a snapshot no longer holds the earliest of them.</summary>
+    public bool LinesTrimmed { get; private set; }
 
     /// <summary>A full-screen program is in front (htop, vim): the alternate buffer is the one shown.</summary>
     public bool IsAlternateScreen => _terminal.IsAlternateBufferActive;
