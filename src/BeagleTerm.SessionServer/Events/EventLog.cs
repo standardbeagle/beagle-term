@@ -76,7 +76,7 @@ internal sealed class EventLog : IAsyncDisposable
     public void Append(BeagleEvent e)
     {
         var day = DateOnly.FromDateTime(DateTimeOffset.FromUnixTimeMilliseconds(e.At).UtcDateTime);
-        var line = ForDisk(e.Type, JsonRpcProtocol.SerializeValue(e.Wire()));
+        var line = ForDisk(e.Type, JsonRpcProtocol.SerializeValue(e.Wire()), e.FreeText);
         if (!_queue.Writer.TryWrite((day, line))) Interlocked.Increment(ref _dropped);
     }
 
@@ -86,14 +86,15 @@ internal sealed class EventLog : IAsyncDisposable
     /// <summary>
     /// An event as the log keeps it: of a program's or an agent's own words only their length. Subscribers and the ring
     /// have them in full; a file kept for days must not become a second transcript. The names in a list of terminals are
-    /// such words too: a program sets its terminal's title. A custom event is written as it was
+    /// such words too: a program sets its terminal's title. So are the fields the emitter named as
+    /// <see cref="BeagleEvent.FreeText"/>. A custom event is written as it was
     /// sent: whoever emits it chose to publish that payload.
     /// </summary>
-    private static string ForDisk(string type, string line)
+    private static string ForDisk(string type, string line, IReadOnlyList<string> freeText)
     {
-        if (type == EventTypes.Custom || !Words.Append("terminals").Any(w => line.Contains($"\"{w}\"", StringComparison.Ordinal))) return line;
+        if (type == EventTypes.Custom || freeText.Count == 0 && !Words.Append("terminals").Any(w => line.Contains($"\"{w}\"", StringComparison.Ordinal))) return line;
         if (JsonNode.Parse(line) is not JsonObject e || e["data"] is not JsonObject data) return line;
-        foreach (var word in Words) KeepLength(data, word);
+        foreach (var word in Words.Concat(freeText)) KeepLength(data, word);
         foreach (var terminal in (data["terminals"] as JsonArray)?.OfType<JsonObject>() ?? []) KeepLength(terminal, "name");
         return e.ToJsonString();
     }

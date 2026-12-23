@@ -1,0 +1,43 @@
+// How the lines go that a PTY host of an older build has logged. That build has no bound on ptyhost.log, and the host
+// outlives app updates: it runs until its last terminal ends, and nothing here makes it end. The session server therefore
+// ends the file (PtyHostRouting.KeepLogWithinLimits), at its start and every 6 hours. The old host opens the file by name
+// for each line, so it can write before and after the move: with no file there, the line makes a new one.
+//
+// One old host, its lines so far, one line it still has to write. Time is left out: the days are in BoundedLineLogTests.
+//
+// Progress: the old lines always end up gone, and the host's line gets written, in either order. The unprotected variant
+// (unprotected/pty-host-log-lines-go.kdl) leaves the file to the next host's start, and gets stuck.
+// Checked only: PtyHostTests.TheLogOfAHostOfAnOlderBuild_IsEndedByTheSessionServer_AndTheHostGoesOnWriting runs the code.
+model "pty-host-log-lines-go"
+fixture "one-old-host"
+
+actor "host" role="host"
+actor "server" role="server"
+
+machine "OldHost" {
+    state "HasALineToWrite" initial=#true observe="its terminals run" description="A build without a bound on its log."
+    state "RunsOn" terminal=#true observe="ptyhost.log has the line" description="Its last terminal may stay open for months."
+    instance "h"
+
+    action "write" description="opens the file by name, or makes a new one, and adds a line" {
+        move from="HasALineToWrite" to="RunsOn"
+        roles "host"
+    }
+}
+
+machine "OldLines" {
+    state "InTheCurrentFile" initial=#true observe="ptyhost.log has them" description="Written by the old host."
+    state "InABackup" observe="ptyhost.log.1 has them" description="The file has ended; its days run."
+    state "Gone" terminal=#true observe="no file has them" description="Removed after their days."
+    instance "l"
+
+    action "serverEndsTheFile" environment=#true description="the session server's check ends the file while the host runs" {
+        move from="InTheCurrentFile" to="InABackup"
+        roles "server"
+    }
+
+    action "removeExpired" environment=#true description="21 days later a check removes the backup" {
+        move from="InABackup" to="Gone"
+        roles "server"
+    }
+}

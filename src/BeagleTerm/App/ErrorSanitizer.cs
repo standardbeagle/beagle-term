@@ -76,6 +76,8 @@ internal static class ErrorSanitizer
         // One fixed sentence per TreeDownloadFailure, composed by the constructor from the reason
         // and integers (a limit, a byte count). Never a host's output, never a path.
         typeof(TreeDownloadException),
+        // One fixed sentence: PowerShell came up without its file system, so no session was opened.
+        typeof(BuiltInProvidersMissingException),
     };
 
     /// <summary>
