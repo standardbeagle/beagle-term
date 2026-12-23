@@ -458,13 +458,13 @@
   }
   .caret,
   .sep {
-    color: var(--fg-faint, #6f7378);
+    color: var(--fg-muted, #9aa0a6);
   }
   .off {
     color: var(--state-off, #8a8f94);
   }
   .warn {
-    color: var(--state-fail, #e06c75);
+    color: var(--tx-error);
   }
   .arc {
     width: 8px;
@@ -498,7 +498,7 @@
     border: 1px solid var(--border, #3c4043);
     border-radius: 6px;
     box-shadow: 0 8px 24px rgba(0, 0, 0, 0.4);
-    font-size: 12px;
+    font-size: calc(12 * var(--px));
     color: var(--fg-secondary, #c4c7c5);
   }
   .target-dialog.down {
@@ -511,7 +511,8 @@
     flex: 1;
   }
   .shell-col {
-    width: 190px;
+    flex: none;
+    width: min(calc(190 * var(--px)), 45%);
     padding: 8px;
     border-right: 1px solid var(--border, #3c4043);
   }
@@ -530,9 +531,9 @@
   }
   .col-title,
   .group {
-    font-size: 11px;
+    font-size: calc(11 * var(--px));
     text-transform: uppercase;
-    color: var(--fg-faint, #6f7378);
+    color: var(--fg-muted, #9aa0a6);
     padding: 4px 0;
   }
   .filter {
@@ -584,7 +585,7 @@
   .num {
     flex: none;
     width: 14px;
-    color: var(--fg-faint, #6f7378);
+    color: var(--fg-muted, #9aa0a6);
   }
   .state {
     color: var(--fg-muted, #9aa0a6);
@@ -624,11 +625,11 @@
   .shell-detail {
     grid-column: 2;
     color: var(--fg-muted, #9aa0a6);
-    font-size: 11px;
+    font-size: calc(11 * var(--px));
   }
   .error {
     padding: 4px 8px;
-    color: var(--state-fail, #e06c75);
+    color: var(--tx-error);
   }
   .foot {
     display: flex;
@@ -639,7 +640,7 @@
     border-top: 1px solid var(--border, #3c4043);
   }
   .hint {
-    color: var(--fg-faint, #6f7378);
+    color: var(--fg-muted, #9aa0a6);
     white-space: nowrap;
   }
   /* A narrow pane: the shells in a row above the machines, not a column that leaves them no width. */
