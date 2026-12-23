@@ -1,4 +1,4 @@
-// e2e: linux
+// e2e: windows: drives WSL
 /**
  * A failed command — most of all a failed `cd` — is impossible to miss on the command bar.
  *
