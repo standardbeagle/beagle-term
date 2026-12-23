@@ -485,11 +485,15 @@ could not pair with it. User decision (2026-12-10): **the window pairs it remote
   and shows the path), and Save a file from the computer by its path as printed — the host resolves it
   (`process.resolvePath`, the same rule a desktop click uses) and serves it in 1 MB slices (`file.serve {offset, length}`).
   Any size: a page would have to hold the whole file, so the browser's own download takes the bytes (`WebDownloads`,
-  `mobile/device-download.ts`). The page asks for the file (`POST /api/files/download/begin`) and gets a token for this
-  device, this sign-in and this one file, good once and for a minute; a form posts it (`…/start`, never a URL, so it is
-  in no log, history or Referer) and the page asks `…/status` how far it is. The host sends `Content-Length` first and
-  breaks the connection on any failure, so a browser never keeps a part as the file; a resume is refused. A slow browser
-  holds the reading back to one slice, and ends after five minutes of taking nothing. Revoking the device, taking the
+  `mobile/device-download.ts`). The page asks for the file (`POST /api/files/download/begin`) and gets a link for this
+  device and this one file, opened in a hidden frame (`GET …/file/<link>`), and asks `…/status` how far it is. A GET is the
+  only request a browser repeats by itself after a lost connection. The link opens nothing alone: every request needs the
+  signed-in device's cookie and the files scope, and one another site caused is refused. It must be opened within a minute
+  by the sign-in that asked, works for a day after that, and is in none of our logs. The host sends `Content-Length` first and breaks
+  the connection on any failure, so a browser never keeps a part as the file. A part (206) is sent only for a range that
+  names the version the browser has, and only while the host still finds that file (or it has just grown); anything else
+  gets the whole file as it is now. A slow browser holds the reading back to one slice; after five minutes of taking
+  nothing its connection ends, and it can go on later. Revoking the device, taking the
   scope away or signing out ends it at once. `TerminalView.openFiles(path)` is the hook a tapped path uses.
 - **Scope.** All of it is the per-device **files** scope ("Transfer files"), off until granted in Settings › Remote
   access (`remote:setFiles`, and `remote:hostSetScope` for another computer's web host). Typing the path is the typing

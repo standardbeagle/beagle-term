@@ -28,29 +28,40 @@ internal sealed partial class HostFileStream
     private readonly HostSliceReader _read;
     private readonly int _sliceBytes;
     private readonly Func<TimeSpan, CancellationToken, Task> _pause;
+    private readonly Source _source;
+    private readonly long _end;
     private byte[]? _next;
-    private readonly string? _identity;
-    private readonly DateTimeOffset _started;
-    // The file as the last slice saw it.
-    private long _length;
-    private string? _version;
-    private bool _grew;
     private long _offset;
 
-    private HostFileStream(HostSliceReader read, int sliceBytes, Func<TimeSpan, CancellationToken, Task> pause, HostFileSlice first,
-        DateTimeOffset started)
+    /// <summary>What is known of the file, shared by every reader of one download.</summary>
+    private sealed class Source(HostFileSlice first, DateTimeOffset started)
     {
-        (_read, _sliceBytes, _pause) = (read, sliceBytes, pause);
-        (_next, TotalSize, MimeType, _started) = (first.Content, first.TotalSize, first.MimeType, started);
-        (_length, _version, _identity) = (first.TotalSize, first.Version, first.Identity);
-        Check(first);
+        public readonly long Size = first.TotalSize;
+        public readonly string? Identity = first.Identity;
+        public readonly DateTimeOffset Started = started;
+        /// <summary>The longest the file was seen, and its version then. Replaced under this object's lock.</summary>
+        public volatile Look Last = new(first.TotalSize, first.Version);
+        public volatile bool Grew;
     }
 
-    public long TotalSize { get; }
+    private sealed record Look(long Length, string? Version);
+
+    private HostFileStream(HostSliceReader read, int sliceBytes, Func<TimeSpan, CancellationToken, Task> pause, string mimeType,
+        Source source, long offset, long end)
+    {
+        (_read, _sliceBytes, _pause, MimeType) = (read, sliceBytes, pause, mimeType);
+        (_source, _offset, _end) = (source, offset, end);
+    }
+
+    /// <summary>How long the file was at the start: what a whole download is, whatever the file does since.</summary>
+    public long TotalSize => _source.Size;
     public string MimeType { get; }
 
     /// <summary>When the file was as long as what was downloaded, if it has grown since; null when it did not.</summary>
-    public DateTimeOffset? AsOf => _grew ? _started : null;
+    public DateTimeOffset? AsOf => _source.Grew ? _source.Started : null;
+
+    /// <summary>Whether a later read can be told to be of the same file: a released host does not say what it read.</summary>
+    public bool CanResume => _source.Last.Version is not null;
 
     /// <summary>Reads the first slice, which says how long the file is.</summary>
     /// <exception cref="FileDownloadException">The host refused.</exception>
@@ -64,41 +75,66 @@ internal sealed partial class HostFileStream
         // unseen. Its file is taken in one read instead, which that host does up to its own limit and refuses above it.
         if (first is { Version: null, WholeFile: false } && first.Content!.LongLength < first.TotalSize)
             first = await ReadAsync(read, 0, HostFileSlice.WholeLength, pause, ct);
-        return new HostFileStream(read, sliceBytes, pause, first, started);
+        var stream = new HostFileStream(read, sliceBytes, pause, first.MimeType, new Source(first, started), 0, first.TotalSize);
+        stream.Take(first, stream._source.Last);
+        return stream;
     }
 
-    /// <summary>The next bytes, or null once the whole file has been handed out.</summary>
+    /// <summary>
+    /// Another reader of the same download, for the bytes from <paramref name="offset"/> up to <paramref name="end"/>. Its first
+    /// slice is read here, so whether the file is still the one the download began with is known before anything is sent.
+    /// </summary>
+    /// <exception cref="FileDownloadException">The file changed, or the host refused.</exception>
+    public async Task<HostFileStream> ResumeAsync(long offset, long end, CancellationToken ct)
+    {
+        ArgumentOutOfRangeException.ThrowIfNegative(offset);
+        ArgumentOutOfRangeException.ThrowIfGreaterThanOrEqual(offset, end);
+        ArgumentOutOfRangeException.ThrowIfGreaterThan(end, TotalSize);
+        if (!CanResume) throw FileDownloadException.Changed();
+        var stream = new HostFileStream(_read, _sliceBytes, _pause, MimeType, _source, offset, end);
+        await stream.FillAsync(ct);
+        return stream;
+    }
+
+    /// <summary>The next bytes, or null once all of them have been handed out.</summary>
     /// <exception cref="FileDownloadException">The file changed, or the host refused.</exception>
     public async Task<byte[]?> NextAsync(CancellationToken ct)
     {
-        if (_next is { } first)
-        {
-            _next = null;
-            _offset = first.Length;
-            return first.Length == 0 ? null : first;
-        }
-        if (_offset >= TotalSize) return null;
-
-        var slice = await ReadAsync(_read, _offset, Math.Min(_sliceBytes, TotalSize - _offset), _pause, ct);
-        Check(slice);
-        _offset += slice.Content!.Length;
-        return slice.Content;
+        if (_next is null && _offset < _end) await FillAsync(ct);
+        if (_next is not { Length: > 0 } slice) return null;
+        _next = null;
+        _offset += slice.Length;
+        return slice;
     }
 
-    private void Check(HostFileSlice slice)
+    private async Task FillAsync(CancellationToken ct)
     {
-        var (bytes, offset, total) = (slice.Content!.LongLength, _offset, TotalSize);
-        var longer = slice.TotalSize > _length;
-        if (slice.TotalSize < _length || (!longer && slice.Version != _version) || (slice.Changed && !slice.Grew))
+        // Before the read: another reader may see the file longer while this one waits for its answer.
+        var before = _source.Last;
+        Take(await ReadAsync(_read, _offset, Math.Min(_sliceBytes, _end - _offset), _pause, ct), before);
+    }
+
+    private void Take(HostFileSlice slice, Look before)
+    {
+        var bytes = slice.Content!.LongLength;
+        var longer = slice.TotalSize > before.Length;
+        if (slice.TotalSize < before.Length || (!longer && slice.Version != before.Version) || (slice.Changed && !slice.Grew))
             throw FileDownloadException.Changed();
         if (longer || slice.Changed)
         {
-            if (_identity is null || slice.Identity != _identity) throw FileDownloadException.Changed();
-            _grew = true;
+            if (_source.Identity is null || slice.Identity != _source.Identity) throw FileDownloadException.Changed();
+            _source.Grew = true;
         }
-        (_length, _version) = (slice.TotalSize, slice.Version);
+        lock (_source)
+        {
+            var last = _source.Last;
+            // As long as another reader saw it, and not the same: written to without growing.
+            if (slice.TotalSize == last.Length && slice.Version != last.Version) throw FileDownloadException.Changed();
+            if (slice.TotalSize > last.Length) _source.Last = new Look(slice.TotalSize, slice.Version);
+        }
         // Short is fine (the next read starts where it ended); nothing before the end, or past it, is another file.
-        if ((bytes == 0 && offset < total) || offset + bytes > total) throw FileDownloadException.Changed();
+        if ((bytes == 0 && _offset < _end) || _offset + bytes > _end) throw FileDownloadException.Changed();
+        _next = slice.Content;
     }
 
     private static async Task<HostFileSlice> ReadAsync(HostSliceReader read, long offset, long length,

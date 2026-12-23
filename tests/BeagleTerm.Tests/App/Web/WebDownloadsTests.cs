@@ -13,7 +13,7 @@ using Xunit;
 namespace BeagleTerm.Tests.App.Web;
 
 /// <summary>
-/// A file saved on a paired device, over a real loopback socket: any size, one slice in memory, the token's limits, and a
+/// A file saved on a paired device, over a real loopback socket: any size, one slice in memory, the link's limits, and a
 /// broken connection (never a short file) for every way it can fail.
 /// </summary>
 public sealed class WebDownloadsTests : IAsyncLifetime
@@ -34,7 +34,7 @@ public sealed class WebDownloadsTests : IAsyncLifetime
 
     // The pretend host's file.
     private long _length = 1000;
-    private string _version = "v1";
+    private string? _version = "v1", _identity = "file-1";
     private string _name = "a.bin";
     private Func<long, Task<HostFileSlice?>>? _answer;
     private long _readTo;
@@ -71,7 +71,7 @@ public sealed class WebDownloadsTests : IAsyncLifetime
         var bytes = new byte[Math.Min(wanted, _length - offset)];
         for (var i = 0; i < bytes.Length; i++) bytes[i] = (byte)((offset + i) % 251);
         Interlocked.Exchange(ref _readTo, offset + bytes.Length);
-        return new HostFileSlice { Content = bytes, TotalSize = _length, Version = _version, Identity = "file-1" };
+        return new HostFileSlice { Content = bytes, TotalSize = _length, Version = _version, Identity = _identity };
     }
 
     private void AddDevice(string id, TestDevice device, string[] scopes)
@@ -106,20 +106,52 @@ public sealed class WebDownloadsTests : IAsyncLifetime
         return (response.StatusCode, text.Length == 0 ? default : JsonDocument.Parse(text).RootElement);
     }
 
-    private async Task<(string Id, string Token)> Begin(string cookie)
+    private async Task<(string Id, string Link)> Begin(string cookie)
     {
         var (status, body) = await Post(WebDownloads.BeginPath, new { path = "a.bin" }, cookie);
         Assert.Equal(HttpStatusCode.OK, status);
-        return (body.GetProperty("id").GetString()!, body.GetProperty("token").GetString()!);
+        return (body.GetProperty("id").GetString()!, body.GetProperty("link").GetString()!);
     }
 
-    private Task<HttpResponseMessage> Start(string token, string? cookie, string? origin = "null", Action<HttpRequestMessage>? change = null)
+    private Task<HttpResponseMessage> Start(string link, string? cookie, string? origin = null, Action<HttpRequestMessage>? change = null)
     {
-        var request = Request(HttpMethod.Post, WebDownloads.StartPath, cookie, origin);
-        request.Content = new StringContent("token=" + token, Encoding.ASCII, "application/x-www-form-urlencoded");
+        var request = Request(HttpMethod.Get, WebDownloads.FilePath + link, cookie, origin);
         change?.Invoke(request);
         return _http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, TestTimeouts.HangToken().Token);
     }
+
+    /// <summary>As a browser asks for what it still lacks.</summary>
+    private Task<HttpResponseMessage> Resume(string link, string? cookie, string? etag, string range, string header = "If-Range") =>
+        Start(link, cookie, change: q =>
+        {
+            q.Headers.TryAddWithoutValidation("Range", range);
+            if (etag is not null) q.Headers.TryAddWithoutValidation(header, etag);
+        });
+
+    /// <summary>A download whose connection was lost after its first bytes.</summary>
+    private async Task<(string Id, string Link, string ETag)> Interrupted(string cookie)
+    {
+        var (id, link) = await Begin(cookie);
+        // The rest waits on the host, so that the sockets cannot have taken it all.
+        var before = _answer;
+        _answer = offset => offset >= 4 * Slice ? new TaskCompletionSource<HostFileSlice?>().Task : Task.FromResult<HostFileSlice?>(null);
+        var response = await Start(link, cookie);
+        var etag = response.Headers.ETag!.ToString();
+        await (await response.Content.ReadAsStreamAsync()).ReadExactlyAsync(new byte[Slice], TestTimeouts.HangToken().Token);
+        response.Dispose();
+        await Ends(id, cookie, "interrupted", "disconnected");
+        _answer = before;
+        return (id, link, etag);
+    }
+
+    /// <summary>Until this much was handed over: the clock may then be moved without a write waiting on it.</summary>
+    private async Task Handed(string id, long bytes)
+    {
+        using var hang = TestTimeouts.HangToken();
+        while (_auth.Downloads!.StatusOf(_id, id)!.Sent < bytes) await Task.Delay(10, hang.Token);
+    }
+
+    private static byte[] Bytes(long from, long to) => Enumerable.Range(0, (int)(to - from)).Select(i => (byte)((from + i) % 251)).ToArray();
 
     private async Task<(string State, string? Error)> Status(string id, string cookie)
     {
@@ -147,8 +179,8 @@ public sealed class WebDownloadsTests : IAsyncLifetime
     {
         (_length, _name) = (length, "Größe \"1\".bin");
         var cookie = SignIn();
-        var (id, token) = await Begin(cookie);
-        using var response = await Start(token, cookie);
+        var (id, link) = await Begin(cookie);
+        using var response = await Start(link, cookie);
 
         Assert.Equal(HttpStatusCode.OK, response.StatusCode);
         Assert.Equal(length, response.Content.Headers.ContentLength);
@@ -168,7 +200,7 @@ public sealed class WebDownloadsTests : IAsyncLifetime
     {
         var cookie = SignIn();
         var (_, body) = await Post(WebDownloads.BeginPath, new { path = "out/a.bin", processId = "p1", sessionManagerId = "sm1" }, cookie);
-        using var response = await Start(body.GetProperty("token").GetString()!, cookie);
+        using var response = await Start(body.GetProperty("link").GetString()!, cookie);
         await ReadAll(response);
         Assert.Equal([new DownloadTarget("out/a.bin", "p1", "sm1")], _asked);
     }
@@ -179,8 +211,8 @@ public sealed class WebDownloadsTests : IAsyncLifetime
     {
         _length = 10L << 40;
         var cookie = SignIn();
-        var (id, token) = await Begin(cookie);
-        var response = await Start(token, cookie);
+        var (id, link) = await Begin(cookie);
+        var response = await Start(link, cookie);
         Assert.Equal(10L << 40, response.Content.Headers.ContentLength);
         var stream = await response.Content.ReadAsStreamAsync();
         await stream.ReadExactlyAsync(new byte[Slice], TestTimeouts.HangToken().Token);
@@ -188,40 +220,30 @@ public sealed class WebDownloadsTests : IAsyncLifetime
         Assert.InRange(Interlocked.Read(ref _readTo), Slice, 256L << 20);
 
         response.Dispose();
-        await Ends(id, cookie, "failed", "disconnected");
+        await Ends(id, cookie, "interrupted", "disconnected");
     }
 
     [Fact]
-    public async Task AToken_WorksOnce()
+    public async Task ALinkNobodyOpened_IsGoneAfterAMinute()
     {
         var cookie = SignIn();
-        var (_, token) = await Begin(cookie);
-        using (var first = await Start(token, cookie)) await ReadAll(first);
-        using var again = await Start(token, cookie);
-        Assert.Equal(HttpStatusCode.Gone, again.StatusCode);
-    }
-
-    [Fact]
-    public async Task AToken_IsGoneAfterAMinute()
-    {
-        var cookie = SignIn();
-        var (id, token) = await Begin(cookie);
-        _time.Advance(WebDownloads.TokenLifetime);
-        using var late = await Start(token, cookie);
+        var (id, link) = await Begin(cookie);
+        _time.Advance(WebDownloads.LinkLifetime);
+        using var late = await Start(link, cookie);
         Assert.Equal(HttpStatusCode.Gone, late.StatusCode);
         Assert.Equal(("expired", "expired"), await Status(id, cookie));
     }
 
     [Fact]
-    public async Task AToken_IsItsDevicesAndItsSessionsOnly()
+    public async Task ALink_IsItsDevicesOnly_AndUntilItIsOpenedItsSessionsToo()
     {
         var cookie = SignIn();
-        var (id, token) = await Begin(cookie);
-        using (var other = await Start(token, SignIn(_otherId))) Assert.Equal(HttpStatusCode.Gone, other.StatusCode);
-        using (var session = await Start(token, SignIn())) Assert.Equal(HttpStatusCode.Gone, session.StatusCode);
-        using (var none = await Start(token, null)) Assert.Equal(HttpStatusCode.Unauthorized, none.StatusCode);
+        var (id, link) = await Begin(cookie);
+        using (var other = await Start(link, SignIn(_otherId))) Assert.Equal(HttpStatusCode.Gone, other.StatusCode);
+        using (var session = await Start(link, SignIn())) Assert.Equal(HttpStatusCode.Gone, session.StatusCode);
+        using (var none = await Start(link, null)) Assert.Equal(HttpStatusCode.Unauthorized, none.StatusCode);
         Assert.Equal("none", (await Status(id, SignIn(_otherId))).State);
-        using var mine = await Start(token, cookie);
+        using var mine = await Start(link, cookie);
         Assert.Equal(HttpStatusCode.OK, mine.StatusCode);
     }
 
@@ -229,26 +251,212 @@ public sealed class WebDownloadsTests : IAsyncLifetime
     public async Task OnlyThisHostsPage_MayStartOne()
     {
         var cookie = SignIn();
-        var (_, token) = await Begin(cookie);
-        using (var foreign = await Start(token, cookie, "https://evil.example")) Assert.Equal(HttpStatusCode.Forbidden, foreign.StatusCode);
-        foreach (var site in new[] { "cross-site", "same-site", "none" })
-            using (var r = await Start(token, cookie, change: q => q.Headers.TryAddWithoutValidation("Sec-Fetch-Site", site)))
+        var (_, link) = await Begin(cookie);
+        using (var foreign = await Start(link, cookie, "https://evil.example")) Assert.Equal(HttpStatusCode.Forbidden, foreign.StatusCode);
+        foreach (var site in new[] { "cross-site", "same-site" })
+            using (var r = await Start(link, cookie, change: q => q.Headers.TryAddWithoutValidation("Sec-Fetch-Site", site)))
                 Assert.Equal(HttpStatusCode.Forbidden, r.StatusCode);
+        foreach (var method in new[] { HttpMethod.Head, HttpMethod.Post, HttpMethod.Options })
+            using (var r = await _http.SendAsync(Request(method, WebDownloads.FilePath + link, cookie, method == HttpMethod.Head ? null : Origin)))
+            {
+                Assert.Equal(HttpStatusCode.MethodNotAllowed, r.StatusCode);
+                Assert.Null(r.Content.Headers.ContentDisposition);
+            }
+        using (var query = await Start(link + "?x=1", cookie)) Assert.Equal(HttpStatusCode.BadRequest, query.StatusCode);
         // Asking for a file needs the exact Origin, as every other /api call does.
         Assert.Equal(HttpStatusCode.Forbidden, (await Post(WebDownloads.BeginPath, new { path = "a" }, cookie, "null")).Status);
-        using var mine = await Start(token, cookie, Origin, q => q.Headers.TryAddWithoutValidation("Sec-Fetch-Site", "same-origin"));
+        using var mine = await Start(link, cookie, Origin, q => q.Headers.TryAddWithoutValidation("Sec-Fetch-Site", "same-origin"));
         Assert.Equal(HttpStatusCode.OK, mine.StatusCode);
+        Assert.DoesNotContain(mine.Headers, h => h.Key.StartsWith("Access-Control", StringComparison.OrdinalIgnoreCase));
     }
 
     [Fact]
-    public async Task ARetryOrAResume_IsRefused_NeverAnsweredWithPart()
+    public async Task ALostConnection_GoesOnWhereItWas_WithTheSameFile()
     {
+        _length = 40 * Slice + 5;
         var cookie = SignIn();
-        var (_, token) = await Begin(cookie);
-        using (var get = await _http.SendAsync(Request(HttpMethod.Get, WebDownloads.StartPath, cookie, null)))
-            Assert.Equal(HttpStatusCode.MethodNotAllowed, get.StatusCode);
-        using var part = await Start(token, cookie, change: q => q.Headers.TryAddWithoutValidation("Range", "bytes=10-"));
-        Assert.Equal(HttpStatusCode.BadRequest, part.StatusCode);
+        var (id, link, etag) = await Interrupted(cookie);
+        // The phone was off for hours, and has signed in again.
+        _time.Advance(DeviceSessions.SessionLifetime + TimeSpan.FromHours(1));
+        cookie = SignIn();
+
+        using var rest = await Resume(link, cookie, etag, $"bytes={Slice}-");
+
+        Assert.Equal(HttpStatusCode.PartialContent, rest.StatusCode);
+        Assert.Equal($"bytes {Slice}-{_length - 1}/{_length}", rest.Content.Headers.ContentRange!.ToString());
+        Assert.Equal(etag, rest.Headers.ETag!.ToString());
+        Assert.Equal("attachment", rest.Content.Headers.ContentDisposition!.DispositionType);
+        Assert.Equal(Bytes(Slice, _length), await ReadAll(rest));
+        await Ends(id, cookie, "sent");
+    }
+
+    /// <summary>Without the version, with another one, or with ranges this host does not give: the whole file, as HTTP says.</summary>
+    [Theory]
+    [InlineData(null, "bytes=100-")]
+    [InlineData("\"other\"", "bytes=100-")]
+    [InlineData("weak", "bytes=100-")]
+    [InlineData("Wed, 21 Oct 2026 07:28:00 GMT", "bytes=100-")]
+    [InlineData("same", "bytes=100-200,300-")]
+    [InlineData("same", "bytes=-100")]
+    [InlineData("same", "bytes=999999999-")]
+    [InlineData("same", "lines=1-")]
+    public async Task ARangeThatNamesNoVersionOrAnother_GetsTheWholeFileAgain(string? version, string range)
+    {
+        _length = 40 * Slice;
+        var cookie = SignIn();
+        var (id, link, etag) = await Interrupted(cookie);
+        using var whole = await Resume(link, cookie, version switch { "same" => etag, "weak" => "W/" + etag, _ => version }, range);
+        Assert.Equal(HttpStatusCode.OK, whole.StatusCode);
+        Assert.Null(whole.Content.Headers.ContentRange);
+        Assert.NotEqual(etag, whole.Headers.ETag!.ToString());
+        Assert.Equal(Bytes(0, _length), await ReadAll(whole));
+        await Ends(id, cookie, "sent");
+        // The version the browser had is over.
+        using var old = await Resume(link, cookie, etag, "bytes=100-");
+        Assert.Equal(HttpStatusCode.OK, old.StatusCode);
+    }
+
+    [Theory]
+    [InlineData("rewritten")]
+    [InlineData("shrunk")]
+    [InlineData("replaced")]
+    public async Task AFileThatChangedMeanwhile_IsSentWhole_NeverMixed(string how)
+    {
+        _length = 40 * Slice;
+        var cookie = SignIn();
+        var (_, link, etag) = await Interrupted(cookie);
+        (_version, _length, _identity) = how switch
+        {
+            "rewritten" => ("v2", _length, _identity),
+            "shrunk" => ("v2", _length - 10, _identity),
+            _ => ("v2", _length + 10, "file-2"),
+        };
+        using var whole = await Resume(link, cookie, etag, $"bytes={Slice}-");
+        Assert.Equal(HttpStatusCode.OK, whole.StatusCode);
+        Assert.Equal(_length, whole.Content.Headers.ContentLength);
+        Assert.NotEqual(etag, whole.Headers.ETag!.ToString());
+        Assert.Equal(Bytes(0, _length), await ReadAll(whole));
+    }
+
+    [Fact]
+    public async Task AFileThatGrewMeanwhile_KeepsTheLengthItWasOfferedWith()
+    {
+        var length = _length = 40 * Slice;
+        var cookie = SignIn();
+        var (id, link, etag) = await Interrupted(cookie);
+        (_version, _length) = ("v2", length + 1000);
+        using var rest = await Resume(link, cookie, etag, $"bytes={Slice}-");
+        Assert.Equal(HttpStatusCode.PartialContent, rest.StatusCode);
+        Assert.Equal(length, rest.Content.Headers.ContentRange!.Length);
+        Assert.Equal(Bytes(Slice, length), await ReadAll(rest));
+        await Ends(id, cookie, "sent");
+        Assert.NotNull(_auth.Downloads!.StatusOf(_id, id)!.AsOf);
+    }
+
+    [Fact]
+    public async Task AHostWithoutVersions_OffersNoResume()
+    {
+        (_length, _version, _identity) = (40 * Slice, null, null);
+        var cookie = SignIn();
+        var (_, link) = await Begin(cookie);
+        using (var first = await Start(link, cookie))
+        {
+            Assert.Null(first.Headers.ETag);
+            Assert.Equal("none", Assert.Single(first.Headers.AcceptRanges));
+            await ReadAll(first);
+        }
+        using var again = await Resume(link, cookie, null, "bytes=100-");
+        Assert.Equal(HttpStatusCode.OK, again.StatusCode);
+    }
+
+    /// <summary>Chrome on Android fetches one file over several connections, and names the version with If-Match.</summary>
+    [Fact]
+    public async Task SeveralConnections_ShareOneDownload()
+    {
+        _length = 40 * Slice;
+        long half = 20 * Slice;
+        var cookie = SignIn();
+        var (id, link) = await Begin(cookie);
+        using var first = await Start(link, cookie);
+        var etag = first.Headers.ETag!.ToString();
+        using (var second = await Resume(link, cookie, etag, $"bytes={half}-{_length - 1}", "If-Match"))
+        {
+            Assert.Equal(HttpStatusCode.PartialContent, second.StatusCode);
+            Assert.Equal(Bytes(half, _length), await ReadAll(second));
+        }
+        Assert.Equal("sending", (await Status(id, cookie)).State);
+        Assert.Equal(Bytes(0, _length), await ReadAll(first));
+        await Ends(id, cookie, "sent");
+        using var other = await Resume(link, cookie, "\"other\"", "bytes=1-", "If-Match");
+        Assert.Equal(HttpStatusCode.PreconditionFailed, other.StatusCode);
+    }
+
+    [Fact]
+    public async Task EveryLinkThatIsNotTheirs_IsAnsweredAlike()
+    {
+        _length = 40 * Slice;
+        var cookie = SignIn();
+        var other = SignIn(_otherId);
+        var (cancelledId, cancelled, _) = await Interrupted(cookie);
+        var (_, link, etag) = await Interrupted(cookie);
+        Assert.Equal(HttpStatusCode.NoContent, (await Post(WebDownloads.CancelPath, new { id = cancelledId }, cookie)).Status);
+
+        var answers = new List<string>
+        {
+            await Answer(new string('A', 43), cookie), await Answer(link, other), await Answer(cancelled, cookie), await Answer("short", cookie),
+        };
+        _time.Advance(WebDownloads.ResumeFor);
+        answers.Add(await Answer(link, SignIn()));
+        Assert.Single(answers.Distinct());
+        Assert.StartsWith("Gone", answers[0]);
+
+        async Task<string> Answer(string asked, string who)
+        {
+            using var r = await Resume(asked, who, etag, "bytes=1-");
+            return $"{r.StatusCode} {await r.Content.ReadAsStringAsync()}";
+        }
+    }
+
+    [Fact]
+    public async Task ADayAfterItsStart_OnlyWhatIsBeingSentGoesOn()
+    {
+        _length = 2 * Slice;
+        var gate = new TaskCompletionSource<HostFileSlice?>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var cookie = SignIn();
+        var (id, link) = await Begin(cookie);
+        _answer = offset => offset == Slice ? gate.Task : Task.FromResult<HostFileSlice?>(null);
+        using var response = await Start(link, cookie);
+        await Handed(id, Slice);
+        _time.Advance(WebDownloads.ResumeFor);
+        _auth.Sweep();
+        cookie = SignIn();
+        Assert.Equal("sending", (await Status(id, cookie)).State);
+        gate.SetResult(null);
+        Assert.Equal(_length, (await ReadAll(response)).Length);
+        using var again = await Resume(link, cookie, response.Headers.ETag!.ToString(), "bytes=1-");
+        Assert.Equal(HttpStatusCode.Gone, again.StatusCode);
+    }
+
+    [Fact]
+    public async Task OnlySoManyWait_AndTheOldestGoes_NeverOneBeingSent()
+    {
+        _length = 40 * Slice;
+        var cookie = SignIn();
+        var (ready, _) = await Begin(cookie);
+        _length = 10L << 40;
+        var (running, runningLink) = await Begin(cookie);
+        using var response = await Start(runningLink, cookie);
+        _length = 40 * Slice;
+        List<string> ids = [];
+        for (var i = 0; i <= WebDownloads.MaxIdlePerDevice; i++)
+        {
+            _time.Advance(TimeSpan.FromSeconds(1));
+            ids.Add((await Interrupted(cookie)).Id);
+        }
+        Assert.Equal("expired", (await Status(ids[0], cookie)).State);
+        foreach (var id in ids.Skip(1)) Assert.Equal("interrupted", (await Status(id, cookie)).State);
+        Assert.Equal("sending", (await Status(running, cookie)).State);
+        Assert.Equal("ready", (await Status(ready, cookie)).State);
     }
 
     [Fact]
@@ -264,13 +472,14 @@ public sealed class WebDownloadsTests : IAsyncLifetime
 
     [Theory]
     [MemberData(nameof(WaysToLoseAccess))]
-    public async Task LosingAccess_EndsADownloadThatIsSending_AndATokenNotYetUsed(string how)
+    public async Task LosingAccess_EndsADownloadThatIsSending_OneThatWasInterrupted_AndALinkNotYetOpened(string how)
     {
         _length = 10L << 40;
         var cookie = SignIn();
-        var (sending, token) = await Begin(cookie);
+        var (sending, link) = await Begin(cookie);
         var (_, unused) = await Begin(cookie);
-        using var response = await Start(token, cookie);
+        var (interrupted, lost, etag) = await Interrupted(cookie);
+        using var response = await Start(link, cookie);
         Assert.Equal(HttpStatusCode.OK, response.StatusCode);
         switch (how)
         {
@@ -282,11 +491,15 @@ public sealed class WebDownloadsTests : IAsyncLifetime
         }
         await Assert.ThrowsAnyAsync<Exception>(async () => await response.Content.CopyToAsync(Stream.Null, TestTimeouts.HangToken().Token));
         Assert.Equal("cancelled", _auth.Downloads!.StatusOf(_id, sending)!.State);
+        Assert.Equal("cancelled", _auth.Downloads.StatusOf(_id, interrupted)!.State);
         Assert.Empty(_auth.Downloads.Devices());
         _store.SetWebDeviceScopes(_id, ["observe", "files"]);
         if (how == "revoked") return;
-        using var late = await Start(unused, how == "signed-out" ? SignIn() : cookie);
+        if (how == "signed-out") cookie = SignIn();
+        using var late = await Start(unused, cookie);
         Assert.Equal(HttpStatusCode.Gone, late.StatusCode);
+        using var resumed = await Resume(lost, cookie, etag, "bytes=1-");
+        Assert.Equal(HttpStatusCode.Gone, resumed.StatusCode);
     }
 
     [Fact]
@@ -295,9 +508,10 @@ public sealed class WebDownloadsTests : IAsyncLifetime
         _length = 2 * Slice;
         var gate = new TaskCompletionSource<HostFileSlice?>(TaskCreationOptions.RunContinuationsAsynchronously);
         var cookie = SignIn();
-        var (id, token) = await Begin(cookie);
+        var (id, link) = await Begin(cookie);
         _answer = offset => offset == Slice ? gate.Task : Task.FromResult<HostFileSlice?>(null);
-        using var response = await Start(token, cookie);
+        using var response = await Start(link, cookie);
+        await Handed(id, Slice);
         _time.Advance(DeviceSessions.SessionLifetime + TimeSpan.FromMinutes(1));
         _auth.Sweep();
         gate.SetResult(null);
@@ -310,9 +524,9 @@ public sealed class WebDownloadsTests : IAsyncLifetime
     {
         _length = 3 * Slice;
         var cookie = SignIn();
-        var (id, token) = await Begin(cookie);
+        var (id, link) = await Begin(cookie);
         _answer = offset => { if (offset > 0) (_length, _version) = (_length + 10, _version + "+"); return Task.FromResult<HostFileSlice?>(null); };
-        using var response = await Start(token, cookie);
+        using var response = await Start(link, cookie);
         Assert.Equal(3 * Slice, (await ReadAll(response)).Length);
         await Ends(id, cookie, "sent");
         var (_, body) = await Post(WebDownloads.StatusPath, new { id }, cookie);
@@ -324,9 +538,9 @@ public sealed class WebDownloadsTests : IAsyncLifetime
     {
         _length = 3 * Slice;
         var cookie = SignIn();
-        var (id, token) = await Begin(cookie);
+        var (id, link) = await Begin(cookie);
         _answer = offset => { if (offset > 0) _version = "v2"; return Task.FromResult<HostFileSlice?>(null); };
-        using var response = await Start(token, cookie);
+        using var response = await Start(link, cookie);
         await Assert.ThrowsAnyAsync<Exception>(() => ReadAll(response));
         await Ends(id, cookie, "failed", "changed");
     }
@@ -336,15 +550,23 @@ public sealed class WebDownloadsTests : IAsyncLifetime
     {
         _length = 3 * Slice;
         var cookie = SignIn();
-        var (id, token) = await Begin(cookie);
+        var (id, link) = await Begin(cookie);
         _answer = offset => offset > 0 ? Task.FromException<HostFileSlice?>(new IOException("gone")) : Task.FromResult<HostFileSlice?>(null);
-        using var response = await Start(token, cookie);
+        using var response = await Start(link, cookie);
         await Assert.ThrowsAnyAsync<Exception>(() => ReadAll(response));
-        await Ends(id, cookie, "failed", "disconnected");
+        await Ends(id, cookie, "interrupted", "disconnected");
+        // Still away: the browser may ask again later.
+        _answer = _ => Task.FromException<HostFileSlice?>(new IOException("gone"));
+        using (var away = await Resume(link, cookie, response.Headers.ETag!.ToString(), "bytes=1-"))
+            Assert.Equal(HttpStatusCode.ServiceUnavailable, away.StatusCode);
+        await Ends(id, cookie, "interrupted", "disconnected");
+        _answer = null;
+        using var back = await Resume(link, cookie, response.Headers.ETag!.ToString(), "bytes=1-");
+        Assert.Equal(HttpStatusCode.PartialContent, back.StatusCode);
     }
 
     [Fact]
-    public async Task SigningOutWhileTheHostOpensTheFile_GivesNoToken()
+    public async Task SigningOutWhileTheHostOpensTheFile_GivesNoLink()
     {
         var open = new TaskCompletionSource<HostFileSlice?>();
         var reached = new TaskCompletionSource();
@@ -364,9 +586,9 @@ public sealed class WebDownloadsTests : IAsyncLifetime
         _length = 3 * Slice;
         var never = new TaskCompletionSource<HostFileSlice?>();
         var cookie = SignIn();
-        var (id, token) = await Begin(cookie);
+        var (id, link) = await Begin(cookie);
         _answer = offset => offset > 0 ? never.Task : Task.FromResult<HostFileSlice?>(null);
-        using var response = await Start(token, cookie);
+        using var response = await Start(link, cookie);
         await Post(WebDownloads.CancelPath, new { id }, SignIn(_otherId));
         Assert.Equal("sending", (await Status(id, cookie)).State);
         Assert.Equal(HttpStatusCode.NoContent, (await Post(WebDownloads.CancelPath, new { id }, cookie)).Status);
@@ -392,7 +614,7 @@ public sealed class WebDownloadsTests : IAsyncLifetime
         var (status, body) = await Post(WebDownloads.BeginPath, new { path = "a.bin" }, cookie);
         Assert.Equal((HttpStatusCode.TooManyRequests, "busy"), (status, body.GetProperty("error").GetString()));
         await Begin(SignIn(_otherId));
-        _time.Advance(WebDownloads.TokenLifetime);
+        _time.Advance(WebDownloads.LinkLifetime);
         await Begin(cookie);
     }
 }

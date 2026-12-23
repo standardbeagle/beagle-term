@@ -1,9 +1,10 @@
 /**
  * Saves a file of any size from a terminal's computer to this device (DESIGN.md "Files"). A page would have to hold the
  * whole file in memory before it could save it, so the browser's own download manager takes the bytes and writes them as
- * they come: the page asks the web host for the file and gets a one-use token, posts it in a form (never in a URL), and
- * then asks how far it is. The host sends the length first and breaks the connection on any failure, so the browser never
- * keeps a part as if it were the file.
+ * they come: the page asks the web host for the file and gets a link, opens it, and then asks how far it is. The link is a
+ * plain GET, because that is the only request a browser repeats by itself to go on after a lost connection; it works on
+ * this signed-in device only. The host sends the length first and breaks the connection on any failure, so the browser
+ * never keeps a part as if it were the file.
  */
 import { TransferError } from '$lib/utils/host-file-transfer';
 
@@ -13,17 +14,19 @@ const POLL_MS = 1000;
 export const START_WITHIN_MS = 20_000;
 /** How long the web host may be out of reach before the page stops saying how far the file is. */
 export const LOST_AFTER_MS = 120_000;
+/** How long the page waits for the browser to go on with a download whose connection was lost. */
+export const INTERRUPTED_FOR_MS = 60_000;
 
 export interface DeviceDownloadEnv {
   fetch(path: string, init: RequestInit): Promise<Response>;
-  /** Hands the token to the browser: from here the bytes are its download, not the page's. Returns the clean-up. */
-  submit(action: string, token: string): () => void;
+  /** Hands the link to the browser: from here the bytes are its download, not the page's. Returns the clean-up. */
+  open(link: string): () => void;
   wait(ms: number): Promise<void>;
   now(): number;
 }
 
 interface Status {
-  state: 'opening' | 'ready' | 'sending' | 'sent' | 'failed' | 'cancelled' | 'expired';
+  state: 'opening' | 'ready' | 'sending' | 'interrupted' | 'sent' | 'failed' | 'cancelled' | 'expired';
   sent: number;
   size: number;
   error?: string | null;
@@ -31,30 +34,18 @@ interface Status {
   asOf?: string | null;
 }
 
-/** Posts the token into a hidden frame: a refusal then shows nowhere and the app stays; the page asks for the reason. */
-export function submitToFrame(action: string, token: string, doc: Document = document): () => void {
+/** Opens the link in a hidden frame: a refusal then shows nowhere and the app stays; the page asks for the reason. */
+export function openInFrame(link: string, doc: Document = document): () => void {
   const frame = doc.createElement('iframe');
-  frame.name = `download-${Math.random().toString(36).slice(2)}`;
   frame.hidden = true;
-  const form = doc.createElement('form');
-  form.method = 'post';
-  form.action = action;
-  form.target = frame.name;
-  form.hidden = true;
-  const field = doc.createElement('input');
-  field.type = 'hidden';
-  field.name = 'token';
-  field.value = token;
-  form.append(field);
-  doc.body.append(frame, form);
-  form.submit();
-  form.remove();
+  frame.src = link;
+  doc.body.append(frame);
   return () => frame.remove();
 }
 
 const browserEnv: DeviceDownloadEnv = {
   fetch: (path, init) => fetch(path, init),
-  submit: submitToFrame,
+  open: openInFrame,
   wait: (ms) => new Promise((done) => setTimeout(done, ms)),
   now: () => Date.now()
 };
@@ -130,10 +121,12 @@ export async function downloadToDevice(
     throw cancelled();
   }
 
-  const cleanUp = env.submit(`${API}start`, String(answer.token));
-  const submitted = env.now();
-  let heard = submitted;
-  let sent = false;
+  const cleanUp = env.open(`${API}file/${String(answer.link)}`);
+  const opened = env.now();
+  let heard = opened;
+  let brokenSince: number | null = null;
+  /** The browser may still be at it when the page stops watching. */
+  let goesOn = false;
   try {
     options.onProgress?.(0, size, name);
     for (;;) {
@@ -159,26 +152,38 @@ export async function downloadToDevice(
       }
       if (options.signal?.aborted) continue;
       if (!status) {
-        if (env.now() - heard > LOST_AFTER_MS)
+        if (env.now() - heard > LOST_AFTER_MS) {
+          goesOn = true;
           throw new TransferError("Your computer can't be reached, so how far the file is is not known. Look in your browser's downloads.", 'disconnected');
+        }
         continue;
       }
       heard = env.now();
+      if (status.state !== 'interrupted') brokenSince = null;
       switch (status.state) {
         case 'sent':
-          sent = true;
+          goesOn = true;
           options.onProgress?.(size, size, name);
           return { name, size, ...(status.asOf ? { asOf: status.asOf } : {}) };
         case 'sending':
           options.onProgress?.(status.sent, size, name);
           break;
+        case 'interrupted':
+          options.onProgress?.(status.sent, size, name);
+          brokenSince ??= heard;
+          if (heard - brokenSince < INTERRUPTED_FOR_MS) break;
+          goesOn = true;
+          throw new TransferError(
+            `${status.message || 'The download was interrupted.'} You can resume it in your browser's downloads within a day of its start.`,
+            status.error || 'interrupted'
+          );
         case 'cancelled':
           throw new TransferError('The download was stopped. This phone may have been signed out, or may no longer transfer files.', 'stopped');
         case 'failed':
           throw new TransferError(status.message || 'The download failed.', status.error || 'failed');
         default:
           // The browser has not asked for the file yet.
-          if (status.state !== 'expired' && heard - submitted < START_WITHIN_MS) break;
+          if (status.state !== 'expired' && heard - opened < START_WITHIN_MS) break;
           await drop();
           throw new TransferError('This browser did not start the download. Allow downloads for this site, or open BeagleTerm in your browser instead of the installed app.', 'not-started');
       }
@@ -186,7 +191,7 @@ export async function downloadToDevice(
   } finally {
     options.signal?.removeEventListener('abort', wake);
     // The host has sent the last byte; the browser may still be writing it, and some end a download with its frame.
-    if (sent) void env.wait(FRAME_KEPT_MS).then(cleanUp);
+    if (goesOn) void env.wait(FRAME_KEPT_MS).then(cleanUp);
     else cleanUp();
   }
 }

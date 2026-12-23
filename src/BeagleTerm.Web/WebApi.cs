@@ -36,9 +36,9 @@ internal sealed class WebApi
             await ErrorAsync(context, 405, "method-not-allowed");
             return;
         }
-        if (path == WebDownloads.StartPath)
+        if (path.StartsWith(WebDownloads.FilePath, StringComparison.Ordinal))
         {
-            await StartDownloadAsync(context, post, origin);
+            await SendDownloadAsync(context, get, path[WebDownloads.FilePath.Length..], origin);
             return;
         }
         // A POST must say where it came from, exactly; a GET may come without an Origin (same-origin fetch).
@@ -155,7 +155,7 @@ internal sealed class WebApi
                     return;
                 }
                 if (begun.Error is { } error) await JsonAsync(context, error == "busy" ? 429 : 409, new { error, message = begun.Message });
-                else await JsonAsync(context, 200, new { id = begun.Id, token = begun.Token, name = begun.Name, size = begun.Size });
+                else await JsonAsync(context, 200, new { id = begun.Id, link = begun.Link, name = begun.Name, size = begun.Size });
                 return;
             case WebDownloads.CancelPath:
                 downloads.Cancel(session.DeviceId, Str(root, "id"));
@@ -170,44 +170,34 @@ internal sealed class WebApi
     }
 
     /// <summary>
-    /// The file, to the browser's own download manager: a form POST, so its one-use token is in the body and never in a URL,
-    /// the history or a Referer. This host's pages send no referrer, and a form then says <c>Origin: null</c>; so that is
-    /// allowed here only, where the token (which only a request with the exact Origin can get), the SameSite=Strict cookie and
-    /// <c>Sec-Fetch-Site</c> say who asks. A browser that asks again, or for a part, is refused: never a file cut short.
+    /// The file, to the browser's own download manager: a GET, the only request a browser repeats by itself to go on after a lost
+    /// connection. Its link alone opens nothing: the SameSite=Strict cookie of the device that asked for the download is looked at
+    /// every time, and a request another site caused is refused (<c>Sec-Fetch-Site</c>, where the browser sends it; "none" is the
+    /// user's own act, such as Resume in the browser's list). Nothing here allows another origin to read the answer.
     /// </summary>
-    private async Task StartDownloadAsync(HttpContext context, bool post, string? origin)
+    private async Task SendDownloadAsync(HttpContext context, bool get, string link, string? origin)
     {
         var request = context.Request;
-        if (!post)
+        if (!get)
         {
-            context.Response.Headers.Allow = "POST";
+            context.Response.Headers.Allow = "GET";
             await ErrorAsync(context, 405, "method-not-allowed");
             return;
         }
         var site = request.Headers["Sec-Fetch-Site"].ToString();
-        if ((origin is not null and not "null" && !_policy.OriginAllowed(origin)) || site is not ("" or "same-origin"))
+        if ((origin is not null && !_policy.OriginAllowed(origin)) || site is not ("" or "same-origin" or "none"))
         {
             await ErrorAsync(context, 403, "bad-origin");
             return;
         }
-        if (request.QueryString.HasValue || request.Headers.Range.Count > 0)
+        if (request.QueryString.HasValue)
         {
             await ErrorAsync(context, 400, "bad-request");
             return;
         }
-        if (await DownloaderAsync(context) is not { } asked) return;
-        if (request.ContentType is not { } ct || !ct.StartsWith("application/x-www-form-urlencoded", StringComparison.OrdinalIgnoreCase))
-        {
-            await ErrorAsync(context, 415, "unsupported-media-type");
-            return;
-        }
-        // One field, unescaped by nature: base64url letters.
-        var body = new byte[WebDownloads.MaxFormBytes + 1];
-        var n = await request.Body.ReadAtLeastAsync(body, body.Length, throwOnEndOfStream: false, context.RequestAborted);
-        var form = n > WebDownloads.MaxFormBytes ? "" : System.Text.Encoding.ASCII.GetString(body, 0, n);
-        if (!form.StartsWith("token=", StringComparison.Ordinal)
-            || !await asked.Downloads.StreamAsync(context, asked.Session, form["token=".Length..]))
-            await ErrorAsync(context, 410, "gone");
+        if (await DownloaderAsync(context) is { } asked
+            && await asked.Downloads.SendAsync(context, asked.Session, link) is { } refused)
+            await ErrorAsync(context, refused.Status, refused.Error);
     }
 
     /// <summary>The device asking, when it is signed in and may transfer files; else answers the refusal and is null.</summary>
