@@ -17,8 +17,8 @@ public sealed class GitRpcHandlerTests
     public void RegistersTheCompleteLegacyGitMessageSurface()
     {
         // 45 migrated legacy operations, the version probe, the 7 worktree/branch methods, the
-        // task review inventory (changesSinceBase), and the rebase preview (historyPreview).
-        Assert.Equal(56, GitRpcHandler.AllMethods.Count);
+        // task review inventory (changesSinceBase), and the rebase preview with its draft (history.*).
+        Assert.Equal(58, GitRpcHandler.AllMethods.Count);
         Assert.Contains(GitCapabilityMethods.Dag, GitRpcHandler.AllMethods);
         Assert.Equal(GitRpcHandler.AllMethods.Count, GitRpcHandler.AllMethods.Distinct().Count());
         Assert.Contains(GitCapabilityMethods.Status, GitRpcHandler.AllMethods);
@@ -1294,6 +1294,51 @@ public sealed class GitRpcHandlerTests
             var result = await InvokeAsync(handler, GitCapabilityMethods.HistoryPreview, new GitHistoryPreviewRequest(child));
 
             Assert.Equal(HistoryPreviewRefusal.NoCommits, result.GetProperty("refusal").GetString());
+        }
+        finally { DeleteTree(root); }
+    }
+
+    [Fact]
+    public async Task HistoryEdit_IsShownByThePreview_AndRefusedOnceTheDraftMoved()
+    {
+        using var rootTmp = TestTempDir.Create("git-history-edit");
+        var root = rootTmp.Path;
+        try
+        {
+            InitGit(root);
+            foreach (var name in new[] { "base", "one", "two" })
+                RunGit(root, $"-c user.name=T -c user.email=t@example.com -c commit.gpgsign=false commit -q --allow-empty -m {name}");
+            var child = Directory.CreateDirectory(Path.Combine(root, "child")).FullName;
+            var handler = ProductionAuthorityHandler((_, _, _, _) => throw new InvalidOperationException("not this service"));
+            var look = new GitHistoryPreviewRequest(child, "HEAD~2");
+            var before = await InvokeAsync(handler, GitCapabilityMethods.HistoryPreview, look);
+            var branch = before.GetProperty("branch").GetString();
+            var hashes = before.GetProperty("rows").EnumerateArray().Select(r => r.GetProperty("hash").GetString()!).ToArray();
+            Assert.Equal(0, before.GetProperty("draft").GetProperty("version").GetInt64());
+
+            var edit = new GitHistoryEditRequest(root, 0, "Moved one up", [[hashes[1]], [hashes[0]]], [], branch);
+            var saved = await InvokeAsync(handler, GitCapabilityMethods.HistoryEdit, edit);
+            var again = await InvokeAsync(handler, GitCapabilityMethods.HistoryEdit, edit);
+            var after = await InvokeAsync(handler, GitCapabilityMethods.HistoryPreview, look);
+            var version = saved.GetProperty("draft").GetProperty("version").GetInt64();
+            var back = await InvokeAsync(handler, GitCapabilityMethods.HistoryGoTo, new GitHistoryGoToRequest(root, version, 0, branch));
+
+            Assert.True(saved.GetProperty("accepted").GetBoolean());
+            Assert.False(again.GetProperty("accepted").GetBoolean());
+            Assert.Equal(version, again.GetProperty("draft").GetProperty("version").GetInt64());
+            Assert.Equal([hashes[1], hashes[0]], after.GetProperty("steps").EnumerateArray().Select(s => s[0].GetString()!));
+            Assert.Equal("Moved one up", after.GetProperty("draft").GetProperty("versions")[0].GetString());
+            Assert.Equal(0, back.GetProperty("draft").GetProperty("at").GetInt32());
+
+            var latest = back.GetProperty("draft").GetProperty("version").GetInt64();
+            foreach (var bad in new[] { "HEAD", "--output=x", hashes[0].ToUpperInvariant(), hashes[1] })
+            {
+                var refused = await DispatchAsync(handler, GitCapabilityMethods.HistoryEdit,
+                    edit with { Version = latest, Steps = [[hashes[1]], [bad]] }, CancellationToken.None);
+                Assert.Equal(-32602, refused.GetProperty("error").GetProperty("code").GetInt32());
+            }
+            var untouched = await InvokeAsync(handler, GitCapabilityMethods.HistoryPreview, look);
+            Assert.Equal(latest, untouched.GetProperty("draft").GetProperty("version").GetInt64());
         }
         finally { DeleteTree(root); }
     }

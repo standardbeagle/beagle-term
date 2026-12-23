@@ -12,7 +12,8 @@ namespace BeagleTerm.Tests.Services;
 public sealed class GitHistoryPreviewServiceTests : IDisposable
 {
     private readonly TestTempDir _temp = TestTempDir.Create("history-preview");
-    private string Repo => Path.Combine(_temp.Path, "repo");
+    private string _repo = "repo";
+    private string Repo => Path.Combine(_temp.Path, _repo);
 
     public void Dispose()
     {
@@ -210,12 +211,124 @@ public sealed class GitHistoryPreviewServiceTests : IDisposable
     public void Version_IsReadFromWhatEachPlatformPrints(string text, int major, int minor) =>
         Assert.Equal(new Version(major, minor), GitHistoryPreviewService.ParseVersion(text));
 
-    private Task<HistoryPreview> Preview(string? onto = "main", string? replayAs = null)
+    /// <summary>
+    /// The whole of what a draft can do, against the rebase git does with the same list: which commits there are
+    /// afterwards, and which files on disk differ.
+    /// </summary>
+    [Theory]
+    [InlineData("b a c d", "")]
+    [InlineData("a+c b d", "")]
+    [InlineData("a b", "c d")]
+    [InlineData("d b+a", "c")]
+    [InlineData("a b c+d", "")]
+    public async Task AnEditedDraft_GivesTheFilesARealRebaseGives(string steps, string dropped)
+    {
+        foreach (var onto in new[] { "feature~4", "main" })
+        {
+            foreach (var replayAs in new[] { "2.38", "2.45", "2.49" })
+            {
+                _repo = $"repo-{onto.Length}-{replayAs}";
+                StartFeature();
+                foreach (var name in new[] { "a", "b", "c", "d" })
+                    Commit(name, ($"{name}.txt", name + "\n"), ("shared.txt", SharedAfter(name)));
+                OnMain("Upstream", ("shared.txt", Lines(20, (1, "main"))), ("main.txt", "main\n"));
+                var plan = Plan(steps, dropped);
+                var before = Snapshot();
+
+                var preview = await Preview(onto, replayAs, plan);
+
+                Assert.Equal(before, Snapshot());
+                Assert.Null(preview.Refusal);
+                Assert.Equal(plan.Steps, preview.Steps);
+                Assert.DoesNotContain(preview.Rows, r => r.Outcome == HistoryRowOutcome.Conflict);
+                var head = Git("rev-parse", "HEAD");
+                RealRebase(onto, plan);
+                Assert.Equal(plan.Steps.Count, int.Parse(Git("rev-list", "--count", $"{preview.OntoHash}..HEAD")));
+                Assert.Equal(Git("diff", "--no-renames", "--name-only", head, "HEAD"), string.Join('\n', preview.Files!.Select(f => f.Path)));
+                // On its own base, what is below the first edit is the same commit, not a copy.
+                if (onto != "main")
+                    foreach (var row in preview.Rows)
+                        Assert.Equal(row.Outcome == HistoryRowOutcome.Same, Run("merge-base", "--is-ancestor", row.Hash, "HEAD").Code == 0);
+            }
+        }
+    }
+
+    [Fact]
+    public async Task DroppingWhatALaterCommitNeeds_IsAConflictBeforeAnythingHappens()
+    {
+        StartFeature();
+        Commit("a", ("a.txt", "one\n"));
+        Commit("b", ("a.txt", "two\n"));
+        Commit("c", ("c.txt", "c\n"));
+
+        var preview = await Preview("feature~3", plan: Plan("b c", "a"));
+
+        Assert.Equal([HistoryRowOutcome.Dropped, HistoryRowOutcome.Conflict, HistoryRowOutcome.Unknown], preview.Rows.Select(r => r.Outcome));
+        Assert.Equal(["a.txt"], preview.Rows[1].ConflictFiles);
+    }
+
+    [Fact]
+    public async Task FoldingAChangeIntoItsRevert_LeavesNothing_AndSaysSo()
+    {
+        StartFeature();
+        Commit("a", ("a.txt", "a\n"));
+        Commit("b", ("shared.txt", Lines(20, (3, "b"))));
+        Commit("c", ("shared.txt", Lines(20)));
+
+        var preview = await Preview("feature~3", plan: Plan("a b+c", ""));
+
+        Assert.Equal([HistoryRowOutcome.Same, HistoryRowOutcome.Empty, HistoryRowOutcome.Empty], preview.Rows.Select(r => r.Outcome));
+        Assert.Empty(preview.Files!);
+    }
+
+    [Fact]
+    public async Task ADraftFromBeforeAnAmend_KeepsTheNewCommit_AndCountsTheLostOne()
+    {
+        StartFeature();
+        Commit("a", ("a.txt", "a\n"));
+        Commit("b", ("b.txt", "b\n"));
+        var plan = Plan("b a", "");
+        Git("commit", "-q", "--amend", "-m", "b again");
+
+        var preview = await Preview("feature~2", plan: plan);
+
+        Assert.Equal(1, preview.Draft!.Gone);
+        Assert.Equal(["a", "b again"], preview.Steps.Select(s => Git("log", "-1", "--format=%s", s[0])));
+
+        // One that main has by now, and an object git does not have at all.
+        Git("checkout", "-q", "main");
+        Git("merge", "-q", "--ff-only", "feature~1");
+        Git("checkout", "-q", "feature");
+        var arrived = await Preview(plan: plan with { Dropped = [new string('1', 40)] });
+        Assert.Equal(2, arrived.Draft!.Gone);
+        Assert.Equal(1, arrived.CommitCount);
+    }
+
+    private HistoryPlan Plan(string steps, string dropped)
+    {
+        string Hash(string subject) => Git("log", "-1", "--format=%H", $"--grep=^{subject}$");
+        string[] Words(string text) => text.Split(' ', StringSplitOptions.RemoveEmptyEntries);
+        return new([.. Words(steps).Select(s => (IReadOnlyList<string>)[.. s.Split('+').Select(Hash)])], [.. Words(dropped).Select(Hash)]);
+    }
+
+    /// <summary>Each commit edits its own far-apart line of one file, so every order merges cleanly but none is trivial.</summary>
+    private static string SharedAfter(string name) =>
+        Lines(20, [.. new[] { (5, "a"), (10, "b"), (15, "c"), (20, "d") }.Where(e => string.CompareOrdinal(e.Item2, name) <= 0)]);
+
+    private void RealRebase(string onto, HistoryPlan plan)
+    {
+        var todo = Path.Combine(_temp.Path, "todo");
+        File.WriteAllLines(todo, plan.Steps.SelectMany(s => s.Select((h, i) => (i == 0 ? "pick " : "fixup ") + h)));
+        Git("-c", $"sequence.editor=cp '{todo.Replace('\\', '/')}'", "rebase", "-q", "-i", onto);
+    }
+
+    private Task<HistoryPreview> Preview(string? onto = "main", string? replayAs = null, HistoryPlan? plan = null)
     {
         // A way of replaying the installed git cannot do is that git's own to run, not this machine's.
         var installed = GitHistoryPreviewService.ParseVersion(Git("--version"))!;
         var git = replayAs is null ? null : Version.Parse(replayAs);
-        return new GitHistoryPreviewService { ReplayAs = git > installed ? installed : git }.PreviewAsync(Repo, onto);
+        return new GitHistoryPreviewService { ReplayAs = git > installed ? installed : git }.PreviewAsync(Repo, onto,
+            draftOf: _ => plan is null ? HistoryDraft.None : new HistoryDraft(7, 1, [new HistoryVersion("edit", plan)]));
     }
 
     [Fact]

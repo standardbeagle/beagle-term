@@ -712,7 +712,7 @@ public sealed partial class SessionServer : IAsyncDisposable
         _sessionHandler = new SessionRpcHandler(_sessions, _clients, _sessionManagers, _psHandler);
         // A new web device's approval card: asked by the web host, answered only in the local window.
         _webDeviceHandler = new WebDeviceRpcHandler(_clients);
-        _capabilities = Capabilities.CapabilityComposition.Create();
+        _capabilities = Capabilities.CapabilityComposition.Create(_isolatedStateRoot ?? BeagleTermPaths.DataDirectory);
         // `bctl http` opens its panel beside the calling terminal through the window relay.
         _capabilities.Http.OpenInWindow = _desktopHandler.Window.CallForAsync;
         WireEvents();
@@ -864,7 +864,7 @@ public sealed partial class SessionServer : IAsyncDisposable
         _sessionHandler = new SessionRpcHandler(_sessions, _clients, _sessionManagers, _psHandler);
         // A new web device's approval card: asked by the web host, answered only in the local window.
         _webDeviceHandler = new WebDeviceRpcHandler(_clients);
-        _capabilities = Capabilities.CapabilityComposition.Create();
+        _capabilities = Capabilities.CapabilityComposition.Create(_isolatedStateRoot ?? BeagleTermPaths.DataDirectory);
         // `bctl http` opens its panel beside the calling terminal through the window relay.
         _capabilities.Http.OpenInWindow = _desktopHandler.Window.CallForAsync;
         WireEvents();
