@@ -400,6 +400,41 @@ test.describe('b. processes the user starts', () => {
     await clearInputs(page);
   });
 
+  test('a program whose host answered late leaves a line typed after a later command alone', async ({ localPage: page }) => {
+    const sent = captureTerminalInput(page);
+    const held: (() => void)[] = [];
+    let holding = true;
+    await page.routeWebSocket(/\/ws$/, (ws) => {
+      const server = ws.connectToServer();
+      server.onMessage((m) => ws.send(m));
+      ws.onMessage((m) => {
+        if (holding && String(m).includes('"pty:resolveLaunch"')) held.push(() => server.send(m));
+        else server.send(m);
+      });
+    });
+    await page.reload();
+    await expect(textarea(page)).toHaveAttribute('placeholder', /Enter command/, { timeout: 60_000 });
+    const before = await page.locator('.xterm').count();
+    await textarea(page).fill(`/x node "${MOCK_TUI}"`);
+    await textarea(page).press('Enter');
+    await expect.poll(() => held.length, { timeout: 15_000 }).toBe(1);
+    await textarea(page).fill('Write-Output queued');
+    await textarea(page).press('Enter');
+    await page.keyboard.type('next-command');
+    holding = false;
+    for (const send of held) send();
+    await expect(page.locator('.xterm')).toHaveCount(before + 1, { timeout: 30_000 });
+    await page.waitForTimeout(1_500); // the time a terminal has to take what was typed ahead
+    expect(sent(), 'the line typed after a later command went to the program').not.toContain('next-command');
+    await expect(textarea(page)).toHaveValue('next-command');
+    // Keys do reach the program once the user goes to it, so the check above had something to see.
+    await page.locator('.xterm').last().click();
+    await page.keyboard.type('exit\n');
+    await expect.poll(sent, { timeout: 15_000 }).toContain('exit');
+    expect(sent()).not.toContain('next-command');
+    await clearInputs(page);
+  });
+
   test('the same beside another tab whose terminal is still running, after a reload', async ({ localPage: page }) => {
     const processes = (): Promise<string[]> => page.evaluate(async () => {
       const m = (await import('/src/lib/stores/desktop.svelte.ts' as string)) as {

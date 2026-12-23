@@ -1706,6 +1706,15 @@ describe('explicit execution targets', () => {
     expect(ctx.executionProcessMap.get(id!)).toBe('p-local');
   });
 
+  it('a PTY block opened after its host answered keeps when its line was submitted', () => {
+    const { ctx, actions } = setup();
+    const target = { ...actions.captureTarget()!, submittedAt: Date.now() - 5_000 };
+
+    actions.createPtyExecutionOn(target, '/x bash', { command: 'bash', args: [], sessionManagerId: 'sm-local' });
+
+    expect(ctx.processStates.get('p-local')!.executions[0].submittedAt?.getTime()).toBe(target.submittedAt);
+  });
+
   it('does not open a routed PTY block anywhere when the captured tab is gone', () => {
     const { ctx, actions, switchTo } = setup();
     const target = actions.captureTarget()!;
@@ -2618,6 +2627,14 @@ describe('sm:exec with PTY routing', () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it('the terminal keeps the submit time its target carries, not when the line was sent', () => {
+    const { ctx, actions, routeFor } = setup();
+    const submittedAt = Date.now() - 5_000;
+    actions.executeOn({ ...target, submittedAt }, 'htop', false, undefined, routeFor('htop'));
+    emit('sm:exec:routed', { route: 'pty', resolvedCommand: null, clientExecutionId: sentExec()[0].executionId });
+    expect(state(ctx).executions[0].submittedAt?.getTime()).toBe(submittedAt);
   });
 
   it('spawns what an alias resolves to, labelled with what was typed', () => {

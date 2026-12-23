@@ -755,7 +755,8 @@ import type { Execution } from '$lib/types';
       : tile;
     desktopStore.createPtyProcess(desktopId, run.command, run.args, undefined, {
       byUser: true,
-      ...(source ? { source } : {})
+      ...(source ? { source } : {}),
+      ...(target?.submittedAt !== undefined ? { submittedAt: target.submittedAt } : {})
     });
   }
 
@@ -764,13 +765,12 @@ import type { Execution } from '$lib/types';
    * first — the terminal opens only if it exists — and the terminal's cwd is the worktree, so the
    * agent in it cannot write into the checkout the user is standing in.
    */
-  async function startTaskFromCommand(command: string, task: TaskCommand | string): Promise<void> {
+  async function startTaskFromCommand(command: string, task: TaskCommand | string, target: ExecutionTarget | null): Promise<void> {
     if (typeof task === 'string') {
       desktopStore.addSystemError(command, task);
       return;
     }
     // Everything after the awaits uses what was captured at the keypress, not whatever is in front.
-    const target = desktopStore.captureExecutionTarget();
     const desktopId = desktopStore.activeDesktopId;
     const { sessionManagerId } = getContextFor(target);
     const cwd = sessionManagerStore.getCwd(sessionManagerId);
@@ -802,16 +802,15 @@ import type { Execution } from '$lib/types';
    * Handle explicit PTY slash commands (/x, /claude, /edit, /ssh, /docker).
    * Returns true if the command was handled.
    */
-  function handlePtySlashCommand(command: string): boolean {
+  function handlePtySlashCommand(command: string, target: ExecutionTarget | null): boolean {
     const task = parseTaskCommand(command);
     if (task !== null) {
-      void startTaskFromCommand(command, task);
+      void startTaskFromCommand(command, task, target);
       return true;
     }
 
-    // The tab the line was typed in, captured now: the daemon may be asked first (launchAsking), and the launch must land
-    // here even when another tab is in front by then.
-    const target = desktopStore.captureExecutionTarget();
+    // `target` is the tab the line was typed in: the daemon may be asked first (launchAsking), and the launch must land
+    // there even when another tab is in front by then.
     const ask = (program: string, start: () => void) => void launchAsking(getContextFor(target).sessionManagerId, program, start);
 
     const tile = parseTileCommand(command);
@@ -832,7 +831,7 @@ import type { Execution } from '$lib/types';
     const remote = remoteTerminalCommand(command);
     if (remote) {
       if ('error' in remote) desktopStore.addSystemError(command, remote.error);
-      else createInlinePtyExecution(command, { command: remote.command, args: remote.args });
+      else createInlinePtyExecution(command, { command: remote.command, args: remote.args }, target);
       return true;
     }
 
@@ -966,7 +965,7 @@ import type { Execution } from '$lib/types';
     command: string,
     target: ExecutionTarget | null = desktopStore.captureExecutionTarget()
   ): Promise<boolean> {
-    if (handlePtySlashCommand(command)) return true;
+    if (handlePtySlashCommand(command, target)) return true;
 
     if (executeSessionCommand(command)) return true;
 
@@ -982,7 +981,6 @@ import type { Execution } from '$lib/types';
       return true;
     }
 
-    void target;
     return false;
   }
 

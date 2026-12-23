@@ -154,6 +154,11 @@ export interface ExecutionTarget {
   desktopId: string;
   processId: string;
   /**
+   * When the line was submitted (epoch ms). Its terminal can open long after, once the host has answered, and must not
+   * take a line typed after a later command (center-focus claimSpawn).
+   */
+  submittedAt?: number;
+  /**
    * The CLI's machine this command runs on (docs/features/cli.md), when it is not the process's own: the
    * machine shell's session manager, the machine's key, and the command's place in the CLI's order. The
    * execution still belongs to `processId` (its list), but runs in this shell. Absent: the process's own shell.
@@ -238,7 +243,7 @@ export function createExecutionActions(ctx: DesktopContext, deps: ExecutionActio
       if (state.pendingCommandQueue.includes(execution.id)) {
         // Sent, not yet started: it WILL start. Remembered so its start shows what it runs
         // instead of a blank block (see sm:exec:started).
-        clearedPending.set(execution.id, { processId, command: execution.command, submittedAt: execution.startTime });
+        clearedPending.set(execution.id, { processId, command: execution.command, submittedAt: execution.submittedAt ?? execution.startTime });
         ctx.deleteExecutionProcess(execution.id);
       } else if (!state.activeExecutionIds.includes(execution.id)) {
         // Everything held for it goes in one call (process-runtime.ts) — its route, a PTY spawn
@@ -499,7 +504,7 @@ export function createExecutionActions(ctx: DesktopContext, deps: ExecutionActio
       return false;
     }
     return submit(proc, command, bashMode, submittedAtMs, onPtyRoute,
-      { shell: target.shell, consoleSeq: target.consoleSeq, acceptId: target.acceptId, enhance });
+      { shell: target.shell, consoleSeq: target.consoleSeq, acceptId: target.acceptId, enhance, submittedAt: target.submittedAt });
   }
 
   /**
@@ -527,7 +532,7 @@ export function createExecutionActions(ctx: DesktopContext, deps: ExecutionActio
     bashMode: boolean,
     submittedAtMs?: number,
     onPtyRoute?: PtyRouteHandler,
-    opts?: { rerunOf?: string; shell?: ExecutionTarget['shell']; consoleSeq?: number; acceptId?: string; enhance?: EnhanceKey }
+    opts?: { rerunOf?: string; shell?: ExecutionTarget['shell']; consoleSeq?: number; acceptId?: string; enhance?: EnhanceKey; submittedAt?: number }
   ): boolean {
     if (!proc.sessionId) return false;
     // Checked BEFORE the pending block exists. A process with a session but no session manager (a
@@ -551,6 +556,7 @@ export function createExecutionActions(ctx: DesktopContext, deps: ExecutionActio
       sessionId: proc.sessionId,
       sessionManagerId,
       startTime: new Date(),
+      ...(opts?.submittedAt !== undefined ? { submittedAt: new Date(opts.submittedAt) } : {}),
       ...(opts?.shell ? { hostKey: opts.shell.hostKey } : {}),
       ...(opts?.consoleSeq ? { consoleSeq: opts.consoleSeq } : {}),
       // A re-run after a server replace says so at the top of its block: the user did not type it this time.
@@ -880,7 +886,7 @@ export function createExecutionActions(ctx: DesktopContext, deps: ExecutionActio
       reportDroppedCommand(command);
       return null;
     }
-    return createPtyExecutionForProcess(target.processId, command, ptyInfo);
+    return createPtyExecutionForProcess(target.processId, command, { ...ptyInfo, submittedAt: target.submittedAt });
   }
 
   /**
@@ -891,7 +897,7 @@ export function createExecutionActions(ctx: DesktopContext, deps: ExecutionActio
   function createPtyExecutionForProcess(
     processId: string,
     command: string,
-    ptyInfo: { command?: string; args: string[]; psSessionId?: string; attachSessionId?: string; sessionManagerId?: string; cwd?: string; cwdOf?: string; respawnOf?: string; continueOf?: string; tileStart?: TileStart }
+    ptyInfo: { command?: string; args: string[]; psSessionId?: string; attachSessionId?: string; sessionManagerId?: string; cwd?: string; cwdOf?: string; respawnOf?: string; continueOf?: string; tileStart?: TileStart; submittedAt?: number }
   ): string | null {
     const foregroundProcessId = processId;
     const ownerState = ctx.getProcessState(foregroundProcessId);
@@ -932,6 +938,7 @@ export function createExecutionActions(ctx: DesktopContext, deps: ExecutionActio
       command,
       sessionId: ownerSessionId ?? ctx.getActiveSessionId() ?? '',
       startTime: now,
+      ...(ptyInfo.submittedAt !== undefined ? { submittedAt: new Date(ptyInfo.submittedAt) } : {}),
       outputs: [{
         type: 'pty' as const,
         command: ptyInfo.command,
@@ -986,7 +993,7 @@ export function createExecutionActions(ctx: DesktopContext, deps: ExecutionActio
   function createDesktopPtyTerminal(
     processId: string,
     tile: TileCommandSource,
-    opts: { sessionManagerId: string; attachSessionId?: string; cwd?: string; cwdOf?: string; continueOf?: string }
+    opts: { sessionManagerId: string; attachSessionId?: string; cwd?: string; cwdOf?: string; continueOf?: string; submittedAt?: number }
   ): string | null {
     const argv = tileArgv(tile);
     // The tile's process as this window sees it now, when it decides to start one: another window that decided the same
@@ -999,6 +1006,7 @@ export function createExecutionActions(ctx: DesktopContext, deps: ExecutionActio
       ...(opts.cwd ? { cwd: opts.cwd } : {}),
       ...(opts.continueOf ? { continueOf: opts.continueOf } : {}),
       ...(opts.cwdOf ? { cwdOf: opts.cwdOf } : {}),
+      ...(opts.submittedAt !== undefined ? { submittedAt: opts.submittedAt } : {}),
       ...(opts.attachSessionId
         ? { attachSessionId: opts.attachSessionId }
         : { tileStart: { startOf: processId, ...(replaces ? { replaces } : {}) } })
@@ -1409,7 +1417,7 @@ export function createExecutionActions(ctx: DesktopContext, deps: ExecutionActio
                   pendingExec.enhanced = { title: payload.enhanced.title, view: payload.enhanced.view };
                 }
                 pendingExec.id = executionId;
-                pendingExec.submittedAt = pendingExec.startTime;
+                pendingExec.submittedAt ??= pendingExec.startTime;
                 pendingExec.startTime = new Date();
                 // The same turn, renamed: it takes the server's id and its work key here.
                 turnIndex.started(pendingId, executionId, pendingExec.startTime.getTime());
@@ -1483,7 +1491,7 @@ export function createExecutionActions(ctx: DesktopContext, deps: ExecutionActio
             return;
           }
           if (index >= 0) state.executions.splice(index, 1);
-          submittedAt = pending?.startTime ?? submittedAt;
+          submittedAt = pending?.submittedAt ?? pending?.startTime ?? submittedAt;
           if (expanded) recordExpansion(state, typed ?? pending?.command, expanded);
         });
         if (!stopped) ctx.deleteExecutionProcess(pendingId);

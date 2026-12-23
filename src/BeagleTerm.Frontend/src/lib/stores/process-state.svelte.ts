@@ -324,6 +324,8 @@ export function createProcessState(ctx: DesktopContext, deps: ProcessStateDeps) 
       docked?: boolean;
       /** The user asked for this terminal on this host (user-open.ts). */
       byUser?: boolean;
+      /** When the line that opens it was submitted (ExecutionTarget.submittedAt). */
+      submittedAt?: number;
     },
     processId?: string,
     /** The key `sessionManagerId` was connected under, when this module chose it. */
@@ -406,7 +408,8 @@ export function createProcessState(ctx: DesktopContext, deps: ProcessStateDeps) 
     deps.createDesktopPtyTerminal(resolvedProcessId, { command: process.command, args: process.args }, {
       sessionManagerId,
       ...(options?.cwd ? { cwd: options.cwd } : {}),
-      ...(options?.cwdOf ? { cwdOf: options.cwdOf } : {})
+      ...(options?.cwdOf ? { cwdOf: options.cwdOf } : {}),
+      ...(options?.submittedAt !== undefined ? { submittedAt: options.submittedAt } : {})
     });
 
     return resolvedProcessId;

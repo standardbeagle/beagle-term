@@ -331,7 +331,7 @@
     // below and into the PTY route. The backend's routing can wait up to 30s behind a running
     // command; reading the active tab after it sent the command to whatever the user had switched
     // to in the meantime — possibly a different host.
-    const target = from ?? desktopStore.captureExecutionTarget();
+    let target = from ?? desktopStore.captureExecutionTarget();
     // If this turns into a terminal (vim, htop, ssh), that terminal takes the keyboard when it
     // binds — unless the user has moved on by then (center-focus claimSpawn).
     // What is typed after this submit lives in THIS process's buffer, wherever the foreground goes.
@@ -343,6 +343,7 @@
       read: () => desktopStore.inputOf(submitter),
       clear: () => desktopStore.setInputOf(submitter, '')
     } : null);
+    if (target) target = { ...target, submittedAt: Date.now() };
     // The keypress is when the user submitted, and what fe.cmd.* measure from.
     const submittedAt = performance.now();
     // Bash mode preference from this desktop's overlay, read at the same moment for the same
