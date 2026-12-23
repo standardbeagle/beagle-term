@@ -54,6 +54,14 @@ namespace BeagleTerm.SessionServer;
 /// so the default keeps several days, and still most of a day at the worst rate seen.
 /// </para>
 /// <para>
+/// Age is a second bound (<see cref="Days"/>, 21 by default; <see cref="DaysEnvVar"/>): size alone kept a quiet
+/// host's lines for years. A backup last written longer ago than that is removed, and a current file that began
+/// more than <see cref="CurrentFileAge"/> ago is rotated so its lines can age at all; so a line is kept about four
+/// weeks at most, enough to trace a fault from the last few weeks. A file that does not say when it began (an older
+/// build's) is rotated at the next start. Checked at start and every <see cref="AgeCheckEvery"/>, by the writer
+/// thread, and written down like a rotation.
+/// </para>
+/// <para>
 /// A rotation can fail — on Windows another process holding the file refuses the move. That
 /// used to be retried on EVERY subsequent line, so an oversized file held open by a second
 /// daemon of the same instance cost a failed <c>File.Move</c> per log call for as long as it
@@ -93,6 +101,27 @@ internal static class ServerLog
             ? Math.Clamp(n, MinFiles, MaxFiles)
             : DefaultFiles;
 
+    /// <summary>Days a backup is kept after its last line by default, and the fewest and most <see cref="DaysEnvVar"/> may ask for.</summary>
+    internal const int DefaultDays = 21;
+    internal const int MinDays = 1;
+    internal const int MaxDays = 365;
+
+    /// <summary>Changes how many days a backup is kept; clamped like <see cref="FilesEnvVar"/>.</summary>
+    internal const string DaysEnvVar = "BEAGLE_SERVER_LOG_DAYS";
+
+    internal static readonly int Days = ParseDays(Environment.GetEnvironmentVariable(DaysEnvVar));
+
+    internal static int ParseDays(string? raw) =>
+        int.TryParse(raw?.Trim(), System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out var n)
+            ? Math.Clamp(n, MinDays, MaxDays)
+            : DefaultDays;
+
+    /// <summary>A current file that began longer ago than this is rotated, however small it is.</summary>
+    internal static readonly TimeSpan CurrentFileAge = TimeSpan.FromDays(7);
+
+    /// <summary>How often a running daemon looks for files past their age.</summary>
+    internal static readonly TimeSpan AgeCheckEvery = TimeSpan.FromHours(6);
+
     /// <summary>
     /// The most the log's files hold together in steady state: <paramref name="files"/> × <see cref="MaxBytes"/>.
     /// While rotation keeps failing the current file may grow to <see cref="HardCapBytes"/> before lines are dropped.
@@ -100,8 +129,8 @@ internal static class ServerLog
     internal static long BoundBytes(int files) => files * MaxBytes;
 
     /// <summary>The bound in words, for the start banner.</summary>
-    internal static string BoundDescription(int files) =>
-        $"log bound: {files} files of up to {MaxBytes / (1024 * 1024)} MB ({BoundBytes(files) / (1024 * 1024)} MB; {FilesEnvVar} sets the count)";
+    internal static string BoundDescription(int files, int days) =>
+        $"log bound: {files} files of up to {MaxBytes / (1024 * 1024)} MB ({BoundBytes(files) / (1024 * 1024)} MB; {FilesEnvVar} sets the count), older ones for {days} days ({DaysEnvVar})";
 
     /// <summary>
     /// Absolute path of the log file, overriding the instance-derived default. Set by the test
@@ -212,10 +241,11 @@ internal static class ServerLog
             // tailing the log to debug it. A failed rotation is now what it is in steady state:
             // recorded in the backoff, retried later, and appended past in the meantime.
             _writer = OpenForStartup(LogPath!, Backoff, DateTime.UtcNow);
+            _writer = KeepWithinAge(LogPath!, _writer, Backoff, DateTime.UtcNow, Files, Days, starting: true);
             try
             {
                 _writer?.Write(
-                    $"=== session-server started {DateTime.UtcNow:O} pid={Environment.ProcessId} instance={BeagleTermPaths.InstanceName} {BoundDescription(Files)} ==={Environment.NewLine}");
+                    $"=== session-server started {DateTime.UtcNow:O} pid={Environment.ProcessId} instance={BeagleTermPaths.InstanceName} {BoundDescription(Files, Days)} ==={Environment.NewLine}");
             }
             catch
             {
@@ -236,11 +266,21 @@ internal static class ServerLog
 
         var reader = Queue.Reader;
         var batch = new StringBuilder();
+        var sinceAgeCheck = Stopwatch.StartNew();
         while (true)
         {
             try
             {
-                if (!reader.WaitToReadAsync().AsTask().GetAwaiter().GetResult()) return;
+                var more = reader.WaitToReadAsync().AsTask();
+                // A daemon with nothing to log still lets its old files go.
+                while (!more.IsCompleted || sinceAgeCheck.Elapsed >= AgeCheckEvery)
+                {
+                    var left = AgeCheckEvery - sinceAgeCheck.Elapsed;
+                    if (left > TimeSpan.Zero && more.Wait(left)) break;
+                    lock (Lock) _writer = KeepWithinAge(LogPath!, _writer, Backoff, DateTime.UtcNow, Files, Days, starting: false);
+                    sinceAgeCheck.Restart();
+                }
+                if (!more.GetAwaiter().GetResult()) return;
             }
             catch { return; }
 
@@ -305,7 +345,7 @@ internal static class ServerLog
         try
         {
             var length = File.Exists(path) ? new FileInfo(path).Length : 0;
-            var rotation = RotateKeeping(path, MaxBytes, Files - 1);
+            var rotation = RotateOversized(path);
             if (rotation.Rotated)
                 note = RotationNote(Path.GetFileName(path), length, Files - 1, rotation.Removed, BoundBytes(Files));
             backoff.RecordSuccess();
@@ -407,9 +447,101 @@ internal static class ServerLog
         return numbered;
     }
 
-    /// <summary>The <c>[Rotate]</c> line a rotation leaves at the top of the fresh file.</summary>
+    /// <summary>
+    /// Removes the backups last written more than <paramref name="days"/> days before <paramref name="now"/> and
+    /// returns their names. The current file is never one of them. One that another process holds stays for the next check.
+    /// </summary>
+    internal static IReadOnlyList<string> RemoveExpired(string path, int days, DateTime now)
+    {
+        var removed = new List<string>();
+        foreach (var file in Backups(path).Values)
+        {
+            if (now - File.GetLastWriteTimeUtc(file) <= TimeSpan.FromDays(days)) continue;
+            try { File.Delete(file); }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { continue; }
+            removed.Add(Path.GetFileName(file));
+        }
+        return removed;
+    }
+
+    /// <summary>
+    /// When the file began: the date in its first line, which is a start banner or a <c>[Rotate]</c> note. Not the file
+    /// system's creation time: Windows gives a new file the one of the file just moved away from its name, and Linux may
+    /// not have one. Null when the first line has no date (a file an older build rotated): <see cref="KeepWithinAge"/>
+    /// ends that one at the next start.
+    /// </summary>
+    internal static DateTime? BeganAt(string path)
+    {
+        if (!File.Exists(path)) return null;
+        using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+        var head = new byte[512];
+        var line = Encoding.UTF8.GetString(head, 0, stream.ReadAtLeast(head, head.Length, throwOnEndOfStream: false)).Split('\n')[0];
+        var date = System.Text.RegularExpressions.Regex.Match(line, @"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(\.\d+)?Z");
+        return date.Success && DateTime.TryParse(date.Value, System.Globalization.CultureInfo.InvariantCulture,
+            System.Globalization.DateTimeStyles.AdjustToUniversal | System.Globalization.DateTimeStyles.AssumeUniversal, out var began)
+            ? began
+            : null;
+    }
+
+    /// <summary>
+    /// The age bound, applied: rotates a current file that began too long ago (<paramref name="starting"/>: also one that
+    /// does not say when it began, or a quiet host would keep it for good), removes the backups past their days, and
+    /// writes down what it did. Returns the writer to go on with, always a newly opened one: another daemon of this
+    /// instance may have moved the file since the last check. Best effort, on the writer thread; what fails is tried
+    /// again at the next check.
+    /// </summary>
+    internal static StreamWriter? KeepWithinAge(string path, StreamWriter? writer, RotateBackoff backoff, DateTime now, int files, int days, bool starting)
+    {
+        var notes = new StringBuilder();
+        try
+        {
+            writer?.Dispose();
+            using var alone = HoldFiles(path);
+            var length = File.Exists(path) ? new FileInfo(path).Length : 0;
+            if (length > 0 && (BeganAt(path) is { } began ? now - began > CurrentFileAge : starting))
+            {
+                var rotation = RotateKeeping(path, maxBytes: 0, files - 1);
+                backoff.RecordSuccess();
+                notes.Append(RotationNote(Path.GetFileName(path), length, files - 1, rotation.Removed, BoundBytes(files)));
+            }
+            if (RemoveExpired(path, days, now) is { Count: > 0 } removed)
+                notes.Append($"[{now:O}] [Rotate] removed {string.Join(", ", removed)}: last written more than {days} days ago ({DaysEnvVar} sets the days){Environment.NewLine}");
+        }
+        catch (Exception ex)
+        {
+            notes.Append($"[{now:O}] [Rotate] the check for old files could not finish ({ex.GetType().Name}); trying again later{Environment.NewLine}");
+        }
+
+        try
+        {
+            writer = Open(path);
+            if (notes.Length > 0) WriteLine(writer, notes.ToString());
+            return writer;
+        }
+        catch { return null; } // the next batch reopens
+    }
+
+    /// <summary>
+    /// Held while files are moved or removed, so that two daemons of one instance cannot both act on what only one of
+    /// them saw. Throws when the other has it; the caller tries again later. The empty lock file stays: removing it
+    /// would let a third process lock a new one beside it.
+    /// </summary>
+    private static FileStream HoldFiles(string path) =>
+        new(path + ".lock", FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
+
+    /// <summary>The size bound for the daemon's own log: <see cref="RotateKeeping"/> with the files held.</summary>
+    private static Rotation RotateOversized(string path)
+    {
+        using var alone = HoldFiles(path);
+        return RotateKeeping(path, MaxBytes, Files - 1);
+    }
+
+    /// <summary>
+    /// The <c>[Rotate]</c> line a rotation leaves at the top of the fresh file. It carries the full date: that is what
+    /// <see cref="BeganAt"/> reads.
+    /// </summary>
     internal static string RotationNote(string fileName, long length, int backups, IReadOnlyList<string> removed, long boundBytes) =>
-        $"[{DateTime.UtcNow:HH:mm:ss.fff}] [Rotate] {fileName} reached {length} bytes and moved to {fileName}.1; " +
+        $"[{DateTime.UtcNow:O}] [Rotate] {fileName} moved to {fileName}.1 at {length} bytes; " +
         $"keeping {backups} older file(s), {boundBytes / (1024 * 1024)} MB in all ({FilesEnvVar} sets the count)" +
         (removed.Count > 0 ? $"; removed {string.Join(", ", removed)}" : "") + Environment.NewLine;
 
@@ -549,7 +681,7 @@ internal static class ServerLog
         Rotation rotation;
         try
         {
-            rotation = RotateKeeping(LogPath!, MaxBytes, Files - 1);
+            rotation = RotateOversized(LogPath!);
             Backoff.RecordSuccess();
             _hardCapNoted = false;
         }

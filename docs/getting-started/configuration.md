@@ -105,6 +105,10 @@ logs    = ~/beagle-logs
 | `history` | `BEAGLE_HISTORY_FILE` | The command history file (a file, not a folder) | PSReadLine's own history file |
 | `plugins` | `BEAGLE_PLUGINS_DIR` | Plugins, with `plugins.kdl` inside this folder | `~/.beagleterm/plugins` (with `plugins.kdl` next to it) |
 
+The session server keeps at most 10 log files of 10 MB each (`BEAGLE_SERVER_LOG_FILES`, 2 to 100). It removes an older
+file 21 days after its last line (`BEAGLE_SERVER_LOG_DAYS`, 1 to 365), and starts a new file every 7 days, so nothing
+stays for much more than four weeks. A file from an older version that doesn't say when it began ends at the next start.
+
 Rules for values:
 
 - A value must be an absolute path. `~` or `~/` at the start means your home folder.
