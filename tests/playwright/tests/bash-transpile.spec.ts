@@ -1,3 +1,4 @@
+// e2e: windows: local shell or ConPTY terminal
 /**
  * E2E tests for bash transpilation in BeagleTerm.
  *

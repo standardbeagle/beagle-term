@@ -24,7 +24,8 @@ public sealed class DispatchOrderingPolicyTests
         var server = IsolatedDaemon.Create();
         try
         {
-            var registered = server.RegisteredMethods().ToHashSet(StringComparer.Ordinal);
+            // This process is on no test instance, whose daemons serve one method more (SmRpcHandler.ResetForTests.cs).
+            var registered = server.RegisteredMethods().Append(SmRpcHandler.ResetForTestsMethod).ToHashSet(StringComparer.Ordinal);
             Assert.NotEmpty(registered);
 
             var missing = registered.Where(m => !DispatchOrdering.HasPolicy(m)).Order().ToArray();

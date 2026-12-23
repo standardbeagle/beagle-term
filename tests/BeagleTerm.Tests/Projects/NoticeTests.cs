@@ -19,19 +19,18 @@ namespace BeagleTerm.Tests.Projects;
 /// </summary>
 public sealed class NoticeTests : IDisposable
 {
-    private readonly string _root;
+    private readonly TestTempDir _rootTemp = TestTempDir.Create("notices");
+    private string _root => _rootTemp.Path;
     private readonly FakeTimeProvider _time = new(new DateTimeOffset(2026, 12, 1, 9, 0, 0, TimeSpan.Zero));
     private const string Agent = "p-agent";
 
     public NoticeTests()
     {
-        _root = Path.Combine(Path.GetTempPath(), "bt-notices-" + Guid.NewGuid().ToString("N")[..12]);
-        Directory.CreateDirectory(_root);
     }
 
     public void Dispose()
     {
-        try { Directory.Delete(_root, recursive: true); } catch (IOException) { } catch (UnauthorizedAccessException) { }
+        _rootTemp.Dispose();
     }
 
     private string Repo(string name, string? origin = null)

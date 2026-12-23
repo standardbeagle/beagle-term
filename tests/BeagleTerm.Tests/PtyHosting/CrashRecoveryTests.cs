@@ -146,12 +146,37 @@ public sealed class CrashRecoveryTests : IAsyncLifetime
 
     private static async Task<int?> AttemptsOfAsync(string processId)
     {
-        using var cts = new CancellationTokenSource(TestTimeouts.Hang);
-        var host = await PtyHostRouting.ExistingAsync(cts.Token);
-        foreach (var s in await host!.ListAsync(cts.Token))
-            if (await host.ReadNoteAsync(s.Session, cts.Token) is { } kept && CrashNote.Read(kept.Note) is { } note && note.Process!.Id == processId)
-                return note.Attempts;
-        return null;
+        using var limit = new CancellationTokenSource(TestTimeouts.Hang);
+        return (await ListedAsync(processId, limit.Token))?.Note.Attempts;
+    }
+
+    /// <summary>
+    /// What the host lists for a terminal, found by the note its server left; null when it lists none. A host too busy to
+    /// answer within the client's own few seconds is asked again: that says nothing about the terminal.
+    /// </summary>
+    private static async Task<(HostSessionInfo Session, CrashNote Note)?> ListedAsync(string processId, CancellationToken limit)
+    {
+        while (true)
+        {
+            try
+            {
+                if (await PtyHostRouting.ExistingAsync(limit) is { } host)
+                {
+                    foreach (var s in await host.ListAsync(limit))
+                        if (await host.ReadNoteAsync(s.Session, limit) is { } kept && CrashNote.Read(kept.Note) is { } note && note.Process!.Id == processId)
+                            return (s, note);
+                    return null;
+                }
+            }
+            catch (TimeoutException) { }
+            await Task.Delay(50, limit);
+        }
+    }
+
+    private static async Task HostSaysItEndedAsync(string processId)
+    {
+        using var limit = new CancellationTokenSource(TestTimeouts.Hang);
+        while (await ListedAsync(processId, limit.Token) is not { Session.Exited: true }) await Task.Delay(50, limit.Token);
     }
 
     private static void SkipUnlessShell() =>
@@ -455,12 +480,13 @@ public sealed class CrashRecoveryTests : IAsyncLifetime
             await CrashAsync(first);
 
             var silent = true;
+            var refusals = 0;
             next = Daemon.CreateSuccessorForTests(first);
             next.CrashRecoveryWait = TimeSpan.Zero;
             next.UnansweredForTests = id =>
             {
                 if (id != to) return false;
-                if (Volatile.Read(ref silent)) return true;
+                if (Volatile.Read(ref silent)) { Interlocked.Increment(ref refusals); return true; }
                 if (program == "ends meanwhile") End(pid); // listed as running by now
                 return false;
             };
@@ -485,13 +511,22 @@ public sealed class CrashRecoveryTests : IAsyncLifetime
             Assert.True(sent.GetProperty("results")[0].GetProperty("delivered").GetBoolean());
             Assert.Empty(await PeekAsync(from));
 
+            var until = DateTime.UtcNow + TestTimeouts.Hang;
             if (program == "ended before")
             {
                 End(pid);
                 await AssertEndsAsync(pid, "the program was killed");
+                // The take-over goes by the host's word, which follows the pid's end: until then it lists the terminal as running.
+                await HostSaysItEndedAsync(to);
+                // A pass under way may hold the host's list from before that. Once it is refused, every later one asks anew.
+                var refused = Volatile.Read(ref refusals);
+                while (Volatile.Read(ref refusals) == refused)
+                {
+                    Assert.True(DateTime.UtcNow < until, "no pass tried it again");
+                    await next.RetryLeftAsync(CancellationToken.None);
+                }
             }
             Volatile.Write(ref silent, false);
-            var until = DateTime.UtcNow + TestTimeouts.Hang;
             while (next.LeftRunning.StillRunning.Count > 0)
             {
                 Assert.True(DateTime.UtcNow < until, "it was never taken over");

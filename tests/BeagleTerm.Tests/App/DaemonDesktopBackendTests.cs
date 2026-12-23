@@ -44,14 +44,14 @@ public sealed class DaemonDesktopBackendTests
     private static string Desktop(string id, bool detached = false) =>
         $$"""{"id":"{{id}}","name":"{{id}}","sortOrder":0,"isActive":false,"createdAt":"2026-10-23T00:00:00Z","processes":[{"id":"p-{{id}}","name":"n","type":"pty","state":"running","isForeground":false,"sortOrder":0}],"attachments":[]{{(detached ? ""","detachedAt":"2026-10-23T00:00:00Z" """ : "")}}}""";
 
-    private static (DaemonDesktopBackend Backend, FakeDaemon Local, FakeDaemon Remote) Make(FakeDaemon? remote = null)
+    private static (DaemonDesktopBackend Backend, FakeDaemon Local, FakeDaemon Remote) Make(FakeDaemon? remote = null, string instance = "default")
     {
         var local = new FakeDaemon();
         remote ??= new FakeDaemon();
         var r = remote;
         return (new DaemonDesktopBackend((host, _) => host is null ? Task.FromResult<ISessionBridge>(local)
             : host == "wsl://down" ? throw new IOException("no route")
-            : Task.FromResult<ISessionBridge>(r)), local, remote);
+            : Task.FromResult<ISessionBridge>(r)) { Instance = instance }, local, remote);
     }
 
     [Fact]
@@ -219,6 +219,69 @@ public sealed class DaemonDesktopBackendTests
         Assert.Contains(local.Calls, c => c.Method == "desktop.shutdown" && c.Args.GetProperty("id").GetString() == "near");
         Assert.Equal((0, 0, 0), backend.RoutingCounts);
     }
+
+    /// <summary>
+    /// On a test instance the reset also ends the terminals, on every host it forgets desktops on and BEFORE it
+    /// forgets them: a terminal tile's session is bound to nothing else in this process, so a forgotten row left its
+    /// shell running, and since #786 the next test's dock listed it.
+    /// </summary>
+    [Theory]
+    [InlineData("e2e")]
+    [InlineData("e2e-w2")]
+    [InlineData("ci")]
+    public async Task Clear_OnATestInstance_EndsTheTerminalsOfEveryListedHostFirst(string instance)
+    {
+        var (backend, local, remote) = Make(instance: instance);
+        local.DesktopsJson = $"[{Desktop("near")}]";
+        remote.DesktopsJson = $"[{Desktop("far")}]";
+        await backend.GetLayoutAsync(null);
+        await backend.GetLayoutAsync("workspace://me@host:22");
+
+        await backend.ClearAsync();
+
+        foreach (var daemon in new[] { local, remote })
+        {
+            var methods = daemon.Calls.Select(c => c.Method).ToList();
+            Assert.Single(methods, ResetForTests);
+            Assert.True(methods.IndexOf(ResetForTests) < methods.IndexOf("desktop.shutdown"), string.Join(", ", methods));
+        }
+    }
+
+    /// <summary>The window of an instance a person works in never asks a daemon for it, whatever that daemon would say.</summary>
+    [Theory]
+    [InlineData("default")]
+    [InlineData("dev")]
+    [InlineData("demo")]
+    public async Task Clear_OnAnyOtherInstance_NeverAsksForTheTerminals(string instance)
+    {
+        var (backend, local, remote) = Make(instance: instance);
+        local.DesktopsJson = $"[{Desktop("near")}]";
+        remote.DesktopsJson = $"[{Desktop("far")}]";
+        await backend.GetLayoutAsync(null);
+        await backend.GetLayoutAsync("workspace://me@host:22");
+
+        await backend.ClearAsync();
+
+        Assert.Contains(local.Calls, c => c.Method == "desktop.shutdown");
+        Assert.DoesNotContain(local.Calls.Concat(remote.Calls), c => c.Method == ResetForTests);
+    }
+
+    /// <summary>A daemon that has no such method (an older build) or refuses still has its desktops forgotten.</summary>
+    [Fact]
+    public async Task Clear_WhenADaemonCannotEndItsTerminals_StillForgetsTheDesktops()
+    {
+        var (backend, local, _) = Make(instance: "e2e");
+        local.DesktopsJson = $"[{Desktop("near")}]";
+        local.Reply = m => m == ResetForTests ? new JsonRpcResponse(1, null, new JsonRpcError(-32601, "no such method")) : null;
+
+        await backend.ClearAsync();
+
+        Assert.Contains(local.Calls, c => c.Method == ResetForTests);
+        Assert.Contains(local.Calls, c => c.Method == "desktop.shutdown");
+        Assert.Equal((0, 0, 0), backend.RoutingCounts);
+    }
+
+    private const string ResetForTests = "sm.resetForTests";
 
     [Fact]
     public async Task Clear_SkipsAHostThatRefuses()

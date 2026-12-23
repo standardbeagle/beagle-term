@@ -1,3 +1,4 @@
+// e2e: windows: a daemon restart of the local Windows session server
 /**
  * Add-ons (docs/features/addons.md): a program this host's addons.kdl declares starts with the session server, and after
  * the daemon restarts it is there again EXACTLY ONCE — the copy still running is taken back, or one is started; never a

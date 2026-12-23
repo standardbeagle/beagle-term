@@ -117,19 +117,10 @@ jobs:
         timeout-minutes: 10
         run: pnpm --dir src/BeagleTerm.Frontend install --frozen-lockfile
 
-      - name: svelte-check
+      # The app and the browser tests. The same script as `tman check`: add a type check there, not here.
+      - name: type check
         timeout-minutes: 15
-        run: pnpm --dir src/BeagleTerm.Frontend check
-
-      # Playwright strips the specs' types and runs them; it never checks them, and svelte-check
-      # covers the app only. So a wrong type, or a name that no longer exists, in a spec reached
-      # main unseen until that line ran. --ignore-scripts: the package's install script downloads
-      # Chromium, which a type check does not need.
-      - name: Playwright specs type-check
-        timeout-minutes: 10
-        run: |
-          pnpm --dir tests/playwright install --frozen-lockfile --ignore-scripts
-          pnpm --dir tests/playwright typecheck
+        run: pwsh -NoProfile -File scripts/check-types.ps1
 
       - name: vitest
         timeout-minutes: 15
@@ -174,7 +165,9 @@ jobs:
         run: bash scripts/tests/verify-package.test.sh
       - name: Install links in the docs
         run: bash scripts/check-install-links.sh
-      # Every Playwright spec says where it runs (linux, or windows: <why>), and no linux one drives WSL:
-      # bt-e2e sends each tier to its machines by this file. Node only, no install.
+      # Every Playwright spec's first line says where it runs (linux, or windows: <why>), and no linux one drives
+      # WSL: bt-e2e sends each tier to its machines by that line. Node only, no install.
       - name: E2E spec platforms
         run: node tests/playwright/scripts/check-e2e-platforms.mjs
+      - name: E2E spec platforms check, its own tests
+        run: node --test tests/playwright/scripts/check-e2e-platforms.test.mjs

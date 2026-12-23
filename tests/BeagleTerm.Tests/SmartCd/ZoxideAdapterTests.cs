@@ -10,13 +10,13 @@ namespace BeagleTerm.Tests.SmartCd;
 /// </summary>
 public sealed class ZoxideAdapterTests : IDisposable
 {
-    private readonly DirectoryInfo _dir = Directory.CreateTempSubdirectory("smartcd-zoxide-");
-    private string Bin => Path.Combine(_dir.FullName, "bin");
-    private string Log => Path.Combine(_dir.FullName, "calls.log");
+    private readonly TestTempDir _dir = TestTempDir.Create("smartcd-zoxide");
+    private string Bin => Path.Combine(_dir.Path, "bin");
+    private string Log => Path.Combine(_dir.Path, "calls.log");
 
     public void Dispose()
     {
-        try { _dir.Delete(recursive: true); } catch (IOException) { }
+        _dir.Dispose();
     }
 
     /// <summary>A zoxide that logs each call's arguments (one per line, then a blank line) and answers queries.</summary>
@@ -76,7 +76,7 @@ public sealed class ZoxideAdapterTests : IDisposable
     {
         Skip.If(OperatingSystem.IsWindows(), "the fake is a POSIX shell script");
         InstallFakeZoxide();
-        var visited = Directory.CreateDirectory(Path.Combine(_dir.FullName, "visited")).FullName;
+        var visited = Directory.CreateDirectory(Path.Combine(_dir.Path, "visited")).FullName;
         using var engine = new SmartCdEngine(new FrecencyStore(null), () => Bin, home: "/nohome");
         Assert.Equal("zoxide", engine.Backend);
 
@@ -94,7 +94,7 @@ public sealed class ZoxideAdapterTests : IDisposable
     public async Task Engine_ZoxideOnly_WithoutZoxide_DoesNothing()
     {
         Skip.If(OperatingSystem.IsWindows(), "the fake is a POSIX shell script");
-        var visited = Directory.CreateDirectory(Path.Combine(_dir.FullName, "visited")).FullName;
+        var visited = Directory.CreateDirectory(Path.Combine(_dir.Path, "visited")).FullName;
         using var engine = new SmartCdEngine(new FrecencyStore(null), () => Bin, home: "/nohome") { Mode = SmartCdMode.ZoxideOnly };
         Assert.Equal("none", engine.Backend);
         Assert.False(engine.Enabled);
@@ -107,8 +107,8 @@ public sealed class ZoxideAdapterTests : IDisposable
     [Fact]
     public async Task Engine_UsesTheBuiltInRecord_WithoutZoxide()
     {
-        var visited = Directory.CreateDirectory(Path.Combine(_dir.FullName, "visited")).FullName;
-        using var engine = new SmartCdEngine(new FrecencyStore(null), () => Path.Combine(_dir.FullName, "empty-bin"), home: "/nohome");
+        var visited = Directory.CreateDirectory(Path.Combine(_dir.Path, "visited")).FullName;
+        using var engine = new SmartCdEngine(new FrecencyStore(null), () => Path.Combine(_dir.Path, "empty-bin"), home: "/nohome");
         Assert.Equal("builtin", engine.Backend);
         engine.NoteVisit(visited);
         await WaitForAsync(() => engine.Store.Count == 1);
@@ -119,7 +119,7 @@ public sealed class ZoxideAdapterTests : IDisposable
     [Fact]
     public async Task Off_RecordsAndOffersNothing()
     {
-        var visited = Directory.CreateDirectory(Path.Combine(_dir.FullName, "visited")).FullName;
+        var visited = Directory.CreateDirectory(Path.Combine(_dir.Path, "visited")).FullName;
         using var engine = new SmartCdEngine(new FrecencyStore(null), () => null, home: "/nohome") { Mode = SmartCdMode.Off };
         engine.NoteVisit(visited);
         await engine.DrainForTestsAsync(TestTimeouts.Hang);

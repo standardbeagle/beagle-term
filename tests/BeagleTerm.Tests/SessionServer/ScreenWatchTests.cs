@@ -482,6 +482,7 @@ public class ScreenWatchTests
 
     private sealed class ScriptedPty : IPtyConnection
     {
+        private volatile bool _ended;
         public ScriptedReader Reader { get; } = new();
         public Stream ReaderStream => Reader;
         public Stream WriterStream { get; } = new MemoryStream();
@@ -492,8 +493,8 @@ public class ScreenWatchTests
 #pragma warning restore CS0067
         public void Resize(int cols, int rows) { }
         public void Kill() { }
-        public bool WaitForExit(int milliseconds) => true;
-        public void Dispose() { }
+        public bool WaitForExit(int milliseconds) => _ended;
+        public void Dispose() => _ended = true;
     }
 
     private sealed class Daemon : IDisposable

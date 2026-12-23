@@ -6,7 +6,7 @@
  * `TERMINALS` is a busy desktop as people really have one: several agents on several projects, most of them started
  * by the same command line, some with a session title, two agent chats, a dev server and a shell.
  */
-import type { Page, WebSocketRoute } from '@playwright/test';
+import type { Locator, Page, WebSocketRoute } from '@playwright/test';
 
 export interface FixedTerminal {
   id: string;
@@ -118,6 +118,31 @@ export function fixedDesktops(now: number): FixedDesktop[] {
   ];
 }
 
+/**
+ * What of each row's leading name can be read without the mouse: the letters inside its two parts (RailName.svelte), by
+ * the row's id. `lead` is where that name is, when the row has more than one.
+ */
+export const readableNames = (rows: Locator, lead = ''): Promise<Record<string, string[]>> => rows.evaluateAll((els, lead) => Object.fromEntries(els.map((e) => {
+  const pair = e.querySelector('.pair')!.getBoundingClientRect();
+  const parts = [...e.querySelectorAll<HTMLElement>(`${lead} .ph, ${lead} .pt`)].map((part) => {
+    const text = document.createTreeWalker(part, NodeFilter.SHOW_TEXT).nextNode();
+    const box = part.getBoundingClientRect();
+    if (!text) return '';
+    const inside = Array.from(text.textContent!, (_, i) => {
+      const range = document.createRange();
+      range.setStart(text, i);
+      range.setEnd(text, i + 1);
+      const r = range.getBoundingClientRect();
+      return r.left >= box.left - 1 && r.right <= box.right + 1 && r.bottom <= pair.bottom + 2 ? text.textContent![i] : '';
+    });
+    // A cut part spends its last letter's room on the ellipsis.
+    if (part.scrollWidth > part.clientWidth + 1) inside.splice(part.matches('.pt') ? inside.findIndex(Boolean) : inside.length - 1 - [...inside].reverse().findIndex(Boolean), 1);
+    return inside.join('');
+  });
+  const { processId, rowKey } = (e as HTMLElement).dataset;
+  return [processId ?? rowKey!, parts];
+})), lead);
+
 /** What kind of work the session server says something is, and how it is best seen. */
 export interface FixedWork { kind: string; view: 'mini' | 'icon'; commandKey: string | null }
 
@@ -168,6 +193,8 @@ export function fixedTestRun(now: number, ended = false): NonNullable<FixedBackg
 
 export interface FixedHost {
   terminals: FixedTerminal[];
+  /** The first desktop's name. */
+  desktop?: string;
   /** Desktops after the first. */
   desktops?: FixedDesktop[];
   background?: FixedBackground;
@@ -189,7 +216,7 @@ function answer(host: FixedHost, type: string, payload: Record<string, unknown>)
   switch (type) {
     case 'desktop:restore':
       return [{ type: 'desktop:restored', payload: { desktops: [{
-        id: DESKTOP_ID, name: 'Client work', sortOrder: 0, isActive: true, createdAt: new Date().toISOString(), homeHostKey: 'local',
+        id: DESKTOP_ID, name: host.desktop ?? 'Client work', sortOrder: 0, isActive: true, createdAt: new Date().toISOString(), homeHostKey: 'local',
         dockColumns: [{ id: 'main', type: 'preview' }, { id: 'icons', type: 'compact' }],
         attachments: [],
         processes: [

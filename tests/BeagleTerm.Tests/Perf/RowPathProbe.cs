@@ -35,7 +35,8 @@ public sealed class RowPathProbe : IAsyncLifetime
 
     private readonly ITestOutputHelper _out;
     private readonly ConcurrentDictionary<string, SessionManagerInstance> _managers = new();
-    private readonly string _root = Path.Combine(Path.GetTempPath(), "bt-rowbench-" + Guid.NewGuid().ToString("N"));
+    private readonly TestTempDir _rootTemp = TestTempDir.Create("rowbench");
+    private string _root => _rootTemp.Path;
     private TranscriptStore _store = null!;
     private SmRpcHandler _handler = null!;
     private long _nextId;
@@ -44,7 +45,6 @@ public sealed class RowPathProbe : IAsyncLifetime
 
     public Task InitializeAsync()
     {
-        Directory.CreateDirectory(_root);
         _store = new TranscriptStore(Path.Combine(_root, "transcripts"));
         _handler = new SmRpcHandler(new SessionManagerRegistry(_managers, new(), new()), _store);
         return Task.CompletedTask;
@@ -57,7 +57,7 @@ public sealed class RowPathProbe : IAsyncLifetime
             try { m.Dispose(); } catch { /* best effort */ }
         }
         await _store.DisposeAsync();
-        try { Directory.Delete(_root, recursive: true); } catch { /* best effort */ }
+        _rootTemp.Dispose();
     }
 
     [Theory]
@@ -86,7 +86,7 @@ public sealed class RowPathProbe : IAsyncLifetime
         {
             await RunToCompletion(client, wire, sessionId,
                 $"$global:__rows = foreach ($i in 1..{rows}) {{ $o = [pscustomobject]@{{ Name = \"file-$i.txt\"; " +
-                "FullPath = \"/tmp/bench/file-$i.txt\"; IsDirectory = $false; IsSymlink = $false; SizeBytes = [long]$i; " +
+                "FullPath = \"/work/bench/file-$i.txt\"; IsDirectory = $false; IsSymlink = $false; SizeBytes = [long]$i; " +
                 "Permissions = '-rw-r--r--'; LinkCount = 1; Owner = 'beagle'; Group = 'beagle'; " +
                 "LastModified = [datetime]'2026-11-30T10:00:00'; AccessTime = [datetime]'2026-11-30T10:00:00'; " +
                 "BirthTime = [datetime]'2026-11-30T10:00:00'; BashText = '' }; " +

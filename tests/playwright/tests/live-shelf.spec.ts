@@ -1,3 +1,4 @@
+// e2e: windows: local shell or ConPTY terminal
 /**
  * The console's live list (the console header's count opens it; the live strip that carried it once is gone — nothing
  * renders between the output and the command bar): a running block has a row whose Go brings it back into view, and

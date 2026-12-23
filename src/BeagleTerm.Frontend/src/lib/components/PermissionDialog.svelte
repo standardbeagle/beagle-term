@@ -1,5 +1,6 @@
 <script lang="ts">
   import { onMount } from 'svelte';
+  import { keepClear } from '$lib/actions/clear-of-entry';
   import { centerFocus } from '$lib/stores/center-focus.svelte';
   import { placeQuestion, type QuestionPlacement } from '$lib/utils/question-placement';
   import { describeGrants, type ClaudePermissionRequest } from '$lib/utils/claude-messages';
@@ -44,21 +45,23 @@
 <!-- svelte-ignore a11y_no_static_element_interactions -->
 <div class="permission-overlay" class:in-place={placement === 'in-place'} bind:this={rootRef} data-placement={placement}
   onkeydown={handleKeyDown} role={placement === 'dialog' ? 'dialog' : 'group'} aria-label="Permission request" tabindex="-1">
-  <div class="permission-card">
+  <div class="permission-card" use:keepClear>
     <h2>Permission Request</h2>
-    <div class="tool-info">
-      <span class="tool-label">Tool:</span>
-      <span class="tool-name">{request.tool}</span>
-    </div>
-    {#if request.path}
+    <div class="request">
       <div class="tool-info">
-        <span class="tool-label">Path:</span>
-        <span class="tool-path">{request.path}</span>
+        <span class="tool-label">Tool:</span>
+        <span class="tool-name">{request.tool}</span>
       </div>
-    {/if}
-    {#if request.description}
-      <p class="description">{request.description}</p>
-    {/if}
+      {#if request.path}
+        <div class="tool-info">
+          <span class="tool-label">Path:</span>
+          <span class="tool-path">{request.path}</span>
+        </div>
+      {/if}
+      {#if request.description}
+        <p class="description">{request.description}</p>
+      {/if}
+    </div>
     <div class="actions">
       <button type="button" class="deny-btn" onclick={onDeny}>Deny</button>
       {#if onAlwaysAllow && grants}
@@ -85,6 +88,9 @@
   /* In place: a card docked at the bottom of the chat, over nothing (see QuestionDialog). */
   .permission-overlay.in-place {
     inset: auto 0 0 0;
+    align-items: stretch;
+    box-sizing: border-box;
+    max-height: min(100%, max(100vh - 180px, 18em));
     padding: 8px;
     background-color: transparent;
   }
@@ -92,27 +98,41 @@
   .permission-overlay.in-place .permission-card {
     max-width: none;
     width: 100%;
-    padding: 12px 16px;
+    padding: 12px min(16px, 5%);
     box-sizing: border-box;
     border-color: var(--accent-orange);
     box-shadow: 0 -2px 12px var(--scrim-overlay);
   }
 
+  /* Never taller than the chat, nor so tall that a waiting notification has no room above it (placeToasts):
+     a long command scrolls, and the buttons stay in view. */
   .permission-card {
+    display: flex;
+    flex-direction: column;
+    box-sizing: border-box;
+    max-height: min(100%, max(100vh - 180px, 18em));
+    overflow-y: auto;
     background-color: var(--surface-raised);
     border: 1px solid var(--category-accent);
     border-radius: 8px;
-    padding: 24px 32px;
+    padding: 24px min(32px, 8%);
     max-width: 450px;
     width: 90%;
     box-shadow: 0 8px 32px var(--scrim-overlay);
   }
 
   h2 {
+    flex-shrink: 0;
     margin: 0 0 16px;
     font-size: 1.1em;
     font-weight: 600;
     color: var(--category-accent);
+  }
+
+  .request {
+    min-height: 1.5em;
+    overflow-y: auto;
+    overflow-wrap: anywhere;
   }
 
   .tool-info {
@@ -147,13 +167,22 @@
 
   .actions {
     display: flex;
+    flex-shrink: 0;
+    /* In a chat too low for the smallest card the whole card scrolls: under these. */
+    position: sticky;
+    bottom: 0;
+    background-color: var(--surface-raised);
+    flex-wrap: wrap;
     justify-content: flex-end;
     gap: 8px;
     margin-top: 20px;
   }
 
+  /* In a pane a few letters wide a button is as wide as the card, not wider: cut at the left it can't be scrolled to. */
   .deny-btn, .approve-btn, .always-btn {
-    padding: 6px 16px;
+    max-width: 100%;
+    padding: 6px min(16px, 5%);
+    overflow-wrap: anywhere;
     border-radius: 4px;
     font-size: 0.9em;
     cursor: pointer;

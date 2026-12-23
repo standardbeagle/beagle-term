@@ -93,6 +93,51 @@ describe('NodeRow status badges', () => {
   });
 });
 
+describe('NodeRow in a narrow list', () => {
+  const line = { lead: 'standardbeagle-tools', leadIsProject: true, about: 'Fix the flaky login test', branch: null };
+  const needs = { word: 'needs you', age: '4m', tone: 'needs', estimate: 'starts in ~9m' };
+  const q = (id: string) => row().querySelector<HTMLElement>(`[data-testid="${id}"]`);
+
+  it('puts the state on the name\'s line while there is room for both', async () => {
+    render({ line, stateSaid: needs });
+    await settle();
+    expect(q('rail-lead')?.textContent).toBe('standardbeagle-tools');
+    // A long name can leave the state's words no room here either.
+    expect(q('rail-lead')?.title).toBe('standardbeagle-tools — needs you 4m · starts in ~9m');
+    expect(row().querySelector('.l1 [data-testid="rail-state"]')?.textContent).toBe('needs you 4m');
+  });
+
+  it('leaves the first line to the name, and says the rest in the hover and in its accessible name', async () => {
+    for (const room of ['name', 'tall']) {
+      render({ line, stateSaid: needs, room, badges: [{ key: 'mode', value: 'split', processId: 'd2' }] });
+      await settle();
+      expect(q('rail-lead')?.textContent).toBe('standardbeagle-tools');
+      expect(row().querySelector('.l1 [data-testid="rail-state"]')).toBeNull();
+      expect(row().querySelector('.d2 [data-testid="rail-state"]')?.textContent).toBe('needs you 4m');
+      expect(q('rail-lead')?.title).toBe('standardbeagle-tools — needs you 4m · starts in ~9m · mode=split');
+      expect(q('activity-badges')).toBeNull();
+      expect(row().getAttribute('aria-label')).toContain('needs you 4m');
+      expect(row().getAttribute('aria-label')).toContain('mode=split');
+      unmount(mounted!);
+      mounted = null;
+      host?.remove();
+    }
+  });
+
+  it('an ended row gains no line, and its folder is in the hover', async () => {
+    render({ line, stateSaid: { word: 'failed', tone: 'error' }, room: 'tall', node: { ...node, status: 'exited' } });
+    await settle();
+    expect(row().querySelector('.m')).toBeNull();
+    expect(q('rail-lead')?.title).toMatch(/^standardbeagle-tools — failed · .*alpha-proj/);
+  });
+
+  it('keeps its second line when the list is out of height', async () => {
+    render({ line, stateSaid: needs, room: 'name', oneLine: true });
+    await settle();
+    expect(row().querySelector('.d2 [data-testid="rail-state"]')?.textContent).toBe('needs you 4m');
+  });
+});
+
 describe('NodeRow identity', () => {
   it('leads an agent row with its mark, the project and branch · task, instead of the path', async () => {
     h.activity.set('d2', { state: 'idle', agent: 'claude', title: 'claude-task' });

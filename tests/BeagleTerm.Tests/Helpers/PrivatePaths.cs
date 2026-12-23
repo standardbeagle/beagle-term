@@ -10,12 +10,15 @@ namespace BeagleTerm.Tests.Helpers;
 /// </summary>
 public sealed class PrivatePaths : IDisposable
 {
-    public string Root { get; }
+    private readonly ShortSocketDir _dir;
+
+    public string Root => _dir.Path;
     public PathSettings Settings { get; }
 
-    private PrivatePaths(string root)
+    private PrivatePaths(ShortSocketDir dir)
     {
-        Root = root;
+        _dir = dir;
+        var root = dir.Path;
         var env = new Dictionary<string, string>(StringComparer.Ordinal)
         {
             ["BEAGLE_STATE_DIR"] = Path.Combine(root, "state"),
@@ -26,20 +29,10 @@ public sealed class PrivatePaths : IDisposable
     }
 
     /// <summary>
-    /// A fresh set. On Unix the folder sits directly in /tmp (0700): a socket path must fit 107 bytes, and a
-    /// runner's TMPDIR can be deep enough that nothing under it does.
+    /// A fresh set, in a <see cref="ShortSocketDir"/>: a socket path must fit 107 bytes, and a runner's TMPDIR can be
+    /// deep enough that nothing under the run root does. A killed test host's sets are swept by the next host.
     /// </summary>
-    public static PrivatePaths Create()
-    {
-        string root;
-        if (OperatingSystem.IsWindows()) root = Directory.CreateTempSubdirectory("btpp").FullName;
-        else
-        {
-            root = Path.Combine("/tmp", "btpp-" + Guid.NewGuid().ToString("N")[..8]);
-            Directory.CreateDirectory(root, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
-        }
-        return new PrivatePaths(root);
-    }
+    public static PrivatePaths Create() => new(ShortSocketDir.Create("pp"));
 
     public static implicit operator PathSettings(PrivatePaths p) => p.Settings;
 
@@ -57,10 +50,5 @@ public sealed class PrivatePaths : IDisposable
         return p.Settings;
     }
 
-    public void Dispose()
-    {
-        try { Directory.Delete(Root, recursive: true); }
-        catch (IOException) { }
-        catch (UnauthorizedAccessException) { }
-    }
+    public void Dispose() => _dir.Dispose();
 }

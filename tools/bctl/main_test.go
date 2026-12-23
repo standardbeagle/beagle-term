@@ -165,15 +165,15 @@ func TestCallError(t *testing.T) {
 
 func TestDiscover_EnvVars(t *testing.T) {
 	// Set env vars
-	t.Setenv("BEAGLE_CONTROL_SOCKET", "/tmp/test.sock")
+	t.Setenv("BEAGLE_CONTROL_SOCKET", "/work/test.sock")
 	t.Setenv("BEAGLE_CONTROL_KEY", "test-key-123")
 
 	socketPath, authKey, err := Discover()
 	if err != nil {
 		t.Fatalf("discover: %v", err)
 	}
-	if socketPath != "/tmp/test.sock" {
-		t.Errorf("socketPath = %q, want /tmp/test.sock", socketPath)
+	if socketPath != "/work/test.sock" {
+		t.Errorf("socketPath = %q, want /work/test.sock", socketPath)
 	}
 	if authKey != "test-key-123" {
 		t.Errorf("authKey = %q, want test-key-123", authKey)
@@ -188,7 +188,7 @@ func TestDiscover_InfoFile(t *testing.T) {
 	os.MkdirAll(infoDir, 0700)
 
 	info := ControlInfo{
-		SocketPath: "/tmp/from-file.sock",
+		SocketPath: "/work/from-file.sock",
 		AuthKey:    "file-key-456",
 		Pid:        12345,
 		StartedAt:  "2026-01-01T00:00:00Z",
@@ -206,8 +206,8 @@ func TestDiscover_InfoFile(t *testing.T) {
 	if err != nil {
 		t.Fatalf("discover: %v", err)
 	}
-	if socketPath != "/tmp/from-file.sock" {
-		t.Errorf("socketPath = %q, want /tmp/from-file.sock", socketPath)
+	if socketPath != "/work/from-file.sock" {
+		t.Errorf("socketPath = %q, want /work/from-file.sock", socketPath)
 	}
 	if authKey != "file-key-456" {
 		t.Errorf("authKey = %q, want file-key-456", authKey)

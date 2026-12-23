@@ -186,11 +186,11 @@ describe('PaneInterruptionMarker Take over', () => {
 
 describe('PaneInterruptionMarker Resume (OSC 7577)', () => {
   it('offers Resume in place of Restart when the program recorded a resume command', async () => {
-    h.resumeCommand = { argv: ['nvim', '-S', '/tmp/s.vim'], cwd: '/src' };
+    h.resumeCommand = { argv: ['nvim', '-S', '/work/s.vim'], cwd: '/src' };
     await mountMarker('daemon-restarted');
     const button = host!.querySelector('[data-testid="resume-interruption"]') as HTMLButtonElement;
     expect(button?.textContent?.trim()).toBe('Resume');
-    expect(button.title).toBe('Run nvim -S /tmp/s.vim in /src');
+    expect(button.title).toBe('Run nvim -S /work/s.vim in /src');
     expect(host!.querySelector('[data-testid="restart-interruption"]')).toBeNull();
   });
 

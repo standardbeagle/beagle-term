@@ -186,8 +186,9 @@ public sealed class ProcessTitleTests
     private static string ReadCmdline(int pid) => File.ReadAllText($"/proc/{pid}/cmdline").Replace('\0', ' ');
 
     /// <summary>
-    /// HOME and temp under the run's temp root; the runtime directory short, beside them in the bare
-    /// temp directory, because the socket path counts against sun_path's 108 bytes.
+    /// HOME and temp under the run's temp root; the runtime directory a second, short-named one beside
+    /// them (0700, as the daemon requires of a socket directory), because the socket path counts against
+    /// sun_path's 108 bytes and the daemon shortens a long socket name to its digest.
     /// </summary>
     private sealed class IsolatedDirs : IDisposable
     {
@@ -195,19 +196,18 @@ public sealed class ProcessTitleTests
         public string Home => Path.Combine(_root.FullName, "home");
         public string Temp => Path.Combine(_root.FullName, "tmp");
         public string ServerLog => Path.Combine(_root.FullName, "server.log");
-        public string Runtime { get; } = Path.Combine(Path.GetTempPath(), "bt-pt-" + Guid.NewGuid().ToString("N")[..8]);
+        private readonly ShortSocketDir _runtime = ShortSocketDir.Create("rt"); // a runtime directory holds sockets: keep it short
+        public string Runtime => _runtime.Path;
 
         public IsolatedDirs()
         {
             Directory.CreateDirectory(Home);
             Directory.CreateDirectory(Temp);
-            // Private, as the daemon requires of a socket directory (PrivateDirectory).
-            Directory.CreateDirectory(Runtime, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
         }
 
         public void Dispose()
         {
-            try { Directory.Delete(Runtime, recursive: true); } catch { }
+            _runtime.Dispose();
             try { _root.Delete(recursive: true); } catch { }
         }
     }

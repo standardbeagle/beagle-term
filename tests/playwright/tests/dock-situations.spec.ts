@@ -1,3 +1,4 @@
+// e2e: linux
 import { test, expect, type Page } from '@playwright/test';
 import { readFileSync } from 'node:fs';
 import { addDesktop, closeAllSessions, statusMenu, tabs, textarea, unfoldActiveDesktop } from '../fixtures';

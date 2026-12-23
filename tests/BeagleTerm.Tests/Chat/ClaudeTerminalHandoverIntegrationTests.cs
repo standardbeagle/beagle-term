@@ -15,11 +15,12 @@ namespace BeagleTerm.Tests.Chat;
 [Trait("Category", "Integration")]
 public sealed class ClaudeTerminalHandoverIntegrationTests : IDisposable
 {
-    private readonly string _bin = Path.Combine(Path.GetTempPath(), "bt-claude-hand-" + Guid.NewGuid().ToString("N")[..8]);
+    private readonly TestTempDir _binTemp = TestTempDir.Create("claude-hand");
+    private string _bin => _binTemp.Path;
 
     public void Dispose()
     {
-        try { Directory.Delete(_bin, recursive: true); } catch (DirectoryNotFoundException) { }
+        _binTemp.Dispose();
     }
 
     private static readonly string[] StreamArgs =
@@ -165,6 +166,9 @@ public sealed class ClaudeTerminalHandoverIntegrationTests : IDisposable
             var session = SessionOf(client, chat);
             await SendPromptAsync(client, chat, "before the terminal");
             await UntilAsync(() => Output(client, chat).Contains("Echo: before the terminal"), "the first answer");
+            // The answer is not the turn's end: that is the result line after it, and until then a handover is refused as mid-turn.
+            await client.WaitForNotificationAsync("process.turn", match: e => Params(e).GetProperty("processId").GetString() == chat
+                && Params(e).GetProperty("completedOrdinal").GetInt64() == Params(e).GetProperty("turnOrdinal").GetInt64());
 
             var terminal = await ToTerminalAsync(client, chat, sm);
             // The chat's CLI is gone; the terminal resumes the chat's conversation, interactively.

@@ -99,10 +99,11 @@ const fakeTmanState = path.resolve(__dirname, '.fake-tman', isolatedRuntimeEnvir
 // these directories, and refuses the rest into a log agent-refusals-reporter.ts fails the test on.
 // scripts/start-backend.ps1 -AcpMock sets the same for backend-e2e.
 const agentGuardDir = path.resolve(__dirname, 'fixtures', 'agent-guard');
+const fakeClaudeDir = path.resolve(__dirname, 'fixtures', 'fake-claude-accounts');
 const agentGuardEnvironment = {
   BEAGLE_E2E_AGENT_GUARD: agentGuardDir,
   BEAGLE_E2E_AGENT_SHIMS: agentShimsDir,
-  BEAGLE_E2E_AGENT_STANDINS: tempRoots().join(path.delimiter),
+  BEAGLE_E2E_AGENT_STANDINS: [...tempRoots(), fakeClaudeDir].join(path.delimiter),
   BEAGLE_E2E_AGENT_REFUSALS: agentRefusalsLog(isolatedRuntimeEnvironment.BEAGLETERM_INSTANCE),
 };
 const fakeTmanEnvironment = {
@@ -111,7 +112,6 @@ const fakeTmanEnvironment = {
   BEAGLE_FAKE_TMAN_DIR: fakeTmanState,
 };
 // The fake claude sign-in, ai-usage and browser of claude-accounts.spec.ts (start-backend.ps1 -FakeClaudeAccounts).
-const fakeClaudeDir = path.resolve(__dirname, 'fixtures', 'fake-claude-accounts');
 const fakeClaudeState = path.resolve(__dirname, '.fake-claude', isolatedRuntimeEnvironment.BEAGLETERM_INSTANCE);
 Object.assign(fakeTmanEnvironment, {
   BEAGLE_FAKE_CLAUDE_DIR: fakeClaudeState,

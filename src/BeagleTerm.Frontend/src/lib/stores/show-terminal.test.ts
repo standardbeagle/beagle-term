@@ -18,8 +18,7 @@ vi.mock('./desktop.svelte', () => ({
     locateDaemonProcessPane: (id: string) => d.panes.get(id),
     locateDaemonProcess: (id: string) => (d.panes.has(id) ? { desktopName: 'Desktop 1' } : undefined),
     detachedDesktopShowing: (id: string) => d.detached.get(id),
-    setActiveDesktop: (id: string) => d.calls.push(`active ${id}`),
-    foregroundProcess: (id: string, p: string) => d.calls.push(`front ${id}/${p}`),
+    goToTerminal: (id: string, p: string) => d.calls.push(`terminal ${id}/${p}`),
     reattachDesktop: (id: string, onShown?: () => void) => {
       d.calls.push(`reattach ${id}`);
       for (const [pid, away] of d.detached) if (away.desktopId === id) d.panes.set(pid, { desktopId: id, processId: `pane-${pid}` });
@@ -71,7 +70,7 @@ describe('showing a terminal', () => {
   it('goes to the pane that already shows it', () => {
     d.panes.set('p1', { desktopId: 'd2', processId: 'x' });
     expect(showTerminal('p1')).toBe(true);
-    expect(d.calls).toEqual(['active d2', 'front d2/x', 'focus d2']);
+    expect(d.calls).toEqual(['terminal d2/x', 'focus d2']);
     expect(shownOn('p1')).toBe('Desktop 1');
     expect(wouldPlaceOn('p1')).toBeNull();
   });
@@ -79,20 +78,20 @@ describe('showing a terminal', () => {
   it('names the block of a console that shows several, so the answer cannot reach another terminal', () => {
     d.panes.set('p1', { desktopId: 'd2', processId: 'x', executionId: 'ex1' });
     expect(showTerminal('p1')).toBe(true);
-    expect(d.calls).toEqual(['active d2', 'front d2/x', 'reveal d2/x/ex1', 'focus d2/ex1']);
+    expect(d.calls).toEqual(['terminal d2/x', 'reveal d2/x/ex1', 'focus d2/ex1']);
   });
 
   it('puts one that is on no desktop on the desktop in front', () => {
     u.hosts = listed(null);
     expect(wouldPlaceOn('p1')).toBe('Desktop 1');
     expect(showTerminal('p1')).toBe(true);
-    expect(d.calls).toEqual(['adopt d1/p1', 'forget p1', 'active d1', 'front d1/pane-p1', 'focus d1']);
+    expect(d.calls).toEqual(['adopt d1/p1', 'forget p1', 'terminal d1/pane-p1', 'focus d1']);
   });
 
   it('brings a closed desktop back, then its pane to the front', () => {
     d.detached.set('p1', { desktopId: 'd9', name: 'Old' });
     expect(showTerminal('p1')).toBe(true);
-    expect(d.calls).toEqual(['reattach d9', 'active d9', 'front d9/pane-p1', 'focus d9']);
+    expect(d.calls).toEqual(['reattach d9', 'terminal d9/pane-p1', 'focus d9']);
   });
 
   it('asks the hosts once more for a terminal it has not heard of', async () => {

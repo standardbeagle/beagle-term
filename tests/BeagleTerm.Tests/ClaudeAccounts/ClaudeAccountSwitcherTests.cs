@@ -255,7 +255,8 @@ public sealed class ClaudeAccountSwitcherTests : IDisposable
         _browser.Broken = true;
         await Ask("switch");
         await Until(() => Card().GetProperty("targets")[0].GetProperty("detail").GetString() == "Chrome could not be opened");
-        Assert.Equal(0, _hub.Held);
+        // The port is let go of once the card has said why, not before.
+        await Until(() => _hub.Held == 0);
     }
 
     [Fact]

@@ -1,3 +1,4 @@
+// e2e: linux
 import { randomUUID } from 'node:crypto';
 import type { Locator } from '@playwright/test';
 import { test, expect } from '../fixtures/shared';

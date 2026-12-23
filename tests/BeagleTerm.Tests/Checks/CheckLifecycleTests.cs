@@ -110,15 +110,11 @@ public class CheckReportParserTests
     [Fact]
     public void AFileOverTheCap_IsNotRead()
     {
-        var dir = Directory.CreateTempSubdirectory("beagle-check-report-");
-        try
-        {
-            var path = Path.Combine(dir.FullName, "big.json");
-            using (var fs = File.Create(path)) fs.SetLength(CheckReportParser.MaxReportBytes + 1);
-            Assert.Null(CheckReportParser.TryParseFile(path));
-            Assert.Null(CheckReportParser.TryParseFile(Path.Combine(dir.FullName, "missing.xml")));
-        }
-        finally { dir.Delete(recursive: true); }
+        using var dir = TestTempDir.Create("check-report");
+        var path = Path.Combine(dir.Path, "big.json");
+        using (var fs = File.Create(path)) fs.SetLength(CheckReportParser.MaxReportBytes + 1);
+        Assert.Null(CheckReportParser.TryParseFile(path));
+        Assert.Null(CheckReportParser.TryParseFile(Path.Combine(dir.Path, "missing.xml")));
     }
 }
 
@@ -344,21 +340,17 @@ public class CheckTrackerTests
     [Fact]
     public void ATestReport_IsMergedOverTheOutput()
     {
-        var dir = Directory.CreateTempSubdirectory("beagle-check-tracker-");
-        try
-        {
-            var store = new CheckStore();
-            var t = new CheckTracker(store, _ => dir.FullName);
-            var report = Path.Combine(dir.FullName, "report.xml");
-            var live = t.Start("p1", null, "pytest", ["--junitxml", report], dir.FullName)!;
-            File.WriteAllText(report, "<testsuite><testcase name=\"a\"/><testcase name=\"b\"><failure message=\"boom\"/></testcase></testsuite>");
-            t.Settle(live, 1, null, cancelled: false);
-            var run = store.Get(live.RunId)!;
-            Assert.Equal(CheckSources.Report, run.Source);
-            Assert.Equal((1, 1), (run.Counts.Passed, run.Counts.Failed));
-            Assert.Equal("b", Assert.Single(run.FailedTests).Name.Split('.').Last());
-        }
-        finally { dir.Delete(recursive: true); }
+        using var dir = TestTempDir.Create("check-tracker");
+        var store = new CheckStore();
+        var t = new CheckTracker(store, _ => dir.Path);
+        var report = Path.Combine(dir.Path, "report.xml");
+        var live = t.Start("p1", null, "pytest", ["--junitxml", report], dir.Path)!;
+        File.WriteAllText(report, "<testsuite><testcase name=\"a\"/><testcase name=\"b\"><failure message=\"boom\"/></testcase></testsuite>");
+        t.Settle(live, 1, null, cancelled: false);
+        var run = store.Get(live.RunId)!;
+        Assert.Equal(CheckSources.Report, run.Source);
+        Assert.Equal((1, 1), (run.Counts.Passed, run.Counts.Failed));
+        Assert.Equal("b", Assert.Single(run.FailedTests).Name.Split('.').Last());
     }
 
     [Fact]

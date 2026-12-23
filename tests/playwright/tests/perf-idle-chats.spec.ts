@@ -1,3 +1,4 @@
+// e2e: windows: not yet tried on Linux
 import { test, expect, type Page, type CDPSession } from "@playwright/test";
 import { writeFileSync } from "node:fs";
 import { resolve } from "node:path";

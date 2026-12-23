@@ -1,3 +1,4 @@
+// e2e: linux
 /**
  * In bash mode a command's ✓/✗ is bash's status, not PowerShell's `$?`.
  *

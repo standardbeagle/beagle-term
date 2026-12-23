@@ -1,3 +1,4 @@
+// e2e: linux
 /**
  * Answering an agent's question from the project panel: the exact choices its menu offers, alike, none selected; only a
  * press sends one, and only while the terminal still shows the question that was pressed.

@@ -103,7 +103,7 @@ the historical `sessionId` spelling (`RequestIds.RoutingSessionId` accepts eithe
 | `sm:active-list` | `{ sessionManagers: { sessionManagerId, connectionKind, connectionUri }[] }` | Reply to `sm:list-active` |
 | `terminal:clear` | `{ sessionId: string, executionId?: string }` | Terminal should clear its display. `sessionId` is the session-manager id; `executionId` is the clear block's id and names the process to clear (several processes can ride one manager) |
 | `terminal:backgrounded` | `{ executionId: string, processId: string }` | Execution moved to background |
-| `environment:info` | `EnvironmentInfo & { sessionId: string \| null }` | Environment state (reply to `getEnvironment`, also pushed after `env:set`/`env:delete`) |
+| `environment:info` | `EnvironmentInfo & { sessionId: string \| null }` | Environment state (reply to `getEnvironment`, also pushed after `env:set`/`env:delete`; `fallback: true` when the session server did not answer and it is a guess) |
 | `getEnvironment:error` / `getHistory:error` | `{ error: string, correlationId?: string }` | Unknown session, or "No local session available yet" during startup |
 | `completions:result` | `{ requestId: string, result: CompletionResult[] \| null }` | Tab completion results |
 | `sm:command-help:result` | `{ command: CommandHelpInfo \| null, activeParameter?: string, positionalIndex?: number, correlationId }` | Command help (`types/command-help.ts`): parameter sets with syntax, types, mandatory/position/pipeline, aliases, valid values, synopsis and parameter text. `sm:command-help:error` when the session is busy running a command |
@@ -136,7 +136,7 @@ Local PowerShell session lifecycle (GUI-side registration of a session manager).
 |------|---------|-------------|
 | `createSession` | `{ name?: string, sessionManagerId?: string, processId?: string, correlationId?: string }` | Create a local session (waits for the local session server) |
 | `closeSession` | `{ sessionId: string }` | Close a session |
-| `closeAllSessions` | *(none)* | Close every session, including the daemon-side session managers (each bound session gets `sm.disconnect` before the GUI state is cleared — a reset that left them alive leaked their runspaces for the daemon's life). Test-harness only: sent by `tests/playwright/fixtures` (`resetAppState`), never by the app |
+| `closeAllSessions` | *(none)* | Close every session, including the daemon-side session managers (each bound session gets `sm.disconnect` before the GUI state is cleared — a reset that left them alive leaked their runspaces for the daemon's life). On a test instance (`e2e`, its lanes, `ci`) each daemon is then asked to end every terminal it still has (`sm.resetForTests`), including those no desktop shows; the daemon of any other instance, `default` and `dev` among them, does not have that method. Test-harness only: sent by `tests/playwright/fixtures` (`resetAppState`), never by the app |
 | `session:rename` | `{ sessionId: string, name: string }` | Rename a session |
 | `session:reconcile` | `{ ... }` | Reconcile GUI process state against the daemon after a reconnect |
 | `bashMode:status` | `{ sessionId?: string, correlationId }` | Whether the PsBash module loaded for a session. Answered `bashMode:status:result { loaded, error, sessionId }` or `bashMode:status:error`, both echoing the request's ids |

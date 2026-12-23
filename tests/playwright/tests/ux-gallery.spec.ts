@@ -1,3 +1,4 @@
+// e2e: windows: not yet tried on Linux
 /**
  * A UX gallery and a frontend perf report, from the real app in realistic states: what a developer running a
  * dozen agent terminals sees on the desktop and on the phone, and what it costs the page.

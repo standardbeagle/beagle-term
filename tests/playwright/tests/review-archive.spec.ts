@@ -1,3 +1,4 @@
+// e2e: linux
 /**
  * Review panels through the real window (docs/features/surfaces.md, Reviews): a program in a tile
  * asks (`bctl surface ask`, which posts a panel and waits on it), the daemon marks it pending,
