@@ -9,10 +9,16 @@
 // off when it takes too long, and nothing starts until it is known who serves. The successor's own loop waits until it
 // has the terminals, and then reads the file again. If the hand-over fails, the first daemon goes on.
 //
+// The file has one writer too. A client can still change the queue while the successor starts, so the first daemon writes
+// once more just before it lets go (a write that fails calls the hand-over off) and never after that
+// (BacklogStore.HoldWrites): the file is the successor's from then on.
+//
 // Safety: an item gets one terminal, never two (`started-once`), and the daemon that serves knows of a terminal that was
-// started (`start-is-known`).
+// started (`start-is-known`). The file the successor serves from has every change (`change-is-written`) and is not written
+// over by the daemon that let go (`file-is-the-servers`).
 // The unprotected variant (unprotected/backlog-handover.kdl) leaves the first daemon's loop running, as before: an item
-// started after the file was read runs unseen, and the successor starts it a second time.
+// started after the file was read runs unseen, and the successor starts it a second time; and it lets the first daemon
+// write after it let go.
 //
 // Check and TLC only: which daemon ticks when is not something the daemon's driver can order. BacklogServiceTests,
 // BacklogSourcesTests (the hand-over cases) and LiveUpgradeRequestTests
@@ -49,6 +55,7 @@ machine "Handover" {
     action "adopt" description="the successor takes the terminals over and serves" {
         move from="Read" to="Adopted"
         roles "successor"
+        requires "f is Written" bound=#true
     }
     action "give-up" environment=#true description="the hand-over fails, or a start under way takes too long: the first daemon goes on" {
         move from="Stopping" to="Serving"
@@ -104,5 +111,30 @@ machine "Terminal" {
     instance "t"
 }
 
+machine "File" {
+    state "Written" initial=#true terminal=#true observe="the file has every change"
+    state "Behind" observe="a change is not in the file yet"
+    state "Overwritten" terminal=#true observe="the daemon that let go wrote over the file"
+    instance "f"
+
+    action "change" environment=#true description="a client changes the queue in the first daemon" {
+        move from="Written" to="Behind"
+        roles "donor"
+        requires "not (h is Adopted)" bound=#true
+    }
+    action "write" description="the first daemon writes the change" {
+        move from="Behind" to="Written"
+        roles "donor"
+        requires "not (h is Adopted)" bound=#true
+    }
+    action "write-late" description="the first daemon writes its copy after it let go" {
+        move from="Written" to="Overwritten"
+        roles "donor"
+        requires "h is Adopted" bound=#true
+    }
+}
+
 invariant "started-once" "not (t is Two)"
 invariant "start-is-known" "(h is Adopted and t is One) => v is Running"
+invariant "change-is-written" "not (h is Adopted and f is Behind)"
+invariant "file-is-the-servers" "not (f is Overwritten)"
