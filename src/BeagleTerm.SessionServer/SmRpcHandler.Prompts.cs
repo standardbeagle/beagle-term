@@ -46,8 +46,10 @@ internal sealed partial class SmRpcHandler
             }),
             StopExecution: reason =>
             {
-                record.CancelReason = reason;
+                record.RecordCancelReason(reason);
                 _ = StopRunningAsync(record);
+                // The prompt's stop is a cancel like sm.cancel's, with the same backstop: the command's cleanup may hang.
+                _ = AbandonIfStillRunningAsync(sm, record, executionId);
             }));
 
     /// <summary>

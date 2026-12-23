@@ -62,7 +62,21 @@ internal sealed class ConsolePromptBroker
         public ConsolePromptRequest Request { get; } = request;
         public DateTime OpenedAt { get; } = openedAt;
         public DateTime ExpiresAt { get; } = expiresAt;
-        /// <summary>The answer, or null for a cancel. Set once.</summary>
+        private Outcome? _ending;
+        /// <summary>How it ended; null while it can still be answered. Read under <c>lock</c> on this prompt.</summary>
+        public Outcome? Ending => _ending;
+
+        /// <summary>
+        /// Ends the prompt as <paramref name="outcome"/> unless it has already ended, and returns how it ended. The
+        /// answer, the timeout and a stop race for this, and only the first decides: what the answerer is told, what
+        /// is recorded and what the command gets all follow it.
+        /// </summary>
+        public Outcome End(Outcome outcome)
+        {
+            lock (this) return _ending ??= outcome;
+        }
+
+        /// <summary>The answer, or null for a cancel. Set once, by the answer that ended the prompt.</summary>
         public TaskCompletionSource<ConsolePromptAnswer?> Answer { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
         /// <summary>The client the answer (or cancel) came from (<see cref="ClientKinds"/>), set with it.</summary>
         public string? AnsweredOn { get; set; }
@@ -157,7 +171,8 @@ internal sealed class ConsolePromptBroker
         if (!_open.TryGetValue(promptId, out var open)) return false;
         lock (open)
         {
-            if (open.Answer.Task.IsCompleted) return false;
+            if (open.Ending is not null) return false;
+            open.End(answer is null ? Outcome.Cancelled : Outcome.Answered);
             open.AnsweredOn = on;
             return open.Answer.TrySetResult(answer);
         }
@@ -303,7 +318,7 @@ internal sealed class ConsolePromptBroker
                     {
                         lock (open)
                         {
-                            if (over || open.Answer.Task.IsCompleted) return;
+                            if (over || open.Ending is not null) return;
                             noticed = true;
                             try { waiting(open.PromptId, Question(request)); }
                             catch (Exception ex) { ServerLog.Log($"prompt {open.PromptId}: notice failed: {ex.GetType().Name}"); }
@@ -314,8 +329,7 @@ internal sealed class ConsolePromptBroker
                 using var linked = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, timeout.Token);
                 try
                 {
-                    answer = await open.Answer.Task.WaitAsync(linked.Token).ConfigureAwait(false);
-                    outcome = answer is null ? Outcome.Cancelled : Outcome.Answered;
+                    await open.Answer.Task.WaitAsync(linked.Token).ConfigureAwait(false);
                 }
                 catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested && timeout.IsCancellationRequested)
                 {
@@ -328,6 +342,9 @@ internal sealed class ConsolePromptBroker
             }
             finally
             {
+                // An answer that was accepted first is the ending, whatever this wait saw; one that comes now is refused.
+                outcome = open.End(outcome);
+                if (outcome == Outcome.Answered) answer = await open.Answer.Task.ConfigureAwait(false);
                 var on = outcome is Outcome.Answered or Outcome.Cancelled ? open.AnsweredOn : null;
                 // Remembered before it leaves the open set, so no answer in between hears "unknown".
                 broker.RememberEnded(open.PromptId, new Ending(outcome, on, broker._time.GetUtcNow().UtcDateTime));
