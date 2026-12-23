@@ -67,6 +67,31 @@ public sealed class HostHeldInputTests : IAsyncLifetime
           $"(awk -v rest=$rest 'BEGIN {{ for (i = 1; i <= {lines}; i++) printf \"line-%09d %s\\n\", i, rest }}'; : > '{In("done")}') & " +
           $"IFS= read -r typed; printf %s \"$typed\" > '{In("typed.new")}'; mv '{In("typed.new")}' '{In("typed")}'; while :; do sleep 0.05; done");
 
+    /// <summary>
+    /// Writes for ever, and beside that puts each key into "keys" as soon as it has it: on Unix the bytes, on Windows the character,
+    /// or the key's name if it has none, with "Alt+" before it.
+    /// </summary>
+    private PtyOptions KeyReader() => PtyHostTests.Shell(OperatingSystem.IsWindows()
+        ? $$"""
+            $keys = [powershell]::Create();
+            [void]$keys.AddScript({ param($to) [void][Console]::KeyAvailable; [IO.File]::WriteAllText($to, ''); while ($true) { $k = [Console]::ReadKey($true); $s = [string]$k.KeyChar; if ([int]$k.KeyChar -eq 0) { $s = [string]$k.Key }; if ($k.Modifiers -band [ConsoleModifiers]::Alt) { $s = 'Alt+' + $s }; [IO.File]::AppendAllText($to, $s) } }).AddArgument('{{In("keys")}}');
+            [void]$keys.BeginInvoke();
+            while (-not [IO.File]::Exists('{{In("keys")}}')) { Start-Sleep -Milliseconds 20 };
+            $rest = 'x' * 60;
+            for ($i = 1; $i -le {{Endless}}; $i++) { [Console]::Out.WriteLine('line-' + $i.ToString('D9') + ' ' + $rest) };
+            """.ReplaceLineEndings(" ")
+        : $"stty raw -echo; yes line-xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx & exec dd bs=1 of='{In("keys")}' 2>/dev/null");
+
+    private string Keys()
+    {
+        if (!Said("keys")) return "";
+        // Shared, so that the program can write its next key meanwhile.
+        using var file = new StreamReader(new FileStream(In("keys"), FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete));
+        return file.ReadToEnd();
+    }
+
+    private static string AsRead(string sent, string key) => OperatingSystem.IsWindows() ? key : sent;
+
     /// <summary>What a session server does with a terminal: it reads, and once <see cref="Stores"/> is set it says so.</summary>
     private sealed class Taker
     {
@@ -181,20 +206,46 @@ public sealed class HostHeldInputTests : IAsyncLifetime
 
     /// <summary>
     /// The number the reserve is built on: the program has a key after no more than one allowance. On Windows it is what this
-    /// Windows needs, so one that needs more fails here.
+    /// Windows needs, so one that needs more fails here. A key can be several bytes, and is one key all the same.
     /// </summary>
-    [Fact]
-    public async Task AKey_ReachesAProgramThatIsHeldUp_WithinItsAllowance()
+    [Theory]
+    [InlineData("k", "k")]
+    [InlineData("\u001b[A", "UpArrow")]
+    [InlineData("\u001b[15~", "F5")]
+    [InlineData("\u001bx", "Alt+x")]
+    [InlineData("\u00e9", "\u00e9")]
+    public async Task AKey_ReachesAProgramThatIsHeldUp_WithinItsAllowance(string sent, string key)
     {
         await using var client = await StartHostAsync("--longest-wait-ms", NoLimit);
-        var taker = await HeldUpAsync(client, Program());
+        var taker = await HeldUpAsync(client, KeyReader());
+        await StaysAtAsync(taker, OutputOnly);
+
+        taker.Type(sent);
+
+        await UntilAsync(() => Task.FromResult(Keys().Length > 0), () => $"the program to have {key}");
+        await StaysAtAsync(taker, OutputOnly + RingRoom.InputAllowance);
+        Assert.Equal(AsRead(sent, key), Keys());
+    }
+
+    /// <summary>
+    /// Several keys sent as one input have one allowance together. On Windows a program that reads key by key can then have only
+    /// the first ones until its output goes on: how many is up to the console, but they come in order and all of them come.
+    /// </summary>
+    [Fact]
+    public async Task KeysSentTogether_ComeInOrder_AndTheRestWithTheNextOutput()
+    {
+        await using var client = await StartHostAsync("--longest-wait-ms", NoLimit);
+        var taker = await HeldUpAsync(client, KeyReader());
         await StaysAtAsync(taker, OutputOnly);
 
         taker.Type("k\r");
 
-        await SaidAsync("typed");
-        Assert.Equal("k", File.ReadAllText(In("typed")));
         await StaysAtAsync(taker, OutputOnly + RingRoom.InputAllowance);
+        Assert.StartsWith(Keys(), "k\r");
+        taker.Store();
+        await UntilAsync(() => Task.FromResult(Keys().Length >= 2), () => $"both keys; the program has {Keys().Length}");
+        await Task.Delay(TimeSpan.FromMilliseconds(500));
+        Assert.Equal("k\r", Keys());
     }
 
     [Fact]
