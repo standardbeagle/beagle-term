@@ -7,6 +7,7 @@
  *
  * Pure and DOM-free, so the rules are tested without a component tree.
  */
+import { askText } from '$lib/utils/ask-text';
 import { resolveActivityState, ACTIVITY_STATE_LABEL, type ActivityState } from './activity-state';
 import { readWhy, type ActivityWhy } from './activity-why';
 import type { OrbState } from '$lib/components/rail/StateOrb.svelte';
@@ -518,7 +519,7 @@ export function backlogDetail(item: BacklogItem): string | null {
 /** What a running item's agent is asking the user; null when it asks nothing, or its host cannot say what. */
 export function backlogAsk(item: Pick<BacklogItem, 'state' | 'activity' | 'why'>): string | null {
   return item.state === 'running' && item.activity === 'needs-input' && item.why?.level === 'needs-you'
-    ? item.why.detail ?? null : null;
+    ? askText(item.why.detail) : null;
 }
 
 /** The daemon's words about an idle agent's slot, and since when: "finished, waiting for you since Dec 21, 14:05". */

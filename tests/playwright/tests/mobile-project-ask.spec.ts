@@ -154,7 +154,7 @@ for (const colorScheme of ['light', 'dark'] as const) {
       // Only the terminal whose question was read has buttons; the other keeps the way to its terminal.
       await expect(choices.locator('.title')).toHaveText(['Trust folder', "Don't trust, stop Claude"], { timeout: 15_000 });
       await expect(card.getByTestId('mobile-summary-ask').nth(0)).toContainText('Open its terminal');
-      await expect(card.getByTestId('mobile-summary-ask').nth(1)).toContainText('Answer in its terminal');
+      await expect(card.getByTestId('mobile-summary-ask').nth(1)).toContainText('Open its terminal');
       await expect(choices.nth(1)).toBeEnabled();
       const shoot = async (name: string) => {
         const path = testInfo.outputPath(`${name}-${colorScheme}.png`);

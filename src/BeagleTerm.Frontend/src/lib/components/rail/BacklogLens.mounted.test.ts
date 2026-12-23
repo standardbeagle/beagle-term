@@ -202,7 +202,7 @@ describe('BacklogLens', () => {
     const r = row('bl_run');
     expect(r.querySelector('[data-testid="backlog-ask"]')!.textContent).toBe('Trust this folder? · 6m');
     expect(r.textContent!.match(/needs you/gi)).toHaveLength(1);
-    expect(r.querySelector('[data-testid="backlog-open-terminal"]')!.textContent).toContain('Answer in its terminal');
+    expect(r.querySelector('[data-testid="backlog-open-terminal"]')!.textContent).toContain('Open its terminal');
   });
 
   it('says where to look when no desktop shows the terminal and none could be given it', async () => {
