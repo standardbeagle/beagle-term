@@ -3,6 +3,8 @@
  * This is the backend E2E already drives the desktop frontend against, so the mobile shell is tested against
  * the same daemon state the window sees. Never used by a built bundle (`chooseTransport`).
  */
+import { downloadFromHost } from '$lib/utils/host-file-transfer';
+import type { SaveFile } from './device-download';
 import { wireTransport, type MobileTransport } from './transport';
 
 export function devTransport(): MobileTransport {
@@ -13,9 +15,24 @@ export function devTransport(): MobileTransport {
     }),
     // The dev server is the desktop's own backend: what a newly paired device gets (no Full terminal), plus what the
     // page's `?scopes=` names, so a test can show the controls a granted scope offers (there is no gate here to ask).
-    scopes: async () => [...DEV_SCOPES, ...devGrantedScopes(typeof location === 'undefined' ? '' : location.search)]
+    scopes: async () => [...DEV_SCOPES, ...devGrantedScopes(typeof location === 'undefined' ? '' : location.search)],
+    saveFile: devSaveFile
   };
 }
+
+/**
+ * There is no web host behind the dev page to stream from, so a test's small file goes through the socket and memory.
+ * `web-pairing.spec.ts` drives the real way, from the web host.
+ */
+const devSaveFile: SaveFile = async ({ path, processId, sessionManagerId }) => {
+  const { tryRequest } = await import('$lib/stores/rpc');
+  const file = await downloadFromHost(path, sessionManagerId ? { sessionManagerId } : {}, tryRequest, { processId, maxBytes: 10 * 1024 * 1024 });
+  const url = URL.createObjectURL(file.blob);
+  const a = Object.assign(document.createElement('a'), { href: url, download: file.name });
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(url), 60_000);
+  return { name: file.name, size: file.blob.size };
+};
 
 /** A paired device's default scopes (W3: observe and respond; Full terminal is off until the user turns it on). */
 export const DEV_SCOPES = ['observe', 'respond'] as const;

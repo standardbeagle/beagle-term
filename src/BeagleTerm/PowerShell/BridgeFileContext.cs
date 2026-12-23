@@ -2,6 +2,7 @@ using System.Text.Json;
 using BeagleTerm.App;
 using BeagleTerm.PowerShell.Types;
 using BeagleTerm.Pty.Transport;
+using BeagleTerm.Terminal;
 
 namespace BeagleTerm.PowerShell;
 
@@ -40,37 +41,43 @@ internal sealed class BridgeFileContext : ISessionFiles
     /// <see cref="ErrorSanitizer.ForClient"/>. Only the caller's own cancellation propagates: a
     /// bridge deadline is a failure of this request, reported like any other.
     /// </summary>
-    private async Task<T> CallAsync<T>(
+    private Task<T> CallAsync<T>(
         string method, object args, Func<JsonElement, T> parse, Func<string, T> fail, CancellationToken ct)
+        => SendAsync(method, args, response =>
+        {
+            if (response.IsError) return fail(response.Error!.Message);
+            return response.Result is { } result ? parse(result) : fail("Empty response from remote");
+        }, ex => fail(ErrorSanitizer.ForClient(ex)), ct);
+
+    private async Task<T> SendAsync<T>(
+        string method, object args, Func<JsonRpcResponse, T> read, Func<Exception, T> fail, CancellationToken ct)
     {
         try
         {
             var bridge = await _getBridge(ct);
-            var response = await bridge.SendRequestAsync(method, args, ct);
-            if (response.IsError) return fail(response.Error!.Message);
-            return response.Result is { } result ? parse(result) : fail("Empty response from remote");
+            return read(await bridge.SendRequestAsync(method, args, ct));
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
         catch (Exception ex)
         {
             DiagnosticLog.Log($"[BridgeFileContext] {method} failed: {ex}");
-            return fail(ErrorSanitizer.ForClient(ex));
+            return fail(ex);
         }
     }
 
-    public Task<(byte[]? Content, string? MimeType, long TotalSize, string? Error)> ServeRangeAsync(
+    public Task<HostFileSlice> ServeSliceAsync(string path, long offset, long length, CancellationToken ct = default)
+        => SendAsync("file.serve", HostFileSlice.Request(path, SessionManagerId, offset, length),
+            response => HostFileSlice.From(response, offset),
+            ex => HostFileSlice.Failed(ErrorSanitizer.ForClient(ex), HostFileSlice.NoAnswer), ct);
+
+    public async Task<(byte[]? Content, string? MimeType, long TotalSize, string? Error)> ServeRangeAsync(
         string path, long offset, long length, CancellationToken ct = default)
-        => CallAsync<(byte[]?, string?, long, string?)>("file.serve", new { path, sessionManagerId = SessionManagerId, offset, length }, result =>
-        {
-            var base64 = StringOf(result, "content");
-            // A daemon that predates ranges ignores offset/length and sends the whole file,
-            // with no totalSize: treating that as a slice would corrupt the stream.
-            if (!result.TryGetProperty("totalSize", out var tEl) || !tEl.TryGetInt64(out var total))
-                return (null, null, 0, "The host does not support range requests");
-            if (base64 is null)
-                return (null, null, 0, "Empty content from remote");
-            return (Convert.FromBase64String(base64), StringOf(result, "mimeType") ?? "application/octet-stream", total, null);
-        }, error => (null, null, 0, error), ct);
+    {
+        var slice = await ServeSliceAsync(path, offset, length, ct);
+        // A media element asked for a range, so the whole file is not an answer to it, not even from the start.
+        if (slice.WholeFile) return (null, null, 0, HostFileSlice.NoRangesMessage);
+        return slice.Error is null ? (slice.Content, slice.MimeType, slice.TotalSize, null) : (null, null, 0, slice.Error);
+    }
 
     public Task<(byte[]? Content, string? MimeType, string? Error)> ServeFileAsync(
         string path, CancellationToken ct = default)

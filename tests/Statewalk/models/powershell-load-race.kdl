@@ -1,0 +1,60 @@
+// The PowerShell SDK's first load of its own cmdlets and providers in a process (LoadOnce, DefaultSessionState). The SDK
+// writes down the cmdlets first and the providers after, and whoever looks between the two takes the load for done: a
+// session with every cmdlet and no file system (PowerShell #28533).
+//
+// One load and two sessions s1, s2. The first session to ask starts the load; the load stops between the two writes (a
+// pause point), and a session that asks there waits for its end. A load that fails is over for all who waited, and the
+// next session starts a new one.
+//
+// Safety: every session that opened has a file system, because the load had ended (`an-open-session-has-its-files`).
+// Without the wait, statewalk finds the way there: askFirst, askMeanwhile.
+model "powershell-load-race"
+fixture "no-session-yet"
+
+actor "daemon" role="daemon"
+
+machine "Load" {
+    state "NotLoaded" initial=#true terminal=#true observe="nothing is loaded, and nobody loads"
+    state "Halfway" observe="the cmdlets are written down and the providers are not"
+    state "Loaded" terminal=#true observe="both are written down"
+    instance "load"
+
+    action "finish" environment=#true description="the providers are written down too; who waited opens" {
+        move from="Halfway" to="Loaded"
+        roles "daemon"
+        effect machine="Session" from="Waiting" to="Open"
+    }
+    action "fail" environment=#true description="the load throws: who waited is told so, and nothing counts as loaded" {
+        move from="Halfway" to="NotLoaded"
+        roles "daemon"
+        effect machine="Session" from="Waiting" to="Refused"
+    }
+}
+
+machine "Session" {
+    state "NotAsked" initial=#true observe="nobody asked for it"
+    state "Waiting" observe="asked for, waiting for the load"
+    state "Open" terminal=#true observe="open, with a file system"
+    state "Refused" terminal=#true observe="refused with the load's error"
+    instance "s1"
+    instance "s2"
+
+    action "askFirst" environment=#true description="nobody loads: this session starts it" {
+        move from="NotAsked" to="Waiting"
+        roles "daemon"
+        requires "load is NotLoaded" bound=#true
+        effect instance="load" from="NotLoaded" to="Halfway"
+    }
+    action "askMeanwhile" environment=#true description="asked while another session's load is halfway: it waits" {
+        move from="NotAsked" to="Waiting"
+        roles "daemon"
+        requires "load is Halfway" bound=#true
+    }
+    action "askLater" environment=#true description="everything is loaded: it opens at once" {
+        move from="NotAsked" to="Open"
+        roles "daemon"
+        requires "load is Loaded" bound=#true
+    }
+}
+
+invariant "an-open-session-has-its-files" "count(Session, Open) > 0 => load is Loaded"

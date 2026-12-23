@@ -28,7 +28,7 @@ namespace BeagleTerm.PtyHost;
 internal sealed class PtyHostServer
 {
     private readonly string _pipe;
-    private readonly HostLog _log;
+    private readonly BoundedLineLog _log;
     private readonly TimeSpan _idle;
     private readonly int _protocol;
     private readonly string[] _features;
@@ -39,7 +39,7 @@ internal sealed class PtyHostServer
     private int _nextSession;
     private DateTime _idleSince = DateTime.UtcNow;
 
-    public PtyHostServer(string pipe, HostLog log, TimeSpan idle, int protocol, string[] features, TimeSpan? longestWait = null)
+    public PtyHostServer(string pipe, BoundedLineLog log, TimeSpan idle, int protocol, string[] features, TimeSpan? longestWait = null)
     {
         _pipe = pipe;
         _log = log;
@@ -340,14 +340,14 @@ internal sealed class HostClient : IDisposable
     /// <summary>What a waiting reply costs beside its bytes, so that many small ones are bounded too.</summary>
     private const int ReplyOverhead = 1024;
 
-    public HostClient(Stream stream, HostLog log)
+    public HostClient(Stream stream, BoundedLineLog log)
     {
         Stream = stream;
         Log = log;
     }
 
     public Stream Stream { get; }
-    public HostLog Log { get; }
+    public BoundedLineLog Log { get; }
     public string Name { get; set; } = "client";
     public bool IsDead => Volatile.Read(ref _dead) == 1;
 
@@ -413,7 +413,8 @@ internal sealed class HostSession
     internal const int RingBytes = 1024 * 1024;
 
     private readonly IPtyConnection _pty;
-    private readonly HostLog _log;
+    private readonly BoundedLineLog _log;
+    private readonly ErrorOutputAllowance _errorOutput = new();
     private readonly Action<HostSession> _forget;
     private readonly object _lock = new();
     private readonly byte[] _ring = new byte[RingBytes];
@@ -452,7 +453,7 @@ internal sealed class HostSession
     private int _closed;
     private readonly TaskCompletionSource _closing = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
-    public HostSession(uint id, IPtyConnection pty, int cols, int rows, HostLog log, Action<HostSession> forget, TimeSpan longestWait, bool stdio = false)
+    public HostSession(uint id, IPtyConnection pty, int cols, int rows, BoundedLineLog log, Action<HostSession> forget, TimeSpan longestWait, bool stdio = false)
     {
         _room = new RingRoom(_clock, RingBytes, longestWait);
         _lastOutputAt = _clock.GetTimestamp();
@@ -679,12 +680,14 @@ internal sealed class HostSession
     }
 
     /// <summary>
-    /// One stderr line of a stdio child: logged here, and told to the holder (whose log is where people look). Not
-    /// kept for a later holder: it is diagnostics, never the protocol stream.
+    /// One stderr line of a stdio child: logged here (within <see cref="ErrorOutputAllowance"/>), and told to the holder
+    /// (whose log is where people look). Not kept for a later holder: it is diagnostics, never the protocol stream.
     /// </summary>
     public void Stderr(string line)
     {
-        _log.Write($"session {Id} pid {Pid} stderr: {line}");
+        string? logged;
+        lock (_errorOutput) logged = _errorOutput.Take(line, DateTime.UtcNow);
+        if (logged is not null) _log.Write($"session {Id} pid {Pid} stderr: {logged}");
         HostClient? client;
         lock (_lock) client = _ready ? _attached : null;
         if (client is not null)
@@ -801,7 +804,9 @@ internal sealed class HostSession
             _exitCode = e?.ExitCode ?? _pty.ExitCode;
             _exitSignal = e?.ExitSignal ?? 0;
         }
-        _log.Write($"session {Id} pid {Pid} exited ({_exitCode}{(_exitSignal != 0 ? $", signal {_exitSignal}" : "")})");
+        string leftOut;
+        lock (_errorOutput) leftOut = _errorOutput.LeftOut();
+        _log.Write($"session {Id} pid {Pid} exited ({_exitCode}{(_exitSignal != 0 ? $", signal {_exitSignal}" : "")}){(leftOut.Length > 0 ? $"; {leftOut}" : "")}");
         _ = Task.Run(EndOutputWhenQuietAsync);
         Kick();
     }
@@ -943,28 +948,5 @@ internal sealed class HostSession
         {
             _log.Write($"session {Id} input ended: {ex.GetType().Name}");
         }
-    }
-}
-
-/// <summary>Appends to the host's log file, if it has one. Never writes to the console: the host has none worth writing to.</summary>
-internal sealed class HostLog(string? path)
-{
-    private readonly object _lock = new();
-    private bool _dirMade;
-
-    public void Write(string line)
-    {
-        if (path is null) return;
-        try
-        {
-            lock (_lock)
-            {
-                if (!_dirMade && Path.GetDirectoryName(Path.GetFullPath(path)) is { } dir) Directory.CreateDirectory(dir);
-                _dirMade = true;
-                File.AppendAllText(path, $"{DateTime.UtcNow:O} [ptyhost {Environment.ProcessId}] {line}{Environment.NewLine}");
-            }
-        }
-        catch (IOException) { }
-        catch (UnauthorizedAccessException) { }
     }
 }

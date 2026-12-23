@@ -356,6 +356,57 @@ public sealed class PtyHostTests : IAsyncLifetime
         Assert.False(IsAlive(pid), "closing the session ended the stdio child");
     }
 
+    /// <summary>
+    /// A host of an older build has no bound on its log and runs until its last terminal ends, so the session server ends
+    /// the file for it. That host writes by name, line for line, and goes on in a new file.
+    /// </summary>
+    [Fact]
+    public async Task TheLogOfAHostOfAnOlderBuild_IsEndedByTheSessionServer_AndTheHostGoesOnWriting()
+    {
+        var options = NewOptions(_root);
+        Directory.CreateDirectory(_root);
+        var log = Path.Combine(_root, "old-host.log");
+        string[] Files() => Directory.GetFiles(_root, "old-host.log*").Select(f => Path.GetFileName(f)).Where(f => !f.EndsWith(".lock")).Order().ToArray();
+        void OldHostWrites(string line) => File.AppendAllText(log, $"{DateTime.UtcNow:O} [ptyhost 1] {line}{Environment.NewLine}");
+        File.WriteAllText(log, $"{DateTime.UtcNow.AddDays(-30):O} [ptyhost 1] listening{Environment.NewLine}");
+        OldHostWrites("before");
+        File.WriteAllText(log + ".7", "expired");
+        File.SetLastWriteTimeUtc(log + ".7", DateTime.UtcNow.AddDays(-22));
+
+        PtyHostRouting.Configure(options with { LogPath = log });
+        var sw = Stopwatch.StartNew();
+        while (Files() is not ["old-host.log.1"] && sw.Elapsed < TestTimeouts.Hang) await Task.Delay(20);
+
+        Assert.Equal(["old-host.log.1"], Files());
+        Assert.Contains("before", await File.ReadAllTextAsync(log + ".1"));
+        OldHostWrites("after");
+        Assert.Contains("after", await File.ReadAllTextAsync(log));
+    }
+
+    /// <summary>A program without a terminal can write any amount of error text; the host's log takes a bounded part of it.</summary>
+    [Fact]
+    public async Task AStdioChildsFloodOfErrorOutput_IsBoundedInTheHostsLog_AndTheRestIsCounted()
+    {
+        var (options, client) = await StartHostAsync();
+        var (app, args) = OperatingSystem.IsWindows()
+            ? ("powershell.exe", new[] { "-NoLogo", "-NoProfile", "-Command", "$s = 'x' * 1500; 1..1000 | % { [Console]::Error.WriteLine($s) }" })
+            : ("/bin/sh", new[] { "-c", "s=$(printf '%01500d' 0); i=0; while [ $i -lt 1000 ]; do echo \"$s\" >&2; i=$((i+1)); done" });
+        using var connection = await client.SpawnStdioAsync(app, args, AppContext.BaseDirectory, null, CancellationToken.None);
+
+        string Log()
+        {
+            using var file = new StreamReader(new FileStream(options.LogPath!, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete));
+            return file.ReadToEnd();
+        }
+        var sw = Stopwatch.StartNew();
+        while (!Log().Contains("exited (") && sw.Elapsed < TestTimeouts.Hang) await Task.Delay(50);
+
+        var log = Log();
+        Assert.Contains("[500 more characters]", log);
+        Assert.Matches(@"exited \(0\); \d+ lines of its error output were not logged", log);
+        Assert.InRange(log.Length, 100_000, 400_000);
+    }
+
     [Fact]
     public async Task AHostWithoutStdio_IsNeverAskedForOne()
     {

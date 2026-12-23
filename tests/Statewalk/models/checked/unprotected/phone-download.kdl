@@ -1,0 +1,124 @@
+// UNPROTECTED VARIANT of ../phone-download.kdl, for evidence only: a source that changed ends the response in the usual way.
+// `statewalk check` on it must report the invariant violation; testwalk does not run it.
+// A file saved on a paired phone (BeagleTerm.Web/WebDownloads.cs, mobile/device-download.ts): the page asks for a one-use token, the
+// browser posts it and is sent the file in slices, with its length first. A slow browser holds the reading back.
+//
+// Safety: a file the browser keeps is whole (`a-kept-file-is-whole`), a download ends with the device's access
+// (`nothing-is-sent-without-access`), and one that stopped leaves no part that looks as if it were still coming. A source that changed
+// or a host that is lost breaks the connection, so the browser throws the part away. Unprotected the response is ended in the usual
+// way instead, and statewalk check finds: start, the file changes, the browser keeps what it has.
+//
+// Not here: the desktop's own save (App/Transfers/LocalFileSaver.cs), where one method owns the part file and its rename.
+//
+// Check and TLC only: WebDownloadsTests forces each order over a real socket.
+model "unprotected-phone-download"
+
+actor "phone" role="phone"
+actor "host" role="host"
+actor "user" role="user"
+
+machine "Download" {
+    state "Ready" initial=#true observe="the file is open on its host and its length is known; the page has a one-use token"
+    state "Sending" observe="the token is used; slices go to the browser as it takes them"
+    state "AllHanded" observe="the last byte is handed to the connection"
+    state "Sent" terminal=#true observe="the response ended at its full length"
+    state "Stopped" terminal=#true observe="the connection is broken, or was never opened; the page can ask why"
+    instance "download"
+
+    action "start" description="the browser posts the token" {
+        move from="Ready" to="Sending"
+        roles "phone"
+        requires "access is Allowed" bound=#true
+        effect instance="copy" from="None" to="Part"
+    }
+    action "expire" environment=#true description="a minute goes by and the token was not used" {
+        move from="Ready" to="Stopped"
+        roles "host"
+    }
+    action "lastSlice" environment=#true description="the last slice is the same version as the first" {
+        move from="Sending" to="AllHanded"
+        roles "host"
+        requires "source is Same" bound=#true
+    }
+    action "finish" environment=#true description="the browser has every byte that was promised" {
+        move from="AllHanded" to="Sent"
+        roles "phone"
+        effect instance="copy" from="Part" to="Kept"
+    }
+    action "sourceGone" environment=#true description="a slice is of another version, or the host is lost" {
+        move from="Sending" to="Stopped"
+        roles "host"
+        requires "source is Changed" bound=#true
+        effect instance="copy" from="Part" to="Kept"
+    }
+    action "leave" environment=#true description="the browser cancels, loses its connection, or takes nothing for too long" {
+        move from="Sending" to="Stopped"
+        roles "phone"
+        effect instance="copy" from="Part" to="Discarded"
+    }
+    action "leaveAtTheEnd" environment=#true description="the same, with the last bytes on their way" {
+        move from="AllHanded" to="Stopped"
+        roles "phone"
+        effect instance="copy" from="Part" to="Discarded"
+    }
+    action "cancelUnused" description="Cancel, before the browser asked for the file" {
+        move from="Ready" to="Stopped"
+        roles "user"
+    }
+}
+
+machine "Access" {
+    state "Allowed" initial=#true terminal=#true observe="the device is signed in and may transfer files"
+    state "Ended" terminal=#true observe="revoked, signed out, or no longer allowed to transfer files"
+    instance "access"
+
+    action "endBeforeStart" description="access ends while the token is unused: the token goes with it" {
+        move from="Allowed" to="Ended"
+        roles "user"
+        requires "download is Ready" bound=#true
+        effect instance="download" from="Ready" to="Stopped"
+    }
+    action "endWhileSending" description="access ends half-way: the connection is broken" {
+        move from="Allowed" to="Ended"
+        roles "user"
+        requires "download is Sending" bound=#true
+        effect instance="download" from="Sending" to="Stopped"
+        effect instance="copy" from="Part" to="Discarded"
+    }
+    action "endAtTheEnd" description="access ends with the last bytes on their way" {
+        move from="Allowed" to="Ended"
+        roles "user"
+        requires "download is AllHanded" bound=#true
+        effect instance="download" from="AllHanded" to="Stopped"
+        effect instance="copy" from="Part" to="Discarded"
+    }
+    action "endAfter" description="access ends when there is nothing left to stop" {
+        move from="Allowed" to="Ended"
+        roles "user"
+        requires "download in (Sent, Stopped)" bound=#true
+    }
+}
+
+machine "Source" {
+    state "Same" initial=#true terminal=#true observe="the file is the one whose length was promised"
+    state "Changed" terminal=#true observe="the file was written, replaced or removed, or its host is gone"
+    instance "source"
+
+    action "change" environment=#true description="something else writes the file, or the host goes" {
+        move from="Same" to="Changed"
+        roles "host"
+        requires "download is Sending" bound=#true
+    }
+}
+
+machine "Copy" {
+    state "None" initial=#true terminal=#true observe="the browser has nothing"
+    state "Part" observe="the browser is writing the file"
+    state "Kept" terminal=#true observe="the browser shows the file as saved"
+    state "Discarded" terminal=#true observe="the browser shows a failed download"
+    instance "copy"
+}
+
+invariant "a-kept-file-is-whole" "not (copy is Kept and download is Stopped)"
+invariant "nothing-is-sent-without-access" "not (access is Ended and download in (Ready, Sending, AllHanded))"
+invariant "a-part-is-never-left-as-if-it-went-on" "not (copy is Part and download in (Ready, Sent, Stopped))"

@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using System.Text;
 using BeagleTerm.Secrets;
+using BeagleTerm.Utilities;
 
 namespace BeagleTerm.SessionServer.Secrets;
 
@@ -316,7 +317,7 @@ internal sealed class SecretBackupHook
         try
         {
             Directory.CreateDirectory(Path.GetDirectoryName(_logPath)!);
-            ServerLog.RotateIfOversized(_logPath, MaxLogBytes);
+            LogFiles.RotateIfOversized(_logPath, MaxLogBytes);
             File.AppendAllText(_logPath, text);
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)

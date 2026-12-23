@@ -20,6 +20,7 @@ type fakeDaemon struct {
 	screens map[string][]string
 	split   map[string]any // reply to pane.split
 	fail    map[string]error
+	dropped bool // process.input left a stopped program's signal keys out
 }
 
 type fakeCall struct {
@@ -104,6 +105,9 @@ func (f *fakeDaemon) Call(method string, params any) (json.RawMessage, error) {
 		}
 		decoded["data"] = string(raw)
 		f.inputs = append(f.inputs, decoded)
+		if f.dropped {
+			result = map[string]any{"written": true, "signalKeysDropped": true}
+		}
 	case "process.preview":
 		previews := map[string]any{}
 		for id, lines := range f.screens {
@@ -431,6 +435,20 @@ func TestSendKeysTranslatesKeyNames(t *testing.T) {
 	}
 	if d.inputs[0]["processId"] != "p1" {
 		t.Errorf("no -t types into the caller's pane: %v", d.inputs[0])
+	}
+}
+
+// Typed at a stopped program: the text went in, its Ctrl+C did not, and the caller is told.
+func TestSendKeysSaysWhichKeysAStoppedProgramDidNotGet(t *testing.T) {
+	d := newFakeDaemon()
+	d.dropped = true
+	code, _, _, errOut := runTmux(t, d, "send-keys", "-t", "%2", "x", "C-c")
+	if code != 0 || !strings.Contains(errOut, "the program is stopped") {
+		t.Fatalf("code=%d err=%q", code, errOut)
+	}
+	d.dropped = false
+	if _, _, _, errOut = runTmux(t, d, "send-keys", "-t", "%2", "x"); errOut != "" {
+		t.Errorf("err=%q", errOut)
 	}
 }
 

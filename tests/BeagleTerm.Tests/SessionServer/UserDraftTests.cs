@@ -235,17 +235,46 @@ public class UserDraftTests
     [Fact]
     public async Task EachKey_RestartsTheWindow()
     {
-        var time = new FakeTimeProvider();
+        var time = new ArmedTime();
         var d = new UserDraft(time);
         d.ObserveUser("a"u8);
         var wait = d.WaitAsync(Window, CancellationToken.None);
+        Assert.Equal(1, time.Armed);
         time.Advance(TimeSpan.FromSeconds(50));
         d.ObserveUser("b"u8);
+        await time.UntilArmedAsync(2); // the wait goes on elsewhere: move time only once it is waiting again
         time.Advance(TimeSpan.FromSeconds(20));
-        await Task.Delay(50); // let the wait re-arm; it reads the clock either way
         Assert.False(wait.IsCompleted);
         time.Advance(TimeSpan.FromSeconds(41));
         Assert.True((await wait.WaitAsync(Bound)).Expired);
+    }
+
+    [Fact]
+    public async Task TimePassingBeforeTheTimerStarts_MakesTheWaitLateByThatMuch_NotEndless()
+    {
+        var time = new ArmedTime();
+        time.BeforeArming = n => { if (n == 1) time.Advance(TimeSpan.FromSeconds(5)); };
+        var d = new UserDraft(time);
+        d.ObserveUser("a"u8);
+        var wait = d.WaitAsync(Window, CancellationToken.None);
+        time.Advance(Window - TimeSpan.FromSeconds(1));
+        Assert.False(wait.IsCompleted);
+        time.Advance(TimeSpan.FromSeconds(1));
+        var r = await wait.WaitAsync(Bound);
+        Assert.True(r.Expired);
+        Assert.Equal(Window + TimeSpan.FromSeconds(5), r.Waited);
+    }
+
+    [Fact]
+    public async Task EnterBeforeTheTimerStarts_StillReleasesTheWait()
+    {
+        var time = new ArmedTime();
+        var d = new UserDraft(time);
+        time.BeforeArming = n => { if (n == 1) d.ObserveUser("\r"u8); };
+        d.ObserveUser("a"u8);
+        var r = await d.WaitAsync(Window, CancellationToken.None).WaitAsync(Bound);
+        Assert.True(r.Held);
+        Assert.False(r.Expired);
     }
 
     [Fact]

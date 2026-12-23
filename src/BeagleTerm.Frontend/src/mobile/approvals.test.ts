@@ -235,6 +235,7 @@ describe('consent cards in the inbox', () => {
     const t: MobileTransport = {
       name: 'paired',
       start: async () => ({ kind: 'ready' }),
+      saveFile: async () => ({ name: '', size: 0 }),
       scopes: async () => ['observe', 'respond', 'approve'],
       request: async <T,>(method: string) =>
         (handlers[method]?.() ?? { ok: false, error: new RpcError('backend', method, 'c', 'none') }) as RpcOutcome<T>,

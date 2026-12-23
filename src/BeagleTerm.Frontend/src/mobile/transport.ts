@@ -18,6 +18,7 @@
  */
 import type { RpcOptions, RpcOutcome } from '$lib/stores/rpc';
 import { loadWithRetry } from '$lib/utils/load-retry';
+import type { SaveFile } from './device-download';
 
 export type LinkStatus = 'connecting' | 'connected' | 'disconnected';
 
@@ -50,6 +51,8 @@ export interface MobileTransport {
    * terminal opens, so a scope turned on or off in Settings shows without a reload. The host enforces it either way.
    */
   scopes(): Promise<string[]>;
+  /** Saves a file from a terminal's computer on this device, whatever its size (`device-download.ts`). */
+  saveFile: SaveFile;
 }
 
 /** The wire both transports share, once `start()` has loaded it. */
@@ -65,7 +68,7 @@ export interface Wire {
 export function wireTransport(
   name: MobileTransport['name'],
   start: (load: () => Promise<Wire>) => Promise<SessionState>
-): Omit<MobileTransport, 'onSessionLost' | 'scopes'> {
+): Omit<MobileTransport, 'onSessionLost' | 'scopes' | 'saveFile'> {
   let wire: Wire | null = null;
   const notStarted = (): never => {
     throw new Error('mobile transport used before start()');

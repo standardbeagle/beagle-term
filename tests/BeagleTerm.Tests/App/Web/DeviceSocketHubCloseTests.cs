@@ -19,7 +19,20 @@ public sealed class DeviceSocketHubCloseTests : IDisposable
 {
     private static readonly TimeSpan AlmostGrace = TimeSpan.FromSeconds(2.9);
     private static readonly TimeSpan PastGrace = TimeSpan.FromSeconds(3.1);
-    private readonly FakeTimeProvider _time = new(new DateTimeOffset(2026, 12, 6, 12, 0, 0, TimeSpan.Zero));
+    /// <summary>Says when the hub starts the phone's time to answer, which is the last thing it does about a close.</summary>
+    private sealed class HubTime(DateTimeOffset now) : FakeTimeProvider(now)
+    {
+        public TaskCompletionSource AnswerTimeStarted { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        public override ITimer CreateTimer(TimerCallback callback, object? state, TimeSpan dueTime, TimeSpan period)
+        {
+            var timer = base.CreateTimer(callback, state, dueTime, period);
+            if (dueTime == DeviceSocketHub.CloseGrace) AnswerTimeStarted.TrySetResult();
+            return timer;
+        }
+    }
+
+    private readonly HubTime _time = new(new DateTimeOffset(2026, 12, 6, 12, 0, 0, TimeSpan.Zero));
     private readonly DeviceSocketHub _hub;
     private readonly List<string> _routed = [];
     private readonly CancellationTokenSource _cts = new();
@@ -135,6 +148,7 @@ public sealed class DeviceSocketHubCloseTests : IDisposable
         phone.Release.SetResult();
         await NextAsync(phone);
         Assert.Equal("close 4403 revoked", await NextAsync(phone));
+        await _time.AnswerTimeStarted.Task.WaitAsync(TestTimeouts.Hang);   // the hub starts it a moment after the close is seen
 
         _time.Advance(AlmostGrace);
         Assert.False(phone.WasCut);

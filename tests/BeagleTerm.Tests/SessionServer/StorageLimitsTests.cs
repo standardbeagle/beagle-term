@@ -1,5 +1,6 @@
 using System.Text;
 using BeagleTerm.SessionServer;
+using BeagleTerm.Utilities;
 using Xunit;
 
 // BeagleTerm.Tests.SessionServer would shadow the real BeagleTerm.SessionServer namespace.
@@ -89,12 +90,12 @@ public sealed class StorageLimitsTests : IDisposable
         // No failure on record: the next write rotates, it is never dropped.
         Assert.False(ServerLog.ExceedsHardCap(ServerLog.HardCapBytes * 2, backoff, now));
 
-        backoff.RecordFailure(now, ServerLog.MaxBytes);
+        backoff.RecordFailure(now, LogFiles.MaxBytes);
         Assert.False(ServerLog.ExceedsHardCap(ServerLog.HardCapBytes - 1, backoff, now));
         Assert.True(ServerLog.ExceedsHardCap(ServerLog.HardCapBytes, backoff, now));
         // Once the cooldown is over a rotation is tried again instead.
         Assert.False(ServerLog.ExceedsHardCap(ServerLog.HardCapBytes, backoff, now + TimeSpan.FromMinutes(2)));
-        Assert.True(ServerLog.HardCapBytes > ServerLog.MaxBytes);
+        Assert.True(ServerLog.HardCapBytes > LogFiles.MaxBytes);
     }
 
     // ---- TranscriptStore leftovers ------------------------------------------------------------

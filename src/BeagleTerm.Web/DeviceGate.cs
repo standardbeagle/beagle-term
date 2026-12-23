@@ -157,7 +157,8 @@ internal static partial class DeviceGate
 
     /// <summary>
     /// Transfer files (the <see cref="Files"/> scope): attach a file to a terminal's host in chunks, and save a file from
-    /// it in slices. Addressed like every other request with the host's route id. The window's own <c>file:*</c>,
+    /// it in slices (<c>files:download</c> shows an image; a file to keep goes through <see cref="WebDownloads"/>, under the
+    /// same scope). Addressed like every other request with the host's route id. The window's own <c>file:*</c>,
     /// <c>filetree:*</c> and <c>transfer:*</c> stay on no list.
     /// </summary>
     internal static readonly string[] FileTransfer =

@@ -1,3 +1,4 @@
+using BeagleTerm.Utilities;
 using System.Collections.Concurrent;
 using System.Text.Json;
 using BeagleTerm.Capabilities;
@@ -133,7 +134,7 @@ internal sealed partial class DbRpcHandler : CapabilityHandler, IDisposable
                 ? JsonSerializer.Deserialize<DbConnectRequest>(value.GetRawText())!
                 : throw new ArgumentException("Database connection parameters are required.");
             // Type first, WITHOUT opening: a FIFO would block the header sniff forever.
-            if (DbFileClassifier.Classify(parameters.Path) != DbFileKind.Regular || !HasSqliteHeader(parameters.Path))
+            if (HostFileClassifier.Classify(parameters.Path) != HostFileKind.Regular || !HasSqliteHeader(parameters.Path))
                 throw new ArgumentException("Database file must be an existing regular SQLite file.");
         }
         catch (Exception ex) when (ex is ArgumentException or JsonException or IOException or UnauthorizedAccessException)

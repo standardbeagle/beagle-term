@@ -820,8 +820,12 @@ func (r *tmuxRun) sendKeys(o tmuxOpts) int {
 	// The daemon decides who may type here: a pane of the caller's own session (or report-to link)
 	// whoever holds it, otherwise only what nobody else holds. This used to retry a refusal naming the
 	// holder id the refusal printed, which forced past any agent's hold, teammate or not.
-	if _, err := r.call("process.input", params); err != nil {
+	reply, err := r.call("process.input", params)
+	if err != nil {
 		return r.fail("%v", err)
+	}
+	if note := droppedKeysNote(reply); note != "" {
+		fmt.Fprintf(r.errOut, "send-keys: %s\n", note)
 	}
 	return 0
 }
