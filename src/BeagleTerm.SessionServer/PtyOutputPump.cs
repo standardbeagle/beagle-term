@@ -697,6 +697,13 @@ internal sealed class PtyOutputPump
         lock (_lock) return (_screen.TryTailText(maxLines, maxChars), _screen.TryCursorLine());
     }
 
+    /// <summary>The line of input the cursor is in (<see cref="PtyScreen.TryInputLine"/>); null for a pipe.</summary>
+    public (string? Line, bool TextAfter) TryInputLine()
+    {
+        if (!_hasScreen) return (null, false);
+        lock (_lock) return _screen.TryInputLine();
+    }
+
     /// <summary>The program has taken the whole screen (the alternate buffer). False for a pipe.</summary>
     internal bool IsFullScreen
     {
