@@ -569,6 +569,7 @@
   }
   .row.pending {
     background: var(--bg-hover, rgba(255, 255, 255, 0.06));
+    color: var(--fg-primary, #e8eaed);
   }
   .cell.main {
     flex: 1;
@@ -599,7 +600,7 @@
     margin-left: auto;
     white-space: nowrap;
   }
-  /* The muted shade is too faint on the chosen row's fill. */
+  /* The quieter shades are too faint on the chosen row's fill. */
   .row.pending .num,
   .row.pending .state { color: inherit; }
   .actions {

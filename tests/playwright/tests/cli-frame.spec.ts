@@ -123,6 +123,7 @@ test('at every pane width the command bar keeps its parts inside, and its height
       // The match arrives after the search's text has changed, and the bar is laid out for it then.
       await expect(entry).toHaveValue(/Set-Loc/);
       await expect(async () => {
+        await expect(label, `${at}: no match`).not.toHaveClass(/failed/, { timeout: 100 });
         expect(await label.evaluate((el) => el.scrollWidth <= el.clientWidth), `${at}: the search is cut`).toBe(true);
         const [search, match] = [(await label.boundingBox())!, (await entry.boundingBox())!];
         expect(match.width, at).toBeGreaterThan(80);
