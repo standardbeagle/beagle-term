@@ -34,9 +34,10 @@ internal interface IBacklogWorktrees
 /// remote-tracking ref — is KEPT and says why. Otherwise it is removed with <c>git worktree remove</c> and its branch
 /// deleted. A check that fails keeps it: "could not tell" is never "nothing to lose".</item>
 /// </list>
+/// A chat's thread (<c>ProcessRpcHandler.ChatThreads</c>) uses the same rules under the prefix <c>thread</c>.
 /// Repository config that could run something on these calls (hooks, fsmonitor) is switched off on the command line.
 /// </summary>
-internal sealed class GitBacklogWorktrees : IBacklogWorktrees
+internal sealed class GitBacklogWorktrees(string prefix = "bl") : IBacklogWorktrees
 {
     internal static readonly TimeSpan GitTimeout = TimeSpan.FromSeconds(60);
 
@@ -55,9 +56,9 @@ internal sealed class GitBacklogWorktrees : IBacklogWorktrees
         if (head.ExitCode != 0) throw new InvalidOperationException("the repository has no commit to branch from");
         var baseSha = head.Stdout.Trim();
         var shortId = itemId.StartsWith("bl_", StringComparison.Ordinal) ? itemId[3..] : itemId;
-        var branch = "bl/" + shortId;
+        var branch = prefix + "/" + shortId;
         var parent = System.IO.Path.GetDirectoryName(root.TrimEnd('/', '\\')) ?? root;
-        var path = System.IO.Path.Combine(parent, System.IO.Path.GetFileName(root.TrimEnd('/', '\\')) + "-bl-" + shortId);
+        var path = System.IO.Path.Combine(parent, System.IO.Path.GetFileName(root.TrimEnd('/', '\\')) + "-" + prefix + "-" + shortId);
         if (Directory.Exists(path)) throw new InvalidOperationException("the worktree folder already exists");
         var add = await GitAsync(root, ["worktree", "add", "-b", branch, "--", path, baseSha], ct).ConfigureAwait(false);
         if (add.ExitCode != 0) throw new InvalidOperationException("git worktree add failed: " + FirstLine(add.Stderr));
@@ -86,7 +87,7 @@ internal sealed class GitBacklogWorktrees : IBacklogWorktrees
         return line.Length <= 160 ? line : line[..160];
     }
 
-    private static Task<ProcessRunner.BoundedResult> GitAsync(string dir, IReadOnlyList<string> args, CancellationToken ct)
+    internal static Task<ProcessRunner.BoundedResult> GitAsync(string dir, IReadOnlyList<string> args, CancellationToken ct)
     {
         var all = new List<string>
         {

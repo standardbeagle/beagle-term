@@ -333,6 +333,10 @@ internal sealed class ProcessHandler : IMessageHandler, IDisposable
         // A restart of a recovered /claude chat takes over that chat's prompt queue; the daemon decides whether it
         // drains (its --resume proven) or pauses. This hop only carries it.
         if (JsonPayload.String(payload, "adoptQueueOf") is { Length: > 0 and <= 64 } adoptQueueOf) rpcParams["adoptQueueOf"] = adoptQueueOf;
+        // A /claude chat's thread: the chat and the waiting message it is for. The daemon decides the folder and hands the
+        // message over (docs/design/chat-threads.md). This hop only carries them.
+        if (JsonPayload.String(payload, "threadOf") is { Length: > 0 and <= 64 } threadOf) rpcParams["threadOf"] = threadOf;
+        if (JsonPayload.String(payload, "threadItem") is { Length: > 0 and <= 64 } threadItem) rpcParams["threadItem"] = threadItem;
         // The user's auto-continue setting, a fact: false keeps the daemon from continuing what it restarts.
         if (payload.TryGetProperty("autoContinue", out var autoContinue) && autoContinue.ValueKind == JsonValueKind.False)
             rpcParams["autoContinue"] = false;
