@@ -97,6 +97,12 @@ the message names the file. Move or rename it, then try again. This covers **Reb
 `Start-GitRebase` and `Pull-Git -Rebase`. It looks once, before the start: a file made while a
 rebase is stopped on a conflict is not covered, and neither is `git rebase` typed at a prompt.
 
+### No time limit on a rebase
+
+A rebase, cherry-pick or merge runs until git is done, however many commits there are. Other git
+commands stop after 60 seconds, and fetch, pull and push after 120. `Pull-Git -Rebase` fetches first,
+so a remote that does not answer still ends it.
+
 ### Conflicts take over
 
 A merge, rebase, cherry-pick or stash pop can stop on conflicts. When it does, the status panel
