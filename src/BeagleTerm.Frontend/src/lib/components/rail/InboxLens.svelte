@@ -787,8 +787,9 @@
     min-width: 0;
   }
 
+  /* 38px kept clear for the filter button, as on every first section line (DesktopSidebar). */
   .clear-all {
-    margin-right: 8px;
+    margin-right: 38px;
     padding: 1px 6px;
     border: 0;
     border-radius: 4px;

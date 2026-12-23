@@ -127,6 +127,10 @@ test('an entry is cleared without answering it, stays cleared, and its terminal 
   await expect(cards.getByTestId('inbox-clear')).toBeVisible();
   await expect(cards.getByTestId('inbox-ignore')).toBeVisible();
   await expect(inbox.getByTestId('inbox-clear-all')).toBeVisible();
+  // The list's filter button is pinned over this line: it must not cover the control.
+  const [clearAllBox, filterBox] = await Promise.all([
+    inbox.getByTestId('inbox-clear-all').boundingBox(), page.getByTestId('rail-filter-button').boundingBox()]);
+  expect(clearAllBox!.x + clearAllBox!.width, 'Clear all ends before the filter button').toBeLessThanOrEqual(filterBox!.x);
   await shoot(page, info, 'needs-you-controls');
 
   await cards.getByTestId('inbox-clear').click();
