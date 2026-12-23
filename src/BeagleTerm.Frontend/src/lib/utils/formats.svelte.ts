@@ -50,7 +50,10 @@ function firstDayOf(locale: string): number {
 export function resolveFormats(o: FormatOverrides = {}): ViewerFormats {
   const system = new Intl.DateTimeFormat().resolvedOptions();
   const locale = o.locale && isLocale(o.locale) ? o.locale : system.locale;
-  const timeZone = o.timeZone && isTimeZone(o.timeZone) ? o.timeZone : system.timeZone;
+  // As the browser names it: a typed "US/Eastern" or "europe/paris" is no zone to a host that has only the current names.
+  const timeZone = o.timeZone && isTimeZone(o.timeZone)
+    ? new Intl.DateTimeFormat('en', { timeZone: o.timeZone }).resolvedOptions().timeZone
+    : system.timeZone;
   const h12 = new Intl.DateTimeFormat(locale, { hour: 'numeric' }).resolvedOptions().hour12 === true;
   return { locale, timeZone, hourCycle: o.hourCycle || (h12 ? 'h12' : 'h23'), firstDay: firstDayOf(locale) };
 }

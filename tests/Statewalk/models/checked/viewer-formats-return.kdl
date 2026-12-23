@@ -7,7 +7,8 @@
 // comes back without it, as a window nobody has used: statewalk check finds drop then return, and the host writes in the
 // zone of `b` until the user next touches `a`.
 //
-// Not covered: a report on its way while its window leaves (viewer-formats.kdl), and the stale value when none is left.
+// Not covered: a report on its way while its window leaves (viewer-formats.kdl), and the stale value when none is left:
+// leaving never changes it, so no order of leaving can (WhenEveryWindowLeaves_...).
 // Checked only: ViewerFormatsBookTests and FormatsRelayTests drive it.
 model "viewer-formats-return"
 fixture "two-windows"

@@ -81,7 +81,7 @@ public sealed class ViewerFormatsBookTests : IDisposable
     }
 
     [Fact]
-    public void WhenTheCountingWindowLeaves_AnotherTakesOver_AndTheLastOneStaysAsStale()
+    public void WhenTheCountingWindowLeaves_AnotherTakesOver()
     {
         var book = Book();
         book.Put("b", Berlin, TimeSpan.FromMinutes(3), 0, Here, out _);
@@ -89,10 +89,34 @@ public sealed class ViewerFormatsBookTests : IDisposable
 
         Assert.True(book.Forget("a"));
         Assert.Equal((Berlin, "window"), (book.Now.Formats, book.Now.Source));
+        Assert.False(book.Forget("a"));
+    }
 
-        Assert.True(book.Forget("b"));
-        Assert.Equal((Berlin, "stale"), (book.Now.Formats, book.Now.Source));
-        Assert.False(book.Forget("b"));
+    [Theory]
+    [InlineData("a", "b")]
+    [InlineData("b", "a")]
+    public void WhenEveryWindowLeaves_TheOneUsedLastIsRemembered_WhateverTheOrder(string first, string second)
+    {
+        var book = Book();
+        book.Put("b", Berlin, TimeSpan.FromHours(5), 0, Here, out _);
+        book.Put("a", Kolkata, TimeSpan.Zero, 0, Here, out _);
+        book.Forget(first);
+        book.Forget(second);
+
+        foreach (var now in new[] { book.Now, Book().Now })
+            Assert.Equal((Kolkata, "stale"), (now.Formats, now.Source));
+    }
+
+    [Fact]
+    public void AStaleAnswerAfterACrash_IsAtMostAnHourBehindTheLastReport()
+    {
+        var book = Book();
+        for (var hour = 0; hour < 30; hour++)
+        {
+            book.Put("a", Kolkata, TimeSpan.Zero, hour, Here, out _);
+            _time.Advance(TimeSpan.FromMinutes(50));
+        }
+        Assert.InRange(_time.GetUtcNow() - Book().Now.At!.Value, TimeSpan.Zero, TimeSpan.FromHours(2));
     }
 
     /// <summary>arrive-late: the unprotected variant keeps it, and the host then writes in a gone window's zone for good.</summary>

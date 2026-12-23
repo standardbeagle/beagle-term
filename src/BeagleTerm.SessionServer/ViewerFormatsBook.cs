@@ -9,7 +9,8 @@ namespace BeagleTerm.SessionServer;
 /// <list type="number">
 /// <item>Of the connected windows that reported, the one the user used last. A report says how long ago that was, so a window
 /// that comes back after a dropped connection or a restart of this host keeps its place, whatever the order they return in.</item>
-/// <item>None connected: the last one that counted, marked stale. Kept on disk, so a restart does not forget the user.</item>
+/// <item>None connected: the last one that counted when a report came, marked stale. Kept on disk, so a restart does not
+/// forget the user. A window that leaves does not hand this to one used before it, whichever is cleaned up first.</item>
 /// <item>None ever: this host's own.</item>
 /// </list>
 ///
@@ -32,12 +33,14 @@ internal sealed class ViewerFormatsBook
     private readonly TimeProvider _time;
     private readonly Dictionary<string, Report> _windows = new(StringComparer.Ordinal);
     private (ViewerFormats Formats, DateTimeOffset At)? _last;
+    private DateTimeOffset _savedAt;
 
     public ViewerFormatsBook(string? path, TimeProvider? time = null)
     {
         _path = path;
         _time = time ?? TimeProvider.System;
         _last = Load();
+        _savedAt = _last?.At ?? DateTimeOffset.MinValue;
     }
 
     public Current Now { get { lock (_lock) return NowLocked(); } }
@@ -69,8 +72,9 @@ internal sealed class ViewerFormatsBook
             var after = NowLocked();
             changed = before.Formats != after.Formats || before.Source != after.Source;
             var kept = _last?.Formats == after.Formats;
-            _last = (after.Formats, after.At ?? _time.GetUtcNow());
-            if (!kept) Save(after);
+            _last = (after.Formats, at);
+            // Its age is what a stale answer says, and a host that is killed says nothing more: at most an hour behind.
+            if (!kept || at - _savedAt >= TimeSpan.FromHours(1)) Save();
             return true;
         }
     }
@@ -80,12 +84,13 @@ internal sealed class ViewerFormatsBook
         lock (_lock)
         {
             var before = NowLocked();
-            if (!_windows.Remove(clientId)) return false;
-            // The one that counted stays the last one when nobody is left; another window takes over otherwise.
+            if (!_windows.Remove(clientId, out var left)) return false;
             var after = NowLocked();
-            if (after.Source == Window) _last = (after.Formats, after.At!.Value);
-            else if (_last is { } l) _last = (l.Formats, _time.GetUtcNow());
-            Save(NowLocked());
+            if (_last?.Formats == left.Formats)
+            {
+                _last = (left.Formats, _time.GetUtcNow());
+                Save();
+            }
             return before.Formats != after.Formats || before.Source != after.Source;
         }
     }
@@ -107,15 +112,16 @@ internal sealed class ViewerFormatsBook
         }
     }
 
-    private void Save(Current c)
+    private void Save()
     {
-        if (_path is null) return;
+        if (_path is null || _last is not { } last) return;
+        _savedAt = last.At;
         var tmp = _path + ".tmp";
         try
         {
             Directory.CreateDirectory(Path.GetDirectoryName(_path)!);
-            var f = c.Formats;
-            File.WriteAllBytes(tmp, JsonSerializer.SerializeToUtf8Bytes(new Doc(f.Locale, f.TimeZone, f.HourCycle, f.FirstDay, c.At ?? _time.GetUtcNow()), Json));
+            var f = last.Formats;
+            File.WriteAllBytes(tmp, JsonSerializer.SerializeToUtf8Bytes(new Doc(f.Locale, f.TimeZone, f.HourCycle, f.FirstDay, last.At), Json));
             SharedFile.Replace(tmp, _path);
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)

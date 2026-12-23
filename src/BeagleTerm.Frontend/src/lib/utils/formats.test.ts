@@ -33,4 +33,9 @@ describe('the window\'s formats', () => {
     expect(isLocale('x')).toBe(false);
     expect(isTimeZone('+05:30')).toBe(false);
   });
+
+  it('reports a typed zone by the name a host knows', () => {
+    expect(resolveFormats({ timeZone: 'US/Eastern' }).timeZone).toBe('America/New_York');
+    expect(resolveFormats({ timeZone: 'europe/paris' }).timeZone).toBe('Europe/Paris');
+  });
 });
