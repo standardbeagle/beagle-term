@@ -281,6 +281,8 @@ test('a focused terminal keeps every key from the page, and Ctrl+Shift+Tab hands
     await expect(page.locator(`${ACTIVE} [data-testid="focus-hint"]`)).toBeVisible();
     await textarea(page).fill('');
     await focusPane(p);
+    // Clearing the entry pressed a key there: only the terminal's own keys count from here.
+    await page.evaluate(() => { (window as unknown as { __kb: unknown[] }).__kb.length = 0; });
 
     for (const chord of ['Control+Equal', 'Control+Minus', 'Control+Shift+R', 'Control+Shift+I', 'Control+Shift+J']) {
       await page.keyboard.press(chord);
