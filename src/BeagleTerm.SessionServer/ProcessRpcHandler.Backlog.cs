@@ -26,11 +26,11 @@ internal sealed partial class ProcessRpcHandler
     /// <summary>Test seam: the spawn itself.</summary>
     internal Func<string, string[], string, CancellationToken, Task<ManagedProcess>>? SpawnBacklogOverride { get; set; }
 
-    /// <summary>A live terminal's activity in the shared vocabulary; null when gone or unknown.</summary>
+    /// <summary>A live terminal's activity to show, in the shared vocabulary; null when gone or unknown.</summary>
     internal string? ActivityStateOf(string processId)
     {
         if (!TryGetLiveProcess(processId, out var p)) return null;
-        try { return ActivityWord(p.CurrentActivity(ActivityClock.GetUtcNow().UtcDateTime)); }
+        try { return ActivityWord(Shown(processId, p.CurrentActivity(ActivityClock.GetUtcNow().UtcDateTime)?.State, null).State); }
         catch (Exception) { return null; }
     }
 
@@ -45,12 +45,12 @@ internal sealed partial class ProcessRpcHandler
         {
             var now = ActivityClock.GetUtcNow().UtcDateTime;
             var verdict = p.CurrentActivity(now);
-            return WhyOf(p, verdict, p.QuietOf(verdict, now), now);
+            return Shown(processId, verdict?.State, WhyOf(p, verdict, p.QuietOf(verdict, now), now)).Why;
         }
         catch (Exception) { return null; }
     }
 
-    private static string? ActivityWord(ActivityClassifier.Verdict? verdict) => verdict?.State switch
+    private static string? ActivityWord(string? state) => state switch
     {
         ActivityClassifier.NeedsInput => "needs-input",
         ActivityClassifier.Working => "working",
@@ -68,7 +68,7 @@ internal sealed partial class ProcessRpcHandler
         if (!TryGetLiveProcess(processId, out var p)) return null;
         var verdict = p.CurrentActivity(ActivityClock.GetUtcNow().UtcDateTime);
         var (stop, subtasks) = p.RestAccount;
-        return new Backlog.BacklogAgentFacts(ActivityWord(verdict),
+        return new Backlog.BacklogAgentFacts(ActivityWord(verdict?.State),
             InBackground: verdict is { InBackground: true },
             OwnWord: verdict is not null && ActivityClassifier.IsOwnWord(verdict),
             TurnEnded: stop is not null,
