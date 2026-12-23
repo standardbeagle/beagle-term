@@ -33,6 +33,7 @@ public class CommandHistoryPersistenceTests : IAsyncLifetime
 {
     private InProcessSessionServer _server = null!;
     private ISessionBridge _bridge = null!;
+    private readonly TestTempDir _temp = TestTempDir.Create("hist");
     private string _historyFile = null!;
     private string? _priorOverride;
 
@@ -40,7 +41,7 @@ public class CommandHistoryPersistenceTests : IAsyncLifetime
     {
         // Redirect the history file so the test never appends to the developer's real
         // PSReadLine history (the reason ExecuteAsync_AddsToHistory is a known local failure).
-        _historyFile = Path.Combine(Path.GetTempPath(), $"beagle-hist-{Guid.NewGuid():N}.txt");
+        _historyFile = _temp.File("history.txt");
         _priorOverride = Environment.GetEnvironmentVariable(PowerShellHost.HistoryFileOverrideEnvVar);
         Environment.SetEnvironmentVariable(PowerShellHost.HistoryFileOverrideEnvVar, _historyFile);
 
@@ -51,7 +52,7 @@ public class CommandHistoryPersistenceTests : IAsyncLifetime
     {
         Environment.SetEnvironmentVariable(PowerShellHost.HistoryFileOverrideEnvVar, _priorOverride);
         await _server.DisposeAsync();
-        try { File.Delete(_historyFile); } catch { }
+        _temp.Dispose();
     }
 
     [Fact]

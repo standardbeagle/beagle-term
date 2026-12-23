@@ -1,3 +1,4 @@
+// e2e: windows: local shell or ConPTY terminal
 /**
  * "Is this terminal waiting on me?" — the orange desktop card — has ONE owner: the session daemon's
  * ActivityClassifier, published as `process.activity`. These specs drive it end to end with a real

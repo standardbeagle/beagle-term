@@ -2,13 +2,15 @@
   /**
    * A project's terminals, agents first: each with its ring (the shared vocabulary), its agent, branch and
    * host, how long it has been in its state, its time split, and a button that brings its terminal forward.
-   * Counts by state head the list. All of it is the daemons'.
+   * Counts by state head the list. One that waits on the user is in ProjectWaitingSection, not here. All of it is
+   * the daemons'.
    */
   import type { ProjectView } from '$lib/types/project-summary';
   import { hostLabelOf } from '$lib/utils/host-name';
   import { agoText, durationText, terminalActivityState } from '$lib/utils/project-summary';
   import { ACTIVITY_STATE_LABEL } from '$lib/utils/activity-state';
   import StateRing from '../StateRing.svelte';
+  import ShowTerminalButton from './ShowTerminalButton.svelte';
 
   interface Props {
     project: Pick<ProjectView, 'terminals' | 'counts'>;
@@ -19,24 +21,21 @@
 
   let { project, now, onFocusTerminal }: Props = $props();
 
-  let notShown = $state<string | null>(null);
   const c = $derived(project.counts);
-
-  function focus(processId: string, hostKey: string) {
-    notShown = onFocusTerminal?.(processId, hostKey) === false ? processId : null;
-  }
+  const others = $derived(project.terminals.filter((t) => t.state !== 'needs-input'));
 </script>
 
 <div data-testid="project-agents">
-  <p class="summary">
-    {c.agents} agent{c.agents === 1 ? '' : 's'}: {c.agentsWorking} working, {c.agentsNeedsInput} waiting on you,
-    {c.agentsIdle} idle{c.agentsUnknown > 0 ? `, ${c.agentsUnknown} unclassified` : ''} · {c.terminals} terminal{c.terminals === 1 ? '' : 's'}
-  </p>
+  {#if c.agents > 0}
+    <p class="summary">
+      {c.agentsWorking} working, {c.agentsIdle} idle{c.agentsUnknown > 0 ? `, ${c.agentsUnknown} unclassified` : ''} · {c.terminals} terminal{c.terminals === 1 ? '' : 's'} in all
+    </p>
+  {/if}
   {#if project.terminals.length === 0}
     <p class="empty">No terminal is open in this project.</p>
   {:else}
     <ul class="rows">
-      {#each project.terminals as t (t.hostKey + '/' + t.processId)}
+      {#each others as t (t.hostKey + '/' + t.processId)}
         {@const ring = terminalActivityState(t.state)}
         <li class="row" data-testid="project-terminal" data-process-id={t.processId} data-state={t.state}>
           <span class="ring-dot" aria-hidden="true"><StateRing state={ring} announce={false} /></span>
@@ -56,10 +55,9 @@
             </span>
           {/if}
           {#if onFocusTerminal}
-            <button type="button" class="act" onclick={() => focus(t.processId, t.hostKey)}
-              aria-label="Show {t.name}'s terminal">Show</button>
+            <ShowTerminalButton processId={t.processId} label="Show" ariaLabel={`Show ${t.name}'s terminal`}
+              onShow={() => onFocusTerminal(t.processId, t.hostKey)} />
           {/if}
-          {#if notShown === t.processId}<span class="muted" role="status">not on a desktop in this window</span>{/if}
         </li>
       {/each}
     </ul>
@@ -125,24 +123,5 @@
   .times {
     flex-basis: 100%;
     padding-left: 17px;
-  }
-
-  .act {
-    background: none;
-    border: 1px solid var(--border-strong);
-    border-radius: 4px;
-    color: var(--text-primary);
-    cursor: pointer;
-    font: inherit;
-    padding: 0 8px;
-  }
-
-  .act:hover {
-    background: var(--surface-hover);
-  }
-
-  .act:focus-visible {
-    outline: 2px solid var(--focus-ring);
-    outline-offset: 1px;
   }
 </style>

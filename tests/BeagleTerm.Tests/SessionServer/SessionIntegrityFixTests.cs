@@ -14,11 +14,12 @@ namespace BeagleTerm.Tests.Sessions;
 public sealed class SessionIntegrityFixTests : IDisposable
 {
     private static readonly TimeSpan Bound = TestTimeouts.Hang;
-    private readonly string _root = Directory.CreateTempSubdirectory("beagle-integrity-").FullName;
+    private readonly TestTempDir _temp = TestTempDir.Create("integrity");
+    private string _root => _temp.Path;
 
     public void Dispose()
     {
-        try { Directory.Delete(_root, recursive: true); } catch (IOException) { }
+        _temp.Dispose();
     }
 
     private static async Task<(List<string> Out, List<string> Errors)> RunAsync(

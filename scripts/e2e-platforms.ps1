@@ -1,24 +1,25 @@
-# Where each Playwright spec runs: tests/playwright/e2e-platforms.json, read here for the runners
-# (run-e2e.ps1, run-e2e-linux.ps1). Dot-sourced. The manifest is checked by
-# tests/playwright/scripts/check-e2e-platforms.mjs (Fast Checks), and dev-setup's bt-e2e reads the same file to
+# Where each Playwright spec runs: the spec's own first line, "// e2e: linux" or "// e2e: windows: <why>", read
+# here for the runners (run-e2e.ps1, run-e2e-linux.ps1). Dot-sourced. The lines are checked by
+# tests/playwright/scripts/check-e2e-platforms.mjs (Fast Checks), and dev-setup's bt-e2e reads the same lines to
 # send each tier to its machines.
 #
-# A value is "linux" or "windows: <why>". `linux` specs run per change on the Linux fleet runners;
-# `windows` specs need WSL, ConPTY, a win32 branch or the local Windows shell and run on the Windows
-# E2E boxes. The Windows boxes can run every spec, and the nightly full suite there does.
+# `linux` specs run per change on the Linux fleet runners; `windows` specs need WSL, ConPTY, a win32 branch or the
+# local Windows shell and run on the Windows E2E boxes. The Windows boxes can run every spec, and the nightly full
+# suite there does.
 
+# Spec file name -> what its first line says.
 function Read-E2ePlatforms([string]$PlaywrightDir) {
-    $path = Join-Path $PlaywrightDir 'e2e-platforms.json'
-    if (-not (Test-Path $path)) { return $null }
-    (Get-Content $path -Raw | ConvertFrom-Json).specs
+    $platforms = @{}
+    foreach ($f in Get-ChildItem (Join-Path $PlaywrightDir 'tests') -Filter '*.spec.ts') {
+        if ("$(Get-Content $f.FullName -TotalCount 1)" -match '^// e2e: (.*)$') { $platforms[$f.Name] = $Matches[1].Trim() }
+    }
+    $platforms
 }
 
-# `linux` or `windows`. A spec the manifest does not name (an older manifest, a spec added after it)
-# is `windows`: that box runs everything, so an unclassified spec is never silently dropped.
+# `linux` or `windows`. A spec that does not say is `windows`: that box runs everything, so an unclassified spec is
+# never silently dropped.
 function Get-E2eTier($Platforms, [string]$Spec) {
-    if ($null -eq $Platforms) { return 'windows' }
-    $v = $Platforms.$Spec
-    if ("$v" -match '^\s*linux\s*$') { 'linux' } else { 'windows' }
+    if ($Platforms[$Spec] -eq 'linux') { 'linux' } else { 'windows' }
 }
 
 # The spec file names BEAGLE_E2E_SPECS's comma-separated patterns select ('dock*', 'split-panes',

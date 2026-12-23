@@ -1415,6 +1415,7 @@ internal sealed class ManagedProcess : IExitedPtyHolder
         // A read-only terminal has no environment, so it holds no secret.
         SecretNames = hasScreen && connection is not FeedConnection ? Secrets.SecretUsage.AutoNamesNow() : [];
         Secrets.SecretUsage.Process.Track(id, SecretNames, new DateTimeOffset(DateTime.SpecifyKind(model.StartedAt, DateTimeKind.Utc)));
+        if (hasScreen && connection is not FeedConnection) Unread = new UnreadTyping();
         if (hasScreen)
         {
             _pump.OscObserver = OnOsc;
@@ -1724,11 +1725,7 @@ internal sealed class ManagedProcess : IExitedPtyHolder
             try
             {
                 var bytes = Encoding.ASCII.GetBytes(ProgramStatusProtocol.QueryReply);
-                lock (_inputWriteLock)
-                {
-                    _connection.WriterStream.Write(bytes);
-                    _connection.WriterStream.Flush();
-                }
+                lock (_inputWriteLock) WriteLocked(bytes, typist: null);
             }
             catch (Exception ex) { ServerLog.Log($"Process {Model.Id} program-status reply failed: {ex.GetType().Name}"); }
             finally { Interlocked.Decrement(ref _pendingStatusReplies); }
@@ -2062,22 +2059,38 @@ internal sealed class ManagedProcess : IExitedPtyHolder
         _readCts = new CancellationTokenSource();
         // Indexed, with its pane and its owner: what its program asked meanwhile is answered now.
         ProcessTokens.Started(Model.Id);
+        SettleEarlierExit();
         _readTask = ReadOutputAsync(_readCts.Token);
+    }
 
-        if (PendingExitCode is not null)
-            _readCts.CancelAfter(TimeSpan.FromSeconds(2));
+    /// <summary>
+    /// The read is about to start: a program that ended before it gets the same time to hand over its last output as one
+    /// that ends later. The event may have come before there was a read to bound, or before anyone listened.
+    /// </summary>
+    private void SettleEarlierExit()
+    {
+        if (_exit.MissedExit(_connection) is { } missed) OnExited(missed);
+        else if (PendingExitCode is not null) _readCts?.CancelAfter(TimeSpan.FromSeconds(2));
     }
 
     /// <summary>
     /// Writes input. <paramref name="fromUser"/>: it came from the user's window, so it feeds the
     /// user's <see cref="Draft"/>; anything else (an agent, a typed message) can only end one.
+    /// <paramref name="typist"/>: the terminal block of the window that typed it, which gets back what the program never
+    /// read (<see cref="Unread"/>); null for anyone else.
     /// </summary>
-    public void WriteInput(string base64Data, bool fromUser = false)
+    public void WriteInput(string base64Data, bool fromUser = false, string? typist = null)
     {
-        var bytes = DecodeInput(base64Data);
+        byte[] bytes;
+        try { bytes = DecodeInput(base64Data); }
+        catch (InvalidOperationException) when (typist is not null && Model.State == ProcessModelState.Exited)
+        {
+            RefuseTyping(typist, base64Data);
+            throw;
+        }
         // What was in force before the key: a question the program asks in reply to it is a new one, and stays.
         var (reported, records) = ReportedNow();
-        WriteBytes(bytes);
+        WriteBytes(bytes, typist);
         if (!_pump.HasScreen)
         {
             // No screen, so no keys to tell apart: whatever is written answers.
@@ -2146,7 +2159,7 @@ internal sealed class ManagedProcess : IExitedPtyHolder
         }
     }
 
-    private void WriteBytes(byte[] bytes)
+    private void WriteBytes(byte[] bytes, string? typist = null)
     {
         if (UnderJobParent)
         {
@@ -2165,11 +2178,100 @@ internal sealed class ManagedProcess : IExitedPtyHolder
         {
             ShelllessSuspend.WatchIfSuspendKey(_connection.Pid, bytes, $"Process {Id}");
         }
-        lock (_inputWriteLock)
+        lock (_inputWriteLock) WriteLocked(bytes, typist);
+    }
+
+    /// <summary>
+    /// What was typed here and never read (<see cref="UnreadTyping"/>); null for a pipe and a read-only terminal, which
+    /// nobody types into.
+    /// </summary>
+    internal UnreadTyping? Unread { get; }
+
+    /// <summary>Keys for a program that has ended. What is not base64 is nobody's typing.</summary>
+    private void RefuseTyping(string typist, string base64Data)
+    {
+        var keys = new byte[base64Data.Length];
+        if (Convert.TryFromBase64String(base64Data, keys, out var length)) Unread?.Refused(typist, keys[..length]);
+    }
+
+    /// <summary>The terminal has been read back (<see cref="CloseTyping"/>): a key written now would be lost.</summary>
+    private bool _typingClosed;
+
+    /// <summary>Largest write that a terminal takes whole or not at all, as far as a failure can tell.</summary>
+    private const int WholeWrite = 1024;
+
+    private void WriteLocked(byte[] bytes, string? typist)
+    {
+        if (_typingClosed)
+        {
+            if (typist is not null) Unread?.Refused(typist, bytes);
+            throw new InvalidOperationException("Process has exited");
+        }
+        if (Unread is not { } unread)
+        {
+            _connection.WriterStream.Write(bytes);
+            _connection.WriterStream.Flush();
+            return;
+        }
+
+        // Read on both sides of the write: a program that hides its input is caught whichever way the two fall.
+        var before = typist is null ? TypingMode.Unknown : UnreadTerminal.Mode(_connection);
+        var visible = before.Visible && !HidesTyping(1);
+        var write = unread.Writing(visible ? typist : null, bytes, before);
+        try
         {
             _connection.WriterStream.Write(bytes);
             _connection.WriterStream.Flush();
         }
+        catch
+        {
+            // The program closed the terminal first (EIO): not taken, so it is refused like any later key.
+            if (bytes.Length > WholeWrite || typist is null) unread.Uncertain(typist, bytes, write);
+            else
+            {
+                unread.NotWritten(write);
+                unread.Refused(typist, bytes);
+            }
+            throw;
+        }
+        visible = visible && UnreadTerminal.Mode(_connection) == before && !HidesTyping(1);
+        unread.Written(typist, bytes, write, before, visible);
+    }
+
+    /// <summary>A full-screen program is on the screen, or one of its last rows asks for a secret.</summary>
+    private bool HidesTyping(int rows)
+    {
+        var (tail, cursorLine) = _pump.TryScreenTailAndCursor(rows, 400 * rows);
+        return cursorLine is null || ActivityClassifier.IsSecretPrompt(cursorLine)
+            || rows > 1 && tail is not null && tail.Split('\n').Any(ActivityClassifier.IsSecretPrompt);
+    }
+
+    /// <summary>
+    /// The program has ended: takes what its terminal still holds out of it. <paramref name="released"/>: the read ended
+    /// because nobody holds the terminal any more; otherwise a program may still read those keys, and none come back.
+    /// </summary>
+    private void CloseTyping(bool released)
+    {
+        if (Unread is not { } unread) return;
+        // A write to a terminal nobody holds fails at once, so the lock is free; never let the exit wait for it.
+        var locked = Monitor.TryEnter(_inputWriteLock, TimeSpan.FromSeconds(1));
+        try
+        {
+            _typingClosed = true;
+            // How the program left it. Where that cannot be read (Windows, macOS, a PTY host) nothing comes back: the
+            // screen alone cannot tell a password prompt from any other text.
+            var mode = UnreadTerminal.Mode(_connection);
+            var returnsRefused = mode.Visible && !HidesTyping(3);
+            var held = locked && released && Volatile.Read(ref _disposed) == 0 ? UnreadTerminal.Drain(_connection) : null;
+            if (held is { } h) unread.Output(h.Output);
+            unread.Close(held?.Unread, returnsRefused, !mode.Known || mode.Utf8);
+        }
+        catch (Exception ex)
+        {
+            ServerLog.Log($"Process {Id}: what was typed ahead could not be read back: {ex.GetType().Name}");
+            unread.Close(null, returnsRefused: false);
+        }
+        finally { if (locked) Monitor.Exit(_inputWriteLock); }
     }
 
     /// <summary>
@@ -2533,6 +2635,8 @@ internal sealed class ManagedProcess : IExitedPtyHolder
         // still gets its few bytes at once, while a flood arrives as an eighth as many chunks —
         // and as many notifications, each of which costs the page a dispatch whatever its size.
         var buffer = new byte[ReadBufferBytes];
+        // The stream itself ended: every program that held the terminal has closed it.
+        var released = false;
 
         try
         {
@@ -2559,9 +2663,10 @@ internal sealed class ManagedProcess : IExitedPtyHolder
                 }
                 catch (OperationCanceledException) { break; }
                 // A dispose that lands on a parked read (UseAsyncIo) is the end of the stream, like EOF.
-                catch (Exception ex) when (ex is IOException or ObjectDisposedException) { break; }
+                catch (ObjectDisposedException) { break; }
+                catch (IOException) { released = true; break; }
 
-                if (bytesRead == 0) break;
+                if (bytesRead == 0) { released = true; break; }
 
                 if (OpeningQuery is { } opening)
                 {
@@ -2576,6 +2681,7 @@ internal sealed class ManagedProcess : IExitedPtyHolder
                 // OSC 7577 frames from the raw bytes (a report split across reads still frames), and
                 // never the ring's copy: it is not shown, kept or sent anywhere.
                 _resume?.Feed(buffer.AsSpan(0, bytesRead));
+                Unread?.Output(buffer.AsSpan(0, bytesRead));
                 // A /claude pipes chat: its init line names the conversation the resume record resumes.
                 _claudeInit?.Feed(buffer.AsSpan(0, bytesRead));
                 // ...and its prompt queue's facts (a permission prompt, the init a resume is proven by).
@@ -2602,7 +2708,9 @@ internal sealed class ManagedProcess : IExitedPtyHolder
         // Waits for the exit (taking the connection's own code when the event was raised before
         // this class subscribed), then publishes "the read has ended" — see PtyExitTracker.
         var known = await _exit.OnReadEndedAsync(_connection, ExitWaitPolls,
-            waitForEvent: !cancellationToken.IsCancellationRequested);
+            waitForEvent: !cancellationToken.IsCancellationRequested,
+            // Before an exit event may report: it would take every key typed ahead for read.
+            beforeReport: () => CloseTyping(released));
 
         if (known is { } exitCode)
         {
@@ -2671,8 +2779,8 @@ internal sealed class ManagedProcess : IExitedPtyHolder
         var old = _readCts;
         _readCts = new CancellationTokenSource();
         old?.Dispose();
+        SettleEarlierExit();
         _readTask = ReadOutputAsync(_readCts.Token);
-        if (PendingExitCode is not null) _readCts.CancelAfter(TimeSpan.FromSeconds(2));
     }
 
     /// <summary>
@@ -2911,23 +3019,28 @@ internal sealed class ManagedProcess : IExitedPtyHolder
     /// <summary>The cell size the donor's window last reported, without a resize (the PTY already has it).</summary>
     internal void RestoreCellSize(CellPixelSize cell) => _cell = cell;
 
-    private void OnProcessExited(object? sender, PtyExitedEventArgs e)
+    private void OnProcessExited(object? sender, PtyExitedEventArgs e) => OnExited(e.ExitCode);
+
+    /// <summary>Its program has ended. Runs twice when the event comes as the missed exit is found; the second changes nothing.</summary>
+    private void OnExited(int exitCode)
     {
         Secrets.SecretUsage.Process.Forget(Model.Id);
-        var readEnded = _exit.OnExitEvent(e.ExitCode);
-        Model.ExitCode = e.ExitCode;
+        var readEnded = _exit.OnExitEvent(exitCode, out var first);
+        Model.ExitCode = exitCode;
         ProcessModelStateTransitions.TryTransition(Model, ProcessModelState.Exited);
         SignalActivityChange();
-        _readCts?.CancelAfter(TimeSpan.FromSeconds(2));
+        if (first) _readCts?.CancelAfter(TimeSpan.FromSeconds(2));
 
         // The read loop already ended without a code, so it reported nothing and never will.
         if (readEnded && Volatile.Read(ref _disposed) == 0)
-            ReportExitOnce(e.ExitCode);
+            ReportExitOnce(exitCode);
     }
 
     private void ReportExitOnce(int exitCode)
     {
         if (!_exit.TryClaimReport()) return;
+        // An exit the read loop did not see to its end: the keys the terminal took may have been read.
+        Unread?.Close(null, returnsRefused: false);
         // The attached process exited (OSC 7501 lifetime): working, blocked and idle records go, done and error
         // stay. Here, after the read loop has ended, so a report written just before the exit is already applied.
         lock (_activityLock) _programStatus.DropTransient();

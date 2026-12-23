@@ -16,7 +16,8 @@ namespace BeagleTerm.Tests.PtyHosting;
 [Collection("PtyHost")]
 public sealed class WindowsTerminalStopTests : IAsyncLifetime
 {
-    private readonly string _root = Path.Combine(Path.GetTempPath(), "bt-winstop-" + Guid.NewGuid().ToString("N")[..8]);
+    private readonly TestTempDir _temp = TestTempDir.Create("winstop");
+    private string _root => _temp.File("r");
     /// <summary>
     /// Longer than the 2 s after which the PTY host reports a shell's exit, so that the exit always comes before this wait
     /// ends. <c>process.kill</c> waits 2 s as well: there, which came first was chance, and only a wait that ended first
@@ -31,7 +32,7 @@ public sealed class WindowsTerminalStopTests : IAsyncLifetime
     public async Task DisposeAsync()
     {
         await PtyHostRouting.ResetForTestsAsync();
-        try { Directory.Delete(_root, recursive: true); } catch (IOException) { } catch (UnauthorizedAccessException) { }
+        _temp.Dispose();
     }
 
     /// <summary>

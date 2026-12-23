@@ -1,3 +1,4 @@
+// e2e: linux
 /**
  * Go to and the desktop overview list the agents, not only the shells they were started from: an
  * agent at a PowerShell prompt is found by its title, its project and its computer, and opening its

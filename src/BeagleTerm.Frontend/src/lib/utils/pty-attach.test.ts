@@ -48,6 +48,8 @@ describe('classifyInputError', () => {
 
   it('reads the proofs as proofs', () => {
     expect(classifyInputError({ code: 'not-found' })).toBe('gone');
+    // Not "undelivered": that puts a Retry / Dismiss marker on a program that has simply ended.
+    expect(classifyInputError({ code: 'process-exited' })).toBe('ended');
     expect(classifyInputError({ code: 'daemon-restarted' })).toBe('restarted');
   });
 

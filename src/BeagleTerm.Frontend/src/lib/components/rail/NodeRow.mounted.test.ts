@@ -93,6 +93,51 @@ describe('NodeRow status badges', () => {
   });
 });
 
+describe('NodeRow in a narrow list', () => {
+  const line = { lead: 'standardbeagle-tools', leadIsProject: true, about: 'Fix the flaky login test', branch: null };
+  const needs = { word: 'needs you', age: '4m', tone: 'needs', estimate: 'starts in ~9m' };
+  const q = (id: string) => row().querySelector<HTMLElement>(`[data-testid="${id}"]`);
+
+  it('puts the state on the name\'s line while there is room for both', async () => {
+    render({ line, stateSaid: needs });
+    await settle();
+    expect(q('rail-lead')?.textContent).toBe('standardbeagle-tools');
+    // A long name can leave the state's words no room here either.
+    expect(q('rail-lead')?.title).toBe('standardbeagle-tools — needs you 4m · starts in ~9m');
+    expect(row().querySelector('.l1 [data-testid="rail-state"]')?.textContent).toBe('needs you 4m');
+  });
+
+  it('leaves the first line to the name, and says the rest in the hover and in its accessible name', async () => {
+    for (const room of ['name', 'tall']) {
+      render({ line, stateSaid: needs, room, badges: [{ key: 'mode', value: 'split', processId: 'd2' }] });
+      await settle();
+      expect(q('rail-lead')?.textContent).toBe('standardbeagle-tools');
+      expect(row().querySelector('.l1 [data-testid="rail-state"]')).toBeNull();
+      expect(row().querySelector('.d2 [data-testid="rail-state"]')?.textContent).toBe('needs you 4m');
+      expect(q('rail-lead')?.title).toBe('standardbeagle-tools — needs you 4m · starts in ~9m · mode=split');
+      expect(q('activity-badges')).toBeNull();
+      expect(row().getAttribute('aria-label')).toContain('needs you 4m');
+      expect(row().getAttribute('aria-label')).toContain('mode=split');
+      unmount(mounted!);
+      mounted = null;
+      host?.remove();
+    }
+  });
+
+  it('an ended row gains no line, and its folder is in the hover', async () => {
+    render({ line, stateSaid: { word: 'failed', tone: 'error' }, room: 'tall', node: { ...node, status: 'exited' } });
+    await settle();
+    expect(row().querySelector('.m')).toBeNull();
+    expect(q('rail-lead')?.title).toMatch(/^standardbeagle-tools — failed · .*alpha-proj/);
+  });
+
+  it('keeps its second line when the list is out of height', async () => {
+    render({ line, stateSaid: needs, room: 'name', oneLine: true });
+    await settle();
+    expect(row().querySelector('.d2 [data-testid="rail-state"]')?.textContent).toBe('needs you 4m');
+  });
+});
+
 describe('NodeRow identity', () => {
   it('leads an agent row with its mark, the project and branch · task, instead of the path', async () => {
     h.activity.set('d2', { state: 'idle', agent: 'claude', title: 'claude-task' });
@@ -200,6 +245,71 @@ describe('NodeRow identity', () => {
     expect(row().classList.contains('two')).toBe(true);
     expect(row().querySelector('[data-testid="meta-skeleton"]')).toBeNull();
     expect(row().textContent).toContain('acme-web ⎇ main');
+  });
+
+  it('a row that will lead with its project keeps the second line until the project is known', async () => {
+    const shell = { ...claude, name: 'pwsh', command: 'pwsh', startRepo: undefined, startCwd: undefined };
+    const n = { ...node, title: 'pwsh', detail: 'pwsh' } as Record<string, unknown>;
+    render({ process: shell, node: n, line: { lead: 'pwsh', leadIsProject: false, about: null, branch: null } });
+    await settle();
+    expect(row().classList.contains('two')).toBe(true);
+    expect(row().querySelector('[data-testid="meta-skeleton"]')).not.toBeNull();
+    unmount(mounted!);
+    host!.remove();
+    h.places.set(String(n.activityId), { project: { key: 'k', name: 'acme-web', branch: 'main' }, folder: null });
+    render({ process: shell, node: n, line: { lead: 'acme-web', leadIsProject: true, about: 'pwsh', branch: 'main' } });
+    await settle();
+    expect(row().classList.contains('two')).toBe(true);
+    expect(row().querySelector('[data-testid="meta-skeleton"]')).toBeNull();
+    expect(row().querySelector('[data-testid="rail-about"]')?.textContent).toBe('pwsh');
+  });
+
+  it('a row that already leads with its project, or has one line only, keeps nothing', async () => {
+    const shell = { ...claude, name: 'pwsh', command: 'pwsh', startRepo: undefined, startCwd: undefined };
+    const n = { ...node, title: 'pwsh', detail: 'pwsh' } as Record<string, unknown>;
+    render({ process: shell, node: n, line: { lead: 'acme-web', leadIsProject: true, about: 'pwsh', branch: null } });
+    await settle();
+    expect(row().querySelector('[data-testid="meta-skeleton"]')).toBeNull();
+    unmount(mounted!);
+    host!.remove();
+    render({ process: shell, node: n, oneLine: true, line: { lead: 'pwsh', leadIsProject: false, about: null, branch: null } });
+    await settle();
+    expect(row().classList.contains('two')).toBe(false);
+    expect(row().querySelector('[data-testid="meta-skeleton"]')).toBeNull();
+  });
+
+  it('a row whose terminal never gets a project is left with one line, never an empty second one', async () => {
+    const shell = { ...claude, name: 'pwsh', command: 'pwsh', startRepo: undefined, startCwd: undefined };
+    const n = { ...node, title: 'pwsh', detail: 'pwsh' } as Record<string, unknown>;
+    const line = { lead: 'pwsh', leadIsProject: false, about: null, branch: null };
+    const oneLine = async (when: string) => {
+      await settle();
+      expect(row().classList.contains('two'), when).toBe(false);
+      expect(row().querySelector('[data-testid="meta-skeleton"]'), when).toBeNull();
+      unmount(mounted!);
+      host!.remove();
+    };
+
+    h.places.set(String(n.activityId), { project: null, folder: '/srv/notes' });
+    render({ process: shell, node: n, line });
+    await oneLine('its host answered, and it is in no project');
+    h.places.clear();
+
+    render({ process: { ...shell, type: 'powershell', sessionId: 's1' }, processType: 'powershell', node: { ...n, tile: false }, line });
+    await oneLine('a connected PowerShell tab in no project');
+
+    vi.useFakeTimers();
+    render({ process: shell, node: n, line });
+    await settle();
+    expect(row().classList.contains('two')).toBe(true);
+    vi.advanceTimersByTime(5000);
+    await oneLine('its host never answered');
+    vi.useRealTimers();
+
+    h.pending = false;
+    render({ process: shell, node: n, line });
+    await oneLine('started after the listings answered');
+    mounted = null;
   });
 
   it('gives the line back when no place comes, and never reserves one for a terminal that is not running', async () => {

@@ -45,6 +45,7 @@ export function classifyAttachError(
  *
  * - `gone`        — `not-found` from the named host (ProcessHandler only gives it for a known
  *                   route): the process does not exist. The block ends.
+ * - `ended`       — `process-exited`: the program is over and its exit report is on its way. Nothing to recover.
  * - `restarted`   — `daemon-restarted`: its daemon was replaced. Tombstone with Restart.
  * - `ignore`      — `held-elsewhere`: the process store already reports it with a takeover.
  * - `offline`     — `link-down`: this page's own link to the backend is down, so the key was refused
@@ -54,13 +55,24 @@ export function classifyAttachError(
  *                   nothing is proven, so an `unverified` interruption — retried quietly, then
  *                   Retry / Dismiss on the pane.
  */
-export type InputErrorVerdict = 'gone' | 'restarted' | 'ignore' | 'offline' | 'undelivered';
+export type InputErrorVerdict = 'gone' | 'ended' | 'restarted' | 'ignore' | 'offline' | 'undelivered';
 
 export function classifyInputError(payload: { code?: string | null } | null | undefined): InputErrorVerdict {
   const code = payload?.code;
   if (code === 'held-elsewhere') return 'ignore';
   if (code === 'not-found') return 'gone';
+  if (code === 'process-exited') return 'ended';
   if (code === DAEMON_RESTARTED_CODE) return 'restarted';
   if (code === LINK_DOWN_CODE) return 'offline';
   return 'undelivered';
 }
+
+/** How long a terminal waits for a box on screen before its program is started without one. */
+export const UNSEEN_START_MS = 500;
+
+/**
+ * The size of a program started before its terminal has a box: a tile's pane drawn as a strip or as text, a docked
+ * tile, a restart on a desktop nobody looks at (desktopStore.spawnInlineNow). The terminal tells the PTY its real size
+ * when it is first shown.
+ */
+export const UNMEASURED_SPAWN = { cols: 120, rows: 32 } as const;

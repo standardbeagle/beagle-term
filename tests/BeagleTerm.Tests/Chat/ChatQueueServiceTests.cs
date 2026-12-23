@@ -14,7 +14,8 @@ public sealed class ChatQueueServiceTests : IAsyncLifetime
 {
     private const string Chat = "chat-1";
 
-    private readonly string _dir = Path.Combine(Path.GetTempPath(), "bt-chat-queue-" + Guid.NewGuid().ToString("N"));
+    private readonly TestTempDir _dirTemp = TestTempDir.Create("chat-queue");
+    private string _dir => _dirTemp.Path;
     private readonly FakeTimeProvider _time = new();
     private readonly FakeAgent _agent = new();
     private readonly List<(string ChatId, ChatQueueSnapshot Queue, ChatQueueItem? Sent)> _published = [];
@@ -26,7 +27,7 @@ public sealed class ChatQueueServiceTests : IAsyncLifetime
     public async Task DisposeAsync()
     {
         if (_store is not null) await _store.DisposeAsync();
-        try { Directory.Delete(_dir, recursive: true); } catch (DirectoryNotFoundException) { }
+        _dirTemp.Dispose();
     }
 
     private sealed class FakeAgent : IChatQueueAgent

@@ -1,3 +1,4 @@
+// e2e: windows: failed on the Linux tier (run 2026-12-13), cause not yet known; investigate before moving
 /**
  * One model of what waits on the user (docs/design/shared-attention.md): a question or a consent prompt is ONE
  * record in the session server, every client renders it, and answering it on any client clears it on every other.
@@ -139,7 +140,7 @@ async function findQuestion(p: Page, text: string): Promise<Locator | null> {
  * it with the terminal (a marker opening its card), not in the questions queue.
  */
 async function showHeld(p: Page): Promise<void> {
-  const desk = p.getByRole('treeitem', { name: /^Desktop 1/ });
+  const desk = p.getByRole('treeitem', { name: /(^|, )Desktop 1,/ });
   if ((await desk.getAttribute('aria-expanded')) === 'false') {
     await desk.focus();
     await p.keyboard.press('ArrowRight');

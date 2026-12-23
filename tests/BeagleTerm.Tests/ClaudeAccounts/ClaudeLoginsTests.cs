@@ -28,7 +28,7 @@ public sealed class ClaudeLoginsTests : IDisposable
     {
         _handler = new ClaudeAccountsRpcHandler(_claude, _time)
         {
-            Home = _home, Processes = () => [], ConfigDirOf = _ => Main,
+            Home = _home, Processes = _ => [], ConfigDirOf = _ => Main,
             Terminals = () => [new ClaudeTerminal("t1", "api", 10, () => _limit)],
             Type = (id, text, _) => { _typed.Add($"{id}:{text}"); return Task.FromResult<string?>(null); },
         };

@@ -11,7 +11,7 @@
    */
   import type { ProjectView } from '$lib/types/project-summary';
   import { hostLabelOf } from '$lib/utils/host-name';
-  import { countBadges, countsWithSharedRead, projectActivityState } from '$lib/utils/project-summary';
+  import { countBadges, countsWithSharedRead, projectActivityState, waitingReason } from '$lib/utils/project-summary';
   import { notices } from '$lib/stores/posts.svelte';
   import { ACTIVITY_STATE_LABEL } from '$lib/utils/activity-state';
   import StateRing from '../StateRing.svelte';
@@ -44,7 +44,8 @@
     const ring = ACTIVITY_STATE_LABEL[projectActivityState(p)];
     const where = hostsOf(p);
     const badges = badgesOf(p).map((b) => b.label).join(', ');
-    return `${p.name}${where ? ` on ${where}` : ''}: ${ring}; ${badges}. Open the project's details`;
+    const asked = waitingReason(p);
+    return `${p.name}${where ? ` on ${where}` : ''}: ${ring}${asked ? `, ${asked}` : ''}; ${badges}. Open the project's details`;
   }
 </script>
 

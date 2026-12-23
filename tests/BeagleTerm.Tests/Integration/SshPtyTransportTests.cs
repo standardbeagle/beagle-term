@@ -31,12 +31,13 @@ public class SshPtyTransportTests : IDisposable
     // trust the fixture's current key without consulting/colliding with the real file.
     private readonly string? _oldKnownHosts =
         Environment.GetEnvironmentVariable("BEAGLETERM_SSH_KNOWN_HOSTS");
+    private readonly TestTempDir _temp = TestTempDir.Create("ssh-known");
     private readonly string _knownHostsPath;
 
     public SshPtyTransportTests(ITestOutputHelper output)
     {
         _output = output;
-        _knownHostsPath = Path.Combine(Path.GetTempPath(), $"beagleterm-ssh-known-hosts-{Guid.NewGuid():N}");
+        _knownHostsPath = _temp.File("known_hosts");
         File.WriteAllText(_knownHostsPath, string.Empty);
         Environment.SetEnvironmentVariable(
             "BEAGLETERM_SSH_KNOWN_HOSTS", _knownHostsPath);
@@ -54,7 +55,7 @@ public class SshPtyTransportTests : IDisposable
     {
         Environment.SetEnvironmentVariable(
             "BEAGLETERM_SSH_KNOWN_HOSTS", _oldKnownHosts);
-        try { File.Delete(_knownHostsPath); } catch { /* best effort */ }
+        _temp.Dispose();
     }
 
     [SkippableFact]

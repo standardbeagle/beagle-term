@@ -84,11 +84,11 @@ describe('the lead says what it is working on', () => {
   });
 
   it('falls back to the program\'s title, then the folder, then the name', () => {
-    expect(dockIdentity(pty({ title: 'Refactor parser', cwd: '/tmp/x' }))).toMatchObject({ lead: 'Refactor parser', leadKind: 'task' });
+    expect(dockIdentity(pty({ title: 'Refactor parser', cwd: '/work/x' }))).toMatchObject({ lead: 'Refactor parser', leadKind: 'task' });
     expect(dockIdentity(pty({ cwd: 'C:\\Users\\me\\scratch\\' }))).toMatchObject({ lead: 'scratch', leadKind: 'folder' });
     expect(dockIdentity(pty({ displayName: 'build box' }))).toMatchObject({ lead: 'build box', leadKind: 'name' });
     // A repository that is not one is not a project.
-    expect(dockIdentity(pty({ repo: { state: 'none' }, cwd: '/tmp/y' })).leadKind).toBe('folder');
+    expect(dockIdentity(pty({ repo: { state: 'none' }, cwd: '/work/y' })).leadKind).toBe('folder');
   });
 });
 
@@ -194,7 +194,7 @@ describe('chosenName: where the name came from, never a string comparison', () =
 });
 
 describe('a command shown beside its panels', () => {
-  const at = { type: 'pty', command: '/tmp/x/usage-fake --open', displayName: 'usage-fake', project: 'beagle' } as DockIdentityInput;
+  const at = { type: 'pty', command: '/work/x/usage-fake --open', displayName: 'usage-fake', project: 'beagle' } as DockIdentityInput;
 
   it('is titled by its program, as its tab and "from …" call it', () => {
     expect(dockIdentity({ ...at, besidePanels: true }).lead).toBe('usage-fake');

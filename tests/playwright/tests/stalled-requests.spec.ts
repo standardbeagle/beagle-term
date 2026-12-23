@@ -1,3 +1,4 @@
+// e2e: windows: branches on win32
 import type { Page } from '@playwright/test';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
@@ -413,7 +414,7 @@ test('the backend expiring a replace-server question takes the dialog down and s
     if ((await fold.getAttribute('aria-expanded')) !== 'true') await fold.click();
     await expect(history.getByTestId('inbox-history-entry').filter({ hasText: 'Session server left running' }).first())
       .toBeVisible({ timeout: 5_000 });
-    await page.getByTestId('rail-lenses').getByRole('tab', { name: /Sessions/ }).click();
+    await page.getByTestId('rail-lenses').getByRole('tab', { name: /Desktops/ }).click();
   } finally {
     await dropOutbound(page, []);
   }

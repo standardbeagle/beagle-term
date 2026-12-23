@@ -549,6 +549,7 @@ public sealed class ReadonlyTerminalTests : IDisposable
 
     private sealed class QuietPty : Porta.Pty.IPtyConnection
     {
+        private volatile bool _ended;
         public Stream ReaderStream { get; } = new MemoryStream();
         public Stream WriterStream { get; } = new MemoryStream();
         public int Pid => 4242;
@@ -558,7 +559,7 @@ public sealed class ReadonlyTerminalTests : IDisposable
 #pragma warning restore CS0067
         public void Resize(int cols, int rows) { }
         public void Kill() { }
-        public bool WaitForExit(int milliseconds) => true;
-        public void Dispose() { }
+        public bool WaitForExit(int milliseconds) => _ended;
+        public void Dispose() => _ended = true;
     }
 }

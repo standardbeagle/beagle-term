@@ -1,3 +1,4 @@
+// e2e: windows: not yet tried on Linux
 import * as crypto from 'node:crypto';
 import * as fs from 'node:fs';
 import * as path from 'node:path';

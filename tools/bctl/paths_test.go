@@ -12,7 +12,13 @@ import (
 // TestMain keeps a developer's own paths.conf and location variables out of every test in the
 // package, as the C# test assembly's TestPathSettingsIsolation does.
 func TestMain(m *testing.M) {
-	os.Setenv(pathsFileVariable, filepath.Join(os.TempDir(), "bctl-test-no-paths.conf"))
+	// A file that does not exist, named in the package directory (go test's working directory): nothing is
+	// created, and nothing in the shared temp directory is named (test-hygiene R9).
+	absent, err := filepath.Abs("bctl-test-no-paths.conf.absent")
+	if err != nil {
+		panic(err)
+	}
+	os.Setenv(pathsFileVariable, absent)
 	for _, info := range pathSettingInfos {
 		os.Unsetenv(info.Variable)
 	}
@@ -297,7 +303,7 @@ func TestDiscoverDaemonFindsAnEarlierBuildsDaemonUnderItsUid(t *testing.T) {
 
 func TestAUidThatIsNotANameIsIgnored(t *testing.T) {
 	for _, uid := range []string{"", "..", "x/../../elsewhere", `x\y`} {
-		if got := legacyUIDDirs(socketInputs{TempDir: "/tmp", UserTag: "u"}, uid); len(got) != 0 {
+		if got := legacyUIDDirs(socketInputs{TempDir: "/nowhere", UserTag: "u"}, uid); len(got) != 0 {
 			t.Errorf("%q: %v", uid, got)
 		}
 	}

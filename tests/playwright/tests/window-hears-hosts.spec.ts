@@ -1,3 +1,4 @@
+// e2e: windows: not yet tried on Linux
 /**
  * A window hears every host it is connected to, because it is connected and not because a tab is there
  * (AGENTS.md, "A window hears every host it is connected to"): a window whose only tab is on an SSH host shows the question a program on this

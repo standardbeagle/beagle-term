@@ -201,21 +201,25 @@ public class ExitNotificationSweepTests
     private sealed class OpenReaderPty : IPtyConnection
     {
         private readonly BlockingReader _reader = new();
+        private volatile bool _ended;
 
         public Stream ReaderStream => _reader;
         public Stream WriterStream { get; } = new MemoryStream();
         public int Pid => 4242;
         public int ExitCode => 0;
         public event EventHandler<PtyExitedEventArgs>? ProcessExited;
-        public bool WaitForExit(int ms) => true;
+        public bool WaitForExit(int ms) => _ended;
         public void Kill() { }
         public void Resize(int cols, int rows) { }
-        public void Dispose() => _reader.Close();
+        public void Dispose() { _ended = true; _reader.Close(); }
 
-        public void RaiseExited(int code) =>
+        public void RaiseExited(int code)
+        {
+            _ended = true;
             ProcessExited?.Invoke(this, (PtyExitedEventArgs)Activator.CreateInstance(
                 typeof(PtyExitedEventArgs), BindingFlags.Instance | BindingFlags.NonPublic,
                 binder: null, args: new object[] { code }, culture: null)!);
+        }
     }
 
     /// <summary>A PTY whose output is at EOF at once while its child stays alive until <see cref="ExitNow"/>.</summary>

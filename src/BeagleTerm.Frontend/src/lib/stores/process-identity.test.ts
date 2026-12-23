@@ -47,7 +47,7 @@ describe('processProjectName', () => {
   });
 });
 
-describe('processRowName (a Sessions row, the same derivation as the pane title)', () => {
+describe('processRowName (a Desktops row, the same derivation as the pane title)', () => {
   it('a terminal named only after its command line (an alias for claude) is named by its project', () => {
     expect(processRowName(tile({
       name: 'cdsp -c', command: 'cdsp -c', startCwd: '/home/u/work/track', startRepo: { state: 'none' }

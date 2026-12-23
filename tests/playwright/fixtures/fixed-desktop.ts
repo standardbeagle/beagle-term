@@ -6,7 +6,7 @@
  * `TERMINALS` is a busy desktop as people really have one: several agents on several projects, most of them started
  * by the same command line, some with a session title, two agent chats, a dev server and a shell.
  */
-import type { Page, WebSocketRoute } from '@playwright/test';
+import type { Locator, Page, WebSocketRoute } from '@playwright/test';
 
 export interface FixedTerminal {
   id: string;
@@ -87,6 +87,62 @@ export function fixedTerminals(now: number): FixedTerminal[] {
   ];
 }
 
+/** Another open desktop, below the first: its terminals are listed in the rail only. */
+export interface FixedDesktop {
+  id: string;
+  name: string;
+  terminals: FixedTerminal[];
+}
+
+/** Desktops as people have them: named for the task, for the project itself, not at all, and one with no project. */
+export function fixedDesktops(now: number): FixedDesktop[] {
+  const claude = '--dangerously-skip-permissions';
+  const agent = (id: string, of: ReturnType<typeof project>, state: 'needs-input' | 'working' | 'idle', name: string): FixedTerminal => ({
+    id, name: `claude ${claude}`, command: 'claude', args: [claude],
+    activity: { state, agent: 'claude', name, nameSource: 'title', title: name, commandLine: `claude ${claude}`, project: of,
+      why: state === 'needs-input'
+        ? { level: 'needs-you', rank: 0, headline: 'Needs you', ageStyle: 'headline', ageFrom: now - 2 * MIN }
+        : state === 'working' ? { level: 'working', rank: 3, headline: 'Working', ageStyle: 'active' }
+        : { level: 'idle', rank: 4, headline: 'Idle', ageStyle: 'trailing', ageFrom: now - 40 * MIN } } });
+  return [
+    { id: 'desk-2', name: 'Checkout rewrite', terminals: [
+      agent('d2-a', project('storefront', 'feat/checkout'), 'needs-input', 'Move the cart to the new API'),
+      agent('d2-b', project('storefront', 'fix/tax'), 'working', 'Round the tax per line') ] },
+    { id: 'desk-3', name: 'Desktop 3', terminals: [
+      agent('d3-a', project('dev-setup'), 'working', 'Pin the toolchain'),
+      agent('d3-b', project('mapkit'), 'idle', 'Tile cache'),
+      agent('d3-c', project('ledger'), 'idle', 'Rounding') ] },
+    { id: 'desk-4', name: 'mapkit', terminals: [agent('d4-a', project('mapkit', 'feat/labels'), 'idle', 'Label placement')] },
+    { id: 'desk-5', name: 'Notes', terminals: [
+      { id: 'd5-a', name: 'htop', command: 'htop', args: [], activity: { state: 'unknown', name: 'htop', nameSource: 'command', commandLine: 'htop' } } ] }
+  ];
+}
+
+/**
+ * What of each row's leading name can be read without the mouse: the letters inside its two parts (RailName.svelte), by
+ * the row's id. `lead` is where that name is, when the row has more than one.
+ */
+export const readableNames = (rows: Locator, lead = ''): Promise<Record<string, string[]>> => rows.evaluateAll((els, lead) => Object.fromEntries(els.map((e) => {
+  const pair = e.querySelector('.pair')!.getBoundingClientRect();
+  const parts = [...e.querySelectorAll<HTMLElement>(`${lead} .ph, ${lead} .pt`)].map((part) => {
+    const text = document.createTreeWalker(part, NodeFilter.SHOW_TEXT).nextNode();
+    const box = part.getBoundingClientRect();
+    if (!text) return '';
+    const inside = Array.from(text.textContent!, (_, i) => {
+      const range = document.createRange();
+      range.setStart(text, i);
+      range.setEnd(text, i + 1);
+      const r = range.getBoundingClientRect();
+      return r.left >= box.left - 1 && r.right <= box.right + 1 && r.bottom <= pair.bottom + 2 ? text.textContent![i] : '';
+    });
+    // A cut part spends its last letter's room on the ellipsis.
+    if (part.scrollWidth > part.clientWidth + 1) inside.splice(part.matches('.pt') ? inside.findIndex(Boolean) : inside.length - 1 - [...inside].reverse().findIndex(Boolean), 1);
+    return inside.join('');
+  });
+  const { processId, rowKey } = (e as HTMLElement).dataset;
+  return [processId ?? rowKey!, parts];
+})), lead);
+
 /** What kind of work the session server says something is, and how it is best seen. */
 export interface FixedWork { kind: string; view: 'mini' | 'icon'; commandKey: string | null }
 
@@ -137,6 +193,10 @@ export function fixedTestRun(now: number, ended = false): NonNullable<FixedBackg
 
 export interface FixedHost {
   terminals: FixedTerminal[];
+  /** The first desktop's name. */
+  desktop?: string;
+  /** Desktops after the first. */
+  desktops?: FixedDesktop[];
   background?: FixedBackground;
   /** `ui:pref:get` answers. */
   prefs?: Record<string, string>;
@@ -148,12 +208,15 @@ export interface FixedHost {
   push?: (type: string, payload: Record<string, unknown>) => Promise<void>;
 }
 
+const daemonTerminals = (host: FixedHost) =>
+  [...host.terminals, ...(host.desktops ?? []).flatMap((d) => d.terminals)].filter((t) => t.activity);
+
 function answer(host: FixedHost, type: string, payload: Record<string, unknown>): Array<{ type: string; payload: Record<string, unknown> }> {
-  const daemon = host.terminals.filter((t) => t.activity);
+  const daemon = daemonTerminals(host);
   switch (type) {
     case 'desktop:restore':
       return [{ type: 'desktop:restored', payload: { desktops: [{
-        id: DESKTOP_ID, name: 'Client work', sortOrder: 0, isActive: true, createdAt: new Date().toISOString(), homeHostKey: 'local',
+        id: DESKTOP_ID, name: host.desktop ?? 'Client work', sortOrder: 0, isActive: true, createdAt: new Date().toISOString(), homeHostKey: 'local',
         dockColumns: [{ id: 'main', type: 'preview' }, { id: 'icons', type: 'compact' }],
         attachments: [],
         processes: [
@@ -164,7 +227,14 @@ function answer(host: FixedHost, type: string, payload: Record<string, unknown>)
             ...(t.activity ? { daemonProcessId: t.id, daemonInstanceId: INSTANCE, sessionKey: 'p-cli', cwd: '/srv/work' } : {})
           }))
         ]
-      }] } }];
+      }, ...(host.desktops ?? []).map((d, i) => ({
+        id: d.id, name: d.name, sortOrder: i + 1, isActive: false, createdAt: new Date().toISOString(), homeHostKey: 'local', attachments: [],
+        processes: [
+          { id: `${d.id}-cli`, name: 'workbench', type: 'powershell', command: 'pwsh', role: 'cli', isForeground: true, sortOrder: 0 },
+          ...d.terminals.map((t, j) => ({ id: t.id, name: t.name, nameSource: 'auto', type: 'pty', command: t.command, args: t.args ?? null,
+            sortOrder: j + 1, placement: { kind: 'drawer', column: 'main' }, daemonProcessId: t.id, daemonInstanceId: INSTANCE, sessionKey: `${d.id}-cli`, cwd: '/srv/work' }))
+        ]
+      }))] } }];
     case 'ui:pref:get': {
       const key = String(payload.key);
       return [{ type: 'ui:pref:value', payload: { key, value: host.prefs?.[key] ?? null } }];
@@ -244,7 +314,7 @@ function announced(host: FixedHost, type: string, payload: Record<string, unknow
 
 /** What the daemon says of each terminal, as it pushes it (`process:activity`). */
 export function activityPushes(host: FixedHost): Array<{ type: string; payload: Record<string, unknown> }> {
-  return host.terminals.filter((t) => t.activity)
+  return daemonTerminals(host)
     .map((t) => ({ type: 'process:activity', payload: { processId: t.id, sessionManagerId: FIXED_SM, ...t.activity } }));
 }
 

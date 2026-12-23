@@ -19,6 +19,9 @@ export interface ProjectLead {
   /** Every project named in full, for the tooltip. */
   title: string;
   kind: 'project' | 'folder';
+  /** The leading project (or folder) alone, and how many more projects there are. */
+  name: string;
+  more: number;
 }
 
 export interface LeadTerminal {
@@ -35,6 +38,28 @@ function projectOf(place: TerminalPlace | undefined): { key: string; name: strin
 
 const norm = (s: string | null | undefined): string => (s ?? '').trim().toLowerCase();
 
+const words = (s: string): string[] => s.toLowerCase().split(/[^\p{L}\p{N}]+/u).filter(Boolean);
+
+/** The desktop's name already begins with the project, word for word (`Beagle Term releases` over `beagle-term`): said once is enough. */
+export function nameLeadsWithProject(name: string, project: string): boolean {
+  const said = words(name);
+  const wanted = words(project);
+  return wanted.length > 0 && wanted.every((w, i) => said[i] === w);
+}
+
+/**
+ * Such a name in two: the words that say the project, as the desktop writes them, and what it adds (`Beagle Term` and
+ * `releases`). The mark between them stays with the project (`mapkit-` and `labels`), so names that differ in it still do.
+ * Nothing added is `''`.
+ */
+export function splitAfterProject(name: string, project: string): [string, string] {
+  let end = 0;
+  for (const _ of words(project)) end += /^[^\p{L}\p{N}]*[\p{L}\p{N}]+/u.exec(name.slice(end))?.[0].length ?? 0;
+  end += /^(?:\s*[-:;,./\\_|·–—]+\s+|\s+|[-:;,./\\_|·–—])/.exec(name.slice(end))?.[0].length ?? 0;
+  const own = name.slice(end).trim();
+  return /[\p{L}\p{N}]/u.test(own) ? [name.slice(0, end).trimEnd(), own] : [name, ''];
+}
+
 export function desktopProjectLead(terminals: readonly LeadTerminal[], alreadySaid: readonly (string | null | undefined)[] = []): ProjectLead | null {
   const ordered = [...terminals.filter((t) => t.foreground), ...terminals.filter((t) => !t.foreground)];
   const projects = new Map<string, string>();
@@ -47,13 +72,15 @@ export function desktopProjectLead(terminals: readonly LeadTerminal[], alreadySa
     return {
       text: names.length > 1 ? `${names[0]} +${names.length - 1}` : names[0],
       title: names.join(', '),
-      kind: 'project'
+      kind: 'project',
+      name: names[0],
+      more: names.length - 1
     };
   }
   const said = new Set(alreadySaid.map(norm).filter(Boolean));
   for (const t of ordered) {
     const folder = t.place?.folder;
-    if (folder && !said.has(norm(folder))) return { text: folder, title: folder, kind: 'folder' };
+    if (folder && !said.has(norm(folder))) return { text: folder, title: folder, kind: 'folder', name: folder, more: 0 };
   }
   return null;
 }

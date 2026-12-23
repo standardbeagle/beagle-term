@@ -1,3 +1,4 @@
+using BeagleTerm.PtyHost;
 using BeagleTerm.Utilities;
 using Porta.Pty;
 
@@ -11,6 +12,7 @@ public sealed class LocalPtyTransport : IPtyTransport
 {
     private IPtyConnection? _connection;
     private int _disposed;
+    private int _exitRaised;
 
     public int Pid => _connection?.Pid ?? -1;
     public Stream ReaderStream => _connection?.ReaderStream ?? throw new InvalidOperationException("Transport not started");
@@ -65,8 +67,17 @@ public sealed class LocalPtyTransport : IPtyTransport
             UseAsyncIo = !OperatingSystem.IsWindows() && PtyAsyncIo.Enabled,
         };
 
-        _connection = await PtyProvider.SpawnAsync(portaOptions, ct);
+        Listen(await PtyProvider.SpawnAsync(portaOptions, ct));
+    }
+
+    /// <summary>Takes the connection and hears of its program's end, whenever that was.</summary>
+    internal void Listen(IPtyConnection connection)
+    {
+        _connection = connection;
         _connection.ProcessExited += OnProcessExited;
+        // A program that ended before this line raised its event to nobody, and on Windows its output never ends either.
+        // Subscribed first, then asked: whichever hears of the exit tells it, once.
+        if (UnheardExit.Of(_connection) is { } code) RaiseExited(code);
     }
 
     public void Resize(int cols, int rows)
@@ -87,9 +98,11 @@ public sealed class LocalPtyTransport : IPtyTransport
         return _connection?.WaitForExit(timeoutMs) ?? true;
     }
 
-    private void OnProcessExited(object? sender, PtyExitedEventArgs e)
+    private void OnProcessExited(object? sender, PtyExitedEventArgs e) => RaiseExited(e.ExitCode);
+
+    private void RaiseExited(int exitCode)
     {
-        ProcessExited?.Invoke(this, e.ExitCode);
+        if (Interlocked.Exchange(ref _exitRaised, 1) == 0) ProcessExited?.Invoke(this, exitCode);
     }
 
     public void Dispose()

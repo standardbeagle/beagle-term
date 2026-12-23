@@ -82,11 +82,11 @@ describe('correlation matching', () => {
 
 describe('request', () => {
   it('sends both id spellings so handlers reading either one still match', async () => {
-    const promise = tryRequest('demo:thing', { path: '/tmp' });
+    const promise = tryRequest('demo:thing', { path: '/work' });
     const [type, payload] = mockSend.mock.calls.at(-1)!;
     expect(type).toBe('demo:thing');
     const sent = payload as Record<string, string>;
-    expect(sent.path).toBe('/tmp');
+    expect(sent.path).toBe('/work');
     expect(sent.correlationId).toBeTruthy();
     expect(sent.requestId).toBe(sent.correlationId);
 

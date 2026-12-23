@@ -23,7 +23,7 @@ const WAITING: Record<string, number> = {
   'App.svelte': 1,
   'lib/components/ConnectionEditor.svelte': 1,
   'lib/components/ConsoleHeader.svelte': 1,
-  'lib/components/ConsoleTarget.svelte': 4,
+  'lib/components/ConsoleTarget.svelte': 3,
   'lib/components/DockCard.svelte': 9,
   'lib/components/DockHoverCard.svelte': 7,
   'lib/components/DockIcon.svelte': 5,
@@ -48,7 +48,6 @@ const WAITING: Record<string, number> = {
   'lib/components/project/ProjectPanel.svelte': 1,
   'lib/components/rail/BacklogLens.svelte': 3,
   'lib/components/rail/DesktopRow.svelte': 1,
-  'lib/components/rail/NodeRow.svelte': 3,  // two of them from the redesigned list rows, open at the same time
   'lib/components/rail/ProjectNotices.svelte': 1,
   'lib/components/rail/ProjectsLens.svelte': 1,
   'lib/components/rail/ReviewsSection.svelte': 3,

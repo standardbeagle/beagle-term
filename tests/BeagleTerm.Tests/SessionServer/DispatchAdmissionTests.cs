@@ -252,24 +252,20 @@ public class DispatchAdmissionTests
     [Fact]
     public async Task WatchThenUnwatchBackToBack_LeavesNoWatcher()
     {
+        using var dir = TestTempDir.Create("wt");   // declared first: the harness (and its watcher) goes before it
         await using var h = await Harness.CreateAsync();
-        var dir = Directory.CreateDirectory(Path.Combine(Path.GetTempPath(), "wt-" + Guid.NewGuid().ToString("N")));
-        try
-        {
-            var watch = h.Bridge.SendRequestAsync("filetree.watch", new { sessionId = "s1", path = dir.FullName });
-            var unwatch = h.Bridge.SendRequestAsync("filetree.unwatch", new { sessionId = "s1", path = dir.FullName });
-            var replies = await Task.WhenAll(watch, unwatch).WaitAsync(TestTimeouts.Hang);
-            Assert.All(replies, r => Assert.False(r.IsError, r.Error?.Message));
+        var watch = h.Bridge.SendRequestAsync("filetree.watch", new { sessionId = "s1", path = dir.Path });
+        var unwatch = h.Bridge.SendRequestAsync("filetree.unwatch", new { sessionId = "s1", path = dir.Path });
+        var replies = await Task.WhenAll(watch, unwatch).WaitAsync(TestTimeouts.Hang);
+        Assert.All(replies, r => Assert.False(r.IsError, r.Error?.Message));
 
-            var fired = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-            h.Bridge.NotificationReceived += (_, e) =>
-            {
-                if (e.Method == "filetree.event") fired.TrySetResult();
-            };
-            File.WriteAllText(Path.Combine(dir.FullName, "x.txt"), "1");
-            Assert.NotSame(fired.Task, await Task.WhenAny(fired.Task, Task.Delay(TimeSpan.FromSeconds(2))));
-        }
-        finally { try { Directory.Delete(dir.FullName, true); } catch { } }
+        var fired = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        h.Bridge.NotificationReceived += (_, e) =>
+        {
+            if (e.Method == "filetree.event") fired.TrySetResult();
+        };
+        File.WriteAllText(Path.Combine(dir.Path, "x.txt"), "1");
+        Assert.NotSame(fired.Task, await Task.WhenAny(fired.Task, Task.Delay(TimeSpan.FromSeconds(2))));
     }
 
     // ---- idle self-shutdown -------------------------------------------------------------
@@ -281,7 +277,7 @@ public class DispatchAdmissionTests
         try
         {
             // The session exists before the watchdog is armed, so its own timer cannot fire first.
-            var session = new ManagedSession("idle-pty", "t", "bash", "/tmp", new FakePty());
+            var session = new ManagedSession("idle-pty", "t", "bash", "/work", new FakePty());
             server.AddSessionForTest(session);
 
             var fired = 0;
@@ -307,6 +303,7 @@ public class DispatchAdmissionTests
 
     private sealed class FakePty : IPtyConnection
     {
+        private volatile bool _ended;
         public Stream ReaderStream { get; } = new MemoryStream();
         public Stream WriterStream { get; } = new MemoryStream();
         public int Pid => 4242;
@@ -314,9 +311,9 @@ public class DispatchAdmissionTests
 #pragma warning disable CS0067 // Never raised: the session is ended by Dispose in these tests.
         public event EventHandler<PtyExitedEventArgs>? ProcessExited;
 #pragma warning restore CS0067
-        public bool WaitForExit(int ms) => true;
+        public bool WaitForExit(int ms) => _ended;
         public void Kill() { }
         public void Resize(int cols, int rows) { }
-        public void Dispose() { }
+        public void Dispose() => _ended = true;
     }
 }

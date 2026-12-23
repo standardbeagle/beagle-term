@@ -106,7 +106,8 @@ internal sealed partial class SmRpcHandler : RpcHandlerBase
     public SmRpcHandler(
         SessionManagerRegistry registry,
         TranscriptStore? transcripts = null,
-        ConcurrentDictionary<string, ServerClient>? clients = null)
+        ConcurrentDictionary<string, ServerClient>? clients = null,
+        string? instance = null)
     {
         _registry = registry;
         _transcripts = transcripts;
@@ -134,6 +135,7 @@ internal sealed partial class SmRpcHandler : RpcHandlerBase
         Register("sm.remoteSessions", RpcWork.Plumbing, HandleSmRemoteSessions);
         RegisterPrompts();
         RegisterEnhanced();
+        RegisterResetForTests(instance);
     }
 
     private async Task HandleSmConnect(ServerClient client, JsonRpcRequest request,
@@ -1269,6 +1271,15 @@ internal sealed partial class SmRpcHandler : RpcHandlerBase
         };
     }
 
+    /// <summary>
+    /// Whether a command is queued or running, as clients were told. Its record outlives the "finished" they got: that
+    /// goes out inside <see cref="SmExecutionRecord.TrySettle"/>, and the record leaves <see cref="_runningExecutions"/>
+    /// only when the pipeline has returned (never, for one given up as stuck). A clear sent on that "finished" must find
+    /// the command finished.
+    /// </summary>
+    private bool IsUnfinished(string executionId) =>
+        _runningExecutions.TryGetValue(executionId, out var record) && !record.IsSettled;
+
     private void Forget(string executionId, SmExecutionRecord record)
     {
         _runningExecutions.TryRemove(new KeyValuePair<string, SmExecutionRecord>(executionId, record));
@@ -1716,7 +1727,7 @@ internal sealed partial class SmRpcHandler : RpcHandlerBase
         var rows = new List<Shutdown.LedgerTerminal>();
         foreach (var (executionId, record) in _runningExecutions)
         {
-            if (record.Command is not { Length: > 0 } command) continue;
+            if (record.IsSettled || record.Command is not { Length: > 0 } command) continue;
             bool interactive;
             try { interactive = record.TerminalProcessId is { } pid && TerminalIsInteractive?.Invoke(pid) == true; }
             catch (Exception) { interactive = true; }
@@ -1756,7 +1767,7 @@ internal sealed partial class SmRpcHandler : RpcHandlerBase
         ConsoleProcess.ClearedOutput cleared;
         try
         {
-            cleared = sm.Console.ClearOutput(ids, clearing, id => _runningExecutions.ContainsKey(id));
+            cleared = sm.Console.ClearOutput(ids, clearing, IsUnfinished);
             await cleared.Persisted.WaitAsync(cancellationToken);
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidOperationException)

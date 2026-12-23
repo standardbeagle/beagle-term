@@ -1,3 +1,4 @@
+using BeagleTerm.PtyHost;
 using Porta.Pty;
 
 namespace BeagleTerm.SessionServer;
@@ -26,6 +27,13 @@ namespace BeagleTerm.SessionServer;
 /// non-zero exit (and 5s late), and one whose output ended before its child never reported its
 /// exit at all, never stamped <c>ExitedAt</c>, and so was never reaped.
 /// </para>
+/// <para>
+/// On Windows a missed event is worse: a pseudoconsole keeps its output open after the program has
+/// ended, until it is closed, so the read loop never ends either and nothing would ever report —
+/// <c>cmd /c echo ready</c> showed its output and then ran forever. So a holder that starts to read
+/// asks once whether it missed the exit (<see cref="MissedExit"/>, by the rule of <see cref="UnheardExit"/>).
+/// The states are modelled in tests/Statewalk/models/checked/program-end.kdl.
+/// </para>
 /// </summary>
 internal sealed class PtyExitTracker
 {
@@ -49,11 +57,22 @@ internal sealed class PtyExitTracker
     /// The code is written (under the lock) before the flag is read; <see cref="OnReadEndedAsync"/>
     /// writes the flag before reading the code, so whichever runs second sees the other.
     /// </summary>
-    public bool OnExitEvent(int code)
+    /// <param name="first">False when the exit was known already: the output that is left has its time, and gets no more.</param>
+    public bool OnExitEvent(int code, out bool first)
     {
-        lock (_lock) _code = code;
+        lock (_lock)
+        {
+            first = _code is null;
+            _code = code;
+        }
         return Volatile.Read(ref _readEnded) == 1;
     }
+
+    /// <summary>
+    /// The exit nobody heard of: the child's code when it has ended and no event has said so, else null.
+    /// The caller has subscribed to the event already, and does for this code what it does for the event's.
+    /// </summary>
+    public int? MissedExit(IPtyConnection connection) => Code is null ? UnheardExit.Of(connection) : null;
 
     /// <summary>
     /// Called once the read loop has ended. Unless <paramref name="waitForEvent"/> is false (the
@@ -61,8 +80,13 @@ internal sealed class PtyExitTracker
     /// consulting the connection itself each time; then takes the connection's code if the child
     /// has exited; then publishes "the read has ended". Returns the code to report now, or null
     /// when the exit is not known yet (the exit event reports it later).
+    /// <para>
+    /// <paramref name="beforeReport"/> runs once the exit is known and BEFORE "the read has ended" is published: until
+    /// then an exit event leaves the report to the caller, so what the report needs is ready whoever makes it. Done
+    /// after this returned, an event arriving in between reported an exit that was not yet wound up.
+    /// </para>
     /// </summary>
-    public async Task<int?> OnReadEndedAsync(IPtyConnection connection, int polls, bool waitForEvent)
+    public async Task<int?> OnReadEndedAsync(IPtyConnection connection, int polls, bool waitForEvent, Action? beforeReport = null)
     {
         if (Code is null && waitForEvent)
         {
@@ -74,6 +98,7 @@ internal sealed class PtyExitTracker
         }
 
         if (Code is null) TryTakeFromConnection(connection);
+        if (Code is not null) beforeReport?.Invoke();
 
         Interlocked.Exchange(ref _readEnded, 1);
         return Code;
@@ -88,16 +113,8 @@ internal sealed class PtyExitTracker
     /// </summary>
     private bool TryTakeFromConnection(IPtyConnection connection)
     {
-        try
-        {
-            if (!connection.WaitForExit(0)) return false;
-            lock (_lock) _code ??= connection.ExitCode;
-            return true;
-        }
-        catch (Exception)
-        {
-            // The connection may already be disposed; "not known" is the only safe reading.
-            return false;
-        }
+        if (UnheardExit.Of(connection) is not { } code) return false;
+        lock (_lock) _code ??= code;
+        return true;
     }
 }

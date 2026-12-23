@@ -26,9 +26,9 @@ function row(i: number, dir = false): ObjectData {
     typeName: 'PsBash.LsEntry',
     displayName: name,
     kind: dir ? 'directoryEntry' : 'fileEntry',
-    path: `/tmp/x/${name}`,
+    path: `/work/x/${name}`,
     columns: [{ name: 'Name' }],
-    properties: { Name: name, FullPath: `/tmp/x/${name}`, SizeBytes: i, LastModified: '2026-11-30T10:00:00' }
+    properties: { Name: name, FullPath: `/work/x/${name}`, SizeBytes: i, LastModified: '2026-11-30T10:00:00' }
   } as unknown as ObjectData;
 }
 

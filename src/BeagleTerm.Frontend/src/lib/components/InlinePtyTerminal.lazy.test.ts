@@ -11,6 +11,12 @@ vi.mock('svelte', async () => {
     resolve(dirname(packagePath), pkg.module)
   );
 });
+vi.mock('svelte/reactivity', async () => {
+  const { createRequire } = await import('node:module');
+  const { dirname, resolve } = await import('node:path');
+  const packagePath = createRequire(import.meta.url).resolve('svelte/package.json');
+  return vi.importActual<typeof import('svelte/reactivity')>(resolve(dirname(packagePath), 'src/reactivity/index-client.js'));
+});
 
 import { mount, unmount, tick } from 'svelte';
 
@@ -89,7 +95,9 @@ const { handlers, mockSend, gate, FakeTerminal } = vi.hoisted(() => {
       callback?.();
     }
     writeln(text: string) { this.written.push(`${text}\n`); }
-    onData() { return { dispose() {} }; }
+    /** What the user types, to the block. */
+    type: (data: string) => void = () => {};
+    onData(listener: (data: string) => void) { this.type = listener; return { dispose() {} }; }
     focus() {}
     blur() { this.blurred++; }
     resize(cols: number, rows: number) { this.cols = cols; this.rows = rows; }
@@ -149,6 +157,7 @@ vi.mock('../terminal/xterm', async () => {
 import InlinePtyTerminal from './InlinePtyTerminal.svelte';
 import { processStore } from '$lib/stores/process.svelte';
 import { desktopStore } from '$lib/stores/desktop.svelte';
+import { unreadTyping } from '$lib/stores/unread-typing.svelte';
 import type { ExecutionRenderState } from '$lib/types';
 
 const mounted: Array<{ instance: Record<string, unknown>; host: HTMLElement }> = [];
@@ -305,6 +314,74 @@ describe('InlinePtyTerminal with a lazily loaded emulator', () => {
     expect(press('w', { ctrlKey: true })).toBe(true);
     expect(press('ArrowLeft', { ctrlKey: true })).toBe(true);
     expect(press('Tab', { ctrlKey: true, shiftKey: true })).toBe(false);
+  });
+});
+
+/** Typing the program never read comes back from the daemon (stores/unread-typing.svelte.ts); the block does the asking. */
+describe('an inline terminal whose program ended without reading what was typed', () => {
+  beforeAll(() => gate.open());
+  afterEach(() => unreadTyping.reset());
+
+  async function running(id: string) {
+    const { host } = mountBlock({ executionId: `exec-${id}`, command: 'sleep 2' });
+    await vi.waitFor(() => expect(sent('process:spawn')).toHaveLength(1));
+    const { correlationId } = sent('process:spawn')[0];
+    return { host, term: FakeTerminal.instances[0], correlationId, started: () => deliver('process:spawned', { correlationId, processId: id, pid: 1, sessionManagerId: 'sm-1' }) };
+  }
+  async function answered(value: { text: string; withheld: boolean }, nth = 0) {
+    await vi.waitFor(() => expect(sent('process:take-unread')).toHaveLength(nth + 1));
+    const { correlationId, processId } = sent('process:take-unread')[nth];
+    deliver('process:take-unread:result', { correlationId, processId, ...value });
+    await tick();
+  }
+
+  it('names the window with each key and asks once at the exit', async () => {
+    const block = await running('typed-1');
+    block.started();
+    block.term.type('ls\r');
+    const typist = sent('process:input')[0].typist;
+    expect(typist).toEqual(expect.any(String));
+    deliver('process:exited', { processId: 'typed-1', exitCode: 0 });
+    await answered({ text: 'ls\n', withheld: false });
+    expect(sent('process:take-unread')).toEqual([expect.objectContaining({ processId: 'typed-1', typist, sessionManagerId: 'sm-1' })]);
+    await vi.waitFor(() => expect(block.host.querySelector('[data-testid="unread-typing-text"]')?.textContent).toBe('ls'));
+  });
+
+  it('asks nothing about a program nobody typed into', async () => {
+    const block = await running('typed-2');
+    block.started();
+    deliver('process:exited', { processId: 'typed-2', exitCode: 0 });
+    await tick();
+    expect(sent('process:take-unread')).toEqual([]);
+  });
+
+  it('asks for keys held for a program that was over before its spawn was answered', async () => {
+    const block = await running('typed-3');
+    block.term.type('ls\r');
+    deliver('process:exited', { processId: 'typed-3', exitCode: 0 });
+    block.started();
+    await answered({ text: '', withheld: true });
+    await vi.waitFor(() => expect(block.host.querySelector('[data-testid="unread-typing-withheld"]')).not.toBeNull());
+  });
+
+  it('reads a key refused because the program has just exited as its end, not as a lost terminal', async () => {
+    const report = vi.spyOn(desktopStore, 'reportInlineAttachFailure');
+    const block = await running('typed-4');
+    block.started();
+    block.term.type('x');
+    deliver('process:error', { correlationId: sent('process:input')[0].correlationId, processId: 'typed-4', code: 'process-exited', error: 'Process has exited' });
+    await answered({ text: '', withheld: false });
+    deliver('process:exited', { processId: 'typed-4', exitCode: 0 });
+    await answered({ text: 'x', withheld: false }, 1);
+    expect(report).not.toHaveBeenCalled();
+  });
+
+  it('says that keys held for a program that never started went nowhere', async () => {
+    const block = await running('typed-5');
+    block.term.type('secret');
+    deliver('process:error', { correlationId: block.correlationId, error: 'not found' });
+    await vi.waitFor(() => expect(block.host.querySelector('[data-testid="unread-typing"]')?.textContent).toContain('Some typing was not read'));
+    expect(block.host.textContent).not.toContain('secret');
   });
 });
 
@@ -528,6 +605,104 @@ describe('an inline terminal\'s screen across a remount', () => {
     await pastFirstLayout();
     expect(FakeTerminal.instances).toHaveLength(0);
     expect(sent('process:spawn')).toHaveLength(0);
+  });
+});
+
+describe('an inline terminal with no box on screen', () => {
+  const box = (width: number, height: number) => vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockReturnValue(
+    { x: 0, y: 0, top: 0, left: 0, right: width, bottom: height, width, height, toJSON: () => ({}) } as DOMRect);
+  beforeEach(() => { box(0, 0); });
+  afterEach(() => { box(808, 300); });
+
+  it('starts its program all the same, and tells it the real size once it is seen', async () => {
+    mountBlock({ executionId: 'exec-unseen' });
+    await vi.waitFor(() => expect(sent('process:spawn')).toHaveLength(1), { timeout: 3000 });
+    const { correlationId, cols, rows } = sent('process:spawn')[0];
+    expect({ cols, rows }).toEqual({ cols: 120, rows: 32 });
+    // What it draws before it is seen is parsed at the size it draws for.
+    expect(FakeTerminal.instances.at(-1)).toMatchObject({ cols: 120, rows: 32 });
+    deliver('process:spawned', { correlationId, processId: 'proc-unseen', pid: 9, sessionManagerId: 'sm-1' });
+    await tick();
+    mockSend.mockClear();
+
+    box(808, 300);
+    await vi.waitFor(() => expect(sent('process:resize')).toEqual([
+      expect.objectContaining({ processId: 'proc-unseen', cols: 99, rows: 18 })]));
+    expect(FakeTerminal.instances.at(-1)).toMatchObject({ cols: 99, rows: 18 });
+    await pastFirstLayout();
+    // Neither a second program nor an attach to its own.
+    expect(sent('process:spawn')).toHaveLength(0);
+    expect(sent('process:attach')).toHaveLength(0);
+  });
+
+  it('seen before its spawn is answered, tells the program the real size with the answer', async () => {
+    mountBlock({ executionId: 'exec-unseen-early' });
+    await vi.waitFor(() => expect(sent('process:spawn')).toHaveLength(1), { timeout: 3000 });
+    const { correlationId } = sent('process:spawn')[0];
+    box(808, 300);
+    await vi.waitFor(() => expect(FakeTerminal.instances.at(-1)!.cols).toBe(99));
+    expect(sent('process:resize')).toHaveLength(0);
+    deliver('process:spawned', { correlationId, processId: 'proc-early', pid: 9, sessionManagerId: 'sm-1' });
+    await tick();
+    expect(sent('process:resize')).toEqual([expect.objectContaining({ processId: 'proc-early', cols: 99, rows: 18 })]);
+    expect(sent('process:spawn')).toHaveLength(1);
+  });
+
+  it('a request that failed while it waited to be seen is not sent again', async () => {
+    let failed!: (message: string) => void;
+    const spy = vi.spyOn(desktopStore, 'onInlineSpawnFailed').mockImplementation((_id, listener) => { failed = listener; return () => {}; });
+    mountBlock({ executionId: 'exec-unseen-refused' });
+    await vi.waitFor(() => expect(failed).toBeTypeOf('function'));
+    failed('no');
+    await new Promise((resolve) => setTimeout(resolve, 900));
+    expect(sent('process:spawn')).toHaveLength(0);
+    spy.mockRestore();
+  });
+
+  it('a request sent again under a new id tells the program the real size with its answer', async () => {
+    let resent!: (correlationId: string) => void;
+    const spy = vi.spyOn(desktopStore, 'onInlineSpawnResent').mockImplementation((_id, listener) => { resent = listener; return () => {}; });
+    mountBlock({ executionId: 'exec-unseen-resent' });
+    await vi.waitFor(() => expect(resent).toBeTypeOf('function'));
+    resent('corr-again');
+    // It may be answered and draw before it is seen.
+    expect(FakeTerminal.instances.at(-1)).toMatchObject({ cols: 120, rows: 32 });
+    box(808, 300);
+    await vi.waitFor(() => expect(FakeTerminal.instances.at(-1)!.cols).toBe(99));
+    deliver('process:spawned', { correlationId: 'corr-again', processId: 'proc-again', pid: 9, sessionManagerId: 'sm-1' });
+    await tick();
+    expect(sent('process:resize')).toEqual([expect.objectContaining({ processId: 'proc-again', cols: 99, rows: 18 })]);
+    expect(sent('process:spawn')).toHaveLength(0);
+    spy.mockRestore();
+  });
+
+  it('follows a pane dragged right after it is first seen', async () => {
+    const observers: Array<(entries: unknown[]) => void> = [];
+    vi.stubGlobal('ResizeObserver', class {
+      constructor(callback: (entries: unknown[]) => void) { observers.push(callback); }
+      observe() {} unobserve() {} disconnect() {}
+    });
+    try {
+      mountBlock({ executionId: 'exec-unseen-drag' });
+      await vi.waitFor(() => expect(sent('process:spawn')).toHaveLength(1), { timeout: 3000 });
+      const before = observers.length;
+      deliver('process:spawned', { correlationId: sent('process:spawn')[0].correlationId, processId: 'proc-drag', pid: 9, sessionManagerId: 'sm-1' });
+      await vi.waitFor(() => expect(observers.length).toBeGreaterThan(before), { timeout: 4000 });
+      box(808, 300);
+      await vi.waitFor(() => expect(sent('process:resize').at(-1)).toMatchObject({ cols: 99 }));
+      box(1010, 300);
+      for (const notify of observers) notify([{ contentRect: { width: 1010, height: 300 } }]);
+      await vi.waitFor(() => expect(sent('process:resize').at(-1)).toMatchObject({ processId: 'proc-drag', cols: 125 }));
+    } finally { vi.unstubAllGlobals(); }
+  });
+
+  it('attaches to nothing until it is seen: the program runs already', async () => {
+    mountBlock({ executionId: 'exec-unseen-attach', attachSessionId: 'proc-runs' });
+    await new Promise((resolve) => setTimeout(resolve, 800));
+    expect(sent('process:spawn')).toHaveLength(0);
+    expect(sent('process:attach')).toHaveLength(0);
+    box(808, 300);
+    await vi.waitFor(() => expect(sent('process:attach')).toHaveLength(1));
   });
 });
 

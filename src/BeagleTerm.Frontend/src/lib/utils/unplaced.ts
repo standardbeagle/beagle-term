@@ -18,6 +18,8 @@ export interface UnplacedProcess {
   /** The daemon's activity verdict: needs-input, working, idle or unknown. */
   state: string;
   evidence?: string | null;
+  /** Why it is in that state, as the daemon says it (`activity-why.ts` reads it); absent from an older daemon. */
+  why?: unknown;
   startedAt: string;
   lastOutputAt?: string | null;
   title?: string | null;
@@ -65,7 +67,7 @@ export function collectPlaced(
 
 /**
  * What an unplaced terminal is called in the dock: its pane title (a name someone chose); else, for an agent, what the
- * Sessions rail and the dock card lead with (dock-identity.ts) — the project it was started in, else the session title
+ * Desktops rail and the dock card lead with (dock-identity.ts) — the project it was started in, else the session title
  * its program set; else its command line. A bare command line ("claude --dangerously-skip-permissions -c") is the last
  * resort, never ahead of a richer label the daemon knows.
  */

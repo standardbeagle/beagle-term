@@ -249,8 +249,8 @@ public class ProgramResumeTests
     public void ADescendantsReportBecomesTheResumeCommand_AndIsSaved()
     {
         var rig = new Rig();
-        rig.Report(300, Argv("nvim", "-S", "/tmp/s.vim") + ":" + Cwd("/src"));
-        Assert.Equal(["nvim", "-S", "/tmp/s.vim"], rig.Tracker.Current!.Argv);
+        rig.Report(300, Argv("nvim", "-S", "/work/s.vim") + ":" + Cwd("/src"));
+        Assert.Equal(["nvim", "-S", "/work/s.vim"], rig.Tracker.Current!.Argv);
         Assert.Equal("/src", rig.Tracker.Current.Cwd);
         Assert.Single(rig.Saved);
     }
@@ -457,35 +457,32 @@ public class ProgramResumeTests
     [Fact]
     public async Task TheRecordSurvivesInTheTranscriptStore_AndIsAnsweredForResumeFor()
     {
-        var root = Path.Combine(Path.GetTempPath(), $"beagle-resume-{Guid.NewGuid():N}");
-        try
+        using var temp = TestTempDir.Create("resume");
+        var root = temp.File("root");
+        await using (var store = new TranscriptStore(root))
         {
-            await using (var store = new TranscriptStore(root))
-            {
-                ProgramResumeStore.Save(store, "proc-a", new ResumeCommand(["nvim", "-S", "a b.vim"], "/src"));
-                ProgramResumeStore.Save(store, "proc-b", new ResumeCommand(["htop"], null));
-                ProgramResumeStore.Save(store, "proc-c", new ResumeCommand(["gone"], null));
-                ProgramResumeStore.Save(store, "proc-c", null);
-                await store.FlushAsync();
-            }
-
-            // A new daemon, the same data directory: the record is read back by process id.
-            await using var reopened = new TranscriptStore(root);
-            var a = await ProgramResumeStore.LoadAsync(reopened, "proc-a", CancellationToken.None);
-            Assert.Equal(["nvim", "-S", "a b.vim"], a!.Argv);
-            Assert.Equal("/src", a.Cwd);
-            Assert.Null(await ProgramResumeStore.LoadAsync(reopened, "proc-c", CancellationToken.None));
-
-            using var asked = JsonDocument.Parse("""["proc-a","proc-b","proc-c","unknown",7]""");
-            var resumable = await ProgramResumeStore.ResumableAsync(reopened, asked.RootElement, CancellationToken.None);
-            var json = JsonSerializer.Serialize(resumable);
-            using var parsed = JsonDocument.Parse(json);
-            Assert.Equal(["proc-a", "proc-b"], parsed.RootElement.EnumerateObject().Select(p => p.Name).Order());
-            Assert.Equal("/src", parsed.RootElement.GetProperty("proc-a").GetProperty("cwd").GetString());
-            Assert.False(parsed.RootElement.GetProperty("proc-b").TryGetProperty("cwd", out _));
-            Assert.Null(await ProgramResumeStore.ResumableAsync(reopened, null, CancellationToken.None));
+            ProgramResumeStore.Save(store, "proc-a", new ResumeCommand(["nvim", "-S", "a b.vim"], "/src"));
+            ProgramResumeStore.Save(store, "proc-b", new ResumeCommand(["htop"], null));
+            ProgramResumeStore.Save(store, "proc-c", new ResumeCommand(["gone"], null));
+            ProgramResumeStore.Save(store, "proc-c", null);
+            await store.FlushAsync();
         }
-        finally { if (Directory.Exists(root)) Directory.Delete(root, true); }
+
+        // A new daemon, the same data directory: the record is read back by process id.
+        await using var reopened = new TranscriptStore(root);
+        var a = await ProgramResumeStore.LoadAsync(reopened, "proc-a", CancellationToken.None);
+        Assert.Equal(["nvim", "-S", "a b.vim"], a!.Argv);
+        Assert.Equal("/src", a.Cwd);
+        Assert.Null(await ProgramResumeStore.LoadAsync(reopened, "proc-c", CancellationToken.None));
+
+        using var asked = JsonDocument.Parse("""["proc-a","proc-b","proc-c","unknown",7]""");
+        var resumable = await ProgramResumeStore.ResumableAsync(reopened, asked.RootElement, CancellationToken.None);
+        var json = JsonSerializer.Serialize(resumable);
+        using var parsed = JsonDocument.Parse(json);
+        Assert.Equal(["proc-a", "proc-b"], parsed.RootElement.EnumerateObject().Select(p => p.Name).Order());
+        Assert.Equal("/src", parsed.RootElement.GetProperty("proc-a").GetProperty("cwd").GetString());
+        Assert.False(parsed.RootElement.GetProperty("proc-b").TryGetProperty("cwd", out _));
+        Assert.Null(await ProgramResumeStore.ResumableAsync(reopened, null, CancellationToken.None));
     }
 
     // ── Through a process ─────────────────────────────────────────────────────────────

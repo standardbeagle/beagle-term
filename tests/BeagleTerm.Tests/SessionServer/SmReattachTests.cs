@@ -50,7 +50,9 @@ public class SmReattachTests
         var server = BeagleTerm.SessionServer.SessionServer.CreateIsolatedForTests();
         try
         {
-            var tempDir = Path.GetTempPath().TrimEnd(Path.DirectorySeparatorChar);
+            // The run's own temp root, not a TestTempDir: it lives for the whole run, so the process directory
+            // PowerShell moves along with the runspace is never a folder deleted under a later test.
+            var tempDir = TestTemp.Root.TrimEnd(Path.DirectorySeparatorChar);
 
             // Client 1 connects and creates a local session manager pinned to tempDir.
             var (bridge1, cts1, handler1) = await ConnectAsync(server);
@@ -630,7 +632,7 @@ public class SmReattachTests
 #pragma warning disable CS0067 // Never raised: this process is meant to stay running.
         public event EventHandler<PtyExitedEventArgs>? ProcessExited;
 #pragma warning restore CS0067
-        public bool WaitForExit(int ms) => true;
+        public bool WaitForExit(int ms) => Disposed;
         public void Kill() { }
         public void Resize(int cols, int rows) { }
         public void Dispose() => Disposed = true;

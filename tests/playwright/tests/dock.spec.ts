@@ -1,3 +1,4 @@
+// e2e: windows: drives WSL
 import { test, expect } from '../fixtures/shared';
 import type { BrowserContext, Page } from '@playwright/test';
 import {
@@ -295,7 +296,11 @@ test.describe('Process docking', () => {
     expect(processId).toBeTruthy();
     const cards = await dockCards(page).count();
 
-    const title = (await pane.getByTestId('pane-title').boundingBox())!;
+    // The split slides open, and the split buttons take a press for themselves: they cover the middle of a title that
+    // is still narrow. The mark at its left end does not move while the pane grows, and is never under them.
+    const handle = pane.getByTestId('pane-title').locator('.orb-slot');
+    await handle.hover();
+    const title = (await handle.boundingBox())!;
     await page.mouse.move(title.x + title.width / 2, title.y + title.height / 2);
     await page.mouse.down();
     await page.mouse.move(title.x + title.width / 2 + 30, title.y + title.height / 2 + 10, { steps: 5 });

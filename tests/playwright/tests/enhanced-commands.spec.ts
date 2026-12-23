@@ -1,3 +1,4 @@
+// e2e: linux
 /**
  * Enhanced commands (docs/features/enhanced-commands.md): a typed `git status` opens the status view, an option the
  * view cannot honour and Ctrl+Enter run git itself, and the settings swap the two — here and on an SSH host, whose

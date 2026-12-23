@@ -773,6 +773,21 @@ describe('processStore', () => {
     });
   });
 
+  describe('takeUnread', () => {
+    it('asks the process\'s own session manager and answers with what that question got', async () => {
+      processStore.adoptProcess('proc-1', 'sm-1', 'sleep 2');
+      mockSend.mockClear();
+
+      const answer = processStore.takeUnread('proc-1', 'block-1');
+      const [type, payload] = mockSend.mock.calls[0];
+      expect(type).toBe('process:take-unread');
+      expect(payload).toMatchObject({ processId: 'proc-1', typist: 'block-1', sessionManagerId: 'sm-1', correlationId: expect.any(String) });
+
+      emit('process:take-unread:result', { correlationId: payload.correlationId, processId: 'proc-1', text: 'ls\n', withheld: false });
+      expect(await answer).toMatchObject({ ok: true, value: { text: 'ls\n', withheld: false } });
+    });
+  });
+
   describe('sendInput', () => {
     it('sends process:input with processId, base64 data and the process\'s own session manager', () => {
       processStore.spawnProcess('sm-1', 'bash', 80, 24);
@@ -824,6 +839,13 @@ describe('processStore', () => {
       expect(mockSend.mock.calls[0][1].turnStart).toBe(true);
       expect('turnStart' in mockSend.mock.calls[1][1]).toBe(false);
       expect('turnStart' in mockSend.mock.calls[2][1]).toBe(false);
+    });
+
+    it('names the block that typed the keys, and only when one is given', () => {
+      processStore.sendInput('proc-1', 'ls', 'sm-1', { typist: 'block-1' });
+      processStore.sendInput('proc-1', 'ls', 'sm-1');
+      expect(mockSend.mock.calls[0][1].typist).toBe('block-1');
+      expect('typist' in mockSend.mock.calls[1][1]).toBe(false);
     });
 
     /**

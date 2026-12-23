@@ -40,6 +40,7 @@
   import { agentTitleFacts, formatTileTitle, programFirst, programOf, tileTitleLabel } from '$lib/utils/tile-title';
   import { settingsStore } from '$lib/stores/settings.svelte';
   import { processActivity } from '$lib/stores/process-activity.svelte';
+  import { unreadTyping } from '$lib/stores/unread-typing.svelte';
   import { FEED_ENDED_LABEL, READONLY_KEY_HINT, READONLY_LABEL } from '$lib/utils/readonly-terminal';
 
   let copyLabel = $state('Copy');
@@ -188,7 +189,8 @@
   let userToggled = $state(false);
   $effect(() => {
     const auto = autoCollapsed;
-    if (!userToggled) collapsed = auto && !needsYou;
+    // Typing its program never read is offered inside the block: a folded one would hide it.
+    if (!userToggled) collapsed = auto && !needsYou && !unreadTyping.lineOf(execution.id);
   });
 
   // Read off the execution, so it survives a desktop switch (no-dom-state rule).
@@ -849,7 +851,10 @@
             respawnOf={group.respawnOf}
             continueOf={group.continueOf}
             fromCommand={group.fromCommand}
+            submittedAt={(execution.submittedAt ?? execution.startTime).getTime()}
+            untyped={execution.untyped}
             executionId={execution.id}
+            {ownerProcessId}
             isFullscreen={filled}
             {refreshToken}
             completed={!!execution.endTime}
@@ -1055,9 +1060,10 @@
     margin: 0 0 0 24px;
     padding: 2px 8px;
     font-size: 12px;
-    color: var(--fg-faint, #6f7378);
+    color: var(--fg-muted, #9aa0a6);
     border-left: 1px solid var(--state-fail, #e06c75);
     white-space: pre-wrap;
+    overflow-wrap: anywhere; /* a long path breaks at the pane, it is never cut */
   }
 
   .content.collapsed {

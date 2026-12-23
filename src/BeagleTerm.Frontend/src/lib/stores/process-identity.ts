@@ -1,6 +1,6 @@
 /**
  * Who a process is, what it is on, and what its details card says — gathered from the stores, once,
- * for every surface that names a process that way: the dock card and the Sessions rail row. The
+ * for every surface that names a process that way: the dock card and the Desktops rail row. The
  * rules themselves are pure (`dock-identity.ts`, `dock-hover.ts`); this file only collects their
  * facts, so the two surfaces cannot disagree about which agent or which project a process is.
  *
@@ -233,7 +233,7 @@ export function daemonProjectName(activityId: string | undefined | null): string
 }
 
 /**
- * The name a Sessions row shows for a process that is not a known agent: the name it has (and that
+ * The name a Desktops row shows for a process that is not a known agent: the name it has (and that
  * Rename edits) when someone chose it, else — a terminal named only after the command line that
  * started it (`cdsp -c`) — the project its pane title shows (`processProjectName`), else that name.
  * One derivation for the row and the pane header, so they cannot name a terminal differently.
@@ -247,7 +247,7 @@ export function processRowName(process: DesktopProcess, chat?: AgentChatSlot): s
 }
 
 /**
- * A process's name where it is listed by name alone (the dock's compact icon): the Sessions row's
+ * A process's name where it is listed by name alone (the dock's compact icon): the Desktops row's
  * rule (`processRowName`) — a terminal named only by its launch line goes by its project — else its
  * title.
  */
@@ -333,6 +333,16 @@ export function terminalLineOf(activityId: string, command: string): ProcessLine
     project: place?.name, fallback: command
   });
   return { ...processLine({ ...label, branch: place?.branch }), untitled: isAgentLabel(label.title, agent) };
+}
+
+/** The folder a listed program works in, its host's home as `~`: what says where it is when no project does. */
+export function rowFolder(activityId: string, process?: DesktopProcess): string | null {
+  const own = process ? processCwdDisplay(process)?.text : null;
+  if (own) return own;
+  const view = terminalPlaceOf(activityId, { sessionManagerId: processActivity.sessionManagerOf(activityId) });
+  if (view.cwd) return collapseHome(view.cwd, view.home, isCaseInsensitivePlatform(view.platform)) || view.cwd;
+  const place = processActivity.placeOf(activityId);
+  return place?.folder ?? place?.project?.name ?? null;
 }
 
 /** What it is doing and for how long, in the words every list uses; `state` is the one its ring shows. */

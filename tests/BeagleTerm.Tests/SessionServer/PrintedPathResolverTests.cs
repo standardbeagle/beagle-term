@@ -81,7 +81,8 @@ public class PrintedPathResolverTests
     public void WorkingDirectories_ReadsWhereEachProcessStands_ChildFirst()
     {
         Skip.IfNot(OperatingSystem.IsLinux(), "reads /proc");
-        var top = Directory.CreateTempSubdirectory("bt-cwd-").FullName;
+        using var temp = TestTempDir.Create("cwd");
+        var top = temp.Path;
         var sub = Directory.CreateDirectory(Path.Combine(top, "sub")).FullName;
         using var sh = System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo("/bin/sh")
         {
@@ -99,7 +100,6 @@ public class PrintedPathResolverTests
         finally
         {
             sh.Kill(entireProcessTree: true);
-            try { Directory.Delete(top, recursive: true); } catch (IOException) { }
         }
     }
 }

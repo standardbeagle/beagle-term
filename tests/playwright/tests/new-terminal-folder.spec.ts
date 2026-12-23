@@ -1,3 +1,4 @@
+// e2e: linux
 /**
  * New terminal (Shift+Alt+N) opens where the console is, not in the home folder (docs/features/cli.md, Decision 7).
  * The new shell itself is asked, so the check is where it runs and not only what the window sent.

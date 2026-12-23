@@ -130,6 +130,7 @@ public class TurnStateUnderBlockedWriteTests
 
     private sealed class BlockedPty(Stream writer) : IPtyConnection
     {
+        private volatile bool _ended;
         public Stream ReaderStream { get; } = new MemoryStream();
         public Stream WriterStream => writer;
         public int Pid => 4243;
@@ -137,9 +138,9 @@ public class TurnStateUnderBlockedWriteTests
 #pragma warning disable CS0067
         public event EventHandler<PtyExitedEventArgs>? ProcessExited;
 #pragma warning restore CS0067
-        public bool WaitForExit(int ms) => true;
+        public bool WaitForExit(int ms) => _ended;
         public void Kill() { }
         public void Resize(int cols, int rows) { }
-        public void Dispose() { }
+        public void Dispose() => _ended = true;
     }
 }

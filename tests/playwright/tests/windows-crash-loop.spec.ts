@@ -1,3 +1,4 @@
+// e2e: windows: local shell or ConPTY terminal
 /**
  * A session server that goes down again as soon as it is up, for real: every server the window starts is killed.
  *

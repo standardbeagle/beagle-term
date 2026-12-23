@@ -1,5 +1,6 @@
 <script lang="ts">
   import { onMount, untrack } from 'svelte';
+  import { keepClear } from '$lib/actions/clear-of-entry';
   import { clipboardPrompt } from '$lib/stores/clipboard-prompt.svelte';
   import { centerFocus } from '$lib/stores/center-focus.svelte';
   import { isOnScreen } from '$lib/utils/question-placement';
@@ -91,7 +92,7 @@
 
 {#if req && inPlace}
   {#if anchor}
-    <div class="dialog in-place" bind:this={cardEl} role="group" aria-labelledby="cp-title" aria-describedby="cp-desc"
+    <div class="dialog in-place" bind:this={cardEl} use:keepClear role="group" aria-labelledby="cp-title" aria-describedby="cp-desc"
       data-testid="clipboard-question" data-placement="in-place"
       style:left="{anchor.left}px" style:top="{anchor.top}px" style:width="{anchor.width}px">
       {@render body(req)}
@@ -99,7 +100,7 @@
   {/if}
 {:else if req}
   <div class="scrim">
-    <div class="dialog" role="alertdialog" aria-modal="true" aria-labelledby="cp-title" aria-describedby="cp-desc"
+    <div class="dialog" use:keepClear role="alertdialog" aria-modal="true" aria-labelledby="cp-title" aria-describedby="cp-desc"
       data-testid="clipboard-question" data-placement="dialog">
       {@render body(req)}
       <p class="hint">Change the default in Settings &rsaquo; Privacy.</p>
@@ -155,7 +156,7 @@
     font-family: var(--font-mono, monospace);
     font-size: 0.85em;
   }
-  .actions { display: flex; justify-content: flex-end; gap: 8px; }
+  .actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; }
   button {
     padding: 6px 14px;
     background: transparent;
