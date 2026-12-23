@@ -83,8 +83,8 @@ const card = (key: string) => host!.querySelector<HTMLElement>(`[data-inbox-key=
 
 beforeEach(() => {
   // Reduced motion: a card's opening animation cancelled by the unmount rejects a promise nobody holds.
-  const real = window.matchMedia.bind(window);
-  vi.spyOn(window, 'matchMedia').mockImplementation((q) => Object.assign(Object.create(real(q)), { matches: q.includes('reduced-motion') }));
+  vi.spyOn(window, 'matchMedia').mockImplementation((q) => Object.assign(new EventTarget(),
+    { matches: q.includes('reduced-motion'), media: q, onchange: null, addListener() {}, removeListener() {} }) as MediaQueryList);
   desktopStore.cleanup();
   desktopStore.initialize();
   emit('desktop:restored', {

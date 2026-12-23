@@ -67,9 +67,9 @@ describe('clearing and ignoring a terminal\'s ask', () => {
     expect(h.sent).toEqual([['process:set-attention', { sessionManagerId: 'sm1', processId: 'p1', ignored: true }]]);
   });
 
-  it('says a daemon is too old, whether it refuses the call or gave no ask to name', async () => {
+  it('says a daemon is too old when it refuses the call, and asks nothing when it named no ask', async () => {
     h.managers.set('p1', 'sm1');
-    expect(await clearAsk('p1', null)).toContain('older version');
+    expect(await clearAsk('p1', null)).toContain('has not said yet which question');
     expect(h.sent).toEqual([]);
     h.answer = { ok: false, error: { message: 'x', payload: { code: 'unsupported' } } };
     expect(await clearAsk('p1', 7)).toContain('older version');

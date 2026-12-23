@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
-import { processActivity, readInferred } from './process-activity.svelte';
+import { createProcessActivityStore, processActivity, readInferred } from './process-activity.svelte';
 import { clearedAsks } from './cleared-asks.svelte';
 
 describe('processActivity', () => {

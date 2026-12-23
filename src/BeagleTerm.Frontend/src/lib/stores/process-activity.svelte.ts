@@ -297,7 +297,8 @@ export interface ProcessActivityListener {
   notify?(processId: string, notification: ProcessNotification): void;
 }
 
-function createProcessActivityStore() {
+/** One per page; exported so that a test can open a second page. */
+export function createProcessActivityStore() {
   // Keyed reactivity (SvelteMap): an update to one process wakes the readers of THAT process. It was a record replaced
   // whole on every push (`{ ...byProcess, [id]: next }`), which copied every process's entry and woke every reader of
   // any process — each card, row and ring re-derived on every other terminal's push, O(terminals) per event.
