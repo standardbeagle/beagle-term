@@ -370,6 +370,18 @@
   const showNoOutput = $derived(
     !!execution.endTime && execution.outputs.length === 0 && !execution.backgrounded && !execution.dismissed
   );
+  /**
+   * The room the header asks for beside its buttons before they go to a line of their own: a readable start of the
+   * command (all of a short one), its marks and its labels (the start of a long one). Never the last line of the output or the
+   * place, which change while a command runs: the header's height must not follow them.
+   */
+  // A Chinese, Japanese or Korean character is as wide as two others.
+  const commandChars = $derived(Math.min(tileName.length + (tileName.match(/[\u2e80-\uffff]/g)?.length ?? 0), 14));
+  const labelChars = $derived(
+    (showNoOutput ? 10 : 0) + (execution.endTime ? 5 + String(execution.exitCode ?? '').length : 0) + (execution.recovered ? 14 : 0)
+    + (execution.dismissed || execution.abandoned || execution.cancelled || execution.backgrounded ? 12 : 0));
+  const whatWidth = $derived(
+    `calc(${commandChars + 8 + labelChars + (execution.enhanced?.title.length ?? 0)}ch + ${rowMachine ? 84 : 0}px)`);
   // Header-only blocks (an `ls`-less `cd`, a silent command) sit tight against the next prompt.
   const hasContent = $derived(execution.outputs.length > 0 || !!execution.lostSessionId);
 
@@ -383,10 +395,10 @@
   const hasObjects = $derived(execution.outputs.some(o => o.type === 'object'));
 
   let hoveringCommand = $state(false);
-  function hoverCommand(on: boolean) {
-    hoveringCommand = on;
+  // The card is part of the header and opens under its buttons, so it stays while the pointer is anywhere on the header.
+  function leaveHeader() {
     clearTimeout(helpTimer);
-    if (!on) helpTimer = setTimeout(() => { showHelpCard = false; }, 250);
+    helpTimer = setTimeout(() => { showHelpCard = false; }, 400);
   }
   // The card is for a pointer resting on the command, including one that arrived while the block was still running:
   // the browser does not send another mouseenter when the block finishes, so the hover is remembered, not re-asked.
@@ -563,6 +575,8 @@
     data-process-id={tileMode && headerTestId ? ownerProcessId : undefined}
     data-state={tileFacts?.state.orb}
     onpointerdown={onHeaderDrag ? (e) => onHeaderDrag(e, e.currentTarget as HTMLElement) : undefined}
+    onmouseenter={() => clearTimeout(helpTimer)}
+    onmouseleave={leaveHeader}
     ondblclick={tileMode && !fillsPane && onToggleFullscreen ? (e) => {
       if (!(e.target as HTMLElement).closest('button, a, input, [role="button"], [role="dialog"]')) onToggleFullscreen();
     } : undefined}
@@ -590,6 +604,7 @@
         showWhere
         flow={tileFlow} />
     {:else}
+    <div class="what" style:flex-basis={whatWidth}>
     <button
       type="button"
       class="collapse-toggle"
@@ -601,8 +616,9 @@
       {collapsed ? '\u25B8' : '\u25BE'}
     </button>
     <span class="prompt">$</span>
+    <!-- A long preview of the output beside it takes no more than what is left of the line. -->
     <!-- svelte-ignore a11y_no_static_element_interactions -->
-    <span class="command" class:has-card={showHelpCard} onmouseenter={() => hoverCommand(true)} onmouseleave={() => hoverCommand(false)}>
+    <span class="command" class:has-card={showHelpCard} style:min-width="min({commandChars}ch, 100%)" onmouseenter={() => { hoveringCommand = true; }} onmouseleave={() => { hoveringCommand = false; }}>
       {#if daemonName}<span class="command-text" data-testid="pty-name" title={execution.command}>{daemonName.name}</span>{:else}<span class="command-text" title={execution.command}>{execution.command}</span>{/if}
       {#if showHelpCard}
         <HelpCard line={execution.command} sessionManagerId={execution.sessionManagerId} onClose={() => { showHelpCard = false; hoveringCommand = false; }} />
@@ -655,6 +671,7 @@
       <span class="enhanced-as" data-testid="execution-enhanced"
         title={execution.enhanced.view === false ? `Ran ${execution.enhanced.title} instead of the standard command` : `Opened as ${execution.enhanced.title} instead of the standard command's text`}>{execution.enhanced.title}</span>
     {/if}
+    </div>
     <div class="controls">
       {#if stopControl}
         <button
@@ -1069,6 +1086,26 @@
     outline: none;
   }
 
+  /* Anchors the help card: under the whole header, never over its buttons. `:where`, so a running terminal's header
+     stays sticky (above), which anchors it as well. */
+  .command-header:where(:not(.tile-row)) { position: relative; }
+
+  /* In a narrow pane the buttons go to a line of their own instead of squeezing the command to nothing: when `.what`
+     has less room beside them than it asks for (whatWidth). */
+  .command-header:not(.tile-row) {
+    flex-wrap: wrap;
+    row-gap: 2px;
+  }
+
+  /* Everything that says what ran and how it went. One line, always. */
+  .what {
+    display: flex;
+    align-items: center;
+    gap: var(--spacing-sm);
+    flex: 1 1 auto;
+    min-width: 0;
+  }
+
   .command-header.has-content {
     margin-bottom: 2px;
   }
@@ -1113,9 +1150,14 @@
     font-weight: bold;
   }
 
+  /* The command, the last line and the place give way first (down to the command's own minimum), so a label is cut only
+     when nothing else is left to cut. */
+  .what > .command, .what > .last-line, .what > .pty-context {
+    flex-shrink: 1000;
+  }
+
   .command {
     color: var(--fg-primary);
-    position: relative; /* anchors the help card */
     min-width: 0;
     display: flex;
   }
@@ -1131,6 +1173,19 @@
 
   .badge {
     font-size: 0.9em;
+  }
+
+  /* A long label ("Ended — the server no longer has this command") is cut before it lies over the buttons. */
+  .what > .badge, .what > .no-output, .what > .readonly-hint {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  /* How it ended is a few characters, and always whole. */
+  .what > .badge:is(.success, .exit-code, .exit-finding, .exit-unknown) {
+    flex-shrink: 0;
   }
 
   /* Where the terminal is: shrinks (and ellipsizes) before the command or the controls do. */
@@ -1243,6 +1298,9 @@
   .controls {
     margin-left: auto;
     display: flex;
+    flex-wrap: wrap;
+    justify-content: flex-end;
+    min-width: 0;
     gap: var(--spacing-xs);
   }
 
@@ -1321,6 +1379,9 @@
     color: var(--fg-muted);
     font-size: 0.8em;
     white-space: nowrap;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
   }
 
   .no-output {
