@@ -197,7 +197,7 @@ func printProjectWork(out io.Writer, r projectWorkReply) {
 	if g.State != "ok" {
 		fmt.Fprintf(out, "%s\n", stripControl(g.Text))
 		if g.ResumesAt > 0 {
-			fmt.Fprintf(out, "Reading again at %s\n", clockText(time.UnixMilli(g.ResumesAt), now))
+			fmt.Fprintf(out, "Reading again at %s\n", userFormats().clock(time.UnixMilli(g.ResumesAt), now))
 		}
 		if g.ReadAt == 0 {
 			return
