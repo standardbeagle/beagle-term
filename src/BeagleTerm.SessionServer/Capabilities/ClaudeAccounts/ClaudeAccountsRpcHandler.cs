@@ -30,7 +30,9 @@ internal sealed class ClaudeAccountsRpcHandler : CapabilityHandler, IDisposable
 
     /// <summary>This daemon's live terminals; wired by the session server.</summary>
     public Func<IReadOnlyCollection<ClaudeTerminal>> Terminals { get; init; } = () => [];
-    public Func<IReadOnlyList<AgentProcessDetector.ProcInfo>> Processes { get; init; } = AgentProcessDetector.SharedSnapshot;
+    /// <summary>The host's processes: as they are now when asked with true, else the daemon's shared list, up to a second old.</summary>
+    public Func<bool, IReadOnlyList<AgentProcessDetector.ProcInfo>> Processes { get; init; } =
+        fresh => fresh ? AgentProcessDetector.FreshSnapshot() : AgentProcessDetector.SharedSnapshot();
     public string Home { get; init; } = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
     /// <summary>The config folder a process runs on; its environment is read for that one name.</summary>
     public Func<int, string>? ConfigDirOf { get; init; }
@@ -66,9 +68,9 @@ internal sealed class ClaudeAccountsRpcHandler : CapabilityHandler, IDisposable
         return false;
     }
 
-    private (List<ClaudeFolder> Folders, List<ClaudeRunning> Running) Look()
+    private (List<ClaudeFolder> Folders, List<ClaudeRunning> Running) Look(bool fresh = false)
     {
-        var running = ClaudeHost.Sessions(Processes(), Terminals(),
+        var running = ClaudeHost.Sessions(Processes(fresh), Terminals(),
             pid => ClaudeHost.RealPath((ConfigDirOf ?? (p => ClaudeTerminalToChat.ConfigDirOf(ClaudeTerminalToChat.EnvironmentOf(p), Home)))(pid)));
         return (ClaudeHost.Folders(Home, running.Select(r => r.Dir)), running);
     }
@@ -103,7 +105,7 @@ internal sealed class ClaudeAccountsRpcHandler : CapabilityHandler, IDisposable
     {
         if (fresh) _who.Clear();
         var installed = _cli.Installed;
-        var (folders, running) = await Task.Run(Look, ct).ConfigureAwait(false);
+        var (folders, running) = await Task.Run(() => Look(fresh), ct).ConfigureAwait(false);
         var rows = await Task.WhenAll(folders.Select(async f =>
         {
             var who = installed ? await WhoAsync(f, ct).ConfigureAwait(false) : ClaudeWho.Unread;
@@ -126,7 +128,7 @@ internal sealed class ClaudeAccountsRpcHandler : CapabilityHandler, IDisposable
         var email = request.GetStringParam("email");
         if (!ClaudeAccountRules.IsEmail(email)) { await Refuse(client, request, "bad-request", ct); return; }
         var dir = request.GetStringParam("dir");
-        var folder = (await Task.Run(Look, ct).ConfigureAwait(false)).Folders.FirstOrDefault(f => ClaudeHost.Paths.Equals(f.Dir, dir));
+        var folder = (await Task.Run(() => Look(), ct).ConfigureAwait(false)).Folders.FirstOrDefault(f => ClaudeHost.Paths.Equals(f.Dir, dir));
         if (folder is null) { await Refuse(client, request, "unknown-folder", ct); return; }
         try { await client.ReplyAsync(request, await Logins.StartAsync(folder, email!, ct).ConfigureAwait(false), ct); }
         catch (ClaudeLoginRefused ex) { await Refuse(client, request, Reasons.ContainsKey(ex.Reason) ? ex.Reason : "failed", ct); }
