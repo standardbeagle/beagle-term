@@ -105,12 +105,15 @@ describe('QuestionsPill', () => {
 
   // A question card is answered on its card, so that is what a press opens, also when its asker's tile is right here.
   it('opens a question card itself, and shows its words beside the count', () => {
+    const LONG = 'Which database should the quarterly reconciliation job read from while the primary is being migrated?';
     panes.set('dp-1', { desktopId: 'd1', processId: 'p1' });
     fake.items = [
-      { kind: 'post', key: 'q', title: 'Merge the build fix?', since: Date.now(), post: { from: { processId: 'dp-1' } } }
+      { kind: 'post', key: 'q', title: LONG, since: Date.now(), post: { from: { processId: 'dp-1' } } }
     ] as never;
     render();
-    expect(host!.querySelector('[data-testid="questions-pill-words"]')!.textContent).toBe('Merge the build fix?');
+    expect(host!.querySelector('[data-testid="questions-pill-words"]')!.textContent).toBe(LONG);
+    // The bar cuts it: held over it, it is all there.
+    expect(host!.querySelector<HTMLElement>('[data-testid="questions-pill-words"]')!.title).toContain(LONG);
     host!.querySelector<HTMLButtonElement>('[data-testid="questions-pill"]')!.click();
     expect(fake.show).toHaveBeenCalledWith('q');
     expect(opened).toEqual([]);
