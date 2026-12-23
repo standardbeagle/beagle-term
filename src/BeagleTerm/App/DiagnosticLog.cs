@@ -214,7 +214,7 @@ internal static class DiagnosticLog
         while (Queue.Reader.TryRead(out var line))
             sb.Append(line);
         if (sb.Length == 0) return;
-        try { File.AppendAllText(LogPath, sb.ToString()); }
+        try { lock (FileLock) File.AppendAllText(LogPath, sb.ToString()); }
         catch { /* best effort */ }
     }
 
@@ -264,7 +264,7 @@ internal static class DiagnosticLog
 
         if (sb.Length > 0)
         {
-            try { File.AppendAllText(LogPath, sb.ToString()); }
+            try { lock (FileLock) File.AppendAllText(LogPath, sb.ToString()); }
             catch { /* best effort */ }
         }
     }
