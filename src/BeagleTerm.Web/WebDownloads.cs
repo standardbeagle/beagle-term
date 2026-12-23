@@ -28,7 +28,7 @@ internal sealed record DownloadStatus(string State, long Sent, long Size, string
 /// removed, Files turned off, signed out), Cancel, and this server's end stop its downloads at once, also the ones being sent, and
 /// the link with them. After <see cref="ResumeFor"/> only what is being sent goes on.</para>
 /// <para>A part is sent only to a browser that names the version it has (a strong ETag, made up here), and only when the host
-/// says the file is still that one or has just grown. Any other request gets the whole file as it is now.</para>
+/// says the file is still exactly the one it began with. Any other request gets the whole file as it is now.</para>
 /// <para>One slice is held per connection. The next is read from the host when the browser took the last, so a slow phone slows
 /// the reading and fills nothing. The length is sent first and any failure breaks the connection, so a browser never takes a
 /// part for the whole.</para>
@@ -106,15 +106,25 @@ internal sealed class WebDownloads : IDisposable
             Handed.Insert(i, (from, to));
         }
 
-        /// <summary>The byte before <paramref name="end"/> may never have arrived, so all is not with the browser.</summary>
-        public void Doubt(long end)
+        /// <summary>These bytes are not with the browser, or may not be.</summary>
+        public void Lack(long from, long to)
         {
-            var i = Handed.FindIndex(r => r.From < end && r.To >= end);
-            if (i < 0) return;
-            var (from, to) = Handed[i];
-            Handed.RemoveAt(i);
-            if (to > end) Handed.Insert(i, (end, to));
-            if (end - 1 > from) Handed.Insert(i, (from, end - 1));
+            for (var i = Handed.Count - 1; i >= 0; i--)
+            {
+                var (f, t) = Handed[i];
+                if (t <= from || f >= to) continue;
+                Handed.RemoveAt(i);
+                if (t > to) Handed.Insert(i, (to, t));
+                if (f < from) Handed.Insert(i, (f, from));
+            }
+        }
+
+        /// <summary>A connection that is over; broken off after its last byte, that byte may never have arrived.</summary>
+        public bool Remove(Connection connection, bool whole)
+        {
+            if (!Connections.Remove(connection)) return false;
+            if (!whole && connection.End > 0 && connection.At == connection.End) Lack(connection.End - 1, connection.End);
+            return true;
         }
     }
 
@@ -192,6 +202,8 @@ internal sealed class WebDownloads : IDisposable
             if (d is null || d.DeviceId != session.DeviceId) return Gone;
             first = d.State == "ready";
             if (first ? d.SessionId != session.SessionId || now - d.Since >= LinkLifetime : now - d.Started >= ResumeFor) return Gone;
+            // Of another version: refused before it takes the place of a connection that is sending.
+            if (!first && Named(context.Request.Headers) && context.Request.Headers.IfMatch != d.ETag) return (412, "changed");
             if (d.Idle)
             {
                 var active = _downloads.Values.Where(x => x.Running).ToList();
@@ -204,18 +216,18 @@ internal sealed class WebDownloads : IDisposable
             while (d.Connections.Count >= MaxConnections)
             {
                 var stillest = d.Connections.MinBy(c => c.Moved)!;
-                d.Connections.Remove(stillest);
+                d.Remove(stillest, whole: false);
                 dropped.Add(stillest);
             }
             d.Connections.Add(connection);
             (file, etag) = (d.File!, d.ETag);
         }
-        Drop(dropped);
 
         var response = context.Response;
         using var ended = d.Stop.Token.UnsafeRegister(static c => Cancel((CancellationTokenSource)c!), stop);
         try
         {
+            Drop(dropped);
             var wanted = first ? null : Wanted(context.Request.Headers, etag, file.Content.TotalSize);
             if (wanted is { Mismatch: true }) return (412, "changed");
             HostFileStream? content = first ? file.Content : null;
@@ -247,7 +259,12 @@ internal sealed class WebDownloads : IDisposable
             var size = file.Content.TotalSize;
             var isPart = content != file.Content;
             var end = isPart ? wanted!.Value.End : size;
-            lock (_lock) (connection.At, connection.End) = (from, end);
+            lock (_lock)
+            {
+                (connection.At, connection.End) = (from, end);
+                // What the browser asks for it does not have, whatever was handed over before.
+                if (isPart) d.Lack(from, end);
+            }
 
             // The browser may be slow or paused; ReceiverPatience is the bound here.
             if (context.Features.Get<IHttpMinResponseDataRateFeature>() is { } rate) rate.MinDataRate = null;
@@ -346,9 +363,7 @@ internal sealed class WebDownloads : IDisposable
     {
         lock (_lock)
         {
-            if (!d.Connections.Remove(connection) || d.State != "sending") return;
-            // Broken off after its last byte, that byte may not have arrived.
-            if (!whole && connection.At == connection.End) d.Doubt(connection.End);
+            if (!d.Remove(connection, whole) || d.State != "sending") return;
             if (d.Connections.Count > 0) return;
             d.Since = _auth.Time.GetUtcNow();
             if (d.Sent == d.Size && (whole || d.Size > 0)) (d.State, d.AsOf) = ("sent", d.File!.Content.AsOf);

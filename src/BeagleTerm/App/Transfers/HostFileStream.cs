@@ -38,6 +38,8 @@ internal sealed partial class HostFileStream
     {
         public readonly long Size = first.TotalSize;
         public readonly string? Identity = first.Identity;
+        /// <summary>Of the first look: what a resumed download must find again.</summary>
+        public readonly string? Version = first.Version;
         public readonly DateTimeOffset Started = started;
         /// <summary>The longest the file was seen, and its version then. Replaced under this object's lock.</summary>
         public volatile Look Last = new(first.TotalSize, first.Version);
@@ -119,7 +121,7 @@ internal sealed partial class HostFileStream
         // Before the read: another reader may see the file longer while this one waits for its answer.
         var before = _source.Last;
         var slice = await ReadAsync(_read, _offset, Math.Min(_sliceBytes, _end - _offset), _pause, ct);
-        if (unchanged && (slice.Changed || slice.TotalSize != before.Length || slice.Version != before.Version)) throw FileDownloadException.Changed();
+        if (unchanged && (slice.Changed || slice.TotalSize != _source.Size || slice.Version != _source.Version)) throw FileDownloadException.Changed();
         Take(slice, before);
     }
 

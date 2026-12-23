@@ -345,6 +345,54 @@ public sealed class WebDownloadsTests : IAsyncLifetime
         Assert.Equal(Bytes(0, _length, _salt), await ReadAll(whole));
     }
 
+    /// <summary>The connection the phone had lost still saw the longer file, which a running download takes for growth.</summary>
+    [Fact]
+    public async Task AFileSeenLongerByTheLostConnection_IsSentWholeToo()
+    {
+        _length = 40 * Slice;
+        var cookie = SignIn();
+        var (id, link) = await Begin(cookie);
+        _answer = offset =>
+        {
+            if (offset >= 2 * Slice) (_version, _length, _salt) = ("v2", 40 * Slice + 10, 7);
+            return offset >= 4 * Slice ? new TaskCompletionSource<HostFileSlice?>().Task : Task.FromResult<HostFileSlice?>(null);
+        };
+        var response = await Start(link, cookie);
+        var etag = response.Headers.ETag!.ToString();
+        await Handed(id, 4 * Slice);
+        response.Dispose();
+        await Ends(id, cookie, "interrupted", "disconnected");
+        _answer = null;
+        using var whole = await Resume(link, cookie, etag, $"bytes={Slice}-");
+        Assert.Equal(HttpStatusCode.OK, whole.StatusCode);
+        Assert.Equal(Bytes(0, _length, _salt), await ReadAll(whole));
+    }
+
+    /// <summary>The browser asks again for what it lost, though all was handed over; until it has that, nothing is "sent".</summary>
+    [Fact]
+    public async Task ASentFile_IsNotSentWhileTheBrowserLacksSome()
+    {
+        _length = 40 * Slice;
+        var cookie = SignIn();
+        var (id, link) = await Begin(cookie);
+        string etag;
+        using (var first = await Start(link, cookie))
+        {
+            etag = first.Headers.ETag!.ToString();
+            await ReadAll(first);
+        }
+        await Ends(id, cookie, "sent");
+        _answer = offset => offset >= 24 * Slice ? new TaskCompletionSource<HostFileSlice?>().Task : Task.FromResult<HostFileSlice?>(null);
+        var rest = await Resume(link, cookie, etag, $"bytes={20 * Slice}-");
+        Assert.Equal(HttpStatusCode.PartialContent, rest.StatusCode);
+        rest.Dispose();
+        await Ends(id, cookie, "interrupted", "disconnected");
+        _answer = null;
+        using var again = await Resume(link, cookie, etag, $"bytes={20 * Slice}-");
+        Assert.Equal(Bytes(20 * Slice, _length), await ReadAll(again));
+        await Ends(id, cookie, "sent");
+    }
+
     [Fact]
     public async Task AFileThatGrowsAfterItWentOn_KeepsTheLengthItWasOfferedWith()
     {
@@ -383,7 +431,7 @@ public sealed class WebDownloadsTests : IAsyncLifetime
 
     /// <summary>An extra connection that finds another file is refused, and the ones that are sending go on.</summary>
     [Theory]
-    [InlineData("bytes=20000000-")]
+    [InlineData("bytes=2000000-")]
     [InlineData("bytes=999999999999-")]
     public async Task AnExtraConnection_NeverStartsTheFileOver(string range)
     {
@@ -395,9 +443,10 @@ public sealed class WebDownloadsTests : IAsyncLifetime
         using var first = await Start(link, cookie);
         await Handed(id, 4 * Slice);
         _answer = null;
-        (_version, _length) = ("v2", _length + 10);
+        (_version, _identity) = ("v2", "file-2");
         using var second = await Resume(link, cookie, first.Headers.ETag!.ToString(), range, "If-Match");
         Assert.Equal(HttpStatusCode.PreconditionFailed, second.StatusCode);
+        (_version, _identity) = ("v1", "file-1");
         gate.SetResult(null);
         Assert.Equal(Bytes(0, 40 * Slice), await ReadAll(first));
         await Ends(id, cookie, "sent");
@@ -413,6 +462,10 @@ public sealed class WebDownloadsTests : IAsyncLifetime
         var etag = first.Headers.ETag!.ToString();
         var rest = await Task.WhenAll(Enumerable.Range(1, 3 * WebDownloads.MaxConnections).Select(i => Resume(link, cookie, etag, $"bytes={i}-")));
         Assert.InRange(_auth.Downloads!.ConnectionsOf(id), 1, WebDownloads.MaxConnections);
+        var before = _auth.Downloads.ConnectionsOf(id);
+        using (var stale = await Resume(link, cookie, "\"other\"", "bytes=1-", "If-Match"))
+            Assert.Equal(HttpStatusCode.PreconditionFailed, stale.StatusCode);
+        Assert.Equal(before, _auth.Downloads.ConnectionsOf(id));
         foreach (var r in rest) r.Dispose();
         Assert.Equal("sending", (await Status(id, cookie)).State);
     }
