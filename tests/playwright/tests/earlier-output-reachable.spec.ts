@@ -297,6 +297,157 @@ test.describe('output above a terminal stays reachable', () => {
   }
   const slowly = (word: string, n: number) => `1..${n} | ForEach-Object { "${word}-$_"; Start-Sleep -Milliseconds 30 }`;
 
+  // ---- Opening a finished block: the end stays the end, whenever it is opened ----
+
+  const fromEnd = (page: Page) => scroller(page).evaluate((el) => Math.round(el.scrollHeight - el.clientHeight - el.scrollTop));
+  const caret = (page: Page, word: string) => page.locator(`${active} .execution-block`)
+    .filter({ hasText: `ForEach-Object { "${word}-` }).locator('.collapse-toggle').first();
+  /** Long after a command ended: any grace period for its last rows is over. */
+  const LONG_AFTER_MS = 2500;
+
+  // The short block's caret is in view at the end; the long one's is reached by scrolling up, and folding it brings
+  // everything into view, so the pane is at its end again.
+  for (const [name, lines] of [['short', 10], ['longer than the pane', 200]] as const) {
+    test(`a finished block (${name}) opened long after it ended leaves a pane that was at its end there`, async ({ page }) => {
+      await open(page);
+      if (lines < 100) await print(page, 'before', 200);
+      await print(page, 'early', lines);
+      await page.waitForTimeout(LONG_AFTER_MS);
+      await wheelOver(page, scroller(page), 20_000);
+      await expect.poll(() => fromEnd(page)).toBeLessThanOrEqual(1);
+      const toggle = caret(page, 'early');
+      if (lines < 100) await expect(toggle, 'the reader need not scroll to reach it').toBeInViewport();
+      await toggle.click();
+      await expect(toggle).toHaveAttribute('aria-expanded', 'false');
+      await expect.poll(() => fromEnd(page), { message: 'the folded block leaves the pane at its end' }).toBeLessThanOrEqual(1);
+      await toggle.click();
+      await expect(toggle).toHaveAttribute('aria-expanded', 'true');
+      await expect.poll(() => seen(page, `early-${lines}`), { message: 'the latest output went out of view' }).toBe(true);
+      await expect.poll(() => fromEnd(page)).toBeLessThanOrEqual(1);
+    });
+  }
+
+  const topOf = async (l: Locator) => (await l.boundingBox())!.y;
+  const isOpen = (toggle: Locator, open: boolean) => expect(toggle).toHaveAttribute('aria-expanded', String(open));
+  /** Presses a header's caret; how far the header moved on the screen, once everything has settled. */
+  async function press(page: Page, toggle: Locator, open: boolean): Promise<number> {
+    const before = await topOf(toggle);
+    await toggle.click();
+    await isOpen(toggle, open);
+    await page.waitForTimeout(400);
+    return Math.abs((await topOf(toggle)) - before);
+  }
+
+  test('at the end, an older block opened stays where it was pressed, and the next command is followed', async ({ page }) => {
+    await open(page);
+    await print(page, 'before', 200);
+    await print(page, 'early', 10);
+    await print(page, 'late', 5);
+    await page.waitForTimeout(LONG_AFTER_MS);
+    await wheelOver(page, scroller(page), 20_000);
+    await expect.poll(() => fromEnd(page)).toBeLessThanOrEqual(1);
+    const toggle = caret(page, 'early');
+    await expect(toggle).toBeInViewport();
+    // Folding takes the lines below it away: the output keeps touching the command bar, so the header comes down.
+    await toggle.click();
+    await isOpen(toggle, false);
+    await expect.poll(() => fromEnd(page)).toBeLessThanOrEqual(1);
+    await page.waitForTimeout(400);
+    expect(await press(page, toggle, true), 'opening the block moved its header').toBeLessThanOrEqual(2);
+    expect(await fromEnd(page), 'the reader is at the block they opened, not at the end').toBeGreaterThan(50);
+    await runCommand(page, slowly('next', 60));
+    await expect.poll(() => seen(page, 'next-60'), { timeout: 30_000, message: 'the next output ran on out of view' }).toBe(true);
+  });
+
+  test('at the end, an older block opened is not taken out of view by a command still printing below it', async ({ page }) => {
+    await open(page);
+    await print(page, 'before', 200);
+    await print(page, 'early', 10);
+    await runCommand(page, '1..14 | ForEach-Object { "late-$_"; Start-Sleep -Milliseconds 500 }');
+    await expect(scroller(page)).toContainText('late-2', { timeout: 30_000 });
+    const toggle = caret(page, 'early');
+    await toggle.click();
+    await isOpen(toggle, false);
+    await expect.poll(() => fromEnd(page)).toBeLessThanOrEqual(1);
+    const before = await topOf(toggle);
+    await toggle.click();
+    await isOpen(toggle, true);
+    await expect(scroller(page)).toContainText('late-14', { timeout: 30_000 });
+    await page.waitForTimeout(400);
+    // A line can land between the look and the press; the ten lines opened and those printed since cannot.
+    expect(Math.abs((await topOf(toggle)) - before), 'the output below took the opened block away').toBeLessThan(45);
+  });
+
+  test('a reader who scrolled up stays where they are when they fold and open a finished block', async ({ page }) => {
+    await open(page);
+    for (const word of ['early', 'middle', 'late']) await print(page, word, 200);
+    await page.waitForTimeout(LONG_AFTER_MS);
+    for (const word of ['early', 'middle']) {
+      const toggle = caret(page, word);
+      await toggle.scrollIntoViewIfNeeded();
+      await scroller(page).evaluate((el, y) => { el.scrollTop += y - el.getBoundingClientRect().top - 200; }, await topOf(toggle));
+      await page.waitForTimeout(200);
+      await expect.poll(() => fromEnd(page), { message: 'the reader must be away from the end' }).toBeGreaterThan(500);
+      expect(await press(page, toggle, false), `folding ${word} moved its header`).toBeLessThanOrEqual(2);
+      expect(await press(page, toggle, true), `opening ${word} moved its header`).toBeLessThanOrEqual(2);
+    }
+  });
+
+  test('output that is drawn late moves only a reader who is at the end', async ({ page }) => {
+    await open(page);
+    for (const word of ['early', 'middle', 'late']) await print(page, word, 100);
+    await page.waitForTimeout(LONG_AFTER_MS);
+    // What a view that loads late does: the block grows, and nobody pressed anything.
+    const grow = (word: string) => page.locator(`${active} .execution-block`).filter({ hasText: `ForEach-Object { "${word}-` }).first()
+      .evaluate((el) => { const late = document.createElement('div'); late.style.height = '300px'; el.append(late); });
+    const toggle = caret(page, 'middle');
+    const settled = () => page.waitForTimeout(400);
+    await wheelOver(page, scroller(page), 20_000);
+    await expect.poll(() => fromEnd(page)).toBeLessThanOrEqual(1);
+    await grow('late');
+    await settled();
+    expect(await fromEnd(page), 'the end went out of view').toBeLessThanOrEqual(1);
+
+    // Up in the middle block: its header is above the view, and all of the early block with it.
+    // The last thing pressed is the late block's caret (print), and that block has grown since: neither may bring the
+    // reader back to it.
+    await toggle.scrollIntoViewIfNeeded();
+    await scroller(page).evaluate((el, y) => { el.scrollTop += y - el.getBoundingClientRect().top + 300; }, await topOf(toggle));
+    await settled();
+    const before = await topOf(toggle);
+    for (const [word, where] of [['late', 'below'], ['early', 'above']] as const) {
+      await grow(word);
+      await settled();
+      expect(Math.abs((await topOf(toggle)) - before), `growth ${where} the view moved the reader`).toBeLessThanOrEqual(2);
+    }
+  });
+
+  test('entry at the top: opening an older finished block does not take the reader to the bottom', async ({ page }) => {
+    await open(page);
+    const entry = (at: 'top' | 'bottom') => page.evaluate(async (v) => {
+      const m = (await import('/src/lib/stores/settings.svelte.ts' as string)) as
+        { settingsStore: { setInputPosition(v: 'top' | 'bottom'): void } };
+      m.settingsStore.setInputPosition(v);
+    }, at);
+    await entry('top');
+    try {
+      await print(page, 'early', 200);
+      await print(page, 'late', 60);
+      await page.waitForTimeout(LONG_AFTER_MS);
+      const toggle = caret(page, 'early');
+      await toggle.scrollIntoViewIfNeeded();
+      await toggle.click();
+      await expect(toggle).toHaveAttribute('aria-expanded', 'false');
+      const top = (await toggle.boundingBox())!.y;
+      await toggle.click();
+      await expect(toggle).toHaveAttribute('aria-expanded', 'true');
+      await page.waitForTimeout(500);
+      expect(Math.abs((await toggle.boundingBox())!.y - top), 'opening the block moved the reader').toBeLessThanOrEqual(2);
+    } finally {
+      await entry('bottom');
+    }
+  });
+
   test('scrolled up, a new command with long output is followed to its end; scrolling up again is kept', async ({ page }) => {
     await open(page);
     await print(page, 'early', 200);
