@@ -14,11 +14,12 @@ namespace BeagleTerm.Tests.Sessions;
 /// </summary>
 public class SessionRegistrySaveRetryTests : IDisposable
 {
-    private readonly string _dir = Path.Combine(Path.GetTempPath(), $"beagleterm-registry-{Guid.NewGuid():N}");
+    private readonly TestTempDir _temp = TestTempDir.Create("registry");
+    private string _dir => _temp.File("reg");
 
     public void Dispose()
     {
-        try { if (Directory.Exists(_dir)) Directory.Delete(_dir, recursive: true); } catch { }
+        _temp.Dispose();
     }
 
     [SkippableFact]

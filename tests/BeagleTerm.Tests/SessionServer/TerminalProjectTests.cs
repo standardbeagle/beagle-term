@@ -15,7 +15,7 @@ namespace BeagleTerm.Tests.Sessions;
 
 /// <summary>
 /// A terminal inside a git work tree is in that project, wherever in the tree it is and however it got there
-/// (docs/design/terminal-names.md). Agents that ran in repositories showed no project at all on the Sessions rail,
+/// (docs/design/terminal-names.md). Agents that ran in repositories showed no project at all on the Desktops rail,
 /// because the daemon read the project from the directory a terminal STARTED in — a shell opened in the home folder
 /// that then <c>cd</c>'d into a repository and started Claude stayed "nowhere" for its whole life. The daemon now
 /// reads where the terminal is (<c>/proc/&lt;pid&gt;/cwd</c> of its foreground program on Linux) and resolves it with
@@ -24,7 +24,8 @@ namespace BeagleTerm.Tests.Sessions;
 /// </summary>
 public class TerminalProjectTests : IDisposable
 {
-    private readonly string _root = Path.Combine(Path.GetTempPath(), "bt-term-project-" + Guid.NewGuid().ToString("N")[..8]);
+    private readonly TestTempDir _temp = TestTempDir.Create("term-project");
+    private string _root => _temp.File("r");
     private readonly List<Process> _children = [];
 
     public TerminalProjectTests() => Directory.CreateDirectory(_root);
@@ -37,7 +38,7 @@ public class TerminalProjectTests : IDisposable
             try { child.WaitForExit(TestTimeouts.Hang); } catch (Exception) { }
             child.Dispose();
         }
-        try { Directory.Delete(_root, recursive: true); } catch (Exception) { }
+        _temp.Dispose();
     }
 
     /// <summary>A reader that never delivers: the terminal stays running for as long as the test reads it.</summary>

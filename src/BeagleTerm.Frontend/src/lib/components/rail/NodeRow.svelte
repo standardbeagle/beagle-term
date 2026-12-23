@@ -74,7 +74,7 @@
     posinset: number;
     setsize: number;
     onActivate: (node: RailNode) => void;
-    /** Tree depth: 2 under a desktop (Sessions); 2 or 3 under a project/checkout (Projects). */
+    /** Tree depth: 2 under a desktop (Desktops); 2 or 3 under a project/checkout (Projects). */
     level?: number;
     /** A trailing breadcrumb (Projects: the desktop's name, §6.3), shown whole or not at all. */
     crumb?: string;
@@ -118,7 +118,7 @@
     /** Status badges this terminal's program set (activity-badges.ts). Never attention. */
     badges?: OwnedBadge[];
     /**
-     * How the Sessions tree says a program (process-line.ts): its project, what it is about, and what it is doing. One
+     * How the Desktops tree says a program (process-line.ts): its project, what it is about, and what it is doing. One
      * line, so a dozen fit; two for the one that needs the user, whose words are never cut, and for a row with more to
      * say (another machine, a failure). Absent (the Projects lens, a task): the row's older two lines.
      */
@@ -256,7 +256,8 @@
   const where = $derived(notRunning && process ? processCwdDisplay(process, chat) : null);
 
   const awaitsPlace = $derived.by(() => {
-    if (!placeGrace || notRunning || whoLine) return false;
+    // Nothing to wait for once the row says where it works: its project, or an older row's who-line.
+    if (!placeGrace || notRunning || (line ? line.leadIsProject : whoLine)) return false;
     // Only where a place is still on its way: a PTY the daemon lists (an inline terminal, a terminal tile) while a
     // host's listing is still to come; a PowerShell tab until its session connects, whose reply carries the shell's
     // place (terminal-places noteShell). Nothing for a terminal started after either: no place is coming then.
@@ -308,6 +309,8 @@
   /** A title that is cut is whole in its tooltip; the command is in the details card. */
   const wholeDetail = $derived([detail?.text, detail?.beside ?? sideBranch].filter(Boolean).join(' · '));
   const hasDetail = $derived(!!(detail?.text || detail?.beside));
+  /** The title moves to a second line once the project is known and leads: that line is there from the start. */
+  const keepsLine = $derived(!!line && awaitsPlace && !hasDetail && !oneLine);
   /** The second line of a `line` row: only what the first does not say. */
   const more = $derived(phrases.filter((p) => p.key === 'why' || p.key === 'cwd' || p.key.startsWith('fail')));
   /** The words of a `line` row as drawn: the state is beside the project, and the title under both unless it has no line of its own. */
@@ -325,7 +328,7 @@
 <!-- svelte-ignore a11y_click_events_have_key_events (the tree owns the keys) -->
 <div
   class="node"
-  class:two={line ? (hasDetail && !oneLine) || more.length > 0 || !!node.hostLabel : twoLines}
+  class:two={line ? (hasDetail && !oneLine) || keepsLine || more.length > 0 || !!node.hostLabel : twoLines}
   class:line={!!line}
   class:needs-you={!!line && needsYou}
   class:ended={isEnded}
@@ -432,6 +435,7 @@
     </span>
     {#if line}
       {#if detail && hasDetail && !oneLine}<span class="d2"><span class="d2t" class:branch={detail.isBranch} data-testid="rail-about" title={wholeDetail}>{detail.text ?? ''}{#if detail.beside}<span class="tw">{detail.text ? ' · ' : ''}{detail.beside}</span>{/if}</span>{#if sideBranch}<span class="d2b branch">{sideBranch}</span>{/if}</span>{/if}
+      {#if keepsLine}<span class="d2" aria-hidden="true" data-testid="meta-skeleton"><span class="bar"></span></span>{/if}
       {#if more.length > 0 || node.hostLabel}<MetaLine phrases={more} lead={node.hostLabel ? hostLead : undefined} />{/if}
     {:else if twoLines}
       <MetaLine phrases={orb === null && !isEnded ? phrases.filter((p) => p.key !== 'state') : phrases} lead={node.hostLabel ? hostLead : undefined} />
@@ -644,6 +648,15 @@
     white-space: nowrap;
   }
   .d2b { color: var(--text-subtle); }
+  /* The line before its words are known: a quiet bar, as in MetaLine. */
+  .d2 .bar {
+    align-self: center;
+    width: 7.5em;
+    max-width: 100%;
+    height: 0.7em;
+    border-radius: 3px;
+    background: color-mix(in srgb, var(--text-subtle) 22%, transparent);
+  }
   .d2t { flex: 0 1 auto; max-width: 100%; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
   .branch::before { content: '⎇ '; opacity: 0.8; }
   /* Who works there, as on the dock's tile: small and neutral. */

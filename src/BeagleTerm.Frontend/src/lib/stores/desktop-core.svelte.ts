@@ -151,7 +151,7 @@ export function createDesktopCore(ctx: DesktopContext) {
   }
 
   /** The reopening desktop the user asked for last, and what was in front then. Going anywhere else ends the wish. */
-  let wanted: { id: string; from: string | null; front: string | null } | null = null;
+  let wanted: { id: string; from: string | null; front: string | null; onShown?: () => void } | null = null;
   /** The process in front of a desktop, the tab its pane shows, and how often the user picked a tab (away and back counts). */
   const frontOf = (id: string | null) => {
     const front = ctx.getDesktops().find((d) => d.id === id)?.foregroundProcessId;
@@ -169,12 +169,15 @@ export function createDesktopCore(ctx: DesktopContext) {
    * neither list, and the OverlayManager reads "in neither list" as "shut down" — it closed the
    * desktop's editor, viewer and backgrounded chats in the gap. So the entry is only marked
    * pending, which is also the "reattaching…" affordance the sidebar shows.
+   *
+   * `onShown` runs once its contents are on the page (to bring one of its terminals to the front); never on a failure, nor
+   * when the user went elsewhere meanwhile. Asked again while it reopens, the last call's counts.
    */
-  function reattachDesktop(id: string) {
+  function reattachDesktop(id: string, onShown?: () => void) {
     const entry = ctx.getDetachedDesktops().find((d) => d.id === id);
     if (!entry) return;
     const from = ctx.getActiveDesktopId();
-    wanted = { id, from, front: frontOf(from) };
+    wanted = { id, from, front: frontOf(from), onShown };
     if (entry.reattaching) return;
     flushSync(() => {
       reattachFailures.clear(id);
@@ -193,9 +196,13 @@ export function createDesktopCore(ctx: DesktopContext) {
         // Closing the one in front brings another forward too, which is no visit.
         // Nor over a process or a tab that took the front since (a split, a new terminal, a file): the user may be typing in it.
         const activate = wanted?.id === id && wanted.from === ctx.getActiveDesktopId() && wanted.front === frontOf(wanted.from);
+        const shown = wanted?.onShown;
         ctx.renderReattachedDesktop(id, outcome.value.desktops ?? [], { activate });
         // Back as a tab: its foreground takes the keyboard once it is on screen.
-        if (activate) centerFocus.request(id);
+        if (activate) {
+          centerFocus.request(id);
+          shown?.();
+        }
         return;
       }
       // A silence timeout is not a failure REPORT, so nothing is deleted — but it is still a
