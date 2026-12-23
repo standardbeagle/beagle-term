@@ -33,7 +33,8 @@ public class PipesTranscriptRedactionTests
         SecretLeaseCache.Process.Lease(
             [new SecretLease(name, [], canary, SecretDelivery.Auto, DateTimeOffset.MaxValue)], replace: false);
 
-        var root = Path.Combine(Path.GetTempPath(), $"beagle-pipes-redact-{Guid.NewGuid():N}");
+        using var temp = TestTempDir.Create("pipes");
+        var root = temp.File("root");
         var pty = new OnceThenOpenPty(Encoding.UTF8.GetBytes($"{{\"type\":\"x\",\"key\":\"{canary}\"}}\n"));
         var model = new ProcessModel
         {
@@ -66,7 +67,6 @@ public class PipesTranscriptRedactionTests
         {
             process.Dispose();
             SecretLeaseCache.Process.Revoke([name]);
-            try { Directory.Delete(root, recursive: true); } catch (IOException) { }
         }
     }
 
@@ -83,7 +83,8 @@ public class PipesTranscriptRedactionTests
             Command = "claude", Name = "claude", StartedAt = DateTime.UtcNow,
         };
         var token = ProcessTokens.Issue(model.Id);
-        var root = Path.Combine(Path.GetTempPath(), $"beagle-pipes-token-{Guid.NewGuid():N}");
+        using var temp = TestTempDir.Create("pipes");
+        var root = temp.File("root");
         var pty = new OnceThenOpenPty(Encoding.UTF8.GetBytes($"{{\"type\":\"x\",\"env\":\"BEAGLE_PROCESS_TOKEN={token}\"}}\n"));
         var process = new ManagedProcess(model, pty, onExited: null, hasScreen: false);
         try
@@ -111,7 +112,6 @@ public class PipesTranscriptRedactionTests
         {
             process.Dispose();
             ProcessTokens.Revoke(model.Id);
-            try { Directory.Delete(root, recursive: true); } catch (IOException) { }
         }
     }
 
