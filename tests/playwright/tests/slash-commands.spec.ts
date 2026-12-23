@@ -26,7 +26,6 @@ import {
   focusXterm,
   cmEditor,
   cmContent,
-  closeDockedProcesses,
 } from '../fixtures';
 
 // Not serial: each test resets its own state, and a serial file skips everything after the first
@@ -188,7 +187,8 @@ test.describe('/claude command', () => {
     await expect.soft(textarea(page), 'shell input enabled').toBeEnabled(SOFT);
 
     // Shut down from its card, it is gone; /claude then opens a new conversation that works.
-    await closeDockedProcesses(page);
+    page.once('dialog', (d) => void d.accept());
+    await docked.getByTestId('dock-shutdown').click();
     await expect(docked, 'its card is gone').toHaveCount(0, { timeout: 10_000 });
     await expect(claudeChat(page), 'the ended chat is gone').toHaveCount(0, { timeout: 10_000 });
     await openClaude(page);
