@@ -19,6 +19,7 @@
   import GitCommitForm from './GitCommitForm.svelte';
   import GitRefsPanel from './GitRefsPanel.svelte';
   import { ConfirmGate, refNameProblem, readStartOutcome } from './git-ops';
+  import { extractMergeState, operationInProgress } from './git-conflict';
   import { keybindingsStore, type GitAction } from '$lib/stores/keybindings.svelte';
   import { watchGitRepo } from './git-watch';
 
@@ -477,7 +478,7 @@
    */
   async function followRepository(): Promise<void> {
     await refreshStatus();
-    if (hasConflicts) await loadMergeState();
+    if (hasConflicts || mergeState) await loadMergeState();
     if (activeTab === 'log') await loadLog();
     else if (activeTab === 'branches') await loadBranches(showRemoteBranches);
     else if (refsPanel) await refsPanel.reload();
@@ -589,7 +590,8 @@
   {/if}
 
   <!-- Merge/Rebase conflict banner -->
-  {#if hasConflicts && mergeState}
+  <!-- Stays after the last file is resolved: that is when Continue is needed. -->
+  {#if mergeState && (hasConflicts || operationInProgress(extractMergeState(mergeState)))}
     {#await import('./GitConflictWidget.svelte') then { default: GitConflictWidget }}
       <!-- Same repository, so the same bound client: the nested view must never resolve conflicts
            in a different working tree from the status above it. -->

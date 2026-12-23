@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { onDestroy } from 'svelte';
+  import { onDestroy, untrack } from 'svelte';
   import type { GitClient } from '$lib/stores/git';
   import { refillOnChange } from './git-watch';
   import {
@@ -91,6 +91,26 @@
 
   let resolvedFiles = $state<Set<string>>(new Set());
 
+  // Which stop this is. A file can conflict again at a later commit, so what was chosen for one stop
+  // says nothing about the next.
+  const operationStep = $derived(
+    `${operationLabel}:${merge.mergeHead}:${merge.rebase?.currentCommit ?? ''}:${rebaseStep}`
+  );
+  $effect(() => {
+    void operationStep;
+    untrack(() => {
+      selectedFilePath = null;
+      conflictParsed = null;
+      disarm();
+    });
+  });
+  // Fresh state is the truth about what is still unresolved: a file it lists is, whatever was
+  // pressed here before.
+  $effect(() => {
+    void data;
+    untrack(() => { resolvedFiles = new Set(); });
+  });
+
   // Rebase todo editing
   let editingTodo = $state(false);
   let editableTodo = $state<Array<{ action: string; hash: string; subject: string }>>([]);
@@ -122,7 +142,12 @@
       return false;
     }
     if (outcome.value.success === false) {
-      showFeedback(outcome.value.error ?? `${label} failed`, 'error');
+      // Continue and Skip also "fail" when the next commit conflicts: the state has moved on, and
+      // the view must show the new conflict rather than the one just answered.
+      const before = operationStep;
+      await refreshMergeState();
+      if (hasOperation && operationStep !== before) showFeedback('Stopped at the next commit that conflicts', 'error');
+      else showFeedback(outcome.value.error ?? `${label} failed`, 'error');
       return false;
     }
     onSuccess?.();
@@ -271,8 +296,11 @@
     conflictParsed ? conflictParsed.regions.filter(r => r.resolution === null).length : 0
   );
 
-  const allFilesResolved = $derived(
-    conflictedFilePaths.length > 0 && conflictedFilePaths.every(p => resolvedFiles.has(p))
+  // True for an empty list too: a file leaves the list when it is resolved, so after the last one
+  // there is nothing left but to continue.
+  const allFilesResolved = $derived(conflictedFilePaths.every(p => resolvedFiles.has(p)));
+  const editorOpen = $derived(
+    selectedFilePath !== null && conflictedFilePaths.includes(selectedFilePath) && !resolvedFiles.has(selectedFilePath)
   );
 </script>
 
@@ -413,7 +441,7 @@
   </div>
 
   <!-- Conflict resolution editor -->
-  {#if selectedFilePath && !resolvedFiles.has(selectedFilePath)}
+  {#if editorOpen}
     <div class="conflict-editor">
       {#if conflictLoading}
         <div class="editor-loading">Loading conflicts for {selectedFilePath}...</div>
