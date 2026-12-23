@@ -38,6 +38,7 @@ internal sealed class ReadinessProbe
     internal static readonly TimeSpan DegradedTtl = TimeSpan.FromSeconds(5);
 
     private readonly Func<(string Status, string? Reason)> _probe;
+    private readonly Func<Func<(string Status, string? Reason)>, Task<(string Status, string? Reason)>> _start;
     private readonly Func<long> _nowTicks;
     private readonly Func<long> _lastEvidenceTicks;
     private readonly Func<long> _lastConstructionTicks;
@@ -52,10 +53,13 @@ internal sealed class ReadinessProbe
     /// <param name="nowTicks">Monotonic milliseconds (<see cref="Environment.TickCount64"/>).</param>
     /// <param name="lastEvidenceTicks">The same clock at the last positive evidence, 0 for none.</param>
     /// <param name="lastConstructionTicks">The same clock at the last host constructed, 0 for none.</param>
+    /// <param name="start">Starts the probe on a thread of its own; a test can refuse it one.</param>
     internal ReadinessProbe(
         Func<(string Status, string? Reason)> probe, Func<long> nowTicks, Func<long> lastEvidenceTicks,
-        Func<long> lastConstructionTicks)
+        Func<long> lastConstructionTicks,
+        Func<Func<(string Status, string? Reason)>, Task<(string Status, string? Reason)>>? start = null)
     {
+        _start = start ?? (work => DedicatedThread.Run("health-probe", work));
         _probe = probe;
         _nowTicks = nowTicks;
         _lastEvidenceTicks = lastEvidenceTicks;
@@ -108,19 +112,14 @@ internal sealed class ReadinessProbe
                 _waitLogged = false;
                 // A thread of its own: the probe waits behind any host being built, for seconds.
                 // Only ever one, because a probe in flight is reused above.
-                _inFlight = DedicatedThread.Run("health-probe", RunAndCache);
+                _inFlight = _start(RunAndCache);
+                // Refused its thread by the system: no session could be built now either.
+                if (_inFlight.IsFaulted) _inFlight = Task.FromResult(Failed(_inFlight.Exception!.InnerException!));
             }
             probe = _inFlight;
         }
 
-        // The system refused the probe its thread (RunAndCache itself never throws): nothing can be built now.
-        if (probe.IsFaulted)
-        {
-            RpcErrorScrub.LogFault("health probe", probe.Exception!.InnerException!);
-            return ("degraded", "Runspace creation failed");
-        }
-
-        // A completed probe answers directly. An in-flight one is NOT
+        // A completed probe answers directly (RunAndCache never throws). An in-flight one is NOT
         // waited for: health is on the null ordering key so it never parks a dispatch thread.
         if (probe.IsCompleted)
             return probe.Result;
@@ -145,11 +144,18 @@ internal sealed class ReadinessProbe
     {
         (string Status, string? Reason) result;
         try { result = _probe(); }
-        catch (Exception ex)
-        {
-            RpcErrorScrub.LogFault("health probe", ex);
-            result = ("degraded", "Runspace creation failed");
-        }
+        catch (Exception ex) { return Failed(ex); }
+        return Cache(result);
+    }
+
+    private (string Status, string? Reason) Failed(Exception ex)
+    {
+        RpcErrorScrub.LogFault("health probe", ex);
+        return Cache(("degraded", "Runspace creation failed"));
+    }
+
+    private (string Status, string? Reason) Cache((string Status, string? Reason) result)
+    {
         lock (_lock)
         {
             _lastResult = result;

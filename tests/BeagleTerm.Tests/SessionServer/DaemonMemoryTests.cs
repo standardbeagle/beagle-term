@@ -175,6 +175,23 @@ public class ReadinessProbeTests
         Assert.Equal((false, true), thread);
     }
 
+    /// <summary>A probe the system refuses a thread is a failed one: said, and kept for its short time.</summary>
+    [Fact]
+    public void AProbeRefusedItsThread_IsDegraded_AndTriedAgainOnlyAfterTheTtl()
+    {
+        long now = 10_000_000;
+        var probe = new ReadinessProbe(() => ("ok", null), () => now, () => 0, () => 0,
+            _ => Task.FromException<(string Status, string? Reason)>(new OutOfMemoryException("no thread")));
+
+        Assert.Equal("degraded", probe.Check().Status);
+        Assert.Equal("degraded", probe.Check().Status);
+        Assert.Equal(1, probe.ProbesStarted);
+
+        now += (long)ReadinessProbe.DegradedTtl.TotalMilliseconds + 1;
+        Assert.Equal("degraded", probe.Check().Status);
+        Assert.Equal(2, probe.ProbesStarted);
+    }
+
     /// <summary>The daemon's real probe, minimal runspace and all, still answers.</summary>
     [Fact]
     public async Task DefaultProbe_OnAHealthySystem_IsOk()

@@ -2,6 +2,8 @@ using System.Collections.Concurrent;
 using System.Text;
 using System.Text.Json;
 using BeagleTerm.SessionServer;
+using BeagleTerm.SessionServer.LiveUpgrade;
+using BeagleTerm.Sessions;
 using BeagleTerm.Terminal;
 using BeagleTerm.Tests.Helpers;
 using Xunit;
@@ -119,6 +121,59 @@ public class SessionBuildQueueTests
         Assert.Equal("built", await build.WaitAsync(Bound));
     }
 
+    /// <summary>
+    /// The limit is on the build that has the turn, not on the wait: a long queue of healthy builds
+    /// used to run out of patience all at once and start every build together.
+    /// </summary>
+    [Fact]
+    public async Task ALongQueue_KeepsWaiting_WhileTheBuildInFrontIsYoung_AndGoesAheadOnceItIsOld()
+    {
+        using var release = new ManualResetEventSlim();
+        var time = new Microsoft.Extensions.Time.Testing.FakeTimeProvider();
+        var maxWait = TimeSpan.FromMilliseconds(20);
+        var queue = new SessionBuildQueue(maxWait, time);
+        var held = queue.BuildAsync(() => release.Wait(Bound), CancellationToken.None);
+        try
+        {
+            var waiting = Enumerable.Range(0, 20).Select(i => queue.BuildAsync(() => i, CancellationToken.None)).ToArray();
+            await Task.Delay(maxWait * 10); // every wait has run out several times; the build is still young on its clock
+            Assert.Equal(20, queue.WaitingForTest);
+            Assert.DoesNotContain(waiting, w => w.IsCompleted);
+
+            time.Advance(maxWait);
+            await Task.WhenAll(waiting).WaitAsync(Bound);
+            Assert.False(held.IsCompleted);
+        }
+        finally { release.Set(); }
+        await held.WaitAsync(Bound);
+    }
+
+    /// <summary>
+    /// A wait lasts what the build in front has left, not the whole limit over again. The limit here
+    /// is an hour, so a wait that starts afresh never ends within the test.
+    /// </summary>
+    [Fact]
+    public async Task BehindAnOldBuild_TheWaitIsOnlyWhatThatBuildHasLeft()
+    {
+        using var release = new ManualResetEventSlim();
+        var time = new Microsoft.Extensions.Time.Testing.FakeTimeProvider();
+        var maxWait = TimeSpan.FromHours(1);
+        var queue = new SessionBuildQueue(maxWait, time);
+        var held = queue.BuildAsync(() => release.Wait(Bound), CancellationToken.None);
+        try
+        {
+            time.Advance(maxWait - TimeSpan.FromMilliseconds(20));
+            var early = queue.BuildAsync(() => 1, CancellationToken.None);
+            Assert.Equal(1, queue.WaitingForTest);
+            time.Advance(TimeSpan.FromMilliseconds(20));
+            Assert.Equal(1, await early.WaitAsync(Bound));
+            Assert.Equal(2, await queue.BuildAsync(() => 2, CancellationToken.None).WaitAsync(Bound));
+            Assert.False(held.IsCompleted);
+        }
+        finally { release.Set(); }
+        await held.WaitAsync(Bound);
+    }
+
     /// <summary>Behind a build that hangs the next one goes ahead, as it did before.</summary>
     [Fact]
     public async Task BehindAHangingBuild_TheNextGoesAheadWhenTheWaitIsOver()
@@ -189,6 +244,29 @@ public sealed class ConnectBuildQueueTests : IAsyncLifetime
 
         Assert.Empty(_managers);
         Assert.Empty(_clients);
+        Assert.Empty(_index);
+    }
+
+    /// <summary>A live upgrade's rebuild waits in the same queue, and a cancelled one leaves nothing either.</summary>
+    [Fact]
+    public async Task ARebuildAfterALiveUpgrade_WaitsInTheSameQueue()
+    {
+        using var release = new ManualResetEventSlim();
+        using var cancel = new CancellationTokenSource();
+        var held = _handler.Builds.BuildAsync(() => release.Wait(Bound), CancellationToken.None);
+        try
+        {
+            var rebuild = _handler.RebuildForHandoverAsync(
+                new HandedManager("handed", "key:handed", nameof(ConnectionKind.Local), ConnectionUri: null, Cwd: null), [], cancel.Token);
+            Assert.Equal(1, _handler.Builds.WaitingForTest);
+            Assert.False(rebuild.IsCompleted);
+
+            cancel.Cancel();
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => rebuild.WaitAsync(Bound));
+        }
+        finally { release.Set(); }
+        await held.WaitAsync(Bound);
+        Assert.Empty(_managers);
         Assert.Empty(_index);
     }
 

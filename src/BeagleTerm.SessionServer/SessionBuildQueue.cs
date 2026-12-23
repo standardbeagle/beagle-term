@@ -38,20 +38,26 @@ internal static class DedicatedThread
 }
 
 /// <summary>
-/// One session build at a time, for every path that builds a session manager's host in this daemon
-/// (<c>sm.connect</c>, and a live upgrade rebuilding what it was handed).
+/// One session build at a time, for <c>sm.connect</c> and for a live upgrade rebuilding what it was
+/// handed.
 ///
 /// <para>
 /// What bounds the threads: waiting for a turn is asynchronous and holds none, so a restore of many
-/// desktops has one build thread, however many wait. Connects under one key wait for each other before
-/// they get here (<c>SessionManagerRegistry.EnterKeyLockAsync</c>), so repeated reconnects add none
-/// either. The wait for a turn is bounded, like <see cref="PowerShellWarmup"/>'s own: behind a build
-/// that hangs, the next go ahead without a turn, and then it is one thread per session key at most.
+/// desktops has one build thread, however many wait and however long the queue takes, as long as each
+/// build ends within <paramref name="maxWait"/>. Only behind a build that has run longer than that do
+/// the waiting ones go ahead without a turn: a wedged build must not leave every other desktop
+/// without a shell. Then it is one thread per session key (connects under one key wait for each other
+/// before they get here, <c>SessionManagerRegistry.EnterKeyLockAsync</c>), within the dispatcher's
+/// limit on requests in flight.
 /// </para>
 /// </summary>
-internal sealed class SessionBuildQueue(TimeSpan maxWait)
+internal sealed class SessionBuildQueue(TimeSpan maxWait, TimeProvider? time = null)
 {
+    private readonly TimeProvider _time = time ?? TimeProvider.System;
     private readonly SemaphoreSlim _turn = new(1, 1);
+    private const long NoTurn = 0;
+    /// <summary>When the build holding the turn began; <see cref="NoTurn"/> between two of them.</summary>
+    private long _turnStarted = NoTurn;
     private int _waiting;
     private int _building;
 
@@ -70,7 +76,7 @@ internal sealed class SessionBuildQueue(TimeSpan maxWait)
     {
         bool turn;
         Interlocked.Increment(ref _waiting);
-        try { turn = await _turn.WaitAsync(maxWait, ct).ConfigureAwait(false); }
+        try { turn = await TakeTurnAsync(ct).ConfigureAwait(false); }
         finally { Interlocked.Decrement(ref _waiting); }
 
         Interlocked.Increment(ref _building);
@@ -78,7 +84,31 @@ internal sealed class SessionBuildQueue(TimeSpan maxWait)
         finally
         {
             Interlocked.Decrement(ref _building);
-            if (turn) _turn.Release();
+            if (turn)
+            {
+                Volatile.Write(ref _turnStarted, NoTurn);
+                _turn.Release();
+            }
         }
+    }
+
+    /// <summary>True with the turn; false when the build that has it has run for <c>maxWait</c>.</summary>
+    private async Task<bool> TakeTurnAsync(CancellationToken ct)
+    {
+        while (true)
+        {
+            // The limit is on the build that holds the turn, not on this wait: twenty desktops whose
+            // builds take two seconds each are a long queue, not a wedged one. So wait for what that
+            // build has left; the next one to get the turn starts a limit of its own.
+            var started = Volatile.Read(ref _turnStarted);
+            var left = started == NoTurn ? maxWait : maxWait - _time.GetElapsedTime(started);
+            // A millisecond more: the wait counts whole ones, and must not end just before the limit.
+            var wait = left > TimeSpan.Zero || started == NoTurn ? left + TimeSpan.FromMilliseconds(1) : TimeSpan.Zero;
+            if (await _turn.WaitAsync(wait, ct).ConfigureAwait(false)) break;
+            // The same build still has it, and had no time left.
+            if (wait == TimeSpan.Zero && Volatile.Read(ref _turnStarted) == started) return false;
+        }
+        Volatile.Write(ref _turnStarted, _time.GetTimestamp());
+        return true;
     }
 }
