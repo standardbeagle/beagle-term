@@ -1,0 +1,125 @@
+using System.Text.Json;
+using BeagleTerm.Formatting;
+
+namespace BeagleTerm.SessionServer;
+
+/// <summary>
+/// Whose dates and clock this host writes in: the one rule for text made here (bctl, a terminal program, a push).
+///
+/// <list type="number">
+/// <item>Of the connected windows that reported, the one the user used last.</item>
+/// <item>None connected: the last one that counted, marked stale. Kept on disk, so a restart does not forget the user.</item>
+/// <item>None ever: this host's own.</item>
+/// </list>
+///
+/// A report belongs to its connection. One that arrives after its connection was cleaned up is refused under the same lock
+/// that forgets it, so a window that left can never speak over the one in use (statewalk model viewer-formats).
+/// A locale and a zone say where someone is: never logged here, never in telemetry.
+/// </summary>
+internal sealed class ViewerFormatsBook
+{
+    internal const string Window = "window", Stale = "stale", HostOwn = "host";
+    private const long MaxBytes = 4096;
+
+    internal sealed record Current(ViewerFormats Formats, string Source, DateTimeOffset? At);
+    private sealed record Report(ViewerFormats Formats, long Used, DateTimeOffset At);
+    private sealed record Doc(string? Locale, string? TimeZone, string? HourCycle, int? FirstDay, DateTimeOffset At);
+    private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web);
+
+    private readonly object _lock = new();
+    private readonly string? _path;
+    private readonly TimeProvider _time;
+    private readonly Dictionary<string, Report> _windows = new(StringComparer.Ordinal);
+    private long _uses;
+    private (ViewerFormats Formats, DateTimeOffset At)? _last;
+
+    public ViewerFormatsBook(string? path, TimeProvider? time = null)
+    {
+        _path = path;
+        _time = time ?? TimeProvider.System;
+        _last = Load();
+    }
+
+    public Current Now { get { lock (_lock) return NowLocked(); } }
+
+    private Current NowLocked()
+    {
+        Report? best = null;
+        foreach (var r in _windows.Values) if (best is null || r.Used > best.Used) best = r;
+        if (best is not null) return new(best.Formats, Window, best.At);
+        return _last is { } l ? new(l.Formats, Stale, l.At) : new(ViewerFormats.Host(), HostOwn, null);
+    }
+
+    /// <summary>
+    /// A window's report. <paramref name="used"/>: the user is using it now; a report without it (a reconnect, a settings
+    /// change in the background) changes that window's formats and not which window counts. False when the connection has
+    /// gone. <paramref name="changed"/>: what this host writes in is now different.
+    /// </summary>
+    public bool Put(string clientId, ViewerFormats formats, bool used, Func<bool> gone, out bool changed)
+    {
+        lock (_lock)
+        {
+            changed = false;
+            if (gone()) return false;
+            var before = NowLocked();
+            var turn = used ? ++_uses : _windows.TryGetValue(clientId, out var own) ? own.Used : 0;
+            _windows[clientId] = new(formats, turn, _time.GetUtcNow());
+            var after = NowLocked();
+            changed = before.Formats != after.Formats || before.Source != after.Source;
+            var kept = _last?.Formats == after.Formats;
+            _last = (after.Formats, after.At ?? _time.GetUtcNow());
+            if (!kept) Save(after);
+            return true;
+        }
+    }
+
+    public bool Forget(string clientId)
+    {
+        lock (_lock)
+        {
+            var before = NowLocked();
+            if (!_windows.Remove(clientId)) return false;
+            // The one that counted stays the last one when nobody is left; another window takes over otherwise.
+            var after = NowLocked();
+            if (after.Source == Window) _last = (after.Formats, after.At!.Value);
+            else if (_last is { } l) _last = (l.Formats, _time.GetUtcNow());
+            Save(NowLocked());
+            return before.Formats != after.Formats || before.Source != after.Source;
+        }
+    }
+
+    private (ViewerFormats, DateTimeOffset)? Load()
+    {
+        if (_path is null) return null;
+        try
+        {
+            var info = new FileInfo(_path);
+            if (!info.Exists || info.Length > MaxBytes) return null;
+            var d = JsonSerializer.Deserialize<Doc>(SharedFile.ReadAllText(_path), Json);
+            return d is not null && ViewerFormats.From(d.Locale, d.TimeZone, d.HourCycle, d.FirstDay).Formats is { } f ? (f, d.At) : null;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException)
+        {
+            ServerLog.Log($"viewer formats could not be read: {ex.GetType().Name}; this host's own are used until a window reports");
+            return null;
+        }
+    }
+
+    private void Save(Current c)
+    {
+        if (_path is null) return;
+        var tmp = _path + ".tmp";
+        try
+        {
+            Directory.CreateDirectory(Path.GetDirectoryName(_path)!);
+            var f = c.Formats;
+            File.WriteAllBytes(tmp, JsonSerializer.SerializeToUtf8Bytes(new Doc(f.Locale, f.TimeZone, f.HourCycle, f.FirstDay, c.At ?? _time.GetUtcNow()), Json));
+            SharedFile.Replace(tmp, _path);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            ServerLog.Log($"viewer formats could not be kept: {ex.GetType().Name}; a restart will not remember them");
+            try { File.Delete(tmp); } catch (Exception) { /* nothing more to do */ }
+        }
+    }
+}

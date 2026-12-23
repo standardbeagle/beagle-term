@@ -1,0 +1,6 @@
+# Code that formats a date, time or number by itself.
+#
+# Read by tests/BeagleTerm.Tests/Hygiene/FormatOwnerInvariantTests.cs (fast gate), which prints the exact keys to paste.
+# <relpath>::<normalized line>  # why no person reads it, or "debt: ..." for what still has to go through the owner.
+# An entry that no longer matches fails the test, so this list only shrinks.
+

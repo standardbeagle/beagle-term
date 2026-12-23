@@ -128,6 +128,7 @@ func init() {
 		{name: "guard", hidden: true, run: cmdGuard},
 		{name: "paths", run: cmdPaths},
 		{name: "provenance", run: cmdProvenance},
+		{name: "formats", run: cmdFormats},
 		{name: "web", run: cmdWeb},
 		{name: "surface", run: cmdSurface},
 		{name: "notice", run: cmdNotice},
@@ -333,6 +334,7 @@ Usage:
                                 kill-pane, display-message -p … against this terminal's panes. Terminals
                                 find it as "tmux" (TMUX is set), so tmux-driving agents open their panes here.
   bctl paths                   Where BeagleTerm keeps things, and the daemon bctl finds
+  bctl formats [--json]        How the user reads dates and times (locale, time zone, clock), for text you write for them
   bctl web start|stop|status|autostart   The optional web host add-on for your other devices (beagle-web, needs
                                 the ASP.NET Core runtime): 127.0.0.1 only;
                                 start [--port N] [--allow-host <name.ts.net:8443>] [--at-login];

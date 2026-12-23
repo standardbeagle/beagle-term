@@ -58,6 +58,9 @@ internal sealed class SessionHostTerminal : IHostTerminal
             PtyEnvironment.ApplyProgramQuestion(question, processId);
             foreach (var (k, v) in question) environment[k] = v;
         }
+        var formats = new Dictionary<string, string>(StringComparer.Ordinal);
+        PtyEnvironment.SetViewerFormats(formats, PtyEnvironment.ViewerFormats?.Now.Formats);
+        foreach (var (k, v) in formats) environment[k] = v;
         if (PtyEnvironment.DaemonSocketPath is { Length: > 0 } socket) environment[PtyEnvironment.DaemonSocketEnvVar] = socket;
         return terminal.Run(launch.Path, launch.Arguments, launch.WorkingDirectory, environment, stop, StopGrace);
     }

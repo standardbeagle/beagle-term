@@ -1,0 +1,52 @@
+using System.Text.Json;
+using BeagleTerm.Formatting;
+
+namespace BeagleTerm.SessionServer;
+
+/// <summary>
+/// <c>formats.report {window, locale, timeZone, hourCycle, firstDay, used?}</c>: a window says how its user reads dates
+/// and times. <c>formats.get</c>: what this host writes in now, for anyone (<see cref="ViewerFormatsBook"/> has the rule).
+/// </summary>
+internal sealed class FormatsRpcHandler : RpcHandlerBase
+{
+    public const string ReportMethod = "formats.report";
+    public const string GetMethod = "formats.get";
+
+    internal ViewerFormatsBook Book { get; }
+
+    public FormatsRpcHandler(ViewerFormatsBook book)
+    {
+        Book = book;
+        Register(ReportMethod, RpcWork.Plumbing, HandleReportAsync);
+        Register(GetMethod, RpcWork.Plumbing, (client, request, ct) => client.ReplyAsync(request, ToWire(Book.Now), ct));
+    }
+
+    public void CleanupClient(string clientId) => Book.Forget(clientId);
+
+    internal static object ToWire(ViewerFormatsBook.Current c) => new
+    {
+        locale = c.Formats.Locale, timeZone = c.Formats.TimeZone, hourCycle = c.Formats.HourCycle, firstDay = c.Formats.FirstDay,
+        source = c.Source, at = c.At?.UtcDateTime,
+    };
+
+    private async Task HandleReportAsync(ServerClient client, JsonRpcRequest request, CancellationToken ct)
+    {
+        if (!client.TryDeclareWindow(request))
+        {
+            await client.ReplyErrorAsync(request, JsonRpcProtocol.InvalidParams, "Only a BeagleTerm window reports its user's formats",
+                new { reason = "not-window" }, ct);
+            return;
+        }
+        var (formats, wrong) = ViewerFormats.From(request.GetStringParam("locale"), request.GetStringParam("timeZone"),
+            request.GetStringParam("hourCycle"), GetIntParam(request, "firstDay"));
+        if (formats is null)
+        {
+            // The field, never its value: the value says where someone is, and errors are logged.
+            await client.ReplyErrorAsync(request, JsonRpcProtocol.InvalidParams, $"This host does not know the reported {wrong}",
+                new { reason = "invalid", field = wrong }, ct);
+            return;
+        }
+        var kept = Book.Put(client.Id, formats, request.Params is { ValueKind: JsonValueKind.Object } p && p.TryGetProperty("used", out var u) && u.ValueKind == JsonValueKind.True, () => client.DisconnectCleanupStarted, out _);
+        await client.ReplyAsync(request, new { kept, current = ToWire(Book.Now) }, ct);
+    }
+}

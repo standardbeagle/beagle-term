@@ -1,0 +1,115 @@
+{
+  "comment": "Held by ViewerFormatsTests.cs, formats-vectors.test.ts and formats_test.go. Only what all three can say: Go has no locale data (its weekday names are English) and .NET no zone abbreviations. A no-break space before AM/PM counts as a space. zoneLabel: .NET and Go.",
+  "cases": [
+    {
+      "name": "US, the viewer's own evening",
+      "locale": "en-US",
+      "timeZone": "America/Chicago",
+      "hourCycle": "h12",
+      "at": "2026-12-21T19:55:00Z",
+      "now": "2026-12-21T12:00:00Z",
+      "time": "1:55 PM",
+      "clock": "1:55 PM",
+      "zoneLabel": "UTC-6"
+    },
+    {
+      "name": "already tomorrow in a half-hour zone",
+      "locale": "en-GB",
+      "timeZone": "Asia/Kolkata",
+      "hourCycle": "h23",
+      "at": "2026-12-21T19:55:00Z",
+      "now": "2026-12-21T12:00:00Z",
+      "time": "01:25",
+      "clock": "Tue 01:25",
+      "zoneLabel": "UTC+5:30"
+    },
+    {
+      "name": "quarter-hour zone",
+      "locale": "en-GB",
+      "timeZone": "Asia/Kathmandu",
+      "hourCycle": "h23",
+      "at": "2026-12-21T18:00:00Z",
+      "now": "2026-12-21T17:00:00Z",
+      "time": "23:45",
+      "clock": "23:45",
+      "zoneLabel": "UTC+5:45"
+    },
+    {
+      "name": "midnight on a 24-hour clock is 00, not 24",
+      "locale": "en-US",
+      "timeZone": "UTC",
+      "hourCycle": "h23",
+      "at": "2026-06-01T00:05:00Z",
+      "now": "2026-06-01T03:00:00Z",
+      "time": "00:05",
+      "clock": "00:05",
+      "zoneLabel": "UTC"
+    },
+    {
+      "name": "midnight on a 12-hour clock is 12",
+      "locale": "en-US",
+      "timeZone": "UTC",
+      "hourCycle": "h12",
+      "at": "2026-06-01T00:05:00Z",
+      "now": "2026-06-01T03:00:00Z",
+      "time": "12:05 AM",
+      "clock": "12:05 AM",
+      "zoneLabel": "UTC"
+    },
+    {
+      "name": "a 24-hour clock keeps two digits in a locale that writes one",
+      "locale": "es-ES",
+      "timeZone": "Europe/Madrid",
+      "hourCycle": "h23",
+      "at": "2026-01-15T04:07:00Z",
+      "now": "2026-01-15T05:00:00Z",
+      "time": "05:07",
+      "clock": "05:07",
+      "zoneLabel": "UTC+1"
+    },
+    {
+      "name": "the hour before daylight saving starts",
+      "locale": "en-US",
+      "timeZone": "America/New_York",
+      "hourCycle": "h12",
+      "at": "2026-03-08T06:59:00Z",
+      "now": "2026-03-08T12:00:00Z",
+      "time": "1:59 AM",
+      "clock": "1:59 AM",
+      "zoneLabel": "UTC-5"
+    },
+    {
+      "name": "and the minute it starts",
+      "locale": "en-US",
+      "timeZone": "America/New_York",
+      "hourCycle": "h12",
+      "at": "2026-03-08T07:00:00Z",
+      "now": "2026-03-08T12:00:00Z",
+      "time": "3:00 AM",
+      "clock": "3:00 AM",
+      "zoneLabel": "UTC-4"
+    },
+    {
+      "name": "the southern summer",
+      "locale": "en-GB",
+      "timeZone": "Australia/Adelaide",
+      "hourCycle": "h23",
+      "at": "2026-12-21T19:55:00Z",
+      "now": "2026-12-21T19:00:00Z",
+      "time": "06:25",
+      "clock": "06:25",
+      "zoneLabel": "UTC+10:30"
+    },
+    {
+      "name": "a weekday within six days",
+      "locale": "en-US",
+      "timeZone": "America/Chicago",
+      "hourCycle": "h12",
+      "at": "2026-12-25T19:55:00Z",
+      "now": "2026-12-21T12:00:00Z",
+      "time": "1:55 PM",
+      "clock": "Fri 1:55 PM",
+      "zoneLabel": "UTC-6"
+    }
+  ]
+}

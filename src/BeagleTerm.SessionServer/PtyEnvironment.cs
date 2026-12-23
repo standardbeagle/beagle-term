@@ -114,6 +114,7 @@ internal static class PtyEnvironment
         AppendToolDirectory(env, toolDir ?? ServerImage.ToolDirectory);
         SetBrowser(env, overlay, toolDir ?? ServerImage.ToolDirectory, posix: !OperatingSystem.IsWindows());
         SetDaemonSocket(env, DaemonSocketPath);
+        SetViewerFormats(env, ViewerFormats?.Now.Formats);
         AgentPluginEnvironment.Apply(env, overlay, toolDir ?? ServerImage.ToolDirectory);
         // Where tman holds runs small: an agent's build and test steps go through the daemon first (HubGuard/HubStepGuard).
         HubGuard.HubStepGuard.ApplyEnvironment(env, overlay, toolDir ?? ServerImage.ToolDirectory);
@@ -236,6 +237,29 @@ internal static class PtyEnvironment
     {
         if (string.IsNullOrEmpty(socketPath)) return;
         env[DaemonSocketEnvVar] = socketPath;
+    }
+
+    internal const string LocaleEnvVar = "BEAGLE_LOCALE", TimeZoneEnvVar = "BEAGLE_TIME_ZONE", HourCycleEnvVar = "BEAGLE_HOUR_CYCLE";
+
+    /// <summary>Set with <see cref="DaemonSocketPath"/>, by the same daemons and for the same reason. Null: nothing is exported.</summary>
+    internal static ViewerFormatsBook? ViewerFormats
+    {
+        get => Volatile.Read(ref _viewerFormats);
+        set => Volatile.Write(ref _viewerFormats, value);
+    }
+    private static ViewerFormatsBook? _viewerFormats;
+
+    /// <summary>
+    /// How the user reads dates and times, for a program that wants to know. As it was when the terminal opened: one that
+    /// runs on asks <c>bctl formats --json</c>. Never TZ, LANG or LC_*: those change what every other program does.
+    /// Always written over an inherited value, which describes another daemon's user.
+    /// </summary>
+    internal static void SetViewerFormats(IDictionary<string, string> env, BeagleTerm.Formatting.ViewerFormats? f)
+    {
+        if (f is null) return;
+        env[LocaleEnvVar] = f.Locale;
+        env[TimeZoneEnvVar] = f.TimeZone;
+        env[HourCycleEnvVar] = f.HourCycle;
     }
 
     internal const string BrowserEnvVar = "BROWSER";
