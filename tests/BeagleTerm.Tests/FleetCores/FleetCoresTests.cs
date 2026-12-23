@@ -52,7 +52,7 @@ public class FleetCoresTests
     }
 
     /// <summary>CscEnvironment as scripts/fleet-cores.props leaves it, evaluated by MSBuild under the given booking.</summary>
-    private static string CscEnvironment(string? cores, params string[] properties)
+    internal static string CscEnvironment(string? cores, params string[] properties)
     {
         var dir = TestTemp.CreateSubdirectory("fleet-cores-props-").FullName;
         try
@@ -136,5 +136,33 @@ public class FleetCoresTests
     {
         Assert.Equal("args= xunit= pc=",
             PwshFleetCores(new Dictionary<string, string?>()));
+    }
+}
+
+/// <summary>
+/// The process has one current folder and every PowerShell session in it moves it, so a test running beside
+/// <see cref="FleetCoresTests"/> can leave the process in a folder that is gone. Moving the process needs a collection
+/// that runs alone.
+/// </summary>
+[Collection("ProcessEnvironment")]
+public sealed class FleetCoresFolderTests
+{
+    [Fact]
+    public void A_booking_is_read_the_same_when_the_process_stands_in_a_folder_that_is_gone()
+    {
+        var before = Environment.CurrentDirectory;
+        var gone = TestTemp.CreateSubdirectory("fleet-cores-gone-").FullName;
+        try
+        {
+            Environment.CurrentDirectory = gone;
+            if (!OperatingSystem.IsWindows()) Directory.Delete(gone); // Windows keeps a folder a process stands in
+
+            Assert.StartsWith(";DOTNET_PROCESSOR_COUNT=3;", FleetCoresTests.CscEnvironment("6"));
+        }
+        finally
+        {
+            Environment.CurrentDirectory = before;
+            if (Directory.Exists(gone)) Directory.Delete(gone);
+        }
     }
 }
