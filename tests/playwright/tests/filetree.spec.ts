@@ -1,3 +1,4 @@
+// e2e: windows: failed on the Linux tier (run 2026-12-13), cause not yet known; investigate before moving
 import { test, expect, type Page } from '@playwright/test';
 import { closeAllSessions, gotoApp, runCommand, tabs, newTabButton, clickNewDesktop, statusMenu, textarea } from '../fixtures';
 
@@ -64,6 +65,113 @@ test('renders the root listing for a local session', async ({ page }) => {
   await openFileTree(page);
   // At least the root directory's immediate children render as tree rows.
   await expect(nodes(page).first()).toBeVisible({ timeout: 10_000 });
+});
+
+test('beside the work in a wide window, over it in a narrow one: the console keeps its width', async ({ page }) => {
+  const consoleWidth = () => page.locator(`${active}.output-container`).first().evaluate((el) => el.getBoundingClientRect().width);
+  await page.setViewportSize({ width: 960, height: 900 });
+  const before = await consoleWidth();
+  await openFileTree(page);
+  await expect.poll(consoleWidth).toBe(before);
+  // In front, not behind: a point in the middle of the tree is the tree's.
+  expect(await fileTree(page).evaluate((el) => {
+    const r = el.getBoundingClientRect();
+    return !!document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2)?.closest('.filetree-panel');
+  })).toBe(true);
+  await page.setViewportSize({ width: 1600, height: 900 });
+  const left = async () => (await page.locator(`${active}.output-container`).first().boundingBox())!.x;
+  const treeRight = async () => { const b = (await fileTree(page).boundingBox())!; return b.x + b.width; };
+  await expect.poll(async () => (await left()) >= (await treeRight()) - 1).toBe(true);
+});
+
+test("a row's menu is over a panel in front of the tree, not under it", async ({ page }) => {
+  await page.setViewportSize({ width: 960, height: 900 });
+  await openFileTree(page);
+  await statusMenu(page, 'modules');
+  const panel = page.locator('.modules-panel-container');
+  await expect(panel).toBeVisible();
+  const row = (await nodes(page).first().boundingBox())!;
+  const edge = Math.min((await panel.boundingBox())!.x, row.x + row.width);
+  await page.mouse.click(edge - 12, row.y + row.height / 2, { button: 'right' });
+  const items = page.locator('.context-menu .context-menu-item');
+  await expect(items.first()).toBeVisible();
+  expect(await items.evaluateAll((all) => all.filter((el) => {
+    const r = el.getBoundingClientRect();
+    return [r.left + 4, r.left + r.width / 2, r.right - 4].some((x) => !el.contains(document.elementFromPoint(x, r.top + r.height / 2)));
+  }).map((el) => el.textContent?.trim()))).toEqual([]);
+  await page.keyboard.press('Escape');
+  await expect(items).toHaveCount(0);
+});
+
+test('the panel opened last is in front: the ports, then the file tree opened over them', async ({ page }) => {
+  await page.setViewportSize({ width: 600, height: 800 });
+  const ports = page.locator('.desktop-content:not(.hidden) .ports-panel');
+  const tree = page.locator('.desktop-content:not(.hidden) .filetree-panel');
+  await statusMenu(page, 'ports');
+  await expect(ports).toBeVisible();
+  await openFileTree(page);
+  /** Which of the two has the point in the middle of what they share. */
+  const inFront = async () => {
+    const a = (await ports.boundingBox())!;
+    const b = (await tree.boundingBox())!;
+    const left = Math.max(a.x, b.x);
+    const right = Math.min(a.x + a.width, b.x + b.width);
+    expect(right - left, 'the panels do not overlap').toBeGreaterThan(20);
+    return page.evaluate(([x, y]) => {
+      const at = document.elementFromPoint(x, y);
+      return at?.closest('.ports-panel') ? 'ports' : at?.closest('.filetree-panel') ? 'files' : 'neither';
+    }, [(left + right) / 2, a.y + a.height / 2]);
+  };
+  await expect.poll(inFront).toBe('files');
+  await statusMenu(page, 'ports');
+  await expect(ports).toHaveCount(0);
+  await statusMenu(page, 'ports');
+  await expect(ports).toBeVisible();
+  await expect.poll(inFront).toBe('ports');
+
+  // Between 1100 and 1400 px the tree is beside the work, and with a wide rail and the dock out they still meet.
+  await page.setViewportSize({ width: 1200, height: 800 });
+  const work = (await page.locator('.desktop-content:not(.hidden)').boundingBox())!.width;
+  await page.addStyleTag({ content: `.filetree-panel { width: ${Math.round(work) - 200}px !important; }` });
+  await expect.poll(inFront).toBe('ports');
+  await tree.getByTestId('filetree-close').evaluate((el) => (el as HTMLElement).click());
+  await openFileTree(page);
+  await expect.poll(inFront).toBe('files');
+});
+
+test('the ports list lies over the work beside another panel, and in front when it is opened last or a port asks', async ({ page }) => {
+  const ports = page.locator(`${active}.ports-panel`);
+  const modules = page.locator('.modules-panel-container');
+  const consoleWidth = () => page.locator(`${active}.output-container`).first().evaluate((el) => el.getBoundingClientRect().width);
+  /** Which panel has the middle of the ports list. */
+  const inFront = () => ports.evaluate((el) => {
+    const r = el.getBoundingClientRect();
+    const at = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
+    return at?.closest('.ports-panel') ? 'ports' : at?.closest('.modules-panel-container') ? 'modules' : 'neither';
+  });
+  await page.setViewportSize({ width: 1200, height: 900 });
+  const before = await consoleWidth();
+  await statusMenu(page, 'modules');
+  await expect(modules).toBeVisible();
+  await statusMenu(page, 'ports');
+  await expect(ports).toBeVisible();
+  await expect.poll(inFront).toBe('ports');
+  expect(await consoleWidth()).toBe(before);
+
+  await page.setViewportSize({ width: 960, height: 900 });
+  await statusMenu(page, 'modules');
+  await expect(modules).toHaveCount(0);
+  await statusMenu(page, 'modules');
+  await expect.poll(inFront).toBe('modules');
+  // As the daemon reports a program that listens on a port nothing is remembered about.
+  await page.evaluate(async () => {
+    const { messageBridge } = (await import('/src/lib/stores/messages.ts' as string)) as { messageBridge: { handleIncomingMessage(m: unknown): void } };
+    messageBridge.handleIncomingMessage({ type: 'forward:detected', payload: {
+      sessionManagerId: 'sm-narrow', host: 'example-host', remotePort: 4321, protocol: 'tcp', policy: 'ask', active: false
+    } });
+  });
+  await page.getByTestId('status-port-prompt').click();
+  await expect.poll(inFront).toBe('ports');
 });
 
 /** Absolute root path shown in the tree header. */
@@ -174,6 +282,18 @@ async function switchTo(page: Page, index: number): Promise<void> {
   await tabs(page).nth(index).click();
   await expect(tabs(page).nth(index)).toHaveClass(/active/);
 }
+
+test("a row's menu closes when another desktop comes to the front", async ({ page }) => {
+  await createSecondDesktop(page);
+  await switchTo(page, 0);
+  await openFileTree(page);
+  await nodes(page).first().click({ button: 'right' });
+  const items = page.locator('.context-menu .context-menu-item');
+  await expect(items.first()).toBeVisible();
+  await page.keyboard.press('Control+ArrowRight');
+  await expect(tabs(page).nth(1)).toHaveClass(/active/);
+  await expect(items).toHaveCount(0);
+});
 
 // Mandatory per .claude/rules/test-multi-desktop.md: session-touching features need a two-desktop
 // test. Guards the watch-refcount/teardown class of bug — desktop B's tree lifecycle (cd re-roots

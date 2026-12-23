@@ -1,3 +1,4 @@
+// e2e: windows: not yet tried on Linux
 /**
  * One question open in two windows (docs/features/surfaces.md, "First answer wins"): a program in a terminal asks
  * (`bctl surface ask`), and the user presses a different button in each window, before either window heard of the other's

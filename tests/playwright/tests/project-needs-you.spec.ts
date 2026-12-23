@@ -1,3 +1,4 @@
+// e2e: linux
 /**
  * "This says it needs me but I can't figure out what to do": the project panel for an agent that stopped at its own
  * start-up question in a terminal no desktop shows, as one started from the backlog is.
@@ -147,7 +148,7 @@ test('the project panel leads with the question and opens the terminal that asks
   await expect(panel).toHaveCount(0, { timeout: 15_000 });
   await expect.poll(() => screens(page), { timeout: 30_000, message: 'the question never came on screen' }).toContain('Yes, I trust this folder');
   expect(await screens(page), 'the window typed into the agent').not.toContain('KEY-RECEIVED');
-  await page.getByRole('tab', { name: /^Sessions/ }).click();
+  await page.getByRole('tab', { name: /^Desktops/ }).click();
   await expect(tabs(page).nth(home)).toHaveClass(/active/);
   await shoot(page, info, 'terminal-at-the-question');
 });

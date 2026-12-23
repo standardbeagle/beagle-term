@@ -60,14 +60,17 @@ function createEnvironmentStore() {
   function initialize() {
     cleanup();
 
-    unsubs.push(on<EnvironmentInfo & { sessionId?: string }>('environment:info', (payload) => {
-      const { sessionId, ...info } = payload;
+    unsubs.push(on<EnvironmentInfo & { sessionId?: string; fallback?: boolean }>('environment:info', (payload) => {
+      const { sessionId, fallback, ...info } = payload;
       if (sessionId) {
         // Session-specific update: only update per-session map, never latestInfo.
         // latestInfo is global fallback — polluting it with session-specific data
         // causes all desktops to share the CWD of whichever ran a command last.
         const held = infoBySession.get(sessionId);
-        put(sessionId, held?.repo !== undefined || held?.repoSeq !== undefined ? overHeld(held, info) : info);
+        // The backend could not ask the daemon: what it filled in is a guess, and never beats what a command or an
+        // earlier reply reported. The branch, which it cannot know, went missing from the bar this way.
+        if (held && fallback) put(sessionId, { ...info, ...held });
+        else put(sessionId, held?.repo !== undefined || held?.repoSeq !== undefined ? overHeld(held, info) : info);
       } else {
         latestInfo = info;
       }

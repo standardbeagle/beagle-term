@@ -5,6 +5,7 @@
  * gone from the list by itself. The desktop owner's daemon holds the records (`desktop:recordConsoleMove`); this keeps
  * the window's copy and the undo offer.
  */
+import { untrack } from 'svelte';
 import { SvelteMap } from 'svelte/reactivity';
 import { tryRequest } from './rpc';
 
@@ -38,6 +39,18 @@ function createConsoleMoves() {
     offer = null;
   }
 
+  function tellDaemon(stub: MoveStub): void {
+    void tryRequest('desktop:recordConsoleMove', {
+      daemonProcessId: stub.daemonProcessId,
+      consoleId: stub.consoleId,
+      ...(stub.executionId ? { executionId: stub.executionId } : {}),
+      ...(stub.hostKey ? { hostKey: stub.hostKey } : {}),
+      ...(stub.seq ? { seq: stub.seq } : {}),
+      name: stub.name,
+      place: { kind: stub.place.kind, ...(stub.place.desktopId ? { desktopId: stub.place.desktopId } : {}) }
+    });
+  }
+
   return {
     /** The stubs of one CLI, in its order. */
     of(consoleId: string): MoveStub[] {
@@ -55,18 +68,35 @@ function createConsoleMoves() {
      */
     record(stub: MoveStub, undo: () => void): void {
       stubs.set(stub.daemonProcessId, stub);
-      void tryRequest('desktop:recordConsoleMove', {
-        daemonProcessId: stub.daemonProcessId,
-        consoleId: stub.consoleId,
-        ...(stub.executionId ? { executionId: stub.executionId } : {}),
-        ...(stub.hostKey ? { hostKey: stub.hostKey } : {}),
-        ...(stub.seq ? { seq: stub.seq } : {}),
-        name: stub.name,
-        place: { kind: stub.place.kind, ...(stub.place.desktopId ? { desktopId: stub.place.desktopId } : {}) }
-      });
+      tellDaemon(stub);
       clearOffer();
       offer = { stub, undo, until: Date.now() + UNDO_MS };
       offerTimer = setTimeout(clearOffer, UNDO_MS);
+    },
+
+    /**
+     * The item is on another desktop than its record says (it was moved again there): the record follows, so it still
+     * names the right desktop once that one is closed. No undo of its own.
+     */
+    follow(daemonProcessId: string, desktopId: string, desktopName?: string): void {
+      const stub = stubs.get(daemonProcessId);
+      if (!stub || (stub.place.kind === 'desktop' && stub.place.desktopId === desktopId)) return;
+      const next: MoveStub = { ...stub, place: { kind: 'desktop', desktopId, ...(desktopName ? { desktopName } : {}) } };
+      stubs.set(daemonProcessId, next);
+      tellDaemon(next);
+    },
+
+    /** Every record follows its item while this window can see it on a desktop other than its console's (App.svelte). */
+    followTerminals(
+      desktops: readonly { id: string; name: string; processes: readonly { id: string }[] }[],
+      locate: (daemonProcessId: string) => { desktopId: string } | undefined
+    ): void {
+      for (const stub of stubs.values()) {
+        const on = locate(stub.daemonProcessId)?.desktopId;
+        const desktop = on ? desktops.find((d) => d.id === on) : undefined;
+        if (!desktop || desktop.processes.some((p) => p.id === stub.consoleId)) continue;
+        untrack(() => this.follow(stub.daemonProcessId, desktop.id, desktop.name));
+      }
     },
 
     /** `Ctrl+Alt+Z`: undoes the last move while its offer stands. False when there is none. */

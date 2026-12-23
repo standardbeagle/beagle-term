@@ -58,7 +58,7 @@ import { sendLayoutCommand } from './layout-commands';
 import { createInlinePtyInterruption, type ProcessInterruptedPayload } from './inline-pty-interruption';
 import { interruptions } from './interruptions.svelte';
 import { createHeldElsewhereWatch, type HolderFact } from './held-elsewhere-watch';
-import { DAEMON_RESTARTED_CODE } from '$lib/utils/pty-attach';
+import { DAEMON_RESTARTED_CODE, UNMEASURED_SPAWN } from '$lib/utils/pty-attach';
 import { createInlineAttachFailure } from './inline-attach-failure';
 import { ptyReattach } from './pty-reattach';
 import { exitResumeHint } from './exit-resume-hints.svelte';
@@ -73,7 +73,8 @@ import { settingsStore } from './settings.svelte';
 import { dockStore } from './dock.svelte';
 import { consoleStore } from '$lib/stores/console.svelte';
 import { paneTabs } from './pane-tabs.svelte';
-import { processTabKey } from '$lib/utils/pane-tabs';
+import { agentProcesses } from './agent-processes.svelte';
+import { CLI_TAB, processTabKey } from '$lib/utils/pane-tabs';
 import { taskOrderStore } from './task-order.svelte';
 import { taskStore } from './tasks.svelte';
 import { appendCappedOutputs } from './execution-output-cap';
@@ -378,6 +379,7 @@ function createDesktopStore() {
   function focusSplitPane(desktopId: string, processId: string) {
     const d = desktops.find((x) => x.id === desktopId);
     if (!d || !d.foregroundProcessId || d.foregroundProcessId === processId) return;
+    if (desktopId === activeDesktopId) core.stay();
     setForeground(desktopId, processId);
   }
 
@@ -812,7 +814,26 @@ function createDesktopStore() {
   function focusNotificationTarget(target: Extract<NotificationTarget, { kind: 'focus' }>): void {
     if (!desktops.some((d) => d.id === target.desktopId)) return;
     core.setActiveDesktop(target.desktopId);
-    if (target.processId) proc.foregroundProcess(target.desktopId, target.processId);
+    if (target.processId) goToProcess(target.desktopId, target.processId);
+  }
+
+  /** The user goes to a process. A pane behind another one's zoom shows again, as in tmux, or they would see nothing. */
+  function goToProcess(desktopId: string, processId: string): void {
+    if (desktopId === activeDesktopId) core.stay();
+    agentProcesses.dropRestoredFront(desktopId);
+    // The stored layout, also while a process outside it is in front: its zoom comes back with it.
+    const desktop = desktops.find((d) => d.id === desktopId);
+    const layout = desktop ? panes.layoutOf(desktop) : null;
+    const pane = foldHost(desktopId, processId) ?? processId;
+    if (layout?.zoomed && layout.zoomed !== pane && hasPane(layout, pane)) panes.zoom(desktopId, layout.zoomed);
+    proc.foregroundProcess(desktopId, processId);
+  }
+
+  /** The user goes to a terminal itself: its desktop, its process, and its own tab when its pane shows another one. */
+  function goToTerminal(desktopId: string, processId: string): void {
+    core.setActiveDesktop(desktopId);
+    if (!foldHost(desktopId, processId)) paneTabs.select(desktopId, processId, CLI_TAB);
+    goToProcess(desktopId, processId);
   }
 
   // --- Build shared context for sub-stores ---
@@ -931,7 +952,8 @@ function createDesktopStore() {
     isDocked: (desktopId, processId) => dockStore.isDocked(desktopId, processId),
     undock: (desktopId, processId) => dockStore.undock(desktopId, processId),
     foldedHostOf: (desktopId, processId) => foldHost(desktopId, processId),
-    showFolded: (desktopId, host, processId) => paneTabs.select(desktopId, host, processTabKey(processId)),
+    // Not a pick: a script's focus comes this way too, and the user's own way here (goToProcess) says so itself.
+    showFolded: (desktopId, host, processId) => paneTabs.select(desktopId, host, processTabKey(processId), false),
     joinTabs: (desktopId, beside, processId) => joinTabGroup(desktopId, beside, processId)
   });
   const hist = createHistoryStore(ctx);
@@ -1321,19 +1343,12 @@ function createDesktopStore() {
       failInlineSpawn(executionId, 'The terminal did not start — the backend stopped answering the spawn.')));
   }
 
-  /**
-   * The size a spawn sent before its terminal has a box gets (spawnInlineNow). The terminal tells the PTY its real
-   * size when it is first shown (its show/resize fit), as for any terminal on a desktop switched to.
-   */
-  const UNMEASURED_SPAWN_COLS = 120;
-  const UNMEASURED_SPAWN_ROWS = 32;
-
   /** See DesktopContext.spawnInlineNow. A block that already has a spawn pending or a process bound is left alone. */
   function spawnInlineNow(executionId: string,
     request: { sessionManagerId: string; command: string; args: string[]; cwd?: string; continueOf: string }) {
     if (pendingInlineSpawns.has(executionId) || runtime.liveSession(executionId) !== undefined) return;
     const spawn: InlineSpawnRequest = {
-      command: request.command, args: request.args, cols: UNMEASURED_SPAWN_COLS, rows: UNMEASURED_SPAWN_ROWS,
+      command: request.command, args: request.args, cols: UNMEASURED_SPAWN.cols, rows: UNMEASURED_SPAWN.rows,
       ...(request.cwd ? { cwd: request.cwd } : {}), continueOf: request.continueOf
     };
     const correlationId = processStore.spawnProcess(request.sessionManagerId, spawn.command, spawn.cols, spawn.rows,
@@ -2763,7 +2778,8 @@ function createDesktopStore() {
     createAndConnectProcess: proc.createAndConnectProcess,
     createPtyProcess: proc.createPtyProcess,
     dockProcess: proc.dockProcess,
-    foregroundProcess: proc.foregroundProcess,
+    foregroundProcess: goToProcess,
+    goToTerminal,
     killProcess: proc.killProcess,
     addAgentProcess: proc.addAgentProcess,
     /** A file or folder viewer as a pane beside the terminal (viewer-panels.ts). */

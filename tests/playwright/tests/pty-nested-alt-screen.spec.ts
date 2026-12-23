@@ -1,3 +1,4 @@
+// e2e: windows: branches on win32
 import { test, expect } from '@playwright/test';
 import type { Page } from '@playwright/test';
 import { randomUUID } from 'node:crypto';

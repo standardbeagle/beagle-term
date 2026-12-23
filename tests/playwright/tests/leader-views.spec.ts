@@ -1,3 +1,4 @@
+// e2e: linux
 /**
  * The inbox, the backlog, a project's details and the app menu, from the keyboard alone (docs/features/leader-key.md):
  * every step is Ctrl+' and the keys the menu shows, or a key the view itself takes. Nothing here clicks.

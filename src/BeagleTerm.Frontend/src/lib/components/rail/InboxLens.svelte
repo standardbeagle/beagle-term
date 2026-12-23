@@ -6,6 +6,7 @@
     switch (act.act) {
       case 'open': return 'Open';
       case 'go-terminal': return 'Go to terminal';
+      case 'show-terminal': return 'Answer in its terminal';
       case 'open-review': return 'Review';
       case 'answer-interview': return 'Answer';
       case 'answer-in-chat': return 'Answer in chat';
@@ -316,6 +317,8 @@
         if (n.kind === 'process') return n.tile ? 'tty' : 'shell';
         return 'folder';
       }
+      case 'unplaced':
+        return 'agent';
       case 'request':
         return it.request === 'credential' ? 'key' : 'server';
       case 'host':
@@ -357,7 +360,9 @@
     const stalled = stalledOf(entry);
     const [state, ...rest] = entry.phrases;
     if (state) out.push(stalled ? stalledPhrase(stalled) : { key: 'p0', text: state, tone: toneOf(entry) });
-    if (card.said && card.said !== state) out.push({ key: 'said', text: card.said, title: card.said, elide: true });
+    // The question has its own line below: a title that only repeats it is not said twice.
+    const asked = card.said ? askOf(entry)?.toLowerCase().includes(card.said.toLowerCase()) : false;
+    if (card.said && card.said !== state && !asked) out.push({ key: 'said', text: card.said, title: card.said, elide: true });
     if (card.onTask) out.push({ key: 'task', text: card.onTask });
     rest.forEach((text, i) => {
       if (text !== card.said) out.push({ key: `p${i + 1}`, text });
@@ -372,6 +377,7 @@
    * `bctl activity report --evidence`). "terminal waits for input" said that something waited, not what.
    */
   function askOf(entry: InboxEntry): string | null {
+    if (entry.item.kind === 'unplaced') return entry.item.ask;
     if (entry.section !== 'needs' || entry.item.kind !== 'thread') return null;
     const id = (entry.item.node as { activityId?: string | null }).activityId;
     const a = id ? processActivity.get(id) : undefined;
@@ -408,6 +414,7 @@
   /** The terminal a row is about, when it is about one. */
   function terminalOf(entry: InboxEntry): string | null {
     const it = entry.item;
+    if (it.kind === 'unplaced') return it.daemonProcessId;
     return (it.kind === 'thread' || it.kind === 'outcome') && 'activityId' in it.node ? it.node.activityId : null;
   }
   /** Messages that terminal's agent has not read (the daemon's count). */
@@ -520,6 +527,7 @@
                   <button
                     type="button"
                     class="act"
+                    class:answer={askOf(entry) !== null}
                     tabindex={entry.key === stop ? 0 : -1}
                     onclick={() => run(entry.act)}
                     data-testid="inbox-act"
@@ -769,7 +777,7 @@
     display: flex;
     align-items: center;
     gap: 6px;
-    padding: 0 8px 6px 28px;
+    padding: 0 8px 6px 36px; /* the text column: the body's 8, the 22 px mark and its 6 px gap */
   }
 
   .status {
@@ -809,6 +817,13 @@
   .act.quiet {
     background: transparent;
     color: var(--text-muted);
+  }
+
+  /* The way to the question on the card: after the question itself, the first thing to see. */
+  .act.answer {
+    padding: 3px 12px;
+    border-color: var(--accent-orange);
+    font-weight: 600;
   }
 
   .act.small {
@@ -965,6 +980,7 @@
     overflow: hidden;
     margin-top: 2px;
     font-size: var(--fs-meta);
+    font-weight: 600;
     line-height: 1.4;
     color: var(--text-primary);
   }

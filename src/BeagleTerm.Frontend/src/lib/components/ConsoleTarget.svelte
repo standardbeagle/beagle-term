@@ -37,6 +37,9 @@
     entryAtTop?: boolean;
     /** Finger-sized rows and button; by default while the last input was a touch (input-mode). */
     touch?: boolean;
+    /** In a narrow bar: what gives its room to the machine's name (`shell`: `once` too). The tooltip and the dialog
+        have the shell, and the dashed border says "once". */
+    leaveOut?: 'nothing' | 'once' | 'shell';
     /** Applied: the one-shot token (if any) is removed from the line, and the live region says what changed. */
     onApplied?: (announcement: string) => void;
     /** The old toggle, for an older daemon. */
@@ -48,7 +51,7 @@
 
   let {
     cli, oneShot = null, unknownOneShot = null, fallbackBash, psBashLoaded, psBashError = null,
-    entryAtTop = false, touch: touchAsked, onApplied, onToggleBash, onConnectOther, onClosed
+    entryAtTop = false, leaveOut = 'nothing', touch: touchAsked, onApplied, onToggleBash, onConnectOther, onClosed
   }: Props = $props();
 
   // Derived, not a prop's default: a default is read once, and the user changes between mouse and finger.
@@ -228,6 +231,7 @@
 
   const buttonTitle = $derived(
     (bashWarning ? `PsBash module failed to load: ${psBashError ?? 'unknown error'}. ` : '')
+    + (unknownOneShot ? `@${unknownOneShot} is not the name of a machine here. ` : '')
     + (effective ? `Runs on ${effective.label}, ${shell}${cli?.console || machines.length > 1 ? '' : ''}. Change machine or shell (Ctrl+Alt+H)${numberHint}` : 'Change machine or shell')
   );
 </script>
@@ -241,6 +245,8 @@
   class:unknown={!!unknownOneShot}
   class:touch
   class:flash
+  class:no-once={leaveOut !== 'nothing'}
+  class:no-shell={leaveOut === 'shell'}
   data-testid="console-target"
   data-status={unknownOneShot ? 'unknown' : status}
   aria-haspopup="dialog"
@@ -255,10 +261,10 @@
     {#if status === 'connecting'}<span class="arc" aria-hidden="true"></span>{/if}
     {#if status === 'failed'}<span class="off" aria-hidden="true">⊘</span>{/if}
     <span class="machine">{machineText}</span>
-    <span class="sep">·</span>
-    <span class="shell">{shell}</span>
+    <span class="sep of-shell">·</span>
+    <span class="shell of-shell">{shell}</span>
     {#if bashWarning}<span class="warn" aria-hidden="true">⚠</span>{/if}
-    {#if oneShot}<span class="sep">·</span><span class="shell">once</span>{/if}
+    {#if oneShot}<span class="sep of-once">·</span><span class="shell of-once">once</span>{/if}
   {/if}
   <span class="caret" aria-hidden="true">▾</span>
 </button>
@@ -399,17 +405,37 @@
   .target-button {
     display: inline-flex;
     align-items: center;
-    gap: 4px;
-    height: 24px;
-    padding: 0 6px;
+    /* All of it by the text size: the bar decides by its characters what the button leaves out (leaveOut). */
+    gap: calc(4 * var(--px));
+    height: calc(24 * var(--px));
+    padding: 0 calc(6 * var(--px));
     border: 1px solid transparent;
     border-radius: 4px;
     background: transparent;
     color: var(--fg-muted, #9aa0a6);
-    font-size: 12px;
+    font-size: calc(12 * var(--px));
     white-space: nowrap;
     cursor: pointer;
+    /* In a pane narrower than the button the machine's name is cut (the tooltip has it whole): the shell and the arrow
+       stay inside the bar. */
     flex-shrink: 0;
+    max-width: 100%;
+  }
+  .target-button .machine {
+    min-width: 0;
+    /* A machine's name is 14 characters at most here; a name typed in the line can be any length. */
+    max-width: 18ch;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .target-button.no-once .of-once,
+  .target-button.no-shell .of-shell,
+  /* The bar's folder line says "connecting…" there; the ring would cut the machine's name. */
+  .target-button.no-shell .arc { display: none; }
+  /* The narrowest bar holds the longest name and the arrow, with nothing to spare. */
+  .target-button.no-shell {
+    gap: calc(2 * var(--px));
+    padding: 0 calc(3 * var(--px));
   }
   .target-button:hover,
   .target-button:focus-visible,
@@ -418,7 +444,7 @@
   }
   .target-button.touch {
     min-height: 44px;
-    margin: -10px 0;
+    margin: min(0px, calc((24 * var(--px) - 44px) / 2)) 0;
   }
   .target-button.other {
     border-color: var(--border-focus, #5f6368);

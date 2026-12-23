@@ -1,3 +1,4 @@
+// e2e: linux
 /**
  * No browser test starts a real agent CLI (AgentStandIns; .claude/rules/e2e-test-requirements.md). The
  * daemon takes the login shell's PATH, which puts an installed CLI ahead of the stand-ins, so this checks

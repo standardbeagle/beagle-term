@@ -1,3 +1,4 @@
+// e2e: linux
 /**
  * A program launched from the bar says where it runs, and never starts unseen in the wrong place after a failed `cd`.
  *
@@ -205,6 +206,17 @@ test.describe('/claude <dir>', () => {
     await submit(page, '/claude');
     await expect(confirm(page)).toContainText('Last cd failed. Start claude in', { timeout: 15_000 });
     await expect(claudeChat(page)).toHaveCount(0);
+    // Between an open rail and an open dock the pane can be this narrow: the question and both answers stay inside.
+    const narrow = await page.addStyleTag({ content: `${ACTIVE} { max-width: 150px !important; }` });
+    await expect.poll(async () => (await bar(page).boundingBox())!.width).toBeLessThanOrEqual(150);
+    await expect.poll(() => bar(page).evaluate((el) => {
+      const box = el.getBoundingClientRect();
+      return [...el.querySelectorAll('.launch-confirm > *')].map((part) => {
+        const r = part.getBoundingClientRect();
+        return r.width > 20 && r.left >= box.left && r.right <= box.right;
+      });
+    })).toEqual([true, true, true]);
+    await narrow.evaluate((el) => (el as HTMLElement).remove());
     await confirm(page).getByTestId('launch-confirm-start').click();
     await expect(claudeChat(page)).toBeVisible({ timeout: 15_000 });
     await expect(failedLine(page)).toHaveCount(0);

@@ -1,3 +1,4 @@
+// e2e: linux
 /**
  * The phone's inbox (docs/design/web-client/DESIGN.md, W4) on a phone viewport, against the same backend the
  * desktop window uses: an agent's question appears under "Needs you", the phone answers it with a tap, and

@@ -1,3 +1,4 @@
+// e2e: windows: an SSH session never binds its foreground process on a Linux backend, as sc-deployment
 import { execSync } from 'child_process';
 import { test, expect } from '../fixtures/shared';
 import { assertTextOutput, closeAllSessions, runCommand, textarea, waitForSession } from '../fixtures';

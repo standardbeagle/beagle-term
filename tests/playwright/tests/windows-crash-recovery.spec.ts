@@ -1,3 +1,4 @@
+// e2e: windows: local shell or ConPTY terminal
 /**
  * The session server is killed for real, and the terminals carry on (docs/design/live-upgrade.md §10.7).
  *

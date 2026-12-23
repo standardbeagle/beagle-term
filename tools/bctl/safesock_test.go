@@ -56,14 +56,11 @@ func (p *plantedListener) received() string {
 	return p.got.String()
 }
 
-// shortDir is a directory short enough for a Unix socket path (about 100 bytes), removed at the end.
+// shortDir is a directory short enough for a Unix socket path (about 100 bytes), removed at the end:
+// shortTempDir (shortdir_test.go), given the mode the test asks for.
 func shortDir(t *testing.T, mode os.FileMode) string {
 	t.Helper()
-	dir, err := os.MkdirTemp("", "bs")
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { os.RemoveAll(dir) })
+	dir := shortTempDir(t)
 	if err := os.Chmod(dir, mode); err != nil {
 		t.Fatal(err)
 	}

@@ -1,3 +1,4 @@
+// e2e: windows: opens a Windows shell through WSL interop
 import { resolve } from 'node:path';
 import type { BrowserContext, Page } from '@playwright/test';
 import { test, expect } from '../fixtures/shared';

@@ -136,47 +136,41 @@ public class AcpSignInFlowTests
     [SkippableFact]
     public async Task OnceSignedIn_ARetryStartsANormalSession()
     {
-        var marker = Path.Combine(Path.GetTempPath(), "beagle-signin-" + Guid.NewGuid().ToString("N"));
+        using var dir = TestTempDir.Create("signin");
+        var marker = dir.File("signed-in");
         var command = MockCommand($"--auth-required --signed-in-file {marker}");
         Skip.If(command is null || marker.Contains(' '), "Node or a space-free mock-acp.js path unavailable");
-        try
-        {
-            await using var acp = new AcpService();
-            await acp.CreateSessionAsync(null, AppContext.BaseDirectory, command, "before", ct: CancellationToken.None)
-                .WaitAsync(Timeout);
-            Assert.Equal(AcpSignInReasons.AuthRequired, acp.SignInOf("before")!.Reason);
+        await using var acp = new AcpService();
+        await acp.CreateSessionAsync(null, AppContext.BaseDirectory, command, "before", ct: CancellationToken.None)
+            .WaitAsync(Timeout);
+        Assert.Equal(AcpSignInReasons.AuthRequired, acp.SignInOf("before")!.Reason);
 
-            // The user ran the login (the mock's switch); Retry re-creates the session.
-            await File.WriteAllTextAsync(marker, "signed in");
-            await acp.CreateSessionAsync(null, AppContext.BaseDirectory, command, "after", ct: CancellationToken.None)
-                .WaitAsync(Timeout);
-            Assert.Null(acp.SignInOf("after"));
-            Assert.NotNull(acp.AgentSessionIdOf("after"));
-        }
-        finally { File.Delete(marker); }
+        // The user ran the login (the mock's switch); Retry re-creates the session.
+        await File.WriteAllTextAsync(marker, "signed in");
+        await acp.CreateSessionAsync(null, AppContext.BaseDirectory, command, "after", ct: CancellationToken.None)
+            .WaitAsync(Timeout);
+        Assert.Null(acp.SignInOf("after"));
+        Assert.NotNull(acp.AgentSessionIdOf("after"));
     }
 
     [SkippableFact]
     public async Task ARefusedAuthenticate_IsTyped_AsSignedOut()
     {
-        var marker = Path.Combine(Path.GetTempPath(), "beagle-signin-" + Guid.NewGuid().ToString("N"));
+        using var dir = TestTempDir.Create("signin");
+        var marker = dir.File("signed-in");
         var command = MockCommand($"--auth-required --signed-in-file {marker}");
         Skip.If(command is null || marker.Contains(' '), "Node or a space-free mock-acp.js path unavailable");
-        try
-        {
-            await using var acp = new AcpService();
-            AcpSignInRequired? raised = null;
-            acp.SignInRequired += (_, s) => raised = s;
-            await acp.CreateSessionAsync(null, AppContext.BaseDirectory, command, "auth", ct: CancellationToken.None)
-                .WaitAsync(Timeout);
-            Assert.Equal(AcpSignInReasons.AuthRequired, raised?.Reason);
+        await using var acp = new AcpService();
+        AcpSignInRequired? raised = null;
+        acp.SignInRequired += (_, s) => raised = s;
+        await acp.CreateSessionAsync(null, AppContext.BaseDirectory, command, "auth", ct: CancellationToken.None)
+            .WaitAsync(Timeout);
+        Assert.Equal(AcpSignInReasons.AuthRequired, raised?.Reason);
 
-            var ex = await Assert.ThrowsAsync<AcpSignedOutException>(
-                () => acp.AuthenticateAsync("auth", "mock-login").WaitAsync(Timeout));
-            Assert.Equal(AcpSignInReasons.AuthenticateFailed, ex.SignIn.Reason);
-            Assert.Equal(AcpSignInReasons.AuthenticateFailed, raised?.Reason);
-            Assert.Contains("mock-acp login", ex.Message);
-        }
-        finally { File.Delete(marker); }
+        var ex = await Assert.ThrowsAsync<AcpSignedOutException>(
+            () => acp.AuthenticateAsync("auth", "mock-login").WaitAsync(Timeout));
+        Assert.Equal(AcpSignInReasons.AuthenticateFailed, ex.SignIn.Reason);
+        Assert.Equal(AcpSignInReasons.AuthenticateFailed, raised?.Reason);
+        Assert.Contains("mock-acp login", ex.Message);
     }
 }

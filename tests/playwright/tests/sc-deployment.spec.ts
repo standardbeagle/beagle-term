@@ -1,3 +1,4 @@
+// e2e: windows: an SSH session never binds its foreground process on a Linux backend (Linux tier run 2026-12-13); investigate
 import type { BrowserContext, Page } from '@playwright/test';
 import { test, expect } from '../fixtures/shared';
 import {

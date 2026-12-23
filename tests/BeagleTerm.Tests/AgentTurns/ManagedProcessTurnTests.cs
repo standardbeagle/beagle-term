@@ -188,6 +188,7 @@ public class ManagedProcessTurnTests
     {
         private readonly Channel<byte[]?> _reads = Channel.CreateUnbounded<byte[]?>();
         private readonly ChunkReader _reader;
+        private volatile bool _ended;
         private readonly RecordingWriter _writer = new();
 
         public ScriptedPty() => _reader = new ChunkReader(_reads.Reader);
@@ -195,7 +196,7 @@ public class ManagedProcessTurnTests
         public bool FailWrites { set => _writer.Fail = value; }
         public string Written => _writer.Text;
         public void Emit(string s) => _reads.Writer.TryWrite(Encoding.UTF8.GetBytes(s));
-        public void End() => _reads.Writer.TryWrite(null);
+        public void End() { _ended = true; _reads.Writer.TryWrite(null); }
 
         public int Pid => 4321;
         public int ExitCode => 0;
@@ -206,7 +207,7 @@ public class ManagedProcessTurnTests
 #pragma warning restore CS0067
         public void Resize(int cols, int rows) { }
         public void Kill() => End();
-        public bool WaitForExit(int milliseconds) => true;
+        public bool WaitForExit(int milliseconds) => _ended;
         public void Dispose() => End();
     }
 

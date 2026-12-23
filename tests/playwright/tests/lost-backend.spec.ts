@@ -1,3 +1,4 @@
+// e2e: linux
 import { test, expect, type Page, type WebSocketRoute } from '@playwright/test';
 import { textarea, waitForSession } from '../fixtures';
 
@@ -30,6 +31,59 @@ async function cuttableLink(page: Page) {
   };
 }
 
+/**
+ * In a narrow pane too, what the bar says about the link (and Run) is whole inside it, the entry keeps its room, and
+ * nothing lies over the note or Run, with the keyboard in the entry or out of it. `line` is what the entry holds.
+ */
+async function noteFitsNarrowPanes(page: Page, at: string, line: string) {
+  const entryBox = textarea(page);
+  const active = '.desktop-content:not(.hidden)';
+  const style = await page.addStyleTag({ content: '/* the pane width, set below */' });
+  try {
+    for (const width of [900, 700, 600, 340, 150]) {
+      await style.evaluate((el, css) => { el.textContent = css; }, `${active} { max-width: ${width}px !important; }`);
+      await page.evaluate(() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))));
+      const bar = page.locator(`${active} .command-input`);
+      const height = async () => Math.round((await bar.boundingBox())!.height);
+      if (!line) {
+        const empty = await height();
+        // `@1 ` names this machine: the button beside the entry says `once`.
+        for (const typed of ['x', '@1', '@1 ']) {
+          await entryBox.fill(typed);
+          expect(await height(), `the bar moved at "${typed}": ${at}, a pane of ${width} px`).toBe(empty);
+        }
+        await entryBox.fill('');
+        expect(await height(), `the bar moved as the line was cleared: ${at}, a pane of ${width} px`).toBe(empty);
+      }
+      for (const inEntry of [true, false]) {
+        await entryBox.evaluate((el, on) => { if (on) el.focus(); else (el as HTMLElement).blur(); }, inEntry);
+        await page.evaluate(() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))));
+        const covered = await bar.evaluate((el) => [...el.querySelectorAll('.link-note, .connect-retry')].filter((part) => {
+          const r = part.getBoundingClientRect();
+          return [r.left + 3, (r.left + r.right) / 2, r.right - 3].some((x) => !part.contains(document.elementFromPoint(x, (r.top + r.bottom) / 2)));
+        }).map((part) => part.className));
+        expect(covered, `covered ${at}, a pane of ${width} px, keyboard ${inEntry ? 'in' : 'out of'} the entry`).toEqual([]);
+      }
+      const seen = await bar.evaluate((bar) => {
+        const box = bar.getBoundingClientRect();
+        const entry = bar.querySelector('textarea')!.getBoundingClientRect();
+        const parts = [...bar.querySelectorAll('.link-note, .connect-retry')].map((el) => ({ el, r: el.getBoundingClientRect() }));
+        return {
+          barWidth: box.width,
+          entryWidth: entry.width,
+          cut: parts.filter(({ el, r }) => r.left < box.left || r.right > box.right || r.bottom > box.bottom || el.scrollWidth > el.clientWidth + 1).map(({ el }) => el.className),
+          overEntry: parts.filter(({ r }) => r.left < entry.right - 0.5 && r.right > entry.left + 0.5 && r.top < entry.bottom - 0.5 && r.bottom > entry.top + 0.5).map(({ el }) => el.className)
+        };
+      });
+      expect(seen.barWidth, `${at}, a pane of ${width} px`).toBeLessThanOrEqual(width);
+      expect(seen, `${at}, a pane of ${width} px`).toMatchObject({ cut: [], overEntry: [] });
+      expect(seen.entryWidth, `no room to type: ${at}, a pane of ${width} px`).toBeGreaterThan(80);
+    }
+  } finally {
+    await style.evaluate((el) => (el as HTMLElement).remove());
+  }
+}
+
 const blocks = (page: Page) => page.locator('.desktop-content:not(.hidden) .exec-slot:not(.parked) .execution-block');
 
 test('a lost backend is said, keeps the typed command, and never runs it by itself', async ({ browser }) => {
@@ -48,6 +102,7 @@ test('a lost backend is said, keeps the typed command, and never runs it by itse
     await expect(strip).toContainText('reconnecting', { timeout: 15_000 });
     await expect(strip).not.toContainText(/\bconnected\b/);
 
+    await noteFitsNarrowPanes(page, 'while the link is down and nothing is typed', '');
     const line = "Write-Output ('lost-' + 'backend')";
     await input.fill(line);
     await input.press('Enter');
@@ -59,6 +114,7 @@ test('a lost backend is said, keeps the typed command, and never runs it by itse
     await expect(page.getByTestId('link-note')).toContainText('Not run');
     await expect(input).toHaveValue(line);
     await expect(blocks(page)).toHaveCount(before);
+    await noteFitsNarrowPanes(page, 'while the link is down', line);
     // Only the user's words: no message names, no exception text.
     await expect(page.locator('body')).not.toContainText(/desktop:console|sm:exec|not sent:/);
 
@@ -68,6 +124,7 @@ test('a lost backend is said, keeps the typed command, and never runs it by itse
     await expect(input).toHaveValue(line);
     expect(link.execs('lost-'), 'the line ran by itself after the reconnect').toBe(0);
 
+    await noteFitsNarrowPanes(page, 'once it is back', line);
     await page.getByTestId('link-run-again').click();
     await expect(blocks(page).filter({ hasText: 'lost-backend' })).toHaveCount(1, { timeout: 30_000 });
     expect(link.execs('lost-')).toBe(1);

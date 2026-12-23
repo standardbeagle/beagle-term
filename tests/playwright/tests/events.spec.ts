@@ -1,3 +1,4 @@
+// e2e: linux
 import { execFileSync, spawnSync } from 'child_process';
 import { mkdtempSync } from 'fs';
 import { tmpdir } from 'os';

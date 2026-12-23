@@ -280,6 +280,8 @@ export interface Execution {
   startTime: Date;
   /** When a command that waited in the queue was submitted: starting restarts `startTime` and renames the block. */
   submittedAt?: Date;
+  /** Opened from a button or menu (Split right, Resume, Start again), not by a typed line: what is typed ahead is not for it. */
+  untyped?: true;
   endTime?: Date;
   outputs: TerminalOutput[];
   exitCode?: number;

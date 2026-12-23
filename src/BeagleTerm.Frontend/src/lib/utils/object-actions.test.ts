@@ -59,7 +59,7 @@ describe('buildActionCommand', () => {
 
 describe('resolveActionValue', () => {
   it('substitutes properties for a value that is used, not run', () => {
-    expect(resolveActionValue('{FullName}', row({ FullName: '/tmp/$(x)' }))).toBe('/tmp/$(x)');
+    expect(resolveActionValue('{FullName}', row({ FullName: '/work/$(x)' }))).toBe('/work/$(x)');
     expect(resolveActionValue('{Missing}', row({}))).toBe('row');
   });
 });

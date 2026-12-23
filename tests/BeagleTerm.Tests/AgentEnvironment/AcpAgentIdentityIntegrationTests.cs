@@ -22,8 +22,10 @@ public sealed class AcpAgentIdentityIntegrationTests : IAsyncLifetime
 {
     private BeagleTerm.SessionServer.SessionServer _server = null!;
     private DaemonWireClient _client = null!;
-    private readonly string _tools = Directory.CreateTempSubdirectory("acp-identity-tools-").FullName;
-    private readonly string _cwd = Directory.CreateTempSubdirectory("acp-identity-cwd-").FullName;
+    private readonly TestTempDir _toolsTemp = TestTempDir.Create("acp-identity-too");
+    private string _tools => _toolsTemp.Path;
+    private readonly TestTempDir _cwdTemp = TestTempDir.Create("acp-identity-cwd");
+    private string _cwd => _cwdTemp.Path;
 
     public async Task InitializeAsync()
     {
@@ -40,8 +42,8 @@ public sealed class AcpAgentIdentityIntegrationTests : IAsyncLifetime
     {
         await _client.DisposeAsync();
         await _server.DisposeAsync();
-        try { Directory.Delete(_tools, recursive: true); } catch (IOException) { }
-        try { Directory.Delete(_cwd, recursive: true); } catch (IOException) { }
+        _toolsTemp.Dispose();
+        _cwdTemp.Dispose();
     }
 
     private AcpRpcHandler Handler =>

@@ -1,5 +1,6 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { splitPane, leaves } from '$lib/utils/pane-layout';
+import { CLI_TAB, processTabKey } from '$lib/utils/pane-tabs';
 const leavesOf = (l: { root: Parameters<typeof leaves>[0] } | null | undefined): string[] => leaves(l?.root);
 
 // Mock the messages module to capture registered handlers so tests can
@@ -89,6 +90,8 @@ function setupSessionManagers(managers: Array<{ id: string; connectionKind: stri
 }
 
 import { desktopStore } from './desktop.svelte';
+import { paneTabs } from './pane-tabs.svelte';
+import { browserPanelStore } from './browser-panels.svelte';
 import { notificationStore } from '$lib/stores/notifications.svelte';
 import { interruptions, QUIET_RETRY_DELAYS_MS } from '$lib/stores/interruptions.svelte';
 import { restoreStatus } from '$lib/stores/restore-status.svelte';
@@ -673,6 +676,14 @@ describe('desktop:restored focus selection', () => {
     desktopStore.initialize();
   });
 
+  /** Loads the window afresh with this layout: only a load's first `desktop:restored` is read, so a second emit does nothing. */
+  function boot(layout: { desktops: unknown[] }) {
+    handlers.clear();
+    desktopStore.cleanup();
+    desktopStore.initialize();
+    emit('desktop:restored', layout);
+  }
+
   /** A restored desktop with optional processes. */
   function rd(id: string, isActive: boolean, processCount: number) {
     const processes = Array.from({ length: processCount }, (_, i) => ({
@@ -743,6 +754,173 @@ describe('desktop:restored focus selection', () => {
     expect(mockCreateSessionManager).toHaveBeenCalledWith('local', null, undefined, 'd2-p0');
     // Tabs already open are left alone — no second bootstrap for d1's process.
     expect(mockCreateSessionManager).not.toHaveBeenCalledWith('local', null, undefined, 'd1-p0');
+  });
+
+  it('a reopened desktop does not take the front from the one the user went to meanwhile', async () => {
+    emit('desktop:restored', {
+      desktops: [rd('d1', true, 1), rd('d2', false, 1), { ...rd('d3', false, 1), detachedAt: '2026-09-02T00:00:00Z' }]
+    });
+    desktopStore.reattachDesktop('d3');
+    const req = mockSend.mock.calls.filter(([type]) => type === 'desktop:reattach').at(-1)![1] as { correlationId?: string };
+    desktopStore.setActiveDesktop('d2');
+    emit('desktop:reattached', { id: 'd3', correlationId: req.correlationId, desktops: [rd('d3', true, 1)] });
+    await Promise.resolve();
+    await Promise.resolve();
+
+    expect(desktopStore.desktops.map((d) => d.id)).toContain('d3');
+    expect(desktopStore.activeDesktopId).toBe('d2');
+  });
+
+  it('going away and back is a visit too, and of two reopened desktops the last one asked for comes to the front', async () => {
+    const away = { detachedAt: '2026-09-02T00:00:00Z' };
+    emit('desktop:restored', {
+      desktops: [rd('d1', true, 1), rd('d2', false, 1), { ...rd('d3', false, 1), ...away }, { ...rd('d4', false, 1), ...away }]
+    });
+    const reopen = (id: string) => {
+      desktopStore.reattachDesktop(id);
+      return (mockSend.mock.calls.filter(([type]) => type === 'desktop:reattach').at(-1)![1] as { correlationId?: string }).correlationId;
+    };
+    const arrives = async (id: string, correlationId?: string) => {
+      emit('desktop:reattached', { id, correlationId, desktops: [rd(id, true, 1)] });
+      await Promise.resolve();
+      await Promise.resolve();
+    };
+    const third = reopen('d3');
+    desktopStore.setActiveDesktop('d2');
+    desktopStore.setActiveDesktop('d1');
+    await arrives('d3', third);
+    expect(desktopStore.activeDesktopId).toBe('d1');
+
+    boot({ desktops: [rd('d1', true, 1), { ...rd('d3', false, 1), ...away }, { ...rd('d4', false, 1), ...away }] });
+    const first = reopen('d3');
+    const last = reopen('d4');
+    await arrives('d3', first);
+    await arrives('d4', last);
+    expect(desktopStore.activeDesktopId).toBe('d4');
+
+    // Asked for again while it is still on its way: it is the last one asked for.
+    boot({ desktops: [rd('d1', true, 1), { ...rd('d3', false, 1), ...away }, { ...rd('d4', false, 1), ...away }] });
+    const again = reopen('d3');
+    const between = reopen('d4');
+    desktopStore.reattachDesktop('d3');
+    await arrives('d4', between);
+    expect(desktopStore.activeDesktopId).toBe('d1');
+    await arrives('d3', again);
+    expect(desktopStore.activeDesktopId).toBe('d3');
+
+    // Going to something on the desktop in front is staying there.
+    boot({ desktops: [rd('d1', true, 1), { ...rd('d3', false, 1), ...away }] });
+    const late = reopen('d3');
+    desktopStore.setActiveDesktop('d1');
+    await arrives('d3', late);
+    expect(desktopStore.activeDesktopId).toBe('d1');
+
+    // So is bringing another of its processes to the front.
+    boot({ desktops: [rd('d1', true, 2), { ...rd('d3', false, 1), ...away }] });
+    const later = reopen('d3');
+    desktopStore.foregroundProcess('d1', 'd1-p1');
+    desktopStore.foregroundProcess('d1', 'd1-p0');
+    await arrives('d3', later);
+    expect(desktopStore.activeDesktopId).toBe('d1');
+
+    // And so is a terminal opened there, or a click into another pane and back.
+    boot({ desktops: [rd('d1', true, 1), { ...rd('d3', false, 1), ...away }] });
+    const split = reopen('d3');
+    setupSessionManager('sm-new', 'local', null);
+    desktopStore.createPtyProcess('d1', undefined, undefined, 'sm-new', { beside: 'd1-p0', split: { dir: 'h' } });
+    await arrives('d3', split);
+    expect(desktopStore.activeDesktopId).toBe('d1');
+
+    boot({ desktops: [rd('d1', true, 2), { ...rd('d3', false, 1), ...away }] });
+    const front = desktopStore.desktops[0].foregroundProcessId!;
+    const other = front === 'd1-p0' ? 'd1-p1' : 'd1-p0';
+    const clicked = reopen('d3');
+    desktopStore.focusSplitPane('d1', other);
+    desktopStore.focusSplitPane('d1', front);
+    await arrives('d3', clicked);
+    expect(desktopStore.activeDesktopId).toBe('d1');
+
+    // And another tab of the pane in front, picked or opened there.
+    boot({ desktops: [rd('d1', true, 1), { ...rd('d3', false, 1), ...away }] });
+    const viewer = processTabKey('viewer-1');
+    paneTabs.see('d1', 'd1-p0', [CLI_TAB, viewer]);
+    paneTabs.select('d1', 'd1-p0', CLI_TAB);
+    const tabbed = reopen('d3');
+    paneTabs.select('d1', 'd1-p0', viewer);
+    await arrives('d3', tabbed);
+    expect(desktopStore.activeDesktopId).toBe('d1');
+
+    // Also when they are back on the same tab by the time it is open.
+    boot({ desktops: [rd('d1', true, 1), { ...rd('d3', false, 1), ...away }] });
+    paneTabs.see('d1', 'd1-p0', [CLI_TAB, viewer]);
+    paneTabs.select('d1', 'd1-p0', CLI_TAB);
+    const tabbedBack = reopen('d3');
+    paneTabs.select('d1', 'd1-p0', viewer);
+    paneTabs.select('d1', 'd1-p0', CLI_TAB);
+    await arrives('d3', tabbedBack);
+    expect(desktopStore.activeDesktopId).toBe('d1');
+
+    // A script putting a folded page in front on another desktop is not the user going anywhere.
+    const page = processTabKey('page');
+    const d2 = rd('d2', false, 1);
+    const withPage = {
+      ...d2,
+      processes: [...d2.processes, { id: 'page', type: 'browser', name: 'report', command: 'http://127.0.0.1:1/' }],
+      attachments: [{
+        id: 'pane-tabs:d2', kind: 'pane-tabs',
+        payload: { seq: 1, groups: { 'd2-p0': { active: CLI_TAB, known: [page], procs: ['page'] } } }
+      }]
+    };
+    boot({ desktops: [rd('d1', true, 1), withPage, { ...rd('d3', false, 1), ...away }] });
+    expect(paneTabs.active('d2', 'd2-p0', [CLI_TAB, page])).toBe(CLI_TAB);
+    const scripted = reopen('d3');
+    browserPanelStore.present('page', 'front');
+    expect(paneTabs.active('d2', 'd2-p0', [CLI_TAB, page])).toBe(page);
+    await arrives('d3', scripted);
+    expect(desktopStore.activeDesktopId).toBe('d3');
+    paneTabs.reset();
+  });
+
+  it('going to a terminal keeps it in front of the page its desktop was left on', async () => {
+    let loaded!: (page: unknown) => void;
+    const restore = vi.spyOn(browserPanelStore, 'restore').mockReturnValue(new Promise((r) => { loaded = r; }) as never);
+    const desktop = {
+      id: 'd1', name: 'd1', sortOrder: 0, isActive: true,
+      processes: [
+        { id: 'page', type: 'browser', name: 'report', command: 'http://127.0.0.1:1/', isForeground: true },
+        { id: 'shell', type: 'powershell', name: 'PowerShell' }
+      ]
+    };
+    const pageUp = async () => { loaded({}); await Promise.resolve(); await Promise.resolve(); };
+
+    // Left alone, the page it was left on comes back to the front.
+    boot({ desktops: [desktop] });
+    expect(desktopStore.desktops[0].foregroundProcessId).toBe('shell');
+    await pageUp();
+    expect(desktopStore.desktops[0].foregroundProcessId).toBe('page');
+
+    restore.mockReturnValue(new Promise((r) => { loaded = r; }) as never);
+    boot({ desktops: [desktop] });
+    expect(desktopStore.desktops[0].foregroundProcessId).toBe('shell');
+    desktopStore.goToTerminal('d1', 'shell');
+    await pageUp();
+    expect(desktopStore.desktops[0].foregroundProcessId).toBe('shell');
+    restore.mockRestore();
+  });
+
+  it('a reopened desktop stays behind when the one in front was closed meanwhile', async () => {
+    emit('desktop:restored', {
+      desktops: [rd('d1', true, 1), rd('d2', false, 1), { ...rd('d3', false, 1), detachedAt: '2026-09-02T00:00:00Z' }]
+    });
+    desktopStore.reattachDesktop('d3');
+    const { correlationId } = mockSend.mock.calls.filter(([type]) => type === 'desktop:reattach').at(-1)![1] as { correlationId?: string };
+    desktopStore.closeDesktop('d1');
+    expect(desktopStore.activeDesktopId).toBe('d2');
+    emit('desktop:reattached', { id: 'd3', correlationId, desktops: [rd('d3', true, 1)] });
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(desktopStore.desktops.map((d) => d.id)).toContain('d3');
+    expect(desktopStore.activeDesktopId).toBe('d2');
   });
 
   it('a tab opened from a saved profile reconnects through that profile on restore', async () => {
@@ -1322,6 +1500,43 @@ describe("a pane header's Split right / Split down", () => {
     });
   }
 
+  it('going to a pane hidden by another one\'s zoom shows every pane again', () => {
+    restoreTwoShells();
+    desktopStore.togglePaneZoom('d1', 'd1-p1');
+    desktopStore.foregroundProcess('d1', 'd1-p1');
+    expect(desktopStore.visiblePaneLayout('d1')!.zoomed).toBe('d1-p1');
+    desktopStore.foregroundProcess('d1', 'd1-p0');
+    expect(desktopStore.visiblePaneLayout('d1')!.zoomed).toBeNull();
+    expect(desktopStore.desktops[0].foregroundProcessId).toBe('d1-p0');
+  });
+
+  it('a zoom from before another process took the front does not hide the pane gone to', () => {
+    emit('desktop:restored', {
+      desktops: [{
+        id: 'd1', name: 'd1', sortOrder: 0, isActive: true,
+        processes: [0, 1, 2].map((i) => ({ id: `d1-p${i}`, sessionId: `s${i}`, type: 'powershell', name: 'PowerShell', isForeground: i === 1 })),
+        attachments: [{ id: 'panes:d1', kind: 'panes', payload: { layout: splitPane(null, 'd1-p0', 'd1-p1', { dir: 'h' }) } }]
+      }]
+    });
+    desktopStore.togglePaneZoom('d1', 'd1-p1');
+    desktopStore.foregroundProcess('d1', 'd1-p2');
+    expect(desktopStore.visiblePaneLayout('d1')).toBeNull();
+    desktopStore.foregroundProcess('d1', 'd1-p0');
+    expect(desktopStore.visiblePaneLayout('d1')!.zoomed).toBeNull();
+  });
+
+  it('going to a terminal shows its own tab, whatever tab its pane was on; bringing its process forward leaves the tab', () => {
+    restoreTwoShells();
+    const viewer = processTabKey('d1-viewer');
+    const shown = () => paneTabs.active('d1', 'd1-p0', [CLI_TAB, viewer]);
+    paneTabs.select('d1', 'd1-p0', viewer);
+    desktopStore.foregroundProcess('d1', 'd1-p0');
+    expect(shown()).toBe(viewer);
+    desktopStore.goToTerminal('d1', 'd1-p0');
+    expect(shown()).toBe(CLI_TAB);
+    expect(desktopStore.desktops[0].foregroundProcessId).toBe('d1-p0');
+  });
+
   it('halves the pane it was pressed on — not the focused one — and focuses the new terminal, as split-window does', () => {
     restoreTwoShells();
     setupSessionManager('sm-new', 'local', null);
@@ -1342,6 +1557,29 @@ describe("a pane header's Split right / Split down", () => {
     expect(mockSend).toHaveBeenCalledWith('desktop:recordAttachment', expect.objectContaining({
       desktopId: 'd1', kind: 'panes', payload: { layout }
     }));
+  });
+
+  it('leaves the front where it is when another command was submitted before the pane came up', async () => {
+    const { centerFocus } = await import('./center-focus.svelte');
+    restoreTwoShells();
+    setupSessionManager('sm-new', 'local', null);
+    try {
+      centerFocus.noteSubmit('d1');
+      const place = { beside: 'd1-p1', split: { dir: 'h' as const } };
+      const late = desktopStore.createPtyProcess('d1', undefined, undefined, 'sm-new', { ...place, submittedAt: Date.now() - 5_000 });
+      expect(desktopStore.visiblePaneLayout('d1')!.root).toMatchObject({
+        children: [{ id: 'd1-p0' }, { id: 'd1-p1' }, { id: late }]
+      });
+      expect(desktopStore.desktops[0].foregroundProcessId).toBe('d1-p1');
+      // Also when the later command was typed in another shell than the pane opens beside.
+      desktopStore.createPtyProcess('d1', undefined, undefined, 'sm-new', { ...place, beside: 'd1-p0', submittedAt: Date.now() - 5_000 });
+      expect(desktopStore.desktops[0].foregroundProcessId).toBe('d1-p1');
+      // The last command's own pane comes up in front.
+      const last = desktopStore.createPtyProcess('d1', undefined, undefined, 'sm-new', { ...place, submittedAt: Date.now() });
+      expect(desktopStore.desktops[0].foregroundProcessId).toBe(last);
+    } finally {
+      centerFocus.reset();
+    }
   });
 
   it('splits a process shown alone into a layout of two, the new terminal on the right', () => {

@@ -146,6 +146,7 @@ public class StateSummaryTests
     private sealed class FeedPty : IPtyConnection
     {
         private readonly Channel<byte[]?> _reads = Channel.CreateUnbounded<byte[]?>();
+        private volatile bool _ended;
         public FeedPty() => ReaderStream = new Reader(_reads.Reader);
         public void Feed(string s) => _reads.Writer.TryWrite(Encoding.UTF8.GetBytes(s));
         public Stream ReaderStream { get; }
@@ -156,9 +157,9 @@ public class StateSummaryTests
         public event EventHandler<PtyExitedEventArgs>? ProcessExited;
 #pragma warning restore CS0067
         public void Resize(int cols, int rows) { }
-        public void Kill() => _reads.Writer.TryWrite(null);
-        public bool WaitForExit(int milliseconds) => true;
-        public void Dispose() => _reads.Writer.TryWrite(null);
+        public void Kill() { _ended = true; _reads.Writer.TryWrite(null); }
+        public bool WaitForExit(int milliseconds) => _ended;
+        public void Dispose() => Kill();
 
         private sealed class Reader(ChannelReader<byte[]?> reads) : Stream
         {
