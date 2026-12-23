@@ -336,7 +336,7 @@ public sealed class GitHubReposTests
         var handler = new ProjectWorkRpcHandler(_gh, _time, new WorktrackTasksTests.Worktrack { Installed = false })
         {
             Find = r => r switch { "web" => (web, []), "two" => (null, [web, web with { Key = "repo:/x" }]), _ => (null, []) },
-            Terminals = (key, _) => Task.FromResult<IReadOnlyList<PlacedTerminal>>(key != web.Key ? [] :
+            Terminals = (key, _, _) => Task.FromResult<IReadOnlyList<PlacedTerminal>>(key != web.Key ? [] :
                 [new(new LiveTerminal("%1", "claude", "claude", "working", default, null, "/w/web"), new RepoIdentity(RepoIdentityStates.Repo, "/w/web", "/w/web", "fix/login"))]),
             Items = () => [.. Enumerable.Range(0, WorkPieces.MaxPieces + 5).Select(i => Queued(web.Key, i)), Queued("another", 1000)],
         };
