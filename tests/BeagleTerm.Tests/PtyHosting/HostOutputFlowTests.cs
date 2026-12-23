@@ -198,8 +198,8 @@ public sealed partial class HostOutputFlowTests : IAsyncLifetime
     private static async Task<string> TranscriptAsync(Daemon daemon, string id)
     {
         await daemon.FlushTranscriptsForTestsAsync();
-        // One JSON string of base64 per chunk, after the header line.
-        var chunks = daemon.ReadAllTranscriptsForTests().Split('\n').Where(l => l.StartsWith('"')).Select(l => JsonSerializer.Deserialize<string>(l)!);
+        // A header line in JSON, then one line of base64 per chunk.
+        var chunks = daemon.ReadAllTranscriptsForTests().Split('\n').Where(l => l.Length > 0 && l[0] != '{');
         return Encoding.UTF8.GetString(chunks.SelectMany(Convert.FromBase64String).ToArray());
     }
 
