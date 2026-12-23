@@ -4,6 +4,7 @@ using System.Text.Json.Nodes;
 using BeagleTerm.Sessions;
 using BeagleTerm.SessionServer;
 using BeagleTerm.SessionServer.Events;
+using BeagleTerm.Terminal;
 
 namespace BeagleTerm.Statewalk;
 
