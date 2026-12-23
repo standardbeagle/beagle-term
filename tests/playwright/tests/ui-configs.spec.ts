@@ -35,24 +35,23 @@ const cliDir = resolve(__dirname, '../../../tools/bctl');
 /**
  * Faults that are accepted or wait for another change, each no wider than what was seen: a new control, a new screen
  * or a worse measurement is a fault again. `configs` and `screens` are tested against the ids, `detail` against the
- * measurement, and a control smaller than `least` is a fault again.
+ * measurement, and a control smaller than `least` (than every one of them) is a fault again.
  */
 type Size = readonly [width: number, height: number];
-interface KnownFault { rule: UiFault['rule'] | 'contrast'; what: RegExp; detail?: RegExp; least?: Size; screens?: RegExp; configs?: RegExp; why: string }
+interface KnownFault { rule: UiFault['rule'] | 'contrast'; what: RegExp; detail?: RegExp; least?: Size | readonly Size[]; screens?: RegExp; configs?: RegExp; why: string }
 const INBOX = /^(rail-inbox|forty-rail-inbox|forty-overview|older-servers)$/;
 const TABLETS = /^tablet-/;
 /**
  * Each control under 24 px on a tablet, with its size as measured (a wide one: 24). They need one rule for touch, not one fix each.
- * A button that is only a character is as large as the machine's font draws it: `dock-tile-menu`, `dock-restore` and
- * `console-more` have the smaller width and height of two runners whose fonts differ (17x15 and 15x19, 20x15 and 11x19, 16x18 and 14x18).
+ * A button that is only a character is as large as the machine's font draws it: it has one size for each of two runners.
  */
-const SMALL_ON_A_TABLET: Readonly<Record<string, Size>> = {
+const SMALL_ON_A_TABLET: Readonly<Record<string, Size | readonly Size[]>> = {
   'button[questions-queue-open]': [15, 20], 'button[questions-pill]': [24, 20], 'button[pane-title-split-right]': [20, 20],
   'button[pane-title-split-down]': [20, 20], 'button[pane-title-zoom]': [20, 20], 'button[pane-close]': [22, 18],
-  'button[focus-hint]': [24, 15], 'button[dock-tile-menu]': [15, 15], 'button[dock-hide]': [22, 22], 'button[dock-collapse]': [22, 22],
-  'button[dock-view-menu]': [22, 22], 'button[dock-shutdown]': [12, 15], 'button[console-more]': [14, 18], 'button[execution-form]': [24, 19],
+  'button[focus-hint]': [24, 15], 'button[dock-tile-menu]': [[17, 15], [15, 19]], 'button[dock-hide]': [22, 22], 'button[dock-collapse]': [22, 22],
+  'button[dock-view-menu]': [22, 22], 'button[dock-shutdown]': [12, 15], 'button[console-more]': [[16, 18], [14, 18]], 'button[execution-form]': [24, 19],
   'button[execution-clear]': [24, 19], 'button[filetree-row]': [24, 18], 'button[build-chip]': [24, 17], 'button[status-more]': [24, 17],
-  'button[working-count]': [24, 17], 'dock-card > button.dock-restore': [11, 15],
+  'button[working-count]': [24, 17], 'dock-card > button.dock-restore': [[20, 15], [11, 19]],
 };
 const exactly = (what: string) => new RegExp(`^${what.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`);
 const KNOWN: readonly KnownFault[] = [
@@ -135,8 +134,6 @@ interface Screen {
   open: (page: Page) => Promise<unknown>;
   /** Escape, unless named. */
   close?: (page: Page) => Promise<unknown>;
-  /** Asks the backend for what it shows, and not every part of it says while it waits: measured once all is answered. */
-  asks?: true;
   /** Stays on the page by design (a view of the rail, a toast, a banner). */
   stays?: true;
 }
@@ -159,7 +156,6 @@ const lens = (id: string): Screen => ({
 const settings = (category: string, heading: string, tight = false): Screen => ({
   id: `settings-${category}`, in: tight ? ['tight', 'all'] : ['all'],
   shows: `.settings-card:has(.content-header h2:text-is("${heading}")):has(.content-body :text-matches("\\\\S")):not(:has(.content-body :text-matches("^(Reading|Loading)")))`,
-  asks: true,
   open: (p) => withStore(p, '/src/lib/stores/settings-dialog.svelte.ts', (m, c) => m.settingsDialog.open({ category: c }), category),
   close: (p) => withStore(p, '/src/lib/stores/settings-dialog.svelte.ts', (m) => m.settingsDialog.close()),
 });
@@ -258,21 +254,21 @@ const picture = (page: Page, name: string) => page.screenshot({ path: join(OUT!,
 
 const visible = (page: Page, shows: string) => page.locator(shows).locator('visible=true').first();
 
-/** The page's requests: each carries an id, and its answer the same one (lib/stores/rpc.ts). */
-interface Asked { open: Map<string, string>; failed: [id: string, type: string][] }
+/** The page's requests (lib/stores/rpc.ts): each carries one id in two fields, and its answer the same one. */
+interface Asked { links: number; open: Map<string, string>; failed: [id: string, type: string][] }
 const asked = new WeakMap<Page, Asked>();
-/** Reads the page's socket from its start, so it has to be called before the page loads. */
+/** Reads the page's link to the backend from its start, so it has to be called before the page loads. */
 function watchRequests(page: Page): void {
-  const state: Asked = { open: new Map(), failed: [] };
+  const state: Asked = { links: 0, open: new Map(), failed: [] };
   asked.set(page, state);
   const read = (frame: { payload: string | Buffer }, sent: boolean) => {
     let m: { type?: string; payload?: Record<string, unknown> | null };
-    try { m = JSON.parse(String(frame.payload)); } catch { return; } // not the app's: Vite's
+    try { m = JSON.parse(String(frame.payload)); } catch { return; }
     const id = m.payload?.correlationId ?? m.payload?.requestId;
     if (!m.type || typeof id !== 'string') return;
     if (sent) {
       if (m.type === 'rpc:cancel') state.open.delete(id);
-      else state.open.set(id, m.type);
+      else if (m.payload!.correlationId === m.payload!.requestId) state.open.set(id, m.type);
       return;
     }
     const type = state.open.get(id);
@@ -282,41 +278,49 @@ function watchRequests(page: Page): void {
     if (/(^|:)error$/.test(m.type) || error || ok === false || success === false) state.failed.push([id, type]);
   };
   page.on('websocket', (ws) => {
+    if (new URL(ws.url()).pathname !== '/ws') return; // Vite's
+    state.links++;
     ws.on('framesent', (f) => read(f, true));
     ws.on('framereceived', (f) => read(f, false));
+    ws.on('close', () => { state.links--; state.failed.push(...state.open); state.open.clear(); });
   });
 }
 
-/** Opens `screen` and waits until everything the page asked for since then is answered; a refused request fails it. */
-async function openAndAnswered(page: Page, screen: Screen): Promise<void> {
+/**
+ * Notes what the page has asked so far. The function it returns waits until everything asked since then is answered, and
+ * fails on a refused request. While the link is down the page holds its requests back, so then nothing counts as answered.
+ */
+function fromHere(page: Page): (id: string) => Promise<void> {
   const state = asked.get(page)!;
   const before = new Set([...state.open.keys(), ...state.failed.map(([id]) => id)]);
-  await screen.open(page);
-  await expect(visible(page, screen.shows), `${screen.id} is on the page`).toBeVisible({ timeout: 20_000 });
-  // An answer can lead to the next question, so nothing may be open for three looks in a row.
-  let quiet = 0;
-  await expect.poll(() => {
-    const waiting = [...state.open].filter(([id]) => !before.has(id)).map(([, type]) => type);
-    quiet = waiting.length ? 0 : quiet + 1;
-    return waiting.length ? waiting.join(', ') : quiet >= 3 ? 'all answered' : 'settling';
-  }, { message: `${screen.id}: what it asked for is answered`, intervals: [100], timeout: 20_000 }).toBe('all answered');
-  expect(state.failed.filter(([id]) => !before.has(id)).map(([, type]) => type), `${screen.id}: requests the backend refused`).toEqual([]);
+  return async (id) => {
+    // An answer can lead to the next question, so nothing may be open for three looks in a row.
+    let quiet = 0;
+    await expect.poll(() => {
+      const waiting = state.links === 1 ? [...state.open].filter(([x]) => !before.has(x)).map(([, type]) => type) : [`${state.links} links to the backend`];
+      quiet = waiting.length ? 0 : quiet + 1;
+      return waiting.length ? waiting.join(', ') : quiet >= 3 ? 'all answered' : 'settling';
+    }, { message: `${id}: what it asked for is answered`, intervals: [100], timeout: 20_000 }).toBe('all answered');
+    expect(state.failed.filter(([x]) => !before.has(x)).map(([, type]) => type), `${id}: requests the backend refused`).toEqual([]);
+  };
 }
 
-/** Opens `screen`, twice if need be (a busy machine may miss one key of a chord), and sees it on the page. */
+/** Opens `screen`, twice if need be (a busy machine may miss one key of a chord), sees it on the page and all it asked for answered. */
 async function openScreen(page: Page, screen: Screen): Promise<void> {
-  if (screen.asks) return openAndAnswered(page, screen); // no second try: it would find the page open, and take it unanswered
+  const answered = fromHere(page);
   const it = visible(page, screen.shows);
   for (let attempt = 1; ; attempt++) {
     try {
       // Still coming from the first try: a second press would close it again.
       if (attempt === 1 || !(await it.isVisible())) await screen.open(page);
       await expect(it, `${screen.id} is on the page`).toBeVisible({ timeout: 20_000 });
-      return;
+      break;
     } catch (e) {
       if (attempt === 2) throw e;
     }
   }
+  await answered(screen.id);
+  await expect(it, `${screen.id} is still on the page`).toBeVisible({ timeout: 20_000 }); // an answer can turn it into an error
 }
 
 /** Closes `screen` and sees it gone, so the next one is measured alone. */
@@ -357,9 +361,10 @@ async function contrast(page: Page, config: string, screen: string, found: Found
 }
 
 /** The measured `WIDTHxHEIGHTpx` of a small target's `detail`. */
-const noSmaller = (detail: string, [width, height]: Size) => {
+const noSmaller = (detail: string, least: Size | readonly Size[]) => {
   const m = /" (\d+)x(\d+)px, next to /.exec(detail);
-  return m !== null && Number(m[1]) >= width && Number(m[2]) >= height;
+  const sizes = (typeof least[0] === 'number' ? [least] : least) as readonly Size[];
+  return m !== null && sizes.some(([width, height]) => Number(m[1]) >= width && Number(m[2]) >= height);
 };
 const known = (f: Found) => KNOWN.some((k) => k.rule === f.rule && k.what.test(f.what) && (k.detail?.test(f.detail) ?? true) && (!k.least || noSmaller(f.detail, k.least))
   && (k.screens?.test(f.screen) ?? true) && (k.configs?.test(f.config) ?? true));
@@ -595,10 +600,12 @@ test.describe('ui configurations', () => {
     for (const phone of PHONES) {
       const context = await browser.newContext({ ...phone.context, baseURL });
       const page = await context.newPage();
+      watchRequests(page);
       page.setDefaultTimeout(20_000);
       page.setDefaultNavigationTimeout(180_000);
       const step = async (id: string, open: () => Promise<unknown>) => {
-        try { await open(); await look(page, phone.id, id, true, found); } catch (e) {
+        const answered = fromHere(page);
+        try { await open(); await answered(id); await look(page, phone.id, id, true, found); } catch (e) {
           notes.push(`${phone.id} ${id}: ${firstLine(e)}`);
           if (OUT) await picture(page, `FAILED-${id}--${phone.id}`).catch(() => undefined);
         }
@@ -624,7 +631,7 @@ test.describe('ui configurations', () => {
         await page.getByTestId('mobile-drawer-close').click();
         await page.getByTestId('mobile-tab-terminals').click();
         await page.getByTestId('mobile-terminal-card').first().click();
-        await expect(page.getByTestId('terminal-view')).toBeVisible();
+        await expect(page.getByTestId('terminal-view').getByTestId('watch-screen')).toBeVisible(); // the view alone is there while it waits, and after a refusal
       });
       await context.close();
     }
