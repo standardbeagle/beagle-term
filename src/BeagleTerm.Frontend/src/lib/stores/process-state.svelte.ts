@@ -550,7 +550,7 @@ export function createProcessState(ctx: DesktopContext, deps: ProcessStateDeps) 
     const closeGuiSide = proc.type === 'powershell' ? proc.sessionId : undefined;
     void sessionManagerStore.disconnect(proc.sessionManagerId, endingOf(desktopId, proc, shownDaemonIds)).then(({ retained, ...terminal }) => {
       // A process that had already ended has no terminal to warn about, whatever its host answered.
-      if (!alreadyGone) settleClosedTerminal({ source: proc.source, daemonProcessId: proc.daemonProcessId ?? shownDaemonIds[0] }, terminal);
+      if (!alreadyGone) settleClosedTerminal(proc, terminal);
       if (closeGuiSide && !retained) send('closeSession', { sessionId: closeGuiSide });
     });
   }
