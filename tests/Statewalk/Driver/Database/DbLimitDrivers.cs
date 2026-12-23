@@ -125,6 +125,12 @@ sealed class DbLimitDriver(string directory) : IScenarioDriver
 /// <summary>
 /// models/db-limit-thread-race.kdl: two limits set and given back while the one thread that keeps them comes and goes.
 /// The thread is the actor w1; it parks at <c>db.limits.leaving</c>, inside its lock.
+///
+/// <para>
+/// A limit counts as set once the thread has looked at it (<see cref="LookedAsync"/>). A thread that is slow to start, or
+/// to wake, could otherwise find the limit given back already and leave on its own, before the step that says so; that
+/// step then waited for the lock the parked thread holds.
+/// </para>
 /// </summary>
 sealed class DbLimitThreadDriver : IScenarioDriver
 {
@@ -132,17 +138,18 @@ sealed class DbLimitThreadDriver : IScenarioDriver
     private const string Watcher = "w1";
     private static readonly TimeSpan Bound = TimeSpan.FromSeconds(20);
 
-    private readonly FakeTimeProvider _time = new(DateTimeOffset.Parse("2026-12-23T10:00:00Z", CultureInfo.InvariantCulture));
     private readonly SeamControl _seams = new();
     private readonly QueryDeadlines _limits;
     private readonly Dictionary<string, Task<IDisposable>> _set = new(StringComparer.Ordinal);
     private readonly HashSet<string> _over = new(StringComparer.Ordinal);
     private Thread? _thread;
+    /// <summary>Whether the thread has looked since the last limit was set. Written inside the limits' lock.</summary>
+    private volatile bool _looked;
 
     public DbLimitThreadDriver()
     {
         _seams.Arm(Watcher, "db.limits.leaving");
-        _limits = new QueryDeadlines(_time, thread =>
+        _limits = new QueryDeadlines(new Clock(this), thread =>
         {
             Volatile.Write(ref _thread, thread);
             SeamControl.Actor = Watcher;
@@ -170,7 +177,7 @@ sealed class DbLimitThreadDriver : IScenarioDriver
                 _set[r.Instance] = setting;
                 // Behind a thread that leaves it stays blocked, however long one looks (SeamControl.Settle).
                 await Task.WhenAny(setting, Task.Delay(r.Action == "setMeanwhile" ? SeamControl.Settle : Bound));
-                return Reply.Done();
+                return r.Action == "setMeanwhile" || await LookedAsync() ? Reply.Done() : Reply.Fault("the thread did not look at the limit");
             case "giveBack":
                 (await _set[r.Instance]).Dispose();
                 _over.Add(r.Instance);
@@ -183,9 +190,34 @@ sealed class DbLimitThreadDriver : IScenarioDriver
                 if (!_seams.Go(Watcher)) return Reply.Fault("the thread was not parked");
                 if (!leaving!.Join(Bound)) return Reply.Fault("the thread did not end");
                 await Task.WhenAny(Task.WhenAll(_set.Values), Task.Delay(Bound));
-                return Reply.Done();
+                return r.Action == "left" || await LookedAsync() ? Reply.Done() : Reply.Fault("the next thread did not look at the limit");
         }
         return Reply.Unsupported($"no binding for {r.Machine}.{r.Action}");
+    }
+
+    /// <summary>
+    /// Waits until the thread has looked at the limits as they are now. It looks inside the lock and gives that up only by
+    /// waiting, so whoever takes the lock next (a limit given back, a look asked for) finds it waiting.
+    /// </summary>
+    private async Task<bool> LookedAsync()
+    {
+        var until = DateTime.UtcNow + Bound;
+        while (!_looked)
+        {
+            if (DateTime.UtcNow > until) return false;
+            await Task.Delay(1).ConfigureAwait(false);
+        }
+        return true;
+    }
+
+    /// <summary>A clock that stands still and notes who reads it: the caller that sets a limit, or the thread that looks at it.</summary>
+    private sealed class Clock(DbLimitThreadDriver driver) : TimeProvider
+    {
+        public override long GetTimestamp()
+        {
+            driver._looked = Thread.CurrentThread == Volatile.Read(ref driver._thread);
+            return 0;
+        }
     }
 
     public Task<Reply> ObserveAsync(string machine, string instance) => Task.FromResult(machine switch
