@@ -97,7 +97,7 @@ public sealed partial class SessionServer : IAsyncDisposable
         _shutdownHandler,
         _capabilities.Capabilities, _capabilities.FileTree, _capabilities.Git,
         _capabilities.Db, _capabilities.ProcessInfo, _capabilities.Paste, _capabilities.CodeIntel, _capabilities.Http,
-        _projectSummaryHandler, _projectWorkHandler, _agentCommandsHandler, _serveHandler, _uiActionHandler, _claudeAccountsHandler,
+        _projectSummaryHandler, _projectWorkHandler, _machineOutlookHandler, _agentCommandsHandler, _serveHandler, _uiActionHandler, _claudeAccountsHandler,
         _telemetryHandler, _buildStatusHandler, _leftoverHandler, _hubStepGuardHandler, _addonHandler,
     ];
 
@@ -220,6 +220,7 @@ public sealed partial class SessionServer : IAsyncDisposable
     private Checks.CheckStore? _checkStore;
     private Capabilities.ProjectView.ProjectSummaryRpcHandler _projectSummaryHandler = null!;
     private Capabilities.ProjectWork.ProjectWorkRpcHandler _projectWorkHandler = null!;
+    private readonly Capabilities.MachineOutlook.MachineOutlookRpcHandler _machineOutlookHandler = new();
     private Capabilities.AgentCommands.AgentCommandsRpcHandler _agentCommandsHandler = null!;
     private Capabilities.Serve.ServeRpcHandler _serveHandler = null!;
     private Capabilities.UiActions.UiActionRpcHandler _uiActionHandler = null!;
@@ -1298,6 +1299,8 @@ public sealed partial class SessionServer : IAsyncDisposable
             Items = () => _backlogHandler.Service.List(), // wired after this one
         };
         _capabilities.Catalog.Register(_projectWorkHandler);
+        _machineOutlookHandler.Measure = ct => _capabilities.ProcessInfo.Meter.MeasureAsync(withContainers: false, ct);
+        _capabilities.Catalog.Register(_machineOutlookHandler);
     }
 
     /// <summary>
@@ -1444,6 +1447,7 @@ public sealed partial class SessionServer : IAsyncDisposable
         };
         _processHandler.Allocations = allocations;
         if (allocations is not null) _backlogHandler.Service.Capacity = new Fleet.FleetBacklogCapacity(allocations);
+        if (allocations is not null) _machineOutlookHandler.Source = new Fleet.FleetMachineOutlook(allocations);
         allocations?.StartOveruseCheck(_processHandler, _messageHandler, _surfaceHandler, _events);
         allocations?.StartProvenance(_provenanceHandler);
     }
