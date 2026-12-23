@@ -2258,6 +2258,8 @@
     .idle-hint { display: none; }
     /* Half of it holds one key and what that does, not two. */
     .enhanced-hint .other { display: none; }
+    /* Beside a line left in it the way out is its keys alone: with the words it lay over that line. */
+    .focus-hint.beside-line .focus-hint-label { display: none; }
   }
   @container command-entry (max-width: 28em) {
     .focus-hint-label { display: none; }

@@ -251,8 +251,26 @@ test('a focused terminal keeps every key from the page, and Ctrl+Shift+Tab hands
         if (shown.short) expect(shown.text, `the entry's text lies under the hint in a window ${width} px wide`).toEqual(['hidden']);
       }
       // Nor over a line left in it: where the entry is short, the hint makes way.
-      await textarea(page).fill('echo a line that was left here');
+      const left = 'echo a line that was left here';
+      await textarea(page).fill(left);
       await focusPane(p);
+      let besideIt = 0;
+      for (const width of [1366, 1100, 960, 880, 820, 760, 683]) {
+        await page.setViewportSize({ width, height: 1040 });
+        const gap = await page.locator(`${ACTIVE} .input-wrapper`).evaluate((el, line) => {
+          const hint = el.querySelector('[data-testid="focus-hint"]')!.getBoundingClientRect();
+          if (hint.width === 0) return null;
+          const entry = el.querySelector('textarea')!;
+          const style = getComputedStyle(entry);
+          const pen = document.createElement('canvas').getContext('2d')!;
+          pen.font = `${style.fontSize} ${style.fontFamily}`;
+          return hint.left - entry.getBoundingClientRect().left - parseFloat(style.paddingLeft) - pen.measureText(line).width;
+        }, left);
+        if (gap === null) continue;
+        besideIt++;
+        expect(gap, `the hint lies over the line left in the entry in a window ${width} px wide`).toBeGreaterThanOrEqual(0);
+      }
+      expect(besideIt, 'the hint was never shown beside the line').toBeGreaterThan(0);
       const short = await page.locator(`${ACTIVE} .input-wrapper`)
         .evaluate((el) => el.clientWidth < 28 * parseFloat(getComputedStyle(el).fontSize));
       expect(short, 'the entry is not short in a window 683 px wide').toBe(true);
