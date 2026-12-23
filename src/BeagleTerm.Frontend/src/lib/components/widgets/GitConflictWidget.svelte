@@ -7,7 +7,8 @@
     applyResolutions,
     type ConflictParseResult,
   } from '$lib/utils/merge-conflict';
-  import { extractMergeState } from './git-conflict';
+  import { conflictSides, extractMergeState, operationInProgress } from './git-conflict';
+  import { ConfirmGate } from './git-ops';
 
   interface Props {
     data: Record<string, unknown>;
@@ -41,6 +42,7 @@
   const mergeHead = $derived(merge.mergeHead);
   const message = $derived(merge.message);
   const conflictedFilePaths = $derived(merge.conflictedFiles);
+  const sides = $derived(conflictSides(merge));
 
   // Rebase state
   const rebaseStep = $derived(merge.rebase?.currentStep ?? 0);
@@ -63,7 +65,30 @@
 
   onDestroy(() => {
     if (feedbackTimer) clearTimeout(feedbackTimer);
+    if (armTimer) clearTimeout(armTimer);
   });
+
+  // Abort and Skip throw away conflict answers, so each takes a second press.
+  const gate = new ConfirmGate();
+  let armed = $state<string | null>(null);
+  let armTimer: ReturnType<typeof setTimeout> | null = null;
+  function disarm() {
+    if (armTimer) clearTimeout(armTimer);
+    armTimer = null;
+    armed = null;
+    gate.disarm();
+  }
+  function confirmed(key: 'abort' | 'skip'): boolean {
+    if (gate.press(key, Date.now())) {
+      disarm();
+      return true;
+    }
+    armed = key;
+    if (armTimer) clearTimeout(armTimer);
+    armTimer = setTimeout(disarm, 4000);
+    return false;
+  }
+
   let resolvedFiles = $state<Set<string>>(new Set());
 
   // Rebase todo editing
@@ -202,11 +227,11 @@
 
   // A revert has no abort/continue route on the wire, so its buttons must say so rather than do
   // nothing when clicked.
-  const hasOperation = $derived(isMerging || isRebasing || isCherryPicking);
+  const hasOperation = $derived(operationInProgress(merge));
 
   function abortOperation() {
     const op = currentOperation();
-    if (op) void act(op.abort, {}, `${op.label} abort`);
+    if (op && confirmed('abort')) void act(op.abort, {}, `${op.label} abort`);
   }
 
   function continueOperation() {
@@ -215,7 +240,7 @@
   }
 
   function skipRebaseStep() {
-    void act('git:rebase:skip', {}, 'Rebase skip');
+    if (confirmed('skip')) void act('git:rebase:skip', {}, 'Rebase skip');
   }
 
   function startEditTodo() {
@@ -268,8 +293,8 @@
     </div>
     <div class="header-actions">
       {#if isRebasing}
-        <button type="button" class="action-btn" onclick={skipRebaseStep} disabled={actionInProgress || !connected} title="Skip this commit">
-          Skip
+        <button type="button" class="action-btn" onclick={skipRebaseStep} disabled={actionInProgress || !connected} title="Leave this commit out of the branch and go on">
+          {armed === 'skip' ? 'Confirm skip' : 'Skip'}
         </button>
       {/if}
       <button type="button" class="action-btn continue-btn" onclick={continueOperation}
@@ -278,8 +303,8 @@
         Continue
       </button>
       <button type="button" class="action-btn abort-btn" onclick={abortOperation} disabled={actionInProgress || !connected || !hasOperation}
-        title={hasOperation ? 'Abort' : 'No merge, rebase or cherry-pick to abort here'}>
-        Abort
+        title={hasOperation ? `Stop the ${operationLabel.toLowerCase()} and go back to before it started. Conflict answers so far are lost.` : 'No merge, rebase or cherry-pick to abort here'}>
+        {armed === 'abort' ? 'Confirm abort' : 'Abort'}
       </button>
     </div>
   </div>
@@ -376,11 +401,11 @@
           <span class="conflict-file-path">{filePath}</span>
         </button>
         <div class="conflict-file-actions">
-          <button type="button" class="quick-resolve-btn ours" onclick={() => acceptOurs(filePath)} title="Accept ours" disabled={actionInProgress || !connected}>
-            Ours
+          <button type="button" class="quick-resolve-btn ours" onclick={() => acceptOurs(filePath)} title={`Take the whole file from ${sides.ours.name}${sides.ours.detail ? `: ${sides.ours.detail}` : ''}`} disabled={actionInProgress || !connected}>
+            Use {sides.ours.name}
           </button>
-          <button type="button" class="quick-resolve-btn theirs" onclick={() => acceptTheirs(filePath)} title="Accept theirs" disabled={actionInProgress || !connected}>
-            Theirs
+          <button type="button" class="quick-resolve-btn theirs" onclick={() => acceptTheirs(filePath)} title={`Take the whole file from ${sides.theirs.name}${sides.theirs.detail ? `: ${sides.theirs.detail}` : ''}`} disabled={actionInProgress || !connected}>
+            Use {sides.theirs.name}
           </button>
         </div>
       </div>
@@ -410,15 +435,15 @@
                 <div class="region-actions">
                   <button type="button" class="resolve-btn" class:active={region.resolution === 'ours'}
                     onclick={() => resolveRegion(i, 'ours')}>
-                    Accept Current
+                    Use {sides.ours.name}
                   </button>
                   <button type="button" class="resolve-btn" class:active={region.resolution === 'theirs'}
                     onclick={() => resolveRegion(i, 'theirs')}>
-                    Accept Incoming
+                    Use {sides.theirs.name}
                   </button>
                   <button type="button" class="resolve-btn" class:active={region.resolution === 'both'}
                     onclick={() => resolveRegion(i, 'both')}>
-                    Accept Both
+                    Use both
                   </button>
                 </div>
               </div>
@@ -426,9 +451,9 @@
               <div class="region-content">
                 <div class="side ours-side" class:chosen={region.resolution === 'ours' || region.resolution === 'both'}>
                   <div class="side-label">
-                    <span class="side-tag ours-tag">Current</span>
-                    {#if region.oursLabel}
-                      <span class="side-ref">{region.oursLabel}</span>
+                    <span class="side-tag ours-tag">From {sides.ours.name}</span>
+                    {#if sides.ours.detail || region.oursLabel}
+                      <span class="side-ref" title={sides.ours.detail || region.oursLabel}>{sides.ours.detail || region.oursLabel}</span>
                     {/if}
                   </div>
                   <pre class="side-code">{region.ours || '(empty)'}</pre>
@@ -445,9 +470,9 @@
 
                 <div class="side theirs-side" class:chosen={region.resolution === 'theirs' || region.resolution === 'both'}>
                   <div class="side-label">
-                    <span class="side-tag theirs-tag">Incoming</span>
-                    {#if region.theirsLabel}
-                      <span class="side-ref">{region.theirsLabel}</span>
+                    <span class="side-tag theirs-tag">From {sides.theirs.name}</span>
+                    {#if sides.theirs.detail || region.theirsLabel}
+                      <span class="side-ref" title={sides.theirs.detail || region.theirsLabel}>{sides.theirs.detail || region.theirsLabel}</span>
                     {/if}
                   </div>
                   <pre class="side-code">{region.theirs || '(empty)'}</pre>
@@ -793,6 +818,10 @@
     font-family: var(--font-mono);
     cursor: pointer;
     transition: all 0.1s;
+    max-width: 18em;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
   }
 
   .quick-resolve-btn.ours:hover {
@@ -954,8 +983,7 @@
     border-radius: 2px;
     font-size: 0.75em;
     font-weight: 600;
-    text-transform: uppercase;
-    letter-spacing: 0.03em;
+    white-space: nowrap;
   }
 
   .ours-tag {
