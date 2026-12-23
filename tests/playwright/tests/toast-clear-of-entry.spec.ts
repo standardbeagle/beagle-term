@@ -2,7 +2,7 @@
 /**
  * A notification that waits for the user never lies over the command bar.
  *
- * "Connection failed" stays until it is closed. In the window's lower right corner it covered the right end of the
+ * "Connection failed" does not fade by itself. In the window's lower right corner it covered the right end of the
  * command bar, so a press on Cancel in the bar's question ("Last cd failed. Start … anyway?") hit the notification
  * and nothing happened.
  *
