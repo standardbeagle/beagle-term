@@ -283,6 +283,19 @@ test.describe('a notification that waits keeps clear of the command bar', () => 
     await say('/permission');
     await expect(permission).toBeVisible({ timeout: 15_000 });
     await expectAllFree(page, 'the permission prompt', 'claude-permission');
+    // In a pane as narrow as this the buttons take a second line: pushed out at the left, Deny can't be scrolled to.
+    const outside = await permission.evaluate((card: HTMLElement) => {
+      card.style.minWidth = '0';
+      card.style.width = '200px';
+      const box = card.getBoundingClientRect();
+      const cut = [...card.querySelectorAll('button')].filter((button) => {
+        const { left, right } = button.getBoundingClientRect();
+        return left < box.left || right > box.right;
+      }).map((button) => button.textContent);
+      card.style.minWidth = card.style.width = '';
+      return cut;
+    });
+    expect(outside, 'buttons outside a permission card 200 px wide').toEqual([]);
     await permission.getByRole('button', { name: 'Approve' }).click({ timeout: 5_000 });
     await expect(chatMessages(page)).toContainText('PERMISSION: allow', { timeout: 15_000 });
     await expect(toast(page), 'the notification still waits for the user').toBeVisible();

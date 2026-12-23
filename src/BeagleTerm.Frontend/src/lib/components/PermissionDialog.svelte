@@ -172,6 +172,7 @@
     position: sticky;
     bottom: 0;
     background-color: var(--surface-raised);
+    flex-wrap: wrap;
     justify-content: flex-end;
     gap: 8px;
     margin-top: 20px;

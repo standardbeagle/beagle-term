@@ -156,7 +156,7 @@
     font-family: var(--font-mono, monospace);
     font-size: 0.85em;
   }
-  .actions { display: flex; justify-content: flex-end; gap: 8px; }
+  .actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; }
   button {
     padding: 6px 14px;
     background: transparent;
