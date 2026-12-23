@@ -1,5 +1,6 @@
 using BeagleTerm.Pty.Transport;
 using BeagleTerm.SessionServer;
+using Xunit;
 
 namespace BeagleTerm.Tests.Sessions;
 

@@ -3,7 +3,9 @@ using System.Text.Json;
 using BeagleTerm.App.Capabilities;
 using BeagleTerm.Pty.Transport;
 using BeagleTerm.SessionServer;
+using BeagleTerm.Terminal;
 using BeagleTerm.Utilities;
+using Xunit;
 
 namespace BeagleTerm.Tests.App;
 
