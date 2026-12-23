@@ -32,7 +32,16 @@ public sealed class XrayTapCommand : PSCmdlet
     protected override void ProcessRecord()
     {
         _recorder?.Record(Stage, InputObject);
-        WriteObject(InputObject, enumerateCollection: false);
+        try
+        {
+            WriteObject(InputObject, enumerateCollection: false);
+        }
+        catch
+        {
+            // The next stage runs inside this call: whatever breaks out of it (-First, an error, break) began there.
+            _recorder?.BrokenByNext(Stage);
+            throw;
+        }
     }
 
     /// <summary>

@@ -184,11 +184,13 @@ public class PipelineXrayRunspaceTests : IClassFixture<SharedPowerShellHostFixtu
         Assert.All(report!.Stages, s => Assert.Null(s.StoppedBy));
     }
 
-    /// <summary>A stage that breaks off the whole command cuts the taps after it short too: they say nothing of who did it.</summary>
+    /// <summary>A stage that breaks off the whole command cuts the stages after it short too: it is named, never the next one.</summary>
     [Theory]
-    [InlineData("throw 'broken'")]
-    [InlineData("throw [System.Management.Automation.PipelineStoppedException]::new()")] // as a question that was cancelled does
-    public async Task A_stage_that_ends_the_command_is_not_blamed_on_the_next_one(string end)
+    [InlineData("throw 'broken'", 1)]
+    [InlineData("Write-Error 'broken' -ErrorAction Stop", 1)]
+    [InlineData("break", 1)]
+    [InlineData("throw [System.Management.Automation.PipelineStoppedException]::new()", null)] // as a cancelled question does
+    public async Task A_stage_that_ends_the_command_is_not_blamed_on_the_next_one(string end, int? stoppedBy)
     {
         XrayReport? report = null;
         await Record.ExceptionAsync(() => _host.ExecuteAsync(
@@ -198,9 +200,32 @@ public class PipelineXrayRunspaceTests : IClassFixture<SharedPowerShellHostFixtu
         Assert.NotNull(report);
         Assert.Equal(3, report!.Stages.Count);
         Assert.Equal(1, report.Stages[0].Count);
-        Assert.All(report.Stages, s => Assert.Null(s.StoppedBy));
+        Assert.Equal([stoppedBy, null, null], report.Stages.Select(s => s.StoppedBy));
         // Nor is the object the stage ended on one it dropped.
-        Assert.Equal(("stopped", 0L), (report.Stages[0].NextStage, report.Stages[0].Dropped));
+        Assert.Equal(("stopped", (long?)null), (report.Stages[0].NextStage, report.Stages[0].Dropped));
+    }
+
+    /// <summary>A cmdlet's own error ends the pipeline without failing the command, here once its input is over.</summary>
+    [Fact]
+    public async Task A_cmdlet_that_fails_is_not_blamed_on_the_next_one()
+    {
+        var (_, _, errors, report) = await Run("'{bad' | ConvertFrom-Json | Sort-Object");
+
+        Assert.NotEmpty(errors);
+        Assert.Equal(3, report!.Stages.Count);
+        Assert.All(report.Stages, s => Assert.Null(s.StoppedBy));
+    }
+
+    /// <summary>What a later statement does says nothing of the pipeline before it.</summary>
+    [Fact]
+    public async Task An_error_after_the_pipeline_leaves_the_stopper_named()
+    {
+        XrayReport? report = null;
+        await Record.ExceptionAsync(() => _host.ExecuteAsync("1..100 | Select-Object -First 3; $x = $(throw 'late')",
+            _ => { }, _ => { }, _ => { }, CancellationToken.None, r => report = r).WaitAsync(TestTimeouts.Hang));
+
+        Assert.NotNull(report);
+        Assert.Equal(1, report!.Stages[0].StoppedBy);
     }
 
     /// <summary>The pipeline was over, stopped by its own -First, when the cancel came: that changes nothing about who stopped it.</summary>

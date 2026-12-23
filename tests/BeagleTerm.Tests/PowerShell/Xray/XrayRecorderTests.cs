@@ -112,6 +112,7 @@ public class XrayRecorderTests
         rec.Record(1, items[0]);
         rec.Record(2, items[2]);
         rec.Record(2, items[0]);
+        rec.BrokenByNext(1);
 
         var report = rec.Build(["gci", "sort", "select -first 2"], [true, true, true]);
         var (source, sort, select) = (report.Stages[0], report.Stages[1], report.Stages[2]);
@@ -138,6 +139,8 @@ public class XrayRecorderTests
         rec.Record(0, items[0]); rec.Record(1, items[0]);
         rec.Record(0, items[1]);
         rec.Record(0, items[2]); rec.Record(1, items[2]); rec.Record(2, items[2]);
+        rec.BrokenByNext(1);
+        rec.BrokenByNext(0);
 
         var report = rec.Build(["src", "where", "select -skip 1 -first 1"], [true, true, true]);
 
@@ -158,6 +161,7 @@ public class XrayRecorderTests
         foreach (var i in items) rec.Record(0, i);   // the third was in flight when the next stage stopped
         rec.Record(1, items[0]);
         rec.Record(1, items[1]);
+        rec.BrokenByNext(0);
 
         var stage = rec.Build(["a", "b"], [true, true]).Stages[0];
 
@@ -167,18 +171,53 @@ public class XrayRecorderTests
     }
 
     [Fact]
-    public void A_command_broken_off_names_no_stopper_and_no_drop()
+    public void A_cancelled_command_names_no_stopper_and_no_drop()
     {
         var rec = new XrayRecorder(2, Row);
         var items = Items(2);
         foreach (var i in items) rec.Record(0, i);
 
-        rec.Record(1, items[0]); // the second was being handed on when the command broke off
+        rec.Record(1, items[0]); // the second was being handed on when the cancel came
+        rec.BrokenByNext(0);
 
-        var stages = rec.Build(["a", "b"], [true, true], brokenOff: true).Stages;
+        var stages = rec.Build(["a", "b"], [true, true], cancelled: true).Stages;
 
         Assert.All(stages, s => Assert.Null(s.StoppedBy));
         Assert.Equal(("stopped", 0L), (stages[0].NextStage, stages[0].Dropped));
+    }
+
+    /// <summary>Get-ChildItem | Sort-Object, cancelled while the first still runs, or while Sort hands its objects on.</summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void What_a_cancelled_sort_still_held_is_no_drop(bool emitting)
+    {
+        var rec = new XrayRecorder(2, Row);
+        var items = Items(5);
+        foreach (var i in items) rec.Record(0, i);
+        if (emitting)
+        {
+            rec.Completed(0);
+            rec.Record(1, items[3]);
+        }
+
+        var stage = rec.Build(["gci", "sort"], [true, true], cancelled: true).Stages[0];
+
+        Assert.Equal(("stopped", (long?)null), (stage.NextStage, stage.Dropped));
+        Assert.Empty(stage.DroppedSampleIds);
+    }
+
+    [Fact]
+    public void A_drop_before_a_cancel_that_came_between_two_objects_is_counted()
+    {
+        var rec = new XrayRecorder(2, Row);
+        var items = Items(2);
+        rec.Record(0, items[0]); rec.Record(1, items[0]);
+        rec.Record(0, items[1]); // dropped, and the source was at work on its next one
+
+        var stage = rec.Build(["src", "where"], [true, true], cancelled: true).Stages[0];
+
+        Assert.Equal(("filtered", 1L), (stage.NextStage, stage.Dropped));
     }
 
     [Fact]

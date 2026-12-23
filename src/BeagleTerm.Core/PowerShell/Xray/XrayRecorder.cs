@@ -59,9 +59,9 @@ public sealed record XrayStage
     public IReadOnlyList<string> DroppedSampleIds { get; init; } = [];
 
     /// <summary>
-    /// The index of the stage that stopped the pipeline early (<c>Select-Object -First</c>), on every stage that had
-    /// not finished when it did: its count is what it emitted before the stop. Null for a stage that ran to its end
-    /// (everything ahead of a <c>Sort-Object</c>), or when nothing stopped the pipeline.
+    /// The index of the stage that stopped the pipeline early (<c>Select-Object -First</c>, or an error in it), on
+    /// every earlier stage that had not finished when it did: its count is what it emitted before the stop. Null for a
+    /// stage that ran to its end (everything ahead of a <c>Sort-Object</c>), and when no stage is known to have done it.
     /// </summary>
     public int? StoppedBy { get; init; }
 }
@@ -142,6 +142,16 @@ public sealed class XrayRecorder
         lock (_lock) _stages[index].Completed = true;
     }
 
+    /// <summary>
+    /// The stage after <paramref name="index"/> broke off while it was being handed an object: it stopped the pipeline
+    /// (<c>Select-Object -First</c>), failed, or a cancel reached it.
+    /// </summary>
+    public void BrokenByNext(int index)
+    {
+        if ((uint)index >= (uint)_stages.Length) return;
+        lock (_lock) _stages[index].BrokenByNext = true;
+    }
+
     private void RecordLocked(int index, PSObject? item, ObjectData? converted)
     {
         var stage = _stages[index];
@@ -196,16 +206,15 @@ public sealed class XrayRecorder
     }
 
     /// <summary>Builds the report and lets go of every object reference the recorder held.</summary>
-    /// <param name="brokenOff">
-    /// The pipeline did not run to its end: it was cancelled (Ctrl+C), or an error ended it. That cut every stage
-    /// short, the ones after the culprit too, so the taps do not say who did it and no stage is named.
-    /// </param>
-    public XrayReport Build(IReadOnlyList<string> stageTexts, IReadOnlyList<bool> captured, bool brokenOff = false)
+    /// <param name="cancelled">The pipeline was cancelled (Ctrl+C) before its end: no stage of it did that.</param>
+    public XrayReport Build(IReadOnlyList<string> stageTexts, IReadOnlyList<bool> captured, bool cancelled = false)
     {
         lock (_lock)
         {
-            // A tapped stage whose tap never reached its end was cut short. The deepest one is the stage the pipeline
-            // was stopped in; the stage after it stopped it. (The last stage has no tap: the engine records it.)
+            // A tapped stage whose tap never reached its end was cut short; after an error that goes for the stages
+            // behind the culprit too. So who did it is the stage after the deepest tap it broke through, never simply
+            // the one after the deepest unfinished tap. (The last stage has no tap: the engine records it.)
+            var stopper = Array.FindLastIndex(_stages, s => s.BrokenByNext) + 1; // 0: none
             var cut = -1;
             for (var i = _stages.Length - 2; i >= 0; i--)
                 if (i < captured.Count && captured[i] && !_stages[i].Completed) { cut = i; break; }
@@ -223,18 +232,19 @@ public sealed class XrayRecorder
                 if (last) next = "final";
                 else if (!isCaptured || !(i + 1 < captured.Count && captured[i + 1]) || s.Seen is null) next = "unknown";
                 else if (_stages[i + 1].Foreign > 0) next = "transformed";
-                else if (cut >= 0 && i < cut && !CutShort(i))
+                else if (CutShort(i) ? _stages[i + 1].Count == 0 : i < cut || (cancelled && i + 1 == _stages.Length - 1))
                 {
                     // This stage finished and the next one (Sort-Object, which emits only once it has read
-                    // everything) was stopped while handing its objects on: the ones it had not handed on yet were
-                    // cut off, and nothing tells them apart from any it dropped. Claim no drop.
+                    // everything) was stopped while handing its objects on, or it was stopped before the next one had
+                    // handed on any: the missing ones may have been waiting in there, and nothing tells them apart
+                    // from any it dropped. Claim no drop.
                     next = "stopped";
                 }
                 else
                 {
                     // Stopped mid-stream, this stage was handing its last object on when the stop came: the next
                     // stage either took it (then it is reached) or stopped on it unused. Either way, not a drop.
-                    var inFlight = CutShort(i) ? s.LastKey : null;
+                    var inFlight = s.BrokenByNext ? s.LastKey : null;
                     bool Counts(object key) => inFlight is null || !ReferenceEquals(key, inFlight);
                     long notReached = 0;
                     foreach (var (key, reached) in s.Seen) if (!reached && Counts(key)) notReached++;
@@ -258,7 +268,7 @@ public sealed class XrayRecorder
                     NextStage = next,
                     Dropped = dropped,
                     DroppedSampleIds = droppedIds,
-                    StoppedBy = !brokenOff && CutShort(i) ? cut + 1 : null,
+                    StoppedBy = !cancelled && CutShort(i) && i < stopper ? stopper : null,
                 });
             }
 
@@ -329,6 +339,8 @@ public sealed class XrayRecorder
         public bool SamplesTruncated;
         /// <summary>The tap after this stage reached its end: the stage emitted everything.</summary>
         public bool Completed;
+        /// <summary>The next stage broke off while it was handed <see cref="LastKey"/>.</summary>
+        public bool BrokenByNext;
         /// <summary>The identity of the last object it emitted (the one in flight if it was cut short).</summary>
         public object? LastKey;
         public IReadOnlyList<string>? Properties;
