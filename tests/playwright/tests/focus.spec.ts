@@ -22,10 +22,11 @@ import {
   readXtermContent,
   resetAppState,
   runCommand,
+  statusMenu,
   tabs,
   textarea,
   waitForSession, addShellProcess } from '../fixtures';
-import { dockCards, unfoldDock } from '../fixtures/dock';
+import { dockCards, dockSidebar, unfoldDock } from '../fixtures/dock';
 import { E2E_INSTANCE } from '../fixtures/remote-layout';
 import { e2eTmpdir } from '../fixtures/temp';
 
@@ -369,6 +370,9 @@ test.describe('b. processes the user starts', () => {
     expect(docked, JSON.stringify(docked)).toMatchObject({ ok: true });
     await unfoldDock(page);
     await expect(dockCards(page)).toHaveCount(1, { timeout: 10_000 });
+    // The reset between tests puts the rail away; its card needs it out.
+    if (!(await dockSidebar(page).isVisible())) await statusMenu(page, 'dock');
+    await expect(dockSidebar(page)).toBeVisible();
 
     await textarea(page).click();
     await page.keyboard.type('next-command');

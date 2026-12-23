@@ -438,7 +438,7 @@ describe('rule b: a terminal the user started', () => {
 
   it('a program that waited in the queue gets nothing typed after a later command', () => {
     let clock = 1_000;
-    const store = createCenterFocus({ now: () => clock });
+    const store = createCenterFocus({ now: () => clock, doc: () => document });
     install(store);
     const d1 = desktop('d1');
     d1.input.focus();
