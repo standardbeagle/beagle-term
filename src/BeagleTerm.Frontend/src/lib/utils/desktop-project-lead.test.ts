@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { desktopProjectLead, nameLeadsWithProject } from './desktop-project-lead';
+import { desktopProjectLead, nameLeadsWithProject, splitAfterProject } from './desktop-project-lead';
 import type { TerminalPlace } from '$lib/stores/terminal-places.svelte';
 
 const inProject = (key: string, name: string, extra: Partial<TerminalPlace> = {}): TerminalPlace =>
@@ -60,4 +60,13 @@ describe('nameLeadsWithProject — a desktop named for its project says it alrea
     ['Labels in mapkit', 'mapkit', false], ['mapkits', 'mapkit', false], ['term', 'beagle-term', false], ['Desktop 1', 'mapkit', false],
     ['', 'mapkit', false], ['mapkit', '', false]
   ])('%j over %j: %j', (name, project, says) => expect(nameLeadsWithProject(name, project)).toBe(says));
+});
+
+describe('splitAfterProject — the project, and what the desktop adds to it', () => {
+  it.each([
+    ['standardbeagle-tools releases', 'standardbeagle-tools', ['standardbeagle-tools', 'releases']],
+    ['Beagle Term: release 2', 'beagle-term', ['Beagle Term:', 'release 2']], ['agnt #2', 'agnt', ['agnt', '#2']],
+    ['agnt .env', 'agnt', ['agnt', '.env']], ['agnt env', 'agnt', ['agnt', 'env']], ['agnt - env', 'agnt', ['agnt -', 'env']],
+    ['mapkit-labels', 'mapkit', ['mapkit-', 'labels']], ['Mapkit', 'mapkit', ['Mapkit', '']], ['mapkit!', 'mapkit', ['mapkit!', '']]
+  ])('%j over %j: %j', (name, project, parts) => expect(splitAfterProject(name, project)).toEqual(parts));
 });

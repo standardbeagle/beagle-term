@@ -42,9 +42,11 @@
      * tooltip and for a screen reader. A host that is down or upgrading always shows its whole tag.
      */
     quiet?: boolean;
+    /** The caller offers a pending upgrade's "Upgrade now" itself. */
+    offered?: boolean;
   }
 
-  let { label, title, state, color, upgrade = null, quiet = false }: Props = $props();
+  let { label, title, state, color, upgrade = null, quiet = false, offered = false }: Props = $props();
 
   const condition = $derived(upgrade ? 'ok' : hostTagCondition(state));
   const hushed = $derived(quiet && condition === 'ok' && !upgrade);
@@ -61,7 +63,7 @@
   {/if}
   <b class:sr={hushed}>{label}</b>
   {#if upgrade}<em class="upgrade" data-testid="host-upgrade">{upgradeLabel(upgrade)}</em>{/if}
-  {#if upgrade?.phase === 'pending'}<UpgradeNow connectionKey={upgrade.connectionKey} />{/if}
+  {#if upgrade?.phase === 'pending' && !offered}<UpgradeNow connectionKey={upgrade.connectionKey} />{/if}
 </span>
 
 <style>

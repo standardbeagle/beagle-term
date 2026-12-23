@@ -335,6 +335,16 @@ export function terminalLineOf(activityId: string, command: string): ProcessLine
   return { ...processLine({ ...label, branch: place?.branch }), untitled: isAgentLabel(label.title, agent) };
 }
 
+/** The folder a listed program works in, its host's home as `~`: what says where it is when no project does. */
+export function rowFolder(activityId: string, process?: DesktopProcess): string | null {
+  const own = process ? processCwdDisplay(process)?.text : null;
+  if (own) return own;
+  const view = terminalPlaceOf(activityId, { sessionManagerId: processActivity.sessionManagerOf(activityId) });
+  if (view.cwd) return collapseHome(view.cwd, view.home, isCaseInsensitivePlatform(view.platform)) || view.cwd;
+  const place = processActivity.placeOf(activityId);
+  return place?.folder ?? place?.project?.name ?? null;
+}
+
 /** What it is doing and for how long, in the words every list uses; `state` is the one its ring shows. */
 export function processStateLine(process: DesktopProcess, state: ActivityState, now: number): StateLine {
   const id = activityIdOf(process);

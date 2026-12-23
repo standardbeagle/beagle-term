@@ -164,6 +164,8 @@
   /* The rail's three sizes (§7.3), as multiples of the UI size typographyStore sets on :root. */
   --fs-title: calc(var(--font-size) * 0.9);
   --fs-meta: calc(var(--font-size) * 0.8);
+  /* A space's width between words laid out as separate boxes; the text setting makes it 0.6em for a fixed-width font. */
+  --word-gap: 0.3em;
   --fs-label: calc(var(--font-size) * 0.72);
   --line-height: 1.5;
   --spacing-xs: 4px;

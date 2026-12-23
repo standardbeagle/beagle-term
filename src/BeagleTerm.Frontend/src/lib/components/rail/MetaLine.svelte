@@ -9,7 +9,8 @@
     title?: string;
     /**
      * May end in an ellipsis when it alone is wider than the line (a branch or path that is the
-     * first phrase on its line). State words, ages and host tags never set this: they are never cut.
+     * first phrase on its line). Ages and host tags never set this, nor state
+     * words, except in the narrowest list at the largest text.
      */
     elide?: boolean;
     /**

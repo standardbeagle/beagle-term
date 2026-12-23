@@ -16,6 +16,7 @@
   import { flushSync, tick, untrack } from 'svelte';
   import { flip } from 'svelte/animate';
   import { cubicOut } from 'svelte/easing';
+  import { SvelteSet } from 'svelte/reactivity';
   import { dropIndex, moveTo } from '$lib/utils/drag-sort';
   import { DRAG_INTERACTIVE, SETTLE_MS, startPointerDrag } from '$lib/utils/pointer-drag';
   import { processDrag } from '$lib/stores/process-drag-live';
@@ -37,7 +38,8 @@
   import { humanClock } from '$lib/stores/human-clock.svelte';
   import { stateLine, tellApart, type ProcessLine, type StateLine } from '$lib/utils/process-line';
   import { exitWords, outcomeAlerts } from '$lib/utils/run-outcome';
-  import { oneLineRows, SECOND_LINE_PX, type FitRow } from '$lib/utils/rail-fit';
+  import { oneLineRows, ownNameLines, railRoom, secondLinePx, type FitRow, type RailRoom } from '$lib/utils/rail-fit';
+  import { typographyStore } from '$lib/theme/typography.svelte';
   import { together } from '$lib/utils/list-order';
   import type { ActivityState } from '$lib/utils/activity-state';
   import { copyText } from '$lib/utils/terminal-copy';
@@ -204,33 +206,44 @@
   // ── One line or two (rail-fit.ts) ─────────────────────────────────────────────────────────────────────────────────
   let oneLine = $state.raw<ReadonlySet<string>>(new Set());
   let listHeight = $state(0);
+  let listWidth = $state(0);
+  const textPx = $derived(typographyStore.current.uiSize);
+  const room = $derived<RailRoom>(listWidth > 0 ? railRoom(listWidth, textPx) : 'all');
+  const ownLines = $derived(ownNameLines(listWidth, textPx));
   const scrollerOf = (el: HTMLElement | undefined) => el?.closest<HTMLElement>('.sidebar-panel') ?? null;
 
   $effect(() => {
     const scroller = scrollerOf(treeEl);
     if (!scroller || typeof ResizeObserver === 'undefined') return;
-    const watch = new ResizeObserver(() => { listHeight = scroller.clientHeight; });
+    const watch = new ResizeObserver(() => { listHeight = scroller.clientHeight; listWidth = scroller.offsetWidth; });
     watch.observe(scroller);
     return () => watch.disconnect();
   });
 
-  /** The rows with a title to give a line to, and everything else in the list, by key alone: a state is not in it. */
-  const fitKeys = $derived([...children].flatMap(([id, c]) =>
-    [id, ...c.notes.map((n) => n.key), ...c.rows.map((r) => (r.line?.about || r.line?.branch ? `${r.node.key}+` : r.node.key))]).sort().join('\n'));
+  /** The rows that hold a line for where they work, though they have no title for it (NodeRow). Kept while their desktop is folded. */
+  const holding = new SvelteSet<string>();
+  const hasSecondLine = (r: TreeRow) => !!r.line && (!!r.line.about || !!r.line.branch || !!r.twin || holding.has(r.node.key));
 
-  /** Fits the rows to the list's height when one comes or goes or the height changes, and at no other time. */
+  /** The rows with a second line to give, and everything else in the list, by key alone: a state is not in it. */
+  const fitKeys = $derived([...children].flatMap(([id, c]) =>
+    [id, ...c.notes.map((n) => n.key), ...c.rows.map((r) => (hasSecondLine(r) ? `${r.node.key}+` : r.node.key))]).sort().join('\n'));
+
+  /** Fits the rows to the list's height when one comes or goes, or the height, the room or the text size changes, and at no other time. */
   $effect(() => {
     void fitKeys;
+    const secondLine = secondLinePx(textPx);
+    // In a narrow list the second line is the name's when it needs it: the list scrolls instead.
+    if (room !== 'all') { oneLine = new Set(); return; }
     const available = listHeight;
     untrack(() => {
       if (!treeEl || available <= 0) return;
       const rows: FitRow[] = [...children.values()].flatMap((c) => c.rows)
-        .filter((r) => r.line && (r.line.about || r.line.branch))
+        .filter(hasSecondLine)
         .map(({ node }) => ({ key: node.key, needs: node.status === 'needs', idleSince: idleSince(node) }));
       const content = document.createRange();
       content.selectNodeContents(scrollerOf(treeEl)!);
-      const full = content.getBoundingClientRect().height + SECOND_LINE_PX * rows.filter((r) => oneLine.has(r.key)).length;
-      oneLine = oneLineRows(rows, full, available - LIST_END_PX);
+      const full = content.getBoundingClientRect().height + secondLine * rows.filter((r) => oneLine.has(r.key)).length;
+      oneLine = oneLineRows(rows, full, available - LIST_END_PX, secondLine);
     });
   });
 
@@ -901,6 +914,8 @@
       hasNews={urgency === 'news'}
       unreadCount={desktopStore.getDesktopUnreadCount(desktop.id)}
       canClose={desktopStore.desktops.length > 1}
+      {room}
+      {ownLines}
       connectionIndicator={connection}
       host={hasRemote && connInfo.host
         ? { ...connInfo.host, title: withFailure(connInfo.host.title, connInfo.key), state: connection, upgrade: liveUpgradeStore.statusOf(connInfo.key) }
@@ -938,7 +953,7 @@
     />
     {#if kids}
       {@const setsize = kids.notes.length + kids.shown.length + (kids.hidden > 0 ? 1 : 0)}
-      <div class="children" role="group" id={groupId} data-desktop-id={desktop.id} data-active={isActive || undefined}>
+      <div class="children" role="group" id={groupId} data-desktop-id={desktop.id} data-active={isActive || undefined} class:tall={room === 'tall'}>
         {#each kids.notes as n, i (n.key)}
           <HostNoteRow
             note={n.note}
@@ -960,6 +975,9 @@
             {twin}
             sayAgent={sayAgent(node, kids.usualAgent)}
             oneLine={oneLine.has(node.key)}
+            {room}
+            heldLine={holding.has(node.key)}
+            onHoldsLine={(holds) => { if (holds) holding.add(node.key); else holding.delete(node.key); }}
             stateSaid={line ? stateOf(desktop, node, humanClock.now) : null}
             now={railClock.now}
             tabStop={tabStop === node.key}
@@ -1051,6 +1069,10 @@
     padding-left: 32px;
     margin-bottom: 2px;
   }
+
+  /* Too narrow for a project's name on one line (rail-fit.ts): the indent goes before the name does. */
+  .children.tall { padding-left: 2px; }
+  .children.tall::before { display: none; }
 
   .children::before {
     content: '';
