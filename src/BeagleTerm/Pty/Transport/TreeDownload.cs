@@ -270,7 +270,7 @@ public sealed class TreeDownloadStaging : IDisposable
         try
         {
             var final = await FinishedDownload.PlaceAsync(StagingDir, ParentDir,
-                i => i < 10_000 ? CandidateName(Name, i + 1) : $"{Name} ({Guid.NewGuid():N})",
+                i => FinishedDownload.FitName(Name, i == 0 ? "" : i < 10_000 ? $" ({i + 1})" : $" ({Guid.NewGuid():N})", ""),
                 steps ?? FinishedDownload.Steps.ForFolder, ct);
             _settled = true;
             return final;
@@ -280,10 +280,13 @@ public sealed class TreeDownloadStaging : IDisposable
             _settled = true;
             throw;
         }
+        catch (OperationCanceledException)
+        {
+            // Whatever held the rename up may refuse the delete too, and nothing looks for a staging directory later.
+            await FinishedDownload.DiscardAsync(() => Directory.Delete(StagingDir, recursive: true), steps?.Wait);
+            throw;
+        }
     }
-
-    /// <summary>The i-th name tried: <c>name</c>, then <c>name (2)</c>, <c>name (3)</c>…</summary>
-    public static string CandidateName(string name, int i) => i <= 1 ? name : $"{name} ({i})";
 
     /// <summary>Deletes the staging directory unless the tree was placed or kept. Never throws.</summary>
     public void Dispose()

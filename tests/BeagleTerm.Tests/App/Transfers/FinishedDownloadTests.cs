@@ -127,6 +127,8 @@ public sealed class FinishedDownloadTests : IDisposable
         Assert.Contains("report.zip", Path.GetFileName(kept));
         Assert.EndsWith(kept, ex.Message);
 
+        Assert.True((File.GetAttributes(kept) & FileAttributes.ReadOnly) != 0);
+
         // Two days later, beside a part file that really is a leftover.
         var leftover = LocalFileSaver.PartPath(Folder, "old.bin");
         await File.WriteAllTextAsync(leftover, "half");
@@ -150,6 +152,112 @@ public sealed class FinishedDownloadTests : IDisposable
         Assert.Single(_waits);
         Assert.Empty(Names());
     }
+
+    /// <summary>Whatever refused the rename refuses the delete too, for a moment: what a cancel left is still removed.</summary>
+    [Fact]
+    public async Task ADiscardThatIsRefused_IsTriedAgain_ButNotForEver()
+    {
+        var tries = 0;
+        Task Wait(TimeSpan wait, CancellationToken _) { _waits.Add(wait); return Task.CompletedTask; }
+
+        await FinishedDownload.DiscardAsync(() => { if (++tries < 3) throw Denied(); }, Wait);
+        Assert.Equal(3, tries);
+
+        _waits.Clear();
+        await FinishedDownload.DiscardAsync(() => throw Denied(), Wait);
+        Assert.Equal(HeldRename.Waits, _waits);
+    }
+
+    /// <summary>The system's own refusals: a scanner has the finished file open when the user cancels, and lets go later.</summary>
+    [Fact]
+    public async Task OnWindows_ACancelWhileTheFileIsHeld_StillLeavesNothing()
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        using var cts = new CancellationTokenSource();
+        FileStream? scanner = null;
+        var steps = new FinishedDownload.Steps(
+            (from, to) =>
+            {
+                scanner ??= new FileStream(from, FileMode.Open, FileAccess.Read, FileShare.Read);
+                FinishedDownload.Steps.ForFile.Move(from, to);
+            },
+            (wait, ct) =>
+            {
+                _waits.Add(wait);
+                if (!cts.IsCancellationRequested) cts.Cancel(); else scanner!.Dispose();
+                ct.ThrowIfCancellationRequested();
+                return Task.CompletedTask;
+            });
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => Save(steps, cts.Token));
+
+        Assert.Equal(2, _waits.Count);
+        Assert.Empty(Names());
+    }
+
+    /// <summary>
+    /// 254 bytes is a legal name and " (1)" makes it too long. That is found out after the last byte arrived.
+    /// </summary>
+    [Fact]
+    public async Task ANumberThatMakesTheNameTooLong_ShortensTheName()
+    {
+        var name = new string('漢', 84) + ".t";
+        Assert.Equal(name, Path.GetFileName(await SaveBytes(name, null)));
+
+        var second = await SaveBytes(name, null);
+
+        Assert.EndsWith(" (1).t", second);
+        Assert.Equal("whole", await File.ReadAllTextAsync(second));
+        Assert.Equal(2, Names().Length);
+    }
+
+    [Fact]
+    public async Task AFolderNameAtTheLimit_IsShortenedToo()
+    {
+        var name = new string('p', 255);
+        for (var i = 0; i < 2; i++)
+        {
+            using var staging = TreeDownloadStaging.Begin(Folder, name);
+            await staging.CommitAsync(TestTimeouts.HangToken().Token);
+        }
+
+        Assert.Equal([new string('p', 251) + " (2)", name], Names());
+    }
+
+    /// <summary>An error that no wait can cure is still not a reason to delete a whole download.</summary>
+    [Fact]
+    public async Task AnUnexpectedError_KeepsTheFile_WithoutWaiting()
+    {
+        var ex = await Assert.ThrowsAsync<FileDownloadException>(() => Save(Refusing((_, _) => new PathTooLongException())));
+
+        Assert.Equal(FileDownloadFailure.Kept, ex.Reason);
+        Assert.Empty(_waits);
+        Assert.Equal("whole", await File.ReadAllTextAsync(Path.Combine(Folder, Assert.Single(Names()))));
+    }
+
+    /// <summary>A folder where files can be made but not renamed or removed: one empty file is left, not one per name.</summary>
+    [Fact]
+    public async Task AReservedNameThatCannotBeRemoved_IsNotTakenForSomebodyElses()
+    {
+        var ex = await Assert.ThrowsAsync<FileDownloadException>(() => Save(Refusing((_, to) =>
+        {
+            File.WriteAllText(to, "");
+            return new FinishedDownload.ReservedNameLeftException(Denied());
+        })));
+
+        Assert.Equal(FileDownloadFailure.Kept, ex.Reason);
+        Assert.Equal(["report.zip"], _tried);
+        Assert.Equal(2, Names().Length);
+    }
+
+    [Theory]
+    [InlineData("漢字", 5, false, "漢")]
+    [InlineData("a😀b", 4, false, "a")]
+    [InlineData("a😀b", 2, true, "a")]
+    [InlineData("a😀b", 3, true, "a😀")]
+    [InlineData("abc", 3, false, "abc")]
+    public void ANameIsCut_BetweenCharacters(string text, int max, bool utf16, string expected) =>
+        Assert.Equal(expected, FinishedDownload.Cut(text, max, utf16));
 
     /// <summary>The waits are what the doc comment promises: five seconds in all.</summary>
     [Fact]

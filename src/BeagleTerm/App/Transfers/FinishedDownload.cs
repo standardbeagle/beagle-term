@@ -1,3 +1,4 @@
+using System.Text;
 using BeagleTerm.Utilities;
 
 namespace BeagleTerm.App.Transfers;
@@ -20,7 +21,7 @@ internal static class FinishedDownload
     /// Renames <paramref name="arrived"/> to the first of <paramref name="nameAt"/>(0), (1), (2)… that nothing has. A name is
     /// passed over only when something is there now; any other refusal is about this file or this folder, so the
     /// same name is tried again for as long as <see cref="HeldRename.Waits"/> says, counted over the whole call.
-    /// Never overwrites.
+    /// Never overwrites. Whatever goes wrong here except a cancel ends in <see cref="FileDownloadFailure.Kept"/>.
     /// </summary>
     /// <exception cref="FileDownloadException"><see cref="FileDownloadFailure.Kept"/>: the caller must not delete what arrived.</exception>
     /// <exception cref="OperationCanceledException">Cancelled while waiting; nothing was renamed.</exception>
@@ -37,11 +38,18 @@ internal static class FinishedDownload
                 steps.Move(arrived, target);
                 return target;
             }
-            catch (Exception ex) when (HeldRename.MayPass(ex))
+            catch (ReservedNameLeftException ex)
             {
+                // The empty file at the target is ours. Reading it as "taken" would leave one after another, without end.
+                throw KeepWhereItIs(arrived, nameAt(0), ex);
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                if (!Path.Exists(arrived)) throw; // somebody removed it: nothing is left to keep
                 // Taken since it was looked at: the next name, at once.
                 if (Path.Exists(target)) { i++; continue; }
-                if (waited >= HeldRename.Waits.Count) throw Keep(arrived, folder, nameAt(0), steps, ex);
+                if (!HeldRename.MayPass(ex) || waited >= HeldRename.Waits.Count)
+                    throw Keep(arrived, folder, nameAt(0), steps, ex);
             }
             await steps.Wait(HeldRename.Waits[waited++], ct);
         }
@@ -56,19 +64,88 @@ internal static class FinishedDownload
         var stem = Directory.Exists(arrived) ? "" : Path.GetFileNameWithoutExtension(name);
         // A folder has no extension, and ".bashrc" is nothing else.
         var ext = stem.Length == 0 ? "" : Path.GetExtension(name);
-        var kept = Path.Combine(folder, $"{(stem.Length == 0 ? name : stem)} (downloaded {Guid.NewGuid().ToString("N")[..8]}){ext}");
+        var kept = Path.Combine(folder,
+            FitName(stem.Length == 0 ? name : stem, $" (downloaded {Guid.NewGuid().ToString("N")[..8]})", ext));
         try
         {
             steps.Move(arrived, kept);
         }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        catch (Exception ex) when (ex is not OperationCanceledException)
         {
-            kept = arrived;
-            if (File.Exists(arrived)) LocalFileSaver.MarkKept(arrived);
+            return KeepWhereItIs(arrived, name, why);
         }
-        DiagnosticLog.Log($"[FinishedDownload] a finished download could not be renamed and was kept: {why.GetType().Name} 0x{why.HResult:X8}");
-        return FileDownloadException.Kept(name, kept, why);
+        return Kept(name, kept, why);
     }
+
+    private static FileDownloadException KeepWhereItIs(string arrived, string name, Exception why)
+    {
+        if (File.Exists(arrived)) LocalFileSaver.MarkKept(arrived);
+        return Kept(name, arrived, why);
+    }
+
+    private static FileDownloadException Kept(string name, string path, Exception why)
+    {
+        DiagnosticLog.Log($"[FinishedDownload] a finished download could not be renamed and was kept: {why.GetType().Name} 0x{why.HResult:X8}");
+        return FileDownloadException.Kept(name, path, why);
+    }
+
+    /// <summary>
+    /// Deletes what a cancelled or failed download left. The program that held the rename up also refuses a delete,
+    /// so that is tried again over the same waits. Never throws.
+    /// </summary>
+    public static async Task DiscardAsync(Action delete, Func<TimeSpan, CancellationToken, Task>? wait = null)
+    {
+        for (var tries = 0; ; tries++)
+        {
+            try
+            {
+                delete();
+                return;
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                if (tries >= HeldRename.Waits.Count || !HeldRename.MayPass(ex))
+                {
+                    if (ex is not DirectoryNotFoundException)
+                        DiagnosticLog.Log($"[FinishedDownload] could not remove an unfinished download: {ex.GetType().Name}");
+                    return;
+                }
+            }
+            await (wait ?? Task.Delay)(HeldRename.Waits[tries], CancellationToken.None);
+        }
+    }
+
+    /// <summary>The longest name a file system here takes: 255 UTF-16 units on Windows, 255 bytes elsewhere.</summary>
+    private const int MaxName = 255;
+
+    /// <summary>
+    /// <paramref name="stem"/> + <paramref name="suffix"/> + <paramref name="ext"/>, with the stem cut so the whole fits
+    /// a file name. A download must not fail on its last step because " (1)" made the name too long.
+    /// </summary>
+    public static string FitName(string stem, string suffix, string ext)
+    {
+        if (Size(ext) > 32) (stem, ext) = (stem + ext, "");
+        return Cut(stem, MaxName - Size(suffix) - Size(ext)) + suffix + ext;
+    }
+
+    /// <summary>The start of <paramref name="text"/> that takes at most <paramref name="max"/>, never half a character.</summary>
+    internal static string Cut(string text, int max, bool? utf16 = null)
+    {
+        var size = 0;
+        var end = 0;
+        foreach (var rune in text.EnumerateRunes())
+        {
+            size += utf16 ?? OperatingSystem.IsWindows() ? rune.Utf16SequenceLength : rune.Utf8SequenceLength;
+            if (size > max) return text[..end];
+            end += rune.Utf16SequenceLength;
+        }
+        return text;
+    }
+
+    private static int Size(string s) => OperatingSystem.IsWindows() ? s.Length : Encoding.UTF8.GetByteCount(s);
+
+    /// <summary>The name was reserved with an empty file, the rename onto it was refused, and so was removing that file.</summary>
+    internal sealed class ReservedNameLeftException(Exception inner) : IOException(inner.Message, inner);
 
     /// <summary>
     /// A rename that fails when the target exists. Windows does that in one step. Elsewhere .NET looks first and then
@@ -87,9 +164,13 @@ internal static class FinishedDownload
         {
             File.Move(source, target, overwrite: true);
         }
-        catch
+        catch (Exception refused)
         {
-            LocalFileSaver.Remove(target);
+            try { File.Delete(target); }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                throw new ReservedNameLeftException(refused);
+            }
             throw;
         }
     }

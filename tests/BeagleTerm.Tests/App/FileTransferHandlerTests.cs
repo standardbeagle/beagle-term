@@ -33,14 +33,14 @@ public sealed class FileTransferHandlerTests : IDisposable
 
         public readonly string SaveDir;
 
-        public Rig(string root)
+        public Rig(string root, BeagleTerm.App.Transfers.FinishedDownload.Steps? saveSteps = null)
         {
             SaveDir = Path.Combine(root, "Downloads");
             Bridge = new DaemonBridge(new PasteRpcHandler(Path.Combine(root, "pasted-images")));
             var sender = new MessageSender(Transport, new JsonSerializerOptions { PropertyNamingPolicy = JsonNamingPolicy.CamelCase });
             var registry = new SessionTransportRegistry();
             new FileTransferHandler(sender, new SessionManagerBridgeResolver(new StubManager(Bridge), null, registry), () => null,
-                () => SaveDir)
+                () => SaveDir) { SaveSteps = saveSteps }
                 .Register((t, h) => _routes[t] = h);
         }
 
@@ -162,6 +162,21 @@ public sealed class FileTransferHandlerTests : IDisposable
         Assert.Equal(Path.Combine(rig.SaveDir, "notes (1).md"), payload.GetProperty("savedTo").GetString());
         Assert.Equal("edited ✓\n", await File.ReadAllTextAsync(saved));
         Assert.Empty(Directory.GetFiles(rig.SaveDir, "*.part"));
+    }
+
+    /// <summary>The edited text exists nowhere else once the editor closes: a refused rename must not delete it.</summary>
+    [Fact]
+    public async Task SaveLocal_OfABuffer_ThatCannotBeRenamed_KeepsTheText_AndSaysWhere()
+    {
+        var rig = new Rig(_root, new((_, _) => throw new UnauthorizedAccessException("denied"), (_, _) => Task.CompletedTask));
+        var (type, payload) = await rig.SendAsync("files:saveLocal", new { correlationId = "c1", text = "edited", name = "notes.md" });
+
+        Assert.Equal("files:saveLocal:error", type);
+        Assert.Equal("kept", payload.GetProperty("code").GetString());
+        var kept = Assert.Single(Directory.GetFiles(rig.SaveDir));
+        Assert.Equal("edited", await File.ReadAllTextAsync(kept));
+        Assert.EndsWith(kept, payload.GetProperty("error").GetString());
+        File.SetAttributes(kept, FileAttributes.Normal);
     }
 
     [Fact]

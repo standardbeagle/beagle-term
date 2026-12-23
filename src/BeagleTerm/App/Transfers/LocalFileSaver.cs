@@ -57,7 +57,7 @@ internal static class LocalFileSaver
         }
         finally
         {
-            if (!keep) Remove(part);
+            if (!keep) await FinishedDownload.DiscardAsync(() => File.Delete(part), steps?.Wait);
         }
     }
 
@@ -78,7 +78,7 @@ internal static class LocalFileSaver
         // ".bashrc" is all extension: number it after the name, not before the dot.
         if (stem.Length == 0) (stem, ext) = (name, "");
         return FinishedDownload.PlaceAsync(part, folder,
-            i => i == 0 ? name : i < 10_000 ? $"{stem} ({i}){ext}" : $"{stem} ({Guid.NewGuid():N}){ext}",
+            i => FinishedDownload.FitName(stem, i == 0 ? "" : i < 10_000 ? $" ({i})" : $" ({Guid.NewGuid():N})", ext),
             steps ?? FinishedDownload.Steps.ForFile, ct);
     }
 
@@ -87,7 +87,8 @@ internal static class LocalFileSaver
     /// </summary>
     internal static string PartPath(string folder, string name)
     {
-        var shown = name.Length <= 60 ? name : name[..(char.IsHighSurrogate(name[59]) ? 59 : 60)];
+        // In bytes and short: some encrypted file systems take names of only 143 bytes.
+        var shown = FinishedDownload.Cut(name, 60, utf16: false);
         return Path.Combine(folder, $"{PartPrefix}{Guid.NewGuid():N}-{shown}{PartSuffix}");
     }
 
