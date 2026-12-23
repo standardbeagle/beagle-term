@@ -1,5 +1,6 @@
 using System.Text.Json;
 using BeagleTerm.Formatting;
+using BeagleTerm.Terminal;
 
 namespace BeagleTerm.SessionServer;
 
