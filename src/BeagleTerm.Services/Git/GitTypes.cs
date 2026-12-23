@@ -10,6 +10,11 @@ public record GitCommandResult
     public required string Stderr { get; init; }
     /// <summary>Captured stdout hit the output cap; the tail was dropped.</summary>
     public bool StdoutTruncated { get; init; }
+    /// <summary>
+    /// Our own words for this failure, which a client may be shown. Null for anything git said:
+    /// its stderr can name paths and remotes, so clients get a fixed message instead.
+    /// </summary>
+    public string? PublicError { get; init; }
 }
 
 /// <summary>

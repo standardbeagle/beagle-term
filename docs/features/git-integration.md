@@ -88,6 +88,15 @@ These actions are:
 - Stash Drop
 - Tag Delete
 
+### A rebase does not start over your ignored files
+
+Git replaces an ignored file (`.env`, a local config, a build log) without a word when the new
+history has something at the same path, and still says the rebase succeeded. BeagleTerm looks first.
+If a file that git does not track is in the way, the rebase does not start, no file is changed, and
+the message names the file. Move or rename it, then try again. This covers **Rebase onto**,
+`Start-GitRebase` and `Pull-Git -Rebase`. It looks once, before the start: a file made while a
+rebase is stopped on a conflict is not covered, and neither is `git rebase` typed at a prompt.
+
 ### Conflicts take over
 
 A merge, rebase, cherry-pick or stash pop can stop on conflicts. When it does, the status panel
