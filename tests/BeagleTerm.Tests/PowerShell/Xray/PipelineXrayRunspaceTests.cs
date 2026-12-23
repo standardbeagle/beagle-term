@@ -1,7 +1,11 @@
+using System.Collections.Concurrent;
+using System.Management.Automation;
 using BeagleTerm.PowerShell;
 using BeagleTerm.PowerShell.Types;
 using BeagleTerm.PowerShell.Xray;
+using BeagleTerm.SessionServer;
 using BeagleTerm.Tests.Helpers;
+using Microsoft.Extensions.Time.Testing;
 using Xunit;
 
 namespace BeagleTerm.Tests.PowerShell.Xray;
@@ -214,7 +218,7 @@ public class PipelineXrayRunspaceTests : IClassFixture<SharedPowerShellHostFixtu
     [InlineData("throw 'broken'", 1)]
     [InlineData("Write-Error 'broken' -ErrorAction Stop", 1)]
     [InlineData("break", 1)]
-    [InlineData("throw [System.Management.Automation.PipelineStoppedException]::new()", 1)] // as a question the user dismissed does
+    [InlineData("throw [System.Management.Automation.PipelineStoppedException]::new()", 1)]
     public async Task A_stage_that_ends_the_command_is_not_blamed_on_the_next_one(string end, int stoppedBy)
     {
         XrayReport? report = null;
@@ -352,6 +356,68 @@ public class PipelineXrayRunspaceTests : IClassFixture<SharedPowerShellHostFixtu
         var report = await CancelledDuring("1..100 | ForEach-Object { CANCEL } | Sort-Object");
 
         Assert.All(report.Stages, s => Assert.Null(s.StoppedBy));
+    }
+
+    /// <summary>
+    /// Runs <paramref name="command"/> with the daemon's own prompt broker; its question is dismissed or never
+    /// answered. The stop that follows is held back until the command is over: the prompt breaks the pipeline off by
+    /// itself, and in the daemon nothing makes the stop get there first.
+    /// </summary>
+    private async Task<XrayReport> PromptEnded(string command, bool timedOut)
+    {
+        var time = new ArmedClock();
+        var broker = new ConsolePromptBroker(time);
+        var stops = new ConcurrentQueue<string>();
+        var prompts = broker.For("sm-1", "ex-1", new ConsolePromptBroker.Reporter(
+            _ => Task.CompletedTask, _ => { }, stops.Enqueue));
+        XrayReport? report = null;
+        var run = Record.ExceptionAsync(() => _host.ExecuteAsync(command, _ => { }, _ => { }, _ => { },
+            CancellationToken.None, r => report = r, prompts));
+
+        await time.Armed.Task.WaitAsync(TestTimeouts.Hang);
+        if (timedOut) time.Advance(broker.AnswerBudget);
+        else Assert.True(broker.TryAnswer(Assert.Single(broker.OpenFor("sm-1")).PromptId, null));
+        Assert.IsAssignableFrom<PipelineStoppedException>(await run.WaitAsync(TestTimeouts.Hang));
+
+        Assert.Equal(timedOut ? ConsolePromptBroker.TimedOutMessage(broker.AnswerBudget) : ConsolePromptBroker.CancelledMessage,
+            Assert.Single(stops));
+        Assert.NotNull(report);
+        return report!;
+    }
+
+    /// <summary>Says when the question's time to answer has started to run, so the test never moves the clock too soon.</summary>
+    private sealed class ArmedClock : FakeTimeProvider
+    {
+        public TaskCompletionSource Armed { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        public override ITimer CreateTimer(TimerCallback callback, object? state, TimeSpan dueTime, TimeSpan period)
+        {
+            var timer = base.CreateTimer(callback, state, dueTime, period);
+            Armed.TrySetResult();
+            return timer;
+        }
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task A_question_nobody_answered_names_nobody(bool timedOut)
+    {
+        var report = await PromptEnded("1..3 | ForEach-Object { Read-Host } | Sort-Object", timedOut);
+
+        Assert.Equal(3, report.Stages.Count);
+        Assert.All(report.Stages, s => Assert.Null(s.StoppedBy));
+    }
+
+    /// <summary>The question came after the pipeline, which its own -First had stopped.</summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task A_question_of_a_later_statement_leaves_the_stopper_named(bool timedOut)
+    {
+        var report = await PromptEnded("1..100 | Select-Object -First 3; $x = Read-Host", timedOut);
+
+        Assert.Equal(1, report.Stages[0].StoppedBy);
     }
 
     [Fact]
