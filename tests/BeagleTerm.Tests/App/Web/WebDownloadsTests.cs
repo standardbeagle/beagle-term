@@ -976,22 +976,39 @@ public sealed class WebDownloadsTests : IAsyncLifetime
         await Ends(id, cookie, "sent");
     }
 
-    /// <summary>A part fetched beside a connection takes from it only what that part brings.</summary>
-    [Theory]
-    [InlineData("bytes=100000-100100")]
-    [InlineData("bytes=100000-")]
-    public async Task APartBesideTheWholeFile_CostsItNoOtherByte(string part)
+    /// <summary>What the first connection brings up to the part counts, also inside one of its pieces.</summary>
+    [Fact]
+    public async Task ARestBesideTheWholeFile_MakesItSentWithWhatCameBefore()
     {
         _length = 3 * Slice;
         var cookie = SignIn();
         var (id, link) = await Begin(cookie);
         var go = new TaskCompletionSource();
-        var (first, writing, _) = Held(part.EndsWith('-') ? 64 * 1024 : 2 * Slice, go.Task, Task.CompletedTask);
+        var (first, writing, _) = Held(64 * 1024, go.Task, Task.CompletedTask);
         var sending = Send(first, cookie, link);
         await writing.WaitAsync(TestTimeouts.Hang);
-        await Send(new Browser(), cookie, link, first.ETag, part);
+        await Send(new Browser(), cookie, link, first.ETag, "bytes=100000-");
         go.SetResult();
         await sending;
+        await Ends(id, cookie, "sent");
+    }
+
+    /// <summary>The part ends before the file does, and the connection the browser left could bring the rest.</summary>
+    [Fact]
+    public async Task ABrokenPart_IsNotSent_WithBytesOfTheConnectionTheBrowserLeft()
+    {
+        _length = 3 * Slice;
+        var cookie = SignIn();
+        var (id, link) = await Begin(cookie);
+        var go = new TaskCompletionSource();
+        var (left, writing, _) = Held(Slice + 64 * 1024, go.Task, Task.CompletedTask);
+        var sending = Send(left, cookie, link);
+        await writing.WaitAsync(TestTimeouts.Hang);
+        await Send(LeavesAfter(64 * 1024), cookie, link, left.ETag, $"bytes={Slice}-{2 * Slice - 1}");
+        go.SetResult();
+        await sending;
+        await Ends(id, cookie, "interrupted", "disconnected");
+        await Send(new Browser(), cookie, link, left.ETag, $"bytes={Slice}-");
         await Ends(id, cookie, "sent");
     }
 

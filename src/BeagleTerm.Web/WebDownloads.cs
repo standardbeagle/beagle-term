@@ -182,10 +182,10 @@ internal sealed class WebDownloads : IDisposable
 
         /// <summary>
         /// The browser goes on with the copy it has, and asks for the part from <paramref name="at"/> on: what a lost connection gave
-        /// it up to there did arrive. One that was to bring the end of that part, or less, is replaced: the server may still write
-        /// into it, and nobody reads that.
+        /// it up to there did arrive. What a connection was to bring from there on is not counted, also when the part ends before
+        /// it: the browser may have left that connection, and the server can still write into it while nobody reads.
         /// </summary>
-        public void GoesOnFrom(long at, long end, long size)
+        public void GoesOnFrom(long at, long size)
         {
             foreach (var (from, to) in _unsure)
                 if (from < at && at <= to) Hand(from, at);
@@ -195,7 +195,7 @@ internal sealed class WebDownloads : IDisposable
             if (Doubted) Lack(at, size);
             Doubted = false;
             foreach (var c in Connections)
-                if (c.Until <= end) c.Until = Math.Min(c.Until, Math.Max(c.From, at));
+                c.Until = Math.Min(c.Until, Math.Max(c.From, at));
         }
     }
 
@@ -359,7 +359,7 @@ internal sealed class WebDownloads : IDisposable
                     if (isPart)
                     {
                         // One of several connections (If-Match) starts anywhere, and says nothing about what comes before it.
-                        if (!Named(context.Request.Headers)) connection.Copy!.GoesOnFrom(from, end, size);
+                        if (!Named(context.Request.Headers)) connection.Copy!.GoesOnFrom(from, size);
                         // Of any copy: the browser may have thrown away the others.
                         foreach (var copy in d.Copies) copy.Lack(from, end);
                         // From here on another may replace it, also while the host is asked.
