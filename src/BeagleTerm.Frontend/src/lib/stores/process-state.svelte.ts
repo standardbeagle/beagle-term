@@ -61,8 +61,8 @@ export interface ProcessStateDeps {
    * `spawnsOnly` leaves live ones alone — a PTY tile's own process is killed by its tile.
    */
   endInlinePtys(processId: string, opts?: { spawnsOnly?: boolean }): void;
-  /** A restored tile's session is being connected; that connect ends the terminal of a tile closed meanwhile. */
-  tileConnecting?(processId: string): boolean;
+  /** The user closed a tile. True when its session is still being connected: that connect then ends its terminal. */
+  closedWhileConnecting?(processId: string): boolean;
   /**
    * Puts a process on the dock (dock.svelte). Backgrounding is docking: a process sent out of the
    * way lands on the rail, where its card shows what it is doing, rather than in a second panel.
@@ -89,6 +89,13 @@ export interface ProcessStateDeps {
  */
 export function sayStillRunning(why: string): void {
   notificationStore.showToast('The terminal may still be running', why, 'warning');
+}
+
+/** After a disconnect that ended a closed tile's session: its terminal ends with it, or the user is told. */
+export function settleClosedTerminal(proc: Pick<DesktopProcess, 'source'>,
+  { terminalKept, terminalUnasked }: { terminalKept?: string; terminalUnasked?: string }): void {
+  if (terminalKept) sayStillRunning(terminalKept);
+  else if (terminalUnasked) endThroughItsHost({ source: proc.source, daemonProcessId: terminalUnasked }, 'Its computer is not connected, so it could not be ended.');
 }
 
 /** Ends a closed tile's terminal that has no session here: asked through its host, never through another one's. */
@@ -535,13 +542,15 @@ export function createProcessState(ctx: DesktopContext, deps: ProcessStateDeps) 
    */
   function endInSessionManager(
     desktopId: string,
-    proc: Pick<DesktopProcess, 'id' | 'type' | 'sessionKey' | 'daemonProcessId' | 'sessionManagerId' | 'sessionId'>,
-    shownDaemonIds: readonly string[] = []
+    proc: Pick<DesktopProcess, 'id' | 'type' | 'sessionKey' | 'daemonProcessId' | 'sessionManagerId' | 'sessionId' | 'source'>,
+    shownDaemonIds: readonly string[] = [],
+    { alreadyGone = false }: { alreadyGone?: boolean } = {}
   ): void {
     if (!proc.sessionManagerId) return;
     const closeGuiSide = proc.type === 'powershell' ? proc.sessionId : undefined;
-    void sessionManagerStore.disconnect(proc.sessionManagerId, endingOf(desktopId, proc, shownDaemonIds)).then(({ retained, terminalKept }) => {
-      if (terminalKept) sayStillRunning(terminalKept);
+    void sessionManagerStore.disconnect(proc.sessionManagerId, endingOf(desktopId, proc, shownDaemonIds)).then(({ retained, ...terminal }) => {
+      // A process that had already ended has no terminal to warn about, whatever its host answered.
+      if (!alreadyGone) settleClosedTerminal({ source: proc.source, daemonProcessId: proc.daemonProcessId ?? shownDaemonIds[0] }, terminal);
       if (closeGuiSide && !retained) send('closeSession', { sessionId: closeGuiSide });
     });
   }
@@ -607,7 +616,7 @@ export function createProcessState(ctx: DesktopContext, deps: ProcessStateDeps) 
       // a tile with no daemonProcessId yet names its session and the terminal its block shows, never "every
       // process the manager runs" — a docked or moved terminal's manager holds others' terminals.
       if (proc.sessionManagerId) endInSessionManager(desktopId, proc, shownInline);
-      else if (proc.daemonProcessId && !deps.tileConnecting?.(processId)) {
+      else if (proc.daemonProcessId && !deps.closedWhileConnecting?.(processId)) {
         // Its session never connected. One still connecting ends it, or says why not, when the connect settles
         // (desktop-restore `releaseClosedTile`).
         endThroughItsHost(proc, 'Its computer is not connected, so it could not be ended.');
@@ -672,7 +681,7 @@ export function createProcessState(ctx: DesktopContext, deps: ProcessStateDeps) 
     for (const sessionId of interruptions.restartCasualtiesFor(processId)) interruptions.dismissSession(sessionId);
     const proc = ctx.getDesktops().find((d) => d.id === desktopId)?.processes.find((p) => p.id === processId);
     if (!proc) return true;
-    endInSessionManager(desktopId, proc);
+    endInSessionManager(desktopId, proc, [], { alreadyGone: true });
     ctx.removeProcess(desktopId, processId);
     return true;
   }

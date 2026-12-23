@@ -846,6 +846,11 @@ describe('sessionManagerStore', () => {
       fail();
       await expect(closed).resolves.toEqual({ retained: true, terminalKept: 'nope' });
 
+      // A tile whose daemon id is not on its row yet: its block shows the terminal.
+      const shown = sessionManagerStore.disconnect('sm-1', { processId: 'tile', type: 'pty', shownDaemonProcessIds: ['dp-1'] });
+      fail();
+      await expect(shown).resolves.toEqual({ retained: true, terminalKept: 'nope' });
+
       const detached = sessionManagerStore.disconnect('sm-1', ending, { keepTerminal: true });
       expect(mockSend.mock.calls.at(-1)![1]).toMatchObject({ ending, keepTerminal: true });
       fail();

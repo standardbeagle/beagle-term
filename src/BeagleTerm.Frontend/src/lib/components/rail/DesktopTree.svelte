@@ -493,7 +493,13 @@
           // Restoring brings it forward too: back on the desktop but out of sight reads as nothing.
           openNode({ to: 'process', desktopId, processId });
         },
-        detach: () => { if (proc.sessionManagerId) void sessionManagerStore.disconnect(proc.sessionManagerId, endingOf(desktopId, proc), { keepTerminal: true }); },
+        detach: () => {
+          if (!proc.sessionManagerId) return;
+          void sessionManagerStore.disconnect(proc.sessionManagerId, endingOf(desktopId, proc), { keepTerminal: true }).then(({ retained }) => {
+            // Detach ends no work, so a session with work in it stays, and this tab on it. Said, or the press reads as dead.
+            if (retained) notificationStore.showToast('Not detached', 'Work in its session may still be running, so it was kept. Close the tab to end it.', 'info');
+          });
+        },
         clear: () => clear?.run(),
         close: () => { endProcess(desktopId, processId); }
       }

@@ -783,15 +783,49 @@ public sealed class SmHandlerNoResultTests : IDisposable
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
-    public async Task Disconnect_OfATile_ThroughAnUnknownSession_TrustsTheLocalDaemonOnlyWhenItKnewIt(bool found)
+    public async Task Disconnect_OfATile_ThroughAnUnknownSession_IsStoppedOnTheLocalDaemonOnlyWhenItKnewIt(bool found)
     {
         // Not registered (the backend restarted): the request goes to the local daemon, whatever host the terminal is on.
         _bridge.NextResult = found ? """{ "disconnected": true, "found": true }""" : """{ "disconnected": true, "found": false }""";
 
         await Dispatch("sm:disconnect", TileEnding);
 
-        Assert.Equal(["sm.disconnect", "sm.stop"], _bridge.Sent);
-        Assert.Equal(!found, SingleMessage().Payload.TryGetProperty("terminalKept", out _));
+        Assert.Equal(found ? ["sm.disconnect", "sm.stop"] : ["sm.disconnect"], _bridge.Sent);
+        var payload = SingleMessage().Payload;
+        Assert.Equal(!found, payload.TryGetProperty("terminalUnasked", out var unasked));
+        if (!found) Assert.False(string.IsNullOrEmpty(unasked.GetString()));
+        Assert.False(payload.TryGetProperty("terminalKept", out _));
+    }
+
+    [Fact]
+    public async Task Disconnect_OfATile_WhoseDaemonWasReplaced_CountsItsTerminalAsEnded()
+    {
+        _registry.Register("sm-1", new LocalTransportConfig());
+        Assert.NotNull(_registry.RetireWithDaemon("sm-1"));
+
+        await Dispatch("sm:disconnect", TileEnding);
+
+        // The new daemon is not asked, so one that cannot be reached is no reason to warn.
+        Assert.Empty(_bridge.Sent);
+        var (type, payload) = SingleMessage();
+        Assert.Equal("sm:disconnected", type);
+        Assert.False(payload.TryGetProperty("terminalKept", out _));
+        Assert.False(payload.TryGetProperty("terminalUnasked", out _));
+    }
+
+    [Fact]
+    public async Task Detach_OfAConsole_NamesNothing_SoItsShellAndTerminalsRunOn()
+    {
+        _registry.Register("sm-1", new LocalTransportConfig());
+        _bridge.NextResult = """{ "disconnected": true, "retained": true }""";
+
+        await Dispatch("sm:disconnect", """
+            { "sessionManagerId": "sm-1", "correlationId": "c-1", "keepTerminal": true,
+              "ending": { "processId": "tab", "type": "powershell", "shownDaemonProcessIds": ["p1"] } }
+            """);
+
+        Assert.Equal(["sm.disconnect"], _bridge.Sent);
+        Assert.False(_bridge.SentParams[0].TryGetProperty("processIds", out _));
     }
 
     [Fact]
