@@ -261,7 +261,7 @@ internal sealed partial class FleetAllocations : IDisposable
             if (!startPolling) RefreshInventory(force: true);
         }
         else InventoryLoaded = Task.CompletedTask;
-        if (aggregates) _push = _time.CreateTimer(_ => { PushIfChanged(); CheckInventory(); }, null, PushEvery, PushEvery);
+        if (aggregates) _push = _time.CreateTimer(_ => PushTick(), null, PushEvery, PushEvery);
     }
 
     /// <summary>
@@ -461,6 +461,29 @@ internal sealed partial class FleetAllocations : IDisposable
     }
 
     public void Unsubscribe(string clientId) => _subscribers.TryRemove(clientId, out _);
+
+    /// <summary>
+    /// The push timer's tick. Nothing it reads may end the daemon: an exception out of a timer callback ends the
+    /// process and every terminal in it. A push that failed stays due, so the next tick sends it.
+    /// </summary>
+    private void PushTick()
+    {
+        try
+        {
+            PushIfChanged();
+            CheckInventory();
+            _pushFailing = false;
+        }
+        catch (Exception ex)
+        {
+            MarkDirty();
+            // Once per run of failures: this ticks every second.
+            if (!_pushFailing) ServerLog.Log($"fleet: the allocation push failed and is tried again: {ex}");
+            _pushFailing = true;
+        }
+    }
+
+    private volatile bool _pushFailing;
 
     /// <summary>Once a second at most, when anything changed: the steps since the last push to every subscriber that takes them, the snapshot to the rest.</summary>
     internal void PushIfChanged()

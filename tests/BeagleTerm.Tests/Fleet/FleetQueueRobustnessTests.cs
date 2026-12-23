@@ -287,6 +287,32 @@ public sealed class FleetQueueRobustnessTests
         Assert.IsType<FleetSnapshotWire>(alloc.SnapshotSince(null, null));
     }
 
+    /// <summary>
+    /// The push runs on a timer, where an exception nobody catches ends the daemon and every terminal in it:
+    /// on 2026-12-15 a regex that ran out of time while the agents' names were read did exactly that.
+    /// </summary>
+    [Fact]
+    public async Task APushThatCannotBeBuilt_DoesNotEndTheDaemon_AndIsSentOnceItCan()
+    {
+        var (alloc, poller, time) = Rig(() => Ok("""{"schema":1,"queues":[]}"""));
+        using var _a = alloc;
+        await poller.PollOnceAsync(CancellationToken.None);
+        var pushed = new List<string>();
+        Assert.True(alloc.Subscribe("window", line => { pushed.Add(line); return Task.CompletedTask; }));
+        var asked = 0;
+        alloc.Agents = () => { asked++; throw new System.Text.RegularExpressions.RegexMatchTimeoutException(); };
+        alloc.MarkDirty();
+
+        time.Advance(TimeSpan.FromSeconds(3));
+
+        Assert.True(asked >= 2, "a push that failed is tried again on the next tick");
+        Assert.Empty(pushed);
+
+        alloc.Agents = () => [];
+        time.Advance(TimeSpan.FromSeconds(2));
+        Assert.Single(pushed);
+    }
+
     // ---- bad answers -----------------------------------------------------------------------------------
 
     public static TheoryData<string> BadAnswers() => new()

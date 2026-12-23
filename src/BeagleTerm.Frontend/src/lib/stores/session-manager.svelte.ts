@@ -505,11 +505,23 @@ function createSessionManagerStore() {
   function setLastFailure(sessionManagerId: string, failure: CommandFailure | undefined) {
     const existing = managers.get(sessionManagerId);
     if (!existing || existing.lastFailure === failure) return;
-    const { lastFailure: _old, ...rest } = existing;
+    // The same command reported again is not a new error: one the user cleared stays cleared.
+    if (failure && existing.lastFailure?.executionId === failure.executionId && existing.lastFailureCleared) return;
+    const { lastFailure: _old, lastFailureCleared: _cleared, ...rest } = existing;
     const next = new Map(managers);
     next.set(sessionManagerId, failure ? { ...rest, lastFailure: failure } : rest);
     managers = next;
     flushSync();
+  }
+
+  /** The user cleared the bar's error. False when there is none showing. */
+  function clearFailureMessage(sessionManagerId: string): boolean {
+    const existing = managers.get(sessionManagerId);
+    if (!existing?.lastFailure || existing.lastFailureCleared) return false;
+    const next = new Map(managers);
+    next.set(sessionManagerId, { ...existing, lastFailureCleared: true });
+    managers = next;
+    return true;
   }
 
   function remember(sessionManagerId: string, executionId: string) {
@@ -698,6 +710,7 @@ function createSessionManagerStore() {
     managersOn,
     /** A launch that is not a command line (`/claude`, `/x`) started: it ends the failed state as any start does. */
     noteLaunched: (sessionManagerId: string) => noteStarted(sessionManagerId, null),
+    clearFailureMessage,
     initialize,
     cleanup
   };
