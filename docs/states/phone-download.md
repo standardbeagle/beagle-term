@@ -49,9 +49,9 @@ stateDiagram-v2
 |---|---|---|---|---|---|
 | `start`: the browser posts the token | phone | Ready → Sending | `access is Allowed` | copy None → Part |  |
 | `expire`: a minute goes by and the token was not used | host | Ready → Stopped |  |  |  |
-| `lastSlice`: the last slice is the same version as the first | host | Sending → AllHanded | `source is Same` |  |  |
+| `lastSlice`: the last slice is of the same file as the first, which at most grew | host | Sending → AllHanded | `source is Same` |  |  |
 | `finish`: the browser has every byte that was promised | phone | AllHanded → Sent |  | copy Part → Kept |  |
-| `sourceGone`: a slice is of another version, or the host is lost | host | Sending → Stopped | `source is Changed` | copy Part → Discarded |  |
+| `sourceGone`: a slice is of a file replaced, cut or rewritten, or the host is lost | host | Sending → Stopped | `source is Changed` | copy Part → Discarded |  |
 | `leave`: the browser cancels, loses its connection, or takes nothing for too long | phone | Sending → Stopped |  | copy Part → Discarded |  |
 | `leaveAtTheEnd`: the same, with the last bytes on their way | phone | AllHanded → Stopped |  | copy Part → Discarded |  |
 | `cancelUnused`: Cancel, before the browser asked for the file | user | Ready → Stopped |  |  |  |
