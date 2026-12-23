@@ -184,6 +184,7 @@ public sealed class ShellResumeQuestionTests
     public async Task WhatHappensAfterTheFirstLook_StopsTheWrite(string what, string reason)
     {
         await using var rig = new Rig { Tty = AtPrompt };
+        rig.Processes.DraftWait = TimeSpan.Zero; // unsent text refuses the line either way; the wait for it is a minute
         rig.Pty.Draw("user@host:~$ ");
         await Until(() => rig.Shell.ShellPrompt() == ShellPromptState.AtPrompt);
         var seen = rig.Shell.Draft.LineSeq;
