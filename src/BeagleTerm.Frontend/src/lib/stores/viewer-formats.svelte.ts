@@ -2,7 +2,8 @@
  * How this window's user reads dates and times: the system's locale, zone and clock, or the choices made in Settings →
  * General → Dates and times. The window formats by it (utils/formats.svelte.ts), and every host is told (`formats:report`),
  * because text made there — bctl, a program in a terminal, a phone notice — is read by the same person. Which window
- * counts when there are several is the host's rule (ViewerFormatsBook.cs): the one last used, so `used` says so here.
+ * counts when there are several is the host's rule (ViewerFormatsBook.cs): the one last used, so a report says how long ago
+ * that was. Only a key, a click or the window gaining focus is a use: one left focused on another computer is not in use.
  */
 import { contributePreference } from './preferences.svelte';
 import { onConnectionChange, send } from './messages';
@@ -37,7 +38,11 @@ const USED_EVERY_MS = 5 * 60_000;
 
 export function createViewerFormatsStore(now: () => number = Date.now) {
   let stops: Array<() => void> = [];
-  let usedAt = -Infinity;
+  /** Tells this page's reports from another's on the same backend. */
+  const page = Math.random().toString(36).slice(2);
+  let usedAt: number | null = null;
+  /** When the hosts were last told of a use. */
+  let toldAt = -Infinity;
 
   function resolve() {
     const clock = formatClock.value;
@@ -46,9 +51,9 @@ export function createViewerFormatsStore(now: () => number = Date.now) {
     });
   }
 
-  function report(used: boolean) {
-    if (used) usedAt = now();
-    send('formats:report', { ...viewerFormats(), used });
+  function report() {
+    toldAt = usedAt === null ? -Infinity : now();
+    send('formats:report', { ...viewerFormats(), page, ...(usedAt === null ? {} : { usedAgoMs: Math.max(0, now() - usedAt) }) });
   }
 
   /** The system may have changed since (travel, its settings): nothing tells a page, so it looks when it is used. */
@@ -56,45 +61,51 @@ export function createViewerFormatsStore(now: () => number = Date.now) {
     const next = resolve();
     const changed = !sameFormats(next, viewerFormats());
     useFormats(next);
-    if (changed || now() - usedAt >= USED_EVERY_MS) report(document.hasFocus());
+    return changed;
   }
 
-  const onVisible = () => { if (document.visibilityState === 'visible') look(); };
-  const onFocus = () => { usedAt = -Infinity; look(); };
+  const onChange = () => { if (look()) report(); };
+  const onVisible = () => { if (document.visibilityState === 'visible') onChange(); };
+  const onInput = () => {
+    usedAt = now();
+    if (look() || usedAt - toldAt >= USED_EVERY_MS) report();
+  };
+  const onFocus = () => { toldAt = -Infinity; onInput(); };
 
   return {
     start() {
       if (stops.length) return;
       useFormats(resolve());
       window.addEventListener('focus', onFocus);
-      window.addEventListener('languagechange', look);
+      window.addEventListener('languagechange', onChange);
       document.addEventListener('visibilitychange', onVisible);
-      window.addEventListener('pointerdown', look, { capture: true, passive: true });
-      window.addEventListener('keydown', look, { capture: true, passive: true });
+      window.addEventListener('pointerdown', onInput, { capture: true, passive: true });
+      window.addEventListener('keydown', onInput, { capture: true, passive: true });
       stops = [
         () => window.removeEventListener('focus', onFocus),
-        () => window.removeEventListener('languagechange', look),
+        () => window.removeEventListener('languagechange', onChange),
         () => document.removeEventListener('visibilitychange', onVisible),
-        () => window.removeEventListener('pointerdown', look, { capture: true }),
-        () => window.removeEventListener('keydown', look, { capture: true }),
+        () => window.removeEventListener('pointerdown', onInput, { capture: true }),
+        () => window.removeEventListener('keydown', onInput, { capture: true }),
         // A choice in Settings (or its stored value arriving).
         $effect.root(() => {
           $effect(() => {
             const next = resolve();
             if (sameFormats(next, viewerFormats())) return;
             useFormats(next);
-            report(document.hasFocus());
+            report();
           });
         }),
         // A backend that came back has a new relay that was told nothing.
-        onConnectionChange((change) => { if (change.status === 'connected') report(document.hasFocus()); }),
+        onConnectionChange((change) => { if (change.status === 'connected') report(); }),
       ];
-      report(document.hasFocus());
+      report();
     },
     stop() {
       for (const s of stops) s();
       stops = [];
-      usedAt = -Infinity;
+      usedAt = null;
+      toldAt = -Infinity;
     },
   };
 }

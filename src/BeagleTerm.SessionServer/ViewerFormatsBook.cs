@@ -7,7 +7,8 @@ namespace BeagleTerm.SessionServer;
 /// Whose dates and clock this host writes in: the one rule for text made here (bctl, a terminal program, a push).
 ///
 /// <list type="number">
-/// <item>Of the connected windows that reported, the one the user used last.</item>
+/// <item>Of the connected windows that reported, the one the user used last. A report says how long ago that was, so a window
+/// that comes back after a dropped connection or a restart of this host keeps its place, whatever the order they return in.</item>
 /// <item>None connected: the last one that counted, marked stale. Kept on disk, so a restart does not forget the user.</item>
 /// <item>None ever: this host's own.</item>
 /// </list>
@@ -22,7 +23,7 @@ internal sealed class ViewerFormatsBook
     private const long MaxBytes = 4096;
 
     internal sealed record Current(ViewerFormats Formats, string Source, DateTimeOffset? At);
-    private sealed record Report(ViewerFormats Formats, long Used, DateTimeOffset At);
+    private sealed record Report(ViewerFormats Formats, DateTimeOffset Used, long Seq, DateTimeOffset At);
     private sealed record Doc(string? Locale, string? TimeZone, string? HourCycle, int? FirstDay, DateTimeOffset At);
     private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web);
 
@@ -30,7 +31,6 @@ internal sealed class ViewerFormatsBook
     private readonly string? _path;
     private readonly TimeProvider _time;
     private readonly Dictionary<string, Report> _windows = new(StringComparer.Ordinal);
-    private long _uses;
     private (ViewerFormats Formats, DateTimeOffset At)? _last;
 
     public ViewerFormatsBook(string? path, TimeProvider? time = null)
@@ -45,25 +45,27 @@ internal sealed class ViewerFormatsBook
     private Current NowLocked()
     {
         Report? best = null;
-        foreach (var r in _windows.Values) if (best is null || r.Used > best.Used) best = r;
+        foreach (var r in _windows.Values)
+            // None used yet: the last to report, which no order of a dictionary decides.
+            if (best is null || r.Used > best.Used || r.Used == best.Used && r.At > best.At) best = r;
         if (best is not null) return new(best.Formats, Window, best.At);
         return _last is { } l ? new(l.Formats, Stale, l.At) : new(ViewerFormats.Host(), HostOwn, null);
     }
 
     /// <summary>
-    /// A window's report. <paramref name="used"/>: the user is using it now; a report without it (a reconnect, a settings
-    /// change in the background) changes that window's formats and not which window counts. False when the connection has
-    /// gone. <paramref name="changed"/>: what this host writes in is now different.
+    /// A window's report. <paramref name="usedAgo"/>: how long ago the user last used it, null for never.
+    /// <paramref name="seq"/>: the window's own count, so an older report handled later changes nothing. False when it was
+    /// not kept: that, or the connection has gone. <paramref name="changed"/>: what this host writes in is now different.
     /// </summary>
-    public bool Put(string clientId, ViewerFormats formats, bool used, Func<bool> gone, out bool changed)
+    public bool Put(string clientId, ViewerFormats formats, TimeSpan? usedAgo, long seq, Func<bool> gone, out bool changed)
     {
         lock (_lock)
         {
             changed = false;
-            if (gone()) return false;
+            if (gone() || _windows.TryGetValue(clientId, out var own) && own.Seq > seq) return false;
             var before = NowLocked();
-            var turn = used ? ++_uses : _windows.TryGetValue(clientId, out var own) ? own.Used : 0;
-            _windows[clientId] = new(formats, turn, _time.GetUtcNow());
+            var at = _time.GetUtcNow();
+            _windows[clientId] = new(formats, usedAgo is { } ago ? at - ago : DateTimeOffset.MinValue, seq, at);
             var after = NowLocked();
             changed = before.Formats != after.Formats || before.Source != after.Source;
             var kept = _last?.Formats == after.Formats;

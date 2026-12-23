@@ -26,21 +26,22 @@ public sealed partial record ViewerFormats(string Locale, string TimeZone, strin
     {
         // A tag this host has no data for (no ICU, a rare language) is kept: the terminals and other programs may know it.
         if (locale is null || locale.Length > MaxLocaleChars || !LocaleTag().IsMatch(locale)) return (null, "locale");
-        if (timeZone is null || timeZone.Length > MaxZoneChars || !ZoneName().IsMatch(timeZone) || !TimeZoneInfo.TryFindSystemTimeZoneById(timeZone, out _))
-            return (null, "timeZone");
+        if (timeZone is null || timeZone.Length > MaxZoneChars || CurrentName(timeZone) is not { } zone) return (null, "timeZone");
         if (hourCycle is not (H12 or H23)) return (null, "hourCycle");
         if (firstDay is not (>= 1 and <= 7)) return (null, "firstDay");
-        return (new ViewerFormats(locale, timeZone, hourCycle, firstDay.Value), null);
+        return (new ViewerFormats(locale, zone, hourCycle, firstDay.Value), null);
     }
 
     /// <summary>This computer's own: what is used until a window has reported.</summary>
     public static ViewerFormats Host()
     {
-        var culture = CultureInfo.CurrentCulture.Name.Length > 0 ? CultureInfo.CurrentCulture : CultureInfo.GetCultureInfo("en-GB");
+        var culture = CultureInfo.CurrentCulture;
         var zone = TimeZoneInfo.Local.HasIanaId ? TimeZoneInfo.Local.Id
             : TimeZoneInfo.TryConvertWindowsIdToIanaId(TimeZoneInfo.Local.Id, out var iana) ? iana : "UTC";
+        // LANG=C, or a user who switched ICU off for .NET: a named culture may not exist here, so none is asked for.
+        if (culture.Name.Length == 0) return new ViewerFormats("en-GB", zone, H23, 1);
         var first = culture.DateTimeFormat.FirstDayOfWeek;
-        return new ViewerFormats(culture.Name, zone, culture.DateTimeFormat.ShortTimePattern.Contains('h') ? H12 : H23,
+        return new ViewerFormats(culture.Name, zone, Is12Hour(culture.DateTimeFormat.ShortTimePattern) ? H12 : H23,
             first == DayOfWeek.Sunday ? 7 : (int)first);
     }
 
@@ -69,7 +70,56 @@ public sealed partial record ViewerFormats(string Locale, string TimeZone, strin
         return $"UTC{(o < TimeSpan.Zero ? '-' : '+')}{abs.Hours}{(abs.Minutes == 0 ? "" : ":" + abs.Minutes.ToString("00", CultureInfo.InvariantCulture))}";
     }
 
-    private DateTimeOffset In(DateTimeOffset at) => TimeZoneInfo.ConvertTime(at, TimeZoneInfo.FindSystemTimeZoneById(TimeZone));
+    /// <summary>The viewer's zone; null when this host has no data for it (no tzdata, a zone newer than its copy).</summary>
+    private TimeZoneInfo? Zone => TimeZoneInfo.TryFindSystemTimeZoneById(TimeZone, out var z) ? z : null;
+
+    private DateTimeOffset In(DateTimeOffset at) => TimeZoneInfo.ConvertTime(at, Zone ?? TimeZoneInfo.Utc);
+
+    /// <summary>
+    /// The name this host knows the zone by, or null for what is no zone. Browsers still report some zones by the name
+    /// they had ("Asia/Calcutta"), which many Linux hosts no longer ship. A zone in a real area that this host has no data
+    /// for is kept as it is: refusing it would lose the user's language and clock as well.
+    /// </summary>
+    private static string? CurrentName(string zone)
+    {
+        if (!ZoneName().IsMatch(zone)) return null;
+        var name = Renamed.GetValueOrDefault(zone, zone);
+        if (TimeZoneInfo.TryFindSystemTimeZoneById(name, out _)) return name;
+        if (TimeZoneInfo.TryFindSystemTimeZoneById(zone, out _)) return zone;
+        return name is "UTC" or "GMT" || Areas.Contains(name.Split('/')[0]) && name.Contains('/') ? name : null;
+    }
+
+    private static readonly HashSet<string> Areas = new(StringComparer.Ordinal)
+    {
+        "Africa", "America", "Antarctica", "Arctic", "Asia", "Atlantic", "Australia", "Etc", "Europe", "Indian", "Pacific",
+    };
+
+    /// <summary>The zones ICU, and so every browser, names by their former IANA name.</summary>
+    private static readonly Dictionary<string, string> Renamed = new(StringComparer.Ordinal)
+    {
+        ["Africa/Asmera"] = "Africa/Asmara",
+        ["America/Buenos_Aires"] = "America/Argentina/Buenos_Aires",
+        ["America/Catamarca"] = "America/Argentina/Catamarca",
+        ["America/Coral_Harbour"] = "America/Atikokan",
+        ["America/Cordoba"] = "America/Argentina/Cordoba",
+        ["America/Godthab"] = "America/Nuuk",
+        ["America/Indianapolis"] = "America/Indiana/Indianapolis",
+        ["America/Jujuy"] = "America/Argentina/Jujuy",
+        ["America/Louisville"] = "America/Kentucky/Louisville",
+        ["America/Mendoza"] = "America/Argentina/Mendoza",
+        ["Asia/Calcutta"] = "Asia/Kolkata",
+        ["Asia/Katmandu"] = "Asia/Kathmandu",
+        ["Asia/Rangoon"] = "Asia/Yangon",
+        ["Asia/Saigon"] = "Asia/Ho_Chi_Minh",
+        ["Atlantic/Faeroe"] = "Atlantic/Faroe",
+        ["Europe/Kiev"] = "Europe/Kyiv",
+        ["Pacific/Enderbury"] = "Pacific/Kanton",
+        ["Pacific/Ponape"] = "Pacific/Pohnpei",
+        ["Pacific/Truk"] = "Pacific/Chuuk",
+    };
+
+    /// <summary>Whether a pattern's clock is 12-hour. Quoted text is no field: fr-CA writes "HH 'h' mm".</summary>
+    private static bool Is12Hour(string pattern) => QuotedText().Replace(pattern, "").Contains('h');
 
     private CultureInfo Culture => CultureOf(Locale) ?? CultureInfo.InvariantCulture;
 
@@ -78,13 +128,15 @@ public sealed partial record ViewerFormats(string Locale, string TimeZone, strin
         get
         {
             var own = Culture.DateTimeFormat.ShortTimePattern;
-            if (HourCycle == H12) return own.Contains('h') ? own : "h:mm tt";
-            return own.Contains('h') ? "HH:mm" : own.Contains("HH", StringComparison.Ordinal) ? own : own.Replace("H", "HH", StringComparison.Ordinal);
+            if (HourCycle == H12) return Is12Hour(own) ? own : "h:mm tt";
+            return Is12Hour(own) ? "HH:mm" : own.Contains("HH", StringComparison.Ordinal) ? own : own.Replace("H", "HH", StringComparison.Ordinal);
         }
     }
 
     // ICU puts a narrow no-break space before AM/PM, which many terminal fonts lack.
-    private string Say(DateTimeOffset at, string pattern) => In(at).ToString(pattern, Culture).Replace('\u202f', ' ');
+    // A time that could not be put in the viewer's zone says that it is UTC.
+    private string Say(DateTimeOffset at, string pattern) =>
+        In(at).ToString(pattern, Culture).Replace('\u202f', ' ') + (Zone is null ? " UTC" : "");
 
     /// <summary>The culture without the tag's -u- extension (its clock is <see cref="HourCycle"/>); null when there is none.</summary>
     private static CultureInfo? CultureOf(string locale)
@@ -99,4 +151,7 @@ public sealed partial record ViewerFormats(string Locale, string TimeZone, strin
 
     [GeneratedRegex(@"^[A-Za-z][A-Za-z0-9_+-]*(/[A-Za-z0-9_+-]+){0,2}\z", RegexOptions.CultureInvariant)]
     private static partial Regex ZoneName();
+
+    [GeneratedRegex("'[^']*'", RegexOptions.CultureInvariant)]
+    private static partial Regex QuotedText();
 }
