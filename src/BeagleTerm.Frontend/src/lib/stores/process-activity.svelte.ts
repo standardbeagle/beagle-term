@@ -413,7 +413,10 @@ export function createProcessActivityStore() {
         // The name is always the listing's to give: a known terminal's push may have come from a daemon that
         // named it before the user renamed it from another client.
         if (id && (touched.get(id) ?? 0) <= asked) noteName(id, row, true);
-        if (!id || byProcess.has(id) || (touched.get(id) ?? 0) > asked) continue;
+        if (!id || (touched.get(id) ?? 0) > asked) continue;
+        // A known one keeps what its push said, unless what the user put away changed while this page was not linked:
+        // that clear, or the new ask after it, was pushed once and is not sent again.
+        if (byProcess.has(id) && sameAttention(untrack(() => attentions.get(id)), readAttention(row.attention))) continue;
         apply(row);
       }
     } finally {

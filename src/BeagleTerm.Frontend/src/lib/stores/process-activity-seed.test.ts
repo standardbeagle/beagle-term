@@ -56,6 +56,29 @@ describe('processActivity seeding from process:listActivity', () => {
     expect(processActivity.get('p1')).toMatchObject({ state: 'needs-input', evidence: 'Allow?' });
   });
 
+  it('a page that was away for a clear, or for the ask after it, learns it from the listing; a newer push still wins', async () => {
+    const asks = (ask: number, cleared: boolean) => ({ state: 'needs-input', attention: { ask, cleared, ignored: false } });
+    const list = (ask: number, cleared: boolean) =>
+      tryRequest.mockResolvedValue({ ok: true, value: { processes: [claudeRow('p1', asks(ask, cleared))] } });
+    processActivity.apply({ processId: 'p1', agent: 'claude', ...asks(1, false) });
+
+    list(1, true);
+    await processActivity.seed('sm-buildhost2');
+    expect(processActivity.get('p1')?.state).toBe('idle');
+
+    list(2, false);
+    await processActivity.seed('sm-buildhost2');
+    expect(processActivity.get('p1')?.state).toBe('needs-input');
+
+    const reply = deferred<unknown>();
+    tryRequest.mockReturnValue(reply.promise);
+    const seeding = processActivity.seed('sm-buildhost2');
+    processActivity.apply({ processId: 'p1', agent: 'claude', ...asks(2, true) });
+    reply.resolve({ ok: true, value: { processes: [claudeRow('p1', asks(2, false))] } });
+    await seeding;
+    expect(processActivity.get('p1')?.state).toBe('idle');
+  });
+
   it('a push or an exit that lands while the listing is in flight wins over the older listing', async () => {
     const reply = deferred<unknown>();
     tryRequest.mockReturnValue(reply.promise);
