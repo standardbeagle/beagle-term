@@ -777,7 +777,7 @@ internal sealed class ManagedProcess : IExitedPtyHolder
         if (stop) _stopAccount = new StopAccount(wakeUps, asked, _lifecycle.At);
         else if (state != ActivityClassifier.Idle || source != NotificationHookSource) _stopAccount = null;
         if (had?.State != state || had.Source != source)
-            ServerLog.Log($"activity: {Model.Id} reported {state} ({source}{(evidence is null ? "" : ": " + Trim(evidence))})");
+            ServerLog.Log($"activity: {Model.Id} reported {state} ({source})");
         return true;
     }
 
@@ -1060,8 +1060,6 @@ internal sealed class ManagedProcess : IExitedPtyHolder
         if (source == "screen" && _lifecycle is null) return;
         ServerLog.Log($"activity: {Model.Id} {(was is null ? "-" : was.Split('|')[0])} -> {verdict.State} ({source})");
     }
-
-    private static string Trim(string s) => s.Length > 60 ? s[..60] + "…" : s;
 
     // Screen reads made for the activity verdict, daemon-wide: the tick's costly step, counted for the scale test.
     private static long s_screenReads;

@@ -1,4 +1,5 @@
 using BeagleTerm.Terminal;
+using BeagleTerm.Utilities;
 
 namespace BeagleTerm.SessionServer.HubGuard;
 
@@ -70,7 +71,7 @@ internal sealed class HubStepGuardRpcHandler : RpcHandlerBase
             var agent = HubStepGuard.AgentAbove(pid, _daemonPid, _lookup);
             var hubOk = agent is not null && HubStepGuard.HubOk(_environ(pid), config.OverrideEnv);
             d = HubStepGuard.Decide(tool, real, args, tman, agent, hubOk, config);
-            if (agent is not null) ServerLog.Log($"hub step guard: {d.Action} {tool} {args.FirstOrDefault()} (asked by pid {pid} under {agent}{(hubOk ? ", override" : "")})");   // the arguments may carry values: tool and verb only
+            if (agent is not null) ServerLog.Log($"hub step guard: {d.Action} {CommandLog.Name(tool, args)} (asked by pid {pid} under {agent}{(hubOk ? ", override" : "")})");
         }
         return new { action = d.Action, exec = d.Exec, message = d.Message, exitCode = d.Exec is null ? HubStepGuard.RefusedExitCode : (int?)null };
     }

@@ -48,7 +48,7 @@
   },
   "dataByType": {
     "process.started": { "type": "object", "required": ["command", "kind"], "properties": {
-      "command": { "type": ["string", "null"] }, "name": { "type": ["string", "null"] }, "kind": { "type": "string" } } },
+      "command": { "type": ["string", "null"] }, "args": { "type": "integer", "minimum": 0 }, "name": { "type": ["string", "null"] }, "kind": { "type": "string" } } },
     "process.state": { "type": "object", "required": ["to"], "properties": {
       "from": { "type": ["string", "null"] }, "to": { "enum": ["needs-input", "working", "idle", "unknown"] },
       "evidence": { "type": ["string", "null"] } } },

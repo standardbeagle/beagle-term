@@ -440,7 +440,7 @@ internal sealed class LeftoverWatch : IDisposable
             var entry = new ReapedEntry(f.Facts.Pid, f.Facts.Command, signal, f.Verdict.Reason, f.Verdict.Terminal, f.Verdict.AgentSession, rss);
             reaped.Add(entry);
             ServerLog.Log($"leftover: ended pid={entry.Pid} ({signal}) terminal={entry.Terminal ?? "-"} agentSession={entry.AgentSession ?? "-"} "
-                + $"rss={rss / 1024}KB reason=\"{entry.Reason}\" cmd=\"{entry.Command}\"", "leftover");
+                + $"rss={rss / 1024}KB reason=\"{entry.Reason}\" cmd=\"{CommandLog.Name(entry.Command)}\"", "leftover");
             lock (_gate) _firstSeen.Remove((f.Facts.Pid, f.Facts.StartTicks));
         }
         if (reaped.Count > 0)
@@ -485,7 +485,7 @@ internal sealed class LeftoverWatch : IDisposable
         foreach (var g in groups.Where(g => fresh.Contains(g.Root)))
             ServerLog.Log($"leftover: found pid={g.Head.Facts.Pid} (+{g.Members.Count - 1} under it) kind={(g.Members.All(m => m.Clear) ? "clear" : "uncertain")} "
                 + $"terminal={g.Head.Verdict.Terminal ?? "-"} agentSession={g.Head.Verdict.AgentSession ?? "-"} reason=\"{g.Head.Verdict.Reason}\" "
-                + $"cmd=\"{g.Head.Facts.Command}\"", "leftover");
+                + $"cmd=\"{CommandLog.Name(g.Head.Facts.Command)}\"", "leftover");
         var lines = groups.Select(g =>
         {
             var helpers = g.Members.Count - 1;

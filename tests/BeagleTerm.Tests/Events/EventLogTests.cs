@@ -43,6 +43,27 @@ public sealed class EventLogTests : IDisposable
         Assert.Equal(["e-test-1", "e-test-2"], got.Select(e => e.GetProperty("id").GetString()));
     }
 
+    /// <summary>The log is kept for days: what a program or an agent said is in it as a length only. A custom event is its sender's to word.</summary>
+    [Fact]
+    public async Task WhatAProgramSaid_IsOnlyALengthOnDisk()
+    {
+        var at = new DateTimeOffset(2026, 11, 28, 12, 0, 0, TimeSpan.Zero);
+        await using var log = new EventLog(_dir, time: new FakeTimeProvider(at));
+        var ms = at.ToUnixTimeMilliseconds();
+        log.Append(new("e-test-1", 1, ms, EventTypes.ProcessNotify, new EventSubject("p1"), new { title = "SECRET", body = "SECRET", state = "idle" }, null));
+        log.Append(new("e-test-2", 2, ms, EventTypes.Custom, new EventSubject("p1"), new { title = "mine", said = "published" }, null));
+        log.Append(new("e-test-3", 3, ms, "server.shutdownPending", EventSubject.None, new { terminals = new[] { new { processId = "p-9", name = "SECRET" } } }, null));
+        await log.FlushAsync().WaitAsync(TestTimeouts.Hang);
+
+        var file = await File.ReadAllTextAsync(Path.Combine(_dir, "2026-11-28.jsonl"));
+        Assert.DoesNotContain("SECRET", file);
+        Assert.Contains("p-9", file);
+        Assert.Contains("(6 chars)", file);
+        Assert.Contains("\"state\":\"idle\"", file);
+        Assert.Contains("published", file);
+        Assert.Equal(3, file.Trim().Split('\n').Length);
+    }
+
     [Fact]
     public async Task DaysPastRetention_AreRemoved_AndNothingElseInTheDirectory()
     {

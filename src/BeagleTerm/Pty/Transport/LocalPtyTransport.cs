@@ -67,7 +67,11 @@ public sealed class LocalPtyTransport : IPtyTransport
             UseAsyncIo = !OperatingSystem.IsWindows() && PtyAsyncIo.Enabled,
         };
 
-        Listen(await PtyProvider.SpawnAsync(portaOptions, ct));
+        IPtyConnection connection;
+        try { connection = await PtyProvider.SpawnAsync(portaOptions, ct); }
+        // Its message quotes the whole command line, and every caller logs what it catches.
+        catch (Exception ex) when (CommandLog.StartFault(options.Command, options.Args, ex) is { } fault) { throw fault; }
+        Listen(connection);
     }
 
     /// <summary>Takes the connection and hears of its program's end, whenever that was.</summary>

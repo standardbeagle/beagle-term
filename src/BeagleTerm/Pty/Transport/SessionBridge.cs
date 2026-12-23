@@ -5,6 +5,7 @@ using System.Text.Json;
 using BeagleTerm.App;
 using BeagleTerm.Services.Diagnostics;
 using BeagleTerm.Terminal;
+using BeagleTerm.Utilities;
 
 namespace BeagleTerm.Pty.Transport;
 
@@ -499,7 +500,7 @@ internal sealed class SessionBridge : ISessionBridge
         if (request is not null)
             DispatchNotification(request.Method, request.Params);
         else
-            DiagnosticLog.Log($"Bridge [{_hostDisplay}] unparseable line: {(line.Length > 200 ? line[..200] + "..." : line)}");
+            DiagnosticLog.Log($"Bridge [{_hostDisplay}] unparseable line ({line.Length} chars)");
     }
 
     /// <summary>A string line (the SSH reader's) on the fast path: transcoded once, pooled.</summary>
@@ -542,8 +543,7 @@ internal sealed class SessionBridge : ISessionBridge
                 DispatchNotification(method!, @params);
                 break;
             default:
-                var head = Encoding.UTF8.GetString(utf8[..Math.Min(utf8.Length, 200)]);
-                DiagnosticLog.Log($"Bridge [{_hostDisplay}] unparseable line: {(utf8.Length > 200 ? head + "..." : head)}");
+                DiagnosticLog.Log($"Bridge [{_hostDisplay}] unparseable line ({utf8.Length} bytes)");
                 break;
         }
     }
@@ -691,7 +691,7 @@ internal sealed class SessionBridge : ISessionBridge
         else if (method == FrameTooLargeMethod)
         {
             // The daemon refused one frame as too large to send and said so; the frame itself never arrives.
-            DiagnosticLog.Log($"Bridge [{_hostDisplay}] the daemon refused a frame too large to send: {@params}");
+            DiagnosticLog.Log($"Bridge [{_hostDisplay}] the daemon refused a frame too large to send: {PayloadLog.Shape(@params)}");
         }
         else
         {
