@@ -129,7 +129,7 @@ describe('help card on the command', () => {
     hover(false);
     wait(100);
     expect(cardShown()).toBe(true);
-    wait(200);
+    wait(350);
     expect(cardShown()).toBe(false);
   });
 });

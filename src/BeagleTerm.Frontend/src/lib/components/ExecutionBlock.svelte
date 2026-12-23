@@ -375,7 +375,7 @@
    */
   const commandChars = $derived(Math.min(tileName.length, 14));
   const labelChars = $derived(
-    (showNoOutput ? 10 : 0) + String(execution.exitCode ?? '').length + (execution.recovered ? 14 : 0)
+    (showNoOutput ? 10 : 0) + (execution.endTime ? 5 + String(execution.exitCode ?? '').length : 0) + (execution.recovered ? 14 : 0)
     + (execution.dismissed || execution.abandoned || execution.cancelled || execution.backgrounded ? 12 : 0));
   const whatWidth = $derived(
     `calc(${commandChars + 8 + labelChars + (execution.enhanced?.title.length ?? 0)}ch + ${rowMachine ? 84 : 0}px)`);
@@ -395,7 +395,7 @@
   function hoverCommand(on: boolean) {
     hoveringCommand = on;
     clearTimeout(helpTimer);
-    if (!on) helpTimer = setTimeout(() => { showHelpCard = false; }, 250);
+    if (!on) helpTimer = setTimeout(() => { showHelpCard = false; }, 400); // time to cross the buttons to the card
   }
   // The card is for a pointer resting on the command, including one that arrived while the block was still running:
   // the browser does not send another mouseenter when the block finishes, so the hover is remembered, not re-asked.
@@ -1080,6 +1080,7 @@
   /* In a narrow pane the buttons go to a line of their own instead of squeezing the command to nothing: when `.what`
      has less room beside them than it asks for (whatWidth). */
   .command-header:not(.tile-row) {
+    position: relative; /* anchors the help card: under the whole header, never over its buttons */
     flex-wrap: wrap;
     row-gap: 2px;
   }
@@ -1139,7 +1140,6 @@
 
   .command {
     color: var(--fg-primary);
-    position: relative; /* anchors the help card */
     min-width: 0;
     display: flex;
   }

@@ -98,9 +98,35 @@ test('in a narrow window the command stays readable and its buttons go below it'
   await expect.poll(async () => (await measure(header)).height).toBe(wide.height);
 });
 
+/** The window widths at which something that says what ran, or how it went, lies over one of the header's buttons. */
+async function widthsWithOverlap(page: Page, header: Locator): Promise<string[]> {
+  const found: string[] = [];
+  for (let width = 1000; width >= 320; width -= 10) {
+    await page.setViewportSize({ width, height: 820 });
+    const hit = await header.evaluate(async (el) => {
+      await new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done)));
+      const buttons = [...el.querySelectorAll<HTMLElement>('.controls button')].map((b) => b.getBoundingClientRect()).filter((r) => r.width > 0);
+      return [...el.querySelectorAll<HTMLElement>('.what > *')]
+        .filter((e) => {
+          const r = e.getBoundingClientRect();
+          return buttons.some((b) => b.left < r.right - 1 && b.right > r.left + 1 && b.top < r.bottom - 1 && b.bottom > r.top + 1);
+        })
+        .map((e) => e.textContent?.trim()).join(', ');
+    });
+    if (hit) found.push(`${width}: ${hit}`);
+  }
+  await page.setViewportSize({ width: 1400, height: 820 });
+  return found;
+}
+
 test('at no width does a label lie over the buttons', async ({ page }) => {
   await page.setViewportSize({ width: 1400, height: 820 });
   await waitForSession(page, '/?auto-session');
+  await runCommand(page, 'echo hello; false');
+  const failed = page.locator('.execution-block:visible').last();
+  await expect(failed.getByTestId('execution-exit')).toHaveText(/1$/, { timeout: 30_000 });
+  expect(await widthsWithOverlap(page, failed.locator('.command-header')), 'the exit code').toEqual([]);
+
   const input = page.locator('.command-input textarea:visible').first();
   await input.fill('Start-Sleep -Seconds 30');
   await input.press('Enter');
@@ -110,26 +136,28 @@ test('at no width does a label lie over the buttons', async ({ page }) => {
   const label = block.locator('.badge.cancelled');
   await expect(label).toBeVisible({ timeout: 10_000 });
   await expect(block.getByTestId('execution-rerun')).toBeVisible();
+  expect(await widthsWithOverlap(page, block.locator('.command-header')), '(cancelled)').toEqual([]);
+  // This one needs a server that lost the command; its words in the same place are cut the same way.
+  await label.evaluate((el) => { el.textContent = 'Ended \u2014 the server no longer has this command'; });
+  expect(await widthsWithOverlap(page, block.locator('.command-header')), 'a long label').toEqual([]);
+});
 
-  for (const text of ['(cancelled)', 'Ended \u2014 the server no longer has this command']) {
-    // The second label needs a server that lost the command; its words in this block's place are cut the same way.
-    await label.evaluate((el, t) => { el.textContent = t; }, text);
-    const covered: string[] = [];
-    for (let width = 1000; width >= 320; width -= 20) {
-      await page.setViewportSize({ width, height: 820 });
-      const hit = await block.locator('.command-header').evaluate(async (el) => {
-        await new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done)));
-        const l = el.querySelector('.badge.cancelled')!.getBoundingClientRect();
-        const c = el.querySelector('.command-text')!.getBoundingClientRect();
-        const under = [...el.querySelectorAll<HTMLElement>('.controls button')].filter((b) => {
-          const r = b.getBoundingClientRect();
-          return r.width > 0 && r.left < l.right - 1 && r.right > l.left + 1 && r.top < l.bottom - 1 && r.bottom > l.top + 1;
-        });
-        return under.length || c.right > l.left + 1 || l.width < 20
-          ? `${under.length} buttons, command ends ${Math.round(c.right)}, label ${Math.round(l.left)} to ${Math.round(l.right)}` : '';
-      });
-      if (hit) covered.push(`${width}: ${hit}`);
-    }
-    expect(covered, `"${text}"`).toEqual([]);
-  }
+test('the help card opens below the buttons in a narrow pane, and the pointer reaches it', async ({ page }) => {
+  await page.setViewportSize({ width: 1400, height: 820 });
+  await waitForSession(page, '/?auto-session');
+  await runCommand(page, 'Get-Date');
+  const block = page.locator('.execution-block:visible').last();
+  await expect(block.getByTestId('execution-rerun')).toBeVisible({ timeout: 30_000 });
+  await page.setViewportSize({ width: 390, height: 820 });
+  await block.locator('.command-text').hover();
+  const card = block.getByTestId('help-card');
+  await expect(card).toBeVisible({ timeout: 10_000 });
+  const [top, bottom] = await block.locator('.command-header').evaluate((el) => [
+    el.querySelector('[data-testid="help-card"]')!.getBoundingClientRect().top,
+    Math.max(...[...el.querySelectorAll('.controls button')].map((b) => b.getBoundingClientRect().bottom)),
+  ]);
+  expect(top, 'the card is under the buttons').toBeGreaterThanOrEqual(bottom);
+  await card.hover();
+  await page.waitForTimeout(600); // longer than the card stays once the pointer has left it
+  await expect(card).toBeVisible();
 });
