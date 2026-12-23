@@ -145,6 +145,13 @@ So every way a move can stop puts the message back where it was: a crash, a fold
 - **Starting.** The window that asked sends an ordinary `process.spawn` with `threadOf` and `threadItem`. The daemon picks the folder and builds the command line from the chat's own flags, at the model and permission level the chat has now, plus the note of §3.4. Two windows cannot both start it: the second gets `thread-gone`. If no window starts it within 2 minutes, the message goes back and the queue says why.
 - **Lists.** The chat keeps its threads in a small file (transcript kind `threads`). They ride on the queue the window already gets. The list is what the user sees; it never decides a send.
 
+### 4.2 The result, as built
+
+- **Reading it.** When a thread's turn ends, the daemon takes the last message from the CLI's own `result` line (secrets redacted, cut at 2,000 characters) and asks git what differs from the commit the copy started at, new files included. While the thread works again, the old result is not shown.
+- **Review changes** sends `process:thread-diff`. The daemon reads the folder it recorded for that thread, never one the window names, and cuts the diff at 1 MB.
+- **Tell this chat** is the queue op `threadTell`. It sets a mark. The lines are written when the next message is sent, from the newest result, so they are never out of date. The user's message is shown without them. A slash command goes as typed, and the result waits for the message after it. A thread hidden meanwhile is still told, then forgotten.
+- Results are kept with the list of threads, so they survive a restart.
+
 ## 5. Three directions
 
 | | A · Ask first | B · Moves by itself | C · Side by side |
@@ -159,7 +166,7 @@ So every way a move can stop puts the message back where it was: a crash, a fold
 ## 6. Small PRs, each useful alone
 
 1. **New thread by hand (built):** Alt+Enter and a button on a waiting message; own worktree; the safe move, Undo, and the statewalk model with its driver.
-2. **Result card** and "Tell this chat".
+2. **Result card** and "Tell this chat" **(built)**.
 3. **Finished threads stop** and resume on the next message; the shared limit.
 4. **One agent per folder**, shared with the backlog, with its model.
 5. **The judge in "Ask me" mode:** marks waiting messages. Counts moves, undos and misses on this machine only.
