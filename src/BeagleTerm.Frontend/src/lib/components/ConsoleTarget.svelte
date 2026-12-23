@@ -599,6 +599,9 @@
     margin-left: auto;
     white-space: nowrap;
   }
+  /* The muted shade is too faint on the chosen row's fill. */
+  .row.pending .num,
+  .row.pending .state { color: inherit; }
   .actions {
     display: flex;
     flex: none;
