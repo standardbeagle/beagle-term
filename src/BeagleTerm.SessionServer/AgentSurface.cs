@@ -95,8 +95,9 @@ internal sealed partial class AgentSurface
     private void Send(string sessionId, string method, object payload, (string Method, object Payload)? live)
     {
         var notification = JsonRpcProtocol.SerializeNotification(method, payload);
-        var ownerId = Journal.RecordAndResolveOwner(sessionId, notification, out var seq);
-        if (live is { } l) notification = JsonRpcProtocol.SerializeNotification(l.Method, l.Payload);
+        var shown = live is { } l ? JsonRpcProtocol.SerializeNotification(l.Method, l.Payload) : null;
+        var ownerId = Journal.RecordAndResolveOwner(sessionId, notification, out var seq, shown);
+        notification = shown ?? notification;
         // A chat's watchers (acp.watch) hear what its holder hears, each on its own ordered chain.
         DeliverToWatchers(sessionId, notification, seq);
         if (ownerId is null || !_clients.TryGetValue(ownerId, out var client)) return;
@@ -107,12 +108,13 @@ internal sealed partial class AgentSurface
     /// <see cref="Send"/> WITHOUT recording it in the transcript: a statement about this moment (the prompt queue's
     /// state), which a replay later would make a stale claim. Nobody attached: dropped — the next attach states the
     /// current value itself. On the same per-session chain, so it keeps its place among the session's notifications.
+    /// An attach still being answered comes first (<see cref="AgentSessionEntry.OwnerOrHold"/>).
     /// </summary>
     public void SendUnjournaled(string sessionId, string method, object payload)
     {
-        var ownerId = Journal.OwnerOf(sessionId);
-        if (ownerId is null || !_clients.TryGetValue(ownerId, out var client)) return;
-        EnqueueWrite(sessionId, client, JsonRpcProtocol.SerializeNotification(method, payload));
+        var notification = JsonRpcProtocol.SerializeNotification(method, payload);
+        if (Journal.OwnerOrHold(sessionId, notification) is not { } ownerId || !_clients.TryGetValue(ownerId, out var client)) return;
+        EnqueueWrite(sessionId, client, notification);
     }
 
     private void EnqueueWrite(string sessionId, ServerClient client, string notification)
@@ -140,7 +142,7 @@ internal sealed partial class AgentSurface
     {
         var notification = JsonRpcProtocol.SerializeNotification(method, payload);
         DeliverToWatchers(sessionId, notification, seq: null);
-        if (Journal.OwnerOf(sessionId) is not { } ownerId || !_clients.TryGetValue(ownerId, out var client)) return;
+        if (Journal.OwnerOrHold(sessionId, notification) is not { } ownerId || !_clients.TryGetValue(ownerId, out var client)) return;
         EnqueueWrite(sessionId, client, notification);
     }
 
@@ -358,10 +360,11 @@ internal sealed partial class AgentSurface
                 if (!stated)
                 {
                     BeforeAttachedForTest?.Invoke(entry.SessionId);
+                    entry.BeginStatement(window);
                     await client.WriteLineAsync(statement(), ct).ConfigureAwait(false);
                     stated = true;
                     if (client.IsFaulted) return;
-                    continue; // anything recorded while the statement went out follows it
+                    continue; // anything raised while the statement went out follows it
                 }
                 if (entry.TryEndReplay(window, cursor)) return;
                 continue;

@@ -541,6 +541,13 @@ internal sealed class AgentSessionJournal
     }
 
     /// <summary>
+    /// The client a notification that is NOT recorded goes to now, or null: nobody attached, or a replay in flight,
+    /// which it must not overtake (<see cref="AgentSessionEntry.OwnerOrHold"/>).
+    /// </summary>
+    public string? OwnerOrHold(string sessionId, string notification)
+        => _entries.TryGetValue(sessionId, out var entry) ? entry.OwnerOrHold(notification) : null;
+
+    /// <summary>
     /// Records a notification against a session and reports the client it should be sent to
     /// live, or null when it must only be buffered (nobody attached, or a replay in flight).
     /// </summary>
@@ -552,11 +559,12 @@ internal sealed class AgentSessionJournal
     /// under (-1 when the session is unknown), which is how a chat's watchers tell a live notification from one their
     /// snapshot already held (<see cref="AgentSessionEntry.SnapshotAndObserve"/>).
     /// </summary>
-    public string? RecordAndResolveOwner(string sessionId, string notification, out long seq)
+    /// <param name="live">What the holder is sent in the line's place, when that differs.</param>
+    public string? RecordAndResolveOwner(string sessionId, string notification, out long seq, string? live = null)
     {
         seq = -1;
         if (!_entries.TryGetValue(sessionId, out var entry)) return null;
-        return entry.Record(notification, out seq);
+        return entry.Record(notification, out seq, live);
     }
 
     /// <summary>
@@ -781,6 +789,23 @@ internal sealed class AgentSessionEntry
     /// </summary>
     private string? _replayingFor;
 
+    /// <summary>
+    /// The attach is past its replay and writing the closing statement (<see cref="BeginStatement"/>). What arrives
+    /// from here on is live for the client, only later: it follows the statement, in the form a live client gets.
+    /// </summary>
+    private bool _stating;
+
+    /// <summary>
+    /// Unrecorded notifications that came while the statement went out, each with the number of the recorded one it
+    /// precedes. They leave with the replay's next batch and never outlive the window.
+    /// </summary>
+    private readonly Queue<(long Before, string Json, int Bytes)> _held = new();
+    private long _heldBytes;
+    private long _heldDropped;
+
+    /// <summary>By number: the live form of a line recorded since the statement began, where it has one.</summary>
+    private readonly Dictionary<long, string> _liveForms = [];
+
     public string SessionId { get; }
     public string? Command { get; }
     public string? Cwd { get; }
@@ -896,8 +921,12 @@ internal sealed class AgentSessionEntry
     /// </summary>
     public string? Record(string notification) => Record(notification, out _);
 
-    /// <summary><see cref="Record(string)"/>, reporting the sequence number the notification took.</summary>
-    public string? Record(string notification, out long seq)
+    /// <summary>
+    /// <see cref="Record(string)"/>, reporting the sequence number the notification took. <paramref name="live"/>:
+    /// what the holder is sent in its place, when that differs. The caller sends it when an owner is returned; a
+    /// line recorded behind a closing statement goes out in that form with the rest of the window.
+    /// </summary>
+    public string? Record(string notification, out long seq, string? live = null)
     {
         string? owner;
         Action<string>? persist;
@@ -906,6 +935,7 @@ internal sealed class AgentSessionEntry
             LastActivity = DateTime.UtcNow;
             seq = _seqCounter;
             Append(notification);
+            if (_stating && live is not null) _liveForms[seq] = live;
             owner = _replayingFor is null ? OwnerClientId : null;
             persist = Persist;
         }
@@ -913,6 +943,64 @@ internal sealed class AgentSessionEntry
         try { persist?.Invoke(notification); }
         catch (Exception ex) { ServerLog.Log($"Agent transcript persist failed for {SessionId}: {ex.GetType().Name}: {ex.Message}"); }
         return owner;
+    }
+
+    /// <summary>
+    /// The client a notification that is NOT recorded goes to now. Null when there is none, and while a replay window
+    /// is open. Sent then, it overtook the replay: a turn's fold arrived ahead of the <c>*.created</c> that binds the
+    /// chat, or a queue change behind which the older queue was then stated.
+    ///
+    /// <para>
+    /// In the window it is dropped until the closing statement is composed, because it describes a state that has
+    /// already changed, and the statement tells how things stand. From then on it is held and follows the statement.
+    /// </para>
+    /// </summary>
+    public string? OwnerOrHold(string notification)
+    {
+        lock (_lock)
+        {
+            if (_replayingFor is null) return OwnerClientId;
+            if (!_stating) return null;
+            // Bounded like the transcript it leaves with, and never silently.
+            var bytes = notification.Length * sizeof(char);
+            while (_held.Count > 0 && (_held.Count >= AgentTranscriptLimits.MaxEntries
+                                       || _heldBytes + bytes > AgentTranscriptLimits.MaxBytes))
+            {
+                _heldBytes -= _held.Dequeue().Bytes;
+                if (_heldDropped++ == 0)
+                    ServerLog.Log($"Agent session {SessionId}: too many notifications while its attach was being stated; the oldest are dropped");
+            }
+            _held.Enqueue((_seqCounter, notification, bytes));
+            _heldBytes += bytes;
+            return null;
+        }
+    }
+
+    /// <summary>
+    /// The replay of <paramref name="window"/> is done and its closing statement is composed next: what is raised from
+    /// now on is not in it and follows it. Call before reading the state the statement gives.
+    /// </summary>
+    public void BeginStatement(long window)
+    {
+        lock (_lock)
+        {
+            if (_replayWindow == window && _replayingFor is not null) _stating = true;
+        }
+    }
+
+    /// <summary>Caller holds the lock. What was held is dropped: the next attach states how things stand.</summary>
+    private void CloseWindowLocked()
+    {
+        _replayingFor = null;
+        ForgetHeldLocked();
+    }
+
+    private void ForgetHeldLocked()
+    {
+        _stating = false;
+        _held.Clear();
+        _heldBytes = _heldDropped = 0;
+        _liveForms.Clear();
     }
 
     private void Append(string notification)
@@ -951,6 +1039,7 @@ internal sealed class AgentSessionEntry
         {
             OwnerClientId = clientId;
             DetachedAt = null;
+            ForgetHeldLocked();
             _replayingFor = clientId;
             return ++_replayWindow;
         }
@@ -985,21 +1074,34 @@ internal sealed class AgentSessionEntry
         lock (_lock)
         {
             if (_replayWindow != window || _replayingFor is null) return null;
-            List<string>? batch = null;
+            List<string> batch = [];
             foreach (var (seq, json, _) in _transcript)
             {
                 if (seq < cursor) continue;
-                (batch ??= []).Add(json);
+                if (batch.Count >= max) return batch;
+                TakeHeldLocked(batch, seq);
+                batch.Add(_liveForms.Remove(seq, out var live) ? live : json);
                 cursor = seq + 1;
-                if (batch.Count >= max) break;
             }
-            return batch ?? (IReadOnlyList<string>)[];
+            TakeHeldLocked(batch, _seqCounter);
+            return batch;
+        }
+    }
+
+    /// <summary>Caller holds the lock. Moves what was held before recorded number <paramref name="seq"/> to the batch.</summary>
+    private void TakeHeldLocked(List<string> batch, long seq)
+    {
+        while (_held.TryPeek(out var next) && next.Before <= seq)
+        {
+            _held.Dequeue();
+            _heldBytes -= next.Bytes;
+            batch.Add(next.Json);
         }
     }
 
     /// <summary>
     /// Closes the replay window <paramref name="window"/> if nothing was recorded past
-    /// <paramref name="cursor"/>; otherwise leaves it open and returns false, and the caller sends
+    /// <paramref name="cursor"/> and nothing is held; otherwise leaves it open and returns false, and the caller sends
     /// what arrived first. True too when the window is no longer the open one (nothing to close).
     /// </summary>
     public bool TryEndReplay(long window, long cursor)
@@ -1007,8 +1109,8 @@ internal sealed class AgentSessionEntry
         lock (_lock)
         {
             if (_replayWindow != window || _replayingFor is null) return true;
-            if (_seqCounter > cursor) return false;
-            _replayingFor = null;
+            if (_seqCounter > cursor || _held.Count > 0) return false;
+            CloseWindowLocked();
             return true;
         }
     }
@@ -1018,7 +1120,7 @@ internal sealed class AgentSessionEntry
     {
         lock (_lock)
         {
-            if (_replayWindow == window) _replayingFor = null;
+            if (_replayWindow == window) CloseWindowLocked();
         }
     }
 
@@ -1074,7 +1176,7 @@ internal sealed class AgentSessionEntry
             if (OwnerClientId != clientId) return false;
             OwnerClientId = null;
             DetachedAt = DateTime.UtcNow;
-            if (_replayingFor == clientId) _replayingFor = null;
+            if (_replayingFor == clientId) CloseWindowLocked();
             return true;
         }
     }

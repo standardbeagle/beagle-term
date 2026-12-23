@@ -1,0 +1,101 @@
+// A notice about an agent chat (its work fold, its prompt queue, a settled question, its close) raised while a window
+// attaches to that chat (AgentSurface.AttachAsync, AgentSessionEntry.OwnerOrHold). A notice is not in the transcript.
+// It is only sent, and tells of a state that has already changed. The attach writes `acp.created`, which binds the
+// chat, then the transcript, then one closing statement of how things stand, on its own connection; a notice goes out
+// on the chat's send chain, beside it.
+//
+// The rule: until the statement is composed a notice is dropped, because the statement will tell what it tells. From
+// then on it is held and follows the statement. With the window closed it is sent at once.
+//
+// Safety: no notice reaches the window ahead of the statement (`statement-first`), and one that was dropped is told by
+// the statement (`never-lost`). The unprotected variant (unprotected/agent-notice-behind-attach.kdl) is the old rule,
+// a notice goes to whoever holds the chat: statewalk check finds it ahead of the statement, and of `acp.created`.
+//
+// Check and TLC only: both sides are the daemon's own threads. AcpJournalRegressionTests raises a notice at each step
+// of an attach.
+model "agent-notice-behind-attach"
+
+actor "daemon" role="daemon"
+
+machine "Attach" {
+    state "Replaying" initial=#true observe="acp.created and the transcript's lines" description="The window is being sent the chat so far."
+    state "Stating" observe="(the closing statement is being written)" description="The window has the history and is about to be told how things stand."
+    state "Live" terminal=#true observe="notifications as they are raised" description="The window follows the chat."
+    instance "w"
+
+    action "beginStatement" environment=#true description="the transcript has been sent; from now on notices are held" {
+        move from="Replaying" to="Stating"
+        roles "daemon"
+    }
+    action "endReplay" environment=#true description="the statement is written and nothing is held: the window closes" {
+        move from="Stating" to="Live"
+        roles "daemon"
+        requires "not (s is Unwritten)" bound=#true
+        requires "not (n is Held)" bound=#true
+    }
+}
+
+machine "Chat" {
+    state "Before" initial=#true terminal=#true observe="(the queue, fold or question as it was)" description="The state before the change."
+    state "After" terminal=#true observe="(the queue, fold or question as it is now)" description="The state after the change."
+    instance "c"
+
+    action "change" environment=#true description="the state changes; its notice is raised next" {
+        move from="Before" to="After"
+        roles "daemon"
+        effect instance="n" from="None" to="Raised"
+    }
+}
+
+machine "Statement" {
+    state "Unwritten" initial=#true observe="(no acp.attached yet)" description="The closing statement has not been composed."
+    state "SaysBefore" terminal=#true observe="acp.attached with the state before the change" description="The statement was composed before the change."
+    state "SaysAfter" terminal=#true observe="acp.attached with the state after the change" description="The statement tells of the change."
+    instance "s"
+
+    action "stateBefore" environment=#true description="the statement is composed before the change" {
+        move from="Unwritten" to="SaysBefore"
+        roles "daemon"
+        requires "w is Stating" bound=#true
+        requires "c is Before" bound=#true
+    }
+    action "stateAfter" environment=#true description="the statement is composed after the change" {
+        move from="Unwritten" to="SaysAfter"
+        roles "daemon"
+        requires "w is Stating" bound=#true
+        requires "c is After" bound=#true
+    }
+}
+
+machine "Notice" {
+    state "None" initial=#true terminal=#true observe="(nothing)" description="Nothing has changed."
+    state "Raised" observe="(nothing yet)" description="The change has a notice to send."
+    state "Dropped" terminal=#true observe="(nothing: the statement tells it)" description="The notice was not needed."
+    state "Held" observe="(nothing yet)" description="The notice waits for the statement."
+    state "Delivered" terminal=#true observe="acp.queue, acp.turnFold, acp.permissionResolved or acp.closed" description="The window has the notice."
+    instance "n"
+
+    action "drop" environment=#true description="raised before the statement is begun" {
+        move from="Raised" to="Dropped"
+        roles "daemon"
+        requires "w is Replaying" bound=#true
+    }
+    action "hold" environment=#true description="raised while the statement is written" {
+        move from="Raised" to="Held"
+        roles "daemon"
+        requires "w is Stating" bound=#true
+    }
+    action "send" environment=#true description="raised with no attach in progress" {
+        move from="Raised" to="Delivered"
+        roles "daemon"
+        requires "w is Live" bound=#true
+    }
+    action "flush" environment=#true description="the attach sends what it held, behind the statement" {
+        move from="Held" to="Delivered"
+        roles "daemon"
+        requires "not (s is Unwritten)" bound=#true
+    }
+}
+
+invariant "statement-first" "n is Delivered => not (s is Unwritten)"
+invariant "never-lost" "not (n is Dropped and s is SaysBefore)"

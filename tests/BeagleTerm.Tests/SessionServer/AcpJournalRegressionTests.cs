@@ -536,6 +536,165 @@ public sealed class AcpJournalRegressionTests : IAsyncLifetime
     }
 
     /// <summary>
+    /// A notice (a turn's fold, the queue, a settled question) is not in the transcript and went to whoever held the
+    /// chat, on the send chain: raised during an attach it reached the window ahead of <c>acp.created</c>, before the
+    /// chat was bound, or ahead of the statement that then told an older state. Before the statement it is dropped,
+    /// because the statement tells it.
+    /// </summary>
+    [Fact]
+    public async Task ANoticeRaisedWhileTheAttachReplays_IsLeftToTheClosingAttached()
+    {
+        var output = new HookedStream();
+        output.OnLine["acp.created"] = () => _handler.SurfaceForTest.SendUnjournaled("s", "acp.queue", new { sessionId = "s", n = "early" });
+
+        var lines = await AttachAsync(output, "history");
+
+        Assert.Equal(["acp.created", "history", "acp.attached"], lines.Skip(1).Select(NoticeName));
+        // The window is closed again: the next one goes out at once.
+        _handler.SurfaceForTest.SendUnjournaled("s", "acp.queue", new { sessionId = "s", n = "later" });
+        lines = await WaitForLinesAsync(output, ls => ls.Any(l => l.Contains("later", StringComparison.Ordinal)));
+        Assert.DoesNotContain(lines, l => l.Contains("early", StringComparison.Ordinal));
+    }
+
+    /// <summary>What is raised while the closing statement goes out is not in it: it follows, in the order raised.</summary>
+    [Fact]
+    public async Task NoticesRaisedWhileTheStatementGoesOut_FollowIt_InOrderWithTheRecordedOnes()
+    {
+        var output = new HookedStream();
+        output.OnLine["acp.attached"] = () =>
+        {
+            var surface = _handler.SurfaceForTest;
+            surface.SendUnjournaled("s", "acp.queue", new { sessionId = "s", n = 1 });
+            SendGated("one");
+            SendGated("two");
+            surface.Announce("s", "acp.permissionResolved", new { sessionId = "s", n = 2 });
+            surface.SendUnjournaled("s", "acp.turnFold", new { sessionId = "s", n = 3 });
+            SendGated("three");
+        };
+
+        var lines = await AttachAsync(output, "history");
+
+        Assert.Equal(["acp.created", "history", "acp.attached", "acp.queue", "one", "two", "acp.permissionResolved", "acp.turnFold", "three"],
+            lines.Skip(1).Select(NoticeName));
+    }
+
+    /// <summary>
+    /// A window that goes away while the statement is written takes what was held with it: the next attach states how
+    /// things stand, and an old notice behind that statement would undo it.
+    /// </summary>
+    [Fact]
+    public async Task ANoticeHeldForAnAttachThatEnded_IsNotSentToTheNextOne()
+    {
+        var first = new HookedStream();
+        var client = Client(first);
+        first.OnLine["acp.attached"] = () =>
+        {
+            _handler.SurfaceForTest.SendUnjournaled("s", "acp.queue", new { sessionId = "s", n = "old" });
+            _journal.DetachClient(client.Id);
+        };
+        await AttachAsync(first, "history", client);
+        Assert.DoesNotContain(await WaitForLinesAsync(first, _ => true), l => l.Contains("old", StringComparison.Ordinal));
+
+        var lines = await AttachAsync(new HookedStream(), history: null);
+        Assert.Equal(["acp.created", "history", "acp.attached"], lines.Skip(1).Select(NoticeName));
+    }
+
+    /// <summary>
+    /// The queue hands the agent a prompt while a window attaches. The transcript keeps it as a user message, which
+    /// behind <c>acp.attached</c> would show it a second time after the queue's own <c>sent</c>: what is recorded there
+    /// reaches the window as it would live, and names the item, so the window can tell.
+    /// </summary>
+    [Fact]
+    public async Task AQueuedPromptSentWhileTheStatementGoesOut_ReachesTheWindowInItsLiveForm()
+    {
+        var publish = typeof(AcpRpcHandler).GetMethod("PublishQueue", BindingFlags.Instance | BindingFlags.NonPublic)!;
+        var acp = typeof(AcpRpcHandler).GetField("_acp", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(_handler)!;
+        var promptSent = (Action<string, string>)typeof(BeagleTerm.Acp.AcpService)
+            .GetField("PromptSent", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(acp)!;
+        var item = new ChatQueueItem { Id = "q1", Text = "queued words", CreatedAt = DateTimeOffset.UtcNow };
+        var output = new HookedStream();
+        output.OnLine["acp.attached"] = () =>
+        {
+            publish.Invoke(_handler, ["s", ChatQueueSnapshot.Empty, item]);
+            promptSent("s", "queued words");
+            promptSent("s", "typed words");
+        };
+
+        var lines = await AttachAsync(output, "history");
+
+        Assert.Equal(["acp.created", "history", "acp.attached", "acp.queue", "acp.prompted", "acp.prompted"], lines.Skip(1).Select(NoticeName));
+        string? QueuedId(string line) => JsonDocument.Parse(line).RootElement.GetProperty("params").GetProperty("queuedId").GetString();
+        Assert.Equal(item.Id, QueuedId(lines[^2]));
+        Assert.Null(QueuedId(lines[^1])); // only the queue's own prompt carries it
+
+        // The transcript keeps the conversation's own form.
+        var again = await AttachAsync(new HookedStream(), history: null);
+        Assert.Equal(["acp.created", "history", "acp.update", "acp.update", "acp.attached"], again.Skip(1).Select(NoticeName));
+    }
+
+    /// <summary>Attaches a new client to chat "s" (made on first use) and returns the lines it was sent, the reply first.</summary>
+    private async Task<List<string>> AttachAsync(HookedStream output, string? history, ServerClient? client = null)
+    {
+        client ??= Client(output);
+        foreach (var holder in _clients.Keys) _journal.DetachClient(holder);
+        if (history is not null)
+        {
+            _handler.SeedAttachedJournalSessionForTest("s", client.Id);
+            _handler.MarkCreatedForTest("s");
+            _journal.DetachClient(client.Id);
+            SendGated(history);
+        }
+        await _handler.HandleAsync("acp.attach", client, JsonRpcProtocol.TryParseRequest(
+            JsonRpcProtocol.SerializeRequest(9, "acp.attach", new { sessionId = "s", correlationId = "c" }))!,
+            CancellationToken.None).WaitAsync(TestTimeouts.Hang);
+        // Anything that went round the attach is on the chat's chain.
+        if (Chain() is { } tail) await tail.WaitAsync(TestTimeouts.Hang);
+        return await WaitForLinesAsync(output, _ => true);
+    }
+
+    private ServerClient Client(MemoryStream output)
+    {
+        var client = new ServerClient(new StreamReader(new MemoryStream()),
+            new StreamWriter(output, new UTF8Encoding(false)) { AutoFlush = true });
+        _clients[client.Id] = client;
+        return client;
+    }
+
+    /// <summary>A delta's content, and any other notification's method.</summary>
+    private static string NoticeName(string line)
+    {
+        var message = JsonDocument.Parse(line).RootElement;
+        var method = message.GetProperty("method").GetString()!;
+        return method == "acp.delta" ? message.GetProperty("params").GetProperty("content").GetString()! : method;
+    }
+
+    /// <summary>A client's stream that runs something the moment a line naming a method is written, once.</summary>
+    private sealed class HookedStream : MemoryStream
+    {
+        public Dictionary<string, Action> OnLine { get; } = [];
+
+        private void Hook(ReadOnlySpan<byte> bytes)
+        {
+            var text = Encoding.UTF8.GetString(bytes);
+            foreach (var method in OnLine.Keys.Where(m => text.Contains($"\"{m}\"", StringComparison.Ordinal)).ToList())
+                if (OnLine.Remove(method, out var run)) run();
+        }
+
+        public override void Write(byte[] buffer, int offset, int count) { base.Write(buffer, offset, count); Hook(buffer.AsSpan(offset, count)); }
+        public override void Write(ReadOnlySpan<byte> buffer) { base.Write(buffer); Hook(buffer); }
+        public override Task WriteAsync(byte[] buffer, int offset, int count, CancellationToken ct)
+        {
+            Write(buffer, offset, count);
+            return Task.CompletedTask;
+        }
+        public override ValueTask WriteAsync(ReadOnlyMemory<byte> buffer, CancellationToken ct = default)
+        {
+            Write(buffer.Span);
+            return ValueTask.CompletedTask;
+        }
+    }
+
+    /// <summary>
     /// A permission request is part of the stream like any other update: the agent asks it about
     /// the tool call it just announced. It bypassed the created-gate, so during the gate's drain it
     /// could overtake the very <c>tool_call</c> it was about — or reach a chat that had not bound
