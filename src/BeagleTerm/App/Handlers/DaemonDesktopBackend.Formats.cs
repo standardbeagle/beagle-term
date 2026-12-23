@@ -35,11 +35,15 @@ internal sealed partial class DaemonDesktopBackend
     /// <summary>On a (re)connect, with the time of the last use: coming back is not a use, and does not lose the window its place.</summary>
     private Task ResendFormatsAsync(string key, ISessionBridge bridge)
     {
-        PageFormats? formats;
+        PageFormats formats;
         long seq;
         // The number is taken with the value: a report made while this one is on its way has a higher one, and wins.
-        lock (_liveGate) (formats, seq) = (_formats, ++_formatsSeq);
-        return formats is null ? Task.CompletedTask : SendFormatsAsync(key, bridge, formats, seq);
+        lock (_liveGate)
+        {
+            if (_formats is null) return Task.CompletedTask;
+            (formats, seq) = (_formats, ++_formatsSeq);
+        }
+        return SendFormatsAsync(key, bridge, formats, seq);
     }
 
     private async Task SendFormatsAsync(string key, ISessionBridge bridge, PageFormats f, long seq)
