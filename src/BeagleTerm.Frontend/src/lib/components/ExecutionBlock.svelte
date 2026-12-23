@@ -370,12 +370,15 @@
   );
   /**
    * The room the header asks for beside its buttons before they go to a line of their own: a readable start of the
-   * command (all of a short one), its marks, and the labels that never shrink. Never the last line of the output or the
+   * command (all of a short one), its marks and its labels (the start of a long one). Never the last line of the output or the
    * place, which change while a command runs: the header's height must not follow them.
    */
   const commandChars = $derived(Math.min(tileName.length, 14));
+  const labelChars = $derived(
+    (showNoOutput ? 10 : 0) + String(execution.exitCode ?? '').length + (execution.recovered ? 14 : 0)
+    + (execution.dismissed || execution.abandoned || execution.cancelled || execution.backgrounded ? 12 : 0));
   const whatWidth = $derived(
-    `calc(${commandChars + 8 + (showNoOutput ? 10 : 0) + (execution.enhanced?.title.length ?? 0)}ch + ${rowMachine ? 84 : 0}px)`);
+    `calc(${commandChars + 8 + labelChars + (execution.enhanced?.title.length ?? 0)}ch + ${rowMachine ? 84 : 0}px)`);
   // Header-only blocks (an `ls`-less `cd`, a silent command) sit tight against the next prompt.
   const hasContent = $derived(execution.outputs.length > 0 || !!execution.lostSessionId);
 
@@ -1152,6 +1155,19 @@
 
   .badge {
     font-size: 0.9em;
+  }
+
+  /* A long label ("Ended — the server no longer has this command") is cut before it lies over the buttons. */
+  .what > .badge, .what > .no-output, .what > .readonly-hint {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  /* How it ended is a few characters, and always whole. */
+  .what > .badge:is(.success, .exit-code, .exit-finding, .exit-unknown) {
+    flex-shrink: 0;
   }
 
   /* Where the terminal is: shrinks (and ellipsizes) before the command or the controls do. */

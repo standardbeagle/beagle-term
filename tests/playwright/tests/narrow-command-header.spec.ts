@@ -97,3 +97,39 @@ test('in a narrow window the command stays readable and its buttons go below it'
   await page.setViewportSize({ width: 1400, height: 820 });
   await expect.poll(async () => (await measure(header)).height).toBe(wide.height);
 });
+
+test('at no width does a label lie over the buttons', async ({ page }) => {
+  await page.setViewportSize({ width: 1400, height: 820 });
+  await waitForSession(page, '/?auto-session');
+  const input = page.locator('.command-input textarea:visible').first();
+  await input.fill('Start-Sleep -Seconds 30');
+  await input.press('Enter');
+  const block = page.locator('.execution-block:visible').last();
+  await expect(block.getByTestId('execution-stop')).toHaveAttribute('data-state', 'stop', { timeout: 30_000 });
+  await block.getByTestId('execution-stop').click();
+  const label = block.locator('.badge.cancelled');
+  await expect(label).toBeVisible({ timeout: 10_000 });
+  await expect(block.getByTestId('execution-rerun')).toBeVisible();
+
+  for (const text of ['(cancelled)', 'Ended \u2014 the server no longer has this command']) {
+    // The second label needs a server that lost the command; its words in this block's place are cut the same way.
+    await label.evaluate((el, t) => { el.textContent = t; }, text);
+    const covered: string[] = [];
+    for (let width = 1000; width >= 320; width -= 20) {
+      await page.setViewportSize({ width, height: 820 });
+      const hit = await block.locator('.command-header').evaluate(async (el) => {
+        await new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done)));
+        const l = el.querySelector('.badge.cancelled')!.getBoundingClientRect();
+        const c = el.querySelector('.command-text')!.getBoundingClientRect();
+        const under = [...el.querySelectorAll<HTMLElement>('.controls button')].filter((b) => {
+          const r = b.getBoundingClientRect();
+          return r.width > 0 && r.left < l.right - 1 && r.right > l.left + 1 && r.top < l.bottom - 1 && r.bottom > l.top + 1;
+        });
+        return under.length || c.right > l.left + 1 || l.width < 20
+          ? `${under.length} buttons, command ends ${Math.round(c.right)}, label ${Math.round(l.left)} to ${Math.round(l.right)}` : '';
+      });
+      if (hit) covered.push(`${width}: ${hit}`);
+    }
+    expect(covered, `"${text}"`).toEqual([]);
+  }
+});
