@@ -887,6 +887,41 @@ public sealed class FileRpcHandlerTests : IDisposable
         Assert.Equal(4096, range.GetProperty("totalSize").GetInt64());
     }
 
+    /// <summary>What a download goes by to keep a log that is still being written, and to refuse a file put in its place.</summary>
+    [Theory]
+    [InlineData("appended", true)]
+    [InlineData("cut and written again", true)]
+    [InlineData("renamed over", false)]
+    [InlineData("deleted and made again", false)]
+    [InlineData("rotated", false)]
+    public async Task FileServe_ASlice_NamesItsFile_WhateverItsLength(string how, bool sameFile)
+    {
+        var path = Path.Combine(_root, "live.log");
+        await File.WriteAllBytesAsync(path, new byte[4000]);
+        var before = await ResultAsync("file.serve", new { path, offset = 0L, length = 1000L });
+
+        if (how == "appended") await File.AppendAllTextAsync(path, "one more line");
+        else if (how == "cut and written again") await File.WriteAllBytesAsync(path, new byte[6000]);
+        else if (how == "deleted and made again")
+        {
+            File.Delete(path);
+            await File.WriteAllBytesAsync(path, new byte[6000]);
+        }
+        else
+        {
+            if (how == "rotated") File.Move(path, path + ".1");
+            await File.WriteAllBytesAsync(path + ".new", new byte[6000]);
+            File.Move(path + ".new", path, overwrite: true);
+        }
+        var after = await ResultAsync("file.serve", new { path, offset = 1000L, length = 1000L });
+
+        var identity = before.GetProperty("identity").GetString();
+        Assert.False(string.IsNullOrEmpty(identity));
+        Assert.Equal(sameFile, identity == after.GetProperty("identity").GetString());
+        Assert.NotEqual(before.GetProperty("version").GetString(), after.GetProperty("version").GetString());
+        Assert.False(before.GetProperty("grew").GetBoolean());
+    }
+
     [Fact]
     public async Task FileServe_BrokenSymlink_IsNotFound()
     {

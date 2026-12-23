@@ -22,6 +22,7 @@ import {
   type TryRequest
 } from '$lib/utils/host-file-transfer';
 import type { SaveFile } from './device-download';
+import { grewNote } from '$lib/utils/transfer-note';
 import type { MobileTransport } from './transport';
 import { holdUpdates } from './update-holds';
 
@@ -177,7 +178,7 @@ export function createFileTransfer(
           signal: stop.signal,
           onProgress: (sent, total, name) => busy(`Saving ${name}… ${progressText(sent, total)}`)
         });
-        if (shown()) set({ kind: 'done', text: `${file.name} is in your browser's downloads (${formatBytes(file.size)}).` });
+        if (shown()) set({ kind: 'done', text: `${file.name} is in your browser's downloads (${formatBytes(file.size)}). ${grewNote(file.asOf)}`.trim() });
         return true;
       } catch (err) {
         if (!shown()) return false;

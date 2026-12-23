@@ -1,3 +1,4 @@
+using BeagleTerm.Core.Utilities;
 using System.Text;
 using System.Text.Json;
 using BeagleTerm.Capabilities;
@@ -596,6 +597,8 @@ internal sealed class FileRpcHandler : RpcHandlerBase
     /// A download is many of these, so the reply also says which file the slice came from
     /// (<c>version</c>, <see cref="VersionOf"/>) and whether that file changed while the slice was read
     /// (<c>changed</c>): a caller that joins slices compares them and never saves a mix of two files.
+    /// <c>identity</c> (<see cref="OpenFileIdentity"/>, null where unknown) and <c>grew</c> (it changed by getting longer) let it
+    /// keep a file that is only being added to, such as a live log.
     /// Length, version and bytes all come from the one open handle, never from the path again.
     /// </para>
     /// </summary>
@@ -621,12 +624,14 @@ internal sealed class FileRpcHandler : RpcHandlerBase
 
         byte[] buffer;
         string version;
-        bool changed;
+        string? identity;
+        bool changed, grew;
         await using (var stream = new FileStream(resolved, FileMode.Open, FileAccess.Read,
             FileShare.ReadWrite, 64 * 1024, useAsync: true))
         {
             total = stream.Length;
             version = VersionOf(stream);
+            identity = OpenFileIdentity.Of(stream.SafeFileHandle);
             if (offset >= total && offset > 0)
             {
                 await client.WriteErrorAsync(request.Id, JsonRpcProtocol.InvalidParams,
@@ -645,6 +650,7 @@ internal sealed class FileRpcHandler : RpcHandlerBase
             }
             if (read < buffer.Length) Array.Resize(ref buffer, read);
             changed = version != VersionOf(stream);
+            grew = changed && stream.Length > total;
         }
 
         await client.WriteResponseAsync(request.Id,
@@ -657,6 +663,8 @@ internal sealed class FileRpcHandler : RpcHandlerBase
                 totalSize = total,
                 version,
                 changed,
+                identity,
+                grew,
             }, cancellationToken);
     }
 
