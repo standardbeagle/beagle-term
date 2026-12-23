@@ -157,8 +157,10 @@ export function createDesktopCore(ctx: DesktopContext) {
    * neither list, and the OverlayManager reads "in neither list" as "shut down" — it closed the
    * desktop's editor, viewer and backgrounded chats in the gap. So the entry is only marked
    * pending, which is also the "reattaching…" affordance the sidebar shows.
+   *
+   * `onShown` runs once its contents are on the page (to bring one of its terminals to the front); never on a failure.
    */
-  function reattachDesktop(id: string) {
+  function reattachDesktop(id: string, onShown?: () => void) {
     const entry = ctx.getDetachedDesktops().find((d) => d.id === id);
     if (!entry || entry.reattaching) return;
     flushSync(() => {
@@ -178,6 +180,7 @@ export function createDesktopCore(ctx: DesktopContext) {
         // Back as a tab: its foreground takes the keyboard once it is on screen (a request for a
         // desktop that is not the active one simply waits, then ages out).
         centerFocus.request(id);
+        onShown?.();
         return;
       }
       // A silence timeout is not a failure REPORT, so nothing is deleted — but it is still a

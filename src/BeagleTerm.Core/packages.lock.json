@@ -73,11 +73,11 @@
       },
       "PsBash.Core": {
         "type": "Direct",
-        "requested": "[0.15.10, )",
-        "resolved": "0.15.10",
-        "contentHash": "UOIijuhHtiEIOlrHcZZ6k5FVQ7Nqm3kOrD2dr0fzuQMxLTr21itYFPUxcVfkw9WmVMSbQQ34RAt7K0TmAPFtxg==",
+        "requested": "[0.15.13, )",
+        "resolved": "0.15.13",
+        "contentHash": "D4q35ZligxWDcHiZO2dJCyK7vklYwTHNdaAgXvpVhw2hgIUd/GEO6eIzuzdj9oLVZkrkWY4FD5+c1Wh8SY4gqg==",
         "dependencies": {
-          "PsBash.Transpiler": "0.15.10"
+          "PsBash.Transpiler": "0.15.13"
         }
       },
       "StandardBeagle.Strata.Adapters.PSObject": {
@@ -355,8 +355,8 @@
       },
       "PsBash.Transpiler": {
         "type": "Transitive",
-        "resolved": "0.15.10",
-        "contentHash": "wqbs3qVTnyUok41Ty+MYL7LkIT7VWpLGlo0/fO2i2AtVnx0QmLVXv84A14hYLA5KOaMgF0ix9Fk8pDABC2WdMg==",
+        "resolved": "0.15.13",
+        "contentHash": "vlkGaLio6mNJQn/rPrLZG6aAdrk/Ip3J7sJ9IfeUiaAEjyYuv0v9mYzZjvwKccRP7PJb1uqmUCJOVR29sdfnkw==",
         "dependencies": {
           "Parlot": "1.5.7"
         }

@@ -1246,12 +1246,7 @@ public sealed partial class SessionServer : IAsyncDisposable
         var posts = _noticeHandler.Store;
         _projectSummaryHandler = new Capabilities.ProjectView.ProjectSummaryRpcHandler
         {
-            Live = () => _processHandler.LiveProcesses().Where(p => !p.IsReadOnly).Select(p =>
-            {
-                var m = p.Model;
-                return new Capabilities.ProjectView.LiveTerminal(m.Id, _processHandler.NameOf(m.Id) ?? m.Name, p.DetectedAgent,
-                    p.CurrentActivity(DateTime.UtcNow)?.State ?? ActivityClassifier.Unknown, m.StartedAt, m.Pid, p.LaunchCwd);
-            }),
+            Live = () => _processHandler.LiveProcesses().Where(p => !p.IsReadOnly).Select(_processHandler.ProjectTerminalOf),
             ResolveProject = dir =>
             {
                 var id = repos.Get(dir);
@@ -1434,6 +1429,7 @@ public sealed partial class SessionServer : IAsyncDisposable
             Start = _processHandler.StartBacklogItemAsync,
             IsLive = pid => _processHandler.TryGetLiveProcess(pid, out _),
             ActivityOf = _processHandler.ActivityStateOf,
+            FactsOf = pid => _processHandler.BacklogFactsOf(pid) is { } facts ? facts with { OpenQuestion = HasOpenQuestion(pid) } : null,
             ProjectRoot = key => Projects.ProjectRegistry.RootOf(_projectHandler.Registry.Get(key)),
             Worktrees = new Backlog.GitBacklogWorktrees(),
             HasSession = () => _processHandler.CanStartBacklogItem,
@@ -1448,6 +1444,11 @@ public sealed partial class SessionServer : IAsyncDisposable
         };
         _processHandler.ExitObserved = (pid, code) => service.OnExited(pid, code);
     }
+
+    /// <summary>Whether a question or a review a terminal posted still waits for the user.</summary>
+    private bool HasOpenQuestion(string processId) =>
+        _noticeHandler.Store.OpenFrom(processId).Any(InboxRule.IsQuestion)
+        || _surfaceHandler.Store.List().Any(s => s.OwnerProcessId == processId && !s.Finished && s.Review?.State == Surfaces.SurfaceReview.Pending);
 
     /// <summary>
     /// Starts the once-a-second activity tick (activity states, notifications, job-control stops).

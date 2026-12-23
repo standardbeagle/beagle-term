@@ -20,6 +20,7 @@
   import { hostLabelOf } from '$lib/utils/host-name';
   import { answerSummary, awaitsWord, initialChoices, surfaceAnswerActions } from '$lib/utils/post-answer';
   import type { ActivityState } from '$lib/utils/activity-state';
+  import { noStatusWord } from '$lib/utils/activity-why';
   import { asks, type Post } from '$lib/stores/post-model';
   import { ago, dismissible, postHeadline, type InboxRow } from '../inbox-model';
   import type { MobileInboxStore } from '../mobile-inbox.svelte';
@@ -134,7 +135,7 @@
       if (activity.background) return 'Working in background';
       return row.kind === 'terminal' && row.stalled ? 'No output for a while' : 'Working';
     }
-    return 'Waiting for its next prompt';
+    return noStatusWord(activity.agent, activity.state, activity.why) ?? 'Waiting for its next prompt';
   });
 
   /**
@@ -318,7 +319,7 @@
     {#if task}<p class="task" data-testid="mobile-card-task">{task}</p>{/if}
     {#if row.kind === 'outcome' && activity.outcome?.said}
       <p class="said">{activity.outcome.said}</p>
-    {:else if row.section === 'needs' && activity.evidence && !preview?.length}
+    {:else if row.section === 'needs' && activity.evidence}
       <p class="said">{activity.evidence}</p>
     {/if}
     {#if row.section === 'needs' && preview?.length}

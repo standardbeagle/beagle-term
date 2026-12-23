@@ -96,6 +96,18 @@ describe('dockHostLines', () => {
     expect(dockHostLineLabel(lines[0])).toBe('hub, ok, CPU 40%, memory 50%, agents 3 of 4, 2 running, 1 waiting');
     expect(dockHostLineLabel(lines.find((l) => l.name === 'buildhost3')!))
       .toBe('buildhost3, unreachable, 0 running, 0 waiting. buildhost3: ssh: connect to host buildhost3 port 22: timed out');
+    // A surface that is off by design does not make its host look broken.
+    const box = dockHostLines(fixtureSnapshot({
+      hosts: [{ name: 'box', surfaces: ['box', 'box-linux'] }],
+      machines: [{ name: 'box', role: 'dev', state: 'ok', host: 'box' }, { name: 'box-linux', role: 'runner', state: 'asleep', host: 'box', error: 'box is in windows mode; it runs in linux mode' }]
+    }))[0];
+    expect([box.state, box.problems, box.sides.map((x) => x.state)]).toEqual(['ok', [], ['ok', 'asleep']]);
+    // With the daemon's "since": the line's word and its name say how long, for the surface that has been down longest.
+    const since = dockHostLines(fixtureSnapshot({ machines: fixtureSnapshot().machines.map((m) =>
+      m.name === 'buildhost3' ? { ...m, downSince: NOW - 12 * 60_000, answeredAt: NOW - 13 * 60_000 } : m) }));
+    const b3 = since.find((l) => l.name === 'buildhost3')!;
+    expect(b3.downSince).toBe(NOW - 12 * 60_000);
+    expect(dockHostLineLabel(b3, NOW)).toContain('buildhost3, offline 12m, 0 running');
     expect(dockHostLineLabel(lines.find((l) => l.name === 'mac')!)).toContain('CPU – booked');
   });
 });

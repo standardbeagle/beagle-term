@@ -54,9 +54,27 @@ one kind of allocation in the snapshot, not a parallel system.
 | `ssh "<target>"` | `ssh -T -o BatchMode=yes -o ConnectTimeout=5 -o StrictHostKeyChecking=yes -o UpdateHostKeys=no -o LogLevel=ERROR -- <target> "tman …"` | never writes known_hosts; `BEAGLETERM_SSH_KNOWN_HOSTS` points it at another file; the remote line is plain words or double-quoted text, so cmd, PowerShell and sh read it alike |
 | `wsl "<distro>"` (BeagleTerm extension) | `wsl.exe -d <distro> -- tman …` | Windows only |
 
-Each call is bounded (connect 5s + 10s) and its output capped at 4 MB. The run listing the history is
+Each call is bounded (connect 5s + 10s) and its output capped at 32 MB; an answer past that is no answer, and the machine's
+`error` says so. Every run of a report is read and counted in its host's `runs`; the snapshot lists 2000 allocations at most
+and says how many it left out (`allocationsOmitted`). A run list that could not be read beside a queue that could is an `error`
+on a machine that is `ok`. The run listing the history is
 filled from (`tman ls --all --json`, tens of MB on a busy runner) is the exception: it is read a run at a time as it
-arrives (`TmanListingReader`), whatever its size, and ends only on 60 s of silence or 8 minutes in all. Exit 255 or a timeout reads
+arrives (`TmanListingReader`), whatever its size, and ends only on 60 s of silence or 8 minutes in all.
+
+**Asleep is not unreachable.** An inventory entry with `wakes-in "<mode>"` (a runner's distro that exists only in its host's
+Linux mode) is off in the other mode. When it does not answer, the host's always-on WSL surface is asked which mode the host is in
+(`~/.config/fleet/host-mode`, by fleet-run's rule: anything but `linux` is `windows`); in the other one the machine is `asleep`,
+is not dialled, counts as using nothing, and its host's line stays what its other surfaces make it. Nobody able to say leaves it
+`unreachable`. Rules: [fleet-machine-contact](../states/fleet-machine-contact.md).
+
+**A budget of nothing says who has it** (`noCoresWhy`). A surface's budget is what its sibling leaves of the machine, so a healthy
+Windows box beside a busy distro reads `0/0`; the panel and `bctl fleet top` name the side that has the cores.
+
+**A machine's times are read by its own clock.** Its queue report says what time it is there (`now`). When that is more than
+30 seconds from ours, every time in the report is moved by the difference and the machine carries `clockAheadSeconds`: a
+runner three hours ahead used to show its oldest waiter as just queued, and never as stalled.
+
+Exit 255 or a timeout reads
 **unreachable** (the first such answer after a report reads **stale** and keeps that report); exit 127/9009 or a shell
 saying the command is not found reads **no-tman**.
 
@@ -98,10 +116,17 @@ over the booking a minute later. 2 minutes is under every grace a check gives a 
 
 Each ssh read is a new ssh client and a new connection (OpenSSH on Windows cannot share one), so a machine the window is
 already connected to is read there instead: the daemon asks the window (`fleet.forwardRequested {plane: "host"}`) and the
-window asks that host's own daemon (`fleet.hostRead {what: queue | runs | hold-help | disk}`, read-only, fixed
-commands). The window connects to nothing for this. No connection, an older window or daemon, or no answer in 10 seconds means ssh, as
+window asks that host's own daemon (`fleet.hostRead {what: queue | runs | hold-help | disk | proc}`, read-only, fixed
+commands; `proc` names at most 128 pids). The window connects to nothing for this. No connection, an older window or daemon, or no answer in 10 seconds means ssh, as
 before, and a window that did not answer is not asked again for two minutes ([states](../states/fleet-host-read.md)).
 Capabilities (`hold --json`, `hold --wait`, `watch`, slot budgets) are re-probed every 5 minutes, with one `tman help hold`.
+
+The processes of a machine's runs are read with the poll that first lists them: every new run's process and runner in ONE
+probe (`sh -s -- <pids>`, or `proc` over a held connection), kept while the run is listed. "Started by" for each run and the
+over-use check's process trees take them from there, so a machine with many short runs costs one read a poll that saw new runs,
+not one per run. A pid that is no longer a run's is forgotten before it can be reused; asked for, it is read. A Windows surface's
+processes are never read. A proc answer counts only when it names the pids it was asked for: an older window drops them, and
+the read goes over ssh.
 
 ## The snapshot
 
@@ -119,7 +144,7 @@ subscriber that does not say `steps` (an older window) is pushed `{rev, snapshot
 The rules: [fleet-snapshot-steps](../states/fleet-snapshot-steps.md).
 
 Timestamps are epoch ms. Fields: `hosts [{name, cores, memMb, userReserve, surfaces, runs}]`; `machines [{name, role, reach,
-state, error, polledAt, host, os, surface, kind, fit, capacity {cores, memMb}, userReserve, queues,
+state, error, polledAt, downSince, answeredAt, clockAheadSeconds, noCoresWhy, host, os, surface, kind, fit, capacity {cores, memMb}, userReserve, queues,
 leases, volumes, alerts}]`; `allocations [{id, machine, queue, kind, state, name, program, labels, agentSession,
 agentLabel, parent, owner, cores, memMb, slots, currentCores, overuse, queuedAt, admittedAt, position, source, tmanId,
 reason, actions, group, attention, repo}]`; `agents`. `host` is the physical host's name: a Windows box and its WSL distro

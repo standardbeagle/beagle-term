@@ -1,3 +1,4 @@
+using BeagleTerm.SessionServer.Capabilities;
 using BeagleTerm.Utilities;
 
 namespace BeagleTerm.SessionServer.Backlog;
@@ -42,7 +43,13 @@ internal sealed class GitBacklogWorktrees : IBacklogWorktrees
     public async Task<BacklogWorktree?> CreateAsync(string checkout, string itemId, CancellationToken ct)
     {
         var top = await GitAsync(checkout, ["rev-parse", "--show-toplevel"], ct).ConfigureAwait(false);
-        if (top.ExitCode != 0) return null;
+        if (top.ExitCode != 0)
+        {
+            // Only a folder outside git is shared. One that git refuses (broken, someone else's) is a failure: another
+            // agent is at work in it, and starting beside that one could overwrite its edits.
+            if (RepoIdentityResolver.Locate(checkout) is null) return null;
+            throw new InvalidOperationException("git cannot read the repository: " + FirstLine(top.Stderr));
+        }
         var root = top.Stdout.Trim();
         var head = await GitAsync(root, ["rev-parse", "--verify", "HEAD"], ct).ConfigureAwait(false);
         if (head.ExitCode != 0) throw new InvalidOperationException("the repository has no commit to branch from");

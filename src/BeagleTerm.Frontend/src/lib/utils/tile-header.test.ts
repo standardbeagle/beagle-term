@@ -11,6 +11,8 @@ describe('tileState — one vocabulary (Decision 4)', () => {
     [{ daemon: 'idle', agent: true }, 'idle', null, null],
     [{ daemon: 'idle' }, 'shell', null, null],
     [{}, 'pending', null, null],
+    [{ agent: true }, 'pending', 'no status', 'muted'],
+    [{ daemon: 'unknown', agent: true }, 'pending', 'no status', 'muted'],
     [{ daemon: 'working', disconnected: true }, 'off', 'disconnected', 'off'],
     [{ ended: true, exitCode: 0 }, 'done', null, 'done'],
     [{ ended: true, exitCode: 1 }, 'fail', 'failed · exit 1', 'fail'],

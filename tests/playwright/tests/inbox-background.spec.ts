@@ -89,8 +89,8 @@ test('an agent waiting on its own background work is working, with the calm orb,
   await expect(working, 'the paused turn never reached Working as waiting on its subagent').toHaveCount(1, { timeout: 60_000 });
   await expect(working).toContainText('working');
   await expect(working.locator('[data-testid="inbox-subagents"]')).toContainText('Run the suites');
-  // The calm orb, not the live turn's.
-  await expect(working.locator('.lead')).toHaveAttribute('data-s', 'running');
+  // The background orb, not the live turn's.
+  await expect(working.locator('.lead')).toHaveAttribute('data-s', 'background');
 
   // The old reading called this finished within a second and a half of the footer appearing; hold on
   // long enough for that to have happened, and it must not have.

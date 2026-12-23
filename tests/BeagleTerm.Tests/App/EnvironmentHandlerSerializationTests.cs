@@ -84,6 +84,7 @@ public sealed class EnvironmentHandlerSerializationTests : IDisposable
             psVersion = "7.5.7",
             gitBranch = "main",
             gitRepo = "beagle-term",
+            repoSeq = 7,
             pythonVersion = "3.12",
         });
         _bridgeManager.Bridge.ResponseQueue.Enqueue(new JsonRpcResponse(1L, result, null));
@@ -141,6 +142,8 @@ public sealed class EnvironmentHandlerSerializationTests : IDisposable
         Assert.Equal("7.5.7", payload.GetProperty("powerShellVersion").GetString());
         Assert.Equal("main", payload.GetProperty("gitBranch").GetString());
         Assert.Equal("jdoe", payload.GetProperty("user").GetString());
+        // The frontend drops the folder and branch of a reply older than the last completion by it.
+        Assert.Equal(7, payload.GetProperty("repoSeq").GetInt64());
 
         // The handler merges the requesting sessionId into the payload so the frontend
         // can scope env state per session (environment.svelte.ts).

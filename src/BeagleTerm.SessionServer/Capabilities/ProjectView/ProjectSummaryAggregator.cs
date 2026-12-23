@@ -23,7 +23,8 @@ internal sealed record TerminalFact(
     long? RssBytes,
     int Procs,
     IReadOnlyList<int> Ports,
-    ActivityLedger.Totals? Time);
+    ActivityLedger.Totals? Time,
+    ActivityWhy.Why? Why = null);
 
 /// <summary>One operation (<see cref="OperationStore"/>) with the project it was started in.</summary>
 internal sealed record OperationFact(string Id, ProjectRef Project, string State, int? ExitCode, DateTime StartedAt, DateTime? FinishedAt,
@@ -165,7 +166,7 @@ internal static class ProjectSummaryAggregator
             .Select(t => new ProjectTerminal(t.ProcessId, t.Name, t.Agent, t.State, t.Branch, t.Root, Ms(t.StartedAt),
                 t.Time?.StateSince is { } since ? Ms(since) : null, t.CpuPercent, t.RssBytes, t.Procs, t.Ports,
                 t.Time?.WorkingMs ?? 0, t.Time?.NeedsInputMs ?? 0, t.Time?.IdleMs ?? 0,
-                t.Time?.LastNeedsInputAt is { } ln ? Ms(ln) : null))
+                t.Time?.LastNeedsInputAt is { } ln ? Ms(ln) : null, t.Why?.Wire(f.Now)))
             .ToList();
 
         var features = terminals

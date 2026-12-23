@@ -1,0 +1,92 @@
+// What each view calls an agent nothing has reported on (ActivityWhy.NoStatus). The session server classifies an agent's screen and
+// reads its hooks; until either says something, the agent's state is not known. It sends one word for that, "No status", and the
+// desktop Inbox and the phone each file the terminal under it. Each hears at its own pace, so for a moment they may say different
+// things about a state that just changed; neither may name a state the agent never reported.
+//
+// Safety: while nothing is known of the agent, no view calls it working or idle (`no-view-fills-the-gap`). Unprotected each view
+// has its own word for the silence, and statewalk check finds the one the review found: the desktop files it under Working and the
+// phone under Idle.
+//
+// Not here: an agent that asks (needs-you-until-answered) and one that went quiet (activity-quiet). A program that is no agent has
+// no such word: a dev server is running and a shell is idle, with nothing reported.
+//
+// Check and TLC only: ActivityWhyTests holds the word to the code, inbox-items.test.ts and terminal-sections.test.ts the two views.
+model "agent-no-status"
+
+actor "agent" role="agent"
+
+machine "Agent" {
+    state "Unknown" initial=#true observe="no hook has reported and no screen rule matches"
+    state "Working" observe="a turn runs"
+    state "Idle" observe="its turn is over"
+    instance "agent"
+
+    action "works" environment=#true description="a turn starts, and is reported" {
+        move from="Unknown" to="Working"
+        move from="Idle" to="Working"
+        roles "agent"
+    }
+    action "ends" environment=#true description="the turn ends, and is reported" {
+        move from="Unknown" to="Idle"
+        move from="Working" to="Idle"
+        roles "agent"
+    }
+}
+
+machine "Desktop" {
+    state "NotTold" initial=#true observe="the desktop Inbox has not heard of the terminal"
+    state "NoStatus" observe="the desktop Inbox lists it under No status"
+    state "Working" observe="the desktop Inbox lists it under Working"
+    state "Idle" observe="the desktop Inbox shows it as idle"
+    instance "desktop"
+
+    action "hears-nothing-known" environment=#true description="the server has no state for it" {
+        move from="NotTold" to="NoStatus"
+        roles "agent"
+        requires "agent is Unknown" bound=#true
+    }
+    action "hears-working" environment=#true description="the server says it works" {
+        move from="NotTold" to="Working"
+        move from="NoStatus" to="Working"
+        move from="Idle" to="Working"
+        roles "agent"
+        requires "agent is Working" bound=#true
+    }
+    action "hears-idle" environment=#true description="the server says its turn is over" {
+        move from="NotTold" to="Idle"
+        move from="NoStatus" to="Idle"
+        move from="Working" to="Idle"
+        roles "agent"
+        requires "agent is Idle" bound=#true
+    }
+}
+
+machine "Phone" {
+    state "NotTold" initial=#true observe="the phone has not heard of the terminal"
+    state "NoStatus" observe="the phone lists it under No status"
+    state "Working" observe="the phone lists it under Working"
+    state "Idle" observe="the phone shows it as idle"
+    instance "phone"
+
+    action "hears-nothing-known" environment=#true description="the server has no state for it" {
+        move from="NotTold" to="NoStatus"
+        roles "agent"
+        requires "agent is Unknown" bound=#true
+    }
+    action "hears-working" environment=#true description="the server says it works" {
+        move from="NotTold" to="Working"
+        move from="NoStatus" to="Working"
+        move from="Idle" to="Working"
+        roles "agent"
+        requires "agent is Working" bound=#true
+    }
+    action "hears-idle" environment=#true description="the server says its turn is over" {
+        move from="NotTold" to="Idle"
+        move from="NoStatus" to="Idle"
+        move from="Working" to="Idle"
+        roles "agent"
+        requires "agent is Idle" bound=#true
+    }
+}
+
+invariant "no-view-fills-the-gap" "agent in (Working, Idle) or (desktop in (NotTold, NoStatus) and phone in (NotTold, NoStatus))"

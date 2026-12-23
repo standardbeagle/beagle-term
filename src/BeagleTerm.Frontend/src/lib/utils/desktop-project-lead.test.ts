@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { desktopProjectLead } from './desktop-project-lead';
+import { desktopProjectLead, nameLeadsWithProject } from './desktop-project-lead';
 import type { TerminalPlace } from '$lib/stores/terminal-places.svelte';
 
 const inProject = (key: string, name: string, extra: Partial<TerminalPlace> = {}): TerminalPlace =>
@@ -21,7 +21,7 @@ describe('desktopProjectLead — the project a desktop row leads with', () => {
       { place: inProject('k:track', 'track') },
       { place: inProject('k:bt', 'beagle-term') }
     ]);
-    expect(lead).toEqual({ text: 'agnt +2', title: 'agnt, track, beagle-term', kind: 'project' });
+    expect(lead).toEqual({ text: 'agnt +2', title: 'agnt, track, beagle-term', kind: 'project', name: 'agnt', more: 2 });
   });
 
   it("takes another terminal's project when the foreground is in none (a shell in its home folder beside a claude)", () => {
@@ -39,7 +39,7 @@ describe('desktopProjectLead — the project a desktop row leads with', () => {
 
   it('falls back to a folder when no terminal is in a project', () => {
     expect(desktopProjectLead([{ place: inFolder('scratch'), foreground: true }]))
-      .toEqual({ text: 'scratch', title: 'scratch', kind: 'folder' });
+      .toEqual({ text: 'scratch', title: 'scratch', kind: 'folder', name: 'scratch', more: 0 });
   });
 
   it('never dresses a host up as a project: a folder that only repeats the host or the desktop name is no lead', () => {
@@ -51,4 +51,13 @@ describe('desktopProjectLead — the project a desktop row leads with', () => {
     expect(desktopProjectLead([])).toBeNull();
     expect(desktopProjectLead([{ place: undefined, foreground: true }])).toBeNull();
   });
+});
+
+describe('nameLeadsWithProject — a desktop named for its project says it already', () => {
+  it.each([
+    ['mapkit', 'mapkit', true], ['Mapkit labels', 'mapkit', true], ['Beagle Term', 'beagle-term', true], ['beagle_term: release', 'beagle-term', true],
+    // Buried in the name is not leading with it, and part of a word is not the word.
+    ['Labels in mapkit', 'mapkit', false], ['mapkits', 'mapkit', false], ['term', 'beagle-term', false], ['Desktop 1', 'mapkit', false],
+    ['', 'mapkit', false], ['mapkit', '', false]
+  ])('%j over %j: %j', (name, project, says) => expect(nameLeadsWithProject(name, project)).toBe(says));
 });

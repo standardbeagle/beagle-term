@@ -413,7 +413,7 @@ test('the backend expiring a replace-server question takes the dialog down and s
     if ((await fold.getAttribute('aria-expanded')) !== 'true') await fold.click();
     await expect(history.getByTestId('inbox-history-entry').filter({ hasText: 'Session server left running' }).first())
       .toBeVisible({ timeout: 5_000 });
-    await page.getByTestId('rail-lenses').getByRole('tab', { name: /Sessions/ }).click();
+    await page.getByTestId('rail-lenses').getByRole('tab', { name: /Desktops/ }).click();
   } finally {
     await dropOutbound(page, []);
   }
@@ -484,8 +484,9 @@ test('on an SSH host: the attach dialog, a named pipe, real downloads and silent
         await expect(viewer).toBeVisible({ timeout: 10_000 });
       };
       try {
-        await runCommand(page, 'mkfifo /tmp/beagle-e2e-fifo.json');
-        await runCommand(page, `Set-Content -NoNewline -Path /tmp/beagle-e2e-ok.json -Value '{"e2e":"after-fifo-ok"}'`);
+        // One line, so it runs in the session: alone, mkfifo starts a terminal, and what is typed next while that is
+        // still open goes to it, not to the prompt.
+        await runCommand(page, `mkfifo /tmp/beagle-e2e-fifo.json; Set-Content -NoNewline -Path /tmp/beagle-e2e-ok.json -Value '{"e2e":"after-fifo-ok"}'`);
         // Both must exist, the pipe AS a pipe — or the refusal below proves nothing.
         await runCommand(page, "Get-Item /tmp/beagle-e2e-fifo.json, /tmp/beagle-e2e-ok.json | ForEach-Object { 'e2e-kind ' + $_.Name + ' ' + $_.UnixMode }");
         const listing = await page.locator('.desktop-content:not(.hidden) .exec-slot:not(.parked) .execution-block').last().innerText();

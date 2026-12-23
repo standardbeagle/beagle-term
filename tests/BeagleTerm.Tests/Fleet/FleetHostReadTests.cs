@@ -1,6 +1,7 @@
 using System.Text.Json;
 using BeagleTerm.SessionServer;
 using BeagleTerm.SessionServer.Fleet;
+using BeagleTerm.Terminal;
 using BeagleTerm.Tests.Helpers;
 using Microsoft.Extensions.Time.Testing;
 using Xunit;
@@ -25,6 +26,7 @@ public sealed class FleetHostReadTests : IDisposable
         public string Machine { get; } = machine;
         public bool ViaSsh => true;
         public (string File, IReadOnlyList<string> Args) CommandFor(IReadOnlyList<string> tmanArgs) => ("ssh", [machine, "tman", .. tmanArgs]);
+        public (string File, IReadOnlyList<string> Args)? ShellFor(IReadOnlyList<string> shArgs) => ("ssh", [machine, "sh " + string.Join(' ', shArgs)]);
     }
 
     private readonly TestTempDir _dir = TestTempDir.Create("fleet-host-read");
@@ -37,6 +39,9 @@ public sealed class FleetHostReadTests : IDisposable
     private bool _sshAnswers = true;
     private volatile string _runs = """{"runs":[],"holds":[]}""";
     private Func<string, WindowRequests.Answer?> _window = _ => null;
+    // How a window answers a proc read (the pids it was asked for); none by default.
+    private Func<IReadOnlyList<int>, WindowRequests.Answer?> _windowProc = _ => null;
+    private readonly List<string> _shells = [];
 
     public FleetHostReadTests()
     {
@@ -45,10 +50,10 @@ public sealed class FleetHostReadTests : IDisposable
         _alloc = new FleetAllocations(aggregates: true, inventoryPath: inventory, new FleetAllocationRpcTests.FakeLauncher(),
             transportOf: s => s.Reach == "local" ? new FleetAllocationRpcTests.FakeTransport(s.Name) : new SshTransport(s.Name),
             time: _time, startPolling: false, localName: "testbox", isMe: _ => false);
-        _alloc.AskWindow = (uri, what, _) =>
+        _alloc.AskWindow = (uri, what, pids, _) =>
         {
             lock (_asked) _asked.Add(uri + " " + what);
-            return Task.FromResult(_window(what));
+            return Task.FromResult(what == FleetHostRead.Proc ? _windowProc(pids!) : _window(what));
         };
         _poller = _alloc.Poller("buildhost3")!;
         _poller.Run = (_, args, _, _) =>
@@ -56,7 +61,19 @@ public sealed class FleetHostReadTests : IDisposable
             Interlocked.Increment(ref _ssh);
             return Task.FromResult(!_sshAnswers ? new TmanResult(255, "", "ssh: connect to host buildhost3: No route to host", false, false) : args[0] == "ls" ? new TmanResult(0, _runs, "", false, false) : Tman(args));
         };
+        _poller.RunShell = (_, args, _, _) =>
+        {
+            Interlocked.Increment(ref _ssh);
+            lock (_shells) _shells.Add(args[^1]);
+            return Task.FromResult(_sshAnswers ? Probe(PidsOf(args[^1])) : null);
+        };
     }
+
+    /// <summary>What the probe prints for these pids: each one a process started from terminal p&lt;pid&gt;.</summary>
+    private static string Probe(IEnumerable<int> pids) =>
+        string.Concat(pids.Select(p => $"B {p}\nP {p} 1 bash\nE BEAGLE_PROCESS_ID=p{p}\n"));
+
+    private static IReadOnlyList<int> PidsOf(string shLine) => shLine.Split(' ').Skip(3).Select(int.Parse).ToList();
 
     public void Dispose()
     {
@@ -135,7 +152,7 @@ public sealed class FleetHostReadTests : IDisposable
     [InlineData("failed")]
     public async Task AConnectionThatFailsSlowly_IsPausedLikeOneThatDoesNotAnswer(string reason)
     {
-        _alloc.AskWindow = (uri, what, _) =>
+        _alloc.AskWindow = (uri, what, _, _) =>
         {
             lock (_asked) _asked.Add(uri + " " + what);
             _time.Advance(TimeSpan.FromSeconds(9));
@@ -326,6 +343,91 @@ public sealed class FleetHostReadTests : IDisposable
         Assert.Equal(FleetMachinePoller.FailingMaxWait, _poller.WaitAfter(false));   // nobody looks: the long back-off
     }
 
+    /// <summary>
+    /// What the wire says of a machine that is down, poll after poll: since when, and when it last answered. The time of the last
+    /// poll moved with every failed one, so an outage of an hour read "unreachable, 5s ago" all through it.
+    /// </summary>
+    [Fact]
+    public async Task AMachineThatIsDown_SaysSinceWhen_AndWhenItLastAnswered_UntilItAnswersAgain()
+    {
+        string Said(string field) => JsonSerializer.SerializeToElement(((FleetSnapshotWire)_alloc.SnapshotSince(null, null)).Machines.Single(m => m.Name == "buildhost3"),
+            JsonRpcProtocol.SerializerOptions).TryGetProperty(field, out var v) ? DateTimeOffset.FromUnixTimeMilliseconds(v.GetInt64()).ToString("HH:mm:ss") : "";
+
+        await _poller.PollOnceAsync(CancellationToken.None);
+        Assert.Equal(("", ""), (Said("downSince"), Said("answeredAt")));
+        _sshAnswers = false;
+        for (var i = 1; i <= 5; i++)
+        {
+            _time.Advance(TimeSpan.FromMinutes(1));
+            await _poller.PollOnceAsync(CancellationToken.None);
+            Assert.Equal(("00:01:00", "00:00:00"), (Said("downSince"), Said("answeredAt")));
+        }
+        Assert.Equal("unreachable", _poller.Last.State);
+        // Nothing else about it changes, so an outage is not a new revision a poll.
+        var rev = ((FleetSnapshotWire)_alloc.SnapshotSince(null, null)).Rev;
+        _time.Advance(TimeSpan.FromSeconds(20));
+        await _poller.PollOnceAsync(CancellationToken.None);
+        Assert.Equal(rev, ((FleetSnapshotWire)_alloc.SnapshotSince(null, null)).Rev);
+
+        _sshAnswers = true;
+        await _poller.PollOnceAsync(CancellationToken.None);
+        Assert.Equal(("", ""), (Said("downSince"), Said("answeredAt")));
+    }
+
+    [Fact]
+    public async Task AMachineThatNeverAnswered_SaysSinceWhenItWasAsked_AndNoLastAnswer()
+    {
+        _sshAnswers = false;
+        await _poller.PollOnceAsync(CancellationToken.None);
+        _time.Advance(TimeSpan.FromMinutes(10));
+        await _poller.PollOnceAsync(CancellationToken.None);
+        var m = JsonSerializer.SerializeToElement(((FleetSnapshotWire)_alloc.SnapshotSince(null, null)).Machines.Single(x => x.Name == "buildhost3"), JsonRpcProtocol.SerializerOptions);
+        Assert.True(m.TryGetProperty("downSince", out var since));
+        Assert.Equal(Epoch.ToUnixTimeMilliseconds(), since.GetInt64());
+        Assert.False(m.TryGetProperty("answeredAt", out _));
+    }
+
+    // ---- a machine that is off because its host is in its other mode -----------------------------------------
+
+    private const string TwoModes = """
+        machine "box" { ssh "box"; role "dev"; host "box"; os "linux"; surface "wsl" }
+        machine "box-win" { ssh "box-win"; role "e2e"; host "box"; os "windows"; surface "native" }
+        machine "box-linux" { ssh "box-linux"; role "runner"; host "box"; os "linux"; surface "wsl"; wakes-in "linux" }
+        """;
+
+    /// <summary>
+    /// A runner that exists only in its host's Linux mode does not answer in the other, and was "unreachable" in red for weeks: a
+    /// mark that is always on is one nobody looks at when a machine really goes down.
+    /// </summary>
+    [Theory]
+    [InlineData(0, "windows\n", "asleep")]
+    [InlineData(1, "", "asleep", "cat: .config/fleet/host-mode: No such file or directory")]   // never switched, and that is windows
+    [InlineData(0, "linux\n", "unreachable")]   // it should be up, and is not
+    [InlineData(255, "", "unreachable")]  // nobody could say
+    [InlineData(127, "", "unreachable", "sh: cat: not found")]
+    [InlineData(1, "", "unreachable", "cat: .config/fleet/host-mode: Permission denied")]
+    public async Task ARunnerWhoseHostIsInItsOtherMode_IsAsleep_NotUnreachable(int exit, string marker, string state, string stderr = "")
+    {
+        var path = _dir.File("modes.kdl");
+        File.WriteAllText(path, TwoModes);
+        using var alloc = new FleetAllocations(aggregates: true, inventoryPath: path, new FleetAllocationRpcTests.FakeLauncher(),
+            transportOf: s => s.Reach == "local" ? new FleetAllocationRpcTests.FakeTransport(s.Name) : new SshTransport(s.Name),
+            time: _time, startPolling: false, localName: "testbox", isMe: _ => false);
+        var asked = new List<string>();
+        alloc.RunProgram = (t, program, args, _, _) => { asked.Add($"{t.Machine}: {program} {string.Join(' ', args)}"); return Task.FromResult(new TmanResult(exit, marker, stderr, false, false)); };
+        var poller = alloc.Poller("box-linux")!;
+        var tman = 0;
+        poller.Run = (_, _, _, _) => { tman++; return Task.FromResult(new TmanResult(255, "", "ssh: Could not resolve hostname box-linux", false, false)); };
+        Assert.Equal(state, (await poller.PollOnceAsync(CancellationToken.None)).State);
+        Assert.Equal("box: cat .config/fleet/host-mode", asked[0]);   // its always-on sibling knows
+        var m = ((FleetSnapshotWire)alloc.SnapshotSince(null, null)).Machines.Single(x => x.Name == "box-linux");
+        // Off by design, it has no work to miss: the stats would name it as missing every day.
+        Assert.Equal(state != "asleep", alloc.Runs!.Collection().Any(c => c.Machine == "box-linux"));
+        if (state != "asleep") { Assert.NotNull(m.DownSince); return; }
+        Assert.Equal(("box is in windows mode; it runs in linux mode", null), (m.Error, m.DownSince));
+        Assert.Equal(0, tman);   // a machine known to be off is not dialled
+    }
+
     // ---- the daemon reads the polls too, with no window open --------------------------------------------
 
     private const string Run = """{"id":"r1","state":"running","command":"dotnet","queue":"default","admittedCores":2,"admittedMemMb":2048,""";
@@ -362,6 +464,174 @@ public sealed class FleetHostReadTests : IDisposable
         _time.Advance(FleetMachinePoller.CapsEvery);
         await _poller.PollOnceAsync(CancellationToken.None);
         Assert.Equal(4, _ssh);
+    }
+
+    // ---- the processes of a machine's runs: read with the poll that lists them, all in one read --------------
+
+    private static string RunsWithPids(params (string Id, int Pid, int Runner)[] runs) =>
+        """{"runs":[""" + string.Join(',', runs.Select(r =>
+            $$"""{"id":"{{r.Id}}","state":"running","command":"dotnet","queue":"default","pid":{{r.Pid}},"runnerPid":{{r.Runner}}}""")) + """],"holds":[]}""";
+
+    [Fact]
+    public async Task ThePollThatListsNewRuns_ReadsAllTheirProcessesInOneSsh_AndTracingThemStartsNone()
+    {
+        _runs = RunsWithPids(("r1", 101, 100), ("r2", 201, 200), ("r3", 301, 300));
+        await _poller.PollOnceAsync(CancellationToken.None);
+        Assert.Equal(5, _ssh);   // the queue, `help hold`, `help run`, the runs, and ONE read of every run's processes
+        Assert.Equal(["sh -s -- 100 101 200 201 300 301"], _shells);
+
+        // Every run's origin (core's provenance) and the over-use check's ancestry ask the same source: no ssh of their own.
+        var source = new FleetProvenanceSource(_alloc);
+        var chains = await source.ReadChainAsync("buildhost3", [201, 200], CancellationToken.None);
+        Assert.Equal(["p201", "p200"], chains!.Select(c => c[0].Get("BEAGLE_PROCESS_ID")));
+        foreach (var (pid, runner) in new[] { (101, 100), (301, 300) })
+            Assert.NotNull(await source.ReadChainAsync("buildhost3", [pid, runner], CancellationToken.None));
+        Assert.Equal(5, _ssh);
+
+        // The same runs again: nothing to read. One new run: only its processes are read.
+        _ssh = 0;
+        _time.Advance(TimeSpan.FromSeconds(15));
+        await _poller.PollOnceAsync(CancellationToken.None);
+        Assert.Equal(2, _ssh);
+        _ssh = 0;
+        _runs = RunsWithPids(("r1", 101, 100), ("r2", 201, 200), ("r3", 301, 300), ("r4", 401, 400));
+        _time.Advance(TimeSpan.FromSeconds(15));
+        await _poller.PollOnceAsync(CancellationToken.None);
+        Assert.Equal(3, _ssh);
+        Assert.Equal("sh -s -- 400 401", _shells[^1]);
+    }
+
+    [Fact]
+    public async Task APidAnotherRunGotBetweenTwoPolls_IsReadAgain_NotAnsweredWithTheEndedRunsChain()
+    {
+        _runs = RunsWithPids(("r1", 101, 100), ("r2", 201, 200));
+        await _poller.PollOnceAsync(CancellationToken.None);
+        // r1 ended and r3 started with its pid, all between two polls; r2 is the same run.
+        _runs = RunsWithPids(("r3", 101, 150), ("r2", 201, 200));
+        _time.Advance(TimeSpan.FromSeconds(15));
+        await _poller.PollOnceAsync(CancellationToken.None);
+        Assert.Equal("sh -s -- 101 150", _shells[^1]);
+
+        _ssh = 0;
+        Assert.NotNull(await new FleetProvenanceSource(_alloc).ReadChainAsync("buildhost3", [101], CancellationToken.None));
+        Assert.Equal(0, _ssh);   // the new run's chain is the one kept
+    }
+
+    [Fact]
+    public async Task APoll_IsPublishedBeforeItsRunsProcessesAreRead()
+    {
+        var probe = new TaskCompletionSource<string?>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        _poller.RunShell = (_, _, _, _) => { started.TrySetResult(); return probe.Task; };
+        _runs = RunsWithPids(("r1", 101, 100));
+
+        var poll = _poller.PollOnceAsync(CancellationToken.None);
+        await started.Task.WaitAsync(Bound);
+        // The slow ssh is under way, and the poll's report is already what the over-use check, a waiter and the panel read.
+        Assert.Equal("ok", _poller.Last.State);
+        Assert.Equal("r1", Assert.Single(_poller.Last.Runs!).Id);
+        Assert.False(poll.IsCompleted);
+
+        probe.SetResult(Probe([100, 101]));
+        await poll.WaitAsync(Bound);
+    }
+
+    /// <summary>A slow read begun for a run that has since ended lands after the run that got its pid was read: it says nothing of that one.</summary>
+    [Fact]
+    public async Task ASlowReadOfAnEndedRun_DoesNotReplaceTheChainOfTheRunThatGotItsPid()
+    {
+        var slow = new TaskCompletionSource<string?>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var quick = _poller.RunShell;
+        _poller.RunShell = (_, _, _, _) => { started.TrySetResult(); return slow.Task; };
+        _runs = RunsWithPids(("r1", 101, 100));
+        var first = _poller.PollOnceAsync(CancellationToken.None);
+        await started.Task.WaitAsync(Bound);
+
+        _poller.RunShell = quick;
+        _runs = RunsWithPids(("r2", 101, 150));
+        _time.Advance(TimeSpan.FromSeconds(15));
+        await _poller.PollOnceAsync(CancellationToken.None);
+        slow.SetResult("B 101\nP 101 1 bash\nE BEAGLE_PROCESS_ID=ended\nB 100\nP 100 1 bash\n");
+        await first.WaitAsync(Bound);
+
+        var chains = await new FleetProvenanceSource(_alloc).ReadChainAsync("buildhost3", [101], CancellationToken.None);
+        Assert.Equal("p101", chains!.Single()[0].Get("BEAGLE_PROCESS_ID"));
+    }
+
+    [Fact]
+    public async Task ARunNoLongerListed_IsForgotten_SoItsPidIsReadAgainIfAskedFor()
+    {
+        _runs = RunsWithPids(("r1", 101, 100));
+        await _poller.PollOnceAsync(CancellationToken.None);
+        _runs = """{"runs":[],"holds":[]}""";
+        _time.Advance(TimeSpan.FromSeconds(15));
+        await _poller.PollOnceAsync(CancellationToken.None);
+        _ssh = 0;
+        // A pid that is no longer a run's may be another process now: it is read, never answered from memory.
+        Assert.NotNull(await new FleetProvenanceSource(_alloc).ReadChainAsync("buildhost3", [101], CancellationToken.None));
+        Assert.Equal(1, _ssh);
+        Assert.Equal("sh -s -- 101", _shells[^1]);
+    }
+
+    [Fact]
+    public async Task OverAHeldConnection_TheRunsProcessesAreReadThere_AndNoSshStarts()
+    {
+        IReadOnlyList<int>? asked = null;
+        _windowProc = pids =>
+        {
+            asked = pids;
+            return new WindowRequests.Answer(true, JsonSerializer.SerializeToElement(new { pids, output = Probe(pids) }), null);
+        };
+        _runs = RunsWithPids(("r1", 101, 100), ("r2", 201, 200));
+        _window = what => what == "runs"
+            ? new WindowRequests.Answer(true, JsonSerializer.SerializeToElement(new { exit = 0, stdout = _runs, stderr = "", timedOut = false }), null)
+            : Answers(what);
+        await _poller.PollOnceAsync(CancellationToken.None);
+        Assert.Equal(0, _ssh);
+        Assert.Equal([100, 101, 200, 201], asked);
+        Assert.Equal("p101", (await new FleetProvenanceSource(_alloc).ReadChainAsync("buildhost3", [101], CancellationToken.None))![0][0].Get("BEAGLE_PROCESS_ID"));
+        Assert.Equal(0, _ssh);
+    }
+
+    [Theory]
+    [InlineData("other pids")]    // an older window that dropped the pids, or an answer about something else
+    [InlineData("no output")]
+    [InlineData("refused")]       // a daemon there older than the question
+    public async Task AProcAnswerThatIsNotOne_IsNotTaken_AndTheProcessesAreReadOverSsh(string answer)
+    {
+        _windowProc = pids => answer switch
+        {
+            "other pids" => new WindowRequests.Answer(true, JsonSerializer.SerializeToElement(new { pids = new[] { 1 }, output = "" }), null),
+            "no output" => new WindowRequests.Answer(true, JsonSerializer.SerializeToElement(new { pids }), null),
+            _ => new WindowRequests.Answer(false, null, "bad-request"),
+        };
+        _runs = RunsWithPids(("r1", 101, 100));
+        await _poller.PollOnceAsync(CancellationToken.None);
+        Assert.Equal(5, _ssh);
+        Assert.Equal(["sh -s -- 100 101"], _shells);
+        Assert.Equal("p100", (await new FleetProvenanceSource(_alloc).ReadChainAsync("buildhost3", [100], CancellationToken.None))![0][0].Get("BEAGLE_PROCESS_ID"));
+        Assert.Equal(5, _ssh);
+    }
+
+    [Fact]
+    public async Task AProcessReadThatFails_DoesNotFailThePoll_AndIsTriedWhenAskedFor()
+    {
+        _runs = RunsWithPids(("r1", 101, 100));
+        var failing = true;
+        var inner = _poller.RunShell;
+        _poller.RunShell = (f, a, s, ct) => failing ? Task.FromResult<string?>(null) : inner(f, a, s, ct);
+        Assert.Equal("ok", (await _poller.PollOnceAsync(CancellationToken.None)).State);
+        failing = false;
+        Assert.Equal("p101", (await new FleetProvenanceSource(_alloc).ReadChainAsync("buildhost3", [101], CancellationToken.None))![0][0].Get("BEAGLE_PROCESS_ID"));
+    }
+
+    [Fact]
+    public async Task AWindowsSurfacesProcesses_AreNeverRead()
+    {
+        var win = _alloc.Poller("buildhost3-win")!;
+        Assert.False(win.ReadsChains);
+        Assert.Null(await win.ChainsAsync([101], CancellationToken.None));
     }
 
     [Fact]

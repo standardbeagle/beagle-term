@@ -34,7 +34,8 @@ jobs:
           SHELLCHECK_OPTS: --severity=warning
         run: |
           set -euo pipefail
-          tools=$(mktemp -d)
+          # in the runner's own temp folder, which it empties after every job: /tmp can be memory on a runner, and nothing emptied it
+          tools=$(mktemp -d -p "$RUNNER_TEMP")
           curl -sSfL -o "$tools/al.tgz" "https://github.com/rhysd/actionlint/releases/download/v${ACTIONLINT_VERSION}/actionlint_${ACTIONLINT_VERSION}_linux_amd64.tar.gz"
           curl -sSfL -o "$tools/sc.txz" "https://github.com/koalaman/shellcheck/releases/download/${SHELLCHECK_VERSION}/shellcheck-${SHELLCHECK_VERSION}.linux.x86_64.tar.xz"
           printf '%s  %s\n' "$ACTIONLINT_SHA256" "$tools/al.tgz" "$SHELLCHECK_SHA256" "$tools/sc.txz" | sha256sum -c --quiet
