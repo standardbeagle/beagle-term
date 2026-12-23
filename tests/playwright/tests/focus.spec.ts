@@ -375,7 +375,8 @@ test.describe('b. processes the user starts', () => {
     if (!(await dockSidebar(page).isVisible())) await statusMenu(page, 'dock');
     await expect(dockSidebar(page)).toBeVisible();
 
-    await textarea(page).click();
+    // Its left end: beside an open dock the entry is narrow, and its hint lies over the middle.
+    await textarea(page).click({ position: { x: 10, y: 10 } });
     await page.keyboard.type('next-command');
     await dockCards(page).locator('.dock-restore').click();
     await expect.poll(() => focusedWhere(page), { timeout: 15_000 }).toBe(`xterm:${d1}`);
@@ -436,9 +437,13 @@ test.describe('b. processes the user starts', () => {
     const sent = captureTerminalInput(page);
     const held: (() => void)[] = [];
     let holding = true;
+    let started = 0;
     await page.routeWebSocket(/\/ws$/, (ws) => {
       const server = ws.connectToServer();
-      server.onMessage((m) => ws.send(m));
+      server.onMessage((m) => {
+        if (String(m).includes('"process:spawned"')) started++;
+        ws.send(m);
+      });
       ws.onMessage((m) => {
         if (holding && String(m).includes(waitsFor)) held.push(() => server.send(m));
         else server.send(m);
@@ -456,10 +461,13 @@ test.describe('b. processes the user starts', () => {
     holding = false;
     for (const send of held) send();
     await expect(page.locator('.xterm')).toHaveCount(before + 1, { timeout: 30_000 });
+    // It runs although its pane, which the later command left in the background, is only a strip.
+    await expect.poll(() => started, { message: 'the program did not start', timeout: 15_000 }).toBeGreaterThan(0);
     await page.waitForTimeout(1_500); // the time a terminal has to take what was typed ahead
     expect(sent(), 'the line typed after a later command went to the program').not.toContain('next-command');
     await expect(textarea(page)).toHaveValue('next-command');
     // Keys do reach the program once the user goes to it, so the check above had something to see.
+    if (key === 'Control+Enter') await page.locator('.desktop-content:not(.hidden) [data-testid="layout-pane"]').last().click();
     await page.locator('.xterm').last().click();
     await page.keyboard.type('exit\n');
     await expect.poll(sent, { timeout: 15_000 }).toContain('exit');
