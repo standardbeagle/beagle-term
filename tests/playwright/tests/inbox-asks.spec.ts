@@ -168,13 +168,13 @@ test('an entry is cleared without answering it, stays cleared, and its terminal 
   await expect.poll(() => attentionOf(page, processId), { timeout: 15_000 }).toMatchObject({ cleared: true, ignored: false });
 });
 
-/** What the terminal's own daemon says was put away of its ask. */
+/** What the terminal's own daemon says was put away of its ask, on a desktop or on none. */
 async function attentionOf(page: Page, processId: string): Promise<unknown> {
   return page.evaluate(async (id) => {
-    const m = (await import('/src/lib/stores/unplaced.svelte.ts' as string)) as {
-      unplacedStore: { refresh(): Promise<void>; hosts: Array<{ processes: Array<{ processId: string; attention?: unknown }> }> };
+    const { tryRequest } = (await import('/src/lib/stores/rpc.ts' as string)) as {
+      tryRequest(type: string, payload: unknown): Promise<{ ok: boolean; value?: { processes?: Array<{ processId: string; attention?: unknown }> } }>;
     };
-    await m.unplacedStore.refresh();
-    return m.unplacedStore.hosts.flatMap((h) => h.processes).find((p) => p.processId === id)?.attention ?? null;
+    const listed = await tryRequest('process:listActivity', {});
+    return listed.value?.processes?.find((p) => p.processId === id)?.attention ?? null;
   }, processId);
 }
