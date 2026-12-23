@@ -310,13 +310,13 @@ interface IBacklogSource
     string? CheckSettings(IReadOnlyDictionary<string, string> settings);   // null when they will do
 
     Task<SourcePull> PullAsync(BacklogSourceConfig source, CancellationToken ct);   // ready work, no lease taken
-    Task<SourceClaim> ClaimAsync(BacklogSourceConfig source, string reference, string holder, CancellationToken ct);
-    Task<SourceRenewal> RenewAsync(BacklogSourceConfig source, string reference, string holder, CancellationToken ct);
-    Task<string> CompleteAsync(BacklogSourceConfig source, string reference, string holder, CancellationToken ct);
-    Task<string> ReleaseAsync(BacklogSourceConfig source, string reference, string holder, string why, CancellationToken ct);
+    Task<SourceClaim> ClaimAsync(BacklogSourceConfig source, string reference, string holder, BacklogLease? last, CancellationToken ct);
+    Task<SourceRenewal> RenewAsync(BacklogSourceConfig source, string reference, BacklogLease lease, CancellationToken ct);
+    Task<string> CompleteAsync(BacklogSourceConfig source, string reference, BacklogLease lease, CancellationToken ct);
+    Task<string> ReleaseAsync(BacklogSourceConfig source, string reference, BacklogLease lease, string why, CancellationToken ct);
     string? StartNote(BacklogSourceConfig source, string reference, BacklogLease lease);  // appended to the first prompt
 }
-// SourceClaim: Claimed(lease) | Taken(why) | Unreachable(why).  SourceRenewal: Renewed(lease) | Lost(why) | Unreachable(why).
+// SourceClaim: Claimed(lease) | Taken(why) | Unreachable(why, mayHoldUntil).  SourceRenewal: Renewed(lease) | Lost(why) | Unreachable(why).
 // SourcePull: (items, complete) - complete when the pull saw everything ready, so an absent ref is no longer ready.
 ```
 
@@ -338,11 +338,13 @@ kept in `backlog.db` (`sources` table). At most 50 per host; settings are at mos
   leases.
   - `Taken` → the item leaves the backlog **without a word to the user**; the log and the source's
     `skipped` / `lastSkip` counters say so for whoever asks (`backlog source list`).
-  - `Unreachable` → the item stays queued, its attempt not counted, `retry-later` for 30 s.
+  - `Unreachable` → the item stays queued, its attempt not counted, `retry-later` for 30 s. A claim that was sent and not
+    answered may have been granted: the item keeps it as a held lease, which is given back like any other.
+  - A queued item that still has a held lease stays in the backlog whatever a pull says, and a claim is told of that lease.
 - **Holder.** `beagleterm@<host>/<item id>`: one holder per item, so two BeagleTerms (or a drain and
   BeagleTerm) contend through the source's own lease, never through each other.
 - **Renew** every 15 s tick, each lease at its own cadence (the source says how often; clamped
-  60-600 s). `Lost` marks the lease lost with why and leaves the agent running; a lost lease is not
+  60-600 s), side by side, so that a slow source holds up nobody else's. `Lost` marks the lease lost with why and leaves the agent running; a lost lease is not
   completed or released at the end. A held lease on an item that is no longer active (a restart cut off
   its start) is released by the same sweep.
 - **End.** Exit 0 → `CompleteAsync`; a non-zero exit, a failed start, removal, or a restart that
@@ -353,7 +355,8 @@ kept in `backlog.db` (`sources` table). At most 50 per host; settings are at mos
   renewedAt, note}`. The lease's *grant*, where a source has one (worktrack has none), goes only to the agent,
   through `StartNote`, never to a client. A client cannot set `sourceId`.
 - **Removal.** A source is refused removal while one of its items is starting or running (`source-busy`);
-  otherwise its queued items go with it and ended ones keep their badge and link.
+  otherwise its queued items go with it and ended ones keep their badge and link. What they still hold is given back once.
+- **An end waits for a renewal under way**, which may take a lapsed lease again.
 
 **RPCs**: `backlog.sources` → `{sources, kinds, host}`, `backlog.addSource {project, kind, settings,
 agent?}`, `backlog.removeSource {id}`; subscribers hear `backlog.sources {sources}` when a source or its
@@ -377,17 +380,20 @@ the login from its token file, of which BeagleTerm passes the path and never rea
 
 - `task_claim {workspace, id}` takes the chosen task: it becomes `doing` and the MCP session holds its lease. Without
   `id` the server hands out *some* task, and a server from before `id` does that even when asked for one. The adapter
-  compares the task it got: another one is given back at once and the source says that worktrack must be updated.
+  compares the task it got: another one is put back to `todo` and released at once, the source says that worktrack must be
+  updated, and nothing is claimed for half an hour.
 - A claim the server refuses because someone else has the task, or it is closed, is `Taken`. One refused for a reason
   that passes (an open blocker, open children) keeps the task out of the pulls for ten minutes.
+- The same refusal can meet a run whose lease went with its session. Nobody else has that task, so the run keeps it, and its
+  end is written without a lease, at the version that was read.
 - The workspace says the cadence: `leaseTtl` (2 minutes) and `heartbeatInterval` (30 seconds), from `workspace_list`.
 - The lease belongs to the MCP session, and the adapter keeps **one long-lived session** per daemon. When a session ends in
   order, worktrack releases every lease it holds and leaves the tasks `doing`, free for anyone. When it is killed, worktrack
   is not told: the task is refused as `leased` until that lease runs out. The renewal pass claims the task again, unless its
   status shows that it was closed or put back meanwhile. Until the old lease has run out (its last known expiry plus 30
   seconds for the clocks), `leased` means "ask again", and only after that "someone else has it".
-- A claim whose answer is lost may have been granted. The item stays queued and asks again: `task_heartbeat` shows whether
-  this session holds the lease.
+- A claim whose answer is lost may have been granted. The item keeps the lease it may have, and asks again: `task_heartbeat`
+  shows whether this session holds it.
 - A status change does not touch the lease: it is released by its own call, after the change.
 - A task is moved to `done` only when it has a workflow whose steps have all ended. One without a workflow is closed with
   `task_close` and a reason.

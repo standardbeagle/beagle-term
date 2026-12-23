@@ -49,7 +49,9 @@ internal abstract record SourceClaim
     public sealed record Taken(string Why) : SourceClaim;
 
     /// <summary>The source could not be asked: the item waits and is tried again; no attempt is counted.</summary>
-    public sealed record Unreachable(string Why) : SourceClaim;
+    /// <param name="MayHoldUntil">The claim was sent and not answered, so the source may have granted it: until when that lease
+    /// could last. The item keeps it as held, so that it is claimed again or given back, after a restart too.</param>
+    public sealed record Unreachable(string Why, DateTime? MayHoldUntil = null) : SourceClaim;
 }
 
 /// <summary>What renewing a lease came to.</summary>
@@ -96,7 +98,9 @@ internal interface IBacklogSource
     Task<SourcePull> PullAsync(BacklogSourceConfig source, CancellationToken ct);
 
     /// <summary>Takes the lease on <paramref name="reference"/> under <paramref name="holder"/>; called just before the item starts.</summary>
-    Task<SourceClaim> ClaimAsync(BacklogSourceConfig source, string reference, string holder, CancellationToken ct);
+    /// <param name="last">The lease the item already has, held or not: one still held may be this host's own, left by a session
+    /// that ended without giving it back, so finding it in the source is no sign that someone else took the work.</param>
+    Task<SourceClaim> ClaimAsync(BacklogSourceConfig source, string reference, string holder, BacklogLease? last, CancellationToken ct);
 
     /// <summary>Renews the lease while the item runs; may take it back when it lapsed and nobody else has it.</summary>
     Task<SourceRenewal> RenewAsync(BacklogSourceConfig source, string reference, BacklogLease lease, CancellationToken ct);

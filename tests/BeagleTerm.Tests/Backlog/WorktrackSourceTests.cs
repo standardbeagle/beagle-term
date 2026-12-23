@@ -57,6 +57,9 @@ public sealed class WorktrackSourceTests
         public string? Unanswered;
         public (string Verb, string Code)? Refuses;
 
+        /// <summary>A status no task can be moved to for now.</summary>
+        public string? RefusesStatus;
+
         /// <summary>The session ends as worktrack ends it: its leases are released and the statuses stay.</summary>
         public void Reconnect(string session)
         {
@@ -158,6 +161,7 @@ public sealed class WorktrackSourceTests
             if (t is null) return Err("not_found");
             if (a.GetProperty("expectedVersion").GetInt64() != t.Version) return Err("version_conflict", "it changed since");
             var status = a.GetProperty("patch").GetProperty("status").GetString()!;
+            if (status == RefusesStatus) return Err("internal");
             if (status == "done" && t.WorkflowEnded != true)
                 return Err("workflow_not_ended", t.WorkflowEnded is null ? "it has run no workflow" : "the step impl is not finished");
             t.Status = status;
@@ -217,9 +221,10 @@ public sealed class WorktrackSourceTests
         return new BacklogSourceConfig { Id = "src_1", Kind = "worktrack", Project = "p", ProjectName = "P", Settings = settings };
     }
 
-    private async Task<SourceClaim> Claim(string id = "T1")
+    /// <param name="last">The lease the item kept from an earlier claim.</param>
+    private async Task<SourceClaim> Claim(string id = "T1", BacklogLease? last = null)
     {
-        var claim = await _source.ClaimAsync(Config(), id, Holder, CancellationToken.None);
+        var claim = await _source.ClaimAsync(Config(), id, Holder, last, CancellationToken.None);
         if (claim is SourceClaim.Claimed c) _lease = _lease with { ExpiresAt = c.Lease.ExpiresAt };
         return claim;
     }
@@ -335,10 +340,24 @@ public sealed class WorktrackSourceTests
         _wt.HandsOut = "T0";
 
         Assert.Contains("update it", Assert.IsType<SourceClaim.Unreachable>(await Claim()).Why);
-        Assert.Null(_wt.Tasks["T0"].Holder);
-        Assert.Null(_wt.Tasks["T1"].Holder);
+        Assert.Equal((null, "todo"), (_wt.Tasks["T0"].Holder, _wt.Tasks["T0"].Status));
+        Assert.Equal((null, "todo"), (_wt.Tasks["T1"].Holder, _wt.Tasks["T1"].Status));
 
-        (_wt.HandsOut, _wt.RefusesId) = (null, true);
+        // Not asked again at every try: each one would take somebody's task for a moment.
+        var claims = _wt.Calls.Count(c => c.Tool == "task_claim");
+        Assert.IsType<SourceClaim.Unreachable>(await Claim());
+        Assert.Equal(claims, _wt.Calls.Count(c => c.Tool == "task_claim"));
+
+        _wt.HandsOut = null; // updated since
+        _time.Advance(WorktrackSource.TooOldFor + TimeSpan.FromSeconds(1));
+        Assert.IsType<SourceClaim.Claimed>(await Claim());
+    }
+
+    [Fact]
+    public async Task Claim_FromAWorktrackThatRefusesTheId_SaysToUpdate()
+    {
+        _wt.Add("T1", "Fix login");
+        _wt.RefusesId = true;
         Assert.Contains("update it", Assert.IsType<SourceClaim.Unreachable>(await Claim()).Why);
     }
 
@@ -346,7 +365,7 @@ public sealed class WorktrackSourceTests
     public async Task Claim_WhenWorktrackIsDown_IsUnreachable()
     {
         _wt.Down = true;
-        Assert.IsType<SourceClaim.Unreachable>(await Claim());
+        Assert.Null(Assert.IsType<SourceClaim.Unreachable>(await Claim()).MayHoldUntil);
     }
 
     [Fact]
@@ -519,6 +538,7 @@ public sealed class WorktrackSourceTests
         Assert.Equal(succeeded ? "done" : "todo", _wt.Tasks["T1"].Status);
     }
 
+    /// <summary>The item keeps the lease the claim may have made, so that this daemon, or the next one, knows it for its own.</summary>
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
@@ -526,18 +546,103 @@ public sealed class WorktrackSourceTests
     {
         _wt.Add("T1", "Fix login");
         _wt.AnswerLost = "task_claim";
-        Assert.IsType<SourceClaim.Unreachable>(await Claim());
-        Assert.False((await _source.PullAsync(Config(), CancellationToken.None)).Complete); // its item stays in the backlog
+        var until = Assert.IsType<SourceClaim.Unreachable>(await Claim()).MayHoldUntil;
+        Assert.Equal(_time.GetUtcNow().UtcDateTime + TimeSpan.FromMinutes(2), until);
+        var kept = _lease with { ExpiresAt = until };
         if (sessionKilled)
         {
             _wt.Crash("s2");
-            Assert.IsType<SourceClaim.Unreachable>(await Claim());
+            Assert.IsType<SourceClaim.Unreachable>(await Claim(last: kept));
             LetTheLeaseRunOut();
         }
 
-        Assert.IsType<SourceClaim.Claimed>(await Claim());
+        Assert.IsType<SourceClaim.Claimed>(await Claim(last: kept));
         Assert.Equal(sessionKilled ? "s2" : "s1", _wt.Tasks["T1"].Holder);
-        Assert.True((await _source.PullAsync(Config(), CancellationToken.None)).Complete);
+    }
+
+    /// <summary>Killed while an item was starting: the task shows as leased, by the session that is gone.</summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Claim_OfATaskTheLastSessionStillHolds_WaitsForItToRunOut(bool expiryKnown)
+    {
+        _wt.Add("T1", "Fix login");
+        await Claim();
+        _wt.Crash("s2");
+        var kept = expiryKnown ? _lease : _lease with { ExpiresAt = null };
+
+        Assert.IsType<SourceClaim.Unreachable>(await Claim(last: kept));
+        Assert.IsType<SourceClaim.Taken>(await Claim(last: kept with { State = BacklogLease.Released }));
+        LetTheLeaseRunOut();
+        Assert.IsType<SourceClaim.Claimed>(await Claim(last: kept));
+    }
+
+    /// <summary>The agent split its task, say: worktrack hands it out to nobody now, which is not someone else having it.</summary>
+    [Theory]
+    [InlineData("open_children")]
+    [InlineData("blocked")]
+    [InlineData("waiting")]
+    [InlineData("task_in_backlog")]
+    [InlineData("tags_mismatch")]
+    public async Task ATaskNotHandedOutAgain_StaysThisRuns_AndIsEndedWithoutALease(string code)
+    {
+        _wt.Add("T1", "Fix login");
+        await Claim();
+        _wt.Reconnect("s2");
+        _wt.Tasks["T1"].NotReady = code;
+
+        Assert.IsType<SourceRenewal.Unreachable>(await Renew());
+        Assert.Equal("done", await Complete());
+        Assert.Equal("done", _wt.Tasks["T1"].Status);
+    }
+
+    [Fact]
+    public async Task Release_OfATaskNotHandedOutAgain_PutsItBackToTodo()
+    {
+        _wt.Add("T1", "Fix login");
+        await Claim();
+        _wt.Reconnect("s2");
+        _wt.Tasks["T1"].NotReady = "open_children";
+
+        Assert.Equal("released, back to todo", await Release());
+        Assert.Equal("todo", _wt.Tasks["T1"].Status);
+    }
+
+    /// <summary>Without a lease only the version read guards the write: one who came in between keeps the task.</summary>
+    [Fact]
+    public async Task Complete_OfATaskNotHandedOut_ThatSomeoneTakesJustBeforeTheWrite_LeavesItToThem()
+    {
+        _wt.Add("T1", "Fix login");
+        await Claim();
+        _wt.Reconnect("s2");
+        _wt.Tasks["T1"].NotReady = "open_children";
+        _wt.BeforeUpdate = () =>
+        {
+            _wt.GiveTo("T1", "someone");
+            _wt.Tasks["T1"].Version++;
+        };
+
+        // While this host's own old lease could still stand, "leased" does not say whose it is.
+        await Assert.ThrowsAsync<SourceUnreachableException>(Complete);
+        LetTheLeaseRunOut();
+        Assert.StartsWith("left as it is", await Complete());
+        Assert.Equal(("someone", "doing"), (_wt.Tasks["T1"].Holder, _wt.Tasks["T1"].Status));
+    }
+
+    [Fact]
+    public async Task Complete_ThatCannotMarkItBlocked_SaysWhyOnlyOnce()
+    {
+        _wt.Add("T1", "Fix login");
+        _wt.Tasks["T1"].WorkflowEnded = false;
+        await Claim();
+        // The note is written, the move to blocked is not carried out.
+        _wt.RefusesStatus = "blocked";
+        await Assert.ThrowsAsync<SourceUnreachableException>(Complete);
+        await Assert.ThrowsAsync<SourceUnreachableException>(Complete);
+
+        _wt.RefusesStatus = null;
+        Assert.StartsWith("blocked", await Complete());
+        Assert.Single(_wt.Tasks["T1"].Comments, c => c.Contains("would not close the task"));
     }
 
     [Theory]

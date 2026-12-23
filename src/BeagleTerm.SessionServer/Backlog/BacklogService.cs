@@ -596,7 +596,7 @@ internal sealed class BacklogService : IDisposable
 
     private sealed class BacklogWorktreeException(string message) : Exception(message);
 
-    /// <summary>Its run is over and its source has not been told yet: kept until it has, or its tracker would show it as under way for good.</summary>
+    /// <summary>Nothing runs under its lease and its source has not been told yet: kept until it has, or its tracker would show it as under way for good.</summary>
     private static bool OwesItsSource(BacklogItem item) => item.Lease is { IsHeld: true };
 
     private void TrimEnded()
@@ -698,12 +698,15 @@ internal sealed class BacklogService : IDisposable
         return Add(r);
     }
 
-    /// <summary>Takes a QUEUED item out without the user's hand (its source no longer has it ready). False when it is not queued.</summary>
+    /// <summary>
+    /// Takes a QUEUED item out without the user's hand (its source no longer has it ready). False when it is not queued, or still
+    /// has a lease to give back: its source shows it as taken because of that lease, and only the item remembers it.
+    /// </summary>
     public bool RemoveQueued(string id, string why)
     {
         lock (_gate)
         {
-            if (_store.Get(id) is not { State: BacklogStates.Queued }) return false;
+            if (_store.Get(id) is not { State: BacklogStates.Queued } item || OwesItsSource(item)) return false;
             _store.Remove(id);
         }
         ServerLog.Log($"backlog: {id} left the queue: {why}");
@@ -810,7 +813,8 @@ internal sealed class BacklogService : IDisposable
             {
                 State = BacklogStates.Queued, Attempts = 0, NotBefore = null, Reason = null, ProcessId = null,
                 StartedAt = null, EndedAt = null, ExitCode = null, DaemonInstanceId = null,
-                Checkout = null, RanIn = null, Worktree = null, WorktreeState = null, Lease = null,
+                Checkout = null, RanIn = null, Worktree = null, WorktreeState = null,
+                Lease = OwesItsSource(item) ? item.Lease : null,
             };
             _store.Put(again);
         }

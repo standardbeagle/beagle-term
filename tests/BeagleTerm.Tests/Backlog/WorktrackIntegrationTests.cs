@@ -74,21 +74,21 @@ public sealed class WorktrackIntegrationTests : IAsyncLifetime
         Assert.Contains(pull.Items, i => i.Ref == second && i.Url == $"https://track.example/ui/t/{second}");
 
         // The second one, though the first is older: a claim takes the chosen task.
-        var claim = Assert.IsType<SourceClaim.Claimed>(await _source.ClaimAsync(config, second, holder, CancellationToken.None).WaitAsync(Bound));
+        var claim = Assert.IsType<SourceClaim.Claimed>(await _source.ClaimAsync(config, second, holder, null, CancellationToken.None).WaitAsync(Bound));
         var lease = new BacklogLease(holder, null, claim.Lease.ExpiresAt, 30, DateTime.UtcNow, null, BacklogLease.Held);
         Assert.Equal("doing", (await Read(second)).GetProperty("status").GetString());
         Assert.Equal("todo", (await Read(first)).GetProperty("status").GetString());
 
         _rival = new WorktrackSource();
-        Assert.IsType<SourceClaim.Taken>(await _rival.ClaimAsync(config, second, "someone@else/x", CancellationToken.None).WaitAsync(Bound));
+        Assert.IsType<SourceClaim.Taken>(await _rival.ClaimAsync(config, second, "someone@else/x", null, CancellationToken.None).WaitAsync(Bound));
         Assert.IsType<SourceRenewal.Renewed>(await _source.RenewAsync(config, second, lease, CancellationToken.None).WaitAsync(Bound));
         Assert.Equal("released, back to todo",
             await _source.ReleaseAsync(config, second, lease, "the agent exited with 1", CancellationToken.None).WaitAsync(Bound));
         Assert.Equal("todo", (await Read(second)).GetProperty("status").GetString());
-        Assert.IsType<SourceClaim.Claimed>(await _rival.ClaimAsync(config, second, "someone@else/x", CancellationToken.None).WaitAsync(Bound));
+        Assert.IsType<SourceClaim.Claimed>(await _rival.ClaimAsync(config, second, "someone@else/x", null, CancellationToken.None).WaitAsync(Bound));
 
         // A task without a workflow, as most are, is closed when its run succeeds.
-        Assert.IsType<SourceClaim.Claimed>(await _source.ClaimAsync(config, first, holder, CancellationToken.None).WaitAsync(Bound));
+        Assert.IsType<SourceClaim.Claimed>(await _source.ClaimAsync(config, first, holder, null, CancellationToken.None).WaitAsync(Bound));
         Assert.Equal("done", await _source.CompleteAsync(config, first, lease, CancellationToken.None).WaitAsync(Bound));
         Assert.Equal("done", (await Read(first)).GetProperty("status").GetString());
     }

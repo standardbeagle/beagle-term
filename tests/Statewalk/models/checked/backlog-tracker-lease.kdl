@@ -10,6 +10,9 @@
 // claim makes a new version, so the write, made at the version that was read, is refused. A task the agent closed itself is
 // left closed, a failed run's task goes back to be done, and one the tracker will not close is marked blocked.
 //
+// The tracker can refuse to hand out a task that nobody holds (its agent gave it open child tasks, say). The run still ends
+// it: read without a lease, and written at that version.
+//
 // Safety: BeagleTerm never changes a task another worker has (`never-touches-anothers-task`), and a run that is over holds
 // no lease (`an-ended-run-holds-nothing`).
 // The unprotected variant (unprotected/backlog-tracker-lease.kdl) writes without the version it read: a worker that took the
@@ -98,6 +101,11 @@ machine "Write" {
         roles "daemon"
         requires "t is Doing and l is Ours and (r is Ended or r is Failed)" bound=#true
     }
+    action "read-without-a-lease" description="the tracker hands the task out to nobody now: read as it is" {
+        move from="Unread" to="Read"
+        roles "daemon"
+        requires "t is Doing and l is Free and (r is Ended or r is Failed)" bound=#true
+    }
 }
 
 machine "Run" {
@@ -155,6 +163,12 @@ machine "Run" {
         requires "t is Doing and w is Read and l is Ours" bound=#true
         effect instance="t" from="Doing" to="Blocked"
         effect instance="l" from="Ours" to="Free"
+    }
+    action "block-after-the-session" description="the same write, without a lease" {
+        move from="Ended" to="Refused"
+        roles "daemon"
+        requires "t is Doing and w is Read and (l is Free or l is Stale)" bound=#true
+        effect instance="t" from="Doing" to="Blocked"
     }
     action "give-back" description="the daemon puts the task back at the version it read and lets the lease go" {
         move from="Failed" to="GivenBack"

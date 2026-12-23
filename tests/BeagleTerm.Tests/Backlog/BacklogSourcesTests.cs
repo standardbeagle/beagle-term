@@ -1,4 +1,5 @@
 using BeagleTerm.SessionServer.Backlog;
+using BeagleTerm.Tests.Helpers;
 using Microsoft.Extensions.Time.Testing;
 using Xunit;
 
@@ -41,6 +42,11 @@ public sealed class BacklogSourcesTests : IDisposable
         public bool Reachable = true;
         public bool CompletePull = true;
         public SourceRenewal? NextRenewal;
+        /// <summary>The next claim's answer; the lease the item had when it was last claimed.</summary>
+        public SourceClaim? NextClaim;
+        public BacklogLease? LastLease;
+        /// <summary>A renewal waits for this before it is done.</summary>
+        public Task RenewalDone = Task.CompletedTask;
         /// <summary>A release waits for this before it is done.</summary>
         public Task Releasing = Task.CompletedTask;
         /// <summary>What happens on the host while a renewal is under way.</summary>
@@ -69,20 +75,27 @@ public sealed class BacklogSourcesTests : IDisposable
             return Task.FromResult(new SourcePull(items, CompletePull));
         }
 
-        public Task<SourceClaim> ClaimAsync(BacklogSourceConfig source, string reference, string holder, CancellationToken ct)
+        public Task<SourceClaim> ClaimAsync(BacklogSourceConfig source, string reference, string holder, BacklogLease? last, CancellationToken ct)
         {
             Note("claim " + reference);
+            LastLease = last;
+            if (NextClaim is { } next)
+            {
+                NextClaim = null;
+                return Task.FromResult(next);
+            }
             if (Leases.TryGetValue(reference, out var other) && other != holder)
                 return Task.FromResult<SourceClaim>(new SourceClaim.Taken("someone else holds it"));
             Leases[reference] = holder;
             return Task.FromResult<SourceClaim>(new SourceClaim.Claimed(new SourceLease("grant-" + reference, null, RenewEvery)));
         }
 
-        public Task<SourceRenewal> RenewAsync(BacklogSourceConfig source, string reference, BacklogLease lease, CancellationToken ct)
+        public async Task<SourceRenewal> RenewAsync(BacklogSourceConfig source, string reference, BacklogLease lease, CancellationToken ct)
         {
             Note("renew " + reference);
             Renewing?.Invoke();
-            return Task.FromResult(NextRenewal ?? new SourceRenewal.Renewed(new SourceLease(null, null, RenewEvery)));
+            await RenewalDone.WaitAsync(ct);
+            return NextRenewal ?? new SourceRenewal.Renewed(new SourceLease(null, null, RenewEvery));
         }
 
         public TimeSpan RenewEvery { get; set; } = TimeSpan.FromMinutes(2);
@@ -591,6 +604,135 @@ public sealed class BacklogSourcesTests : IDisposable
 
         Assert.Equal("T-1", Assert.Single(_fake.Released).Ref);
         Assert.Equal(BacklogLease.Released, Only(again, "T-1").Lease!.State);
+    }
+
+    private BacklogItem QueuedButHeld(BacklogService service, string reference)
+    {
+        var item = Only(service, reference);
+        _fake.Leases[reference] = "beagleterm@box/" + item.Id; // its source shows it as taken: by this very item
+        service.Store.Put(item with
+        {
+            Lease = new BacklogLease("beagleterm@box/" + item.Id, null, null, 120, _time.GetUtcNow().UtcDateTime, null, BacklogLease.Held),
+        });
+        return Only(service, reference);
+    }
+
+    /// <summary>The first pass after a restart is a pull: the item it does not list is missing because of the item's own lease.</summary>
+    [Fact]
+    public async Task APull_KeepsAQueuedItemThatStillHasALeaseToGiveBack()
+    {
+        var (service, sources) = NewBacklog();
+        AddSource(sources);
+        _fake.Ready.Add(("T-1", "first", "normal"));
+        await sources.PullAsync(CancellationToken.None);
+        QueuedButHeld(service, "T-1");
+
+        await sources.PullAsync(CancellationToken.None);
+        Assert.True(Only(service, "T-1").Lease!.IsHeld);
+
+        await sources.RenewAsync(CancellationToken.None);
+        await sources.EndingsSettled();
+        Assert.Equal("T-1", Assert.Single(_fake.Released).Ref);
+        await sources.PullAsync(CancellationToken.None);
+        Assert.Equal(BacklogStates.Queued, Only(service, "T-1").State);
+    }
+
+    [Fact]
+    public async Task AStart_TellsTheSourceOfTheLeaseTheItemStillHas_AndGivesItBackWhenTheWorkIsTaken()
+    {
+        var (service, sources) = NewBacklog();
+        AddSource(sources);
+        _fake.Ready.Add(("T-1", "first", "normal"));
+        await sources.PullAsync(CancellationToken.None);
+        QueuedButHeld(service, "T-1");
+        _fake.NextClaim = new SourceClaim.Taken("another task blocks it");
+
+        await service.TickAsync(CancellationToken.None);
+
+        Assert.True(_fake.LastLease is { IsHeld: true });
+        Assert.Equal("T-1", Assert.Single(_fake.Released).Ref);
+        Assert.Empty(service.List());
+    }
+
+    [Fact]
+    public async Task AClaimThatWasNotAnswered_IsKeptAsHeld_AndGivenBack()
+    {
+        var (service, sources) = NewBacklog();
+        AddSource(sources);
+        _fake.Ready.Add(("T-1", "first", "normal"));
+        await sources.PullAsync(CancellationToken.None);
+        var until = _time.GetUtcNow().UtcDateTime.AddMinutes(2);
+        _fake.NextClaim = new SourceClaim.Unreachable("no answer", until);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        _fake.Releasing = release.Task;
+
+        await service.TickAsync(CancellationToken.None);
+
+        var item = Only(service, "T-1");
+        Assert.Equal((BacklogStates.Queued, BacklogLease.Held, until), (item.State, item.Lease!.State, item.Lease.ExpiresAt!.Value));
+        release.SetResult();
+        await sources.EndingsSettled();
+        Assert.Equal("T-1", Assert.Single(_fake.Released).Ref);
+    }
+
+    [Fact]
+    public async Task ARetry_KeepsTheLeaseItsLastRunStillOwes()
+    {
+        var (service, sources) = NewBacklog();
+        AddSource(sources);
+        _fake.Ready.Add(("T-1", "first", "normal"));
+        await sources.PullAsync(CancellationToken.None);
+        await service.TickAsync(CancellationToken.None);
+        _fake.Reachable = false;
+        service.OnExited(Only(service, "T-1").ProcessId!, 1);
+        await sources.EndingsSettled();
+
+        service.Retry(Only(service, "T-1").Id);
+
+        Assert.Equal(BacklogStates.Queued, Only(service, "T-1").State);
+        Assert.True(Only(service, "T-1").Lease is { IsHeld: true });
+    }
+
+    /// <summary>A renewal may take a lapsed lease again: after the end, nothing would let it go.</summary>
+    [Fact]
+    public async Task AnEnd_WaitsForTheRenewalUnderWay()
+    {
+        var (service, sources) = NewBacklog();
+        AddSource(sources);
+        _fake.Ready.Add(("T-1", "first", "normal"));
+        await sources.PullAsync(CancellationToken.None);
+        await service.TickAsync(CancellationToken.None);
+        var renewed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        _fake.RenewalDone = renewed.Task;
+        _time.Advance(TimeSpan.FromMinutes(2) + TimeSpan.FromSeconds(1));
+        var pass = sources.RenewAsync(CancellationToken.None);
+        Assert.Equal(1, _fake.Count("renew"));
+
+        service.OnExited(Only(service, "T-1").ProcessId!, 0);
+        var ended = sources.EndingsSettled();
+        Assert.False(ended.IsCompleted);
+        Assert.Equal(0, _fake.Count("complete"));
+
+        renewed.SetResult();
+        await pass.WaitAsync(TestTimeouts.Hang);
+        await ended.WaitAsync(TestTimeouts.Hang);
+        Assert.Equal(1, _fake.Count("complete"));
+    }
+
+    [Fact]
+    public async Task RemovingASource_GivesBackWhatItsQueuedItemStillHolds()
+    {
+        var (service, sources) = NewBacklog();
+        var src = AddSource(sources);
+        _fake.Ready.Add(("T-1", "first", "normal"));
+        await sources.PullAsync(CancellationToken.None);
+        QueuedButHeld(service, "T-1");
+
+        Assert.Equal(1, sources.Remove(src.Id).Dropped);
+        await sources.EndingsSettled();
+
+        Assert.Empty(service.List());
+        Assert.Equal("T-1", Assert.Single(_fake.Released).Ref);
     }
 
     [Fact]
