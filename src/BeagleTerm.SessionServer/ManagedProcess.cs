@@ -2059,12 +2059,12 @@ internal sealed class ManagedProcess : IExitedPtyHolder
         _readCts = new CancellationTokenSource();
         // Indexed, with its pane and its owner: what its program asked meanwhile is answered now.
         ProcessTokens.Started(Model.Id);
-        _readTask = ReadOutputAsync(_readCts.Token);
         SettleEarlierExit();
+        _readTask = ReadOutputAsync(_readCts.Token);
     }
 
     /// <summary>
-    /// The read has just started: a program that ended before it gets the same time to hand over its last output as one
+    /// The read is about to start: a program that ended before it gets the same time to hand over its last output as one
     /// that ends later. The event may have come before there was a read to bound, or before anyone listened.
     /// </summary>
     private void SettleEarlierExit()
@@ -2779,8 +2779,8 @@ internal sealed class ManagedProcess : IExitedPtyHolder
         var old = _readCts;
         _readCts = new CancellationTokenSource();
         old?.Dispose();
-        _readTask = ReadOutputAsync(_readCts.Token);
         SettleEarlierExit();
+        _readTask = ReadOutputAsync(_readCts.Token);
     }
 
     /// <summary>
@@ -3025,11 +3025,11 @@ internal sealed class ManagedProcess : IExitedPtyHolder
     private void OnExited(int exitCode)
     {
         Secrets.SecretUsage.Process.Forget(Model.Id);
-        var readEnded = _exit.OnExitEvent(exitCode);
+        var readEnded = _exit.OnExitEvent(exitCode, out var first);
         Model.ExitCode = exitCode;
         ProcessModelStateTransitions.TryTransition(Model, ProcessModelState.Exited);
         SignalActivityChange();
-        _readCts?.CancelAfter(TimeSpan.FromSeconds(2));
+        if (first) _readCts?.CancelAfter(TimeSpan.FromSeconds(2));
 
         // The read loop already ended without a code, so it reported nothing and never will.
         if (readEnded && Volatile.Read(ref _disposed) == 0)

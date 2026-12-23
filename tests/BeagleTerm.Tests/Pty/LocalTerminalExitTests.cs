@@ -59,8 +59,83 @@ public sealed class LocalTerminalExitTests : IDisposable
         Assert.False(session.IsRunning);
     }
 
+    /// <summary>The same for a retry: the end is told while the attach is being answered, when no read is under way.</summary>
+    [Fact]
+    public async Task AnExitDuringAReattach_EndsTheSession_WhenTheOutputNeverEnds()
+    {
+        PtySession.TransportOverrideForTest = _ => new EndsWhileReattaching(live: true);
+        using var session = new PtySession("ends-while-reattaching");
+        var exited = new TaskCompletionSource<int?>(TaskCreationOptions.RunContinuationsAsynchronously);
+        session.Exited += (_, e) => exited.TrySetResult(e.ExitCode);
+        await session.StartAttachedAsync(new WorkspaceTransportConfig { Hostname = "test" }, "remote-1", 80, 24);
+
+        Assert.True(await session.TryReattachAsync());
+
+        Assert.Equal(4, await exited.Task.WaitAsync(TestTimeouts.Hang));
+    }
+
+    /// <summary>The program ended while the host could not be reached: the retry is refused, and its end is told all the same.</summary>
+    [Fact]
+    public async Task ARetryAfterTheEnd_IsRefused_AndEndsTheSession()
+    {
+        PtySession.TransportOverrideForTest = _ => new EndsWhileReattaching(live: false);
+        using var session = new PtySession("ended-while-away");
+        var exited = new TaskCompletionSource<int?>(TaskCreationOptions.RunContinuationsAsynchronously);
+        session.Exited += (_, e) => exited.TrySetResult(e.ExitCode);
+        await session.StartAttachedAsync(new WorkspaceTransportConfig { Hostname = "test" }, "remote-1", 80, 24);
+
+        Assert.False(await session.TryReattachAsync());
+
+        Assert.Equal(4, await exited.Task.WaitAsync(TestTimeouts.Hang));
+    }
+
+    /// <summary>The end is known and the output is over too: the first read ends at once, and its end disposes the session.</summary>
+    [Fact]
+    public async Task AStartWithNothingLeftToRead_EndsTheSession_WithoutFailing()
+    {
+        PtySession.TransportOverrideForTest = _ => new EndsWhileStarting(Stream.Null);
+        using var session = new PtySession("over-at-once");
+        int? told = null;
+        session.Exited += (_, e) =>
+        {
+            told = e.ExitCode;
+            session.Dispose();
+        };
+
+        await session.StartAttachedAsync(new WorkspaceTransportConfig { Hostname = "test" }, "remote-1", 80, 24);
+
+        await session.ReadLoopTask!.WaitAsync(TestTimeouts.Hang);
+        Assert.Equal(4, told);
+    }
+
+    /// <summary>A program on another host that ends while the window attaches to it again.</summary>
+    private sealed class EndsWhileReattaching(bool live) : IPtyTransport, ISessionVerifyingTransport
+    {
+        public int Pid => 4248;
+        public Stream ReaderStream { get; } = new NeverEndingStream();
+        public Stream WriterStream { get; } = new MemoryStream();
+        public string TransportKind => "workspace";
+        public string Host => "test";
+        public event EventHandler<int>? ProcessExited;
+        public event EventHandler<TransportDisconnectedEventArgs>? Disconnected { add { } remove { } }
+        public event EventHandler<TransportDisconnectedEventArgs>? SessionUnverified { add { } remove { } }
+
+        public Task StartAsync(TransportStartOptions options, CancellationToken ct = default) => Task.CompletedTask;
+
+        public Task<bool> TryReattachAsync(CancellationToken ct = default)
+        {
+            ProcessExited?.Invoke(this, 4);
+            return Task.FromResult(live);
+        }
+
+        public void Resize(int cols, int rows) { }
+        public void Kill() { }
+        public bool WaitForExit(int timeoutMs) => false;
+        public void Dispose() { }
+    }
+
     /// <summary>A local transport over a program that is over before the transport can listen.</summary>
-    private sealed class EndsWhileStarting : IPtyTransport
+    private sealed class EndsWhileStarting(Stream? output = null) : IPtyTransport
     {
         private readonly LocalPtyTransport _inner = new();
         public int Pid => _inner.Pid;
@@ -73,7 +148,7 @@ public sealed class LocalTerminalExitTests : IDisposable
 
         public Task StartAsync(TransportStartOptions options, CancellationToken ct = default)
         {
-            _inner.Listen(new OpenPty { Ended = true });
+            _inner.Listen(new OpenPty { Ended = true, ReaderStream = output ?? new NeverEndingStream() });
             return Task.CompletedTask;
         }
 
@@ -87,7 +162,7 @@ public sealed class LocalTerminalExitTests : IDisposable
     private sealed class OpenPty : IPtyConnection
     {
         public volatile bool Ended;
-        public Stream ReaderStream { get; } = new NeverEndingStream();
+        public Stream ReaderStream { get; init; } = new NeverEndingStream();
         public Stream WriterStream { get; } = new MemoryStream();
         public int Pid => 4247;
         public int ExitCode => 4;

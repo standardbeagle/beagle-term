@@ -11,6 +11,7 @@
 // Safety: once the daemon reads a program that is over, the end is announced or known (`an-end-is-not-missed`); an end that is both
 // announced and found is reported once (`an-end-is-told-once`); what the program wrote is delivered before its end is reported
 // (`the-output-comes-first`).
+// Not modelled: output that is still in the pipe two seconds after the end is known, because the window takes it too slowly, is cut off.
 // Unprotected variants: unprotected/program-end.kdl starts to read without asking; unprotected/program-end-twice.kdl reports every word
 // of an end; unprotected/program-end-output.kdl reports an end as soon as it is known.
 //

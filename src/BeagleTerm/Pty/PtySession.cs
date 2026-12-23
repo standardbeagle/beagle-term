@@ -238,10 +238,11 @@ public sealed class PtySession : IDisposable
     {
         // A CTS that we control, not linked to the start cancellation token
         _readCts = new CancellationTokenSource();
-        _readTask = ReadOutputAsync(_readCts.Token);
 
-        // The program ended before there was a read to bound: the read gets its drain time now.
+        // The program ended before there was a read to bound: the read gets its drain time now. Before the read, which
+        // may end at once and have this session disposed.
         if (_exitCodeTcs.Task.IsCompleted) _readCts.CancelAfter(TimeSpan.FromSeconds(2));
+        _readTask = ReadOutputAsync(_readCts.Token);
     }
 
     /// <summary>
@@ -687,16 +688,20 @@ public sealed class PtySession : IDisposable
             }
         }
 
-        if (!await verifying.TryReattachAsync(cancellationToken))
+        // Refused because the program has ended: the read is started all the same, to pass on what is left and tell of the end.
+        var live = await verifying.TryReattachAsync(cancellationToken);
+        if (Volatile.Read(ref _disposed) == 1) return false;
+        if (!live && !_exitCodeTcs.Task.IsCompleted)
             return false;
 
         Volatile.Write(ref _transportDisconnected, 0);
         Volatile.Write(ref _isRunning, 1);
 
-        _readCts?.Dispose();
-        _readCts = new CancellationTokenSource();
-        _readTask = ReadOutputAsync(_readCts.Token);
-        return true;
+        // As at the start: the exit may have been told while the attach was being answered.
+        var stopped = _readCts;
+        StartReading();
+        stopped?.Dispose();
+        return live;
     }
 
     private void OnTransportSessionUnverified(object? sender, TransportDisconnectedEventArgs e)

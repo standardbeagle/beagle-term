@@ -57,9 +57,14 @@ internal sealed class PtyExitTracker
     /// The code is written (under the lock) before the flag is read; <see cref="OnReadEndedAsync"/>
     /// writes the flag before reading the code, so whichever runs second sees the other.
     /// </summary>
-    public bool OnExitEvent(int code)
+    /// <param name="first">False when the exit was known already: the output that is left has its time, and gets no more.</param>
+    public bool OnExitEvent(int code, out bool first)
     {
-        lock (_lock) _code = code;
+        lock (_lock)
+        {
+            first = _code is null;
+            _code = code;
+        }
         return Volatile.Read(ref _readEnded) == 1;
     }
 

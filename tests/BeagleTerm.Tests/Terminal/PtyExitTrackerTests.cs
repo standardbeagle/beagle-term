@@ -19,11 +19,11 @@ public class PtyExitTrackerTests
         var eventReports = new List<bool>();
 
         var known = await tracker.OnReadEndedAsync(new EndedPty(4), polls: 1, waitForEvent: true,
-            beforeReport: () => eventReports.Add(tracker.OnExitEvent(4)));
+            beforeReport: () => eventReports.Add(tracker.OnExitEvent(4, out _)));
 
         Assert.Equal(4, known);
         Assert.Equal([false], eventReports);
-        Assert.True(tracker.OnExitEvent(4));
+        Assert.True(tracker.OnExitEvent(4, out _));
     }
 
     [Fact]
@@ -35,7 +35,7 @@ public class PtyExitTrackerTests
         Assert.Null(await tracker.OnReadEndedAsync(new EndedPty(null), polls: 1, waitForEvent: true, () => woundUp = true));
 
         Assert.False(woundUp);
-        Assert.True(tracker.OnExitEvent(0));
+        Assert.True(tracker.OnExitEvent(0, out _));
     }
 
     private sealed class EndedPty(int? code) : IPtyConnection
@@ -49,5 +49,18 @@ public class PtyExitTrackerTests
         public void Kill() { }
         public void Resize(int cols, int rows) { }
         public void Dispose() { }
+    }
+
+    /// <summary>The end is found by asking and announced as well: the word of it buys the output that is left no more time.</summary>
+    [Fact]
+    public void AnEndKnownAlready_IsNotTheFirstWordOfIt()
+    {
+        var tracker = new PtyExitTracker();
+
+        tracker.OnExitEvent(4, out var found);
+        tracker.OnExitEvent(4, out var announced);
+
+        Assert.True(found);
+        Assert.False(announced);
     }
 }

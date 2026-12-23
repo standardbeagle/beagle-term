@@ -117,12 +117,12 @@ internal sealed class ManagedSession : IExitedPtyHolder
     public void StartReading()
     {
         _readCts = new CancellationTokenSource();
-        _readTask = ReadOutputAsync(_readCts.Token);
 
         // A program that ended before this: its event came before there was a read to bound, or before
         // anyone listened. Either way the read gets the drain timeout now (see ManagedProcess.SettleEarlierExit).
         if (_exit.MissedExit(_connection) is { } missed) OnExited(missed);
         else if (PendingExitCode is not null) _readCts.CancelAfter(TimeSpan.FromSeconds(2));
+        _readTask = ReadOutputAsync(_readCts.Token);
     }
 
     /// <summary>
@@ -416,7 +416,7 @@ internal sealed class ManagedSession : IExitedPtyHolder
     {
         ServerLog.Log($"Session {Id} process exited with code {exitCode}");
         Secrets.SecretUsage.Process.Forget(Id);
-        var readEnded = _exit.OnExitEvent(exitCode);
+        var readEnded = _exit.OnExitEvent(exitCode, out var first);
         Volatile.Write(ref _isRunning, 0);
         // Don't fire Exited here — ReadOutputAsync will fire it after
         // draining all remaining output from the PTY stream.
@@ -425,7 +425,7 @@ internal sealed class ManagedSession : IExitedPtyHolder
         // CancelAfter on the MAIN CTS ensures the currently-blocking
         // ReadAsync gets interrupted (unlike a separate drain CTS which
         // only takes effect on the next iteration).
-        _readCts?.CancelAfter(TimeSpan.FromSeconds(2));
+        if (first) _readCts?.CancelAfter(TimeSpan.FromSeconds(2));
 
         // The read loop already ended without a code (output hit EOF while the child lived on),
         // so it reported nothing and never will: this event is the last chance.
