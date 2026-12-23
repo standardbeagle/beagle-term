@@ -4,6 +4,7 @@ In a BeagleTerm console, `cd` does what zoxide's `z` does when the words you typ
 
 ```
 cd agnt          # not a directory here: goes to ~/work/core/agnt and prints "→ ~/work/core/agnt"
+cd personal      # from ~/work/core/dev-setup: goes to ~/work/personal, visited before or not
 cd src           # src exists here: plain cd, exactly as before
 z agnt           # the same lookup, by zoxide's name
 zi agnt          # choose from a list (also: cd -i agnt)
@@ -11,7 +12,8 @@ cd ag<Tab>       # frecency matches first in the completion list, then the usual
 ```
 
 It works the same in bash mode and PowerShell mode, on every host the console runs on (local, WSL, SSH),
-because each host's own daemon answers it.
+because each host's own daemon answers it. A program's own shell in a terminal (bash, zsh, pwsh) keeps its own
+`cd`: see *Limits*.
 
 ## What `cd <words>` means
 
@@ -27,12 +29,32 @@ The shell function passes only the words and the current directory. The daemon o
    (at least twice the score), `cd` goes there. If several are near-equal, `cd` shows the picker and does not guess.
    An exact project name beats a fuzzy frecency match. The projects are every host's the window reaches (see
    *Other hosts*), each checkout scored by its own host's frecency.
-3. **The best frecency match on this host**, as `z` would pick it.
-4. **A project whose name or checkout path matches the words.** One match is gone to; several are offered.
-5. **Another host's frecency match.** One clearly ahead is gone to; otherwise they are offered.
-6. **Nothing matches:** the plain `cd` runs, so you get its own error and stay where you are.
+3. **A folder of that name above you.** For one plain word, each directory above the current one is looked at,
+   nearest first, for a folder of that name (see *Folders above*).
+4. **The best frecency match on this host**, as `z` would pick it.
+5. **A project whose name or checkout path matches the words.** One match is gone to; several are offered.
+6. **Another host's frecency match.** One clearly ahead is gone to; otherwise they are offered.
+7. **Nothing matches:** the plain `cd` runs, so you get its own error and stay where you are.
 
-`zi` and `cd -i` always offer everything that matched, best first, up to nine.
+`zi` and `cd -i` always offer everything that matched, best first, up to nine: projects of that
+name, then every folder of that name above you, then the rest.
+
+### Folders above
+
+From `~/work/core/dev-setup`, `cd personal` looks for `~/work/core/personal`, `~/work/personal`, `~/personal`, and so
+on up to the root (`SmartCdFoldersAbove`). It does not need a visit or a project.
+
+- **It goes before frecency**, even when a folder of exactly that name elsewhere is visited a lot. Where you are
+  decides, so the same words from the same place always mean the same folder. `zi personal` lists both.
+- **One exception:** a folder directly below the root (`/tmp`, `/bin`, `D:\data`) is above every directory. There the
+  best frecency match goes first when its own name is exactly the word.
+- **Upper and lower case:** the exact name first, at every level. If no level has it, the name ignoring case counts,
+  but only when a single folder has it.
+- **Hidden folders** are found only by their exact name.
+- **Not looked for:** several words, and a word with a separator, a wildcard or a drive, or one starting with `-` or `~`.
+- **It is bounded:** 32 levels, 5,000 entries of one directory, half a second in all. A slow or dead network folder on
+  the way up costs that half second, and the lookup goes on without this step.
+- It is part of the smart cd: with the setting `off`, or `zoxide` on a host without zoxide, nothing is looked up.
 
 ## Other hosts
 
@@ -91,7 +113,8 @@ visit is dropped. Home is not recorded, matching zoxide's default.
 `sm.completions` for the first argument of `cd`, `z` or `zi` adds the frecency matches ahead of
 TabExpansion2's answers (`SmartCdCompletions`). They are answered by the daemon, never from the runspace,
 so they still appear while a command holds the runspace. A superseded completion's cancellation also stops
-its zoxide process. The completion list draws them as a "frequent places" group.
+its zoxide process. After TabExpansion2's answers come the folders above whose name starts with the word
+(`z per<Tab>` offers `~/work/personal`), hidden ones left out, under the same bounds. The completion list draws the frecency matches as a "frequent places" group.
 
 ## The picker
 
@@ -111,6 +134,9 @@ The setting is sent on `sm:connect`, so it reaches a host the next time a sessio
 
 ## Limits
 
+- A shell running in a terminal (`bash`, `zsh`, `pwsh`, an SSH login) has its own `cd`, which BeagleTerm does not
+  change, and a `z` only if you set zoxide up in it. BeagleTerm records the directories such a shell reports (OSC 7),
+  and nothing more.
 - A runspace hosted out of process (`BEAGLE_PS_HOST`, off by default) records visits through the daemon,
   but `cd` lookups run as a plain `cd`.
 - A PowerShell-remoting console (`psremote://`) moves on the remote computer. The local daemon does not record
