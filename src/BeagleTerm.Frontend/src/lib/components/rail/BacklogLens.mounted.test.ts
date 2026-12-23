@@ -183,7 +183,7 @@ describe('BacklogLens', () => {
   it('shows a running item\'s activity ring, and its link opens its terminal', async () => {
     await seed([wire('bl_run', { state: 'running', activity: 'needs-input', processId: 'p9' })]);
     const locate = vi.spyOn(desktopStore, 'locateDaemonProcessPane').mockReturnValue({ desktopId: 'dA', processId: 't1' });
-    const activate = vi.spyOn(desktopStore, 'setActiveDesktop').mockImplementation(() => {});
+    const goTo = vi.spyOn(desktopStore, 'goToTerminal').mockImplementation(() => {});
     await render();
 
     const r = row('bl_run');
@@ -191,7 +191,7 @@ describe('BacklogLens', () => {
     expect(r.textContent).toContain('needs you');
     click(r.querySelector('[data-testid="backlog-open-terminal"]'));
     expect(locate).toHaveBeenCalledWith('p9');
-    expect(activate).toHaveBeenCalledWith('dA');
+    expect(goTo).toHaveBeenCalledWith('dA', 't1');
     await vi.waitFor(() => expect(onFocusWork).toHaveBeenCalled());
   });
 
