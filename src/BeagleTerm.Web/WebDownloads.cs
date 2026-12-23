@@ -407,7 +407,7 @@ internal sealed class WebDownloads : IDisposable
 
     /// <summary>Without the exception's words, which may name the file.</summary>
     private static void LogFailure(Download d, string what, Exception ex) =>
-        DiagnosticLog.Log($"[WebDownloads] {d.Id} {what}: {ex.GetType().FullName}\n{ex.StackTrace}");
+        DiagnosticLog.Log($"[WebDownloads] A download {what}: {ex.GetType().FullName}\n{ex.StackTrace}");
 
     /// <summary>Where the device's download is; null when it has none by that id.</summary>
     public DownloadStatus? StatusOf(string deviceId, string? id)
