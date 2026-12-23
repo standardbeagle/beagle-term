@@ -17,6 +17,23 @@ namespace BeagleTerm.Tests.Integration;
 [Collection("SshFixture")]
 public sealed class PsRemoteSetupContainerTests : IDisposable
 {
+    /// <summary>What PowerShell <see cref="RecordedFrom"/> prints to stderr on Ubuntu 26.04 without libicu,
+    /// before it exits 134. A new PowerShell version needs a new recording.</summary>
+    private const string WordsWithoutIcu =
+        "Process terminated.\n" +
+        "Couldn't find a valid ICU package installed on the system. Please install libicu (or icu-libs) using your package manager and try again. Alternatively you can set the configuration flag System.Globalization.Invariant to true if you want to run with no globalization support. Please see https://aka.ms/dotnet-missing-libicu for more information.\n" +
+        "   at System.Environment.FailFast(System.Runtime.CompilerServices.StackCrawlMarkHandle, System.String, System.Runtime.CompilerServices.ObjectHandleOnStack, System.String)\n" +
+        "   at System.Environment.FailFast(System.Threading.StackCrawlMark ByRef, System.String, System.Exception, System.String)\n" +
+        "   at System.Environment.FailFast(System.String)\n" +
+        "   at System.Globalization.GlobalizationMode+Settings..cctor()\n" +
+        "   at System.Runtime.CompilerServices.InitHelpers.CallClassConstructor(Void*, Void*, System.Exception*)\n" +
+        "   at System.Globalization.CultureInfo.GetUserDefaultCulture()\n" +
+        "   at System.Globalization.CultureInfo.InitializeUserDefaultCulture()\n" +
+        "   at System.Globalization.CultureInfo.InitializeUserDefaultUICulture()\n" +
+        "   at Microsoft.PowerShell.UnmanagedPSEntry.Start(System.String[], Int32)\n" +
+        "   at Microsoft.PowerShell.ManagedPSEntry.Main(System.String[])\n";
+    private const string RecordedFrom = "7.7.1";
+
     private readonly ITestOutputHelper _output;
     private readonly string? _oldKnownHosts = Environment.GetEnvironmentVariable(PsRemoteConnector.KnownHostsEnvironmentVariable);
     private readonly string _dir = Directory.CreateTempSubdirectory("bt-psremote-setup-").FullName;
@@ -64,8 +81,13 @@ public sealed class PsRemoteSetupContainerTests : IDisposable
             Assert.Equal("testuser", ps.AddScript("(whoami)").Invoke().Single().ToString());
         }
 
-        // ICU goes: PowerShell is there, its subsystem is there, and it cannot start.
-        Assert.Equal(0, Sh("rm -f /usr/lib/x86_64-linux-gnu/libicu*").Exit);
+        // PowerShell is there, its subsystem is there, and it cannot start. A stand-in says what the real one
+        // says without ICU: the real one aborts, and each abort is a crash record on the machine running this.
+        Assert.Equal(RecordedFrom, PsRemoteSshProbe.PowerShellVersion);
+        var standIn = Run("docker", "exec", "-e", $"WORDS={WordsWithoutIcu}", _container!, "sh", "-c",
+            "printf '%s\n' \"$WORDS\" > /usr/local/share/pwsh-words && rm -f /usr/bin/pwsh"
+            + " && printf '#!/bin/sh\ncat /usr/local/share/pwsh-words >&2\nexit 134\n' > /usr/bin/pwsh && chmod 755 /usr/bin/pwsh");
+        Assert.True(standIn.Exit == 0, standIn.Output);
         setup = await FailureAsync();
         Assert.Equal("PowerShell there cannot start: libicu is not installed", setup.Reason);
         Assert.Contains("libicu78", setup.Command);
@@ -102,7 +124,7 @@ public sealed class PsRemoteSetupContainerTests : IDisposable
         var built = Run("docker", "build", "-q", "-t", "bt-psremote-setup", "-f", Path.Combine(fixtures, "Dockerfile.stock"), fixtures);
         Assert.True(built.Exit == 0, built.Output);
         // sshd as a service, so the restart the command asks for is a real one; sudo as a pass-through (docker exec is root).
-        var run = Run("docker", "run", "-d", "--init", "-p", "127.0.0.1::22", "--entrypoint", "sh", "bt-psremote-setup", "-c",
+        var run = Run("docker", "run", "-d", "--init", "--label", "owner=beagleterm-tests", "--memory", "2g", "-p", "127.0.0.1::22", "--entrypoint", "sh", "bt-psremote-setup", "-c",
             "printf '#!/bin/sh\\nexec \"$@\"\\n' > /usr/local/bin/sudo; chmod +x /usr/local/bin/sudo; service ssh start; sleep 1800");
         Assert.True(run.Exit == 0, run.Output);
         _container = run.Output.Trim().Split('\n')[^1];

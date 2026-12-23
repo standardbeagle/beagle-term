@@ -190,20 +190,22 @@ function removeFixture(name: string, dir: string): void {
 }
 
 /**
- * Loads the app once before any spec, when this run started its own frontend (CI: the webServer in
- * playwright.config.ts, a fresh Vite per playwright process).
+ * Loads the app once before any spec, when the frontend was only just started: CI's webServer in
+ * playwright.config.ts (a fresh Vite per playwright process), or `run-e2e.ps1`, which sets
+ * BEAGLE_E2E_COLD_FRONTEND when it had to start or restart it.
  *
  * A fresh Vite transforms every module on the first page load and optimizes dependencies on the
  * way, and the session daemon behind it starts its first PowerShell host at the same moment. On the
  * CI runner that first load took longer than the 30s test timeout, so the FIRST spec of every
  * batch failed in `page.goto` ("Test timeout of 30000ms exceeded") and passed on its retry — in one
  * run ports-drawer, stalled-requests, output-scroll-follow, pty-shift-enter and slash-commands, one
- * per batch, none of them about anything they test. `tman e2e` never sees it: its frontend is a
- * long-lived Vite the runner keeps warm. Paying the cold load here, under its own budget, gives
- * every spec the warm app the rest of the batch gets.
+ * per batch, none of them about anything they test. A Windows test box, where the runner starts the
+ * frontend for each run, lost the first three tests of a run the same way. Paying the cold load
+ * here, under its own budget, gives every spec the warm app the rest of the batch gets.
  */
 async function warmFrontend(): Promise<void> {
-  if (!process.env.CI || laneCount() !== 1) return;
+  if (!process.env.CI && !process.env.BEAGLE_E2E_COLD_FRONTEND) return;
+  if (laneCount() !== 1) return;
   const baseUrl = process.env.BASE_URL || 'http://localhost:5273';
   const started = Date.now();
   const browser = await chromium.launch();

@@ -1,0 +1,111 @@
+// UNPROTECTED VARIANT of ../backlog-slot.kdl, for evidence only: every agent idle at its prompt gives its slot up,
+// whatever it said about its turn. `statewalk check` on it must report the violation; testwalk does not run it.
+// When a running backlog item still holds its slot (BacklogSlotRule, BacklogService.RefreshSlots; docs/design/backlog
+// §5.2). An agent that has finished sits at its prompt until the user closes its terminal, so a slot held until the
+// terminal ends starves the queue: two finished agents once held both slots for a day. An idle agent is not a finished
+// one, though: it may have asked something, have a job running behind its turn, or come from a build that does not say.
+//
+// One item with a claude terminal, its turn under way, on a host whose running cap is one, and one item behind it,
+// fixture: backlog-one-slot. The agent ends its turn in four ways (its Stop hook's account), the user prompts it again,
+// minutes pass, and the item behind it ends (the next one is queued at once). Hooks repeat and land late: the idle
+// reminder after a Stop, and a Stop of the turn before. The service ticks after every step.
+//
+// Safety: only an agent that is done gives its slot up (`only-a-finished-agent-gives-its-slot-up`), and a free slot is
+// never left unused while an item waits (`a-free-slot-is-used`). An agent that goes on holds a slot again and the item
+// started meanwhile keeps running (`prompt` leaves `next` alone); the agent's terminal is live throughout (the driver
+// faults otherwise).
+// The unprotected variant (unprotected/backlog-slot.kdl) frees the slot of any idle agent: statewalk check finds
+// stopAsked, minutesPassDone.
+model "unprotected-backlog-slot"
+fixture "backlog-one-slot"
+
+actor "agent" role="agent"
+
+machine "Turn" {
+    state "Working" initial=#true observe="the item has no slot note: its agent works"
+    state "Done" observe="its Stop said: nothing runs, nothing scheduled, nothing asked"
+    state "Asked" observe="its closing message ends on a question"
+    state "Behind" observe="its turn is over, a background job still runs"
+    state "Unsaid" observe="its Stop carried no account (an older Claude Code)"
+    instance "turn"
+
+    action "prompt" environment=#true description="UserPromptSubmit: the user gives it more to do" {
+        move from="Done" to="Working"
+        move from="Asked" to="Working"
+        move from="Behind" to="Working"
+        move from="Unsaid" to="Working"
+        roles "agent"
+        effect instance="slot" from="Free" to="Held"
+    }
+    action "stopDone" environment=#true description="Stop: no background task, no wake-up, a closing statement" {
+        move from="Working" to="Done"
+        roles "agent"
+    }
+    action "stopAsked" environment=#true description="Stop: the closing message ends on a question" {
+        move from="Working" to="Asked"
+        roles "agent"
+    }
+    action "stopBehind" environment=#true description="Stop: a background shell still runs" {
+        move from="Working" to="Behind"
+        roles "agent"
+    }
+    action "stopUnsaid" environment=#true description="Stop without background_tasks, session_crons or a closing message" {
+        move from="Working" to="Unsaid"
+        roles "agent"
+    }
+    action "reminder" environment=#true description="Notification: Claude Code repeats that it sits idle" {
+        move from="Done" to="Done"
+        move from="Asked" to="Asked"
+        move from="Behind" to="Behind"
+        move from="Unsaid" to="Unsaid"
+        roles "agent"
+    }
+    action "lateStop" environment=#true description="a Stop of the turn before, that said it was done, lands only now" {
+        move from="Working" to="Working"
+        move from="Done" to="Done"
+        move from="Asked" to="Asked"
+        move from="Behind" to="Behind"
+        move from="Unsaid" to="Unsaid"
+        roles "agent"
+    }
+}
+
+machine "Slot" {
+    state "Held" initial=#true observe="the item counts towards the running cap"
+    state "Free" observe="finished, waiting for you: it does not count"
+    instance "slot"
+
+    action "minutesPassDone" environment=#true description="five minutes pass at the prompt of an agent that is done" {
+        move from="Held" to="Free"
+        roles "agent"
+        clock by="PT5M"
+        requires "turn is Done or turn is Asked or turn is Behind or turn is Unsaid" bound=#true
+        effect instance="next" from="Queued" to="Started"
+    }
+    action "minutesPassHeld" environment=#true description="five minutes pass while it works, or idles without being done" {
+        move from="Held" to="Held"
+        roles "agent"
+        clock by="PT5M"
+        requires "turn is Working" bound=#true
+    }
+}
+
+machine "Next" {
+    state "Queued" initial=#true observe="queued, waiting for the running cap"
+    state "Started" observe="running in its own terminal"
+    instance "next"
+
+    action "endsWhileHeld" environment=#true description="its terminal ends and another item is queued; the slot is held" {
+        move from="Started" to="Queued"
+        roles "agent"
+        requires "slot is Held" bound=#true
+    }
+    action "endsWhileFree" environment=#true description="its terminal ends and another item is queued; it starts at once" {
+        move from="Started" to="Started"
+        roles "agent"
+        requires "slot is Free" bound=#true
+    }
+}
+
+invariant "only-a-finished-agent-gives-its-slot-up" "slot is Free => turn is Done"
+invariant "a-free-slot-is-used" "slot is Free => next is Started"

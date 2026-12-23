@@ -22,6 +22,13 @@ export const BACKLOG_PRIORITIES: readonly BacklogPriority[] = ['urgent', 'high',
 export const MAX_PROMPT_CHARS = 16_000;
 export const MAX_TITLE_CHARS = 120;
 
+/** The daemon's account of an idle agent's slot (DESIGN.md §5.2). `held: false`: done, its terminal waits for the user. */
+export interface BacklogSlot {
+  held: boolean;
+  idleSince: string | null;
+  text: string | null;
+}
+
 export interface BacklogItem {
   id: string;
   /** The daemon's project key (`origin:…`, `repo:…`, `folder:…`). */
@@ -42,6 +49,8 @@ export interface BacklogItem {
   activity: BacklogActivity | null;
   /** Why its terminal is there: what it asks when it waits on the user (the daemon's `ActivityWhy`). */
   why: ActivityWhy | null;
+  /** A running item whose agent is not working: whether it still counts towards the running cap, and the daemon's words. */
+  slot: BacklogSlot | null;
   attempts: number;
   createdAt: string;
   startedAt: string | null;
@@ -131,6 +140,8 @@ export interface BacklogHostState {
   paused: BacklogPaused;
   maxRunning: number;
   running: number;
+  /** Running items whose agent is done and no longer counts: their terminals wait for the user. */
+  finishedWaiting: number;
   capacity: BacklogCapacity | null;
 }
 
@@ -167,6 +178,7 @@ export function parseBacklogItem(raw: unknown): BacklogItem | null {
     processId: str(r.processId),
     activity: ACTIVITIES.includes(r.activity as BacklogActivity) ? (r.activity as BacklogActivity) : null,
     why: readWhy(r.why) ?? null,
+    slot: parseSlot(r.slot),
     attempts: Math.max(0, Math.trunc(num(r.attempts, 0))),
     createdAt: str(r.createdAt) ?? '',
     startedAt: str(r.startedAt),
@@ -305,6 +317,12 @@ export function worktreeText(item: BacklogItem): string | null {
   return w.state === 'removed' ? 'worktree removed' : `worktree ${w.state}`;
 }
 
+function parseSlot(raw: unknown): BacklogSlot | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const r = raw as Record<string, unknown>;
+  return { held: r.held !== false, idleSince: str(r.idleSince), text: str(r.text) };
+}
+
 /** Whether the item has ended (what "Clear finished" forgets). */
 export function isEnded(item: BacklogItem): boolean {
   return item.state === 'finished' || item.state === 'failed';
@@ -321,6 +339,7 @@ export function parseBacklogHostState(raw: unknown, prior?: BacklogHostState): B
       : (prior?.paused ?? { global: false, projects: [] }),
     maxRunning: num(r.maxRunning, prior?.maxRunning ?? 0),
     running: num(r.running, prior?.running ?? 0),
+    finishedWaiting: num(r.finishedWaiting, prior?.finishedWaiting ?? 0),
     capacity: c ? { provider: str(c.provider), state: str(c.state), text: str(c.text) } : (r.capacity === null ? null : (prior?.capacity ?? null))
   };
 }
@@ -388,7 +407,7 @@ export function groupByProject(
       paused: pausedProjects.includes(project),
       items: ordered,
       queued: list.filter((i) => i.state === 'queued').length,
-      running: list.filter((i) => i.state === 'running' || i.state === 'starting').length
+      running: list.filter((i) => (i.state === 'running' && i.slot?.held !== false) || i.state === 'starting').length
     };
   });
   const lead = (s: BacklogSection) => s.items.find((i) => i.state === 'queued' || i.state === 'running' || i.state === 'starting');
@@ -448,13 +467,14 @@ export function backlogActivityState(item: Pick<BacklogItem, 'state' | 'activity
 }
 
 /** The rail's orb for an item (StateOrb), or null for a queued one (it shows a chip). */
-export function backlogOrb(item: Pick<BacklogItem, 'state' | 'activity'>): OrbState | null {
+export function backlogOrb(item: Pick<BacklogItem, 'state' | 'activity'> & Partial<Pick<BacklogItem, 'slot'>>): OrbState | null {
   switch (item.state) {
     case 'queued': return null;
     case 'starting': return 'working';
     case 'failed': return 'fail';
     case 'finished': return 'done';
     case 'running':
+      if (item.slot && !item.slot.held) return 'done';
       return item.activity === 'needs-input' ? 'needs' : item.activity === 'working' ? 'working' : 'running';
   }
 }
@@ -487,7 +507,8 @@ export function backlogDetail(item: BacklogItem): string | null {
       return item.exitCode === null ? null : `exit ${item.exitCode}`;
     case 'running':
       // The state word already says "needs you": this says what for.
-      if (item.activity === 'needs-input') return backlogAsk(item);
+      if (item.activity === 'needs-input') return backlogAsk(item) ?? (item.slot ? slotText(item.slot) : null);
+      if (item.slot?.text) return slotText(item.slot);
       return item.activity ? ACTIVITY_STATE_LABEL[backlogActivityState(item)!] : null;
     case 'starting':
       return null;
@@ -498,6 +519,15 @@ export function backlogDetail(item: BacklogItem): string | null {
 export function backlogAsk(item: Pick<BacklogItem, 'state' | 'activity' | 'why'>): string | null {
   return item.state === 'running' && item.activity === 'needs-input' && item.why?.level === 'needs-you'
     ? item.why.detail ?? null : null;
+}
+
+/** The daemon's words about an idle agent's slot, and since when: "finished, waiting for you since Dec 21, 14:05". */
+export function slotText(slot: BacklogSlot): string | null {
+  if (!slot.text) return null;
+  const at = slot.idleSince ? new Date(slot.idleSince) : null;
+  if (!at || Number.isNaN(at.getTime())) return slot.text;
+  const when = at.toLocaleString(undefined, { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' });
+  return slot.held ? `${slot.text} (idle since ${when})` : `${slot.text} since ${when}`;
 }
 
 /** "2 attempts" — only once it has been tried more than once; a first try says nothing. */
@@ -513,8 +543,9 @@ export function backlogItemLabel(item: BacklogItem): string {
 }
 
 /** "running 2 of 3": the host's line under its header. A max of 0 means the daemon gave none. */
-export function runningText(s: Pick<BacklogHostState, 'running' | 'maxRunning'>): string {
-  return s.maxRunning > 0 ? `running ${s.running} of ${s.maxRunning}` : `running ${s.running}`;
+export function runningText(s: Pick<BacklogHostState, 'running' | 'maxRunning'> & Partial<Pick<BacklogHostState, 'finishedWaiting'>>): string {
+  const running = s.maxRunning > 0 ? `running ${s.running} of ${s.maxRunning}` : `running ${s.running}`;
+  return s.finishedWaiting ? `${running} · ${s.finishedWaiting} waiting for you` : running;
 }
 
 /** Whether an item may be retried (the daemon: failed or finished → queued). */

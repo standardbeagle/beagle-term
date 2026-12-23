@@ -627,7 +627,12 @@ function Confirm-Frontend([int]$Port = $frontendPort, [string]$Name = 'frontend'
         Start-Sleep -Seconds 1
         $ok = Test-Url $url
     } while (-not $ok -and (Get-Date) -lt $deadline)
-    if ($ok) { return $null }
+    if ($ok) {
+        # A fresh Vite transforms the whole app on its first page load, which on a busy box takes longer
+        # than a test's 30 s. global-setup.ts loads the page once, on its own budget, when this is set.
+        $env:BEAGLE_E2E_COLD_FRONTEND = '1'
+        return $null
+    }
     return "frontend (:$Port) could not be started (2 min). Log: .tman\$Alias.log. By hand: $command"
 }
 
@@ -1320,6 +1325,7 @@ for ($n = 1; $n -le $totalBatches; $n++) {
     $began = Get-Date
     & $pnpm exec playwright test '--reporter=./fixtures/agent-refusals-reporter.ts,list,json' @batch
     $exit = $LASTEXITCODE
+    Remove-Item Env:BEAGLE_E2E_COLD_FRONTEND -ErrorAction SilentlyContinue # warm from here on
     $minutes = [math]::Round(((Get-Date) - $began).TotalMinutes, 1)
 
     $record = [ordered]@{
