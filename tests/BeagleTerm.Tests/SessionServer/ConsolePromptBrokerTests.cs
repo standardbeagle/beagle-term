@@ -344,6 +344,41 @@ public sealed class ConsolePromptBrokerTests
         Assert.Equal(ConsolePromptBroker.Outcome.Answered, broker.Ended(open.PromptId)!.Outcome);
     }
 
+    /// <summary>
+    /// The one who comes second, before the ending is recorded, hears the same outcome as the record: a cancel read
+    /// "already answered" there.
+    /// </summary>
+    [Theory]
+    [InlineData(true, "cancelled")]
+    [InlineData(false, "answered")]
+    public async Task HowItEnded_IsKnownFromTheMomentItIsDecided(bool cancels, string outcome)
+    {
+        var broker = new ConsolePromptBroker();
+        var sink = new Sink();
+        // The prompt goes on to record its ending only once its opening has been sent.
+        var sending = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var reporter = sink.Reporter with
+        {
+            Notify = n => n.Contains("sm.promptOpened") ? sending.Task : sink.Reporter.Notify(n),
+        };
+        var asking = broker.For("sm-1", "ex-1", reporter).AskAsync(SecureToken, CancellationToken.None);
+        var open = Assert.Single(broker.OpenFor("sm-1"));
+        Assert.Null(broker.Ended(open.PromptId));
+
+        var answer = cancels ? null : new ConsolePromptAnswer(new Dictionary<string, string> { ["token"] = Secret });
+        Assert.True(broker.TryAnswer(open.PromptId, answer, ClientKinds.Desktop));
+        Assert.False(broker.TryAnswer(open.PromptId, null, ClientKinds.Web));
+
+        var decided = broker.Ended(open.PromptId);
+        Assert.Equal(outcome, ConsolePromptBroker.OutcomeWord(decided!.Outcome));
+        Assert.Equal(ClientKinds.Desktop, decided.On);
+
+        sending.SetResult();
+        await Record.ExceptionAsync(() => asking.WaitAsync(TestTimeouts.Hang));
+        var recorded = broker.Ended(open.PromptId);
+        Assert.Equal((decided.Outcome, decided.On), (recorded!.Outcome, recorded.On));
+    }
+
     [Fact]
     public void ASecretIsCarried_ByACredentialOrAnyMaskedField_AndByNothingElse()
     {
