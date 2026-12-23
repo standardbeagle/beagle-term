@@ -1,3 +1,4 @@
+using BeagleTerm.App.Transfers;
 using System.Formats.Tar;
 using System.Globalization;
 using System.IO.Compression;
@@ -232,7 +233,8 @@ public sealed class TreeDownloadStaging : IDisposable
 {
     internal const string StagingPrefix = ".beagle-download-";
 
-    private bool _committed;
+    /// <summary>The tree has its name, or was kept without one: either way it is the user's now.</summary>
+    private bool _settled;
 
     private TreeDownloadStaging(string parentDir, string name, string stagingDir)
     {
@@ -260,36 +262,36 @@ public sealed class TreeDownloadStaging : IDisposable
 
     /// <summary>
     /// Renames the staged tree to the first free name of <c>name</c>, <c>name (2)</c>, <c>name (3)</c>…
-    /// and returns it. An existing folder of that name is never entered: the rename either creates
-    /// the name or fails, and a failure moves on to the next one.
+    /// and returns it. An existing folder of that name is never entered. A tree that arrived whole and
+    /// cannot be renamed is kept, and the exception says where.
     /// </summary>
-    public string Commit()
+    internal async Task<string> CommitAsync(CancellationToken ct, FinishedDownload.Steps? steps = null)
     {
-        for (var i = 1; i < 10_000; i++)
+        try
         {
-            var candidate = Path.Combine(ParentDir, CandidateName(Name, i));
-            if (Directory.Exists(candidate) || File.Exists(candidate)) continue;
-            try
-            {
-                Directory.Move(StagingDir, candidate);
-                _committed = true;
-                return candidate;
-            }
-            catch (IOException) when (Directory.Exists(candidate) || File.Exists(candidate))
-            {
-                // lost the name to a concurrent writer: take the next one
-            }
+            var final = await FinishedDownload.PlaceAsync(StagingDir, ParentDir,
+                i => FinishedDownload.FitName(Name, i == 0 ? "" : i < 10_000 ? $" ({i + 1})" : $" ({Guid.NewGuid():N})", ""),
+                steps ?? FinishedDownload.Steps.ForFolder, ct);
+            _settled = true;
+            return final;
         }
-        throw new IOException("No free name for the downloaded folder");
+        catch (FileDownloadException ex) when (ex.Reason == FileDownloadFailure.Kept)
+        {
+            _settled = true;
+            throw;
+        }
+        catch (OperationCanceledException)
+        {
+            // Whatever held the rename up may refuse the delete too, and nothing looks for a staging directory later.
+            await FinishedDownload.DiscardAsync(() => Directory.Delete(StagingDir, recursive: true), steps?.Wait);
+            throw;
+        }
     }
 
-    /// <summary>The i-th name tried: <c>name</c>, then <c>name (2)</c>, <c>name (3)</c>…</summary>
-    public static string CandidateName(string name, int i) => i <= 1 ? name : $"{name} ({i})";
-
-    /// <summary>Deletes the staging directory unless it was committed. Never throws.</summary>
+    /// <summary>Deletes the staging directory unless the tree was placed or kept. Never throws.</summary>
     public void Dispose()
     {
-        if (_committed) return;
+        if (_settled) return;
         try
         {
             // Recursive delete removes a symbolic link as a link; it never follows one.
