@@ -1,7 +1,7 @@
 // e2e: linux
 /**
  * The desktop's link menu and "Save to computer" (link-actions.ts, the model the phone's link sheet shares;
- * files:saveLocal), on the computer's own session server.
+ * transfer:download; an editor's unsaved text: files:saveLocal), on the computer's own session server.
  *
  *  - Right-clicking a printed file path offers what the terminal can do with it — Open in viewer, Open in editor,
  *    Save to this computer, Copy path, Insert path at prompt, Reveal in file tree — and right-clicking an address
@@ -116,8 +116,8 @@ test.describe('desktop link menu and save to computer', () => {
     // What crossed the wire for a save, and what the page said: printed when the test fails.
     const trace: string[] = [];
     page.on('websocket', (ws) => {
-      ws.on('framesent', (f) => { if (String(f.payload).includes('saveLocal')) trace.push(`>> ${String(f.payload).slice(0, 400)}`); });
-      ws.on('framereceived', (f) => { if (String(f.payload).includes('saveLocal')) trace.push(`<< ${String(f.payload).slice(0, 400)}`); });
+      ws.on('framesent', (f) => { if (/saveLocal|transfer:/.test(String(f.payload))) trace.push(`>> ${String(f.payload).slice(0, 400)}`); });
+      ws.on('framereceived', (f) => { if (/saveLocal|transfer:/.test(String(f.payload))) trace.push(`<< ${String(f.payload).slice(0, 400)}`); });
     });
     page.on('console', (m) => { if (m.type() === 'error') trace.push(`console: ${m.text().slice(0, 400)}`); });
     page.on('pageerror', (e) => trace.push(`pageerror: ${e.message}`));

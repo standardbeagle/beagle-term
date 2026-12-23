@@ -17,7 +17,7 @@
  */
 import type { RpcOptions, RpcOutcome } from '$lib/stores/rpc';
 
-/** The daemon's cap on a file attached or downloaded (`FileRpcHandler.MaxFileBytes`), checked here to fail at once. */
+/** The daemon's cap on a file attached (`FileRpcHandler.MaxFileBytes`), checked here to fail at once. Saving a file has none. */
 export const MAX_TRANSFER_BYTES = 50 * 1024 * 1024;
 
 /** Raw bytes per upload chunk: its base64 and the frame around it stay well under a phone's 256 KB frame bound. */
@@ -141,14 +141,15 @@ export interface DownloadedFile {
 }
 
 /**
- * Reads a file from the host, in slices, as a Blob. `path` may be as a terminal printed it when `processId` names
+ * Reads a file from the host into memory, to show it here; never to save it (the phone's `device-download.ts`, the
+ * desktop's `save-local.ts`: those take any size and hold one slice). So the caller says how much it will hold. `path` may be as a terminal printed it when `processId` names
  * the terminal: its host decides which file that is (`process.resolvePath`), as for a click on the desktop.
  */
 export async function downloadFromHost(
   path: string,
   route: Record<string, unknown>,
   tryRequest: TryRequest,
-  options: { processId?: string | null; onProgress?: (got: number, total: number) => void; signal?: AbortSignal } = {}
+  options: { maxBytes: number; processId?: string | null; onProgress?: (got: number, total: number) => void; signal?: AbortSignal }
 ): Promise<DownloadedFile> {
   const parts: Uint8Array[] = [];
   let offset = 0;
@@ -172,8 +173,10 @@ export async function downloadFromHost(
       name = slice.name || name;
       mimeType = slice.mimeType || mimeType;
     }
-    total = slice.totalSize ?? 0;
-    if (total > MAX_TRANSFER_BYTES) throw new TransferError(`It is larger than ${MAX_TRANSFER_BYTES / (1024 * 1024)} MB.`, 'too-large');
+    const length = slice.totalSize ?? 0;
+    if (length > options.maxBytes) throw new TransferError(`It is larger than ${Math.floor(options.maxBytes / (1024 * 1024))} MB, too large to show here.`, 'too-large-to-show');
+    if (!first && length !== total) throw new TransferError('The file changed while it was read. Try again.', 'changed');
+    total = length;
     const bytes = base64ToBytes(slice.data ?? '');
     parts.push(bytes);
     offset += bytes.length;
@@ -182,20 +185,6 @@ export async function downloadFromHost(
     if (offset >= total || bytes.length === 0) break;
   }
   return { path: resolved, name, blob: new Blob(parts as BlobPart[], { type: mimeType }) };
-}
-
-/** Hands a Blob to the browser to save under `name` (an `<a download>` on an object URL). */
-export function saveBlob(blob: Blob, name: string, doc: Document = document): void {
-  const url = URL.createObjectURL(blob);
-  const a = doc.createElement('a');
-  a.href = url;
-  a.download = name;
-  a.rel = 'noopener';
-  doc.body.appendChild(a);
-  a.click();
-  a.remove();
-  // Long enough for the browser to have started the save.
-  setTimeout(() => URL.revokeObjectURL(url), 60_000);
 }
 
 /**

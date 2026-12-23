@@ -294,6 +294,8 @@ internal sealed class WebHost : IAsyncDisposable
     public async ValueTask DisposeAsync()
     {
         _sweep?.Dispose();
+        // Before the server stops: it waits for the requests that are still answering.
+        _auth.Downloads?.Dispose();
         _auth.Hub.Dispose();
         if (_app is { } app)
         {
@@ -355,6 +357,7 @@ internal sealed class WebHost : IAsyncDisposable
                 DiagnosticLog.Log($"[WebHost] push not available: {ex.GetType().Name}");
             }
             auth.Push = push;
+            using var downloads = new WebDownloads(auth, router.HostFiles.OpenAsync);
             await using var host = new WebHost(options, auth, push);
             try
             {
