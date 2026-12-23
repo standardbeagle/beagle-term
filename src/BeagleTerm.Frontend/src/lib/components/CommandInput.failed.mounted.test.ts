@@ -69,6 +69,8 @@ beforeEach(async () => {
   await connecting;
   vi.spyOn(desktopStore, 'activeForegroundProcess', 'get')
     .mockReturnValue({ id: 'p1', type: 'powershell', sessionManagerId: 'sm-1' } as never);
+  // Its own session is up: until then the line is disabled, and a disabled field takes no focus.
+  vi.spyOn(desktopStore, 'isSessionReady', 'get').mockReturnValue(true);
   vi.spyOn(desktopStore, 'inputBuffer', 'get').mockImplementation(() => line);
   vi.spyOn(desktopStore, 'setInput').mockImplementation((v: string) => { line = v; });
   host = document.createElement('div');
@@ -103,6 +105,7 @@ describe("clearing the last command's error from the bar", () => {
 
   it('a touch on the X does not raise the on-screen keyboard', async () => {
     inputMode.note('touch');
+    expect(input().disabled).toBe(false);
     host.querySelector<HTMLButtonElement>('[data-testid="command-failed-clear"]')!.click();
     await tick();
     expect(message()).toBeNull();
