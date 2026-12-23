@@ -264,7 +264,7 @@ test.describe('the question panel beside the terminals, or above them', () => {
     await page.locator(active).getByTestId('post-marker').first().click();
     await expect(card).toContainText(`Which store for three ${token}?`, { timeout: 15_000 });
     await term.click();
-    const before = await terminalNow(term);
+    const untabbed = await terminalNow(term);
     const data = join(dir, 'tall.json');
     writeFileSync(data, JSON.stringify({ markdown: Array.from({ length: 60 }, (_, i) => `${i + 1}. step ${i + 1}`).join('\n') }));
     await page.keyboard.type(`Get-Content -Raw ${psQuote(data)} | & ${psQuote(bc)} surface post tall-${token} --kind markdown --title Steps --placement panel --data -`);
@@ -277,7 +277,7 @@ test.describe('the question panel beside the terminals, or above them', () => {
     await page.waitForTimeout(400);
     // A terminal with a panel tab has the whole pane, no longer a card in a transcript: it may gain rows, never lose them.
     const behind = await terminalNow(term);
-    expect(behind.rows, 'the panel took rows from the terminal').toBeGreaterThanOrEqual(before.rows);
+    expect(behind.rows, 'the panel took rows from the terminal').toBeGreaterThanOrEqual(untabbed.rows);
     // Going between the tabs leaves it as it is: its program sees no resize.
     await tab('cli').locator('.glyph.own').click();
     await expect(tab('cli')).toHaveAttribute('aria-selected', 'true');
