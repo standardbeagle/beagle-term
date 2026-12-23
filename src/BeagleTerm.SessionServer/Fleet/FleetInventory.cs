@@ -45,6 +45,9 @@ internal sealed record FleetMachineSpec(
     /// <summary>When the machine is taken for maintenance (<c>window at="02:30" minutes=20 day="sunday" what="updates" zone="America/Chicago"</c>).</summary>
     public IReadOnlyList<FleetWindow> Maintenance { get; init; } = [];
 
+    /// <summary>Said of the file's windows that are not in <see cref="Maintenance"/>, or null when all are.</summary>
+    public string? MaintenanceProblem { get; init; }
+
     /// <summary>
     /// Why this daemon cannot poll the surface (<see cref="Reach"/> is <c>none</c>): the entry is still
     /// shown, marked unreachable with this reason, never dropped.
@@ -66,6 +69,7 @@ internal static class FleetInventory
 {
     internal const int MaxMachines = 64;
     internal const int MaxFileBytes = 256 * 1024;
+    internal const int MaxWindows = 16;
 
     internal static readonly IReadOnlySet<string> Roles =
         new HashSet<string>(StringComparer.Ordinal) { "hub", "runner", "e2e", "dev", "wsl", "ssh", "local" };
@@ -174,6 +178,8 @@ internal static class FleetInventory
                 : name.EndsWith("-win", StringComparison.OrdinalIgnoreCase) && names.Contains(name[..^4]) ? name[..^4]
                 : name;
             var role = Str("role") is { } r && Roles.Contains(r) ? r : reach == "local" ? "local" : reach == "wsl" ? "wsl" : "ssh";
+            var windowNodes = node.Children.Where(c => c.Name == "window").ToList();
+            var windows = windowNodes.Take(MaxWindows).Select(WindowOf).OfType<FleetWindow>().ToList();
             list.Add(new FleetMachineSpec(name, reach, ssh, wsl, role, Str("fit"), kind, host, os, surface,
                 ReserveOf(node.Child("user-reserve")),
                 node.Value("agent-slots") is double slots and >= 1 and <= 256 && slots == Math.Floor(slots) ? (int)slots : null)
@@ -191,7 +197,13 @@ internal static class FleetInventory
                     .Select(c => new FleetCiRunner(c.Value("dir") as string,
                         c.Value("cores") is double cc and >= 0 ? cc : null, MemOf(c.Value("mem"))))
                     .ToList(),
-                Maintenance = node.Children.Where(c => c.Name == "window").Take(16).Select(WindowOf).OfType<FleetWindow>().ToList(),
+                Maintenance = windows,
+                MaintenanceProblem = (windowNodes.Count - windows.Count) switch
+                {
+                    0 => null,
+                    1 => "1 maintenance window in the machine inventory could not be used",
+                    var n => $"{n} maintenance windows in the machine inventory could not be used",
+                },
                 Unreachable = reach == "none" ? "the inventory gives no ssh or wsl target for it" : null,
             });
         }

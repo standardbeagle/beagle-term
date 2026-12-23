@@ -23,6 +23,15 @@ public static class OutlookMachineStates
     public const string Unknown = "unknown";
 }
 
+/// <summary>What <see cref="OutlookRun.State"/> can be.</summary>
+public static class OutlookRunStates
+{
+    public const string Running = "running";
+    /// <summary>It takes the room without running anything, until whoever has it lets it go.</summary>
+    public const string Held = "held";
+    public const string Waiting = "waiting";
+}
+
 /// <summary>Response to <c>machines.outlook</c>. Times are milliseconds since 1970.</summary>
 /// <param name="Schedules">Whether something here decides what runs when; false for a computer on its own, where no run is listed.</param>
 /// <param name="Text">What a reader must know about the whole answer, or null.</param>
@@ -34,7 +43,7 @@ public sealed record MachineOutlookResponse(
     [property: JsonPropertyName("text")] string? Text = null);
 
 /// <summary>One machine. A figure that is absent is unknown, never zero.</summary>
-/// <param name="Text">Why it is not <c>ok</c>, or what holds it back.</param>
+/// <param name="Text">Why it is not <c>ok</c>, what holds it back, or what is left out of it.</param>
 /// <param name="AsOf">When it was last read; absent when it never was.</param>
 /// <param name="RunsTotal">All of its runs; <paramref name="Runs"/> holds at most 200.</param>
 public sealed record OutlookMachine(
@@ -51,10 +60,13 @@ public sealed record OutlookMachine(
     [property: JsonPropertyName("maintenance")] IReadOnlyList<OutlookMaintenance> Maintenance);
 
 /// <summary>
-/// One run on a machine. The expected times are estimates from how long this work took before
-/// (<paramref name="BasisRuns"/> times), never a promise; absent means there is no basis for one.
+/// One run on a machine. The expected times are estimates, never a promise; absent means there is no basis for one.
 /// </summary>
-/// <param name="State"><c>running</c> or <c>waiting</c>.</param>
+/// <param name="State">One of <see cref="OutlookRunStates"/>.</param>
+/// <param name="ExpectedStartAt">When the runs before it are likely to have made room, so it is no better known than their ends.</param>
+/// <param name="ExpectedEndAt">Its start, or expected start, and <paramref name="ExpectedSeconds"/>. Absent once it has run longer.</param>
+/// <param name="ExpectedSeconds">What this work took before, at the longer end; absent with fewer than three runs to go by.</param>
+/// <param name="BasisRuns">How many times this work ran before.</param>
 /// <param name="Place">Its place in the machine's line, 1 first.</param>
 /// <param name="Priority">−9 to 9; higher goes first.</param>
 /// <param name="HoldsPlace">Later runs that would delay it are held back, until <paramref name="HoldsPlaceUntil"/>.</param>
@@ -71,6 +83,7 @@ public sealed record OutlookRun(
     [property: JsonPropertyName("startedAt")] long? StartedAt = null,
     [property: JsonPropertyName("expectedStartAt")] long? ExpectedStartAt = null,
     [property: JsonPropertyName("expectedEndAt")] long? ExpectedEndAt = null,
+    [property: JsonPropertyName("expectedSeconds")] long? ExpectedSeconds = null,
     [property: JsonPropertyName("basisRuns")] int? BasisRuns = null,
     [property: JsonPropertyName("place")] int? Place = null,
     [property: JsonPropertyName("priority")] int? Priority = null,

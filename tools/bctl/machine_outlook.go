@@ -13,9 +13,9 @@ import (
 const machinesUsage = `Usage: bctl machines [--json] [--host <uri>]
 
 The machines work can run on: what each has free, what runs and waits there with when it is likely to
-end and start, and when it is taken for maintenance. Expected times are estimates from how long the
-same work took before; "no estimate" means there is nothing to go by. A computer on its own shows what
-it has free.`
+end and start, and when it is taken for maintenance. Expected times are estimates: an end from how long
+the same work took before, a start from when the runs before it are likely to end. "No estimate" means
+there is nothing to go by. A computer on its own shows what it has free.`
 
 type outlookRun struct {
 	State           string `json:"state"`
@@ -25,7 +25,7 @@ type outlookRun struct {
 	StartedAt       int64  `json:"startedAt"`
 	ExpectedStartAt int64  `json:"expectedStartAt"`
 	ExpectedEndAt   int64  `json:"expectedEndAt"`
-	BasisRuns       int    `json:"basisRuns"`
+	ExpectedSeconds int64  `json:"expectedSeconds"`
 	WaitingOn       string `json:"waitingOn"`
 	HoldsPlace      bool   `json:"holdsPlace"`
 	HoldsPlaceUntil int64  `json:"holdsPlaceUntil"`
@@ -138,7 +138,7 @@ func renderOutlook(out io.Writer, v outlookView) {
 		fmt.Fprintln(out, line)
 		w := tabwriter.NewWriter(out, 0, 4, 2, ' ', 0)
 		for _, r := range m.Runs {
-			fmt.Fprintf(w, "  %s\t%s\t%s\t%s\n", stripControl(r.State), oneLine(stripControl(r.Label), 40), oneLine(stripControl(r.Project), 30), outlookWhen(r, m.State == "ok", clock))
+			fmt.Fprintf(w, "  %s\t%s\t%s\t%s\n", stripControl(r.State), oneLine(stripControl(r.Label), 40), oneLine(stripControl(r.Project), 30), outlookWhen(r, m.State == "ok", v.At, clock))
 		}
 		w.Flush()
 		if n := m.RunsTotal - len(m.Runs); n > 0 {
@@ -157,17 +157,25 @@ func renderOutlook(out io.Writer, v outlookView) {
 	}
 }
 
-func outlookWhen(r outlookRun, current bool, clock func(int64) string) string {
+func outlookWhen(r outlookRun, current bool, now int64, clock func(int64) string) string {
 	var parts []string
 	switch {
 	case !current:
 		parts = append(parts, "last known")
+	case r.State == "held":
+		parts = append(parts, "held until it is released")
 	case r.State == "running" && r.ExpectedEndAt > 0:
 		parts = append(parts, "expected to end about "+clock(r.ExpectedEndAt))
+	case r.State == "running" && r.StartedAt > 0 && r.ExpectedSeconds > 0 && r.StartedAt+r.ExpectedSeconds*1000 <= now:
+		parts = append(parts, "running longer than it usually does")
 	case r.State == "running":
 		parts = append(parts, "no estimate of its end")
 	case r.ExpectedStartAt > 0:
-		parts = append(parts, "expected to start about "+clock(r.ExpectedStartAt))
+		text := "expected to start about " + clock(r.ExpectedStartAt)
+		if r.ExpectedEndAt > 0 {
+			text += " and end about " + clock(r.ExpectedEndAt)
+		}
+		parts = append(parts, text)
 	default:
 		parts = append(parts, "no estimate of its start")
 	}
@@ -188,8 +196,10 @@ func machinesMCPTools() []mcpTool {
 	return []mcpTool{{
 		Name: "machine_outlook",
 		Description: "The machines work can run on: what each has free (freeCores, freeMemMb), what runs and waits there, and maintenance " +
-			"in the next 7 days. Each time has a twin ending in Local, in the user's time zone. expectedStartAt and expectedEndAt are " +
-			"estimates from how long the same work took before (basisRuns times), never a promise; absent means there is no basis. " +
+			"in the next 7 days. Each time has a twin ending in Local, in the user's time zone. expectedEndAt is an " +
+			"estimate from how long the same work took before (expectedSeconds, from basisRuns runs); expectedStartAt is one from when " +
+			"the runs before it are likely to end. Neither is a promise, and absent means there is no basis. State held: a lease or " +
+			"reservation that takes the room without running anything. " +
 			"holdsPlace: later runs that would delay it wait. A machine whose state is away shows what was last known (asOf). " +
 			"schedules false: this computer schedules nothing, so only what it has free is given. A figure that is absent is unknown, not zero.",
 		InputSchema: schema(map[string]map[string]any{

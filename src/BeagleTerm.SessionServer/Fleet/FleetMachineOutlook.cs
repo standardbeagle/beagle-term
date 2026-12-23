@@ -31,14 +31,15 @@ internal sealed class FleetMachineOutlook(FleetAllocations allocations, TimeProv
     internal static readonly TimeSpan Ahead = TimeSpan.FromDays(7);
 
     public MachineOutlookReading? Read() =>
-        From(allocations.Snapshot(), allocations.Machines.ToDictionary(m => m.Name, m => m.Maintenance, StringComparer.OrdinalIgnoreCase),
+        From(allocations.Snapshot(), allocations.Machines.ToDictionary(m => m.Name, StringComparer.OrdinalIgnoreCase),
             (time ?? TimeProvider.System).GetUtcNow());
 
     /// <summary>Null when the only machine is this one and nothing schedules on it: then what it measures of itself says more.</summary>
-    internal static MachineOutlookReading? From(FleetSnapshotWire snap, IReadOnlyDictionary<string, IReadOnlyList<FleetWindow>> maintenance, DateTimeOffset now)
+    internal static MachineOutlookReading? From(FleetSnapshotWire snap, IReadOnlyDictionary<string, FleetMachineSpec> specs, DateTimeOffset now)
     {
-        if (snap.Machines.Count == 0 || snap.Machines is [{ State: "no-tman" or "unknown", Reach: "local" }]) return null;
         var runs = snap.Allocations.Where(IsRun).ToLookup(a => a.Machine, StringComparer.OrdinalIgnoreCase);
+        if (snap.Machines.Count == 0
+            || snap.Machines is [{ Reach: "local" } only] && (only.State is "no-tman" or "unknown" || WorkQueue(only) is null && !runs.Contains(only.Name))) return null;
         var machines = snap.Machines.Select(m =>
         {
             var state = m.State switch { "ok" => OutlookMachineStates.Ok, "stale" or "unreachable" or "asleep" => OutlookMachineStates.Away, _ => OutlookMachineStates.Unknown };
@@ -46,43 +47,59 @@ internal sealed class FleetMachineOutlook(FleetAllocations allocations, TimeProv
             var ids = here.Select(a => a.Id).ToHashSet(StringComparer.Ordinal);
             // A run inside another uses that one's booking.
             here.RemoveAll(a => a.TmanParentId is { } parent && ids.Contains(parent));
-            var listed = here.Select(a => Run(a, state == OutlookMachineStates.Ok))
-                .OrderBy(r => r.State == "running" ? 0 : 1).ThenBy(r => r.Place ?? int.MaxValue)
+            var listed = here.Select(a => Run(a, state == OutlookMachineStates.Ok, now))
+                .OrderBy(r => r.State switch { OutlookRunStates.Running => 0, OutlookRunStates.Held => 1, _ => 2 }).ThenBy(r => r.Place ?? int.MaxValue)
                 .ThenBy(r => r.ExpectedEndAt ?? long.MaxValue).ThenBy(r => r.StartedAt ?? r.QueuedAt).ThenBy(r => r.Id, StringComparer.Ordinal)
                 .ToList();
-            var (cores, mem) = state == OutlookMachineStates.Ok ? Free(m) : (null, null);
-            return new OutlookMachine(m.Name, state, m.Error ?? m.NoCoresWhy, state == OutlookMachineStates.Ok ? m.PolledAt : m.AnsweredAt,
+            var (cores, mem, full) = state == OutlookMachineStates.Ok ? Free(m) : (null, null, null);
+            var spec = specs.GetValueOrDefault(m.Name);
+            return new OutlookMachine(m.Name, state, Join(m.Error ?? m.NoCoresWhy, full, spec?.MaintenanceProblem), state == OutlookMachineStates.Ok ? m.PolledAt : m.AnsweredAt,
                 m.Capacity?.Cores, m.Capacity?.MemMb, cores, mem, listed.Take(MaxRuns).ToList(), listed.Count,
-                (maintenance.GetValueOrDefault(m.Name) ?? []).SelectMany(w => w.Next(now, Ahead).Select(t =>
+                (spec?.Maintenance ?? []).SelectMany(w => w.Next(now, Ahead).Select(t =>
                         new OutlookMaintenance(t.From.ToUnixTimeMilliseconds(), t.Until.ToUnixTimeMilliseconds(), w.What)))
                     .OrderBy(w => w.From).ToList());
         }).ToList();
-        var text = snap.InventoryProblem ?? (snap.AllocationsOmitted is { } n ? $"{n} more runs are not listed" : null);
+        var text = Join(snap.InventoryProblem, snap.AllocationsOmitted is { } n ? $"{n} more runs are not listed" : null);
         return new MachineOutlookReading(machines, text);
     }
 
-    /// <summary>What takes a machine's room for a time: not a service, nor an agent's place in the agents line.</summary>
-    private static bool IsRun(FleetAllocationWire a) =>
-        !a.Service && a.Kind is not ("agent" or "subagent") && a.Queue != FleetAllocations.AgentsQueue;
+    private static string? Join(params string?[] texts) => string.Join("; ", texts.Where(t => !string.IsNullOrEmpty(t))) is { Length: > 0 } text ? text : null;
 
-    private static OutlookRun Run(FleetAllocationWire a, bool current)
+    /// <summary>What takes a machine's room for a time: not what has ended, a service, nor an agent's place in the agents line.</summary>
+    private static bool IsRun(FleetAllocationWire a) =>
+        a.State != "exited" && !a.Service && a.Kind is not ("agent" or "subagent") && a.Queue != FleetAllocations.AgentsQueue;
+
+    private static OutlookRun Run(FleetAllocationWire a, bool current, DateTimeOffset now)
     {
         var waiting = a.State is "waiting" or "queued";
-        return new OutlookRun(a.Id, waiting ? "waiting" : "running",
+        // A lease or a reservation takes the room without running anything, until it is released.
+        var held = !waiting && (a.Hold || a.State == "held");
+        var usual = a.PredictedRuns >= FleetEstimates.MinRuns && a.PredictedWallSeconds is { } wall ? (long?)Math.Round(wall) : null;
+        var start = waiting && current ? a.EstimatedStartAt : null;
+        // tman gives a run without a history, or past its usual length, its own age again as the rest: a guess, not shown.
+        var end = waiting ? start + usual * 1000
+            : current && !held && a.AdmittedAt + usual * 1000 > now.ToUnixTimeMilliseconds() ? a.EstimatedEndAt : null;
+        return new OutlookRun(a.Id, waiting ? OutlookRunStates.Waiting : held ? OutlookRunStates.Held : OutlookRunStates.Running,
             a.Name ?? a.Program ?? a.Reason ?? (a.Source == "lease" ? "reserved" : a.Kind), a.Kind,
             a.Origin?.Project ?? a.Repo,
             a.Origin is { ProcessId: not null } o ? new OutlookTerminal(o.Host, o.ProcessId, o.Name ?? o.Agent) : null,
             a.Cores, a.MemMb, a.QueuedAt, waiting ? null : a.AdmittedAt,
-            waiting && current ? a.EstimatedStartAt : null, !waiting && current ? a.EstimatedEndAt : null,
-            a.PredictedRuns, waiting ? a.Position : null, a.Priority, waiting ? a.WaitingOn ?? a.WaitReason : null,
+            start, end, usual, a.PredictedRuns, waiting ? a.Position : null, a.Priority, waiting ? a.WaitingOn ?? a.WaitReason : null,
             waiting && a.Reserved == true ? true : null, waiting && a.Reserved == true ? a.ReservedUntil : null);
     }
 
-    /// <summary>What a new run could have: measured where the machine's tman admits by measure, else what is not booked.</summary>
-    private static (double? Cores, long? MemMb) Free(FleetMachineWire m)
+    private static FleetQueueWire? WorkQueue(FleetMachineWire m) => m.Queues.FirstOrDefault(q => q.Name != FleetAllocations.AgentsQueue);
+
+    /// <summary>
+    /// What a new run could have: measured where the machine's tman admits by measure, else what is not booked. Nothing,
+    /// with the reason, while it lets no run in.
+    /// </summary>
+    private static (double? Cores, long? MemMb, string? Full) Free(FleetMachineWire m)
     {
-        if (m.Queues.FirstOrDefault(q => q.Name != FleetAllocations.AgentsQueue) is not { } queue) return (null, null);
+        if (WorkQueue(m) is not { } queue) return (null, null, null);
+        if (queue.ExclusiveHeld) return (0, 0, "a run holds the machine alone");
+        if (queue.Measured is { Mode: "on", Closed: { } closed }) return (0, 0, "it lets no new run in: " + closed);
         var (cores, mem) = queue.Measured is { Mode: "on", FreeCores: { } c, FreeMemMb: { } mb } ? (c, mb) : (queue.Free.Cores, queue.Free.MemMb);
-        return (Math.Max(0, cores), Math.Max(0, mem));
+        return (Math.Max(0, cores), Math.Max(0, mem), null);
     }
 }

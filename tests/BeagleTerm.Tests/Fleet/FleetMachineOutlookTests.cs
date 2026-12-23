@@ -19,12 +19,12 @@ public sealed class FleetMachineOutlookTests
            "measured":{"mode":"on","freeCores":9.5,"freeMemMb":2048},
            "reservation":{"holderId":"big","waitingOn":"memory","lapsesAt":"2026-12-19T12:30:00Z"},
            "admitted":[
-             {"id":"suite","state":"running","name":"suite","cores":8,"memMb":8192,"labels":{"kind":"test"},"queuedAt":"2026-12-19T11:50:00Z","admittedAt":"2026-12-19T11:51:00Z","predictedEndAt":"2026-12-19T12:09:00Z"},
+             {"id":"suite","state":"running","name":"suite","cores":8,"memMb":8192,"labels":{"kind":"test"},"queuedAt":"2026-12-19T11:50:00Z","admittedAt":"2026-12-19T11:51:00Z","predictedEndAt":"2026-12-19T12:09:00Z","predicted":{"wallSeconds":1080,"runs":12}},
              {"id":"inner","state":"running","name":"inner","parentId":"suite","cores":2,"memMb":1024,"labels":{"kind":"test"},"admittedAt":"2026-12-19T11:52:00Z"},
              {"id":"web","state":"running","name":"web","service":true,"cores":1,"memMb":512,"admittedAt":"2026-12-19T09:00:00Z"}],
            "waiting":[
              {"id":"big","state":"queued","name":"image","position":1,"cores":12,"memMb":24576,"labels":{"kind":"build"},"queuedAt":"2026-12-19T11:55:00Z","holdsReservation":true,
-              "expectedStartAt":"2026-12-19T12:20:00Z","predictedStartAt":"2026-12-19T12:11:00Z","waitingOn":"memory","priority":3},
+              "expectedStartAt":"2026-12-19T12:20:00Z","predictedStartAt":"2026-12-19T12:11:00Z","waitingOn":"memory","priority":3,"predicted":{"wallSeconds":600,"runs":5}},
              {"id":"next","state":"queued","name":"lint","position":2,"cores":1,"memMb":512,"labels":{"kind":"test"},"queuedAt":"2026-12-19T11:56:00Z","expectedStartAt":null,"predictedStartAt":"2026-12-19T12:12:00Z"}]}]}
         """;
 
@@ -33,13 +33,24 @@ public sealed class FleetMachineOutlookTests
     private static FleetSnapshotWire Snapshot(params (FleetMachineSpec, MachinePoll)[] machines) => FleetAggregator.Build(
         new FleetFacts("i", Now, "hub", machines.ToList(), [], [], [], [], new Dictionary<string, string>(), null), 1);
 
-    private static MachinePoll Poll(string state)
+    private static MachinePoll Poll(string state, string json = Report)
     {
-        var report = TmanJson.ParseQueue(Report)!;
+        var report = TmanJson.ParseQueue(json)!;
         return new MachinePoll(state, state == "ok" ? null : "did not answer", Now, report, [], TmanCaps.From(report, false, false), AnsweredAt: Now.AddHours(-1));
     }
 
-    private static readonly Dictionary<string, IReadOnlyList<FleetWindow>> NoWindows = [];
+    private static readonly Dictionary<string, FleetMachineSpec> NoWindows = [];
+
+    private static OutlookMachine Outlook(string json) => Assert.Single(FleetMachineOutlook.From(Snapshot((Spec("big"), Poll("ok", json))), NoWindows, Now)!.Machines);
+
+    /// <summary>A machine with one work queue: what the queue says besides, and its runs.</summary>
+    private static string Queue(string more, string admitted = "", string waiting = "") => $$"""
+        {"schema":2,"host":{"cores":16,"memMb":32768},"queues":[{"name":"default","budget":{"cores":16,"memMb":32768},"booked":{"cores":4,"memMb":4096},
+         "free":{"cores":12,"memMb":28672},{{more}}"admitted":[{{admitted}}],"waiting":[{{waiting}}]}]}
+        """;
+
+    private static string Running(string id, string more = "") =>
+        $$"""{"id":"{{id}}","state":"running","name":"{{id}}","cores":1,"memMb":512,"labels":{"kind":"test"},"admittedAt":"2026-12-19T11:50:00Z"{{more}}}""";
 
     [Fact]
     public void AMachine_ShowsWhatIsFree_AndItsRunsWithTheOneStartItsTmanStandsBy()
@@ -53,6 +64,7 @@ public sealed class FleetMachineOutlookTests
         var big = machine.Runs[1];
         Assert.Equal(("waiting", "image", At(20), 1, 3, "memory"), (big.State, big.Label, big.ExpectedStartAt, big.Place, big.Priority, big.WaitingOn));
         Assert.Equal((true, At(30)), (big.HoldsPlace, big.HoldsPlaceUntil));
+        Assert.Equal((600L, At(30)), (big.ExpectedSeconds, big.ExpectedEndAt));
         // Its tman says it has no start to give: no other figure takes its place.
         Assert.Equal(((long?)null, (bool?)null), (machine.Runs[2].ExpectedStartAt, machine.Runs[2].HoldsPlace));
     }
@@ -95,11 +107,64 @@ public sealed class FleetMachineOutlookTests
         Assert.Null(problem);
         var spec = Assert.Single(machines);
         Assert.Single(spec.Maintenance);
-        var shown = Assert.Single(FleetMachineOutlook.From(Snapshot((spec, Poll("ok"))), new Dictionary<string, IReadOnlyList<FleetWindow>> { ["big"] = spec.Maintenance }, Now)!.Machines);
+        Assert.Equal("3 maintenance windows in the machine inventory could not be used", spec.MaintenanceProblem);
+        var shown = Assert.Single(FleetMachineOutlook.From(Snapshot((spec, Poll("ok"))), new Dictionary<string, FleetMachineSpec> { ["big"] = spec }, Now)!.Machines);
+        Assert.Equal(spec.MaintenanceProblem, shown.Text);
         var next = Assert.Single(shown.Maintenance);
         var from = DateTimeOffset.Parse("2026-12-20T08:30:00Z", CultureInfo.InvariantCulture);
         Assert.Equal((from.ToUnixTimeMilliseconds(), from.AddMinutes(20).ToUnixTimeMilliseconds(), "updates"), (next.From, next.Until, next.What));
     }
+
+    [Theory]
+    [InlineData("\"exclusiveHeld\":true,", "a run holds the machine alone")]
+    [InlineData("\"measured\":{\"mode\":\"on\",\"freeCores\":9,\"freeMemMb\":9000,\"closed\":\"short of memory\"},", "it lets no new run in: short of memory")]
+    public void AMachineThatLetsNoRunIn_HasNothingFree_AndSaysWhy(string more, string why)
+    {
+        var machine = Outlook(Queue(more));
+        Assert.Equal((0d, 0L, why), (machine.FreeCores, machine.FreeMemMb, machine.Text));
+    }
+
+    [Theory]
+    [InlineData("", null)]
+    [InlineData(",\"predicted\":{\"wallSeconds\":1200,\"runs\":2}", null)]
+    [InlineData(",\"predicted\":{\"wallSeconds\":300,\"runs\":9}", null)] // past it already
+    [InlineData(",\"predicted\":{\"wallSeconds\":1200,\"runs\":9}", 10)]
+    public void AnEnd_IsShownOnlyWhereTheHistoryStillSaysOne(string predicted, int? end)
+    {
+        var run = Assert.Single(Outlook(Queue("", Running("suite", predicted + ",\"predictedEndAt\":\"2026-12-19T12:10:00Z\""))).Runs);
+        Assert.Equal(end is { } minutes ? At(minutes) : (long?)null, run.ExpectedEndAt);
+    }
+
+    [Theory]
+    [InlineData(",\"expectedStartAt\":\"2026-12-19T12:00:00Z\"", 0)] // room now
+    [InlineData(",\"expectedStartAt\":\"2026-12-19T11:59:20Z\"", 0)]
+    [InlineData(",\"expectedStartAt\":null", null)] // it says it has none, though the run ahead has an end
+    [InlineData("", 10)] // an older tman, which says nothing of it
+    public void AStart_IsWhatItsTmanSays_AndTheEndOfTheRunAheadOnlyWhereItSaysNothing(string says, int? start)
+    {
+        var machine = Outlook(Queue("", Running("suite", ",\"predicted\":{\"wallSeconds\":1200,\"runs\":9}"),
+            $$"""{"id":"next","state":"queued","name":"next","position":1,"cores":1,"memMb":512,"labels":{"kind":"test"},"queuedAt":"2026-12-19T11:56:00Z"{{says}}}"""));
+        Assert.Equal(start is { } minutes ? At(minutes) : (long?)null, machine.Runs.Single(r => r.Id == "next").ExpectedStartAt);
+    }
+
+    [Fact]
+    public void WhatTakesTheRoomWithoutRunning_IsHeld_AndAfterTheRuns()
+    {
+        var machine = Outlook(Queue("", $$"""{"id":"kept","state":"admitted","name":"kept","hold":true,"cores":2,"memMb":512,"labels":{"kind":"build"},"admittedAt":"2026-12-19T11:00:00Z","predictedEndAt":"2026-12-19T12:30:00Z"}, {{Running("suite")}}"""));
+        Assert.Equal([("suite", OutlookRunStates.Running), ("kept", OutlookRunStates.Held)], machine.Runs.Select(r => (r.Id, r.State)));
+        Assert.Null(machine.Runs[1].ExpectedEndAt);
+    }
+
+    [Fact]
+    public void ALongList_IsCut_AndItsLengthSaid()
+    {
+        var machine = Outlook(Queue("", string.Join(",", Enumerable.Range(0, FleetMachineOutlook.MaxRuns + 5).Select(i => Running($"r{i}")))));
+        Assert.Equal((FleetMachineOutlook.MaxRuns, FleetMachineOutlook.MaxRuns + 5), (machine.Runs.Count, machine.RunsTotal));
+    }
+
+    [Fact]
+    public void AComputerOnItsOwn_WhoseTmanHasNoQueueForWork_IsLeftToMeasureItself() =>
+        Assert.Null(FleetMachineOutlook.From(Snapshot((Spec("laptop", "local"), Poll("ok", """{"schema":2,"host":{"cores":8,"memMb":16384},"queues":[]}"""))), NoWindows, Now));
 
     [Fact]
     public void AWindow_IsShownWhileItRuns_AndMovesWithTheHourTheClocksSkip()

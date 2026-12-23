@@ -212,6 +212,8 @@ next days needs to know of the machines work runs on. `bctl machines` and the `m
 
 - **Each machine**: what it has and what is free, what runs and waits there, and its maintenance in the next 7 days. One
   that does not answer (`away`) keeps what was last known of it, with the time (`asOf`) and without expected times.
-- **Expected times are estimates** from how long the same work took before. Without a basis there is none.
+- **Expected times are estimates.** An end comes from how long the same work took before (`expectedSeconds`, from at least
+  three runs); a run past that has none. A start comes from the runs before it, so it is no better known than their ends.
+- **A lease or a reservation** is `held`: it takes the room without running anything, until it is released.
 - **A computer on its own** answers for itself with what it measures (`schedules: false`), and lists no runs.
 - **Something that schedules work** registers as `IMachineOutlookSource`. Core knows nothing of it but that interface.

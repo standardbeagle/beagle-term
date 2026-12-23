@@ -245,7 +245,9 @@ internal static class FleetAggregator
                     // tman's own predictions, when it makes them, are the estimate (FleetEstimates fills in only what is absent).
                     // Whole minutes, and only while ahead: tman recomputes them every poll, and a moving estimate would move rev.
                     EstimatedEndAt: e.State != "waiting" && qi?.PredictedEndAt is { } pe && pe > f.At ? ToMinute(pe) : null,
-                    EstimatedStartAt: e.State == "waiting" && qi?.PredictedStartAt is { } ps && ps > f.At ? ToMinute(ps) : null,
+                    EstimatedStartAt: e.State == "waiting" && qi?.PredictedStartAt is { } ps
+                        // Room now is a start to give; only the older prediction, once past, is none.
+                        && (ps > f.At || qi.SaysStart) ? ToMinute(ps > f.At ? ps : f.At) : null,
                     Priority: qi?.Priority,
                     MeasuredSince: e.State == "waiting" ? qi?.MeasuredSince?.ToUnixTimeMilliseconds() : null,
                     StartNowAt: qi?.StartNowAt?.ToUnixTimeMilliseconds(), StartNowBy: qi?.StartNowBy, WaitingOn: qi?.WaitingOn,

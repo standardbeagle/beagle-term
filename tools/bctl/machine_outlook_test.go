@@ -9,10 +9,12 @@ import (
 )
 
 const outlookAnswer = `{"at":1766500000000,"schedules":true,"machines":[
- {"name":"big","state":"ok","asOf":1766499990000,"cores":32,"memMb":28672,"freeCores":4.5,"freeMemMb":2048,"runsTotal":4,
+ {"name":"big","state":"ok","asOf":1766499990000,"cores":32,"memMb":28672,"freeCores":4.5,"freeMemMb":2048,"runsTotal":6,
   "runs":[{"id":"a","state":"running","label":"suite\u001b[2J","project":"web","expectedEndAt":1766500600000,"basisRuns":12},
-          {"id":"b","state":"waiting","label":"image","waitingOn":"memory","expectedStartAt":1766501200000,"holdsPlace":true,"holdsPlaceUntil":1766501800000},
-          {"id":"c","state":"waiting","label":"new"}],
+          {"id":"b","state":"waiting","label":"image","waitingOn":"memory","expectedStartAt":1766501200000,"expectedEndAt":1766501500000,"holdsPlace":true,"holdsPlaceUntil":1766501800000},
+          {"id":"c","state":"waiting","label":"new"},
+          {"id":"e","state":"held","label":"reserved"},
+          {"id":"f","state":"running","label":"slow","startedAt":1766499000000,"expectedSeconds":600}],
   "maintenance":[{"from":1766503600000,"until":1766504800000,"what":"updates"}]},
  {"name":"small","state":"away","asOf":1766490000000,"text":"did not answer","runsTotal":1,"runs":[{"id":"d","state":"running","label":"old","expectedEndAt":1766500600000}],"maintenance":[]},
  {"name":"new","state":"unknown","runsTotal":0,"runs":[],"maintenance":[]}]}`
@@ -28,8 +30,8 @@ func TestMachines_SaysWhatIsFreeAndWhenRunsAreLikelyToEndAndStart(t *testing.T) 
 	for _, want := range []string{
 		"big: 4.5 cores, 2.0 GB free of 32 cores, 28.0 GB",
 		"expected to end about " + at(1766500600000),
-		"expected to start about " + at(1766501200000) + ", waiting on memory, later runs wait for it until " + at(1766501800000),
-		"no estimate of its start", "and 1 more",
+		"expected to start about " + at(1766501200000) + " and end about " + at(1766501500000) + ", waiting on memory, later runs wait for it until " + at(1766501800000),
+		"no estimate of its start", "held until it is released", "running longer than it usually does", "and 1 more",
 		"maintenance (updates) " + at(1766503600000) + " to " + at(1766504800000),
 		"small: not reachable, last seen " + at(1766490000000) + " (did not answer)", "last known",
 		"new: what it has free is unknown",
