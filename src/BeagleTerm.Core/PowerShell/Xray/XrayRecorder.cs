@@ -85,8 +85,14 @@ public sealed record XrayTypeCount(string Name, long Count);
 /// The same object can be emitted more than once (<c>$a, $a</c>, or one string literal twice). Each time counts on its
 /// own: a re-emission uses up the latest one not handed on yet. What identity cannot tell is a stage that drops the
 /// object once and emits it twice another time: that reads as every one handed on. And in a pipeline cut short, one
-/// time the last object was not handed on counts as the one in flight; any more that the next stage holds back at that
-/// moment (<c>Select-Object -SkipLast 2</c>) count as dropped, as different objects do.
+/// time the last object was not handed on counts as the one in flight; any more of the same one count as dropped, unless
+/// the next stage is known to hold objects back.
+/// </para>
+/// <para>
+/// A stage that hands an object on after it was given others holds objects back. Cut short, what it had not handed on
+/// may have been waiting in it, so no drop is claimed. One that handed each on as it came (<c>Where-Object</c>) gives no
+/// sign of holding any back, so what it did not hand on counts as dropped, also where it was to come at the end
+/// (<c>Select-Object -First 2 -Last 2</c>).
 /// </para>
 /// </summary>
 public sealed class XrayRecorder
@@ -181,9 +187,12 @@ public sealed class XrayRecorder
         if (index > 0)
         {
             var previous = _stages[index - 1];
-            if (key is not null && previous.Seen is { } seen && seen.TryGetValue(key, out var given))
+            if (previous.Seen is { } seen && seen.TryGetValue(key, out var given))
             {
-                previous.HandedOn(key, given);
+                // Handed on while a later one was already given: the stage in between holds objects back.
+                if (previous.HandedOn(key, given)) previous.NextHoldsBack |= !ReferenceEquals(key, previous.LastKey);
+                // A $null more than it was given is one it made itself ($_.Typo), not one it repeated.
+                else if (ReferenceEquals(key, NullIdentity)) stage.Foreign++;
             }
             else
             {
@@ -191,7 +200,7 @@ public sealed class XrayRecorder
             }
         }
 
-        if (key is not null && stage.Seen is { } own)
+        if (stage.Seen is { } own)
         {
             if (own.TryGetValue(key, out var given)) given.Left++;
             else if (own.Count < IdentityPerStage) own.Add(key, new Given { Left = 1 });
@@ -222,7 +231,7 @@ public sealed class XrayRecorder
         }
         stage.Bytes = stage.Bytes + size; // spelled out: the event-subscription lint reads a compound add as a subscription
         stage.Samples.Add(new Sample(row, key));
-        if (key is not null && stage.Seen?.TryGetValue(key, out var sampled) == true) sampled.SamplesLeft++;
+        if (stage.Seen?.TryGetValue(key, out var sampled) == true) sampled.SamplesLeft++;
     }
 
     /// <summary>Builds the report and lets go of every object reference the recorder held.</summary>
@@ -279,10 +288,18 @@ public sealed class XrayRecorder
                         && s.Seen.TryGetValue(s.LastKey, out var inFlight) && s.HandedOn(s.LastKey, inFlight);
                     long notReached = 0;
                     foreach (var given in s.Seen.Values) notReached += given.Left;
-                    dropped = notReached;
-                    next = notReached > 0 ? "filtered" : cutOff || (CutShort(i) && !CutShort(i + 1)) ? "stopped" : "passed";
-                    foreach (var sample in s.Samples)
-                        if (sample.Key is not null && !sample.HandedOn) droppedIds.Add(sample.Row.Id);
+                    if (notReached > 0 && s.NextHoldsBack && !NextFinished(i))
+                    {
+                        // Select-Object -SkipLast 2: what it still held cannot be told from what it dropped either.
+                        next = "stopped";
+                    }
+                    else
+                    {
+                        dropped = notReached;
+                        next = notReached > 0 ? "filtered" : cutOff || (CutShort(i) && !CutShort(i + 1)) ? "stopped" : "passed";
+                        foreach (var sample in s.Samples)
+                            if (!sample.HandedOn) droppedIds.Add(sample.Row.Id);
+                    }
                 }
 
                 stages.Add(new XrayStage
@@ -314,16 +331,18 @@ public sealed class XrayRecorder
     /// <summary>
     /// The identity an object keeps as it passes from stage to stage: the .NET object behind it. A value type has
     /// none (a boxed 3 is not "the same" 3 downstream), so a pipeline of numbers or strings-as-values reports
-    /// its relation as transformed only when the next stage really emits other objects.
+    /// its relation as transformed only when the next stage really emits other objects. Every <c>$null</c> is the same one.
     /// </summary>
-    private static object? IdentityOf(PSObject? item)
+    private static object IdentityOf(PSObject? item)
     {
-        if (item is null) return null;
+        if (item is null) return NullIdentity;
         var baseObject = item.BaseObject;
         // A PSCustomObject's base is a shared placeholder; the PSObject itself is the object.
         if (baseObject is PSCustomObject) return item;
         return baseObject.GetType().IsValueType ? item : baseObject;
     }
+
+    private static readonly object NullIdentity = new();
 
     private static IReadOnlyList<string> PropertyNamesOf(PSObject item)
     {
@@ -371,6 +390,8 @@ public sealed class XrayRecorder
         public bool Completed;
         /// <summary>The next stage broke off while it was handed <see cref="LastKey"/>.</summary>
         public bool BrokenByNext;
+        /// <summary>The next stage handed on an object it had been given before others: it can hold objects back.</summary>
+        public bool NextHoldsBack;
         /// <summary>The identity of the last object it emitted (the one in flight if it was cut short).</summary>
         public object? LastKey;
         public IReadOnlyList<string>? Properties;
@@ -414,10 +435,10 @@ public sealed class XrayRecorder
         public int SamplesLeft;
     }
 
-    private sealed class Sample(ObjectData row, object? key)
+    private sealed class Sample(ObjectData row, object key)
     {
         public ObjectData Row { get; } = row;
-        public object? Key { get; } = key;
+        public object Key { get; } = key;
         public bool HandedOn;
     }
 }

@@ -1,7 +1,11 @@
+using System.Collections.Concurrent;
+using System.Management.Automation;
 using BeagleTerm.PowerShell;
 using BeagleTerm.PowerShell.Types;
 using BeagleTerm.PowerShell.Xray;
+using BeagleTerm.SessionServer;
 using BeagleTerm.Tests.Helpers;
+using Microsoft.Extensions.Time.Testing;
 using Xunit;
 
 namespace BeagleTerm.Tests.PowerShell.Xray;
@@ -214,7 +218,7 @@ public class PipelineXrayRunspaceTests : IClassFixture<SharedPowerShellHostFixtu
     [InlineData("throw 'broken'", 1)]
     [InlineData("Write-Error 'broken' -ErrorAction Stop", 1)]
     [InlineData("break", 1)]
-    [InlineData("throw [System.Management.Automation.PipelineStoppedException]::new()", 1)] // as a question the user dismissed does
+    [InlineData("throw [System.Management.Automation.PipelineStoppedException]::new()", 1)]
     public async Task A_stage_that_ends_the_command_is_not_blamed_on_the_next_one(string end, int stoppedBy)
     {
         XrayReport? report = null;
@@ -352,6 +356,99 @@ public class PipelineXrayRunspaceTests : IClassFixture<SharedPowerShellHostFixtu
         var report = await CancelledDuring("1..100 | ForEach-Object { CANCEL } | Sort-Object");
 
         Assert.All(report.Stages, s => Assert.Null(s.StoppedBy));
+    }
+
+    /// <summary>
+    /// Runs <paramref name="command"/> with the daemon's own prompt broker; its question is dismissed or never
+    /// answered. The daemon's stop that follows is held back until the command is over, as nothing makes it get there
+    /// first: PowerShell itself marks the pipeline as stopping when a host's prompt ends like that.
+    /// </summary>
+    private async Task<XrayReport> PromptEnded(string command, bool timedOut)
+    {
+        var time = new ArmedClock();
+        var broker = new ConsolePromptBroker(time);
+        var stops = new ConcurrentQueue<string>();
+        var prompts = broker.For("sm-1", "ex-1", new ConsolePromptBroker.Reporter(
+            _ => Task.CompletedTask, _ => { }, stops.Enqueue));
+        XrayReport? report = null;
+        var run = Record.ExceptionAsync(() => _host.ExecuteAsync(command, _ => { }, _ => { }, _ => { },
+            CancellationToken.None, r => report = r, prompts));
+
+        await time.Armed.Task.WaitAsync(TestTimeouts.Hang);
+        if (timedOut) time.Advance(broker.AnswerBudget);
+        else Assert.True(broker.TryAnswer(Assert.Single(broker.OpenFor("sm-1")).PromptId, null));
+        Assert.IsAssignableFrom<PipelineStoppedException>(await run.WaitAsync(TestTimeouts.Hang));
+
+        Assert.Equal(timedOut ? ConsolePromptBroker.TimedOutMessage(broker.AnswerBudget) : ConsolePromptBroker.CancelledMessage,
+            Assert.Single(stops));
+        Assert.NotNull(report);
+        return report!;
+    }
+
+    /// <summary>Says when the question's time to answer has started to run, so the test never moves the clock too soon.</summary>
+    private sealed class ArmedClock : FakeTimeProvider
+    {
+        public TaskCompletionSource Armed { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        public override ITimer CreateTimer(TimerCallback callback, object? state, TimeSpan dueTime, TimeSpan period)
+        {
+            var timer = base.CreateTimer(callback, state, dueTime, period);
+            Armed.TrySetResult();
+            return timer;
+        }
+    }
+
+    [Theory]
+    [InlineData("Read-Host", false)]
+    [InlineData("Read-Host", true)]
+    [InlineData("Read-Host -AsSecureString", false)]
+    [InlineData("Get-Credential", false)]
+    [InlineData("Write-Error", false)] // a mandatory parameter nobody gave
+    [InlineData("$Host.UI.PromptForChoice('c', 'm', [System.Management.Automation.Host.ChoiceDescription[]]('&a', '&b'), 0)", false)]
+    public async Task A_question_nobody_answered_names_nobody(string question, bool timedOut)
+    {
+        var report = await PromptEnded($"1..3 | ForEach-Object {{ {question} }} | Sort-Object", timedOut);
+
+        Assert.Equal(3, report.Stages.Count);
+        Assert.All(report.Stages, s => Assert.Null(s.StoppedBy));
+    }
+
+    /// <summary>The question came after the pipeline, which its own -First had stopped.</summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task A_question_of_a_later_statement_leaves_the_stopper_named(bool timedOut)
+    {
+        var report = await PromptEnded("1..100 | Select-Object -First 3; $x = Read-Host", timedOut);
+
+        Assert.Equal(1, report.Stages[0].StoppedBy);
+    }
+
+    [Fact]
+    public async Task A_cancel_claims_no_drop_of_what_a_stage_held_back()
+    {
+        var report = await CancelledDuring(
+            $"{Rows} | Select-Object -SkipLast 2 | ForEach-Object {{ $_; if ($_.N -eq 3) {{ CANCEL }} }}");
+
+        var held = report.Stages[1];
+        Assert.Equal((5L, 3L), (held.Count, report.Stages[2].Count));
+        Assert.Equal(("stopped", (long?)null), (held.NextStage, held.Dropped));
+    }
+
+    [Theory]
+    [InlineData("Where-Object { $_ }", "filtered", 1L)]
+    [InlineData("Where-Object { $true }", "passed", 0L)]
+    public async Task A_null_is_followed_like_any_object(string filter, string next, long dropped)
+    {
+        // Followed by a stage of its own and as the last one: a tap records the first, the engine the other.
+        foreach (var after in new[] { "", " | Where-Object { $true }" })
+        {
+            var (_, _, errors, report) = await Run($"$null, 'x' | {filter}{after}");
+
+            Assert.Empty(errors);
+            Assert.Equal(2, report!.Stages[0].Count);
+            Assert.Equal((next, (long?)dropped), (report.Stages[0].NextStage, report.Stages[0].Dropped));
+        }
     }
 
     [Fact]

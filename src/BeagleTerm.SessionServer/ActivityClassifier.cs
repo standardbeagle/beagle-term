@@ -503,13 +503,33 @@ internal static class ActivityClassifier
         string first;
         if (trimmed[0] is '"' or '\'' && trimmed.IndexOf(trimmed[0], 1) is var close and > 0)
             first = trimmed[1..close];
-        else if (Regex.Match(trimmed, @"^.*?\.(?:exe|cmd|bat|com)(?=\s|$)", RegexOptions.IgnoreCase,
-                     TimeSpan.FromMilliseconds(250)) is { Success: true } ext)
-            first = ext.Value; // an unquoted path with spaces ends at its executable extension
+        else if (ExecutableEnd(trimmed) is var end and > 0)
+            first = trimmed[..end]; // an unquoted path with spaces ends at its executable extension
         else
             first = trimmed.Split(' ', 2)[0];
         var name = Path.GetFileNameWithoutExtension(first.Replace('\\', '/'));
         return name.Length == 0 ? null : name;
+    }
+
+    private static readonly string[] ExecutableExtensions = [".exe", ".cmd", ".bat", ".com"];
+
+    /// <summary>
+    /// Where the first word ending in an executable extension ends, on the first line; -1 for none. A plain
+    /// scan, not a regex: a regex needs a time limit, a stalled machine runs into it on any input, and the
+    /// callers (timers among them) have no answer for that exception.
+    /// </summary>
+    private static int ExecutableEnd(string line)
+    {
+        var stop = line.IndexOf('\n') is var newline and >= 0 ? newline : line.Length;
+        for (var dot = line.IndexOf('.', 0, stop); dot >= 0; dot = line.IndexOf('.', dot + 1, stop - dot - 1))
+        {
+            var end = dot + 4;
+            if (end > stop) return -1;
+            if (end < line.Length && !char.IsWhiteSpace(line[end])) continue;
+            foreach (var ext in ExecutableExtensions)
+                if (string.Compare(line, dot, ext, 0, ext.Length, StringComparison.OrdinalIgnoreCase) == 0) return end;
+        }
+        return -1;
     }
 
     /// <summary>
