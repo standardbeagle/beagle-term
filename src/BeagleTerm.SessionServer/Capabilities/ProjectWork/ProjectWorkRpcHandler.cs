@@ -25,6 +25,10 @@ internal sealed class ProjectWorkRpcHandler : CapabilityHandler
     internal Func<string, (ProjectEntry? Entry, IReadOnlyList<ProjectEntry> Ambiguous)> Find { get; set; } = _ => (null, []);
     /// <summary>A project's live terminals on this host, by its key, and the named ones wherever they stand; wired by the daemon.</summary>
     internal Func<string, IReadOnlySet<string>, CancellationToken, Task<IReadOnlyList<PlacedTerminal>>> Terminals { get; set; } = (_, _, _) => Task.FromResult<IReadOnlyList<PlacedTerminal>>([]);
+    /// <summary>The ids of all terminals that run on this host; wired by the daemon.</summary>
+    internal Func<IReadOnlySet<string>> Live { get; set; } = () => new HashSet<string>();
+    /// <summary>Who was seen on which branch; the daemon opens the kept one.</summary>
+    internal WorkSightings Sightings { get; set; } = new(null);
     /// <summary>The backlog items on this host; wired by the daemon.</summary>
     internal Func<IReadOnlyList<BacklogItem>> Items { get; set; } = () => [];
 
@@ -63,7 +67,9 @@ internal sealed class ProjectWorkRpcHandler : CapabilityHandler
             // Placed after the reads, which may take seconds: a terminal is where it is when the answer goes out.
             var items = Items().Where(i => i.Project == entry.Key).ToList();
             var started = items.Where(i => i.IsActive).Select(i => i.ProcessId).OfType<string>().ToHashSet(StringComparer.Ordinal);
-            var pieces = WorkPieces.Build(await github, await tasks, await Terminals(entry.Key, started, ct), items);
+            var placed = await Terminals(entry.Key, started, ct);
+            foreach (var at in placed.Where(t => !t.Elsewhere)) Sightings.Record(at.Terminal, entry.Key, at.Repo.Branch);
+            var pieces = WorkPieces.Build(await github, await tasks, placed, items, Sightings.Of(entry.Key), Live());
             await client.WriteResponseAsync(request.Id, new ProjectWorkResponse(_time.GetUtcNow().ToUnixTimeMilliseconds(),
                 SessionServer.InstanceId, entry.Key, entry.Name, await github, await tasks, pieces.Count)
             {

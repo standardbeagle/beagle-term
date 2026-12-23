@@ -333,11 +333,13 @@ public sealed class GitHubReposTests
     public async Task TheMethod_FindsTheProject_AndRefusesPlainly()
     {
         var web = new ProjectEntry("origin:" + Origin, "git", "web", Origin, "/w/web", null, [], default, default, false);
+        var sightings = new WorkSightings(null, _time);
         var handler = new ProjectWorkRpcHandler(_gh, _time, new WorktrackTasksTests.Worktrack { Installed = false })
         {
             Find = r => r switch { "web" => (web, []), "two" => (null, [web, web with { Key = "repo:/x" }]), _ => (null, []) },
             Terminals = (key, _, _) => Task.FromResult<IReadOnlyList<PlacedTerminal>>(key != web.Key ? [] :
                 [new(new LiveTerminal("%1", "claude", "claude", "working", default, null, "/w/web"), new RepoIdentity(RepoIdentityStates.Repo, "/w/web", "/w/web", "fix/login"))]),
+            Sightings = sightings,
             Items = () => [.. Enumerable.Range(0, WorkPieces.MaxPieces + 5).Select(i => Queued(web.Key, i)), Queued("another", 1000)],
         };
         static BacklogItem Queued(string project, int i) => new()
@@ -361,6 +363,9 @@ public sealed class GitHubReposTests
         Assert.Equal("branch:fix/login", pieces[0].GetProperty("id").GetString());
         Assert.Equal(12, pieces[0].GetProperty("pullRequests")[0].GetProperty("number").GetInt32());
         Assert.Equal((WorkPieces.MaxPieces, WorkPieces.MaxPieces + 6), (pieces.GetArrayLength(), result.GetProperty("piecesTotal").GetInt32()));
+        // Placing an agent is a sighting of it.
+        Assert.Equal(["%1 fix/login"], sightings.Of(web.Key).Select(s => $"{s.ProcessId} {s.Branch}"));
+        Assert.Equal(0, pieces[0].GetProperty("earlier").GetArrayLength());
         await Call(new { project = "web", refresh = true });
         Assert.Equal(2, _gh.Reads);
         foreach (var (args, reason) in new (object, string)[] { (new { project = "x" }, "not-found"), (new { project = "two" }, "ambiguous"), (new { project = "" }, "bad-request"), (new { }, "bad-request") })

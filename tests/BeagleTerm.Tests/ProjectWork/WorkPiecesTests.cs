@@ -50,6 +50,27 @@ public sealed class WorkPiecesTests
     }
 
     [Fact]
+    public void AnAgentThatLeftABranch_IsStillNamedWithIt_AndMakesNoPieceOfItsOwn()
+    {
+        WorkSighting Saw(string id, string branch, int minutesAgo) => new(id, "p", branch, "claude", "name " + id, Now.AddHours(-5), Now.AddMinutes(-minutesAgo));
+        var pieces = WorkPieces.Build(GitHub("main", Pr(1, "topic"), Pr(2, "main")), new TrackedTasks("ok"), [At("%1", "topic")], [],
+            [Saw("%1", "topic", 1), Saw("%2", "topic", 5), Saw("%3", "topic", 60), Saw("%4", "main", 1), Saw("%5", "gone", 1)], new HashSet<string> { "%1", "%2" });
+
+        Assert.Equal(["branch:topic", "pr:2"], pieces.Select(p => p.Id));
+        Assert.Equal([("%2", false, "seen"), ("%3", true, "seen")], pieces[0].Earlier.Select(e => (e.ProcessId, e.Ended, e.By)));
+        Assert.Equal(new DateTimeOffset(Now.AddMinutes(-5)).ToUnixTimeMilliseconds(), pieces[0].Earlier[0].LastSeenAt);
+        Assert.Empty(pieces[1].Earlier);
+    }
+
+    [Fact]
+    public void ManyEarlierAgents_AreCutShortAndCounted()
+    {
+        var saw = Enumerable.Range(0, WorkPieces.MaxEarlier + 3).Select(i => new WorkSighting("%" + i, "p", "topic", "claude", "n", Now, Now.AddMinutes(-i))).ToList();
+        var piece = Assert.Single(WorkPieces.Build(GitHub("main", Pr(1, "topic")), new TrackedTasks("ok"), [], [], saw));
+        Assert.Equal((WorkPieces.MaxEarlier, saw.Count, "%0"), (piece.Earlier.Count, piece.EarlierTotal, piece.Earlier[0].ProcessId));
+    }
+
+    [Fact]
     public void TheDefaultBranch_JoinsNothing()
     {
         var pieces = Build(GitHub("main", Pr(1, "main")), [At("%1", "main"), At("%2", "main"), At("%3", null), At("%4", "main", agent: null)]);

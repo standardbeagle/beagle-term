@@ -92,6 +92,7 @@ belong together. Only a fact joins them, and each part names it in `by`; nothing
 | `terminal` | The backlog started this terminal for the item |
 | `pull-request` | GitHub closes the issue when the pull request merges |
 | `backlog` | The backlog item was imported from the task |
+| `seen` | This host saw the agent at work with the branch checked out |
 
 - The default branch joins nothing: three agents on `main` are three pieces. Without GitHub's answer any branch may be
   the default one, so it joins only with a pull request open from it, or in the worktree the backlog made for it.
@@ -100,6 +101,10 @@ belong together. Only a fact joins them, and each part names it in `by`; nothing
 - `mergedBefore` names the last merged pull request from a branch of the same name, where none is open. It is left out
   where more pull requests are open than were read.
 - A terminal the backlog started stays with its item after it moves to another repository.
+- `earlier` names the agents that worked on the branch and are not on it now, the last seen first: at most 10, and
+  `earlierTotal` counts them all. `ended` says whether the terminal is gone or stands elsewhere. Where an agent stands is
+  noted when it takes a prompt, when its turn ends (through `turn.report`) and when `project.work` is asked, and kept in
+  `work.db` for the 5,000 last seen. An agent that changes branch and back within one turn is not noticed.
 - `issuesMore` marks a piece whose pull request closes more issues than the 20 that are read.
 - Terminals and backlog items are those of the host that answers, so a piece without a terminal may have one elsewhere.
   At most 200 pieces are listed; `piecesTotal` counts them all.

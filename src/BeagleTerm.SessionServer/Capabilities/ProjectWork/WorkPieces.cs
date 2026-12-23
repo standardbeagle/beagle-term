@@ -14,6 +14,7 @@ internal sealed record PlacedTerminal(LiveTerminal Terminal, RepoIdentity Repo, 
 /// <list type="bullet">
 /// <item>a branch other than the shared one joins its open pull requests and the terminals that have it checked out;</item>
 /// <item>the terminal the backlog started joins its item, wherever that terminal stands now;</item>
+/// <item>an agent seen on a branch stays named with it after it has gone (<see cref="WorkSightings"/>);</item>
 /// <item>a pull request brings the issues it closes, a backlog item the task it was imported from.</item>
 /// </list>
 /// The default branch joins nothing: several agents on it are several pieces. A plain shell is no work by itself.
@@ -21,6 +22,7 @@ internal sealed record PlacedTerminal(LiveTerminal Terminal, RepoIdentity Repo, 
 internal static class WorkPieces
 {
     internal const int MaxPieces = 200;
+    internal const int MaxEarlier = 10;
 
     private sealed class Draft(string id, string? branch)
     {
@@ -34,8 +36,10 @@ internal static class WorkPieces
     /// <param name="github">The last read; its lists may be old or empty.</param>
     /// <param name="terminals">The project's live terminals on this host, and those its active items started that stand elsewhere.</param>
     /// <param name="items">The project's backlog on this host.</param>
+    /// <param name="sightings">Which agents were seen on which of the project's branches, the last seen first.</param>
+    /// <param name="live">The ids of all terminals that run on this host.</param>
     internal static IReadOnlyList<WorkPiece> Build(GitHubWork github, TrackedTasks tasks, IReadOnlyList<PlacedTerminal> terminals,
-        IReadOnlyList<BacklogItem> items)
+        IReadOnlyList<BacklogItem> items, IReadOnlyList<WorkSighting>? sightings = null, IReadOnlySet<string>? live = null)
     {
         var drafts = new Dictionary<string, Draft>(StringComparer.Ordinal);
         Draft Of(string id, string? branch = null) =>
@@ -98,13 +102,17 @@ internal static class WorkPieces
 
         // OrderBy is stable, so the pull requests keep GitHub's order and the backlog its own.
         var titles = tasks.Tasks.GroupBy(t => t.Id, StringComparer.Ordinal).ToDictionary(g => g.Key, g => g.First(), StringComparer.Ordinal);
+        var seen = (sightings ?? []).ToLookup(s => s.Branch, StringComparer.Ordinal);
         return drafts.Values
             .OrderBy(d => d.Terminals.Count > 0 ? 0 : d.PullRequests.Count > 0 ? 1 : d.Items.Any(i => i.Item.IsActive) ? 2 : 3)
-            .Select(d => Piece(d, github, titles)).ToList();
+            .Select(d => Piece(d, github, titles, d.Branch is null ? [] : seen[d.Branch], live)).ToList();
     }
 
-    private static WorkPiece Piece(Draft d, GitHubWork github, Dictionary<string, TrackedTask> open)
+    private static WorkPiece Piece(Draft d, GitHubWork github, Dictionary<string, TrackedTask> open, IEnumerable<WorkSighting> seen,
+        IReadOnlySet<string>? live)
     {
+        var here = d.Terminals.Select(t => t.At.Terminal.ProcessId).ToHashSet(StringComparer.Ordinal);
+        var earlier = seen.Where(s => !here.Contains(s.ProcessId)).ToList();
         // Anyone may add an item and name a task in it; only an import, which carries its source's id, proves the link.
         var tasks = d.Items.Where(i => i.Item.Source is { Kind: WorktrackSource.KindName, Ref: not null, SourceId: not null }).Select(i => i.Item.Source!.Ref!)
             .Distinct(StringComparer.Ordinal).Select(id => new WorkTask(id, open.GetValueOrDefault(id)?.Title, open.GetValueOrDefault(id)?.Status, WorkLinkProofs.Backlog))
@@ -125,6 +133,9 @@ internal static class WorkPieces
             PullRequests = d.PullRequests.Select(p => new WorkPullRequest(p.Number, d.Branch is null ? WorkLinkProofs.Itself : WorkLinkProofs.Branch)).ToList(),
             Terminals = d.Terminals.Select(t => new WorkTerminal(t.At.Terminal.ProcessId, t.At.Terminal.Name, t.At.Terminal.Agent,
                 t.At.Terminal.State, ProjectSummaryAggregator.Ms(t.At.Terminal.StartedAt), t.By)).ToList(),
+            Earlier = earlier.Take(MaxEarlier).Select(s => new WorkEarlierAgent(s.ProcessId, s.Name, s.Agent, live?.Contains(s.ProcessId) != true,
+                ProjectSummaryAggregator.Ms(s.FirstSeen), ProjectSummaryAggregator.Ms(s.LastSeen), WorkLinkProofs.Seen)).ToList(),
+            EarlierTotal = earlier.Count,
             Backlog = d.Items.Select(i => new WorkBacklogItem(i.Item.Id, i.Item.Title, i.Item.State, i.Item.Priority, i.By)).ToList(),
             Issues = d.PullRequests.SelectMany(p => p.Closes).DistinctBy(i => (i.Number, i.Url))
                 .Select(i => new WorkIssue(i.Number, i.Title, i.Url, WorkLinkProofs.PullRequest)).ToList(),

@@ -54,6 +54,8 @@ internal sealed class ProjectSummaryRpcHandler : CapabilityHandler
     internal Func<IEnumerable<LiveTerminal>> Live { get; set; } = () => [];
     /// <summary>The project a directory is in, or null when it is in none worth listing (the home directory, say). True re-reads its repository.</summary>
     internal Func<string?, bool, (ProjectRef Project, RepoIdentity Repo)?> ResolveProject { get; set; } = (_, _) => null;
+    /// <summary>Told where an agent stands when it takes a prompt and when its turn ends, with the branch read then.</summary>
+    internal Action<LiveTerminal, ProjectRef, RepoIdentity> Stood { get; set; } = (_, _, _) => { };
     internal Func<IReadOnlyList<CheckRun>> CheckRuns { get; set; } = () => [];
     internal Func<IReadOnlyList<OperationStore.Operation>> Operations { get; set; } = () => [];
     internal Func<string, int> UnreadNotices { get; set; } = _ => 0;
@@ -233,6 +235,22 @@ internal sealed class ProjectSummaryRpcHandler : CapabilityHandler
         return commit;
     }
 
+    /// <summary>The project a terminal stands in now, or null; <see cref="Stood"/> hears where.</summary>
+    private Task<ProjectRef?> StandAsync(LiveTerminal terminal, CancellationToken ct) => Task.Run(() =>
+    {
+        try
+        {
+            if (Resolver(fresh: true)(StandsIn(terminal, terminal.Pid is > 0 ? Snapshot() : null)) is not { } where) return null;
+            Stood(terminal, where.Project, where.Repo);
+            return where.Project;
+        }
+        catch (Exception ex)
+        {
+            ServerLog.Log($"turn.report: where {terminal.ProcessId} stands was not read ({ex.GetType().Name})");
+            return (ProjectRef?)null;
+        }
+    }, ct);
+
     // ---- turn.report ------------------------------------------------------------------------------------------
 
     private async Task HandleReportTurn(ServerClient client, JsonRpcRequest request, CancellationToken ct)
@@ -254,10 +272,7 @@ internal sealed class ProjectSummaryRpcHandler : CapabilityHandler
             case "prompt":
                 var prompt = request.GetStringParam("prompt");
                 if (prompt is { Length: > MaxReportPromptChars }) prompt = prompt[..MaxReportPromptChars];
-                var cwd = StandsIn(terminal, terminal.Pid is > 0 ? await Task.Run(Snapshot, ct).ConfigureAwait(false) : null);
-                ProjectRef? project;
-                try { project = ResolveProject(cwd, false)?.Project; }
-                catch (Exception) { project = null; }
+                var project = await StandAsync(terminal, ct).ConfigureAwait(false);
                 recorded = project is not null;
                 if (project is not null) Turns.Prompt(terminal.ProcessId, project.Key, terminal.Agent, prompt, Now);
                 break;
@@ -273,6 +288,8 @@ internal sealed class ProjectSummaryRpcHandler : CapabilityHandler
                 break;
             case "stop":
                 recorded = Turns.Stop(terminal.ProcessId, Now);
+                // A turn often makes the branch it works on, so the end of one knows more than its start.
+                await StandAsync(terminal, ct).ConfigureAwait(false);
                 if (request.GetParam("canContinue") is { ValueKind: JsonValueKind.True }
                     && Posts.TextQuestion.Find(request.GetStringParam("said")) is { } asked
                     && !HasOpenQuestion(terminal.ProcessId))

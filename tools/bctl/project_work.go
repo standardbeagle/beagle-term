@@ -59,7 +59,13 @@ type workPiece struct {
 		Agent     string `json:"agent"`
 		State     string `json:"state"`
 	} `json:"terminals"`
-	Backlog []struct {
+	Earlier []struct {
+		Agent      string `json:"agent"`
+		Ended      bool   `json:"ended"`
+		LastSeenAt int64  `json:"lastSeenAt"`
+	} `json:"earlier"`
+	EarlierTotal int `json:"earlierTotal"`
+	Backlog      []struct {
 		State string `json:"state"`
 	} `json:"backlog"`
 	Issues []struct {
@@ -101,8 +107,8 @@ func issueName(number int, issueURL, repoURL string) string {
 	return fmt.Sprintf("%s#%d", repo, number)
 }
 
-// partsText names a piece's parts: who is on it, then what it leads to. repoURL is the project's own repository.
-func (p workPiece) partsText(repoURL string) string {
+// partsText names a piece's parts: who is on it, then what it leads to. repoURL is the project's own repository, now the moment of the answer.
+func (p workPiece) partsText(repoURL string, now time.Time) string {
 	var parts []string
 	for _, t := range p.Terminals {
 		who := t.Agent
@@ -114,6 +120,18 @@ func (p workPiece) partsText(repoURL string) string {
 		}
 		// The id is what bctl's terminal commands take.
 		parts = append(parts, fmt.Sprintf("%s %s (%s)", who, wordsFor(activityWords, t.State), t.ProcessID))
+	}
+	// The one that was here last is enough where somebody is on it now or was; --json names the others.
+	if len(p.Earlier) > 0 {
+		e := p.Earlier[0]
+		who := stripControl(e.Agent) + " worked on it until " + clockText(time.UnixMilli(e.LastSeenAt), now)
+		if !e.Ended {
+			who += " and is elsewhere now"
+		}
+		if p.EarlierTotal > 1 {
+			who += fmt.Sprintf(" (and %d before)", p.EarlierTotal-1)
+		}
+		parts = append(parts, who)
 	}
 	for _, b := range p.Backlog {
 		parts = append(parts, wordsFor(backlogWords, b.State))
@@ -321,7 +339,7 @@ func printWorkPieces(out io.Writer, r projectWorkReply) {
 	fmt.Fprintf(out, "\nWork (%s)\n", total)
 	w := tabwriter.NewWriter(out, 0, 4, 2, ' ', 0)
 	for _, p := range r.Pieces {
-		fmt.Fprintf(w, "  %s\t%s\t%s\n", oneLine(stripControl(p.Title), 60), oneLine(stripControl(p.Branch), 40), stripControl(p.partsText(r.GitHub.URL)))
+		fmt.Fprintf(w, "  %s\t%s\t%s\n", oneLine(stripControl(p.Title), 60), oneLine(stripControl(p.Branch), 40), stripControl(p.partsText(r.GitHub.URL, time.UnixMilli(r.At))))
 	}
 	w.Flush()
 	fmt.Fprintln(out)
