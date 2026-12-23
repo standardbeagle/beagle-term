@@ -99,6 +99,23 @@ public sealed class CrashNoteTests
         Assert.DoesNotContain("status", rows[4]);
     }
 
+    /// <summary>The program's own region, origin mode and saved cursor are not touched by it.</summary>
+    [Fact]
+    public void MissingOutput_OfAFullScreenProgram_LeavesItsRegionAndSavedCursorAlone()
+    {
+        var pump = NewPump();
+        long at = 0;
+        Feed(pump, "\x1b[?1049h\x1b[2J\x1b[20;1Hrow 20\x1b[24;1Hrow 24\x1b[2;4H\x1b7\x1b[1;20r\x1b[?6h\x1b[8;6H", ref at);
+        pump.OutputMissing(5000);
+        Feed(pump, "here\x1b[20;8Hregion\x1b8saved", ref at);
+
+        var rows = pump.TryScreenViewport()!.Lines.Select(l => l.TrimEnd()).ToArray();
+        Assert.Equal("   saved", rows[1]);
+        Assert.Equal("     here", rows[7]);
+        Assert.Equal("row 20 region", rows[19]);
+        Assert.StartsWith("[earlier output is missing", rows[23]);
+    }
+
     [Fact]
     public void MissingOutput_IsSaidInTheReplay_AsItIsLive()
     {

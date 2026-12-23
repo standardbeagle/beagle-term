@@ -603,7 +603,7 @@ internal sealed class PtyOutputPump
         // would go on in the next one, and move the whole picture up.
         if (text.Length > _screen.Cols) text = "[earlier output is missing]";
         if (text.Length > _screen.Cols) text = text[.._screen.Cols];
-        return System.Text.Encoding.UTF8.GetBytes($"\u0018\u001b7\u001b[999;1H\u001b[0;2m\u001b[2K{text}\u001b[0m\u001b8");
+        return System.Text.Encoding.UTF8.GetBytes("\u0018" + _screen.OverLastRow(text));
     }
 
     /// <summary>

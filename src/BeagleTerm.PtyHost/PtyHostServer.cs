@@ -148,13 +148,13 @@ internal sealed class PtyHostServer
             {
                 case "hello":
                     client.Name = $"{msg["client"]?.GetValue<string>() ?? "client"}/{msg["pid"]?.GetValue<int>() ?? 0}";
-                    await Reply(client, req, "welcome", new JsonObject
+                    Reply(client, req, "welcome", new JsonObject
                     {
                         ["protocol"] = _protocol,
                         ["features"] = new JsonArray(_features.Select(x => (JsonNode)JsonValue.Create(x)!).ToArray()),
                         ["hostPid"] = Environment.ProcessId,
                         ["hostBuild"] = typeof(PtyHostServer).Assembly.GetName().Version?.ToString(),
-                    }).ConfigureAwait(false);
+                    });
                     _log.Write($"client {client.Name} connected");
                     break;
 
@@ -172,7 +172,7 @@ internal sealed class PtyHostServer
                     session.Attach(client, 0);
                     child.StartStderr(session.Stderr);
                     session.Start();
-                    await Reply(client, req, "spawned", new JsonObject { ["session"] = id, ["pid"] = child.Pid }).ConfigureAwait(false);
+                    Reply(client, req, "spawned", new JsonObject { ["session"] = id, ["pid"] = child.Pid });
                     session.Ready(client);
                     _log.Write($"spawned session {id} pid {child.Pid} ({app}, stdio) for {client.Name}");
                     break;
@@ -199,7 +199,7 @@ internal sealed class PtyHostServer
                     _sessions[id] = session;
                     session.Attach(client, 0);
                     session.Start();
-                    await Reply(client, req, "spawned", new JsonObject { ["session"] = id, ["pid"] = pty.Pid }).ConfigureAwait(false);
+                    Reply(client, req, "spawned", new JsonObject { ["session"] = id, ["pid"] = pty.Pid });
                     session.Ready(client);
                     _log.Write($"spawned session {id} pid {pty.Pid} ({options.App}) for {client.Name}");
                     break;
@@ -212,7 +212,7 @@ internal sealed class PtyHostServer
                     var (offset, gap, previous) = session.Attach(client, from);
                     if (previous is not null && previous != client)
                         _ = previous.TrySendAsync(PtyHostFrames.Control(new JsonObject { ["op"] = "taken", ["session"] = session.Id }));
-                    await Reply(client, req, "attached", new JsonObject
+                    Reply(client, req, "attached", new JsonObject
                     {
                         ["session"] = session.Id,
                         ["pid"] = session.Pid,
@@ -220,7 +220,7 @@ internal sealed class PtyHostServer
                         ["gap"] = gap,
                         ["cols"] = session.Cols,
                         ["rows"] = session.Rows,
-                    }).ConfigureAwait(false);
+                    });
                     session.Ready(client);
                     _log.Write($"session {session.Id} attached by {client.Name} from {from} (sending from {offset}{(gap ? ", gap" : "")})");
                     break;
@@ -243,7 +243,7 @@ internal sealed class PtyHostServer
                     var tree = msg["tree"]?.GetValue<bool>() ?? false;
                     var grace = msg["graceMs"]?.GetValue<int>() is { } ms ? TimeSpan.FromMilliseconds(ms) : (TimeSpan?)null;
                     await session.KillAsync(tree, grace).ConfigureAwait(false);
-                    if (req is not null) await Reply(client, req, "killed", new JsonObject { ["session"] = session.Id }).ConfigureAwait(false);
+                    if (req is not null) Reply(client, req, "killed", new JsonObject { ["session"] = session.Id });
                     break;
                 }
 
@@ -259,7 +259,7 @@ internal sealed class PtyHostServer
                 {
                     var session = Session(msg);
                     var kept = session.SetNote(client, msg["note"]?.GetValue<string>());
-                    if (req is not null) await Reply(client, req, "noted", new JsonObject { ["session"] = session.Id, ["kept"] = kept }).ConfigureAwait(false);
+                    if (req is not null) Reply(client, req, "noted", new JsonObject { ["session"] = session.Id, ["kept"] = kept });
                     break;
                 }
 
@@ -268,23 +268,23 @@ internal sealed class PtyHostServer
                     // With notes, one session at a time may be asked for: many full notes would not fit one frame.
                     var withNotes = msg["notes"]?.GetValue<bool>() == true;
                     var only = msg["session"]?.GetValue<uint>();
-                    await Reply(client, req, "listed", new JsonObject
+                    Reply(client, req, "listed", new JsonObject
                     {
                         ["sessions"] = new JsonArray(_sessions.Values.Where(x => only is null || x.Id == only)
                             .OrderBy(x => x.Id).Select(x => (JsonNode)x.Describe(withNotes && only is not null)).ToArray()),
-                    }).ConfigureAwait(false);
+                    });
                     break;
                 }
 
                 default:
-                    if (req is not null) await ReplyError(client, req, $"unknown op '{op}'").ConfigureAwait(false);
+                    if (req is not null) ReplyError(client, req, $"unknown op '{op}'");
                     break;
             }
         }
         catch (Exception ex) when (ex is not OperationCanceledException and not IOException)
         {
             _log.Write($"{op} for {client.Name} failed: {ex.GetType().Name}: {ex.Message}");
-            if (req is not null) await ReplyError(client, req, ex.Message).ConfigureAwait(false);
+            if (req is not null) ReplyError(client, req, ex.Message);
         }
     }
 
@@ -293,15 +293,19 @@ internal sealed class PtyHostServer
             ? session
             : throw new KeyNotFoundException("no such session");
 
-    private static Task Reply(HostClient client, long? req, string op, JsonObject body)
+    /// <summary>
+    /// Queued, not waited for: a session server that does not read its replies can still press a key or end a terminal.
+    /// What is sent to it afterwards comes after the reply.
+    /// </summary>
+    private static void Reply(HostClient client, long? req, string op, JsonObject body)
     {
         body["op"] = op;
         if (req is not null) body["req"] = req;
-        return client.SendAsync(PtyHostFrames.Control(body));
+        client.Queue(PtyHostFrames.Control(body));
     }
 
-    private static Task ReplyError(HostClient client, long? req, string message) =>
-        client.TrySendAsync(PtyHostFrames.Control(new JsonObject { ["op"] = "error", ["req"] = req, ["message"] = message }));
+    private static void ReplyError(HostClient client, long? req, string message) =>
+        client.Queue(PtyHostFrames.Control(new JsonObject { ["op"] = "error", ["req"] = req, ["message"] = message }));
 }
 
 /// <summary>One connected session server. Frames are written one at a time.</summary>
@@ -309,6 +313,10 @@ internal sealed class HostClient : IDisposable
 {
     private readonly SemaphoreSlim _write = new(1, 1);
     private int _dead;
+    private int _queued;
+
+    /// <summary>Far more than a session server has terminals: only one that no longer reads gets there.</summary>
+    internal const int MaxQueued = 4096;
 
     public HostClient(Stream stream, HostLog log)
     {
@@ -338,6 +346,27 @@ internal sealed class HostClient : IDisposable
         finally
         {
             _write.Release();
+        }
+    }
+
+    /// <summary>
+    /// Sends a reply without waiting for it, in its turn. A session server that asks for <see cref="MaxQueued"/> of them
+    /// without reading one is let go of; its terminals stay.
+    /// </summary>
+    public void Queue(byte[] frame)
+    {
+        if (Interlocked.Increment(ref _queued) > MaxQueued)
+        {
+            Log.Write($"client {Name} has not read {MaxQueued} replies; letting it go");
+            Dispose();
+            return;
+        }
+        _ = SendQueuedAsync();
+
+        async Task SendQueuedAsync()
+        {
+            await TrySendAsync(frame).ConfigureAwait(false);
+            Interlocked.Decrement(ref _queued);
         }
     }
 
@@ -792,8 +821,8 @@ internal sealed class HostSession
     /// <summary>There may be something to send, or to stop sending for.</summary>
     private void Kick() => Volatile.Read(ref _kick).Writer.TryWrite(true);
 
-    /// <summary>One place: a kick that finds another waiting adds nothing.</summary>
-    private static Channel<bool> NewKick() => Channel.CreateBounded<bool>(new BoundedChannelOptions(1) { FullMode = BoundedChannelFullMode.DropWrite });
+    /// <summary>One place: a kick that finds another waiting is refused, and adds nothing.</summary>
+    private static Channel<bool> NewKick() => Channel.CreateBounded<bool>(1);
 
     private async Task InputLoopAsync()
     {

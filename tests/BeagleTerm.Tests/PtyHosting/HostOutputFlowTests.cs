@@ -450,6 +450,8 @@ public sealed partial class HostOutputFlowTests : IAsyncLifetime
         client.ReadsHeldForTests = Task.Delay(Timeout.Infinite);
         await UntilAsync(() => WaitsAsync(looker), "it to be held up again behind a server that takes nothing");
 
+        // The reply to this cannot come while nothing is read, and must not hold up what follows.
+        var noted = client.NoteAsync(session, "a note", CancellationToken.None);
         terminal.Resize(100, 40);
         await UntilAsync(() => Task.FromResult(File.Exists(In("resized"))), "the new size to reach the program");
         terminal.WriterStream.Write("hello\n"u8);
@@ -457,6 +459,7 @@ public sealed partial class HostOutputFlowTests : IAsyncLifetime
         terminal.WriterStream.Write("\u0003"u8);
         await UntilAsync(() => Task.FromResult(File.Exists(In("interrupted"))), "Ctrl+C to reach the program");
         Assert.True(await WaitsAsync(looker), "and it was held up all along");
+        Assert.False(noted.IsCompletedSuccessfully, "nothing was read, so the reply is still to come");
     }
 
     /// <summary>
@@ -479,7 +482,7 @@ public sealed partial class HostOutputFlowTests : IAsyncLifetime
         else client.SendControl(new System.Text.Json.Nodes.JsonObject { ["op"] = "close", ["session"] = session });
 
         await UntilAsync(() => Task.FromResult(!LiveUpgradeTests.IsAlive(pid)), "the program to end");
-        if (how == "close") await UntilAsync(() => Task.FromResult(HostSaid($"session {session} closed")), "the host to be done with closing the terminal");
+        if (how == "close") await UntilAsync(() => Task.FromResult(HostSaid($"session {session} closed{Environment.NewLine}")), "the host to be done with closing the terminal");
         else await ReadToEndAsync(await client.AttachAsync(session, 0, pid, CancellationToken.None));
     }
 }

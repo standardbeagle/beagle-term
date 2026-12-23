@@ -223,6 +223,20 @@ internal sealed class PtyScreen
     public int Cols => _terminal.Cols;
 
     /// <summary>
+    /// What writes <paramref name="text"/> over the last row of the screen and puts the cursor back. Without DECSC: the
+    /// program has one saved cursor, and may still go back to it. The region and the origin mode it set stay as they are;
+    /// its colours are reset, as by a repaint.
+    /// </summary>
+    public string OverLastRow(string text)
+    {
+        var buffer = _terminal.Buffer;
+        var origin = _terminal.OriginMode;
+        var row = origin ? buffer.Y - buffer.ScrollTop : buffer.Y;
+        return string.Create(System.Globalization.CultureInfo.InvariantCulture,
+            $"{(origin ? "\u001b[?6l" : "")}\u001b[{_terminal.Rows};1H\u001b[0;2m\u001b[2K{text}\u001b[0m{(origin ? "\u001b[?6h" : "")}\u001b[{row + 1};{buffer.X + 1}H");
+    }
+
+    /// <summary>
     /// The text of the row the cursor is on, right-trimmed — where a program that is waiting on a line
     /// of input has left its prompt. Null while the alternate screen is active (a full-screen program's
     /// cursor row is part of its drawing, not a prompt) or when it cannot be produced.
