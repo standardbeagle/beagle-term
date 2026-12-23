@@ -436,6 +436,25 @@ describe('rule b: a terminal the user started', () => {
     expect(d1.input.value).toBe('echo next');
   });
 
+  it('a program that waited in the queue gets nothing typed after a later command', () => {
+    let clock = 1_000;
+    const store = createCenterFocus({ now: () => clock });
+    install(store);
+    const d1 = desktop('d1');
+    d1.input.focus();
+    store.noteSubmit('d1'); // Start-Sleep 5; bash
+    clock += 1_000;
+    store.noteSubmit('d1'); // a plain command, submitted while it sleeps
+    d1.input.value = 'echo next';
+    clock += 4_000;
+    const bash = block(d1.out, 'e1');
+    expect(store.claimSpawn(bash.container, { key: 'proc-1', submittedAt: 1_000 })).toMatchObject({ granted: false, typeahead: '' });
+    expect(d1.input.value).toBe('echo next');
+    // The later one, if it is a program, still gets it.
+    const later = block(d1.out, 'e2');
+    expect(store.claimSpawn(later.container, { key: 'proc-2', submittedAt: 2_000 })).toMatchObject({ granted: true, typeahead: 'echo next' });
+  });
+
   it('a new program is not taken for one put away just before it: it gets what is typed ahead', () => {
     const { store, d1, later } = blockTakenAway();
     d1.input.value = '';

@@ -2604,6 +2604,22 @@ describe('sm:exec with PTY routing', () => {
     expect(actions.ptyRouteHandlerCountForTest()).toBe(0);
   });
 
+  it.each([false, true])('the terminal keeps when its command was submitted, however long the route took (cleared: %s)', (cleared) => {
+    vi.useFakeTimers();
+    try {
+      const { ctx, actions, routeFor } = setup();
+      const submitted = Date.now();
+      actions.executeOn(target, 'htop', false, undefined, routeFor('htop'));
+      const pendingId = sentExec()[0].executionId;
+      if (cleared) actions.clear();
+      vi.advanceTimersByTime(5_000);
+      emit('sm:exec:routed', { route: 'pty', resolvedCommand: null, clientExecutionId: pendingId });
+      expect(state(ctx).executions[0].submittedAt?.getTime()).toBe(submitted);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('spawns what an alias resolves to, labelled with what was typed', () => {
     const { ctx, actions, routeFor, spawned } = setup();
     actions.executeOn(target, 'lg', false, undefined, routeFor('lg'));

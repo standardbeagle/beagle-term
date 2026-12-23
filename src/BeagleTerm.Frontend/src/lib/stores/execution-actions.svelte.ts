@@ -238,7 +238,7 @@ export function createExecutionActions(ctx: DesktopContext, deps: ExecutionActio
       if (state.pendingCommandQueue.includes(execution.id)) {
         // Sent, not yet started: it WILL start. Remembered so its start shows what it runs
         // instead of a blank block (see sm:exec:started).
-        clearedPending.set(execution.id, { processId, command: execution.command });
+        clearedPending.set(execution.id, { processId, command: execution.command, submittedAt: execution.startTime });
         ctx.deleteExecutionProcess(execution.id);
       } else if (!state.activeExecutionIds.includes(execution.id)) {
         // Everything held for it goes in one call (process-runtime.ts) — its route, a PTY spawn
@@ -261,7 +261,7 @@ export function createExecutionActions(ctx: DesktopContext, deps: ExecutionActio
    * The command was sent and still runs; when `sm:exec:started` names it, its block comes back
    * with its command line. Dropped when it starts, completes or fails.
    */
-  const clearedPending = new Map<string, { processId: string; command: string }>();
+  const clearedPending = new Map<string, { processId: string; command: string; submittedAt: Date }>();
 
   // What this module holds per execution, retired with it (process-runtime.ts).
   ctx.onRetireExecution((executionId) => {
@@ -1425,6 +1425,7 @@ export function createExecutionActions(ctx: DesktopContext, deps: ExecutionActio
             command: cleared?.command ?? '',
             sessionId,
             startTime: new Date(),
+            ...(cleared ? { submittedAt: cleared.submittedAt } : {}),
             outputs: []
           };
           appendExecution(state, execution, holdsLiveInlinePty);
@@ -1470,6 +1471,7 @@ export function createExecutionActions(ctx: DesktopContext, deps: ExecutionActio
 
         let index = -1;
         let stopped = false;
+        let submittedAt = cleared?.submittedAt;
         ctx.updateProcessState(processId, (state) => {
           state.pendingCommandQueue = state.pendingCommandQueue.filter((id) => id !== pendingId);
           index = state.executions.findIndex((e) => e.id === pendingId);
@@ -1481,6 +1483,7 @@ export function createExecutionActions(ctx: DesktopContext, deps: ExecutionActio
             return;
           }
           if (index >= 0) state.executions.splice(index, 1);
+          submittedAt = pending?.startTime ?? submittedAt;
           if (expanded) recordExpansion(state, typed ?? pending?.command, expanded);
         });
         if (!stopped) ctx.deleteExecutionProcess(pendingId);
@@ -1490,10 +1493,13 @@ export function createExecutionActions(ctx: DesktopContext, deps: ExecutionActio
         if (ptyId) turnIndex.replaced(pendingId, ptyId);
         else if (!stopped) turnIndex.dropped(pendingId);
         const instead = payload.enhanced;
-        if (ptyId && instead) {
+        if (ptyId) {
           ctx.updateProcessState(processId, (state) => {
             const block = state.executions.find((e) => e.id === ptyId);
-            if (block) block.enhanced = { title: instead.title, view: instead.view };
+            if (!block) return;
+            // The route can come long after the submit, behind a running command.
+            if (submittedAt) block.submittedAt = submittedAt;
+            if (instead) block.enhanced = { title: instead.title, view: instead.view };
           });
         }
         if (ptyId && index >= 0) {

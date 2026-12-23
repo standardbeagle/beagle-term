@@ -76,7 +76,7 @@ sink, a paste as a paste. The command input's text goes in before them. Keys typ
 PTY binding move into the PTY. That ends once the program has had the keyboard: a line typed after going back to the
 input stays there, also when the program gets the keyboard again. It also ends when the program's terminal is taken
 away (docked, moved, hidden) for longer than a redraw takes. A terminal that shows a program that was running before
-never gets such a line. Keys typed into an xterm before its process binds are held and sent once it does. A request for another desktop discards the buffer, so keys never reach a stale
+never gets such a line, nor does one whose command waited in the queue while a later one was submitted. Keys typed into an xterm before its process binds are held and sent once it does. A request for another desktop discards the buffer, so keys never reach a stale
 target. An Enter typed into the input before the terminal exists submits what was typed as a
 queued command (command queueing, by design), not as input to the program being started.
 

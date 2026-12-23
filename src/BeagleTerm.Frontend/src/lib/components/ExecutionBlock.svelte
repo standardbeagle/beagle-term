@@ -832,6 +832,7 @@
             respawnOf={group.respawnOf}
             continueOf={group.continueOf}
             fromCommand={group.fromCommand}
+            submittedAt={(execution.submittedAt ?? execution.startTime).getTime()}
             executionId={execution.id}
             isFullscreen={filled}
             {refreshToken}

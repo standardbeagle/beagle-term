@@ -123,7 +123,10 @@ interface SpawnIntent {
   n: number;
   desktopId: string;
   origin: Element | null;
+  /** When it was submitted; moves to the claim once a terminal has claimed it. */
   at: number;
+  /** When it was submitted. */
+  submittedAt: number;
   text: SubmittedText | null;
   /** The user has been in the program and left it: what they type now is their own. */
   over?: boolean;
@@ -749,7 +752,8 @@ export function createCenterFocus(deps: CenterFocusDeps = defaultDeps) {
     noteSubmit(desktopId: string | null | undefined, text: SubmittedText | null = null): void {
       if (!desktopId) return;
       endSubmit();
-      spawnIntent = { n: ++submits, desktopId, origin: deps.doc()?.activeElement ?? null, at: deps.now(), text };
+      const now = deps.now();
+      spawnIntent = { n: ++submits, desktopId, origin: deps.doc()?.activeElement ?? null, at: now, submittedAt: now, text };
       lastSubmit = spawnIntent;
       reached = null;
       preexisting = new WeakSet(deps.doc()?.querySelectorAll('.xterm') ?? []);
@@ -812,10 +816,13 @@ export function createCenterFocus(deps: CenterFocusDeps = defaultDeps) {
       return h.state;
     },
 
-    claimSpawn(el: Element, opts: { spawned?: boolean; key?: string | null } = {}): SpawnClaim {
+    claimSpawn(el: Element, opts: { spawned?: boolean; key?: string | null; submittedAt?: number } = {}): SpawnClaim {
       const none: SpawnClaim = { granted: false, typeahead: '', takeTypeahead: () => '' };
       const doc = deps.doc();
       if (!doc) return none;
+      // Its command waited in the queue while a later one was submitted: the latest submit, and what is typed since, is not its own.
+      const earlier = !!lastSubmit && opts.submittedAt !== undefined && opts.submittedAt < lastSubmit.submittedAt;
+      if (earlier) noteAttached(el);
       if (opts.key) {
         const started = startedBy.get(opts.key);
         // Its own submit is over, or a later command was submitted: this program is not the one that starts.
@@ -823,9 +830,9 @@ export function createCenterFocus(deps: CenterFocusDeps = defaultDeps) {
           noteAttached(el);
           return none;
         }
-        startedBy.set(opts.key, started ?? spawnIntent?.n ?? 0);
+        startedBy.set(opts.key, started ?? (earlier ? 0 : spawnIntent?.n ?? 0));
       }
-      const intent = spawnIntent;
+      const intent = earlier ? null : spawnIntent;
       if (!intent || desktopOf(el) !== intent.desktopId) {
         // No submit behind it. A block that SPAWNS its process is only ever made by the user (a
         // typed command, its "Start again" button, a task); with nothing to tie it to a submit it

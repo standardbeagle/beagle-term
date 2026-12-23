@@ -382,6 +382,24 @@ test.describe('b. processes the user starts', () => {
     await clearInputs(page);
   });
 
+  test('a program that waited behind a running command leaves a line typed after a later command alone', async ({ localPage: page }) => {
+    const sent = captureTerminalInput(page);
+    await page.reload();
+    await expect(textarea(page)).toHaveAttribute('placeholder', /Enter command/, { timeout: 60_000 });
+    const before = await page.locator('.xterm').count();
+    // The program waits behind the first command; the last one is submitted after it and typed text follows that one.
+    for (const line of ['Start-Sleep -Seconds 4', `node "${MOCK_TUI}"`, 'Write-Output queued']) {
+      await textarea(page).fill(line);
+      await textarea(page).press('Enter');
+    }
+    await page.keyboard.type('next-command');
+    await expect(page.locator('.xterm')).toHaveCount(before + 1, { timeout: 30_000 });
+    await page.waitForTimeout(1_500); // the time a terminal has to take what was typed ahead
+    expect(sent(), 'the line typed after a later command went to the program').not.toContain('next-command');
+    await expect(textarea(page)).toHaveValue('next-command');
+    await clearInputs(page);
+  });
+
   test('the same beside another tab whose terminal is still running, after a reload', async ({ localPage: page }) => {
     const processes = (): Promise<string[]> => page.evaluate(async () => {
       const m = (await import('/src/lib/stores/desktop.svelte.ts' as string)) as {

@@ -103,6 +103,8 @@
     continueOf?: string;
     /** Attached, but a program the user's own command started (`sm:terminal`): may take the keyboard. */
     fromCommand?: boolean;
+    /** When the command that started it was submitted (ms). */
+    submittedAt?: number;
     executionId: string;
     isFullscreen?: boolean;
     completed?: boolean;
@@ -126,7 +128,7 @@
     command, args = [], psSessionId: _psSessionId, attachSessionId, sessionManagerId, cwd, cwdOf, respawnOf, continueOf,
     fromCommand = false, executionId: _executionId, isFullscreen = false, completed = false,
     refreshToken = 0,
-    onSessionCreated, onSessionExited, onFocus, onBlur, cardSize = null, onUserSized
+    onSessionCreated, onSessionExited, onFocus, onBlur, cardSize = null, onUserSized, submittedAt
   }: Props = $props();
 
   let containerRef: HTMLDivElement;
@@ -1669,7 +1671,7 @@
         // refuses when the user has moved on since submitting, the desktop is not on screen, or the
         // block is only re-attaching (a restore, a tmux pane, a reconnect). It used to focus itself
         // unconditionally on every fresh spawn, up to 30s after the submit if the route waited.
-        const claim = centerFocus.claimSpawn(containerRef, { spawned: !attachSessionId, key: attachSessionId });
+        const claim = centerFocus.claimSpawn(containerRef, { spawned: !attachSessionId, key: attachSessionId, submittedAt });
         if (claim.granted) {
           ownClaim = claim;
           ownClaimAt = Date.now();
