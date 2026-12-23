@@ -27,8 +27,8 @@ internal sealed class BacklogStore
 
     private readonly string? _path;
     private readonly object _lock = new();
-    private readonly Dictionary<string, BacklogItem> _items = new(StringComparer.Ordinal);
-    private readonly Dictionary<string, BacklogSourceConfig> _sources = new(StringComparer.Ordinal);
+    private Dictionary<string, BacklogItem> _items = new(StringComparer.Ordinal);
+    private Dictionary<string, BacklogSourceConfig> _sources = new(StringComparer.Ordinal);
     private BacklogPause _pause = BacklogPause.None;
     private bool _persistent;
 
@@ -55,44 +55,68 @@ internal sealed class BacklogStore
             // Configured sources (DESIGN.md §8): a table an older build never reads, so no version move.
             Exec(db, "CREATE TABLE IF NOT EXISTS sources(id TEXT PRIMARY KEY, source_json TEXT NOT NULL)");
             Exec(db, $"PRAGMA user_version = {SchemaVersion}");
-            using (var read = db.CreateCommand())
-            {
-                read.CommandText = "SELECT item_json FROM items";
-                using var r = read.ExecuteReader();
-                while (r.Read())
-                {
-                    BacklogItem? item;
-                    try { item = JsonSerializer.Deserialize<BacklogItem>(r.GetString(0), Json); }
-                    catch (JsonException) { item = null; }
-                    if (item is null || string.IsNullOrEmpty(item.Id)) continue;
-                    _items[item.Id] = item;
-                }
-            }
-            using (var read = db.CreateCommand())
-            {
-                read.CommandText = "SELECT source_json FROM sources";
-                using var r = read.ExecuteReader();
-                while (r.Read())
-                {
-                    BacklogSourceConfig? source;
-                    try { source = JsonSerializer.Deserialize<BacklogSourceConfig>(r.GetString(0), Json); }
-                    catch (JsonException) { source = null; }
-                    if (source is null || string.IsNullOrEmpty(source.Id)) continue;
-                    _sources[source.Id] = source;
-                }
-            }
-            _pause = ReadPause(db);
+            (_items, _sources, _pause) = ReadAll(db);
             _persistent = true;
         }
         catch (Exception ex)
         {
-            _items.Clear();
-            _sources.Clear();
-            _pause = BacklogPause.None;
             ServerLog.Log($"backlog: {path} could not be opened ({ex.GetType().Name}: {ex.Message}); " +
                 "keeping the backlog in memory for this daemon's life, the file is left as it is");
         }
     }
+
+    private static (Dictionary<string, BacklogItem> Items, Dictionary<string, BacklogSourceConfig> Sources, BacklogPause Pause) ReadAll(SqliteConnection db) =>
+        (ReadRows<BacklogItem>(db, "SELECT item_json FROM items", i => i.Id),
+         ReadRows<BacklogSourceConfig>(db, "SELECT source_json FROM sources", s => s.Id),
+         ReadPause(db));
+
+    /// <summary>One table of JSON rows by id; a row this build cannot read is left where it is and not shown.</summary>
+    private static Dictionary<string, T> ReadRows<T>(SqliteConnection db, string sql, Func<T, string> idOf) where T : class
+    {
+        var rows = new Dictionary<string, T>(StringComparer.Ordinal);
+        using var read = db.CreateCommand();
+        read.CommandText = sql;
+        using var r = read.ExecuteReader();
+        while (r.Read())
+        {
+            T? row;
+            try { row = JsonSerializer.Deserialize<T>(r.GetString(0), Json); }
+            catch (JsonException) { row = null; }
+            if (row is null || string.IsNullOrEmpty(idOf(row))) continue;
+            rows[idOf(row)] = row;
+        }
+        return rows;
+    }
+
+    /// <summary>
+    /// Takes the file's rows over what is in memory: another daemon wrote it last (a live upgrade, or one that failed after its
+    /// successor had started). Every change here is on disk as it is made, so nothing of this daemon's own is lost; a file that
+    /// cannot be read leaves the memory as it was. Returns the items that differ now, and the ids that are gone.
+    /// </summary>
+    public (IReadOnlyList<BacklogItem> Changed, IReadOnlyList<string> Gone) Reload()
+    {
+        lock (_lock)
+        {
+            if (!_persistent) return ([], []);
+            try
+            {
+                using var db = Open();
+                var before = _items;
+                (_items, _sources, _pause) = ReadAll(db);
+                static string Text(BacklogItem i) => JsonSerializer.Serialize(i, Json);
+                return (_items.Values.Where(i => !before.TryGetValue(i.Id, out var was) || Text(was) != Text(i)).ToList(),
+                    before.Keys.Where(id => !_items.ContainsKey(id)).ToList());
+            }
+            catch (Exception ex)
+            {
+                ServerLog.Log($"backlog: {_path} could not be read again ({ex.GetType().Name}); going on with what is in memory");
+                return ([], []);
+            }
+        }
+    }
+
+    /// <summary>The file is another daemon's from here on: nothing this one still records reaches it.</summary>
+    public void LetGo() { lock (_lock) _persistent = false; }
 
     public bool IsPersistent { get { lock (_lock) return _persistent; } }
 

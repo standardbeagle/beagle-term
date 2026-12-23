@@ -87,11 +87,17 @@ internal sealed class BacklogService : IDisposable
         _time = time ?? TimeProvider.System;
         _bornAt = Now;
         MaxRunning = Math.Max(1, maxRunning ?? MaxRunningFromEnvironment());
-        // A start a restart interrupted: it never reached its terminal, so it is simply queued again.
+        RequeueInterrupted();
+    }
+
+    /// <summary>A start a restart interrupted: it never reached its terminal, so it is simply queued again.</summary>
+    private IReadOnlyList<BacklogItem> RequeueInterrupted()
+    {
         var interrupted = _store.List().Where(i => i.State == BacklogStates.Starting)
             .Select(i => i with { State = BacklogStates.Queued, Reason = "interrupted: the session server restarted while it was starting" })
             .ToArray();
         if (interrupted.Length > 0) _store.Put(interrupted);
+        return interrupted;
     }
 
     internal static int MaxRunningFromEnvironment() =>
@@ -203,10 +209,91 @@ internal sealed class BacklogService : IDisposable
             Reconcile();
             // Read again before every start: an agent that went back to work meanwhile holds its slot again.
             do RefreshSlots();
-            while (!ct.IsCancellationRequested && await TryStartNextAsync(ct).ConfigureAwait(false));
+            while (!ct.IsCancellationRequested && !IsFrozen && await TryStartNextAsync(ct).ConfigureAwait(false));
             BroadcastWaits();
         }
         finally { _tick.Release(); }
+    }
+
+    // ---- a live upgrade (docs/design/live-upgrade.md §5.6) ------------------------------------------------------------
+
+    private volatile bool _frozen;
+    private bool _holdsTick;
+    private CancellationTokenSource _freeze = new();
+
+    /// <summary>A hand-over is under way: nothing starts here, and nothing is cleaned up here.</summary>
+    internal bool IsFrozen => _frozen;
+
+    private CancellationToken FreezeToken { get { lock (_cleanups) return _freeze.Token; } }
+
+    /// <summary>
+    /// Stops the loop, so that what the file says is what the next daemon finds: a start under way is finished first
+    /// (one that only waits for room gives up its place), and so is a cleanup. False when they did not end within
+    /// <paramref name="bound"/>; the loop goes on then. An item that ends while frozen is still recorded, and the rest of its
+    /// end is done by whoever serves next (<see cref="ResumeAfterHandover"/>).
+    /// </summary>
+    internal async Task<bool> FreezeAsync(TimeSpan bound)
+    {
+        var waited = System.Diagnostics.Stopwatch.StartNew();
+        CancellationTokenSource freeze;
+        lock (_cleanups)
+        {
+            _frozen = true;
+            freeze = _freeze;
+        }
+        freeze.Cancel();
+        if (await _tick.WaitAsync(bound).ConfigureAwait(false))
+        {
+            lock (_cleanups) _holdsTick = true;
+            if (await EndsWithinAsync(CleanupsSettled(), bound - waited.Elapsed).ConfigureAwait(false)) return true;
+        }
+        Thaw();
+        return false;
+    }
+
+    /// <summary>Waits, at most <paramref name="bound"/>, for the tick and the cleanups under way to end.</summary>
+    internal async Task<bool> SettledAsync(TimeSpan bound)
+    {
+        var waited = System.Diagnostics.Stopwatch.StartNew();
+        if (!await _tick.WaitAsync(bound).ConfigureAwait(false)) return false;
+        _tick.Release();
+        return await EndsWithinAsync(CleanupsSettled(), bound - waited.Elapsed).ConfigureAwait(false);
+    }
+
+    internal static async Task<bool> EndsWithinAsync(Task work, TimeSpan bound)
+    {
+        if (work.IsCompleted) return true;
+        return await Task.WhenAny(work, Task.Delay(bound > TimeSpan.Zero ? bound : TimeSpan.Zero)).ConfigureAwait(false) == work;
+    }
+
+    private void Thaw()
+    {
+        lock (_cleanups)
+        {
+            if (!_frozen) return;
+            _frozen = false;
+            _freeze = new CancellationTokenSource();
+            if (_holdsTick) _tick.Release();
+            _holdsTick = false;
+        }
+        // What ended meanwhile, and what a daemon that stopped left behind.
+        foreach (var i in _store.List().Where(i => !i.IsActive)) CleanUpWorktree(i);
+        Nudge();
+    }
+
+    /// <summary>
+    /// This daemon has the terminals, just handed to it or kept because the hand-over failed: it goes on from what the other
+    /// one wrote. Does nothing in a daemon that is not frozen, which has been the only one to write.
+    /// </summary>
+    internal void ResumeAfterHandover()
+    {
+        if (!_frozen) return;
+        var (changed, gone) = _store.Reload();
+        var requeued = RequeueInterrupted();
+        Thaw();
+        foreach (var id in gone) Removed?.Invoke(id);
+        foreach (var i in changed.Where(c => requeued.All(r => r.Id != c.Id)).Concat(requeued)) Changed?.Invoke(i);
+        StateChanged?.Invoke();
     }
 
     private void Reconcile()
@@ -313,7 +400,7 @@ internal sealed class BacklogService : IDisposable
         {
             if (Capacity is { } capacity)
             {
-                using var cts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+                using var cts = CancellationTokenSource.CreateLinkedTokenSource(ct, FreezeToken);
                 cts.CancelAfter(AcquireTimeout);
                 grant = await capacity.AcquireAsync(next, cts.Token).ConfigureAwait(false);
             }
@@ -366,6 +453,11 @@ internal sealed class BacklogService : IDisposable
         catch (BacklogWorktreeException ex)
         {
             result = BacklogStartResult.Failed($"worktree-failed: {ex.Message}");
+        }
+        catch (OperationCanceledException) when (IsFrozen && grant is null)
+        {
+            // Still in line for room when the hand-over came: whoever serves next asks for it again, and it is no failed try.
+            result = BacklogStartResult.Waiting(BacklogWaits.Capacity, "Waiting for capacity");
         }
         catch (OperationCanceledException)
         {
@@ -540,25 +632,26 @@ internal sealed class BacklogService : IDisposable
     private void CleanUpWorktree(BacklogItem item)
     {
         if (item.Worktree is not { } wt || item.WorktreeState != "active" || Worktrees is not { } worktrees) return;
-        var task = Task.Run(async () =>
-        {
-            string state;
-            try { state = await worktrees.CleanupAsync(wt, CancellationToken.None).ConfigureAwait(false); }
-            catch (Exception ex) { state = $"kept: cleanup failed ({ex.GetType().Name})"; }
-            ServerLog.Log($"backlog: {item.Id}'s worktree {wt.Path}: {state}");
-            BacklogItem? updated = null;
-            lock (_gate)
-            {
-                if (_store.Get(item.Id) is { } current && current.Worktree?.Path == wt.Path)
-                {
-                    updated = current with { WorktreeState = state };
-                    _store.Put(updated);
-                }
-            }
-            if (updated is not null) Changed?.Invoke(updated);
-        });
         lock (_cleanups)
         {
+            if (_frozen) return; // whoever serves next cleans up what is left (ResumeAfterHandover)
+            var task = Task.Run(async () =>
+            {
+                string state;
+                try { state = await worktrees.CleanupAsync(wt, CancellationToken.None).ConfigureAwait(false); }
+                catch (Exception ex) { state = $"kept: cleanup failed ({ex.GetType().Name})"; }
+                ServerLog.Log($"backlog: {item.Id}'s worktree {wt.Path}: {state}");
+                BacklogItem? updated = null;
+                lock (_gate)
+                {
+                    if (_store.Get(item.Id) is { } current && current.Worktree?.Path == wt.Path)
+                    {
+                        updated = current with { WorktreeState = state };
+                        _store.Put(updated);
+                    }
+                }
+                if (updated is not null) Changed?.Invoke(updated);
+            });
             _cleanups.RemoveAll(t => t.IsCompleted);
             _cleanups.Add(task);
         }

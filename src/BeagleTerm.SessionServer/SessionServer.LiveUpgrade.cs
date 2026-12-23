@@ -464,6 +464,13 @@ public sealed partial class SessionServer
                 ServerLog.Log($"live-upgrade: still under way after {RequestDrainTimeout.TotalSeconds:0}s: {string.Join(", ", busy)}");
                 return new UpgradeOutcome(false, RequestsStage, "a request to this session server did not finish in time");
             }
+            // Nobody asks for what the backlog does, so no gate holds it: a start after the file is read here would be lost, or
+            // made twice.
+            if (!await FreezeBacklogAsync(RequestDrainTimeoutForTests ?? RequestDrainTimeout).ConfigureAwait(false))
+            {
+                ServerLog.Log("live-upgrade: the backlog was still starting or ending an item");
+                return new UpgradeOutcome(false, RequestsStage, "a backlog item was being started or ended and did not finish in time");
+            }
             closedFor = closing;
             if (WhileRequestsWaitForTests is { } meanwhile) await meanwhile().ConfigureAwait(false);
             // A terminal started while the successor did moves too.
@@ -576,6 +583,7 @@ public sealed partial class SessionServer
                 if (adopterClaimsSlots && pid is { } successor) await _processHandler.HandSlotsToAsync(processes.Concat(pipes), successor).ConfigureAwait(false);
                 // The successor holds every terminal now. Let go of them without a signal.
                 HandedOver = true;
+                _backlogHandler.Service.Store.LetGo();
                 foreach (var p in processes) _processHandler.ForgetHandedOver(p);
                 foreach (var p in pipes) _processHandler.ForgetHandedOver(p);
                 foreach (var s in sessions) _sessionHandler.ForgetHandedOver(s);
@@ -626,6 +634,7 @@ public sealed partial class SessionServer
             {
                 _messageHandler.Mailboxes.Thaw();
                 _follow.Thaw();
+                ResumeBacklog();
             }
             if (OperatingSystem.IsLinux()) foreach (var fd in temporaryFds) UnixHandles.close(fd);
             foreach (var thaw in frozen)
@@ -838,6 +847,7 @@ public sealed partial class SessionServer
                 p.Id, TileStarts.DigestOf(p.Command, p.Args));
         _messageHandler.OnProcessesAdopted();
         _hasHandedTerminals = true;
+        ResumeBacklog();
         _follow.OnProcessesAdopted();
         for (var index = 0; index < manifest.Sessions.Count; index++)
         {

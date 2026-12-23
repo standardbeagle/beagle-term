@@ -135,6 +135,84 @@ public sealed class LiveUpgradeRequestTests
     }
 
     /// <summary>
+    /// The backlog starts work nobody asks for at that moment, so no request gate holds it. An item running before the
+    /// hand-over stays running, and one queued during it is started once, by the daemon that serves afterwards
+    /// (tests/Statewalk/models/checked/backlog-handover.kdl).
+    /// </summary>
+    [SkippableTheory]
+    [InlineData(null)]
+    [InlineData("adopter-after-released")]
+    public async Task ABacklogItemQueuedDuringTheHandOver_IsStartedOnce_ByTheDaemonThatServesNext(string? fault)
+    {
+        Skip.IfNot(OperatingSystem.IsLinux() && File.Exists("/bin/bash"), "live upgrade is Linux-only in this build");
+        using var folder = TestTempDir.Create("backlog-handover");
+        var starts = new System.Collections.Concurrent.ConcurrentQueue<(string By, string Item)>();
+        void Drive(Daemon daemon, string name)
+        {
+            var backlog = daemon.BacklogForTests;
+            backlog.HasSession = () => true;
+            backlog.Capacity = null;
+            backlog.IsLive = _ => true;
+            backlog.FactsOf = _ => null;
+            backlog.ProjectRoot = project => Directory.CreateDirectory(Path.Combine(folder.Path, project)).FullName;
+            backlog.Start = (item, _, _, _) =>
+            {
+                starts.Enqueue((name, item.Id));
+                return Task.FromResult(BeagleTerm.SessionServer.Backlog.BacklogStartResult.Started("p-" + item.Id));
+            };
+        }
+        static string Add(Daemon daemon, string project) => daemon.BacklogForTests.Add(new(
+            project, project, BacklogAgents.Claude, "do it", null, null, BacklogPriority.Normal, null, null, null))!.Id;
+        async Task StartedAsync(string item)
+        {
+            using var bound = new CancellationTokenSource(TestTimeouts.Hang);
+            while (starts.All(s => s.Item != item)) await Task.Delay(5, bound.Token);
+        }
+
+        var donor = Daemon.CreateIsolatedForTests();
+        Drive(donor, "donor");
+        await donor.StartAsync();
+        Daemon? successor = null;
+        try
+        {
+            var (processId, _, _) = await LiveUpgradeTests.StartTickingTerminalAsync(donor);
+            successor = Daemon.CreateSuccessorForTests(donor); // has read the queue's file, empty
+            Drive(successor, "successor");
+            var before = Add(donor, "a");
+            await StartedAsync(before);
+            string? during = null;
+            donor.WhileRequestsWaitForTests = async () =>
+            {
+                during = Add(donor, "b");
+                await donor.BacklogForTests.TickAsync(CancellationToken.None);
+            };
+
+            Task? adoption = null;
+            Daemon.UpgradeOutcome outcome;
+            LiveUpgradeFaults.Override = fault;
+            try { outcome = await donor.UpgradeAsync(path => { adoption = LiveUpgradeTests.AdoptAsync(successor, path); return 0; }, CancellationToken.None); }
+            finally { LiveUpgradeFaults.Override = null; }
+            Assert.Equal(fault is null, outcome.Upgraded);
+            if (fault is null) await adoption!.WaitAsync(TestTimeouts.Hang);
+            else await Assert.ThrowsAnyAsync<Exception>(() => adoption!.WaitAsync(TestTimeouts.Hang));
+
+            await StartedAsync(during!);
+            // A tick of either daemon more: nothing is started again.
+            await donor.BacklogForTests.TickAsync(CancellationToken.None);
+            await successor.BacklogForTests.TickAsync(CancellationToken.None);
+            Assert.Equal([("donor", before), (fault is null ? "successor" : "donor", during!)], starts);
+
+            await using var after = await WindowAsync(fault is null ? successor : donor);
+            await after.RequestAsync("process.kill", new { processId });
+        }
+        finally
+        {
+            await donor.DisposeAsync();
+            if (successor is not null) await successor.DisposeAsync();
+        }
+    }
+
+    /// <summary>
     /// The fleet's leases on the host that keeps them. While requests wait, the holder gives the machine back, the terminal next in line
     /// renews its place and a third asks for the machine: afterwards one terminal has it, in the daemon that serves and in its file.
     /// </summary>
