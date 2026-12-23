@@ -1,0 +1,63 @@
+// Which output the PTY host may write over when a session server attaches while it reads (PtyHostServer.ReadChunkAsync,
+// RingRoom.cs). How a program is held up at all is host-output-flow.kdl.
+//
+// The host reads a terminal all the time, so a read is outstanding whenever a session server attaches. The new one may want
+// output from further back than the last one had taken: its screen ends earlier. The host therefore asks whether there is room
+// when it has the output in hand and is about to write it, not when it starts to read: by then the answer may have changed.
+//
+// Safety: output the attached session server still wants is not written over (`wanted-output-is-kept`).
+// Not modelled: the sixty seconds after which the program runs on (host-output-flow.kdl).
+// Unprotected variant: unprotected/host-output-attach.kdl asks for room before it reads.
+//
+// Checked only: a read that ends just after an attach cannot be arranged from outside the host. RingRoomTests hold the rule.
+model "host-output-attach"
+fixture "a-program-that-writes-a-lot"
+
+actor "host" role="host"
+actor "daemon" role="daemon"
+
+machine "Oldest" {
+    state "Taken" initial=#true terminal=#true observe="the oldest output the host keeps was taken; nobody needs it again"
+    state "Wanted" observe="the attached session server wants the oldest output the host keeps"
+    state "Gone" terminal=#true observe="newer output has the place of the oldest; a session server that wants it is told it is missing"
+    instance "o"
+
+    action "isAskedForAgain" description="another session server attaches, whose screen ends in front of this output" {
+        move from="Taken" to="Wanted"
+        roles "daemon"
+        requires "r is Idle or r is Outstanding or r is InHand" bound=#true
+    }
+    action "isTaken" description="the session server takes it" {
+        move from="Wanted" to="Taken"
+        roles "daemon"
+    }
+    action "isGone" description="its place was used" {
+        move from="Taken" to="Gone"
+        roles "host"
+        requires "r is Written" bound=#true
+    }
+}
+
+machine "Read" {
+    state "Idle" initial=#true terminal=#true observe="the host is about to read the terminal"
+    state "Outstanding" observe="the host waits for the terminal's next output"
+    state "InHand" observe="the host has read output, and has not written it into what it keeps"
+    state "Written" terminal=#true observe="the output read is where the oldest was"
+    instance "r"
+
+    action "starts" description="the host reads the terminal" {
+        move from="Idle" to="Outstanding"
+        roles "host"
+    }
+    action "returns" environment=#true description="the program wrote something" {
+        move from="Outstanding" to="InHand"
+        roles "host"
+    }
+    action "isWritten" description="the output goes where the oldest is" {
+        move from="InHand" to="Written"
+        roles "host"
+        requires "o is Taken" bound=#true
+    }
+}
+
+invariant "wanted-output-is-kept" "r is Written => (o is Taken or o is Gone)"

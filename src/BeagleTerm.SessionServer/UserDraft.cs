@@ -103,6 +103,7 @@ internal sealed class UserDraft
     /// Bumped on every key of the user's that types or edits (each <see cref="Touch"/>); a terminal's reply
     /// (cursor position, device attributes, colours), a mouse report or a focus event does not bump it.
     /// What auto-continue reads to know the user acted in the terminal since it armed.
+    /// A key that a stopped program did not get counts too (<see cref="ObserveThrownAway"/>).
     /// </summary>
     internal long UserInputSeq { get { lock (_lock) return _keySeq; } }
 
@@ -194,6 +195,26 @@ internal sealed class UserDraft
             _otherSeq++;
             _count = 0;
             _replyOpen = false;
+            signal = Swap();
+        }
+        signal.TrySetResult();
+    }
+
+    /// <summary>
+    /// A key that was pressed but not written to the program (<see cref="JobControlParent.WithoutSignalKeys"/>). It answers
+    /// nothing and leaves the line as it is, yet somebody acted: auto-continue, which goes by that, stands down.
+    /// </summary>
+    public void ObserveThrownAway(bool fromUser)
+    {
+        TaskCompletionSource signal;
+        lock (_lock)
+        {
+            if (fromUser)
+            {
+                Touch();
+                _replyKeySeq++; // it is no part of a reply that is still coming in, so the reply's end keeps it
+            }
+            else _otherSeq++;
             signal = Swap();
         }
         signal.TrySetResult();

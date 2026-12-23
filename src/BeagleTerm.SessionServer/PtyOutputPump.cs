@@ -583,7 +583,45 @@ internal sealed class PtyOutputPump
 
     /// <summary>Under the output, dim, once: the lines that were dropped cannot be shown any more, and silence would hide that.</summary>
     internal static readonly byte[] MissingLine = System.Text.Encoding.UTF8.GetBytes(
-        $"\r\n\u001b[0;2m[earlier output is missing: only the last {PtyScreen.ScrollbackLines} lines were kept for this window]\u001b[0m\r\n");
+        $"\r\n\u001b[0;2m{Missing($"only the last {PtyScreen.ScrollbackLines} lines were kept for this window")}\u001b[0m\r\n");
+
+    /// <summary>The one wording for output that is gone, wherever it was lost.</summary>
+    private static string Missing(string why) => $"[earlier output is missing: {why}]";
+
+    private static string NotKept(long bytes) => string.Create(System.Globalization.CultureInfo.InvariantCulture,
+        $"{(bytes < 1024 ? $"{bytes} bytes" : $"{bytes / 1024:N0} KB")} could not be kept");
+
+    /// <summary>The same for <paramref name="bytes"/> the PTY host could not keep, as output of this process at this place.</summary>
+    private byte[] NotKeptLocked(long bytes)
+    {
+        var text = Missing(NotKept(bytes));
+        // A line protocol: a line of its own, which its readers skip, and which ends the one that was cut off.
+        if (!_hasScreen) return System.Text.Encoding.UTF8.GetBytes($"\n{text}\n");
+        // First CAN, SI and the ASCII set: the output may have stopped inside an escape sequence, which would swallow the
+        // text, or in the line-drawing set, which would draw it as boxes.
+        const string plain = "\u0018\u000f\u001b(B";
+        if (!_screen.IsAlternateScreen) return System.Text.Encoding.UTF8.GetBytes($"{plain}\r\n\u001b[0;2m{text}\u001b[0m\r\n");
+        // Over the last row of a full-screen program, whose next redraw takes its place. It must fit in the row: the rest
+        // would go on in the next one, and move the whole picture up.
+        if (text.Length > _screen.Cols) text = "[earlier output is missing]";
+        if (text.Length > _screen.Cols) text = text[.._screen.Cols];
+        return System.Text.Encoding.UTF8.GetBytes(plain + _screen.OverLastRow(text));
+    }
+
+    /// <summary>
+    /// Output that never reached this server: said where it is missing, to the window, the screen and the record alike.
+    /// Called by the read loop before it appends what came after.
+    /// </summary>
+    public void OutputMissing(long bytes)
+    {
+        lock (_lock)
+        {
+            // What was held back as the possible start of a secret cannot be continued by what comes next.
+            if (_redactor.HasHeld && _redactor.Flush(Secrets.SecretLeaseCache.Process.Redaction) is { Length: > 0 } held) AppendLocked(held);
+            AppendLocked(NotKeptLocked(bytes));
+            StampOutputLocked();
+        }
+    }
 
     /// <summary>Whether the screen no longer holds every line the program printed. A full-screen program's picture is whole.</summary>
     private bool ScreenLacksLinesLocked() => _screen.LinesTrimmed && !_screen.IsAlternateScreen;
@@ -903,11 +941,12 @@ internal sealed class PtyOutputPump
     /// <summary>
     /// Output that follows the seeded screen and was already delivered once, by a server that crashed: onto the screen,
     /// redacted as live output is, with nobody told (no OSC notification or bell is raised a second time) and nothing
-    /// put in the ring (an attach paints the screen).
+    /// put in the ring (an attach paints the screen). Where <paramref name="lost"/> bytes are missing in front of it, the
+    /// screen says so as it does for live output (<see cref="OutputMissing"/>).
     /// </summary>
-    internal void SeedReplay(ReadOnlySpan<byte> output)
+    internal void SeedReplay(ReadOnlySpan<byte> output, long lost = 0)
     {
-        if (!_hasScreen || output.IsEmpty) return;
+        if (!_hasScreen || (output.IsEmpty && lost == 0)) return;
         lock (_lock)
         {
             var (osc, reset) = (_screen.OscObserver, _screen.ResetObserver);
@@ -915,6 +954,7 @@ internal sealed class PtyOutputPump
             try
             {
                 var redaction = Secrets.SecretLeaseCache.Process.Redaction;
+                if (lost > 0) _screen.Feed(NotKeptLocked(lost));
                 _screen.Feed(_redactor.Process(redaction, output));
                 if (_redactor.HasHeld) _screen.Feed(_redactor.Flush(redaction));
                 ScreenChangedLocked();
@@ -1171,3 +1211,6 @@ internal sealed class PtyOutputPump
         return true;
     }
 }
+
+/// <summary>Output a recovered terminal's screen is brought up to date with, and how many bytes are missing in front of it.</summary>
+internal readonly record struct ReplayPiece(long Lost, byte[] Output);

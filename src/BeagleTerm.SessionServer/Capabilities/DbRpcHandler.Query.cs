@@ -70,18 +70,25 @@ internal sealed partial class DbRpcHandler
     /// synchronously, so only an interrupt of the native handle stops a runaway statement (an
     /// unbounded recursive CTE, a cross join of the schema) mid-step; it surfaces as
     /// SQLITE_INTERRUPT. Every failure maps to one allowlisted message — never an exception's text.
+    /// The deadline is kept by <see cref="QueryDeadlines"/>, not by a pool timer: this method holds a
+    /// pool thread, and a limit that needs another one is late when there is none.
     /// </summary>
     private (T? Value, string? Error) RunInterruptible<T>(SqliteConnection connection,
         CancellationToken cancellationToken, Func<CancellationToken, T> work, string timedOut, string rejected)
         where T : class
     {
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-        timeout.CancelAfter(_queryTimeout);
-        using var interrupt = timeout.Token.Register(static state =>
+        void Interrupt()
         {
-            if (state is SqliteConnection c && c.Handle is { } handle)
-                raw.sqlite3_interrupt(handle);
-        }, connection);
+            if (connection.Handle is { } handle) raw.sqlite3_interrupt(handle);
+        }
+        // The caller's cancel. The deadline interrupts by itself, again and again until the work has ended.
+        using var interrupt = timeout.Token.Register(Interrupt);
+        using var deadline = _deadlines.Start(_queryTimeout, () =>
+        {
+            timeout.Cancel();
+            Interrupt();
+        });
 
         try
         {
@@ -146,6 +153,9 @@ internal sealed partial class DbRpcHandler
             while (true)
             {
                 cancellationToken.ThrowIfCancellationRequested();
+#if STATEWALK_SEAMS
+                StatewalkSeams.At("db.query.stepping");
+#endif
                 rc = raw.sqlite3_step(statement);
                 if (rc == raw.SQLITE_DONE) break;
                 if (rc != raw.SQLITE_ROW) throw new QueryLimitException(StepFailureMessage(rc));

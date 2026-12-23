@@ -12,7 +12,7 @@ import { mkdirSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { test, expect, type Browser, type Page } from '@playwright/test';
 import { AxeBuilder } from '@axe-core/playwright';
-import { fixedTerminals, readableNames, routeFixedHost, DESKTOP_ID, type FixedHost } from '../fixtures/fixed-desktop';
+import { fixedTerminals, readableNames, routeFixedHost, DESKTOP_ID, type FixedHost, type FixedTerminal } from '../fixtures/fixed-desktop';
 
 const SHOTS = process.env.BEAGLE_DOCK_LIST_SHOTS || resolve(__dirname, '../../../test-results/dock-list-shots');
 
@@ -24,12 +24,14 @@ async function open(browser: Browser, baseURL: string | undefined, opts: {
   text?: number;
   /** Other project names, by terminal. */
   projects?: Record<string, string>;
+  /** Terminals besides the first `count`. */
+  more?: FixedTerminal[];
 }): Promise<Opened> {
   mkdirSync(SHOTS, { recursive: true });
   const context = await browser.newContext({ baseURL, colorScheme: opts.colorScheme ?? 'dark', deviceScaleFactor: 2,
     viewport: { width: opts.width ?? 1500, height: opts.height ?? 1000 } });
   const page = await context.newPage();
-  const terminals = fixedTerminals(Date.now()).slice(0, opts.count);
+  const terminals = [...fixedTerminals(Date.now()).slice(0, opts.count), ...(opts.more ?? [])];
   for (const [id, name] of Object.entries(opts.projects ?? {})) {
     terminals.find((t) => t.id === id)!.activity!.project = { key: `origin:github.com/acme/${name}`, name, branch: 'main' };
   }
@@ -38,7 +40,7 @@ async function open(browser: Browser, baseURL: string | undefined, opts: {
       ...(opts.text ? { 'settings.font.uiSize': String(opts.text) } : {}) } };
   await routeFixedHost(page, host);
   await page.goto('/');
-  await expect(cards(page)).toHaveCount(opts.count, { timeout: 30_000 });
+  await expect(cards(page)).toHaveCount(terminals.length, { timeout: 30_000 });
   await expect(page.locator(`[data-row-key="desktop:${DESKTOP_ID}"]`)).toBeVisible();
   if (await rows(page).count() === 0) await page.locator(`[data-row-key="desktop:${DESKTOP_ID}"] .chev`).click();
   // The console's own row and every terminal's; a chat is listed there once it is attached.
@@ -93,6 +95,33 @@ for (const count of [1, 5, 12]) {
       await expect(cards(page).first()).toHaveAttribute('data-process-id', 't-ask');
       await expect(rows(page).nth(1)).toHaveAttribute('data-process-id', 't-ask');
       await expect(rows(page).nth(1)).toContainText('Ship the billing migration');
+    } finally {
+      await close();
+    }
+  });
+}
+
+for (const colorScheme of ['dark', 'light'] as const) {
+  test(`a terminal that runs no agent wears the drawing of its kind of work, ${colorScheme}`, async ({ browser, baseURL }) => {
+    const plain = (id: string, commandLine: string, kind: string, column: string, project?: string): FixedTerminal => ({
+      id, name: commandLine, command: commandLine, column, work: { kind, view: 'icon', commandKey: null },
+      activity: { state: 'unknown', name: commandLine, nameSource: 'command', commandLine,
+        ...(project ? { project: { key: `origin:github.com/acme/${project}`, name: project, branch: 'main' } } : {}) }
+    });
+    const { page, close } = await open(browser, baseURL, { count: 5, colorScheme, more: [
+      plain('m-dev', 'pnpm dev', 'server', 'main', 'storefront'), plain('m-top', 'htop', 'monitor', 'main'),
+      plain('i-test', 'pnpm test', 'test', 'icons', 'storefront'), plain('i-top', 'btop', 'monitor', 'icons')
+    ] });
+    try {
+      for (const [id, kind] of [['m-dev', 'server'], ['m-top', 'monitor'], ['i-test', 'test'], ['i-top', 'monitor']]) {
+        const glyph = page.locator(`.dock-card[data-process-id="${id}"] [data-glyph]`);
+        await expect(glyph).toHaveCount(1);
+        await expect(glyph).toHaveAttribute('data-glyph', kind);
+        await expect(glyph).toBeVisible();
+      }
+      await expect(page.locator('.dock-card[data-process-id="t-ask"] [data-glyph]')).toHaveCount(0);
+      expect(await overflowing(page, 'aside.dock-sidebar')).toEqual([]);
+      await page.locator('aside.dock-sidebar').screenshot({ path: join(SHOTS, `kinds-${colorScheme}.png`) });
     } finally {
       await close();
     }

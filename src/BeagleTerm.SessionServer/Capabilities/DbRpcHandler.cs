@@ -85,15 +85,17 @@ internal sealed partial class DbRpcHandler : CapabilityHandler, IDisposable
     // DefaultQueryTimeout; the size-budget tests widen it so a loaded machine cannot turn the
     // refusal they assert into a timeout (the deadline has its own tests, at the production value).
     private readonly TimeSpan _queryTimeout;
+    private readonly QueryDeadlines _deadlines;
     private readonly ITimer _sweepTimer;
     private int _disposed;
 
     public DbRpcHandler(Func<string, SqliteConnection>? open = null, TimeProvider? time = null,
-        TimeSpan? queryTimeout = null)
+        TimeSpan? queryTimeout = null, QueryDeadlines? deadlines = null)
     {
         _open = open ?? OpenReadOnly;
         _time = time ?? TimeProvider.System;
         _queryTimeout = queryTimeout ?? DefaultQueryTimeout;
+        _deadlines = deadlines ?? new QueryDeadlines();
         _sweepTimer = TimeProvider.System.CreateTimer(static state => ((DbRpcHandler)state!).SweepIdleConnections(),
             this, SweepInterval, SweepInterval);
         Register(DbCapabilityMethods.Connect, RpcWork.Plumbing, Connect);

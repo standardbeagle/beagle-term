@@ -208,6 +208,8 @@ export interface ClaudeSystemMessage {
   status?: string | null;
   /** A `compact_boundary`'s `compact_metadata` (`trigger`, `pre_tokens`), as sent. */
   compactMetadata?: unknown;
+  /** What the daemon says in a line of its own ({@link OUTPUT_MISSING_SUBTYPE}). */
+  detail?: string;
 }
 
 export interface ClaudeAssistantMessage {
@@ -407,6 +409,7 @@ export function classifyClaudeMessage(raw: unknown): ClaudeStreamMessage {
         ...(typeof raw.session_id === 'string' ? { sessionId: raw.session_id } : {}),
         ...(typeof raw.permissionMode === 'string' ? { permissionMode: raw.permissionMode } : {}),
         ...('status' in raw && (typeof raw.status === 'string' || raw.status === null) ? { status: raw.status as string | null } : {}),
+        ...(typeof raw.detail === 'string' ? { detail: raw.detail } : {}),
         ...(raw.compact_metadata !== undefined ? { compactMetadata: raw.compact_metadata } : {}),
       };
     case 'assistant':

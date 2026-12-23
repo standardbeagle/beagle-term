@@ -16,6 +16,9 @@ internal sealed partial class SmRpcHandler
     /// <summary>The open prompts of every console command on this daemon.</summary>
     internal ConsolePromptBroker Prompts { get; } = new();
 
+    /// <summary>The token a running command is stopped through: a test holds its delivery up.</summary>
+    internal CancellationToken ExecutionTokenForTest(string executionId) => _runningExecutions[executionId].Cts.Token;
+
     private void RegisterPrompts()
     {
         Register(PromptAnswerMethod, RpcWork.Plumbing, HandleSmPromptAnswer);
