@@ -131,13 +131,18 @@ internal sealed class ModulePackageUploads(Func<string> folder, Func<string, Dis
         if (_uploads.TryRemove(key, out _)) upload.File.Dispose();
     }
 
-    /// <summary>Closes the file once a slice still being written is done, without holding up the caller for it.</summary>
+    /// <summary>Closes the file: at once, or when the slice still being written is done, without holding up the caller for it.</summary>
     private static void Close(Upload upload)
-        => _ = upload.Turn.WaitAsync().ContinueWith(_ =>
+    {
+        if (upload.Turn.Wait(0)) End();
+        else _ = upload.Turn.WaitAsync().ContinueWith(_ => End(), TaskScheduler.Default);
+
+        void End()
         {
             upload.File.Dispose();
             upload.Turn.Release();
-        }, TaskScheduler.Default);
+        }
+    }
 
     internal static string NoSpace(long needed, long free)
         => $"Not enough disk space on this host: the module package needs {DiskRoom.Describe(needed, free)}";
