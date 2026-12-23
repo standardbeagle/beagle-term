@@ -145,10 +145,13 @@ test.describe('messages in every view', () => {
       await expect(notice(`News ${token}`), 'the read notice stayed after the reader moved on').toHaveCount(0);
       const column = page.getByTestId('notice-column');
       await expect(column).toContainText(`Which ${token}`);
-      // The column's J walks the same list: the question is all there is.
+      // The column's J walks what waits and what was looked at since the column opened, so the read one is a step away.
       await column.focus();
       await page.keyboard.press('j');
+      await expect(column).toContainText(`News ${token}`);
+      await page.keyboard.press('j');
       await expect(column).toContainText(`Which ${token}`);
+      await expect(notice(`News ${token}`), 'stepping past the read notice brought it back').toHaveCount(0);
       await column.getByTestId('notice-column-close').click();
       await expect(column).toBeHidden();
       await expect(notice(`Which ${token}`), 'a read question must stay until it is settled').toBeVisible();
@@ -203,8 +206,14 @@ test.describe('messages in every view', () => {
       await expect(cardOf(reader)).toHaveAttribute('data-view', 'compact');
       await expect(marks(cardOf(reader))).toHaveAttribute('data-count', '2');
       await expect(cardOf(reader).getByTestId('dock-icon-asks')).toHaveAttribute('data-count', '1');
-      // Its CPU, once its host has measured it: under the icon, apart from what waits.
-      await expect(cardOf(reader).locator('.figure[data-kind="cpu"]')).toBeVisible({ timeout: 60_000 });
+      // Its CPU, once its host has measured it, apart from what waits: in the icon's name, its details and its menu, and
+      // never drawn on the icon, whose lines are the project, what it runs and its state.
+      await expect(cardOf(reader)).toHaveAttribute('aria-label', /CPU [\d.]+% of a core/, { timeout: 60_000 });
+      await cardOf(reader).getByTestId('dock-tile-menu').click();
+      await expect(page.locator('.context-menu-item', { hasText: /CPU [\d.]+% of a core/ })).toBeVisible();
+      await page.keyboard.press('Escape');
+      await expect(page.locator('.context-menu-item')).toHaveCount(0);
+      await expect(cardOf(reader).locator('.icon-badges')).not.toContainText('%');
       await shootBoth(page, 'dock-icon', cardOf(reader));
       await shootBoth(page, 'dock-columns', dock(page));
 

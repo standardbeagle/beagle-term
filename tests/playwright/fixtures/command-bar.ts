@@ -1,4 +1,5 @@
 /** The command bar with everything long at once: the machine's name, the folder and the branch. */
+import { execFileSync } from 'node:child_process';
 import { mkdirSync } from 'node:fs';
 import { expect, type Page } from '@playwright/test';
 import { runCommand, textarea } from './index';
@@ -37,8 +38,8 @@ export async function crowdCommandBar(page: Page) {
   const temp = testTempDir('command-bar');
   const path = temp.file(folder);
   mkdirSync(path);
-  // The repository is named by its full path: a folder change that failed must not make one somewhere else.
-  await runCommand(page, `git init -q -b ${branch} '${path}'`);
+  // Made here, not typed: git opens as a terminal, which can take the keyboard from the next line's Enter.
+  execFileSync('git', ['init', '-q', '-b', branch, path]);
   await runCommand(page, `Set-Location -LiteralPath '${path}'`);
   await expect(page.locator(`${active} .prompt-git`)).toContainText(branch, { timeout: 20_000 });
   const was = await nameMachines(page);

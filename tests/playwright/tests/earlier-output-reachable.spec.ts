@@ -610,16 +610,33 @@ test.describe('output above a terminal stays reachable', () => {
       // A program started after the agents: nothing is full size, and its own header stays in view.
       await start(page, launcher(mkdtempSync(join(e2eTmpdir(), 'beagle-earlier-output-')), 'viewer', `"${SCROLL_TUI}" ${randomUUID().slice(0, 8)} mouse`));
       const viewer = blockOf(page, 'viewer');
-      // It is the focused card: 60 % of the list's view, at least 12 rows (console-cards.ts focusCeilingPx), never a
-      // 3-line glance and never the full view. A fixed pixel floor (it was "> 400", from the 500 px standard terminal
-      // the cards replaced) cannot hold: 60 % of a 480 px window's view is ~230 px.
+      // It is the focused card, never a 3-line glance and never the full view. It is a full-screen program, so the card
+      // shows its whole screen and not 60 % of the list's view (console-cards.ts cardCeilingPx).
       const share = () => viewer.evaluate((el) => {
         const view = el.closest('.pane, .output-container')!.getBoundingClientRect().height;
         return { glance: !!el.querySelector('.inline-pty.card-glance'), share: el.getBoundingClientRect().height / view };
       });
       await expect.poll(async () => { const s = await share(); return !s.glance && s.share >= 0.5; }, { timeout: 30_000,
         message: 'the newest terminal is not the focused card' }).toBe(true);
-      expect((await share()).share, 'a terminal started after the agents is drawn full size').toBeLessThan(0.9);
+      /** Px of what the program drew that the card does not show (the blank rows under it are left out), and its height. */
+      const card = () => viewer.evaluate((el) => {
+        const shown = el.querySelector('.inline-pty')!.getBoundingClientRect();
+        const screen = el.querySelector('.inline-pty .xterm-screen')!.getBoundingClientRect();
+        const t = (el.querySelector('.inline-pty .xterm') as HTMLElement & { __beagleXterm: { rows: number; buffer: { active: {
+          viewportY: number; cursorY: number; getLine(i: number): { translateToString(trim: boolean): string } | undefined } } } }).__beagleXterm;
+        const b = t.buffer.active;
+        let last = b.cursorY;
+        for (let i = 0; i < t.rows; i++) if (b.getLine(b.viewportY + i)?.translateToString(true)) last = Math.max(last, i);
+        const drawnBottom = screen.top + (last + 1) * (screen.height / t.rows);
+        return { drawn: last + 1, cut: Math.max(shown.top - screen.top, drawnBottom - shown.bottom), height: shown.height };
+      });
+      await expect.poll(async () => (await card()).drawn, { message: 'the program has not drawn its lines' }).toBeGreaterThanOrEqual(20);
+      await expect.poll(async () => (await card()).cut, { message: "part of the program's screen is cut off" }).toBeLessThanOrEqual(1);
+      // The standard terminal is 500 px (InlinePtyTerminal's .inline-pty) whatever the window, so only the short window's
+      // view is smaller than it. Full size follows the view instead.
+      expect((await card()).height, 'a terminal started after the agents is taller than the standard one').toBeLessThanOrEqual(502);
+      if (shape !== 'short')
+        expect((await share()).share, 'a terminal started after the agents is drawn full size').toBeLessThan(0.9);
       await expect(agentBlock(page)).toHaveCount(0);
       await expectBlocksReachable(page);
       await expect.poll(() => headerInView(viewer), { message: 'the header of the terminal in use is out of view' }).toBe(true);
