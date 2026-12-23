@@ -85,6 +85,8 @@ internal sealed class PtyEventCoordinator : IPtyCreatedAnnouncer, IDisposable
         if (!_deferredPtyExits.TryRemove(sessionId, out var exitCode)) return;
         _deferredPtyExitTimes.TryRemove(sessionId, out _);
         _ptyCreatedSent.TryRemove(sessionId, out _);
+        // An exit held here came before the caller had registered the session: the exit's own unregister found nothing.
+        _unregisterSession(sessionId);
         _send("pty:exited", new { sessionId, exitCode });
     }
 
@@ -110,6 +112,8 @@ internal sealed class PtyEventCoordinator : IPtyCreatedAnnouncer, IDisposable
                 });
                 return;
             }
+
+            _unregisterSession(e.SessionId); // announced since: registered between the first unregister and here
 
             try
             {
@@ -176,6 +180,7 @@ internal sealed class PtyEventCoordinator : IPtyCreatedAnnouncer, IDisposable
             return;
 
         _deferredPtyExitTimes.TryRemove(sessionId, out _);
+        _unregisterSession(sessionId);
 
         DiagnosticLog.Log($"pty:exited TIMEOUT (deferred exit not consumed within 10s) sessionId={sessionId} exitCode={exitCode}");
 

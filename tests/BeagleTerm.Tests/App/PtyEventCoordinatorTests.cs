@@ -61,6 +61,21 @@ public class PtyEventCoordinatorTests
         Assert.False(coordinator.PtyCreatedSent.ContainsKey("attached"));
     }
 
+    // An attach to a session that has already ended: its exit comes before the handler has registered the context.
+    [Fact]
+    public void AnnounceCreated_OfASessionThatEndedBeforeItWasRegistered_LeavesNoContextBehind()
+    {
+        using var ptyManager = new PtySessionManager();
+        var registered = new HashSet<string>();
+        using var coordinator = new PtyEventCoordinator(ptyManager, (_, _) => { }, id => registered.Remove(id));
+
+        ptyManager.RaiseSessionExited("attached", 7);
+        registered.Add("attached");
+        coordinator.AnnounceCreated("attached", () => { });
+
+        Assert.Empty(registered);
+    }
+
     [Fact]
     public void AnnounceCreated_WithNothingHeld_SendsCreatedAndMarksIt()
     {
