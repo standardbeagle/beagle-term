@@ -587,6 +587,30 @@ public sealed class WebDownloadsTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task AConnectionThatHangsAtItsEnd_DoesNotUndoTheLastByteAnotherHadBroughtBefore()
+    {
+        _length = 2 * Slice;
+        var cookie = SignIn();
+        var (id, link) = await Begin(cookie);
+        TaskCompletionSource writing = new(), go = new(), atTheEnd = new();
+        var slow = new Browser { Completing = ct => { atTheEnd.TrySetResult(); return Task.Delay(Timeout.Infinite, ct); } };
+        slow.Took = _ =>
+        {
+            if (slow.Taken < _length) return Task.CompletedTask;
+            writing.TrySetResult();
+            return go.Task;
+        };
+        var sending = Send(slow, cookie, link);
+        await writing.Task.WaitAsync(TestTimeouts.Hang);
+        await Send(new Browser(), cookie, link, slow.ETag, $"bytes={Slice}-", "If-Match");
+        go.SetResult();
+        await atTheEnd.Task.WaitAsync(TestTimeouts.Hang);
+        _time.Advance(TimeSpan.FromMinutes(6));
+        await sending;
+        await Ends(id, cookie, "sent");
+    }
+
+    [Fact]
     public async Task ALastByteBroughtAgain_IsMissing_WhenThatConnectionHangsToo()
     {
         _length = 2 * Slice;
