@@ -117,6 +117,7 @@ public sealed class InstallerContainerTests(ITestOutputHelper output) : IDisposa
         // The relay exactly as an SSH connect starts it.
         using var relay = Process.Start(new ProcessStartInfo("docker")
         {
+            WorkingDirectory = AppContext.BaseDirectory,
             ArgumentList = { "exec", "-i", _container!, "sh", "-c",
                 _layout.WithInstance($"~/{_layout.ServerDirName}/workspace-server") + " --attach" },
             RedirectStandardInput = true, RedirectStandardOutput = true, UseShellExecute = false,
@@ -188,6 +189,7 @@ public sealed class InstallerContainerTests(ITestOutputHelper output) : IDisposa
     {
         var psi = new ProcessStartInfo("docker")
         {
+            WorkingDirectory = AppContext.BaseDirectory,
             RedirectStandardOutput = true, RedirectStandardError = true, RedirectStandardInput = true, UseShellExecute = false,
         };
         foreach (var a in args) psi.ArgumentList.Add(a);

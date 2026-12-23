@@ -226,6 +226,7 @@ public sealed class StdioBridgeAttachTests : IDisposable
         var home = Directory.CreateDirectory(Path.Combine(runtime, "home")).FullName;
         var psi = new ProcessStartInfo("dotnet")
         {
+            WorkingDirectory = AppContext.BaseDirectory,
             ArgumentList = { ServerDll, "--attach" },
             RedirectStandardInput = true,
             RedirectStandardOutput = true,

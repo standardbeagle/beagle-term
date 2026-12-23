@@ -382,7 +382,7 @@ public class ProcessServiceTests
     public async Task StopProcess_Graceful_OnUnix_SendsSigterm()
     {
         Skip.If(OperatingSystem.IsWindows(), "SIGTERM is Unix");
-        var psi = new ProcessStartInfo("sh") { UseShellExecute = false, RedirectStandardOutput = true };
+        var psi = new ProcessStartInfo("sh") { WorkingDirectory = AppContext.BaseDirectory, UseShellExecute = false, RedirectStandardOutput = true };
         psi.ArgumentList.Add("-c");
         psi.ArgumentList.Add("trap 'exit 7' TERM; echo ready; while :; do sleep 0.1; done");
         using var proc = Process.Start(psi)!;

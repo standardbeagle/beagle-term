@@ -12,6 +12,7 @@ public class BoundedProcessOutputTests
     {
         var psi = new ProcessStartInfo(file)
         {
+            WorkingDirectory = AppContext.BaseDirectory,
             RedirectStandardOutput = true,
             UseShellExecute = false,
             CreateNoWindow = true,

@@ -42,6 +42,7 @@ public sealed class RuntimeTempLocalDaemonTests : IDisposable
 
         var psi = new ProcessStartInfo("dotnet")
         {
+            WorkingDirectory = AppContext.BaseDirectory,
             ArgumentList = { ServerDll, "--local", "--idle-shutdown", "60" },
             RedirectStandardInput = true, RedirectStandardOutput = true, RedirectStandardError = true, UseShellExecute = false,
         };

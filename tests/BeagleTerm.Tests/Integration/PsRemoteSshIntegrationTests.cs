@@ -156,6 +156,7 @@ public sealed class PsRemoteSshIntegrationTests : IDisposable
     {
         using var p = Process.Start(new ProcessStartInfo("docker", args)
         {
+            WorkingDirectory = AppContext.BaseDirectory,
             RedirectStandardOutput = true,
             RedirectStandardError = true,
         })!;

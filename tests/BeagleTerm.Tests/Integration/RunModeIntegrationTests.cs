@@ -47,6 +47,7 @@ public class RunModeIntegrationTests
         using var process = new Process();
         process.StartInfo = new ProcessStartInfo
         {
+            WorkingDirectory = AppContext.BaseDirectory,
             FileName = "dotnet",
             ArgumentList = { SessionServerDll, "--run", scriptPath, "--json" },
             RedirectStandardOutput = true,

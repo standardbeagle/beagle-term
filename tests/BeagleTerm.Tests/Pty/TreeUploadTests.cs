@@ -713,6 +713,7 @@ public sealed class TreeUploadTests : IDisposable
     {
         var psi = new System.Diagnostics.ProcessStartInfo("sh")
         {
+            WorkingDirectory = AppContext.BaseDirectory,
             RedirectStandardInput = true, RedirectStandardError = true, UseShellExecute = false,
         };
         psi.ArgumentList.Add("-c");

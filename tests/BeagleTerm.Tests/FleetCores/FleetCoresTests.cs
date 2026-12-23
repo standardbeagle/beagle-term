@@ -29,6 +29,8 @@ public class FleetCoresTests
             RedirectStandardOutput = true,
             RedirectStandardError = true,
             UseShellExecute = false,
+            // Not the process's folder: tests running beside this one move it, and may have deleted it by now.
+            WorkingDirectory = AppContext.BaseDirectory,
         };
         foreach (var a in args) psi.ArgumentList.Add(a);
         // The test host's own MSBuild locations would steer a child `dotnet msbuild` at this SDK's internals.

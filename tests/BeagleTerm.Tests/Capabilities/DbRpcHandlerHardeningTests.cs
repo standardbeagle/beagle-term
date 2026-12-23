@@ -304,7 +304,7 @@ public sealed class DbRpcHandlerHardeningTests : IDisposable
     {
         Skip.If(OperatingSystem.IsWindows(), "Filesystem FIFOs are a Unix construct (mkfifo)");
         var fifo = Path.Combine(_directory, "trap.sqlite");
-        using (var mkfifo = Process.Start(new ProcessStartInfo("mkfifo", [fifo]) { UseShellExecute = false })!)
+        using (var mkfifo = Process.Start(new ProcessStartInfo("mkfifo", [fifo]) { WorkingDirectory = AppContext.BaseDirectory, UseShellExecute = false })!)
             await mkfifo.WaitForExitAsync();
         Assert.True(File.Exists(fifo), "mkfifo did not create the FIFO");
         Assert.Equal(HostFileKind.Other, HostFileClassifier.Classify(fifo));

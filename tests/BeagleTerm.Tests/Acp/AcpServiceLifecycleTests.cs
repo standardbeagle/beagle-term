@@ -56,6 +56,7 @@ public class AcpServiceLifecycleTests
         {
             using var p = Process.Start(new ProcessStartInfo
             {
+                WorkingDirectory = AppContext.BaseDirectory,
                 FileName = "node",
                 Arguments = "--version",
                 RedirectStandardOutput = true,

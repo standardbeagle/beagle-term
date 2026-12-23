@@ -218,6 +218,7 @@ public sealed class AcpChatQueueIntegrationTests : IAsyncLifetime
         {
             using var p = System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo
             {
+                WorkingDirectory = AppContext.BaseDirectory,
                 FileName = "node",
                 Arguments = "--version",
                 RedirectStandardOutput = true,

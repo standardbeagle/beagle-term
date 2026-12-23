@@ -21,6 +21,10 @@ public sealed class ChildFolderInvariantTests
         "WorktrackSource.cs",            // McpStdioClient.Launch names it
     ];
 
+    // Source text in strings, or a command line that is built and never started.
+    private static readonly string[] ExemptTests =
+        ["ChildFolderInvariantTests.cs", "HandlerErrorLeakInvariantTests.cs", "FleetToolGateTests.cs", "DetachedProcessLauncherTests.cs"];
+
     private static readonly Regex Start = new(@"new\s+(System\.Diagnostics\.)?ProcessStartInfo\b|ProcessStartInfo\s+\w+\s*=\s*new\(|Process\.Start\(""");
 
     internal static IEnumerable<int> StartsWithoutAFolder(string source)
@@ -38,15 +42,25 @@ public sealed class ChildFolderInvariantTests
     [Fact]
     public void EveryProgramTheSessionServerStarts_NamesItsFolder()
     {
-        var src = Path.Combine(RepoRoot(), "src");
-        var bad = new[] { "BeagleTerm.Core", "BeagleTerm.Services", "BeagleTerm.SessionServer" }
-            .SelectMany(p => Directory.EnumerateFiles(Path.Combine(src, p), "*.cs", SearchOption.AllDirectories))
-            .Where(f => !f.Contains($"{Path.DirectorySeparatorChar}obj{Path.DirectorySeparatorChar}") && !Exempt.Contains(Path.GetFileName(f)))
-            .SelectMany(f => StartsWithoutAFolder(File.ReadAllText(f)).Select(n => $"{Path.GetRelativePath(src, f)}:{n}"))
-            .ToList();
+        var bad = StartsWithoutAFolder(["src/BeagleTerm.Core", "src/BeagleTerm.Services", "src/BeagleTerm.SessionServer"], Exempt);
 
         Assert.True(bad.Count == 0, "Set WorkingDirectory (LaunchDirectory.ForChildren() when no folder was asked for):\n" + string.Join('\n', bad));
     }
+
+    /// <summary>A session under test moves the test process too, and its folder is deleted when that test ends.</summary>
+    [Fact]
+    public void EveryProgramATestStarts_NamesItsFolder()
+    {
+        var bad = StartsWithoutAFolder(["tests/BeagleTerm.Tests"], ExemptTests);
+
+        Assert.True(bad.Count == 0, "Set WorkingDirectory (AppContext.BaseDirectory when the folder does not matter):\n" + string.Join('\n', bad));
+    }
+
+    private static List<string> StartsWithoutAFolder(string[] folders, string[] exempt) => folders
+        .SelectMany(p => Directory.EnumerateFiles(Path.Combine(RepoRoot(), p), "*.cs", SearchOption.AllDirectories))
+        .Where(f => !f.Contains($"{Path.DirectorySeparatorChar}obj{Path.DirectorySeparatorChar}") && !exempt.Contains(Path.GetFileName(f)))
+        .SelectMany(f => StartsWithoutAFolder(File.ReadAllText(f)).Select(n => $"{Path.GetRelativePath(RepoRoot(), f)}:{n}"))
+        .ToList();
 
     [Theory]
     [InlineData("var psi = new ProcessStartInfo(\"ssh\") { UseShellExecute = false };", 1)]

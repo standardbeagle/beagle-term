@@ -75,6 +75,7 @@ public abstract class InstallWindowsScriptTestBase : IDisposable
     {
         var psi = new ProcessStartInfo(shell)
         {
+            WorkingDirectory = AppContext.BaseDirectory,
             RedirectStandardOutput = true,
             RedirectStandardError = true,
             UseShellExecute = false,

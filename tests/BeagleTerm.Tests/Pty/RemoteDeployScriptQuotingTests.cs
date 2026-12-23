@@ -162,6 +162,7 @@ public class RemoteDeployScriptQuotingTests
         var value = "O'Brien x/$(echo pwned)`id`";
         var psi = new ProcessStartInfo(sh)
         {
+            WorkingDirectory = AppContext.BaseDirectory,
             RedirectStandardOutput = true,
             UseShellExecute = false,
             CreateNoWindow = true

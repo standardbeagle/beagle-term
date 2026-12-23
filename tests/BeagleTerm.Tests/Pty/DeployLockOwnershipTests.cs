@@ -179,6 +179,7 @@ public sealed class DeployLockOwnershipTests
     {
         var start = new System.Diagnostics.ProcessStartInfo(sh)
         {
+            WorkingDirectory = AppContext.BaseDirectory,
             RedirectStandardOutput = true,
             RedirectStandardError = true,
             UseShellExecute = false,
@@ -217,6 +218,7 @@ public sealed class DeployLockOwnershipTests
             // The deploy exec: its own group (as sshd gives each exec), records it, then "extracts".
             var start = new System.Diagnostics.ProcessStartInfo("setsid")
             {
+                WorkingDirectory = AppContext.BaseDirectory,
                 UseShellExecute = false, CreateNoWindow = true,
                 RedirectStandardOutput = true, RedirectStandardError = true,
             };

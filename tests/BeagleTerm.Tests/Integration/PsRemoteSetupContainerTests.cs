@@ -149,6 +149,7 @@ public sealed class PsRemoteSetupContainerTests : IDisposable
     {
         var psi = new ProcessStartInfo(program)
         {
+            WorkingDirectory = AppContext.BaseDirectory,
             RedirectStandardOutput = true, RedirectStandardError = true, RedirectStandardInput = true, UseShellExecute = false,
         };
         foreach (var a in args) psi.ArgumentList.Add(a);

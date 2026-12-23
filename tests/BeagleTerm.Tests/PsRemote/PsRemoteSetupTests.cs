@@ -60,7 +60,7 @@ public class PsRemoteSetupTests
             echo try >> {dir}/tries
             [ "$(wc -l < {dir}/tries)" -gt {failures} ] || exit 56
             """);
-        var psi = new ProcessStartInfo("sh") { RedirectStandardError = true, RedirectStandardOutput = true };
+        var psi = new ProcessStartInfo("sh") { WorkingDirectory = AppContext.BaseDirectory, RedirectStandardError = true, RedirectStandardOutput = true };
         psi.ArgumentList.Add("-c");
         psi.ArgumentList.Add(command);
         psi.Environment["PATH"] = dir + ":" + Environment.GetEnvironmentVariable("PATH");

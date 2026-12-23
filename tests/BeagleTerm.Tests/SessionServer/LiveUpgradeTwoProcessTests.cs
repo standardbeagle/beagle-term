@@ -195,6 +195,7 @@ public sealed class LiveUpgradeTwoProcessTests : IDisposable
     {
         var psi = new ProcessStartInfo("dotnet")
         {
+            WorkingDirectory = AppContext.BaseDirectory,
             ArgumentList = { ServerDll, mode },
             RedirectStandardInput = true,
             RedirectStandardOutput = true,
