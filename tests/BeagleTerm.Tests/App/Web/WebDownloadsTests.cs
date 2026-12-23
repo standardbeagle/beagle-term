@@ -147,10 +147,23 @@ public sealed class WebDownloadsTests : IAsyncLifetime
     }
 
     /// <summary>Until this much was handed over: the clock may then be moved without a write waiting on it.</summary>
-    private async Task Handed(string id, long bytes)
+    /// <summary>
+    /// The browser takes the first bytes, and the server knows. Taken, not only handed over: how much a connection holds that nobody
+    /// reads differs per system.
+    /// </summary>
+    private async Task Handed(string id, HttpResponseMessage response, int bytes)
     {
         using var hang = TestTimeouts.HangToken();
+        await (await response.Content.ReadAsStreamAsync(hang.Token)).ReadExactlyAsync(new byte[bytes], hang.Token);
         while (_auth.Downloads!.StatusOf(_id, id)!.Sent < bytes) await Task.Delay(10, hang.Token);
+    }
+
+    private static async Task<byte[]> Rest(HttpResponseMessage response)
+    {
+        using var hang = TestTimeouts.HangToken();
+        using var rest = new MemoryStream();
+        await (await response.Content.ReadAsStreamAsync(hang.Token)).CopyToAsync(rest, hang.Token);
+        return rest.ToArray();
     }
 
     private static byte[] Bytes(long from, long to, int salt = 0) =>
@@ -359,7 +372,7 @@ public sealed class WebDownloadsTests : IAsyncLifetime
         };
         var response = await Start(link, cookie);
         var etag = response.Headers.ETag!.ToString();
-        await Handed(id, 4 * Slice);
+        await Handed(id, response, 4 * Slice);
         response.Dispose();
         await Ends(id, cookie, "interrupted", "disconnected");
         _answer = null;
@@ -441,14 +454,14 @@ public sealed class WebDownloadsTests : IAsyncLifetime
         var gate = new TaskCompletionSource<HostFileSlice?>(TaskCreationOptions.RunContinuationsAsynchronously);
         _answer = offset => offset >= 4 * Slice ? gate.Task : Task.FromResult<HostFileSlice?>(null);
         using var first = await Start(link, cookie);
-        await Handed(id, 4 * Slice);
+        await Handed(id, first, 4 * Slice);
         _answer = null;
         (_version, _identity) = ("v2", "file-2");
         using var second = await Resume(link, cookie, first.Headers.ETag!.ToString(), range, "If-Match");
         Assert.Equal(HttpStatusCode.PreconditionFailed, second.StatusCode);
         (_version, _identity) = ("v1", "file-1");
         gate.SetResult(null);
-        Assert.Equal(Bytes(0, 40 * Slice), await ReadAll(first));
+        Assert.Equal(Bytes(4 * Slice, 40 * Slice), await Rest(first));
         await Ends(id, cookie, "sent");
     }
 
@@ -527,13 +540,13 @@ public sealed class WebDownloadsTests : IAsyncLifetime
         var (id, link) = await Begin(cookie);
         _answer = offset => offset == Slice ? gate.Task : Task.FromResult<HostFileSlice?>(null);
         using var response = await Start(link, cookie);
-        await Handed(id, Slice);
+        await Handed(id, response, Slice);
         _time.Advance(WebDownloads.ResumeFor);
         _auth.Sweep();
         cookie = SignIn();
         Assert.Equal("sending", (await Status(id, cookie)).State);
         gate.SetResult(null);
-        Assert.Equal(_length, (await ReadAll(response)).Length);
+        Assert.Equal(_length - Slice, (await Rest(response)).Length);
         using var again = await Resume(link, cookie, response.Headers.ETag!.ToString(), "bytes=1-");
         Assert.Equal(HttpStatusCode.Gone, again.StatusCode);
     }
@@ -586,10 +599,10 @@ public sealed class WebDownloadsTests : IAsyncLifetime
         var (id, link) = await Begin(cookie);
         _answer = offset => offset >= 2 * Slice ? gate.Task : Task.FromResult<HostFileSlice?>(null);
         using var response = await Start(link, cookie);
-        await Handed(id, 2 * Slice);
+        await Handed(id, response, 2 * Slice);
         _time.Advance(DeviceSessions.SessionLifetime + TimeSpan.FromMinutes(1));
         await Post("/api/session/end", new { }, cookie);
-        await Assert.ThrowsAnyAsync<Exception>(() => ReadAll(response));
+        await Assert.ThrowsAnyAsync<Exception>(() => Rest(response));
         Assert.Equal("cancelled", _auth.Downloads!.StatusOf(_id, id)!.State);
     }
 
@@ -645,11 +658,13 @@ public sealed class WebDownloadsTests : IAsyncLifetime
         var (id, link) = await Begin(cookie);
         _answer = offset => offset == Slice ? gate.Task : Task.FromResult<HostFileSlice?>(null);
         using var response = await Start(link, cookie);
-        await Handed(id, Slice);
+        // The clock may jump only while the server waits for its host: a piece the browser has not taken by then has waited
+        // longer than ReceiverPatience, and rightly breaks the connection.
+        await Handed(id, response, Slice);
         _time.Advance(DeviceSessions.SessionLifetime + TimeSpan.FromMinutes(1));
         _auth.Sweep();
         gate.SetResult(null);
-        Assert.Equal(_length, (await ReadAll(response)).Length);
+        Assert.Equal(_length - Slice, (await Rest(response)).Length);
         await Ends(id, SignIn(), "sent");
     }
 
