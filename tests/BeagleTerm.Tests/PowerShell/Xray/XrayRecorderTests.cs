@@ -298,6 +298,20 @@ public class XrayRecorderTests
         Assert.Equal(("passed", 0L), (stage.NextStage, stage.Dropped));
     }
 
+    /// <summary>$null, 'a', 'b' | ForEach-Object { $_.Typo }: the nulls it made are its own, and 'a' was not dropped.</summary>
+    [Fact]
+    public void Nulls_the_next_stage_made_itself_transformed()
+    {
+        var rec = new XrayRecorder(2, Row);
+        rec.Record(0, null); rec.Record(1, null);
+        foreach (var item in Items(2)) { rec.Record(0, item); rec.Record(1, null); }
+        rec.Completed(0);
+
+        var stage = rec.Build(["src", "foreach"], [true, true]).Stages[0];
+
+        Assert.Equal(("transformed", (long?)null), (stage.NextStage, stage.Dropped));
+    }
+
     /// <summary>A null in flight when the pipeline was cut short is no drop, like any other object.</summary>
     [Fact]
     public void A_null_in_flight_is_no_drop()

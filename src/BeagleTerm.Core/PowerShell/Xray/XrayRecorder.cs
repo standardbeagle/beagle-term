@@ -85,13 +85,14 @@ public sealed record XrayTypeCount(string Name, long Count);
 /// The same object can be emitted more than once (<c>$a, $a</c>, or one string literal twice). Each time counts on its
 /// own: a re-emission uses up the latest one not handed on yet. What identity cannot tell is a stage that drops the
 /// object once and emits it twice another time: that reads as every one handed on. And in a pipeline cut short, one
-/// time the last object was not handed on counts as the one in flight; any more of the same one that the next stage holds
-/// back at that moment (<c>Select-Object -SkipLast 2</c>) count as dropped.
+/// time the last object was not handed on counts as the one in flight; any more of the same one count as dropped, unless
+/// the next stage is known to hold objects back.
 /// </para>
 /// <para>
-/// A stage holds objects back when it hands one on after it was given others. Cut short, what it had not handed on may
-/// have been waiting in it, so no drop is claimed. One that handed each on as it came (<c>Where-Object</c>) has nothing
-/// waiting: what it did not hand on, it dropped.
+/// A stage that hands an object on after it was given others holds objects back. Cut short, what it had not handed on
+/// may have been waiting in it, so no drop is claimed. One that handed each on as it came (<c>Where-Object</c>) gives no
+/// sign of holding any back, so what it did not hand on counts as dropped, also where it was to come at the end
+/// (<c>Select-Object -First 2 -Last 2</c>).
 /// </para>
 /// </summary>
 public sealed class XrayRecorder
@@ -189,7 +190,9 @@ public sealed class XrayRecorder
             if (previous.Seen is { } seen && seen.TryGetValue(key, out var given))
             {
                 // Handed on while a later one was already given: the stage in between holds objects back.
-                if (previous.HandedOn(key, given) && !ReferenceEquals(key, previous.LastKey)) previous.NextHoldsBack = true;
+                if (previous.HandedOn(key, given)) previous.NextHoldsBack |= !ReferenceEquals(key, previous.LastKey);
+                // A $null more than it was given is one it made itself ($_.Typo), not one it repeated.
+                else if (ReferenceEquals(key, NullIdentity)) stage.Foreign++;
             }
             else
             {
