@@ -37,9 +37,9 @@ internal static class WorkPieces
     /// <param name="terminals">The project's live terminals on this host, and those its active items started that stand elsewhere.</param>
     /// <param name="items">The project's backlog on this host.</param>
     /// <param name="sightings">Which agents were seen on which of the project's branches, the last seen first.</param>
-    /// <param name="live">The ids of all terminals that run on this host.</param>
+    /// <param name="live">All terminals that run on this host, with the agent in each now.</param>
     internal static IReadOnlyList<WorkPiece> Build(GitHubWork github, TrackedTasks tasks, IReadOnlyList<PlacedTerminal> terminals,
-        IReadOnlyList<BacklogItem> items, IReadOnlyList<WorkSighting>? sightings = null, IReadOnlySet<string>? live = null)
+        IReadOnlyList<BacklogItem> items, IReadOnlyList<WorkSighting>? sightings = null, IReadOnlyDictionary<string, string?>? live = null)
     {
         var drafts = new Dictionary<string, Draft>(StringComparer.Ordinal);
         Draft Of(string id, string? branch = null) =>
@@ -109,10 +109,13 @@ internal static class WorkPieces
     }
 
     private static WorkPiece Piece(Draft d, GitHubWork github, Dictionary<string, TrackedTask> open, IEnumerable<WorkSighting> seen,
-        IReadOnlySet<string>? live)
+        IReadOnlyDictionary<string, string?>? live)
     {
-        var here = d.Terminals.Select(t => t.At.Terminal.ProcessId).ToHashSet(StringComparer.Ordinal);
-        var earlier = seen.Where(s => !here.Contains(s.ProcessId)).ToList();
+        // An agent that quit leaves its shell behind, and another may have been started in it.
+        var here = d.Terminals.Select(t => (t.At.Terminal.ProcessId, t.At.Terminal.Agent)).ToHashSet();
+        var earlier = seen.Where(s => !here.Contains((s.ProcessId, s.Agent))).ToList();
+        string Now(WorkSighting s) => live is null || !live.TryGetValue(s.ProcessId, out var agent) ? WorkEarlierStates.Ended
+            : agent == s.Agent ? WorkEarlierStates.Left : WorkEarlierStates.Quit;
         // Anyone may add an item and name a task in it; only an import, which carries its source's id, proves the link.
         var tasks = d.Items.Where(i => i.Item.Source is { Kind: WorktrackSource.KindName, Ref: not null, SourceId: not null }).Select(i => i.Item.Source!.Ref!)
             .Distinct(StringComparer.Ordinal).Select(id => new WorkTask(id, open.GetValueOrDefault(id)?.Title, open.GetValueOrDefault(id)?.Status, WorkLinkProofs.Backlog))
@@ -133,7 +136,7 @@ internal static class WorkPieces
             PullRequests = d.PullRequests.Select(p => new WorkPullRequest(p.Number, d.Branch is null ? WorkLinkProofs.Itself : WorkLinkProofs.Branch)).ToList(),
             Terminals = d.Terminals.Select(t => new WorkTerminal(t.At.Terminal.ProcessId, t.At.Terminal.Name, t.At.Terminal.Agent,
                 t.At.Terminal.State, ProjectSummaryAggregator.Ms(t.At.Terminal.StartedAt), t.By)).ToList(),
-            Earlier = earlier.Take(MaxEarlier).Select(s => new WorkEarlierAgent(s.ProcessId, s.Name, s.Agent, live?.Contains(s.ProcessId) != true,
+            Earlier = earlier.Take(MaxEarlier).Select(s => new WorkEarlierAgent(s.ProcessId, s.Name, s.Agent, Now(s),
                 ProjectSummaryAggregator.Ms(s.FirstSeen), ProjectSummaryAggregator.Ms(s.LastSeen), WorkLinkProofs.Seen)).ToList(),
             EarlierTotal = earlier.Count,
             Backlog = d.Items.Select(i => new WorkBacklogItem(i.Item.Id, i.Item.Title, i.Item.State, i.Item.Priority, i.By)).ToList(),

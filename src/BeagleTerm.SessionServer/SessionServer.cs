@@ -1293,7 +1293,7 @@ public sealed partial class SessionServer : IAsyncDisposable
                 return registry.Find(reference);
             },
             Terminals = _projectSummaryHandler.TerminalsOfAsync,
-            Live = () => _processHandler.LiveProcesses().Select(p => p.Model.Id).ToHashSet(StringComparer.Ordinal),
+            Live = () => _processHandler.LiveProcesses().ToDictionary(p => p.Model.Id, p => p.DetectedAgent, StringComparer.Ordinal),
             Sightings = new Capabilities.ProjectWork.WorkSightings(Path.Combine(_isolatedStateRoot ?? BeagleTermPaths.DataDirectory, "work.db")),
             Items = () => _backlogHandler.Service.List(), // wired after this one
         };

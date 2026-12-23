@@ -25,8 +25,8 @@ internal sealed class ProjectWorkRpcHandler : CapabilityHandler
     internal Func<string, (ProjectEntry? Entry, IReadOnlyList<ProjectEntry> Ambiguous)> Find { get; set; } = _ => (null, []);
     /// <summary>A project's live terminals on this host, by its key, and the named ones wherever they stand; wired by the daemon.</summary>
     internal Func<string, IReadOnlySet<string>, CancellationToken, Task<IReadOnlyList<PlacedTerminal>>> Terminals { get; set; } = (_, _, _) => Task.FromResult<IReadOnlyList<PlacedTerminal>>([]);
-    /// <summary>The ids of all terminals that run on this host; wired by the daemon.</summary>
-    internal Func<IReadOnlySet<string>> Live { get; set; } = () => new HashSet<string>();
+    /// <summary>All terminals that run on this host, with the agent in each now; wired by the daemon.</summary>
+    internal Func<IReadOnlyDictionary<string, string?>> Live { get; set; } = () => new Dictionary<string, string?>();
     /// <summary>Who was seen on which branch; the daemon opens the kept one.</summary>
     internal WorkSightings Sightings { get; set; } = new(null);
     /// <summary>The backlog items on this host; wired by the daemon.</summary>

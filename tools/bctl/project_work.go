@@ -61,7 +61,7 @@ type workPiece struct {
 	} `json:"terminals"`
 	Earlier []struct {
 		Agent      string `json:"agent"`
-		Ended      bool   `json:"ended"`
+		Now        string `json:"now"`
 		LastSeenAt int64  `json:"lastSeenAt"`
 	} `json:"earlier"`
 	EarlierTotal int `json:"earlierTotal"`
@@ -124,9 +124,9 @@ func (p workPiece) partsText(repoURL string, now time.Time) string {
 	// The one that was here last is enough where somebody is on it now or was; --json names the others.
 	if len(p.Earlier) > 0 {
 		e := p.Earlier[0]
-		who := stripControl(e.Agent) + " worked on it until " + clockText(time.UnixMilli(e.LastSeenAt), now)
-		if !e.Ended {
-			who += " and is elsewhere now"
+		who := stripControl(e.Agent) + " was on it until " + clockText(time.UnixMilli(e.LastSeenAt), now)
+		if e.Now == "left" {
+			who += " and runs without this branch now"
 		}
 		if p.EarlierTotal > 1 {
 			who += fmt.Sprintf(" (and %d before)", p.EarlierTotal-1)

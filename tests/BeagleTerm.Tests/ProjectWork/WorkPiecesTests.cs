@@ -54,12 +54,21 @@ public sealed class WorkPiecesTests
     {
         WorkSighting Saw(string id, string branch, int minutesAgo) => new(id, "p", branch, "claude", "name " + id, Now.AddHours(-5), Now.AddMinutes(-minutesAgo));
         var pieces = WorkPieces.Build(GitHub("main", Pr(1, "topic"), Pr(2, "main")), new TrackedTasks("ok"), [At("%1", "topic")], [],
-            [Saw("%1", "topic", 1), Saw("%2", "topic", 5), Saw("%3", "topic", 60), Saw("%4", "main", 1), Saw("%5", "gone", 1)], new HashSet<string> { "%1", "%2" });
+            [Saw("%1", "topic", 1), Saw("%1", "topic", 2) with { Agent = "codex" }, Saw("%2", "topic", 5), Saw("%3", "topic", 60), Saw("%4", "main", 1), Saw("%5", "gone", 1)], new Dictionary<string, string?> { ["%1"] = "claude", ["%2"] = "claude", ["%5"] = null });
 
         Assert.Equal(["branch:topic", "pr:2"], pieces.Select(p => p.Id));
-        Assert.Equal([("%2", false, "seen"), ("%3", true, "seen")], pieces[0].Earlier.Select(e => (e.ProcessId, e.Ended, e.By)));
-        Assert.Equal(new DateTimeOffset(Now.AddMinutes(-5)).ToUnixTimeMilliseconds(), pieces[0].Earlier[0].LastSeenAt);
+        Assert.Equal([("%1", "codex", "quit", "seen"), ("%2", "claude", "left", "seen"), ("%3", "claude", "ended", "seen")],
+            pieces[0].Earlier.Select(e => (e.ProcessId, e.Agent, e.Now, e.By)));
+        Assert.Equal(new DateTimeOffset(Now.AddMinutes(-5)).ToUnixTimeMilliseconds(), pieces[0].Earlier[1].LastSeenAt);
         Assert.Empty(pieces[1].Earlier);
+    }
+
+    [Fact]
+    public void AnAgentThatQuit_IsStillNamed_ThoughItsShellIsThere()
+    {
+        var piece = Assert.Single(WorkPieces.Build(GitHub("main", Pr(1, "topic")), new TrackedTasks("ok"), [At("%1", "topic", agent: null)], [],
+            [new WorkSighting("%1", "p", "topic", "claude", "n", Now, Now)], new Dictionary<string, string?> { ["%1"] = null }));
+        Assert.Equal(("%1", "quit"), (Assert.Single(piece.Earlier).ProcessId, piece.Earlier[0].Now));
     }
 
     [Fact]

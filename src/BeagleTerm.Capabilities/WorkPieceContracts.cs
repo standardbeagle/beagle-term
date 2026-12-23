@@ -75,15 +75,25 @@ public sealed record WorkTerminal(
     [property: JsonPropertyName("by")] string By);
 
 /// <summary>An agent that was seen on the piece's branch. The name may have been used for other work since or before; <see cref="LastSeenAt"/> says when this was.</summary>
-/// <param name="Ended">Its terminal is gone; otherwise it stands somewhere else now.</param>
+/// <param name="Now">What became of it (<see cref="WorkEarlierStates"/>).</param>
 public sealed record WorkEarlierAgent(
     [property: JsonPropertyName("processId")] string ProcessId,
     [property: JsonPropertyName("name")] string Name,
     [property: JsonPropertyName("agent")] string Agent,
-    [property: JsonPropertyName("ended")] bool Ended,
+    [property: JsonPropertyName("now")] string Now,
     [property: JsonPropertyName("firstSeenAt")] long FirstSeenAt,
     [property: JsonPropertyName("lastSeenAt")] long LastSeenAt,
     [property: JsonPropertyName("by")] string By);
+
+public static class WorkEarlierStates
+{
+    /// <summary>Its terminal is gone.</summary>
+    public const string Ended = "ended";
+    /// <summary>Its terminal is open without it.</summary>
+    public const string Quit = "quit";
+    /// <summary>It runs, and the branch is not checked out where it stands.</summary>
+    public const string Left = "left";
+}
 
 /// <summary>A backlog item. <see cref="State"/>: <c>queued</c>, <c>starting</c>, <c>running</c>, <c>finished</c> or <c>failed</c>.</summary>
 public sealed record WorkBacklogItem(
