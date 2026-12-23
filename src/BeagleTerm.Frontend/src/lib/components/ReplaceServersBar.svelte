@@ -81,7 +81,7 @@
     data-testid="replace-servers-bar"
   >
     <span class="icon" aria-hidden="true">{model.progress ? '↻' : '!'}</span>
-    <span class="summary">{summary}</span>
+    <span class="summary" title={summary}>{summary}</span>
     <button
       type="button"
       class="primary"

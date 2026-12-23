@@ -114,17 +114,18 @@
     }
     // +4: the ⋯ menu button every row carries.
     const act = actionsWidth(entries.map((e) => actionsOf(e).map(actionLabel))) + 4;
-    const pad = (w: number) => (w > 0 ? w + 2 : 0);
+    // A column with anything in it is also as wide as its heading; a sort button is its word and an arrow. A tree has no headings.
+    const pad = (w: number, heading: number) => (w > 0 ? Math.max(w, isTree ? 0 : heading) + 2 : 0);
     let dateShort = 0;
     for (const e of entries) dateShort = Math.max(dateShort, dateShortOf(e).length);
     return {
       name: Math.max(nameW, 6) + 1,
       act,
-      size: pad(Math.max(m.size, 4)),
-      date: pad(m.date),
-      dateShort: pad(dateShort),
-      perms: isTree ? 0 : pad(m.perms),
-      owner: isTree ? 0 : pad(m.owner + (m.group ? m.group + 1 : 0))
+      size: pad(Math.max(m.size, 4), 'Size↑'.length),
+      date: pad(m.date, 'Modified↑'.length),
+      dateShort: pad(dateShort, 'Date↑'.length),
+      perms: isTree ? 0 : pad(m.perms, 'mode'.length),
+      owner: isTree ? 0 : pad(m.owner + (m.group ? m.group + 1 : 0), 'owner'.length)
     };
   });
 
@@ -256,9 +257,9 @@
   }
 </script>
 
-{#snippet sortButton(key: SortKey, label: string)}
+{#snippet sortButton(key: SortKey, label: string, full = label)}
   <button type="button" class="fl-sort" class:sorted={ls.sort.key === key}
-    title="Sort by {label} (click again to reverse, a third time for the original order)"
+    title="Sort by {full} (click again to reverse, a third time for the original order)"
     onclick={() => sortHeader(key)}>{label}<span class="arrow" aria-hidden="true">{arrow(key)}</span></button>
 {/snippet}
 
@@ -289,7 +290,7 @@
       <div class="cell name">{@render sortButton('name', 'Name')}</div>
       <div class="cell acts"></div>
       {#if plan.size}<div class="cell r col-size">{@render sortButton('size', 'Size')}</div>{/if}
-      {#if plan.date !== 'none'}<div class="cell r col-date">{@render sortButton('mtime', 'Modified')}</div>{/if}
+      {#if plan.date !== 'none'}<div class="cell r col-date">{@render sortButton('mtime', plan.date === 'short' ? 'Date' : 'Modified', 'Modified')}</div>{/if}
       {#if plan.perms}<div class="cell col-perms">mode</div>{/if}
       {#if plan.owner}<div class="cell col-owner">owner</div>{/if}
     </div>
