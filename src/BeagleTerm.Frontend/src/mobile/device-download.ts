@@ -58,6 +58,11 @@ const browserEnv: DeviceDownloadEnv = {
   now: () => Date.now()
 };
 
+/** One status request, before it is given up and asked again. */
+const STATUS_TIMEOUT_MS = 20_000;
+/** How long the frame of a download that was sent stays. */
+const FRAME_KEPT_MS = 60_000;
+
 const CODES: Record<string, string> = { scope: 'forbidden', 'not-found': 'too-old', busy: 'limit' };
 
 export type SaveFile = (
@@ -70,8 +75,9 @@ export async function downloadToDevice(
   options: NonNullable<Parameters<SaveFile>[1]> = {},
   env: DeviceDownloadEnv = browserEnv
 ): Promise<{ name: string; size: number }> {
-  const post = (verb: string, body: unknown) =>
+  const post = (verb: string, body: unknown, signal?: AbortSignal) =>
     env.fetch(API + verb, {
+      signal,
       method: 'POST',
       credentials: 'same-origin',
       cache: 'no-store',
@@ -80,14 +86,30 @@ export async function downloadToDevice(
     });
   const cancelled = () => new TransferError('Cancelled', 'cancelled');
 
+  let wake: () => void = () => {};
+  const aborted = new Promise<void>((done) => (wake = done));
+  if (options.signal?.aborted) throw cancelled();
+  options.signal?.addEventListener('abort', wake, { once: true });
+
   let begun: Response;
   try {
-    begun = await post('begin', {
+    const beginning = post('begin', {
       path: file.path,
       ...(file.processId ? { processId: file.processId } : {}),
       ...(file.sessionManagerId ? { sessionManagerId: file.sessionManagerId } : {})
     });
-  } catch {
+    const first = await Promise.race([beginning, aborted]);
+    if (!first) {
+      // Not aborted, only no longer waited for: the host may open the file yet, and is then told to drop it.
+      void beginning
+        .then(async (late) => late.ok && post('cancel', { id: String(((await late.json()) as Record<string, unknown>).id) }))
+        .catch(() => undefined);
+      throw cancelled();
+    }
+    begun = first;
+  } catch (err) {
+    options.signal?.removeEventListener('abort', wake);
+    if (err instanceof TransferError) throw err;
     throw new TransferError('Your computer could not be reached.', 'disconnected');
   }
   const answer = (await begun.json().catch(() => ({}))) as Record<string, unknown>;
@@ -106,12 +128,10 @@ export async function downloadToDevice(
     throw cancelled();
   }
 
-  let wake: () => void = () => {};
-  const aborted = new Promise<void>((done) => (wake = done));
-  options.signal?.addEventListener('abort', wake, { once: true });
   const cleanUp = env.submit(`${API}start`, String(answer.token));
   const submitted = env.now();
   let heard = submitted;
+  let sent = false;
   try {
     options.onProgress?.(0, size, name);
     for (;;) {
@@ -121,14 +141,21 @@ export async function downloadToDevice(
         throw cancelled();
       }
       let status: Status | null = null;
+      // A request on a dead connection may never end by itself, and Cancel must not wait for it.
+      const asking = new AbortController();
+      const tooLong = setTimeout(() => asking.abort(), STATUS_TIMEOUT_MS);
+      void aborted.then(() => asking.abort());
       try {
-        const reply = await post('status', { id });
+        const reply = await post('status', { id }, asking.signal);
         if (reply.status === 404) throw new TransferError('BeagleTerm on your computer restarted. Save the file again.', 'restarted');
         // Signed out for a moment (the sign-in is renewed while the file is sent) or the way there is down: ask again.
         if (reply.ok) status = (await reply.json()) as Status;
       } catch (err) {
         if (err instanceof TransferError) throw err;
+      } finally {
+        clearTimeout(tooLong);
       }
+      if (options.signal?.aborted) continue;
       if (!status) {
         if (env.now() - heard > LOST_AFTER_MS)
           throw new TransferError("Your computer can't be reached, so how far the file is is not known. Look in your browser's downloads.", 'disconnected');
@@ -137,6 +164,7 @@ export async function downloadToDevice(
       heard = env.now();
       switch (status.state) {
         case 'sent':
+          sent = true;
           options.onProgress?.(size, size, name);
           return { name, size };
         case 'sending':
@@ -155,6 +183,8 @@ export async function downloadToDevice(
     }
   } finally {
     options.signal?.removeEventListener('abort', wake);
-    cleanUp();
+    // The host has sent the last byte; the browser may still be writing it, and some end a download with its frame.
+    if (sent) void env.wait(FRAME_KEPT_MS).then(cleanUp);
+    else cleanUp();
   }
 }

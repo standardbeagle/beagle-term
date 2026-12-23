@@ -114,8 +114,10 @@ internal sealed class WebApi
                 break;
             case "/api/session/end":
                 var ending = request.Cookies[DeviceSessions.CookieName];
-                if (_auth.Sessions.Validate(ending) is { } leaving) _auth.Downloads?.Cut(leaving.DeviceId);
+                var leaving = _auth.Sessions.Validate(ending);
                 _auth.Sessions.End(ending);
+                // After the end: a download begun meanwhile is either cut here or finds its session gone (DownloadAsync).
+                if (leaving is not null) _auth.Downloads?.Cut(leaving.DeviceId);
                 // Signing out ends what the session allowed: its "Type anyway" grants go with it.
                 if (!string.IsNullOrEmpty(ending) && ending.Length <= 128)
                     _auth.Hub.Grants.ForgetSession(DeviceSessions.SessionIdOf(ending));
@@ -145,6 +147,13 @@ internal sealed class WebApi
                 }
                 var begun = await downloads.BeginAsync(session, new DownloadTarget(file, Str(root, "processId"), Str(root, "sessionManagerId")),
                     context.RequestAborted);
+                // Signed out while the host opened the file: the cut may have come before the download was there to be cut.
+                if (_auth.Sessions.Validate(context.Request.Cookies[DeviceSessions.CookieName]) is null)
+                {
+                    downloads.Cancel(session.DeviceId, begun.Id);
+                    await ErrorAsync(context, 401, "no-session");
+                    return;
+                }
                 if (begun.Error is { } error) await JsonAsync(context, error == "busy" ? 429 : 409, new { error, message = begun.Message });
                 else await JsonAsync(context, 200, new { id = begun.Id, token = begun.Token, name = begun.Name, size = begun.Size });
                 return;

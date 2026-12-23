@@ -503,6 +503,42 @@ public sealed class TreeDownloadTests : IDisposable
         public override ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken ct = default) => new(buffer.Length);
     }
 
+    // ---- files that change while they are read ----
+
+    [Fact]
+    public void FilesTheHostsTarSawChange_AreNamedInTheResult()
+    {
+        var result = new TreeDownloadSkips().Result(3, 100, "tar-ssh", 0).WithChanged(
+            "tar: ./logs/app.log: file changed as we read it\n/usr/bin/tar: ./b c.db: file changed as we read it\ntar: ./x: Cannot stat\n");
+        Assert.Equal([new TreeDownloadSkip("logs/app.log", "changed"), new TreeDownloadSkip("b c.db", "changed")], result.Skipped);
+        Assert.Equal(2, result.SkippedTotal);
+        Assert.Equal(0, result.SkippedSymbolicLinks);
+    }
+
+    /// <summary>The free space is looked at between a file's opening and its first read, which is where the test cuts the file.</summary>
+    [Fact]
+    public async Task ALocalFileCutShortWhileItIsCopied_IsNamedInTheResult()
+    {
+        var (src, staging) = (NewDir("src"), NewDir("staging"));
+        var file = Path.Combine(Directory.CreateDirectory(Path.Combine(src, "logs")).FullName, "app.log");
+        await File.WriteAllBytesAsync(file, new byte[4000]);
+        var target = new TreeDownloadTarget(staging, () =>
+        {
+            // The looks before the copy starts are too early.
+            if (Directory.Exists(Path.Combine(staging, "logs")))
+            {
+                using var cut = new FileStream(file, FileMode.Open, FileAccess.Write, FileShare.ReadWrite);
+                cut.SetLength(1000);
+            }
+            return long.MaxValue / 4;
+        });
+
+        var result = await LocalTreeDownload.CopyAsync(src, target, null, default);
+
+        Assert.Equal([new TreeDownloadSkip("logs/app.log", "changed")], result.Skipped);
+        Assert.Equal(1000, result.TotalBytes);
+    }
+
     // ---- watching a copy that reports nothing ----
 
     private static async Task<(Exception? Stop, FakeTimeProvider Time)> Watch(string staging, Func<long> free, Action<int> eachTick, int ticks)

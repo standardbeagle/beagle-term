@@ -39,7 +39,9 @@ describe('downloadToDevice', () => {
     expect(h.calls[0]).toEqual({ path: '/api/files/download/begin', body: { path: 'big.iso', processId: 'p1', sessionManagerId: 'host:a' } });
     expect(h.env.submit).toHaveBeenCalledExactlyOnceWith('/api/files/download/start', 'secret');
     expect(progress.mock.calls.map((c) => c[0])).toEqual([0, 5 * GB, 9 * GB]);
-    expect(h.cleanUp).toHaveBeenCalledOnce();
+    // Its frame stays a while: the browser may still be writing.
+    await vi.waitFor(() => expect(h.cleanUp).toHaveBeenCalledOnce());
+    expect(h.env.now()).toBeGreaterThan(60_000);
   });
 
   it('cancels at the host', async () => {
@@ -49,6 +51,33 @@ describe('downloadToDevice', () => {
     await expect(saving).rejects.toMatchObject({ code: 'cancelled' });
     expect(h.calls.at(-1)).toEqual({ path: '/api/files/download/cancel', body: { id: 'dl_1' } });
     expect(h.cleanUp).toHaveBeenCalledOnce();
+  });
+
+  it('cancels at once while the host is still opening the file, and drops what it opens later', async () => {
+    const h = host([]);
+    let open: (r: Response) => void = () => {};
+    const answer = h.env.fetch;
+    h.env.fetch = (path, init) => path.endsWith('/begin') ? new Promise((done) => (open = done)) : answer(path, init);
+    const stop = new AbortController();
+    const saving = downloadToDevice({ path: 'big.iso' }, { signal: stop.signal }, h.env);
+    stop.abort();
+    await expect(saving).rejects.toMatchObject({ code: 'cancelled' });
+    open(new Response(JSON.stringify({ id: 'dl_9', token: 't' })));
+    await vi.waitFor(() => expect(h.calls).toEqual([{ path: '/api/files/download/cancel', body: { id: 'dl_9' } }]));
+    expect(h.env.submit).not.toHaveBeenCalled();
+  });
+
+  it('cancels while a status request hangs', async () => {
+    const h = host([]);
+    const answer = h.env.fetch;
+    const stop = new AbortController();
+    h.env.fetch = (path, init) => {
+      if (!path.endsWith('/status')) return answer(path, init);
+      queueMicrotask(() => stop.abort());
+      return new Promise((_, fail) => init.signal!.addEventListener('abort', () => fail(new Error('aborted'))));
+    };
+    await expect(downloadToDevice({ path: 'big.iso' }, { signal: stop.signal }, h.env)).rejects.toMatchObject({ code: 'cancelled' });
+    expect(h.verbs().at(-1)).toBe('cancel');
   });
 
   it("tells the host's reason when it refuses, and when it stops half-way", async () => {

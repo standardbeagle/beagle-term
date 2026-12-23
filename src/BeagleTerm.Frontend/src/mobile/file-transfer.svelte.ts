@@ -167,20 +167,20 @@ export function createFileTransfer(
     async download(path: string): Promise<boolean> {
       const p = path.trim();
       if (!p || !allowed()) return false;
-      getting?.abort();
+      // Another save may still run: it goes on, and this one takes the status line until it ends.
       const stop = (getting = new AbortController());
-      const busy = (text: string) => set({ kind: 'busy', text, cancel: () => stop.abort() });
+      const shown = () => getting === stop || getting === null;
+      const busy = (text: string) => { if (shown()) set({ kind: 'busy', text, cancel: () => stop.abort() }); };
       busy(`Getting ${p}…`);
       try {
         const file = await (deps.save ?? transport.saveFile)({ path: p, ...target() }, {
           signal: stop.signal,
           onProgress: (sent, total, name) => busy(`Saving ${name}… ${progressText(sent, total)}`)
         });
-        set({ kind: 'done', text: `${file.name} is in your browser's downloads (${formatBytes(file.size)}).` });
+        if (shown()) set({ kind: 'done', text: `${file.name} is in your browser's downloads (${formatBytes(file.size)}).` });
         return true;
       } catch (err) {
-        // A newer download has the status line by now.
-        if (getting !== stop) return false;
+        if (!shown()) return false;
         if (err instanceof TransferError && err.code === 'cancelled') set({ kind: 'done', text: 'Cancelled.' });
         else set({ kind: 'error', text: transferRefusalText(err) });
         return false;

@@ -330,6 +330,21 @@ public sealed class WebDownloadsTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task SigningOutWhileTheHostOpensTheFile_GivesNoToken()
+    {
+        var open = new TaskCompletionSource<HostFileSlice?>();
+        var reached = new TaskCompletionSource();
+        _answer = _ => { reached.TrySetResult(); return open.Task; };
+        var cookie = SignIn();
+        var beginning = Post(WebDownloads.BeginPath, new { path = "a" }, cookie);
+        await reached.Task.WaitAsync(TestTimeouts.Hang);
+        await Post("/api/session/end", new { }, cookie);
+        open.SetResult(null);
+        Assert.Equal(HttpStatusCode.Unauthorized, (await beginning.WaitAsync(TestTimeouts.Hang)).Status);
+        Assert.Empty(_auth.Downloads!.Devices());
+    }
+
+    [Fact]
     public async Task Cancel_EndsIt_WhileTheHostIsStillBeingRead()
     {
         _length = 3 * Slice;

@@ -47,10 +47,10 @@ internal sealed class BridgeFileContext : ISessionFiles
         {
             if (response.IsError) return fail(response.Error!.Message);
             return response.Result is { } result ? parse(result) : fail("Empty response from remote");
-        }, fail, ct);
+        }, ex => fail(ErrorSanitizer.ForClient(ex)), ct);
 
     private async Task<T> SendAsync<T>(
-        string method, object args, Func<JsonRpcResponse, T> read, Func<string, T> fail, CancellationToken ct)
+        string method, object args, Func<JsonRpcResponse, T> read, Func<Exception, T> fail, CancellationToken ct)
     {
         try
         {
@@ -61,13 +61,14 @@ internal sealed class BridgeFileContext : ISessionFiles
         catch (Exception ex)
         {
             DiagnosticLog.Log($"[BridgeFileContext] {method} failed: {ex}");
-            return fail(ErrorSanitizer.ForClient(ex));
+            return fail(ex);
         }
     }
 
     public Task<HostFileSlice> ServeSliceAsync(string path, long offset, long length, CancellationToken ct = default)
-        => SendAsync("file.serve", new { path, sessionManagerId = SessionManagerId, offset, length },
-            response => HostFileSlice.From(response, offset), error => HostFileSlice.Failed(error), ct);
+        => SendAsync("file.serve", HostFileSlice.Request(path, SessionManagerId, offset, length),
+            response => HostFileSlice.From(response, offset),
+            ex => HostFileSlice.Failed(ErrorSanitizer.ForClient(ex), HostFileSlice.NoAnswer), ct);
 
     public async Task<(byte[]? Content, string? MimeType, long TotalSize, string? Error)> ServeRangeAsync(
         string path, long offset, long length, CancellationToken ct = default)

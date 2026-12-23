@@ -3,7 +3,10 @@ using BeagleTerm.PowerShell;
 
 namespace BeagleTerm.App.Transfers;
 
-/// <summary>Reads up to <paramref name="length"/> bytes of the one file being downloaded, from <paramref name="offset"/>.</summary>
+/// <summary>
+/// Reads up to <paramref name="length"/> bytes of the one file being downloaded, from <paramref name="offset"/>; the whole
+/// file in one read when the length is <see cref="HostFileSlice.WholeLength"/>.
+/// </summary>
 internal delegate Task<HostFileSlice> HostSliceReader(long offset, long length, CancellationToken ct);
 
 /// <summary>
@@ -39,6 +42,10 @@ internal sealed partial class HostFileStream
     {
         pause ??= Task.Delay;
         var first = await ReadAsync(read, 0, sliceBytes, pause, ct);
+        // A released host reads slices but does not say which state of the file each came from, so a change half-way would go
+        // unseen. Its file is taken in one read instead, which that host does up to its own limit and refuses above it.
+        if (first is { Version: null, WholeFile: false } && first.Content!.LongLength < first.TotalSize)
+            first = await ReadAsync(read, 0, HostFileSlice.WholeLength, pause, ct);
         Check(first, 0, first.TotalSize, first.Version);
         return new HostFileStream(read, sliceBytes, pause, first);
     }
@@ -80,7 +87,11 @@ internal sealed partial class HostFileStream
             HostFileSlice slice;
             // Said here, or the saver would take it for a failure to write.
             try { slice = await read(offset, length, ct); }
-            catch (Exception ex) when (ex is IOException and not FileDownloadException) { throw FileDownloadException.ConnectionLost(ex); }
+            catch (Exception ex) when (ex is not (FileDownloadException or OutOfMemoryException)
+                                       && !(ex is OperationCanceledException && ct.IsCancellationRequested))
+            {
+                throw FileDownloadException.ConnectionLost(ex);
+            }
             if (slice.Error is null && slice.Content is not null) return slice;
             if (slice.ErrorCode == "busy")
             {
@@ -90,6 +101,7 @@ internal sealed partial class HostFileStream
                 wait = wait * 2 < TimeSpan.FromSeconds(5) ? wait * 2 : TimeSpan.FromSeconds(5);
                 continue;
             }
+            if (slice.ErrorCode == HostFileSlice.NoAnswer) throw FileDownloadException.ConnectionLost(new IOException(slice.Error));
             // Shorter than where this download already is.
             if (offset > 0 && slice.ErrorCode == "range") throw FileDownloadException.Changed();
             var error = slice.Error ?? "The host sent no content";

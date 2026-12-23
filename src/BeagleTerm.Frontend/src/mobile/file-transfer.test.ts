@@ -82,6 +82,23 @@ describe('mobile file transfer', () => {
     expect(files.status).toMatchObject({ kind: 'done', text: 'Cancelled.' });
   });
 
+  it('a second save leaves the first one running', async () => {
+    const { t } = transport(okHost);
+    const running: Array<{ done: (f: { name: string; size: number }) => void; signal?: AbortSignal }> = [];
+    const save = (_file: unknown, options?: { signal?: AbortSignal }) =>
+      new Promise<{ name: string; size: number }>((done) => running.push({ done, signal: options?.signal }));
+    const files = createFileTransfer(t, () => ({ processId: 'p1', sessionManagerId: null }), () => ['files'], { type: async () => true, save });
+    const first = files.download('a.iso');
+    const second = files.download('b.iso');
+    expect(running[0].signal?.aborted).toBe(false);
+    running[0].done({ name: 'a.iso', size: 1 });
+    expect(await first).toBe(true);
+    expect(files.status).toMatchObject({ kind: 'busy', text: 'Getting b.iso…' });
+    running[1].done({ name: 'b.iso', size: 1 });
+    expect(await second).toBe(true);
+    expect(files.status).toMatchObject({ kind: 'done' });
+  });
+
   it('words a refusal for the phone', () => {
     expect(transferRefusalText(new TransferError('x', 'too-large'))).toContain('50 MB');
     expect(transferRefusalText(new TransferError('x', 'not-found'))).toContain('no such file');

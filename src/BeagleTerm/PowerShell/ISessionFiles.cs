@@ -59,11 +59,12 @@ public interface ISessionFiles
 
     /// <summary>
     /// One slice of a download: <see cref="ServeRangeAsync"/>, plus what a caller that joins slices must know — which state of
-    /// the file it came from, and whether a host without ranges sent the whole file instead (offset 0 only).
+    /// the file it came from, and whether a host without ranges sent the whole file instead (offset 0 only). A
+    /// <paramref name="length"/> of <see cref="HostFileSlice.WholeLength"/> asks for the whole file.
     /// </summary>
     async Task<HostFileSlice> ServeSliceAsync(string path, long offset, long length, CancellationToken ct = default)
     {
-        var range = await ServeRangeAsync(path, offset, length, ct);
+        var range = length == HostFileSlice.WholeLength ? default : await ServeRangeAsync(path, offset, length, ct);
         if (range.Error is null && range.Content is not null)
             return new HostFileSlice { Content = range.Content, MimeType = range.MimeType ?? "application/octet-stream", TotalSize = range.TotalSize };
         if (offset == 0 && await ServeFileAsync(path, ct) is { Error: null, Content: { } whole } file)

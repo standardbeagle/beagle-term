@@ -564,7 +564,8 @@ internal sealed class TransferMessageHandler : IMessageHandler
 
         if (_activeTransfers.TryGetValue(transferId, out var cts))
         {
-            cts.Cancel();
+            try { cts.Cancel(); }
+            catch (ObjectDisposedException) { /* it ended between the look and the cancel */ }
         }
     }
 

@@ -156,6 +156,47 @@ public sealed class FileDownloadTests : IDisposable
         Assert.Equal(1, host.Reads);
     }
 
+    /// <summary>
+    /// A released host answers slices without saying which state of the file they are from. Joining those could mix two
+    /// states unseen, so its file is taken in one read.
+    /// </summary>
+    [Fact]
+    public async Task AHostThatSendsNoVersion_IsReadInOneGo()
+    {
+        var asked = new List<long>();
+        var host = new Host(3000) { Version = null };
+        host.Answer = (_, wanted) =>
+        {
+            asked.Add(wanted);
+            return wanted == HostFileSlice.WholeLength ? new HostFileSlice { Content = new byte[3000], TotalSize = 3000, WholeFile = true } : null;
+        };
+        Assert.Equal(3000, new FileInfo(await Save(await Open(host))).Length);
+        Assert.Equal(2, asked.Count);
+        Assert.Equal(HostFileSlice.WholeLength, asked[1]);
+    }
+
+    [Fact]
+    public async Task ALargeFileOnAHostThatSendsNoVersion_SaysToUpdateThatHost()
+    {
+        var host = new Host(200L << 20) { Version = null };
+        host.Answer = (_, wanted) => wanted == HostFileSlice.WholeLength ? HostFileSlice.Failed("File exceeds the 50 MB limit (209715200 bytes)") : null;
+        var ex = await Assert.ThrowsAsync<FileDownloadException>(() => Open(host));
+        Assert.Equal(FileDownloadFailure.HostTooOld, ex.Reason);
+    }
+
+    /// <summary>However a bridge says it (dropped, silent past its deadline, not connected), it is a lost connection.</summary>
+    [Theory]
+    [InlineData(typeof(IOException))]
+    [InlineData(typeof(TaskCanceledException))]
+    [InlineData(typeof(InvalidOperationException))]
+    public async Task ASessionWhoseHostIsLost_SaysTheConnectionWasLost(Type how)
+    {
+        var files = new BridgeFileContext(_ => Task.FromException<BeagleTerm.Pty.Transport.ISessionBridge>((Exception)Activator.CreateInstance(how)!));
+        var ex = await Assert.ThrowsAsync<FileDownloadException>(() =>
+            HostFileStream.OpenAsync((o, n, ct) => files.ServeSliceAsync("/w/a", o, n, ct), 1000, CancellationToken.None));
+        Assert.Equal(FileDownloadFailure.ConnectionLost, ex.Reason);
+    }
+
     [Fact]
     public async Task NoRoom_IsSaidBeforeAnythingIsWritten()
     {

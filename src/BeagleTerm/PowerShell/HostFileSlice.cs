@@ -37,6 +37,16 @@ public sealed record HostFileSlice
 
     internal const string NoRangesMessage = "The host does not support range requests";
 
+    /// <summary><see cref="ErrorCode"/> when the request got no answer at all: the connection dropped, or went silent.</summary>
+    internal const string NoAnswer = "disconnected";
+
+    /// <summary>A length that asks for the whole file in one read, which the host limits.</summary>
+    internal const long WholeLength = -1;
+
+    /// <summary>The <c>file.serve</c> request for a slice, or for the whole file (<see cref="WholeLength"/>).</summary>
+    internal static object Request(string path, string? sessionManagerId, long offset, long length)
+        => length == WholeLength ? new { path, sessionManagerId } : new { path, sessionManagerId, offset, length };
+
     public static HostFileSlice Failed(string error, string? code = null) => new() { Error = error, ErrorCode = code };
 
     internal static HostFileSlice From(JsonRpcResponse response, long offset)

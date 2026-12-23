@@ -2,6 +2,7 @@ using System.Formats.Tar;
 using System.Globalization;
 using System.IO.Compression;
 using System.Text;
+using System.Text.RegularExpressions;
 using BeagleTerm.Utilities;
 
 namespace BeagleTerm.Pty.Transport;
@@ -10,7 +11,8 @@ namespace BeagleTerm.Pty.Transport;
 public sealed record TreeDownloadProgress(long BytesTransferred, long TotalBytes, int FilesTransferred, string? CurrentItem);
 
 /// <summary>
-/// An entry of the remote tree that was NOT written to this computer, and why. Reported in the
+/// An entry of the remote tree that was NOT written to this computer (or, for <c>changed</c>, not as one state of the
+/// file), and why. Reported in the
 /// completion summary; a download never fails for these.
 /// </summary>
 /// <param name="Path">The entry's path relative to the downloaded folder, with <c>/</c> separators.</param>
@@ -18,7 +20,8 @@ public sealed record TreeDownloadProgress(long BytesTransferred, long TotalBytes
 /// <c>symlink</c> (a link in an SSH archive: never created on this computer), <c>hardlink</c> (a hard
 /// link whose target is not a file of this download), <c>special</c> (a device, FIFO or sparse file),
 /// <c>name</c> (a name this computer's file system cannot hold), <c>link-unsupported</c> (a link the
-/// local or WSL copy could not recreate — on Windows, creating one needs Developer Mode).
+/// local or WSL copy could not recreate — on Windows, creating one needs Developer Mode),
+/// <c>changed</c> (a file that changed while it was read: its copy is there and may hold parts of both states).
 /// </param>
 public sealed record TreeDownloadSkip(string Path, string Reason);
 
@@ -51,12 +54,28 @@ internal sealed class TreeDownloadSkips
 /// <param name="Method"><c>copy</c> (local), <c>rsync</c> / <c>cp</c> (inside the WSL distro), <c>tar-ssh</c>.</param>
 /// <param name="Skipped">The first entries that were not written; <see cref="SkippedTotal"/> counts them all.</param>
 /// <param name="LinksPreserved">Symbolic links recreated as links (local and WSL only).</param>
-public sealed record TreeDownloadResult(
+public sealed partial record TreeDownloadResult(
     int FilesTransferred, long TotalBytes, string Method,
     IReadOnlyList<TreeDownloadSkip> Skipped, int LinksPreserved)
 {
     public long SkippedTotal { get; init; } = Skipped.Count;
     public long SkippedSymbolicLinks { get; init; } = Skipped.Count(s => s.Reason == "symlink");
+
+    /// <summary>This result, also naming the files the host's tar saw change while it read them (its stderr).</summary>
+    internal TreeDownloadResult WithChanged(string tarStderr)
+    {
+        var changed = ChangedAsRead().Matches(tarStderr).Select(m => new TreeDownloadSkip(m.Groups[1].Value, "changed")).ToList();
+        if (changed.Count == 0) return this;
+        return this with
+        {
+            // First, so a long list of links cannot push them out of what is shown.
+            Skipped = [.. changed.Concat(Skipped).Take(TreeDownloadSkips.SampleSize)],
+            SkippedTotal = SkippedTotal + changed.Count,
+        };
+    }
+
+    [GeneratedRegex(@"^[^:\r\n]*tar: (?:\./)?(.+?): file changed as we read it\r?$", RegexOptions.Multiline)]
+    private static partial Regex ChangedAsRead();
 }
 
 /// <summary>What the host says a folder holds before any byte moves: what the free space is checked against.</summary>
@@ -604,13 +623,18 @@ public static class LocalTreeDownload
                     {
                         await using (var input = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite,
                                          1, FileOptions.Asynchronous | FileOptions.SequentialScan))
-                            await target.CopyAsync(input, dest, FileMode.CreateNew, input.Length, buffer, n =>
+                        {
+                            var (length, written) = (input.Length, File.GetLastWriteTimeUtc(input.SafeFileHandle));
+                            var copied = await target.CopyAsync(input, dest, FileMode.CreateNew, length, buffer, n =>
                             {
                                 bytes += n;
                                 if (bytes - lastReported < ProgressEveryBytes) return;
                                 lastReported = bytes;
                                 progress?.Report(new TreeDownloadProgress(bytes, Math.Max(bytes, estimate.Bytes), files, rel));
                             }, ct);
+                            if (copied != length || input.Length != length || File.GetLastWriteTimeUtc(input.SafeFileHandle) != written)
+                                skipped.Add(rel.Replace('\\', '/'), "changed");
+                        }
                         try { File.SetLastWriteTimeUtc(dest, File.GetLastWriteTimeUtc(path)); }
                         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
                         files++;
@@ -818,7 +842,7 @@ internal static class StagingWatcher
     /// <param name="onStop">Called once, with why the copy has to end; the watch then ends too.</param>
     /// <param name="silence">
     /// How long nothing may be added. Judged only on a finished count, so counting a large tree slowly is never taken
-    /// for a copy that stopped; a single large file counts through its length.
+    /// for a copy that stopped (a count that fails has seen nothing grow); a single large file counts through its length.
     /// </param>
     public static async Task WatchAsync(TreeDownloadTarget target, long estimatedBytes,
         IProgress<TreeDownloadProgress>? progress, Action<Exception> onStop, TimeSpan interval, TimeSpan silence,
@@ -837,9 +861,10 @@ internal static class StagingWatcher
                 catch (TreeDownloadException) { onStop(target.Full(Math.Max(estimatedBytes, last.Bytes))); return; }
 
                 var started = time.GetTimestamp();
-                Tally now;
+                // A count that failed (a file was renamed under it) saw nothing grow; the silence still runs.
+                var now = last;
                 try { now = await Task.Run(() => Measure(target.StagingDir, ct), ct).ConfigureAwait(false); }
-                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { continue; }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
 
                 if (now != last)
                 {

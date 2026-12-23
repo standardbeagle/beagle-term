@@ -182,7 +182,8 @@ public sealed class WorkspaceConnection : RemoteConnectionBase, ITreeUploader, I
                 var exitCode = await process.GetExitCodeAsync(deadline.Token);
                 if (exitCode == 1 && stderr.ToString().Contains("changed as we read", StringComparison.Ordinal))
                 {
-                    // GNU tar: "some files differ" (a file changed as it was read). The archive is whole.
+                    // GNU tar: "some files differ" (a file changed as it was read). The archive is whole; the result names them.
+                    result = result.WithChanged(stderr.ToString());
                     Log($"{Host}: tree download: tar exited 1: {stderr.ToString().Trim()}");
                 }
                 else if (exitCode != 0)
