@@ -2,6 +2,21 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { flushSync } from 'svelte';
 
+// Client reactivity, or a changed preference (a SvelteMap) wakes no effect.
+vi.mock('svelte', async () => {
+  const { default: pkg } = await import('svelte/package.json');
+  const { createRequire } = await import('node:module');
+  const { dirname, resolve } = await import('node:path');
+  const packagePath = createRequire(import.meta.url).resolve('svelte/package.json');
+  return vi.importActual<typeof import('svelte')>(resolve(dirname(packagePath), pkg.module));
+});
+vi.mock('svelte/reactivity', async () => {
+  const { createRequire } = await import('node:module');
+  const { dirname, resolve } = await import('node:path');
+  const packagePath = createRequire(import.meta.url).resolve('svelte/package.json');
+  return vi.importActual<typeof import('svelte/reactivity')>(resolve(dirname(packagePath), 'src/reactivity/index-client.js'));
+});
+
 const sent: Array<{ type: string; payload: Record<string, unknown> }> = [];
 const connection = new Set<(c: { status: string }) => void>();
 vi.mock('./messages', () => ({

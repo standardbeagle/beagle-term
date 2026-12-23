@@ -1,5 +1,6 @@
 using System.Text.Json;
 using BeagleTerm.Formatting;
+using BeagleTerm.Terminal;
 
 namespace BeagleTerm.SessionServer;
 
@@ -17,8 +18,8 @@ internal sealed class FormatsRpcHandler : RpcHandlerBase
     public FormatsRpcHandler(ViewerFormatsBook book)
     {
         Book = book;
-        Register(ReportMethod, RpcWork.Plumbing, HandleReportAsync);
-        Register(GetMethod, RpcWork.Plumbing, (client, request, ct) => client.ReplyAsync(request, ToWire(Book.Now), ct));
+        Register("formats.report", RpcWork.Plumbing, HandleReportAsync);
+        Register("formats.get", RpcWork.Plumbing, (client, request, ct) => client.ReplyAsync(request, ToWire(Book.Now), ct));
     }
 
     public void CleanupClient(string clientId) => Book.Forget(clientId);
