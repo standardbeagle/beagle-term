@@ -54,7 +54,7 @@ screen-reading, see [docs/features/program-status.md](../features/program-status
 | `OSC 777 ; notify ; title ; body` | Notification (urxvt/kitty style) |
 | `OSC 99 ; i=ID:p=title\|body ; text` | Notification in the kitty protocol. `p` defaults to `title`; `e=1` means the text is base64. A title and a body arrive as two sequences. Other parts (icons, buttons, queries) are ignored |
 | `OSC 7501 ; pairs` | **Program Status Protocol, recommended** (see above). herdr's `state=blocked:app=claude` is a report in it. `OSC 7501 ; ?` is answered with the states and kinds supported |
-| `OSC 1337 ; BeagleState=<needs-input\|working\|idle>[;evidence]` | Explicit state, as an alias of an OSC 7501 root record (`blocked`, `working` or `idle`, with msg = evidence). Wins over screen-reading until the user types or the program prints fresh output |
+| `OSC 1337 ; BeagleState=<needs-input\|working\|idle>[;evidence]` | Explicit state, as an alias of an OSC 7501 root record (`blocked`, `working` or `idle`, with msg = evidence). Wins over screen-reading until someone answers (Enter, a character, Esc or Ctrl-C; an arrow, Tab, Space or the mouse does not) or the program prints fresh output |
 | `OSC 1337 ; BeagleStatus=<text>` | One-line status on the card: the root record's msg. Empty clears it |
 | `OSC 7577 ; pid=P:time=T:argv=B64,B64…[:cwd=B64]:mac=HEX` | [Program resume](https://www.superlogical.com/rex/docs/build/program-resume): how to start this program again. `mac` is `sha256(<body before :mac=> + ":" + $OSC7577_TOKEN)` in lowercase hex; `…:clear=1:mac=…` withdraws it. See below |
 

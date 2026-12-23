@@ -21,11 +21,12 @@ namespace BeagleTerm.Tests.App.Web;
 /// </summary>
 public sealed class WebRestartOrderTests : IDisposable
 {
-    private readonly string _dir = Directory.CreateTempSubdirectory("bt-webrestart-").FullName;
+    private readonly TestTempDir _dirTmp = TestTempDir.Create("webrestart");
+    private string _dir => _dirTmp.Path;
 
     public void Dispose()
     {
-        try { Directory.Delete(_dir, recursive: true); } catch (IOException) { }
+        _dirTmp.Dispose();
     }
 
     private static string Script(string name)

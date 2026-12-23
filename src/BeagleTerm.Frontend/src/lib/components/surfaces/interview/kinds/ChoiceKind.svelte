@@ -108,19 +108,24 @@
   .key {
     color: var(--fg-muted);
     font-family: var(--font-mono);
-    font-size: 11px;
+    font-size: calc(11 * var(--px));
   }
   .label {
     font-weight: 600;
   }
   .rec {
-    font-size: 11px;
+    font-size: calc(11 * var(--px));
     color: var(--accent);
     font-weight: 600;
   }
   .opt :global(.detail) {
     color: var(--fg-muted);
     font-size: 0.95em;
+  }
+  /* The muted grey is too faint on the chosen option's tint. */
+  .opt.on .key,
+  .opt.on :global(.detail) {
+    color: var(--fg-primary);
   }
   .other {
     margin-top: 6px;

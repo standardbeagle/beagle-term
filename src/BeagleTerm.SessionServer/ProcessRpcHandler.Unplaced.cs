@@ -45,7 +45,11 @@ internal sealed partial class ProcessRpcHandler
     /// <summary>The most ids a window may name; a window shows far fewer terminals than this.</summary>
     internal const int MaxPlacedIds = 4096;
 
-    private void RegisterUnplacedMethods() => Register("process.unplaced", RpcWork.Plumbing, HandleUnplaced);
+    private void RegisterUnplacedMethods()
+    {
+        Register("process.unplaced", RpcWork.Plumbing, HandleUnplaced);
+        Register("process.describeWork", RpcWork.Plumbing, HandleDescribeWork);
+    }
 
     private async Task HandleUnplaced(ServerClient client, JsonRpcRequest request, CancellationToken cancellationToken)
     {
@@ -80,9 +84,14 @@ internal sealed partial class ProcessRpcHandler
             var m = managed.Model;
             var verdict = managed.CurrentActivity(now);
             var name = TerminalNameOf(managed);
+            var work = WorkOf(managed);
             rows.Add(new
             {
                 processId = m.Id,
+                // What it is and how the dock first draws it (WorkKindRule).
+                kind = work.Kind,
+                view = work.View,
+                commandKey = work.Key,
                 sessionManagerId = m.SessionManagerId,
                 command = m.Command,
                 args = m.Args,

@@ -3,11 +3,15 @@ using BeagleTerm.Pty.Transport;
 
 namespace BeagleTerm.Tests.Pty;
 
-public class SshConfigReaderTests
+public class SshConfigReaderTests : IDisposable
 {
-    private static string WriteTempConfig(string content)
+    private readonly TestTempDir _dir = TestTempDir.Create("sshcfg-reader");
+
+    public void Dispose() => _dir.Dispose();
+
+    private string WriteTempConfig(string content)
     {
-        var path = Path.GetTempFileName();
+        var path = _dir.File("config-" + Guid.NewGuid().ToString("N")[..8]);
         File.WriteAllText(path, content);
         return path;
     }
@@ -358,24 +362,17 @@ public class SshConfigReaderTests
               User alice
               Port 2222
             """);
-        try
-        {
-            var result = SshConfigReader.Resolve("devbox", config);
-            Assert.NotNull(result);
-            Assert.Equal("10.0.0.5", result!.HostName);
-            Assert.Equal("alice", result.User);
-            Assert.Equal(2222, result.Port);
-        }
-        finally
-        {
-            File.Delete(config);
-        }
+        var result = SshConfigReader.Resolve("devbox", config);
+        Assert.NotNull(result);
+        Assert.Equal("10.0.0.5", result!.HostName);
+        Assert.Equal("alice", result.User);
+        Assert.Equal(2222, result.Port);
     }
 
     [Fact]
     public void Resolve_MissingConfigFile_ReturnsNull()
     {
-        var result = SshConfigReader.Resolve("devbox", "/tmp/nonexistent-ssh-config-" + Guid.NewGuid());
+        var result = SshConfigReader.Resolve("devbox", "/nonexistent/ssh-config-" + Guid.NewGuid());
         Assert.Null(result);
     }
 
@@ -386,15 +383,8 @@ public class SshConfigReaderTests
             Host devbox
               HostName 10.0.0.5
             """);
-        try
-        {
-            var result = SshConfigReader.Resolve("prodbox", config);
-            Assert.Null(result);
-        }
-        finally
-        {
-            File.Delete(config);
-        }
+        var result = SshConfigReader.Resolve("prodbox", config);
+        Assert.Null(result);
     }
 
     [Fact]
@@ -404,16 +394,9 @@ public class SshConfigReaderTests
             Host *
               User defaultuser
             """);
-        try
-        {
-            var result = SshConfigReader.Resolve("anyhost", config);
-            Assert.NotNull(result);
-            Assert.Equal("defaultuser", result!.User);
-        }
-        finally
-        {
-            File.Delete(config);
-        }
+        var result = SshConfigReader.Resolve("anyhost", config);
+        Assert.NotNull(result);
+        Assert.Equal("defaultuser", result!.User);
     }
 
     #endregion

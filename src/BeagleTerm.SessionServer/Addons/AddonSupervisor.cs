@@ -723,11 +723,14 @@ internal sealed class AddonSupervisor : IDisposable
     }
 
     /// <summary>Switches one of the other hooked-up things (<see cref="HookedItems.IsSwitchId"/>) on or off on this host.</summary>
-    public async Task SetSwitchAsync(string id, bool on, CancellationToken ct = default)
+    /// <param name="unchanged">Asked under the gate, just before the write: is it still what the user was shown?</param>
+    public async Task SetSwitchAsync(string id, bool on, CancellationToken ct = default, Func<Task<bool>>? unchanged = null)
     {
         await _gate.WaitAsync(ct).ConfigureAwait(false);
         try
         {
+            if (unchanged is not null && !await unchanged().ConfigureAwait(false))
+                throw new AddonRefusal("changed", "It changed while the user was asked; nothing was switched");
             var current = Current();
             var off = (current.Off ?? []).Where(x => x != id).ToList();
             if (!on)

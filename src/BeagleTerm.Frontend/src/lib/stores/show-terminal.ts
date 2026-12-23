@@ -13,6 +13,7 @@
 import type { DesktopProcess } from '$lib/types/desktop';
 import { FEED_ENDED_EVIDENCE } from '$lib/utils/readonly-terminal';
 import { hostLabelOf } from '$lib/utils/host-name';
+import { requestRevealLatest } from '$lib/utils/reveal-latest';
 import { centerFocus } from './center-focus.svelte';
 import { desktopStore } from './desktop.svelte';
 import { readonlyTerminals } from './readonly-terminals.svelte';
@@ -71,7 +72,9 @@ function goTo(processId: string): boolean {
   if (!pane) return false;
   desktopStore.setActiveDesktop(pane.desktopId);
   desktopStore.foregroundProcess(pane.desktopId, pane.processId);
-  centerFocus.request(pane.desktopId);
+  // A console can show several terminals: this one gets the keyboard, and its latest output is scrolled into view.
+  if (pane.executionId) requestRevealLatest(pane.desktopId, pane.processId, pane.executionId);
+  centerFocus.request(pane.desktopId, { executionId: pane.executionId });
   return true;
 }
 

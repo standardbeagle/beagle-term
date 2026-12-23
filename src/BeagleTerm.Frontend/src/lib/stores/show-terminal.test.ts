@@ -3,7 +3,7 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 const { d, u, sms } = vi.hoisted(() => ({
   d: {
     activeDesktopId: 'd1', desktops: [{ id: 'd1', name: 'Desktop 1' }],
-    panes: new Map<string, { desktopId: string; processId: string }>(),
+    panes: new Map<string, { desktopId: string; processId: string; executionId?: string }>(),
     detached: new Map<string, { desktopId: string; name: string }>(),
     calls: [] as string[], adopts: true
   },
@@ -41,7 +41,12 @@ vi.mock('./unplaced.svelte', () => ({
     refresh: async () => { if (u.afterRefresh) u.hosts = u.afterRefresh; }
   }
 }));
-vi.mock('./center-focus.svelte', () => ({ centerFocus: { request: (id: string) => d.calls.push(`focus ${id}`) } }));
+vi.mock('./center-focus.svelte', () => ({ centerFocus: {
+  request: (id: string, o: { executionId?: string } = {}) => d.calls.push(`focus ${id}${o.executionId ? `/${o.executionId}` : ''}`)
+} }));
+vi.mock('$lib/utils/reveal-latest', () => ({
+  requestRevealLatest: (id: string, pid: string, ex?: string) => d.calls.push(`reveal ${id}/${pid}/${ex}`)
+}));
 vi.mock('./readonly-terminals.svelte', () => ({ readonlyTerminals: { note: vi.fn() } }));
 vi.mock('./session-manager.svelte', () => ({ sessionManagerStore: { getSessionManager: (id: string) => sms.get(id) } }));
 
@@ -69,6 +74,12 @@ describe('showing a terminal', () => {
     expect(d.calls).toEqual(['active d2', 'front d2/x', 'focus d2']);
     expect(shownOn('p1')).toBe('Desktop 1');
     expect(wouldPlaceOn('p1')).toBeNull();
+  });
+
+  it('names the block of a console that shows several, so the answer cannot reach another terminal', () => {
+    d.panes.set('p1', { desktopId: 'd2', processId: 'x', executionId: 'ex1' });
+    expect(showTerminal('p1')).toBe(true);
+    expect(d.calls).toEqual(['active d2', 'front d2/x', 'reveal d2/x/ex1', 'focus d2/ex1']);
   });
 
   it('puts one that is on no desktop on the desktop in front', () => {

@@ -723,7 +723,7 @@ if ($forward.Count -gt 0 -and $forward[0] -ne 'shard-plan') {
     Enter-RunTemp ('e2e1-{0}-{1}' -f (Get-Date -Format 'yyyyMMdd-HHmmss'), (Get-Random -Maximum 0xFFFF).ToString('x4'))
     try {
         Set-Location $playwrightDir
-        & $pnpm exec playwright test --reporter=list @forward
+        & $pnpm exec playwright test '--reporter=./fixtures/agent-refusals-reporter.ts,list' @forward
         $exit = $LASTEXITCODE
     } finally {
         Exit-RunTemp
@@ -1318,7 +1318,7 @@ for ($n = 1; $n -le $totalBatches; $n++) {
     Remove-Item $json -ErrorAction SilentlyContinue
     $env:PLAYWRIGHT_JSON_OUTPUT_NAME = $json
     $began = Get-Date
-    & $pnpm exec playwright test '--reporter=list,json' @batch
+    & $pnpm exec playwright test '--reporter=./fixtures/agent-refusals-reporter.ts,list,json' @batch
     $exit = $LASTEXITCODE
     $minutes = [math]::Round(((Get-Date) - $began).TotalMinutes, 1)
 

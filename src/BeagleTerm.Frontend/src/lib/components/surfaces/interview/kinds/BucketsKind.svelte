@@ -262,7 +262,7 @@
     min-width: 0;
   }
   .tag {
-    font-size: 10px;
+    font-size: calc(10 * var(--px));
     color: var(--fg-muted);
   }
   .tag.rec {
@@ -277,7 +277,7 @@
   }
   .empty {
     color: var(--fg-muted);
-    font-size: 11px;
+    font-size: calc(11 * var(--px));
     padding: 6px 2px;
   }
   .add {
@@ -291,7 +291,7 @@
   }
   .hint {
     color: var(--fg-muted);
-    font-size: 11px;
+    font-size: calc(11 * var(--px));
     margin-top: 4px;
   }
   @media (prefers-reduced-motion: reduce) {

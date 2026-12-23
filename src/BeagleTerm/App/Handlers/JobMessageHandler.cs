@@ -4,7 +4,7 @@ using BeagleTerm.App.Capabilities;
 namespace BeagleTerm.App.Handlers;
 
 /// <summary>
-/// Background-job controls (<c>listJobs</c>, <c>getJobOutput</c>, <c>stopJob</c>, <c>removeJob</c>).
+/// Background-job controls (<c>listJobs</c>, <c>getJobOutput</c>, <c>stopJob</c>, <c>job:markSeen</c>, <c>removeJob</c>).
 ///
 /// <para>
 /// Jobs belong to a session manager, and the managers the user types into live in the session
@@ -34,6 +34,7 @@ internal sealed class JobMessageHandler : IMessageHandler
         register("listJobs", HandleListJobsAsync);
         register("getJobOutput", HandleGetJobOutputAsync);
         register("stopJob", HandleStopJobAsync);
+        register("job:markSeen", HandleMarkSeenAsync);
         register("removeJob", HandleRemoveJobAsync);
     }
 
@@ -130,6 +131,17 @@ internal sealed class JobMessageHandler : IMessageHandler
                 instanceId,
                 success = value.TryGetProperty("success", out var s) && s.ValueKind == JsonValueKind.True
             });
+        });
+    }
+
+    /// <summary>Answered by the daemon's own <c>job:seen</c>, which every window hears.</summary>
+    private async Task HandleMarkSeenAsync(JsonElement payload)
+    {
+        var ids = RequestIds.From(payload);
+        await WithJobAsync("job:markSeen", payload, ids, async (proxy, instanceId) =>
+        {
+            var result = await proxy.MarkJobSeenAsync(instanceId);
+            if (result.Value is null) _sender.ReplyError("job:markSeen", ids, result.Error ?? "Failed to mark job seen");
         });
     }
 

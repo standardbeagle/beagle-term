@@ -302,6 +302,41 @@ public sealed class RunspaceHostTests(ITestOutputHelper output) : IAsyncLifetime
     }
 
     /// <summary>
+    /// A file tree's rows (<c>rows: "listing"</c>) are trimmed in the host, so a folder crosses the link in a fraction
+    /// of the bytes, and a full listing of the same folder still carries every member.
+    /// </summary>
+    [Fact]
+    public async Task HostedSession_AFileTreesListing_IsTrimmedInTheHost()
+    {
+        var dir = Directory.CreateTempSubdirectory("bt-pshost-trim-");
+        try
+        {
+            File.WriteAllText(Path.Combine(dir.FullName, "one.txt"), "1");
+            dir.CreateSubdirectory("two");
+            var sm = await ManagerAsync();
+
+            var full = Assert.IsAssignableFrom<IReadOnlyCollection<ObjectData>>(sm.Hosted!.GetChildren(dir.FullName));
+            var trimmed = Assert.IsAssignableFrom<IReadOnlyCollection<ObjectData>>(sm.Hosted!.GetChildren(dir.FullName, ListingRows.Listing));
+
+            Assert.Equal(2, trimmed.Count);
+            Assert.All(full, r => Assert.True(r.Properties.ContainsKey("LastWriteTimeUtc")));
+            Assert.All(trimmed, r =>
+            {
+                Assert.False(r.Properties.ContainsKey("LastWriteTimeUtc"));
+                Assert.True(r.Properties.ContainsKey("LastWriteTime"));
+                Assert.True(r.Properties.ContainsKey("FullName"));
+            });
+            var fullBytes = JsonSerializer.SerializeToUtf8Bytes(full, RunspaceHostProtocol.Json).Length;
+            var trimmedBytes = JsonSerializer.SerializeToUtf8Bytes(trimmed, RunspaceHostProtocol.Json).Length;
+            Assert.True(trimmedBytes * 10 < fullBytes * 7, $"trimmed {trimmedBytes} bytes of {fullBytes}");
+        }
+        finally
+        {
+            try { dir.Delete(recursive: true); } catch { }
+        }
+    }
+
+    /// <summary>
     /// A daemon that takes no reply parts (an older one) is told the answer is too large, at once: never
     /// left waiting for a reply the host could not frame.
     /// </summary>
@@ -535,6 +570,24 @@ public sealed class RunspaceHostDaemonTests : IAsyncLifetime
         var history = await _bridge.SendRequestAsync("sm.getHistory", new { sessionManagerId = smId, sessionId = smId });
         Assert.False(history.IsError, history.Error?.Message);
         Assert.Contains("from the host", history.Result!.Value.GetRawText());
+
+        // That a job's end was seen is kept in the host with the job, so it outlives this daemon.
+        var start = await _bridge.SendRequestAsync("sm.exec",
+            new { sessionManagerId = smId, sessionId = smId, command = "Start-Job { 'done' } | Out-Null", bashMode = false });
+        Assert.False(start.IsError, start.Error?.Message);
+        JsonElement job = default;
+        for (var i = 0; i < 100 && (job.ValueKind == JsonValueKind.Undefined || job.GetProperty("state").GetString() == "Running"); i++)
+        {
+            await Task.Delay(100);
+            var jobs = (await _bridge.SendRequestAsync("sm.jobs.list", new { sessionManagerId = smId })).Result!.Value.GetProperty("jobs");
+            if (jobs.GetArrayLength() > 0) job = jobs[0].Clone();
+        }
+        Assert.False(job.GetProperty("seen").GetBoolean());
+        var seen = await _bridge.SendRequestAsync("sm.jobs.seen",
+            new { sessionManagerId = smId, instanceId = job.GetProperty("instanceId").GetString() });
+        Assert.True(seen.Result!.Value.GetProperty("success").GetBoolean());
+        var listed = await _bridge.SendRequestAsync("sm.jobs.list", new { sessionManagerId = smId });
+        Assert.True(listed.Result!.Value.GetProperty("jobs")[0].GetProperty("seen").GetBoolean());
     }
 }
 

@@ -8,12 +8,11 @@
  * BacklogServiceTests and BacklogRpcTests (daemon) and BacklogLens.mounted.test.ts.
  */
 import { randomUUID } from 'node:crypto';
-import { chmodSync, mkdtempSync, writeFileSync } from 'node:fs';
+import { chmodSync, mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { Page, TestInfo } from '@playwright/test';
 import { test, expect } from '../fixtures/shared';
 import { closeDockedProcesses, desktopSidebar, isWindows, resetAppState } from '../fixtures/index';
-import { e2eTmpdir } from '../fixtures/temp';
 
 const ASK = 'Use the test folder?';
 const ACTIVE = '.desktop-content:not(.hidden)';
@@ -74,11 +73,12 @@ async function shoot(page: Page, info: TestInfo, name: string): Promise<void> {
   await info.attach(name, { path, contentType: 'image/png' });
 }
 
-test('the Inbox raises the question of a terminal no desktop shows, opens it there, and lets go once it is answered', async ({ localPage: page }, info) => {
+test('the Inbox raises the question of a terminal no desktop shows, opens it there, and lets go once it is answered', async ({ localPage: page, tempDir }, info) => {
   test.setTimeout(180_000);
   await resetAppState(page);
   const token = randomUUID().slice(0, 8);
-  const base = mkdtempSync(join(e2eTmpdir(), `bt-inbox-asks-${token}-`));
+  const base = tempDir.file(`bt-inbox-asks-${token}`);
+  mkdirSync(base);
   await spawnUnplaced(page, makeAsker(base, token), base);
 
   const needs = desktopSidebar(page).locator('[data-testid="inbox-needs"]');

@@ -171,12 +171,12 @@ Cell:first-child                 { font-weight: bold; }
 <style>
   .sheet { display: flex; flex-direction: column; gap: 6px; }
   .sheet-editor {
-    min-height: 180px; resize: vertical; font-family: var(--font-mono, monospace); font-size: 12px;
+    min-height: 180px; resize: vertical; font-family: var(--font-mono, monospace); font-size: calc(12 * var(--px));
     background: var(--surface-raised, #1b1b1b); color: var(--text-primary, #ddd);
     border: 1px solid var(--border-color, #444); border-radius: 4px; padding: 6px; tab-size: 2;
   }
-  .sheet-status { font-size: 12px; opacity: 0.8; }
-  .diagnostics { list-style: none; margin: 0; padding: 0; font-size: 12px; max-height: 160px; overflow: auto; }
+  .sheet-status { font-size: calc(12 * var(--px)); opacity: 0.8; }
+  .diagnostics { list-style: none; margin: 0; padding: 0; font-size: calc(12 * var(--px)); max-height: 160px; overflow: auto; }
   .diagnostics button { background: none; border: none; color: inherit; text-align: left; cursor: pointer; padding: 1px 0; font: inherit; display: flex; gap: 8px; }
   .diagnostics .error .where { color: var(--ansi-red, #f44); }
   .diagnostics .warning .where { color: var(--ansi-yellow, #dd8); }

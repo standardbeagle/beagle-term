@@ -392,3 +392,49 @@ describe('a notice in a narrow place: headline and TL;DR, never the body', () =>
     expect(notices.find('local', 'p')?.surface?.id).toBe('plan');
   });
 });
+
+/** post:list answers and post:changed frames are two ways nothing orders; revisions say which is newer. */
+describe('a listing older than a change', () => {
+  beforeEach(() => {
+    notices.reset();
+    mockTryRequest.mockReset();
+  });
+  const at = (rev: number, ...posts: unknown[]) => ({ ok: true, value: { posts, daemonInstanceId: 'd', rev } });
+  const frame = (rev: number, id: string) => notices.changed({ sessionManagerId: 'sm', daemonInstanceId: 'd', rev, post: wire(id) });
+  const ids = () => notices.forProject('origin:github.com/acme/app').map((n) => n.id).sort();
+  const settle = async () => { for (let i = 0; i < 20; i++) await Promise.resolve(); };
+
+  it('a question posted while the host is being listed again is not lost', async () => {
+    mockTryRequest.mockResolvedValueOnce(at(5, wire('a')));
+    await notices.refresh('sm', null);
+    let answer!: (v: unknown) => void;
+    mockTryRequest.mockReturnValueOnce(new Promise((r) => { answer = r; })).mockResolvedValueOnce(at(8, wire('a'), wire('lost'), wire('question')));
+    frame(7, 'lost');        // 6 was dropped on the way: listed again
+    frame(8, 'question');    // skipped, as the listing will have it — but that one was made at 7
+    answer(at(7, wire('a'), wire('lost')));
+    await settle();
+    expect(ids()).toEqual(['a', 'lost', 'question']);
+  });
+
+  it('a listing from before a frame already applied does not take it back', async () => {
+    mockTryRequest.mockResolvedValueOnce(at(5, wire('a')));
+    await notices.refresh('sm', null);
+    let answer!: (v: unknown) => void;
+    mockTryRequest.mockReturnValueOnce(new Promise((r) => { answer = r; }));
+    const again = notices.refresh('sm', null);
+    frame(6, 'question');
+    answer(at(5, wire('a')));
+    await again;
+    expect(ids()).toEqual(['a', 'question']);
+  });
+
+  it('a host that does not answer is not asked over and over', async () => {
+    mockTryRequest.mockResolvedValueOnce(at(5, wire('a')));
+    await notices.refresh('sm', null);
+    mockTryRequest.mockClear();
+    mockTryRequest.mockResolvedValue({ ok: false, error: { message: 'gone', payload: {} } });
+    frame(9, 'x');
+    await settle();
+    expect(mockTryRequest.mock.calls.filter(([m]) => m === 'post:list')).toHaveLength(1);
+  });
+});

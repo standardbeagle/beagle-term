@@ -75,7 +75,11 @@ function createFleetAllocationStore() {
   /** Why the last ask failed, while there is no snapshot to show instead. */
   let error = $state<string | null>(null);
   let loading = $state(false);
+  /** Since when the daemon has not answered, while a snapshot it gave earlier is on show; null while it answers. */
+  let unanswered = $state<{ since: number; error: string } | null>(null);
   let viewers = 0;
+  /** Viewers that have the fleet open, not only its lines: the daemon asks the machines as often as someone looks. */
+  let watchers = 0;
   /** Whether a viewer holds the store fed: the snapshot is current, not the last one seen. Reactive. */
   let live = $state(false);
   let stopPoll: (() => void) | undefined;
@@ -129,14 +133,16 @@ function createFleetAllocationStore() {
   async function askOnce(): Promise<boolean> {
     loading = true;
     const outcome = await tryRequest<FleetSnapshot | FleetSteps | { snapshot: FleetSnapshot }>(
-      'fleet:allocation', snapshot ? { since: snapshot.rev, instanceId: snapshot.instanceId } : {});
+      'fleet:allocation', { watching: watchers > 0, ...(snapshot && { since: snapshot.rev, instanceId: snapshot.instanceId }) });
     loading = false;
     if (!outcome.ok) {
       // Could not ask is not "nothing booked": keep the last snapshot, and say why only without one.
       if (!snapshot) error = outcome.error.message;
+      else unanswered = { since: unanswered?.since ?? Date.now(), error: outcome.error.message };
       flushSync();
       return false;
     }
+    unanswered = null;
     if (isFleetSteps(outcome.value)) {
       applySteps(outcome.value);
     } else {
@@ -157,10 +163,18 @@ function createFleetAllocationStore() {
     if (pageVisibility.isVisible()) void refresh();
   }
 
-  function start(): () => void {
+  /**
+   * Keeps the snapshot current until the returned stop is called. `watching`: the caller is the fleet itself, open in front of the user;
+   * a line or a list that shows a part of it in passing leaves it out, and other machines are then asked less often.
+   */
+  function start({ watching = false }: { watching?: boolean } = {}): () => void {
+    const opened = watching && watchers++ === 0;
+    // Said at once; a read already on its way said otherwise, so it is followed by another.
+    if (opened && viewers > 0) void (inFlight ? inFlight.then(() => refresh()) : refresh());
     if (viewers++ === 0) {
       live = true;
       stopEvents = on<FleetAllocationChanged | FleetSteps>('fleet:allocationChanged', (p) => {
+        unanswered = null;   // a push is the daemon answering
         if (isFleetSteps(p)) {
           applySteps(p);
           if (behind()) void refresh();
@@ -178,6 +192,7 @@ function createFleetAllocationStore() {
     return () => {
       if (stopped) return;
       stopped = true;
+      if (watching) watchers--;
       if (--viewers === 0) {
         live = false;
         stopPoll?.();
@@ -257,6 +272,11 @@ function createFleetAllocationStore() {
     get snapshot(): FleetSnapshot | null { return snapshot; },
     get error(): string | null { return error; },
     get loading(): boolean { return loading; },
+    /**
+     * Set while the daemon does not answer and the snapshot is the last it gave: every state and figure in it is then as old as
+     * that, however "ok" it says a machine is. Whoever draws the snapshot says so.
+     */
+    get unanswered(): { since: number; error: string } | null { return unanswered; },
     /** Whether a viewer holds it fed (pushes and polls): what the snapshot says is current. */
     get live(): boolean { return live; },
     /** Whether the daemon has answered at all: an older one has no `fleet.allocation`. */
@@ -275,6 +295,7 @@ function createFleetAllocationStore() {
       snapshot = null;
       missed = null;
       error = null;
+      unanswered = null;
       loading = false;
     }
   };

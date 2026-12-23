@@ -11,7 +11,7 @@ export interface TileStateFacts {
   daemon?: 'working' | 'needs-input' | 'idle' | 'unknown' | string;
   /**
    * The daemon holds it working only for work its agent left running behind a finished turn (`phase: 'background'`):
-   * the calm orb, as the rail and the Inbox draw it — never the spinner of a live turn.
+   * the background orb (the arc dimmed and slow), as the rail and the Inbox draw it — never the live turn's.
    */
   background?: boolean;
   /** Gone quiet while working (the daemon's `quiet`), with when it began. */
@@ -66,7 +66,7 @@ export function tileState(f: TileStateFacts): TileState {
       const word = `quiet ${minutes(f.quietSince, f.now)}`;
       return { orb: 'stalled', word, label: word, tone: 'muted' };
     }
-    if (f.background) return { orb: 'running', word: null, label: BACKGROUND_LABEL, tone: null };
+    if (f.background) return { orb: 'background', word: null, label: BACKGROUND_LABEL, tone: null };
     return { orb: 'working', word: null, label: 'working', tone: null };
   }
   if (f.daemon === 'idle') return f.agent
@@ -98,10 +98,10 @@ export function machineLabel(f: { host: string; hostTitle?: string | null; home:
 export function paneTileState(
   state: 'disconnected' | 'needs-input' | 'stalled' | 'working' | 'ready' | undefined,
   kind: 'shell' | 'agent',
-  /** Working only for its agent's background work (`phase: 'background'`): the calm orb. */
+  /** Working only for its agent's background work (`phase: 'background'`): the background orb. */
   background = false
 ): TileState {
-  if (state === 'working' && background) return { orb: 'running', word: null, label: BACKGROUND_LABEL, tone: null };
+  if (state === 'working' && background) return { orb: 'background', word: null, label: BACKGROUND_LABEL, tone: null };
   switch (state) {
     case 'needs-input': return { orb: 'needs', word: 'needs you', label: 'needs you', tone: 'needs' };
     case 'disconnected': return { orb: 'off', word: 'disconnected', label: 'disconnected', tone: 'off' };

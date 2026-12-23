@@ -25,6 +25,7 @@ import {
   tabs,
   textarea,
   waitForSession, addShellProcess } from '../fixtures';
+import { E2E_INSTANCE } from '../fixtures/remote-layout';
 import { e2eTmpdir } from '../fixtures/temp';
 
 // Not serial: each rule reports on its own, so a before/after run shows every rule's verdict
@@ -36,7 +37,8 @@ const CLI_DIR = path.resolve(__dirname, '../../../tools/bctl');
 const CLI = path.join(CLI_DIR, 'bctl' + (process.platform === 'win32' ? '.exe' : ''));
 const ctlEnv = {
   ...process.env,
-  BEAGLETERM_INSTANCE: process.env.BEAGLETERM_INSTANCE ?? 'e2e',
+  // The run's own instance (window-commands.spec has the same): BEAGLETERM_INSTANCE is the caller's terminal's.
+  BEAGLETERM_INSTANCE: E2E_INSTANCE,
   UID: process.env.BEAGLE_E2E_UID ?? 'beagle-e2e',
 };
 

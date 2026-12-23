@@ -18,6 +18,7 @@ import { interviewPopup, isInterview } from '$lib/stores/interview-popup.svelte'
 import { openReviewHome } from './review-homes';
 import type { InboxAct } from './inbox-items';
 import { openNode, type ChatSelector } from './rail-open';
+import { workFocusOf } from './rail-nodes';
 import { hostReconnect } from './connection-summary';
 import { hostLabelOf } from './host-name';
 import { notices } from '$lib/stores/posts.svelte';
@@ -27,7 +28,7 @@ import { pressShowTerminal, showTerminal } from '$lib/stores/show-terminal';
 export interface InboxActContext {
   chats?: ChatSelector;
   /** After an open: focus goes where the user will act (§5.1 Rule 3), unless they asked to stay. */
-  focusWork?: () => void;
+  focusWork?: (opts?: { executionId?: string }) => void;
   /** Open-and-stay (Ctrl+Enter): the rail keeps focus. */
   stay?: boolean;
   /** Announced through the rail's live region when an act cannot be done here. */
@@ -50,7 +51,7 @@ export function performInboxAct(act: InboxAct, ctx: InboxActContext = {}): void 
       // An ended turn's row is read by being opened.
       if (act.act === 'open' && act.settles) turnOutcomes.settle(act.settles);
       openNode(act.ref, ctx.chats);
-      if (!ctx.stay) ctx.focusWork?.();
+      if (!ctx.stay) ctx.focusWork?.(workFocusOf(act.ref));
       return;
     case 'show-terminal': {
       const id = act.daemonProcessId;
@@ -75,7 +76,7 @@ export function performInboxAct(act: InboxAct, ctx: InboxActContext = {}): void 
         return;
       }
       surfaces.requestFocus({ ownerProcessId: act.ownerProcessId, id: act.surfaceId });
-      if (!ctx.stay) ctx.focusWork?.();
+      if (!ctx.stay) ctx.focusWork?.(workFocusOf(act.ref));
       return;
     }
     case 'answer-interview':
