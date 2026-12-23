@@ -44,12 +44,12 @@ import { dockStore } from './dock.svelte';
 import { attentionStore } from './attention.svelte';
 import { centerFocus } from './center-focus.svelte';
 import { applyWindowCommand } from './window-commands';
-import { sessionManagerStore } from './session-manager.svelte';
-import { readonlyTerminals } from './readonly-terminals.svelte';
-import { unplacedStore } from './unplaced.svelte';
+import { placeTerminal, type TerminalHost } from './show-terminal';
+import { hostLinks } from './host-links.svelte';
+import { connectionKeyFromUri } from '$lib/utils/connection';
 import { hostDesktopsStore } from './host-desktops.svelte';
 import { isGone, noteDesktopEdit, onDesktopsRestored } from './desktop-edits';
-import type { Desktop, DesktopProcess } from '$lib/types/desktop';
+import type { Desktop } from '$lib/types/desktop';
 
 interface Row {
   id: string;
@@ -573,6 +573,14 @@ export function createDesktopSync(deps: DesktopSyncDeps) {
   };
 }
 
+/** The host a relayed request came from. The backend names it by the URI a tab uses, or by its connection key when no tab is there. */
+function hostAt(host: string | null | undefined): TerminalHost | undefined {
+  if (!host) return { key: 'local', uri: null };
+  if (host.includes('://')) return { key: connectionKeyFromUri(host) ?? host, uri: host };
+  const uri = hostLinks.get(host)?.uri;
+  return uri ? { key: host, uri } : undefined;
+}
+
 /** Wires desktop-sync to the bus and the real stores. Returns the unsubscribe. */
 export function startDesktopSync(): () => void {
   const sync = createDesktopSync({
@@ -615,21 +623,11 @@ export function startDesktopSync(): () => void {
           openReport: () => {}
         }
       ),
+    // The placing every "Show" uses, always as a tile: the daemon that asked made a pane for this desktop.
     place: (desktopId, r) => {
-      // On its own host, the way the dock's "Show here" puts it (DockSidebar.showHere): a terminal on another
-      // host needs the window's own session manager for it, or a request would reach this computer's daemon.
-      const sm = r.sessionManagerId ? sessionManagerStore.getSessionManager(r.sessionManagerId) : undefined;
-      if (r.host && !sm) return `not connected to the session that holds ${r.process}`;
-      const source = sm?.connectionKind && sm.connectionKind !== 'local' && sm.connectionUri
-        ? ({ kind: sm.connectionKind, uri: sm.connectionUri } as DesktopProcess['source'])
-        : undefined;
-      const shown = desktopStore.adoptTerminal(desktopId, {
-        processId: r.process!, sessionManagerId: r.sessionManagerId, command: r.command,
-        args: r.args ?? [], title: r.title ?? null, ...(r.readonly ? { readonly: true } : {})
-      }, source);
-      if (!shown) return `could not show ${r.process}`;
-      if (r.readonly) readonlyTerminals.note(r.process!);
-      unplacedStore.forget(r.process!);
+      const at = hostAt(r.host);
+      if (!at) return `not connected to the host that runs ${r.process}`;
+      if (!placeTerminal(desktopId, { ...r, processId: r.process!, command: r.command ?? '' }, at, { tile: true })) return `could not show ${r.process}`;
       return undefined;
     },
     locate: (daemonProcessId) => desktopStore.locateDaemonProcessPane(daemonProcessId)

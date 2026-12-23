@@ -12,45 +12,65 @@
  */
 import type { DesktopProcess } from '$lib/types/desktop';
 import { FEED_ENDED_EVIDENCE } from '$lib/utils/readonly-terminal';
-import { hostLabelOf } from '$lib/utils/host-name';
+import { connectionKindFromUri } from '$lib/utils/connection';
 import { requestRevealLatest } from '$lib/utils/reveal-latest';
 import { centerFocus } from './center-focus.svelte';
 import { desktopStore } from './desktop.svelte';
+import { hostLinks } from './host-links.svelte';
 import { readonlyTerminals } from './readonly-terminals.svelte';
 import { sessionManagerStore } from './session-manager.svelte';
 import { unplacedStore, type UnplacedHost, type UnplacedProcess } from './unplaced.svelte';
 
+/** What placing needs to know of a terminal: an Unplaced entry, or a daemon's request to show one. */
+export type PlaceableTerminal = Pick<UnplacedProcess, 'processId' | 'command'>
+  & Partial<Pick<UnplacedProcess, 'sessionManagerId' | 'args' | 'title' | 'readonly' | 'evidence'>>;
+/** The host a terminal is on. `uri` is null for this computer. */
+export type TerminalHost = Pick<UnplacedHost, 'key' | 'uri' | 'daemonInstanceId'>;
+
 /** The window's session manager for a terminal, when it is connected to it. */
-function managerOf(p: UnplacedProcess) {
-  return sessionManagerStore.getSessionManager(p.sessionManagerId);
+function managerOf(p: PlaceableTerminal) {
+  return p.sessionManagerId ? sessionManagerStore.getSessionManager(p.sessionManagerId) : undefined;
 }
 
 /**
- * Whether the window can reach a terminal to show or end it. A request names its session manager, and one the window
- * does not know is routed to this computer's daemon — right for a terminal here (a `bctl op start` one, in the CLI's
- * own session), never for another host's.
+ * The id to ask a terminal's daemon through, to preview or end it: its own session when the window has it, else its
+ * host. Undefined when the window is not connected to that host. An id the window does not know is routed to this
+ * computer's daemon, which is right for a terminal here (a `bctl op start` one, in the CLI's own session) and never
+ * for another host's.
  */
-export function canReachUnplaced(p: UnplacedProcess, host: UnplacedHost): boolean {
-  return host.uri === null || !!managerOf(p);
+export function routeToTerminal(p: PlaceableTerminal, host: TerminalHost): string | undefined {
+  return managerOf(p)?.id ?? hostLinks.routeTo(host.key) ?? (host.uri === null ? p.sessionManagerId : undefined);
 }
 
-/** Puts a terminal no desktop shows on `desktopId`. False when the window cannot reach it or it could not be drawn. */
-export function placeTerminal(desktopId: string, p: UnplacedProcess, host: UnplacedHost): boolean {
-  if (!canReachUnplaced(p, host)) return false;
+/**
+ * Puts a terminal no desktop shows on `desktopId`. False when it could not be drawn.
+ *
+ * Its own session is used when the window has it. One the window never connected to — a terminal started from the
+ * backlog or by a CLI has a session of its own — gets a tile that names its HOST: it connects a session there and
+ * attaches, the way a reload brings a tile back, and says in the tile when the host cannot be reached. It used to be
+ * refused, with advice to open a tab there that could not help: a new tab is a new session, not the terminal's.
+ */
+export function placeTerminal(desktopId: string, p: PlaceableTerminal, host: TerminalHost, o: { tile?: boolean } = {}): boolean {
   const sm = managerOf(p);
-  // On its own host, the way a session's own terminals are (process-state.svelte.ts).
-  const source: DesktopProcess['source'] = sm?.connectionKind && sm.connectionKind !== 'local' && sm.connectionUri
-    ? { kind: sm.connectionKind, uri: sm.connectionUri } : undefined;
+  const source: DesktopProcess['source'] = sm
+    ? sm.connectionKind && sm.connectionKind !== 'local' && sm.connectionUri
+      ? { kind: sm.connectionKind, uri: sm.connectionUri } : undefined
+    : host.uri ? { kind: connectionKindFromUri(host.uri), uri: host.uri } : undefined;
   // Into the desktop's main panel when a shell there runs in its session; a tile otherwise.
-  if (!p.readonly && desktopStore.showTerminalInline(desktopId, {
-    processId: p.processId, sessionManagerId: p.sessionManagerId, command: p.command, args: p.args ?? []
+  if (sm && !p.readonly && !o.tile && desktopStore.showTerminalInline(desktopId, {
+    processId: p.processId, sessionManagerId: sm.id, command: p.command, args: p.args ?? []
   })) {
     unplacedStore.forget(p.processId);
     return true;
   }
+  const onHost = sm ? undefined : hostLinks.managerOn(host.key);
+  const daemonInstanceId = sm ? undefined
+    : host.daemonInstanceId ?? (onHost ? sessionManagerStore.getSessionManager(onHost)?.daemonInstanceId : undefined);
   const shown = desktopStore.adoptTerminal(desktopId, {
-    processId: p.processId, sessionManagerId: p.sessionManagerId, command: p.command,
-    args: p.args ?? [], title: p.title ?? null, ...(p.readonly ? { readonly: true } : {})
+    processId: p.processId, sessionManagerId: sm?.id, command: p.command,
+    args: p.args ?? [], title: p.title ?? null, ...(p.readonly ? { readonly: true } : {}),
+    // Which daemon runs it: what tells "it ended meanwhile" from "its daemon restarted" when the tile asks.
+    ...(daemonInstanceId ? { daemonInstanceId } : {})
   }, source);
   if (!shown) return false;
   if (p.readonly) readonlyTerminals.note(p.processId, p.evidence === FEED_ENDED_EVIDENCE);
@@ -77,6 +97,13 @@ function goTo(processId: string): boolean {
   return true;
 }
 
+/** Puts a terminal no desktop shows on `desktopId`, in front with the keyboard in it. False when it could not be drawn. */
+export function placeAndGo(desktopId: string, p: PlaceableTerminal, host: TerminalHost): boolean {
+  if (!placeTerminal(desktopId, p, host)) return false;
+  goTo(p.processId);
+  return true;
+}
+
 /** Brings a terminal in front of the user, wherever it is. False when this window cannot, and nothing changed. */
 export function showTerminal(processId: string): boolean {
   if (goTo(processId)) return true;
@@ -87,17 +114,12 @@ export function showTerminal(processId: string): boolean {
   }
   const found = unplaced(processId);
   const desktopId = desktopStore.activeDesktopId;
-  if (!found || !desktopId || !placeTerminal(desktopId, found.process, found.host)) return false;
-  goTo(processId);
-  return true;
+  return !!found && !!desktopId && placeAndGo(desktopId, found.process, found.host);
 }
 
 /** Why {@link showTerminal} could not, in the user's words. */
 export function whyNotShown(processId: string): string {
-  const found = unplaced(processId);
-  if (found && !canReachUnplaced(found.process, found.host)) {
-    return `This window has no session open on ${hostLabelOf(found.host.key, found.host.label)}. Open a tab there, then press again.`;
-  }
+  if (unplaced(processId)) return 'There is no open desktop to show it on. Open a new tab, then press again.';
   return 'It is on no desktop open in this window. Its desktop may be closed: open it from the sidebar. Or it has just ended.';
 }
 

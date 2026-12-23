@@ -44,6 +44,8 @@ export interface TmuxPaneWire {
   title?: string | null;
   /** The daemon says it is a read-only terminal (process.createReadonly). */
   readonly?: boolean;
+  /** The daemon that runs it, when its session manager cannot say (a terminal shown by its host). */
+  daemonInstanceId?: string;
 }
 
 /** How split-window placed the pane: -h/-v, -b, -p/-l (as a share of the target), -f. */
@@ -121,6 +123,8 @@ export interface TmuxPanesDeps {
     tile: TileCommandSource,
     opts: { sessionManagerId: string; attachSessionId?: string; cwd?: string }
   ): string | null;
+  /** Connects a session for a tile that has none and attaches it to its running process (desktop-restore.ts). */
+  bringUp(desktopId: string, tile: DesktopProcess): void;
   panes: Pick<DesktopPanes, 'addPane' | 'movePane' | 'replaceProcess' | 'selectLayout' | 'swap' | 'zoom' | 'resize' | 'setShare'
     | 'neighborOf' | 'layoutOf' | 'setLayout'>;
   /** A tab for a desktop the host made (`id`), on that host; active only when `activate`. */
@@ -195,7 +199,7 @@ export function createTmuxPanes(deps: TmuxPanesDeps) {
     return active ? { desktopId: active } : undefined;
   }
 
-  function tileFor(pane: TmuxPaneWire, owner: DesktopProcess | undefined, sessionManagerId: string): DesktopProcess {
+  function tileFor(pane: TmuxPaneWire, owner: DesktopProcess | undefined, sessionManagerId: string | undefined): DesktopProcess {
     return {
       id: newId(),
       type: 'pty',
@@ -210,7 +214,7 @@ export function createTmuxPanes(deps: TmuxPanesDeps) {
       // The running process, the daemon that owns it, and the session it lives in — the leader's
       // own — so a reload verifies THIS process on THAT session (inline-pty-dock.ts, same shape).
       daemonProcessId: pane.processId,
-      daemonInstanceId: deps.daemonInstanceOf(sessionManagerId),
+      daemonInstanceId: sessionManagerId ? deps.daemonInstanceOf(sessionManagerId) : pane.daemonInstanceId,
       sessionKey: owner ? (owner.sessionKey ?? owner.id) : undefined,
       ...(pane.cwd ? { startCwd: pane.cwd } : {}),
       ...(pane.readonly ? { readonly: true } : {}),
@@ -219,15 +223,19 @@ export function createTmuxPanes(deps: TmuxPanesDeps) {
     };
   }
 
-  /** Adds `tile` behind the current foreground and attaches its terminal to the running process. */
+  /**
+   * Adds `tile` behind the current foreground and attaches its terminal to the running process. A tile with no session
+   * manager attaches once it has connected one on its own host.
+   */
   function showTile(desktopId: string, tile: DesktopProcess, pane: TmuxPaneWire) {
     const before = ctx.getDesktops().find((d) => d.id === desktopId)?.foregroundProcessId ?? null;
     ctx.addProcess(desktopId, tile);
     // addProcess put the tile in front. The agent that split is where the user is working: it keeps
     // the focus, and the teammate appears beside it (or as a tab).
     if (before) ctx.setForeground(desktopId, before);
+    if (!tile.sessionManagerId) return deps.bringUp(desktopId, tile);
     deps.createDesktopPtyTerminal(tile.id, { command: tile.command, args: tile.args }, {
-      sessionManagerId: tile.sessionManagerId!,
+      sessionManagerId: tile.sessionManagerId,
       attachSessionId: pane.processId,
       ...(pane.cwd ? { cwd: pane.cwd } : {})
     });
@@ -438,10 +446,11 @@ export function createTmuxPanes(deps: TmuxPanesDeps) {
   /**
    * Shows a running terminal no desktop shows (the dock's Unplaced section) as a pane on
    * `desktopId`, beside the pane in front, and brings it forward. `source` puts the tile on the
-   * terminal's host. True when the page changed; a terminal already on a tab is focused there.
+   * terminal's host; without a `sessionManagerId` the tile connects a session of its own there. True when the
+   * page changed; a terminal already on a tab is focused there.
    */
   function adopt(desktopId: string, pane: TmuxPaneWire, source?: DesktopProcess['source']): boolean {
-    if (!pane?.processId || !pane.sessionManagerId) return false;
+    if (!pane?.processId) return false;
     const existing = tileOf(pane.processId);
     if (existing) {
       ctx.setForeground(existing.desktopId, existing.process.id);

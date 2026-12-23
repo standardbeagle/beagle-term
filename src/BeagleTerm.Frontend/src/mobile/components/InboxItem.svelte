@@ -15,6 +15,7 @@
    *
    * What the user has picked or typed is this row's own state until it is sent; the store holds the rest.
    */
+  import { askText } from '$lib/utils/ask-text';
   import StateRing from '$lib/components/StateRing.svelte';
   import RichBody from '$lib/components/rich/RichBody.svelte';
   import { hostLabelOf } from '$lib/utils/host-name';
@@ -319,8 +320,8 @@
     {#if task}<p class="task" data-testid="mobile-card-task" title={task}>{task}</p>{/if}
     {#if row.kind === 'outcome' && activity.outcome?.said}
       <p class="said">{activity.outcome.said}</p>
-    {:else if row.section === 'needs' && activity.evidence}
-      <p class="said">{activity.evidence}</p>
+    {:else if row.section === 'needs' && askText(activity.evidence)}
+      <p class="said">{askText(activity.evidence)}</p>
     {/if}
     {#if row.section === 'needs' && preview?.length}
       <pre class="preview" data-testid="mobile-preview">{preview.join('\n')}</pre>

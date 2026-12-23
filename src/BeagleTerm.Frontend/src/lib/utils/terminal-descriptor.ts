@@ -10,6 +10,7 @@
  * module orders them and words them; it decides none of them. The one exception is {@link fallbackName}, for a
  * daemon too old to send a name — the same precedence, so an upgrade changes nothing a user can see.
  */
+import { askText } from './ask-text';
 import { agentFace, programOf } from './dock-identity';
 import { cardAgent, type CardAgent } from './card-identity';
 import { terminalLabel } from './terminal-label';
@@ -196,7 +197,7 @@ export function terminalDescriptor(r: TerminalRecord, now: number): TerminalDesc
     stateFor: stateSince !== null ? Math.max(0, now - stateSince) : null,
     timeOnTask: turn !== null ? Math.max(0, now - turn) : null,
     work: workPhrase(r.background),
-    activity: said(r.status) ?? said(r.programStatus) ?? said(r.evidence) ?? null,
+    activity: said(r.status) ?? said(r.programStatus) ?? said(askText(r.evidence)) ?? null,
     command: command && command !== name ? command : null
   };
 }

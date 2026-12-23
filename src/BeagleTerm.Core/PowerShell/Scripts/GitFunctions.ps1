@@ -1002,6 +1002,9 @@ function Get-GitMergeState {
             CurrentCommit = $rebaseState.CurrentCommit
             OntoCommit = $rebaseState.OntoCommit
             HeadName = $rebaseState.HeadName
+            CurrentSubject = $rebaseState.CurrentSubject
+            OntoSubject = $rebaseState.OntoSubject
+            OntoName = $rebaseState.OntoName
             Done = $doneEntries
             Todo = $todoEntries
         }

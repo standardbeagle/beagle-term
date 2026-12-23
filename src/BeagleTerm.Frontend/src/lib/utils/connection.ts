@@ -22,6 +22,11 @@ export function connectionKindFromString(kind: string): ConnectionKind {
   }
 }
 
+/** The kind a process source's URI names, by its scheme, read without regard to case as the backend does. */
+export function connectionKindFromUri(uri: string): ConnectionKind {
+  return connectionKindFromString(uri.slice(0, Math.max(0, uri.indexOf('://'))).toLowerCase());
+}
+
 /**
  * The connection keys the BACKEND resolved for URIs this page connected with, URI -> key.
  *

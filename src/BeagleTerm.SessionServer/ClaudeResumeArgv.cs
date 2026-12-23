@@ -56,7 +56,19 @@ internal static class ClaudeResumeArgv
     /// </summary>
     internal static IReadOnlyList<string>? Build(IReadOnlyList<string> argv, string? sessionId, bool keepPrint)
     {
-        if (argv.Count == 0 || !IsClaude(argv[0]) || !ClaudeTurnTail.IsUuid(sessionId)) return null;
+        if (!ClaudeTurnTail.IsUuid(sessionId) || UserFlags(argv, keepPrint) is not { } result) return null;
+        result.Add("--resume");
+        result.Add(sessionId!);
+        return result;
+    }
+
+    /// <summary>
+    /// The program and the flags the user chose, without what names a conversation, a prompt or a subcommand: the
+    /// command for another conversation set up the same way. Null when it is not claude.
+    /// </summary>
+    internal static List<string>? UserFlags(IReadOnlyList<string> argv, bool keepPrint)
+    {
+        if (argv.Count == 0 || !IsClaude(argv[0])) return null;
         var program = argv[0];
         if (!IsAbsolute(program) && program.IndexOfAny(['/', '\\']) >= 0) program = "claude";
         var result = new List<string> { program };
@@ -87,8 +99,6 @@ internal static class ClaudeResumeArgv
                 while (i + 1 < argv.Count && !argv[i + 1].StartsWith('-')) result.Add(argv[++i]);
             }
         }
-        result.Add("--resume");
-        result.Add(sessionId!);
         return result;
     }
 

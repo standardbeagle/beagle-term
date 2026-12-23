@@ -457,11 +457,14 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
         // A tile's command is started once, whichever window asks, and however many (TileStarts).
         var asked = request;
         await StartOnceAsync(client, asked, ContinueOf(autoContinueAsk),
-            start => StartProcessAsync(client, asked, autoContinueAsk, sessionManagerId, sm, start, cancellationToken), cancellationToken);
+            start => StartForThreadAsync(client, asked,
+                (ask, begun) => StartProcessAsync(client, ask, autoContinueAsk, sessionManagerId, sm, start, cancellationToken, begun),
+                cancellationToken), cancellationToken);
     }
 
     private async Task StartProcessAsync(ServerClient client, JsonRpcRequest request, JsonRpcRequest autoContinueAsk,
-        string sessionManagerId, SessionManagerInstance sm, TileStarts.Start? start, CancellationToken cancellationToken)
+        string sessionManagerId, SessionManagerInstance sm, TileStarts.Start? start, CancellationToken cancellationToken,
+        Action<ManagedProcess>? begun = null)
     {
         // Non-positive means "not measured yet" (a terminal spawned before layout) and gets the
         // default, as a missing value does; only an oversized geometry is refused.
@@ -772,11 +775,13 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
                 _processOwners.TryRemove(managed.Id, out _);
                 ServerLog.Log($"process.spawn: reply to {client.Id} failed; {managed.Id} left unattached");
                 managed.AttachAndStartReading(null);
+                begun?.Invoke(managed);
                 ArmAutoContinue(managed, autoContinue, continueOf, continued);
                 return;
             }
 
             managed.AttachAndStartReading(client);
+            begun?.Invoke(managed);
             RefreshChatPlaceInBackground(managed);
             ArmAutoContinue(managed, autoContinue, continueOf, continued);
 

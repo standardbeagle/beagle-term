@@ -1600,7 +1600,10 @@ import type { Execution } from '$lib/types';
     const newest = mine[mine.length - 1];
     if (front === 'terminal') {
       const live = mine.filter((r) => hasLivePty(r.execution));
-      return { kind: 'xterm', executionId: live[live.length - 1]?.execution.id ?? null };
+      return {
+        kind: 'xterm', executionId: live[live.length - 1]?.execution.id ?? null,
+        connecting: live.length === 0 && fg.state !== 'exited' && !fg.sessionManagerId && !restoreStatus.connectFailure(fg.id)
+      };
     }
     if (newest && hasLivePty(newest.execution)) return { kind: 'xterm', executionId: newest.execution.id };
     return { kind: 'input', connecting: !fg.sessionId && !restoreStatus.connectFailure(fg.id) };

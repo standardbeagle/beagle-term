@@ -159,7 +159,7 @@ describe('ProjectPanel', () => {
     expect(q('.project-panel').textContent!.match(/waiting on you|needs you/gi)).toHaveLength(1);
     expect(q('[data-testid="project-panel-summary"]').textContent).not.toMatch(/need|agent/i);
     // One filled button, and it is the question's.
-    expect(all('.act.primary').map((b) => b.textContent)).toEqual(['Answer in its terminal']);
+    expect(all('.act.primary').map((b) => b.textContent)).toEqual(['Open its terminal']);
     row.querySelector<HTMLButtonElement>('[data-testid="show-terminal"]')!.click();
     await settle();
     expect(onFocusTerminal).toHaveBeenCalledWith('codex-1', 'wsl:Ubuntu');

@@ -877,6 +877,25 @@
               // sent to continue was nowhere on screen.
               if (desktopId && controls.split) desktopStore.setSplitRatio(desktopId, 0.5);
             }}
+            onOpenThread={(thread, args) => overlayManager.handlePtyRequest(overlay, {
+              type: 'claude',
+              args,
+              thread,
+              sessionManagerId: slot.session.init?.sessionManagerId as string | undefined,
+              ownerProcessId: slot.ownerProcessId
+            })}
+            onShowThread={(chatProcessId) => {
+              const open = overlay.findChat('claude', chatProcessId);
+              if (open) { overlay.selectChat('claude', open.id); return; }
+              // Its chat is not open here (closed, or on another desktop): attach to it, as restore does.
+              overlayManager.handlePtyRequest(overlay, {
+                type: 'claude',
+                args: [],
+                attachProcessId: chatProcessId,
+                sessionManagerId: slot.session.init?.sessionManagerId as string | undefined,
+                ownerProcessId: slot.ownerProcessId
+              });
+            }}
           />
           </ChatPaneSlot>
         {/if}

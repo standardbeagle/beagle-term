@@ -171,7 +171,7 @@
       return false;
     }
     if (entry.open && actGoes(entry.open)) {
-      performInboxAct(entry.open, { chats: overlayManager, focusWork: onFocusWork, say: (t) => railStore.say(t) });
+      performInboxAct(entry.open, { chats: overlayManager, focusWork: onFocusWork, say: (t) => railStore.say(t), notice: (t) => railStore.notice(t) });
       return true;
     }
     setCollapsed(false);
