@@ -71,6 +71,15 @@ describe('clearOfEntry', () => {
     expect(bottom()).toBe('36px');
   });
 
+  it('follows an entry that moved on before the browser first looked at its new place', () => {
+    box(entry(), 0, 700, 1280, 60);
+    action = clearOfEntry(stack());
+    box(entry(), 0, 688, 1280, 60);
+    // The observer's first report: the whole entry is on screen, 12px above where it was measured.
+    stillThere(1);
+    expect(bottom()).toBe('120px');
+  });
+
   it('makes room for a menu that opens, and takes the place back when it closes', async () => {
     box(entry(), 0, 60, 1280, 40);
     action = clearOfEntry(stack(), false);

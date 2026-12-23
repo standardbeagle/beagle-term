@@ -323,6 +323,11 @@ test.describe('a notification that waits keeps clear of the command bar', () => 
         card.style.marginTop = `${i * step}px`;
         await new Promise((next) => requestAnimationFrame(() => requestAnimationFrame(next)));
       }
+      // And twice in two frames, then still: the second comes before the browser has looked at the first.
+      for (const at of [26, 38]) {
+        card.style.marginTop = `${at * step}px`;
+        await new Promise((next) => requestAnimationFrame(next));
+      }
     });
     await expectAllFree(page, 'the clipboard question, moved a little', 'clipboard-moved');
     await question.getByRole('button', { name: 'Deny' }).click({ timeout: 5_000 });
