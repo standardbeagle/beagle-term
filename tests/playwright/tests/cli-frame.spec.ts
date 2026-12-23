@@ -120,10 +120,14 @@ test('at every pane width the command bar keeps its parts inside, and its height
       await expect(query).toHaveText('Set-Loc');
       const label = bar.getByTestId('reverse-search');
       const at = `a history search in a pane of ${width} px`;
-      expect(await label.evaluate((el) => el.scrollWidth <= el.clientWidth), `${at}: the search is cut`).toBe(true);
-      const [search, match] = [(await label.boundingBox())!, (await entry.boundingBox())!];
-      expect(match.width, at).toBeGreaterThan(80);
-      if (width === 150) expect(match.y, at).toBeGreaterThanOrEqual(search.y + search.height - 1);
+      // The match arrives after the search's text has changed, and the bar is laid out for it then.
+      await expect(entry).toHaveValue(/Set-Loc/);
+      await expect(async () => {
+        expect(await label.evaluate((el) => el.scrollWidth <= el.clientWidth), `${at}: the search is cut`).toBe(true);
+        const [search, match] = [(await label.boundingBox())!, (await entry.boundingBox())!];
+        expect(match.width, at).toBeGreaterThan(80);
+        if (width === 150) expect(match.y, at).toBeGreaterThanOrEqual(search.y + search.height - 1);
+      }).toPass({ timeout: 5_000 });
       await entry.press('Escape');
       await entry.fill('@nobody-has-a-machine-of-this-name-anywhere-in-this-network ls');
       await expect(bar.getByTestId('console-target')).toHaveAttribute('title', /^@nobody-has-a-machine-of-this-name-anywhere-in-this-network is not the name of a machine here\. /);

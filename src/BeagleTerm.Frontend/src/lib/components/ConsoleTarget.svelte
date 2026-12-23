@@ -544,6 +544,7 @@
   }
   .filter {
     flex: 1;
+    min-width: 0;
     background: transparent;
     border: 1px solid var(--border, #3c4043);
     border-radius: 4px;
@@ -619,6 +620,8 @@
   .shell-row {
     display: grid;
     grid-template-columns: calc(24 * var(--px)) 1fr;
+    /* Beside a shell with a longer description, the name and its line stay together. */
+    align-content: start;
     width: 100%;
     min-height: 32px;
     text-align: left;
