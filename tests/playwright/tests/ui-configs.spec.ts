@@ -37,6 +37,7 @@ const KNOWN: readonly [RegExp, string][] = [
   [/^small-target button(\[(pane|console|questions|dock|execution|filetree|focus|build|status)-[\w-]+\]|\.close-btn)$|^small-target (ports-panel > button\.x|dock-card > button\.dock-restore)$/, 'controls under 24 px on a tablet: they need one rule for touch, not one fix each'],
   [/^unreachable file-listing > button\.fl-sort$/, "the listing's Size and Modified heads, beside the work with the rail folded"],
   [/^unreachable button\[pty-links-button\]$/, 'the links button in a terminal of one or two lines: 7 px of its foot is cut'],
+  [/^covered .*textarea\.input \| .* under focus-hint > kbd$/, 'accepted: over the middle of a short entry stands the way out of a terminal, and pressing it puts the cursor in the entry'],
 ];
 
 // ---- configurations -------------------------------------------------------------------------------------------------
