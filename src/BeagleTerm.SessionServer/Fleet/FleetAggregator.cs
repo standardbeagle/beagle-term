@@ -104,7 +104,9 @@ internal sealed record FleetAllocationWire(
     // A waiter that holds its queue's reservation: later arrivals that would delay it wait, until ReservedUntil at the latest.
     bool? Reserved = null, long? ReservedUntil = null,
     // Its tman gives the start it stands by, or none: FleetEstimates adds no other.
-    [property: System.Text.Json.Serialization.JsonIgnore] bool SaysStart = false);
+    [property: System.Text.Json.Serialization.JsonIgnore] bool SaysStart = false,
+    // The start it gives is already due: room now. Not a time on the wire, which would be a new one every minute.
+    [property: System.Text.Json.Serialization.JsonIgnore] bool StartsNow = false);
 
 /// <summary>
 /// Where a run or hold came from: how it was traced (<c>label</c> | <c>ancestry</c> | <c>ssh-socket</c> | <c>unknown</c>),
@@ -245,9 +247,7 @@ internal static class FleetAggregator
                     // tman's own predictions, when it makes them, are the estimate (FleetEstimates fills in only what is absent).
                     // Whole minutes, and only while ahead: tman recomputes them every poll, and a moving estimate would move rev.
                     EstimatedEndAt: e.State != "waiting" && qi?.PredictedEndAt is { } pe && pe > f.At ? ToMinute(pe) : null,
-                    EstimatedStartAt: e.State == "waiting" && qi?.PredictedStartAt is { } ps
-                        // Room now is a start to give; only the older prediction, once past, is none.
-                        && (ps > f.At || qi.SaysStart) ? ToMinute(ps > f.At ? ps : f.At) : null,
+                    EstimatedStartAt: e.State == "waiting" && qi?.PredictedStartAt is { } ps && ps > f.At ? ToMinute(ps) : null,
                     Priority: qi?.Priority,
                     MeasuredSince: e.State == "waiting" ? qi?.MeasuredSince?.ToUnixTimeMilliseconds() : null,
                     StartNowAt: qi?.StartNowAt?.ToUnixTimeMilliseconds(), StartNowBy: qi?.StartNowBy, WaitingOn: qi?.WaitingOn,
@@ -256,7 +256,8 @@ internal static class FleetAggregator
                     Bottleneck: BottleneckOf(e, queue, waitReason),
                     Reserved: e.State == "waiting" && qi is { Reserved: true } ? true : null,
                     ReservedUntil: e.State == "waiting" && qi is { Reserved: true } ? qi.ReservedUntil?.ToUnixTimeMilliseconds() : null,
-                    SaysStart: qi?.SaysStart == true));
+                    SaysStart: qi?.SaysStart == true,
+                    StartsNow: e.State == "waiting" && qi is { SaysStart: true, PredictedStartAt: { } due } && due <= f.At));
             }
         }
 

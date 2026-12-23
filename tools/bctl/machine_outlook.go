@@ -133,7 +133,7 @@ func renderOutlook(out io.Writer, v outlookView) {
 			line += "what it has free is unknown"
 		}
 		if m.Text != "" {
-			line += " (" + oneLine(stripControl(m.Text), 120) + ")"
+			line += " (" + oneLine(stripControl(m.Text), 300) + ")"
 		}
 		fmt.Fprintln(out, line)
 		w := tabwriter.NewWriter(out, 0, 4, 2, ' ', 0)

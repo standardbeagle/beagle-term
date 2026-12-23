@@ -147,6 +147,26 @@ public sealed class FleetMachineOutlookTests
         Assert.Equal(start is { } minutes ? At(minutes) : (long?)null, machine.Runs.Single(r => r.Id == "next").ExpectedStartAt);
     }
 
+    [Theory]
+    [InlineData("", null)] // an older tman's start behind a run whose end it only guesses
+    [InlineData(",\"predicted\":{\"wallSeconds\":300,\"runs\":9}", null)]
+    [InlineData(",\"predicted\":{\"wallSeconds\":1200,\"runs\":9}", 11)]
+    public void AnOlderTmansStart_IsShownOnlyBehindRunsThatHaveAnEnd(string ahead, int? start)
+    {
+        var machine = Outlook(Queue("", Running("suite", ahead + ",\"predictedEndAt\":\"2026-12-19T12:10:00Z\""),
+            """{"id":"next","state":"queued","name":"next","position":1,"cores":1,"memMb":512,"labels":{"kind":"test"},"queuedAt":"2026-12-19T11:56:00Z","predictedStartAt":"2026-12-19T12:11:00Z"}"""));
+        Assert.Equal(start is { } minutes ? At(minutes) : (long?)null, machine.Runs.Single(r => r.Id == "next").ExpectedStartAt);
+    }
+
+    [Fact]
+    public void AStartThatIsDue_IsNoTimeInThePanelsSnapshot()
+    {
+        // It would be a new one every minute, and stand in front of a real one in its window.
+        var next = Snapshot((Spec("big"), Poll("ok", Queue("", "", """{"id":"next","state":"queued","name":"next","position":1,"cores":1,"memMb":512,"labels":{"kind":"test"},"queuedAt":"2026-12-19T11:56:00Z","expectedStartAt":"2026-12-19T11:59:20Z"}"""))))
+            .Allocations.Single(a => a.Id == "next");
+        Assert.Equal(((long?)null, true), (next.EstimatedStartAt, next.StartsNow));
+    }
+
     [Fact]
     public void WhatTakesTheRoomWithoutRunning_IsHeld_AndAfterTheRuns()
     {

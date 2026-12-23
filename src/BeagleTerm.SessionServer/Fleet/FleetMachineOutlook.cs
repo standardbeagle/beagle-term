@@ -47,7 +47,8 @@ internal sealed class FleetMachineOutlook(FleetAllocations allocations, TimeProv
             var ids = here.Select(a => a.Id).ToHashSet(StringComparer.Ordinal);
             // A run inside another uses that one's booking.
             here.RemoveAll(a => a.TmanParentId is { } parent && ids.Contains(parent));
-            var listed = here.Select(a => Run(a, state == OutlookMachineStates.Ok, now))
+            var noBasis = here.Where(a => a.State is "running" or "admitted" && !a.Hold && !HasEnd(a, now)).Select(a => a.Queue).ToHashSet();
+            var listed = here.Select(a => Run(a, state == OutlookMachineStates.Ok, !noBasis.Contains(a.Queue), now))
                 .OrderBy(r => r.State switch { OutlookRunStates.Running => 0, OutlookRunStates.Held => 1, _ => 2 }).ThenBy(r => r.Place ?? int.MaxValue)
                 .ThenBy(r => r.ExpectedEndAt ?? long.MaxValue).ThenBy(r => r.StartedAt ?? r.QueuedAt).ThenBy(r => r.Id, StringComparer.Ordinal)
                 .ToList();
@@ -69,16 +70,26 @@ internal sealed class FleetMachineOutlook(FleetAllocations allocations, TimeProv
     private static bool IsRun(FleetAllocationWire a) =>
         a.State != "exited" && !a.Service && a.Kind is not ("agent" or "subagent") && a.Queue != FleetAllocations.AgentsQueue;
 
-    private static OutlookRun Run(FleetAllocationWire a, bool current, DateTimeOffset now)
+    private static long? Usual(FleetAllocationWire a) =>
+        a.PredictedRuns >= FleetEstimates.MinRuns && a.PredictedWallSeconds is { } wall ? (long)Math.Round(wall) : null;
+
+    /// <summary>
+    /// Its history still says when it ends. tman gives a run without one, or past its usual length, its own age again as the
+    /// rest: a guess, not shown.
+    /// </summary>
+    private static bool HasEnd(FleetAllocationWire a, DateTimeOffset now) => a.AdmittedAt + Usual(a) * 1000 > now.ToUnixTimeMilliseconds();
+
+    /// <param name="aheadHasEnds">Every run its queue has under way has an end; without that, an older tman's start is a guess too.</param>
+    private static OutlookRun Run(FleetAllocationWire a, bool current, bool aheadHasEnds, DateTimeOffset now)
     {
         var waiting = a.State is "waiting" or "queued";
         // A lease or a reservation takes the room without running anything, until it is released.
         var held = !waiting && (a.Hold || a.State == "held");
-        var usual = a.PredictedRuns >= FleetEstimates.MinRuns && a.PredictedWallSeconds is { } wall ? (long?)Math.Round(wall) : null;
-        var start = waiting && current ? a.EstimatedStartAt : null;
-        // tman gives a run without a history, or past its usual length, its own age again as the rest: a guess, not shown.
-        var end = waiting ? start + usual * 1000
-            : current && !held && a.AdmittedAt + usual * 1000 > now.ToUnixTimeMilliseconds() ? a.EstimatedEndAt : null;
+        var usual = Usual(a);
+        var start = !waiting || !current ? null
+            : a.StartsNow ? now.ToUnixTimeMilliseconds() / 60_000 * 60_000
+            : a.SaysStart || aheadHasEnds ? a.EstimatedStartAt : null;
+        var end = waiting ? start + usual * 1000 : current && !held && HasEnd(a, now) ? a.EstimatedEndAt : null;
         return new OutlookRun(a.Id, waiting ? OutlookRunStates.Waiting : held ? OutlookRunStates.Held : OutlookRunStates.Running,
             a.Name ?? a.Program ?? a.Reason ?? (a.Source == "lease" ? "reserved" : a.Kind), a.Kind,
             a.Origin?.Project ?? a.Repo,
