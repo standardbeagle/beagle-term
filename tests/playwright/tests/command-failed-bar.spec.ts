@@ -84,6 +84,38 @@ test.describe('failed commands on a local session', () => {
     await expectClear(page);
   });
 
+  test('the X and Escape clear the message only, and it stays cleared after a reload', async ({ localPage: page }) => {
+    const command = `Get-Item ${missing()}`;
+    const clear = bar(page).getByTestId('command-failed-clear');
+    const block = page.locator('.desktop-content:not(.hidden) .execution-block', { hasText: command });
+    await runCommand(page, command);
+    await expect(failedLine(page)).toBeVisible({ timeout: 10_000 });
+
+    await clear.click();
+    await expectClear(page);
+    await expect(textarea(page)).toBeFocused();
+    await expect(block).toBeVisible();
+
+    // A new error shows again. Escape first clears what is typed, then the message.
+    await runCommand(page, `Get-Item ${missing()}`);
+    await expect(failedLine(page)).toBeVisible({ timeout: 10_000 });
+    await textarea(page).fill('Get-Da');
+    await textarea(page).press('Escape');
+    await expect(textarea(page)).toHaveValue('');
+    await expect(failedLine(page)).toBeVisible();
+    await textarea(page).press('Escape');
+    await expectClear(page);
+    // The history still has it.
+    await textarea(page).press('ArrowUp');
+    await expect(textarea(page)).toHaveValue(/^Get-Item /);
+    await textarea(page).fill('');
+
+    await page.reload();
+    await expect(textarea(page)).toHaveAttribute('placeholder', /Enter command/, { timeout: 30_000 });
+    await expect(block).toBeVisible({ timeout: 15_000 });
+    await expect(failedLine(page)).toHaveCount(0);
+  });
+
   test('a command the user cancels is not a failure', async ({ localPage: page }) => {
     await runCommand(page, `cd ${missing()}`);
     await expect(failedLine(page)).toBeVisible({ timeout: 10_000 });
