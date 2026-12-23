@@ -227,6 +227,14 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
     private int LiveChildrenOf(string processId) =>
         _startedBy.Count(c => c.Value == processId && TryGetLiveProcess(c.Key, out _));
 
+    /// <summary>
+    /// A process's name for a log or an event. A command adopted from a shell is named after its first word, which can
+    /// be an assignment (<c>TOKEN=… npm</c>): such a name is replaced by the program's.
+    /// </summary>
+    private static string LogNameOf(ManagedProcess managed) =>
+        managed.Model.Name is { Length: > 0 } name && !managed.Model.Command.StartsWith(name, StringComparison.Ordinal)
+            ? name : CommandLog.Program(managed.Model.Command);
+
     /// <summary>The per-process callbacks every indexed process carries.</summary>
     private void WireIndexed(ManagedProcess managed)
     {
@@ -237,8 +245,9 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
         // The program, never its arguments: a command line can carry a token, and events are logged.
         Bus?.Emit(Events.EventTypes.ProcessStarted, EventSubjectOf(managed), new
         {
-            command = Events.EventTypes.Bound(managed.Model.Command, 256),
-            name = Events.EventTypes.Bound(managed.Model.Name, 128),
+            command = CommandLog.Program(managed.Model.Command),
+            args = CommandLog.Args(managed.Model.Command, managed.Model.Args),
+            name = Events.EventTypes.Bound(LogNameOf(managed), 128),
             kind = managed.Model.Kind.ToString().ToLowerInvariant(),
         });
     }
@@ -276,7 +285,7 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
         WireIndexed(managed);
         // The command line as the session ran it: a build typed at a PowerShell prompt is a check too.
         if (Checks?.Start(managed.Id, sm.Id, command, null, sm.Cwd) is { } check) managed.ObserveOutput(check.Feed);
-        ServerLog.Log($"process.adopt: id={managed.Id} sm={sm.Id} terminal={terminal.SlavePath} command={command}");
+        ServerLog.Log($"process.adopt: id={managed.Id} sm={sm.Id} terminal={terminal.SlavePath} command={CommandLog.Name(command)}");
         return managed.Id;
     }
 
@@ -363,6 +372,7 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
         Register("process.openUrl", RpcWork.Plumbing, HandleOpenUrl);
         Register("process.listActivity", RpcWork.Plumbing, HandleListActivity);
         RegisterWhyMethods();
+        RegisterPromptMethods();
         Register("process.waitActivity", RpcWork.Plumbing, HandleWaitActivity);
         Register("process.settleOutcome", RpcWork.Plumbing, HandleSettleOutcome);
         Register("process.pressBadge", RpcWork.Plumbing, HandlePressBadge);
@@ -673,7 +683,7 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
             WireIndexed(managed);
             _operations?.Begin("process", managed.Id, sessionManagerId, command, cwd, launched: managed.RelaunchSpec is not null);
             // A restart of what a stop or replace cut off takes its ledger record now, once (ShutdownLedger).
-            var continued = TakeContinuation(continueOf, AutoContinueOff(request));
+            var continued = TakeContinuation(continueOf, AutoContinueOff(request), heldBy: managed.Id);
             // Before the read loop starts (it starts after the reply), so the check reads every byte.
             if (Checks?.Start(managed.Id, sessionManagerId, command, args, cwd) is { } check)
                 managed.ObserveOutput(check.Feed);
@@ -686,7 +696,7 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
                 ExpectQueueAdoption(managed, request.GetStringParam("adoptQueueOf"), command, args);
             }
 
-            ServerLog.Log($"process.spawn: id={managed.Id} pid={managed.Model.Pid} sm={sessionManagerId} pty={usePty} command={command} args=[{string.Join(' ', (args ?? Array.Empty<string>()).Select(x => '"' + x + '"'))}] cwd={cwd}");
+            ServerLog.Log($"process.spawn: id={managed.Id} pid={managed.Model.Pid} sm={sessionManagerId} pty={usePty} command={CommandLog.Name(command, args)} cwd={cwd}");
 
             // Reply BEFORE attaching and reading, as session.create does: a fast child's first
             // process.output must not overtake the spawn reply that tells the client which
@@ -1017,6 +1027,9 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
     /// <summary>How often a wait looks again. Internal so a test can shorten it.</summary>
     internal TimeSpan ActivityWaitPoll { get; set; } = TimeSpan.FromMilliseconds(250);
 
+    /// <summary>Test seam: a wait has looked and goes on waiting.</summary>
+    internal Action? ActivityWaitLooked { get; set; }
+
     /// <summary>
     /// Waits until one terminal reaches an activity state (<see cref="ActivityWait"/> decides), up to
     /// <c>timeoutMs</c> (at most <see cref="MaxActivityWait"/>, which is also the default). Answers
@@ -1040,7 +1053,6 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
         var timeout = request.GetParam("timeoutMs") is { ValueKind: JsonValueKind.Number } t && t.TryGetInt64(out var ms) && ms >= 0
             ? TimeSpan.FromMilliseconds(Math.Min(ms, MaxActivityWait.TotalMilliseconds))
             : MaxActivityWait;
-        var wait = new ActivityWait(until, request.GetParam("afterChange") is { ValueKind: JsonValueKind.True });
         var deadline = DateTime.UtcNow + timeout;
         // Woken by the bus when this process changes state or exits; the poll stays as the fallback for
         // what raises no event (a verdict that moved between activity ticks).
@@ -1050,12 +1062,16 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
             try { wake.Release(); } catch (SemaphoreFullException) { /* already signalled */ }
         });
 
+        var wait = new ActivityWait(until, request.GetParam("afterChange") is { ValueKind: JsonValueKind.True },
+            TryGetLiveProcess(processId, out var watched) ? watched.ActivityChangesNow() : null);
+
         while (true)
         {
             var now = DateTime.UtcNow;
             var live = TryGetLiveProcess(processId, out var managed);
-            var verdict = live ? managed.CurrentActivity(now) : null;
-            switch (wait.Observe(live, verdict?.State ?? ActivityClassifier.Unknown))
+            ManagedProcess.ActivityChanges changes = default;
+            var verdict = live ? managed.CurrentActivity(now, out changes) : null;
+            switch (wait.Observe(live, verdict?.State ?? ActivityClassifier.Unknown, changes))
             {
                 case ActivityWait.Step.Reached:
                     await client.ReplyAsync(request, new { outcome = "reached", process = live ? ActivityRow(managed, verdict) : null }, ct);
@@ -1074,6 +1090,7 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
                 await client.ReplyAsync(request, new { outcome = "timed-out", process = ActivityRow(managed, verdict) }, ct);
                 return;
             }
+            ActivityWaitLooked?.Invoke();
             var left = deadline - now;
             await wake.WaitAsync(left < ActivityWaitPoll ? left : ActivityWaitPoll, ct);
         }
@@ -2336,10 +2353,7 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
         // a missing program or a kill is the machinery's and alerts. Decided here; the window renders it.
         var outcome = ExitOutcome(exitCode, exitCodeKnown, lostWithHost, exiting?.Model.Command);
         ServerLog.Log($"process.exited: processId={processId} exitCode={exitCode}{(lostWithHost ? " (lost with the PTY host)" : exitCodeKnown ? "" : " (unknown)")}");
-        // A Windows shell that ends as it starts says why only on its own screen (interop's error, a policy's
-        // refusal), which the window may never have drawn: kept in the log, and only from before anyone could type.
-        if (exiting is { ShellTitle: not null } && exitCode != 0 && DateTime.UtcNow - exiting.Model.StartedAt < TimeSpan.FromSeconds(3))
-            ServerLog.Log($"process.exited: {exiting.Model.Command} ended as it started, in {exiting.Model.Cols}x{exiting.Model.Rows}: {exiting.Preview()?.ReplaceLineEndings(" | ") ?? "(nothing on its screen)"}");
+        if (exiting?.EndedAsItStarted(exitCode, DateTime.UtcNow) is { } ended) ServerLog.Log($"process.exited: {ended}");
         _feeders.TryRemove(processId, out _);
         TileStarts.Ended(processId, exitCodeKnown ? exitCode : null);
         OnChatExited(processId);

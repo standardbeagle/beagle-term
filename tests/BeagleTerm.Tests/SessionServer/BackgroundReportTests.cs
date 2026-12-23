@@ -734,4 +734,97 @@ public class BackgroundReportTests
         Assert.Equal("background", pushed.GetProperty("phase").GetString());
         Assert.Equal(1, pushed.GetProperty("background").GetProperty("agents").GetInt32());
     }
+
+    // An older Claude's Stop does not say what it left running; its footer does, and only a reading sees that.
+    [Fact]
+    public async Task AStopThatSaysNothingOfItsBackground_IsLeftToTheScreen_AndIsNoChangeWhenThatShowsWork()
+    {
+        var rig = Make((_, tail, _) => tail?.Contains("esc to interrupt") == true
+            ? new(ActivityClassifier.Working, Marked: true, Busy: true)
+            : new(ActivityClassifier.Idle, Marked: true, Background: new(1, 0, 0)));
+        await ShowAsync(rig, BusyClaude, "esc to interrupt");
+        await HookAsync(rig, "UserPromptSubmit", ActivityClassifier.Working);
+        Assert.Equal(ActivityClassifier.Working, rig.Proc.CurrentActivity(DateTime.UtcNow)!.State);
+        var before = rig.Proc.ActivityChangesNow().All;
+
+        await ShowAsync(rig, IdleClaude, "bypass permissions");
+        await HookAsync(rig, "Stop", ActivityClassifier.Idle);
+
+        Assert.Equal(ActivityClassifier.Working, rig.Proc.CurrentActivity(Later(20))!.State);
+        Assert.Equal(before, rig.Proc.ActivityChangesNow().All);
+    }
+
+    // What a wait's first look finds is the state the wait started in, however long nobody had looked before.
+    [Fact]
+    public async Task WaitActivity_AfterChange_WhatItsFirstLookFindsIsNoChange()
+    {
+        var rig = Make((_, _, _) => new(ActivityClassifier.NeedsInput, "Allow edit?"));
+        await ShowAsync(rig, IdleClaude, "bypass permissions");
+        Assert.Equal(ActivityClassifier.NeedsInput, rig.Proc.CurrentActivity(Later(5))!.State);
+        rig.Proc.ReportActivity(ActivityClassifier.Idle, null, DateTime.UtcNow);
+        await ShowAsync(rig, BusyClaude, "esc to interrupt");
+        await HookAsync(rig, "PreToolUse", ActivityClassifier.Working);
+        Assert.Equal(ActivityClassifier.Working, rig.Proc.HandedState);
+
+        rig.Sink.SetLength(0);
+        var request = JsonRpcProtocol.TryParseRequest(JsonRpcProtocol.SerializeRequest(8, "process.waitActivity",
+            new { processId = rig.Id, until = "needs-input", afterChange = true, timeoutMs = 100 }))!;
+        await rig.Handler.HandleAsync("process.waitActivity", rig.Client, request, CancellationToken.None).WaitAsync(TestTimeouts.Hang);
+
+        Assert.Equal(ActivityClassifier.NeedsInput, rig.Proc.HandedState);
+        Assert.Contains("timed-out", Encoding.UTF8.GetString(rig.Sink.ToArray()));
+    }
+
+    // Nobody read the shell's new output between the two questions, so nobody can say what the state was; it was not the first one's.
+    [Fact]
+    public async Task ASecondQuestion_AfterTheFirstWasSettled_IsAChange_ThoughTheScreenIsUnread()
+    {
+        var rig = Make((_, _, _) => ActivityClassifier.Verdict.UnknownVerdict);
+        await ShowAsync(rig, IdleClaude, "bypass permissions");
+        rig.Proc.BeginUserWait("t1", "asks something");
+        Assert.Equal(ActivityClassifier.NeedsInput, rig.Proc.CurrentActivity(DateTime.UtcNow)!.State);
+        var before = rig.Proc.ActivityChangesNow().All;
+        await ShowAsync(rig, BusyClaude, "esc to interrupt");
+
+        rig.Proc.SettleUserWait("t1");
+        rig.Proc.BeginUserWait("t2", "asks something else");
+
+        Assert.Equal(ActivityClassifier.NeedsInput, rig.Proc.HandedState);
+        Assert.Equal(before + 2, rig.Proc.ActivityChangesNow().All);
+    }
+
+    // A question that was on the screen before another state came into force is history, though its reading is still the last.
+    [Fact]
+    public async Task ATurnAfterAQuestionThatWasWithdrawn_IsCounted()
+    {
+        var rig = Make((_, _, _) => new(ActivityClassifier.NeedsInput, "Allow edit?"));
+        await ShowAsync(rig, IdleClaude, "bypass permissions");
+        Assert.Equal(ActivityClassifier.NeedsInput, rig.Proc.CurrentActivity(Later(5))!.State);
+        await ShowAsync(rig, BusyClaude, "esc to interrupt");
+        rig.Proc.ReportActivity(ActivityClassifier.Idle, null, DateTime.UtcNow);
+        Assert.Equal(ActivityClassifier.Idle, rig.Proc.HandedState);
+        var before = rig.Proc.ActivityChangesNow().All;
+
+        await HookAsync(rig, "UserPromptSubmit", ActivityClassifier.Working);
+        await HookAsync(rig, "Stop", ActivityClassifier.Idle, Account("Done."));
+
+        Assert.Equal(ActivityClassifier.Idle, rig.Proc.HandedState);
+        Assert.Equal(before + 2, rig.Proc.ActivityChangesNow().All);
+    }
+
+    // Counting reads what was said and settles nothing: a reading, or the next statement, finds it as it was.
+    [Fact]
+    public async Task CountingAStatement_KeepsTheOthersThatWereMade()
+    {
+        var rig = Make();
+        var clock = new Microsoft.Extensions.Time.Testing.FakeTimeProvider(DateTimeOffset.UtcNow.AddMinutes(-1));
+        rig.Proc.StatusClock = clock;
+        rig.Proc.OnOscForTest("1337;BeagleState=working");
+        Assert.Single(rig.Proc.ProgramStatus);
+        await ShowAsync(rig, IdleClaude, "bypass permissions");
+
+        rig.Proc.ReportBackground(null);
+
+        Assert.Single(rig.Proc.ProgramStatus);
+    }
 }

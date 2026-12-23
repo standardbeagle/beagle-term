@@ -1,3 +1,4 @@
+// e2e: windows: local shell or ConPTY terminal
 /**
  * The session server hangs, for real: its process is suspended, so it is there, its socket is open, and it answers nothing.
  *

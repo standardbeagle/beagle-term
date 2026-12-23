@@ -123,7 +123,10 @@ public sealed record ProjectTerminal(
     [property: JsonPropertyName("lastNeedsInputAtMs")] long? LastNeedsInputAtMs,
     // The daemon's why-line (ActivityWhy), as process.listActivity sends it: what it waits on, in the program's own
     // words. A client formats it and never works one out. Null when there is nothing to say.
-    [property: JsonPropertyName("why")] object? Why = null);
+    [property: JsonPropertyName("why")] object? Why = null,
+    // The question on its screen with every choice the program offers, only when the daemon read all of it with certainty
+    // (PromptReader). A press on a choice goes back as process.answerPrompt. Null: answer it in the terminal.
+    [property: JsonPropertyName("prompt")] object? Prompt = null);
 
 /// <summary>The project's builds, tests and lint: the last runs, a trend per check, and flaky-test suspects.</summary>
 public sealed record ProjectChecks(

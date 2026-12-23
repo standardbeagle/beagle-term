@@ -1,6 +1,7 @@
 using System.Collections.Concurrent;
 using System.Text.Json;
 using BeagleTerm.Terminal;
+using BeagleTerm.Utilities;
 
 namespace BeagleTerm.SessionServer;
 
@@ -91,7 +92,7 @@ internal sealed class AiRpcHandler : RpcHandlerBase
             CreateFaultHookForTest?.Invoke();
             var pid = _aiManager.Create(sessionId, command, args, cwd);
             _journal.Register(sessionId, client.Id, command, cwd);
-            ServerLog.Log($"AI session created: id={sessionId} command={command} pid={pid} owner={client.Id[..Math.Min(8, client.Id.Length)]}");
+            ServerLog.Log($"AI session created: id={sessionId} command={CommandLog.Name(command, args)} pid={pid} owner={client.Id[..Math.Min(8, client.Id.Length)]}");
 
             await client.WriteResponseAsync(request.Id, new
             {

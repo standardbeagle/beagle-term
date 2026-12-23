@@ -1,3 +1,4 @@
+// e2e: windows: drives WSL
 import { test, expect, type Page } from '@playwright/test';
 import {
   closeAllSessions, waitForSession, runCommand, addDesktop, tabs,

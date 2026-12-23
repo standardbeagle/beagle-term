@@ -37,8 +37,8 @@ internal sealed partial class SmRpcHandler : RpcHandlerBase
     // is ATTEMPTED, never refused — this used to make every later stop throw forever.
     private readonly ConcurrentDictionary<string, byte> _failedStops = new();
 
-    // One cold host build at a time, waited for asynchronously (see ConnectUnderKeyAsync).
-    private readonly SemaphoreSlim _buildTurn = new(1, 1);
+    // One cold host build at a time, on a thread of its own (see ConnectUnderKeyAsync).
+    internal SessionBuildQueue Builds { get; } = new(PowerShellWarmup.MaxWait);
 
     /// <summary>
     /// The daemon's ready-built host, adopted by the next connect that matches it. Null (every
@@ -387,21 +387,11 @@ internal sealed partial class SmRpcHandler : RpcHandlerBase
             {
                 // Connects for different keys now run concurrently (DispatchOrdering keys them per
                 // reattach key), but host construction is serialized anyway (PowerShellWarmup) —
-                // and it waits there on a BLOCKED thread. A restore of many desktops would park one
-                // pool thread per desktop on that wait. Queue for the turn here, asynchronously, so
-                // a cold build holds a thread only while it is actually building. Bounded like
-                // PowerShellWarmup's own wait: a wedged build degrades the next one to
-                // "unserialized", never to "stuck".
-                var buildTurn = await _buildTurn.WaitAsync(PowerShellWarmup.MaxWait, cancellationToken);
-                try
-                {
-                    sm = new SessionManagerInstance(Guid.NewGuid().ToString("N"), client.Id,
-                        connectionKind, connectionUri, defaultPsBashRc);
-                }
-                finally
-                {
-                    if (buildTurn) _buildTurn.Release();
-                }
+                // and it waits there on a BLOCKED thread. So the turn is queued for asynchronously,
+                // and the build itself, with its wait for the prewarm, gets a thread of its own:
+                // never one of the pool's, which on two cores has two (SessionBuildQueue).
+                sm = await Builds.BuildAsync(() => new SessionManagerInstance(Guid.NewGuid().ToString("N"),
+                    client.Id, connectionKind, connectionUri, defaultPsBashRc), cancellationToken);
             }
             sm.BindNotificationClient(client);
             spec ??= spares is null ? null : new SpareHostSpec(null, defaultPsBashRc);

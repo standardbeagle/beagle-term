@@ -313,7 +313,7 @@ public sealed class BridgeSessionContext : ISessionContext
 
         try
         {
-            DiagnosticLog.Log($"RemoteSession [{_sessionId[..8]}] sending ps.execute: {command}");
+            DiagnosticLog.Log($"RemoteSession [{_sessionId[..8]}] sending ps.execute ({command.Length} chars)");
             var response = await bridge.SendRequestAsync("ps.execute",
                 // No cwd. The server applies a client-sent cwd via SyncCwdFromClient ->
                 // SetCurrentDirectory, so sending one MOVES the session. That was harmless while

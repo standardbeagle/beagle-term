@@ -1,3 +1,4 @@
+// e2e: windows: local shell or ConPTY terminal
 /**
  * "Type anyway" is asked once per terminal per signed-in phone, not before every key (the web host's
  * HeldTerminalGrants): a paired phone types into an agent's terminal the desktop window has open, is asked once,

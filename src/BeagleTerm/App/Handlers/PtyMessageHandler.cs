@@ -3,6 +3,7 @@ using System.Text.Json;
 using BeagleTerm.PowerShell;
 using BeagleTerm.Pty;
 using BeagleTerm.Store;
+using BeagleTerm.Utilities;
 
 namespace BeagleTerm.App.Handlers;
 
@@ -68,7 +69,7 @@ internal sealed class PtyMessageHandler : IMessageHandler
             return;
         }
 
-        DiagnosticLog.Log($"[PTY] Session found - command: {session.Command}, pid: {session.Pid}, isRunning: {session.IsRunning}");
+        DiagnosticLog.Log($"[PTY] Session found - command: {CommandLog.Program(session.Command)}, pid: {session.Pid}, isRunning: {session.IsRunning}");
 
         try
         {

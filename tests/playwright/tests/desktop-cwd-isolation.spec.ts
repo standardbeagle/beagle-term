@@ -1,3 +1,4 @@
+// e2e: windows: drives WSL
 /**
  * CWD isolation tests: changing directory in one desktop must not affect other desktops.
  *

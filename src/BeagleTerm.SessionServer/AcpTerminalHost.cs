@@ -1,5 +1,6 @@
 using System.Collections.Concurrent;
 using BeagleTerm.Acp;
+using BeagleTerm.Utilities;
 
 namespace BeagleTerm.SessionServer;
 
@@ -80,7 +81,8 @@ internal sealed class AcpTerminalHost : IAcpTerminalHost
         }
         catch (ExecutableNotFoundException)
         {
-            throw new AcpUserFacingException($"'{spec.Command}' was not found on this host.");
+            throw new AcpUserFacingException($"'{spec.Command}' was not found on this host.",
+                logMessage: $"{CommandLog.Program(spec.Command)} was not found on this host");
         }
 
         var created = new Terminal(managed.Id, chatId, line, spec.Cwd, managed.Model.SessionManagerId, buffer);

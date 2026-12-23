@@ -1,3 +1,4 @@
+// e2e: windows: drives WSL
 import { test, expect } from "@playwright/test";
 import { writeFileSync, mkdirSync } from "node:fs";
 import { resolve, dirname } from "node:path";

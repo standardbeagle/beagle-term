@@ -160,6 +160,7 @@ sealed class FollowClearDriver(string directory) : IScenarioDriver
     private readonly string _id = "sw-went-on-" + Guid.NewGuid().ToString("N")[..8];
     private readonly string _new = "sw-new-" + Guid.NewGuid().ToString("N")[..8];
     private readonly string _peer = "sw-peer-" + Guid.NewGuid().ToString("N")[..8];
+    private readonly SeamControl _seams = new();
     private readonly ManualResetEventSlim _go = new();
     private readonly TaskCompletionSource _held = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private string _pass = "Idle";
@@ -176,6 +177,7 @@ sealed class FollowClearDriver(string directory) : IScenarioDriver
     public void Dispose()
     {
         _go.Set();
+        _seams.Dispose();
         _daemon.Dispose();
         foreach (var id in new[] { _id, _new, _peer }) ProcessTokens.Revoke(id);
     }
@@ -188,7 +190,8 @@ sealed class FollowClearDriver(string directory) : IScenarioDriver
                 _daemon.Follow.Settled = () =>
                 {
                     _held.TrySetResult();
-                    return _go.Wait(Bound);
+                    _seams.Hold(_go, "the follow pass");
+                    return true;
                 };
                 _daemon.Record(_id, "claude", "--resume", Next);
                 await _held.Task.WaitAsync(Bound);

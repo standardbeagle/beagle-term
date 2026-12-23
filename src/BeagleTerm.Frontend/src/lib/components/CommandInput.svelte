@@ -321,6 +321,26 @@
   }
 
   /**
+   * Where a line submitted now runs, with the submit on record. Called at the keypress: a later submit is later.
+   * `draft`: a line was already in the entry (a Rerun), so what is there is not typed ahead for this one.
+   */
+  function submitTarget(draft = false): ExecutionTarget | null {
+    const target = desktopStore.captureExecutionTarget();
+    // If this turns into a terminal (vim, htop, ssh), that terminal takes the keyboard when it
+    // binds — unless the user has moved on by then (center-focus claimSpawn).
+    // What is typed after this submit lives in THIS process's buffer, wherever the foreground goes.
+    const submitter = target?.processId ?? null;
+    typingAhead = submitter && target?.desktopId
+      ? { processId: submitter, desktopId: target.desktopId, at: Date.now(), asked: centerFocus.userAskedSeq }
+      : null;
+    centerFocus.noteSubmit(target?.desktopId, submitter ? {
+      read: () => draft ? '' : desktopStore.inputOf(submitter),
+      clear: () => desktopStore.setInputOf(submitter, '')
+    } : null);
+    return target ? { ...target, submittedAt: Date.now() } : null;
+  }
+
+  /**
    * Handle command execution with /x interception.
    * If the command is a /x command and the handler is available, it will be
    * handled by the Terminal component. Otherwise, normal execution proceeds.
@@ -335,18 +355,7 @@
     // below and into the PTY route. The backend's routing can wait up to 30s behind a running
     // command; reading the active tab after it sent the command to whatever the user had switched
     // to in the meantime — possibly a different host.
-    const target = from ?? desktopStore.captureExecutionTarget();
-    // If this turns into a terminal (vim, htop, ssh), that terminal takes the keyboard when it
-    // binds — unless the user has moved on by then (center-focus claimSpawn).
-    // What is typed after this submit lives in THIS process's buffer, wherever the foreground goes.
-    const submitter = target?.processId ?? null;
-    typingAhead = submitter && target?.desktopId
-      ? { processId: submitter, desktopId: target.desktopId, at: Date.now(), asked: centerFocus.userAskedSeq }
-      : null;
-    centerFocus.noteSubmit(target?.desktopId, submitter ? {
-      read: () => desktopStore.inputOf(submitter),
-      clear: () => desktopStore.setInputOf(submitter, '')
-    } : null);
+    const target = from ?? submitTarget();
     // The keypress is when the user submitted, and what fe.cmd.* measure from.
     const submittedAt = performance.now();
     // Bash mode preference from this desktop's overlay, read at the same moment for the same
@@ -393,17 +402,17 @@
   async function runAlternate(line: string) {
     // Before the entry is emptied: a line that cannot be sent stays in it.
     if (holdWhileLinkDown(line)) return;
-    const target = desktopStore.captureExecutionTarget();
     const cliRow = isCli ? cli : undefined;
     const known = previewed?.line === line ? previewed.match : undefined;
     const ask = enhanceQuestion(line);
     clearCompletions();
     desktopStore.setInput('');
     if (!line.trim()) return;
+    const target = submitTarget();
     // Elsewhere than the CLI, Ctrl+Enter without a rule is Enter: the host needs no asking.
     const match = !cliRow ? true : known !== undefined ? known : await fetchEnhancedPreview(ask.sessionManagerId, ask.command, ask.bashMode, { timeoutMs: 2_000 });
     if (match && target) await handleExecute(line, 'other', target);
-    else if (cliRow) await runInPane(line, cliRow);
+    else if (cliRow) await runInPane(line, cliRow, target?.submittedAt);
   }
 
   /** The line as its host will read it: an `@machine` in front names the host and is not part of the command. */
@@ -445,7 +454,7 @@
    * The CLI's Ctrl+Enter: the line runs as a terminal in a new pane to the right, on the effective target (the force-PTY path
    * with a pane placement), accepted in the CLI's order like any command.
    */
-  async function runInPane(line: string, cliRow: NonNullable<typeof cli>) {
+  async function runInPane(line: string, cliRow: NonNullable<typeof cli>, submittedAt: number | undefined) {
     if (!line.trim() || !desktopId) return;
     if (holdWhileLinkDown(line, cliRow.id)) return;
     const token = parseOneShot(line);
@@ -461,7 +470,7 @@
     const source = sm && sm.connectionKind !== 'local' && sm.connectionUri ? { kind: sm.connectionKind, uri: sm.connectionUri } : undefined;
     const [executable, ...args] = parseCommandLine(command);
     desktopStore.createPtyProcess(desktopId, executable, args, undefined, {
-      name: command, byUser: true, ...(source ? { source } : {}), beside: cliRow.id, split: splitOptionsFor('right')
+      name: command, byUser: true, ...(submittedAt !== undefined ? { submittedAt } : {}), ...(source ? { source } : {}), beside: cliRow.id, split: splitOptionsFor('right')
     });
   }
 
@@ -507,7 +516,7 @@
             : `No machine named ${token.name}.`,
           actions: [
             { label: `Run it as typed on ${home?.label ?? 'this machine'}`, run: () => { entryQuestion = null; void dispatch(target, home, line, submittedAt, enhance); } },
-            { label: 'Cancel', run: () => { entryQuestion = null; desktopStore.setInput(line); } }
+            { label: 'Cancel', run: () => { entryQuestion = null; keepLine(line, target.processId); } }
           ]
         };
         return;
@@ -535,8 +544,8 @@
       entryQuestion = {
         text: `${machine.label} is disconnected.`,
         actions: [
-          { label: 'Pick another machine', run: () => { entryQuestion = null; desktopStore.setInput(command); consoleUi.openTarget(); } },
-          { label: 'Dismiss', run: () => { entryQuestion = null; desktopStore.setInput(command); } }
+          { label: 'Pick another machine', run: () => { entryQuestion = null; keepLine(command, target.processId); consoleUi.openTarget(); } },
+          { label: 'Dismiss', run: () => { entryQuestion = null; keepLine(command, target.processId); } }
         ]
       };
       return;
@@ -550,7 +559,7 @@
           text: `PsBash didn't load on ${machine.label}.`,
           actions: [
             { label: 'Run this as pwsh', run: () => { entryQuestion = null; void dispatch(target, machine, command, submittedAt, enhance, true, typed); } },
-            { label: 'Cancel', run: () => { entryQuestion = null; desktopStore.setInput(command); } }
+            { label: 'Cancel', run: () => { entryQuestion = null; keepLine(command, target.processId); } }
           ]
         };
         return;
@@ -1480,13 +1489,10 @@
 
   /** Runs `line` as if typed and submitted here: a block's Rerun goes the same way as Enter (`enhance`: handleExecute). */
   export function runLine(line: string, enhance: EnhanceKey | null) {
-    if (!line.trim()) return;
+    if (!line.trim() || holdWhileLinkDown(line)) return;
     inputElement?.focus();
-    // A line being typed is not the user's to lose to a Rerun: it is back once the rerun is sent.
-    const draft = desktopStore.inputBuffer;
-    void handleExecute(line, enhance).then(() => {
-      if (draft && !desktopStore.inputBuffer) desktopStore.setInput(draft);
-    });
+    // A line being typed is not the user's to lose to a Rerun, nor the rerun's program's to get.
+    void handleExecute(line, enhance, desktopStore.inputBuffer ? submitTarget(true) : null);
   }
 
   /**
@@ -1680,6 +1686,47 @@
       autocapitalize="off"
       class:connecting
     ></textarea>
+
+    <!-- The hints stay in the entry's own box, so they never lie over the bar's other controls. -->
+    {#if !busy && !inputFocused && hintCombo && desktopStore.isSessionReady && !linkNoteShown}
+      <button
+        type="button"
+        class="focus-hint"
+        class:beside-line={desktopStore.inputBuffer !== ''}
+        data-testid="focus-hint"
+        title={`${terminalHasKeyboard ? 'The terminal has the keyboard. Release it to the command input' : 'Focus command input'} (${hintCombo})`}
+        onclick={() => inputElement?.focus()}
+      >
+        <kbd>{hintCombo}</kbd>
+        <span class="focus-hint-label">{terminalHasKeyboard ? 'to leave the terminal' : 'to focus'}</span>
+      </button>
+    {/if}
+    {#if !busy && inputFocused && !desktopStore.inputBuffer && desktopStore.isSessionReady && !linkNoteShown}
+      <!-- Idle hint: what the keyboard can do from an empty prompt. Gone as soon as you type. -->
+      <button type="button" class="focus-hint idle-hint" title="Open the keyboard help (F1)"
+        onclick={() => window.dispatchEvent(new CustomEvent('beagle:open-help'))}>
+        <kbd>Alt+↑</kbd><span class="focus-hint-label">history</span>
+        <kbd>F1</kbd><span class="focus-hint-label">help</span>
+        {#if assistOn(assistTips)}<kbd>Ctrl+Shift+F</kbd><span class="focus-hint-label">form</span>{/if}
+      </button>
+    {/if}
+    {#if enhancedHint && !linkNoteShown}
+      <!-- What this line opens, and the key for the other. Never in the way: a click goes to the input beneath. -->
+      <div class="focus-hint enhanced-hint" data-testid="enhanced-hint" role="status">
+        <kbd>Enter</kbd><span class="focus-hint-label">{enhancedHint.enter}</span>
+        {#if enhancedHint.other}<kbd class="other">{alternateKey}</kbd><span class="focus-hint-label other">{enhancedHint.other}</span>{/if}
+      </div>
+    {:else if hints.length > 0 && !linkNoteShown}
+      <!-- Parameter hints: the ones still needed first. A click adds it to the line. -->
+      <div class="focus-hint param-hints" data-testid="parameter-hints">
+        {#each hints as h (h.name)}
+          <button type="button" class="param-hint" class:needed={h.mandatory} onmousedown={(e) => e.preventDefault()}
+            onclick={() => addParameter(h.name)} title={h.mandatory ? `Needed: -${h.name} <${h.type}>` : `-${h.name} <${h.type}>`}>
+            -{h.name}{#if !h.isSwitch}<span class="param-type"> {h.type}</span>{/if}
+          </button>
+        {/each}
+      </div>
+    {/if}
   </div>
   </div>
 
@@ -1719,45 +1766,6 @@
         >{stopControlLabel(busy.control, true)}</button>
       {/if}
     </span>
-  {:else if !inputFocused && hintCombo && desktopStore.isSessionReady && !linkNoteShown}
-    <button
-      type="button"
-      class="focus-hint"
-      data-testid="focus-hint"
-      title={terminalHasKeyboard ? 'The terminal has the keyboard. Release it to the command input' : 'Focus command input'}
-      onclick={() => inputElement?.focus()}
-    >
-      <kbd>{hintCombo}</kbd>
-      <span class="focus-hint-label">{terminalHasKeyboard ? 'to leave the terminal' : 'to focus'}</span>
-    </button>
-  {/if}
-
-  {#if !busy && inputFocused && !desktopStore.inputBuffer && desktopStore.isSessionReady && !linkNoteShown}
-    <!-- Idle hint: what the keyboard can do from an empty prompt. Gone as soon as you type. -->
-    <button type="button" class="focus-hint idle-hint" title="Open the keyboard help (F1)"
-      onclick={() => window.dispatchEvent(new CustomEvent('beagle:open-help'))}>
-      <kbd>Alt+↑</kbd><span class="focus-hint-label">history</span>
-      <kbd>F1</kbd><span class="focus-hint-label">help</span>
-      {#if assistOn(assistTips)}<kbd>Ctrl+Shift+F</kbd><span class="focus-hint-label">form</span>{/if}
-    </button>
-  {/if}
-
-  {#if enhancedHint && !linkNoteShown}
-    <!-- What this line opens, and the key for the other. Never in the way: a click goes to the input beneath. -->
-    <div class="focus-hint enhanced-hint" data-testid="enhanced-hint" role="status">
-      <kbd>Enter</kbd><span class="focus-hint-label">{enhancedHint.enter}</span>
-      {#if enhancedHint.other}<kbd>{alternateKey}</kbd><span class="focus-hint-label">{enhancedHint.other}</span>{/if}
-    </div>
-  {:else if hints.length > 0 && !linkNoteShown}
-    <!-- Parameter hints: the ones still needed first. A click adds it to the line. -->
-    <div class="focus-hint param-hints" data-testid="parameter-hints">
-      {#each hints as h (h.name)}
-        <button type="button" class="param-hint" class:needed={h.mandatory} onmousedown={(e) => e.preventDefault()}
-          onclick={() => addParameter(h.name)} title={h.mandatory ? `Needed: -${h.name} <${h.type}>` : `-${h.name} <${h.type}>`}>
-          -{h.name}{#if !h.isSwitch}<span class="param-type"> {h.type}</span>{/if}
-        </button>
-      {/each}
-    </div>
   {/if}
 
   {#if helpVisible && commandHelp}
@@ -2199,12 +2207,11 @@
     position: absolute;
     /* Above the textarea (z-index 1, full width): beneath it, a click on a hint was the textarea's. */
     z-index: 2;
-    /* On the entry's line, the bar's last: with a line above it (a failed command, a launch question, a narrow pane's
-       machine button) the bar's middle is that line and its buttons, and the hint took their clicks. */
-    bottom: var(--spacing-xs);
-    right: var(--spacing-md);
-    max-width: calc(100% - 2 * var(--spacing-md));
+    top: 50%;
+    right: 0;
+    max-width: 100%;
     overflow: hidden;
+    transform: translateY(-50%);
     display: inline-flex;
     align-items: center;
     gap: 6px;
@@ -2218,6 +2225,13 @@
     cursor: pointer;
     opacity: 0.7;
     transition: opacity 0.15s ease, color 0.15s ease;
+  }
+
+  /* Beside a line already typed a hint keeps to the bottom: its middle would cover the middle of several lines. */
+  .focus-hint.beside-line, .param-hints, .enhanced-hint {
+    top: auto;
+    bottom: 0;
+    transform: none;
   }
 
   .focus-hint:hover {
@@ -2237,6 +2251,22 @@
 
   .focus-hint-label {
     white-space: nowrap;
+  }
+  /* A short entry has room for one text: the way out is its keys alone (the tooltip says the rest) and stands where
+     "Enter command..." would. Beside a line already typed there is none, and what is only a tip goes. */
+  @container command-entry (max-width: 44em) {
+    .idle-hint { display: none; }
+    /* Half of it holds one key and what that does, not two. */
+    .enhanced-hint .other { display: none; }
+    /* Beside a line left in it the way out is its keys alone: with the words it lay over that line. */
+    .focus-hint.beside-line .focus-hint-label { display: none; }
+  }
+  @container command-entry (max-width: 28em) {
+    .focus-hint-label { display: none; }
+    .focus-hint { padding: 0; }
+    .focus-hint kbd { padding: 0; border: 0; }
+    .focus-hint.beside-line, .param-hints, .enhanced-hint { display: none; }
+    .input-wrapper:has(> [data-testid='focus-hint']) > .entry-placeholder { visibility: hidden; }
   }
 
   .mode-toggle {
@@ -2272,6 +2302,7 @@
   .input-wrapper {
     flex: 1;
     min-width: 0;
+    container: command-entry / inline-size;
     position: relative;
     display: flex;
     align-items: flex-start;
@@ -2540,10 +2571,16 @@
     background-color: var(--border-color);
     margin: 2px 0;
   }
-  .enhanced-hint { pointer-events: none; }
-  .param-hints { display: flex; gap: 4px; pointer-events: auto; }
+  /* These two never take more than half the entry: the rest is for the line being typed. */
+  .enhanced-hint { max-width: 50%; pointer-events: none; }
+  .enhanced-hint .focus-hint-label { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+  .enhanced-hint kbd { flex: none; }
+  /* The needed ones come first. */
+  .param-hints { max-width: 50%; gap: 4px; pointer-events: auto;
+    /* One line of whole buttons: one that does not fit goes to a second line, which is not shown. */
+    flex-wrap: wrap; align-content: flex-start; box-sizing: border-box; height: calc(15 * var(--px) + 8px); }
   .param-hint { background: none; border: 1px solid var(--border-color, #444); border-radius: 3px; color: inherit; opacity: 0.75;
-    font-family: var(--font-mono, monospace); font-size: calc(11 * var(--px)); padding: 0 5px; cursor: pointer; }
+    font-family: var(--font-mono, monospace); font-size: calc(11 * var(--px)); padding: 0 5px; cursor: pointer; flex-shrink: 0; white-space: nowrap; max-width: 100%; overflow: hidden; text-overflow: ellipsis; box-sizing: border-box; height: calc(15 * var(--px) + 2px); line-height: calc(15 * var(--px)); }
   .param-hint.needed { border-color: var(--ansi-yellow, #dd8); opacity: 1; }
   .param-type { opacity: 0.55; }
 </style>

@@ -1,3 +1,4 @@
+// e2e: linux
 /**
  * Links in a desktop terminal, on the computer's own session server: the same three kinds the phone's terminal view
  * links (mobile-terminal-wrap.spec.ts), so the two stay at parity.

@@ -1,3 +1,4 @@
+// e2e: windows: local shell or ConPTY terminal
 /**
  * The contract a terminal owes a CLI it launches, and what `cls` does in rich mode.
  *

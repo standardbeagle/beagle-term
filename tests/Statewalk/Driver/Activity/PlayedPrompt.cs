@@ -1,0 +1,82 @@
+using BeagleTerm.Sessions;
+using BeagleTerm.SessionServer;
+using BeagleTerm.Terminal;
+
+namespace BeagleTerm.Statewalk;
+
+/// <summary>
+/// A claude terminal whose program is played here (<see cref="FeedPty.OnTyped"/>): it draws a menu, moves its highlight on an
+/// arrow, and on Enter notes what it was asked and what it heard. No agent program runs.
+/// </summary>
+sealed class PlayedPrompt : IDisposable
+{
+    public static readonly string[] Choices = ["Yes", "No, and tell Claude what to do differently (esc)"];
+
+    private readonly ProcessRpcHandler _processes;
+    private readonly FeedPty _pty = new();
+    private readonly Lock _lock = new();
+    private readonly List<(string File, string Choice)> _heard = [];
+    private string? _file;
+    private int _highlighted;
+
+    public PlayedPrompt(ProcessRpcHandler processes, Peer window)
+    {
+        _processes = processes;
+        Terminal = new ManagedProcess(new ProcessModel
+        {
+            Id = "sw-prompt-" + Guid.NewGuid().ToString("N")[..8], SessionManagerId = "sm-statewalk", Kind = ProcessKind.Pty,
+            Command = "claude", Name = "claude", StartedAt = DateTime.UtcNow, Cols = 100, Rows = 30,
+        }, _pty, onExited: null, hasScreen: true) { ProcessTable = () => [] };
+        _pty.OnTyped = Hears;
+        Terminal.AttachAndStartReading(window.Client);
+        processes.SeedProcessForTest(Terminal);
+        processes.SeedOwnerForTest(Terminal.Model.Id, window.Client.Id);
+    }
+
+    public ManagedProcess Terminal { get; }
+    /// <summary>The program leaves its question up after Enter, until it is told to go on.</summary>
+    public bool StaysUp { get; init; }
+    public bool Ended => _pty.Ended;
+    /// <summary>The file it asks about now; null while it shows no question.</summary>
+    public string? Asking { get { lock (_lock) return _file; } }
+    public IReadOnlyList<(string File, string Choice)> Heard { get { lock (_lock) return [.. _heard]; } }
+    /// <summary>The question as a window is shown it: null when it gets no answer buttons.</summary>
+    public PromptView? Shown => _processes.ProjectTerminalOf(Terminal).Prompt;
+    /// <summary>What the daemon would read from the screen now, whatever it remembers.</summary>
+    public bool OnScreen => Terminal.WatchFrame(styles: false) is { } screen && PromptReader.Read("claude", screen.Frame) is not null;
+
+    public void Ask(string file) { lock (_lock) { (_file, _highlighted) = (file, 0); Draw(); } }
+    public void Work() { lock (_lock) { _file = null; Draw(); } }
+    public void End() => _pty.Kill();
+
+    public void Dispose()
+    {
+        try { Terminal.Dispose(); } catch (Exception) { }
+    }
+
+    private void Draw() => _pty.Feed(_file is null
+        ? "\u001b[2J\u001b[H* Working\r\n"
+        : "\u001b[2J\u001b[H" + new string('─', 60) + "\r\n Create file\r\n " + _file + "\r\n\r\n"
+          + $" Do you want to create {_file}?\r\n"
+          + string.Concat(Choices.Select((c, i) => $" {(i == _highlighted ? '❯' : ' ')} {i + 1}. {c}\r\n"))
+          + "\r\n Esc to cancel · Tab to amend\r\n");
+
+    private void Hears(string keys)
+    {
+        lock (_lock)
+        {
+            if (_file is null) return;
+            switch (keys)
+            {
+                case "\u001b[A": _highlighted = Math.Max(0, _highlighted - 1); break;
+                case "\u001b[B": _highlighted = Math.Min(Choices.Length - 1, _highlighted + 1); break;
+                case "\r":
+                    _heard.Add((_file, Choices[_highlighted]));
+                    if (!StaysUp) _file = null;
+                    break;
+                default: _heard.Add((_file, "keys nobody pressed")); break;
+            }
+            Draw();
+        }
+    }
+}

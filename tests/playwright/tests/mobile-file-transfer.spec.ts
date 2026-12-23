@@ -1,3 +1,4 @@
+// e2e: windows: local shell or ConPTY terminal
 /**
  * Files on the phone (docs/design/web-client/DESIGN.md, "Files"), at a phone viewport against the dev backend: the
  * phone attaches a file to an agent's terminal — the file lands on the terminal's computer and its path is typed at

@@ -1,3 +1,4 @@
+// e2e: linux
 import type { BrowserContext, Page } from '@playwright/test';
 import { test, expect } from '@playwright/test';
 import {

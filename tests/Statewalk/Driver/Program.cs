@@ -67,6 +67,9 @@ static class Program
                                 MailboxDriver.Fixture => new MailboxDriver(),
                                 ProgramStatusDriver.Fixture => new ProgramStatusDriver(),
                                 ActivityQuietDriver.Fixture => new ActivityQuietDriver(),
+                                ActivityWaitDriver.Fixture => new ActivityWaitDriver(),
+                                PromptAnswerDriver.Fixture => new PromptAnswerDriver(),
+                                PromptAskedAgainDriver.Fixture => new PromptAskedAgainDriver(),
                                 BacklogSlotDriver.Fixture => new BacklogSlotDriver(),
                                 HookOrderDriver.Fixture => new HookOrderDriver(),
                                 QuestionAskedDriver.Fixture => new QuestionAskedDriver(),
@@ -131,6 +134,8 @@ static class Program
                     Console.Error.WriteLine($"driver: {request.Op} failed: {e}");
                     reply = Reply.Fault($"{request.Op}: {e.GetType().Name}: {e.Message}");
                 }
+                // What the step showed after an actor was held to the end of its park is not the product's doing.
+                if (request.Op is "perform" or "advance" or "observe" && SeamControl.Fault is { } neverLetGo) reply = Reply.Fault(neverLetGo);
                 await output.WriteLineAsync(JsonSerializer.Serialize(reply with { Id = request.Id }, Protocol.Json));
                 if (request.Op == "bye") break;
             }

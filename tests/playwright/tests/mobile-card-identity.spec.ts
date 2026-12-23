@@ -1,3 +1,4 @@
+// e2e: windows: branches on win32
 /**
  * The phone's cards tell agents apart at a glance (docs/design/web-client/DESIGN.md, "Mobile UI › Cards"), against the
  * real backend: four agent terminals are started in three git repositories — Claude in `alpha`, Antigravity in

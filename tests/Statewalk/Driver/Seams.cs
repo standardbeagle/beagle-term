@@ -25,6 +25,9 @@ sealed class SeamControl : IDisposable
 {
     public static readonly TimeSpan Settle = TimeSpan.FromMilliseconds(400);
     private static readonly TimeSpan Bound = TimeSpan.FromSeconds(20);
+
+    /// <summary>How often a parked thread wakes the thread pool (<see cref="WaitForGo"/>); well inside <see cref="Settle"/>.</summary>
+    private static readonly TimeSpan PoolWake = TimeSpan.FromMilliseconds(10);
     private static readonly AsyncLocal<(SeamControl? Owner, string? Name)> s_actor = new();
     private static SeamControl? s_current;
 
@@ -42,6 +45,7 @@ sealed class SeamControl : IDisposable
     private readonly Dictionary<string, HashSet<string>> _armed = new(StringComparer.Ordinal);
     private readonly Dictionary<string, Parked> _parked = new(StringComparer.Ordinal);
     private bool _disposed;
+    private string? _neverLetGo;
 
     private sealed class Parked(string point)
     {
@@ -58,6 +62,7 @@ sealed class SeamControl : IDisposable
     public void Dispose()
     {
         StatewalkSeams.Reached = null;
+        Interlocked.CompareExchange(ref s_current, null, this);
         lock (_gate)
         {
             _disposed = true;
@@ -91,9 +96,62 @@ sealed class SeamControl : IDisposable
             _parked[actor] = parked;
             Monitor.PulseAll(_gate);
         }
-        // A parked thread that is never let go is a driver fault, never a hang of the run.
-        if (!parked.Go.Wait(Bound))
-            throw new TimeoutException($"statewalk: {actor} parked at {point} and was never let go");
+        if (WaitForGo(parked.Go)) return;
+        // A parked thread that is never let go is a driver fault, never a hang of the run. The throw below ends the
+        // actor's work as a failed connect would, and the scenario then read that as the product's answer ("expected
+        // Running, observed Done"); so the driver remembers it, and answers with it from then on (Fault).
+        var fault = $"statewalk: {actor} parked at {point} and was never let go";
+        lock (_gate)
+        {
+            // Only while the park is still in the table: whoever takes it out let it go (Go, Dispose), however late.
+            if (!_parked.TryGetValue(actor, out var p) || !ReferenceEquals(p, parked)) return;
+            _parked.Remove(actor);
+            _neverLetGo ??= fault;
+        }
+        throw new TimeoutException(fault);
+    }
+
+    /// <summary>
+    /// Holds the calling thread at a point of the driver's own (a fake's hook, not an actor's) until
+    /// <paramref name="go"/> is set, by the rules of a park: it keeps the pool awake, and a hold that was never let go is
+    /// the scenario's <see cref="Fault"/>. The thread goes on then; what it does no longer counts.
+    /// </summary>
+    public void Hold(ManualResetEventSlim go, string what)
+    {
+        if (WaitForGo(go)) return;
+        lock (_gate)
+            if (!_disposed && !go.IsSet) _neverLetGo ??= $"statewalk: {what} was held and never let go";
+    }
+
+    /// <summary>
+    /// Holds a parked thread until it is let go; false when that never came. A parked thread is usually a thread-pool
+    /// thread, and while such threads are held the pool of .NET 10 (seen with 10.0.15) can lose a wake-up: one work item
+    /// stays queued although other pool threads are idle and none has been asked for, until something else is queued.
+    /// Where the item is the driver's next step, nothing else is queued, so everything stood still until the park ran
+    /// out (about one run of host-stop-race in 400). So the thread queues an empty item now and then, which wakes the pool.
+    /// </summary>
+    private static bool WaitForGo(ManualResetEventSlim go)
+    {
+        var until = Environment.TickCount64 + (long)Bound.TotalMilliseconds;
+        while (!go.Wait(PoolWake))
+        {
+            if (Environment.TickCount64 > until) return go.IsSet;
+            ThreadPool.UnsafeQueueUserWorkItem(static _ => { }, null);
+        }
+        return true;
+    }
+
+    /// <summary>
+    /// Why this scenario says nothing about the product: an actor parked and was never let go. Null while none was.
+    /// The program asks after every step, so it answers that and not what the scenario then looked like.
+    /// </summary>
+    public static string? Fault
+    {
+        get
+        {
+            if (Volatile.Read(ref s_current) is not { } seams) return null;
+            lock (seams._gate) return seams._neverLetGo;
+        }
     }
 
     /// <summary>Where <paramref name="actor"/> is parked, or null.</summary>

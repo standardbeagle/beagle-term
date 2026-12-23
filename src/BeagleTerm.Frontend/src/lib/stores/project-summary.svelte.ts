@@ -17,7 +17,8 @@ import { tryRequest } from './rpc';
 import { pageVisibility, whileVisible } from './page-visibility.svelte';
 import { stepIndex } from './view-nav';
 import { mergeProjects, parseSummaryHosts } from '$lib/utils/project-summary';
-import type { ProjectSummaryHost, ProjectView } from '$lib/types/project-summary';
+import { answerPrompt, type PromptAnswerResult } from '$lib/utils/prompt-answer';
+import type { ProjectSummaryHost, ProjectView, PromptChoice } from '$lib/types/project-summary';
 
 export const PROJECT_SUMMARY_POLL_MS = 10_000;
 /** The panel's detail cadence: its timeline is what someone is reading now. */
@@ -102,6 +103,11 @@ function createProjectSummaryStore() {
     return { view: merged, errors };
   }
 
+  /** The user's press on a choice of the question a terminal shows, sent to that terminal's host. */
+  function answer(at: { hostKey: string; processId: string }, promptId: string, choice: PromptChoice): Promise<PromptAnswerResult> {
+    return answerPrompt(tryRequest, at, promptId, choice);
+  }
+
   return {
     get hosts(): ProjectSummaryHost[] { return hosts; },
     get projects(): ProjectView[] { return projects; },
@@ -112,6 +118,7 @@ function createProjectSummaryStore() {
     refresh,
     apply,
     detail,
+    answer,
     /** Test reset. */
     reset() {
       hosts = [];

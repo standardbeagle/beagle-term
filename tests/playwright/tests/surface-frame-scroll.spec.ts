@@ -1,3 +1,4 @@
+// e2e: windows: local shell or ConPTY terminal
 /**
  * A `frame` panel scrolls as ONE region and nothing jumps when it refreshes.
  *

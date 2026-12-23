@@ -121,7 +121,7 @@ public sealed partial class SessionServer
             Lineage = PredecessorInstanceIds.Count > 0 ? [.. PredecessorInstanceIds] : null,
             Attempts = stable ? 0 : _adoptedAttempts.GetValueOrDefault(p.Id),
             Manager = manager,
-            Process = WithoutDraft(_processHandler.DescribeForHandover(p, -1, -1, screen: null, new HostTerminal(host.PipeName, host.Session, 0))),
+            Process = ForNote(_processHandler.DescribeForHandover(p, -1, -1, screen: null, new HostTerminal(host.PipeName, host.Session, 0))),
         };
         var facts = WithoutOutputTime(note).Write();
         if (last is not null && last.Offset == offset && string.Equals(last.Facts, facts, StringComparison.Ordinal)) return;
@@ -152,10 +152,13 @@ public sealed partial class SessionServer
 
     /// <summary>
     /// The user's unsent line moves with every key and is gone by the time a crash is over; and how long it is may be how
-    /// long a password is, which no note keeps.
+    /// long a password is, which no note keeps. A held resume line may be typed after the note was written.
     /// </summary>
-    private static HandedProcess WithoutDraft(HandedProcess p) =>
-        p.Activity is { Draft: not null } activity ? p with { Activity = activity with { Draft = null } } : p;
+    internal static HandedProcess ForNote(HandedProcess p) => p with
+    {
+        Activity = p.Activity is { Draft: not null } activity ? activity with { Draft = null } : p.Activity,
+        HeldResume = p.HeldResume is { } held ? held.LeftToUser() : null,
+    };
 
     /// <summary>
     /// Called once this server owns the socket and before it accepts a client: the terminals the last server left
@@ -196,6 +199,7 @@ public sealed partial class SessionServer
             foreach (var r in taken) _adoptedAttempts[r.Note.Process!.Id] = r.Note.Attempts;
             using var package = PackageOf(taken);
             AdoptHandover(package);
+            StartHeldResumes();
             ServerLog.Log($"crash-recovery: session server {Short(package.Manifest.DonorInstanceId)} ended without a word; took over {taken.Count} terminal(s) it had running");
         }
         catch (Exception ex) { ServerLog.Log($"crash-recovery: failed: {ex.GetType().Name}: {ex.Message}"); }
@@ -371,6 +375,7 @@ public sealed partial class SessionServer
                     var lineage = PredecessorInstanceIds;
                     using var package = PackageOf(taken);
                     AdoptHandover(package);
+                    StartHeldResumes();
                     PredecessorInstanceIds = [.. lineage.Concat(PredecessorInstanceIds).Distinct(StringComparer.Ordinal)];
                     ServerLog.Log(released > 0
                         ? $"crash-recovery: took over {taken.Count} terminal(s); {released} of them another session server had held until it let them go"

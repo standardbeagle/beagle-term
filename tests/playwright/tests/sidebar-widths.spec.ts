@@ -1,3 +1,4 @@
+// e2e: windows: Linux font metrics overflow the measured rows (Linux tier run 2026-12-13)
 /**
  * The rail's width rules (spec v11 §7.7), measured in the real app: at 180, 208 and 264px, and at
  * 264px with a 16px UI font, nothing in a desktop row overflows its box — the header's lens tabs,

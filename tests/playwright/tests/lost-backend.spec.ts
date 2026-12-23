@@ -1,3 +1,4 @@
+// e2e: linux
 import { test, expect, type Page, type WebSocketRoute } from '@playwright/test';
 import { textarea, waitForSession } from '../fixtures';
 

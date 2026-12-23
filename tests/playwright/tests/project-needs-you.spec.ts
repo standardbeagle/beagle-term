@@ -1,3 +1,4 @@
+// e2e: linux
 /**
  * "This says it needs me but I can't figure out what to do": the project panel for an agent that stopped at its own
  * start-up question in a terminal no desktop shows, as one started from the backlog is.

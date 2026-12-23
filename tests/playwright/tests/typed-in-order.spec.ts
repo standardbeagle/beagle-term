@@ -1,3 +1,4 @@
+// e2e: linux
 /**
  * What a user types straight after starting a program reaches it whole and in the order it was typed
  * (docs/features/focus.md rule h), however many hands it goes through on the way: the command input,

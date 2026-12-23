@@ -173,7 +173,7 @@ internal sealed class SessionRpcHandler : RpcHandlerBase
         }
 
         var sessionId = Guid.NewGuid().ToString("N");
-        ServerLog.Log($"Creating session {sessionId}: command={command} args=[{string.Join(", ", args)}] cwd={cwd} cols={cols} rows={rows}");
+        ServerLog.Log($"Creating session {sessionId}: command={CommandLog.Name(command, args)} cwd={cwd} cols={cols} rows={rows}");
 
         // The same environment and command resolution a process.spawn PTY gets (PtyEnvironment):
         // server env + the owning PS session's overlay (so $env:XXX changes propagate) + terminal

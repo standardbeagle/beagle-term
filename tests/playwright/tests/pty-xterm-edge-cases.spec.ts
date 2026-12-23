@@ -1,3 +1,4 @@
+// e2e: windows: drives WSL
 /**
  * PTY edge cases in the real xterm, on three transports: local pwsh, WSL bash, SSH bash.
  *

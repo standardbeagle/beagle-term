@@ -1,3 +1,4 @@
+// e2e: linux
 /**
  * A terminal that is running but that no desktop shows is an item of the dock, where it can be shown as a pane or
  * ended — "background work never fully leaves the UI" (docs/design/process-model §2.5).
