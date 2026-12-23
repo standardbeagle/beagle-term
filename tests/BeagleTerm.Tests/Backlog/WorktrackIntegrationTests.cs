@@ -32,7 +32,7 @@ public sealed class WorktrackIntegrationTests : IAsyncLifetime
 
     private McpStdioClient Session(string command) => new(() =>
     {
-        var psi = new ProcessStartInfo(command);
+        var psi = new ProcessStartInfo(BeagleTerm.Utilities.LaunchDirectory.Program(command)) { WorkingDirectory = AppContext.BaseDirectory };
         psi.Environment["HOME"] = Path.Combine(_root, "home");
         psi.Environment["WORKTRACK_DB"] = Path.Combine(_root, "wt.db");
         return psi;

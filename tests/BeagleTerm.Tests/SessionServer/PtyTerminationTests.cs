@@ -51,6 +51,7 @@ public sealed class PtyTerminationTests
         Skip.IfNot(OperatingSystem.IsWindows(), "Windows parent lookup");
         using var own = System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo
         {
+            WorkingDirectory = AppContext.BaseDirectory,
             FileName = Path.Combine(Environment.SystemDirectory, "ping.exe"),
             Arguments = "-n 30 127.0.0.1", UseShellExecute = false, CreateNoWindow = true,
             RedirectStandardOutput = true,

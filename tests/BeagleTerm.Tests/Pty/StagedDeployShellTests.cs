@@ -507,7 +507,7 @@ public sealed class StagedDeployShellTests : IDisposable
         socket = new System.Net.Sockets.Socket(System.Net.Sockets.AddressFamily.Unix, System.Net.Sockets.SocketType.Stream, System.Net.Sockets.ProtocolType.Unspecified);
         socket.Bind(new System.Net.Sockets.UnixDomainSocketEndPoint(Path.Combine(run, "s.sock")));
         socket.Listen(1);
-        var sleep = Process.Start(new ProcessStartInfo("sleep", "120") { UseShellExecute = false })!;
+        var sleep = Process.Start(new ProcessStartInfo(BeagleTerm.Utilities.LaunchDirectory.Program("sleep"), "120") { WorkingDirectory = AppContext.BaseDirectory, UseShellExecute = false })!;
         _daemons.Add(sleep);
         File.WriteAllText(Path.Combine(run, "s.pid"), sleep.Id.ToString(System.Globalization.CultureInfo.InvariantCulture));
         return sleep;
@@ -637,8 +637,9 @@ public sealed class StagedDeployShellTests : IDisposable
     /// <summary>Runs <paramref name="script"/> with HOME pointed at the temp home; returns stdout + stderr.</summary>
     private string Run(string sh, string script)
     {
-        var psi = new ProcessStartInfo(sh)
+        var psi = new ProcessStartInfo(BeagleTerm.Utilities.LaunchDirectory.Program(sh))
         {
+            WorkingDirectory = AppContext.BaseDirectory,
             RedirectStandardOutput = true,
             RedirectStandardError = true,
             UseShellExecute = false,

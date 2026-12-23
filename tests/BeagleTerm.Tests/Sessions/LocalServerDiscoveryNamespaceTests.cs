@@ -236,6 +236,7 @@ public class LocalServerDiscoveryNamespaceTests : IDisposable
         using var doomed = System.Diagnostics.Process.Start(
             new System.Diagnostics.ProcessStartInfo
             {
+                WorkingDirectory = AppContext.BaseDirectory,
                 FileName = OperatingSystem.IsWindows() ? "cmd.exe" : "/bin/sh",
                 Arguments = OperatingSystem.IsWindows() ? "/c exit 0" : "-c 'exit 0'",
                 UseShellExecute = false,
@@ -405,8 +406,8 @@ public class LocalServerDiscoveryNamespaceTests : IDisposable
     private static Process StartLongLivedProcess()
     {
         var psi = OperatingSystem.IsWindows()
-            ? new ProcessStartInfo("cmd.exe", "/c ping -n 60 127.0.0.1")
-            : new ProcessStartInfo("/bin/sh", "-c \"sleep 60\"");
+            ? new ProcessStartInfo("cmd.exe", "/c ping -n 60 127.0.0.1") { WorkingDirectory = AppContext.BaseDirectory }
+            : new ProcessStartInfo("/bin/sh", "-c \"sleep 60\"") { WorkingDirectory = AppContext.BaseDirectory };
         psi.UseShellExecute = false;
         psi.CreateNoWindow = true;
         psi.RedirectStandardOutput = true;

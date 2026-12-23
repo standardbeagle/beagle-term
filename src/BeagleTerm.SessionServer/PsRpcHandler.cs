@@ -695,6 +695,7 @@ internal sealed class PsRpcHandler : RpcHandlerBase
                     var psi = new System.Diagnostics.ProcessStartInfo
                     {
                         FileName = pythonPath,
+                        WorkingDirectory = BeagleTerm.Utilities.LaunchDirectory.ForChildren(),
                         Arguments = "--version",
                         RedirectStandardOutput = true,
                         // Redirect stderr too. Unredirected, a child's stderr is inherited and

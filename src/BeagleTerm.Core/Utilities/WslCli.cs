@@ -146,6 +146,7 @@ public static class WslCli
         var psi = new ProcessStartInfo
         {
             FileName = fileName,
+            WorkingDirectory = LaunchDirectory.ForChildren(),
             RedirectStandardOutput = true,
             RedirectStandardError = true,
             UseShellExecute = false,
