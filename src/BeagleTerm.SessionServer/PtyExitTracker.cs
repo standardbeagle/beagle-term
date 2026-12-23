@@ -61,8 +61,13 @@ internal sealed class PtyExitTracker
     /// consulting the connection itself each time; then takes the connection's code if the child
     /// has exited; then publishes "the read has ended". Returns the code to report now, or null
     /// when the exit is not known yet (the exit event reports it later).
+    /// <para>
+    /// <paramref name="beforeReport"/> runs once the exit is known and BEFORE "the read has ended" is published: until
+    /// then an exit event leaves the report to the caller, so what the report needs is ready whoever makes it. Done
+    /// after this returned, an event arriving in between reported an exit that was not yet wound up.
+    /// </para>
     /// </summary>
-    public async Task<int?> OnReadEndedAsync(IPtyConnection connection, int polls, bool waitForEvent)
+    public async Task<int?> OnReadEndedAsync(IPtyConnection connection, int polls, bool waitForEvent, Action? beforeReport = null)
     {
         if (Code is null && waitForEvent)
         {
@@ -74,6 +79,7 @@ internal sealed class PtyExitTracker
         }
 
         if (Code is null) TryTakeFromConnection(connection);
+        if (Code is not null) beforeReport?.Invoke();
 
         Interlocked.Exchange(ref _readEnded, 1);
         return Code;

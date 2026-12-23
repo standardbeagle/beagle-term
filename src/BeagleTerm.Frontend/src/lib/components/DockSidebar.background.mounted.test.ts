@@ -54,6 +54,7 @@ import { dockStore } from '$lib/stores/dock.svelte';
 import { dockWork, WORK_SETTLE_MS } from '$lib/stores/dock-work.svelte';
 import { backgroundCommands } from '$lib/stores/background-commands.svelte';
 import { workKinds } from '$lib/stores/work-kinds.svelte';
+import { unplacedStore } from '$lib/stores/unplaced.svelte';
 import type { Desktop, DesktopProcess } from '$lib/types/desktop';
 
 const desktop: Desktop = {
@@ -184,6 +185,24 @@ describe('DockSidebar — background work among the docked terminals', () => {
     await settle();
     const cards = () => [...host!.querySelectorAll<HTMLElement>('.dock-card')].map((e) => e.dataset.processId);
     expect(cards()).toEqual(['asks', 'command:bg2', 'a', 'command:bg1']);
+  });
+
+  it('a waiting terminal shown nowhere says what it asks when pointed at', async () => {
+    const hosts = vi.spyOn(unplacedStore, 'hosts', 'get').mockReturnValue([{ key: 'local', uri: null, label: null, processes: [{
+      processId: 'dp-asks', sessionManagerId: 'sm1', command: 'claude', name: 'claude', usePty: true, agent: 'claude',
+      state: 'needs-input', evidence: 'Trust this folder?', startedAt: '2026-01-01T00:00:00Z'
+    }] }]);
+    try {
+      render();
+      await pass(WORK_SETTLE_MS);
+      items()[0].dispatchEvent(new PointerEvent('pointerenter'));
+      await pass(1000);
+      const card = document.querySelector('[data-testid="dock-hover"]')?.textContent;
+      expect(card).toContain('needs you');
+      expect(card).toContain('Trust this folder?');
+    } finally {
+      hosts.mockRestore();
+    }
   });
 
   it('pressing one opens its output beside the dock, and one press on the X closes it', async () => {

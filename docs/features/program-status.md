@@ -172,7 +172,7 @@ Records map onto the one activity vocabulary (AGENTS.md, "Activity state is one 
 
 | Record | Activity | Evidence (what the card and inbox say) |
 |---|---|---|
-| `blocked` (root or any child) | `needs-input`: raises attention like any needs-input | `Permission: …` / `Question: …` / `Sign-in: …` and the msg, else `<app> needs your permission` etc. |
+| `blocked` (root or any child) | `needs-input`: raises attention like any needs-input | the question itself where the msg is one (`Apply 3 to add?`) or names the act asked for (`trust this folder` → `Trust this folder?`); else `Permission: …` / `Question: …` / `Sign-in: …` and the msg; without a msg `<app> needs your permission` etc. |
 | `working` (root, else a child) | `working` | msg, else title, else app |
 | `idle` | `idle` | msg |
 | `done` / `error` | `idle`, with the result | msg; `Failed: …` for an error |

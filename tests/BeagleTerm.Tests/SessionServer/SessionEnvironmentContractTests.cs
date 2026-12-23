@@ -24,7 +24,8 @@ public class SessionEnvironmentContractTests : IAsyncLifetime
     private ISessionBridge _bridge = null!;
     private CancellationTokenSource _cts = null!;
     private Task _handler = null!;
-    private readonly string _dir = Directory.CreateTempSubdirectory("beagle-b10-").FullName;
+    private readonly TestTempDir _temp = TestTempDir.Create("b10");
+    private string _dir => _temp.Path;
 
     public async Task InitializeAsync()
     {
@@ -57,7 +58,7 @@ public class SessionEnvironmentContractTests : IAsyncLifetime
         foreach (var sm in Managers.Values) sm.Dispose();
         // The daemon too: its state root (desktops.db, transcripts, ...) goes only with its DisposeAsync.
         await _server.DisposeAsync();
-        try { Directory.Delete(_dir, recursive: true); } catch (IOException) { } catch (UnauthorizedAccessException) { }
+        _temp.Dispose();
     }
 
     private ConcurrentDictionary<string, SessionManagerInstance> Managers =>
@@ -304,8 +305,8 @@ public class SessionEnvironmentContractTests : IAsyncLifetime
 
         // The command says when it is running and runs until the test lets it go, so the proof is the
         // outcome — the panel answered while it was still running — never how fast either came.
-        var gate = Path.Combine(_dir, "gate");
-        var started = Path.Combine(_dir, "started");
+        var gate = _temp.File("gate");
+        var started = _temp.File("started");
         var running = sm.ExecuteAsync(
             $"& {{ Set-Content '{started}' 1; while (-not (Test-Path '{gate}')) {{ Start-Sleep -Milliseconds 50 }} }}",
             _ => { }, _ => { }, _ => { });

@@ -148,6 +148,8 @@ public class WindowAuthorityInvariantTests
             (Needs.Any, "action.resulted for a run a terminal started: told to the window showing that terminal; it grants nothing"),
         [Ss + "StatusItems/StatusRpcHandler.cs::if (!client.IsWindow)"] =
             (Needs.Any, "status.run: clicking a status-bar item re-runs a command the desktop window already configured; it adds nothing"),
+        [Ss + "ProcessRpcHandler.UnreadTyping.cs::client.IsWindow && request.GetStringParam(\"typist\") is { Length: > 0 and <= MaxTypistLength } typist ? typist : null;"] =
+            (Needs.Any, "process.input / process.takeUnread: gives a terminal block back what that same block typed and nothing read; a phone types too"),
         [Ss + "ProcessRpcHandler.Badges.cs::if (!client.IsWindow)"] =
             (Needs.Any, "pressing a terminal's badge is the user's, like a surface action"),
         [Ss + "Fleet/SpawnAdmission.cs::caller.IsWindow"] =

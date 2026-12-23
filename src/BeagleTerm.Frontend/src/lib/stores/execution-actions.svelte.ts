@@ -1646,7 +1646,7 @@ export function createExecutionActions(ctx: DesktopContext, deps: ExecutionActio
         processStore.adoptProcess(payload.processId, payload.sessionId, command);
         // Where the command ran: the session's directory now, while the command holds it. A terminal
         // born this way (an alias like `cdsp` for claude) had no recorded directory, so its tile and
-        // its Sessions row had no project to name and fell back to the raw command line.
+        // its Desktops row had no project to name and fell back to the raw command line.
         const env = environmentStore.getSessionInfo(payload.sessionId);
         bufferOutput(processId, payload.executionId, [{
           type: 'pty',

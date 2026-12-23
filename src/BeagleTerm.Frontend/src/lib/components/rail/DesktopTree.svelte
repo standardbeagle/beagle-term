@@ -1,6 +1,6 @@
 <script lang="ts">
   /**
-   * The Sessions lens's "Open desktops" tree (spec v11 §4.1, §5.1, §5.3): one level-1 row per
+   * The Desktops lens's "Open desktops" tree (spec v11 §4.1, §5.1, §5.3): one level-1 row per
    * open desktop, and under an expanded one its children — processes, terminals and turns, agent
    * chats, tasks — as level-2 rows, from the rail graph.
    *

@@ -249,6 +249,19 @@ describe('environmentStore', () => {
       expect(environmentStore.getSessionInfo('r-7')?.cwd).toBe('/w/docs');
     });
 
+    it('a reply made without the daemon keeps the branch a command reported for the folder', () => {
+      environmentStore.setCwd('bare-1', '/w/app', { repo: app, repoSeq: 3 });
+      const guess = { ...baseEnv, cwd: '/w/app', home: '~', repoSeq: null, fallback: true, sessionId: 'bare-1' };
+      emit('environment:info', guess);
+      expect(environmentStore.getSessionInfo('bare-1')).toMatchObject({ gitBranch: 'main', gitRepo: '/w/app', repo: app });
+      // The daemon's own reply without a branch is its word, an older one's without a sequence too: none now.
+      emit('environment:info', { ...baseEnv, cwd: '/w/app', repoSeq: null, sessionId: 'bare-1' });
+      expect(environmentStore.getSessionInfo('bare-1')).toMatchObject({ gitBranch: null, home: '/home/testuser' });
+      // ...and what it said of the machine stays over a later guess.
+      emit('environment:info', guess);
+      expect(environmentStore.getSessionInfo('bare-1')?.home).toBe('/home/testuser');
+    });
+
     it('a session-scoped environment:info keeps the identity it does not carry', () => {
       environmentStore.setCwd('r-8', '/w/app', { repo: app, repoSeq: 2 });
       emit('environment:info', { ...baseEnv, cwd: '/w/app', sessionId: 'r-8' });

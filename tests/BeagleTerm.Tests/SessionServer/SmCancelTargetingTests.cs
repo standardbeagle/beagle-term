@@ -23,8 +23,13 @@ namespace BeagleTerm.Tests.Sessions;
 /// </summary>
 [Trait("Category", "Integration")]
 [Collection("IntegrationServer")]
-public class SmCancelTargetingTests
+public class SmCancelTargetingTests : IDisposable
 {
+    // The marker files the commands write: removed with the directory however a test ends.
+    private readonly TestTempDir _temp = TestTempDir.Create("smcancel");
+
+    public void Dispose() => _temp.Dispose();
+
     /// <summary>Collects sm.complete exit codes keyed by executionId.</summary>
     private sealed class CompleteTracker
     {
@@ -51,8 +56,7 @@ public class SmCancelTargetingTests
         return resp.Result!.Value.GetProperty("executionId").GetString()!;
     }
 
-    private static string TempPath(string tag) =>
-        Path.Combine(Path.GetTempPath(), $"beagle-smcancel-{tag}-{Guid.NewGuid():N}.txt");
+    private string TempPath(string tag) => _temp.File($"{tag}.txt");
 
     private static async Task WaitForFileAsync(string path, TimeSpan timeout)
     {
@@ -63,11 +67,6 @@ public class SmCancelTargetingTests
             await Task.Delay(25);
         }
         throw new TimeoutException($"File '{path}' was not created within {timeout}");
-    }
-
-    private static void TryDelete(string path)
-    {
-        try { if (File.Exists(path)) File.Delete(path); } catch { /* best effort */ }
     }
 
     // --- Acceptance case 1: cancel a QUEUED execution -> the running one survives ---
@@ -105,9 +104,6 @@ public class SmCancelTargetingTests
             var bExit = await tracker.Complete(b).Task.WaitAsync(TestTimeouts.Hang);
             Assert.Equal(-1, bExit);
             Assert.False(File.Exists(fileB), "Cancelled queued B must never execute");
-
-            TryDelete(fileA);
-            TryDelete(fileB);
         }
         finally
         {
@@ -154,10 +150,6 @@ public class SmCancelTargetingTests
             var bExit = await tracker.Complete(b).Task.WaitAsync(TestTimeouts.Hang);
             Assert.Equal(0, bExit);
             Assert.True(File.Exists(fileB), "Queued B must run after the running A is cancelled");
-
-            TryDelete(fileAStart);
-            TryDelete(fileA);
-            TryDelete(fileB);
         }
         finally
         {

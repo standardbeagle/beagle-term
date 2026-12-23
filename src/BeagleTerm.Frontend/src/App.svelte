@@ -106,6 +106,8 @@
   import FleetPanel from '$lib/components/fleet/FleetPanel.svelte';
   import { fleetPanel } from '$lib/stores/fleet-allocation.svelte';
   import { projectPanel } from '$lib/stores/project-summary.svelte';
+  import { showTerminal } from '$lib/stores/show-terminal';
+  import { unplacedStore } from '$lib/stores/unplaced.svelte';
   import type { FleetAgent } from '$lib/types/fleet';
   import ReportProblem from '$lib/components/ReportProblem.svelte';
   import ClipboardPrompt from '$lib/components/ClipboardPrompt.svelte';
@@ -175,19 +177,24 @@
 
   // --- Panel toggles (the right rail's visibility is dockStore's) ---
   let showEnvVars = $state(false);
-  /** The right-hand panel opened last: in a narrow window they share one place, and it is the one in front. */
-  let frontPanel = $state<'env' | 'modules' | 'plugins' | 'ports'>('env');
-  $effect(() => { if (showEnvVars) frontPanel = 'env'; });
-  $effect(() => { if (showModules) frontPanel = 'modules'; });
-  $effect(() => { if (showPlugins) frontPanel = 'plugins'; });
-  $effect(() => { if (showPorts) frontPanel = 'ports'; });
+  /** The side panels in the order they were opened: in a narrow window they lie over each other, the last one in front. */
+  type SidePanel = 'files' | 'env' | 'modules' | 'plugins' | 'ports';
+  let panelOrder = $state<SidePanel[]>([]);
+  const raisePanel = (p: SidePanel) => { panelOrder = [...untrack(() => panelOrder).filter((x) => x !== p), p]; };
+  const panelLayer = (p: SidePanel) => Math.max(0, panelOrder.indexOf(p));
+  $effect(() => { if (showFileTree) raisePanel('files'); });
+  $effect(() => { if (showEnvVars) raisePanel('env'); });
+  $effect(() => { if (showModules) raisePanel('modules'); });
+  $effect(() => { if (showPlugins) raisePanel('plugins'); });
+  $effect(() => { if (showPorts) raisePanel('ports'); });
   let showModules = $state(false);
   let showPlugins = $state(false);
   let showFileTree = $state(false);
   let showPorts = $state(false);
   // "Reveal in file tree" (a terminal link's menu) shows the tree; the tree then opens its way to the file.
   $effect(() => {
-    if (fileTreeReveal.current) showFileTree = true;
+    // Raised also when it is open already: another panel may lie over it.
+    if (fileTreeReveal.current) { showFileTree = true; raisePanel('files'); }
   });
 
   // The Modules panel is app-level chrome but its contents are one session's: the active
@@ -322,13 +329,9 @@
     return true;
   }
 
-  /** The project panel's terminal and prompt rows: the terminal, wherever this window shows it. */
+  /** The project panel's terminal and prompt rows: the terminal, put on this desktop when it is on none. */
   function focusProjectTerminal(processId: string): boolean {
-    const pane = desktopStore.locateDaemonProcessPane(processId);
-    if (!pane) return false;
-    desktopStore.setActiveDesktop(pane.desktopId);
-    desktopStore.foregroundProcess(pane.desktopId, pane.processId);
-    centerFocus.request(pane.desktopId, { executionId: pane.executionId });
+    if (!showTerminal(processId)) return false;
     projectPanel.close();
     return true;
   }
@@ -1139,7 +1142,9 @@
       // dock (`window:call`, window-call-wiring.ts).
       startWindowCalls(overlayManager),
       // Usage statistics: the backend's answer, and the first-run card while it says "ask".
-      telemetryStore.start()
+      telemetryStore.start(),
+      // Terminals on no desktop: the Inbox lists the ones waiting on you, dock open or not.
+      unplacedStore.start()
     ];
 
     // Jobs are listed per manager as each connects (background-jobs.svelte.ts); the `job:list` replies
@@ -1236,7 +1241,7 @@
           : fgProc?.type === 'pty' ? daemonFolderOf(fgProc) : undefined}
         <div class="desktop-content" class:hidden={!isActive} data-desktop-id={desktop.id}>
           {#if showFileTree}
-            <div class="filetree-panel">
+            <div class="filetree-panel" class:among-panels={showPorts || showEnvVars || showModules || showPlugins} style:--layer={panelLayer('files')}>
               <!-- Over every state of the tree, waiting and unavailable ones too. -->
               <button data-panel-close type="button" class="filetree-close" data-testid="filetree-close"
                 title="Close the file tree" aria-label="Close the file tree" onclick={() => (showFileTree = false)}>×</button>
@@ -1285,7 +1290,7 @@
           {#if showPorts}
             <!-- Right-edge sibling of .filetree-panel: one drawer per desktop, scoped to that
                  desktop's foreground session, so a port always names a host you are attached to. -->
-            <div class="ports-panel" class:front={frontPanel === 'ports'}>
+            <div class="ports-panel" style:--layer={panelLayer('ports')}>
               <PortsDrawer sessionManagerId={ftSmId} onClose={() => (showPorts = false)} />
             </div>
           {/if}
@@ -1304,18 +1309,18 @@
     </main>
     <ProcessDragGhost />
     {#if showEnvVars}
-      <div class="env-panel-container" class:front={frontPanel === 'env'}>
+      <div class="env-panel-container" style:--layer={panelLayer('env')}>
         <EnvVarsPanel onClose={() => (showEnvVars = false)} />
       </div>
     {/if}
     {#if showModules}
-      <div class="modules-panel-container" class:front={frontPanel === 'modules'}>
+      <div class="modules-panel-container" style:--layer={panelLayer('modules')}>
         <!-- Scoped like the file tree and the ports drawer: the active desktop's foreground session. -->
         <ModulesPanel sessionManagerId={modulesSessionManagerId} onClose={() => (showModules = false)} />
       </div>
     {/if}
     {#if showPlugins}
-      <div class="plugins-panel-container" class:front={frontPanel === 'plugins'}>
+      <div class="plugins-panel-container" style:--layer={panelLayer('plugins')}>
         <PluginsPanel onClose={() => (showPlugins = false)} />
       </div>
     {/if}
@@ -1333,7 +1338,7 @@
         {@const first = portForwardStore.prompts[0]}
         <button type="button" class="status-btn port-prompt" data-testid="status-port-prompt"
           title="A program is listening on a port that is not forwarded yet. Click to answer."
-          onclick={() => (showPorts = true)}>
+          onclick={() => { showPorts = true; raisePanel('ports'); }}>
           <span class="port-dot" aria-hidden="true"></span>port {first.remotePort} wants forwarding{portForwardStore.prompts.length > 1 ? ` +${portForwardStore.prompts.length - 1}` : ''}
         </button>
       {/if}
@@ -1781,6 +1786,10 @@
      (DesktopSidebar .overlaid), and the work keeps its width, so its terminals are not resized. Beside it, a 450 px
      panel left a 960 px window under 250 px of work, and pushed half of itself out of a 683 px one. Its × puts it away. */
   @media (max-width: 1400px) {
+    .desktop-content { position: relative; }
+    /* Beside the work, but in the panels' order: with a wide rail and the dock out, one of them reaches over it. */
+    .filetree-panel.among-panels { z-index: calc(35 + var(--layer)); }
+    .ports-panel, /* on the same edge as the others: beside the work, one of them would cover it whole */
     .env-panel-container,
     .modules-panel-container,
     .plugins-panel-container {
@@ -1788,28 +1797,23 @@
       top: 0;
       right: 0;
       bottom: 0;
-      z-index: 35; /* under the opened rail (40) */
-      max-width: calc(100% - 48px);
+      z-index: calc(35 + var(--layer)); /* five panels: under the opened rail (40) */
+      max-width: max(calc(100% - 48px), min(100%, 300px)); /* a strip of the work beside it, where there is room for one */
       box-shadow: -8px 0 24px var(--scrim-overlay);
     }
-    .env-panel-container.front,
-    .modules-panel-container.front,
-    .plugins-panel-container.front { z-index: 36; }
   }
-  @media (max-width: 760px) {
-    .desktop-content { position: relative; }
-    .filetree-panel,
-    .ports-panel {
+  /* The file tree likewise, on the other edge, from the width where the rail, the tree and the dock leave the work
+     under about 200 px: beside it, half a 1920 px screen had a 76 px console. */
+  @media (max-width: 1100px) {
+    .filetree-panel {
       position: absolute;
       top: 0;
+      left: 0;
       bottom: 0;
-      z-index: 35; /* under the opened rail (40) */
-      max-width: calc(100% - 48px);
+      z-index: calc(35 + var(--layer)); /* five panels: under the opened rail (40) */
+      max-width: max(calc(100% - 48px), min(100%, 300px)); /* a strip of the work beside it, where there is room for one */
       box-shadow: 0 0 24px var(--scrim-overlay);
     }
-    .filetree-panel { left: 0; }
-    .ports-panel { right: 0; }
-    .ports-panel.front { z-index: 36; }
   }
 
   .power-wrap { position: relative; display: inline-block; }

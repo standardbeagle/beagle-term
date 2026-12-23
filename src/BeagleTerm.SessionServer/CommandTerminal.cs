@@ -161,6 +161,16 @@ internal sealed class CommandTerminal : IPtyConnection
         return ioctl(_master, TIOCSWINSZ, ref size) == 0;
     }
 
+    /// <summary>
+    /// Runs <paramref name="action"/> on the master. Throws <see cref="ObjectDisposedException"/> once disposed. Only for
+    /// a caller a dispose waits for (the read loop's end) or a call that is harmless on a closed number.
+    /// </summary>
+    internal bool WithMaster(Func<int, bool> action)
+    {
+        ObjectDisposedException.ThrowIf(Volatile.Read(ref _state) == 2, this);
+        return action(_master);
+    }
+
     /// <summary>The foreground process group of the terminal (<c>tcgetpgrp</c> on the master), or -1.</summary>
     internal int ForegroundGroup()
     {

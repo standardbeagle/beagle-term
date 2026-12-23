@@ -248,26 +248,20 @@ public sealed class UserShellEnvironmentTests
         Skip.If(OperatingSystem.IsWindows(), "the probe runs a POSIX shell");
         Skip.IfNot(File.Exists("/bin/bash"), "needs bash");
 
-        var home = Directory.CreateTempSubdirectory("beagle-shell-alias").FullName;
-        try
-        {
-            File.WriteAllText(Path.Combine(home, ".bashrc"), "alias cdsp='claude --dangerously-skip-permissions'\n");
-            // A login shell reads ~/.bash_profile, which (as Ubuntu's ~/.profile does) sources ~/.bashrc.
-            File.WriteAllText(Path.Combine(home, ".bash_profile"), ". \"$HOME/.bashrc\"\n");
-            // bash with HOME pointed at the temp home, so the real ~/.bashrc is never read.
-            var shell = Path.Combine(home, "bash-in-home.sh");
-            File.WriteAllText(shell, $"#!/bin/sh\nHOME='{home}' exec /bin/bash \"$@\"\n");
-            File.SetUnixFileMode(shell, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+        using var temp = TestTempDir.Create("shell-alias");
+        var home = temp.Path;
+        File.WriteAllText(Path.Combine(home, ".bashrc"), "alias cdsp='claude --dangerously-skip-permissions'\n");
+        // A login shell reads ~/.bash_profile, which (as Ubuntu's ~/.profile does) sources ~/.bashrc.
+        File.WriteAllText(Path.Combine(home, ".bash_profile"), ". \"$HOME/.bashrc\"\n");
+        // bash with HOME pointed at the temp home, so the real ~/.bashrc is never read.
+        var shell = Path.Combine(home, "bash-in-home.sh");
+        File.WriteAllText(shell, $"#!/bin/sh\nHOME='{home}' exec /bin/bash \"$@\"\n");
+        File.SetUnixFileMode(shell, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
 
-            var result = UserShellEnvironment.RunProbe(shell, TestTimeouts.Hang);
+        var result = UserShellEnvironment.RunProbe(shell, TestTimeouts.Hang);
 
-            Assert.NotNull(result.Variables);
-            Assert.Equal("claude --dangerously-skip-permissions", result.Aliases?["cdsp"]);
-        }
-        finally
-        {
-            try { Directory.Delete(home, recursive: true); } catch { }
-        }
+        Assert.NotNull(result.Variables);
+        Assert.Equal("claude --dangerously-skip-permissions", result.Aliases?["cdsp"]);
     }
 
     [SkippableFact]
@@ -275,34 +269,28 @@ public sealed class UserShellEnvironmentTests
     {
         Skip.If(OperatingSystem.IsWindows(), "the probe runs a POSIX shell");
 
-        var dir = Directory.CreateTempSubdirectory("beagle-shell-probe").FullName;
-        try
-        {
-            // A "shell" that ignores -ilc, prints rc-style noise to both streams, then reports.
-            var chatty = Path.Combine(dir, "chatty.sh");
-            File.WriteAllText(chatty,
-                "#!/bin/sh\necho 'motd noise'\necho 'rc warning' >&2\n" +
-                "printf '\\n%s\\n' __BEAGLE_SHELL_ENV__\nprintf 'PATH=/from/rc:/usr/bin\\0FOO=bar\\0'\n");
-            var silent = Path.Combine(dir, "silent.sh");
-            File.WriteAllText(silent, "#!/bin/sh\nsleep 30\n"); // a shell stopped on the tty never answers
-            foreach (var f in new[] { chatty, silent })
-                if (!OperatingSystem.IsWindows())
-                    File.SetUnixFileMode(f, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+        using var temp = TestTempDir.Create("shell-probe");
+        var dir = temp.Path;
+        // A "shell" that ignores -ilc, prints rc-style noise to both streams, then reports.
+        var chatty = Path.Combine(dir, "chatty.sh");
+        File.WriteAllText(chatty,
+            "#!/bin/sh\necho 'motd noise'\necho 'rc warning' >&2\n" +
+            "printf '\\n%s\\n' __BEAGLE_SHELL_ENV__\nprintf 'PATH=/from/rc:/usr/bin\\0FOO=bar\\0'\n");
+        var silent = Path.Combine(dir, "silent.sh");
+        File.WriteAllText(silent, "#!/bin/sh\nsleep 30\n"); // a shell stopped on the tty never answers
+        foreach (var f in new[] { chatty, silent })
+            if (!OperatingSystem.IsWindows())
+                File.SetUnixFileMode(f, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
 
-            var ok = UserShellEnvironment.RunProbe(chatty, TestTimeouts.Hang);
-            Assert.Equal("/from/rc:/usr/bin", ok.Variables?["PATH"]);
-            Assert.Equal("bar", ok.Variables?["FOO"]);
+        var ok = UserShellEnvironment.RunProbe(chatty, TestTimeouts.Hang);
+        Assert.Equal("/from/rc:/usr/bin", ok.Variables?["PATH"]);
+        Assert.Equal("bar", ok.Variables?["FOO"]);
 
-            var sw = System.Diagnostics.Stopwatch.StartNew();
-            var stuck = UserShellEnvironment.RunProbe(silent, TimeSpan.FromSeconds(1));
-            Assert.Null(stuck.Variables);
-            Assert.Contains("did not answer", stuck.Failure);
-            Assert.True(sw.Elapsed >= TimeSpan.FromSeconds(1)); // gave up at its deadline, not before
-        }
-        finally
-        {
-            try { Directory.Delete(dir, recursive: true); } catch { }
-        }
+        var sw = System.Diagnostics.Stopwatch.StartNew();
+        var stuck = UserShellEnvironment.RunProbe(silent, TimeSpan.FromSeconds(1));
+        Assert.Null(stuck.Variables);
+        Assert.Contains("did not answer", stuck.Failure);
+        Assert.True(sw.Elapsed >= TimeSpan.FromSeconds(1)); // gave up at its deadline, not before
     }
 
     [SkippableFact]

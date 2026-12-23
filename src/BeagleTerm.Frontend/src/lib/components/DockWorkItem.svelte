@@ -90,6 +90,7 @@
   const rows = $derived.by((): HoverRow[] => hover.open ? [
     { key: 'program', label: 'Command', value: item.commandLine },
     { key: 'state', label: 'State', value: stateWords, attention: item.needsUser || item.alarm },
+    ...(item.asks ? [{ key: 'asks', label: 'Asks', value: item.asks, attention: true } as const] : []),
     ...(item.host ? [{ key: 'host', label: 'Host', value: item.host } as const] : []),
     { key: 'desktop', label: 'Desktop', value: item.source === 'terminal' ? 'On no desktop' : 'In the background' }
   ] : []);

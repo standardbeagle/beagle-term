@@ -202,6 +202,71 @@ describe('NodeRow identity', () => {
     expect(row().textContent).toContain('acme-web ⎇ main');
   });
 
+  it('a row that will lead with its project keeps the second line until the project is known', async () => {
+    const shell = { ...claude, name: 'pwsh', command: 'pwsh', startRepo: undefined, startCwd: undefined };
+    const n = { ...node, title: 'pwsh', detail: 'pwsh' } as Record<string, unknown>;
+    render({ process: shell, node: n, line: { lead: 'pwsh', leadIsProject: false, about: null, branch: null } });
+    await settle();
+    expect(row().classList.contains('two')).toBe(true);
+    expect(row().querySelector('[data-testid="meta-skeleton"]')).not.toBeNull();
+    unmount(mounted!);
+    host!.remove();
+    h.places.set(String(n.activityId), { project: { key: 'k', name: 'acme-web', branch: 'main' }, folder: null });
+    render({ process: shell, node: n, line: { lead: 'acme-web', leadIsProject: true, about: 'pwsh', branch: 'main' } });
+    await settle();
+    expect(row().classList.contains('two')).toBe(true);
+    expect(row().querySelector('[data-testid="meta-skeleton"]')).toBeNull();
+    expect(row().querySelector('[data-testid="rail-about"]')?.textContent).toBe('pwsh');
+  });
+
+  it('a row that already leads with its project, or has one line only, keeps nothing', async () => {
+    const shell = { ...claude, name: 'pwsh', command: 'pwsh', startRepo: undefined, startCwd: undefined };
+    const n = { ...node, title: 'pwsh', detail: 'pwsh' } as Record<string, unknown>;
+    render({ process: shell, node: n, line: { lead: 'acme-web', leadIsProject: true, about: 'pwsh', branch: null } });
+    await settle();
+    expect(row().querySelector('[data-testid="meta-skeleton"]')).toBeNull();
+    unmount(mounted!);
+    host!.remove();
+    render({ process: shell, node: n, oneLine: true, line: { lead: 'pwsh', leadIsProject: false, about: null, branch: null } });
+    await settle();
+    expect(row().classList.contains('two')).toBe(false);
+    expect(row().querySelector('[data-testid="meta-skeleton"]')).toBeNull();
+  });
+
+  it('a row whose terminal never gets a project is left with one line, never an empty second one', async () => {
+    const shell = { ...claude, name: 'pwsh', command: 'pwsh', startRepo: undefined, startCwd: undefined };
+    const n = { ...node, title: 'pwsh', detail: 'pwsh' } as Record<string, unknown>;
+    const line = { lead: 'pwsh', leadIsProject: false, about: null, branch: null };
+    const oneLine = async (when: string) => {
+      await settle();
+      expect(row().classList.contains('two'), when).toBe(false);
+      expect(row().querySelector('[data-testid="meta-skeleton"]'), when).toBeNull();
+      unmount(mounted!);
+      host!.remove();
+    };
+
+    h.places.set(String(n.activityId), { project: null, folder: '/srv/notes' });
+    render({ process: shell, node: n, line });
+    await oneLine('its host answered, and it is in no project');
+    h.places.clear();
+
+    render({ process: { ...shell, type: 'powershell', sessionId: 's1' }, processType: 'powershell', node: { ...n, tile: false }, line });
+    await oneLine('a connected PowerShell tab in no project');
+
+    vi.useFakeTimers();
+    render({ process: shell, node: n, line });
+    await settle();
+    expect(row().classList.contains('two')).toBe(true);
+    vi.advanceTimersByTime(5000);
+    await oneLine('its host never answered');
+    vi.useRealTimers();
+
+    h.pending = false;
+    render({ process: shell, node: n, line });
+    await oneLine('started after the listings answered');
+    mounted = null;
+  });
+
   it('gives the line back when no place comes, and never reserves one for a terminal that is not running', async () => {
     vi.useFakeTimers();
     const shell = { ...claude, name: 'build-watch', command: 'npm', startRepo: undefined, startCwd: undefined };

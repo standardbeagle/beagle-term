@@ -6,7 +6,8 @@ using BeagleTerm.Terminal;
 namespace BeagleTerm.SessionServer.Capabilities.ProjectView;
 
 /// <summary>A live terminal as the summary needs it; the daemon maps its <see cref="ManagedProcess"/> onto this.</summary>
-internal sealed record LiveTerminal(string ProcessId, string Name, string? Agent, string State, DateTime StartedAt, int? Pid, string? LaunchCwd);
+internal sealed record LiveTerminal(string ProcessId, string Name, string? Agent, string State, DateTime StartedAt, int? Pid, string? LaunchCwd,
+    ActivityWhy.Why? Why = null);
 
 /// <summary>
 /// <c>project.summary {key?}</c> and <c>turn.report</c> — the project view's data, decided on the host that runs
@@ -135,7 +136,7 @@ internal sealed class ProjectSummaryRpcHandler : CapabilityHandler
             var rate = reading is null ? null : _sampler.Rate(t.ProcessId, reading.CpuTime);
             terminals.Add(new TerminalFact(t.ProcessId, t.Name, t.Agent, t.State, t.StartedAt, where.Project,
                 where.Repo.Root, where.Repo.Branch, where.Repo.IsLinkedWorktree, reading is not null, rate,
-                reading?.RssBytes, reading?.Procs ?? 0, reading?.Ports ?? [], Activity.Get(t.ProcessId)));
+                reading?.RssBytes, reading?.Procs ?? 0, reading?.Ports ?? [], Activity.Get(t.ProcessId), t.Why));
         }
 
         var operations = new List<OperationFact>();

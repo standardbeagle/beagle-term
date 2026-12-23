@@ -56,7 +56,7 @@ export const darkTheme: Theme = {
     'term-fg': '#d4d4d4',
     'term-cursor': '#d4d4d4',
     'term-cursor-accent': '#1e1e1e',
-    'term-selection-bg': '#569cd6',
+    'term-selection-bg': '#264f78',
     'term-selection-fg': '#d4d4d4',
     'ansi-black': '#1e1e1e',
     'ansi-red': '#f44747',
