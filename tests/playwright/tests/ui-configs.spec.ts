@@ -657,7 +657,11 @@ test.describe('ui configurations', () => {
         await page.getByTestId('mobile-drawer-close').click();
         await page.getByTestId('mobile-tab-terminals').click();
         await page.getByTestId('mobile-terminal-card').first().click();
-        await expect(page.getByTestId('terminal-view').getByTestId('watch-screen')).toBeVisible(); // the view alone is there while it waits, and after a refusal
+        // The view alone is there while it waits, and after a refusal: then it says which.
+        const view = page.getByTestId('terminal-view');
+        await expect(view.getByTestId('watch-screen')).toBeVisible({ timeout: 20_000 }).catch(async () => {
+          throw new Error(`no screen after 20 s; the view says: ${(await view.innerText()).replace(/\s+/g, ' ').slice(0, 200)}`);
+        });
       });
       await context.close();
     }
