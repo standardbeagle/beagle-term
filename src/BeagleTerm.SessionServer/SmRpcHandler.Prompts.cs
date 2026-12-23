@@ -49,8 +49,10 @@ internal sealed partial class SmRpcHandler
             }),
             StopExecution: reason =>
             {
-                record.CancelReason = reason;
+                record.RecordCancelReason(reason);
                 _ = StopRunningAsync(record);
+                // The prompt's stop is a cancel like sm.cancel's, with the same backstop: the command's cleanup may hang.
+                _ = AbandonIfStillRunningAsync(sm, record, executionId);
             }));
 
     /// <summary>
@@ -64,8 +66,8 @@ internal sealed partial class SmRpcHandler
     /// bound to this prompt. A cancel carries no value and needs no verification.</item>
     /// </list>
     /// The first answer wins, from whichever client. Refused (<c>data.reason</c>): <c>answered</c> — another client
-    /// answered first (<c>data.on</c> says which: <c>desktop</c> / <c>web</c>); <c>prompt-gone</c> — not open any
-    /// more (cancelled, timed out, stopped, or unknown); <c>not-owner</c>; <c>verification-required</c>;
+    /// answered or cancelled it first (the message says which it was, <c>data.on</c> where: <c>desktop</c> /
+    /// <c>web</c>); <c>prompt-gone</c> — not open any more (timed out, stopped, or unknown); <c>not-owner</c>; <c>verification-required</c>;
     /// <c>invalid</c>. The reply never carries a value, and neither does any log line.
     /// </summary>
     private async Task HandleSmPromptAnswer(ServerClient client, JsonRpcRequest request, CancellationToken cancellationToken)
@@ -156,15 +158,7 @@ internal sealed partial class SmRpcHandler
     /// </summary>
     private async Task RefuseEndedAsync(ServerClient client, JsonRpcRequest request, string promptId, CancellationToken ct)
     {
-        // The answer that won may still be closing the prompt: the ending is recorded as it leaves the open set.
-        var ended = Prompts.Ended(promptId);
-        if (ended is null && Prompts.TryGet(promptId, out var still) && still.Answer.Task.IsCompleted)
-        {
-            await client.ReplyErrorAsync(request, JsonRpcProtocol.InvalidParams,
-                $"Already answered {ClientKinds.Where(still.AnsweredOn)}", new { reason = "answered", on = still.AnsweredOn }, ct);
-            return;
-        }
-        if (ended is { Outcome: ConsolePromptBroker.Outcome.Answered or ConsolePromptBroker.Outcome.Cancelled } e)
+        if (Prompts.Ended(promptId) is { Outcome: ConsolePromptBroker.Outcome.Answered or ConsolePromptBroker.Outcome.Cancelled } e)
         {
             var did = e.Outcome == ConsolePromptBroker.Outcome.Answered ? "answered" : "cancelled";
             await client.ReplyErrorAsync(request, JsonRpcProtocol.InvalidParams,
