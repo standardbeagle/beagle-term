@@ -53,13 +53,16 @@ project's open pull requests, open issues and recently merged pull requests on G
   has a login for that host.
 - **One read per repository, shared.** An answer up to 60 seconds old is given as it is. After that a conditional
   request asks whether any pull request or issue changed, which costs nothing when none did. The lists are read again
-  when one did, while a check or the merge queue is under way, and at least every 5 minutes.
+  when one did, while a check or the merge queue is under way or a pull request just changed has no checks yet, and at
+  least every 5 minutes. A finished check that is run again changes no pull request, so it can show its old result for
+  up to 5 minutes: `readAt` is the age of the checks.
 - **`refresh`** is answered by a read that started after it was asked, so a push made just before it is in the answer
   ([model](../states/shared-read-refresh.md)).
-- **Your hourly GitHub allowance stays yours.** One read costs 3 of its 5000 points. Below 1000 points left, reading
-  pauses until GitHub fills them up (`rate-limited`, with `resumesAt`), for `refresh` too.
-- **Limits:** the 50 pull requests and 50 issues changed last, and the 50 pull requests merged last. The totals count
-  all of them. A fork's project shows the fork's own pull requests, not the ones it opened in the original repository.
+- **Your hourly GitHub allowance stays yours.** One read costs 3 of its 5000 points; the question whether anything
+  changed has an allowance of its own. Below 1000 left of either, reading pauses until GitHub fills it up
+  (`rate-limited`, with `resumesAt`), for `refresh` too.
+- **Limits:** the 50 pull requests and 50 issues changed last, and the 50 merged pull requests changed last, in the
+  order they were merged. The totals count all of them. A fork's project shows the fork's own pull requests, not the ones it opened in the original repository.
 
 `github.state` is `ok`, `not-github`, `not-installed`, `not-signed-in`, `not-found`, `rate-limited` or `error`, and
 `github.text` says what to do about it. A read that fails keeps the lists of the last good one: `readAt` is when they

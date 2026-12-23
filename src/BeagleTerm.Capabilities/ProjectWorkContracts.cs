@@ -7,7 +7,7 @@ public static class ProjectWorkCapabilityMethods
 {
     /// <summary>
     /// The work on one project that lives outside its terminals: the open pull requests of its GitHub repository with
-    /// their checks and place in the merge queue, its open issues, and its last merged pull requests with the times a
+    /// their checks and place in the merge queue, its open issues, and merged pull requests with the times a
     /// duration is measured from. Read with the user's own <c>gh</c> login by the daemon the project is on, once for
     /// everyone who asks. Read-only: nothing here writes to GitHub.
     /// </summary>
@@ -51,7 +51,7 @@ public static class GitHubWorkStates
 /// A repository's work. <see cref="State"/> is the last attempt; the lists are the last read that succeeded, from
 /// <see cref="ReadAt"/>, so a state other than <c>ok</c> with a <see cref="ReadAt"/> is old work shown as such, and
 /// without one there is nothing to show. Lists are the most recently updated first, empty and never null, and hold at
-/// most 50; the totals say how many there are.
+/// most 50; the totals say how many there are. <see cref="Merged"/> holds the 50 merged ones changed last, the last merged first.
 /// </summary>
 /// <param name="Text">What the state means in plain words; null when <c>ok</c>.</param>
 /// <param name="Repo"><c>owner/name</c>, on <paramref name="Host"/>; null without a GitHub repository.</param>
@@ -102,8 +102,8 @@ public sealed record GitHubPullRequest(
 
 /// <summary>
 /// The checks of a pull request's last commit. <see cref="State"/>: <c>none</c>, <c>failed</c>, <c>running</c> (none failed,
-/// some have not finished), <c>cancelled</c> (none failed or running, one was cancelled, so no verdict) or <c>passed</c>. The
-/// counts cover every check; the names, at most 10 each.
+/// some have not finished), <c>cancelled</c> (none failed or running, one was cancelled or
+/// never finished, so no verdict) or <c>passed</c>. The counts cover every check; the names, at most 10 each.
 /// </summary>
 public sealed record GitHubChecks(
     [property: JsonPropertyName("state")] string State,

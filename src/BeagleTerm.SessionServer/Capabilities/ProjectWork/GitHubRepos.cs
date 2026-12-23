@@ -10,7 +10,8 @@ namespace BeagleTerm.SessionServer.Capabilities.ProjectWork;
 /// <item>An answer younger than <see cref="Fresh"/> is given as it is.</item>
 /// <item>After that GitHub is asked whether any pull request or issue changed, with a conditional request that costs
 /// nothing when none did. The work is read again when one did, when a check or a merge queue is under way (their progress
-/// changes no pull request), and at least every <see cref="FullEvery"/>.</item>
+/// changes no pull request) or checks are about to start, and at least every <see cref="FullEvery"/>: a finished check that
+/// is run again shows by then.</item>
 /// <item>A login's points are its owner's: below <see cref="KeepPoints"/> of them reading pauses until GitHub fills them up.</item>
 /// </list>
 /// A failed read keeps the work of the last good one, with its time (<see cref="GitHubWork"/>).
@@ -21,6 +22,10 @@ internal sealed partial class GitHubRepos(IGitHubCli cli, TimeProvider? time = n
     internal static readonly TimeSpan FullEvery = TimeSpan.FromMinutes(5);
     /// <summary>How long to wait when GitHub says "too many" without saying until when.</summary>
     internal static readonly TimeSpan PauseUnsaid = TimeSpan.FromMinutes(1);
+    /// <summary>GitHub fills an allowance up every hour, so a longer pause can only be a clock that was set.</summary>
+    internal static readonly TimeSpan MaxPause = TimeSpan.FromHours(1);
+    /// <summary>How long after its last change a pull request without checks may still be about to get some.</summary>
+    internal static readonly TimeSpan ChecksStartWithin = TimeSpan.FromMinutes(5);
     internal const int KeepPoints = 1000;
     internal const int MaxRepos = 128;
     /// <summary>GitHub asks its callers not to send many requests at once.</summary>
@@ -77,7 +82,7 @@ internal sealed partial class GitHubRepos(IGitHubCli cli, TimeProvider? time = n
                     foreach (var old in _repos.Where(r => !r.Value.Read.Busy).OrderBy(r => r.Value.AskedAt).Take(MaxRepos / 4).ToList())
                         _repos.Remove(old.Key);
                 Repo made = null!;
-                made = new Repo { Read = new SharedRead<Held>(forced => ReadAsync(name, made, forced), h => _time.GetUtcNow() - h.TriedAt < Fresh) };
+                made = new Repo { Read = new SharedRead<Held>(forced => ReadAsync(name, made, forced), h => Younger(h.TriedAt, Fresh)) };
                 _repos[key] = repo = made;
             }
             repo.AskedAt = _time.GetUtcNow();
@@ -107,14 +112,22 @@ internal sealed partial class GitHubRepos(IGitHubCli cli, TimeProvider? time = n
         {
             var login = await cli.RunAsync(["auth", "status", "--hostname", name.Host], CancellationToken.None).ConfigureAwait(false);
             if (login is null) return Failed(name, last, GitHubWorkStates.NotInstalled);
-            if (login.ExitCode != 0) return new Held(NotGitHub(name.Host), _time.GetUtcNow(), null, null);
+            if (login.ExitCode != 0)
+            {
+                var said = login.Stdout + login.Stderr;
+                if (!login.Complete) return Failed(name, last, GitHubWorkStates.Error);
+                if (said.Contains("not logged into any", StringComparison.Ordinal) || said.Contains("not found among authenticated", StringComparison.Ordinal))
+                    return new Held(NotGitHub(name.Host), _time.GetUtcNow(), null, null);
+                // There is a login and gh could not try it, or it failed: the request below says which.
+                if (!said.Contains("log in to", StringComparison.Ordinal)) return Failed(name, last, GitHubWorkStates.Error);
+            }
         }
 
         // Asked before the read, never after it: a change between the two is then read once too often, not missed.
         var (changed, etag, stopped) = await ChangedAsync(name, last?.ETag).ConfigureAwait(false);
         if (stopped is not null) return Failed(name, last, stopped);
         var now = _time.GetUtcNow();
-        if (!forced && !changed && last?.ReadAt is { } readAt && now - readAt < FullEvery && !UnderWay(last.Work))
+        if (!forced && !changed && last?.ReadAt is { } readAt && Younger(readAt, FullEvery) && !UnderWay(last.Work, now))
             return last with
             {
                 TriedAt = now,
@@ -140,6 +153,7 @@ internal sealed partial class GitHubRepos(IGitHubCli cli, TimeProvider? time = n
         var answer = await cli.RunAsync(args, CancellationToken.None).ConfigureAwait(false);
         if (answer is null) return (true, null, GitHubWorkStates.NotInstalled);
         var status = answer.Complete ? StatusOf(answer.Stdout) : 0;
+        if (PointsOf(answer.Stdout) is { } points) Mind(name.Host, points);
         return status switch
         {
             304 => (false, etag, null),
@@ -157,10 +171,33 @@ internal sealed partial class GitHubRepos(IGitHubCli cli, TimeProvider? time = n
 
     private static int StatusOf(string response) => StatusLine().Match(response) is { Success: true } m ? int.Parse(m.Groups[1].ValueSpan) : 0;
 
-    private static string? ETagOf(string response)
+    [GeneratedRegex(@"^x-ratelimit-(remaining|limit|reset):[ \t]*(\d{1,10})[ \t]*\r?$", RegexOptions.IgnoreCase | RegexOptions.Multiline)]
+    private static partial Regex PointsLine();
+
+    private static string HeadersOf(string response)
     {
         var body = response.IndexOf("\r\n\r\n", StringComparison.Ordinal);
-        return ETagLine().Match(body < 0 ? response : response[..(body + 2)]) is { Success: true } m ? m.Groups[1].Value : null;
+        return body < 0 ? response : response[..(body + 2)];
+    }
+
+    private static string? ETagOf(string response) => ETagLine().Match(HeadersOf(response)) is { Success: true } m ? m.Groups[1].Value : null;
+
+    /// <summary>These requests have an allowance of their own, beside the one the full read is paid from.</summary>
+    private static GitHubPoints? PointsOf(string response)
+    {
+        long? remaining = null, limit = null, reset = null;
+        foreach (Match m in PointsLine().Matches(HeadersOf(response)))
+        {
+            var value = long.Parse(m.Groups[2].ValueSpan);
+            switch (m.Groups[1].Value.ToLowerInvariant())
+            {
+                case "remaining": remaining = value; break;
+                case "limit": limit = value; break;
+                default: reset = value; break;
+            }
+        }
+        return remaining is { } r && limit is { } l && reset is { } at
+            ? new GitHubPoints((int)Math.Min(r, int.MaxValue), (int)Math.Min(l, int.MaxValue), DateTimeOffset.FromUnixTimeSeconds(at)) : null;
     }
 
     /// <summary>What a request that gave no usable answer ran into. Exit 4 is gh's own "sign in first".</summary>
@@ -175,14 +212,21 @@ internal sealed partial class GitHubRepos(IGitHubCli cli, TimeProvider? time = n
     }
 
     /// <summary>Work that moves without its pull request changing.</summary>
-    private static bool UnderWay(GitHubWork work) =>
-        work.PullRequests.Any(p => p.Checks.Running > 0 || p.MergeQueue is not null || p.Mergeable == "unknown");
+    private static bool UnderWay(GitHubWork work, DateTimeOffset now) =>
+        work.PullRequests.Any(p => p.Checks.Running > 0 || p.MergeQueue is not null || p.Mergeable == "unknown"
+            || (p.Checks.State == "none" && now.ToUnixTimeMilliseconds() - p.UpdatedAt < ChecksStartWithin.TotalMilliseconds));
+
+    /// <summary>A time that lies ahead is not young: the clock was set back since.</summary>
+    private bool Younger(DateTimeOffset at, TimeSpan than) => _time.GetUtcNow() - at is var age && age >= TimeSpan.Zero && age < than;
 
     private void Mind(string host, GitHubPoints points)
     {
         // A server with a smaller allowance keeps a fifth of it.
         if (points.Remaining >= Math.Min(KeepPoints, points.Limit / 5)) return;
-        lock (_gate) _pausedUntil[host] = points.ResetAt;
+        var now = _time.GetUtcNow();
+        var until = points.ResetAt - now > MaxPause ? now + MaxPause : points.ResetAt;
+        lock (_gate)
+            if (!_pausedUntil.TryGetValue(host, out var set) || set < until) _pausedUntil[host] = until;
     }
 
     private DateTimeOffset? PausedUntil(string host)
@@ -190,7 +234,8 @@ internal sealed partial class GitHubRepos(IGitHubCli cli, TimeProvider? time = n
         lock (_gate)
         {
             if (!_pausedUntil.TryGetValue(host, out var until)) return null;
-            if (until > _time.GetUtcNow()) return until;
+            var left = until - _time.GetUtcNow();
+            if (left > TimeSpan.Zero && left <= MaxPause) return until;
             _pausedUntil.Remove(host);
             return null;
         }

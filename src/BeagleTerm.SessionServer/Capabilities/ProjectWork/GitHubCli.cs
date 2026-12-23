@@ -26,6 +26,7 @@ internal sealed class GitHubCli(Func<string?>? find = null) : IGitHubCli
     private static readonly Dictionary<string, string> Quiet = new()
     {
         ["GH_PROMPT_DISABLED"] = "1", ["GH_NO_UPDATE_NOTIFIER"] = "1", ["GH_DEBUG"] = "", ["NO_COLOR"] = "1", ["CLICOLOR_FORCE"] = "0",
+        ["GH_FORCE_TTY"] = "", ["GH_PAGER"] = "",
     };
 
     private readonly Func<string?> _find = find ?? Find;

@@ -7,7 +7,7 @@ import (
 )
 
 const projectWorkOK = `{"at":1766500000000,"key":"origin:github.com/acme/web","name":"web","github":{"state":"ok","repo":"acme/web",
- "checkedAt":1766499990000,"partial":false,"pullRequestsTotal":70,"issuesTotal":1,
+ "readAt":1766499700000,"checkedAt":1766499990000,"partial":false,"pullRequestsTotal":70,"issuesTotal":1,
  "pullRequests":[
   {"number":12,"title":"Fix \u001b]0;owned\u0007login","branch":"fix/login","draft":false,"createdAt":1766492800000,"mergeable":"conflicts","review":"required",
    "checks":{"state":"failed","failed":1,"running":2,"failedNames":["unit"]}},
@@ -29,7 +29,7 @@ func TestProjectWork_DefaultsToTheWorkingDirectoryAndPrintsWhatHoldsEachPullRequ
 		t.Error("refresh sent without --refresh")
 	}
 	for _, want := range []string{
-		"GitHub   acme/web", "Open pull requests (70, the 2 changed last)", "#12", "2h0m",
+		"GitHub   acme/web", "Checks   as of 5m ago", "Open pull requests (70, the 2 changed last)", "#12", "2h0m",
 		"1 check failed (unit), conflicts, review needed", "draft, 2 in the merge queue, checks passed",
 		"Open issues (1)", "Slow on Windows", "ann", "1.0",
 	} {
@@ -60,9 +60,10 @@ func TestProjectWork_NamesFoldersKeysAndRefresh(t *testing.T) {
 func TestProjectWork_SaysWhyThereIsNothingOrThatItIsOld(t *testing.T) {
 	c := &fakeCaller{answers: map[string][]string{"project.work": {
 		`{"at":1766500000000,"name":"web","github":{"state":"not-signed-in","text":"Run: gh auth login","repo":"acme/web"}}`,
-		`{"at":1766500000000,"name":"web","github":{"state":"error","text":"github.com could not be read just now","repo":"acme/web","checkedAt":1766499400000,
+		`{"at":1766500000000,"name":"web","github":{"state":"error","text":"github.com could not be read just now","repo":"acme/web","readAt":1766499400000,"checkedAt":1766499940000,
 		  "pullRequestsTotal":1,"pullRequests":[{"number":9,"title":"Old one","createdAt":1766499400000,"checks":{"state":"none"}}]}}`,
 		`ERR:No such project on this host|{"reason":"not-found"}`,
+		`ERR:Several projects have that name|{"reason":"ambiguous","candidates":[{"key":"origin:github.com/acme/web","name":"web"},{"key":"repo:/w/web","name":"web"}]}`,
 	}}}
 	_, out, _ := runProjectTest(t, c, false, "work", "web")
 	if !strings.Contains(out, "gh auth login") || strings.Contains(out, "Open pull requests") {
@@ -75,6 +76,10 @@ func TestProjectWork_SaysWhyThereIsNothingOrThatItIsOld(t *testing.T) {
 	code, _, errOut := runProjectTest(t, c, false, "work", "nope")
 	if code != exitNotFound || !strings.Contains(errOut, "No such project on this host: nope") {
 		t.Errorf("not found: %d %q", code, errOut)
+	}
+	code, _, errOut = runProjectTest(t, c, false, "work", "web")
+	if code != 1 || !strings.Contains(errOut, "web (origin:github.com/acme/web), web (repo:/w/web)") {
+		t.Errorf("ambiguous: %d %q", code, errOut)
 	}
 	if code, _, errOut = runProjectTest(t, c, false, "work", "--al"); code != 1 || !strings.Contains(errOut, "unexpected") {
 		t.Errorf("unknown flag: %d %q", code, errOut)

@@ -44,7 +44,8 @@ internal static class GitHubAnswer
 
     /// <summary>
     /// Reads <c>gh api graphql</c>'s answer. GitHub answers with data AND errors when it hides a part (a sign-on the login
-    /// has not done, say): that is the work, marked partial. Null: the text is no answer at all.
+    /// has not done, say): that is the work, marked partial. With any other error
+    /// the lists may lack what GitHub failed to read, so they are not taken. Null: the text is no answer at all.
     /// </summary>
     internal static GitHubRead? Parse(string json, string host)
     {
@@ -58,17 +59,20 @@ internal static class GitHubAnswer
             var data = Get(root, "data");
             var points = data is { } d && Get(d, "rateLimit") is { ValueKind: JsonValueKind.Object } r && Time(r, "resetAt") is { } reset
                 ? new GitHubPoints(Int(r, "remaining"), Int(r, "limit"), DateTimeOffset.FromUnixTimeMilliseconds(reset)) : (GitHubPoints?)null;
-            if (data is { } got && Get(got, "repository") is { ValueKind: JsonValueKind.Object } repo)
+            if (errors.All(Hidden) && data is { } got && Get(got, "repository") is { ValueKind: JsonValueKind.Object } repo)
                 return new GitHubRead(GitHubWorkStates.Ok, Work(repo, host, partial: errors.Count > 0), points);
             if (errors.Contains("RATE_LIMITED")) return new GitHubRead(GitHubWorkStates.RateLimited, null, points);
-            if (errors.Contains("NOT_FOUND") || errors.Contains("FORBIDDEN")) return new GitHubRead(GitHubWorkStates.NotFound, null, points);
-            return errors.Count > 0 ? new GitHubRead(GitHubWorkStates.Error, null, points) : null;
+            if (errors.Count == 0) return null;
+            return new GitHubRead(errors.All(Hidden) ? GitHubWorkStates.NotFound : GitHubWorkStates.Error, null, points);
         }
         catch (Exception ex) when (ex is JsonException or InvalidOperationException or FormatException)
         {
             return null;
         }
     }
+
+    /// <summary>GitHub would not show a part to this login, now or on the next read.</summary>
+    private static bool Hidden(string error) => error is "FORBIDDEN" or "INSUFFICIENT_SCOPES" or "NOT_FOUND";
 
     private static GitHubWork Work(JsonElement repo, string host, bool partial)
     {
@@ -79,7 +83,8 @@ internal static class GitHubAnswer
         {
             PullRequests = Nodes(open).Select(PullRequest).ToList(),
             Issues = Nodes(issues).Select(Issue).ToList(),
-            Merged = Nodes(Get(repo, "merged")).Select(Merged).OfType<GitHubMergedPullRequest>().ToList(),
+            Merged = Nodes(Get(repo, "merged")).Select(Merged).OfType<GitHubMergedPullRequest>()
+                .OrderByDescending(m => m.MergedAt).ToList(),
         };
     }
 
@@ -124,8 +129,9 @@ internal static class GitHubAnswer
     {
         "SUCCESS" => Outcome.Passed,
         "FAILURE" or "ERROR" or "TIMED_OUT" or "STARTUP_FAILURE" or "ACTION_REQUIRED" => Outcome.Failed,
-        "CANCELLED" => Outcome.Cancelled,
-        "SKIPPED" or "NEUTRAL" or "STALE" => Outcome.Skipped,
+        // STALE: GitHub gave up on a check that never finished.
+        "CANCELLED" or "STALE" => Outcome.Cancelled,
+        "SKIPPED" or "NEUTRAL" => Outcome.Skipped,
         _ => Outcome.Running,
     };
 
@@ -148,7 +154,7 @@ internal static class GitHubAnswer
             if (into is { Count: < MaxNames } && name.Length > 0) into.Add(name);
         }
         int Of(Outcome o) => counts[(int)o];
-        // A cancelled check gave no verdict, so with nothing failed or running it is not a pass.
+        // A cancelled or abandoned check gave no verdict, so with nothing failed or running it is not a pass.
         var stateOf = Of(Outcome.Failed) > 0 ? "failed" : Of(Outcome.Running) > 0 ? "running"
             : Of(Outcome.Cancelled) > 0 ? "cancelled" : Of(Outcome.Passed) + Of(Outcome.Skipped) > 0 ? "passed" : "none";
         return new GitHubChecks(stateOf, Of(Outcome.Passed), Of(Outcome.Failed), Of(Outcome.Cancelled), Of(Outcome.Skipped),

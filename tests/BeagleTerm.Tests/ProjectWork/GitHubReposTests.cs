@@ -89,6 +89,7 @@ public sealed class GitHubReposTests
     [InlineData("SUCCESS", "IN_PROGRESS", "IN_PROGRESS", "running")]
     [InlineData("SUCCESS", "SOMETHING_NEW", "COMPLETED", "running")]
     [InlineData("SUCCESS", "CANCELLED", "COMPLETED", "cancelled")]
+    [InlineData("SUCCESS", "STALE", "COMPLETED", "cancelled")]
     [InlineData("SUCCESS", "NEUTRAL", "COMPLETED", "passed")]
     public async Task ChecksAreSummedUp_AndNothingUnfinishedIsCalledAPass(string one, string other, string status, string state)
     {
@@ -135,6 +136,62 @@ public sealed class GitHubReposTests
         Assert.Equal(3, _gh.Reads);
         await Get(refresh: true);
         Assert.Equal(4, _gh.Reads);
+    }
+
+    [Fact]
+    public async Task ACheckRunAgain_WhichChangesNoPullRequest_ShowsWithinFiveMinutes_AndReadAtSaysHowOldChecksAre()
+    {
+        await Get();
+        _gh.Body = Work(Pr("""{"checkRunCountsByState":[{"state":"FAILURE","count":1}],"statusContextCountsByState":[],"nodes":[]}"""));
+        _time.Advance(GitHubRepos.Fresh);
+        var before = await Get();
+        Assert.Equal(("passed", true), (before.PullRequests[0].Checks.State, before.ReadAt < before.CheckedAt));
+        _time.Advance(GitHubRepos.FullEvery - GitHubRepos.Fresh);
+        Assert.Equal("failed", (await Get()).PullRequests[0].Checks.State);
+    }
+
+    [Fact]
+    public async Task APullRequestJustChangedWithoutChecks_IsReadAgain_ForTheyMayBeAboutToStart()
+    {
+        const string none = """{"checkRunCountsByState":[],"statusContextCountsByState":[],"nodes":[]}""";
+        _gh.Body = Work(Pr(none).Replace("2026-12-02T10:00:00Z", "2026-12-23T11:59:00Z"));
+        await Get();
+        _time.Advance(GitHubRepos.Fresh);
+        await Get();
+        Assert.Equal(2, _gh.Reads);
+        _time.Advance(GitHubRepos.ChecksStartWithin); // that long without any: it has none
+        await Get();
+        var reads = _gh.Reads;
+        _time.Advance(GitHubRepos.Fresh);
+        await Get();
+        Assert.Equal(reads, _gh.Reads);
+    }
+
+    [Fact]
+    public async Task MergedPullRequests_AreInTheOrderTheyWereMerged()
+    {
+        const string old = """{"number":9,"title":"Old",""";
+        _gh.Body = Work(Pr()).Replace(old, """{"number":8,"title":"Older","headRefName":"o","createdAt":"2026-11-01T00:00:00Z","mergedAt":"2026-11-02T00:00:00Z"},""" + old);
+        Assert.Equal([9, 8], (await Get()).Merged.Select(m => m.Number));
+    }
+
+    [Fact]
+    public async Task TheAllowanceOfTheQuestion_IsKeptToo()
+    {
+        _gh.Instead = a => a[1] == "graphql" ? null
+            : new("HTTP/2.0 200 OK\r\nX-Ratelimit-Limit: 5000\r\nX-Ratelimit-Remaining: 900\r\nX-Ratelimit-Reset: "
+                + _time.GetUtcNow().AddMinutes(30).ToUnixTimeSeconds() + "\r\n\r\n[]", "", 0);
+        await Get();
+        var paused = await Get(refresh: true);
+        Assert.Equal((GitHubWorkStates.RateLimited, (long?)_time.GetUtcNow().AddMinutes(30).ToUnixTimeMilliseconds()), (paused.State, paused.ResumesAt));
+    }
+
+    [Fact]
+    public async Task AClockThatIsWrong_HoldsNothingBackForLongerThanAnHour()
+    {
+        _gh.Body = Work(Pr(), remaining: 900).Replace("2026-12-23T13:00:00Z", "2027-12-23T13:00:00Z");
+        await Get();
+        Assert.Equal(_time.GetUtcNow().Add(GitHubRepos.MaxPause).ToUnixTimeMilliseconds(), (await Get(refresh: true)).ResumesAt);
     }
 
     [Fact]
@@ -205,6 +262,9 @@ public sealed class GitHubReposTests
         _gh.Body = Work(Pr(), errors: ""","errors":[{"type":"FORBIDDEN","message":"sso"}]""");
         var work = await Get();
         Assert.Equal((GitHubWorkStates.Ok, true, 1), (work.State, work.Partial, work.PullRequests.Count));
+        _gh.Body = Work("", errors: ""","errors":[{"type":"FORBIDDEN"},{"message":"Something went wrong"}]""");
+        work = await Get(refresh: true);
+        Assert.Equal((GitHubWorkStates.Error, 1), (work.State, work.PullRequests.Count)); // the last lists, not the short ones
         _gh.Body = """{"data":{"repository":null},"errors":[{"type":"NOT_FOUND"}]}""";
         Assert.Equal(GitHubWorkStates.NotFound, (await Get(refresh: true)).State);
     }
@@ -233,6 +293,19 @@ public sealed class GitHubReposTests
         Assert.Equal(GitHubWorkStates.Ok, (await Get("git.example.com/acme/web", refresh: true)).State);
         Assert.Contains("git.example.com", _gh.Last);
         Assert.Equal(("github.com", "acme/web"), (GitHubRepos.Parse("ssh.github.com:443/acme/web")!.Value.Host, GitHubRepos.Parse("ssh.github.com:443/acme/web")!.Value.Full));
+    }
+
+    [Theory]
+    [InlineData("git.example.com\n  X Timeout trying to log in to git.example.com account ann", true, GitHubWorkStates.Error)]
+    [InlineData("git.example.com\n  X Failed to log in to git.example.com account ann\n  - The token is invalid.", true, GitHubWorkStates.NotSignedIn)]
+    [InlineData("something else", true, GitHubWorkStates.Error)]
+    [InlineData("", false, GitHubWorkStates.Error)]
+    public async Task AnotherHost_ThatDoesNotAnswer_IsNotCalledOneWithoutALogin(string said, bool complete, string state)
+    {
+        _gh.Instead = a => a[0] == "auth" ? new("", said, 1, complete)
+            : state == GitHubWorkStates.NotSignedIn ? new("HTTP/2.0 401 Unauthorized\r\n\r\n{}", "gh: Bad credentials (HTTP 401)", 1)
+            : new("", "error connecting to git.example.com", 1);
+        Assert.Equal(state, (await Get("git.example.com/acme/web")).State);
     }
 
     [Fact]
