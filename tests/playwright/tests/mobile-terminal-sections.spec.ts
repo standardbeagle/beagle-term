@@ -1,3 +1,4 @@
+// e2e: linux
 /**
  * The phone's Terminals tab opens by state (`src/mobile/terminal-sections.ts`): Needs you, Working, Idle, Ended, each
  * card in its section with the most recently active first, and a terminal that starts asking moves to the top section.

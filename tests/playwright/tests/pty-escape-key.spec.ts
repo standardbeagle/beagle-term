@@ -1,3 +1,4 @@
+// e2e: windows: local shell or ConPTY terminal
 import { test, expect } from '../fixtures/shared';
 import type { Locator, Page } from '@playwright/test';
 import { randomUUID } from 'node:crypto';
@@ -233,6 +234,58 @@ test('a focused terminal keeps every key from the page, and Ctrl+Shift+Tab hands
     await focusPane(p);
     await expect(page.locator(`${ACTIVE} [data-testid="focus-hint"] kbd`), 'the hint does not name the way out of the terminal')
       .toHaveText('Ctrl+Shift+Tab', { timeout: 5_000 });
+
+    // On half a screen, too: the hint stays in the entry, so the machine beside it can still be picked.
+    const wide = page.viewportSize()!;
+    try {
+      for (const width of [960, 683]) {
+        await page.setViewportSize({ width, height: 1040 });
+        await expect(page.locator(`${ACTIVE} [data-testid="focus-hint"] kbd`)).toBeVisible();
+        await page.locator(`${ACTIVE} [data-testid="console-target"]`).click({ trial: true, timeout: 5_000 });
+        // Where the entry is short, the keys stand in its text's place, never over it.
+        const shown = await page.locator(`${ACTIVE} .input-wrapper`).evaluate((el) => ({
+          short: el.clientWidth < 28 * parseFloat(getComputedStyle(el).fontSize),
+          text: [...el.querySelectorAll('.entry-placeholder')].map((text) => getComputedStyle(text).visibility),
+          keysCut: el.querySelector('[data-testid="focus-hint"]')!.scrollWidth - el.querySelector('[data-testid="focus-hint"]')!.clientWidth,
+        }));
+        expect(shown.keysCut, `the way out is cut in a window ${width} px wide`).toBeLessThanOrEqual(0);
+        if (shown.short) expect(shown.text, `the entry's text lies under the hint in a window ${width} px wide`).toEqual(['hidden']);
+      }
+      // Nor over a line left in it: where the entry is short, the hint makes way.
+      const left = 'echo a line that was left here';
+      await textarea(page).fill(left);
+      await focusPane(p);
+      let besideIt = 0; // How often the entry was neither short nor wide: where the keys stand alone.
+      for (const width of [1366, 1100, 960, 880, 820, 760, 683]) {
+        await page.setViewportSize({ width, height: 1040 });
+        const { room, gap } = await page.locator(`${ACTIVE} .input-wrapper`).evaluate((el, line) => {
+          const room = el.clientWidth / parseFloat(getComputedStyle(el).fontSize);
+          const hint = el.querySelector('[data-testid="focus-hint"] kbd')!.getBoundingClientRect();
+          if (hint.width === 0) return { room, gap: null };
+          const entry = el.querySelector('textarea')!;
+          const style = getComputedStyle(entry);
+          const pen = document.createElement('canvas').getContext('2d')!;
+          pen.font = `${style.fontSize} ${style.fontFamily}`;
+          return { room, gap: hint.left - entry.getBoundingClientRect().left - parseFloat(style.paddingLeft) - pen.measureText(line).width };
+        }, left);
+        if (room <= 28) continue;
+        if (room <= 44) besideIt++;
+        expect(gap, `the way out is not shown in a window ${width} px wide`).not.toBeNull();
+        expect(gap, `the hint lies over the line left in the entry in a window ${width} px wide`).toBeGreaterThanOrEqual(0);
+      }
+      expect(besideIt, 'no window gave the entry the width in which the keys stand alone').toBeGreaterThan(0);
+      const short = await page.locator(`${ACTIVE} .input-wrapper`)
+        .evaluate((el) => el.clientWidth < 28 * parseFloat(getComputedStyle(el).fontSize));
+      expect(short, 'the entry is not short in a window 683 px wide').toBe(true);
+      await expect(page.locator(`${ACTIVE} [data-testid="focus-hint"]`)).toBeHidden();
+    } finally {
+      await page.setViewportSize(wide);
+    }
+    await expect(page.locator(`${ACTIVE} [data-testid="focus-hint"]`)).toBeVisible();
+    await textarea(page).fill('');
+    await focusPane(p);
+    // Clearing the entry pressed a key there: only the terminal's own keys count from here.
+    await page.evaluate(() => { (window as unknown as { __kb: unknown[] }).__kb.length = 0; });
 
     for (const chord of ['Control+Equal', 'Control+Minus', 'Control+Shift+R', 'Control+Shift+I', 'Control+Shift+J']) {
       await page.keyboard.press(chord);

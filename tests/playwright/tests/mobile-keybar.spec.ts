@@ -1,3 +1,4 @@
+// e2e: windows: local shell or ConPTY terminal
 /**
  * The phone's key bar at real phone widths with the on-screen keyboard up: one row that never scrolls sideways,
  * Enter always on screen, every key a 44px target, and the rest behind ⋯ (src/mobile/key-bar.ts).

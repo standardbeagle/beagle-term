@@ -1,3 +1,4 @@
+// e2e: windows: branches on win32
 /**
  * The window verbs of `bctl`, driven for real: the CLI finds the running backend's control
  * socket, sends `window:command`, and the page reacts. The CLI is built from source here

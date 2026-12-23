@@ -1,3 +1,4 @@
+// e2e: windows: not yet tried on Linux
 import { mkdirSync, writeFileSync, chmodSync } from 'node:fs';
 import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';

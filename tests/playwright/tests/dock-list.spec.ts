@@ -1,3 +1,4 @@
+// e2e: linux
 /**
  * The lists of running programs, the dock's two column types and the rail's rows, with one, five and twelve of them.
  *

@@ -1,3 +1,4 @@
+// e2e: linux
 /**
  * A click on a CLI's row in the rail opens it at its latest output (reveal-latest.ts): the
  * history scrolled up and left that way is brought to its bottom — after the panel is laid out,

@@ -1,3 +1,4 @@
+// e2e: windows: local shell or ConPTY terminal
 /**
  * Slash commands: /edit, /claude, /x, Ctrl+L, /help.
  *

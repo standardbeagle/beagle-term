@@ -1,3 +1,4 @@
+// e2e: windows: local shell or ConPTY terminal
 import { test, expect } from '@playwright/test';
 import type { Page } from '@playwright/test';
 import {

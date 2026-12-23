@@ -1,3 +1,4 @@
+// e2e: linux
 /**
  * The phone's terminal view wraps long lines and makes links tappable (docs/design/web-client/DESIGN.md, "Mobile UI ›
  * Terminal view"), on a phone viewport against the same backend the desktop window uses.

@@ -1,3 +1,4 @@
+// e2e: linux
 /**
  * Docking and bringing back in quick succession ends where the user left it, in the window and in the daemon.
  *
