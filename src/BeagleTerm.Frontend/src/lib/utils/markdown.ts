@@ -1,6 +1,7 @@
 // Heavy (marked + KaTeX + its CSS + DOMPurify): never import this statically from startup code.
 // Chats reach it through `markdown-renderer.svelte.ts`, which loads it on first use.
 import { count, full, moment } from '$lib/utils/formats.svelte';
+import { linkedInstant } from '$lib/utils/time-link';
 import { Marked, type MarkedExtension, type TokenizerExtension, type RendererExtension } from 'marked';
 import katex from 'katex';
 import 'katex/dist/katex.min.css';
@@ -318,14 +319,10 @@ export function renderDocument(
 // for a window without this rule (it drops the unknown scheme and keeps the words). This window says
 // the moment in the reader's own zone and formats instead, with the zone on hover.
 
-/** Only a moment that names its zone: a local time without one is what this replaces. */
-const MOMENT = /^time:(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2}(?:\.\d{1,9})?)?(?:Z|[+-]\d{2}:\d{2}))$/i;
-
 /** The `<time>` for a `time:` link; false (marked's own link) for any other, or for no real moment. */
 function momentLink(href: string): string | false {
-  const written = MOMENT.exec(href);
-  const at = written ? Date.parse(written[1]) : NaN;
-  if (!Number.isFinite(at)) return false;
+  const at = linkedInstant(href);
+  if (at === null) return false;
   return `<time datetime="${new Date(at).toISOString()}" title="${escapeHtml(full(at))}">${escapeHtml(moment(at, Date.now()))}</time>`;
 }
 

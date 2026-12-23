@@ -144,7 +144,7 @@ internal sealed class FleetRunCollector : IDisposable
     public FleetRunStatsWire Stats(int days, TimeZoneInfo? zone = null)
     {
         EnsureLoaded();
-        return FleetRunStats.Build(History.Rows(), days, _time.GetUtcNow(), zone ?? TimeZoneInfo.FindSystemTimeZoneById(ViewerFormatsBook.Here.TimeZone), Collection());
+        return FleetRunStats.Build(History.Rows(), days, _time.GetUtcNow(), zone ?? ViewerFormatsBook.Here.ZoneOrUtc(), Collection());
     }
 
     public void Dispose() => _cts.Cancel();

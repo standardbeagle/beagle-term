@@ -18,9 +18,19 @@ func TestFormatsVectors(t *testing.T) {
 			Name, Locale, TimeZone, HourCycle, Time, Clock, ZoneLabel string
 			At, Now                                                   time.Time
 		}
+		Links []struct {
+			Href string
+			At   *time.Time
+		}
 	}
 	if err := json.Unmarshal(raw, &v); err != nil || len(v.Cases) == 0 {
 		t.Fatalf("no cases: %v", err)
+	}
+	for _, l := range v.Links {
+		at, ok := linkedInstant(l.Href)
+		if ok != (l.At != nil) || ok && !at.Equal(*l.At) {
+			t.Errorf("%s: got %v %v, want %v", l.Href, at, ok, l.At)
+		}
 	}
 	for _, c := range v.Cases {
 		f := viewerFormats{Locale: c.Locale, TimeZone: c.TimeZone, HourCycle: c.HourCycle}
@@ -79,7 +89,7 @@ func TestListsSayTimesInTheUsersZone(t *testing.T) {
 	if got := noticeWhen("2026-12-10T19:55:00Z", now); got != "2026-12-11" {
 		t.Errorf("notice list: %q", got)
 	}
-	if got := localTimes("Resets [19:55 UTC](time:2026-12-21T19:55:00Z), [then](time:soon) or [docs](https://x.y)", now); got != "Resets 01:25, [then](time:soon) or [docs](https://x.y)" {
+	if got := localTimes("Resets [19:55 UTC](time:2026-12-21T19:55:00Z), [then](time:soon) or [docs](https://x.y)", now); got != "Resets 01:25, then or [docs](https://x.y)" {
 		t.Errorf("time link: %q", got)
 	}
 	if got := shortDate("2026-12-10T19:55:00Z"); got != "2026-12-11" {

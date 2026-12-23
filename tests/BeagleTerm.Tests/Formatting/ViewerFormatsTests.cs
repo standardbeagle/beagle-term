@@ -44,8 +44,14 @@ public sealed class ViewerFormatsTests
     [InlineData("en-US", "h12", "1:25:30 AM UTC+5:30")]
     [InlineData("en-GB", "h23", "01:25:30 UTC+5:30")]
     [InlineData("fi-FI", "h23", "01.25.30 UTC+5:30")]
+    [InlineData("fr-CA", "h23", "01:25:30 UTC+5:30")]
     public void ADeadline_HasItsSecondsAndZone(string locale, string clock, string expected) =>
         Assert.Equal(expected, new ViewerFormats(locale, "Asia/Kolkata", clock, 1).ExactClock(new DateTimeOffset(2026, 12, 21, 19, 55, 30, TimeSpan.Zero)));
+
+    /// <summary>A slim host without zone data still counts its days (fleet.stats).</summary>
+    [Fact]
+    public void AZoneThisHostHasNoDataFor_IsUtc() =>
+        Assert.Equal(TimeZoneInfo.Utc, new ViewerFormats("en-US", "America/Nowhere_Yet", "h12", 7).ZoneOrUtc());
 
     /// <summary>What browsers report. Refusing the name would lose the user's language and clock too.</summary>
     [Theory]

@@ -69,6 +69,7 @@ func askFormats() viewerFormats {
 		return formatsWithoutDaemon(os.Getenv)
 	}
 	defer c.Close()
+	c.silence = 3 * time.Second // How a time is written is not worth waiting for a session server that hangs.
 	var f viewerFormats
 	raw, err := c.Call("formats.get", map[string]any{})
 	if err != nil || json.Unmarshal(raw, &f) != nil || f.TimeZone == "" {
@@ -205,13 +206,28 @@ func formatsMCPTool() mcpTool {
 
 // timeLink is an instant in a notice's or surface's markdown: [Wed 1:55 PM](time:2026-12-23T19:55:00Z). The window writes
 // it in its own zone; a terminal gets the user's here.
-var timeLink = regexp.MustCompile(`\[[^\]\n]*\]\(time:([0-9TZ:.+-]+)\)`)
+var timeLink = regexp.MustCompile(`\[([^\]\n]*)\]\((time:[^)\s]*)\)`)
 
+// linkedInstant is the instant a time: link names, held to the links of formats-vectors.json as the window is.
+func linkedInstant(href string) (time.Time, bool) {
+	written, isTime := strings.CutPrefix(href, "time:")
+	if !isTime {
+		return time.Time{}, false
+	}
+	at, err := time.Parse(time.RFC3339Nano, written)
+	if err != nil {
+		at, err = time.Parse("2006-01-02T15:04Z07:00", written)
+	}
+	return at, err == nil
+}
+
+// localTimes writes each time: link as the user's time, or as its own words when it names no instant.
 func localTimes(s string, now time.Time) string {
 	return timeLink.ReplaceAllStringFunc(s, func(m string) string {
-		at, err := time.Parse(time.RFC3339Nano, timeLink.FindStringSubmatch(m)[1])
-		if err != nil {
-			return m
+		link := timeLink.FindStringSubmatch(m)
+		at, ok := linkedInstant(link[2])
+		if !ok {
+			return link[1]
 		}
 		return userFormats().clock(at, now)
 	})
