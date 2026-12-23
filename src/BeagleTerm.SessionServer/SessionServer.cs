@@ -590,6 +590,9 @@ public sealed partial class SessionServer : IAsyncDisposable
     /// <summary>Test seam: the mailboxes of this daemon.</summary>
     internal ProcessMailboxes MailboxesForTests => _messageHandler.Mailboxes;
 
+    /// <summary>Test seam: the posts of this daemon.</summary>
+    internal Posts.PostStore PostsForTests => _noticeHandler.Store;
+
     /// <summary>The <c>process.*</c> handler, for tests that check what it holds.</summary>
     internal ProcessRpcHandler ProcessHandlerForTests => _processHandler;
 
