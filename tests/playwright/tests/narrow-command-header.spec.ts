@@ -54,8 +54,9 @@ test('in a narrow window the command stays readable and its buttons go below it'
   for (const width of [390, 320]) {
     await page.setViewportSize({ width, height: 820 });
     await expect.poll(async () => (await measure(header)).below, { message: `at ${width} px the buttons are below the command` }).toBe(wide.buttons);
+    // The panes beside it close over a moment, and the header grows while they do.
+    await expect.poll(async () => (await measure(header)).text, { message: `at ${width} px the command is readable` }).toBeGreaterThan(180);
     const m = await measure(header);
-    expect(m.text, `at ${width} px the command is readable: ${JSON.stringify(m)}`).toBeGreaterThan(180);
     expect(m.outside, `at ${width} px every button is inside the header`).toEqual([]);
     expect(m.height, `at ${width} px the header is taller by its button lines only: ${JSON.stringify(m)}`)
       .toBeLessThan(wide.height + m.rows * (wide.height + 4));
@@ -128,7 +129,7 @@ test('at no width does a label lie over the buttons', async ({ page }) => {
   expect(await widthsWithOverlap(page, failed.locator('.command-header')), 'the exit code').toEqual([]);
 
   const input = page.locator('.command-input textarea:visible').first();
-  await input.fill('Start-Sleep -Seconds 30');
+  await input.fill("Start-Sleep -Seconds 30; 'the quick brown fox jumps over the lazy dog'");
   await input.press('Enter');
   const block = page.locator('.execution-block:visible').last();
   await expect(block.getByTestId('execution-stop')).toHaveAttribute('data-state', 'stop', { timeout: 30_000 });
@@ -137,6 +138,12 @@ test('at no width does a label lie over the buttons', async ({ page }) => {
   await expect(label).toBeVisible({ timeout: 10_000 });
   await expect(block.getByTestId('execution-rerun')).toBeVisible();
   expect(await widthsWithOverlap(page, block.locator('.command-header')), '(cancelled)').toEqual([]);
+  // The long command is cut, not the few letters that say how it ended.
+  for (const width of [700, 390]) {
+    await page.setViewportSize({ width, height: 820 });
+    await expect.poll(() => label.evaluate((el) => el.scrollWidth - el.clientWidth), { message: `at ${width} px the label is whole` }).toBeLessThanOrEqual(1);
+  }
+  await page.setViewportSize({ width: 1400, height: 820 });
   // This one needs a server that lost the command; its words in the same place are cut the same way.
   await label.evaluate((el) => { el.textContent = 'Ended \u2014 the server no longer has this command'; });
   expect(await widthsWithOverlap(page, block.locator('.command-header')), 'a long label').toEqual([]);

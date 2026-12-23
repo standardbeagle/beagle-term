@@ -1141,6 +1141,12 @@
     font-weight: bold;
   }
 
+  /* The command, the last line and the place give way first (down to the command's own minimum), so a label is cut only
+     when nothing else is left to cut. */
+  .what > .command, .what > .last-line, .what > .pty-context {
+    flex-shrink: 1000;
+  }
+
   .command {
     color: var(--fg-primary);
     min-width: 0;
