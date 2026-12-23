@@ -58,14 +58,15 @@ export function postOfSurface(list: readonly Post[], hostKey: string, ownerProce
 
 /**
  * What a terminal's marker counts: the posts it OWNS that still take an answer, oldest first (the one the
- * marker opens). Owners are the daemon process ids behind the terminal; another agent's posts never count,
+ * marker opens). One that was read or cleared is no longer counted, as in the Inbox: it stays in the project's notices,
+ * unanswered. Owners are the daemon process ids behind the terminal; another agent's posts never count,
  * whatever is beside it on screen.
  */
 export function askingPostsOf(list: readonly Post[], owners: readonly (string | null | undefined)[]): Post[] {
   const ids = new Set(owners.filter((o): o is string => !!o));
   if (ids.size === 0) return [];
   return list
-    .filter((p) => !postFinished(p) && p.dismissedAt === null && !!p.from.processId && ids.has(p.from.processId))
+    .filter((p) => !postFinished(p) && p.dismissedAt === null && p.readAt === null && !!p.from.processId && ids.has(p.from.processId))
     .sort((a, b) => a.createdAt.localeCompare(b.createdAt));
 }
 

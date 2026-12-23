@@ -21,27 +21,41 @@ export function consentEvidence(q: Pick<SecretConsentQuestion, 'names'>): string
   return `Asking whether ${names} may be used on this host`;
 }
 
-/** Activity id (the daemon's process id when known) → evidence, for every process on an asked host. */
+/** What a terminal shows while a consent question waits: its words, and which question it is. */
+export interface ConsentHold {
+  evidence: string;
+  ask: string;
+}
+
+/**
+ * Activity id (the daemon's process id when known) → its hold, for every process on an asked host. A host with several
+ * questions shows the first the user has not cleared: one put away must not hide the next.
+ */
 export function consentHolds(
   questions: readonly SecretConsentQuestion[],
   processes: Iterable<ConsentProcess>,
-  keyOf: (p: ConsentProcess) => string
-): Map<string, string> {
-  const byHost = new Map<string, string>();
-  for (const q of questions) if (q.connectionKey && !byHost.has(q.connectionKey)) byHost.set(q.connectionKey, consentEvidence(q));
-  const holds = new Map<string, string>();
+  keyOf: (p: ConsentProcess) => string,
+  cleared: (ask: string) => boolean
+): Map<string, ConsentHold> {
+  const byHost = new Map<string, ConsentHold>();
+  for (const q of questions) {
+    if (!q.connectionKey) continue;
+    const shown = byHost.get(q.connectionKey);
+    if (!shown || (cleared(shown.ask) && !cleared(q.correlationId))) byHost.set(q.connectionKey, { evidence: consentEvidence(q), ask: q.correlationId });
+  }
+  const holds = new Map<string, ConsentHold>();
   if (byHost.size === 0) return holds;
   for (const p of processes) {
-    const evidence = byHost.get(keyOf(p));
-    if (evidence) holds.set(p.daemonProcessId ?? p.id, evidence);
+    const hold = byHost.get(keyOf(p));
+    if (hold) holds.set(p.daemonProcessId ?? p.id, hold);
   }
   return holds;
 }
 
 /** Brings the store's holds to `next`: holds what is asked, releases what no longer is. */
 export function syncConsentHolds(
-  store: { hold(id: string, evidence: string): void; release(id: string): void; heldIds(): string[] },
-  next: Map<string, string>,
+  store: { hold(id: string, evidence: string, ask: string): void; release(id: string): void; heldIds(): string[] },
+  next: Map<string, ConsentHold>,
   owned: Set<string>
 ): void {
   for (const id of [...owned]) {
@@ -50,8 +64,8 @@ export function syncConsentHolds(
       owned.delete(id);
     }
   }
-  for (const [id, evidence] of next) {
-    store.hold(id, evidence);
+  for (const [id, { evidence, ask }] of next) {
+    store.hold(id, evidence, ask);
     owned.add(id);
   }
 }

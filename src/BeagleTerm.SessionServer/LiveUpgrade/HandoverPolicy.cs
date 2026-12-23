@@ -63,7 +63,7 @@ internal static class HandoverPolicy
         // What a terminal is called, does and waits for (in the manifest), and its end. Killing one takes a grace, then a wait for the
         // kernel: over 5 s only for a program that cannot be killed, or several stubborn ones in one pane.kill. Waited for all the same, as
         // desktop.shutdown is: what comes after the stop (the check marked cancelled, the desktop's rows forgotten) is handed over.
-        "process.rename", "process.tag", "process.reportActivity", "process.reportWaits", "process.settleOutcome", "process.look",
+        "process.rename", "process.tag", "process.reportActivity", "process.reportWaits", "process.settleOutcome", "process.setAttention", "process.look",
         "process.pressBadge", "process.place", "process.queue", "process.kill",
         "pane.kill", "pane.setTitle", "pane.break", "pane.join", "pane.layout", "pane.renameWindow",
         "session.close", "session.rename", "operation.cancel",

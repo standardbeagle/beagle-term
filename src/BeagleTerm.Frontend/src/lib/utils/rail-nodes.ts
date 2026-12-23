@@ -118,8 +118,12 @@ export type RailNode =
       kind: 'agent'; threadKey: string; slotId: string; provider: AgentProvider; ownerProcessId: string | null;
       /** The desktop process that IS this chat (an agent process, 90a4a139), when it has one. */
       processId?: string;
+      /** What it is asking right now, for a clear to name; absent when it asks nothing. */
+      askKey?: string;
     })
-  | (RailNodeBase & { kind: 'task'; taskId: string; worker: 'none' | 'live' | 'ended' | 'unknown'; changed?: number })
+  | (RailNodeBase & { kind: 'task'; taskId: string; worker: 'none' | 'live' | 'ended' | 'unknown'; changed?: number;
+      /** The daemon id of the terminal its worker runs in, while it runs: what the row's state is about. */
+      workerActivityId?: string })
   | (RailNodeBase & { kind: 'panel'; panelId: string; repoPath: string });
 
 export type RailNodeKind = RailNode['kind'];
@@ -149,6 +153,7 @@ export interface ChatFacts {
   connected: boolean;
   processing: boolean;
   blockedOnUser: boolean;
+  askKey?: string | null;
   blockedSince?: number;
 }
 
@@ -318,7 +323,8 @@ export function buildDesktopNodes(
       slotId: c.slotId,
       provider: c.provider,
       ownerProcessId: c.ownerProcessId,
-      ...(c.processId ? { processId: c.processId } : {})
+      ...(c.processId ? { processId: c.processId } : {}),
+      ...(c.blockedOnUser && c.askKey ? { askKey: c.askKey } : {})
     };
   };
 
@@ -345,7 +351,8 @@ export function buildDesktopNodes(
       activate: { to: 'task', desktopId, taskId: t.id, ownerProcessId: t.ownerProcessId },
       taskId: t.id,
       worker,
-      ...(t.changed > 0 ? { changed: t.changed } : {})
+      ...(t.changed > 0 ? { changed: t.changed } : {}),
+      ...(workerNode?.kind === 'terminal' && workerNode.activityId ? { workerActivityId: workerNode.activityId } : {})
     };
   };
 

@@ -160,6 +160,8 @@ public class WindowAuthorityInvariantTests
             (Needs.Any, "process.answerPrompt: the user's press on an answer button, in the window or on a paired phone; agents and bctl are refused"),
         [Ss + "ProcessRpcHandler.Why.cs::if (!client.IsWindow)"] =
             (Needs.Any, "process.reportWaits: facts for the why-line (a run queued for a terminal); display text under a TTL, it acts on nothing"),
+        [Ss + "ProcessRpcHandler.WaitAttention.cs::if (!client.IsWindow)"] =
+            (Needs.Any, "process.setAttention: the user clearing or ignoring a terminal's ask, on any device; it answers and changes no terminal"),
         [Ss + "ProcessRpcHandler.Look.cs::if (!client.IsWindow)"] =
             (Needs.Any, "process.look: the user looking at a terminal, on any device, is the user reading it; it only reads, never acts"),
         [Ss + "Projects/ProjectRpcHandler.cs::if (!client.IsWindow)"] =
