@@ -75,6 +75,23 @@ describe('terminal view', () => {
     expect(t.sent.at(-1)).toEqual({ method: 'screen:unwatch', payload: { watchId: 'w2', sessionManagerId: 'sm-host' } });
   });
 
+  it('shows the first screen and what follows it, also when they come before the watch’s reply', async () => {
+    let answer!: (r: RpcOutcome<unknown>) => void;
+    const t = fakeTransport({ 'screen:watch': () => new Promise<RpcOutcome<unknown>>((r) => { answer = r; }) });
+    const view = createTerminalView(t.transport, agent);
+    view.start();
+    await flush();
+    t.push('screen:event', { watchId: 'w-other', event: { ...snapshot, lines: ['someone else’s', ''] } });
+    t.push('screen:event', { watchId: 'w1', event: snapshot });
+    t.push('screen:event', { watchId: 'w1', event: { type: 'state', seq: 2, state: 'idle' } });
+    expect(view.screen).toBeNull(); // whose they are is known only from the reply
+    answer({ ok: true, value: { watchId: 'w1' } });
+    await flush();
+    expect(view.screen?.lines[0]).toBe('❯ 1. Yes');
+    expect(view.screen?.state).toBe('idle');
+    view.stop();
+  });
+
   it('types into an agent with screen:input, base64, and a shell only with Full terminal', async () => {
     const t = fakeTransport({});
     const a = createTerminalView(t.transport, agent);
