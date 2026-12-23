@@ -756,7 +756,8 @@ import type { Execution } from '$lib/types';
       : tile;
     desktopStore.createPtyProcess(desktopId, run.command, run.args, undefined, {
       byUser: true,
-      ...(source ? { source } : {})
+      ...(source ? { source } : {}),
+      ...(target?.submittedAt !== undefined ? { submittedAt: target.submittedAt } : {})
     });
   }
 
@@ -765,13 +766,12 @@ import type { Execution } from '$lib/types';
    * first — the terminal opens only if it exists — and the terminal's cwd is the worktree, so the
    * agent in it cannot write into the checkout the user is standing in.
    */
-  async function startTaskFromCommand(command: string, task: TaskCommand | string): Promise<void> {
+  async function startTaskFromCommand(command: string, task: TaskCommand | string, target: ExecutionTarget | null): Promise<void> {
     if (typeof task === 'string') {
       desktopStore.addSystemError(command, task);
       return;
     }
     // Everything after the awaits uses what was captured at the keypress, not whatever is in front.
-    const target = desktopStore.captureExecutionTarget();
     const desktopId = desktopStore.activeDesktopId;
     const { sessionManagerId } = getContextFor(target);
     const cwd = sessionManagerStore.getCwd(sessionManagerId);
@@ -803,16 +803,15 @@ import type { Execution } from '$lib/types';
    * Handle explicit PTY slash commands (/x, /claude, /edit, /ssh, /docker).
    * Returns true if the command was handled.
    */
-  function handlePtySlashCommand(command: string): boolean {
+  function handlePtySlashCommand(command: string, target: ExecutionTarget | null): boolean {
     const task = parseTaskCommand(command);
     if (task !== null) {
-      void startTaskFromCommand(command, task);
+      void startTaskFromCommand(command, task, target);
       return true;
     }
 
-    // The tab the line was typed in, captured now: the daemon may be asked first (launchAsking), and the launch must land
-    // here even when another tab is in front by then.
-    const target = desktopStore.captureExecutionTarget();
+    // `target` is the tab the line was typed in: the daemon may be asked first (launchAsking), and the launch must land
+    // there even when another tab is in front by then.
     const ask = (program: string, start: () => void) => void launchAsking(getContextFor(target).sessionManagerId, program, start);
 
     const tile = parseTileCommand(command);
@@ -833,7 +832,7 @@ import type { Execution } from '$lib/types';
     const remote = remoteTerminalCommand(command);
     if (remote) {
       if ('error' in remote) desktopStore.addSystemError(command, remote.error);
-      else createInlinePtyExecution(command, { command: remote.command, args: remote.args });
+      else createInlinePtyExecution(command, { command: remote.command, args: remote.args }, target);
       return true;
     }
 
@@ -967,7 +966,7 @@ import type { Execution } from '$lib/types';
     command: string,
     target: ExecutionTarget | null = desktopStore.captureExecutionTarget()
   ): Promise<boolean> {
-    if (handlePtySlashCommand(command)) return true;
+    if (handlePtySlashCommand(command, target)) return true;
 
     if (executeSessionCommand(command)) return true;
 
@@ -983,7 +982,6 @@ import type { Execution } from '$lib/types';
       return true;
     }
 
-    void target;
     return false;
   }
 
@@ -2230,6 +2228,7 @@ import type { Execution } from '$lib/types';
     sizes?.observe(node);
     coverSizes.set(node, sizes);
     node.addEventListener('scroll', measure, { passive: true });
+    node.addEventListener('scroll', noteScroll, { passive: true });
     return {
       destroy() {
         stick.dispose();
@@ -2237,6 +2236,7 @@ import type { Execution } from '$lib/types';
         sizes?.disconnect();
         coverSizes.delete(node);
         node.removeEventListener('scroll', measure);
+        node.removeEventListener('scroll', noteScroll);
       }
     };
   }
@@ -2257,38 +2257,85 @@ import type { Execution } from '$lib/types';
     return null;
   }
 
-  /** How long after a block ends its size is still followed: its last rows and lazily loaded views. */
-  const BLOCK_SETTLE_MS = 1000;
+  /**
+   * The block whose content the reader last opened, folded or worked in, and where they pressed: a size it changes
+   * to is then theirs. Any other press or key ends it. Not the header's other controls (stop, full screen), nor a
+   * running terminal's own keys and clicks: its output is followed as ever. `size`: the block's height when `top` was read.
+   */
+  let pressed: { slot: Element; element: Element; top: number; size: number } | null = null;
+  const blockSize = (slot: Element) => slot.firstElementChild?.getBoundingClientRect().height ?? 0;
+  function notePress(e: Event) {
+    pressed = null;
+    const target = e.target instanceof Element ? e.target : null;
+    const slot = target?.closest('.exec-slot');
+    if (!target || !slot) return;
+    const fold = target.closest('.collapse-toggle');
+    if (!fold && (target.closest('.command-header') || slot.querySelector('.inline-pty:not(.exited)'))) return;
+    const element = fold ?? target.closest('button, summary, a, [role="button"]') ?? target;
+    pressed = { slot, element, top: element.getBoundingClientRect().top, size: blockSize(slot) };
+  }
+  /**
+   * The place to keep moves with every scroll, the reader's or a pin's, except the one the block's own new size
+   * caused: the browser's scroll anchoring moves the view before anyone hears of the size.
+   */
+  function noteScroll() {
+    if (pressed?.element.isConnected && blockSize(pressed.slot) === pressed.size) pressed.top = pressed.element.getBoundingClientRect().top;
+  }
+  $effect(() => {
+    window.addEventListener('click', notePress, true);
+    window.addEventListener('keydown', notePress, true);
+    return () => {
+      window.removeEventListener('click', notePress, true);
+      window.removeEventListener('keydown', notePress, true);
+    };
+  });
 
   /**
-   * On an `.exec-slot` (no box of its own): its block's growth is followed while it runs. Not for the
-   * block's whole life: a finished listing the user unfolds grows too, and must not jump away from them.
+   * On an `.exec-slot` (no box of its own): its block's size counts for the pane while the block is shown, running
+   * or not. Who changed it decides where the view goes, never how long ago the block ended (it was once followed for
+   * a second, so a slow machine left the latest output below the pane):
+   * - the reader opened or folded the last block at the end: they stay at the end, with its latest output;
+   * - they did so in an older block, or away from the end: what they pressed stays where it is on the screen;
+   * - anything else (late rows, a view that loads late): the end is kept for a reader who is there, and nobody else.
+   * With the entry at the top the end is the oldest row, so nothing is pinned to it.
    */
-  function followBlock(node: HTMLElement, live: boolean) {
+  function followBlock(node: HTMLElement, watch: { shown: boolean; pin: boolean }) {
     let release: (() => void) | undefined;
-    let timer: ReturnType<typeof setTimeout> | undefined;
     const start = () => {
-      clearTimeout(timer);
       const host = node.closest<HTMLElement>('.pane, .output-container');
       const block = node.firstElementChild;
-      if (release || !host || !block) return;
-      const unwatch = sticks.get(host)?.watch(block);
+      if (release || !watch.shown || !host || !block) return;
+      const stick = sticks.get(host);
+      const held = () => {
+        if (pressed?.slot !== node) return null;
+        // Whatever is decided below, the size is known from here on: left stale, noteScroll took every later scroll for
+        // this one, and the block's next growth put a reader who had gone up back where they had pressed.
+        pressed.size = blockSize(node);
+        const shown = host.querySelectorAll('.exec-slot:not(.parked)');
+        if (watch.pin && stick?.following && shown[shown.length - 1] === node) return null;
+        const { element, top } = pressed;
+        // Scrolled out of view since: the size is no answer to what they are reading now.
+        const view = host.getBoundingClientRect();
+        return top >= view.top && top < view.bottom ? { element, top } : null;
+      };
+      const unwatch = stick?.watch(block, { held, pin: watch.pin });
       const sizes = coverSizes.get(host);
       sizes?.observe(block);
       release = () => { unwatch?.(); sizes?.unobserve(block); };
     };
-    const settle = () => { timer = setTimeout(() => { release?.(); release = undefined; }, BLOCK_SETTLE_MS); };
+    const stop = () => { release?.(); release = undefined; };
     // A microtask later: the scroller's own action runs after its children's. Not tick(), which flushes: that
     // mounted a block's next state early, and a starting terminal then took the keyboard at another moment.
     let gone = false;
-    queueMicrotask(() => { if (gone) return; start(); if (!live) settle(); });
+    queueMicrotask(() => { if (!gone) start(); });
     return {
-      update(next: boolean) {
-        if (next === live) return;
-        live = next;
-        if (live) start(); else settle();
+      update(next: { shown: boolean; pin: boolean }) {
+        if (next.shown === watch.shown && next.pin === watch.pin) return;
+        watch = next;
+        stop();
+        start();
       },
-      destroy() { gone = true; clearTimeout(timer); release?.(); }
+      destroy() { gone = true; stop(); }
     };
   }
 
@@ -2839,7 +2886,7 @@ import type { Execution } from '$lib/types';
       <!-- Its × also when the page holds no live binding yet (a restored block not on screen since):
            the block still runs its terminal, and the × is how it is ended (inlinePtyProcessOf). -->
       {@const closeable = inline ?? (!tile && desktopId && ownerId && inlinePtyProcessOf(desktopStore, execution) ? ownerId : null)}
-      <div class="exec-slot" class:parked class:lifting={liftingExecution === execution.id} use:observeVisibility={{ id: execution.id, parked }} use:followBlock={!parked && !execution.endTime}>
+      <div class="exec-slot" class:parked class:lifting={liftingExecution === execution.id} use:observeVisibility={{ id: execution.id, parked }} use:followBlock={{ shown: !parked, pin: !listAtTop }}>
       {#if liftingExecution === execution.id}
         <div class="lift-label" data-testid="lift-label">Release here or press Esc to leave it</div>
         {#if inputMode.touch && desktopId}

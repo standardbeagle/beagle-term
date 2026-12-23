@@ -113,13 +113,13 @@ describe('attachStickToBottom', () => {
   }
 
   function stubObservers() {
-    const resize: Array<() => void> = [];
+    const resize: Array<(entries?: Array<{ target: unknown }>) => void> = [];
     vi.stubGlobal('ResizeObserver', class {
-      constructor(cb: () => void) { resize.push(cb); }
+      constructor(cb: (entries?: Array<{ target: unknown }>) => void) { resize.push(cb); }
       observe() {} unobserve() {} disconnect() {}
     });
     vi.stubGlobal('MutationObserver', undefined);
-    return () => resize.forEach((cb) => cb());
+    return (...targets: unknown[]) => resize.forEach((cb) => cb(targets.map((target) => ({ target }))));
   }
 
   it('follows growth, stops on scroll up, and resumes on jumpToEnd', () => {
@@ -154,6 +154,78 @@ describe('attachStickToBottom', () => {
     const stick = attachStickToBottom(el as unknown as HTMLElement, () => {});
     el.fire('wheel', { deltaY: -100, defaultPrevented: true });
     expect(stick.following).toBe(true);
+  });
+
+  describe('a size the reader changed (watch with held)', () => {
+    /** A block, the header pressed in it at 50, and where that header is drawn after the change. */
+    function pressed(at: number) {
+      const el = fakeEl();
+      const block = {};
+      const header = { isConnected: true, getBoundingClientRect: () => ({ top: at }) };
+      return { el, block, header };
+    }
+
+    it('at the end, keeps what was pressed in place and stops following, whatever else grew with it', () => {
+      const resized = stubObservers();
+      const { el, block, header } = pressed(50);
+      const stick = attachStickToBottom(el as unknown as HTMLElement, () => {});
+      stick.jumpToEnd();
+      let held: { element: Element; top: number } | null = { element: header as unknown as Element, top: 50 };
+      stick.watch(block as Element, { held: () => held });
+      el.scrollHeight = 1500; resized({}, block);
+      expect(el.scrollTop).toBe(800);
+      expect(stick.following).toBe(false);
+      held = null;
+      el.scrollHeight = 1600; resized({});
+      expect(el.scrollTop).toBe(800); // a block still printing below does not take it away
+    });
+
+    it('takes back what the change moved the header by, as far as the content allows', () => {
+      const resized = stubObservers();
+      const { el, block, header } = pressed(-300);
+      const stick = attachStickToBottom(el as unknown as HTMLElement, () => {});
+      stick.restore(500);
+      stick.watch(block as Element, { held: () => ({ element: header as unknown as Element, top: 50 }) });
+      resized(block);
+      expect(el.scrollTop).toBe(150);
+      expect(stick.following).toBe(false);
+    });
+
+    it('goes on following when the end is still what they see', () => {
+      const resized = stubObservers();
+      const { el, block, header } = pressed(50);
+      const stick = attachStickToBottom(el as unknown as HTMLElement, () => {});
+      stick.jumpToEnd();
+      stick.watch(block as Element, { held: () => ({ element: header as unknown as Element, top: 50 }) });
+      resized(block);
+      expect(stick.following).toBe(true);
+    });
+
+    it('is the end\'s when nothing was pressed, and nobody\'s once released', () => {
+      const resized = stubObservers();
+      const { el, block } = pressed(50);
+      const stick = attachStickToBottom(el as unknown as HTMLElement, () => {});
+      stick.jumpToEnd();
+      const release = stick.watch(block as Element, { held: () => null });
+      el.scrollHeight = 1500; resized(block);
+      expect(el.scrollTop).toBe(1300);
+      expect(stick.following).toBe(true);
+      release();
+    });
+
+    it('without pinning (the entry at the top), moves for what was pressed only', () => {
+      const resized = stubObservers();
+      const { el, block, header } = pressed(-300);
+      const stick = attachStickToBottom(el as unknown as HTMLElement, () => {});
+      stick.jumpToEnd();
+      let held: { element: Element; top: number } | null = null;
+      stick.watch(block as Element, { held: () => held, pin: false });
+      el.scrollHeight = 1500; resized(block);
+      expect(el.scrollTop).toBe(800);
+      held = { element: header as unknown as Element, top: 50 };
+      resized(block);
+      expect(el.scrollTop).toBe(450);
+    });
   });
 
   it('restore keeps a scrolled-up position and does not follow', () => {

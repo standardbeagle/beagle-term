@@ -115,25 +115,20 @@ test('at every pane width the command bar keeps its parts inside, and its height
       await place.setPaneWidth(width);
       await entry.fill('');
       await entry.press('Control+r');
-      // In one step: typed letter by letter, the match of a shorter text would stand in for this one's.
-      await entry.evaluate((el) => {
-        const clipboardData = new DataTransfer();
-        clipboardData.setData('text/plain', 'Set-Loc');
-        el.dispatchEvent(new ClipboardEvent('paste', { clipboardData, bubbles: true, cancelable: true }));
-      });
+      await entry.pressSequentially('Set-Loc');
       const query = bar.getByTestId('reverse-search-query');
       await expect(query).toHaveText('Set-Loc');
       const label = bar.getByTestId('reverse-search');
       const at = `a history search in a pane of ${width} px`;
-      // Only this search's answer puts a match on the empty line, and the bar is laid out for it then.
+      expect(await label.evaluate((el) => el.scrollWidth <= el.clientWidth), `${at}: the search is cut`).toBe(true);
+      // The match comes from the daemon, and a long one makes the entry taller: both are measured once it is there.
       await expect(entry).toHaveValue(/Set-Loc/);
-      await expect(async () => {
-        await expect(label, `${at}: no match`).not.toHaveClass(/failed/, { timeout: 100 });
-        expect(await label.evaluate((el) => el.scrollWidth <= el.clientWidth), `${at}: the search is cut`).toBe(true);
-        const [search, match] = [(await label.boundingBox())!, (await entry.boundingBox())!];
-        expect(match.width, at).toBeGreaterThan(80);
-        if (width === 150) expect(match.y, at).toBeGreaterThanOrEqual(search.y + search.height - 1);
-      }).toPass({ timeout: 5_000 });
+      const [search, match] = await bar.evaluate((el) => {
+        const box = (part: Element) => { const r = part.getBoundingClientRect(); return { y: r.y, width: r.width, height: r.height }; };
+        return [box(el.querySelector('[data-testid="reverse-search"]')!), box(el.querySelector('textarea')!)];
+      });
+      expect(match.width, at).toBeGreaterThan(80);
+      if (width === 150) expect(match.y, at).toBeGreaterThanOrEqual(search.y + search.height - 1);
       await entry.press('Escape');
       await entry.fill('@nobody-has-a-machine-of-this-name-anywhere-in-this-network ls');
       await expect(bar.getByTestId('console-target')).toHaveAttribute('title', /^@nobody-has-a-machine-of-this-name-anywhere-in-this-network is not the name of a machine here\. /);
@@ -166,6 +161,14 @@ test('an @word that names no machine asks before anything is sent; @( is PowerSh
   await expect(page.locator('.execution-block')).toHaveCount(0);
   await question.getByRole('button', { name: 'Cancel' }).click();
   await expect(ta).toHaveValue('@build9 ls');
+
+  // A line typed since then is not written over by the one that did not run.
+  await ta.press('Enter');
+  await expect(question).toContainText('No machine named build9');
+  await ta.fill('echo next');
+  await question.getByRole('button', { name: 'Cancel' }).click();
+  await expect(question).toHaveCount(0);
+  await expect(ta).toHaveValue('echo next');
 
   await ta.fill('');
   await runCommand(page, '@(1,2).Count');

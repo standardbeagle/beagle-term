@@ -209,8 +209,8 @@ if ($AcpMock) {
     $env:PATH = $agentShims, $agentGuard, $env:PATH -join $separator
     $env:BEAGLE_E2E_AGENT_SHIMS = $agentShims
     $env:BEAGLE_E2E_AGENT_GUARD = $agentGuard
-    # Where the specs write fakes of their own (fixtures/temp.ts).
-    $env:BEAGLE_E2E_AGENT_STANDINS = @($env:BEAGLE_E2E_TEMP_ROOT, [IO.Path]::GetTempPath() | Where-Object { $_ }) -join $separator
+    # Where the specs write fakes of their own (fixtures/temp.ts), and the fake claude above.
+    $env:BEAGLE_E2E_AGENT_STANDINS = @($env:BEAGLE_E2E_TEMP_ROOT, [IO.Path]::GetTempPath(), $fakeClaudeDir | Where-Object { $_ }) -join $separator
     $env:BEAGLE_E2E_AGENT_REFUSALS = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot "../tests/playwright/.agent-refusals/$($env:BEAGLETERM_INSTANCE).log"))
     New-Item -ItemType Directory -Force -Path (Split-Path $env:BEAGLE_E2E_AGENT_REFUSALS) | Out-Null
     Write-Host "Agent stand-ins first on PATH: $agentShims; real agent CLIs refused$(if ($env:BEAGLE_E2E_REAL_AGENTS) { " except $env:BEAGLE_E2E_REAL_AGENTS" })" -ForegroundColor Gray
