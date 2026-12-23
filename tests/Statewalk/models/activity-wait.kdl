@@ -7,6 +7,7 @@
 // One agent terminal at rest, fixture: claude, idle (Stop). Its turns begin and end by its hooks; the wait looks when the
 // scenario says so, never on its own. A state here is the one in force without anybody reading the terminal (HandedState): a reading
 // would record the change itself and hide a hook that did not.
+// The daemon refuses nobody a wait, nor a second one: which one the model has open is the scenario's choice (environment).
 //
 // Safety: after a look at a terminal at rest that has worked since the wait began, nobody is still waiting
 // (`no-look-misses-a-turn`); idle with no turn since is not what was waited for (`rest-alone-is-not-enough`).
@@ -48,7 +49,7 @@ machine "Wait" {
     state "Reached" observe="process.waitActivity answered reached"
     instance "wait"
 
-    action "wait" description="process.waitActivity {until: idle, afterChange: true} on the terminal at rest" {
+    action "wait" environment=#true description="process.waitActivity {until: idle, afterChange: true} on the terminal at rest" {
         move from="None" to="Waiting"
         move from="Reached" to="Waiting"
         roles "waiter"

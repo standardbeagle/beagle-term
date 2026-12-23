@@ -51,7 +51,7 @@ machine "Wait" {
     state "Reached" observe="process.waitActivity answered reached"
     instance "wait"
 
-    action "wait" description="process.waitActivity {until: idle, afterChange: true} on the terminal at rest" {
+    action "wait" environment=#true description="process.waitActivity {until: idle, afterChange: true} on the terminal at rest" {
         move from="None" to="Waiting"
         move from="Reached" to="Waiting"
         roles "waiter"
