@@ -85,7 +85,8 @@ public sealed record XrayTypeCount(string Name, long Count);
 /// The same object can be emitted more than once (<c>$a, $a</c>, or one string literal twice). Each time counts on its
 /// own: a re-emission uses up the latest one not handed on yet. What identity cannot tell is a stage that drops the
 /// object once and emits it twice another time: that reads as every one handed on. And in a pipeline cut short, one
-/// time the last object was not handed on counts as the one in flight.
+/// time the last object was not handed on counts as the one in flight; any more that the next stage holds back at that
+/// moment (<c>Select-Object -SkipLast 2</c>) count as dropped, as different objects do.
 /// </para>
 /// </summary>
 public sealed class XrayRecorder
