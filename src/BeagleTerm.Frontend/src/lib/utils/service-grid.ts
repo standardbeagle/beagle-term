@@ -1,4 +1,4 @@
-import { count, stamp } from '$lib/utils/formats.svelte';
+import { count, stamp, compareNames } from '$lib/utils/formats.svelte';
 
 export type ViewType = 'service' | 'log';
 
@@ -166,6 +166,6 @@ export function sortItems<T extends object>(
     if (va === null || va === undefined) return dir;
     if (vb === null || vb === undefined) return -dir;
     if (typeof va === 'number' && typeof vb === 'number') return (va - vb) * dir;
-    return String(va).localeCompare(String(vb)) * dir;
+    return compareNames(String(va), String(vb)) * dir;
   });
 }

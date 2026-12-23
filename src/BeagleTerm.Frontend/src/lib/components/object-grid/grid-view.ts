@@ -2,7 +2,7 @@
  * The two-way grid's view of a result: filter, sort and group, all inline and all on the rows the page already
  * holds (nothing re-runs). Pure, so the table and its tests share one definition of what a cell "says".
  */
-import { compareNames, count, stamp } from '$lib/utils/formats.svelte';
+import { compareNames, count, stamp, full } from '$lib/utils/formats.svelte';
 import type { ColumnDef, ObjectData } from '$lib/types';
 
 export type SortDir = 'asc' | 'desc';
@@ -46,7 +46,7 @@ function instantOf(value: unknown): number | null {
 function ownText(obj: ObjectData, col: string): string | null {
   const prop = obj.properties?.[col];
   const at = instantOf(prop);
-  if (at !== null) return stamp(at);
+  if (at !== null) return stamp(at, true);
   if (typeof prop !== 'number') return null;
   if (col === 'Length' && obj.kind === 'fileInfo') return count(prop);
   if (col === 'CPU' && obj.kind === 'process') return count(prop, 2);
@@ -69,6 +69,20 @@ export function cellText(obj: ObjectData, col: Pick<ColumnDef, 'name'>): string 
   if (prop != null) return formatCellValue(prop);
   if (col.name === 'Name') return obj.displayName ?? '';
   return '';
+}
+
+/** What a cell that shows a moment says on hover: its zone, and the command's own value. */
+export function cellTitle(obj: ObjectData, col: Pick<ColumnDef, 'name'>): string | undefined {
+  const prop = obj.properties?.[col.name];
+  const at = instantOf(prop);
+  return at === null ? undefined : `${full(at)}\n${prop}`;
+}
+
+/** What a filter looks in: the cell, and a moment's own value ("2026-12-18"). */
+function searchText(obj: ObjectData, col: Pick<ColumnDef, 'name'>): string {
+  const prop = obj.properties?.[col.name];
+  const text = cellText(obj, col);
+  return (instantOf(prop) === null ? text : `${text}\n${prop}`).toLowerCase();
 }
 
 /** The raw value sorting uses: the property when it is a number or a moment, else the cell text. */
@@ -122,9 +136,9 @@ export function parseFilter(filter: string, columns: readonly ColumnDef[]): Pars
 
 function rowMatches(obj: ObjectData, columns: readonly ColumnDef[], f: ParsedFilter): boolean {
   if (!f.text) return true;
-  if (f.column) return cellText(obj, { name: f.column }).toLowerCase().includes(f.text);
+  if (f.column) return searchText(obj, { name: f.column }).includes(f.text);
   if ((obj.displayName ?? '').toLowerCase().includes(f.text)) return true;
-  return columns.some(c => cellText(obj, c).toLowerCase().includes(f.text));
+  return columns.some(c => searchText(obj, c).includes(f.text));
 }
 
 /** The rows the view shows, in the order it shows them (stable: ties keep the command's order). */

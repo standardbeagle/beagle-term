@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it } from 'vitest';
 import vectors from '../../../../../tests/fixtures/formats-vectors.json';
-import { clock, day, full, isLocale, isTimeZone, resolveFormats, time, useFormats, type HourCycle } from './formats.svelte';
+import { clock, count, day, full, upTo, wallClock, isLocale, isTimeZone, resolveFormats, time, useFormats, type HourCycle } from './formats.svelte';
 
 const words = (s: string) => s.replace(/[\u202f\u00a0]/g, ' ');
 const set = (locale: string, timeZone: string, hourCycle: HourCycle) => useFormats({ locale, timeZone, hourCycle, firstDay: 1 });
@@ -19,6 +19,25 @@ describe('the window\'s formats', () => {
   it('says the whole date and the zone on hover', () => {
     set('en-GB', 'America/Chicago', 'h23');
     expect(words(full(at))).toMatch(/Mon,? 21 Dec 2026.*13:55.*(CST|GMT-6)/);
+  });
+
+  it('says nothing for a moment no date can hold', () => {
+    expect(full(9e15)).toBe('');
+    expect(time(NaN)).toBe('');
+  });
+
+  it('writes no minus before a zero', () => {
+    set('en-US', 'UTC', 'h23');
+    expect([upTo(-0.001, 2), count(-0.4, 0), upTo(-0.04, 1), upTo(-0.05, 1), upTo(-1.25, 2)]).toEqual(['0', '0', '0', '-0.1', '-1.25']);
+  });
+
+  it.each(['Asia/Kolkata', 'America/Chicago', 'Pacific/Chatham', 'UTC'])('keeps the hour of a clock that names no zone, for a reader in %s', (zone) => {
+    set('en-US', zone, 'h23');
+    for (const text of ['2026-03-08T09:30:15', '2026-07-01T00:00:00', '2026-11-01T23:59:59']) {
+      expect(time(wallClock(text), true)).toBe(text.slice(11));
+      expect(day(wallClock(text))).toBe(`${Number(text.slice(5, 7))}/${Number(text.slice(8, 10))}/2026`);
+    }
+    expect(wallClock('no time')).toBeNaN();
   });
 
   it('writes the digits of the locale', () => {

@@ -27,7 +27,7 @@ public class FormatOwnerInvariantTests
 
     // Code (C#: with its strings, whose interpolation holes are code), and the string contents alone.
     private static readonly Regex Ts = new(
-        @"\.toLocale(Date|Time)?String\b|\bIntl\.(DateTimeFormat|NumberFormat|RelativeTimeFormat|DurationFormat|PluralRules|ListFormat|Collator)\b|\.to(UTC|Date|Time)String\b|\.get(UTC)?Hours\(\)",
+        @"\.toLocale(Date|Time)?String\b|\bIntl\.(DateTimeFormat|NumberFormat|RelativeTimeFormat|DurationFormat|PluralRules|ListFormat|Collator)\b|\.to(UTC|Date|Time)String\b|\.get(UTC)?(Hours|Minutes|Month|Date|FullYear)\(\)",
         RegexOptions.Compiled);
     private static readonly Regex Cs = new(@"\.To(Local|Long|Short)(Time|Date|DateString|TimeString)\(|\bTimeZoneInfo\.Local\b|\bCurrentCulture\b(?!\s*\.\s*CompareInfo)|\.ToString\(""[tTgfMmyY]""|\{[^{}""]*:[tTgMmyY]\}", RegexOptions.Compiled);
     private static readonly Regex CsPattern = new(@"yyyy|\bHH?:mm|\bh:mm|\bddd\b|\bMMM\b", RegexOptions.Compiled);
@@ -88,6 +88,7 @@ public class FormatOwnerInvariantTests
     [InlineData("a.go", "package a\nvar s = \"Mon and Tue, since 2006 or so\"", false)]
     [InlineData("a.ts", "const day = d.toDateString();", true)]
     [InlineData("a.ts", "const s = `${d.getHours()}:${m}`;", true)]
+    [InlineData("a.ts", "const s = `${MONTHS[d.getMonth()]} ${n}`;", true)]
     [InlineData("A.cs", "class A { string S(DateTime t) => t.ToString(\"t\"); }", true)]
     [InlineData("A.cs", "class A { string S(DateTime t) => $\"at {t:g}\"; }", true)]
     [InlineData("A.cs", "class A { string S(DateTime t) => $\"at {t:H:mm}\"; }", true)]

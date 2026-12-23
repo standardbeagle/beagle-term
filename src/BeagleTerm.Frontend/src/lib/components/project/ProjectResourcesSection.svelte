@@ -4,6 +4,7 @@
    * resident memory of each terminal's whole process tree, the totals, and the ports they listen on. Measured
    * by each host's daemon from /proc; a host that cannot be read shows a dash, never a zero.
    */
+  import { upTo } from '$lib/utils/formats.svelte';
   import type { ProjectView } from '$lib/types/project-summary';
   import { formatBytes } from '$lib/utils/format-bytes';
 
@@ -14,7 +15,7 @@
   let { project }: Props = $props();
 
   const r = $derived(project.resources);
-  const cpu = (v: number | null) => (v === null ? '–' : `${Math.round(v * 10) / 10}%`);
+  const cpu = (v: number | null) => (v === null ? '–' : `${upTo(v, 1)}%`);
   const mem = (v: number | null) => (v === null ? '–' : formatBytes(v));
 </script>
 

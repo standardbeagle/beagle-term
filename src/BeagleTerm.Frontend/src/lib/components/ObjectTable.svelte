@@ -13,7 +13,7 @@
   import { isFileKind } from './file-listing/file-entry';
   import { VIRTUAL_MIN_ROWS, covers, scrollParentOf, windowAround, windowFor, type RowWindow } from './file-listing/row-window';
   import {
-    EMPTY_VIEW, MAX_GROUPED_ROWS, applyView, cellText as gridCellText, formatCellValue, groupRows, isDefaultView,
+    EMPTY_VIEW, MAX_GROUPED_ROWS, applyView, cellText as gridCellText, cellTitle, formatCellValue, groupRows, isDefaultView,
     nextSort, type GridView
   } from './object-grid/grid-view';
   import { editableCells, planEdit, prefillInput, runOnProducer, selectRows, type EditableCell } from './object-grid/grid-client';
@@ -774,7 +774,7 @@
         <div
           class="cell {getAlignClass(col.align)}"
           class:editable={!!editCell}
-          title={editCell ? 'Double-click to edit' : undefined}
+          title={editCell ? 'Double-click to edit' : cellTitle(obj, col)}
           ondblclick={editCell ? () => startEdit(obj, col, editCell) : undefined}
         >{cellValue(obj, col)}</div>
       {/if}

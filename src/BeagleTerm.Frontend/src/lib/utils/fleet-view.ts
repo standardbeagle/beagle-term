@@ -6,7 +6,7 @@
  * physical host, splitting a bar into the segments the snapshot already accounts for, filtering
  * and sorting rows the user asked to see.
  */
-import { count, dayTime } from '$lib/utils/formats.svelte';
+import { count, dayTime, compareNames, upTo } from '$lib/utils/formats.svelte';
 import type {
   FleetAgent, FleetAllocation, FleetAction, FleetCapacity, FleetHost, FleetMachine, FleetQueue,
   FleetRunDay, FleetSnapshot, FleetTime
@@ -87,7 +87,7 @@ export function bytesText(bytes: number | undefined | null): string {
 /** Cores with at most one decimal: 3, 0.5, 2.3. */
 export function coresText(c: number | undefined | null): string {
   if (c === undefined || c === null || !Number.isFinite(c)) return '';
-  return String(Math.round(c * 10) / 10);
+  return upTo(c, 1);
 }
 
 // --- Hosts ---------------------------------------------------------------------------------------
@@ -471,7 +471,7 @@ export function sortAllocations(
     }
     const vx = sortValue(x.a, key, now);
     const vy = sortValue(y.a, key, now);
-    const c = typeof vx === 'number' && typeof vy === 'number' ? vx - vy : String(vx).localeCompare(String(vy));
+    const c = typeof vx === 'number' && typeof vy === 'number' ? vx - vy : compareNames(String(vx), String(vy));
     return (dir === 'asc' ? c : -c) || x.i - y.i;
   });
   return indexed.map(({ a }) => a);
@@ -479,7 +479,7 @@ export function sortAllocations(
 
 /** The distinct values of a field, sorted, for a filter's options. */
 export function distinct(values: Array<string | undefined>): string[] {
-  return [...new Set(values.filter((v): v is string => !!v))].sort((a, b) => a.localeCompare(b));
+  return [...new Set(values.filter((v): v is string => !!v))].sort(compareNames);
 }
 
 /** "Cancel “tman gate” (agent fleet-panel) on buildhost3?" — what the confirm names. */
@@ -621,7 +621,7 @@ export function causesText(causes: Record<string, number> | undefined): string {
 
 /** 2.14 → "2.1x" (booked over used); "–" when unknown. */
 export function ratioText(v: number | undefined | null): string {
-  return v === undefined || v === null || !Number.isFinite(v) ? '–' : `${Math.round(v * 10) / 10}x`;
+  return v === undefined || v === null || !Number.isFinite(v) ? '–' : `${upTo(v, 1)}x`;
 }
 
 export interface StatsChartBar {

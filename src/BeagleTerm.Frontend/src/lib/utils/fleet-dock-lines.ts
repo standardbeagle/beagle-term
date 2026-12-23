@@ -4,6 +4,7 @@
  * daemon's snapshot — the daemon measured the use, bucketed it and decided the host's share of its
  * surfaces (FleetUsage.cs); nothing here re-derives a figure.
  */
+import { upTo } from '$lib/utils/formats.svelte';
 import type { FleetAllocation, FleetHostRuns, FleetMachine, FleetRunGroup, FleetSnapshot, FleetUsageSeries } from '$lib/types/fleet';
 import { FLEET_RUN_GROUPS } from '$lib/types/fleet';
 import { ageText, groupHosts, offlineShort, machineRunCounts, surfaceBooked, surfaceBudget, toMs } from './fleet-view';
@@ -163,7 +164,7 @@ function sideWork(rows: DockRunRow[], stalledAfterMinutes: number): FleetHostRun
 
 function capWords(cores: number | undefined, memMb: number | undefined): string {
   const parts: string[] = [];
-  if (cores !== undefined) parts.push(`${Math.round(cores * 10) / 10} cores`);
+  if (cores !== undefined) parts.push(`${upTo(cores, 1)} cores`);
   if (memMb !== undefined) parts.push(memMb < 1024 ? `${Math.round(memMb)} MB` : `${Math.round(memMb / 1024)} GB`);
   return parts.join(' · ');
 }

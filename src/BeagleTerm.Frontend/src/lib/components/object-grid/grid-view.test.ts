@@ -2,7 +2,7 @@ import { describe, it, expect } from 'vitest';
 import type { ColumnDef, ObjectData } from '$lib/types';
 import { resolveFormats, useFormats } from '$lib/utils/formats.svelte';
 import {
-  EMPTY_VIEW, applyView, cellText, groupRows, isDefaultView, nextSort, parseFilter, parseSortableNumber
+  EMPTY_VIEW, applyView, cellText, cellTitle, groupRows, isDefaultView, nextSort, parseFilter, parseSortableNumber
 } from './grid-view';
 
 const columns: ColumnDef[] = [
@@ -108,6 +108,17 @@ describe('the reader\'s own formats', () => {
 
   it('keeps the host\'s text for a time that names no zone', () => {
     expect(cell(file('a', '2026-12-18T20:14:00.0000000', 1), 'LastWriteTime')).toBe('12/18/2026 8:14 PM');
+  });
+
+  it('says the seconds, the zone and the command\'s own value, and finds a row by either', () => {
+    useFormats({ locale: 'en-US', timeZone: 'America/Chicago', hourCycle: 'h12', firstDay: 0 });
+    const f = file('a', '2026-12-18T20:14:07Z', 1);
+    expect(cell(f, 'LastWriteTime')).toContain('2:14:07');
+    expect(cellTitle(f, { name: 'LastWriteTime' })).toMatch(/CST\n2026-12-18T20:14:07Z$/);
+    expect(cellTitle(f, { name: 'Length' })).toBeUndefined();
+    for (const filter of ['2026-12-18', 'Dec 18', 'LastWriteTime:20:14:07']) expect(applyView([f], f.columns!, { ...EMPTY_VIEW, filter })).toHaveLength(1);
+    expect(applyView([f], f.columns!, { ...EMPTY_VIEW, filter: '2026-12-19' })).toHaveLength(0);
+    useFormats(resolveFormats());
   });
 
   it('sorts times as moments', () => {
