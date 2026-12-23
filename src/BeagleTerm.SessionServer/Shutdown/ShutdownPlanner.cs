@@ -830,6 +830,7 @@ internal sealed class ShutdownPlanner : IDisposable
         string action;
         lock (_gate) action = _plan?.Action ?? ActionStop;
         RecordLedger(action, _host.Terminals());
+        _ledger?.Leaving();
     }
 
     private void RecordLedger(string action, IReadOnlyList<ShutdownTerminal> terminals)

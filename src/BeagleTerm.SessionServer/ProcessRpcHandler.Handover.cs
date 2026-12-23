@@ -86,6 +86,7 @@ internal sealed partial class ProcessRpcHandler
             Activity = managed.DescribeActivity(),
             Turn = DescribeTurn?.Invoke(id) ?? new HandedTurn(),
             Attention = _attention.TryGetValue(id, out var noted) ? new HandedAttention(noted.Waiting, noted.Noted, noted.LastNoteAt) : null,
+            HeldResume = managed.HeldResume?.Hand(),
         };
     }
 
@@ -145,6 +146,7 @@ internal sealed partial class ProcessRpcHandler
             _chatQueue.Post(q => q.ContinueAfterHandoverAsync(id));
         }
         _operations?.Begin("process", id, managed.Model.SessionManagerId, managed.Model.Command);
+        managed.HeldResume = HeldShellResume.From(handed.HeldResume); // typed only once this daemon serves (StartHeldResumes)
         managed.AttachAndStartReading(null);
         ServerLog.Log($"process.adopt: id={id} pid={handed.Pid} sm={managed.Model.SessionManagerId} (live upgrade)");
     }

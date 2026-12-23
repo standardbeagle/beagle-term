@@ -1,0 +1,141 @@
+// UNPROTECTED VARIANT of ../shell-resume-question.kdl, for evidence only: the restart takes the record away before the line is typed, as before.
+// `statewalk check` on it must report the invariant violation; testwalk does not run it.
+// A shell restarted after its session server was replaced, whose agent (a claude, an agy) is resumed by a line BeagleTerm
+// types into it (ProcessRpcHandler.ShellResume.cs). The shell's start-up files may ask something first: a passphrase for a
+// key, a [Y/n]. The question is quiet, as a prompt is.
+//
+// Safety: the line is never the answer to a question (`the-line-is-no-answer`): it is typed on proof that the shell itself is
+// at its prompt (ShellPromptProbe), read again right before the write. A prompt that cannot be proven holds it, and so does
+// all else, for as long as it lasts. While it is held a note says why, and its Resume now is the user's word for such a
+// prompt, never for a question. Nor is it lost without a word (`never-dropped-silently`): it ends typed, or given up because
+// the shell ended, and then the note keeps the command.
+// Nor does a server that dies lose it (`a-crash-loses-nothing`): from the restart that takes the record until the line is
+// typed, the ledger names it as held, in one write with the taking. The next server can't know whether it was typed right
+// before the crash, so it offers the line and doesn't type it.
+// Not covered: a start-up file that asks with the very shape of a prompt (`read -e -p "user@host:~$ "`), and a second
+// conversation waiting behind the first (ShellResumeQuestionTests).
+// The unprotected variants: unprotected/shell-resume-question.kdl types into any quiet shell, as before (statewalk check
+// finds ask, type); shell-resume-question-silent.kdl gives up with a line in the log only, as before;
+// shell-resume-question-crash.kdl takes the record away before the line is typed (statewalk check finds take).
+// Checked only: ShellResumeQuestionTests drives it.
+model "shell-resume-question"
+fixture "one-restarted-shell"
+
+actor "shell" role="shell"
+actor "user" role="user"
+actor "daemon" role="daemon"
+
+machine "Shell" {
+    state "Starting" initial=#true observe="its start-up files run; it draws or has drawn nothing"
+    state "Asking" observe="quiet, a question on the cursor's line"
+    state "AtPrompt" observe="its line editor holds the terminal, and the cursor's line is a prompt"
+    state "Unproven" observe="at a prompt that nothing tells from a question (a themed one without a mark, user@host:~/secret: )"
+    state "Ended" terminal=#true observe="it has exited"
+    instance "s"
+
+    action "ask" description="a start-up file asks something" {
+        move from="Starting" to="Asking"
+        roles "shell"
+    }
+    action "answer" description="the user answers; the start-up goes on" {
+        move from="Asking" to="Starting"
+        roles "user"
+    }
+    action "prompt" description="the start-up is over" {
+        move from="Starting" to="AtPrompt"
+        roles "shell"
+    }
+    action "oddPrompt" description="the start-up is over, at a prompt that reads like a question" {
+        move from="Starting" to="Unproven"
+        roles "shell"
+    }
+    action "exit" description="it ends" {
+        move from="Starting" to="Ended"
+        move from="Asking" to="Ended"
+        move from="AtPrompt" to="Ended"
+        move from="Unproven" to="Ended"
+        roles "shell"
+    }
+}
+
+machine "Line" {
+    state "Recorded" initial=#true observe="in the ledger, left by the server that went"
+    state "Held" observe="nothing typed; a live upgrade hands it on"
+    state "Orphaned" observe="the server that held it died; the shell lives on"
+    state "Offered" observe="taken over after a crash: only the user's press types it"
+    state "Typed" terminal=#true observe="the resume line and Enter are in the terminal"
+    state "GivenUp" terminal=#true observe="nothing typed; the ledger has the record back"
+    instance "l"
+
+    action "take" description="the restarted shell's spawn takes the record, and holds the line" {
+        move from="Recorded" to="Held"
+        roles "daemon"
+        effect machine="Record" from="Casualty" to="Gone"
+    }
+    action "crash" description="the server dies without a word" {
+        move from="Held" to="Orphaned"
+        move from="Offered" to="Orphaned"
+        roles "daemon"
+        effect machine="Note" from="Offered" to="None"
+        effect machine="Note" from="Closed" to="None"
+    }
+    action "adopt" description="the next server takes the shell over, and finds the line in the record" {
+        move from="Orphaned" to="Offered"
+        roles "daemon"
+        requires "r is HeldHere"
+    }
+    action "type" description="the shell is proven to be at its prompt: the line is typed" {
+        move from="Held" to="Typed"
+        roles "daemon"
+        requires "s is AtPrompt"
+        effect machine="Note" from="Offered" to="None"
+        effect machine="Record" from="HeldHere" to="Gone"
+    }
+    action "press" description="the note's Resume now" {
+        move from="Held" to="Typed"
+        move from="Offered" to="Typed"
+        roles "user"
+        requires "n is Offered and s in (AtPrompt, Unproven)"
+        effect machine="Note" from="Offered" to="None"
+        effect machine="Record" from="HeldHere" to="Gone"
+    }
+    action "giveUp" description="the shell has ended" {
+        move from="Held" to="GivenUp"
+        move from="Offered" to="GivenUp"
+        roles "daemon"
+        requires "s is Ended"
+        effect machine="Note" from="None" to="Kept"
+        effect machine="Note" from="Offered" to="Kept"
+        effect machine="Note" from="Closed" to="Kept"
+        effect machine="Record" from="HeldHere" to="Casualty"
+    }
+}
+
+machine "Note" {
+    state "None" initial=#true terminal=#true observe="no note on the terminal"
+    state "Offered" observe="says the agent was not resumed, why, and the command, with Resume now"
+    state "Closed" terminal=#true observe="closed by the user; the line stays held"
+    state "Kept" terminal=#true observe="says the shell ended, with the command to copy"
+    instance "n"
+
+    action "offer" description="held for 10 seconds" {
+        move from="None" to="Offered"
+        roles "daemon"
+        requires "(l is Held and s in (Starting, Asking, Unproven)) or (l is Offered and s in (Starting, Asking, AtPrompt, Unproven))"
+    }
+    action "close" description="the user closes it" {
+        move from="Offered" to="Closed"
+        roles "user"
+    }
+}
+
+machine "Record" {
+    state "Casualty" initial=#true terminal=#true observe="a restart of the lost terminal finds it"
+    state "HeldHere" observe="named as held by the running shell"
+    state "Gone" terminal=#true observe="the line was typed"
+    instance "r"
+}
+
+invariant "the-line-is-no-answer" "not (l is Typed and s is Asking)"
+invariant "never-dropped-silently" "l is GivenUp => (n is Kept and r is Casualty)"
+invariant "a-crash-loses-nothing" "l in (Held, Orphaned, Offered) => r is HeldHere"

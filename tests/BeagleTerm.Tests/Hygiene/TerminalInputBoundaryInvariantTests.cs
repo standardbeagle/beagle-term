@@ -16,7 +16,7 @@ namespace BeagleTerm.Tests.Hygiene;
 /// </summary>
 public class TerminalInputBoundaryInvariantTests
 {
-    private static readonly Regex DirectWrite = new(@"\b(WriteInput|WriteTurnStart)\s*\(", RegexOptions.Compiled);
+    private static readonly Regex DirectWrite = new(@"\b(WriteInput|WriteInputUnless|WriteTurnStart)\s*\(", RegexOptions.Compiled);
 
     /// <summary>Files that own the write: the writer, and the process classes defining it.</summary>
     private static readonly HashSet<string> Owners = new(StringComparer.Ordinal)

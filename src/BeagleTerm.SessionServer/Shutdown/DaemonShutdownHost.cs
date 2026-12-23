@@ -1,3 +1,4 @@
+using BeagleTerm.SessionServer.LiveUpgrade;
 using BeagleTerm.SessionServer.Events;
 using BeagleTerm.Terminal;
 
@@ -76,6 +77,15 @@ internal sealed class DaemonShutdownHost(
             Attempt = managed.RelaunchAttempt,
             PriorOperationIds = managed.PriorOperationIds,
         };
+        // Cut off again before the agent it had was typed back in: the line it still holds is what brings that agent back.
+        if (agent is null && managed.HeldResume is { IsOver: false } held)
+            return record with
+            {
+                Agent = held.Agent, ShellResume = held.Argv, Held = held, Then = held.Decision.Then,
+                State = held.Decision.Continue ? ActivityClassifier.Working : ActivityClassifier.Idle,
+            };
+        // Another agent was started by hand meanwhile: that one is what comes back, and the line waits behind it.
+        if (agent is not null && managed.HeldResume is { IsOver: false } waiting) record = record with { Then = Behind(managed, waiting) };
         if (agent is not ("claude" or "agy") || !managed.HasScreen) return record;
         // A terminal spawned AS the agent is restarted as itself (its resume record or the window's rule); only a shell
         // the user typed the agent into needs the agent typed back in.
@@ -93,6 +103,20 @@ internal sealed class DaemonShutdownHost(
         {
             return record with { ShellResumeWhy = "lookup-failed: " + ex.GetType().Name };
         }
+    }
+
+    /// <summary>What still waits once the agent running now has gone: nothing of it twice, when that agent is the one the line resumes.</summary>
+    private static HandedShellResume? Behind(ManagedProcess managed, HeldShellResume held)
+    {
+        try
+        {
+            if (ShellAgentResume.Runs(managed.Model.Pid ?? 0, managed.ProcessTable(), held.Argv)) return held.Decision.Then?.Waiting();
+        }
+        catch (Exception ex)
+        {
+            ServerLog.Log($"shutdown: {managed.Model.Id}: what runs in its shell could not be read ({ex.GetType().Name}); its waiting line is kept");
+        }
+        return held.Handed().Waiting();
     }
 
     /// <summary>Where the terminal's own process is now (a shell that cd'd is where it went), where /proc says.</summary>
@@ -128,6 +152,8 @@ internal sealed class DaemonShutdownHost(
 
     public void ContinueParked(LedgerDecision decision)
     {
-        if (processes.TryGetLiveProcess(decision.ProcessId, out var managed)) processes.ArmFromLedger(managed, decision);
+        if (!processes.TryGetLiveProcess(decision.ProcessId, out var managed)) return;
+        if (managed.HeldResume is { IsOver: false } && managed.DetectedAgent is null) return; // no agent there yet: the hold continues it
+        processes.ArmFromLedger(managed, decision);
     }
 }
