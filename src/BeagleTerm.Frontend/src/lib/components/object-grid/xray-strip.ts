@@ -1,9 +1,10 @@
 /** Pure helpers for the pipeline X-ray strip (PipelineXray.svelte). */
+import { count } from '$lib/utils/formats.svelte';
 import type { XrayStage } from '$lib/types/xray';
 
 /** `1,234` — counts in the strip are read at a glance. */
 export function formatCount(n: number): string {
-  return n.toLocaleString('en-US');
+  return count(n);
 }
 
 /** The label between a stage and the next: what the next stage did with its objects. */

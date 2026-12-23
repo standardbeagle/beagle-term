@@ -23,6 +23,7 @@ import { asks, isCurrent, type Post } from '$lib/stores/post-model';
 import { unreadOf } from '$lib/utils/unread-messages';
 import type { Quiet } from '$lib/utils/activity-state';
 import { noStatusWord, readWhy, type ActivityWhy } from '$lib/utils/activity-why';
+import { withLocalTimes } from '$lib/utils/time-link';
 
 export type DaemonState = 'needs-input' | 'working' | 'idle' | 'unknown';
 
@@ -486,7 +487,7 @@ export function postAsker(p: Post): string {
 
 /** The post's headline: its title, else its summary, else the first line of its body. */
 export function postHeadline(p: Post): string {
-  const firstLine = p.body?.split('\n').find((l) => l.trim())?.replace(/^#+\s*/, '').trim();
+  const firstLine = (p.body && withLocalTimes(p.body))?.split('\n').find((l) => l.trim())?.replace(/^#+\s*/, '').trim();
   return p.title ?? p.summary ?? firstLine ?? 'A question';
 }
 

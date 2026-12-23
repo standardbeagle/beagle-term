@@ -121,6 +121,7 @@ internal static class HandoverPolicy
         "acp.detach", "acp.watch", "acp.unwatch", "acp.terminalKill", "ai.input", "ai.close", "ai.attach", "ai.detach",
         // Subscriptions, waits that change nothing, and what is tied to a connection (locks and signals among them).
         "events.subscribe", "events.unsubscribe", "operation.subscribe", "operation.wait",
+        FormatsRpcHandler.ReportMethod, FormatsRpcHandler.GetMethod,
         "desktop.subscribe", "desktop.directory", "browser.watch", "browser.unwatch", "browser.telemetry", "filetree.watch", "filetree.unwatch",
         "net.watch", "net.unwatch", "notice.waitAction", "post.wait", "process.waitActivity", "msg.signal", "msg.waitFor", "msg.lock", "msg.unlock",
         "status.configure",

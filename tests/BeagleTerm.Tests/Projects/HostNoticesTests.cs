@@ -258,7 +258,7 @@ public sealed class HostNoticesTests
         notices.MailGivenUp([Mail(1)]);
         var one = Assert.Single(Open(store));
         Assert.Equal(("outcome", "A message was never delivered"), (one.Demand, one.Title));
-        Assert.Contains("2026-12-01, lead to far/reviewer: text 1", one.Body);
+        Assert.Matches(@"- \[2026-12-01 (\d\d:\d\d) UTC\]\(time:2026-12-01T\1:\d\dZ\), lead to far/reviewer: text 1", one.Body);
 
         notices.MailGivenUp([.. Enumerable.Range(1, 12).Select(Mail)]);
         var all = Assert.Single(Open(store));

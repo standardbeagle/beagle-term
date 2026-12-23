@@ -14,6 +14,7 @@
  * their order) — never every field (`disambiguators`).
  */
 import { agentFace, chosenName as dockChosenName, programOf, splitCommand } from './dock-identity';
+import { time } from './formats.svelte';
 import { monogram } from './monogram';
 import { terminalDescriptor } from './terminal-descriptor';
 import { sameComputer } from './host-name';
@@ -159,14 +160,6 @@ function lookKey(id: CardIdentity): string {
   return JSON.stringify([id.headline, id.context, id.agent.key, id.agent.label, id.host, id.secondary]);
 }
 
-const pad = (n: number) => String(n).padStart(2, '0');
-
-/** `started 14:02`, or with seconds when minutes do not tell them apart. */
-function startLabel(at: number, seconds: boolean): string {
-  const d = new Date(at);
-  return `started ${pad(d.getHours())}:${pad(d.getMinutes())}${seconds ? ':' + pad(d.getSeconds()) : ''}`;
-}
-
 function allDistinct(values: Array<string | null>): values is string[] {
   return values.every((v) => v !== null) && new Set(values).size === values.length;
 }
@@ -200,12 +193,12 @@ export function disambiguators(cards: ReadonlyArray<{ id: string; facts: CardFac
     }
     const starts = group.map((c) => c.facts.startedAt);
     if (starts.every((s) => s !== null)) {
-      const minutes = starts.map((s) => startLabel(s!, false));
+      const minutes = starts.map((s) => `started ${time(s!)}`);
       if (allDistinct(minutes)) {
         group.forEach((c, i) => out.set(c.id, minutes[i]));
         continue;
       }
-      const seconds = starts.map((s) => startLabel(s!, true));
+      const seconds = starts.map((s) => `started ${time(s!, true)}`);
       if (allDistinct(seconds)) {
         group.forEach((c, i) => out.set(c.id, seconds[i]));
         continue;

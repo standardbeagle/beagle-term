@@ -198,6 +198,9 @@ internal static class DispatchOrdering
         Add(Unordered, "health", "auth", "server.shutdown", SessionServer.ClientSupersedeMethod, ServerCapabilities.Method);
         // An in-memory counter read-and-reset: no stream, nothing to order behind.
         Add(Unordered, TelemetryRpcHandler.DrainMethod);
+        // One window's reports in the order it made them; a read waits for nothing.
+        Add((_, _) => "formats", FormatsRpcHandler.ReportMethod);
+        Add(Unordered, FormatsRpcHandler.GetMethod);
         // A read of this daemon's build and a small file beside it: no stream, nothing to order behind.
         Add(Unordered, BuildStatus.BuildStatusRpcHandler.Method);
         // The hub step guard (HubGuard/HubStepGuard): reads /proc and tman's config; a step waits on its answer.

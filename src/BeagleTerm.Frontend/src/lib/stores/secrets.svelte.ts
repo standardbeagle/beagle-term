@@ -7,6 +7,7 @@
  * every connected host after a change. What a host may have is decided there (`SecretPolicy`), not
  * here: this store only says what the user chose.
  */
+import { relativeWords } from '$lib/utils/formats.svelte';
 import { tryRequest } from './rpc';
 
 export type SecretDelivery = 'auto' | 'on-request';
@@ -171,14 +172,13 @@ export function valueSetText(secret: Pick<SecretInfo, 'createdAt' | 'rotatedAt'>
   if (Number.isNaN(at)) return '';
   const s = Math.max(0, Math.round((now - at) / 1000));
   if (s < 60) return 'set just now';
-  const rtf = new Intl.RelativeTimeFormat('en', { numeric: 'auto' });
   const [n, unit]: [number, Intl.RelativeTimeFormatUnit] =
     s < 3600 ? [Math.floor(s / 60), 'minute']
     : s < 86400 ? [Math.floor(s / 3600), 'hour']
     : s < 86400 * 30 ? [Math.floor(s / 86400), 'day']
     : s < 86400 * 365 ? [Math.floor(s / (86400 * 30)), 'month']
     : [Math.floor(s / (86400 * 365)), 'year'];
-  return `set ${rtf.format(-n, unit)}`;
+  return `set ${relativeWords(-n, unit)}`;
 }
 
 interface ListReply {

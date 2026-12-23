@@ -5,6 +5,7 @@
  */
 import { windowKeyOf } from '$lib/utils/rail-projects';
 import { parseRound, type PostRound } from '$lib/utils/post-round';
+import { withLocalTimes } from '$lib/utils/time-link';
 
 /** The kind of client the user settled a post on, as the daemon recorded it (`ClientKinds`). */
 export type ClientKind = 'desktop' | 'web';
@@ -270,7 +271,7 @@ export interface PostAnswerInput {
 export function noticeHeadline(n: Notice): string {
   if (n.title) return n.title;
   if (n.summary) return n.summary;
-  const text = (n.body ?? '').replace(/\s+/g, ' ').trim();
+  const text = withLocalTimes(n.body ?? '').replace(/\s+/g, ' ').trim();
   if (text) return text.length > 80 ? `${text.slice(0, 79)}…` : text;
   return n.hasHtml ? 'Page' : 'Notice';
 }

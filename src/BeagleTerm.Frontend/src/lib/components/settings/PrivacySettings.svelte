@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { full } from '$lib/utils/formats.svelte';
   import { onMount } from 'svelte';
   import { settingsStore } from '$lib/stores/settings.svelte';
   import { telemetryStore, type TelemetryLogEntry } from '$lib/stores/telemetry.svelte';
@@ -57,7 +58,7 @@
   }
   function describe(e: TelemetryLogEntry): string {
     const what = e.kind === 'batch' ? `Summary for ${e.day}` : e.kind === 'delete' ? 'Delete my data' : 'Feedback';
-    return `${new Date(e.at).toLocaleString()} · ${what} · ${e.outcome}${e.status ? ` (${e.status})` : ''}`;
+    return `${full(new Date(e.at).getTime())} · ${what} · ${e.outcome}${e.status ? ` (${e.status})` : ''}`;
   }
 </script>
 

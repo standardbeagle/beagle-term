@@ -8,6 +8,7 @@
    * Live from the checks store; the panel's own `data` (a `check:list` reply, re-derived on restore) is
    * only the fallback for a host this window has not listed yet.
    */
+  import When from '$lib/components/When.svelte';
   import { onMount } from 'svelte';
   import StateRing from '$lib/components/StateRing.svelte';
   import { checksStore } from '$lib/stores/checks.svelte';
@@ -77,7 +78,7 @@
         <span class="counts" data-testid="check-counts">{countsLabel(r)}</span>
         <span class="meta">
           {#if r.durationMs != null}<span>{durationLabel(r.durationMs)}</span>{/if}
-          <span title={r.endedAt ?? r.startedAt}>{agoLabel(r.endedAt ?? r.startedAt, now)}</span>
+          <When at={r.endedAt ?? r.startedAt}>{agoLabel(r.endedAt ?? r.startedAt, now)}</When>
         </span>
         <button class="rerun" type="button" data-testid="check-rerun" disabled={!connected || r.state === 'running' || !(r.command || r.argv?.length)}
           title={r.command ? `Run again: ${r.command}` : 'Nothing recorded to run'} onclick={() => rerun(r)}>Rerun</button>

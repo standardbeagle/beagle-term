@@ -7,6 +7,7 @@
    * the daemon's (`http.*` on the panel's host). It edits a definition, renders a reply, says which
    * typed credentials came back blank, and hands the panel store its data so the binding persists.
    */
+  import { count } from '$lib/utils/formats.svelte';
   import { onMount, untrack } from 'svelte';
   import HttpJsonNode from './HttpJsonNode.svelte';
   import {
@@ -212,8 +213,8 @@
 
   function formatSize(bytes: number): string {
     if (bytes < 1024) return `${bytes} B`;
-    if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
-    return `${(bytes / 1024 / 1024).toFixed(1)} MB`;
+    if (bytes < 1024 * 1024) return `${count(bytes / 1024, 1)} KB`;
+    return `${count(bytes / 1024 / 1024, 1)} MB`;
   }
 
   onMount(() => {

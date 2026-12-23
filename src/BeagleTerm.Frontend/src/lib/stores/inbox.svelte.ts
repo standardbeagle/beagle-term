@@ -25,6 +25,7 @@ import { railClock, railGraph } from './rail.svelte';
 import { turnOutcomes } from './turn-outcomes.svelte';
 import { processActivity } from './process-activity.svelte';
 import { noStatusWord } from '$lib/utils/activity-why';
+import { withLocalTimes } from '$lib/utils/time-link';
 import type { ProgramStatusRecord } from '$lib/terminal/program-status';
 import { reviews } from './reviews.svelte';
 import { unplacedStore } from './unplaced.svelte';
@@ -187,7 +188,7 @@ export function appInboxSources(returnedAt: InboxSources['returnedAt']): InboxSo
       kind: n.kind,
       section: postSection(n),
       severity: n.severity,
-      title: n.title ?? n.body?.replace(/\s+/g, ' ').trim().slice(0, 80) ?? (n.hasHtml ? 'Page' : 'Notice'),
+      title: n.title ?? (n.body && withLocalTimes(n.body))?.replace(/\s+/g, ' ').trim().slice(0, 80) ?? (n.hasHtml ? 'Page' : 'Notice'),
       from: n.from.name ?? n.from.agent,
       since: Date.parse(n.updatedAt) || railClock.now
     })),

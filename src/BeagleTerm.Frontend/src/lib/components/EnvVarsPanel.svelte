@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { compareNames } from '$lib/utils/formats.svelte';
   import { shouldYieldToTerminal } from '$lib/utils/terminal-focus';
   import { onMount, untrack } from 'svelte';
   import { tryRequest } from '$lib/stores/rpc';
@@ -122,7 +123,7 @@
       variables[idx] = { name: result.name, value: result.value };
     } else {
       variables = [...variables, { name: result.name, value: result.value }].sort((a, b) =>
-        a.name.localeCompare(b.name, undefined, { sensitivity: 'base' })
+        compareNames(a.name, b.name)
       );
     }
     editingVar = null;

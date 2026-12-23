@@ -17,6 +17,7 @@
  * for Claude) reports it with {@link AgentStats.recordTurnDuration}, and {@link workingMs} takes
  * whichever is larger.
  */
+import { dollars, count, full } from '$lib/utils/formats.svelte';
 
 export interface AgentQuota {
   /** Which window this is: "5h", "weekly", "premium requests"... as the provider names it. */
@@ -234,15 +235,15 @@ export function formatDuration(ms: number): string {
 
 export function formatTokens(n: number): string {
   if (n < 1000) return String(n);
-  if (n < 10_000) return `${(n / 1000).toFixed(1)}k`;
+  if (n < 10_000) return `${count(n / 1000, 1)}k`;
   if (n < 1_000_000) return `${Math.round(n / 1000)}k`;
-  return `${(n / 1_000_000).toFixed(n < 10_000_000 ? 2 : 1)}M`;
+  return `${count(n / 1_000_000, n < 10_000_000 ? 2 : 1)}M`;
 }
 
 export function formatCost(usd: number): string {
-  if (usd === 0) return '$0';
-  if (usd < 0.01) return '<$0.01';
-  return `$${usd.toFixed(usd < 10 ? 2 : 0)}`;
+  if (usd === 0) return dollars(0, 0);
+  if (usd < 0.01) return `<${dollars(0.01)}`;
+  return dollars(usd, usd < 10 ? 2 : 0);
 }
 
 /** "in 2h14m" / "in 3d4h" / "now". */
@@ -306,7 +307,7 @@ export function statItems(s: AgentStatsSnapshot, now: number, compact = false, c
     items.push({
       key: 'tokens',
       text: `↑${formatTokens(tokIn)} ↓${formatTokens(s.outputTokens ?? 0)}`,
-      title: `Tokens in ${tokIn.toLocaleString()}${cache}; out ${(s.outputTokens ?? 0).toLocaleString()}`
+      title: `Tokens in ${count(tokIn)}${cache}; out ${count(s.outputTokens ?? 0)}`
     });
   }
   if (s.contextTokens !== undefined && !compact) {
@@ -315,13 +316,13 @@ export function statItems(s: AgentStatsSnapshot, now: number, compact = false, c
       key: 'context',
       text: pct !== undefined ? `ctx ${pct}%` : `ctx ${formatTokens(s.contextTokens)}`,
       title: s.contextLimit
-        ? `Context window: ${s.contextTokens.toLocaleString()} of ${s.contextLimit.toLocaleString()} tokens`
-        : `Context: ${s.contextTokens.toLocaleString()} tokens`,
+        ? `Context window: ${count(s.contextTokens)} of ${count(s.contextLimit)} tokens`
+        : `Context: ${count(s.contextTokens)} tokens`,
       warn: pct !== undefined && pct >= 80
     });
   }
   if (s.costUsd !== undefined && s.costUsd > 0) {
-    items.push({ key: 'cost', text: formatCost(s.costUsd), title: `Cost so far: $${s.costUsd.toFixed(4)}` });
+    items.push({ key: 'cost', text: formatCost(s.costUsd), title: `Cost so far: ${dollars(s.costUsd, 4)}` });
   }
   const quotas = compact ? s.quotas.slice(0, 1) : s.quotas;
   for (const q of quotas) {
@@ -330,7 +331,7 @@ export function statItems(s: AgentStatsSnapshot, now: number, compact = false, c
     items.push({
       key: `quota:${q.label}`,
       text: [q.label, left, compact ? '' : reset].filter(Boolean).join(' '),
-      title: [`${q.label} limit`, left, reset && `${reset} (${new Date(q.resetsAt!).toLocaleString()})`].filter(Boolean).join(' · '),
+      title: [`${q.label} limit`, left, reset && `${reset} (${full(q.resetsAt!)})`].filter(Boolean).join(' · '),
       warn: (q.remainingPct !== undefined && q.remainingPct <= 15) || q.status === 'rejected' || q.status === 'allowed_warning'
     });
   }
