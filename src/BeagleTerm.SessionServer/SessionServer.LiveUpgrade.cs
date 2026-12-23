@@ -856,7 +856,7 @@ public sealed partial class SessionServer
         }
         _handedManagerIds = new HashSet<string>(managers.Select(m => m.Id), StringComparer.Ordinal);
         // On the pool, not on this thread: with no donor to wait for (a crash recovery, which runs before a client is
-        // accepted) nothing in it yields before a PowerShell session is built. That is seconds on a cold server, and the
+        // accepted) nothing in it is sure to yield before a PowerShell session is built. That is seconds on a cold server, and the
         // window gave up on servers that were only doing this, killed them and started others.
         _handoverRebuild = managers.Count == 0 ? Task.CompletedTask
             : Task.Run(() => RebuildManagersAsync(manifest.DonorPid, managers, byManager));

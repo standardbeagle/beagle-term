@@ -159,11 +159,11 @@ public class ReadinessProbeTests
     {
         using var release = new ManualResetEventSlim();
         var rig = new Rig();
-        rig.Body = () => { release.Wait(Bound); return ("ok", null); };
+        (bool Pool, bool Background)? thread = null;
+        rig.Body = () => { thread = (Thread.CurrentThread.IsThreadPoolThread, Thread.CurrentThread.IsBackground); release.Wait(Bound); return ("ok", null); };
         try
         {
-            Assert.Equal("ok", rig.Probe.Check().Status);
-            Assert.Equal("ok", rig.Probe.Check().Status);
+            for (var i = 0; i < 20; i++) Assert.Equal("ok", rig.Probe.Check().Status);
             Assert.Equal(1, rig.Probe.ProbesStarted);
         }
         finally
@@ -171,6 +171,25 @@ public class ReadinessProbeTests
             release.Set();
         }
         await rig.Probe.InFlightForTest!.WaitAsync(Bound);
+        // Its own thread, not one of the pool's: on two cores the pool has two (SessionBuildQueue).
+        Assert.Equal((false, true), thread);
+    }
+
+    /// <summary>A probe the system refuses a thread is a failed one: said, and kept for its short time.</summary>
+    [Fact]
+    public void AProbeRefusedItsThread_IsDegraded_AndTriedAgainOnlyAfterTheTtl()
+    {
+        long now = 10_000_000;
+        var probe = new ReadinessProbe(() => ("ok", null), () => now, () => 0, () => 0,
+            _ => Task.FromException<(string Status, string? Reason)>(new OutOfMemoryException("no thread")));
+
+        Assert.Equal("degraded", probe.Check().Status);
+        Assert.Equal("degraded", probe.Check().Status);
+        Assert.Equal(1, probe.ProbesStarted);
+
+        now += (long)ReadinessProbe.DegradedTtl.TotalMilliseconds + 1;
+        Assert.Equal("degraded", probe.Check().Status);
+        Assert.Equal(2, probe.ProbesStarted);
     }
 
     /// <summary>The daemon's real probe, minimal runspace and all, still answers.</summary>
