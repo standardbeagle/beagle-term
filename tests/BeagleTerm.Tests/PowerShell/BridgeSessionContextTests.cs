@@ -606,6 +606,20 @@ public class BridgeSessionContextTests : IDisposable
         Assert.Equal("7.4", info.PowerShellVersion);
     }
 
+    /// <summary>The page keeps the branch it holds over a guess, and drops it when the daemon says there is none.</summary>
+    [Fact]
+    public async Task GetEnvironmentInfo_SaysWhetherTheDaemonAnswered()
+    {
+        _manager.Bridge.ResponseQueue.Enqueue(new JsonRpcResponse(1L, JsonDocument.Parse("{\"cwd\":\"/w/app\"}").RootElement, null));
+        var answered = await _context.GetEnvironmentInfoAsync();
+        Assert.Equal("/w/app", answered.Cwd);
+        Assert.False(answered.Fallback);
+
+        _manager.Bridge.ResponseQueue.Enqueue(
+            new JsonRpcResponse(2L, null, new JsonRpcError(-32000, "The session is busy running a command")));
+        Assert.True((await _context.GetEnvironmentInfoAsync()).Fallback);
+    }
+
     [Fact]
     public async Task GetEnvironmentInfo_ReturnsWorkspaceInfo()
     {
