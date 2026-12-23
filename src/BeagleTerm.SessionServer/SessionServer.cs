@@ -1728,9 +1728,10 @@ public sealed partial class SessionServer : IAsyncDisposable
         // signal-driven exit does not lose the last few seconds of every session.
         try { _transcripts?.FlushBlocking(TimeSpan.FromSeconds(3)); }
         catch (Exception ex) { ServerLog.Log($"SaveState: transcript flush failed: {ex.GetType().Name}: {ex.Message}"); }
-        // Agent titles are written behind the activity tick; land the last change.
-        if (SmartCd.SmartCdEngine.Current is { } smartCdRecord && !smartCdRecord.Store.Flush(TimeSpan.FromSeconds(2)))
+        // Visits are recorded behind the command; land those still queued.
+        if (SmartCd.SmartCdEngine.Current is { } smartCd && !smartCd.SaveVisits(TimeSpan.FromSeconds(2)))
             ServerLog.Log("SaveState: the smart cd record did not finish writing in 2s (slow disk?); the last visits may be lost");
+        // Agent titles are written behind the activity tick; land the last change.
         if (!_processHandler.NameMemory.Flush(TimeSpan.FromSeconds(2)))
             ServerLog.Log("SaveState: terminal names did not finish writing in 2s (slow disk?); the last title change may be lost");
     }

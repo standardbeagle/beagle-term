@@ -10,15 +10,21 @@ namespace BeagleTerm.Tests.SmartCd;
 public sealed class SmartCdFoldersAboveTests : IDisposable
 {
     private readonly TestTempDir _root = TestTempDir.Create("smartcd-above");
-    // Nothing here is about the limit but the tests that say so: a loaded machine must not decide the others.
-    private readonly SmartCdFoldersAbove _above = new() { Limit = TestTimeouts.Hang };
 
     public void Dispose() => _root.Dispose();
+
+    /// <summary>Looks from <paramref name="cwd"/> up to this test's own tree and no further: what else is in the temp
+    /// directory must not count. Nothing here is about the time limit but the test that says so.</summary>
+    private SmartCdFoldersAbove AboveFrom(string cwd) => new()
+    {
+        Limit = TestTimeouts.Hang,
+        Levels = Path.GetRelativePath(_root.Path, cwd).Split(Path.DirectorySeparatorChar).Length,
+    };
 
     private string Dir(params string[] parts) => Directory.CreateDirectory(Path.Combine([_root.Path, .. parts])).FullName;
 
     private async Task<IReadOnlyList<string>> Find(string word, string cwd, bool all = false) =>
-        await _above.FindAsync([word], cwd, all, CancellationToken.None).WaitAsync(TestTimeouts.Hang);
+        await AboveFrom(cwd).FindAsync([word], cwd, all, CancellationToken.None).WaitAsync(TestTimeouts.Hang);
 
     [Fact]
     public async Task AFolderBesideAnAncestor_IsFound()
@@ -79,7 +85,7 @@ public sealed class SmartCdFoldersAboveTests : IDisposable
         Assert.Equal([hidden], await Find(".smartcd-Hidden", cwd));
         Assert.Empty(await Find(".smartcd-hidden", cwd));
         Assert.Empty(await Find("smartcd-Hidden", cwd));
-        Assert.Empty(await _above.StartingWithAsync(".smartcd", cwd, 8, CancellationToken.None).WaitAsync(TestTimeouts.Hang));
+        Assert.Empty(await AboveFrom(cwd).StartingWithAsync(".smartcd", cwd, 8, CancellationToken.None).WaitAsync(TestTimeouts.Hang));
     }
 
     [Theory]
@@ -103,9 +109,9 @@ public sealed class SmartCdFoldersAboveTests : IDisposable
     {
         var cwd = Dir("a", "b");
         Dir("x");
-        Assert.Empty(await _above.FindAsync(["x", "b"], cwd, false, CancellationToken.None).WaitAsync(TestTimeouts.Hang));
-        Assert.Empty(await _above.FindAsync(["x"], null, false, CancellationToken.None).WaitAsync(TestTimeouts.Hang));
-        Assert.Empty(await _above.FindAsync([], cwd, true, CancellationToken.None).WaitAsync(TestTimeouts.Hang));
+        Assert.Empty(await AboveFrom(cwd).FindAsync(["x", "b"], cwd, false, CancellationToken.None).WaitAsync(TestTimeouts.Hang));
+        Assert.Empty(await AboveFrom(cwd).FindAsync(["x"], null, false, CancellationToken.None).WaitAsync(TestTimeouts.Hang));
+        Assert.Empty(await AboveFrom(cwd).FindAsync([], cwd, true, CancellationToken.None).WaitAsync(TestTimeouts.Hang));
     }
 
     [Fact]
@@ -158,7 +164,7 @@ public sealed class SmartCdFoldersAboveTests : IDisposable
         var cwd = Dir("work", "core", "dev-setup");
         var personal = Dir("work", "smartcd-personal");
         var perf = Dir("Smartcd-perf");
-        using var engine = new SmartCdEngine(new FrecencyStore(null), () => null, home: "/nohome", foldersAbove: _above);
+        using var engine = new SmartCdEngine(new FrecencyStore(null), () => null, home: "/nohome", foldersAbove: AboveFrom(cwd));
         var request = SmartCdCompletions.Parse("cd smartcd-per", 14)!.Value;
         var items = await SmartCdCompletions.AboveItemsAsync(engine, request, cwd, new SmartCdPowerShellService(() => engine, "/nohome"),
             CancellationToken.None).WaitAsync(TestTimeouts.Hang);
@@ -179,7 +185,7 @@ public sealed class SmartCdFoldersAboveTests : IDisposable
     {
         var cwd = Dir("a", "b");
         Dir("smartcd-x");
-        using var engine = new SmartCdEngine(new FrecencyStore(null), () => null, home: "/nohome", foldersAbove: _above);
+        using var engine = new SmartCdEngine(new FrecencyStore(null), () => null, home: "/nohome", foldersAbove: AboveFrom(cwd));
         Assert.Equal(SmartCdVerdict.Go, (await engine.ResolveAsync(["smartcd-x"], cwd, false, CancellationToken.None).WaitAsync(TestTimeouts.Hang)).Verdict);
         engine.Mode = SmartCdMode.Off;
         Assert.Equal(SmartCdVerdict.None, (await engine.ResolveAsync(["smartcd-x"], cwd, false, CancellationToken.None).WaitAsync(TestTimeouts.Hang)).Verdict);

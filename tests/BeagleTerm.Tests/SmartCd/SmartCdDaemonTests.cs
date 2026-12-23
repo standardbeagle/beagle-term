@@ -92,6 +92,13 @@ public sealed class SmartCdDaemonProcessTests : IDisposable
             var record = Path.Combine(Home, ".config", "beagleterm", "smart-cd.json");
             await UntilAsync(() => Task.FromResult(File.Exists(record) && ReadShared(record).Contains(elsewhere)), "the visit to be recorded");
 
+            // On a machine with zoxide that is the database asked, and it hears of a visit after the built-in record does.
+            if (ZoxideClient.Locate(Environment.GetEnvironmentVariable("PATH")) is not null)
+            {
+                var database = Path.Combine(_root.FullName, "zoxide", "db.zo");
+                await UntilAsync(() => Task.FromResult(File.Exists(database) && ReadShared(database, Encoding.Latin1).Contains(elsewhere)), "zoxide to hear of it");
+            }
+
             // Looked up: a visited folder by its name, and one beside an ancestor that nobody visited.
             await CdAsync(client, sm, "z keepsakes", elsewhere);
             foreach (var command in new[] { "cd personal", "z personal" })
@@ -111,10 +118,10 @@ public sealed class SmartCdDaemonProcessTests : IDisposable
         }
     }
 
-    private static string ReadShared(string path)
+    private static string ReadShared(string path, Encoding? encoding = null)
     {
         using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
-        using var reader = new StreamReader(stream);
+        using var reader = new StreamReader(stream, encoding ?? Encoding.UTF8);
         return reader.ReadToEnd();
     }
 

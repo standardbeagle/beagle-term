@@ -99,7 +99,7 @@ public sealed class ZoxideAdapterTests : IDisposable
         Assert.Equal("none", engine.Backend);
         Assert.False(engine.Enabled);
         engine.NoteVisit(visited);
-        await engine.DrainForTestsAsync(TestTimeouts.Hang);
+        Assert.True(engine.WaitForVisits(TestTimeouts.Hang));
         Assert.Equal(0, engine.Store.Count);
         Assert.Empty(await engine.CandidatesAsync(["visited"], null, 9, CancellationToken.None));
     }
@@ -117,12 +117,12 @@ public sealed class ZoxideAdapterTests : IDisposable
     }
 
     [Fact]
-    public async Task Off_RecordsAndOffersNothing()
+    public void Off_RecordsAndOffersNothing()
     {
         var visited = Directory.CreateDirectory(Path.Combine(_dir.Path, "visited")).FullName;
         using var engine = new SmartCdEngine(new FrecencyStore(null), () => null, home: "/nohome") { Mode = SmartCdMode.Off };
         engine.NoteVisit(visited);
-        await engine.DrainForTestsAsync(TestTimeouts.Hang);
+        Assert.True(engine.WaitForVisits(TestTimeouts.Hang));
         Assert.Equal(0, engine.Store.Count);
         Assert.Equal("none", engine.Backend);
     }

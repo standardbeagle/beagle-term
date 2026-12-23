@@ -39,7 +39,8 @@ internal sealed class FrecencyStore
 
     private static readonly JsonSerializerOptions Json = new() { PropertyNamingPolicy = JsonNamingPolicy.CamelCase };
 
-    private sealed record Doc(int Version, List<Entry>? Entries);
+    /// <param name="Setting">The user's smart cd setting as last sent (absent: never sent). An older build ignores it.</param>
+    private sealed record Doc(int Version, List<Entry>? Entries, string? Setting = null);
 
     internal sealed record Entry(string Path, double Rank, DateTime LastAccessed);
 
@@ -50,6 +51,8 @@ internal sealed class FrecencyStore
     private readonly Dictionary<string, Entry> _entries;
     private readonly Lock _saveGate = new();
     private int _saveQueued;
+    private volatile bool _stopped;
+    private string? _setting;
     private volatile Task _queuedSave = Task.CompletedTask;
     private DiskSpaceGuard? _space;
 
@@ -60,8 +63,33 @@ internal sealed class FrecencyStore
         _directoryExists = directoryExists ?? Directory.Exists;
         _entries = new Dictionary<string, Entry>(PathComparer);
         if (path is not null)
-            foreach (var e in Load(path)) _entries[e.Path] = e;
+        {
+            var doc = Load(path);
+            _setting = doc.Setting;
+            foreach (var e in doc.Entries ?? []) _entries[e.Path] = e;
+        }
     }
+
+    /// <summary>
+    /// The user's setting as it last reached this host, kept beside the record: a daemon that restarts or takes over
+    /// terminals sees visits before any window has connected, and must not record them for a user who said <c>off</c>.
+    /// </summary>
+    internal string? Setting
+    {
+        get { lock (_lock) return _setting; }
+        set
+        {
+            lock (_lock)
+            {
+                if (_setting == value) return;
+                _setting = value;
+            }
+            QueueSave();
+        }
+    }
+
+    /// <summary>Writes the file no more: another daemon keeps it from now on (it took this one's place).</summary>
+    internal void StopWriting() => _stopped = true;
 
     /// <summary>Directory names compare as the host's file system does.</summary>
     internal static StringComparer PathComparer => OperatingSystem.IsWindows() || OperatingSystem.IsMacOS()
@@ -204,14 +232,15 @@ internal sealed class FrecencyStore
 
     private void QueueSave()
     {
-        if (_path is null || Interlocked.Exchange(ref _saveQueued, 1) == 1) return;
+        if (_path is null || _stopped || Interlocked.Exchange(ref _saveQueued, 1) == 1) return;
         _queuedSave = Task.Run(() =>
         {
             lock (_saveGate)
             {
                 Interlocked.Exchange(ref _saveQueued, 0);
-                List<Entry> snapshot;
-                lock (_lock) snapshot = [.. _entries.Values];
+                if (_stopped) return;
+                Doc snapshot;
+                lock (_lock) snapshot = new Doc(Version, [.. _entries.Values], _setting);
                 Save(snapshot);
             }
         });
@@ -224,27 +253,31 @@ internal sealed class FrecencyStore
         catch (AggregateException) { return true; } // Save logs its own failures
     }
 
-    private static List<Entry> Load(string path)
+    private static Doc Load(string path)
     {
+        var none = new Doc(Version, null);
         try
         {
             var info = new FileInfo(path);
-            if (!info.Exists) return [];
-            if (info.Length > MaxBytes) { ServerLog.Log($"smart cd: {path} is over {MaxBytes} bytes; ignored"); return []; }
+            if (!info.Exists) return none;
+            if (info.Length > MaxBytes) { ServerLog.Log($"smart cd: {path} is over {MaxBytes} bytes; ignored"); return none; }
             var doc = JsonSerializer.Deserialize<Doc>(SharedFile.ReadAllText(path), Json);
-            if (doc is null || doc.Version != Version) { ServerLog.Log($"smart cd: {path} is version {doc?.Version}; ignored"); return []; }
-            return (doc.Entries ?? [])
+            if (doc is null || doc.Version != Version) { ServerLog.Log($"smart cd: {path} is version {doc?.Version}; ignored"); return none; }
+            return doc with
+            {
+                Entries = (doc.Entries ?? [])
                 .Where(e => e is { Path: not null } && Normalize(e.Path) == e.Path && e.Rank is >= 1 and <= MaxAge)
-                .OrderByDescending(e => e.Rank).Take(MaxEntries).ToList();
+                .OrderByDescending(e => e.Rank).Take(MaxEntries).ToList(),
+            };
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException or NotSupportedException)
         {
             ServerLog.Log($"smart cd: {path} could not be read: {ex.GetType().Name}; starting with an empty record");
-            return [];
+            return none;
         }
     }
 
-    private void Save(List<Entry> entries)
+    private void Save(Doc doc)
     {
         if (_path is null) return;
         var tmp = _path + ".tmp";
@@ -257,7 +290,7 @@ internal sealed class FrecencyStore
                 if (transition is not null) ServerLog.Log($"smart cd: {transition}; visits are kept for this daemon's life only");
                 return;
             }
-            var bytes = JsonSerializer.SerializeToUtf8Bytes(new Doc(Version, entries), Json);
+            var bytes = JsonSerializer.SerializeToUtf8Bytes(doc, Json);
             using (var fs = new FileStream(tmp, FileMode.Create, FileAccess.Write, FileShare.None))
             {
                 fs.Write(bytes);

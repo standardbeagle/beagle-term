@@ -42,6 +42,9 @@ internal sealed class SmartCdFoldersAbove
     /// <summary>How long one lookup may take in all.</summary>
     internal TimeSpan Limit { get; init; } = DefaultLimit;
 
+    /// <summary>How many directories above are looked at (a test stops at its own tree).</summary>
+    internal int Levels { get; init; } = MaxLevels;
+
     /// <summary>
     /// The folders above <paramref name="cwd"/> that the words name, nearest first: the one a <c>cd</c> goes to, or with
     /// <paramref name="all"/> (a picker) every one. Empty for anything but one plain word.
@@ -96,7 +99,7 @@ internal sealed class SmartCdFoldersAbove
         return found;
     }
 
-    private static IReadOnlyList<string> StartingWith(string prefix, string here, int max)
+    private IReadOnlyList<string> StartingWith(string prefix, string here, int max)
     {
         var found = new List<string>();
         foreach (var parent in Above(here))
@@ -111,15 +114,15 @@ internal sealed class SmartCdFoldersAbove
 
     private static bool IsHere(string path, string here) => FrecencyStore.PathComparer.Equals(path, here);
 
-    private static IEnumerable<string> Above(string here)
+    private IEnumerable<string> Above(string here)
     {
         var level = 0;
-        for (var dir = Path.GetDirectoryName(here); dir is not null && level < MaxLevels; dir = Path.GetDirectoryName(dir), level++)
+        for (var dir = Path.GetDirectoryName(here); dir is not null && level < Levels; dir = Path.GetDirectoryName(dir), level++)
             yield return dir;
     }
 
     /// <summary>The folders of <paramref name="parent"/> whose name <paramref name="wanted"/> takes, hidden ones left out;
-    /// whether every entry was read. A directory that cannot be read has none.</summary>
+    /// whether every entry was read. A directory that cannot be read at all has none to show.</summary>
     private static (List<string> Names, bool Complete) Children(string parent, Func<string, bool> wanted)
     {
         var names = new List<string>();
@@ -141,7 +144,10 @@ internal sealed class SmartCdFoldersAbove
                 if (name is not null) names.Add(name);
             }
         }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { /* not readable: nothing to offer */ }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            return (names, read == 0); // broke off partway: there may be more
+        }
         return (names, true);
     }
 

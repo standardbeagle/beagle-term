@@ -67,6 +67,24 @@ public class SmartCdResolverTests
     }
 
     [Fact]
+    public void AFolderAbove_ComesBeforeAProjectOnlyOnAnotherHost()
+    {
+        var remote = new List<(ProjectEntry, SmartCdHost?)> { (Project("personal", "/home/me/personal"), Devbox) };
+        var r = SmartCdResolver.Decide(["personal"], [], Scores(), remote, false, above: [Above("/w/personal")]);
+        Assert.Equal((SmartCdVerdict.Go, "/w/personal"), (r.Verdict, r.Target!.Path));
+        Assert.Null(r.Target.Host);
+        var picker = SmartCdResolver.Decide(["personal"], [], Scores(), remote, true, above: [Above("/w/personal")]);
+        Assert.Equal([null, Devbox], picker.Candidates.Select(c => c.Host));
+
+        // Checked out here too: a project, as before. Directly below the root: the other host's project.
+        var both = Local(Project("personal", "/p/personal"));
+        both.AddRange(remote);
+        Assert.Equal(SmartCdVerdict.Pick, SmartCdResolver.Decide(["personal"], [], Scores(), both, false, above: [Above("/w/personal")]).Verdict);
+        var belowRoot = Above(Path.Combine(Path.GetPathRoot(Path.GetTempPath())!, "personal"));
+        Assert.Equal(Devbox, SmartCdResolver.Decide(["personal"], [], Scores(), remote, false, above: [belowRoot]).Target!.Host);
+    }
+
+    [Fact]
     public void ThePicker_ListsTheFoldersAbove_AfterTheProjectOfThatName()
     {
         var r = SmartCdResolver.Decide(["agnt"], [Frecent("/x/agnt", 9)], Scores(), Local(Project("agnt", "/w/agnt")), true,

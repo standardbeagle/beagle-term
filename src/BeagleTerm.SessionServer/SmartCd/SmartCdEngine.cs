@@ -31,6 +31,15 @@ internal sealed class SmartCdEngine : IDisposable
     /// <summary>The setting's words on the wire.</summary>
     internal const string ModeOn = "on", ModeOff = "off", ModeZoxideOnly = "zoxide";
 
+    /// <summary>How many lookups may be reading this host's disks at once: one a dead mount holds keeps its place.</summary>
+    internal const int MaxLookups = 8;
+
+    /// <summary>How long a <c>cd</c> may wait for its answer.</summary>
+    internal static readonly TimeSpan ResolveLimit = TimeSpan.FromSeconds(5);
+
+    /// <summary>How long Tab, or another host's <c>cd</c>, may wait for this host's records.</summary>
+    internal static readonly TimeSpan LookupLimit = TimeSpan.FromSeconds(2);
+
     private static readonly TimeSpan LocateTtl = TimeSpan.FromSeconds(30);
 
     private readonly FrecencyStore _store;
@@ -38,8 +47,10 @@ internal sealed class SmartCdEngine : IDisposable
     private readonly string? _home;
     private readonly TimeProvider _time;
     private readonly Func<string, bool> _directoryExists;
-    private readonly Channel<string> _visits = Channel.CreateBounded<string>(
-        new BoundedChannelOptions(64) { FullMode = BoundedChannelFullMode.DropOldest, SingleReader = true });
+    private readonly Channel<string> _visits;
+    private readonly object _pendingLock = new();
+    private int _pending;
+    private readonly SemaphoreSlim _lookups = new(MaxLookups, MaxLookups);
     private readonly CancellationTokenSource _stop = new();
     private readonly Task _worker;
     private readonly Lock _locateLock = new();
@@ -59,6 +70,9 @@ internal sealed class SmartCdEngine : IDisposable
         _home = FrecencyStore.Normalize(home ?? Environment.GetFolderPath(Environment.SpecialFolder.UserProfile));
         _time = time ?? TimeProvider.System;
         FoldersAbove = foldersAbove ?? new SmartCdFoldersAbove(_directoryExists, _time);
+        _mode = (int)(ParseMode(store.Setting) ?? SmartCdMode.On);
+        _visits = Channel.CreateBounded<string>(
+            new BoundedChannelOptions(64) { FullMode = BoundedChannelFullMode.DropOldest, SingleReader = true }, _ => Settled(1));
         _worker = Task.Run(DrainAsync);
     }
 
@@ -84,10 +98,12 @@ internal sealed class SmartCdEngine : IDisposable
         set => Volatile.Write(ref _mode, (int)value);
     }
 
-    /// <summary>Applies the setting's word; anything unknown leaves the mode as it was.</summary>
+    /// <summary>Applies the setting's word and keeps it for the next daemon; anything unknown leaves the mode as it was.</summary>
     internal void ApplySetting(string? value)
     {
-        if (ParseMode(value) is { } mode) Mode = mode;
+        if (ParseMode(value) is not { } mode) return;
+        Mode = mode;
+        if (mode != (ParseMode(_store.Setting) ?? SmartCdMode.On)) _store.Setting = value;
     }
 
     internal static SmartCdMode? ParseMode(string? value) => value switch
@@ -129,14 +145,19 @@ internal sealed class SmartCdEngine : IDisposable
     {
         if (Mode == SmartCdMode.Off || FrecencyStore.Normalize(path) is not { } key) return;
         if (Interlocked.Exchange(ref _lastVisit, key) is { } last && FrecencyStore.PathComparer.Equals(last, key)) return;
-        _visits.Writer.TryWrite(key);
+        lock (_pendingLock) _pending++;
+        if (!_visits.Writer.TryWrite(key)) Settled(1);
     }
 
     /// <summary>
     /// The directories <paramref name="keywords"/> could mean on this host, best first, never <paramref name="cwd"/>.
-    /// Empty when the smart cd is off or has no database here.
+    /// Empty when the smart cd is off or has no database here, or when the disks do not answer in time.
     /// </summary>
-    public async Task<IReadOnlyList<FrecencyMatch>> CandidatesAsync(IReadOnlyList<string> keywords, string? cwd, int limit,
+    public Task<IReadOnlyList<FrecencyMatch>> CandidatesAsync(IReadOnlyList<string> keywords, string? cwd, int limit,
+        CancellationToken ct) =>
+        BoundedAsync(() => ReadCandidatesAsync(keywords, cwd, limit, ct), [], LookupLimit, ct);
+
+    private async Task<IReadOnlyList<FrecencyMatch>> ReadCandidatesAsync(IReadOnlyList<string> keywords, string? cwd, int limit,
         CancellationToken ct)
     {
         if (Mode == SmartCdMode.Off || limit <= 0) return [];
@@ -156,25 +177,34 @@ internal sealed class SmartCdEngine : IDisposable
     /// <summary>
     /// What <paramref name="words"/> mean from <paramref name="cwd"/> (<see cref="SmartCdResolver"/>), gathered from this
     /// host's frecency database, project registry and the directories above, and from every other host the window reaches. The shell has
-    /// already found that the words are not a directory.
+    /// already found that the words are not a directory. Nothing, when no answer comes within <see cref="ResolveLimit"/>.
     /// </summary>
-    public async Task<SmartCdResolution> ResolveAsync(IReadOnlyList<string> words, string? cwd, bool interactive,
+    public Task<SmartCdResolution> ResolveAsync(IReadOnlyList<string> words, string? cwd, bool interactive, CancellationToken ct) =>
+        BoundedAsync(() => ReadAndDecideAsync(words, cwd, interactive, ct), SmartCdResolution.Nothing, ResolveLimit, ct);
+
+    private async Task<SmartCdResolution> ReadAndDecideAsync(IReadOnlyList<string> words, string? cwd, bool interactive,
         CancellationToken ct)
     {
         if (!Enabled) return SmartCdResolution.Nothing;
+        var here = FrecencyStore.Normalize(cwd);
+        bool Usable(SmartCdCandidate c) => !c.IsLocal
+            || (_directoryExists(c.Path) && (here is null || !FrecencyStore.PathComparer.Equals(FrecencyStore.Normalize(c.Path), here)));
+        var projects = LocalProjects().Select(p => (p, (SmartCdHost?)null)).ToList();
+        var above = (await FoldersAbove.FindAsync(words, cwd, all: interactive, ct).ConfigureAwait(false))
+            .Select(p => new SmartCdCandidate(p, SmartCdSources.Above, 0)).ToList();
+        // Where the user is has decided: neither a visited folder on a slow disk nor another host is waited for.
+        if (!interactive && SmartCdResolver.FolderAboveDecides(words, above, projects, Usable) is { } decided) return decided;
+
         // Asked at once, beside this host's own lookup: a host that is slow costs its own budget, not this one's.
         var others = AskOtherHostsAsync(words, ct);
-        var foldersAbove = FoldersAbove.FindAsync(words, cwd, all: interactive, ct);
         var zoxide = Zoxide is not null;
-        var matches = await CandidatesAsync(words, cwd, interactive ? SmartCdResolver.MaxChoices : 20, ct).ConfigureAwait(false);
+        var matches = await ReadCandidatesAsync(words, cwd, interactive ? SmartCdResolver.MaxChoices : 20, ct).ConfigureAwait(false);
         var frecency = matches
             .Select(m => new SmartCdCandidate(m.Path, zoxide ? SmartCdSources.Zoxide : SmartCdSources.Frecency, m.Score))
             .ToList();
         var known = new Dictionary<string, double>(FrecencyStore.PathComparer);
         foreach (var m in matches) known.TryAdd(m.Path.TrimEnd('/', '\\'), m.Score);
-        var here = FrecencyStore.Normalize(cwd);
 
-        var projects = LocalProjects().Select(p => (p, (SmartCdHost?)null)).ToList();
         var remoteScores = new Dictionary<(string, string), double>();
         var remoteFrecency = new List<SmartCdCandidate>();
         foreach (var remote in await others.ConfigureAwait(false))
@@ -194,9 +224,30 @@ internal sealed class SmartCdEngine : IDisposable
                 : known.TryGetValue(c.Path.TrimEnd('/', '\\'), out var s) ? s : _store.ScoreOfPath(c.Path),
             projects,
             interactive,
-            c => !c.IsLocal || (_directoryExists(c.Path) && (here is null || !FrecencyStore.PathComparer.Equals(FrecencyStore.Normalize(c.Path), here))),
+            Usable,
             remoteFrecency,
-            (await foldersAbove.ConfigureAwait(false)).Select(p => new SmartCdCandidate(p, SmartCdSources.Above, 0)).ToList());
+            above);
+    }
+
+    /// <summary>
+    /// Runs a lookup off its caller and waits at most <paramref name="limit"/>. Whether a visited folder or a checkout
+    /// still exists is asked of its disk, and a dead network mount holds that question for minutes, which no token
+    /// stops: the caller goes on with <paramref name="none"/>, and at most <see cref="MaxLookups"/> are left behind.
+    /// </summary>
+    private async Task<T> BoundedAsync<T>(Func<Task<T>> look, T none, TimeSpan limit, CancellationToken ct)
+    {
+        if (!_lookups.Wait(0, CancellationToken.None)) return none;
+        var looking = Task.Run(async () =>
+        {
+            try { return await look().ConfigureAwait(false); }
+            finally { _lookups.Release(); }
+        }, CancellationToken.None);
+        try { return await looking.WaitAsync(limit, _time, ct).ConfigureAwait(false); }
+        catch (TimeoutException)
+        {
+            ServerLog.Log($"smart cd: no answer in {limit.TotalSeconds:0}s (a disk that does not answer?); left out");
+            return none;
+        }
     }
 
     private async Task<IReadOnlyList<SmartCdRemoteHost>> AskOtherHostsAsync(IReadOnlyList<string> words, CancellationToken ct)
@@ -222,10 +273,15 @@ internal sealed class SmartCdEngine : IDisposable
     /// (<c>smartcd.lookup</c>): its projects whose name or checkouts match — each existing checkout with this host's
     /// score for it — and its frecency matches. Nothing when the smart cd is off here.
     /// </summary>
-    internal async Task<object> LookupForOtherHostAsync(IReadOnlyList<string> words, CancellationToken ct)
+    internal Task<object> LookupForOtherHostAsync(IReadOnlyList<string> words, CancellationToken ct) =>
+        BoundedAsync(() => ReadForOtherHostAsync(words, ct), NothingForOtherHost, LookupLimit, ct);
+
+    private static readonly object NothingForOtherHost = new { projects = Array.Empty<object>(), places = Array.Empty<object>() };
+
+    private async Task<object> ReadForOtherHostAsync(IReadOnlyList<string> words, CancellationToken ct)
     {
-        if (!Enabled || words.Count == 0) return new { projects = Array.Empty<object>(), places = Array.Empty<object>() };
-        var matches = await CandidatesAsync(words, null, SmartCdResolver.MaxChoices, ct).ConfigureAwait(false);
+        if (!Enabled || words.Count == 0) return NothingForOtherHost;
+        var matches = await ReadCandidatesAsync(words, null, SmartCdResolver.MaxChoices, ct).ConfigureAwait(false);
         var lowered = words.Select(w => w.ToLowerInvariant()).ToArray();
         var projects = LocalProjects()
             .Where(p => lowered.All(w => p.Name.Contains(w, StringComparison.OrdinalIgnoreCase))
@@ -251,36 +307,91 @@ internal sealed class SmartCdEngine : IDisposable
     {
         try
         {
-            await foreach (var path in _visits.Reader.ReadAllAsync(_stop.Token).ConfigureAwait(false))
+            while (await _visits.Reader.WaitToReadAsync(_stop.Token).ConfigureAwait(false))
             {
-                try { await RecordAsync(path, _stop.Token).ConfigureAwait(false); }
-                catch (OperationCanceledException) when (_stop.IsCancellationRequested) { return; }
-                catch (Exception ex) { ServerLog.Log($"smart cd: a visit could not be recorded: {ex.GetType().Name}"); }
+                // BeagleTerm's own record first, for every visit that waits: a slow zoxide never costs it one.
+                var batch = new List<string>();
+                while (_visits.Reader.TryRead(out var path)) batch.Add(path);
+                var recorded = batch.Where(RecordHere).ToList();
+                try { await TellZoxideAsync(recorded).ConfigureAwait(false); }
+                finally { Settled(batch.Count); }
             }
         }
         catch (OperationCanceledException) { /* stopping */ }
     }
 
-    private async Task RecordAsync(string path, CancellationToken ct)
+    /// <summary>Records one visit in the built-in record; false for one that does not count (off, or no directory).</summary>
+    private bool RecordHere(string path)
     {
-        var mode = Mode;
-        if (mode == SmartCdMode.Off) return;
-        // Noted from a terminal's report under its output lock, where the disk is not touched: checked here.
-        if (!_directoryExists(path)) return;
-        // The built-in record is kept whenever the setting allows it, zoxide or not: it is what a cross-host lookup reads.
-        // Home is left out, as zoxide leaves it out by default (_ZO_EXCLUDE_DIRS): it is where every shell starts.
-        if (mode == SmartCdMode.On && (_home is null || !FrecencyStore.PathComparer.Equals(path, _home)))
-            _store.Add(path);
-        if (Zoxide is { } zoxide) await zoxide.AddAsync(path, ct).ConfigureAwait(false);
+        try
+        {
+            var mode = Mode;
+            // Noted from a terminal's report under its output lock, where the disk is not touched: checked here.
+            if (mode == SmartCdMode.Off || !_directoryExists(path)) return false;
+            // The built-in record is kept whenever the setting allows it, zoxide or not: it is what a cross-host lookup reads.
+            // Home is left out, as zoxide leaves it out by default (_ZO_EXCLUDE_DIRS): it is where every shell starts.
+            if (mode == SmartCdMode.On && (_home is null || !FrecencyStore.PathComparer.Equals(path, _home)))
+                _store.Add(path);
+            return true;
+        }
+        catch (Exception ex)
+        {
+            ServerLog.Log($"smart cd: a visit could not be recorded: {ex.GetType().Name}");
+            return false;
+        }
     }
 
-    /// <summary>Test seam: waits until every visit queued so far has been recorded.</summary>
-    internal async Task DrainForTestsAsync(TimeSpan timeout)
+    private async Task TellZoxideAsync(List<string> visits)
     {
-        var deadline = DateTime.UtcNow + timeout;
-        while (_visits.Reader.Count > 0 && DateTime.UtcNow < deadline) await Task.Delay(10).ConfigureAwait(false);
-        // The item being recorded has left the queue; give the worker a moment to finish it.
-        await Task.Delay(50).ConfigureAwait(false);
+        foreach (var path in visits)
+        {
+            try
+            {
+                if (Zoxide is not { } zoxide) return;
+                await zoxide.AddAsync(path, _stop.Token).ConfigureAwait(false);
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException || !_stop.IsCancellationRequested)
+            {
+                ServerLog.Log($"smart cd: zoxide was not told of a visit: {ex.GetType().Name}");
+            }
+        }
+    }
+
+    /// <summary><paramref name="count"/> queued visits are dealt with: recorded, refused or dropped.</summary>
+    private void Settled(int count)
+    {
+        lock (_pendingLock)
+        {
+            _pending -= count;
+            if (_pending == 0) Monitor.PulseAll(_pendingLock);
+        }
+    }
+
+    /// <summary>Waits up to <paramref name="timeout"/> until every visit noted so far is dealt with.</summary>
+    internal bool WaitForVisits(TimeSpan timeout)
+    {
+        var until = Environment.TickCount64 + (long)timeout.TotalMilliseconds;
+        lock (_pendingLock)
+        {
+            while (_pending > 0)
+            {
+                var left = until - Environment.TickCount64;
+                if (left <= 0) return false;
+                Monitor.Wait(_pendingLock, TimeSpan.FromMilliseconds(left));
+            }
+            return true;
+        }
+    }
+
+    /// <summary>
+    /// Lands the visits noted so far on disk, for a daemon about to stop or to hand over: those still queued, then the
+    /// file. Each half waits up to <paramref name="timeout"/>; false when one did not finish. Visits are still taken
+    /// afterwards, so a daemon whose handover fails simply goes on.
+    /// </summary>
+    internal bool SaveVisits(TimeSpan timeout)
+    {
+        var recorded = WaitForVisits(timeout);
+        return _store.Flush(timeout) && recorded;
     }
 
     public void Dispose()
