@@ -67,10 +67,11 @@ internal sealed class ClosingMarks : IDisposable
 {
     private readonly List<ManagedProcess> _marked;
 
-    public ClosingMarks(IEnumerable<SessionManagerInstance> managers, StopRequest stop)
+    /// <param name="managers">The managers this stop ends processes in, and no others.</param>
+    /// <param name="named">Every process it is going to end.</param>
+    public ClosingMarks(IEnumerable<SessionManagerInstance> managers, IReadOnlySet<string> named)
     {
-        _marked = stop.Named.Count == 0 ? []
-            : [.. managers.SelectMany(sm => sm.GetAllProcesses()).Where(p => stop.Named.Contains(p.Id))];
+        _marked = named.Count == 0 ? [] : [.. managers.SelectMany(sm => sm.GetAllProcesses()).Where(p => named.Contains(p.Id))];
         foreach (var process in _marked) process.MarkClosing();
     }
 

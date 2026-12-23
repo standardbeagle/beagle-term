@@ -96,7 +96,7 @@ internal sealed class DesktopWorkStop(SmRpcHandler sm, AcpRpcHandler? acp, bool 
         var named = DesktopStopNames.Named(desktop);
         var stop = StopRequest.Naming(named);
         // One of them may end with another before its own stop, in whichever session it runs.
-        using var closing = sm.MarkClosing(stop);
+        using var closing = sm.MarkClosing(named);
 
         // Attachments first, as the GUI does: an inline terminal or chat ends by its own id before
         // its owner's manager is asked to stop.

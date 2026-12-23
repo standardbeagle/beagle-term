@@ -767,24 +767,29 @@ public sealed class SmStopTests : IAsyncLifetime
         var connected = await Call("sm.connect", new { connectionKind = "local", sessionKey = "leader" });
         var id = connected.GetProperty("result").GetProperty("sessionManagerId").GetString()!;
         var seen = new List<bool>();
-        ManagedProcess one = null!, two = null!, kept = null!;
+        ManagedProcess one = null!, two = null!, kept = null!, elsewhere = null!;
         RecordingPty Pty() => new()
         {
             FailKill = fails, HasExited = !fails,
-            OnKill = () => seen.AddRange([one.Closed, two.Closed, kept.Closed]),
+            OnKill = () => seen.AddRange([one.Closed, two.Closed, kept.Closed, elsewhere.Closed]),
         };
         one = AddChild(_managers[id], "one", Pty());
         two = AddChild(_managers[id], "two", Pty());
         kept = AddChild(_managers[id], "kept", new RecordingPty());
+        // This stop doesn't end what another session holds, whatever it names.
+        var other = (await Call("sm.connect", new { connectionKind = "local", sessionKey = "other" }))
+            .GetProperty("result").GetProperty("sessionManagerId").GetString()!;
+        elsewhere = AddChild(_managers[other], "elsewhere", new RecordingPty());
         Assert.False(one.Closed || two.Closed);
 
-        string[] named = ["one", "two"];
-        var reply = await Call(method, method == "sm.stop"
+        string[] named = ["one", "two", "elsewhere"];
+        Task<JsonElement> StopAsync() => Call(method, method == "sm.stop"
             ? new { sessionKey = "leader", processIds = named }
             : new { sessionManagerId = id, processIds = named });
 
-        Assert.Equal(fails, reply.TryGetProperty("error", out _));
-        Assert.Equal([true, true, false], seen.Take(3));
+        if (fails) await Assert.ThrowsAsync<IOException>(StopAsync);
+        else Assert.False((await StopAsync()).TryGetProperty("error", out _));
+        Assert.Equal([true, true, false, false], seen.Take(4));
         // A stop that failed closed nothing: they run on, and may end by themselves later.
         Assert.Equal((!fails, !fails, false), (one.Closed, two.Closed, kept.Closed));
     }
