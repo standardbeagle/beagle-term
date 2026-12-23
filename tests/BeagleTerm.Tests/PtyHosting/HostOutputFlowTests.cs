@@ -24,6 +24,8 @@ namespace BeagleTerm.Tests.PtyHosting;
 public sealed partial class HostOutputFlowTests : IAsyncLifetime
 {
     private const int KeptByTheHost = 1024 * 1024;
+    /// <summary>How much of that output fills by itself: the rest is kept for input.</summary>
+    private const int ReadAhead = KeptByTheHost - BeagleTerm.PtyHost.RingRoom.InputReserve;
     private readonly ShortSocketDir _temp = ShortSocketDir.Create("hostflow");
     private PtyHostRouting.Options? _options;
 
@@ -356,7 +358,6 @@ public sealed partial class HostOutputFlowTests : IAsyncLifetime
     public async Task AServerThatCrashes_WithAsMuchStoredAsTheHostReadsAhead_DoesNotLeaveTheProgramWaiting()
     {
         Skip.If(OperatingSystem.IsWindows(), "how much a program's output is in the host is only known on Unix");
-        const int ahead = KeptByTheHost - BeagleTerm.PtyHost.RingRoom.InputReserve;
         UseHost("--longest-wait-ms", $"{4 * TestTimeouts.Hang.TotalMilliseconds:0}");
         var first = await StartAsync(Daemon.CreateIsolatedForTests());
         Daemon? next = null;
@@ -364,14 +365,14 @@ public sealed partial class HostOutputFlowTests : IAsyncLifetime
         {
             await using (var window = await Window.OpenAsync(first))
                 await window.SpawnAsync(("/bin/sh", ["-c", $"stty -opost -echo; while [ ! -e '{In("go")}' ]; do sleep 0.05; done; " +
-                    $"head -c {ahead} /dev/zero | tr '\\0' x; while [ ! -e '{In("more")}' ]; do sleep 0.05; done; " +
+                    $"head -c {ReadAhead} /dev/zero | tr '\\0' x; while [ ! -e '{In("more")}' ]; do sleep 0.05; done; " +
                     $"head -c 200000 /dev/zero | tr '\\0' y; : > '{In("done")}'; while [ ! -e '{In("end")}' ]; do sleep 0.05; done"]), usePty: true);
             await first.WriteCrashNotesAsync();
             await using (var looker = await ConnectAsync())
             {
                 var session = Assert.Single(await looker.ListAsync(CancellationToken.None)).Session;
                 Say("go");
-                await UntilAsync(async () => (await looker.ReadNoteAsync(session, CancellationToken.None))?.StoredTo == ahead, "the server to store it all");
+                await UntilAsync(async () => (await looker.ReadNoteAsync(session, CancellationToken.None))?.StoredTo == ReadAhead, "the server to store it all");
             }
 
             await first.CrashForTestsAsync();
@@ -402,10 +403,17 @@ public sealed partial class HostOutputFlowTests : IAsyncLifetime
         return (connection.Session, connection.Pid);
     }
 
+    /// <summary>Takes everything as a session server does, which says after each read that it has stored it.</summary>
     private static async Task<string> ReadToEndAsync(HostPtyConnection connection)
     {
         using var all = new MemoryStream();
-        await connection.ReaderStream.CopyToAsync(all).WaitAsync(TestTimeouts.Hang);
+        using var limit = new CancellationTokenSource(TestTimeouts.Hang);
+        var buffer = new byte[16 * 1024];
+        while (await connection.ReaderStream.ReadAsync(buffer, limit.Token) is > 0 and var n)
+        {
+            all.Write(buffer, 0, n);
+            connection.Stored();
+        }
         return Encoding.UTF8.GetString(all.ToArray());
     }
 
@@ -464,7 +472,7 @@ public sealed partial class HostOutputFlowTests : IAsyncLifetime
         Skip.If(OperatingSystem.IsWindows(), "how much a terminal holds by itself is only known on Unix");
         // In three steps, each into a terminal with room for it. All at once, the last write sometimes sleeps until somebody
         // reads again, although it would fit, and the program doesn't end.
-        const int fill = KeptByTheHost - 1024, over = 2048;
+        const int fill = ReadAhead - 1024, over = 2048;
         const int total = fill + over + 4;
         string Wait(string word) => $"while [ ! -e '{In(word)}' ]; do sleep 0.05; done";
         var (session, pid) = await StartWithoutTakerAsync(PtyHostTests.Shell(
