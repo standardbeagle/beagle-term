@@ -300,7 +300,8 @@ Each daemon reports what happens on its host as events: `process.started`, `proc
 Selectors (any matches): `*`, `process:<id>`, `pane:%N`, `sm:<id>`, `desktop:<id>`, `tag:<tag>`. Types: an
 exact type, a prefix such as `process.*`, or `*`. `watch --since <id>` resumes after an id you saw.
 If the daemon no longer holds that id, or has restarted, it says so as a gap. `watch` exits 0 after
-`--count` events and 124 on `--timeout`. All take `--host`.
+`--count` events and 124 on `--timeout`. All take `--host`. Terminal states are looked at about once a
+second, so a state that comes and goes between two looks makes no `process.state` event.
 
 Tags label terminals so a team can be watched as one. Set them with `bctl tag <id|%N|self>
 team:refactor role:tester` (`--remove <tag>`, `--clear`; with no tags it prints the set), or with

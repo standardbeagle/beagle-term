@@ -46,6 +46,13 @@ Producers emit where the fact is already known; none of them polls for it:
 | `server.shutdownPending` / `server.shutdownCancelled` / `server.shutdownProceeding` | `ShutdownPlanner`, when the session server is announced as about to stop or be replaced ([shutdown-alerts.md](shutdown-alerts.md)); no subject | `id`, `action` (`stop`, `replace`), `reason`, plus: Pending `requestedBy`, `deadline` (unix ms), `graceSeconds`, `whenIdle`, `working`, `terminals[]` (`processId`, `paneId`, `name`, `state`); Cancelled `by`; Proceeding `trigger` (`deadline`, `idle`, `immediately`, `nothing-running`) |
 | `custom` | `events.emit` | `name`, `payload` |
 
+**A very short state change can make no event.** `process.state`, `process.turnEnded` and
+`process.programStatus` come from the activity tick, which looks at every terminal once a second
+(`ActivityPublisher.PollInterval`), and sooner after some changes (`Nudge`). The tick compares what it
+sees with what it saw last. A state that comes and goes between two looks is therefore never
+reported, and no `events.gap` says so. `bctl term wait <id> --until idle --after-change` does count
+work that starts and ends between two looks, but only from the moment the wait began (`ActivityWait`).
+
 **Events never carry terminal output, message text or command arguments.** They are written to a log,
 so carrying those would make the log a second transcript, and a command line can hold a token. Free
 text that is carried (`evidence`, `said`, `title`, `body`) is reduced to one line and bounded

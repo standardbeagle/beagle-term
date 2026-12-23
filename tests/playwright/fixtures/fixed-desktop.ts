@@ -19,6 +19,8 @@ export interface FixedTerminal {
   /** The daemon's record (`process:listActivity`); absent for a row that is no daemon process. */
   activity?: Record<string, unknown>;
   screen?: string[];
+  /** What its host says it runs, when asked; unanswered without. */
+  work?: FixedWork;
 }
 
 const MIN = 60_000;
@@ -75,7 +77,8 @@ export function fixedTerminals(now: number): FixedTerminal[] {
         project: project('proj-manage'), why: { level: 'idle', rank: 4, headline: 'Idle', ageStyle: 'trailing', ageFrom: now - 62 * MIN } } },
     { id: 't-usage', name: 'ai-usage', command: 'ai-usage', args: ['--open'], column: 'icons',
       activity: { state: 'unknown', name: 'ai-usage --open', nameSource: 'command', commandLine: 'ai-usage --open', project: project('proj-manage'),
-        status: 'serving on :4310' } },
+        status: 'serving on :4310' },
+      work: { kind: 'server', view: 'icon', commandKey: 'ai-usage' } },
     { id: 't-chat1', type: 'agent', name: `1 · agy ${claude}`, command: 'acp', column: 'main' },
     { id: 't-chat2', type: 'agent', name: `1 · agy ${claude}`, command: 'acp', column: 'icons' },
     { id: 't-notitle', name: `claude ${claude} -c`, command: 'claude', args: [claude, '-c'], column: 'icons',
@@ -262,8 +265,8 @@ function answer(host: FixedHost, type: string, payload: Record<string, unknown>)
       if (!host.background) break;
       return [{ type: `${type}:result`, payload: { status: 'ok', processes: (host.background.unplaced ?? []).map(({ screen: _, ...u }) => u) } }];
     case 'process:describe-work': {
-      if (!host.background) break;
-      const known = [...(host.background.commands ?? []), ...(host.background.jobs ?? [])];
+      const known = [...(host.background?.commands ?? []), ...(host.background?.jobs ?? []),
+        ...host.terminals.map((t) => ({ command: t.activity?.commandLine, work: t.work }))];
       const items = (payload.items ?? []) as Array<{ key: string; command: string; output?: string }>;
       return [{ type: `${type}:result`, payload: { result: {
         kinds: Object.fromEntries(items.flatMap((i) => {
