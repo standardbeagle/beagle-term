@@ -97,6 +97,10 @@ test.describe('failed commands on a local session', () => {
     await expect(textarea(page)).toBeFocused();
     await expect(block).toBeVisible();
     await page.screenshot({ path: info.outputPath('command-error-cleared.png') });
+    // The history still has it.
+    await textarea(page).press('ArrowUp');
+    await expect(textarea(page)).toHaveValue(command);
+    await textarea(page).fill('');
 
     // A new error shows again. Escape first clears what is typed, then the message.
     await runCommand(page, `Get-Item ${missing()}`);
@@ -107,10 +111,6 @@ test.describe('failed commands on a local session', () => {
     await expect(failedLine(page)).toBeVisible();
     await textarea(page).press('Escape');
     await expectClear(page);
-    // The history still has it.
-    await textarea(page).press('ArrowUp');
-    await expect(textarea(page)).toHaveValue(/^Get-Item /);
-    await textarea(page).fill('');
 
     await page.reload();
     await expect(textarea(page)).toHaveAttribute('placeholder', /Enter command/, { timeout: 30_000 });
