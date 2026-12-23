@@ -517,18 +517,21 @@ public sealed partial class SessionServer : IAsyncDisposable
         var follow = ConversationFollow.Over(_processHandler, _messageHandler, _surfaceHandler, _noticeHandler);
         follow.Settled = () => (!AdoptsFromDonor || _hasHandedTerminals) && (!TakesCrashLeftovers || _crashRecoveryOver)
             && NothingLeft && _heldElsewhere.IsEmpty;
-        _messageHandler.Settled = follow.Settled;
+        _messageHandler.Settled = _noticeHandler.Store.Settled = follow.Settled;
         _messageHandler.StillRunning = () => LeftRunning.StillRunning;
         follow.OnSettled = () =>
         {
             _messageHandler.StartDeliveries();
             _messageHandler.MailUnheardAnswers(_noticeHandler.Delivery);
+            // A terminal that ended while no daemon ran, or before this rule: what it asked is told so now.
+            foreach (var pid in _noticeHandler.Store.GonePosters()) PosterGone(pid);
         };
-        follow.LetGo = pid =>
+        void PosterGone(string pid)
         {
             _noticeHandler.Delivery.OwnerGone(pid);
             _inboxFollow?.ProcessGone(pid);
-        };
+        }
+        follow.LetGo = PosterGone;
         if (_transcripts is { } records) records.ResumeRecorded = follow.Seen;
         return follow;
     }

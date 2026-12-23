@@ -166,7 +166,7 @@ internal sealed partial class PostRpcHandler : RpcHandlerBase
         delivery.Settled = Wake;
         delivery.ProjectOf = ProjectFor;
         delivery.AgentOf = pid => DescribeProcess(pid)?.Agent;
-        delivery.IsLive = pid => DescribeProcess(pid) is not null;
+        delivery.IsLive = Store.IsLive = pid => DescribeProcess(pid) is not null;
         delivery.PostWaited = IsWaitedOn;
     }
 

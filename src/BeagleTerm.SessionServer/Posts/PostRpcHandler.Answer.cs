@@ -159,9 +159,20 @@ internal sealed partial class PostRpcHandler
             return (new(null, null, "Values are too large", new { reason = "too-large", maxBytes = Surfaces.SurfaceStore.MaxValuesBytes }, "too-large"), false);
         if (Store.Get(a.PostId) is not { } post) return (No("not-found", "No such notice"), false);
         if (Closed(post, a.Seen) is { } closed) return (new(null, null, closed.Message, closed.Data, closed.Reason), false);
-        AnswerResult PosterGone() => a.Starting ? No(StillStarting, "This host's session server is still taking over its terminals")
-            : No("poster-gone", "The terminal that asked has ended, so nobody can hear the answer");
-        if (post.From.ProcessId is not { } poster || (post.Surface is null && !Reaches(post.Id, poster))) return (PosterGone(), false);
+        AnswerResult PosterGone()
+        {
+            if (a.Starting || !Store.Settled()) return No(StillStarting, "This host's session server is still taking over its terminals");
+            // Whoever answered has seen it, and it is told here as the terminal's end tells it: one that was missed does not go on asking.
+            Store.MarkRead([post.Id], null);
+            if (Store.Get(post.Id)?.From.ProcessId is { } gone && !Store.IsLive(gone))
+            {
+                Delivery.OwnerGone(gone);
+                Store.PosterGone(gone);
+            }
+            return No(InboxRule.PosterGoneReason, PosterGoneMessage);
+        }
+        // Not heard by whoever posted it when this read it: it may be the resumed agent's since.
+        if (post.From.ProcessId is not { } poster || (!Store.Hears(post) && Store.Get(post.Id)?.From.ProcessId == poster)) return (PosterGone(), false);
 #if STATEWALK_SEAMS
         StatewalkSeams.At("post.answer.addressed");
 #endif
@@ -232,12 +243,7 @@ internal sealed partial class PostRpcHandler
         return (new("mailbox", answered), false);
     }
 
-    /// <summary>
-    /// Whether an answer reaches the agent that asked: it runs, or it ended and can be resumed (the answer waits), or the
-    /// post became the resumed one's since <paramref name="poster"/> was read.
-    /// </summary>
-    private bool Reaches(string postId, string poster) =>
-        DescribeProcess(poster) is not null || Store.AwaitsResume(poster) || Store.Get(postId)?.From.ProcessId != poster;
+    private const string PosterGoneMessage = "The terminal that asked has ended, so nobody can hear the answer";
 
     /// <summary>The <c>updatedAt</c> of the copy the user answered (<c>seen</c>), when the client sent it.</summary>
     private static DateTime? SeenOf(JsonRpcRequest request) =>
@@ -261,11 +267,11 @@ internal sealed partial class PostRpcHandler
             return Because("withdrawn", "The agent took this question back");
         if (post.State == Post.Dismissed || (post.Asks && post.DismissedAt is not null))
             return Because("dismissed", $"Already dismissed {ClientKinds.Where(on)}", on);
-        if (post.Resolved is { } r && post.Asks)
+        if (post.Resolved is { } r && (post.Asks || r.Reason == InboxRule.PosterGoneReason))
             return r.Reason switch
             {
                 InboxRule.Answered => Because("answered", $"Already answered {(on is null ? "in its terminal" : ClientKinds.Where(on))}", on),
-                InboxRule.PosterGoneReason => Because("poster-gone", "The terminal that asked has ended, so nobody can hear the answer"),
+                InboxRule.PosterGoneReason => Because(InboxRule.PosterGoneReason, PosterGoneMessage),
                 _ => Because("expired", "This no longer takes an answer"),
             };
         if (!PostAsks.TakesAnswer(post))
