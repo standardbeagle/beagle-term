@@ -37,8 +37,11 @@ internal interface IClaudeChatProcesses
 /// <see cref="PermissionGrace"/> pauses the queue. The window answers some prompts by itself (its auto-approve
 /// modes) within milliseconds; those are not the user's to decide and do not pause it. Answered, withdrawn
 /// (<c>control_cancel_request</c>) or ended with its turn, a prompt is no longer pending.</item>
-/// <item>A restart's adoption (<see cref="ExpectAdoption"/>): decided on the new CLI's <c>system/init</c> — the
-/// <c>--resume</c> it was spawned with is proven when the init names the same conversation.</item>
+/// <item>A restart's adoption (<see cref="ExpectAdoption"/>): decided on the first thing that says how the new CLI
+/// started. The real CLI sends no <c>system/init</c> before its first prompt, and the first prompt may be the one the
+/// queue holds, so its answer to a control request (the window's <c>initialize</c>) decides too: a CLI whose
+/// <c>--resume</c> names no conversation answers nothing and exits. An init that comes first decides by the
+/// conversation it names.</item>
 /// </list>
 /// </para>
 /// </summary>
@@ -127,12 +130,11 @@ internal sealed class ClaudeChatQueueAgent : IChatQueueAgent, IDisposable
         {
             case ClaudeFactKind.Init:
                 if (fact.Id is { Length: > 0 } announced) _sessions[chatId] = announced;
-                if (_adoptions.TryRemove(chatId, out var adoption))
-                {
-                    var proven = adoption.ResumeSessionId is { } resumed
-                        && string.Equals(resumed, fact.Id, StringComparison.OrdinalIgnoreCase);
-                    Queue.Post(q => q.AdoptAsync(chatId, adoption.OldChat, proven));
-                }
+                Adopt(chatId, resumed => string.Equals(resumed, fact.Id, StringComparison.OrdinalIgnoreCase));
+                break;
+            case ClaudeFactKind.Answered:
+                // The CLI's answer to a control request: it is up, and it does not get this far when --resume failed.
+                Adopt(chatId, _ => true);
                 break;
             case ClaudeFactKind.PermissionAsked:
                 OnPermissionAsked(chatId, fact.Id!);
@@ -141,6 +143,15 @@ internal sealed class ClaudeChatQueueAgent : IChatQueueAgent, IDisposable
                 Settle(chatId, fact.Id!);
                 break;
         }
+    }
+
+    /// <summary>Gives the chat the queue it was started to take, once. <paramref name="resumeTook"/>: did the
+    /// conversation it was asked to resume come back.</summary>
+    private void Adopt(string chatId, Func<string, bool> resumeTook)
+    {
+        if (!_adoptions.TryRemove(chatId, out var adoption)) return;
+        var proven = adoption.ResumeSessionId is { } resumed && resumeTook(resumed);
+        Queue.Post(q => q.AdoptAsync(chatId, adoption.OldChat, proven));
     }
 
     /// <summary>
@@ -178,9 +189,9 @@ internal sealed class ClaudeChatQueueAgent : IChatQueueAgent, IDisposable
     }
 
     /// <summary>
-    /// <paramref name="newChat"/> restarts <paramref name="oldChat"/> and takes its queue once its CLI announces
-    /// itself: it drains when the init names <paramref name="resumeSessionId"/> (the <c>--resume</c> took), and pauses
-    /// otherwise ("fresh conversation"). Registered before the new process's first byte is read.
+    /// <paramref name="newChat"/> restarts <paramref name="oldChat"/> and takes its queue once its CLI is up (its
+    /// first control answer, or its init): it drains when the conversation <paramref name="resumeSessionId"/> came
+    /// back, and pauses otherwise ("fresh conversation"). Registered before the new process's first byte is read.
     /// </summary>
     public void ExpectAdoption(string newChat, string oldChat, string? resumeSessionId)
         => _adoptions[newChat] = (oldChat, resumeSessionId);

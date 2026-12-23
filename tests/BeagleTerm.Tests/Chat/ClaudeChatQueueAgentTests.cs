@@ -317,6 +317,29 @@ public sealed class ClaudeChatQueueAgentTests : IDisposable
         Assert.Empty(_queue.Snapshot("old").Items);
     }
 
+    /// <summary>The real CLI sends no init before its first prompt, and here the queue holds the first prompt.</summary>
+    [Theory]
+    [InlineData("conv-1", null)]
+    [InlineData(null, ChatQueuePauses.FreshSession)]
+    public async Task ARestart_TakesTheQueue_OnTheClisFirstControlAnswer_WithoutAnInit(string? resume, string? paused)
+    {
+        _pipe.Begin();
+        await _queue.ApplyAsync("old", "add", "carry on", null);
+        await _queue.OnAgentExitedAsync("old");
+        _pipe.Result(AgentTurnOutcomes.Done);
+
+        _agent.ExpectAdoption(Chat, "old", resume);
+        _agent.OnOutputFact(Chat, ClaudeStreamFacts.Read(
+            """{"type":"control_response","response":{"subtype":"success","request_id":"init-1","response":{}}}"""u8)!.Value);
+        await Until(() => _queue.Snapshot("old").Items.Count == 0 && (paused is null ? _pipe.Prompts().Count == 1 : Q.Paused == paused),
+            "the adopted queue");
+        Assert.Equal(paused is null ? ["carry on"] : [], _pipe.Prompts());
+
+        // The init that follows the first prompt changes nothing: the queue was taken once.
+        _agent.OnOutputFact(Chat, new ClaudeFact(ClaudeFactKind.Init, "conv-1"));
+        Assert.False(_agent.AdoptionPendingFor("old"));
+    }
+
     [Fact]
     public async Task ARestart_PausesTheAdoptedQueue_WhenTheCliStartedAFreshConversation()
     {
