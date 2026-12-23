@@ -410,6 +410,7 @@ public sealed class DeviceGateTests
     [InlineData("plugin:run")]
     [InlineData("process:spawn")]
     [InlineData("process:input")]
+    [InlineData("process:take-unread")]
     [InlineData("sm:exec")]
     [InlineData("desktop:shutdown")]
     [InlineData("desktop:addProcess")]

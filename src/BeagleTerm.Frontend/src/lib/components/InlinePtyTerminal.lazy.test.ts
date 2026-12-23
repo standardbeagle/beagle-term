@@ -11,6 +11,12 @@ vi.mock('svelte', async () => {
     resolve(dirname(packagePath), pkg.module)
   );
 });
+vi.mock('svelte/reactivity', async () => {
+  const { createRequire } = await import('node:module');
+  const { dirname, resolve } = await import('node:path');
+  const packagePath = createRequire(import.meta.url).resolve('svelte/package.json');
+  return vi.importActual<typeof import('svelte/reactivity')>(resolve(dirname(packagePath), 'src/reactivity/index-client.js'));
+});
 
 import { mount, unmount, tick } from 'svelte';
 
@@ -89,7 +95,9 @@ const { handlers, mockSend, gate, FakeTerminal } = vi.hoisted(() => {
       callback?.();
     }
     writeln(text: string) { this.written.push(`${text}\n`); }
-    onData() { return { dispose() {} }; }
+    /** What the user types, to the block. */
+    type: (data: string) => void = () => {};
+    onData(listener: (data: string) => void) { this.type = listener; return { dispose() {} }; }
     focus() {}
     blur() { this.blurred++; }
     resize(cols: number, rows: number) { this.cols = cols; this.rows = rows; }
@@ -149,6 +157,7 @@ vi.mock('../terminal/xterm', async () => {
 import InlinePtyTerminal from './InlinePtyTerminal.svelte';
 import { processStore } from '$lib/stores/process.svelte';
 import { desktopStore } from '$lib/stores/desktop.svelte';
+import { unreadTyping } from '$lib/stores/unread-typing.svelte';
 import type { ExecutionRenderState } from '$lib/types';
 
 const mounted: Array<{ instance: Record<string, unknown>; host: HTMLElement }> = [];
@@ -305,6 +314,74 @@ describe('InlinePtyTerminal with a lazily loaded emulator', () => {
     expect(press('w', { ctrlKey: true })).toBe(true);
     expect(press('ArrowLeft', { ctrlKey: true })).toBe(true);
     expect(press('Tab', { ctrlKey: true, shiftKey: true })).toBe(false);
+  });
+});
+
+/** Typing the program never read comes back from the daemon (stores/unread-typing.svelte.ts); the block does the asking. */
+describe('an inline terminal whose program ended without reading what was typed', () => {
+  beforeAll(() => gate.open());
+  afterEach(() => unreadTyping.reset());
+
+  async function running(id: string) {
+    const { host } = mountBlock({ executionId: `exec-${id}`, command: 'sleep 2' });
+    await vi.waitFor(() => expect(sent('process:spawn')).toHaveLength(1));
+    const { correlationId } = sent('process:spawn')[0];
+    return { host, term: FakeTerminal.instances[0], correlationId, started: () => deliver('process:spawned', { correlationId, processId: id, pid: 1, sessionManagerId: 'sm-1' }) };
+  }
+  async function answered(value: { text: string; withheld: boolean }, nth = 0) {
+    await vi.waitFor(() => expect(sent('process:take-unread')).toHaveLength(nth + 1));
+    const { correlationId, processId } = sent('process:take-unread')[nth];
+    deliver('process:take-unread:result', { correlationId, processId, ...value });
+    await tick();
+  }
+
+  it('names the window with each key and asks once at the exit', async () => {
+    const block = await running('typed-1');
+    block.started();
+    block.term.type('ls\r');
+    const typist = sent('process:input')[0].typist;
+    expect(typist).toEqual(expect.any(String));
+    deliver('process:exited', { processId: 'typed-1', exitCode: 0 });
+    await answered({ text: 'ls\n', withheld: false });
+    expect(sent('process:take-unread')).toEqual([expect.objectContaining({ processId: 'typed-1', typist, sessionManagerId: 'sm-1' })]);
+    await vi.waitFor(() => expect(block.host.querySelector('[data-testid="unread-typing-text"]')?.textContent).toBe('ls'));
+  });
+
+  it('asks nothing about a program nobody typed into', async () => {
+    const block = await running('typed-2');
+    block.started();
+    deliver('process:exited', { processId: 'typed-2', exitCode: 0 });
+    await tick();
+    expect(sent('process:take-unread')).toEqual([]);
+  });
+
+  it('asks for keys held for a program that was over before its spawn was answered', async () => {
+    const block = await running('typed-3');
+    block.term.type('ls\r');
+    deliver('process:exited', { processId: 'typed-3', exitCode: 0 });
+    block.started();
+    await answered({ text: '', withheld: true });
+    await vi.waitFor(() => expect(block.host.querySelector('[data-testid="unread-typing-withheld"]')).not.toBeNull());
+  });
+
+  it('reads a key refused because the program has just exited as its end, not as a lost terminal', async () => {
+    const report = vi.spyOn(desktopStore, 'reportInlineAttachFailure');
+    const block = await running('typed-4');
+    block.started();
+    block.term.type('x');
+    deliver('process:error', { correlationId: sent('process:input')[0].correlationId, processId: 'typed-4', code: 'process-exited', error: 'Process has exited' });
+    await answered({ text: '', withheld: false });
+    deliver('process:exited', { processId: 'typed-4', exitCode: 0 });
+    await answered({ text: 'x', withheld: false }, 1);
+    expect(report).not.toHaveBeenCalled();
+  });
+
+  it('says that keys held for a program that never started went nowhere', async () => {
+    const block = await running('typed-5');
+    block.term.type('secret');
+    deliver('process:error', { correlationId: block.correlationId, error: 'not found' });
+    await vi.waitFor(() => expect(block.host.querySelector('[data-testid="unread-typing"]')?.textContent).toContain('Some typing was not read'));
+    expect(block.host.textContent).not.toContain('secret');
   });
 });
 
