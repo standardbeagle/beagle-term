@@ -24,19 +24,6 @@ public sealed class ShutdownNegotiationTests
         }
     }
 
-    /// <summary>Fake time that says how many timers were armed, so a test moves it only when a delay is waiting on it.</summary>
-    private sealed class ArmedTime : FakeTimeProvider
-    {
-        private int _armed;
-        public int Armed => Volatile.Read(ref _armed);
-        public override ITimer CreateTimer(TimerCallback callback, object? state, TimeSpan dueTime, TimeSpan period)
-        {
-            var timer = base.CreateTimer(callback, state, dueTime, period);
-            Interlocked.Increment(ref _armed);
-            return timer;
-        }
-    }
-
     /// <summary>
     /// One second per delay, in step: time moves only once the code has armed its next delay. Advancing freely let a
     /// loaded machine run the clock past the plan's deadline between two polls, and the last poll never happened.
