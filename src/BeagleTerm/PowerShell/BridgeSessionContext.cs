@@ -579,7 +579,8 @@ public sealed class BridgeSessionContext : ISessionContext
             Cwd = _location.Cwd ?? "~",
             Home = "~",
             Platform = "Unix",
-            PowerShellVersion = "7.4"
+            PowerShellVersion = "7.4",
+            Fallback = true
         };
     }
 

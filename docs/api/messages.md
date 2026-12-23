@@ -103,7 +103,7 @@ the historical `sessionId` spelling (`RequestIds.RoutingSessionId` accepts eithe
 | `sm:active-list` | `{ sessionManagers: { sessionManagerId, connectionKind, connectionUri }[] }` | Reply to `sm:list-active` |
 | `terminal:clear` | `{ sessionId: string, executionId?: string }` | Terminal should clear its display. `sessionId` is the session-manager id; `executionId` is the clear block's id and names the process to clear (several processes can ride one manager) |
 | `terminal:backgrounded` | `{ executionId: string, processId: string }` | Execution moved to background |
-| `environment:info` | `EnvironmentInfo & { sessionId: string \| null }` | Environment state (reply to `getEnvironment`, also pushed after `env:set`/`env:delete`) |
+| `environment:info` | `EnvironmentInfo & { sessionId: string \| null }` | Environment state (reply to `getEnvironment`, also pushed after `env:set`/`env:delete`; `fallback: true` when the session server did not answer and it is a guess) |
 | `getEnvironment:error` / `getHistory:error` | `{ error: string, correlationId?: string }` | Unknown session, or "No local session available yet" during startup |
 | `completions:result` | `{ requestId: string, result: CompletionResult[] \| null }` | Tab completion results |
 | `sm:command-help:result` | `{ command: CommandHelpInfo \| null, activeParameter?: string, positionalIndex?: number, correlationId }` | Command help (`types/command-help.ts`): parameter sets with syntax, types, mandatory/position/pipeline, aliases, valid values, synopsis and parameter text. `sm:command-help:error` when the session is busy running a command |
