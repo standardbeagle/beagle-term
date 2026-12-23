@@ -2532,11 +2532,12 @@ export function createDesktopRestore(deps: RestoreDeps) {
    *   - a daemon process id      -> verified against that daemon (verifyDesktopPty);
    *   - args but no daemon id    -> created and never spawned: spawned now (spawnUnstartedDesktopPty);
    *   - neither (null args)      -> a legacy pre-linkage row: an inert detached tile, as before.
+   * `onEnded` hears that the program had ended and the tile is gone: for a tile the user has just asked for.
    */
-  function bringBackDesktopPty(desktopId: string, processId: string): Promise<unknown> | undefined {
+  function bringBackDesktopPty(desktopId: string, processId: string, onEnded?: () => void): Promise<unknown> | undefined {
     const p = ctx.getDesktops().find((d) => d.id === desktopId)?.processes.find((x) => x.id === processId);
     if (!p || p.type !== 'pty') return;
-    if (p.daemonProcessId) return verifyDesktopPty(desktopId, processId);
+    if (p.daemonProcessId) return verifyDesktopPty(desktopId, processId, undefined, onEnded);
     else if (Array.isArray(p.args)) spawnUnstartedDesktopPty(desktopId, processId);
   }
 
@@ -2621,7 +2622,7 @@ export function createDesktopRestore(deps: RestoreDeps) {
    * session manager — asking any other session would report the PTY missing.
    */
   /** Resolves once the tile's session is connected (or failed); its verify answers on its own. */
-  function verifyDesktopPty(desktopId: string, processId: string, byUser?: boolean): Promise<unknown> | undefined {
+  function verifyDesktopPty(desktopId: string, processId: string, byUser?: boolean, onEnded?: () => void): Promise<unknown> | undefined {
     const p = ctx.getDesktops().find((d) => d.id === desktopId)?.processes.find((x) => x.id === processId);
     if (!p || p.type !== 'pty' || !p.daemonProcessId) return;
     const daemonProcessId = p.daemonProcessId;
@@ -2676,7 +2677,7 @@ export function createDesktopRestore(deps: RestoreDeps) {
             sessionManagerId,
             what: 'terminal',
             message: outcome.message,
-            retry: () => verifyDesktopPty(desktopId, processId)
+            retry: () => verifyDesktopPty(desktopId, processId, undefined, onEnded)
           });
           flushSync();
           return;
@@ -2740,6 +2741,7 @@ export function createDesktopRestore(deps: RestoreDeps) {
           restoreResults.settle(processId, { kind: 'live-verified', alive: [], exited: [ptyWorkKey(daemonProcessId)] });
           ctx.removeProcess(desktopId, processId);
           releaseFor(sessionManagerId, desktopId, p);
+          onEnded?.();
           flushSync();
           return;
         }
@@ -2756,7 +2758,7 @@ export function createDesktopRestore(deps: RestoreDeps) {
             what: 'terminal',
             ownerProcessId: processId,
             detail: verdict.verdict === 'unverified' ? verdict.reason ?? undefined : undefined,
-            retry: () => verifyDesktopPty(desktopId, processId),
+            retry: () => verifyDesktopPty(desktopId, processId, undefined, onEnded),
             // Usually a host still coming up: re-verified quietly first, shown only if it stays so.
             recoverQuietly: true,
             retire: (sessionId) => {
@@ -2940,7 +2942,7 @@ export function createDesktopRestore(deps: RestoreDeps) {
         desktopId,
         message: err.message,
         setup: setupOf(err),
-        retry: (pressedAgain) => void verifyDesktopPty(desktopId, processId, pressedAgain)
+        retry: (pressedAgain) => void verifyDesktopPty(desktopId, processId, pressedAgain, onEnded)
       });
       flushSync();
     }));

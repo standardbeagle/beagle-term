@@ -496,6 +496,6 @@ describe('tmux panes: adopt (the dock\'s Unplaced section)', () => {
     expect(find('d1').foregroundProcessId).toBe('tile-1');
     // Nothing is attached before the tile's session is connected: it would be asked of this computer.
     expect(deps.createDesktopPtyTerminal).not.toHaveBeenCalled();
-    expect(deps.bringUp).toHaveBeenCalledWith('d1', 'tile-1');
+    expect(deps.bringUp).toHaveBeenCalledWith('d1', expect.objectContaining({ id: 'tile-1' }));
   });
 });

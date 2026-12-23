@@ -99,6 +99,7 @@ import { lostSessionAction } from '$lib/utils/process-resume';
 import { readonlyTerminals } from './readonly-terminals.svelte';
 import { desktopStore } from './desktop.svelte';
 import { interruptions } from './interruptions.svelte';
+import { notificationStore } from './notifications.svelte';
 import { ptyReattach } from './pty-reattach';
 import { widgetPanelStore } from './widget-panels.svelte';
 
@@ -225,6 +226,24 @@ describe('desktop-level PTY restore', () => {
     expect(mockDisconnect).toHaveBeenCalledWith('sm-tile', expect.objectContaining({ desktopId: 'd1', processId: 'tile', type: 'pty', daemonProcessId: 'p-htop', sessionKey: 'tile' }));
     expect(mockAdoptProcess).not.toHaveBeenCalled();
     expect(interruptions.interruptions).toHaveLength(0);
+  });
+
+  it('says why when a terminal the user just asked for had ended, and stays quiet for one a reload brought back', async () => {
+    const toasts = vi.spyOn(notificationStore, 'showToast').mockImplementation(() => undefined);
+    const verdicts = (id: string) => ({ sessionManagerId: 'sm-tile', daemonInstanceId: 'daemon-A', processes: [], verdicts: { [id]: { verdict: 'exited' } } });
+    mockGetSessionManager.mockReturnValue({ id: 'sm-tile', daemonInstanceId: 'daemon-A' });
+    restoreDesktopWithPtyTile({ daemonProcessId: 'p-htop', daemonInstanceId: 'daemon-A', sessionKey: 'tile' });
+    await settle();
+    emit('sm:processes', verdicts('p-htop'));
+    expect(toasts).not.toHaveBeenCalled();
+
+    desktopStore.adoptTerminal('d1', { processId: 'p-far', command: 'claude', args: [], daemonInstanceId: 'daemon-A' },
+      { kind: 'workspace', uri: 'workspace://u@box:22' });
+    await settle();
+    emit('sm:processes', verdicts('p-far'));
+    expect(desktopStore.desktops[0].processes.some((p) => p.daemonProcessId === 'p-far')).toBe(false);
+    expect(toasts).toHaveBeenCalledWith(expect.stringContaining('claude'), expect.stringMatching(/ended before/), 'warning');
+    toasts.mockRestore();
   });
 
   it('KEEPS a PTY lost to a daemon restart, tombstones it and reports it with a restart', async () => {

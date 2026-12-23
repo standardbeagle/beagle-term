@@ -573,7 +573,6 @@ export function createDesktopSync(deps: DesktopSyncDeps) {
   };
 }
 
-/** Wires desktop-sync to the bus and the real stores. Returns the unsubscribe. */
 /** The host a relayed request came from. The backend names it by the URI a tab uses, or by its connection key when no tab is there. */
 function hostAt(host: string | null | undefined): TerminalHost | undefined {
   if (!host) return { key: 'local', uri: null };
@@ -582,6 +581,7 @@ function hostAt(host: string | null | undefined): TerminalHost | undefined {
   return uri ? { key: host, uri } : undefined;
 }
 
+/** Wires desktop-sync to the bus and the real stores. Returns the unsubscribe. */
 export function startDesktopSync(): () => void {
   const sync = createDesktopSync({
     desktops: () => desktopStore.desktops,

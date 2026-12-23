@@ -95,6 +95,13 @@ function goTo(processId: string): boolean {
   return true;
 }
 
+/** Puts a terminal no desktop shows on `desktopId`, in front with the keyboard in it. False when it could not be drawn. */
+export function placeAndGo(desktopId: string, p: PlaceableTerminal, host: TerminalHost): boolean {
+  if (!placeTerminal(desktopId, p, host)) return false;
+  goTo(p.processId);
+  return true;
+}
+
 /** Brings a terminal in front of the user, wherever it is. False when this window cannot, and nothing changed. */
 export function showTerminal(processId: string): boolean {
   if (goTo(processId)) return true;
@@ -105,9 +112,7 @@ export function showTerminal(processId: string): boolean {
   }
   const found = unplaced(processId);
   const desktopId = desktopStore.activeDesktopId;
-  if (!found || !desktopId || !placeTerminal(desktopId, found.process, found.host)) return false;
-  goTo(processId);
-  return true;
+  return !!found && !!desktopId && placeAndGo(desktopId, found.process, found.host);
 }
 
 /** Why {@link showTerminal} could not, in the user's words. */

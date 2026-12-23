@@ -53,7 +53,7 @@ vi.mock('./session-manager.svelte', () => ({ sessionManagerStore: { getSessionMa
 
 vi.mock('./host-links.svelte', () => ({ hostLinks: { managerOn: (k: string) => u.onHost.get(k), routeTo: (k: string) => u.routes.get(k) } }));
 
-import { pressShowTerminal, routeToTerminal, shownOn, showTerminal, wouldPlaceOn } from './show-terminal';
+import { placeAndGo, pressShowTerminal, routeToTerminal, shownOn, showTerminal, wouldPlaceOn } from './show-terminal';
 
 const listed = (uri: string | null, processId = 'p1') => [{
   key: uri ? 'ssh:box' : 'local', label: uri ? 'box' : 'This computer', uri,
@@ -137,6 +137,15 @@ describe('showing a terminal', () => {
     expect(showTerminal('p1')).toBe(true);
     expect(d.adopted[0].pane.sessionManagerId).toBeUndefined();
     expect(d.adopted[0].source).toBeUndefined();
+  });
+
+  it('from the dock: puts it on that desktop with the keyboard in it, or says why it could not', () => {
+    const [{ processes: [p], ...host }] = listed('workspace://u@box:22');
+    expect(placeAndGo('d1', p as never, host)).toBe(true);
+    expect(d.calls).toEqual(['adopt d1/p1', 'forget p1', 'terminal d1/pane-p1', 'focus d1']);
+    d.adopts = false;
+    d.panes.clear();
+    expect(placeAndGo('d1', p as never, host)).toBe(false);
   });
 
   it('says so when it is nowhere to be found, or could not be drawn', async () => {

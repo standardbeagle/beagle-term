@@ -124,7 +124,7 @@ export interface TmuxPanesDeps {
     opts: { sessionManagerId: string; attachSessionId?: string; cwd?: string }
   ): string | null;
   /** Connects a session for a tile that has none and attaches it to its running process (desktop-restore.ts). */
-  bringUp(desktopId: string, tileId: string): void;
+  bringUp(desktopId: string, tile: DesktopProcess): void;
   panes: Pick<DesktopPanes, 'addPane' | 'movePane' | 'replaceProcess' | 'selectLayout' | 'swap' | 'zoom' | 'resize' | 'setShare'
     | 'neighborOf' | 'layoutOf' | 'setLayout'>;
   /** A tab for a desktop the host made (`id`), on that host; active only when `activate`. */
@@ -233,7 +233,7 @@ export function createTmuxPanes(deps: TmuxPanesDeps) {
     // addProcess put the tile in front. The agent that split is where the user is working: it keeps
     // the focus, and the teammate appears beside it (or as a tab).
     if (before) ctx.setForeground(desktopId, before);
-    if (!tile.sessionManagerId) return deps.bringUp(desktopId, tile.id);
+    if (!tile.sessionManagerId) return deps.bringUp(desktopId, tile);
     deps.createDesktopPtyTerminal(tile.id, { command: tile.command, args: tile.args }, {
       sessionManagerId: tile.sessionManagerId,
       attachSessionId: pane.processId,
