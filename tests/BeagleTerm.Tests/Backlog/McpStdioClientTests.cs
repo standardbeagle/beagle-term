@@ -3,6 +3,7 @@ using System.Text;
 using System.Text.Json;
 using BeagleTerm.SessionServer.Backlog;
 using BeagleTerm.Tests.Helpers;
+using Microsoft.Extensions.Time.Testing;
 using Xunit;
 
 namespace BeagleTerm.Tests.Backlog;
@@ -11,7 +12,8 @@ namespace BeagleTerm.Tests.Backlog;
 /// The stdio MCP client the worktrack adapter keeps its one long-lived session through: the handshake, a tool's
 /// structured answer and refusal, the server's own ping, a slow answer that times out without ending the session (a
 /// session's end would release every lease it holds), and a session that dies being started again on the next call.
-/// The server is a fake on in-process pipes.
+/// The server is a fake on in-process pipes, and the call limit runs on a clock only the test moves: a runner whose
+/// thread pool stands still for seconds cannot turn an answer that is coming into a timeout.
 /// </summary>
 public sealed class McpStdioClientTests
 {
@@ -30,6 +32,9 @@ public sealed class McpStdioClientTests
         public readonly List<JsonElement> ClientReplies = [];
         public Func<string, JsonElement, long, Task>? OnCall;
 
+        /// <summary>Awaited before each read the client makes, to hold its read loop at a chosen point.</summary>
+        public Func<Task>? BeforeClientRead;
+
         public FakeServer()
         {
             _clientWrites = new AnonymousPipeClientStream(PipeDirection.Out, _toServer.ClientSafePipeHandle);
@@ -38,7 +43,7 @@ public sealed class McpStdioClientTests
             _loop = Task.Run(LoopAsync);
         }
 
-        public McpStdioClient.Connection Connection() => new(_clientWrites, _clientReads, process: null);
+        public McpStdioClient.Connection Connection() => new(_clientWrites, new HeldReads(this, _clientReads), process: null);
 
         public Task SendAsync(object frame) => _out.WriteLineAsync(JsonSerializer.Serialize(frame));
 
@@ -136,8 +141,73 @@ public sealed class McpStdioClientTests
         }
     }
 
-    private static McpStdioClient ClientFor(Func<FakeServer> next, TimeSpan? timeout = null) =>
-        new(_ => Task.FromResult(next().Connection()), "fake", timeout);
+    /// <summary>The client's end of the server's output, each read held by <see cref="FakeServer.BeforeClientRead"/>.</summary>
+    private sealed class HeldReads(FakeServer server, Stream inner) : Stream
+    {
+        public override async ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken ct = default)
+        {
+            if (server.BeforeClientRead is { } hold) await hold().ConfigureAwait(false);
+            return await inner.ReadAsync(buffer, ct).ConfigureAwait(false);
+        }
+
+        public override int Read(byte[] buffer, int offset, int count) => throw new NotSupportedException();
+        public override void Write(byte[] buffer, int offset, int count) => throw new NotSupportedException();
+        public override void Flush() { }
+        public override bool CanRead => true;
+        public override bool CanSeek => false;
+        public override bool CanWrite => false;
+        public override long Length => throw new NotSupportedException();
+        public override long Position { get => throw new NotSupportedException(); set => throw new NotSupportedException(); }
+        public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
+        public override void SetLength(long value) => throw new NotSupportedException();
+
+        protected override void Dispose(bool disposing)
+        {
+            if (disposing) inner.Dispose();
+            base.Dispose(disposing);
+        }
+    }
+
+    /// <summary>A clock only the test moves, which knows whether a call limit is running on it.</summary>
+    private sealed class LimitClock : FakeTimeProvider
+    {
+        private int _running;
+
+        public override ITimer CreateTimer(TimerCallback callback, object? state, TimeSpan dueTime, TimeSpan period)
+        {
+            var timer = new Counted(this, base.CreateTimer(callback, state, dueTime, period));
+            Interlocked.Increment(ref _running);
+            return timer;
+        }
+
+        /// <summary>The limit starts after the request is written, so the server can see a call before it is timed.</summary>
+        public async Task UntilALimitRunsAsync()
+        {
+            using var hang = TestTimeouts.HangToken();
+            while (Volatile.Read(ref _running) == 0) await Task.Delay(10, hang.Token);
+        }
+
+        private sealed class Counted(LimitClock clock, ITimer inner) : ITimer
+        {
+            private int _ended;
+            public bool Change(TimeSpan dueTime, TimeSpan period) => inner.Change(dueTime, period);
+
+            public void Dispose()
+            {
+                if (Interlocked.Exchange(ref _ended, 1) == 0) Interlocked.Decrement(ref clock._running);
+                inner.Dispose();
+            }
+
+            public ValueTask DisposeAsync()
+            {
+                Dispose();
+                return ValueTask.CompletedTask;
+            }
+        }
+    }
+
+    private static McpStdioClient ClientFor(Func<FakeServer> next, TimeProvider? time = null) =>
+        new(_ => Task.FromResult(next().Connection()), "fake", time: time ?? new FakeTimeProvider());
 
     [Fact]
     public async Task ToolCall_ReturnsStructuredContent_AndRefusals()
@@ -192,14 +262,30 @@ public sealed class McpStdioClientTests
     {
         await using var server = new FakeServer();
         var calls = 0;
+        var asked = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         server.OnCall = (_, _, id) =>
-            Interlocked.Increment(ref calls) == 1
-                ? Task.CompletedTask // never answered in time
-                : server.SendAsync(new { jsonrpc = "2.0", id, result = new { content = Array.Empty<object>(), structuredContent = new { n = 2 } } });
+        {
+            if (Interlocked.Increment(ref calls) == 1)
+            {
+                asked.TrySetResult();
+                return Task.CompletedTask; // never answered in time
+            }
+            return server.SendAsync(new { jsonrpc = "2.0", id, result = new { content = Array.Empty<object>(), structuredContent = new { n = 2 } } });
+        };
         var connects = 0;
-        using var client = ClientFor(() => { connects++; return server; }, TimeSpan.FromMilliseconds(300));
+        var clock = new LimitClock();
+        using var client = ClientFor(() => { connects++; return server; }, clock);
 
-        await Assert.ThrowsAsync<SourceUnreachableException>(() => client.CallToolAsync("slow", new { }, CancellationToken.None).WaitAsync(Bound));
+        var slow = client.CallToolAsync("slow", new { }, CancellationToken.None);
+        await asked.Task.WaitAsync(Bound);
+        await clock.UntilALimitRunsAsync();
+        // The limit production runs with: not a moment before it, and then at once.
+        Assert.Equal(TimeSpan.FromSeconds(60), McpStdioClient.DefaultCallTimeout);
+        clock.Advance(McpStdioClient.DefaultCallTimeout - TimeSpan.FromMilliseconds(1));
+        Assert.False(slow.IsCompleted);
+        clock.Advance(TimeSpan.FromMilliseconds(1));
+        var late = await Assert.ThrowsAsync<SourceUnreachableException>(() => slow.WaitAsync(Bound));
+        Assert.Equal("fake did not answer tools/call in 60s", late.Message);
         var second = await client.CallToolAsync("fast", new { }, CancellationToken.None).WaitAsync(Bound);
 
         Assert.Equal(2, second.Structured!.Value.GetProperty("n").GetInt32());
@@ -219,13 +305,38 @@ public sealed class McpStdioClientTests
         await using var second = new FakeServer();
         second.OnCall = (_, _, id) => second.SendAsync(new { jsonrpc = "2.0", id, result = new { content = Array.Empty<object>() } });
         var servers = new Queue<FakeServer>([first, second]);
-        using var client = ClientFor(() => servers.Dequeue(), TimeSpan.FromSeconds(5));
+        using var client = ClientFor(() => servers.Dequeue());
 
-        await Assert.ThrowsAsync<SourceUnreachableException>(() => client.CallToolAsync("t", new { }, CancellationToken.None).WaitAsync(Bound));
+        var ended = await Assert.ThrowsAsync<SourceUnreachableException>(() => client.CallToolAsync("t", new { }, CancellationToken.None).WaitAsync(Bound));
+        Assert.Contains("session ended", ended.Message);
         var again = await client.CallToolAsync("t", new { }, CancellationToken.None).WaitAsync(Bound);
 
         Assert.False(again.IsError);
         await first.DisposeAsync();
+    }
+
+    /// <summary>
+    /// The new session's read loop may get its thread long after the call went out. Here it stands still from the
+    /// handshake until the answer is already in the pipe: the call was registered before it was written, so the answer
+    /// still finds it.
+    /// </summary>
+    [Fact]
+    public async Task AnAnswerThatArrivesBeforeTheReadLoopLooks_StillReachesItsCall()
+    {
+        await using var server = new FakeServer();
+        var answered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var reads = 0;
+        server.BeforeClientRead = () => Interlocked.Increment(ref reads) == 1 ? Task.CompletedTask : answered.Task;
+        server.OnCall = async (_, _, id) =>
+        {
+            await server.SendAsync(new { jsonrpc = "2.0", id, result = new { content = Array.Empty<object>(), structuredContent = new { n = 1 } } });
+            answered.TrySetResult();
+        };
+        using var client = ClientFor(() => server);
+
+        var r = await client.CallToolAsync("t", new { }, CancellationToken.None).WaitAsync(Bound);
+
+        Assert.Equal(1, r.Structured!.Value.GetProperty("n").GetInt32());
     }
 
     [Fact]
