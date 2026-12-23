@@ -1669,7 +1669,7 @@
         // refuses when the user has moved on since submitting, the desktop is not on screen, or the
         // block is only re-attaching (a restore, a tmux pane, a reconnect). It used to focus itself
         // unconditionally on every fresh spawn, up to 30s after the submit if the route waited.
-        const claim = centerFocus.claimSpawn(containerRef, { spawned: !attachSessionId });
+        const claim = centerFocus.claimSpawn(containerRef, { spawned: !attachSessionId, key: attachSessionId });
         if (claim.granted) {
           ownClaim = claim;
           ownClaimAt = Date.now();

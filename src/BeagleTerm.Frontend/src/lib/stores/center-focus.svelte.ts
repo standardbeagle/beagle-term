@@ -119,6 +119,8 @@ export interface SubmittedText {
 }
 
 interface SpawnIntent {
+  /** Which submit this is, counted from 1. */
+  n: number;
   desktopId: string;
   origin: Element | null;
   at: number;
@@ -204,6 +206,7 @@ export function createCenterFocus(deps: CenterFocusDeps = defaultDeps) {
   const namedTerminal = (req: CenterFocusRequest | null): string | null =>
     req && !req.auto && req.spec?.kind === 'xterm' ? req.spec.executionId : null;
   let spawnIntent: SpawnIntent | null = null;
+  let submits = 0;
   /**
    * The last submit, kept (unlike the intent, which a claim spends) until its typed-ahead text has
    * gone to a terminal or SPAWN_SETTLE_MS has passed. However the program's terminal ends up with
@@ -251,6 +254,8 @@ export function createCenterFocus(deps: CenterFocusDeps = defaultDeps) {
   const handOvers = new Map<string, { key: string | null; at: number; state: SpawnHandOver }>();
   /** The submit a granted claim came from: a hand-over knows by it whose program its block shows. */
   const claimedFor = new WeakMap<SpawnClaim, SpawnIntent>();
+  /** Per process a command in a shell started: the submit it came from ({@link SpawnIntent.n}, 0: none). Its block can mount again long after that. */
+  const startedBy = new Map<string, number>();
 
   /**
    * Records a hand-over for the next block of process `key` on `desktopId`. Two for the SAME process
@@ -744,7 +749,7 @@ export function createCenterFocus(deps: CenterFocusDeps = defaultDeps) {
     noteSubmit(desktopId: string | null | undefined, text: SubmittedText | null = null): void {
       if (!desktopId) return;
       endSubmit();
-      spawnIntent = { desktopId, origin: deps.doc()?.activeElement ?? null, at: deps.now(), text };
+      spawnIntent = { n: ++submits, desktopId, origin: deps.doc()?.activeElement ?? null, at: deps.now(), text };
       lastSubmit = spawnIntent;
       reached = null;
       preexisting = new WeakSet(deps.doc()?.querySelectorAll('.xterm') ?? []);
@@ -807,10 +812,19 @@ export function createCenterFocus(deps: CenterFocusDeps = defaultDeps) {
       return h.state;
     },
 
-    claimSpawn(el: Element, opts: { spawned?: boolean } = {}): SpawnClaim {
+    claimSpawn(el: Element, opts: { spawned?: boolean; key?: string | null } = {}): SpawnClaim {
       const none: SpawnClaim = { granted: false, typeahead: '', takeTypeahead: () => '' };
       const doc = deps.doc();
       if (!doc) return none;
+      if (opts.key) {
+        const started = startedBy.get(opts.key);
+        // Its own submit is over, or a later command was submitted: this program is not the one that starts.
+        if (started !== undefined && started !== lastSubmit?.n) {
+          noteAttached(el);
+          return none;
+        }
+        startedBy.set(opts.key, started ?? spawnIntent?.n ?? 0);
+      }
       const intent = spawnIntent;
       if (!intent || desktopOf(el) !== intent.desktopId) {
         // No submit behind it. A block that SPAWNS its process is only ever made by the user (a

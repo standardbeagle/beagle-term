@@ -414,6 +414,28 @@ describe('rule b: a terminal the user started', () => {
     expect(d1.input.value).toBe('echo next');
   });
 
+  it('a terminal a shell command started, redrawn after a later command, gets nothing typed after that one', () => {
+    const store = createCenterFocus();
+    install(store);
+    const d1 = desktop('d1');
+    d1.input.focus();
+    store.noteSubmit('d1');
+    const first = block(d1.out, 'e1');
+    expect(store.claimSpawn(first.container, { key: 'proc-1' }).granted).toBe(true);
+    first.helper.focus();
+    d1.input.focus();
+    store.noteSubmit('d1'); // a plain command: it starts no terminal
+    d1.input.value = 'echo next';
+    first.container.remove(); // the desktop is split: the block mounts again
+    const again = block(d1.out, 'e2');
+    const typed: string[] = [];
+    disposers.push(store.registerTypeSink(again.container, (data) => typed.push(data)));
+    expect(store.claimSpawn(again.container, { key: 'proc-1' })).toMatchObject({ granted: false, typeahead: '' });
+    again.helper.focus();
+    expect(typed.join('')).toBe('');
+    expect(d1.input.value).toBe('echo next');
+  });
+
   it('a new program is not taken for one put away just before it: it gets what is typed ahead', () => {
     const { store, d1, later } = blockTakenAway();
     d1.input.value = '';
