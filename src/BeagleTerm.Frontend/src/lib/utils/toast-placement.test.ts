@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { placeToasts, TOAST_BOTTOM, TOAST_GAP, TOAST_TOP, type Box } from './toast-placement';
+import { placeToasts, TOAST_BOTTOM, TOAST_GAP, TOAST_ROOM, TOAST_TOP, type Box } from './toast-placement';
 
 const view = { viewportHeight: 800, left: 900, right: 1264, height: 120 };
 const bar = (top: number, bottom: number, left = 200, right = 1270): Box => ({ left, right, top, bottom });
@@ -47,6 +47,20 @@ describe('placeToasts', () => {
         }
       }
     }
+  });
+
+  it("keeps clear of the leader's menu too, where the window has room for both", () => {
+    const menu = bar(400, 728, 260, 1020);
+    expect(drawn({ ...view, bars: [bar(60, 100)], menu }).bottom).toBe(400 - TOAST_GAP);
+  });
+
+  it('stays readable in a window too short for the menu and the stack, and still touches no bar', () => {
+    const input = { ...view, viewportHeight: 360, bars: [bar(290, 324)], menu: bar(24, 288, 12, 1250) };
+    expect(placeToasts(input)).toEqual({ bottom: 360 - 290 + TOAST_GAP, maxHeight: 290 - TOAST_GAP - TOAST_TOP });
+  });
+
+  it('is never too short to read and close, even with no free place at all', () => {
+    expect(placeToasts({ ...view, bars: [bar(40, 790)] }).maxHeight).toBe(TOAST_ROOM);
   });
 
   it('ignores a bar that is not drawn', () => {

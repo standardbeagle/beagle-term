@@ -101,6 +101,23 @@ test.describe('a notification that waits keeps clear of the command bar', () => 
     }
   });
 
+  test('after the bar moves without changing size, as when two panes are swapped', async ({ localPage: page }) => {
+    await connectionFailed(page);
+    await expectClear(page, 'over the bar');
+    const move = (px: number) => bar(page).evaluate((el: HTMLElement, by) => {
+      el.style.position = 'relative';
+      el.style.bottom = `${by}px`;
+    }, px);
+    try {
+      await move(60);
+      await expectClear(page, 'after a move up');
+      await move(25);
+      await expectClear(page, 'after a move down');
+    } finally {
+      await bar(page).evaluate((el: HTMLElement) => { el.style.position = ''; el.style.bottom = ''; });
+    }
+  });
+
   test("beside the leader's menu, with the command bar at the top", async ({ localPage: page }) => {
     await inputPosition(page, 'top');
     await connectionFailed(page);

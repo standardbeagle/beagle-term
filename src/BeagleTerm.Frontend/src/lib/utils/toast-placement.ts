@@ -6,7 +6,8 @@
  * as long as it was open, and a press on the bar's Cancel hit the notification instead.
  *
  * The rule: the lowest place that holds the whole stack without touching a bar in its column. Where no place holds
- * all of it, the tallest free one, and the stack scrolls inside it (`maxHeight`).
+ * all of it, the tallest free one, and the stack scrolls inside it (`maxHeight`). The leader's menu counts as a bar
+ * while that leaves room to read a notification; in a window too short for both, the menu lies over the stack.
  */
 export interface Box {
   left: number;
@@ -23,6 +24,8 @@ export interface ToastPlacementInput {
   height: number;
   /** The entry bars on screen. */
   bars: readonly Box[];
+  /** The leader's menu, while it is open. */
+  menu?: Box;
 }
 
 export interface ToastPlacement {
@@ -37,8 +40,21 @@ export const TOAST_BOTTOM = 36;
 export const TOAST_TOP = 48;
 /** Kept free between the stack and a bar. */
 export const TOAST_GAP = 8;
+/** The least that shows a notification's first line and its ×. The stack is never made shorter. */
+export const TOAST_ROOM = 72;
 
-export function placeToasts({ viewportHeight, left, right, height, bars }: ToastPlacementInput): ToastPlacement {
+export function placeToasts(input: ToastPlacementInput): ToastPlacement {
+  const { bars, menu, height } = input;
+  const enough = Math.min(height, TOAST_ROOM);
+  if (menu) {
+    const besideMenu = lowestFree(input, [...bars, menu]);
+    if (besideMenu.maxHeight >= enough) return besideMenu;
+  }
+  const free = lowestFree(input, bars);
+  return { ...free, maxHeight: Math.max(free.maxHeight, enough) };
+}
+
+function lowestFree({ viewportHeight, left, right, height }: ToastPlacementInput, bars: readonly Box[]): ToastPlacement {
   const inColumn = bars
     .filter((b) => b.bottom > b.top && b.right > left && b.left < right)
     .sort((a, b) => b.bottom - a.bottom);

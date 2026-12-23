@@ -1,45 +1,44 @@
 import { placeToasts } from '$lib/utils/toast-placement';
 
-/** The places the user types in (a terminal's command bar, a chat's entry), and the leader's menu while it is read. */
-const KEEP_CLEAR = '.command-input, .input-area, .leader-menu';
+/** The places the user types in: a terminal's command bar, a chat's entry. */
+const ENTRY_BARS = '.command-input, .input-area';
+/** Drawn over the notifications while it is read. */
+const LEADER_MENU = '.leader-menu';
 
 /**
- * Keeps the notifications in the corner clear of {@link KEEP_CLEAR} (`placeToasts` has the rule), by setting
- * `--toast-bottom` and `--toast-max-height` on the stack.
+ * Keeps the notifications in the corner clear of the entry bars and, where there is room, of the leader's menu
+ * (`placeToasts` has the rule), by setting `--toast-bottom` and `--toast-max-height` on the stack.
  *
  * Nothing here runs on a timer: a notification that waits for the user can be open for hours. It measures when the
- * stack, a bar or anything around one changes size (a split, a dragged divider, a question in the bar, another
- * desktop), when the window does, when the focus moves (a chat that opens over a pane takes it), and when `_trigger`
- * changes: the leader's menu opens without any of these.
+ * stack or a bar changes size, when a bar moves (a dragged divider, two panes swapped), when the window changes size,
+ * when the focus moves (a chat that opens over a pane takes it), and when `_trigger` changes: the leader's menu
+ * opens without any of these.
  */
 export function clearOfEntry(node: HTMLElement, _trigger?: unknown) {
-  const observer = typeof ResizeObserver === 'function' ? new ResizeObserver(place) : null;
-  let watched = new Set<Element>();
+  const sizes = typeof ResizeObserver === 'function' ? new ResizeObserver(place) : null;
+  let sized = new Set<Element>();
+  let moves: IntersectionObserver[] = [];
 
-  function watch(next: Set<Element>) {
-    for (const el of watched) if (!next.has(el)) observer?.unobserve(el);
-    for (const el of next) if (!watched.has(el)) observer?.observe(el);
-    watched = next;
+  function watch(bars: HTMLElement[]) {
+    const next = new Set<Element>([node, ...bars]);
+    for (const el of sized) if (!next.has(el)) sizes?.unobserve(el);
+    for (const el of next) if (!sized.has(el)) sizes?.observe(el);
+    sized = next;
+    for (const observer of moves) observer.disconnect();
+    moves = bars.flatMap((bar) => whenMoved(bar, place) ?? []);
   }
 
   function place() {
-    const bars = [...document.querySelectorAll<HTMLElement>(KEEP_CLEAR)];
-    const sized = new Set<Element>([node]);
-    for (const bar of bars) {
-      // Everything up to the desktop: a dragged divider resizes a pane inside the terminal, and only moves the bar.
-      for (let el: Element | null = bar; el && el !== document.body; el = el.parentElement) {
-        sized.add(el);
-        if (el.classList.contains('desktop-content')) break;
-      }
-    }
-    watch(sized);
+    const bars = [...document.querySelectorAll<HTMLElement>(ENTRY_BARS)];
+    watch(bars);
     const { left, right } = node.getBoundingClientRect();
     const { bottom, maxHeight } = placeToasts({
       viewportHeight: window.innerHeight,
       left,
       right,
       height: node.scrollHeight,
-      bars: bars.map((bar) => bar.getBoundingClientRect())
+      bars: bars.map((bar) => bar.getBoundingClientRect()),
+      menu: document.querySelector(LEADER_MENU)?.getBoundingClientRect()
     });
     node.style.setProperty('--toast-bottom', `${bottom}px`);
     node.style.setProperty('--toast-max-height', `${maxHeight}px`);
@@ -51,9 +50,32 @@ export function clearOfEntry(node: HTMLElement, _trigger?: unknown) {
   return {
     update: place,
     destroy() {
-      observer?.disconnect();
+      sizes?.disconnect();
+      for (const observer of moves) observer.disconnect();
       window.removeEventListener('resize', place);
       document.removeEventListener('focusin', place);
     }
   };
+}
+
+/**
+ * Calls `moved` once `el` leaves the place it has now, whatever moved it. The observer's root is that place, so the
+ * part of `el` inside it changes with the first pixel; the caller measures again and watches the new place.
+ */
+function whenMoved(el: HTMLElement, moved: () => void): IntersectionObserver | null {
+  const { left, top, right, bottom } = el.getBoundingClientRect();
+  if (typeof IntersectionObserver !== 'function' || right <= left || bottom <= top) return null;
+  const { clientWidth, clientHeight } = document.documentElement;
+  const inset = [top, clientWidth - right, clientHeight - bottom, left].map((px) => `${-Math.floor(px)}px`);
+  // Its first call only reports what is there now: a part of `el` can be cut off by the pane around it.
+  let atRest: number | null = null;
+  const observer = new IntersectionObserver(
+    ([entry]) => {
+      if (atRest === null) atRest = entry.intersectionRatio;
+      else if (Math.abs(entry.intersectionRatio - atRest) > 0.01) moved();
+    },
+    { rootMargin: inset.join(' '), threshold: Array.from({ length: 21 }, (_, i) => i / 20) }
+  );
+  observer.observe(el);
+  return observer;
 }
