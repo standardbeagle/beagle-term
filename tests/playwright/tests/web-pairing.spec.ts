@@ -10,7 +10,10 @@
  * tailnet name on a machine on one, and the phone opens its code on loopback either way.
  */
 import { spawn, type ChildProcess } from 'node:child_process';
-import { closeSync, existsSync, openSync, readSync, statSync, truncateSync, writeFileSync, appendFileSync } from 'node:fs';
+import { createHash } from 'node:crypto';
+import { closeSync, createReadStream, existsSync, ftruncateSync, openSync, writeSync } from 'node:fs';
+import http from 'node:http';
+import net, { type AddressInfo } from 'node:net';
 import path from 'node:path';
 import { devices, type Page } from '@playwright/test';
 import { test, expect } from '../fixtures/shared';
@@ -53,6 +56,70 @@ test.afterAll(async () => {
   web = null;
 });
 
+/**
+ * The phone's network: an HTTP proxy that cuts the connection of the first file it carries after `cutAfter` bytes. The
+ * page's own address stays the web host's, so cookies and the host's origin rules are the real ones.
+ */
+async function flakyNetwork(cutAfter: number) {
+  const files: { range?: string; ifRange?: string; status?: number; contentRange?: string }[] = [];
+  const server = http.createServer((req, res) => {
+    const to = new URL(req.url!);
+    const file = to.pathname.startsWith('/api/files/download/file/') ? {} as (typeof files)[number] : null;
+    if (file) {
+      file.range = req.headers.range;
+      file.ifRange = req.headers['if-range'] as string | undefined;
+      files.push(file);
+    }
+    const cut = file && files.length === 1;
+    const up = http.request({ host: to.hostname, port: to.port, method: req.method, path: to.pathname + to.search, headers: req.headers }, (from) => {
+      if (file) {
+        file.status = from.statusCode;
+        file.contentRange = from.headers['content-range'];
+      }
+      res.writeHead(from.statusCode!, from.rawHeaders);
+      let passed = 0;
+      from.on('data', (chunk: Buffer) => {
+        passed += chunk.length;
+        if (cut && passed > cutAfter) {
+          up.destroy();
+          res.destroy();
+        }
+      });
+      from.on('error', () => res.destroy());
+      from.pipe(res);
+    });
+    up.on('error', () => res.destroy());
+    res.on('close', () => up.destroy());
+    req.pipe(up);
+  });
+  // The live socket.
+  server.on('connect', (req, client: net.Socket, head: Buffer) => {
+    const [host, to] = req.url!.split(':');
+    const up = net.connect(Number(to), host, () => {
+      client.write('HTTP/1.1 200 Connection Established\r\n\r\n');
+      up.write(head);
+      up.pipe(client).pipe(up);
+    });
+    up.on('error', () => client.destroy());
+    client.on('error', () => up.destroy());
+  });
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+  return {
+    files,
+    address: `http://127.0.0.1:${(server.address() as AddressInfo).port}`,
+    close: () => {
+      server.close();
+      server.closeAllConnections();
+    }
+  };
+}
+
+async function sha256(file: string): Promise<string> {
+  const hash = createHash('sha256');
+  for await (const chunk of createReadStream(file)) hash.update(chunk as Buffer);
+  return hash.digest('hex');
+}
+
 async function openRemoteAccess(page: Page) {
   await openSettings(page);
   await page.getByRole('button', { name: /Remote access/ }).click();
@@ -78,7 +145,8 @@ test('a phone pairs with a code, is allowed on the desktop, and a revoked phone 
   expect(pairing, url).not.toBeNull();
   const local = `${origin}/pair#c=${pairing![1]}`;
 
-  const phoneContext = await browser.newContext({ ...devices['iPhone 13'] });
+  const network = await flakyNetwork(40 * 1024 * 1024);
+  const phoneContext = await browser.newContext({ ...devices['iPhone 13'], proxy: { server: network.address } });
   try {
     const phone = await phoneContext.newPage();
     await phone.goto(local);
@@ -105,14 +173,17 @@ test('a phone pairs with a code, is allowed on the desktop, and a revoked phone 
     const session = await phone.evaluate(async () => (await fetch('/api/session')).json());
     expect(session.scopes).toEqual(['observe', 'respond']);
 
-    // A file far above what a page could be sent before (50 MB), saved by the browser itself: sparse, with a mark at each end.
+    // A file far above what a page could be sent before (50 MB), saved by the browser itself while its
+    // connection is lost a third of the way: sparse, with its own mark in every MB, so a part in the wrong place would show.
     const dir = testTempDir('save');
     try {
       const big = dir.file('big file.bin');
       const size = 120 * 1024 * 1024;
-      writeFileSync(big, 'first');
-      truncateSync(big, size);
-      appendFileSync(big, 'last!');
+      const fd = openSync(big, 'w');
+      ftruncateSync(fd, size);
+      for (let at = 0; at < size; at += 1024 * 1024) writeSync(fd, `at ${at}`, at);
+      writeSync(fd, 'last!', size);
+      closeSync(fd);
       await desktop.getByTestId('remote-device').filter({ hasText: 'iPhone' }).getByTestId('remote-files').check();
       await phone.getByTestId('mobile-terminal-card').filter({ hasText: 'node' }).first().tap();
       await phone.getByTestId('terminal-files').tap();
@@ -123,13 +194,12 @@ test('a phone pairs with a code, is allowed on the desktop, and a revoked phone 
       const download = await downloading;
       expect(download.suggestedFilename()).toBe('big file.bin');
       expect(download.url()).not.toContain('token');
-      const saved = await download.path();
-      expect(statSync(saved).size).toBe(size + 5);
-      const end = Buffer.alloc(5);
-      const fd = openSync(saved, 'r');
-      readSync(fd, end, 0, 5, size);
-      closeSync(fd);
-      expect(end.toString()).toBe('last!');
+      expect(await sha256(await download.path())).toBe(await sha256(big));
+      // The browser went on by itself: the second request asked for the rest of the version it had, and got just that.
+      expect(network.files.map((f) => f.status)).toEqual([200, 206]);
+      expect(network.files[1].range).toMatch(/^bytes=[1-9]\d*-$/);
+      expect(network.files[1].ifRange).toMatch(/^"[^"]+"$/);
+      expect(network.files[1].contentRange).toMatch(new RegExp(`^bytes [1-9]\\d*-${size + 4}/${size + 5}$`));
       await expect(sheet.getByTestId('mobile-files-status')).toHaveAttribute('data-kind', 'done', { timeout: 15_000 });
     } finally {
       dir.dispose();
@@ -155,6 +225,7 @@ test('a phone pairs with a code, is allowed on the desktop, and a revoked phone 
     await expect(row).toHaveCount(0);
   } finally {
     await phoneContext.close();
+    network.close();
     await closeSettings(desktop);
   }
 });

@@ -178,7 +178,7 @@ export function createFileTransfer(
           signal: stop.signal,
           onProgress: (sent, total, name) => busy(`Saving ${name}… ${progressText(sent, total)}`)
         });
-        if (shown()) set({ kind: 'done', text: `${file.name} is in your browser's downloads (${formatBytes(file.size)}). ${grewNote(file.asOf)}`.trim() });
+        if (shown()) set({ kind: 'done', text: `${file.name} was sent to your browser's downloads (${formatBytes(file.size)}); its list shows when it is complete. ${grewNote(file.asOf)}`.trim() });
         return true;
       } catch (err) {
         if (!shown()) return false;
