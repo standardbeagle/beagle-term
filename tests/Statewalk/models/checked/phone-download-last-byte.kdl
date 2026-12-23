@@ -1,11 +1,16 @@
-// The last byte of a file saved on a paired phone, when several connections carry it (BeagleTerm.Web/WebDownloads.cs, Download.Took
-// and Remove). phone-download.kdl has the download as a whole.
+// The last byte of a file saved on a paired phone, when several connections carry it (BeagleTerm.Web/WebDownloads.cs, Copy.Took
+// and Left). phone-download.kdl has the download as a whole.
 //
 // A connection that was handed every byte and never ends, because the browser takes nothing for too long or it has to make room,
 // may have lost its last byte. The browser can have asked for the end of the file again on a second connection meanwhile: from
 // then on only that one can bring it. Anybody may also look at the link a second time, which asks for the whole file: such a look
-// may pass the byte and leave, and then it brought nothing to the others. It counts once it has the whole file,
-// without what the browser asked for again since the look took it.
+// is another copy, so it may pass the byte and leave, and then it brought nothing to the others. It counts once it has the whole
+// file, without what the browser asked for again since the look took it.
+//
+// The same for any other bytes of two copies (`kept`, `middle`, `other`). The browser goes on with a copy that broke off and lacks its
+// middle and its end, while another whole answer was handed the middle: somebody started over and left, or, the other way round, the
+// browser itself started over and the server still writes into the connection it lost. Each such answer has an ETag of its own, and
+// a part counts for the copy whose ETag its request names, so only a connection of that copy brings it the middle.
 //
 // Safety: a byte the second connection delivered stays delivered when the first one breaks (`a-delivered-byte-stays`), and a byte
 // that may be lost is never counted (`a-lost-byte-is-missing`, `a-byte-only-lost-is-missing`). Unprotected the first connection
@@ -14,6 +19,9 @@
 // (unprotected/phone-download-last-byte-a-look-counts.kdl) a look settles the byte in passing, and statewalk check finds: pass.
 // Unprotected (unprotected/phone-download-last-byte-an-old-look-counts.kdl) a look with the whole file brings back a byte asked for
 // again since, and statewalk check finds: pass, ask, the end of the look.
+// A copy is whole only when its own connections brought all of it (`a-copy-is-whole-by-itself`). Unprotected
+// (unprotected/phone-download-last-byte-two-copies-add-up.kdl) bytes count for the download whichever copy they went to, and
+// statewalk check finds: the other copy takes the middle, the end is brought: "sent", and nobody has the file.
 //
 // Not here: a piece in the middle whose connection broke while it was handed over. It counts once the browser goes on from it
 // (If-Range). One of several connections (If-Match) starts anywhere, so its start is no such sign, and the piece is asked for again.
@@ -205,7 +213,59 @@ machine "LastByte" {
     instance "byte"
 }
 
+machine "Kept" {
+    state "LacksTwoParts" initial=#true terminal=#true observe="it broke off; the browser goes on with it, and lacks its middle and its end"
+    state "LacksMiddle" terminal=#true observe="its end was brought"
+    state "LacksEnd" terminal=#true observe="its middle was brought"
+    state "Whole" terminal=#true observe="all of it was handed over: the download is sent"
+    instance "kept"
+
+    action "bringEnd" environment=#true description="a connection of this copy brings the end" {
+        move from="LacksTwoParts" to="LacksMiddle"
+        roles "host"
+    }
+    action "bringEndLast" environment=#true description="the same, and nothing else is missing" {
+        move from="LacksEnd" to="Whole"
+        roles "host"
+    }
+}
+
+machine "Middle" {
+    state "NotBrought" initial=#true terminal=#true observe="no connection of the kept copy was handed the middle"
+    state "Brought" terminal=#true observe="one was"
+    instance "middle"
+
+    action "bringMiddle" environment=#true description="a connection of the kept copy brings the middle" {
+        move from="NotBrought" to="Brought"
+        roles "host"
+        effect instance="kept" from="LacksTwoParts" to="LacksEnd"
+    }
+    action "bringMiddleLast" environment=#true description="the same, and nothing else is missing" {
+        move from="NotBrought" to="Brought"
+        roles "host"
+        effect instance="kept" from="LacksMiddle" to="Whole"
+    }
+}
+
+machine "Other" {
+    state "Away" initial=#true terminal=#true observe="there is one copy"
+    state "HasMiddle" observe="another whole answer was handed the middle"
+    state "Left" terminal=#true observe="it broke off"
+    instance "other"
+
+    action "takeMiddle" environment=#true description="the middle is handed to the connection of another copy" {
+        move from="Away" to="HasMiddle"
+        roles "host"
+        requires "kept is LacksTwoParts" bound=#true
+    }
+    action "leaveOther" environment=#true description="that connection breaks off, and nobody goes on with its copy" {
+        move from="HasMiddle" to="Left"
+        roles "phone"
+    }
+}
+
 invariant "a-delivered-byte-stays" "not (second is Done and not (byte is Here))"
 invariant "a-lost-byte-is-missing" "not (second is Broken and not (look is Whole) and not (byte is Missing))"
 invariant "a-byte-only-lost-is-missing" "not (first is Broken and second is Away and not (look is Whole) and not (byte is Missing))"
 invariant "a-byte-here-came-whole" "not (byte is Here and not (first is Done) and not (second is Done) and not (look is Whole))"
+invariant "a-copy-is-whole-by-itself" "not (kept is Whole and not (middle is Brought))"
