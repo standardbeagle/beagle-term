@@ -115,12 +115,17 @@ test('at every pane width the command bar keeps its parts inside, and its height
       await place.setPaneWidth(width);
       await entry.fill('');
       await entry.press('Control+r');
-      await entry.pressSequentially('Set-Loc');
+      // In one step: typed letter by letter, the match of a shorter text would stand in for this one's.
+      await entry.evaluate((el) => {
+        const clipboardData = new DataTransfer();
+        clipboardData.setData('text/plain', 'Set-Loc');
+        el.dispatchEvent(new ClipboardEvent('paste', { clipboardData, bubbles: true, cancelable: true }));
+      });
       const query = bar.getByTestId('reverse-search-query');
       await expect(query).toHaveText('Set-Loc');
       const label = bar.getByTestId('reverse-search');
       const at = `a history search in a pane of ${width} px`;
-      // The match arrives after the search's text has changed, and the bar is laid out for it then.
+      // Only this search's answer puts a match on the empty line, and the bar is laid out for it then.
       await expect(entry).toHaveValue(/Set-Loc/);
       await expect(async () => {
         await expect(label, `${at}: no match`).not.toHaveClass(/failed/, { timeout: 100 });
