@@ -285,9 +285,9 @@ describe('environmentStore', () => {
 
     it('a newer reply for another folder drops the identity of the folder left', () => {
       environmentStore.setCwd('now-2', '/w/app', { repo: app, repoSeq: 3 });
-      emit('environment:info', { ...baseEnv, cwd: '/tmp', repoSeq: 4, sessionId: 'now-2' });
+      emit('environment:info', { ...baseEnv, cwd: '/w/elsewhere', repoSeq: 4, sessionId: 'now-2' });
       const info = environmentStore.getSessionInfo('now-2');
-      expect(info).toMatchObject({ cwd: '/tmp', repoSeq: 4 });
+      expect(info).toMatchObject({ cwd: '/w/elsewhere', repoSeq: 4 });
       expect(info?.repo).toBeUndefined();
     });
 
