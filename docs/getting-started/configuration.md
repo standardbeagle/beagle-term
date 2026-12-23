@@ -112,8 +112,13 @@ stays longer than four weeks. A file from an older version that doesn't say when
 The window's debug logs (`debug-*.log`) go 21 days after their last line too. Of the newer ones it keeps the 10 newest,
 and others for 7 days up to 64 MB. A window left open starts a new file every 6 days.
 
-Both look for old files when they start and every 6 hours while they run. Only the program that writes a log removes it:
-the logs of an instance you never start again stay until you delete them.
+The program that keeps terminals running across updates writes `ptyhost/ptyhost.log` in the instance's `data` folder. The
+session server's limits and settings apply to it too. It also holds what programs without a terminal, such as a `/claude`
+chat, write as error text. That text can contain anything. At most 1,000 characters of a line and 256 KB per program and day
+are kept.
+
+All of them look for old files when they start and every 6 hours while they run. The logs of an instance you never start
+again stay until you delete them.
 
 Rules for values:
 

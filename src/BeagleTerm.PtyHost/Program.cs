@@ -1,5 +1,6 @@
 using BeagleTerm.PtyHost;
 using BeagleTerm.PtyHost.Protocol;
+using BeagleTerm.Utilities;
 
 // BeagleTerm.PtyHost --pipe <name> [--lock <path>] [--log <path>] [--idle-seconds <n>]
 //                    [--advertise-protocol <n>] [--advertise-features <a,b>] [--longest-wait-ms <n>]
@@ -28,7 +29,9 @@ if (string.IsNullOrEmpty(pipe))
     return 2;
 }
 
-var log = new HostLog(Arg("--log"));
+using var log = new BoundedLineLog(Arg("--log"), $"ptyhost {Environment.ProcessId}",
+    LogFiles.ParseFiles(Environment.GetEnvironmentVariable(LogFiles.FilesEnvVar)),
+    LogFiles.ParseDays(Environment.GetEnvironmentVariable(LogFiles.DaysEnvVar)));
 FileStream? lockFile = null;
 if (Arg("--lock") is { } lockPath)
 {
