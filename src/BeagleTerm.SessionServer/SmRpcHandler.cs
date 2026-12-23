@@ -2072,6 +2072,9 @@ internal sealed partial class SmRpcHandler : RpcHandlerBase
     /// <paramref name="mayAct"/> answers the ownership question for a live holder
     /// (<see cref="OwnershipGuard"/>); a refusal comes back as <see cref="SmStopResult.RefusedHolder"/>.
     /// </summary>
+    /// <summary>The processes in <paramref name="named"/> count as closed until this is disposed, whichever manager holds them.</summary>
+    internal ClosingMarks MarkClosing(IEnumerable<string> named) => new(_registry.Managers.Values, named.ToHashSet(StringComparer.Ordinal));
+
     /// <summary>Whether this daemon holds what <paramref name="selector"/> names — no side effects.</summary>
     internal bool Holds(SmStopSelector selector)
     {
@@ -2125,6 +2128,7 @@ internal sealed partial class SmRpcHandler : RpcHandlerBase
             {
                 var holder = sm.DisconnectedAt is null ? sm.ClientId : null;
                 if (!mayAct(holder)) return SmStopResult.Refused(holder!);
+                using var closing = new ClosingMarks([sm], stop.Named);
                 var outcome = await SessionManagerStopRule.ApplyAsync(sm, stop, ct);
                 // Decided before forgetting anything: a loss recorded for the shell is news no
                 // longer only once the user has ended that shell.
@@ -2260,6 +2264,7 @@ internal sealed partial class SmRpcHandler : RpcHandlerBase
                 if (await OwnershipGuard.RefuseIfForeignAsync(client, request,
                     sm.DisconnectedAt is null ? sm.ClientId : null, cancellationToken)) return;
                 var stop = StopRequest.From(request);
+                using var closing = new ClosingMarks([sm], stop.Named);
                 var outcome = await SessionManagerStopRule.ApplyAsync(sm, stop, cancellationToken);
                 if (!outcome.ShellKept && sm.IndexKey is { } retentionKey) ShellRetention.Forget(retentionKey);
                 if (!outcome.Whole)
