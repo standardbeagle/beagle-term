@@ -88,6 +88,27 @@ public sealed class WorktrackTasksTests
     }
 
     [Theory]
+    [InlineData("old", "web")]
+    [InlineData("web", "old")]
+    public async Task AnEmptyWorkspaceOfTheSameRepository_HidesNoTasks_AndIsNotNamed(string first, string second)
+    {
+        _worktrack.Workspaces = $$"""[{"name":"{{first}}","repoRemote":"https://github.com/acme/web"},{"name":"{{second}}","repoRemote":"git@github.com:acme/web.git"}]""";
+        Tasks(T("a", "todo"));
+        _worktrack.For = (verb, args) => verb == "task_search" && args.GetProperty("workspace").GetString() == "old" ? new("""{"tasks":[]}""", "", 0) : null;
+
+        var got = await Get();
+        Assert.Equal((TrackedTaskStates.Ok, 1), (got.State, got.Total));
+        Assert.Equal("a", Assert.Single(got.Tasks).Id);
+        Assert.Equal(["web"], got.Workspaces);
+
+        // Its last task done: both are empty, and both are named.
+        Tasks();
+        got = await Get(refresh: true);
+        Assert.Equal((TrackedTaskStates.Ok, 0), (got.State, got.Total));
+        Assert.Equal([first, second], got.Workspaces);
+    }
+
+    [Theory]
     [InlineData("github.com/acme/other")]
     [InlineData(null)]
     [InlineData("")]

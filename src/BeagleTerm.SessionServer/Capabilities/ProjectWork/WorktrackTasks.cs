@@ -178,13 +178,15 @@ internal sealed class WorktrackTasks
             read.Add(workspace);
         }
         if (read.Count == 0) return new Held(Without(TrackedTaskStates.NoWorkspace), _time.GetUtcNow());
+        // A repository can have an old, empty workspace beside the one in use: only those with open tasks are named.
+        var holding = read.Where(w => tasks.Values.Any(t => t.Workspace == w)).ToList();
         var counts = Open.ToDictionary(s => s, s => tasks.Values.Count(t => t.Status == s));
         // A task without a readable time is not the oldest.
         var shown = tasks.Values.OrderBy(t => Array.IndexOf(Open, t.Status)).ThenBy(t => Rank(t.Priority))
             .ThenBy(t => t.CreatedAt == 0 ? long.MaxValue : t.CreatedAt).ThenBy(t => t.Id, StringComparer.Ordinal).Take(MaxShown).ToList();
         return new Held(new TrackedTasks(TrackedTaskStates.Ok, ReadAt: began.ToUnixTimeMilliseconds(), Total: tasks.Count, More: more)
         {
-            Workspaces = read, Counts = counts, Tasks = shown,
+            Workspaces = holding.Count > 0 ? holding : read, Counts = counts, Tasks = shown,
         }, _time.GetUtcNow());
     }
 
