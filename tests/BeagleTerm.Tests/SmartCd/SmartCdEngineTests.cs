@@ -130,10 +130,39 @@ public sealed class SmartCdEngineTests : IDisposable
             Assert.True(engine.WaitForVisits(TestTimeouts.Hang));
             Assert.True(engine.Store.Flush(TestTimeouts.Hang));
             Assert.True(engine.SaveVisits(TimeSpan.FromMilliseconds(50)));
+            Assert.True(engine.SaveVisits(TestTimeouts.Hang, waitForZoxide: false)); // a handover: returns while zoxide hangs
             var successor = new FrecencyStore(Record);
             Assert.All(visits, v => Assert.True(successor.ScoreOfPath(v) > 0, v));
         }
         finally { zoxideAnswers.Set(); }
+    }
+
+    [Fact]
+    public async Task TurnedOff_ZoxideIsNotToldOfTheVisitsStillQueued()
+    {
+        using var asked = new SemaphoreSlim(0);
+        using var answers = new ManualResetEventSlim();
+        var time = new FakeTimeProvider();
+        var looks = 0;
+        using var engine = new SmartCdEngine(new FrecencyStore(null), () =>
+        {
+            Interlocked.Increment(ref looks);
+            asked.Release();
+            answers.Wait(TestTimeouts.Hang);
+            return null;
+        }, home: "/nohome", time: time);
+        try
+        {
+            engine.NoteVisit(Dir("first"));
+            Assert.True(await asked.WaitAsync(TestTimeouts.Hang));
+            engine.NoteVisit(Dir("second"));
+            Assert.True(engine.WaitForVisits(TestTimeouts.Hang));
+            engine.Mode = SmartCdMode.Off;
+            time.Advance(TimeSpan.FromMinutes(1)); // the next visit told would look for zoxide again
+        }
+        finally { answers.Set(); }
+        Assert.True(engine.SaveVisits(TestTimeouts.Hang));
+        Assert.Equal(1, Volatile.Read(ref looks));
     }
 
     [Fact]

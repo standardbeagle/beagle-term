@@ -27,12 +27,34 @@ public class SmartCdDaemonModesTests
         Assert.True(engine > body.IndexOf("ReceiveIfAskedAsync", StringComparison.Ordinal), "the record is read before the donor saved it");
     }
 
-    private static string ProgramSource()
+    /// <summary>
+    /// The successor reads the record as soon as it hears "released", so the donor's file is saved and frozen before; and
+    /// a donor that stays writes it again whatever else fails (docs/states/smart-cd-record-handover.md).
+    /// </summary>
+    [Fact]
+    public void TheDonor_FreezesTheRecordBeforeItSaysReleased_AndThawsItFirst()
+    {
+        var source = DaemonSource("SessionServer.LiveUpgrade.cs");
+        int At(string text)
+        {
+            var at = source.IndexOf(text, StringComparison.Ordinal);
+            Assert.True(at >= 0 && at == source.LastIndexOf(text, StringComparison.Ordinal), $"not exactly once: {text}");
+            return at;
+        }
+        var frozen = At("smartCd.Store.Freeze(");
+        Assert.True(At("SaveState(handingOver: true)") < frozen, "the last visits are not saved before the freeze");
+        Assert.True(frozen < At("SendAsync(\"released\""), "the successor may read a record the donor still writes");
+        Assert.True(At("Store.Thaw()") < At("Mailboxes.Thaw()"), "a failing mailbox thaw would leave the record frozen");
+    }
+
+    private static string ProgramSource() => DaemonSource("Program.cs");
+
+    private static string DaemonSource(string file)
     {
         var dir = new DirectoryInfo(AppContext.BaseDirectory);
         while (dir is not null && !File.Exists(Path.Combine(dir.FullName, "BeagleTerm.sln"))) dir = dir.Parent;
         Assert.NotNull(dir);
-        return File.ReadAllText(Path.Combine(dir.FullName, "src", "BeagleTerm.SessionServer", "Program.cs"));
+        return File.ReadAllText(Path.Combine(dir.FullName, "src", "BeagleTerm.SessionServer", file));
     }
 
     private static string Body(string source, string signature)

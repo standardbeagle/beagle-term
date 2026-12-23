@@ -7,7 +7,9 @@
 //
 // Safety: the adopter's record is never replaced by the donor's (`the-successor-s-record-is-kept`). A donor that goes on
 // serving owes no save it will not make (`a-donor-that-stays-saves`). Not in the model: Freeze waits one second for the
-// save under way, so a rename that itself hangs for longer on a dead disk can still land late.
+// save under way, so a rename that itself hangs for longer on a dead disk can still land late. The model also takes an
+// adopter that failed as ended when the donor thaws. The code thaws once it has the endpoint back; an adopter still alive
+// then could write the file once more, and the donor's next save replaces that.
 //
 // Check and TLC only: the two daemons are two processes, which the in-process driver does not host. FrecencyStoreTests
 // drives the donor's cases (OnceAnotherDaemonKeepsTheFile_ItIsNotWrittenAgain, ASaveUnderWayAtTheHandover_...).

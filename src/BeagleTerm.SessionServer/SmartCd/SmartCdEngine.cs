@@ -360,7 +360,8 @@ internal sealed class SmartCdEngine : IDisposable
             {
                 try
                 {
-                    if (Zoxide is { } zoxide) await zoxide.AddAsync(path, _stop.Token).ConfigureAwait(false);
+                    // Turned off since the visit was noted: nothing more is recorded anywhere.
+                    if (Mode != SmartCdMode.Off && Zoxide is { } zoxide) await zoxide.AddAsync(path, _stop.Token).ConfigureAwait(false);
                 }
                 catch (Exception ex) when (ex is not OperationCanceledException || !_stop.IsCancellationRequested)
                 {
@@ -378,15 +379,16 @@ internal sealed class SmartCdEngine : IDisposable
     /// <summary>
     /// Lands the visits noted so far for a daemon about to stop or to hand over: those still queued, then the file, then
     /// zoxide, all within <paramref name="timeout"/>. False when the record did not finish; a zoxide that is slow only
-    /// misses visits. Visits are still taken afterwards, so a daemon whose handover fails simply goes on.
+    /// misses visits, and with <paramref name="waitForZoxide"/> false it is not waited for at all (terminals are paused
+    /// during a handover; it is told behind). Visits are still taken afterwards, so a daemon whose handover fails goes on.
     /// </summary>
-    internal bool SaveVisits(TimeSpan timeout)
+    internal bool SaveVisits(TimeSpan timeout, bool waitForZoxide = true)
     {
         var until = Environment.TickCount64 + (long)timeout.TotalMilliseconds;
         TimeSpan Left() => TimeSpan.FromMilliseconds(Math.Max(0, until - Environment.TickCount64));
         var recorded = WaitForVisits(timeout);
         var saved = _store.Flush(Left());
-        _untold.WaitForNone(Left());
+        if (waitForZoxide) _untold.WaitForNone(Left());
         return recorded && saved;
     }
 

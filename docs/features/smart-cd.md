@@ -63,7 +63,8 @@ on up to the root (`SmartCdFoldersAbove`). It does not need a visit or a project
 A `cd` waits at most five seconds for its answer, and Tab two for the visited folders. Whether a visited folder or a
 checkout still exists is asked of its disk, and a dead network mount can hold that question for minutes: the plain `cd`
 then runs instead. At most four `cd`s are left waiting for such a disk, and four lookups for Tab and other hosts; until
-one returns, the next of its kind are answered "nothing" at once. A folder above you is gone to without asking other
+one returns, the next of its kind are answered "nothing" at once. The folders above are counted the same way, apart for
+`cd` and Tab. A folder above you is gone to without asking other
 hosts, except one directly below the root.
 
 ## Other hosts
@@ -121,7 +122,8 @@ keeps no visit out of BeagleTerm's own record.
 
 A daemon that stops writes the queued visits first, within two seconds. So does one that hands its terminals to a newer
 one (a live upgrade). It then stops writing the file (`FrecencyStore.Freeze`), because the newer daemon reads it next and
-keeps it from then on. If the upgrade fails, the old daemon writes again, with what it noted meanwhile (`Thaw`). The order
+keeps it from then on. A directory visited in the moment between that save and the newer daemon taking over is not
+recorded. If the upgrade fails, the old daemon writes again, with what it noted meanwhile (`Thaw`). The order
 is a model: [smart-cd-record-handover](../states/smart-cd-record-handover.md).
 
 ## Tab completion

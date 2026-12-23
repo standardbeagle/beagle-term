@@ -1713,7 +1713,10 @@ public sealed partial class SessionServer : IAsyncDisposable
     /// halves are isolated so a registry failure does not also skip the transcript flush.
     /// </para>
     /// </summary>
-    public void SaveState()
+    public void SaveState() => SaveState(handingOver: false);
+
+    /// <param name="handingOver">The terminals are paused for a successor: nothing it does not read is waited for.</param>
+    private void SaveState(bool handingOver)
     {
         // From here a child that exits is the daemon taking it down: its resume record and its mail are kept.
         if (_transcripts is { } stopping) stopping.DaemonStopping = true;
@@ -1729,7 +1732,7 @@ public sealed partial class SessionServer : IAsyncDisposable
         try { _transcripts?.FlushBlocking(TimeSpan.FromSeconds(3)); }
         catch (Exception ex) { ServerLog.Log($"SaveState: transcript flush failed: {ex.GetType().Name}: {ex.Message}"); }
         // Visits are recorded behind the command; land those still queued.
-        if (SmartCd.SmartCdEngine.Current is { } smartCd && !smartCd.SaveVisits(TimeSpan.FromSeconds(2)))
+        if (SmartCd.SmartCdEngine.Current is { } smartCd && !smartCd.SaveVisits(TimeSpan.FromSeconds(2), waitForZoxide: !handingOver))
             ServerLog.Log("SaveState: the smart cd record was not complete on disk in 2s (slow disk, or visits still coming in?); the last visits may be lost");
         // Agent titles are written behind the activity tick; land the last change.
         if (!_processHandler.NameMemory.Flush(TimeSpan.FromSeconds(2)))

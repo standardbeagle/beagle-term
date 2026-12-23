@@ -158,6 +158,18 @@ public sealed class SmartCdFoldersAboveTests : IDisposable
         finally { answers.Set(); }
     }
 
+    /// <summary>Tab reads directories a dead mount may hold; the <c>cd</c> typed next still has its own places.</summary>
+    [Fact]
+    public async Task TabsHeldByADeadDisk_LeaveTheCdsTheirPlaces()
+    {
+        var cwd = Dir("work", "core");
+        var personal = Dir("work", "smartcd-personal");
+        var above = AboveFrom(cwd);
+        for (var i = 0; i < SmartCdFoldersAbove.MaxInFlight; i++) Assert.True(await above.TabPlaces.WaitAsync(TestTimeouts.Hang));
+        Assert.Empty(await above.StartingWithAsync("smartcd-per", cwd, 8, CancellationToken.None).WaitAsync(TestTimeouts.Hang));
+        Assert.Equal([personal], await above.FindAsync(["smartcd-personal"], cwd, false, CancellationToken.None).WaitAsync(TestTimeouts.Hang));
+    }
+
     [Fact]
     public async Task Tab_OffersTheFoldersAbove_AfterTheNativeOnes()
     {

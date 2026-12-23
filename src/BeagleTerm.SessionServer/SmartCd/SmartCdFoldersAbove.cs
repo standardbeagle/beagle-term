@@ -17,7 +17,8 @@ namespace BeagleTerm.SessionServer.SmartCd;
 /// This reads the user's disks on the way of a <c>cd</c>, so it is bounded: <see cref="MaxLevels"/> levels,
 /// <see cref="MaxEntries"/> entries of one directory, and <see cref="Limit"/> in all, after which the answer is "none"
 /// and the lookup goes on without it. A read a dead network mount holds cannot be stopped, so it runs on a thread of
-/// its own, and at most <see cref="MaxInFlight"/> are ever waiting for one.
+/// its own, and at most <see cref="MaxInFlight"/> <c>cd</c>s and as many Tabs are ever waiting for one: counted apart, so
+/// Tab on a dead mount never costs a <c>cd</c> its answer.
 /// </para>
 /// </summary>
 internal sealed class SmartCdFoldersAbove
@@ -31,7 +32,8 @@ internal sealed class SmartCdFoldersAbove
 
     private readonly Func<string, bool> _directoryExists;
     private readonly TimeProvider _time;
-    private readonly SemaphoreSlim _inFlight = new(MaxInFlight, MaxInFlight);
+    private readonly SemaphoreSlim _finds = new(MaxInFlight, MaxInFlight);
+    private readonly SemaphoreSlim _tabs = new(MaxInFlight, MaxInFlight);
 
     public SmartCdFoldersAbove(Func<string, bool>? directoryExists = null, TimeProvider? time = null)
     {
@@ -42,6 +44,9 @@ internal sealed class SmartCdFoldersAbove
     /// <summary>How long one lookup may take in all.</summary>
     internal TimeSpan Limit { get; init; } = DefaultLimit;
 
+    /// <summary>Tab's places (a test takes them, as reads a dead mount holds would).</summary>
+    internal SemaphoreSlim TabPlaces => _tabs;
+
     /// <summary>How many directories above are looked at (a test stops at its own tree).</summary>
     internal int Levels { get; init; } = MaxLevels;
 
@@ -51,14 +56,14 @@ internal sealed class SmartCdFoldersAbove
     /// </summary>
     internal Task<IReadOnlyList<string>> FindAsync(IReadOnlyList<string> words, string? cwd, bool all, CancellationToken ct) =>
         words.Count == 1 && IsPlainName(words[0]) && FrecencyStore.Normalize(cwd) is { } here
-            ? BoundedAsync(() => Find(words[0], here, all), ct)
+            ? BoundedAsync(_finds, () => Find(words[0], here, all), ct)
             : Task.FromResult<IReadOnlyList<string>>([]);
 
     /// <summary>The folders above <paramref name="cwd"/> whose name starts with <paramref name="prefix"/> (ignoring case),
     /// nearest first, for Tab. Hidden ones are left out.</summary>
     internal Task<IReadOnlyList<string>> StartingWithAsync(string prefix, string? cwd, int max, CancellationToken ct) =>
         IsPlainName(prefix) && FrecencyStore.Normalize(cwd) is { } here
-            ? BoundedAsync(() => StartingWith(prefix, here, max), ct)
+            ? BoundedAsync(_tabs, () => StartingWith(prefix, here, max), ct)
             : Task.FromResult<IReadOnlyList<string>>([]);
 
     /// <summary>One name of a folder: no path, option, home or drive, and nothing the system reads as another name.</summary>
@@ -151,14 +156,15 @@ internal sealed class SmartCdFoldersAbove
         return (names, true);
     }
 
-    private async Task<IReadOnlyList<string>> BoundedAsync(Func<IReadOnlyList<string>> look, CancellationToken ct)
+    private async Task<IReadOnlyList<string>> BoundedAsync(SemaphoreSlim places, Func<IReadOnlyList<string>> look,
+        CancellationToken ct)
     {
-        if (!_inFlight.Wait(0, CancellationToken.None)) return []; // every slot waits for a disk that does not answer
+        if (!places.Wait(0, CancellationToken.None)) return []; // every place waits for a disk that does not answer
         var looking = Task.Factory.StartNew(() =>
         {
             try { return look(); }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException) { return []; }
-            finally { _inFlight.Release(); }
+            finally { places.Release(); }
         }, CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default);
         try { return await looking.WaitAsync(Limit, _time, ct).ConfigureAwait(false); }
         catch (TimeoutException)
