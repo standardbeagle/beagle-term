@@ -287,6 +287,63 @@ public sealed class ConsolePromptBrokerTests
         Assert.False(broker.TryAnswer(open.PromptId, null, ClientKinds.Desktop));
     }
 
+    /// <summary>A clock that runs a step when it is next read: a prompt reads it as it records how it ended.</summary>
+    private sealed class StepClock : FakeTimeProvider
+    {
+        private Action? _step;
+        public Action? Step { set => _step = value; }
+        public override DateTimeOffset GetUtcNow()
+        {
+            Interlocked.Exchange(ref _step, null)?.Invoke();
+            return base.GetUtcNow();
+        }
+    }
+
+    /// <summary>
+    /// An answer that comes just after the prompt's time ran out, or its command was stopped, while the ending is being
+    /// recorded: it was accepted and then thrown away, so its sender heard "answered" of a prompt recorded otherwise.
+    /// </summary>
+    [Theory]
+    [InlineData(true, "timed-out")]
+    [InlineData(false, "stopped")]
+    public async Task AnAnswerThatComesWhileTheEndingIsRecorded_IsRefused(bool timesOut, string outcome)
+    {
+        var time = new StepClock();
+        var broker = new ConsolePromptBroker(time) { AnswerBudget = TimeSpan.FromMinutes(10) };
+        var sink = new Sink();
+        using var cts = new CancellationTokenSource();
+        var asking = broker.For("sm-1", "ex-1", sink.Reporter).AskAsync(SecureToken, cts.Token);
+        var open = await OpenedPrompt(broker, sink);
+        bool? accepted = null;
+        var late = new ConsolePromptAnswer(new Dictionary<string, string> { ["token"] = Secret });
+        time.Step = () => accepted = broker.TryAnswer(open.PromptId, late, ClientKinds.Web);
+
+        if (timesOut) time.Advance(TimeSpan.FromMinutes(10));
+        else await cts.CancelAsync();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => asking.WaitAsync(TestTimeouts.Hang));
+
+        Assert.False(accepted);
+        Assert.Equal(outcome, ConsolePromptBroker.OutcomeWord(broker.Ended(open.PromptId)!.Outcome));
+        Assert.Contains(sink.Notifications, n => n.Contains("sm.promptClosed") && n.Contains(outcome));
+    }
+
+    /// <summary>The other order: an answer that was accepted is the ending, whatever stops the prompt right behind it.</summary>
+    [Fact]
+    public async Task AnAcceptedAnswer_IsTheEnding_EvenWhenAStopComesRightBehindIt()
+    {
+        var broker = new ConsolePromptBroker();
+        var sink = new Sink();
+        using var cts = new CancellationTokenSource();
+        var asking = broker.For("sm-1", "ex-1", sink.Reporter).AskAsync(SecureToken, cts.Token);
+        var open = await OpenedPrompt(broker, sink);
+
+        Assert.True(broker.TryAnswer(open.PromptId, new ConsolePromptAnswer(new Dictionary<string, string> { ["token"] = Secret })));
+        cts.Cancel();
+
+        Assert.Equal(Secret, (await asking.WaitAsync(TestTimeouts.Hang)).Values["token"]);
+        Assert.Equal(ConsolePromptBroker.Outcome.Answered, broker.Ended(open.PromptId)!.Outcome);
+    }
+
     [Fact]
     public void ASecretIsCarried_ByACredentialOrAnyMaskedField_AndByNothingElse()
     {
