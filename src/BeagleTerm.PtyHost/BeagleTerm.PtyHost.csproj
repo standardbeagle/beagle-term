@@ -22,8 +22,10 @@
   </PropertyGroup>
 
   <ItemGroup>
-    <!-- How a log names a command: one file, no dependencies, compiled in rather than referenced. -->
+    <!-- How a log names a command, and what bounds a log: files without dependencies, compiled in rather than referenced. -->
     <Compile Include="..\BeagleTerm.Core\Utilities\CommandLog.cs" Link="CommandLog.cs" />
+    <Compile Include="..\BeagleTerm.Core\Utilities\LogFiles.cs" Link="LogFiles.cs" />
+    <Compile Include="..\BeagleTerm.Core\Utilities\BoundedLineLog.cs" Link="BoundedLineLog.cs" />
     <PackageReference Include="Porta.Pty" Version="2.2.4" />
   </ItemGroup>
 

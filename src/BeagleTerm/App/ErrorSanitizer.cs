@@ -79,6 +79,8 @@ internal static class ErrorSanitizer
         // The same for one file: a fixed sentence per FileDownloadFailure with byte counts, or the daemon's own allowlisted
         // refusal. Its constructor is private, so nothing else can be put in it.
         typeof(Transfers.FileDownloadException),
+        // One fixed sentence: PowerShell came up without its file system, so no session was opened.
+        typeof(BuiltInProvidersMissingException),
     };
 
     /// <summary>
