@@ -1681,7 +1681,7 @@ internal sealed class ManagedProcess : IExitedPtyHolder
         var said = ReportedNow();
         try
         {
-            WriteBytes(bytes);
+            WriteBytes(bytes, out _);
         }
         catch (Exception ex)
         {
@@ -2303,7 +2303,11 @@ internal sealed class ManagedProcess : IExitedPtyHolder
         }
         // What was in force before the key: a question the program asks in reply to it is a new one, and stays.
         var (reported, records) = ReportedNow();
-        if (WriteBytes(bytes, typist, refuse) is { } refused) return refused;
+        if (WriteBytes(bytes, out var written, typist, refuse) is { } refused) return refused;
+        // A key a stopped program never got answered nothing and cleared no line. Pressing it was still an act.
+        if (written.Length < bytes.Length && _pump.HasScreen) Draft.ObserveThrownAway(fromUser);
+        if (written.Length == 0 && bytes.Length > 0) return null;
+        bytes = written;
         if (!_pump.HasScreen)
         {
             // No screen, so no keys to tell apart: whatever is written answers.
@@ -2381,8 +2385,10 @@ internal sealed class ManagedProcess : IExitedPtyHolder
         }
     }
 
-    private InputOutcome? WriteBytes(byte[] bytes, string? typist = null, Func<InputOutcome?>? refuse = null)
+    /// <param name="written">What of <paramref name="bytes"/> is for the program: a stopped one gets no signal keys.</param>
+    private InputOutcome? WriteBytes(byte[] bytes, out byte[] written, string? typist = null, Func<InputOutcome?>? refuse = null)
     {
+        written = bytes;
         // Whoever wrote it, and whatever it looks like: only this daemon's own fixed answer is known to hold nothing of
         // the user's. Before the write, as its echo can end the program and be logged at once.
         if (!ReferenceEquals(bytes, OpeningCursorQuery.Answer)) _screenHoldsMore = true;
@@ -2394,8 +2400,8 @@ internal sealed class ManagedProcess : IExitedPtyHolder
             if (kept.Length != bytes.Length && StoppedProbe(_connection.Pid))
             {
                 RefreshSuspended();
+                written = bytes = kept;
                 if (kept.Length == 0) return null;
-                bytes = kept;
             }
             if (bytes.AsSpan().IndexOf(CtrlZ) >= 0) _ = WatchForSuspendAsync();
         }
@@ -2932,7 +2938,7 @@ internal sealed class ManagedProcess : IExitedPtyHolder
                 if (OpeningQuery is { } opening)
                 {
                     bytesRead = opening.Filter(buffer, bytesRead, out var answer);
-                    if (answer) WriteBytes(OpeningCursorQuery.Answer);
+                    if (answer) WriteBytes(OpeningCursorQuery.Answer, out _);
                     if (bytesRead == 0) continue;
                 }
 

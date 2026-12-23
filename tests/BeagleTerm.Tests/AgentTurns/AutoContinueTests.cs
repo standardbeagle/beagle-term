@@ -635,6 +635,17 @@ public class AutoContinueTerminalTests
     }
 
     [Fact]
+    public void UserInputSeq_KeepsAKeyThrownAwayInTheMiddleOfATerminalReply()
+    {
+        var draft = new UserDraft(new FakeTimeProvider());
+        draft.ObserveUser("\u001b]11;rgb:0000/"u8);
+        draft.ObserveThrownAway(fromUser: true);
+        draft.ObserveUser("0000/0000\u001b\\"u8);       // the reply's end takes back what its own bytes counted
+        Assert.Equal(1, draft.UserInputSeq);
+        Assert.Equal(0, draft.Length);
+    }
+
+    [Fact]
     public void OtherInputSeq_CountsEveryWrite_EnterOrNot()
     {
         var draft = new UserDraft(new FakeTimeProvider());
