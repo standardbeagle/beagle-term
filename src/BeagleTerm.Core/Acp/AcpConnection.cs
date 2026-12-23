@@ -288,7 +288,7 @@ internal sealed class AcpConnection : IDisposable
     private void WriteRaw(Dictionary<string, object?> envelope)
     {
         try { WriteMessage(envelope); }
-        catch (Exception ex) { AcpLog($"reply to agent failed: {ex.GetType().Name}: {ex.Message}"); }
+        catch (Exception ex) { AcpLog($"reply to agent failed: {CommandLog.Fault(ex)}"); }
     }
 
     private static object? JsonIdToObject(JsonElement id) => id.ValueKind switch
@@ -328,7 +328,7 @@ internal sealed class AcpConnection : IDisposable
                             var text = line.ToString();
                             if (_redact is { } redactLine) text = redactLine(text);
                             try { DispatchLine(text); }
-                            catch (Exception ex) { AcpLog($"dispatch error: {ex.Message}"); }
+                            catch (Exception ex) { AcpLog($"dispatch error: {CommandLog.Fault(ex)}"); }
                         }
                     }
                     else
@@ -389,7 +389,7 @@ internal sealed class AcpConnection : IDisposable
             var method = methodEl.GetString() ?? "";
             JsonElement? prm = root.TryGetProperty("params", out var p) ? p.Clone() : null;
             try { OnNotification?.Invoke(method, prm); }
-            catch (Exception ex) { AcpLog($"notification handler error: {ex.Message}"); }
+            catch (Exception ex) { AcpLog($"notification handler error: {CommandLog.Fault(ex)}"); }
         }
         else if (hasId)
         {

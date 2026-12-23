@@ -2940,7 +2940,7 @@ internal static class RpcErrorScrub
 
     /// <summary>Records the raw fault server-side, keyed by <paramref name="context"/>.</summary>
     public static void LogFault(string context, Exception ex) =>
-        ServerLog.Log($"{context}: {ex.GetType().Name}: {ex.Message}");
+        ServerLog.Log($"{context}: {CommandLog.Fault(ex)}");
 
     /// <summary>
     /// Logs the raw fault server-side and writes an opaque InternalError to the client. The

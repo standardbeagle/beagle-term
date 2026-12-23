@@ -1,3 +1,5 @@
+using BeagleTerm.Utilities;
+
 namespace BeagleTerm.SessionServer.Fleet;
 
 /// <summary>
@@ -42,8 +44,7 @@ internal static class FleetToolGate
     {
         if (!_closed) return true;
         Interlocked.Increment(ref _refusals);
-        var line = string.Join(' ', args);
-        ServerLog.Log($"fleet: refused to start in a test: {Path.GetFileName(file)} {(line.Length > 200 ? line[..200] : line)}");
+        ServerLog.Log($"fleet: refused to start in a test: {CommandLog.Name(file, args)}");
         return false;
     }
 }

@@ -227,6 +227,14 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
     private int LiveChildrenOf(string processId) =>
         _startedBy.Count(c => c.Value == processId && TryGetLiveProcess(c.Key, out _));
 
+    /// <summary>
+    /// A process's name for a log or an event. A command adopted from a shell is named after its first word, which can
+    /// be an assignment (<c>TOKEN=… npm</c>): such a name is replaced by the program's.
+    /// </summary>
+    private static string LogNameOf(ManagedProcess managed) =>
+        managed.Model.Name is { Length: > 0 } name && !managed.Model.Command.StartsWith(name, StringComparison.Ordinal)
+            ? name : CommandLog.Program(managed.Model.Command);
+
     /// <summary>The per-process callbacks every indexed process carries.</summary>
     private void WireIndexed(ManagedProcess managed)
     {
@@ -237,8 +245,9 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
         // The program, never its arguments: a command line can carry a token, and events are logged.
         Bus?.Emit(Events.EventTypes.ProcessStarted, EventSubjectOf(managed), new
         {
-            command = Events.EventTypes.Bound(managed.Model.Command, 256),
-            name = Events.EventTypes.Bound(managed.Model.Name, 128),
+            command = CommandLog.Program(managed.Model.Command),
+            args = managed.Model.Args?.Count ?? 0,
+            name = Events.EventTypes.Bound(LogNameOf(managed), 128),
             kind = managed.Model.Kind.ToString().ToLowerInvariant(),
         });
     }
@@ -276,7 +285,7 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
         WireIndexed(managed);
         // The command line as the session ran it: a build typed at a PowerShell prompt is a check too.
         if (Checks?.Start(managed.Id, sm.Id, command, null, sm.Cwd) is { } check) managed.ObserveOutput(check.Feed);
-        ServerLog.Log($"process.adopt: id={managed.Id} sm={sm.Id} terminal={terminal.SlavePath} command={command}");
+        ServerLog.Log($"process.adopt: id={managed.Id} sm={sm.Id} terminal={terminal.SlavePath} command={CommandLog.Name(command)}");
         return managed.Id;
     }
 
@@ -686,7 +695,7 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
                 ExpectQueueAdoption(managed, request.GetStringParam("adoptQueueOf"), command, args);
             }
 
-            ServerLog.Log($"process.spawn: id={managed.Id} pid={managed.Model.Pid} sm={sessionManagerId} pty={usePty} command={command} args=[{string.Join(' ', (args ?? Array.Empty<string>()).Select(x => '"' + x + '"'))}] cwd={cwd}");
+            ServerLog.Log($"process.spawn: id={managed.Id} pid={managed.Model.Pid} sm={sessionManagerId} pty={usePty} command={CommandLog.Name(command, args)} cwd={cwd}");
 
             // Reply BEFORE attaching and reading, as session.create does: a fast child's first
             // process.output must not overtake the spawn reply that tells the client which
@@ -2297,7 +2306,7 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
         // A Windows shell that ends as it starts says why only on its own screen (interop's error, a policy's
         // refusal), which the window may never have drawn: kept in the log, and only from before anyone could type.
         if (exiting is { ShellTitle: not null } && exitCode != 0 && DateTime.UtcNow - exiting.Model.StartedAt < TimeSpan.FromSeconds(3))
-            ServerLog.Log($"process.exited: {exiting.Model.Command} ended as it started, in {exiting.Model.Cols}x{exiting.Model.Rows}: {exiting.Preview()?.ReplaceLineEndings(" | ") ?? "(nothing on its screen)"}");
+            ServerLog.Log($"process.exited: {CommandLog.Program(exiting.Model.Command)} ended as it started, in {exiting.Model.Cols}x{exiting.Model.Rows}: {exiting.Preview()?.ReplaceLineEndings(" | ") ?? "(nothing on its screen)"}");
         _feeders.TryRemove(processId, out _);
         TileStarts.Ended(processId, exitCodeKnown ? exitCode : null);
         OnChatExited(processId);

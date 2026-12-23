@@ -26,7 +26,7 @@ internal sealed partial class ProcessRpcHandler
     {
         // Named for its action: its questions and notices say "New agent here", not the command line that runs it.
         var managed = await SpawnUnheldAsync(argv, cwd, env, env.GetValueOrDefault("BEAGLE_ACTION_TITLE"), ct).ConfigureAwait(false);
-        ServerLog.Log($"action: run process={managed.Id} command={managed.Model.Command}");
+        ServerLog.Log($"action: run process={managed.Id} command={CommandLog.Name(argv[0], argv.Skip(1).ToArray())}");
         return managed.Id;
     }
 

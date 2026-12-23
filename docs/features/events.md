@@ -25,7 +25,7 @@ Producers emit where the fact is already known; none of them polls for it:
 
 | Type | Emitted by | `data` |
 |---|---|---|
-| `process.started` | `ProcessRpcHandler.WireIndexed` | `command` (the program, never its arguments), `name`, `kind` |
+| `process.started` | `ProcessRpcHandler.WireIndexed` | `command` (the program, never its arguments), `args` (how many it got), `name`, `kind` |
 | `process.state` | `ActivityPublisher.EmitChanges`, on a change of verdict | `from`, `to` (`needs-input`/`working`/`idle`/`unknown`), `evidence` |
 | `process.turnEnded` | `ActivityPublisher`, when an agent's turn ends | `said` (bounded) |
 | `process.notify` | the activity tick; `RetireExited` for a program's last words | `title`, `body` |
@@ -49,7 +49,9 @@ Producers emit where the fact is already known; none of them polls for it:
 **Events never carry terminal output, message text or command arguments.** They are written to a log,
 so carrying those would make the log a second transcript, and a command line can hold a token. Free
 text that is carried (`evidence`, `said`, `title`, `body`) is reduced to one line and bounded
-(`EventTypes.Bound`).
+(`EventTypes.Bound`). Subscribers get that text, and so does `events.query` for the events still in
+memory. The log on disk keeps only its length (`"(42 chars)"`), as it does for `msg` and `value`. A
+`custom` event is logged as it was sent, so don't put a secret in its `payload`.
 
 ## The event (schema v1)
 

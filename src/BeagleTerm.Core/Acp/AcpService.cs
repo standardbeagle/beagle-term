@@ -4,6 +4,7 @@ using System.ComponentModel;
 using System.Text;
 using System.Text.Json;
 using BeagleTerm.Review;
+using BeagleTerm.Utilities;
 
 namespace BeagleTerm.Acp;
 
@@ -89,7 +90,7 @@ public sealed class AcpService : IAsyncDisposable
 
     private void ReportFailure(string sessionId, string context, Exception ex)
     {
-        _logger?.Invoke($"[ACP] {context} failed for {sessionId}: {ex.GetType().Name}: {ex.Message}");
+        _logger?.Invoke($"[ACP] {context} failed for {sessionId}: {CommandLog.Fault(ex)}");
         ErrorOccurred?.Invoke(sessionId, PublicFailureText(ex));
     }
 
@@ -368,7 +369,7 @@ public sealed class AcpService : IAsyncDisposable
         AcpConnection conn;
         // What is actually run, as process.spawn logs its own: an agent started in the wrong mode is a launch line away
         // from being diagnosed, and was invisible (the hub's hung `/acp agy` ran `agy --dangerously-skip-permissions`).
-        _logger?.Invoke($"[ACP] launching {LaunchLine(cmd, args)} for {sessionId}" +
+        _logger?.Invoke($"[ACP] launching {CommandLog.Name(cmd, args)} for {sessionId}" +
             (string.IsNullOrEmpty(resumeAgentSessionId) ? "" : " (resuming the agent's own session)"));
         // Merge order (D7): the host's process environment, then the registry's variables for this
         // agent, then its identity — so nothing the agent inherits or the registry names shadows who it is.
@@ -484,7 +485,7 @@ public sealed class AcpService : IAsyncDisposable
                 {
                     // The agent no longer has that session (its own store aged it out, or a different
                     // install). Start fresh instead of reporting the resume as the failure of the chat.
-                    _logger?.Invoke($"ACP session/load of {resumeAgentSessionId} failed ({ex.GetType().Name}: {ex.Message}); starting a new session");
+                    _logger?.Invoke($"ACP session/load of {resumeAgentSessionId} failed ({CommandLog.Fault(ex)}); starting a new session");
                     resuming = false;
                     newRes = await conn.RequestAsync("session/new", new
                     {
@@ -531,7 +532,8 @@ public sealed class AcpService : IAsyncDisposable
                 // The command is the user's own text, as in the not-found message above.
                 throw new AcpUserFacingException(
                     $"The agent command '{LaunchLine(cmd, args)}' started but sent nothing for {(int)silence.TotalSeconds} seconds " +
-                    "during the ACP handshake, so it was stopped. Check that it is being run in ACP mode.", ex);
+                    "during the ACP handshake, so it was stopped. Check that it is being run in ACP mode.",
+                    logMessage: $"{CommandLog.Name(cmd, args)} sent nothing for {(int)silence.TotalSeconds} seconds during the handshake and was stopped", ex);
             }
             throw;
         }
@@ -771,7 +773,8 @@ public sealed class AcpService : IAsyncDisposable
             // The agent refused the value. Its message is addressed to us about our request
             // ("Invalid params", "unknown model"), and the option/value are the user's own.
             throw new AcpUserFacingException(
-                $"The agent did not accept '{value}' for '{optionId}': {ex.Message["ACP error:".Length..].Trim()}", ex);
+                $"The agent did not accept '{value}' for '{optionId}': {ex.Message["ACP error:".Length..].Trim()}",
+                logMessage: $"the agent did not accept the value given for '{optionId}' ({CommandLog.Fault(ex)})", ex);
         }
 
         // set_config_option answers with the full list; set_mode / set_model answer with nothing,
@@ -1277,7 +1280,8 @@ public sealed class AcpService : IAsyncDisposable
             // Stop and close. A terminal is never a way to run a command nobody approved.
             var answer = await HandlePermissionRequestAsync(session, TerminalPermissionRequest(session, spec)).ConfigureAwait(false);
             if (AcpTerminalCommandLine.SelectedOption(answer) != TerminalAllowOption)
-                throw new AcpUserFacingException($"The user did not allow running '{line}'.");
+                throw new AcpUserFacingException($"The user did not allow running '{line}'.",
+                    logMessage: $"the user did not allow running {CommandLog.Name(spec.Command, spec.Args)}");
         }
 
         var terminalId = await Terminals!.CreateAsync(session.Id, spec, CancellationToken.None).ConfigureAwait(false);
