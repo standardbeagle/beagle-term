@@ -56,9 +56,9 @@ namespace BeagleTerm.SessionServer;
 /// <para>
 /// Age is a second bound (<see cref="Days"/>, 21 by default; <see cref="DaysEnvVar"/>): size alone kept a quiet
 /// host's lines for years. A backup last written longer ago than that is removed, and a current file that began
-/// more than <see cref="CurrentFileAge"/> ago is rotated so its lines can age at all; so a line is kept about four
+/// more than <see cref="CurrentFileAge"/> ago is rotated so its lines can age at all; so a line is kept four
 /// weeks at most, enough to trace a fault from the last few weeks. A file that does not say when it began (an older
-/// build's) is rotated at the next start. Checked at start and every <see cref="AgeCheckEvery"/>, by the writer
+/// build's) is rotated at the first check. Checked at start and every <see cref="AgeCheckEvery"/>, by the writer
 /// thread, and written down like a rotation.
 /// </para>
 /// <para>
@@ -116,8 +116,11 @@ internal static class ServerLog
             ? Math.Clamp(n, MinDays, MaxDays)
             : DefaultDays;
 
-    /// <summary>A current file that began longer ago than this is rotated, however small it is.</summary>
-    internal static readonly TimeSpan CurrentFileAge = TimeSpan.FromDays(7);
+    /// <summary>
+    /// A current file that began longer ago than this is rotated, however small it is. Six days, not seven: with the
+    /// 21 days of a backup and a check every 6 hours, no line gets to be four weeks old.
+    /// </summary>
+    internal static readonly TimeSpan CurrentFileAge = TimeSpan.FromDays(6);
 
     /// <summary>How often a running daemon looks for files past their age.</summary>
     internal static readonly TimeSpan AgeCheckEvery = TimeSpan.FromHours(6);
@@ -241,7 +244,7 @@ internal static class ServerLog
             // tailing the log to debug it. A failed rotation is now what it is in steady state:
             // recorded in the backoff, retried later, and appended past in the meantime.
             _writer = OpenForStartup(LogPath!, Backoff, DateTime.UtcNow);
-            _writer = KeepWithinAge(LogPath!, _writer, Backoff, DateTime.UtcNow, Files, Days, starting: true);
+            _writer = KeepWithinAge(LogPath!, _writer, Backoff, DateTime.UtcNow, Files, Days);
             try
             {
                 _writer?.Write(
@@ -277,7 +280,7 @@ internal static class ServerLog
                 {
                     var left = AgeCheckEvery - sinceAgeCheck.Elapsed;
                     if (left > TimeSpan.Zero && more.Wait(left)) break;
-                    lock (Lock) _writer = KeepWithinAge(LogPath!, _writer, Backoff, DateTime.UtcNow, Files, Days, starting: false);
+                    lock (Lock) _writer = KeepWithinAge(LogPath!, _writer, Backoff, DateTime.UtcNow, Files, Days);
                     sinceAgeCheck.Restart();
                 }
                 if (!more.GetAwaiter().GetResult()) return;
@@ -468,7 +471,7 @@ internal static class ServerLog
     /// When the file began: the date in its first line, which is a start banner or a <c>[Rotate]</c> note. Not the file
     /// system's creation time: Windows gives a new file the one of the file just moved away from its name, and Linux may
     /// not have one. Null when the first line has no date (a file an older build rotated): <see cref="KeepWithinAge"/>
-    /// ends that one at the next start.
+    /// ends that one at the first check that goes through.
     /// </summary>
     internal static DateTime? BeganAt(string path)
     {
@@ -484,13 +487,13 @@ internal static class ServerLog
     }
 
     /// <summary>
-    /// The age bound, applied: rotates a current file that began too long ago (<paramref name="starting"/>: also one that
-    /// does not say when it began, or a quiet host would keep it for good), removes the backups past their days, and
-    /// writes down what it did. Returns the writer to go on with, always a newly opened one: another daemon of this
+    /// The age bound, applied: rotates a current file that began too long ago, or that does not say when it began (at
+    /// every check, not only at the start: a start that finds the file held would leave it there for good; the file after
+    /// it has its date), removes the backups past their days, and writes down what it did. Returns the writer to go on with, always a newly opened one: another daemon of this
     /// instance may have moved the file since the last check. Best effort, on the writer thread; what fails is tried
     /// again at the next check.
     /// </summary>
-    internal static StreamWriter? KeepWithinAge(string path, StreamWriter? writer, RotateBackoff backoff, DateTime now, int files, int days, bool starting)
+    internal static StreamWriter? KeepWithinAge(string path, StreamWriter? writer, RotateBackoff backoff, DateTime now, int files, int days)
     {
         var notes = new StringBuilder();
         try
@@ -498,7 +501,7 @@ internal static class ServerLog
             writer?.Dispose();
             using var alone = HoldFiles(path);
             var length = File.Exists(path) ? new FileInfo(path).Length : 0;
-            if (length > 0 && (BeganAt(path) is { } began ? now - began > CurrentFileAge : starting))
+            if (length > 0 && (BeganAt(path) is not { } began || now - began > CurrentFileAge))
             {
                 var rotation = RotateKeeping(path, maxBytes: 0, files - 1);
                 backoff.RecordSuccess();

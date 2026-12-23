@@ -405,63 +405,61 @@ public class ServerLogTests
     }
 
     [Fact]
-    public void AQuietLogIsRotatedAtAWeek_AndItsLinesAreGoneAfterFour()
+    public void AQuietLogIsRotatedAfterSixDays_AndItsLinesAreGoneWithinFourWeeks()
     {
         using var dir = TestTempDir.Create("serverlog");
         var path = Path.Combine(dir.Path, "server.log");
         var backoff = new ServerLog.RotateBackoff(TimeSpan.FromSeconds(60), growth: 1000);
         var start = DateTime.UtcNow;
-        File.WriteAllText(path, $"=== session-server started {start:O} ===\nfirst week\n");
+        File.WriteAllText(path, $"=== session-server started {start:O} ===\nfirst days\n");
 
         StreamWriter? Check(double day, StreamWriter? writer) =>
-            ServerLog.KeepWithinAge(path, writer, backoff, start.AddDays(day), files: 10, days: 21, starting: false);
+            ServerLog.KeepWithinAge(path, writer, backoff, start.AddDays(day), files: 10, days: 21);
 
-        var writer = Check(6.9, ServerLog.Open(path));
+        var writer = Check(5.9, ServerLog.Open(path));
         Assert.False(File.Exists(path + ".1"));
 
-        writer = Check(7.1, writer);
-        Assert.Contains("first week", File.ReadAllText(path + ".1"));
-        ServerLog.WriteLine(writer!, "second week\n");
+        writer = Check(6.1, writer);
+        Assert.Contains("first days", File.ReadAllText(path + ".1"));
+        ServerLog.WriteLine(writer!, "later days\n");
         writer!.Dispose();
-        Assert.DoesNotContain("first week", File.ReadAllText(path));
+        Assert.DoesNotContain("first days", File.ReadAllText(path));
         // The fresh file began now, on this machine's clock: set back, so only the backup's age is at stake below.
-        File.SetLastWriteTimeUtc(path + ".1", start.AddDays(7));
-        File.WriteAllText(path, $"[{start.AddDays(27):O}] [Rotate]\nsecond week\n");
+        File.SetLastWriteTimeUtc(path + ".1", start.AddDays(6.25));
+        File.WriteAllText(path, $"[{start.AddDays(27):O}] [Rotate]\nlater days\n");
 
-        Check(27.9, null)?.Dispose();
+        Check(27.2, null)?.Dispose();
         Assert.True(File.Exists(path + ".1"));
-        Check(28.1, null)?.Dispose();
+        Check(27.5, null)?.Dispose();
         Assert.False(File.Exists(path + ".1"));
         var log = File.ReadAllText(path);
-        Assert.Contains("second week", log);
+        Assert.Contains("later days", log);
         Assert.Contains("removed server.log.1: last written more than 21 days ago", log);
         Assert.Contains(ServerLog.DaysEnvVar, log);
     }
 
     [Fact]
-    public void AFileThatDoesNotSayWhenItBegan_EndsAtTheNextStart_AndOnlyThen()
+    public void AFileThatDoesNotSayWhenItBegan_EndsAtTheFirstCheck_Once()
     {
         using var dir = TestTempDir.Create("serverlog");
         var path = Path.Combine(dir.Path, "server.log");
         var backoff = new ServerLog.RotateBackoff(TimeSpan.FromSeconds(60), growth: 1000);
         var now = DateTime.UtcNow;
-        void Check(bool starting, double day = 0) =>
-            ServerLog.KeepWithinAge(path, null, backoff, now.AddDays(day), files: 10, days: 21, starting)?.Dispose();
+        void Check(double day = 0) =>
+            ServerLog.KeepWithinAge(path, null, backoff, now.AddDays(day), files: 10, days: 21)?.Dispose();
 
-        Check(starting: true); // no file, then an empty one: nothing to end
-        Check(starting: true);
+        Check(); // no file, then an empty one: nothing to end
+        Check();
         Assert.False(File.Exists(path + ".1"));
 
         File.WriteAllText(path, "[08:09:10.123] [Rotate] server.log reached 5 bytes\nundated\n");
-        Check(starting: false, day: 100);
-        Assert.False(File.Exists(path + ".1"));
-        Check(starting: true);
+        Check();
         Assert.Contains("undated", File.ReadAllText(path + ".1"));
         Assert.NotNull(ServerLog.BeganAt(path));
 
-        Check(starting: true); // the new file has its date: another start leaves it
+        Check(); // the new file has its date and stays
         Assert.False(File.Exists(path + ".2"));
-        Check(starting: false, day: 22);
+        Check(day: 22);
         Assert.DoesNotContain("undated", string.Concat(Directory.GetFiles(dir.Path, "server.log*").Select(File.ReadAllText)));
     }
 
@@ -478,16 +476,36 @@ public class ServerLogTests
 
         using (new FileStream(path + ".lock", FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None))
         {
-            using var writer = ServerLog.KeepWithinAge(path, ServerLog.Open(path), backoff, now, files: 10, days: 21, starting: true);
+            using var writer = ServerLog.KeepWithinAge(path, ServerLog.Open(path), backoff, now, files: 10, days: 21);
             ServerLog.WriteLine(writer!, "goes on\n");
         }
         Assert.Equal("old", File.ReadAllText(path + ".1"));
         Assert.Contains("could not finish", File.ReadAllText(path));
         Assert.Contains("goes on", File.ReadAllText(path));
 
-        ServerLog.KeepWithinAge(path, null, backoff, now, files: 10, days: 21, starting: false)?.Dispose();
+        ServerLog.KeepWithinAge(path, null, backoff, now, files: 10, days: 21)?.Dispose();
         Assert.Contains("goes on", File.ReadAllText(path + ".1"));
         Assert.False(File.Exists(path + ".2"), "the old one was past its days");
+    }
+
+    [Fact]
+    public void AStartThatFindsTheFilesHeld_LeavesTheUndatedFileToTheNextCheck_NotForGood()
+    {
+        using var dir = TestTempDir.Create("serverlog");
+        var path = Path.Combine(dir.Path, "server.log");
+        var backoff = new ServerLog.RotateBackoff(TimeSpan.FromSeconds(60), growth: 1000);
+        var now = DateTime.UtcNow;
+        void Check(double hours) =>
+            ServerLog.KeepWithinAge(path, null, backoff, now.AddHours(hours), files: 10, days: 21)?.Dispose();
+        File.WriteAllText(path, "[08:09:10.123] [Rotate] server.log reached 5 bytes\nundated\n");
+
+        using (new FileStream(path + ".lock", FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None))
+            Check(0);
+        Assert.False(File.Exists(path + ".1"));
+
+        Check(6);
+        Assert.Contains("undated", File.ReadAllText(path + ".1"));
+        Assert.DoesNotContain("undated", File.ReadAllText(path));
     }
 
     [Fact]

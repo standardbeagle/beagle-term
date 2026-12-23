@@ -1,0 +1,66 @@
+// How the old lines of a quiet session server's log go (ServerLog.KeepWithinAge). The open file of an older build does not
+// say when it began, so it is ended at the first check that goes through. The check at the start can be refused: another
+// daemon has the lock file, or on Windows a program has the log open. It used to be the only one that ended such a file, and
+// a quiet server then kept the lines for good.
+//
+// One server, one such file, one process that holds the files for a while. Time is left out: the days are in
+// ServerLogTests. The window's log (DiagnosticLog.KeepWithinAge) retries in the same way.
+//
+// Progress: the old lines always end up gone (OldLines has no other final state). Safety: nothing is moved while held.
+// The unprotected variant (unprotected/old-log-lines-go.kdl) has no later check for such a file, and gets stuck.
+// Checked only: ServerLogTests.AStartThatFindsTheFilesHeld_LeavesTheUndatedFileToTheNextCheck_NotForGood runs the code.
+model "old-log-lines-go"
+fixture "one-quiet-server"
+
+actor "daemon" role="daemon"
+actor "other" role="other"
+
+machine "Holder" {
+    state "Holding" initial=#true observe="another process has the lock file or the log open" description="Files cannot be moved."
+    state "Away" terminal=#true observe="nobody else has the files" description="Files can be moved."
+    instance "h"
+
+    action "letGo" environment=#true description="the other process closes the files" {
+        move from="Holding" to="Away"
+        roles "other"
+    }
+}
+
+machine "Server" {
+    state "Starting" initial=#true observe="no start banner yet" description="The first check has not been made."
+    state "Running" terminal=#true observe="the start banner is written" description="Logs little; a check every 6 hours."
+    instance "s"
+
+    action "firstCheckRefused" description="the check at the start finds the files held" {
+        move from="Starting" to="Running"
+        roles "daemon"
+        requires "h is Holding"
+    }
+    action "firstCheckDone" description="the check at the start goes through" {
+        move from="Starting" to="Running"
+        roles "daemon"
+        requires "h is Away"
+        effect instance="l" from="InTheOpenFile" to="InABackup"
+    }
+}
+
+machine "OldLines" {
+    state "InTheOpenFile" initial=#true observe="server.log begins with a line without a date" description="Written by an older build."
+    state "InABackup" observe="server.log.1" description="The file has ended; its days run."
+    state "Gone" terminal=#true observe="no file has them" description="Removed after their days."
+    instance "l"
+
+    action "laterCheckEndsIt" environment=#true description="a check while running ends a file that does not say when it began" {
+        move from="InTheOpenFile" to="InABackup"
+        roles "daemon"
+        requires "s is Running and h is Away"
+    }
+
+    action "removeExpired" environment=#true description="21 days later a check removes the backup" {
+        move from="InABackup" to="Gone"
+        roles "daemon"
+        requires "s is Running and h is Away"
+    }
+}
+
+invariant "an-ended-file-is-only-moved-when-free" "h is Holding => l is InTheOpenFile"
