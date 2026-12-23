@@ -98,7 +98,7 @@
   }
 
   /* Never taller than the chat, nor so tall that a waiting notification has no room above it (placeToasts):
-     a long question scrolls, and the buttons stay in view. */
+     a long question scrolls, a field dragged taller gives way, and the buttons stay in view. */
   .question-card {
     display: flex;
     flex-direction: column;
@@ -134,7 +134,6 @@
   }
 
   .response-input {
-    flex-shrink: 0;
     width: 100%;
     padding: 8px 12px;
     font-family: var(--font-mono, monospace);

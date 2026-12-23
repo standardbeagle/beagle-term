@@ -100,7 +100,7 @@
   {/if}
 {:else if req}
   <div class="scrim">
-    <div class="dialog" role="alertdialog" aria-modal="true" aria-labelledby="cp-title" aria-describedby="cp-desc"
+    <div class="dialog" use:keepClear role="alertdialog" aria-modal="true" aria-labelledby="cp-title" aria-describedby="cp-desc"
       data-testid="clipboard-question" data-placement="dialog">
       {@render body(req)}
       <p class="hint">Change the default in Settings &rsaquo; Privacy.</p>
