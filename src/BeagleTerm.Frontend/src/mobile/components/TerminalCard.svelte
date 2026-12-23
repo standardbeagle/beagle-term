@@ -65,7 +65,7 @@
     <!-- The card is one button, so this is a pointer's shortcut; opened, the terminal's header has it as a button. -->
     <CountMark kind="message" size="touch" inert count={unread} label={unreadWords(unread)} onopen={() => onmessages?.(card.processId)} />
   </span>
-  {#if task}<span class="task" data-testid="mobile-card-task">{task}</span>{/if}
+  {#if task}<span class="task" data-testid="mobile-card-task" title={task}>{task}</span>{/if}
   {#if card.state === 'needs-input' && preview?.length}
     <pre class="preview" data-testid="mobile-preview">{preview.join('\n')}</pre>
   {:else if card.line && card.line !== task}
