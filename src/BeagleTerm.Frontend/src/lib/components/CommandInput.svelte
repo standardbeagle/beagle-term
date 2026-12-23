@@ -1708,7 +1708,7 @@
       <!-- What this line opens, and the key for the other. Never in the way: a click goes to the input beneath. -->
       <div class="focus-hint enhanced-hint" data-testid="enhanced-hint" role="status">
         <kbd>Enter</kbd><span class="focus-hint-label">{enhancedHint.enter}</span>
-        {#if enhancedHint.other}<kbd>{alternateKey}</kbd><span class="focus-hint-label">{enhancedHint.other}</span>{/if}
+        {#if enhancedHint.other}<kbd class="other">{alternateKey}</kbd><span class="focus-hint-label other">{enhancedHint.other}</span>{/if}
       </div>
     {:else if hints.length > 0 && !linkNoteShown}
       <!-- Parameter hints: the ones still needed first. A click adds it to the line. -->
@@ -2250,6 +2250,8 @@
      "Enter command..." would. Beside a line already typed there is none, and what is only a tip goes. */
   @container command-entry (max-width: 44em) {
     .idle-hint { display: none; }
+    /* Half of it holds one key and what that does, not two. */
+    .enhanced-hint .other { display: none; }
   }
   @container command-entry (max-width: 28em) {
     .focus-hint-label { display: none; }
