@@ -827,6 +827,109 @@ public sealed class BacklogServiceTests : IDisposable
         Assert.True(await s.FreezeAsync(TestTimeouts.Hang));
     }
 
+    private void Sql(string text)
+    {
+        using var db = new Microsoft.Data.Sqlite.SqliteConnection($"Data Source={Db};Pooling=False");
+        db.Open();
+        using var cmd = db.CreateCommand();
+        cmd.CommandText = text;
+        cmd.ExecuteNonQuery();
+    }
+
+    [Fact]
+    public async Task A_change_the_file_did_not_take_is_written_before_the_hand_over_or_there_is_none()
+    {
+        var s = NewService(Db);
+        var item = Add(s, "a");
+        var gone = Add(s, "b");
+        Sql("ALTER TABLE items RENAME TO away");
+        await s.TickAsync(CancellationToken.None); // started, and only this daemon knows
+        s.Store.Remove(gone.Id);
+        s.SetPaused("c", true);
+        Assert.False(await s.FreezeAsync(TestTimeouts.Hang));
+        Assert.False(s.IsFrozen);
+
+        Sql("ALTER TABLE away RENAME TO items");
+        Assert.True(await s.FreezeAsync(TestTimeouts.Hang));
+        var onDisk = new BacklogStore(Db);
+        Assert.Equal((BacklogStates.Running, "p-" + item.Id), (onDisk.Get(item.Id)!.State, onDisk.Get(item.Id)!.ProcessId));
+        Assert.Null(onDisk.Get(gone.Id));
+        Assert.Contains("c", onDisk.Pause.Projects);
+    }
+
+    [Fact]
+    public async Task What_only_the_memory_has_outlives_a_failed_hand_over()
+    {
+        var s = NewService(Db);
+        var item = Add(s, "a");
+        var gone = Add(s, "b");
+        await s.TickAsync(CancellationToken.None);
+        Assert.True(await s.FreezeAsync(TestTimeouts.Hang));
+        Sql("ALTER TABLE items RENAME TO away");
+        s.OnExited("p-" + item.Id, 0);
+        s.Store.Remove(gone.Id);
+        Sql("ALTER TABLE away RENAME TO items");
+
+        s.ResumeAfterHandover();
+        Assert.Equal(BacklogStates.Finished, s.Store.Get(item.Id)!.State);
+        Assert.Null(s.Store.Get(gone.Id));
+        Add(s, "c"); // the next write carries what the file missed
+        Assert.Equal(BacklogStates.Finished, new BacklogStore(Db).Get(item.Id)!.State);
+        Assert.Null(new BacklogStore(Db).Get(gone.Id));
+    }
+
+    [Fact]
+    public async Task A_successor_drops_what_it_could_not_write_before_it_had_the_terminals()
+    {
+        var donor = NewService(Db);
+        var item = Add(donor, "a");
+        var successor = NewService(Db, instance: "daemon-2");
+        successor.Hold();
+        Assert.Throws<InvalidOperationException>(successor.Hold);
+        Sql("ALTER TABLE items RENAME TO away");
+        successor.SetPaused("a", true);
+        successor.Store.Remove(item.Id);
+        Sql("ALTER TABLE away RENAME TO items");
+
+        await donor.TickAsync(CancellationToken.None);
+        Assert.True(await donor.FreezeAsync(TestTimeouts.Hang));
+        donor.Store.LetGo();
+        successor.ResumeAfterHandover();
+        Assert.Equal(BacklogStates.Running, successor.Store.Get(item.Id)!.State);
+    }
+
+    private sealed class SlowWorktrees(string root) : IBacklogWorktrees
+    {
+        private readonly FakeWorktrees _inner = new(root);
+        public readonly TaskCompletionSource<string> Cleaned = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public int Asked;
+        public Task<BacklogWorktree?> CreateAsync(string checkout, string itemId, CancellationToken ct) => _inner.CreateAsync(checkout, itemId, ct);
+        public Task<string> CleanupAsync(BacklogWorktree worktree, CancellationToken ct)
+        {
+            Interlocked.Increment(ref Asked);
+            return Cleaned.Task;
+        }
+    }
+
+    [Fact]
+    public async Task A_freeze_called_off_by_a_slow_cleanup_does_not_start_that_cleanup_again()
+    {
+        var worktrees = new SlowWorktrees(_root);
+        var s = NewService(Db, maxRunning: 3);
+        s.Worktrees = worktrees;
+        Add(s, "a");
+        var second = Add(s, "a");
+        await s.TickAsync(CancellationToken.None);
+        s.OnExited("p-" + second.Id, 0);
+
+        Assert.False(await s.FreezeAsync(TimeSpan.FromMilliseconds(20)));
+        worktrees.Cleaned.SetResult("removed");
+        await s.CleanupsSettled().WaitAsync(TestTimeouts.Hang);
+        Assert.Equal(1, worktrees.Asked);
+        Assert.Equal("removed", s.Store.Get(second.Id)!.WorktreeState);
+        Assert.True(await s.FreezeAsync(TestTimeouts.Hang));
+    }
+
     [Fact]
     public async Task An_item_waiting_for_room_gives_up_its_place_to_a_freeze_and_it_is_no_failed_try()
     {
@@ -854,7 +957,7 @@ public sealed class BacklogServiceTests : IDisposable
         await donor.TickAsync(CancellationToken.None);
         var successor = NewService(Db, maxRunning: 3, instance: "daemon-2"); // reads the file before the item ends
         successor.Worktrees = there;
-        Assert.True(await successor.FreezeAsync(TimeSpan.Zero));
+        successor.Hold();
 
         Assert.True(await donor.FreezeAsync(TestTimeouts.Hang));
         donor.OnExited("p-" + second.Id, 0);
@@ -875,7 +978,7 @@ public sealed class BacklogServiceTests : IDisposable
         var starts = Add(donor, "a");
         var goes = Add(donor, "b");
         var successor = NewService(Db, maxRunning: 1, instance: "daemon-2");
-        Assert.True(await successor.FreezeAsync(TimeSpan.Zero));
+        successor.Hold();
         var told = new List<string>();
         successor.Changed = i => told.Add(i.Id);
         successor.Removed = id => told.Add("-" + id);

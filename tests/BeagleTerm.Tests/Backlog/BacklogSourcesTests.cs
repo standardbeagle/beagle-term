@@ -550,8 +550,8 @@ public sealed class BacklogSourcesTests : IDisposable
         await sources.PullAsync(CancellationToken.None);
         await service.TickAsync(CancellationToken.None);
         var (next, nextSources) = NewBacklog(db);
-        Assert.True(await next.FreezeAsync(TimeSpan.Zero));
-        Assert.True(await nextSources.FreezeAsync(TimeSpan.Zero));
+        next.Hold();
+        nextSources.Hold();
 
         Assert.True(await service.FreezeAsync(TestTimeouts.Hang));
         Assert.True(await sources.FreezeAsync(TestTimeouts.Hang));

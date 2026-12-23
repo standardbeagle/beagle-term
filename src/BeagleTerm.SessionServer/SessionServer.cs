@@ -902,6 +902,7 @@ public sealed partial class SessionServer : IAsyncDisposable
             WriteAuthKeyFile();
 
             if (TakesCrashLeftovers) await RecoverFromCrashAsync().ConfigureAwait(false);
+            HoldBacklogUntilAdopted();
             StartAccepting();
             StartAbandonedSweep();
             StartCrashNotes();
@@ -957,6 +958,7 @@ public sealed partial class SessionServer : IAsyncDisposable
         await StartProgramQuestionAsync(cancellationToken);
 
         if (TakesCrashLeftovers) await RecoverFromCrashAsync().ConfigureAwait(false);
+        HoldBacklogUntilAdopted();
         StartAccepting();
         StartAbandonedSweep();
         StartCrashNotes();

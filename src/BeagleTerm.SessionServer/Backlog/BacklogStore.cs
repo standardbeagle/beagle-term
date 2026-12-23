@@ -31,6 +31,10 @@ internal sealed class BacklogStore
     private Dictionary<string, BacklogSourceConfig> _sources = new(StringComparer.Ordinal);
     private BacklogPause _pause = BacklogPause.None;
     private bool _persistent;
+    /// <summary>What the file does not have yet: ids put or removed since the last write that worked.</summary>
+    private readonly HashSet<string> _unsavedItems = new(StringComparer.Ordinal);
+    private readonly HashSet<string> _unsavedSources = new(StringComparer.Ordinal);
+    private bool _unsavedPause;
 
     /// <param name="path">The database; null keeps the backlog in memory (tests).</param>
     public BacklogStore(string? path)
@@ -90,10 +94,11 @@ internal sealed class BacklogStore
 
     /// <summary>
     /// Takes the file's rows over what is in memory: another daemon wrote it last (a live upgrade, or one that failed after its
-    /// successor had started). Every change here is on disk as it is made, so nothing of this daemon's own is lost; a file that
-    /// cannot be read leaves the memory as it was. Returns the items that differ now, and the ids that are gone.
+    /// successor had started). What a failed write left only in memory stays with <paramref name="keepUnsaved"/>; without it the
+    /// other daemon is right about everything. A file that cannot be read leaves the memory as it was. Returns the items that
+    /// differ now, and the ids that are gone.
     /// </summary>
-    public (IReadOnlyList<BacklogItem> Changed, IReadOnlyList<string> Gone) Reload()
+    public (IReadOnlyList<BacklogItem> Changed, IReadOnlyList<string> Gone) Reload(bool keepUnsaved)
     {
         lock (_lock)
         {
@@ -101,8 +106,17 @@ internal sealed class BacklogStore
             try
             {
                 using var db = Open();
-                var before = _items;
+                var (before, sources, pause) = (_items, _sources, _pause);
                 (_items, _sources, _pause) = ReadAll(db);
+                if (!keepUnsaved)
+                {
+                    _unsavedItems.Clear();
+                    _unsavedSources.Clear();
+                    _unsavedPause = false;
+                }
+                Keep(_unsavedItems, before, _items);
+                Keep(_unsavedSources, sources, _sources);
+                if (_unsavedPause) _pause = pause;
                 static string Text(BacklogItem i) => JsonSerializer.Serialize(i, Json);
                 return (_items.Values.Where(i => !before.TryGetValue(i.Id, out var was) || Text(was) != Text(i)).ToList(),
                     before.Keys.Where(id => !_items.ContainsKey(id)).ToList());
@@ -112,6 +126,30 @@ internal sealed class BacklogStore
                 ServerLog.Log($"backlog: {_path} could not be read again ({ex.GetType().Name}); going on with what is in memory");
                 return ([], []);
             }
+        }
+
+        static void Keep<T>(HashSet<string> unsaved, Dictionary<string, T> memory, Dictionary<string, T> read)
+        {
+            foreach (var id in unsaved)
+                if (memory.TryGetValue(id, out var mine)) read[id] = mine;
+                else read.Remove(id);
+        }
+    }
+
+    /// <summary>
+    /// Writes everything this daemon holds, so that the next one reads what is true: a write that failed earlier, and whatever a
+    /// successor put there while it started. False when the file does not take it. A backlog that was never on disk has
+    /// nothing to write.
+    /// </summary>
+    public bool SaveAll()
+    {
+        lock (_lock)
+        {
+            if (!_persistent) return true;
+            _unsavedItems.UnionWith(_items.Keys);
+            _unsavedSources.UnionWith(_sources.Keys);
+            _unsavedPause = true;
+            return Save();
         }
     }
 
@@ -131,19 +169,12 @@ internal sealed class BacklogStore
     {
         lock (_lock)
         {
-            foreach (var i in items) _items[i.Id] = i;
-            if (!_persistent) return;
-            Write(db =>
+            foreach (var i in items)
             {
-                foreach (var i in items)
-                {
-                    using var cmd = db.CreateCommand();
-                    cmd.CommandText = "INSERT INTO items(id, item_json) VALUES($id, $j) ON CONFLICT(id) DO UPDATE SET item_json = $j";
-                    cmd.Parameters.AddWithValue("$id", i.Id);
-                    cmd.Parameters.AddWithValue("$j", JsonSerializer.Serialize(i, Json));
-                    cmd.ExecuteNonQuery();
-                }
-            });
+                _items[i.Id] = i;
+                _unsavedItems.Add(i.Id);
+            }
+            Save();
         }
     }
 
@@ -152,14 +183,8 @@ internal sealed class BacklogStore
         lock (_lock)
         {
             if (!_items.Remove(id)) return false;
-            if (_persistent)
-                Write(db =>
-                {
-                    using var cmd = db.CreateCommand();
-                    cmd.CommandText = "DELETE FROM items WHERE id = $id";
-                    cmd.Parameters.AddWithValue("$id", id);
-                    cmd.ExecuteNonQuery();
-                });
+            _unsavedItems.Add(id);
+            Save();
             return true;
         }
     }
@@ -173,15 +198,8 @@ internal sealed class BacklogStore
         lock (_lock)
         {
             _sources[source.Id] = source;
-            if (!_persistent) return;
-            Write(db =>
-            {
-                using var cmd = db.CreateCommand();
-                cmd.CommandText = "INSERT INTO sources(id, source_json) VALUES($id, $j) ON CONFLICT(id) DO UPDATE SET source_json = $j";
-                cmd.Parameters.AddWithValue("$id", source.Id);
-                cmd.Parameters.AddWithValue("$j", JsonSerializer.Serialize(source, Json));
-                cmd.ExecuteNonQuery();
-            });
+            _unsavedSources.Add(source.Id);
+            Save();
         }
     }
 
@@ -190,14 +208,8 @@ internal sealed class BacklogStore
         lock (_lock)
         {
             if (!_sources.Remove(id)) return false;
-            if (_persistent)
-                Write(db =>
-                {
-                    using var cmd = db.CreateCommand();
-                    cmd.CommandText = "DELETE FROM sources WHERE id = $id";
-                    cmd.Parameters.AddWithValue("$id", id);
-                    cmd.ExecuteNonQuery();
-                });
+            _unsavedSources.Add(id);
+            Save();
             return true;
         }
     }
@@ -207,12 +219,8 @@ internal sealed class BacklogStore
         lock (_lock)
         {
             _pause = pause;
-            if (!_persistent) return;
-            Write(db =>
-            {
-                SetMeta(db, "paused.global", pause.Global ? "1" : "0");
-                SetMeta(db, "paused.projects", JsonSerializer.Serialize(pause.Projects.OrderBy(p => p, StringComparer.Ordinal)));
-            });
+            _unsavedPause = true;
+            Save();
         }
     }
 
@@ -247,17 +255,27 @@ internal sealed class BacklogStore
         cmd.ExecuteNonQuery();
     }
 
-    /// <summary>A write that fails is logged; the in-memory state stands, so the daemon keeps working for its life.</summary>
-    private void Write(Action<SqliteConnection> body)
+    /// <summary>
+    /// Writes what the file does not have yet, in one transaction. A write that fails is logged; the in-memory state stands, so
+    /// the daemon keeps working, and the next write carries it too.
+    /// </summary>
+    private bool Save()
     {
+        if (!_persistent) return false;
         try
         {
             using var db = Open();
-            // A plain BEGIN/COMMIT: the commands the body creates then need no SqliteTransaction handed to each.
+            // A plain BEGIN/COMMIT: the commands then need no SqliteTransaction handed to each.
             Exec(db, "BEGIN IMMEDIATE");
             try
             {
-                body(db);
+                foreach (var id in _unsavedItems) SaveRow(db, "items", "item_json", id, _items.GetValueOrDefault(id));
+                foreach (var id in _unsavedSources) SaveRow(db, "sources", "source_json", id, _sources.GetValueOrDefault(id));
+                if (_unsavedPause)
+                {
+                    SetMeta(db, "paused.global", _pause.Global ? "1" : "0");
+                    SetMeta(db, "paused.projects", JsonSerializer.Serialize(_pause.Projects.OrderBy(p => p, StringComparer.Ordinal)));
+                }
                 Exec(db, "COMMIT");
             }
             catch
@@ -265,11 +283,30 @@ internal sealed class BacklogStore
                 try { Exec(db, "ROLLBACK"); } catch (SqliteException) { /* already rolled back */ }
                 throw;
             }
+            _unsavedItems.Clear();
+            _unsavedSources.Clear();
+            _unsavedPause = false;
+            return true;
         }
         catch (Exception ex)
         {
             ServerLog.Log($"backlog: write to {_path} failed ({ex.GetType().Name}); the change is kept in memory");
+            return false;
         }
+    }
+
+    /// <summary>One row as it is in memory: written, or deleted when it is gone there.</summary>
+    private static void SaveRow<T>(SqliteConnection db, string table, string column, string id, T? row) where T : class
+    {
+        using var cmd = db.CreateCommand();
+        cmd.Parameters.AddWithValue("$id", id);
+        if (row is null) cmd.CommandText = $"DELETE FROM {table} WHERE id = $id";
+        else
+        {
+            cmd.CommandText = $"INSERT INTO {table}(id, {column}) VALUES($id, $j) ON CONFLICT(id) DO UPDATE SET {column} = $j";
+            cmd.Parameters.AddWithValue("$j", JsonSerializer.Serialize(row, Json));
+        }
+        cmd.ExecuteNonQuery();
     }
 
     private SqliteConnection Open()

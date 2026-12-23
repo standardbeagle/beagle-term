@@ -388,9 +388,9 @@ adopter serves, and each waiting request is settled by its rule, or the hand-ove
 itself. A request waits for about as long as the terminals do.
 
 **The backlog acts without being asked**, so no gate holds it. The donor stops it right after the gate closes
-(`FreezeBacklogAsync`): a start, a worktree cleanup or a lease being given back is finished first, within the same 5 s, else the
-upgrade is called off at stage `requests` and tried again like any other. An item that only waits for room leaves the line and it
-is not a failed try. The adopter's own loop waits until it has the terminals, then reads `backlog.db` again
+(`FreezeBacklogAsync`): a start, a worktree cleanup or a lease being given back is finished first, within the same 5 s, and
+everything it holds is put in `backlog.db`, also what an earlier write failed to; else the upgrade is called off at stage
+`requests` and tried again like any other. An item that only waits for room leaves the line and it is not a failed try. The adopter's own loop waits until it has the terminals, then reads `backlog.db` again
 (`BacklogService.ResumeAfterHandover`), and the donor writes nothing there any more. An item that ends in between is recorded
 by the donor; its worktree and its lease are dealt with by the daemon that serves. The order is a checked model,
 [backlog-handover](../states/backlog-handover.md).

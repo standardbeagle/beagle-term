@@ -65,13 +65,18 @@ public sealed partial class SessionServer
     // ---- the backlog, which acts without being asked ----
 
     /// <summary>
-    /// Starts the backlog's loops. In a daemon that is taking another's terminals they wait until it has them: until then the
-    /// other one may still have to go on, and an item running there looks ended here.
+    /// Before a client is accepted, in a daemon that is taking another's terminals: its backlog waits until it has them. Until then
+    /// the other one may still have to go on, and an item running there looks ended here.
     /// </summary>
+    private void HoldBacklogUntilAdopted()
+    {
+        if (!AdoptsFromDonor || _hasHandedTerminals) return;
+        _backlogHandler.Service.Hold();
+        _backlogHandler.Sources?.Hold();
+    }
+
     private void StartBacklogLoops()
     {
-        // Nothing runs yet, so this takes it at once.
-        if (AdoptsFromDonor && !_hasHandedTerminals) _ = FreezeBacklogAsync(TimeSpan.Zero);
         _backlogHandler.Service.StartLoop();
         _backlogHandler.Sources?.StartLoop();
     }
@@ -91,8 +96,7 @@ public sealed partial class SessionServer
     /// <summary>This daemon has the terminals: its backlog goes on from what the file says. Does nothing when it was not stopped.</summary>
     private void ResumeBacklog()
     {
-        _backlogHandler.Sources?.Thaw();
-        _backlogHandler.Service.ResumeAfterHandover();
+        _backlogHandler.Service.ResumeAfterHandover(() => _backlogHandler.Sources?.Thaw());
     }
 
     private async Task<bool> BacklogSettledAsync(TimeSpan bound) =>

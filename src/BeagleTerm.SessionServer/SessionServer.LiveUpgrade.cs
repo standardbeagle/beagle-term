@@ -466,10 +466,11 @@ public sealed partial class SessionServer
             }
             // Nobody asks for what the backlog does, so no gate holds it: a start after the file is read here would be lost, or
             // made twice.
-            if (!await FreezeBacklogAsync(RequestDrainTimeoutForTests ?? RequestDrainTimeout).ConfigureAwait(false))
+            var drainLeft = (RequestDrainTimeoutForTests ?? RequestDrainTimeout) - closing.Elapsed;
+            if (!await FreezeBacklogAsync(drainLeft > TimeSpan.Zero ? drainLeft : TimeSpan.Zero).ConfigureAwait(false))
             {
-                ServerLog.Log("live-upgrade: the backlog was still starting or ending an item");
-                return new UpgradeOutcome(false, RequestsStage, "a backlog item was being started or ended and did not finish in time");
+                ServerLog.Log("live-upgrade: the backlog was still starting or ending an item, or could not be saved");
+                return new UpgradeOutcome(false, RequestsStage, "the backlog was still starting or ending an item, or could not be saved");
             }
             closedFor = closing;
             if (WhileRequestsWaitForTests is { } meanwhile) await meanwhile().ConfigureAwait(false);
@@ -634,13 +635,18 @@ public sealed partial class SessionServer
             {
                 _messageHandler.Mailboxes.Thaw();
                 _follow.Thaw();
-                ResumeBacklog();
             }
             if (OperatingSystem.IsLinux()) foreach (var fd in temporaryFds) UnixHandles.close(fd);
             foreach (var thaw in frozen)
             {
                 try { await thaw().ConfigureAwait(false); }
                 catch (Exception ex) { ServerLog.Log($"live-upgrade: a thaw failed: {ex.GetType().Name}"); }
+            }
+            // After the terminals: it reads a file, and they should not wait for that.
+            if (!HandedOver)
+            {
+                try { ResumeBacklog(); }
+                catch (Exception ex) { ServerLog.Log($"live-upgrade: the backlog did not resume: {ex.GetType().Name}: {ex.Message}"); }
             }
             // Until the successor said it serves, which is a little after it started reading them; or until the thaw.
             if (frozenFor is not null) ServerLog.Log($"live-upgrade: terminals paused for {frozenFor.ElapsedMilliseconds} ms");
@@ -847,7 +853,6 @@ public sealed partial class SessionServer
                 p.Id, TileStarts.DigestOf(p.Command, p.Args));
         _messageHandler.OnProcessesAdopted();
         _hasHandedTerminals = true;
-        ResumeBacklog();
         _follow.OnProcessesAdopted();
         for (var index = 0; index < manifest.Sessions.Count; index++)
         {
@@ -876,6 +881,8 @@ public sealed partial class SessionServer
         // window gave up on servers that were only doing this, killed them and started others.
         _handoverRebuild = managers.Count == 0 ? Task.CompletedTask
             : Task.Run(() => RebuildManagersAsync(manifest.DonorPid, managers, byManager));
+        // Last: until here this daemon can still give up, and the donor's backlog would go on.
+        ResumeBacklog();
     }
 
     private static string Short(string id) => id[..Math.Min(8, id.Length)];

@@ -561,6 +561,19 @@ internal sealed class BacklogSources : IDisposable
         return false;
     }
 
+    /// <summary>As <see cref="BacklogService.Hold"/>: nothing is asked of a source until this daemon has the terminals.</summary>
+    internal void Hold()
+    {
+        lock (_lock)
+        {
+            if (!_pulling.Wait(0)) throw new InvalidOperationException("the backlog's sources were being asked already");
+            _frozen = _holdsPulling = true;
+            if (!_renewing.Wait(0)) throw new InvalidOperationException("the backlog's leases were being renewed already");
+            _holdsRenewing = true;
+        }
+        _freeze.Cancel();
+    }
+
     internal void Thaw()
     {
         lock (_lock)

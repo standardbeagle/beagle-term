@@ -121,6 +121,8 @@ internal sealed class BacklogService : IDisposable
     public IBacklogWorktrees? Worktrees { get; set; }
 
     private readonly List<Task> _cleanups = [];
+    /// <summary>Items whose worktree is being cleaned up; under <see cref="_cleanups"/>.</summary>
+    private readonly HashSet<string> _cleaning = new(StringComparer.Ordinal);
 
     /// <summary>Test seam: every worktree cleanup started so far has finished.</summary>
     internal Task CleanupsSettled()
@@ -218,6 +220,7 @@ internal sealed class BacklogService : IDisposable
     // ---- a live upgrade (docs/design/live-upgrade.md §5.6) ------------------------------------------------------------
 
     private volatile bool _frozen;
+    private volatile bool _held;
     private bool _holdsTick;
     private CancellationTokenSource _freeze = new();
 
@@ -229,8 +232,8 @@ internal sealed class BacklogService : IDisposable
     /// <summary>
     /// Stops the loop, so that what the file says is what the next daemon finds: a start under way is finished first
     /// (one that only waits for room gives up its place), and so is a cleanup. False when they did not end within
-    /// <paramref name="bound"/>; the loop goes on then. An item that ends while frozen is still recorded, and the rest of its
-    /// end is done by whoever serves next (<see cref="ResumeAfterHandover"/>).
+    /// <paramref name="bound"/>, or the file does not take what is held here; the loop goes on then. An item that ends while
+    /// frozen is still recorded, and the rest of its end is done by whoever serves next (<see cref="ResumeAfterHandover"/>).
     /// </summary>
     internal async Task<bool> FreezeAsync(TimeSpan bound)
     {
@@ -245,10 +248,21 @@ internal sealed class BacklogService : IDisposable
         if (await _tick.WaitAsync(bound).ConfigureAwait(false))
         {
             lock (_cleanups) _holdsTick = true;
-            if (await EndsWithinAsync(CleanupsSettled(), bound - waited.Elapsed).ConfigureAwait(false)) return true;
+            if (await EndsWithinAsync(CleanupsSettled(), bound - waited.Elapsed).ConfigureAwait(false) && _store.SaveAll()) return true;
         }
         Thaw();
         return false;
+    }
+
+    /// <summary>
+    /// The other side of <see cref="FreezeAsync"/>, before this daemon's loop has ever run: nothing starts until it has the
+    /// terminals. What it holds is what it read at its start, so none of it is written, and the file is right about all of it.
+    /// </summary>
+    internal void Hold()
+    {
+        lock (_cleanups) _frozen = _held = true;
+        if (!_tick.Wait(0)) throw new InvalidOperationException("the backlog was running already");
+        lock (_cleanups) _holdsTick = true;
     }
 
     /// <summary>Waits, at most <paramref name="bound"/>, for the tick and the cleanups under way to end.</summary>
@@ -271,7 +285,7 @@ internal sealed class BacklogService : IDisposable
         lock (_cleanups)
         {
             if (!_frozen) return;
-            _frozen = false;
+            _frozen = _held = false;
             _freeze = new CancellationTokenSource();
             if (_holdsTick) _tick.Release();
             _holdsTick = false;
@@ -285,11 +299,13 @@ internal sealed class BacklogService : IDisposable
     /// This daemon has the terminals, just handed to it or kept because the hand-over failed: it goes on from what the other
     /// one wrote. Does nothing in a daemon that is not frozen, which has been the only one to write.
     /// </summary>
-    internal void ResumeAfterHandover()
+    /// <param name="beforeLoop">What must be back before the loop is, and only once the file was read: the item sources.</param>
+    internal void ResumeAfterHandover(Action? beforeLoop = null)
     {
         if (!_frozen) return;
-        var (changed, gone) = _store.Reload();
+        var (changed, gone) = _store.Reload(keepUnsaved: !_held);
         var requeued = RequeueInterrupted();
+        beforeLoop?.Invoke();
         Thaw();
         foreach (var id in gone) Removed?.Invoke(id);
         foreach (var i in changed.Where(c => requeued.All(r => r.Id != c.Id)).Concat(requeued)) Changed?.Invoke(i);
@@ -395,6 +411,7 @@ internal sealed class BacklogService : IDisposable
         BacklogWorktree? worktree = null;
 
         IBacklogGrant? grant = null;
+        var inLine = false;
         BacklogStartResult result;
         try
         {
@@ -402,7 +419,9 @@ internal sealed class BacklogService : IDisposable
             {
                 using var cts = CancellationTokenSource.CreateLinkedTokenSource(ct, FreezeToken);
                 cts.CancelAfter(AcquireTimeout);
+                inLine = true;
                 grant = await capacity.AcquireAsync(next, cts.Token).ConfigureAwait(false);
+                inLine = false;
             }
             // Its source's lease, taken now and never earlier, so a queued item stays free for others in its source until
             // it really starts (DESIGN.md §8). Taken elsewhere: skip it; source unreachable: it waits, uncounted.
@@ -454,7 +473,7 @@ internal sealed class BacklogService : IDisposable
         {
             result = BacklogStartResult.Failed($"worktree-failed: {ex.Message}");
         }
-        catch (OperationCanceledException) when (IsFrozen && grant is null)
+        catch (OperationCanceledException) when (IsFrozen && inLine)
         {
             // Still in line for room when the hand-over came: whoever serves next asks for it again, and it is no failed try.
             result = BacklogStartResult.Waiting(BacklogWaits.Capacity, "Waiting for capacity");
@@ -635,6 +654,7 @@ internal sealed class BacklogService : IDisposable
         lock (_cleanups)
         {
             if (_frozen) return; // whoever serves next cleans up what is left (ResumeAfterHandover)
+            if (_store.Get(item.Id) is { WorktreeState: not "active" } || !_cleaning.Add(item.Id)) return; // done, or under way
             var task = Task.Run(async () =>
             {
                 string state;
@@ -650,6 +670,7 @@ internal sealed class BacklogService : IDisposable
                         _store.Put(updated);
                     }
                 }
+                lock (_cleanups) _cleaning.Remove(item.Id);
                 if (updated is not null) Changed?.Invoke(updated);
             });
             _cleanups.RemoveAll(t => t.IsCompleted);
