@@ -75,6 +75,23 @@ describe('terminal view', () => {
     expect(t.sent.at(-1)).toEqual({ method: 'screen:unwatch', payload: { watchId: 'w2', sessionManagerId: 'sm-host' } });
   });
 
+  it('shows the first screen and what follows it, also when they come before the watch’s reply', async () => {
+    let answer!: (r: RpcOutcome<unknown>) => void;
+    const t = fakeTransport({ 'screen:watch': () => new Promise<RpcOutcome<unknown>>((r) => { answer = r; }) });
+    const view = createTerminalView(t.transport, agent);
+    view.start();
+    await flush();
+    t.push('screen:event', { watchId: 'w-other', event: { ...snapshot, lines: ['someone else’s', ''] } });
+    t.push('screen:event', { watchId: 'w1', event: snapshot });
+    t.push('screen:event', { watchId: 'w1', event: { type: 'state', seq: 2, state: 'idle' } });
+    expect(view.screen).toBeNull(); // whose they are is known only from the reply
+    answer({ ok: true, value: { watchId: 'w1' } });
+    await flush();
+    expect(view.screen?.lines[0]).toBe('❯ 1. Yes');
+    expect(view.screen?.state).toBe('idle');
+    view.stop();
+  });
+
   it('types into an agent with screen:input, base64, and a shell only with Full terminal', async () => {
     const t = fakeTransport({});
     const a = createTerminalView(t.transport, agent);
@@ -136,5 +153,51 @@ describe('terminal view', () => {
     await s.keys('x');
     expect(s.status?.text).toMatch(/password/);
     expect(s.status?.holderClientId).toBeNull();
+  });
+
+  it('drops what it said of a stopped program once that runs again, and nothing else', async () => {
+    let resumed: RpcOutcome<unknown> = { ok: true, value: { suspended: true } };
+    let duringResume = () => {};
+    let code = 'program-stopped';
+    const t = fakeTransport({
+      'screen:watch': () => ({ ok: true, value: { watchId: 'w1' } }),
+      'screen:input': () => refusal('screen:input', code),
+      'screen:resume': () => { duringResume(); return resumed; }
+    });
+    const view = createTerminalView(t.transport, agent);
+    view.start();
+    await flush();
+    const state = (s: string) => t.push('screen:event', { watchId: 'w1', event: { type: 'state', state: s } });
+    t.push('screen:event', { watchId: 'w1', event: { ...snapshot, state: 'working' } });
+
+    // The refusal came before the phone heard of the stop: hearing of it does not drop it, the resume does.
+    await view.keys('\u0003');
+    state('suspended');
+    expect(view.status?.kind).toBe('refused');
+    state('working');
+    expect(view.status).toBeNull();
+
+    // A Resume that did not take, by either answer.
+    for (const answer of [resumed, refusal('screen:resume', 'forbidden')]) {
+      resumed = answer;
+      state('suspended');
+      await view.resume();
+      expect(view.status?.kind).toBe('refused');
+      state('idle');
+      expect(view.status).toBeNull();
+    }
+
+    // Resumed at the computer while the phone's own Resume was being answered.
+    state('suspended');
+    duringResume = () => state('working');
+    await view.resume();
+    expect(view.status).toBeNull();
+
+    // A refusal that is not about the stop stands.
+    code = 'secret-prompt';
+    state('suspended');
+    await view.keys('y');
+    state('working');
+    expect(view.status?.text).toContain('password');
   });
 });

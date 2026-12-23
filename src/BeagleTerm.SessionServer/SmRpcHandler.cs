@@ -1576,9 +1576,9 @@ internal sealed partial class SmRpcHandler : RpcHandlerBase
     /// execution id) stops it on. Never <see cref="SessionManagerInstance.Cancel"/>, which stops whatever runs: this
     /// used to call it too, after checking the running id, and the next command could start in between.
     /// </summary>
-    private static async Task StopRunningAsync(SmExecutionRecord record)
+    private async Task StopRunningAsync(SmExecutionRecord record)
     {
-        try { await record.Cts.CancelAsync(); }
+        try { await SendStop(record.Cts); }
         catch (ObjectDisposedException) { /* finished between lookup and cancel */ }
     }
 

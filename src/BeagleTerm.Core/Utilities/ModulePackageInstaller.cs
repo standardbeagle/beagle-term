@@ -2,6 +2,7 @@ using System.IO.Compression;
 using System.Text.RegularExpressions;
 using System.Xml;
 using System.Xml.Linq;
+using BeagleTerm.Pty.Transport;
 
 namespace BeagleTerm.Utilities;
 
@@ -14,7 +15,6 @@ namespace BeagleTerm.Utilities;
 /// </summary>
 internal static class ModulePackageInstaller
 {
-    internal const long MaxPackageBytes = 100L * 1024 * 1024;
     internal const long MaxExtractedBytes = 500L * 1024 * 1024;
     internal const int MaxEntries = 20_000;
 
@@ -31,45 +31,149 @@ internal static class ModulePackageInstaller
     internal static readonly TimeSpan DefaultStallTimeout = TimeSpan.FromSeconds(30);
 
     /// <summary>
-    /// Downloads <paramref name="url"/> into memory, bounded in size and in SILENCE: the deadline
+    /// Downloads <paramref name="url"/> into a file this returns, open for reading and deleted when it is closed. Any size: it
+    /// is written as it arrives, and only a full disk, a silent server or the caller ends it. The deadline is on SILENCE and
     /// restarts on every chunk, so a slow download finishes and a stalled one ends. With
     /// <see cref="HttpCompletionOption.ResponseHeadersRead"/> the client's own timeout covers the
-    /// headers only, so a body that stopped arriving never reached the size limit and never
-    /// returned. A stall throws <see cref="TimeoutException"/>; the caller's cancellation
-    /// propagates as itself.
+    /// headers only, so a body that stopped arriving never returned. A stall throws <see cref="TimeoutException"/>; a full disk
+    /// <see cref="InvalidDataException"/> with words for the user; the caller's cancellation propagates as itself.
     /// </summary>
-    internal static async Task<byte[]> ReadBoundedAsync(HttpClient client, string url, long maxBytes = MaxPackageBytes,
-        CancellationToken ct = default, TimeSpan? stallTimeout = null)
+    internal static async Task<FileStream> DownloadAsync(HttpClient client, string url, string folder,
+        CancellationToken ct = default, TimeSpan? stallTimeout = null, DiskRoom? room = null)
     {
         var stall = stallTimeout ?? DefaultStallTimeout;
+        room ??= new DiskRoom(folder);
         using var silence = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        FileStream? file = null;
+        long expected = 0;
         try
         {
             silence.CancelAfter(stall);
             using var response = await client.GetAsync(url, HttpCompletionOption.ResponseHeadersRead, silence.Token);
             response.EnsureSuccessStatusCode();
-            if (response.Content.Headers.ContentLength is { } len && len > maxBytes)
-                throw new InvalidDataException("Module package is too large");
+            expected = response.Content.Headers.ContentLength ?? 0;
+            RequireRoom(expected);
 
+            file = ModulePackageFile.Create(folder, Guid.NewGuid());
             await using var stream = await response.Content.ReadAsStreamAsync(silence.Token);
-            using var ms = new MemoryStream();
             var buffer = new byte[81920];
+            long nextCheck = 0;
             while (true)
             {
                 silence.CancelAfter(stall);
-                var read = await stream.ReadAsync(buffer, silence.Token);
+                int read;
+                try { read = await stream.ReadAsync(buffer, silence.Token); }
+                catch (IOException ex) { throw new HttpRequestException("The connection was lost", ex); }
                 if (read <= 0) break;
-                if (ms.Length + read > maxBytes)
-                    throw new InvalidDataException("Module package is too large");
-                ms.Write(buffer, 0, read);
+                if (file.Length >= nextCheck)
+                {
+                    RequireRoom(Math.Max(read, expected - file.Length));
+                    nextCheck = file.Length + RoomCheckBytes;
+                }
+                await file.WriteAsync(buffer.AsMemory(0, read), ct);
             }
-            return ms.ToArray();
+            await file.FlushAsync(ct);
+            file.Position = 0;
+            var done = file;
+            file = null;
+            return done;
         }
         catch (Exception ex) when (ex is OperationCanceledException or IOException or HttpRequestException
                                    && silence.IsCancellationRequested && !ct.IsCancellationRequested)
         {
             throw new TimeoutException($"The download delivered nothing for {stall.TotalSeconds:0} seconds", ex);
         }
+        catch (IOException ex) when (DiskRoom.IsDiskFull(ex))
+        {
+            throw NoSpace(Math.Max(0, expected - (file?.Length ?? 0)), room.Free);
+        }
+        finally
+        {
+            if (file is not null) await file.DisposeAsync();
+        }
+
+        void RequireRoom(long bytes)
+        {
+            if (!room.HasRoomFor(bytes, out var free)) throw NoSpace(bytes, free);
+        }
+
+        static InvalidDataException NoSpace(long needed, long free)
+            => new($"Not enough disk space on this computer: the module package needs {DiskRoom.Describe(needed, free)}");
+    }
+
+    private const long RoomCheckBytes = 16L * 1024 * 1024;
+
+    /// <summary>
+    /// The archive, once its own list of contents is known to be within what is installed. Every reader of a package comes through
+    /// here, so one that is over is refused in plain words before it is sent to the host and before anything is extracted.
+    /// </summary>
+    private static ZipArchive OpenArchive(Stream package, long maxExtractedBytes = MaxExtractedBytes, int maxEntries = MaxEntries)
+    {
+        package.Position = 0;
+        var bounded = new BoundedReadStream(package) { Budget = MaxDirectoryBytes };
+        ZipArchive? archive = null;
+        try
+        {
+            archive = new ZipArchive(bounded, ZipArchiveMode.Read, leaveOpen: true);
+            if (archive.Entries.Count > maxEntries) throw TooManyEntries(maxEntries);
+            bounded.Budget = null;
+
+            long declaredTotal = 0;
+            foreach (var e in archive.Entries)
+            {
+                // Compared before adding: an entry can declare any length, and a sum could wrap.
+                if (e.Length < 0 || e.Length > maxExtractedBytes - declaredTotal)
+                    throw new InvalidDataException(
+                        $"This module unpacks to more than {DiskRoom.FormatBytes(maxExtractedBytes)}, the most BeagleTerm installs. Nothing was extracted.");
+                declaredTotal += e.Length;
+            }
+            var opened = archive;
+            archive = null;
+            return opened;
+        }
+        catch (ReadBudgetException)
+        {
+            throw TooManyEntries(maxEntries);
+        }
+        finally
+        {
+            archive?.Dispose();
+        }
+
+        static InvalidDataException TooManyEntries(int max)
+            => new($"This module has more than {max:N0} files, the most BeagleTerm installs. Nothing was extracted.");
+    }
+
+    /// <summary>
+    /// What the archive's list of contents may take to read: far more than <see cref="MaxEntries"/> need. The list is held in
+    /// memory whole, and a package has no size limit that would bound it.
+    /// </summary>
+    private const long MaxDirectoryBytes = 16L * 1024 * 1024;
+
+    private sealed class ReadBudgetException : Exception;
+
+    /// <summary>Reads <paramref name="inner"/>, no more than <see cref="Budget"/> bytes of it while that is set.</summary>
+    private sealed class BoundedReadStream(Stream inner) : Stream
+    {
+        public long? Budget { get; set; }
+
+        private int Spend(int read)
+        {
+            if (Budget is { } left && (Budget = left - read) < 0) throw new ReadBudgetException();
+            return read;
+        }
+
+        public override int Read(byte[] buffer, int offset, int count) => Spend(inner.Read(buffer, offset, count));
+        public override int Read(Span<byte> buffer) => Spend(inner.Read(buffer));
+        public override long Seek(long offset, SeekOrigin origin) => inner.Seek(offset, origin);
+        public override long Position { get => inner.Position; set => inner.Position = value; }
+        public override long Length => inner.Length;
+        public override bool CanRead => true;
+        public override bool CanSeek => true;
+        public override bool CanWrite => false;
+        public override void Flush() { }
+        public override void SetLength(long value) => throw new NotSupportedException();
+        public override void Write(byte[] buffer, int offset, int count) => throw new NotSupportedException();
     }
 
     internal const long MaxNuspecBytes = 1024 * 1024;
@@ -79,10 +183,9 @@ internal static class ModulePackageInstaller
     /// the module installed left every module with a RequiredModules entry unimportable: the
     /// files were there and <c>Import-Module</c> failed on the first dependency.
     /// </summary>
-    internal static IReadOnlyList<ModuleDependency> ReadDependencies(byte[] nupkgBytes)
+    internal static IReadOnlyList<ModuleDependency> ReadDependencies(Stream package)
     {
-        using var zipStream = new MemoryStream(nupkgBytes);
-        using var archive = new ZipArchive(zipStream, ZipArchiveMode.Read);
+        using var archive = OpenArchive(package);
 
         // The package's own manifest sits at the archive root; a .nuspec deeper down is content.
         var nuspec = archive.Entries.FirstOrDefault(e =>
@@ -123,25 +226,13 @@ internal static class ModulePackageInstaller
     }
 
     /// <summary>Extract into <paramref name="destDir"/>, which must be an empty (staging) directory.</summary>
-    internal static void ExtractContained(byte[] nupkgBytes, string destDir,
+    internal static void ExtractContained(Stream package, string destDir,
         long maxExtractedBytes = MaxExtractedBytes, int maxEntries = MaxEntries)
     {
         var root = Path.GetFullPath(destDir);
         var rootWithSep = root.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar) + Path.DirectorySeparatorChar;
 
-        using var zipStream = new MemoryStream(nupkgBytes);
-        using var archive = new ZipArchive(zipStream, ZipArchiveMode.Read);
-
-        if (archive.Entries.Count > maxEntries)
-            throw new InvalidDataException("Module package has too many entries");
-
-        long declaredTotal = 0;
-        foreach (var e in archive.Entries)
-        {
-            declaredTotal += e.Length;
-            if (declaredTotal > maxExtractedBytes)
-                throw new InvalidDataException("Module package expands beyond the allowed size");
-        }
+        using var archive = OpenArchive(package, maxExtractedBytes, maxEntries);
 
         long written = 0;
         foreach (var entry in archive.Entries)
@@ -186,7 +277,7 @@ internal static class ModulePackageInstaller
     }
 
     /// <summary>Extract to a sibling staging dir, then swap into <paramref name="moduleDir"/>.</summary>
-    internal static void InstallStaged(byte[] nupkgBytes, string modulesPath, string moduleName, string moduleVersion)
+    internal static void InstallStaged(Stream package, string modulesPath, string moduleName, string moduleVersion)
     {
         ValidateComponent(moduleName, "name");
         ValidateComponent(moduleVersion, "version");
@@ -199,17 +290,17 @@ internal static class ModulePackageInstaller
         try
         {
             Directory.CreateDirectory(staging);
-            ExtractContained(nupkgBytes, staging);
+            ExtractContained(package, staging);
 
             var backup = Directory.Exists(moduleDir) ? $"{staging}.old" : null;
-            if (backup != null) Directory.Move(moduleDir, backup);
+            if (backup != null) HeldRename.Run(() => Directory.Move(moduleDir, backup));
             try
             {
-                Directory.Move(staging, moduleDir);
+                HeldRename.Run(() => Directory.Move(staging, moduleDir));
             }
             catch
             {
-                if (backup != null && !Directory.Exists(moduleDir)) Directory.Move(backup, moduleDir);
+                if (backup != null && !Directory.Exists(moduleDir)) HeldRename.Run(() => Directory.Move(backup, moduleDir));
                 throw;
             }
             if (backup != null)

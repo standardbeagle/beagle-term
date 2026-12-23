@@ -1,3 +1,4 @@
+using BeagleTerm.Pty.Transport;
 using System.Collections.Concurrent;
 using System.Text;
 using System.Text.Json;
@@ -38,8 +39,17 @@ internal sealed partial class SmRuntimeRpcHandler : RpcHandlerBase
 
     private readonly ConcurrentDictionary<string, SessionManagerInstance> _sessionManagers;
 
+    private readonly ModulePackageUploads _uploads;
+
+    /// <summary>Where packages are received and installed; a test names its own.</summary>
+    internal Func<string> ModulesFolder { get; set; } = SmModuleScripts.UserModulesPath;
+
+    /// <summary>Packages on their way in, of every client.</summary>
+    internal int UploadCount => _uploads.Count;
+
     public SmRuntimeRpcHandler(ConcurrentDictionary<string, SessionManagerInstance> sessionManagers)
     {
+        _uploads = new ModulePackageUploads(() => ModulesFolder());
         _sessionManagers = sessionManagers;
 
         Register("sm.jobs.list", RpcWork.Plumbing, HandleJobsList);
@@ -56,6 +66,8 @@ internal sealed partial class SmRuntimeRpcHandler : RpcHandlerBase
         Register("sm.modules.remove", RpcWork.Plumbing, HandleModulesRemove);
         Register("sm.modules.addPath", RpcWork.Plumbing, HandleModulesAddPath);
         Register("sm.modules.install", RpcWork.Plumbing, HandleModulesInstall);
+        Register("sm.modules.upload", RpcWork.Plumbing, HandleModulesUpload);
+        Register("sm.modules.dropUpload", RpcWork.Plumbing, HandleModulesDropUpload);
         RegisterGrid();
         RegisterForms();
     }
@@ -513,8 +525,57 @@ internal sealed partial class SmRuntimeRpcHandler : RpcHandlerBase
         });
 
     /// <summary>
+    /// One slice of a module package on its way to <see cref="HandleModulesInstall"/>, which names it by <c>uploadId</c>.
+    /// The sender waits for each answer, so at most one slice is on the way.
+    /// </summary>
+    private Task HandleModulesUpload(ServerClient client, JsonRpcRequest request, CancellationToken ct) =>
+        WithManager(client, request, ct, async _ =>
+        {
+            byte[] slice;
+            try
+            {
+                var encoded = request.GetStringParam("data") ?? "";
+                slice = FileRpcHandler.Base64FitsCap(encoded, ModulePackageUploads.MaxSliceBytes) ? Convert.FromBase64String(encoded) : [];
+            }
+            catch (FormatException)
+            {
+                slice = [];
+            }
+
+            string? error;
+            try
+            {
+                error = await _uploads.AddAsync(client.Id, request.GetStringParam("uploadId") ?? "",
+                    FileRpcHandler.GetLongParam(request, "offset") ?? -1, FileRpcHandler.GetLongParam(request, "length") ?? 0, slice, ct);
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                RpcErrorScrub.LogFault("sm.modules.upload", ex);
+                error = CouldNotWrite;
+            }
+            // Its clean-up may have run before this upload was listed.
+            if (LateRegistration.UndoIfClientGone(client, () => _uploads.DropAll(client.Id))) return;
+
+            if (error is null) await client.WriteResponseAsync(request.Id, new { success = true }, ct);
+            else await client.WriteErrorAsync(request.Id, JsonRpcProtocol.InvalidParams, error, ct);
+        });
+
+    /// <summary>Asks for no session manager: a session that was closed is one reason to give up.</summary>
+    private async Task HandleModulesDropUpload(ServerClient client, JsonRpcRequest request, CancellationToken ct)
+    {
+        _uploads.Drop(client.Id, request.GetStringParam("uploadId") ?? "");
+        await client.WriteResponseAsync(request.Id, new { success = true }, ct);
+    }
+
+    /// <summary>The client is gone, and with it what it had not finished sending.</summary>
+    internal void CleanupClient(string clientId) => _uploads.DropAll(clientId);
+
+    private const string CouldNotWrite = "Could not write the module to this host's module directory";
+
+    /// <summary>
     /// Installs a module package INTO THIS HOST's user module directory. The caller downloaded the
-    /// package (the GUI machine is the one known to reach the gallery) and sends its bytes; the
+    /// package (the GUI machine is the one known to reach the gallery) and sent it (<c>sm.modules.upload</c>, or whole in
+    /// <c>package</c> from a window of an older build); the
     /// extraction happens here, because "installed" means installed where the session runs. It used
     /// to be extracted on the GUI machine, whose path was then handed to the session — so a WSL/SSH
     /// session was told the install succeeded and never received a file.
@@ -529,24 +590,13 @@ internal sealed partial class SmRuntimeRpcHandler : RpcHandlerBase
                 return;
             }
 
-            byte[] package;
-            try
-            {
-                // Bounded before the decode allocates: the check after it used to run on a 50 MB+
-                // array a caller could make arbitrarily large (up to the frame cap).
-                var encoded = request.GetStringParam("package") ?? "";
-                package = FileRpcHandler.Base64FitsCap(encoded, FileRpcHandler.MaxFileBytes)
-                    ? Convert.FromBase64String(encoded)
-                    : [];
-            }
-            catch (FormatException)
-            {
-                package = [];
-            }
-            if (package.Length == 0 || package.Length > FileRpcHandler.MaxFileBytes)
+            await using var package = request.GetStringParam("uploadId") is { Length: > 0 } uploadId
+                ? _uploads.Take(client.Id, uploadId)
+                : WholePackage(request);
+            if (package is null)
             {
                 await client.WriteErrorAsync(request.Id, JsonRpcProtocol.InvalidParams,
-                    "Missing, invalid or oversized module 'package' parameter", ct);
+                    "Missing, invalid or incomplete module package", ct);
                 return;
             }
 
@@ -555,7 +605,7 @@ internal sealed partial class SmRuntimeRpcHandler : RpcHandlerBase
             {
                 // Zip extraction is synchronous disk work; keep it off the dispatch thread.
                 await Task.Run(() => ModulePackageInstaller.InstallStaged(
-                    package, SmModuleScripts.UserModulesPath(), name, version), ct);
+                    package, ModulesFolder(), name, version), ct);
             }
             catch (InvalidDataException ex)
             {
@@ -565,13 +615,25 @@ internal sealed partial class SmRuntimeRpcHandler : RpcHandlerBase
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
             {
                 RpcErrorScrub.LogFault("sm.modules.install", ex);
-                error = "Could not write the module to this host's module directory";
+                error = DiskRoom.IsDiskFull(ex) ? "This host's disk is full, so the module was not installed" : CouldNotWrite;
             }
 
             await client.WriteResponseAsync(request.Id,
                 error is null ? new { name, success = true, installedVersion = (string?)version, error = (string?)null }
                               : new { name, success = false, installedVersion = (string?)null, error = (string?)error }, ct);
         });
+
+    /// <summary>
+    /// The package in the request itself. Bounded before the decode allocates: the check after it used to run on a 50 MB+
+    /// array a caller could make arbitrarily large (up to the frame cap).
+    /// </summary>
+    private static MemoryStream? WholePackage(JsonRpcRequest request)
+    {
+        var encoded = request.GetStringParam("package") ?? "";
+        if (encoded.Length == 0 || !FileRpcHandler.Base64FitsCap(encoded, FileRpcHandler.MaxFileBytes)) return null;
+        try { return new MemoryStream(Convert.FromBase64String(encoded), writable: false); }
+        catch (FormatException) { return null; }
+    }
 
     private static async Task<string?> RunForError(SessionManagerInstance sm, string script, CancellationToken ct)
     {

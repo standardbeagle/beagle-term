@@ -160,7 +160,8 @@ public sealed class UnreadTypingDaemonTests
 
     /// <summary>
     /// A program that keeps switching echo off and on: reading the terminal before and after each key calls some lines
-    /// shown that never showed, so only the output tells. None of the lines missing on the screen may come back.
+    /// shown that never showed, so only the output tells. None of the lines missing on the screen may come back. It ends
+    /// once its terminal holds every key: a line typed after its end is refused, and comes back without being shown.
     /// </summary>
     [SkippableFact]
     public async Task ALineThatNeverShowed_NeverComesBack_WhileEchoKeepsSwitching()
@@ -168,19 +169,20 @@ public sealed class UnreadTypingDaemonTests
         SkipUnlessLinux();
         Skip.IfNot(File.Exists("/usr/bin/python3"), "needs python3 to switch echo fast enough");
         const string switching =
-            "import termios,time\n" +
+            "import fcntl,struct,termios\n" +
             "a=termios.tcgetattr(0);b=a[:3]+[a[3]&~termios.ECHO]+a[4:]\n" +
             "print('ready',flush=True)\n" +
-            "end=time.time()+0.15\n" +
-            "while time.time()<end:\n" +
+            "while struct.unpack('i',fcntl.ioctl(0,termios.FIONREAD,b'1234'))[0]<LENGTH:\n" +
             " termios.tcsetattr(0,termios.TCSANOW,b);termios.tcsetattr(0,termios.TCSANOW,a)\n";
         await using var rig = await Rig.StartAsync();
         var neverShown = 0;
         for (var round = 0; round < 30; round++)
         {
-            var id = await rig.RunAsync($"exec /usr/bin/python3 -S -c \"{switching}\"");
             string[] typed = [$"r{round}one", $"r{round}two", $"r{round}three"];
-            foreach (var line in typed) await rig.TypeAsync(id, line + "\r");
+            var script = switching.Replace("LENGTH", typed.Sum(line => line.Length + 1).ToString());
+            var id = await rig.RunAsync($"exec /usr/bin/python3 -S -c \"{script}\"");
+            foreach (var line in typed)
+                Assert.False((await rig.TypeAsync(id, line + "\r")).TryGetProperty("error", out var error), $"refused: {error}");
             await rig.ExitedAsync(id);
             var shown = rig.OutputOf(id);
             neverShown += typed.Count(line => !shown.Contains(line, StringComparison.Ordinal));

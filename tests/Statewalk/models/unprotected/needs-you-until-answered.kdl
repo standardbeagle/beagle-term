@@ -6,17 +6,21 @@
 // arrow is not an answer, nor is what a terminal sends by itself (a focus event, a cursor report), nor the redraw the
 // arrow causes. A question the program asks after an answer is a new one. Nor is a Ctrl-C at a program that Ctrl-Z has
 // stopped: the daemon does not write that key at all (JobControlParent.WithoutSignalKeys), so the program never got it.
+// Any other key typed at a stopped program waits in its terminal: it answers once the program runs again and reads it, not
+// before. And what a program prints as it is continued is it drawing itself again, not it going on: the question stands.
 //
 // Fixture: the same question asked a minute ago in two terminals, one in each way. One arrow (and its redraw) may come at
-// any point; one answer, a second question, a second answer. Both programs may be stopped once and continued. Observed through process.listActivity: both terminals
-// needs-input, or neither.
+// any point; one answer, a second question, a second answer. Both programs may be stopped
+// once and continued, and draw themselves again then. Observed through process.listActivity: both terminals needs-input, or
+// neither.
 //
 // Safety: while a question stands the terminal needs the user, whatever was pressed (`asked-needs-you`), and once it is
 // answered it does not (`answered-is-quiet`).
 // The keys are marked environment: the daemon never refuses a key, so there is no refusal to probe.
 // The unprotected variant (unprotected/needs-you-until-answered.kdl) ends the report on any input, as the daemon did:
-// statewalk check finds arrow. The other one (unprotected/needs-you-until-answered-lost-key.kdl) lets the key the stopped
-// program never got answer, as the daemon did: statewalk check finds suspend, ctrlC.
+// statewalk check finds arrow. The other ones, each as the daemon did: -lost-key lets the key the stopped program never got
+// answer (statewalk check finds suspend, ctrlC), -unread-key the key it has not read yet (suspend, typeAhead), and
+// -redrawn lets the drawing of a continued program end the question (suspend, resume).
 model "unprotected-needs-you-until-answered"
 fixture "a-question-on-two-terminals"
 
@@ -25,15 +29,24 @@ actor "program" role="program"
 
 machine "Question" {
     state "Asked" initial=#true observe="(asked, no answering key yet)"
+    state "Typed" observe="(an answering key was typed at the stopped program, which has not read it)"
     state "Answered" observe="(answered)"
     state "AskedAgain" observe="(the program asked its next question)"
+    state "TypedAgain" observe="(an answering key was typed at the stopped program, which has not read it)"
     state "AnsweredAgain" terminal=#true observe="(answered)"
     instance "q"
 
     action "answer" environment=#true description="the user presses y" {
         move from="Asked" to="Answered"
         roles "user"
+        requires "not (job is Stopped)" bound=#true
         effect instance="t" from="NeedsYou" to="Quiet"
+    }
+    action "typeAhead" environment=#true description="the user presses y at the stopped program: the question stands" {
+        move from="Asked" to="Typed"
+        roles "user"
+        requires "job is Stopped" bound=#true
+        effect instance="t" from="NeedsYou" to="NeedsYouTyped"
     }
     action "askAgain" environment=#true description="the program asks something else" {
         move from="Answered" to="AskedAgain"
@@ -44,7 +57,14 @@ machine "Question" {
     action "answerAgain" environment=#true description="the user presses y" {
         move from="AskedAgain" to="AnsweredAgain"
         roles "user"
+        requires "not (job is Stopped)" bound=#true
         effect instance="t" from="NeedsYouAgain" to="QuietAgain"
+    }
+    action "typeAheadAgain" environment=#true description="the user presses y at the stopped program: the question stands" {
+        move from="AskedAgain" to="TypedAgain"
+        roles "user"
+        requires "job is Stopped" bound=#true
+        effect instance="t" from="NeedsYouAgain" to="NeedsYouAgainTyped"
     }
 }
 
@@ -81,19 +101,25 @@ machine "Job" {
         move from="Stopped" to="Stopped"
         roles "user"
     }
-    action "resume" environment=#true description="both programs are continued" {
+    action "resume" environment=#true description="both programs are continued, read what was typed at them, and draw themselves again" {
         move from="Stopped" to="Continued"
         roles "user"
+        effect instance="q" from="Typed" to="Answered"
+        effect instance="q" from="TypedAgain" to="AnsweredAgain"
+        effect instance="t" from="NeedsYouTyped" to="Quiet"
+        effect instance="t" from="NeedsYouAgainTyped" to="QuietAgain"
     }
 }
 
 machine "Terminal" {
     state "NeedsYou" initial=#true observe="process.listActivity state needs-input, on both terminals"
+    state "NeedsYouTyped" observe-as="NeedsYou" observe="needs-input still: the key is unread"
     state "Quiet" observe="state is not needs-input, on both terminals"
     state "NeedsYouAgain" observe-as="NeedsYou" observe="needs-input again, for the next question"
+    state "NeedsYouAgainTyped" observe-as="NeedsYou" observe="needs-input still: the key is unread"
     state "QuietAgain" terminal=#true observe-as="Quiet" observe="state is not needs-input, on both terminals"
     instance "t"
 }
 
-invariant "asked-needs-you" "(q is Asked => t is NeedsYou) and (q is AskedAgain => t is NeedsYouAgain)"
+invariant "asked-needs-you" "(q is Asked => t is NeedsYou) and (q is AskedAgain => t is NeedsYouAgain) and (q is Typed => t is NeedsYouTyped) and (q is TypedAgain => t is NeedsYouAgainTyped)"
 invariant "answered-is-quiet" "(q is Answered => t is Quiet) and (q is AnsweredAgain => t is QuietAgain)"

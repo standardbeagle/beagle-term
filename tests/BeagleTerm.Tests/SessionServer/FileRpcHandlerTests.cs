@@ -1,3 +1,4 @@
+using BeagleTerm.PowerShell;
 using BeagleTerm.Utilities;
 using System.Diagnostics;
 using System.Text;
@@ -885,6 +886,83 @@ public sealed class FileRpcHandlerTests : IDisposable
         var range = await ResultAsync("file.serve", new { path = link, offset = 1000L, length = 2000L });
         Assert.Equal(bytes[1000..3000], Convert.FromBase64String(range.GetProperty("content").GetString()!));
         Assert.Equal(4096, range.GetProperty("totalSize").GetInt64());
+    }
+
+    /// <summary>What a download goes by to keep a log that is still being written, and to refuse a file put in its place.</summary>
+    [Theory]
+    [InlineData("appended", true)]
+    [InlineData("cut and written again", true)]
+    [InlineData("renamed over", false)]
+    [InlineData("deleted and made again", false)]
+    [InlineData("rotated", false)]
+    public async Task FileServe_ASlice_NamesItsFile_WhateverItsLength(string how, bool sameFile)
+    {
+        var path = Path.Combine(_root, "live.log");
+        await File.WriteAllBytesAsync(path, new byte[4000]);
+        var before = await ResultAsync("file.serve", new { path, offset = 0L, length = 1000L });
+
+        if (how == "appended") await File.AppendAllTextAsync(path, "one more line");
+        else if (how == "cut and written again") await File.WriteAllBytesAsync(path, new byte[6000]);
+        else if (how == "deleted and made again")
+        {
+            File.Delete(path);
+            // The number may be used again at once; the time it was made then tells them apart, as finely as this kernel's clock ticks.
+            await Task.Delay(50);
+            await File.WriteAllBytesAsync(path, new byte[6000]);
+        }
+        else
+        {
+            if (how == "rotated") File.Move(path, path + ".1");
+            await File.WriteAllBytesAsync(path + ".new", new byte[6000]);
+            File.Move(path + ".new", path, overwrite: true);
+        }
+        var after = await ResultAsync("file.serve", new { path, offset = 1000L, length = 1000L });
+
+        var identity = before.GetProperty("identity").GetString();
+        if (identity is null) return; // This file system records no creation time: any growth then fails a download.
+        Assert.Equal(sameFile, identity == after.GetProperty("identity").GetString());
+        Assert.NotEqual(before.GetProperty("version").GetString(), after.GetProperty("version").GetString());
+        Assert.False(before.GetProperty("grew").GetBoolean());
+    }
+
+    [Theory]
+    [InlineData("nothing", false, false, 4000)]
+    [InlineData("grows", true, true, 5000)]
+    [InlineData("is cut and grows again", true, false, 4000)]
+    [InlineData("is cut", true, false, 4000)]
+    public async Task FileServe_ASliceDuringWhichTheFile(string how, bool changed, bool grew, long totalSize)
+    {
+        var path = Path.Combine(_root, "live.log");
+        await File.WriteAllBytesAsync(path, new byte[4000]);
+        var handler = new FileRpcHandler
+        {
+            DuringSliceForTest = async (file, when) =>
+            {
+                if (how == "nothing") return;
+                if (when == "opened" && how != "grows")
+                {
+                    await using var cut = new FileStream(file, FileMode.Open, FileAccess.Write, FileShare.ReadWrite);
+                    cut.SetLength(1500);
+                }
+                if (when == "read" && how != "is cut")
+                {
+                    await using var grow = new FileStream(file, FileMode.Open, FileAccess.Write, FileShare.ReadWrite);
+                    grow.SetLength(5000);
+                }
+            },
+        };
+
+        var response = await DispatchAsync("file.serve", new { path, offset = 1000L, length = 1000L }, handler);
+        var reply = response.GetProperty("result");
+
+        Assert.Equal(changed, reply.GetProperty("changed").GetBoolean());
+        Assert.Equal(grew, reply.GetProperty("grew").GetBoolean());
+        Assert.Equal(totalSize, reply.GetProperty("totalSize").GetInt64());
+        // What the app makes of the same reply.
+        var slice = HostFileSlice.From(new JsonRpcResponse(1, reply, null), 1000);
+        Assert.Equal((changed, grew, totalSize), (slice.Changed, slice.Grew, slice.TotalSize));
+        Assert.Equal(reply.GetProperty("identity").GetString(), slice.Identity);
+        Assert.Equal(reply.GetProperty("version").GetString(), slice.Version);
     }
 
     [Fact]

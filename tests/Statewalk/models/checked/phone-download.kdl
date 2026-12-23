@@ -33,7 +33,7 @@ machine "Download" {
         move from="Ready" to="Stopped"
         roles "host"
     }
-    action "lastSlice" environment=#true description="the last slice is the same version as the first" {
+    action "lastSlice" environment=#true description="the last slice is of the same file as the first, which at most grew" {
         move from="Sending" to="AllHanded"
         roles "host"
         requires "source is Same" bound=#true
@@ -43,7 +43,7 @@ machine "Download" {
         roles "phone"
         effect instance="copy" from="Part" to="Kept"
     }
-    action "sourceGone" environment=#true description="a slice is of another version, or the host is lost" {
+    action "sourceGone" environment=#true description="a slice is of a file replaced, cut or rewritten, or the host is lost" {
         move from="Sending" to="Stopped"
         roles "host"
         requires "source is Changed" bound=#true
