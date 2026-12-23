@@ -35,6 +35,25 @@ export interface ChatThreadRow {
   branch: string;
   /** Files of the project folder with uncommitted changes, which the thread's copy does not have. */
   uncommitted: number;
+  /** How its last turn ended; null while it works, and before it first finished. */
+  result: ChatThreadResult | null;
+  /** The user asked that Claude hear of the result: it goes with the next message sent here. */
+  telling: boolean;
+  /** Claude has heard of this result. */
+  told: boolean;
+}
+
+export interface ChatThreadResult {
+  /** `done`, `failed`, `cancelled` or `exited`; null when its end said neither success nor failure. */
+  outcome: string | null;
+  /** The last thing the thread's agent said; null when it said nothing. */
+  message: string | null;
+  /** How many files it changed; null when that could not be read. */
+  files: number | null;
+  /** The first of them. */
+  names: string[];
+  /** The host can show the changes. */
+  review: boolean;
 }
 
 export interface ChatQueueState {
@@ -47,10 +66,15 @@ export interface ChatQueueState {
   interrupting: string | null;
   /** The threads this chat started and still lists. */
   threads: ChatThreadRow[];
+  /**
+   * A result waits to go with the next message: that message must be sent by the daemon, which adds it. True also when
+   * the thread itself was hidden since.
+   */
+  telling: boolean;
 }
 
 export const EMPTY_QUEUE: ChatQueueState = Object.freeze({
-  items: [], paused: null, heldForUpgrade: false, interrupting: null, threads: []
+  items: [], paused: null, heldForUpgrade: false, interrupting: null, threads: [], telling: false
 }) as ChatQueueState;
 
 const STATES: ReadonlySet<string> = new Set(['queued', 'dispatching', 'delivered', 'uncertain', 'moving']);
@@ -78,7 +102,22 @@ function readThread(raw: unknown): ChatThreadRow | null {
     text: r.text,
     chatId: r.chatId,
     branch: typeof r.branch === 'string' ? r.branch : '',
-    uncommitted: typeof r.uncommitted === 'number' ? r.uncommitted : 0
+    uncommitted: typeof r.uncommitted === 'number' ? r.uncommitted : 0,
+    result: readResult(r.result),
+    telling: r.telling === true,
+    told: r.told === true
+  };
+}
+
+function readResult(raw: unknown): ChatThreadResult | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const r = raw as Record<string, unknown>;
+  return {
+    outcome: typeof r.outcome === 'string' ? r.outcome : null,
+    message: typeof r.message === 'string' && r.message ? r.message : null,
+    files: typeof r.files === 'number' ? r.files : null,
+    names: Array.isArray(r.names) ? r.names.filter((n): n is string => typeof n === 'string') : [],
+    review: r.review === true
   };
 }
 
@@ -92,7 +131,8 @@ export function parseChatQueue(raw: unknown): ChatQueueState | null {
     paused: typeof r.paused === 'string' && r.paused ? r.paused : null,
     heldForUpgrade: r.heldForUpgrade === true,
     interrupting: typeof r.interrupting === 'string' && r.interrupting ? r.interrupting : null,
-    threads: Array.isArray(r.threads) ? r.threads.map(readThread).filter((t): t is ChatThreadRow => t !== null) : []
+    threads: Array.isArray(r.threads) ? r.threads.map(readThread).filter((t): t is ChatThreadRow => t !== null) : [],
+    telling: r.telling === true
   };
 }
 
@@ -120,7 +160,7 @@ export type ChatQueueOp =
   | { op: 'interrupt'; text: string }
   | { op: 'thread'; text: string }
   | { op: 'edit'; itemId: string; text: string }
-  | { op: 'sendNow' | 'remove' | 'resend' | 'discard' | 'thread' | 'threadUndo' | 'threadBack' | 'threadHide'; itemId: string }
+  | { op: 'sendNow' | 'remove' | 'resend' | 'discard' | 'thread' | 'threadUndo' | 'threadBack' | 'threadHide' | 'threadTell'; itemId: string }
   | { op: 'resume' };
 
 /** Which chat's queue an op is for: an ACP session, or a `/claude` chat's process on its session manager. */
@@ -140,6 +180,22 @@ export function sendQueueOp(
     processId: target.processId,
     ...(target.sessionManagerId ? { sessionManagerId: target.sessionManagerId } : {}),
     ...op
+  });
+}
+
+export interface ThreadDiff {
+  diff: string;
+  /** The diff was too long to send whole. */
+  truncated: boolean;
+}
+
+/** What a thread of this chat changed, read by the chat's host. Only a `/claude` chat has threads. */
+export function readThreadDiff(target: ChatQueueTarget, itemId: string): Promise<RpcOutcome<ThreadDiff>> {
+  if (target.kind !== 'process') throw new Error('Only a /claude chat has threads.');
+  return tryRequest<ThreadDiff>('process:thread-diff', {
+    processId: target.processId,
+    ...(target.sessionManagerId ? { sessionManagerId: target.sessionManagerId } : {}),
+    itemId
   });
 }
 
