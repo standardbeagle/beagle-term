@@ -87,7 +87,8 @@ export async function downloadToDevice(
   const cancelled = () => new TransferError('Cancelled', 'cancelled');
 
   let wake: () => void = () => {};
-  const aborted = new Promise<void>((done) => (wake = done));
+  // Resolves to nothing: an abort event would pass for the host's answer below.
+  const aborted = new Promise<void>((done) => (wake = () => done()));
   if (options.signal?.aborted) throw cancelled();
   options.signal?.addEventListener('abort', wake, { once: true });
 

@@ -861,6 +861,18 @@ public class TransferMessageHandlerTests
             return (buf, "application/octet-stream", total, null);
         }
 
+        /// <summary>As a current host answers: each slice says which state of the file it came from.</summary>
+        public async Task<HostFileSlice> ServeSliceAsync(string path, long offset, long length, CancellationToken ct = default)
+        {
+            var (content, mime, total, error) = await ServeRangeAsync(path, offset, length, ct);
+            if (error is null)
+                return new HostFileSlice { Content = content, MimeType = mime!, TotalSize = total, Version = "1" };
+            var (whole, wholeMime, wholeError) = await ServeFileAsync(path, ct);
+            return whole is null
+                ? HostFileSlice.Failed(wholeError ?? error)
+                : new HostFileSlice { Content = whole, MimeType = wholeMime!, TotalSize = whole.LongLength, WholeFile = true };
+        }
+
         public async Task<(bool Success, string? Path, string? Error)> WriteFileBytesAsync(
             string path, string? cwd, byte[] content, CancellationToken ct = default)
         {
