@@ -75,6 +75,10 @@ daemon process has no test clock a client can move. The model's fixture picks th
   daemon builds it, on a `desktops.db` in the run's temp directory.
 - `claude-quiet` (`Activity/ActivityQuietDriver`): one claude terminal that prints nothing (silence is the test
   clock's), its hooks sent as `bctl activity hook` sends them, observed through `process.listActivity`.
+- `one-prompt-on-two-devices` (`Activity/PromptAnswerDriver`): one claude terminal whose program the driver plays (it draws a
+  menu, moves its highlight on an arrow, and notes what it was asked and heard on Enter), pressed from a window and a phone.
+- `an-answered-prompt-still-up` (`Activity/PromptAskedAgainDriver`): the same played program, which leaves its question up
+  after the answer. The daemon's look at the screen runs on the test clock.
 - `backlog-one-slot` (`Backlog/BacklogSlotDriver`): a backlog with a running cap of one whose item runs a claude terminal,
   its hooks sent as `bctl activity hook` sends them, with the service's tick after every step. The items behind it start in
   fake terminals; handler, terminal and service read one test clock.
@@ -169,6 +173,8 @@ the poll inside `FleetMachinePoller.Run`.
 | `answer-ack-race` | `one-answer-in-the-file` (`Durable/AnswerAckRaceDriver`) | `surface.unheard.read` |
 | `answer-is-heard` | `agent-asked-without-waiting` (`Durable/AnswerHeardDriver`) | none (the hooks are its order) |
 | `answer-twice-race` | `one-question-in-two-windows` (`Durable/AnswerTwiceRaceDriver`) | `surface.action.checked`, `post.answer.addressed` |
+| `prompt-answer-race` | `one-prompt-on-two-devices` (`Activity/PromptAnswerDriver`) | `prompt.answer.checked` |
+| `prompt-asked-again` | `an-answered-prompt-still-up` (`Activity/PromptAskedAgainDriver`) | none (the test clock is its order) |
 | `mailbox-reader-gone-race` | `mate-waiting-for-mail` (`Durable/MailReaderRaceDriver`) | `mailbox.offering` |
 | `tile-start-race` | `one-tile-in-two-windows` (`Durable/TileStartRaceDriver`) | `process.spawn.claimed`, `process.spawn.recorded` |
 

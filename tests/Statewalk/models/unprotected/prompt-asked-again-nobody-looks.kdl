@@ -1,0 +1,82 @@
+// UNPROTECTED VARIANT of ../prompt-asked-again.kdl, for evidence only: the answered question is forgotten only when a window
+// reads the terminal while the question is away, so with no window looking the same question asked again has no buttons.
+// `statewalk check` on it must report the violation; testwalk does not run it.
+// The same question asked again, after its first asking was answered with a button (ProcessRpcHandler.Prompts,
+// WatchAnsweredPromptAsync). The words on the screen are all the daemon has to tell two questions apart. An answered
+// question must not be offered again while it stands: the program is slow, or it draws its screen anew and shows nothing for
+// a moment, and a second press would answer it twice. The same words after the program went back to work are a new question
+// and need their buttons.
+//
+// The protection: from the answer on, the daemon itself looks at the screen, several times a second, whether or not a window
+// does. Only when the question has been away for a whole second, at every look, is it forgotten.
+model "unprotected-prompt-asked-again-nobody-looks"
+fixture "an-answered-prompt-still-up"
+
+actor "daemon" role="daemon"
+
+machine "Screen" {
+    state "Standing" initial=#true terminal=#true observe="the program still shows the question it was answered; the window shows no buttons"
+    state "Gone" terminal=#true observe="no question on the screen, for less than a second: an empty frame between two drawings, or work"
+    state "Back" terminal=#true observe="no question on the screen for a second or more: the program went back to work"
+    state "AskedAgain" terminal=#true observe="the program asks in the same words; the window shows buttons"
+    state "AnsweredToo" terminal=#true observe="the program heard one answer to each of the two questions"
+    instance "screen"
+
+    action "leaves" environment=#true description="the question leaves the screen" {
+        move from="Standing" to="Gone"
+        roles "daemon"
+    }
+    action "returns" environment=#true description="the same question is on the screen again before the second is over" {
+        move from="Gone" to="Standing"
+        roles "daemon"
+    }
+    action "settles" environment=#true description="a second passes without the question" {
+        move from="Gone" to="Back"
+        roles "daemon"
+    }
+    action "asks" environment=#true description="the program asks the same again" {
+        move from="Back" to="AskedAgain"
+        roles "daemon"
+    }
+}
+
+machine "Answer" {
+    state "Held" initial=#true terminal=#true observe="the daemon holds the first answer against these words: no buttons, and a press is refused"
+    state "Forgotten" terminal=#true observe="the daemon takes these words for a new question"
+    instance "answer"
+}
+
+machine "Look" {
+    state "Away" initial=#true terminal=#true observe="no window has read this terminal since the answer"
+    state "Looked" terminal=#true observe="a window read this terminal"
+    instance "window"
+
+    action "looks" environment=#true description="a window reads the terminal while the question is away" {
+        move from="Away" to="Looked"
+        roles "daemon"
+        requires "screen is Back" bound=#true
+        effect instance="answer" from="Held" to="Forgotten"
+    }
+}
+
+machine "Press" {
+    state "Unsent" initial=#true terminal=#true observe="nobody has pressed again"
+    state "Refused" terminal=#true observe="the window was told that the question had been answered; nothing was typed"
+    state "Given" terminal=#true observe="the window was told that the answer to the new question was sent"
+    instance "second"
+
+    action "refused" environment=#true description="the user presses the old button while the answered question stands" {
+        move from="Unsent" to="Refused"
+        roles "daemon"
+        requires "screen is Standing" bound=#true
+    }
+    action "given" environment=#true description="the user answers the new question" {
+        move from="Unsent" to="Given"
+        roles "daemon"
+        requires "screen is AskedAgain and answer is Forgotten" bound=#true
+        effect instance="screen" from="AskedAgain" to="AnsweredToo"
+    }
+}
+
+invariant "asked-again-is-offered" "screen is AskedAgain => answer is Forgotten"
+invariant "answered-is-not-offered" "screen is Standing => answer is Held"

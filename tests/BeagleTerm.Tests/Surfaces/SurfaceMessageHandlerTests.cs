@@ -22,8 +22,9 @@ public sealed class SurfaceMessageHandlerTests
         {
             var sender = new MessageSender(Transport, new JsonSerializerOptions { PropertyNamingPolicy = JsonNamingPolicy.CamelCase });
             var registry = new SessionTransportRegistry();
-            var pipeline = new BridgeRequestPipeline(
-                new SessionManagerBridgeResolver(new StubManager(Bridge), null, registry), (_, _) => { }, "test");
+            var routes = new SessionManagerBridgeResolver(new StubManager(Bridge), null, registry);
+            var pipeline = new BridgeRequestPipeline(routes, (_, _) => { }, "test");
+            new ProjectSummaryMessageHandler(sender, _ => Task.FromResult<ISessionBridge>(Bridge), routes).Register((t, h) => _routes[t] = h);
             new SurfaceMessageHandler(sender, pipeline, () => null).Register((t, h) => _routes[t] = h);
             new ProjectMessageHandler(sender, pipeline, () => null).Register((t, h) => _routes[t] = h);
         }
@@ -169,6 +170,71 @@ public sealed class SurfaceMessageHandlerTests
         var (method, sent) = Assert.Single(rig.Bridge.Requests);
         Assert.Equal("surface.close", method);
         Assert.Contains("\"by\":\"user\"", sent);
+    }
+
+    private const string Press =
+        """{"correlationId":"a1","hostKey":"local","processId":"p1","promptId":"q1","choice":1,"label":"Yes, I trust this folder"}""";
+
+    [Fact]
+    public async Task AnswerPrompt_SendsThePressedChoice_AndOnlyThat()
+    {
+        var rig = new Rig();
+        rig.Bridge.On("process.answerPrompt", """{"sent":true,"confirmed":true}""");
+
+        var (type, payload) = await rig.SendAsync("project:answerPrompt", Press);
+
+        Assert.Equal("project:answerPrompt:result", type);
+        Assert.Equal("a1", payload.GetProperty("correlationId").GetString());
+        Assert.True(payload.GetProperty("confirmed").GetBoolean());
+        var (method, sent) = Assert.Single(rig.Bridge.Requests);
+        Assert.Equal("process.answerPrompt", method);
+        Assert.Equal("""{"processId":"p1","promptId":"q1","choice":1,"label":"Yes, I trust this folder"}""", sent);
+    }
+
+    [Fact]
+    public async Task AnswerPrompt_PassesOnTheHostsRefusal()
+    {
+        var rig = new Rig();
+        rig.Bridge.Refuse("process.answerPrompt", -32602, "Nothing was sent. The question changed.", """{"reason":"changed"}""");
+
+        var (type, payload) = await rig.SendAsync("project:answerPrompt", Press);
+
+        Assert.Equal("project:answerPrompt:error", type);
+        Assert.Equal("changed", payload.GetProperty("code").GetString());
+        Assert.Equal("Nothing was sent. The question changed.", payload.GetProperty("error").GetString());
+    }
+
+    [Fact]
+    public async Task AnswerPrompt_OnAnOlderHost_SaysItIsTooOld()
+    {
+        var (_, payload) = await new Rig().SendAsync("project:answerPrompt", Press);
+        Assert.Equal("unsupported", payload.GetProperty("code").GetString());
+    }
+
+    /// <summary>The host was asked and gave no word: the answer may be in, so the page must not read "nothing was sent".</summary>
+    [Fact]
+    public async Task AnswerPrompt_WhenTheHostGoesSilent_DoesNotClaimNothingWasSent()
+    {
+        var rig = new Rig();
+        rig.Bridge.Dead = true;
+        var (_, payload) = await rig.SendAsync("project:answerPrompt", Press);
+        Assert.Equal("no-word", payload.GetProperty("code").GetString());
+        Assert.DoesNotContain("Nothing was sent", payload.GetProperty("error").GetString());
+    }
+
+    [Theory]
+    [InlineData("""{"processId":"p1","promptId":"q1","choice":1,"label":"Yes"}""", "bad-request")]
+    [InlineData("""{"hostKey":"local","processId":"p1","promptId":"q1","label":"Yes"}""", "bad-request")]
+    [InlineData("""{"hostKey":"local","processId":"p1","promptId":"q1","choice":"1","label":"Yes"}""", "bad-request")]
+    [InlineData("""{"hostKey":"local","processId":"p1","promptId":"q1","choice":1}""", "bad-request")]
+    [InlineData("""{"hostKey":"me@elsewhere:22","processId":"p1","promptId":"q1","choice":1,"label":"Yes"}""", "not-connected")]
+    public async Task AnswerPrompt_ThatNamesTooLittle_OrAHostNotConnected_AsksNobody(string json, string code)
+    {
+        var rig = new Rig();
+        rig.Bridge.On("process.answerPrompt", """{"sent":true,"confirmed":true}""");
+        var (_, payload) = await rig.SendAsync("project:answerPrompt", json);
+        Assert.Equal(code, payload.GetProperty("code").GetString());
+        Assert.Empty(rig.Bridge.Requests);
     }
 
     // -- Stubs ----------------------------------------------------------------

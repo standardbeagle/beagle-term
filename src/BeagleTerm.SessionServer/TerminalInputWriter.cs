@@ -713,6 +713,15 @@ internal sealed record InputPolicy(
         LogName: "input.autoContinue", EnterRetries: TerminalInputWriter.DefaultEnterRetries);
 
     /// <summary>
+    /// A key of a press on an answer button (<c>process.answerPrompt</c>): an arrow to the choice the user pressed, or its
+    /// Enter. Only the user's window can ask for one, so there is no holder check: another window of theirs may hold the
+    /// terminal. The activity is not read here; <see cref="PromptReader"/> reads the question itself off the screen right
+    /// before each key. Never beside the user's unsent text, which an Enter would send if the question had just gone.
+    /// </summary>
+    public static readonly InputPolicy PromptAnswer = new(true, ActivityGate.Unchecked, false, false, DraftRule.RefuseIfPresent,
+        LogName: "input.promptAnswer", AgentOnly: true, RefuseSecretPrompt: true);
+
+    /// <summary>
     /// The user pressed Resume for a Claude session that stopped on a limit (<c>claudeacct.resume</c>): any state, since
     /// the limit message can read as a question, but an agent at its prompt and never over the user's unsent text.
     /// </summary>
