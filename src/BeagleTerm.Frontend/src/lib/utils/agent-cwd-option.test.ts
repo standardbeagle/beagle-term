@@ -60,7 +60,7 @@ describe('a leading folder after /claude, without --cwd', () => {
   });
 
   it('isFolderWord: the shapes that can only be folders', () => {
-    for (const w of ['~', '~/x', '.', '..', './x', '../x', '/', '/srv/app', '/tmp/', 'C:\\x', 'C:/x', 'x/', 'x\\'])
+    for (const w of ['~', '~/x', '.', '..', './x', '../x', '/', '/srv/app', '/work/', 'C:\\x', 'C:/x', 'x/', 'x\\'])
       expect(isFolderWord(w), w).toBe(true);
     for (const w of ['', 'x', 'src/app.ts', '/review', '.env', '~user', '-v'])
       expect(isFolderWord(w), w).toBe(false);

@@ -128,11 +128,11 @@ func TestTakeOpFlags(t *testing.T) {
 }
 
 func TestDiscoverDaemonPrefersTheEnvironment(t *testing.T) {
-	t.Setenv("BEAGLE_DAEMON_SOCKET", "/tmp/x.sock")
+	t.Setenv("BEAGLE_DAEMON_SOCKET", "/work/x.sock")
 	t.Setenv("BEAGLE_DAEMON_KEY", "k")
 
 	ep, err := DiscoverDaemon()
-	if err != nil || ep.SocketPath != "/tmp/x.sock" || ep.AuthKey != "k" {
+	if err != nil || ep.SocketPath != "/work/x.sock" || ep.AuthKey != "k" {
 		t.Fatalf("got %+v, %v", ep, err)
 	}
 }
@@ -253,11 +253,11 @@ func TestHolderOfReadsTheRefusal(t *testing.T) {
 }
 
 func TestParseStartArgs(t *testing.T) {
-	o, err := parseStartArgs([]string{"--cwd", "/tmp/x", "--wait", "--timeout", "5", "--", "make", "-j4", "--wait"})
+	o, err := parseStartArgs([]string{"--cwd", "/work/x", "--wait", "--timeout", "5", "--", "make", "-j4", "--wait"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if o.cwd != "/tmp/x" || !o.wait || o.timeoutSec != 5 {
+	if o.cwd != "/work/x" || !o.wait || o.timeoutSec != 5 {
 		t.Fatalf("flags: %+v", o)
 	}
 	// Flags after -- belong to the command, even ones that look like ours.

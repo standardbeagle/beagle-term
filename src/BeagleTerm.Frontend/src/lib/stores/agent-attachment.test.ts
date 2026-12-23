@@ -86,7 +86,7 @@ describe('agent launch payload', () => {
   it('a re-record keeps the first launch directory, not where the session moved since', () => {
     getSessionManager.mockReturnValue(manager);
     recordAgentAttachment('desktop', 'a3', 'claude', 'claude', 'owner', 'remote', '/home/u/app');
-    getSessionManager.mockReturnValue({ ...manager, cwd: '/tmp' });
+    getSessionManager.mockReturnValue({ ...manager, cwd: '/work' });
     recordAgentAttachment('desktop', 'a3', 'claude', 'claude', 'owner', 'remote');
     expect(send.mock.lastCall?.[1].payload).toEqual({ launchCwd: '/home/u/app', hostKey: 'wsl:Ubuntu' });
   });

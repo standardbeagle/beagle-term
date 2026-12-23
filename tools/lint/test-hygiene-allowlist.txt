@@ -103,35 +103,8 @@ R9::tests/BeagleTerm.Tests/Capabilities/HostHealthTests.cs::class HostHealthTest
 R9::tests/BeagleTerm.Tests/Pty/RemoteHostLayoutShellTests.cs::class RemoteHostLayoutShellTests  # keep: the shared paths-vectors name fixed socket paths, and an XDG case needs a REAL directory whose prefix keeps the vector's path under sun_path; a short random /tmp/btx<6> is made and removed per case, since a TestTempDir prefix grows with the machine's temp path and pushes the vector past the limit
 R9::tests/BeagleTerm.Tests/RunspaceHosting/RunspaceHostTests.cs::class RunspaceHostTestSetup  # debt: R9 migration — move to TestTempDir (written before the rule)
 R9::tests/BeagleTerm.Tests/RunspaceHosting/RunspaceHostTests.cs::class RunspaceHostTests  # debt: R9 migration — move to TestTempDir (written before the rule)
-R9-vitest::src/BeagleTerm.Frontend/src/lib/components/ChatPlaceChip.mounted.test.ts::file  # debt: R9 migration — a /tmp string in a unit test (mostly a fake path never opened); use a neutral path or useTestTempDir
-R9-vitest::src/BeagleTerm.Frontend/src/lib/components/ExecutionBlock.header.mounted.test.ts::file  # debt: R9 migration — a /tmp string in a unit test (mostly a fake path never opened); use a neutral path or useTestTempDir
-R9-vitest::src/BeagleTerm.Frontend/src/lib/components/NoticeColumn.mounted.test.ts::file  # debt: R9 migration — a /tmp string in a unit test (mostly a fake path never opened); use a neutral path or useTestTempDir
-R9-vitest::src/BeagleTerm.Frontend/src/lib/components/PaneInterruptionMarker.mounted.test.ts::file  # debt: R9 migration — a /tmp string in a unit test (mostly a fake path never opened); use a neutral path or useTestTempDir
-R9-vitest::src/BeagleTerm.Frontend/src/lib/components/file-listing/file-listing-rows.svelte.test.ts::file  # debt: R9 migration — a /tmp string in a unit test (mostly a fake path never opened); use a neutral path or useTestTempDir
-R9-vitest::src/BeagleTerm.Frontend/src/lib/components/file-listing/row-path.perf.svelte.test.ts::file  # debt: R9 migration — a /tmp string in a unit test (mostly a fake path never opened); use a neutral path or useTestTempDir
-R9-vitest::src/BeagleTerm.Frontend/src/lib/components/rail/ProjectsLens.mounted.test.ts::file  # debt: R9 migration — a /tmp string in a unit test (mostly a fake path never opened); use a neutral path or useTestTempDir
-R9-vitest::src/BeagleTerm.Frontend/src/lib/components/transfers-tray.mounted.test.ts::file  # debt: R9 migration — a /tmp string in a unit test (mostly a fake path never opened); use a neutral path or useTestTempDir
-R9-vitest::src/BeagleTerm.Frontend/src/lib/stores/agent-attachment.test.ts::file  # debt: R9 migration — a /tmp string in a unit test (mostly a fake path never opened); use a neutral path or useTestTempDir
-R9-vitest::src/BeagleTerm.Frontend/src/lib/stores/database-browser.test.ts::file  # debt: R9 migration — a /tmp string in a unit test (mostly a fake path never opened); use a neutral path or useTestTempDir
-R9-vitest::src/BeagleTerm.Frontend/src/lib/stores/environment.test.ts::file  # debt: R9 migration — a /tmp string in a unit test (mostly a fake path never opened); use a neutral path or useTestTempDir
-R9-vitest::src/BeagleTerm.Frontend/src/lib/stores/inline-pty-interruption.test.ts::file  # debt: R9 migration — a /tmp string in a unit test (mostly a fake path never opened); use a neutral path or useTestTempDir
-R9-vitest::src/BeagleTerm.Frontend/src/lib/stores/overlay-manager.test.ts::file  # debt: R9 migration — a /tmp string in a unit test (mostly a fake path never opened); use a neutral path or useTestTempDir
-R9-vitest::src/BeagleTerm.Frontend/src/lib/stores/rpc.test.ts::file  # debt: R9 migration — a /tmp string in a unit test (mostly a fake path never opened); use a neutral path or useTestTempDir
-R9-vitest::src/BeagleTerm.Frontend/src/lib/stores/session-manager.test.ts::file  # debt: R9 migration — a /tmp string in a unit test (mostly a fake path never opened); use a neutral path or useTestTempDir
-R9-vitest::src/BeagleTerm.Frontend/src/lib/terminal/screen-text.test.ts::file  # debt: R9 migration — a /tmp string in a unit test (mostly a fake path never opened); use a neutral path or useTestTempDir
-R9-vitest::src/BeagleTerm.Frontend/src/lib/utils/agent-cwd-option.test.ts::file  # debt: R9 migration — a /tmp string in a unit test (mostly a fake path never opened); use a neutral path or useTestTempDir
-R9-vitest::src/BeagleTerm.Frontend/src/lib/utils/chat-place.test.ts::file  # debt: R9 migration — a /tmp string in a unit test (mostly a fake path never opened); use a neutral path or useTestTempDir
-R9-vitest::src/BeagleTerm.Frontend/src/lib/utils/dock-identity.test.ts::file  # debt: R9 migration — a /tmp string in a unit test (mostly a fake path never opened); use a neutral path or useTestTempDir
-R9-vitest::src/BeagleTerm.Frontend/src/lib/utils/drop-upload.test.ts::file  # debt: R9 migration — a /tmp string in a unit test (mostly a fake path never opened); use a neutral path or useTestTempDir
-R9-vitest::src/BeagleTerm.Frontend/src/lib/utils/host-path.test.ts::file  # debt: R9 migration — a /tmp string in a unit test (mostly a fake path never opened); use a neutral path or useTestTempDir
-R9-vitest::src/BeagleTerm.Frontend/src/lib/utils/object-actions.test.ts::file  # debt: R9 migration — a /tmp string in a unit test (mostly a fake path never opened); use a neutral path or useTestTempDir
-R9-vitest::src/BeagleTerm.Frontend/src/lib/utils/path-arguments.test.ts::file  # debt: R9 migration — a /tmp string in a unit test (mostly a fake path never opened); use a neutral path or useTestTempDir
-R9-vitest::src/BeagleTerm.Frontend/src/lib/utils/process-place.test.ts::file  # debt: R9 migration — a /tmp string in a unit test (mostly a fake path never opened); use a neutral path or useTestTempDir
-R9-vitest::src/BeagleTerm.Frontend/src/lib/utils/process-resume.test.ts::file  # debt: R9 migration — a /tmp string in a unit test (mostly a fake path never opened); use a neutral path or useTestTempDir
-R9-vitest::src/BeagleTerm.Frontend/src/lib/utils/rail-projects.test.ts::file  # debt: R9 migration — a /tmp string in a unit test (mostly a fake path never opened); use a neutral path or useTestTempDir
-R9-vitest::src/BeagleTerm.Frontend/src/lib/utils/review-list.test.ts::file  # debt: R9 migration — a /tmp string in a unit test (mostly a fake path never opened); use a neutral path or useTestTempDir
-R9-vitest::src/BeagleTerm.Frontend/src/lib/utils/tile-title.test.ts::file  # debt: R9 migration — a /tmp string in a unit test (mostly a fake path never opened); use a neutral path or useTestTempDir
-R9-vitest::src/BeagleTerm.Frontend/src/lib/utils/transfer-commands.test.ts::file  # debt: R9 migration — a /tmp string in a unit test (mostly a fake path never opened); use a neutral path or useTestTempDir
+R9::tests/BeagleTerm.Tests/SessionServer/RuntimeTempPrivateTests.cs::class RuntimeTempPrivateTests  # not debt: names the shared temp directory only to assert the sweep never lists it; reads and writes nothing there
+R9::tests/BeagleTerm.Tests/Pty/DaemonStartScriptShellTests.cs::class PrivateLog  # the product's own old location: the start script removes exactly /tmp/beagle-term-daemon-<uid>-<instance>.log, and the instance is random per test
 R9-playwright::tests/playwright/fixtures/build-layout.ts::file  # debt: R9 migration — move to the tempDir fixture / testTempDir (a remote host path: mktemp -d there)
 R9-playwright::tests/playwright/fixtures/index.ts::file  # debt: R9 migration — move to the tempDir fixture / testTempDir (a remote host path: mktemp -d there)
 R9-playwright::tests/playwright/fixtures/mock-claude.js::file  # debt: R9 migration — move to the tempDir fixture / testTempDir (a remote host path: mktemp -d there)
@@ -217,15 +190,4 @@ R9-playwright::tests/playwright/tests/sessions-rail-hosts.spec.ts::file  # debt:
 R9-playwright::tests/playwright/tests/terminal-names.spec.ts::file  # debt: R9 migration — builds paths under e2eTmpdir(), which is the bare temp directory outside the runner; move to the tempDir fixture / testTempDir
 R9-playwright::tests/playwright/tests/typed-in-order.spec.ts::file  # debt: R9 migration — builds paths under e2eTmpdir(), which is the bare temp directory outside the runner; move to the tempDir fixture / testTempDir
 R9-playwright::tests/playwright/tests/output-meets-command-bar.spec.ts::file  # keep: names e2eTmpdir() only to redact it from captured output ("<temp>"); opens nothing there
-R9-go::tools/bctl/main_test.go::file  # debt: R9 migration — move to t.TempDir() (a fake path never opened: a neutral one)
-R9-go::tools/bctl/operations_test.go::file  # debt: R9 migration — move to t.TempDir() (a fake path never opened: a neutral one)
-R9-go::tools/bctl/paths_test.go::file  # debt: R9 migration — move to t.TempDir() (a fake path never opened: a neutral one)
-R9-go::tools/bctl/project_cli_test.go::file  # debt: R9 migration — move to t.TempDir() (a fake path never opened: a neutral one)
-R9-go::tools/bctl/resume_test.go::file  # debt: R9 migration — move to t.TempDir() (a fake path never opened: a neutral one)
-R9-go::tools/bctl/shortdir_test.go::file  # debt: R9 migration — move to t.TempDir() (a fake path never opened: a neutral one)
-R9-go::tools/bctl/tmux_test.go::file  # debt: R9 migration — move to t.TempDir() (a fake path never opened: a neutral one)
-R9-go::tools/bctl/widget_test.go::file  # debt: R9 migration — move to t.TempDir() (a fake path never opened: a neutral one)
-R9-go::tools/bctl/safesock_test.go::file  # debt: R9 migration — arrived from main after the rule was written; shortDir: use shortTempDir(t)
 
-R9::tests/BeagleTerm.Tests/Pty/DaemonStartScriptShellTests.cs::class PrivateLog  # the product's own old location: the start script removes exactly /tmp/beagle-term-daemon-<uid>-<instance>.log, and the instance is random per test
-R9::tests/BeagleTerm.Tests/SessionServer/RuntimeTempPrivateTests.cs::class RuntimeTempPrivateTests  # not debt: names the shared temp directory only to assert the sweep never lists it; reads and writes nothing there

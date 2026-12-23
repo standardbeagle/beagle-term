@@ -462,12 +462,13 @@ public class TestHygieneInvariantTests
         "tests/BeagleTerm.Tests/Utilities/ShortSocketDir.cs",
         "src/BeagleTerm.Frontend/src/test-setup/temp-dir.ts",
         "tests/playwright/fixtures/temp.ts",
+        "tools/bctl/shortdir_test.go", // shortTempDir ALONE (its test is shortdir_fit_test.go, under the rule)
     ];
 
     private const string R9Remedy =
         "Take the test's own directory and keep everything it writes inside it: `using var dir = TestTempDir.Create(\"x\")` " +
         "(C#), `const dir = useTestTempDir()` (vitest, src/test-setup/temp-dir.ts), `testTempDir(testInfo)` (Playwright, " +
-        "fixtures/temp.ts), `t.TempDir()` (Go). A product location goes through BeagleTermPaths, which the test host already " +
+        "fixtures/temp.ts), `t.TempDir()` (Go; `shortTempDir(t)` for a socket). A product location goes through BeagleTermPaths, which the test host already " +
         "points at its private root. A fake path that is never opened is a neutral one (\"/work/x\"), not /tmp.";
 
     [Fact]
