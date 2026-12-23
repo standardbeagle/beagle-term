@@ -72,6 +72,7 @@ public sealed class HostHeldInputTests : IAsyncLifetime
     {
         private readonly HostPtyConnection _connection;
         private readonly MemoryStream _text = new();
+        private readonly CancellationTokenSource _stop = new();
         private volatile bool _stores;
 
         public Taker(HostPtyConnection connection, bool stores = false)
@@ -92,17 +93,28 @@ public sealed class HostHeldInputTests : IAsyncLifetime
             _connection.Stored();
         }
 
+        /// <summary>Reads no more, as a server that hands its terminals over: a read that goes on would take the terminal back.</summary>
+        public async Task StopAsync()
+        {
+            await _stop.CancelAsync();
+            await Ended.WaitAsync(TestTimeouts.Hang);
+        }
+
         public void Type(string keys) => _connection.WriterStream.Write(Encoding.UTF8.GetBytes(keys));
         public void Resize() => _connection.Resize(100, 40);
 
         private async Task ReadAsync()
         {
             var buffer = new byte[16 * 1024];
-            while (await _connection.ReaderStream.ReadAsync(buffer) is > 0 and var n)
+            try
             {
-                lock (_text) _text.Write(buffer, 0, n);
-                if (_stores) _connection.Stored();
+                while (await _connection.ReaderStream.ReadAsync(buffer, _stop.Token) is > 0 and var n)
+                {
+                    lock (_text) _text.Write(buffer, 0, n);
+                    if (_stores) _connection.Stored();
+                }
             }
+            catch (OperationCanceledException) { }
         }
     }
 
@@ -195,6 +207,11 @@ public sealed class HostHeldInputTests : IAsyncLifetime
         taker.Type(new string('p', 3 * PtyHostProtocol.MaxOutputChunk));
 
         await StaysAtAsync(taker, OutputOnly + RingRoom.InputAllowance);
+
+        // And the key after it is another.
+        taker.Type("k");
+
+        await StaysAtAsync(taker, OutputOnly + 2 * RingRoom.InputAllowance);
     }
 
     /// <summary>
@@ -303,6 +320,7 @@ public sealed class HostHeldInputTests : IAsyncLifetime
         const int stored = 300_000;
         first.SendControl(new JsonObject { ["op"] = "ack", ["session"] = before.Session, ["offset"] = stored });
         await ReadsToAsync(before, stored + OutputOnly);
+        await before.StopAsync();
         await using var second = await ConnectAsync();
 
         var after = new Taker(await second.AttachAsync(before.Session, stored, before.Pid, CancellationToken.None), stores: true);

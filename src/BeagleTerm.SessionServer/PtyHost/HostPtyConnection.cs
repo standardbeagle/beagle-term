@@ -95,6 +95,8 @@ internal sealed class HostPtyConnection : IPtyConnection, IExitStatusKnowledge
     /// <summary>
     /// Everything the reads so far returned is in the screen and in the buffer for the window: the host need not keep it any
     /// longer, and reads on. Called after every read, whether a window is attached or not.
+    /// A possible start of a secret counts too: the redactor holds it for 150 ms, and a server that goes in that time leaves it to
+    /// the next one, which replays the output since the last note.
     /// </summary>
     internal void Stored()
     {

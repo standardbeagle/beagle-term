@@ -502,6 +502,8 @@ internal sealed class HostSession
             _badAckLogged = false;
             _attachNo++;
             _exitToldTo = null;
+            // What the one before it left unfinished is not continued by this one's first key.
+            _input.Writer.TryWrite([]);
             RoomMayBeMadeLocked();
         }
         return (offset, gap, previous);
@@ -907,6 +909,11 @@ internal sealed class HostSession
             var continues = false;
             await foreach (var data in _input.Reader.ReadAllAsync().ConfigureAwait(false))
             {
+                if (data.Length == 0)
+                {
+                    continues = false;
+                    continue;
+                }
                 var pending = continues ? 0 : 1;
                 // Once it is written, not when it arrives: the reader could be done with the little more it may read before the
                 // program can have the input.

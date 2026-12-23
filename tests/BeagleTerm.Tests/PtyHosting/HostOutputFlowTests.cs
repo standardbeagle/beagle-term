@@ -337,12 +337,56 @@ public sealed partial class HostOutputFlowTests : IAsyncLifetime
             if (next is not null) await next.DisposeAsync();
         }
 
-        static async Task<Daemon> StartAsync(Daemon daemon)
+    }
+
+    private static async Task<Daemon> StartAsync(Daemon daemon)
+    {
+        daemon.CrashRecovery = true;
+        daemon.TakesCrashLeftovers = true;
+        await daemon.StartAsync();
+        return daemon;
+    }
+
+    /// <summary>
+    /// The server goes after it has stored as much as the host lets a program write, and before it leaves the next note. The host
+    /// counts from the note again, where the next server attaches: what that one replays has to be acknowledged too, or the
+    /// program waits for a read and the read for the program.
+    /// </summary>
+    [SkippableFact]
+    public async Task AServerThatCrashes_WithAsMuchStoredAsTheHostReadsAhead_DoesNotLeaveTheProgramWaiting()
+    {
+        Skip.If(OperatingSystem.IsWindows(), "how much a program's output is in the host is only known on Unix");
+        const int ahead = KeptByTheHost - BeagleTerm.PtyHost.RingRoom.InputReserve;
+        UseHost("--longest-wait-ms", $"{4 * TestTimeouts.Hang.TotalMilliseconds:0}");
+        var first = await StartAsync(Daemon.CreateIsolatedForTests());
+        Daemon? next = null;
+        try
         {
-            daemon.CrashRecovery = true;
-            daemon.TakesCrashLeftovers = true;
-            await daemon.StartAsync();
-            return daemon;
+            await using (var window = await Window.OpenAsync(first))
+                await window.SpawnAsync(("/bin/sh", ["-c", $"stty -opost -echo; while [ ! -e '{In("go")}' ]; do sleep 0.05; done; " +
+                    $"head -c {ahead} /dev/zero | tr '\\0' x; while [ ! -e '{In("more")}' ]; do sleep 0.05; done; " +
+                    $"head -c 200000 /dev/zero | tr '\\0' y; : > '{In("done")}'; while [ ! -e '{In("end")}' ]; do sleep 0.05; done"]), usePty: true);
+            await first.WriteCrashNotesAsync();
+            await using (var looker = await ConnectAsync())
+            {
+                var session = Assert.Single(await looker.ListAsync(CancellationToken.None)).Session;
+                Say("go");
+                await UntilAsync(async () => (await looker.ReadNoteAsync(session, CancellationToken.None))?.StoredTo == ahead, "the server to store it all");
+            }
+
+            await first.CrashForTestsAsync();
+            first.KeepStateRootOnDisposeForTests = true;
+            await first.DisposeAsync();
+            next = await StartAsync(Daemon.CreateSuccessorForTests(first));
+            Say("more");
+
+            await UntilAsync(() => Task.FromResult(Wrote), "the program to go on");
+            Say("end");
+        }
+        finally
+        {
+            await first.DisposeAsync();
+            if (next is not null) await next.DisposeAsync();
         }
     }
 

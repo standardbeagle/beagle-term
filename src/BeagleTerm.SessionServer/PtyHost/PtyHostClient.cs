@@ -242,13 +242,17 @@ internal sealed class PtyHostClient : IAsyncDisposable
 
     internal void SendInput(uint session, ReadOnlySpan<byte> data)
     {
+        if (data.Length == 0) return;
+        // An input that ends with a full frame would be taken as unfinished: an empty one ends it, for a host that asks
+        // (PtyHostProtocol.InputContinues).
+        var ends = data.Length % PtyHostProtocol.MaxOutputChunk == 0 && Has(PtyHostProtocol.Features.Ack);
         while (data.Length > 0)
         {
-            // An input that ends with a full frame would be taken as unfinished (PtyHostProtocol.InputContinues).
-            var n = data.Length == PtyHostProtocol.MaxOutputChunk ? data.Length - 1 : Math.Min(PtyHostProtocol.MaxOutputChunk, data.Length);
+            var n = Math.Min(PtyHostProtocol.MaxOutputChunk, data.Length);
             Enqueue(PtyHostFrames.Input(session, data[..n]));
             data = data[n..];
         }
+        if (ends) Enqueue(PtyHostFrames.Input(session, []));
     }
 
     internal void SendControl(JsonObject message) => Enqueue(PtyHostFrames.Control(message));

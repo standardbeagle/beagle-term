@@ -85,8 +85,8 @@ public static class PtyHostProtocol
     }
 
     /// <summary>
-    /// Whether an input frame of this many bytes is continued by the next one of its session: a full frame is, and an input
-    /// never ends with one (<c>PtyHostClient.SendInput</c>), so a paste of many frames is still one input.
+    /// Whether an input frame of this many bytes is continued by the next one of its session: a full frame is, so a paste of many
+    /// frames is still one input. One that ends with a full frame is ended by an empty one (<c>PtyHostClient.SendInput</c>).
     /// </summary>
     public static bool InputContinues(int bytes) => bytes == MaxOutputChunk;
 
