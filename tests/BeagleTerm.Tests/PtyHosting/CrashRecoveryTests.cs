@@ -144,14 +144,27 @@ public sealed class CrashRecoveryTests : IAsyncLifetime
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { return false; }
     }
 
-    private static async Task<int?> AttemptsOfAsync(string processId)
+    private static async Task<int?> AttemptsOfAsync(string processId) => (await ListedAsync(processId))?.Note.Attempts;
+
+    /// <summary>What the host lists for a terminal, found by the note its server left; null when it lists none.</summary>
+    private static async Task<(HostSessionInfo Session, CrashNote Note)?> ListedAsync(string processId)
     {
         using var cts = new CancellationTokenSource(TestTimeouts.Hang);
         var host = await PtyHostRouting.ExistingAsync(cts.Token);
         foreach (var s in await host!.ListAsync(cts.Token))
             if (await host.ReadNoteAsync(s.Session, cts.Token) is { } kept && CrashNote.Read(kept.Note) is { } note && note.Process!.Id == processId)
-                return note.Attempts;
+                return (s, note);
         return null;
+    }
+
+    private static async Task HostSaysItEndedAsync(string processId)
+    {
+        var until = DateTime.UtcNow + TestTimeouts.Hang;
+        while (await ListedAsync(processId) is not { Session.Exited: true })
+        {
+            Assert.True(DateTime.UtcNow < until, "the host never listed the terminal as ended");
+            await Task.Delay(50);
+        }
     }
 
     private static void SkipUnlessShell() =>
@@ -455,12 +468,13 @@ public sealed class CrashRecoveryTests : IAsyncLifetime
             await CrashAsync(first);
 
             var silent = true;
+            var refusals = 0;
             next = Daemon.CreateSuccessorForTests(first);
             next.CrashRecoveryWait = TimeSpan.Zero;
             next.UnansweredForTests = id =>
             {
                 if (id != to) return false;
-                if (Volatile.Read(ref silent)) return true;
+                if (Volatile.Read(ref silent)) { Interlocked.Increment(ref refusals); return true; }
                 if (program == "ends meanwhile") End(pid); // listed as running by now
                 return false;
             };
@@ -485,13 +499,22 @@ public sealed class CrashRecoveryTests : IAsyncLifetime
             Assert.True(sent.GetProperty("results")[0].GetProperty("delivered").GetBoolean());
             Assert.Empty(await PeekAsync(from));
 
+            var until = DateTime.UtcNow + TestTimeouts.Hang;
             if (program == "ended before")
             {
                 End(pid);
                 await AssertEndsAsync(pid, "the program was killed");
+                // The take-over goes by the host's word, which follows the pid's end: until then it lists the terminal as running.
+                await HostSaysItEndedAsync(to);
+                // A pass under way may hold the host's list from before that. Once it is refused, every later one asks anew.
+                var refused = Volatile.Read(ref refusals);
+                while (Volatile.Read(ref refusals) == refused)
+                {
+                    Assert.True(DateTime.UtcNow < until, "no pass tried it again");
+                    await next.RetryLeftAsync(CancellationToken.None);
+                }
             }
             Volatile.Write(ref silent, false);
-            var until = DateTime.UtcNow + TestTimeouts.Hang;
             while (next.LeftRunning.StillRunning.Count > 0)
             {
                 Assert.True(DateTime.UtcNow < until, "it was never taken over");
