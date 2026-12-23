@@ -171,6 +171,7 @@
   class:exited={process.state === 'exited'}
   class:project={!!face}
   style:--project-color={face?.color ?? null}
+  tabindex="-1"
   bind:this={iconEl}
   onclick={onUndock}
   onkeydown={(e) => {

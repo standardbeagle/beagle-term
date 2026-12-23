@@ -324,6 +324,7 @@
   data-lead-kind={identity.leadKind}
   style:--agent-color={identity.color}
   style:--project-color={face?.color ?? null}
+  tabindex="-1"
   bind:this={cardEl}
   onclick={onUndock}
   onkeydown={(e) => {

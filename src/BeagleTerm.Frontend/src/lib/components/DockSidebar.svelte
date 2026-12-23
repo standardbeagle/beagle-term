@@ -581,6 +581,11 @@
 
   function onDockFocusIn(e: FocusEvent) {
     const target = e.target as HTMLElement | null;
+    // A press or a drag lands on the card, since its button takes no pointer: the button gets the keyboard.
+    if (target?.classList?.contains('dock-card')) {
+      target.querySelector<HTMLElement>(':scope > .dock-open')?.focus({ preventScroll: true });
+      return;
+    }
     const id = target?.classList?.contains('dock-open') ? target.closest<HTMLElement>('.dock-card')?.dataset.processId : undefined;
     if (id) selectedId = id;
   }

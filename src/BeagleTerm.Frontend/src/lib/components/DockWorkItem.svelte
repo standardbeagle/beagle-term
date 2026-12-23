@@ -152,6 +152,7 @@
   class:project={!!face}
   class:alarm={item.alarm}
   style:--project-color={face?.color ?? null}
+  tabindex="-1"
   bind:this={el}
   onclick={press}
   onkeydown={(e) => {
