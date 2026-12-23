@@ -876,6 +876,9 @@
     });
   }
 
+  // What a console started and moved away is followed here, not in the console: its own desktop may be closed by then.
+  $effect(() => consoleMoves.followTerminals(desktopStore.desktops, desktopStore.locateDaemonProcessPane));
+
   // Auto-watch remote listeners for every connected non-local session manager. Covers both
   // freshly connected sessions and restored/adopted ones (sm:connected doesn't fire for the
   // latter). ensureWatching is idempotent; the backend ignores non-SSH connections.
