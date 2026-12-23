@@ -257,29 +257,34 @@ const visible = (page: Page, shows: string) => page.locator(shows).locator('visi
 /**
  * What the page has asked the backend. `open`: requests that get an answer (lib/stores/rpc.ts gives those one id in two
  * fields; the file tree's listings have one). `told`: messages with an id that may only ever hear of a failure. `failed`:
- * refusals no screen has been charged with yet.
+ * refusals not reported yet. `screen` is the one being looked at, and each request keeps the one it was sent from.
  */
-interface Asked { links: Set<object>; open: Map<string, string>; told: Map<string, string>; failed: string[] }
+interface Sent { type: string; screen: string }
+interface Asked { screen: string; links: Set<object>; open: Map<string, Sent>; told: Map<string, Sent>; failed: string[] }
 const asked = new WeakMap<Page, Asked>();
 /** Reads the page's link to the backend from its start, so it has to be called before the page loads. */
 function watchRequests(page: Page): void {
-  const state: Asked = { links: new Set(), open: new Map(), told: new Map(), failed: [] };
+  const state: Asked = { screen: 'start', links: new Set(), open: new Map(), told: new Map(), failed: [] };
   asked.set(page, state);
-  const read = (frame: { payload: string | Buffer }, sent: boolean) => {
+  const refused = ({ type, screen }: Sent, why: string) => {
+    const what = `${type} (${why.slice(0, 120)})`;
+    if (!RIGHTLY_REFUSED[screen]?.includes(what)) state.failed.push(`${what}, asked by ${screen}`);
+  };
+  const read = (frame: { payload: string | Buffer }, bySelf: boolean) => {
     let m: { type?: string; payload?: Record<string, unknown> | null };
     try { m = JSON.parse(String(frame.payload)); } catch { return; }
     const id = m.payload?.correlationId ?? m.payload?.requestId;
     if (!m.type || typeof id !== 'string') return;
-    if (sent) {
+    if (bySelf) {
       if (m.type === 'rpc:cancel') state.open.delete(id);
-      else (m.payload!.correlationId === m.payload!.requestId || /^filetree:(list|stat)$/.test(m.type) ? state.open : state.told).set(id, m.type);
+      else (m.payload!.correlationId === m.payload!.requestId || /^filetree:(list|stat)$/.test(m.type) ? state.open : state.told).set(id, { type: m.type, screen: state.screen });
       return;
     }
-    const type = state.open.get(id) ?? state.told.get(id);
-    if (!type || m.type === 'rpc:progress') return;
+    const sent = state.open.get(id) ?? state.told.get(id);
+    if (!sent || m.type === 'rpc:progress') return;
     state.open.delete(id);
     const { error, ok, success } = m.payload!;
-    if (/(^|:)error$/.test(m.type) || error || ok === false || success === false) state.failed.push(`${type} (${String(m.payload!.message ?? m.payload!.reason ?? error ?? m.type).slice(0, 120)})`);
+    if (/(^|:)error$/.test(m.type) || error || ok === false || success === false) refused(sent, String(m.payload!.message ?? m.payload!.reason ?? error ?? m.type));
   };
   page.on('websocket', (ws) => {
     if (new URL(ws.url()).pathname !== '/ws') return; // Vite's
@@ -287,7 +292,7 @@ function watchRequests(page: Page): void {
     // held and a line of its own as soon as it is open, so the first frame is the sign that the link is up.
     ws.on('framesent', (f) => { state.links.add(ws); read(f, true); });
     ws.on('framereceived', (f) => { state.links.add(ws); read(f, false); });
-    ws.on('close', () => { state.links.delete(ws); state.failed.push(...[...state.open.values()].map((type) => `${type} (link lost)`)); state.open.clear(); });
+    ws.on('close', () => { state.links.delete(ws); state.open.forEach((s) => refused(s, 'link lost')); state.open.clear(); });
   });
 }
 
@@ -310,15 +315,16 @@ type Answered = () => Promise<void>;
 function fromHere(page: Page, id: string): Answered {
   const state = asked.get(page)!;
   const before = new Set(state.open.keys());
+  state.screen = id;
   return async () => {
     // An answer can lead to the next question, so nothing may be open for three looks in a row.
     let quiet = 0;
     await expect.poll(() => {
-      const waiting = state.links.size === 1 ? [...state.open].filter(([x]) => !before.has(x)).map(([, type]) => type) : [`${state.links.size} links to the backend`];
+      const waiting = state.links.size === 1 ? [...state.open].filter(([x]) => !before.has(x)).map(([, s]) => s.type) : [`${state.links.size} links to the backend`];
       quiet = waiting.length ? 0 : quiet + 1;
       return waiting.length ? waiting.join(', ') : quiet >= 3 ? 'all answered' : 'settling';
     }, { message: `${id}: what it asked for is answered`, intervals: [100], timeout: 20_000 }).toBe('all answered');
-    const refused = state.failed.splice(0).filter((r) => !RIGHTLY_REFUSED[id]?.includes(r));
+    const refused = state.failed.splice(0);
     if (refused.length) throw new Error(`${id}: the backend refused ${[...new Set(refused)].join(', ')}`);
   };
 }
