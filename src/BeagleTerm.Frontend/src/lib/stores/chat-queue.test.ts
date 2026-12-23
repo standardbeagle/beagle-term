@@ -8,9 +8,14 @@ vi.mock('$lib/stores/rpc', () => ({
   }
 }));
 
-import { chipLabel, composerSendAction, parseChatQueue, parseSentItem, sameQueueTarget, sendQueueOp } from './chat-queue';
+import { chipLabel, composerSendAction, parseChatQueue, parseSentItem, sameQueueTarget, sendQueueOp, waitingCount } from './chat-queue';
 
 describe('composerSendAction — what Enter does in a chat with a queue', () => {
+  it('is a new thread with Alt held, turn or no turn', () => {
+    expect(composerSendAction(false, false, true)).toBe('thread');
+    expect(composerSendAction(true, false, true)).toBe('thread');
+  });
+
   it('sends when no turn runs, queues while one does', () => {
     expect(composerSendAction(false, false)).toBe('send');
     expect(composerSendAction(true, false)).toBe('queue');
@@ -23,6 +28,16 @@ describe('composerSendAction — what Enter does in a chat with a queue', () => 
 });
 
 describe('parseChatQueue', () => {
+  it('reads a message on its way to a thread, and the threads the chat started', () => {
+    const q = parseChatQueue({
+      items: [{ id: 'm', text: 'x', state: 'moving', thread: { cwd: '/w', branch: 'thread/m', uncommitted: 2 } }, { id: 'n', text: 'y', state: 'moving' }],
+      threads: [{ id: 't', text: 'z', chatId: 'p2', branch: 'thread/t', uncommitted: 3 }, { id: 'broken' }]
+    })!;
+    expect(q.items.map((i) => [i.state, i.threadReady])).toEqual([['moving', true], ['moving', false]]);
+    expect(q.threads).toEqual([{ id: 't', text: 'z', chatId: 'p2', branch: 'thread/t', uncommitted: 3 }]);
+    expect(waitingCount(q)).toBe(0);
+  });
+
   it('reads the daemon wire shape', () => {
     const q = parseChatQueue({
       items: [
@@ -35,12 +50,13 @@ describe('parseChatQueue', () => {
     });
     expect(q).toEqual({
       items: [
-        { id: 'a', text: 'one', state: 'queued', createdAt: 5, interrupt: false },
-        { id: 'b', text: 'two', state: 'uncertain', createdAt: 6, interrupt: true }
+        { id: 'a', text: 'one', state: 'queued', createdAt: 5, interrupt: false, threadReady: false },
+        { id: 'b', text: 'two', state: 'uncertain', createdAt: 6, interrupt: true, threadReady: false }
       ],
       paused: 'You stopped the turn.',
       heldForUpgrade: true,
-      interrupting: 'b'
+      interrupting: 'b',
+      threads: []
     });
   });
 
@@ -48,7 +64,7 @@ describe('parseChatQueue', () => {
     expect(parseChatQueue(undefined)).toBeNull();
     expect(parseChatQueue('x')).toBeNull();
     const q = parseChatQueue({ items: [{ id: '', text: 'x' }, { text: 'no id' }, { id: 'ok', text: 't', state: 'bogus' }] });
-    expect(q?.items).toEqual([{ id: 'ok', text: 't', state: 'queued', createdAt: 0, interrupt: false }]);
+    expect(q?.items).toEqual([{ id: 'ok', text: 't', state: 'queued', createdAt: 0, interrupt: false, threadReady: false }]);
     expect(q?.paused).toBeNull();
   });
 

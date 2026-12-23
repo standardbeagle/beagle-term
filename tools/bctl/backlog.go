@@ -150,16 +150,8 @@ func backlogRefusalText(err error) string {
 	if !errors.As(err, &rpc) {
 		return err.Error()
 	}
-	var d struct {
-		Reason     string `json:"reason"`
-		Candidates []struct {
-			Key  string `json:"key"`
-			Name string `json:"name"`
-		} `json:"candidates"`
-	}
-	_ = json.Unmarshal(rpc.Data, &d)
 	msg := rpc.Message
-	switch d.Reason {
+	switch rpc.Reason() {
 	case "unknown-project":
 		msg += " (name one with --project: a key, a name or a path inside a checkout)"
 	case "ambiguous-project":
@@ -171,12 +163,8 @@ func backlogRefusalText(err error) string {
 	case "not-queued":
 		msg += " (it has started)"
 	}
-	if len(d.Candidates) > 0 {
-		var c []string
-		for _, x := range d.Candidates {
-			c = append(c, fmt.Sprintf("%s (%s)", x.Name, x.Key))
-		}
-		msg += ": " + strings.Join(c, ", ")
+	if text := candidatesText(rpc); text != "" {
+		msg += ": " + text
 	}
 	return msg
 }

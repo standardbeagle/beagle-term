@@ -1,3 +1,5 @@
+import { askText } from './ask-text';
+
 /**
  * What an attention signal SAYS — one wording for every producer.
  *
@@ -31,7 +33,7 @@ export function attentionReason(kind: AttentionKind, who: string, detail?: strin
   // One line: the drawer and the toast collapse newlines, so a second line would run into the first.
   switch (kind) {
     case 'needs-input':
-      return said ? `${name}: ${said}` : `${name} is waiting for you`;
+      return said ? `${name}: ${askText(said) ?? said}` : `${name} is waiting for you`;
     case 'finished':
       return said ? `${name} finished: ${said}` : `${name} finished`;
     case 'notice':

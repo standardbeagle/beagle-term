@@ -26,7 +26,8 @@ import { terminalPlaces } from '$lib/stores/terminal-places.svelte';
 import { notificationStore } from '$lib/stores/notifications.svelte';
 import { interruptions } from '$lib/stores/interruptions.svelte';
 import { restoreStatus } from '$lib/stores/restore-status.svelte';
-import type { DesktopProcess, ProcessSource } from '$lib/types/desktop';
+import type { DesktopProcess } from '$lib/types/desktop';
+import { connectionKindFromUri } from '$lib/utils/connection';
 import type { DesktopContext } from './desktop-shared';
 
 /**
@@ -286,14 +287,7 @@ export function createProcessSessions(deps: ProcessSessionDeps) {
       return { source: { kind: sm.connectionKind, uri: sm.connectionUri, cwd } };
     }
     if (!host.includes('://')) return {};
-    const scheme = host.toLowerCase();  // case-insensitive, as the backend parses it
-    const kind: ProcessSource['kind'] =
-      scheme.startsWith('wsl://') ? 'wsl'
-      : scheme.startsWith('ssh://') ? 'ssh'
-      : scheme.startsWith('docker://') ? 'docker'
-      : scheme.startsWith('psremote://') ? 'psremote'
-      : 'workspace';
-    return { source: { kind, uri: host, cwd } };
+    return { source: { kind: connectionKindFromUri(host), uri: host, cwd } };
   }
 
   /**

@@ -735,6 +735,127 @@ public sealed class SmHandlerNoResultTests : IDisposable
         Assert.False(_registry.TryGet("sm-dead", out _));
     }
 
+    /// <summary>
+    /// A tile opened on a terminal another session runs (one started from the backlog) has a session of its own.
+    /// The daemon's disconnect ends nothing outside the session it names, so the terminal is stopped by its id too,
+    /// or closing the tile left it running with nothing pointing at it.
+    /// </summary>
+    [Fact]
+    public async Task Disconnect_OfATile_AlsoStopsItsTerminal_WhicheverSessionRunsIt()
+    {
+        _registry.Register("sm-1", new LocalTransportConfig());
+        _bridge.NextResult = """{ "disconnected": true, "stopped": true, "found": true }""";
+
+        await Dispatch("sm:disconnect", TileEnding);
+
+        Assert.Equal(["sm.disconnect", "sm.stop"], _bridge.Sent);
+        Assert.Equal("""{"processId":"p1"}""", _bridge.SentParams[1].GetRawText());
+        var (type, payload) = SingleMessage();
+        Assert.Equal("sm:disconnected", type);
+        Assert.False(payload.TryGetProperty("terminalKept", out _));
+        Assert.False(_registry.TryGet("sm-1", out _));
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Disconnect_OfATile_WhoseTerminalCouldNotBeStopped_SaysSo(bool refused)
+    {
+        _registry.Register("sm-1", new LocalTransportConfig());
+        _bridge.NextResult = """{ "disconnected": true }""";
+        _bridge.OnRequest = method =>
+        {
+            if (method != "sm.stop") return;
+            if (refused) _bridge.NextError = "Another window holds it";
+            else _bridge.DeadForNextRequests = 1;
+        };
+
+        await Dispatch("sm:disconnect", TileEnding);
+
+        // The session is gone whatever became of the terminal: the page must drop it, and hear of the rest.
+        var (type, payload) = SingleMessage();
+        Assert.Equal("sm:disconnected", type);
+        Assert.False(string.IsNullOrEmpty(payload.GetProperty("terminalKept").GetString()));
+        if (refused) Assert.Equal("Another window holds it", payload.GetProperty("terminalKept").GetString());
+        Assert.False(_registry.TryGet("sm-1", out _));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Disconnect_OfATile_ThroughAnUnknownSession_IsStoppedOnTheLocalDaemonOnlyWhenItKnewIt(bool found)
+    {
+        // Not registered (the backend restarted): the request goes to the local daemon, whatever host the terminal is on.
+        _registry.Unregister("sm-1");
+        _bridge.NextResult = found ? """{ "disconnected": true, "found": true }""" : """{ "disconnected": true, "found": false }""";
+
+        await Dispatch("sm:disconnect", TileEnding);
+
+        Assert.Equal(found ? ["sm.disconnect", "sm.stop"] : ["sm.disconnect"], _bridge.Sent);
+        var payload = SingleMessage().Payload;
+        Assert.Equal(!found, payload.TryGetProperty("terminalUnasked", out var unasked));
+        if (!found) Assert.False(string.IsNullOrEmpty(unasked.GetString()));
+        Assert.False(payload.TryGetProperty("terminalKept", out _));
+    }
+
+    [Fact]
+    public async Task Disconnect_OfATile_WhoseDaemonWasReplaced_CountsItsTerminalAsEnded()
+    {
+        _registry.Register("sm-1", new LocalTransportConfig());
+        Assert.NotNull(_registry.RetireWithDaemon("sm-1"));
+
+        await Dispatch("sm:disconnect", TileEnding);
+
+        // The new daemon is not asked, so one that cannot be reached is no reason to warn.
+        Assert.Empty(_bridge.Sent);
+        var (type, payload) = SingleMessage();
+        Assert.Equal("sm:disconnected", type);
+        Assert.False(payload.TryGetProperty("terminalKept", out _));
+        Assert.False(payload.TryGetProperty("terminalUnasked", out _));
+    }
+
+    [Fact]
+    public async Task Detach_OfAConsole_NamesNothing_SoItsShellAndTerminalsRunOn()
+    {
+        _registry.Register("sm-1", new LocalTransportConfig());
+        _bridge.NextResult = """{ "disconnected": true, "retained": true }""";
+
+        await Dispatch("sm:disconnect", """
+            { "sessionManagerId": "sm-1", "correlationId": "c-1", "keepTerminal": true,
+              "ending": { "processId": "tab", "type": "powershell", "shownDaemonProcessIds": ["p1"] } }
+            """);
+
+        Assert.Equal(["sm.disconnect"], _bridge.Sent);
+        Assert.False(_bridge.SentParams[0].TryGetProperty("processIds", out _));
+    }
+
+    [Fact]
+    public async Task Detach_OfATile_LeavesItsTerminalRunning()
+    {
+        _registry.Register("sm-1", new LocalTransportConfig());
+        _bridge.NextResult = """{ "disconnected": true }""";
+
+        await Dispatch("sm:disconnect", TileEnding.Replace("\"ending\"", "\"keepTerminal\": true, \"ending\""));
+
+        Assert.Equal(["sm.disconnect"], _bridge.Sent);
+        // Nor named to the daemon, which ends whatever a disconnect names: only the tile's own shell is.
+        Assert.Equal(["tile"], _bridge.SentParams[0].GetProperty("processIds").EnumerateArray().Select(e => e.GetString()));
+    }
+
+    [Fact]
+    public async Task Disconnect_OfAConsole_StopsNoTerminalById()
+    {
+        _registry.Register("sm-1", new LocalTransportConfig());
+        _bridge.NextResult = """{ "disconnected": true }""";
+
+        await Dispatch("sm:disconnect", """{ "sessionManagerId": "sm-1", "ending": { "processId": "tab", "type": "powershell" } }""");
+
+        Assert.Equal(["sm.disconnect"], _bridge.Sent);
+    }
+
+    private const string TileEnding =
+        """{ "sessionManagerId": "sm-1", "correlationId": "c1", "ending": { "processId": "tile", "type": "pty", "sessionKey": "tile", "daemonProcessId": "p1" } }""";
+
     // --- The reconnect controls answer ---------------------------------------------------------
 
     [Fact]
@@ -855,6 +976,9 @@ public sealed class SmHandlerNoResultTests : IDisposable
         /// <summary>When set, every answer is a JSON-RPC error with this message.</summary>
         public string? NextError { get; set; }
 
+        /// <summary>Called with each method before it is answered, so a test can change what the answer is.</summary>
+        public Action<string>? OnRequest { get; set; }
+
         /// <summary>Methods this daemon does not know (an older build): refused as the daemon refuses them.</summary>
         public HashSet<string> UnknownMethods { get; } = [];
 
@@ -875,6 +999,7 @@ public sealed class SmHandlerNoResultTests : IDisposable
                 return Task.FromResult(new JsonRpcResponse(1L, resultFor(method) is { } raw ? JsonDocument.Parse(raw).RootElement.Clone() : null, null));
             Sent.Add(method);
             SentParams.Add(JsonSerializer.SerializeToElement(@params));
+            OnRequest?.Invoke(method);
             if (DeadForNextRequests > 0)
             {
                 DeadForNextRequests--;
