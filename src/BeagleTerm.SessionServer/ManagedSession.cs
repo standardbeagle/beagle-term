@@ -1,3 +1,4 @@
+using BeagleTerm.PtyHost;
 using BeagleTerm.Terminal;
 using Porta.Pty;
 
@@ -32,6 +33,11 @@ internal sealed class ManagedSession : IExitedPtyHolder
     /// </summary>
     private readonly PtyExitTracker _exit = new();
     private int? PendingExitCode => _exit.Code;
+    /// <summary>How long its output is still read once its program has ended.</summary>
+    private ExitDrain _drain;
+
+    /// <summary>The clock of that drain; tests set theirs before the read starts.</summary>
+    internal TimeProvider DrainClock { set => _drain = new ExitDrain(value, ManagedProcess.MayFlood(_connection)); }
 
     /// <summary>How many 100ms polls the read loop spends, after EOF, waiting for the exit (5s).</summary>
     internal int ExitWaitPolls { get; set; } = 50;
@@ -101,6 +107,7 @@ internal sealed class ManagedSession : IExitedPtyHolder
         Command = command;
         Cwd = cwd;
         _connection = connection;
+        _drain = new ExitDrain(TimeProvider.System, ManagedProcess.MayFlood(connection));
         // Screen mode: reattach paints the emulator's current screen. The session.* id-space used
         // to replay the ring instead while process.* painted — one tmux contract, two mechanisms,
         // and only one of them showed a full-screen program correctly.
@@ -118,10 +125,8 @@ internal sealed class ManagedSession : IExitedPtyHolder
     {
         _readCts = new CancellationTokenSource();
 
-        // A program that ended before this: its event came before there was a read to bound, or before
-        // anyone listened. Either way the read gets the drain timeout now (see ManagedProcess.SettleEarlierExit).
+        // A program that ended before anyone listened (see ManagedProcess.SettleEarlierExit).
         if (_exit.MissedExit(_connection) is { } missed) OnExited(missed);
-        else if (PendingExitCode is not null) _readCts.CancelAfter(TimeSpan.FromSeconds(2));
         _readTask = ReadOutputAsync(_readCts.Token);
     }
 
@@ -298,8 +303,8 @@ internal sealed class ManagedSession : IExitedPtyHolder
         Volatile.Write(ref _frozen, 0);
         if (Volatile.Read(ref _disposed) == 1) return;
         var old = _readCts;
-        old?.Dispose();
         StartReading();
+        old?.Dispose();
     }
 
     internal string? SnapshotForHandover() => _pump.SnapshotForHandover();
@@ -326,6 +331,10 @@ internal sealed class ManagedSession : IExitedPtyHolder
         // and as many notifications, each of which costs the page a dispatch whatever its size.
         var buffer = new byte[ManagedProcess.ReadBufferBytes];
         long totalBytes = 0;
+        // Read directly when the stream honours the token, by the race wrapper when it does not (see ManagedProcess).
+        Func<CancellationToken, ValueTask<int>> read = _connection.SupportsCancellableRead
+            ? ct => _connection.ReaderStream.ReadAsync(buffer, ct)
+            : ct => new(BeagleTerm.Utilities.CancellablePtyRead.ReadAsync(_connection.ReaderStream, buffer, ct));
 
         ServerLog.Log($"ReadOutputAsync started for session {Id}, hasClient={_pump.HasClient}");
 
@@ -336,15 +345,7 @@ internal sealed class ManagedSession : IExitedPtyHolder
                 int bytesRead;
                 try
                 {
-                    // Bare ReadAsync ignores ct on Porta.Pty's blocking FileStream
-                    // (dotnet/runtime#85560); CancellablePtyRead bounds the await.
-                    // Dispose() Kills+disposes _connection, closing the master fd so
-                    // the orphaned read unblocks.
-                    // Read directly when the stream honours the token (see ManagedProcess.ReadOutputAsync).
-                    bytesRead = _connection.SupportsCancellableRead
-                        ? await _connection.ReaderStream.ReadAsync(buffer, cancellationToken)
-                        : await BeagleTerm.Utilities.CancellablePtyRead.ReadAsync(
-                            _connection.ReaderStream, buffer, cancellationToken);
+                    bytesRead = await _drain.ReadAsync(read, cancellationToken);
                 }
                 catch (OperationCanceledException) { break; }
                 catch (Exception ex) when (ex is IOException or ObjectDisposedException)
@@ -371,7 +372,7 @@ internal sealed class ManagedSession : IExitedPtyHolder
         }
         catch (OperationCanceledException)
         {
-            // Expected: process exit drain timeout or server shutdown
+            // Expected: the server is shutting down, or the session is closed or frozen.
         }
         catch (Exception ex)
         {
@@ -416,16 +417,12 @@ internal sealed class ManagedSession : IExitedPtyHolder
     {
         ServerLog.Log($"Session {Id} process exited with code {exitCode}");
         Secrets.SecretUsage.Process.Forget(Id);
-        var readEnded = _exit.OnExitEvent(exitCode, out var first);
+        var readEnded = _exit.OnExitEvent(exitCode);
         Volatile.Write(ref _isRunning, 0);
         // Don't fire Exited here — ReadOutputAsync will fire it after
-        // draining all remaining output from the PTY stream.
-        // Cancel the read CTS after a drain period — the PTY master FD
-        // may not EOF until Dispose(), so we can't rely on EOF alone.
-        // CancelAfter on the MAIN CTS ensures the currently-blocking
-        // ReadAsync gets interrupted (unlike a separate drain CTS which
-        // only takes effect on the next iteration).
-        if (first) _readCts?.CancelAfter(TimeSpan.FromSeconds(2));
+        // draining all remaining output from the PTY stream. The PTY master may not
+        // EOF until Dispose(), so from now on the output's silence ends it too.
+        _drain.Known();
 
         // The read loop already ended without a code (output hit EOF while the child lived on),
         // so it reported nothing and never will: this event is the last chance.
@@ -453,6 +450,7 @@ internal sealed class ManagedSession : IExitedPtyHolder
         catch { }
 
         _readCts?.Dispose();
+        _drain.Dispose();
         _connection.Dispose();
         // The pump's deliver gate is dropped, never disposed (see PtyOutputPump): a disposed
         // SemaphoreSlim abandons its async waiters (a session.attach replay parked behind the live

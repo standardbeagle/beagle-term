@@ -94,6 +94,9 @@ public sealed class SshPtyTransport : IPtyTransport
     public int Pid => -1; // Remote PID not available through SSH channel
     private Stream? _readerStream;
 
+    /// <summary>The exit is only asked for once the output has ended.</summary>
+    public bool OutputEndsWithProgram => true;
+
     public Stream ReaderStream => _readerStream
         ?? throw new InvalidOperationException("Transport not started");
     public Stream WriterStream => _process?.StandardInputStream

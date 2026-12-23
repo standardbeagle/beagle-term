@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Collections.Concurrent;
 using System.IO.Pipes;
 using System.Text.Json.Nodes;
@@ -354,9 +355,6 @@ internal sealed class HostSession
     /// <summary>How much output a session keeps for a client that attaches from an earlier offset.</summary>
     internal const int RingBytes = 1024 * 1024;
 
-    /// <summary>How long after the child exits its output may still be draining before the exit is told anyway.</summary>
-    private static readonly TimeSpan ExitDrainGrace = TimeSpan.FromSeconds(2);
-
     private readonly IPtyConnection _pty;
     private readonly HostLog _log;
     private readonly Action<HostSession> _forget;
@@ -365,6 +363,7 @@ internal sealed class HostSession
     private readonly SemaphoreSlim _kick = new(0);
     private readonly Channel<byte[]> _input = Channel.CreateUnbounded<byte[]>(new UnboundedChannelOptions { SingleReader = true });
     private long _end;
+    private long _lastOutputAt = Stopwatch.GetTimestamp();
     private HostClient? _attached;
     // False from an attach until its reply has been sent: output must not reach a client before the reply
     // that makes it the holder, or the client drops it as output for a session it does not hold.
@@ -588,6 +587,7 @@ internal sealed class HostSession
                     Buffer.BlockCopy(buffer, 0, _ring, at, first);
                     if (first < n) Buffer.BlockCopy(buffer, first, _ring, 0, n - first);
                     _end += n;
+                    _lastOutputAt = Stopwatch.GetTimestamp();
                 }
                 _kick.Release();
             }
@@ -602,22 +602,39 @@ internal sealed class HostSession
 
     private void OnExited(object? sender, PtyExitedEventArgs? e)
     {
+        long endAtExit;
         lock (_lock)
         {
             if (_exited) return;
             _exited = true;
+            endAtExit = _end;
             _exitCode = e?.ExitCode ?? _pty.ExitCode;
             _exitSignal = e?.ExitSignal ?? 0;
         }
         _log.Write($"session {Id} pid {Pid} exited ({_exitCode}{(_exitSignal != 0 ? $", signal {_exitSignal}" : "")})");
-        // The read normally reaches EOF once the child is gone; if a pseudoconsole keeps its pipe open,
-        // the exit is told after a grace anyway rather than never.
-        _ = Task.Run(async () =>
+        _ = Task.Run(() => EndOutputWhenQuietAsync(endAtExit, Stopwatch.GetTimestamp()));
+        _kick.Release();
+    }
+
+    /// <summary>
+    /// The read normally reaches the end of the output once the child is gone. If a pseudoconsole keeps its pipe open, the
+    /// exit is told when nothing more has come for a while (<see cref="ExitDrain"/>) rather than never.
+    /// </summary>
+    private async Task EndOutputWhenQuietAsync(long endAtExit, long exitedAt)
+    {
+        while (true)
         {
-            await Task.Delay(ExitDrainGrace).ConfigureAwait(false);
-            lock (_lock) _readDone = true;
-            _kick.Release();
-        });
+            TimeSpan? left;
+            lock (_lock)
+            {
+                if (_readDone) return;
+                left = ExitDrain.Left(Stopwatch.GetElapsedTime(Math.Max(_lastOutputAt, exitedAt)),
+                    Stopwatch.GetElapsedTime(exitedAt), _end - endAtExit, mayFlood: true);
+                if (left is null) _readDone = true;
+            }
+            if (left is not { } wait) break;
+            await Task.Delay(wait).ConfigureAwait(false);
+        }
         _kick.Release();
     }
 
