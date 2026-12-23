@@ -295,6 +295,8 @@ function watchRequests(page: Page): void {
 const RIGHTLY_REFUSED: Record<string, readonly string[]> = {
   // The sweep's shell isn't in a repository, so there are no worktrees to go to.
   goto: ["git:worktree:list ('cwd' must be inside an existing Git worktree)"],
+  // The tile's process is the sweep's invention: where the tile goes is what is looked at.
+  beside: ["process:attach (Process 'ui-sweep-beside' not found)"],
   // Only the web host watches remote hosts; the development backend these pages come from doesn't (mobile-inbox.svelte.ts).
   'phone-inbox': ['hosts:list (Unknown message type: hosts:list)'],
 };
