@@ -20,6 +20,7 @@ public sealed class ConsolePromptDaemonTests : IAsyncLifetime
     private InProcessSessionServer _server = null!;
     private ISessionBridge _bridge = null!;
     private string _smId = null!;
+    private readonly string _sessionKey = "prompt-" + Guid.NewGuid().ToString("N");
     private readonly ConcurrentQueue<(string Method, JsonElement Params)> _seen = new();
     private readonly ConcurrentDictionary<string, TaskCompletionSource<JsonElement>> _waits = new();
 
@@ -28,7 +29,7 @@ public sealed class ConsolePromptDaemonTests : IAsyncLifetime
         (_server, _bridge) = await InProcessSessionServer.CreateAsync();
         _bridge.NotificationReceived += OnNotification;
         var connected = await _bridge.SendRequestAsync("sm.connect",
-            new { connectionKind = "local", sessionKey = "prompt-" + Guid.NewGuid().ToString("N") });
+            new { connectionKind = "local", sessionKey = _sessionKey });
         Assert.False(connected.IsError, connected.Error?.Message);
         _smId = connected.Result!.Value.GetProperty("sessionManagerId").GetString()!;
     }
@@ -225,10 +226,8 @@ public sealed class ConsolePromptDaemonTests : IAsyncLifetime
         _server.Server.ConsolePrompts.UseClockForTest(clock);
         var execId = await Exec("Read-Host 'name'; 'after'");
         await Wait("sm.promptOpened", execId).Task.WaitAsync(TestTimeouts.Hang);
-        var other = await _server.ConnectAnotherAsync();
         await _server.FirstClientLeavesAsync();
-        await Until(async () => (await Result(other, "health", new { })).GetProperty("detachedSessionManagers").GetInt32() == 1);
-        Assert.Single((await Result(other, "sm.prompts", new { sessionId = _smId })).GetProperty("prompts").EnumerateArray());
+        Assert.Single(_server.Server.ConsolePrompts.OpenFor(_smId));
 
         using var stop = new HeldStop(_server.Server.ExecutionTokenForTest(execId)).Arm();
         await Until(() =>
@@ -236,10 +235,15 @@ public sealed class ConsolePromptDaemonTests : IAsyncLifetime
             clock.Advance(_server.Server.ConsolePrompts.AnswerBudget);
             return Task.FromResult(stop.Reached.IsCompleted);
         });
+
+        // The window comes back, under the key its shell has.
+        var back = await _server.ConnectAnotherAsync();
+        var connected = await Result(back, "sm.connect", new { connectionKind = "local", sessionKey = _sessionKey });
+        Assert.Equal(_smId, connected.GetProperty("sessionManagerId").GetString());
         var history = "";
         await Until(async () =>
         {
-            history = (await Result(other, "sm.getHistory", new { sessionId = _smId })).GetRawText();
+            history = (await Result(back, "sm.getHistory", new { sessionId = _smId })).GetRawText();
             return history.Contains("\"complete\"", StringComparison.OrdinalIgnoreCase);
         });
         Assert.Contains("Nobody answered the prompt", history);
