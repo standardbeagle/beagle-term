@@ -106,12 +106,21 @@ internal sealed class ReadinessProbe
             {
                 _probesStarted++;
                 _waitLogged = false;
-                _inFlight = Task.Run(RunAndCache);
+                // A thread of its own: the probe waits behind any host being built, for seconds.
+                // Only ever one, because a probe in flight is reused above.
+                _inFlight = DedicatedThread.Run("health-probe", RunAndCache);
             }
             probe = _inFlight;
         }
 
-        // A completed probe answers directly (RunAndCache never throws). An in-flight one is NOT
+        // The system refused the probe its thread (RunAndCache itself never throws): nothing can be built now.
+        if (probe.IsFaulted)
+        {
+            RpcErrorScrub.LogFault("health probe", probe.Exception!.InnerException!);
+            return ("degraded", "Runspace creation failed");
+        }
+
+        // A completed probe answers directly. An in-flight one is NOT
         // waited for: health is on the null ordering key so it never parks a dispatch thread.
         if (probe.IsCompleted)
             return probe.Result;

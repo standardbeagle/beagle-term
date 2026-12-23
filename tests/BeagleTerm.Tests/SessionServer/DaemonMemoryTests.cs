@@ -159,11 +159,11 @@ public class ReadinessProbeTests
     {
         using var release = new ManualResetEventSlim();
         var rig = new Rig();
-        rig.Body = () => { release.Wait(Bound); return ("ok", null); };
+        (bool Pool, bool Background)? thread = null;
+        rig.Body = () => { thread = (Thread.CurrentThread.IsThreadPoolThread, Thread.CurrentThread.IsBackground); release.Wait(Bound); return ("ok", null); };
         try
         {
-            Assert.Equal("ok", rig.Probe.Check().Status);
-            Assert.Equal("ok", rig.Probe.Check().Status);
+            for (var i = 0; i < 20; i++) Assert.Equal("ok", rig.Probe.Check().Status);
             Assert.Equal(1, rig.Probe.ProbesStarted);
         }
         finally
@@ -171,6 +171,8 @@ public class ReadinessProbeTests
             release.Set();
         }
         await rig.Probe.InFlightForTest!.WaitAsync(Bound);
+        // Its own thread, not one of the pool's: on two cores the pool has two (SessionBuildQueue).
+        Assert.Equal((false, true), thread);
     }
 
     /// <summary>The daemon's real probe, minimal runspace and all, still answers.</summary>
