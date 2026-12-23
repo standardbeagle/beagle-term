@@ -35,8 +35,7 @@ internal sealed class GitMergeStream : IDisposable
         foreach (var (key, value) in environment) start.Environment[key] = value;
         _process = new GitProcess { StartInfo = start };
         _process.Start();
-        // Read and dropped: a full stderr pipe would stall git.
-        _process.ErrorDataReceived += static (_, _) => { };
+        // Read and, with no handler, dropped: a full stderr pipe would stall git.
         _process.BeginErrorReadLine();
     }
 
