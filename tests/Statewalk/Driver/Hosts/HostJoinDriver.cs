@@ -57,7 +57,7 @@ sealed class HostJoinDriver : IScenarioDriver
         {
             if (!_found || !ReferenceEquals(cts, _probeCts)) return;
             _probeEnding.TrySetResult();
-            _probeMayEnd.Wait(Bound);
+            _seams.Hold(_probeMayEnd, "the away probe's loop, at its end,");
         };
         connection.Drop();
         _probeLoop = _manager.Loop(Key);
