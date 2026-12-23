@@ -667,7 +667,9 @@
         title={execution.enhanced.view === false ? `Ran ${execution.enhanced.title} instead of the standard command` : `Opened as ${execution.enhanced.title} instead of the standard command's text`}>{execution.enhanced.title}</span>
     {/if}
     </div>
-    <div class="controls">
+    <!-- Between the command and its help card in a narrow pane: the card stays while the pointer is on the buttons. -->
+    <!-- svelte-ignore a11y_no_static_element_interactions -->
+    <div class="controls" onmouseenter={() => clearTimeout(helpTimer)} onmouseleave={() => hoverCommand(false)}>
       {#if stopControl}
         <button
           type="button"

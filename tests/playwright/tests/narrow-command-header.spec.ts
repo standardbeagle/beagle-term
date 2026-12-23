@@ -164,6 +164,9 @@ test('the help card opens below the buttons in a narrow pane, and the pointer re
     Math.max(...[...el.querySelectorAll('.controls button')].map((b) => b.getBoundingClientRect().bottom)),
   ]);
   expect(top, 'the card is under the buttons').toBeGreaterThanOrEqual(bottom);
+  await block.getByTestId('execution-rerun').hover();
+  await page.waitForTimeout(600); // a slow pointer rests on a button on its way
+  await expect(card).toBeVisible();
   await card.hover();
   await page.waitForTimeout(600); // longer than the card stays once the pointer has left it
   await expect(card).toBeVisible();
