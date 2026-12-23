@@ -2221,8 +2221,8 @@
     transition: opacity 0.15s ease, color 0.15s ease;
   }
 
-  /* Beside a line already typed it keeps to the bottom: its middle would cover the middle of several lines. */
-  .focus-hint.beside-line {
+  /* Beside a line already typed a hint keeps to the bottom: its middle would cover the middle of several lines. */
+  .focus-hint.beside-line, .param-hints, .enhanced-hint {
     top: auto;
     bottom: 0;
     transform: none;
