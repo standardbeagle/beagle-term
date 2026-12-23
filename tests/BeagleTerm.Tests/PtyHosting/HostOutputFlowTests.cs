@@ -66,12 +66,15 @@ public sealed partial class HostOutputFlowTests : IAsyncLifetime
         return lines;
     }
 
-    /// <summary>Waits for "go", writes the listing, says "done", and ends on "end".</summary>
+    /// <summary>
+    /// Waits for "go", writes the listing, says "done", and ends on "end". With dd, not cat: the cat of uutils enlarges the pipe
+    /// it writes to from 64 KB to 1 MB, which then holds what these tests need the host to run out of room for.
+    /// </summary>
     private (string App, string[] Args) Program() => OperatingSystem.IsWindows()
         ? ("powershell.exe", ["-NoLogo", "-NoProfile", "-Command",
             $"while (!(Test-Path '{In("go")}')) {{ Start-Sleep -Milliseconds 50 }}; cmd /c type '{In("listing")}'; " +
             $"New-Item -ItemType File '{In("done")}' | Out-Null; while (!(Test-Path '{In("end")}')) {{ Start-Sleep -Milliseconds 50 }}"])
-        : ("/bin/sh", ["-c", $"while [ ! -e '{In("go")}' ]; do sleep 0.05; done; cat '{In("listing")}'; : > '{In("done")}'; " +
+        : ("/bin/sh", ["-c", $"while [ ! -e '{In("go")}' ]; do sleep 0.05; done; dd if='{In("listing")}' bs=16k 2>/dev/null; : > '{In("done")}'; " +
             $"while [ ! -e '{In("end")}' ]; do sleep 0.05; done"]);
 
     private void Say(string word) => File.WriteAllText(In(word), "");
