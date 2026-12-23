@@ -47,6 +47,38 @@ public sealed class ViewerFormatsTests
     public void ADeadline_HasItsSecondsAndZone(string locale, string clock, string expected) =>
         Assert.Equal(expected, new ViewerFormats(locale, "Asia/Kolkata", clock, 1).ExactClock(new DateTimeOffset(2026, 12, 21, 19, 55, 30, TimeSpan.Zero)));
 
+    /// <summary>What browsers report. Refusing the name would lose the user's language and clock too.</summary>
+    [Theory]
+    [InlineData("Asia/Calcutta", "Asia/Kolkata", "UTC+5:30")]
+    [InlineData("Asia/Katmandu", "Asia/Kathmandu", "UTC+5:45")]
+    [InlineData("Asia/Saigon", "Asia/Ho_Chi_Minh", "UTC+7")]
+    [InlineData("Europe/Kiev", "Europe/Kyiv", "UTC+2")]
+    [InlineData("America/Buenos_Aires", "America/Argentina/Buenos_Aires", "UTC-3")]
+    public void AZonesFormerName_IsTheZone(string reported, string name, string label)
+    {
+        var f = ViewerFormats.From("en-GB", reported, "h23", 1).Formats!;
+        Assert.Contains(f.TimeZone, new[] { name, reported }); // an old tzdata knows only the former name
+        Assert.Equal(label, f.ZoneLabel(new DateTimeOffset(2026, 12, 21, 12, 0, 0, TimeSpan.Zero)));
+    }
+
+    [Fact]
+    public void AZoneThisHostHasNoDataFor_KeepsTheRest_AndTheTimeSaysItIsUtc()
+    {
+        var f = ViewerFormats.From("en-GB", "Asia/Not_Yet_Known", "h23", 1).Formats!;
+        var at = new DateTimeOffset(2026, 12, 21, 12, 5, 0, TimeSpan.Zero);
+        Assert.Equal("Asia/Not_Yet_Known", f.TimeZone);
+        Assert.Equal("12:05 UTC", f.Clock(at, at));
+    }
+
+    /// <summary>fr-CA's own clock is "HH 'h' mm": the h is a word, not a 12-hour field.</summary>
+    [Fact]
+    public void AQuotedH_IsNoClock()
+    {
+        var at = new DateTimeOffset(2026, 12, 21, 13, 5, 0, TimeSpan.Zero);
+        Assert.StartsWith("1:05", new ViewerFormats("fr-CA", "UTC", "h12", 7).Clock(at, at), StringComparison.Ordinal);
+        Assert.StartsWith("13", new ViewerFormats("fr-CA", "UTC", "h23", 7).Clock(at, at), StringComparison.Ordinal);
+    }
+
     [Fact]
     public void TheHostsOwn_IsAlwaysAcceptable()
     {

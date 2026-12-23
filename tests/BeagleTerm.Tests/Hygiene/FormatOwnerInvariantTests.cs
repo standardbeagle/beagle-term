@@ -27,32 +27,35 @@ public class FormatOwnerInvariantTests
 
     // Code (C#: with its strings, whose interpolation holes are code), and the string contents alone.
     private static readonly Regex Ts = new(
-        @"\.toLocale(Date|Time)?String\b|\bIntl\.(DateTimeFormat|NumberFormat|RelativeTimeFormat|DurationFormat|PluralRules|ListFormat|Collator)\b|\.to(UTC|Time)String\b",
+        @"\.toLocale(Date|Time)?String\b|\bIntl\.(DateTimeFormat|NumberFormat|RelativeTimeFormat|DurationFormat|PluralRules|ListFormat|Collator)\b|\.to(UTC|Date|Time)String\b|\.get(UTC)?Hours\(\)",
         RegexOptions.Compiled);
-    private static readonly Regex Cs = new(@"\.To(Local|Long|Short)(Time|Date|DateString|TimeString)\(|\bTimeZoneInfo\.Local\b|\bCurrentCulture\b(?!\s*\.\s*CompareInfo)", RegexOptions.Compiled);
-    private static readonly Regex CsPattern = new(@"yyyy|HH:mm|\bh:mm|\bddd\b|\bMMM\b", RegexOptions.Compiled);
-    private static readonly Regex Go = new(@"\.Local\(\)|\btime\.Local\b", RegexOptions.Compiled);
-    private static readonly Regex GoLayout = new(@"\b2006|\b15:04|\b3:04|\bJan _?2\b|\bMon\b", RegexOptions.Compiled);
+    private static readonly Regex Cs = new(@"\.To(Local|Long|Short)(Time|Date|DateString|TimeString)\(|\bTimeZoneInfo\.Local\b|\bCurrentCulture\b(?!\s*\.\s*CompareInfo)|\.ToString\(""[tTgfMmyY]""|\{[^{}""]*:[tTgMmyY]\}", RegexOptions.Compiled);
+    private static readonly Regex CsPattern = new(@"yyyy|\bHH?:mm|\bh:mm|\bddd\b|\bMMM\b", RegexOptions.Compiled);
+    private static readonly Regex Go = new(@"\.Local\(\)|\btime\.(Local|Kitchen|ANSIC|UnixDate|RubyDate|DateTime|DateOnly|TimeOnly|RFC(822|850|1123)Z?|Stamp\w*)\b", RegexOptions.Compiled);
+    private static readonly Regex GoLayout = new(@"\b2006(-?01|/)|\b0?2/0?1/|\b0?1/0?2/|\b15:04|\b3:04|\bJan _?2\b|\b_?2 Jan\b|\bMon,? (_?2|02|Jan|15|3)\b|^Mon ?$", RegexOptions.Compiled);
 
     [Fact]
     public void NobodyElseFormatsDatesAndNumbers()
     {
         var root = RepoRoot();
+        // The nth time a line stands in one file is a place of its own, or a copy of an allowed line would pass unread.
         var found = Corpus(root)
             .SelectMany(rel => Lines(rel, File.ReadAllText(Path.Combine(root, rel))).Select(l => (Key: $"{rel}::{l.Text}", At: $"{rel}:{l.Line}")))
-            .GroupBy(f => f.Key, StringComparer.Ordinal).ToDictionary(g => g.Key, g => g.First().At, StringComparer.Ordinal);
+            .GroupBy(f => f.Key, StringComparer.Ordinal).ToDictionary(g => g.Key, g => g.Select(f => f.At).ToList(), StringComparer.Ordinal);
 
-        var allowed = new HashSet<string>(StringComparer.Ordinal);
+        var allowed = new Dictionary<string, int>(StringComparer.Ordinal);
         var malformed = new List<string>();
         foreach (var line in File.ReadAllLines(Path.Combine(root, AllowlistRelPath)).Where(l => l.Length > 0 && l[0] != '#'))
         {
             var sep = line.IndexOf("  # ", StringComparison.Ordinal);
             if (sep < 0 || string.IsNullOrWhiteSpace(line[(sep + 4)..])) malformed.Add(line);
-            else allowed.Add(line[..sep]);
+            else allowed[line[..sep]] = allowed.GetValueOrDefault(line[..sep]) + 1;
         }
 
-        var fresh = found.Where(f => !allowed.Contains(f.Key)).OrderBy(f => f.Key, StringComparer.Ordinal).ToList();
-        var stale = allowed.Where(k => !found.ContainsKey(k)).Order(StringComparer.Ordinal).ToList();
+        var fresh = found.SelectMany(f => f.Value.Skip(allowed.GetValueOrDefault(f.Key)).Select(at => (f.Key, Value: at)))
+            .OrderBy(f => f.Key, StringComparer.Ordinal).ToList();
+        var stale = allowed.SelectMany(a => Enumerable.Repeat(a.Key, Math.Max(0, a.Value - (found.TryGetValue(a.Key, out var at) ? at.Count : 0))))
+            .Order(StringComparer.Ordinal).ToList();
         if (fresh.Count + stale.Count + malformed.Count == 0) return;
 
         var sb = new StringBuilder();
@@ -81,6 +84,14 @@ public class FormatOwnerInvariantTests
     [InlineData("A.cs", "class A { int C(string a, string b) => string.Compare(a, b, StringComparison.CurrentCulture); }", true)]
     [InlineData("a.go", "package a\nvar s = t.Format(\"Jan 2 15:04\")", true)]
     [InlineData("a.go", "package a\nvar s = t.UTC().Format(time.RFC3339)", false)]
+    [InlineData("a.go", "package a\nvar s = t.Format(time.Kitchen)", true)]
+    [InlineData("a.go", "package a\nvar s = \"Mon and Tue, since 2006 or so\"", false)]
+    [InlineData("a.ts", "const day = d.toDateString();", true)]
+    [InlineData("a.ts", "const s = `${d.getHours()}:${m}`;", true)]
+    [InlineData("A.cs", "class A { string S(DateTime t) => t.ToString(\"t\"); }", true)]
+    [InlineData("A.cs", "class A { string S(DateTime t) => $\"at {t:g}\"; }", true)]
+    [InlineData("A.cs", "class A { string S(DateTime t) => $\"at {t:H:mm}\"; }", true)]
+    [InlineData("A.cs", "class A { string S(Guid g) => $\"{g:N} {g.ToString(\"D\")}\"; }", false)]
     public void Matcher(string file, string source, bool expected) => Assert.Equal(expected, Lines(file, source).Count > 0);
 
     private static List<(int Line, string Text)> Lines(string rel, string source)

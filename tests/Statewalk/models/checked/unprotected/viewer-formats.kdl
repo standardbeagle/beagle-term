@@ -9,8 +9,8 @@
 // The unprotected variant (unprotected/viewer-formats.kdl) keeps every report it reads: statewalk check finds leave then
 // arrive, and the host writes in the zone of a window that is gone, over the one in use, until it restarts.
 //
-// Not covered: which of several connected windows counts (the last used), and the stale value when none is left. Both are
-// one lookup under the same lock; ViewerFormatsBookTests has them.
+// Not covered: which of several connected windows counts (viewer-formats-return.kdl), and the stale value when none is
+// left, one lookup under the same lock; ViewerFormatsBookTests has both.
 // Checked only: ViewerFormatsBookTests drives it.
 model "viewer-formats"
 fixture "one-window-leaving"

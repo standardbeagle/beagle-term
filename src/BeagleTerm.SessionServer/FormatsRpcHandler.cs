@@ -5,13 +5,14 @@ using BeagleTerm.Terminal;
 namespace BeagleTerm.SessionServer;
 
 /// <summary>
-/// <c>formats.report {window, locale, timeZone, hourCycle, firstDay, used?}</c>: a window says how its user reads dates
-/// and times. <c>formats.get</c>: what this host writes in now, for anyone (<see cref="ViewerFormatsBook"/> has the rule).
+/// <c>formats.report {window, locale, timeZone, hourCycle, firstDay, usedAgoMs?, seq?}</c>: a window says how its user
+/// reads dates and times and how long ago they last used it (left out: not yet). <c>formats.get</c>: what this host writes in now, for anyone (<see cref="ViewerFormatsBook"/> has the rule).
 /// </summary>
 internal sealed class FormatsRpcHandler : RpcHandlerBase
 {
     public const string ReportMethod = "formats.report";
     public const string GetMethod = "formats.get";
+    private const double MaxAgoMs = 365.0 * 24 * 60 * 60 * 1000;
 
     internal ViewerFormatsBook Book { get; }
 
@@ -47,7 +48,12 @@ internal sealed class FormatsRpcHandler : RpcHandlerBase
                 new { reason = "invalid", field = wrong }, ct);
             return;
         }
-        var kept = Book.Put(client.Id, formats, request.Params is { ValueKind: JsonValueKind.Object } p && p.TryGetProperty("used", out var u) && u.ValueKind == JsonValueKind.True, () => client.DisconnectCleanupStarted, out _);
+        TimeSpan? usedAgo = Number(request, "usedAgoMs") is { } ms ? TimeSpan.FromMilliseconds(Math.Clamp(ms, 0, MaxAgoMs)) : null;
+        var kept = Book.Put(client.Id, formats, usedAgo, (long)(Number(request, "seq") ?? 0), () => client.DisconnectCleanupStarted, out _);
         await client.ReplyAsync(request, new { kept, current = ToWire(Book.Now) }, ct);
     }
+
+    private static double? Number(JsonRpcRequest request, string name) =>
+        request.Params is { ValueKind: JsonValueKind.Object } p && p.TryGetProperty(name, out var v)
+        && v.ValueKind == JsonValueKind.Number && v.TryGetDouble(out var n) && double.IsFinite(n) ? n : null;
 }

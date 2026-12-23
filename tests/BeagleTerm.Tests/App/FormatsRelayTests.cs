@@ -19,13 +19,17 @@ public sealed class FormatsRelayTests
         public event EventHandler<WorkspaceNotificationEventArgs>? NotificationReceived { add { } remove { } }
         public event EventHandler<TransportDisconnectedEventArgs>? Disconnected { add { } remove { } }
 
+        /// <summary>The age in whole hours: the test takes some milliseconds itself.</summary>
+        private static string Ago(JsonElement args) =>
+            args.TryGetProperty("usedAgoMs", out var ms) ? $"used {(int)TimeSpan.FromMilliseconds(ms.GetInt64()).TotalHours}h ago" : "never used";
+
         public List<string> Reports
         {
             get
             {
                 lock (_calls)
                     return [.. _calls.Where(c => c.Method == "formats.report").Select(c =>
-                        $"{c.Args.GetProperty("timeZone").GetString()} used={c.Args.GetProperty("used").GetBoolean()} window={c.Args.GetProperty("window").GetBoolean()}")];
+                        $"{c.Args.GetProperty("timeZone").GetString()} seq={c.Args.GetProperty("seq").GetInt64()} window={c.Args.GetProperty("window").GetBoolean()} {Ago(c.Args)}")];
             }
         }
 
@@ -56,17 +60,17 @@ public sealed class FormatsRelayTests
     }
 
     [Fact]
-    public async Task EveryHostIsTold_AlsoOneThatConnectsLater_WhichIsNotAUse()
+    public async Task EveryHostIsTold_AlsoOneThatConnectsLater_WhichHearsWhenTheWindowWasUsed()
     {
         FakeDaemon local = new("l"), remote = new("r");
         var backend = new DaemonDesktopBackend((host, _) => Task.FromResult<ISessionBridge>(host is null ? local : remote), notify: (_, _) => { });
         await backend.GetLayoutAsync(null);
-        await backend.ReportFormatsAsync("en-IN", "Asia/Kolkata", "h12", 7, used: true);
-        Assert.Equal(["Asia/Kolkata used=True window=True"], local.Reports);
+        await backend.ReportFormatsAsync("p1", "en-IN", "Asia/Kolkata", "h12", 7, TimeSpan.FromHours(2));
+        Assert.Equal(["Asia/Kolkata seq=1 window=True used 2h ago"], local.Reports);
 
         await backend.GetLayoutAsync(Devbox);
         await Until(() => remote.Reports.Count > 0);
-        Assert.Equal(["Asia/Kolkata used=False window=True"], remote.Reports);
+        Assert.Equal(["Asia/Kolkata seq=2 window=True used 2h ago"], remote.Reports);
     }
 
     [Fact]
@@ -75,8 +79,23 @@ public sealed class FormatsRelayTests
         FakeDaemon local = new("l");
         var backend = new DaemonDesktopBackend((_, _) => Task.FromResult<ISessionBridge>(local), notify: (_, _) => { });
         await backend.GetLayoutAsync(null);
-        await backend.ReportFormatsAsync("en-IN", "Asia/Kolkata", "h12", 7, used: true);
-        await backend.ReportFormatsAsync("de-DE", "Europe/Berlin", "h23", 1, used: false);
-        Assert.Equal(["Asia/Kolkata used=True window=True"], local.Reports);
+        await backend.ReportFormatsAsync("p1", "en-IN", "Asia/Kolkata", "h12", 7, TimeSpan.FromHours(1));
+        await backend.ReportFormatsAsync("p2", "de-DE", "Europe/Berlin", "h23", 1, null);
+        await backend.ReportFormatsAsync("p2", "de-DE", "Europe/Berlin", "h23", 1, TimeSpan.FromHours(3));
+        Assert.Equal(["Asia/Kolkata seq=1 window=True used 1h ago"], local.Reports);
+        await backend.ReportFormatsAsync("p2", "de-DE", "Europe/Berlin", "h23", 1, TimeSpan.Zero);
+        Assert.Equal("Europe/Berlin seq=2 window=True used 0h ago", local.Reports[^1]);
+    }
+
+    /// <summary>A page that starts in the background says the system's formats, and its stored choices arrive after that.</summary>
+    [Fact]
+    public async Task ThePageThatSpokeLast_MayChangeItsMindWithoutBeingUsed()
+    {
+        FakeDaemon local = new("l");
+        var backend = new DaemonDesktopBackend((_, _) => Task.FromResult<ISessionBridge>(local), notify: (_, _) => { });
+        await backend.GetLayoutAsync(null);
+        await backend.ReportFormatsAsync("p1", "en-US", "America/Chicago", "h12", 7, null);
+        await backend.ReportFormatsAsync("p1", "en-IN", "Asia/Kolkata", "h12", 7, null);
+        Assert.Equal(["America/Chicago seq=1 window=True never used", "Asia/Kolkata seq=2 window=True never used"], local.Reports);
     }
 }
