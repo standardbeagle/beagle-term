@@ -75,6 +75,9 @@ daemon process has no test clock a client can move. The model's fixture picks th
   daemon builds it, on a `desktops.db` in the run's temp directory.
 - `claude-quiet` (`Activity/ActivityQuietDriver`): one claude terminal that prints nothing (silence is the test
   clock's), its hooks sent as `bctl activity hook` sends them, observed through `process.listActivity`.
+- `claude-watched` (`Activity/ActivityWaitDriver`): one claude terminal and another agent's `process.waitActivity` on it.
+  The wait looks only when the scenario raises an event about the terminal, and the terminal's state is observed without
+  reading it (`HandedState`), so a hook that recorded no change shows.
 - `one-prompt-on-two-devices` (`Activity/PromptAnswerDriver`): one claude terminal whose program the driver plays (it draws a
   menu, moves its highlight on an arrow, and notes what it was asked and heard on Enter), pressed from a window and a phone.
 - `an-answered-prompt-still-up` (`Activity/PromptAskedAgainDriver`): the same played program, which leaves its question up

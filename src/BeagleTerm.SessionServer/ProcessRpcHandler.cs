@@ -1027,6 +1027,9 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
     /// <summary>How often a wait looks again. Internal so a test can shorten it.</summary>
     internal TimeSpan ActivityWaitPoll { get; set; } = TimeSpan.FromMilliseconds(250);
 
+    /// <summary>Test seam: a wait has looked and goes on waiting.</summary>
+    internal Action? ActivityWaitLooked { get; set; }
+
     /// <summary>
     /// Waits until one terminal reaches an activity state (<see cref="ActivityWait"/> decides), up to
     /// <c>timeoutMs</c> (at most <see cref="MaxActivityWait"/>, which is also the default). Answers
@@ -1050,7 +1053,6 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
         var timeout = request.GetParam("timeoutMs") is { ValueKind: JsonValueKind.Number } t && t.TryGetInt64(out var ms) && ms >= 0
             ? TimeSpan.FromMilliseconds(Math.Min(ms, MaxActivityWait.TotalMilliseconds))
             : MaxActivityWait;
-        var wait = new ActivityWait(until, request.GetParam("afterChange") is { ValueKind: JsonValueKind.True });
         var deadline = DateTime.UtcNow + timeout;
         // Woken by the bus when this process changes state or exits; the poll stays as the fallback for
         // what raises no event (a verdict that moved between activity ticks).
@@ -1060,12 +1062,16 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
             try { wake.Release(); } catch (SemaphoreFullException) { /* already signalled */ }
         });
 
+        var wait = new ActivityWait(until, request.GetParam("afterChange") is { ValueKind: JsonValueKind.True },
+            TryGetLiveProcess(processId, out var watched) ? watched.ActivityChangesNow() : null);
+
         while (true)
         {
             var now = DateTime.UtcNow;
             var live = TryGetLiveProcess(processId, out var managed);
-            var verdict = live ? managed.CurrentActivity(now) : null;
-            switch (wait.Observe(live, verdict?.State ?? ActivityClassifier.Unknown))
+            ManagedProcess.ActivityChanges changes = default;
+            var verdict = live ? managed.CurrentActivity(now, out changes) : null;
+            switch (wait.Observe(live, verdict?.State ?? ActivityClassifier.Unknown, changes))
             {
                 case ActivityWait.Step.Reached:
                     await client.ReplyAsync(request, new { outcome = "reached", process = live ? ActivityRow(managed, verdict) : null }, ct);
@@ -1084,6 +1090,7 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
                 await client.ReplyAsync(request, new { outcome = "timed-out", process = ActivityRow(managed, verdict) }, ct);
                 return;
             }
+            ActivityWaitLooked?.Invoke();
             var left = deadline - now;
             await wake.WaitAsync(left < ActivityWaitPoll ? left : ActivityWaitPoll, ct);
         }
