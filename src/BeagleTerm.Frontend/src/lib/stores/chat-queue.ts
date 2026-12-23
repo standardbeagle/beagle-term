@@ -11,7 +11,7 @@
  */
 import { tryRequest, type RpcOutcome } from '$lib/stores/rpc';
 
-export type ChatQueueItemState = 'queued' | 'dispatching' | 'delivered' | 'uncertain';
+export type ChatQueueItemState = 'queued' | 'dispatching' | 'delivered' | 'uncertain' | 'moving';
 
 export interface ChatQueueItem {
   id: string;
@@ -20,6 +20,21 @@ export interface ChatQueueItem {
   createdAt: number;
   /** Added by Interrupt & send (or Send now while a turn ran). */
   interrupt: boolean;
+  /** `moving` and its folder is made: the window that asked for the thread starts it now. */
+  threadReady: boolean;
+}
+
+/** A thread this chat started (docs/design/chat-threads.md), as the daemon lists it. */
+export interface ChatThreadRow {
+  /** The id of the message it was started for; every op on the thread names it. */
+  id: string;
+  /** That message, word for word. */
+  text: string;
+  /** The process of the thread's own `/claude` chat. */
+  chatId: string;
+  branch: string;
+  /** Files of the project folder with uncommitted changes, which the thread's copy does not have. */
+  uncommitted: number;
 }
 
 export interface ChatQueueState {
@@ -30,13 +45,15 @@ export interface ChatQueueState {
   heldForUpgrade: boolean;
   /** The item an Interrupt & send is waiting to send, once the turn ends. */
   interrupting: string | null;
+  /** The threads this chat started and still lists. */
+  threads: ChatThreadRow[];
 }
 
 export const EMPTY_QUEUE: ChatQueueState = Object.freeze({
-  items: [], paused: null, heldForUpgrade: false, interrupting: null
+  items: [], paused: null, heldForUpgrade: false, interrupting: null, threads: []
 }) as ChatQueueState;
 
-const STATES: ReadonlySet<string> = new Set(['queued', 'dispatching', 'delivered', 'uncertain']);
+const STATES: ReadonlySet<string> = new Set(['queued', 'dispatching', 'delivered', 'uncertain', 'moving']);
 
 function readItem(raw: unknown): ChatQueueItem | null {
   if (!raw || typeof raw !== 'object') return null;
@@ -47,7 +64,21 @@ function readItem(raw: unknown): ChatQueueItem | null {
     text: r.text,
     state: typeof r.state === 'string' && STATES.has(r.state) ? r.state as ChatQueueItemState : 'queued',
     createdAt: typeof r.createdAt === 'number' ? r.createdAt : 0,
-    interrupt: r.interrupt === true
+    interrupt: r.interrupt === true,
+    threadReady: !!r.thread && typeof r.thread === 'object'
+  };
+}
+
+function readThread(raw: unknown): ChatThreadRow | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const r = raw as Record<string, unknown>;
+  if (typeof r.id !== 'string' || !r.id || typeof r.text !== 'string' || typeof r.chatId !== 'string' || !r.chatId) return null;
+  return {
+    id: r.id,
+    text: r.text,
+    chatId: r.chatId,
+    branch: typeof r.branch === 'string' ? r.branch : '',
+    uncommitted: typeof r.uncommitted === 'number' ? r.uncommitted : 0
   };
 }
 
@@ -60,7 +91,8 @@ export function parseChatQueue(raw: unknown): ChatQueueState | null {
     items,
     paused: typeof r.paused === 'string' && r.paused ? r.paused : null,
     heldForUpgrade: r.heldForUpgrade === true,
-    interrupting: typeof r.interrupting === 'string' && r.interrupting ? r.interrupting : null
+    interrupting: typeof r.interrupting === 'string' && r.interrupting ? r.interrupting : null,
+    threads: Array.isArray(r.threads) ? r.threads.map(readThread).filter((t): t is ChatThreadRow => t !== null) : []
   };
 }
 
@@ -72,11 +104,13 @@ export function parseSentItem(raw: unknown): ChatQueueItem | null {
 /**
  * What Enter does in the composer of a chat whose provider has a queue: a plain Enter while a turn runs
  * queues; Ctrl+Enter (or Cmd+Enter) is Interrupt & send, whether or not a turn runs (the daemon sends at
- * once when none does); a plain Enter with no turn running sends as it always did.
+ * once when none does); a plain Enter with no turn running sends as it always did. Alt+Enter starts a thread
+ * with it (`newThread`), whether or not a turn runs.
  */
-export type ComposerSendAction = 'send' | 'queue' | 'interrupt';
+export type ComposerSendAction = 'send' | 'queue' | 'interrupt' | 'thread';
 
-export function composerSendAction(isProcessing: boolean, modifier: boolean): ComposerSendAction {
+export function composerSendAction(isProcessing: boolean, modifier: boolean, newThread = false): ComposerSendAction {
+  if (newThread) return 'thread';
   if (modifier) return 'interrupt';
   return isProcessing ? 'queue' : 'send';
 }
@@ -84,8 +118,9 @@ export function composerSendAction(isProcessing: boolean, modifier: boolean): Co
 export type ChatQueueOp =
   | { op: 'add'; text: string }
   | { op: 'interrupt'; text: string }
+  | { op: 'thread'; text: string }
   | { op: 'edit'; itemId: string; text: string }
-  | { op: 'sendNow' | 'remove' | 'resend' | 'discard'; itemId: string }
+  | { op: 'sendNow' | 'remove' | 'resend' | 'discard' | 'thread' | 'threadUndo' | 'threadBack' | 'threadHide'; itemId: string }
   | { op: 'resume' };
 
 /** Which chat's queue an op is for: an ACP session, or a `/claude` chat's process on its session manager. */
@@ -113,6 +148,11 @@ export function sameQueueTarget(a: ChatQueueTarget, b: ChatQueueTarget): boolean
   if (a.kind === 'acp' && b.kind === 'acp') return a.sessionId === b.sessionId;
   if (a.kind === 'process' && b.kind === 'process') return a.processId === b.processId;
   return false;
+}
+
+/** How many prompts wait to be sent HERE: one on its way to a thread is not one of them. */
+export function waitingCount(queue: ChatQueueState): number {
+  return queue.items.filter((i) => i.state !== 'moving').length;
 }
 
 /** A short label for a chip: the first line, trimmed to `max` characters. */
