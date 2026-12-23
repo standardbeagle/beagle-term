@@ -43,10 +43,10 @@ test('a host writes for the person looking: their zone and clock, and what they 
   await openSettings(page);
   await page.getByRole('button', { name: /General/ }).click();
   const example = page.getByTestId('settings-format-example');
-  await expect(example).toContainText(/(am|pm).*(IST|GMT\+5:30)/i);
+  await expect(example).toContainText(/\b(am|pm)\b.*(IST|GMT\+5:30)/i);
 
   await page.getByRole('radiogroup', { name: 'Clock' }).getByRole('radio', { name: '24-hour' }).click();
-  await expect(example).not.toContainText(/am|pm/i);
+  await expect(example).not.toContainText(/\b(am|pm)\b/i);
   const zone = page.getByTestId('settings-format-zone');
   await zone.fill('Mars/Base');
   await zone.press('Tab');
