@@ -189,8 +189,8 @@ public class PipelineXrayRunspaceTests : IClassFixture<SharedPowerShellHostFixtu
     [InlineData("throw 'broken'", 1)]
     [InlineData("Write-Error 'broken' -ErrorAction Stop", 1)]
     [InlineData("break", 1)]
-    [InlineData("throw [System.Management.Automation.PipelineStoppedException]::new()", null)] // as a cancelled question does
-    public async Task A_stage_that_ends_the_command_is_not_blamed_on_the_next_one(string end, int? stoppedBy)
+    [InlineData("throw [System.Management.Automation.PipelineStoppedException]::new()", 1)] // as a question the user dismissed does
+    public async Task A_stage_that_ends_the_command_is_not_blamed_on_the_next_one(string end, int stoppedBy)
     {
         XrayReport? report = null;
         await Record.ExceptionAsync(() => _host.ExecuteAsync(
@@ -200,7 +200,7 @@ public class PipelineXrayRunspaceTests : IClassFixture<SharedPowerShellHostFixtu
         Assert.NotNull(report);
         Assert.Equal(3, report!.Stages.Count);
         Assert.Equal(1, report.Stages[0].Count);
-        Assert.Equal([stoppedBy, null, null], report.Stages.Select(s => s.StoppedBy));
+        Assert.Equal([(int?)stoppedBy, null, null], report.Stages.Select(s => s.StoppedBy));
         // Nor is the object the stage ended on one it dropped.
         Assert.Equal(("stopped", (long?)null), (report.Stages[0].NextStage, report.Stages[0].Dropped));
     }
@@ -244,6 +244,64 @@ public class PipelineXrayRunspaceTests : IClassFixture<SharedPowerShellHostFixtu
         Assert.Equal(3, report!.Stages[2].StoppedBy);
     }
 
+    /// <summary>Two stages stop early, each on its own: every stage cut short names the one that stopped IT.</summary>
+    [Fact]
+    public async Task Of_two_stoppers_each_stage_names_its_own()
+    {
+        var (_, _, errors, report) = await Run(
+            "1..100 | ForEach-Object { [pscustomobject]@{ N = $_ } } | Select-Object -First 10 | Sort-Object N | Select-Object -First 3");
+
+        Assert.Empty(errors);
+        Assert.Equal([2, 2, null, 4, null], report!.Stages.Select(s => s.StoppedBy));
+        Assert.Equal("stopped", report.Stages[1].NextStage);
+    }
+
+    /// <summary>Behind a stage nothing is recorded of, nobody can say whether it stopped the pipeline or a later one did.</summary>
+    [Fact]
+    public async Task A_stop_that_came_through_an_uncaptured_stage_names_nobody()
+    {
+        var (_, _, errors, report) = await Run("1..100 | ForEach-Object { $_ } | & { process { $_ } } | Select-Object -First 3");
+
+        Assert.Empty(errors);
+        Assert.False(report!.Stages[2].Captured);
+        Assert.All(report.Stages, s => Assert.Null(s.StoppedBy));
+    }
+
+    /// <summary>The filter had finished before anything was stopped: what it dropped is exact.</summary>
+    [Fact]
+    public async Task What_a_finished_filter_dropped_is_counted_although_a_later_stage_stopped()
+    {
+        var (_, _, errors, report) = await Run(
+            $"Get-ChildItem -LiteralPath {Quoted} | Where-Object Length -gt 5 | Sort-Object Length | Select-Object -First 1");
+
+        Assert.Empty(errors);
+        Assert.Equal(("filtered", 1L), (report!.Stages[0].NextStage, report.Stages[0].Dropped));
+        Assert.Equal(("stopped", (long?)null), (report.Stages[1].NextStage, report.Stages[1].Dropped)); // Sort still held one
+    }
+
+    /// <summary>A cancel of a LATER statement: the pipeline was over, so its drops and its stopper stand.</summary>
+    [Fact]
+    public async Task A_cancel_of_a_later_statement_says_nothing_of_the_pipeline()
+    {
+        async Task<XrayReport> CancelledAfter(string pipeline)
+        {
+            using var cancel = new CancellationTokenSource();
+            XrayLateCancel.Source = cancel;
+            XrayReport? report = null;
+            await Record.ExceptionAsync(() => _host.ExecuteAsync(
+                $"{pipeline}; $x = [{typeof(XrayLateCancel).FullName}]::Fire(); $y = Start-Sleep 600",
+                _ => { }, _ => { }, _ => { }, cancel.Token, r => report = r).WaitAsync(TestTimeouts.Hang));
+            Assert.True(cancel.IsCancellationRequested);
+            Assert.NotNull(report);
+            return report!;
+        }
+
+        var filter = await CancelledAfter($"Get-ChildItem -LiteralPath {Quoted} | Where-Object Length -gt 5");
+        Assert.Equal(("filtered", 1L), (filter.Stages[0].NextStage, filter.Stages[0].Dropped));
+        var first = await CancelledAfter("1..100 | Select-Object -First 3");
+        Assert.Equal(1, first.Stages[0].StoppedBy);
+    }
+
     [Fact]
     public async Task A_single_command_has_no_xray_and_the_recorder_is_cleared()
     {
@@ -265,5 +323,17 @@ public class PipelineXrayRunspaceTests : IClassFixture<SharedPowerShellHostFixtu
         var plan = ObjectEditMap.Plan(found[0], "Name", "renamed.txt");
         Assert.True(plan.Editable);
         Assert.StartsWith("Rename-Item -LiteralPath ", plan.Command);
+    }
+}
+
+/// <summary>Lets a script cancel its own command, from another thread as the user's Ctrl+C comes.</summary>
+public static class XrayLateCancel
+{
+    public static CancellationTokenSource? Source { get; set; }
+
+    public static void Fire()
+    {
+        var source = Source!;
+        _ = Task.Run(source.Cancel);
     }
 }

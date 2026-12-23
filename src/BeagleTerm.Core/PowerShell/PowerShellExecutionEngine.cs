@@ -302,10 +302,7 @@ internal sealed class PowerShellExecutionEngine : IDisposable
                 try
                 {
                     _runspace.SessionStateProxy.SetVariable(XrayTapCommand.RecorderVariable, null);
-                    // How the pipeline itself ended, not whether a cancel has been asked for by now: one that came
-                    // after the end cut nothing short.
-                    onXray!(recorder.Build(xrayPlan.StageTexts, xrayPlan.Captured,
-                        cancelled: _currentPipeline?.InvocationStateInfo.State == PSInvocationState.Stopped));
+                    onXray!(recorder.Build(xrayPlan.StageTexts, xrayPlan.Captured));
                 }
                 catch (Exception ex)
                 {

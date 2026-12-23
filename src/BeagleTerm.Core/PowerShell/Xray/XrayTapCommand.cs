@@ -39,6 +39,7 @@ public sealed class XrayTapCommand : PSCmdlet
         catch
         {
             // The next stage runs inside this call: whatever breaks out of it (-First, an error, break) began there.
+            // A cancel looks the same from here (PowerShell makes a PipelineStoppedException of them all): see below.
             _recorder?.BrokenByNext(Stage);
             throw;
         }
@@ -50,4 +51,7 @@ public sealed class XrayTapCommand : PSCmdlet
     /// tells "cut off by the stop" from "dropped".
     /// </summary>
     protected override void EndProcessing() => _recorder?.Completed(Stage);
+
+    /// <summary>A cancel while this pipeline runs; PowerShell never calls it for <c>-First</c>, nor once the pipeline is over.</summary>
+    protected override void StopProcessing() => _recorder?.Cancelled();
 }
