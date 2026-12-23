@@ -38,7 +38,7 @@ public class ModuleInstallDependencyTests
         public Dictionary<string, string[]> Older { get; init; } = [];
         public string? StallDownloadOf { get; init; }
 
-        public Task<(string, byte[])> Download(string name, string? version, ModuleVersionRange range)
+        public Task<(string, Stream)> Download(string name, string? version, ModuleVersionRange range)
         {
             if (name == StallDownloadOf) throw new TimeoutException("stalled");
             Requested.Add(version is null ? name : $"{name} {version}");
@@ -46,10 +46,10 @@ public class ModuleInstallDependencyTests
             var resolved = version ?? entry.Latest;
             if (version is null && !range.IsSatisfiedBy(resolved) && Older.TryGetValue(name, out var older))
                 resolved = older.FirstOrDefault(range.IsSatisfiedBy) ?? resolved;
-            return Task.FromResult((resolved, entry.Package));
+            return Task.FromResult<(string, Stream)>((resolved, new MemoryStream(entry.Package)));
         }
 
-        public Task<string?> Install(string name, string version, byte[] package)
+        public Task<string?> Install(string name, string version, Stream package)
         {
             if (name == FailInstallOf) return Task.FromResult<string?>("disk full");
             Installed.Add($"{name} {version}");

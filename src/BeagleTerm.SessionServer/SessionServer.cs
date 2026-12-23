@@ -269,6 +269,7 @@ public sealed partial class SessionServer : IAsyncDisposable
     // The daemon's one ready-built PowerShell host (SpareHostPool). Only Program enables it.
     private SpareHostPool<SpareHost>? _spareHosts;
     private readonly SmRuntimeRpcHandler _smRuntimeHandler;
+    internal SmRuntimeRpcHandler SmRuntime => _smRuntimeHandler;
     private readonly NetRpcHandler _netHandler;
     private readonly Secrets.SecretRpcHandler _secretHandler;
     private readonly WebDeviceRpcHandler _webDeviceHandler;
@@ -2341,6 +2342,7 @@ public sealed partial class SessionServer : IAsyncDisposable
         // Release — never close — this client's agent chats. They keep running detached, exactly
         // like its PTY sessions and PTY processes, and it reclaims them with acp.attach /
         // ai.attach on reconnect. See .claude/rules/tmux-architecture.md.
+        RunCleanupStep("modules", () => _smRuntimeHandler.CleanupClient(client.Id));
         RunCleanupStep("ai", () => _aiHandler.CleanupClient(client.Id));
         RunCleanupStep("acp", () => _acpHandler.CleanupClient(client.Id));
 

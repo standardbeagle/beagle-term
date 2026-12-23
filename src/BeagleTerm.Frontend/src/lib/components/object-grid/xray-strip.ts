@@ -22,7 +22,7 @@ export function edgeLabel(stage: XrayStage): { text: string; title: string } | n
       return {
         text: '⇥',
         title: stage.dropped == null
-          ? 'The pipeline was stopped early, before the next stage had passed all of these on: the rest were cut off, not dropped'
+          ? 'The pipeline ended early, before the next stage was done with these: which of them it would have passed on is not known'
           : 'The pipeline was stopped early: the next stage dropped none of these, and this stage emitted no more'
       };
     case 'transformed':

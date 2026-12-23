@@ -246,15 +246,15 @@ public sealed class FileDownloadTests : IDisposable
 
     /// <summary>Files that finish together never take the same name, and none is overwritten.</summary>
     [Fact]
-    public async Task MoveToFreeName_ConcurrentMovesNeverShareAName()
+    public async Task MoveToFreeNameAsync_ConcurrentMovesNeverShareAName()
     {
         Directory.CreateDirectory(Folder);
         await File.WriteAllTextAsync(Path.Combine(Folder, "r.txt"), "mine");
-        var saved = await Task.WhenAll(Enumerable.Range(0, 16).Select(i => Task.Run(() =>
+        var saved = await Task.WhenAll(Enumerable.Range(0, 16).Select(i => Task.Run(async () =>
         {
             var part = Path.Combine(Folder, $"{LocalFileSaver.PartPrefix}{i}{LocalFileSaver.PartSuffix}");
             File.WriteAllText(part, i.ToString());
-            return LocalFileSaver.MoveToFreeName(part, Folder, "r.txt");
+            return await LocalFileSaver.MoveToFreeNameAsync(part, Folder, "r.txt", TestTimeouts.HangToken().Token);
         }))).WaitAsync(TestTimeouts.Hang);
 
         Assert.Equal(16, saved.Distinct().Count());

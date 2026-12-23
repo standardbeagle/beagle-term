@@ -222,7 +222,7 @@ internal static class DispatchOrdering
             "sm.jobs.list", "sm.jobs.output", "sm.jobs.stop", "sm.jobs.seen", "sm.jobs.remove", "sm.variable.get",
             "sm.widget.get", "sm.status", "sm.modules.list", "sm.modules.installed",
             "sm.grid.select", "sm.grid.editable", "sm.grid.editPlan", "sm.grid.styled", "sm.form.read", "sm.form.build", "sm.form.explain",
-            "sm.modules.import", "sm.modules.remove", "sm.modules.addPath", "sm.modules.install",
+            "sm.modules.import", "sm.modules.remove", "sm.modules.addPath", "sm.modules.install", "sm.modules.upload", "sm.modules.dropUpload",
             "ps.execute", "ps.cancel", "ps.getCompletions", "ps.getChildren", "ps.resolveCommand", "ps.resolveLaunch",
             "ps.getEnvironment", "ps.getEnvVars", "ps.setEnvVar", "ps.deleteEnvVar");
         // Read a typed line and the session's alias table (without waiting for its runspace); they change nothing.
