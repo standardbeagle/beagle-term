@@ -425,7 +425,7 @@
               {#if beside && inProject}
                 <span class="p" title={inProject.title} data-testid="desktop-project">{inProject.text}</span>
               {/if}
-              <span class="t tab-name" class:beside>{desktop.name}</span>
+              <span class="t tab-name" class:beside title={`${desktop.name} — Double-click to rename`}>{desktop.name}</span>
               {#if inProject && nameSaysIt && inProject.more > 0}
                 <span class="more" title={inProject.title}>+{inProject.more}</span>
               {/if}
