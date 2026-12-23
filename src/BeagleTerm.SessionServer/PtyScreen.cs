@@ -232,6 +232,37 @@ internal sealed class PtyScreen
     }
 
     /// <summary>
+    /// The line of input the cursor is in, up to the cursor: rows a narrow terminal wrapped it over are joined, and what is
+    /// drawn after the cursor (a right-hand prompt, a suggestion, a recalled command) is left out and only said to be there.
+    /// Null as for <see cref="TryCursorLine"/>.
+    /// </summary>
+    public (string? Line, bool TextAfter) TryInputLine()
+    {
+        const int mostRows = 16;
+        try
+        {
+            if (_terminal.IsAlternateBufferActive) return (null, false);
+            var buffer = _terminal.Buffer;
+            int last = buffer.YBase + buffer.Y, first = last;
+            while (first > 0 && last - first < mostRows - 1 && buffer.GetLine(first)?.IsWrapped == true) first--;
+            var rows = ReadRows(first, last - first + 1, out _);
+            var upTo = buffer.GetLine(last)?.TranslateToString(false, 0, buffer.X).Length ?? 0;
+            var after = buffer.GetLine(last + 1)?.IsWrapped == true;
+            if (rows[^1].Length > upTo)
+            {
+                after |= !string.IsNullOrWhiteSpace(rows[^1][upTo..]);
+                rows[^1] = rows[^1][..upTo];
+            }
+            return (string.Concat(rows), after);
+        }
+        catch (Exception ex)
+        {
+            ServerLog.Log($"{_ownerId} screen input line failed: {ex.GetType().Name}: {ex.Message}");
+            return (null, false);
+        }
+    }
+
+    /// <summary>
     /// What the terminal shows right now — the visible rows, top to bottom, at the PTY's own
     /// geometry — so a card can draw a miniature of the SAME shape rather than a tail of text.
     /// Rows keep their position (blank ones too): that is what makes the copy proportional.
