@@ -28,13 +28,30 @@ describe('composerSendAction — what Enter does in a chat with a queue', () => 
 });
 
 describe('parseChatQueue', () => {
+  it('reads a thread\'s result, and drops what is malformed in it', () => {
+    const row = { id: 't', text: 'z', chatId: 'p2', branch: 'b' };
+    const q = parseChatQueue({ telling: true, threads: [
+      { ...row, told: true, result: { outcome: 'done', message: 'ok', files: 1, names: ['a', 3], review: true } },
+      { ...row, result: { outcome: 'failed' } },
+      { ...row, result: { message: 'no outcome' } },
+      { ...row, result: null }
+    ] })!;
+    expect(q.telling).toBe(true);
+    expect(q.threads.map((t) => [t.told, t.result])).toEqual([
+      [true, { outcome: 'done', message: 'ok', files: 1, names: ['a'], review: true }],
+      [false, { outcome: 'failed', message: null, files: null, names: [], review: false }],
+      [false, { outcome: null, message: 'no outcome', files: null, names: [], review: false }],
+      [false, null]
+    ]);
+  });
+
   it('reads a message on its way to a thread, and the threads the chat started', () => {
     const q = parseChatQueue({
       items: [{ id: 'm', text: 'x', state: 'moving', thread: { cwd: '/w', branch: 'thread/m', uncommitted: 2 } }, { id: 'n', text: 'y', state: 'moving' }],
       threads: [{ id: 't', text: 'z', chatId: 'p2', branch: 'thread/t', uncommitted: 3 }, { id: 'broken' }]
     })!;
     expect(q.items.map((i) => [i.state, i.threadReady])).toEqual([['moving', true], ['moving', false]]);
-    expect(q.threads).toEqual([{ id: 't', text: 'z', chatId: 'p2', branch: 'thread/t', uncommitted: 3 }]);
+    expect(q.threads).toEqual([{ id: 't', text: 'z', chatId: 'p2', branch: 'thread/t', uncommitted: 3, result: null, telling: false, told: false }]);
     expect(waitingCount(q)).toBe(0);
   });
 
@@ -56,7 +73,8 @@ describe('parseChatQueue', () => {
       paused: 'You stopped the turn.',
       heldForUpgrade: true,
       interrupting: 'b',
-      threads: []
+      threads: [],
+      telling: false
     });
   });
 

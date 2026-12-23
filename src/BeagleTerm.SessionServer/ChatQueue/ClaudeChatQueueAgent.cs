@@ -1,6 +1,7 @@
 using System.Collections.Concurrent;
 using System.Text.Json;
 using BeagleTerm.Agents;
+using BeagleTerm.SessionServer.Secrets;
 
 namespace BeagleTerm.SessionServer;
 
@@ -60,6 +61,12 @@ internal sealed class ClaudeChatQueueAgent : IChatQueueAgent, IDisposable
     /// <summary>The conversation each chat's CLI announced in its init line (D8 hands that conversation to a terminal).</summary>
     private readonly ConcurrentDictionary<string, string> _sessions = new(StringComparer.Ordinal);
 
+    /// <summary>What the CLI said last in the turn that is ending: its <c>result</c> line comes just before the end is announced.</summary>
+    private readonly ConcurrentDictionary<string, string> _lastMessages = new(StringComparer.Ordinal);
+
+    /// <summary>Enough of a last message for the card that shows it; the conversation itself is one press away.</summary>
+    private const int MaxLastMessageChars = 2000;
+
     private int _disposed;
 
     public ClaudeChatQueueAgent(IClaudeChatProcesses processes, TimeProvider? time = null)
@@ -104,6 +111,7 @@ internal sealed class ClaudeChatQueueAgent : IChatQueueAgent, IDisposable
     /// <summary>A turn announcement of the chat's process (<see cref="ManagedProcess.TurnObserved"/>).</summary>
     public void OnTurnAnnounced(string chatId, AgentTurnAnnouncement announcement)
     {
+        if (announcement.Kind == AgentTurnKinds.Began) Queue.Post(q => q.OnThreadTurnBeganAsync(chatId));
         if (announcement.Kind != AgentTurnKinds.Ended) return;
         var state = announcement.State;
         // An "ended"-kind change to an OPEN turn (it became uncertain, an error was noted) ended nothing.
@@ -117,7 +125,9 @@ internal sealed class ClaudeChatQueueAgent : IChatQueueAgent, IDisposable
         }
         // A turn that ended took its prompts with it: nothing it asked can still be answered.
         ClearPending(chatId);
+        _lastMessages.TryRemove(chatId, out var message);
         Queue.Post(q => q.OnTurnEndedAsync(chatId, state.CompletedOrdinal, outcome));
+        Queue.Post(q => q.OnThreadTurnEndedAsync(chatId, state.CompletedOrdinal, outcome, message));
     }
 
     /// <summary>A fact from the chat's stdout (<see cref="ClaudeStreamWatcher"/>).</summary>
@@ -139,6 +149,11 @@ internal sealed class ClaudeChatQueueAgent : IChatQueueAgent, IDisposable
                 break;
             case ClaudeFactKind.PermissionWithdrawn:
                 Settle(chatId, fact.Id!);
+                break;
+            case ClaudeFactKind.Result:
+                // The watcher reads the CLI's own bytes, ahead of the redaction what leaves the daemon goes through.
+                if (string.IsNullOrWhiteSpace(fact.Id)) _lastMessages.TryRemove(chatId, out _);
+                else _lastMessages[chatId] = ChatThread.Cut(SecretText.Redact(fact.Id.Trim()), MaxLastMessageChars);
                 break;
         }
     }
@@ -174,6 +189,7 @@ internal sealed class ClaudeChatQueueAgent : IChatQueueAgent, IDisposable
         _interrupted.TryRemove(chatId, out _);
         _adoptions.TryRemove(chatId, out _);
         _sessions.TryRemove(chatId, out _);
+        _lastMessages.TryRemove(chatId, out _);
         Queue.Post(q => q.OnAgentExitedAsync(chatId, pauseReason));
     }
 

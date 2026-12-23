@@ -121,6 +121,12 @@ public sealed class ClaudeChatQueueAgentTests : IDisposable
     public void Lines_ThatOnlyMentionTheWords_StateNoFact(string line)
         => Assert.Null(ClaudeStreamFacts.Read(Encoding.UTF8.GetBytes(line)));
 
+    [Theory]
+    [InlineData("""{"type":"result","subtype":"success","is_error":false,"result":"All done."}""", "All done.")]
+    [InlineData("""{"type":"result","subtype":"error_during_execution","is_error":true}""", null)]
+    public void AResultLine_StatesTheTurnsLastMessage(string line, string? message)
+        => Assert.Equal(new ClaudeFact(ClaudeFactKind.Result, message), ClaudeStreamFacts.Read(Encoding.UTF8.GetBytes(line)));
+
     [Fact]
     public void Watcher_AssemblesLinesAcrossChunks_AndSkipsAHalfLineWhenStartedMidStream()
     {

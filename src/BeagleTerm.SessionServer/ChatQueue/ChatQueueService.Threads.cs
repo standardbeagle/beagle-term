@@ -159,7 +159,7 @@ internal sealed partial class ChatQueueService
                 moved = true;
                 lock (st.Items)
                     st.Threads.Add(new ChatThread(item.Id, item.Text, threadChatId, place.Cwd, place.Branch, place.Uncommitted,
-                        item.CreatedAt.ToUnixTimeMilliseconds()));
+                        item.CreatedAt.ToUnixTimeMilliseconds()) { Root = place.Root, BaseSha = place.BaseSha });
                 await PersistThreadsAsync(st);
                 await TryDrainAsync(thread);
                 Publish(thread);
@@ -229,7 +229,7 @@ internal sealed partial class ChatQueueService
             {
                 var at = parent.Threads.FindIndex(t => t.ChatId == oldChatId);
                 if (at < 0) continue;
-                parent.Threads[at] = parent.Threads[at] with { ChatId = newChatId };
+                parent.Threads[at] = parent.Threads[at] with { ChatId = newChatId, Turn = 0, Working = false }; // a new process counts its turns from one
             }
             Fire(() => WithChat(parent.ChatId, create: false, async st =>
             {
@@ -242,7 +242,13 @@ internal sealed partial class ChatQueueService
     /// <summary>Takes a thread off the chat's list. Its agent, folder and conversation are not touched.</summary>
     private async Task HideThreadAsync(ChatState st, string? threadId)
     {
-        lock (st.Items) st.Threads.RemoveAll(t => t.Id == threadId);
+        lock (st.Items)
+        {
+            // Claude is still to be told of it: the row goes once that is done.
+            var at = st.Threads.FindIndex(t => t.Id == threadId);
+            if (at >= 0 && st.Threads[at].Telling) st.Threads[at] = st.Threads[at] with { Hidden = true };
+            else if (at >= 0) st.Threads.RemoveAt(at);
+        }
         await PersistThreadsAsync(st);
     }
 

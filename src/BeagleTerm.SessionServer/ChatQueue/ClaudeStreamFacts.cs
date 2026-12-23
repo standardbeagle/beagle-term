@@ -16,9 +16,11 @@ internal enum ClaudeFactKind
     Answered,
     /// <summary>Host → CLI <c>control_request</c> <c>interrupt</c>: Stop.</summary>
     Interrupt,
+    /// <summary>CLI → host <c>{"type":"result","result":…}</c>: a turn's end, with the agent's last message when it has one.</summary>
+    Result,
 }
 
-/// <summary>One fact: its kind and the id it carries (a session id or a request id; null for an interrupt).</summary>
+/// <summary>One fact: its kind and the id it carries (a session id or a request id; null for an interrupt), or a result's text.</summary>
 internal readonly record struct ClaudeFact(ClaudeFactKind Kind, string? Id);
 
 /// <summary>
@@ -37,13 +39,13 @@ internal static class ClaudeStreamFacts
         if (brace < 0) return null;
         line = line[brace..];
         // Cheap prefilter: every fact's line names one of these words; most lines (assistant text) name neither.
-        if (line.IndexOf("\"control_"u8) < 0 && line.IndexOf("\"init\""u8) < 0) return null;
+        if (line.IndexOf("\"control_"u8) < 0 && line.IndexOf("\"init\""u8) < 0 && line.IndexOf("\"result\""u8) < 0) return null;
 
         try
         {
             var reader = new Utf8JsonReader(line, isFinalBlock: true, state: default);
             if (!reader.Read() || reader.TokenType != JsonTokenType.StartObject) return null;
-            string? type = null, subtype = null, sessionId = null, requestId = null, innerSubtype = null, innerRequestId = null;
+            string? type = null, subtype = null, sessionId = null, requestId = null, innerSubtype = null, innerRequestId = null, result = null;
             while (reader.Read())
             {
                 if (reader.TokenType == JsonTokenType.EndObject) break;
@@ -56,6 +58,7 @@ internal static class ClaudeStreamFacts
                     case "subtype": subtype = StringOrNull(ref reader); break;
                     case "session_id": sessionId = StringOrNull(ref reader); break;
                     case "request_id": requestId = StringOrNull(ref reader); break;
+                    case "result": result = StringOrNull(ref reader); break;
                     case "request" or "response" when reader.TokenType == JsonTokenType.StartObject:
                         ReadInner(ref reader, out innerSubtype, out innerRequestId);
                         break;
@@ -71,6 +74,7 @@ internal static class ClaudeStreamFacts
                 "control_request" when innerSubtype == "interrupt" => new ClaudeFact(ClaudeFactKind.Interrupt, requestId),
                 "control_cancel_request" when !string.IsNullOrEmpty(requestId) => new ClaudeFact(ClaudeFactKind.PermissionWithdrawn, requestId),
                 "control_response" when !string.IsNullOrEmpty(innerRequestId) => new ClaudeFact(ClaudeFactKind.Answered, innerRequestId),
+                "result" => new ClaudeFact(ClaudeFactKind.Result, result),
                 _ => null,
             };
         }
