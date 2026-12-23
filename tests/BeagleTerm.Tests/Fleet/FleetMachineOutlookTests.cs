@@ -151,6 +151,8 @@ public sealed class FleetMachineOutlookTests
     [InlineData("", null)] // an older tman's start behind a run whose end it only guesses
     [InlineData(",\"predicted\":{\"wallSeconds\":300,\"runs\":9}", null)]
     [InlineData(",\"predicted\":{\"wallSeconds\":1200,\"runs\":9}", 11)]
+    [InlineData(",\"predicted\":{\"wallSeconds\":1200,\"runs\":9},\"hold\":true", null)] // held until somebody releases it
+    [InlineData(",\"predicted\":{\"wallSeconds\":1200,\"runs\":9},\"service\":true", null)]
     public void AnOlderTmansStart_IsShownOnlyBehindRunsThatHaveAnEnd(string ahead, int? start)
     {
         var machine = Outlook(Queue("", Running("suite", ahead + ",\"predictedEndAt\":\"2026-12-19T12:10:00Z\""),
