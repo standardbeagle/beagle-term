@@ -334,6 +334,16 @@ test.describe('b. processes the user starts', () => {
     await expect.poll(() => readXtermContent(page), { timeout: 15_000 }).toContain('STDIN:');
     await expect.poll(() => readXtermContent(page), { timeout: 15_000 }).toContain('live-sentinel');
 
+    // Back to the input for the next command, then to the program again: the line stays where it was typed.
+    await page.keyboard.press('Control+Shift+Tab');
+    await expect.poll(() => focusedWhere(page)).toBe(`input:${d1}`);
+    await page.keyboard.type('next-command');
+    await page.locator('.xterm').last().click();
+    await expect.poll(() => focusedWhere(page)).toBe(`xterm:${d1}`);
+    await expectSentinelOnlyIn(page, d1, 'next-command');
+    expect(sent(), 'the line typed into the command input went to the program').not.toContain('next-command');
+    await clearInputs(page);
+
     await page.keyboard.type('exit\n');
     await expect.poll(() => focusedWhere(page), { timeout: 15_000 }).toBe(`input:${d1}`);
     await page.keyboard.type('after-exit');

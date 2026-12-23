@@ -123,10 +123,13 @@ interface SpawnIntent {
   origin: Element | null;
   at: number;
   text: SubmittedText | null;
+  /** The user has been in the program and left it: what they type now is their own. */
+  over?: boolean;
 }
 
 /** The text typed since `intent`'s submit, taken (cleared where it was). */
 function takeSubmitted(intent: SpawnIntent): string {
+  if (intent.over) return '';
   // The submitting process's buffer is the source when it is known; the field only mirrors it
   // (and lags a take by a render), so reading the field after the buffer was taken handed the
   // same text over twice.
@@ -207,6 +210,8 @@ export function createCenterFocus(deps: CenterFocusDeps = defaultDeps) {
   let userAsked = 0;
   /** Terminals that existed at the last submit: none of them is the program it started. */
   let preexisting = new WeakSet<Element>();
+  /** The terminal of the program `lastSubmit` started, once it has had the keyboard. */
+  let reached: Element | null = null;
   /**
    * The keys and pastes held for `current`. Whatever gives the awaited terminal or field the
    * keyboard, they go in at that moment (landHeld), so no later key is ahead of them.
@@ -577,6 +582,19 @@ export function createCenterFocus(deps: CenterFocusDeps = defaultDeps) {
     replay(target, text);
   }
 
+  /**
+   * Focus just entered `target`. Once the new program has had the keyboard, a field the user goes to is one they
+   * chose: a line typed there is not typing ahead, and going back to the program must not type it in. A block that
+   * remounts while it starts is no such move: its terminal is gone by then.
+   */
+  function noteLeftProgram(target: HTMLElement, newProgram: boolean): void {
+    if (newProgram) reached = target.closest('.xterm');
+    else if (lastSubmit && reached?.isConnected && isTypingTarget(target)) {
+      lastSubmit.over = true;
+      lastSubmit = null;
+    }
+  }
+
   /** Window focusin: remember, per desktop, what the user is in. */
   function onFocusIn(event: FocusEvent): void {
     const target = event.target;
@@ -593,6 +611,7 @@ export function createCenterFocus(deps: CenterFocusDeps = defaultDeps) {
       target.blur();
       return;
     }
+    noteLeftProgram(target, newProgram);
     // In the order it was typed: the command input's text, then what was held once that was gone.
     passSubmittedText(target, desktopId);
     if (current?.desktopId === desktopId || heldFor === desktopId) landHeld(target, newProgram, awaited);
@@ -711,6 +730,7 @@ export function createCenterFocus(deps: CenterFocusDeps = defaultDeps) {
       if (!desktopId) return;
       spawnIntent = { desktopId, origin: deps.doc()?.activeElement ?? null, at: deps.now(), text };
       lastSubmit = spawnIntent;
+      reached = null;
       preexisting = new WeakSet(deps.doc()?.querySelectorAll('.xterm') ?? []);
     },
 
@@ -880,6 +900,7 @@ export function createCenterFocus(deps: CenterFocusDeps = defaultDeps) {
       deferredDialogs.clear();
       spawnIntent = null;
       lastSubmit = null;
+      reached = null;
       typeahead = [];
       heldFor = null;
       openIntents.clear();

@@ -73,7 +73,8 @@ focus is lost, printable keys, Enter, Backspace and pasted text are captured (up
 of pastes) and put into the target the moment it has the keyboard, whoever gave it: the request
 itself, or the new terminal's own claim. A field gets them as text, a terminal through its type
 sink, a paste as a paste. The command input's text goes in before them. Keys typed into the input between submit and a
-PTY binding move into the PTY; keys typed into an xterm before its process binds are held and
+PTY binding move into the PTY. That ends once the program has had the keyboard: a line typed after going back to the
+input stays there, also when the program gets the keyboard again. Keys typed into an xterm before its process binds are held and
 sent once it does. A request for another desktop discards the buffer, so keys never reach a stale
 target. An Enter typed into the input before the terminal exists submits what was typed as a
 queued command (command queueing, by design), not as input to the program being started.

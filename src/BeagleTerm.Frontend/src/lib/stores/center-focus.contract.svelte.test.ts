@@ -296,6 +296,45 @@ describe('rule b: a terminal the user started', () => {
     expect(d1.input.value).toBe('');
   });
 
+  it('a line typed after leaving the new program stays in the input when the keyboard goes back to the program', () => {
+    const store = createCenterFocus();
+    install(store);
+    const d1 = desktop('d1');
+    d1.input.focus();
+    store.noteSubmit('d1');
+    const b = block(d1.out, 'e1');
+    const typed: string[] = [];
+    disposers.push(store.registerTypeSink(b.container, (data) => typed.push(data)));
+    const claim = store.claimSpawn(b.container, { spawned: true });
+    b.helper.focus();
+    // The user goes back to the input for the next command, then looks at the program again.
+    d1.input.focus();
+    d1.input.value = 'git push';
+    b.helper.focus();
+    expect(typed.join('')).toBe('');
+    expect(claim.takeTypeahead()).toBe('');
+    expect(d1.input.value).toBe('git push');
+  });
+
+  it('text typed while the program\'s block remounts still follows it: the user never left the program', () => {
+    const store = createCenterFocus();
+    install(store);
+    const d1 = desktop('d1');
+    d1.input.focus();
+    store.noteSubmit('d1');
+    const first = block(d1.out, 'pending-1');
+    first.helper.focus();
+    first.container.remove();
+    d1.input.focus();
+    d1.input.value = 'early';
+    const b = block(d1.out, 'e1');
+    const typed: string[] = [];
+    disposers.push(store.registerTypeSink(b.container, (data) => typed.push(data)));
+    b.helper.focus();
+    expect(typed.join('')).toBe('early');
+    expect(d1.input.value).toBe('');
+  });
+
   it('reads the text from the submitting process, not the field (which shows the new foreground)', () => {
     const store = createCenterFocus();
     install(store);
