@@ -20,7 +20,8 @@
 // (`a-failure-stays-a-failure`); an accepted answer is the prompt's ending (`an-accepted-answer-is-the-ending`).
 // Progress: every command is reported, also when its cleanup never ends.
 // The unprotected variants do as the code did before: prompt-ends-command.kdl reports by whether the stop had arrived,
-// prompt-ends-command-no-bound.kdl never gives up a command its prompt ended, prompt-ends-command-reason-lost.kdl
+// prompt-ends-command-no-bound.kdl never gives up a command its prompt ended (the code did once a later sm.cancel
+// came), prompt-ends-command-reason-lost.kdl
 // forgets the reason when a later stop gives the command up, and prompt-ends-command-late-answer.kdl accepts an answer
 // after the timeout has decided.
 // Checked only: ConsolePromptDaemonTests holds the stop up and drives every ending through a daemon, SmExecRecoveryTests

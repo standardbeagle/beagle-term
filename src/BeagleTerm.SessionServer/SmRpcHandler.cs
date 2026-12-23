@@ -1117,7 +1117,7 @@ internal sealed partial class SmRpcHandler : RpcHandlerBase
     internal const string AbandonedMessage = "The command did not stop when cancelled. " + AbandonedConsequence;
 
     /// <summary><see cref="AbandonedMessage"/> for a command its own prompt ended; it follows the prompt's reason.</summary>
-    internal const string AbandonedAfterReasonMessage = "The command has not finished stopping. " + AbandonedConsequence;
+    internal const string AbandonedAfterReasonMessage = "The command has not ended yet, though. " + AbandonedConsequence;
 
     private const string AbandonedConsequence =
         "It is no longer tracked here, but the session " +

@@ -158,15 +158,7 @@ internal sealed partial class SmRpcHandler
     /// </summary>
     private async Task RefuseEndedAsync(ServerClient client, JsonRpcRequest request, string promptId, CancellationToken ct)
     {
-        // The answer that won may still be closing the prompt: the ending is recorded as it leaves the open set.
-        var ended = Prompts.Ended(promptId);
-        if (ended is null && Prompts.TryGet(promptId, out var still) && still.Answer.Task.IsCompleted)
-        {
-            await client.ReplyErrorAsync(request, JsonRpcProtocol.InvalidParams,
-                $"Already answered {ClientKinds.Where(still.AnsweredOn)}", new { reason = "answered", on = still.AnsweredOn }, ct);
-            return;
-        }
-        if (ended is { Outcome: ConsolePromptBroker.Outcome.Answered or ConsolePromptBroker.Outcome.Cancelled } e)
+        if (Prompts.Ended(promptId) is { Outcome: ConsolePromptBroker.Outcome.Answered or ConsolePromptBroker.Outcome.Cancelled } e)
         {
             var did = e.Outcome == ConsolePromptBroker.Outcome.Answered ? "answered" : "cancelled";
             await client.ReplyErrorAsync(request, JsonRpcProtocol.InvalidParams,

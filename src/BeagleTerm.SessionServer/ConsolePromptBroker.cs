@@ -129,8 +129,24 @@ internal sealed class ConsolePromptBroker
     private readonly ConcurrentDictionary<string, Ending> _ended = new(StringComparer.Ordinal);
     private readonly ConcurrentQueue<string> _endedOrder = new();
 
-    /// <summary>How <paramref name="promptId"/> ended, while it is remembered; null when it is open or unknown.</summary>
-    public Ending? Ended(string promptId) => _ended.TryGetValue(promptId, out var e) ? e : null;
+    /// <summary>
+    /// How <paramref name="promptId"/> ended, from the moment that is decided and while it is remembered; null when it can
+    /// still be answered or is unknown.
+    /// </summary>
+    public Ending? Ended(string promptId)
+    {
+        if (_ended.TryGetValue(promptId, out var ended)) return ended;
+        if (_open.TryGetValue(promptId, out var open))
+        {
+            // Decided, and not recorded yet.
+            lock (open) return open.Ending is { } outcome ? EndingOf(open, outcome) : null;
+        }
+        // It may have been recorded and left the open set between the two looks above.
+        return _ended.TryGetValue(promptId, out ended) ? ended : null;
+    }
+
+    private Ending EndingOf(OpenPrompt open, Outcome outcome) =>
+        new(outcome, outcome is Outcome.Answered or Outcome.Cancelled ? open.AnsweredOn : null, _time.GetUtcNow().UtcDateTime);
 
     private void RememberEnded(string promptId, Ending ending)
     {
@@ -345,9 +361,10 @@ internal sealed class ConsolePromptBroker
                 // An answer that was accepted first is the ending, whatever this wait saw; one that comes now is refused.
                 outcome = open.End(outcome);
                 if (outcome == Outcome.Answered) answer = await open.Answer.Task.ConfigureAwait(false);
-                var on = outcome is Outcome.Answered or Outcome.Cancelled ? open.AnsweredOn : null;
                 // Remembered before it leaves the open set, so no answer in between hears "unknown".
-                broker.RememberEnded(open.PromptId, new Ending(outcome, on, broker._time.GetUtcNow().UtcDateTime));
+                var ending = broker.EndingOf(open, outcome);
+                var on = ending.On;
+                broker.RememberEnded(open.PromptId, ending);
                 broker._open.TryRemove(open.PromptId, out _);
                 bool wasNoticed;
                 lock (open)
