@@ -373,6 +373,7 @@ internal sealed partial class ProcessRpcHandler
             return;
         }
         _panes.Bind(managed.Id, number, sourcePane.Window, title, cwd);
+        RecordStarter(managed.Id, CallerIdentity.Of(client, request).ProcessId);
         if (request.GetParam("detached") is not { ValueKind: JsonValueKind.True })
         {
             // split-window without -d makes the new pane the window's active one, and its window current.
@@ -442,6 +443,9 @@ internal sealed partial class ProcessRpcHandler
         // in it with a holder yet.
         var holder = WindowHolder(pane.Window);
         _panes.Rebind(old.Id, managed.Id);
+        // A new command of whoever asked for it; a pane that respawns itself still runs for the one that started it.
+        var asker = CallerIdentity.Of(client, request).ProcessId;
+        RecordStarter(managed.Id, asker == old.Id ? _startedBy.GetValueOrDefault(old.Id) : asker);
         if (cwd is not null) _panes.SetCwd(managed.Id, cwd);
         managed.AttachAndStartReading(null);
         ServerLog.Log($"pane.respawn: {PaneRegistry.PaneId(pane.Number)} process={managed.Id} replaces={old.Id}");
@@ -618,6 +622,7 @@ internal sealed partial class ProcessRpcHandler
         }
         // Its own window, numbered by its pane, like every spawn; opened from the asker's window.
         _panes.Bind(managed.Id, number, number, title: null, cwd);
+        RecordStarter(managed.Id, CallerIdentity.Of(client, request).ProcessId);
         _panes.SetWindowName(number, name);
         _panes.SetOpener(number, sourcePane.Window);
         if (!detached) _panes.SetCurrent(number);

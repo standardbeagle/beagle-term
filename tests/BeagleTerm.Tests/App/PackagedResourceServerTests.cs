@@ -13,7 +13,8 @@ namespace BeagleTerm.Tests.App;
 /// </summary>
 public class PackagedResourceServerTests : IDisposable
 {
-    private readonly string _root = Path.Combine(Path.GetTempPath(), "beagle-pkg-" + Guid.NewGuid().ToString("N"));
+    private readonly TestTempDir _tmp = TestTempDir.Create("pkg");
+    private string _root => _tmp.Path;
     private readonly SessionManager _sessionManager = new();
     private readonly FakeBridgeManager _bridgeManager = new();
     private readonly SessionContextManager _contextManager;
@@ -44,7 +45,7 @@ public class PackagedResourceServerTests : IDisposable
     {
         _contextManager.Dispose();
         _sessionManager.Dispose();
-        try { Directory.Delete(_root, recursive: true); } catch { /* best effort */ }
+        _tmp.Dispose();
     }
 
     [Fact]

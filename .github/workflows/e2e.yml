@@ -257,14 +257,20 @@ jobs:
           node tests/playwright/fixtures/build-backend.mjs
           exit $LASTEXITCODE
 
+      # This job's own ports: another runner on the machine can be running this job too (scripts/ci/free-ports.mjs).
+      - name: Free ports for this job's stack
+        shell: pwsh -NoProfile -NonInteractive -Command ". '{0}'"
+        run: |
+          $ports = node scripts/ci/free-ports.mjs
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $ports | Tee-Object -FilePath $env:GITHUB_ENV -Append
+
       - name: Run smoke specs (local commands only)
         shell: pwsh -NoProfile -NonInteractive -Command ". '{0}'"
         timeout-minutes: 20
         env:
           CI: "true"
           # Its own stack: see the env note on the playwright job's run step.
-          BACKEND_PORT: "5390"
-          BASE_URL: "http://127.0.0.1:5393"
           BEAGLE_E2E_INSTANCE: "ci"
           BEAGLE_E2E_BACKEND_BUILT: "true"
         run: |
@@ -414,6 +420,14 @@ jobs:
           node tests/playwright/fixtures/build-backend.mjs
           exit $LASTEXITCODE
 
+      # This job's own ports: another runner on the machine can be running this job too (scripts/ci/free-ports.mjs).
+      - name: Free ports for this job's stack
+        shell: pwsh -NoProfile -NonInteractive -Command ". '{0}'"
+        run: |
+          $ports = node scripts/ci/free-ports.mjs
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $ports | Tee-Object -FilePath $env:GITHUB_ENV -Append
+
       # Batched, like `tman e2e` (scripts/run-e2e.ps1): a long single Playwright process runs
       # against one backend whose runspaces accumulate until session construction stops working
       # while /health still answers 200 (past ~70 tests, failures at 1-2ms that pass on a fresh
@@ -432,14 +446,10 @@ jobs:
           # developer's machine, so a dev backend or an agent's backend-e2e may already hold 5280
           # (and 5273, and instance `e2e`). Playwright's webServer then refuses to start
           # ("http://localhost:5280 is already used"), and reuseExistingServer would be worse: the
-          # job would test someone else's build. So CI runs its own whole stack — ports outside
-          # the dev defaults, the lane ranges (5280-5283 / 5273-5276, fixtures/lanes.ts) and the
-          # demo-video stack (5380 / 5373, scripts/demo-video/start-demo-stack.mjs), and
-          # its own instance, i.e. its own sessions.db, socket namespace and daemon
+          # job would test someone else's build. So CI runs its own whole stack — the free ports
+          # of the step above, and its own instance, i.e. its own sessions.db, socket namespace and daemon
           # (AGENTS.md § Instance isolation). The vite proxy reads BACKEND_PORT too, and
           # playwright.config.ts tells the backend to accept the frontend's port as an Origin.
-          BACKEND_PORT: "5390"
-          BASE_URL: "http://127.0.0.1:5393"
           BEAGLE_E2E_INSTANCE: "ci"
           BEAGLE_E2E_BACKEND_BUILT: "true"
           E2E_SPECS: ${{ inputs.specs }}

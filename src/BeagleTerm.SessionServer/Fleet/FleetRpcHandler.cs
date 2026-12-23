@@ -146,6 +146,7 @@ internal sealed partial class FleetRpcHandler : RpcHandlerBase, IDisposable
             // The panel's lease rows: this daemon's table when it owns it, else the window's copy of the owner's.
             allocations.Leases = PanelLeases;
             allocations.Resources = PanelResources;
+            allocations.AskWindow = AskWindowAsync;
         }
         _file = file;
         _feed = feed;
@@ -181,6 +182,7 @@ internal sealed partial class FleetRpcHandler : RpcHandlerBase, IDisposable
             await _home.OwnsAsync(ct).ConfigureAwait(false);
             await c.ReplyAsync(r, _home.Wire(aggregates: Allocations?.Aggregates == true), ct).ConfigureAwait(false);
         });
+        Register("fleet.hostRead", RpcWork.Plumbing, HandleHostRead);
         Register("fleet.allocation", RpcWork.Plumbing, (c, r, ct) => RouteAllocation(c, r, "fleet.allocation", ct));
         Register("fleet.subscribe", RpcWork.Plumbing, (c, r, ct) => RouteAllocation(c, r, "fleet.subscribe", ct));
         Register("fleet.unsubscribe", RpcWork.Plumbing, (c, r, ct) => RouteAllocation(c, r, "fleet.unsubscribe", ct));
@@ -390,6 +392,32 @@ internal sealed partial class FleetRpcHandler : RpcHandlerBase, IDisposable
         // here, one after it finds the record.
         if (callerPid is not null && method is "fleet.lease" or "fleet.reserve" && !_isLive(callerPid)) ForwardExit(callerPid);
         await client.ReplyAsync(request, answer.Result, ct).ConfigureAwait(false);
+    }
+
+    /// <summary>
+    /// Asks a window to read <paramref name="what"/> from the machine at <paramref name="uri"/>, over the connection it holds
+    /// (<c>fleet.forwardRequested {plane: "host"}</c>). A window that holds none, or is too old to know the question, refuses at once.
+    /// </summary>
+    private Task<WindowRequests.Answer?> AskWindowAsync(string uri, string what, CancellationToken ct) =>
+        !_feed.HasWindow ? Task.FromResult<WindowRequests.Answer?>(null)
+            : _forwards.SendAsync("fleet.forwardRequested", id => new
+            {
+                forwardId = id,
+                method = "fleet.hostRead",
+                plane = "host",
+                @params = new { uri, what },
+                timeoutMs = (long)FleetHostReader.AnswerTimeout.TotalMilliseconds,
+            }, FleetHostReader.AnswerTimeout, preferWindow: null, ct);
+
+    /// <summary><c>fleet.hostRead {what}</c>: one read of THIS host's tman or disk, for the window that asked another daemon's question.</summary>
+    private async Task HandleHostRead(ServerClient client, JsonRpcRequest request, CancellationToken ct)
+    {
+        client.TryDeclareWindow(request);
+        if (!client.IsLocalWindow) { await FailAsync(client, request, "no-identity", ct); return; }
+        if (Allocations?.Poller(Allocations.LocalMachine)?.Transport is not { } local) { await FailAsync(client, request, "not-here", ct); return; }
+        if (await FleetHostRead.HereAsync(request.GetStringParam("what") ?? "", local).ConfigureAwait(false) is { } answer)
+            await client.ReplyAsync(request, answer, ct).ConfigureAwait(false);
+        else await FailAsync(client, request, "bad-request", ct);
     }
 
     private Task<WindowRequests.Answer?> ForwardAsync(string method, JsonObject args, string? processId, string? processName,

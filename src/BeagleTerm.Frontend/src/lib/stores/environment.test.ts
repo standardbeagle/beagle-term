@@ -255,6 +255,42 @@ describe('environmentStore', () => {
       expect(environmentStore.getSessionInfo('r-8')).toMatchObject({ repo: app, repoSeq: 2 });
     });
 
+    it('a reply asked for before the last cd keeps the newer folder and its branch', () => {
+      environmentStore.setCwd('late-1', '/w/app', { repo: app, repoSeq: 3 });
+      emit('environment:info', { ...baseEnv, cwd: '/home/testuser', repoSeq: 2, sessionId: 'late-1' });
+      expect(environmentStore.getSessionInfo('late-1')).toMatchObject({
+        cwd: '/w/app', gitBranch: 'main', gitRepo: '/w/app', repo: app, repoSeq: 3,
+        // What it says of the machine still counts.
+        user: 'testuser', powerShellVersion: '7.4.0'
+      });
+    });
+
+    it('a reply asked for before a git switch in the same folder keeps the newer branch', () => {
+      environmentStore.setCwd('late-2', '/w/app', { repo: app, repoSeq: 3 });
+      emit('environment:info', { ...baseEnv, cwd: '/w/app', gitBranch: 'old', repoSeq: 2, sessionId: 'late-2' });
+      expect(environmentStore.getSessionInfo('late-2')?.gitBranch).toBe('main');
+    });
+
+    it('an older daemon numbers no reply: one for another folder is the late one', () => {
+      environmentStore.setCwd('late-3', '/w/app', { repo: app, repoSeq: 3 });
+      emit('environment:info', { ...baseEnv, repoSeq: null, sessionId: 'late-3' });
+      expect(environmentStore.getSessionInfo('late-3')).toMatchObject({ cwd: '/w/app', gitBranch: 'main', repoSeq: 3 });
+    });
+
+    it('a current reply for the same folder brings a branch switched elsewhere', () => {
+      environmentStore.setCwd('now-1', '/w/app', { repo: app, repoSeq: 3 });
+      emit('environment:info', { ...baseEnv, cwd: '/w/app', gitBranch: 'switched', repoSeq: 3, sessionId: 'now-1' });
+      expect(environmentStore.getSessionInfo('now-1')).toMatchObject({ gitBranch: 'switched', repo: app, repoSeq: 3 });
+    });
+
+    it('a newer reply for another folder drops the identity of the folder left', () => {
+      environmentStore.setCwd('now-2', '/w/app', { repo: app, repoSeq: 3 });
+      emit('environment:info', { ...baseEnv, cwd: '/tmp', repoSeq: 4, sessionId: 'now-2' });
+      const info = environmentStore.getSessionInfo('now-2');
+      expect(info).toMatchObject({ cwd: '/tmp', repoSeq: 4 });
+      expect(info?.repo).toBeUndefined();
+    });
+
     it('identities are per session', () => {
       environmentStore.setCwd('r-9a', '/w/app', { repo: app, repoSeq: 1 });
       environmentStore.setCwd('r-9b', '/w/docs', { repo: docs, repoSeq: 1 });

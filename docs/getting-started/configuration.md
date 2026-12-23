@@ -30,7 +30,7 @@ Settings › Appearance › Tile titles sets what each header row says, with a l
 
 | Header | Default | Renders as |
 |--------|---------|------------|
-| Terminal (an xterm block such as `claude` or `htop`, or a terminal tile) | `{project} {branch} {host}` | **beagle-term** ⎇ fix/inbox-reconnect devbox |
+| Terminal (an xterm block such as `claude` or `htop`, or a terminal tile) | `{project} {title} {agent} {branch} {host}` | **beagle-term** Fix the login flow Claude Code ⎇ fix/inbox-reconnect devbox |
 | Console pane (the shell) | `{name} {host}` | **pwsh** devbox |
 
 The console pane's default leaves out the directory and branch because its prompt line already shows them.
@@ -43,12 +43,14 @@ The console pane's default leaves out the directory and branch because its promp
 | `{cwd}` | The directory, shortened (`~/work/…/src`). |
 | `{dir}` | The last folder of the directory. |
 | `{name}` | The terminal's name. |
+| `{title}` | What the terminal is on: the title its agent gave itself, or the name you gave the terminal. Empty for a plain command. The full text is in the tooltip. |
+| `{agent}` | The agent it runs, such as `Claude Code`. Empty for any other program. |
 | `{process}` | The program it runs. |
 | `{state}` | The state word (`needs you`, `failed · exit 1`), shown only when there is one. Without this placeholder the word follows the title. |
 
 - **Main text.** The first placeholder that has something to show is the title's main text: strongest, and the last to be cut short. To make a different piece the main text, mark it with `*`, as in `{*branch}`.
 - **Empty pieces.** A placeholder with nothing to show is left out, and so is the separator next to it, so `{project} · {branch} · {host}` with no branch shows `beagle-term · devbox`. Text before the first placeholder or after the last is shown whenever anything is.
-- **Repeats and blanks.** A name-like piece (`{project}`, `{dir}`, `{name}`, `{process}`) that repeats an earlier one is dropped. A title with nothing to show falls back to the name.
+- **Repeats and blanks.** A name-like piece (`{project}`, `{dir}`, `{name}`, `{title}`, `{agent}`, `{process}`) that repeats an earlier one is dropped, and so is `{agent}` after `{process}`. A title with nothing to show falls back to the name.
 - **Typos.** An unknown placeholder such as `{porject}` is shown as typed, so the preview shows the typo.
 - **Place card.** The directory piece opens it. If the title has no directory piece, the project or folder piece does.
 - **Screen readers.** The header's accessible name reads the whole title, then the state, then the name and directory if the title left them out.

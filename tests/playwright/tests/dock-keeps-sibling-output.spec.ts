@@ -1,4 +1,5 @@
 import { test, expect } from '../fixtures/shared';
+import type { Locator } from '@playwright/test';
 import { leaveOneShell, textarea, runCommand, closeDockedProcesses } from '../fixtures/index';
 
 /**
@@ -11,6 +12,9 @@ import { leaveOneShell, textarea, runCommand, closeDockedProcesses } from '../fi
  * nothing to draw (its process is gone, so there is nothing to attach to), so it rendered as an
  * empty box. The second is reached by any foreground switch, which is why the spec switches too.
  */
+/** What a block shows, but for the folder in its header: that is shortened to fit, and docking makes the pane narrower. */
+const shownIn = async (block: Locator) => (await block.innerText()).trim().replace(/^last in .*$/m, 'last in …');
+
 test.describe.configure({ mode: 'serial' });
 
 test.beforeEach(async ({ localPage }) => {
@@ -42,7 +46,7 @@ test('a block run before a dock still shows its output after docking, scrolling 
   await expect(gitBlock.locator('.inline-pty.exited')).toHaveCount(1);
   // The exit shrinks the terminal to its content on a short timer; read it once that has run.
   await page.waitForTimeout(500);
-  const before = (await gitBlock.innerText()).trim();
+  const before = await shownIn(gitBlock);
   expect(before).toContain('git version');
 
   await textarea(page).fill('/x pwsh -NoProfile');
@@ -66,7 +70,7 @@ test('a block run before a dock still shows its output after docking, scrolling 
   await expect(gitBlock).not.toContainText('Could not attach');
   // A failed attach is an interruption marker now (inline-attach-failure.ts), not a text line.
   await expect(gitBlock.locator('[data-testid="pane-interruption"]')).toHaveCount(0);
-  expect((await gitBlock.innerText()).trim()).toBe(before);
+  expect(await shownIn(gitBlock)).toBe(before);
 
   // Away to the docked tile and back: the tab's blocks unmount and remount. The completed git
   // block has no process to attach to, so what it shows now is the screen it kept.

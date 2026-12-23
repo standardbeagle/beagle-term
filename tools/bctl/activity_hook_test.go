@@ -4,9 +4,11 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"slices"
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 )
 
 type fakeHookCaller struct {
@@ -184,6 +186,82 @@ func TestActivityHook_ASubagentsToolCalls_AreNotTheTerminalsTurn_ItsPermissionPr
 		io.Discard, func() (hookCaller, error) { return f, nil })
 	if p, _ := f.params.(map[string]any); p == nil || p["state"] != "needs-input" {
 		t.Fatalf("a subagent's permission prompt must still stop the terminal: %v", f.params)
+	}
+}
+
+func TestActivityHook_StopSaysWhatItScheduledAndHowItClosed_WithoutThePrompts(t *testing.T) {
+	t.Setenv("BEAGLE_PROCESS_ID", "p-9")
+	t.Setenv(ProcessTokenEnv, "tok")
+	background := func(event, payload string) map[string]any {
+		t.Helper()
+		f := &fakeHookCaller{}
+		activityHook([]string{event}, strings.NewReader(payload), io.Discard, func() (hookCaller, error) { return f, nil })
+		params, _ := f.params.(map[string]any)
+		if raw, _ := json.Marshal(params); strings.Contains(string(raw), "SECRET") {
+			t.Errorf("a wake-up's prompt was sent: %s", raw)
+		}
+		bg, _ := params["background"].(map[string]any)
+		return bg
+	}
+	long := strings.Repeat("é", maxSaidBytes) + "Merge it?"
+	bg := background("stop", `{"background_tasks":[],"session_crons":[{"id":"c1","prompt":"SECRET"}],"last_assistant_message":"`+long+`"}`)
+	said, _ := bg["said"].(string)
+	if bg["wakeups"] != 1 || !strings.HasSuffix(said, "Merge it?") || len(said) > maxSaidBytes || !utf8.ValidString(said) {
+		t.Errorf("wakeups %v, said %d bytes", bg["wakeups"], len(said))
+	}
+	if bg = background("stop", `{"background_tasks":[],"session_crons":[],"last_assistant_message":""}`); bg["wakeups"] != 0 || bg["said"] != "" {
+		t.Errorf("nothing scheduled and nothing said are answers: %v", bg)
+	}
+	bg = background("stop", `{"background_tasks":[]}`)
+	if _, has := bg["wakeups"]; has {
+		t.Error("an older Claude Code did not say what it scheduled")
+	}
+	if _, has := bg["said"]; has {
+		t.Error("an older Claude Code did not say how it closed")
+	}
+	if _, has := background("subagent-stop", `{"agent_id":"a-1","background_tasks":[],"last_assistant_message":"Shall I?"}`)["said"]; has {
+		t.Error("a subagent's closing words are not the turn's")
+	}
+}
+
+func TestBackgroundReport_PastTheBoundOnlyTheStatusesAreSent(t *testing.T) {
+	past := func(tail string) []string {
+		t.Helper()
+		ended := strings.Repeat(`{"type":"shell","status":"completed"},`, maxHookTasks)
+		params, ok := backgroundReportParams("p-1", strings.NewReader(`{"background_tasks":[`+ended+tail+`]}`))
+		if !ok {
+			t.Fatal("not reported")
+		}
+		var statuses []string
+		for _, task := range params["background"].(map[string]any)["tasks"].([]map[string]any)[maxHookTasks:] {
+			if task["type"] != "other" {
+				t.Errorf("past the bound: %v", task)
+			}
+			statuses = append(statuses, task["status"].(string))
+		}
+		return statuses
+	}
+	done, running := `{"type":"shell","status":"completed"}`, `{"type":"shell","status":"running"}`
+	if got := past(done + "," + done); !slices.Equal(got, []string{"completed"}) {
+		t.Errorf("nothing runs there: %v", got)
+	}
+	if got := past(done + "," + running); !slices.Equal(got, []string{"completed", "running"}) {
+		t.Errorf("one still runs there: %v", got)
+	}
+}
+
+func TestActivityHook_NamesTheSessionItFiredIn(t *testing.T) {
+	t.Setenv("BEAGLE_PROCESS_ID", "p-9")
+	t.Setenv(ProcessTokenEnv, "tok")
+	f := &fakeHookCaller{}
+	activityHook([]string{"stop"}, strings.NewReader(`{"session_id":"s-1"}`), io.Discard, func() (hookCaller, error) { return f, nil })
+	if params, _ := f.params.(map[string]any); params["session"] != "s-1" {
+		t.Errorf("sent %v", params)
+	}
+	// What started it tells a session the user cleared to from one a tool call runs.
+	activityHook([]string{"session-start"}, strings.NewReader(`{"session_id":"s-2","source":"clear"}`), io.Discard, func() (hookCaller, error) { return f, nil })
+	if params, _ := f.params.(map[string]any); params["session"] != "s-2" || params["sessionSource"] != "clear" {
+		t.Errorf("sent %v", params)
 	}
 }
 

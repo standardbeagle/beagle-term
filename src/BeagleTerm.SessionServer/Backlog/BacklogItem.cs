@@ -77,8 +77,9 @@ internal sealed record BacklogItem
     [JsonIgnore]
     public string? SourceId => Source?.SourceId;
 
-    /// <summary>Whether this (active) item is working in its checkout itself, so another item there needs a worktree.</summary>
-    public bool HoldsCheckout => IsActive && Worktree is null && Checkout is not null;
+    /// <summary>The folder this (active) item works in, its checkout or its own worktree: another item there needs a worktree.</summary>
+    [JsonIgnore]
+    public string? WorksIn => IsActive ? Worktree?.Path ?? Checkout : null;
 
     public bool IsActive => State is BacklogStates.Starting or BacklogStates.Running;
 }

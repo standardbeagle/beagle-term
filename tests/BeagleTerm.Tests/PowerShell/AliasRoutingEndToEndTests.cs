@@ -9,9 +9,13 @@ namespace BeagleTerm.Tests.PowerShell;
 /// pins the shape ps-bash actually produces, for an arbitrary program the resolver has never heard of.
 /// </summary>
 [Collection("PsRunspaceSerial")]
-public class AliasRoutingEndToEndTests
+public class AliasRoutingEndToEndTests : IDisposable
 {
     private static string NativeExe => OperatingSystem.IsWindows() ? "cmd.exe" : "sh";
+
+    private readonly TestTempDir _tmp = TestTempDir.Create("alias-e2e");
+
+    public void Dispose() => _tmp.Dispose();
 
     [Theory]
     [InlineData("alias tool1='{0} --pinned'")]
@@ -19,31 +23,25 @@ public class AliasRoutingEndToEndTests
     [InlineData("alias tool1='BT_X=1 BT_Y=2 {0} --pinned'")]
     public void RcAlias_ForAnyNativeProgram_RoutesToPtyAndExpandsToIt(string aliasTemplate)
     {
-        var home = Path.Combine(Path.GetTempPath(), "beagle-alias-e2e-" + Guid.NewGuid().ToString("N"));
-        Directory.CreateDirectory(home);
-        try
-        {
-            File.WriteAllText(Path.Combine(home, ".psbashrc"), string.Format(aliasTemplate, NativeExe) + "\n");
-            using var host = new PowerShellHost("alias-e2e",
-                environmentVariables: new Dictionary<string, string> { ["PSBASH_HOME"] = home });
-            var rs = host.GetRunspace();
+        var home = _tmp.Directory("home");
+        File.WriteAllText(Path.Combine(home, ".psbashrc"), string.Format(aliasTemplate, NativeExe) + "\n");
+        using var host = new PowerShellHost("alias-e2e",
+            environmentVariables: new Dictionary<string, string> { ["PSBASH_HOME"] = home });
+        var rs = host.GetRunspace();
 
-            var decision = CommandAliasResolver.ResolveForPty("tool1 --typed", rs);
+        var decision = CommandAliasResolver.ResolveForPty("tool1 --typed", rs);
 
-            Assert.True(decision.UsePty, "an alias for a native program must be given a terminal");
-            Assert.NotNull(decision.ExpandedCommand);
-            Assert.Contains("--pinned", decision.ExpandedCommand);
-            Assert.Contains("--typed", decision.ExpandedCommand);
-            Assert.DoesNotContain("tool1", decision.ExpandedCommand);
-        }
-        finally { try { Directory.Delete(home, true); } catch { } }
+        Assert.True(decision.UsePty, "an alias for a native program must be given a terminal");
+        Assert.NotNull(decision.ExpandedCommand);
+        Assert.Contains("--pinned", decision.ExpandedCommand);
+        Assert.Contains("--typed", decision.ExpandedCommand);
+        Assert.DoesNotContain("tool1", decision.ExpandedCommand);
     }
 
-    private static (PowerShellHost host, string home) HostWithRc(string rc,
+    private (PowerShellHost host, string home) HostWithRc(string rc,
         IReadOnlyDictionary<string, string>? shellAliases = null)
     {
-        var home = Path.Combine(Path.GetTempPath(), "beagle-alias-e2e-" + Guid.NewGuid().ToString("N"));
-        Directory.CreateDirectory(home);
+        var home = _tmp.Directory("home-" + Guid.NewGuid().ToString("N")[..8]);
         File.WriteAllText(Path.Combine(home, ".psbashrc"), rc);
         return (new PowerShellHost("alias-e2e",
             environmentVariables: new Dictionary<string, string> { ["PSBASH_HOME"] = home },
@@ -66,7 +64,7 @@ public class AliasRoutingEndToEndTests
         {
             Assert.False(CommandAliasResolver.ResolveForPty(command, host.GetRunspace()).UsePty);
         }
-        finally { host.Dispose(); try { Directory.Delete(home, true); } catch { } }
+        finally { host.Dispose(); }
     }
 
     [Fact]
@@ -77,7 +75,7 @@ public class AliasRoutingEndToEndTests
         {
             Assert.True(CommandAliasResolver.ResolveForPty("BT_X=1 definitely-not-installed-tui", host.GetRunspace()).UsePty);
         }
-        finally { host.Dispose(); try { Directory.Delete(home, true); } catch { } }
+        finally { host.Dispose(); }
     }
 
     [Fact]
@@ -90,7 +88,7 @@ public class AliasRoutingEndToEndTests
             Assert.True(decision.UsePty);
             Assert.Equal("env BT_X=1 definitely-not-installed-tui --flag", decision.ExpandedCommand);
         }
-        finally { host.Dispose(); try { Directory.Delete(home, true); } catch { } }
+        finally { host.Dispose(); }
     }
 
     // ~/.bashrc's aliases, as bash read them (the daemon's shell probe), become the session's: `cdsp`
@@ -118,7 +116,7 @@ public class AliasRoutingEndToEndTests
                 CommandAliasResolver.ResolveLaunch("cdsp -c", rs, Launch()));
             Assert.Equal(new[] { "from-psbashrc-tui" }, CommandAliasResolver.ResolveLaunch("both", rs, Launch()));
         }
-        finally { host.Dispose(); try { Directory.Delete(home, true); } catch { } }
+        finally { host.Dispose(); }
     }
 
     // Ubuntu's stock ~/.bashrc, as `alias -p` prints it. `alert`'s body is `$([ $? = 0 ] ...)`, which
@@ -149,7 +147,7 @@ public class AliasRoutingEndToEndTests
                 new[] { "definitely-not-installed-tui", "--dangerously-skip-permissions", "-c" },
                 CommandAliasResolver.ResolveLaunch("bt-cdsp -c", host.GetRunspace(), Launch()));
         }
-        finally { host.Dispose(); try { Directory.Delete(home, true); } catch { } }
+        finally { host.Dispose(); }
     }
 
     [Fact]
@@ -174,7 +172,7 @@ public class AliasRoutingEndToEndTests
             var argv = CommandAliasResolver.ResolveLaunch("zz ~/a.md \"$PROJ\" 'b c'", host.GetRunspace(), Launch());
             Assert.Equal(new[] { "env", "BT_X=1", "definitely-not-installed-tui", "--flag", "/home/u/a.md", "/p/my proj", "b c" }, argv);
         }
-        finally { host.Dispose(); try { Directory.Delete(home, true); } catch { } }
+        finally { host.Dispose(); }
     }
 
     // The prompt's PTY route carries the same argv, so a routed alias spawns exactly what a restart would.
@@ -188,7 +186,7 @@ public class AliasRoutingEndToEndTests
             Assert.True(decision.UsePty);
             Assert.Equal(new[] { "definitely-not-installed-tui", "--flag", "/home/u/x" }, decision.Argv);
         }
-        finally { host.Dispose(); try { Directory.Delete(home, true); } catch { } }
+        finally { host.Dispose(); }
     }
 
     // `alias sudo='sudo '` is how bash users get their aliases under sudo: a body ending in a blank
@@ -203,7 +201,7 @@ public class AliasRoutingEndToEndTests
             var argv = CommandAliasResolver.ResolveLaunch("sudo zz ~/x", host.GetRunspace(), Launch());
             Assert.Equal(new[] { "sudo", "definitely-not-installed-tui", "--flag", "/home/u/x" }, argv);
         }
-        finally { host.Dispose(); try { Directory.Delete(home, true); } catch { } }
+        finally { host.Dispose(); }
     }
 
     [Fact]
@@ -222,6 +220,6 @@ public class AliasRoutingEndToEndTests
             // outer -> inner -> the program, flags in the order a shell would produce.
             Assert.Equal($"{NativeExe} --a --b --c", decision.ExpandedCommand);
         }
-        finally { host.Dispose(); try { Directory.Delete(home, true); } catch { } }
+        finally { host.Dispose(); }
     }
 }

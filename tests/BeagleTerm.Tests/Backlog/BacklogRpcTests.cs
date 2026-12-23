@@ -140,6 +140,37 @@ public sealed class BacklogRpcTests : IDisposable
     }
 
     [Fact]
+    public async Task List_says_which_idle_agent_holds_a_slot_and_which_gave_it_up()
+    {
+        var peer = NewPeer();
+        await CallAsync(peer, "backlog.add", new { project = "beagle-term", prompt = "a" });
+        await CallAsync(peer, "backlog.add", new { project = "origin:github.com/jdoe/app", prompt = "b" });
+        var service = _handler.Service;
+        var other = Directory.CreateDirectory(Path.Combine(_root, "other")).FullName;
+        service.ProjectRoot = key => key.EndsWith("/app", StringComparison.Ordinal) ? other : _root;
+        service.IsLive = _ => true;
+        service.Start = (item, _, _, _) => Task.FromResult(BacklogStartResult.Started("p-" + item.Prompt));
+        var since = _time.GetUtcNow().UtcDateTime;
+        service.FactsOf = pid => pid == "p-a"
+            ? new BacklogAgentFacts("ready", OwnWord: true, TurnEnded: true, WakeUps: 0, Asked: false, IdleSince: since)
+            : new BacklogAgentFacts("ready", IdleSince: since);
+        await service.TickAsync(CancellationToken.None);
+        await service.TickAsync(CancellationToken.None);
+        _time.Advance(BacklogService.IdleGrace);
+        await service.TickAsync(CancellationToken.None);
+
+        var result = (await CallAsync(peer, "backlog.list", new { })).GetProperty("result");
+        JsonElement Slot(string pid) => result.GetProperty("items").EnumerateArray()
+            .Single(i => i.GetProperty("processId").GetString() == pid).GetProperty("slot");
+        Assert.False(Slot("p-a").GetProperty("held").GetBoolean());
+        Assert.Equal(BacklogSlot.FinishedText, Slot("p-a").GetProperty("text").GetString());
+        Assert.True(Slot("p-b").GetProperty("held").GetBoolean());
+        Assert.Contains("screen", Slot("p-b").GetProperty("text").GetString());
+        Assert.Equal(since, Slot("p-b").GetProperty("idleSince").GetDateTime().ToUniversalTime());
+        Assert.Equal((1, 1), (result.GetProperty("running").GetInt32(), result.GetProperty("finishedWaiting").GetInt32()));
+    }
+
+    [Fact]
     public async Task A_subscribed_window_hears_adds_removals_and_pauses()
     {
         var window = NewPeer(window: true);

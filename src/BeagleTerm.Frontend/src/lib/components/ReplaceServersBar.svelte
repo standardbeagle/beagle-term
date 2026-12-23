@@ -219,7 +219,8 @@
 
   .hosts summary {
     cursor: pointer;
-    color: var(--text-muted);
+    /* The bar is tinted: muted text on it is under 4.5:1 in the dark theme. */
+    color: var(--text-primary);
     width: max-content;
   }
 

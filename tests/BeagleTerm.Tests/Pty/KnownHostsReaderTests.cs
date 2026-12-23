@@ -41,18 +41,18 @@ public class KnownHostsReaderTests
 
     [Fact]
     public void AMissingFileListsNothing()
-        => Assert.Empty(KnownHostsReader.ListHosts(Path.Combine(Path.GetTempPath(), "bt-no-known-hosts-" + Guid.NewGuid())));
+    {
+        using var dir = TestTempDir.Create("known-hosts");
+        Assert.Empty(KnownHostsReader.ListHosts(dir.File("no-known-hosts")));
+    }
 
     [Fact]
     public void ReadsAFile()
     {
-        var path = Path.Combine(Path.GetTempPath(), "bt-known-hosts-" + Guid.NewGuid());
-        try
-        {
-            File.WriteAllText(path, "a.lan ssh-ed25519 AAAA\nb.lan ssh-ed25519 AAAA\n");
-            Assert.Equal(["b.lan", "a.lan"], KnownHostsReader.ListHosts(path).Select(h => h.Host));
-        }
-        finally { File.Delete(path); }
+        using var dir = TestTempDir.Create("known-hosts");
+        var path = dir.File("known_hosts");
+        File.WriteAllText(path, "a.lan ssh-ed25519 AAAA\nb.lan ssh-ed25519 AAAA\n");
+        Assert.Equal(["b.lan", "a.lan"], KnownHostsReader.ListHosts(path).Select(h => h.Host));
     }
 
     [Fact]

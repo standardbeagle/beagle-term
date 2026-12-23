@@ -113,23 +113,20 @@ public class HostPreflightTests
     public void TheScript_RunsToItsEnd_AndLeavesNothingBehind(bool readOnly)
     {
         Skip.IfNot(OperatingSystem.IsLinux() && File.Exists("/bin/sh"), "a deploy's host is Linux");
-        var home = Directory.CreateTempSubdirectory("beagle-preflight-").FullName;
-        try
-        {
-            var psi = new ProcessStartInfo("/bin/sh") { RedirectStandardOutput = true, UseShellExecute = false };
-            psi.ArgumentList.Add("-c");
-            psi.ArgumentList.Add(HostPreflight.Script(RemoteHostLayout.For("preflight-test"), readOnly));
-            psi.Environment["HOME"] = home;
-            using var sh = Process.Start(psi)!;
-            var output = sh.StandardOutput.ReadToEndAsync().WaitAsync(TestTimeouts.Hang).GetAwaiter().GetResult();
-            Assert.True(sh.WaitForExit(TestTimeouts.Hang));
+        using var homeTmp = TestTempDir.Create("preflight");
+        var home = homeTmp.Path;
+        var psi = new ProcessStartInfo("/bin/sh") { RedirectStandardOutput = true, UseShellExecute = false };
+        psi.ArgumentList.Add("-c");
+        psi.ArgumentList.Add(HostPreflight.Script(RemoteHostLayout.For("preflight-test"), readOnly));
+        psi.Environment["HOME"] = home;
+        using var sh = Process.Start(psi)!;
+        var output = sh.StandardOutput.ReadToEndAsync().WaitAsync(TestTimeouts.Hang).GetAwaiter().GetResult();
+        Assert.True(sh.WaitForExit(TestTimeouts.Hang));
 
-            Assert.Contains(HostPreflight.DoneLine, output);
-            Assert.Contains("BEAGLE_HOST_HOME=ok", output);
-            Assert.True(HostPreflight.Judge(output, arm64: true).Problem is null, output);
-            Assert.Empty(Directory.EnumerateFileSystemEntries(home));
-        }
-        finally { Directory.Delete(home, recursive: true); }
+        Assert.Contains(HostPreflight.DoneLine, output);
+        Assert.Contains("BEAGLE_HOST_HOME=ok", output);
+        Assert.True(HostPreflight.Judge(output, arm64: true).Problem is null, output);
+        Assert.Empty(Directory.EnumerateFileSystemEntries(home));
     }
 
     // ---- asking again ------------------------------------------------------------------------------

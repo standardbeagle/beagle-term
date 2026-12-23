@@ -144,51 +144,44 @@ test.describe('Dock columns', () => {
     await page.screenshot({ path: test.info().outputPath('dock-columns-two-previews.png') });
   });
 
-  test('the Background column takes 0 px until work stays in it, and hides like any other column', async ({ localPage: page }) => {
+  test('background work has no column of its own to pay for: an icon while it runs, hidden and shown like the rest', async ({ localPage: page }) => {
     test.setTimeout(150_000);
     await addProcess(page);
     await dockOne(page);
-    const background = dock(page).getByTestId('dock-background');
     await clearBackgroundWork(page);
     const widths = async () => ({
       dock: Math.round((await dock(page).boundingBox())!.width),
-      content: await page.locator('.desktop-content:not(.hidden)').first().evaluate((el) => Math.round(el.getBoundingClientRect().width)),
-      background: await background.evaluate((el) => Math.round(el.getBoundingClientRect().width))
+      content: await page.locator('.desktop-content:not(.hidden)').first().evaluate((el) => Math.round(el.getBoundingClientRect().width))
     });
     const empty = await widths();
-    expect(empty.background).toBe(0);
     const column0 = await column(page, 0).evaluate((el) => el.getBoundingClientRect().width);
     // The dock is its one column and its own edge, nothing else; and one column has one bar.
     expect(empty.dock - Math.round(column0)).toBeLessThanOrEqual(1);
     await expect(column(page, 0).locator('.dock-column-head')).toHaveCount(0);
 
+    // A job is an icon, and this desktop has no icon column: one is drawn while there is something in it.
     await textarea(page).fill('Start-Job { Start-Sleep 120 } | Out-Null');
     await textarea(page).press('Enter');
-    await expect(background.getByTestId('dock-background-badge')).toHaveText('1', { timeout: 15_000 });
-    await expect.poll(widths).toEqual({ dock: empty.dock + 40, content: empty.content - 40, background: 40 });
-    await page.screenshot({ path: test.info().outputPath('dock-background-strip.png') });
+    const icons = dock(page).locator('[data-work-column]');
+    await expect(icons.getByTestId('dock-work-item')).toHaveCount(1, { timeout: 15_000 });
+    const iconsW = await icons.evaluate((el) => Math.round(el.getBoundingClientRect().width));
+    const busy = { dock: empty.dock + iconsW, content: empty.content - iconsW };
+    await expect.poll(widths).toEqual(busy);
+    await page.screenshot({ path: test.info().outputPath('dock-background-icon.png') });
 
     // Hidden like a docked column: 0 px, counted in the same line, one click back.
-    await background.getByTestId('dock-background-hide').click();
+    await dock(page).getByTestId('dock-view-menu').click();
+    await page.getByTestId('dock-menu-work').click();
     await expect.poll(widths).toEqual(empty);
     const hidden = page.getByTestId('status-dock-hidden');
     await expect(hidden).toHaveText('1 hidden in the dock');
     await hidden.click();
-    await expect(background).toBeVisible();
+    await expect.poll(widths).toEqual(busy);
     await expect(hidden).toHaveCount(0);
 
     await textarea(page).fill('Get-Job | Remove-Job -Force');
     await textarea(page).press('Enter');
-    await expect(background).toBeHidden({ timeout: 30_000 });
-    expect(await widths()).toEqual(empty);
-
-    // Asked for from the dock's menu, it shows while empty; put back to a strip, it has nothing to show.
-    await dock(page).getByTestId('dock-view-menu').click();
-    await page.getByTestId('dock-menu-background').click();
-    await expect(background).toBeVisible();
-    await page.screenshot({ path: test.info().outputPath('dock-background-shown.png') });
-    await background.getByTestId('dock-background-collapse').click();
-    await expect(background).toBeHidden();
-    expect(await widths()).toEqual(empty);
+    await expect(icons).toHaveCount(0, { timeout: 30_000 });
+    await expect.poll(widths).toEqual(empty);
   });
 });

@@ -37,6 +37,8 @@ public sealed class DrainPolicyTests
         // A UI action chosen (docs/features/ui-actions.md): starts its command; its result may open a terminal.
         ["action.run"] = RpcWork.NewWork,
         ["action.result"] = RpcWork.NewWork,
+        // A Claude account's sign-in: starts Claude Code's own login on this host.
+        ["claudeacct.login"] = RpcWork.NewWork,
         ["sm.connect"] = RpcWork.NewSessionManager,
     };
 

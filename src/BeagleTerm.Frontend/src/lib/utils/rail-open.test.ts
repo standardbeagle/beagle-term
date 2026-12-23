@@ -28,10 +28,15 @@ describe('openNode reveals a CLI at its latest output', () => {
   it('a shell or a terminal tile: brought forward, then asked to scroll to its bottom', () => {
     openNode({ to: 'process', desktopId: 'd1', processId: 'ps' });
     expect(desktopStore.foregroundProcess).toHaveBeenCalledWith('d1', 'ps');
-    expect(requestRevealLatest).toHaveBeenCalledWith('d1', 'ps');
+    expect(requestRevealLatest).toHaveBeenCalledWith('d1', 'ps', undefined);
 
     openNode({ to: 'process', desktopId: 'd1', processId: 'tile' });
-    expect(requestRevealLatest).toHaveBeenLastCalledWith('d1', 'tile');
+    expect(requestRevealLatest).toHaveBeenLastCalledWith('d1', 'tile', undefined);
+  });
+
+  it('one terminal of a console: its block is what is revealed', () => {
+    openNode({ to: 'process', desktopId: 'd1', processId: 'ps', executionId: 'e1' });
+    expect(requestRevealLatest).toHaveBeenLastCalledWith('d1', 'ps', 'e1');
   });
 
   it('an agent or browser process is not a CLI: no reveal', () => {
