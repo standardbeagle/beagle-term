@@ -1,5 +1,6 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { processActivity, readInferred } from './process-activity.svelte';
+import { clearedAsks } from './cleared-asks.svelte';
 
 describe('processActivity', () => {
   beforeEach(() => processActivity.reset());
@@ -90,7 +91,7 @@ describe('processActivity', () => {
     const seen: (string | undefined)[] = [];
     const off = processActivity.subscribe({ activity: (_id, next) => seen.push(next?.state) });
     processActivity.apply({ processId: 'p1', state: 'working' });
-    processActivity.hold('p1', 'Asking whether KEY may be used on this host');
+    processActivity.hold('p1', 'Asking whether KEY may be used on this host', 'q1');
     expect(processActivity.get('p1')).toMatchObject({ state: 'needs-input', evidence: 'Asking whether KEY may be used on this host' });
     expect(processActivity.statusCell('p1')?.state).toBe('needs-input');
     processActivity.apply({ processId: 'p1', state: 'idle' });
@@ -100,7 +101,7 @@ describe('processActivity', () => {
     processActivity.release('p1');
     expect(processActivity.get('p1')?.state).toBe('idle');
     expect(processActivity.heldIds()).toEqual([]);
-    processActivity.hold('p2', 'x');
+    processActivity.hold('p2', 'x', 'q2');
     processActivity.release('p2');
     expect(processActivity.get('p2')).toBeUndefined();
     expect(processActivity.statusCell('p2')).toBeUndefined();
@@ -108,16 +109,26 @@ describe('processActivity', () => {
     expect(seen).toEqual(['working', 'needs-input', 'idle', 'needs-input', undefined]);
   });
 
-  it('a cleared hold shows the daemon\'s word again, for that hold only', () => {
-    const store = createProcessActivityStore();
-    store.apply({ processId: 'p1', state: 'working' });
-    store.hold('p1', { state: 'needs-input' });
+  it('a cleared hold shows the daemon\'s word again: on every terminal it holds, also after a reload, for that question only', () => {
+    clearedAsks.reset();
+    const words = 'Asking whether KEY may be used on this host';
+    const page = () => {
+      const store = createProcessActivityStore();
+      store.apply({ processId: 'p1', state: 'working' });
+      store.hold('p1', words, 'q1');
+      store.hold('p2', words, 'q1');
+      return store;
+    };
+    const store = page();
     expect(store.clearHold('p1')).toBe(true);
-    expect(store.get('p1')?.state).toBe('working');
+    expect([store.get('p1')?.state, store.get('p2')]).toEqual(['working', undefined]);
     expect(store.clearHold('p1')).toBe(false);
-    store.release('p1');
-    store.hold('p1', { state: 'needs-input' });
+    expect(page().get('p1')?.state).toBe('working');
+    // Another question with the same words, with no gap between them.
+    store.hold('p1', words, 'q3');
     expect(store.get('p1')?.state).toBe('needs-input');
+    store.release('p1');
+    expect(store.get('p1')?.state).toBe('working');
   });
 
   it('an ask the user put away reads as idle, whatever the daemon repeats; a new ask and other states are untouched', () => {

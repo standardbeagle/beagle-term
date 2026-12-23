@@ -646,6 +646,32 @@ describe('clearing the inbox from the phone', () => {
     store.stop();
   });
 
+  it('clears a question together with its terminal\'s wait for it, and leaves any other wait', async () => {
+    const waiting = { question: { options: [{ id: 'a', label: 'A' }] }, answerable: true };
+    const t = fakeTransport({
+      'post:list': () => ok({ sessionManagerId: 'sm-1', posts: [
+        askPost({ id: 'n-a', title: 'Ship it?', from: { processId: 'p-a' }, ...waiting }),
+        askPost({ id: 'n-b', title: 'Which one?', from: { processId: 'p-b' }, ...waiting })
+      ] }),
+      'post:read': (p) => ok({ ids: p.ids }),
+      'process:set-attention': () => ok({ cleared: true })
+    });
+    const store = createMobileInbox(t.transport, { now: () => NOW, visible: () => false });
+    store.start();
+    await settle();
+    const report = (processId: string, evidence: string, ask: number) =>
+      t.emit('process:activity', { processId, sessionManagerId: 'sm-1', state: 'needs-input', evidence, attention: { ask, cleared: false, ignored: false } });
+    report('p-a', 'Waiting for your answer: Ship it?', 5);
+    report('p-b', 'Overwrite it?', 7);
+    expect(store.inbox.needs.map((r) => r.key).sort()).toEqual(['post:n-a', 'post:n-b']);
+    expect(await store.clearAll(store.inbox.needs)).toBeNull();
+    expect(t.sent.filter((s) => s.method === 'process:set-attention').map((s) => s.payload)).toEqual([{ processId: 'p-a', clear: 5, sessionManagerId: 'sm-1' }]);
+    // The other terminal asks something the cleared question did not say.
+    expect(store.inbox.needs.map((r) => r.key)).toContain('term:p-b');
+    expect(t.sent.some((s) => s.method === 'post:dismiss')).toBe(false);
+    store.stop();
+  });
+
   it('Clear all puts a waiting terminal\'s ask away and answers nothing: the row goes when its daemon says so', async () => {
     const t = fakeTransport({ 'post:list': () => ok({ sessionManagerId: 'sm-1', posts: [] }), 'process:set-attention': () => ok({ cleared: true }) });
     const store = createMobileInbox(t.transport, { now: () => NOW, visible: () => false });

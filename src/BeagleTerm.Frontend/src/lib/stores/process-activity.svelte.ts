@@ -8,6 +8,7 @@
  */
 import { flushSync, untrack } from 'svelte';
 import { SvelteMap } from 'svelte/reactivity';
+import { clearedAsks } from './cleared-asks.svelte';
 import { on } from './messages';
 import { tryRequest } from './rpc';
 import { hostLinks } from './host-links.svelte';
@@ -327,12 +328,17 @@ function createProcessActivityStore() {
    * latest word is kept underneath, so a release shows what is true now, not a stale guess.
    */
   let held = $state<Record<string, ProcessActivity>>({});
-  /** Holds the user cleared: still asked, and answered where they always are, but the daemon's word shows again. */
-  const clearedHolds = new Set<string>();
+  /** The question behind each hold, by the id its asker gave it: what a clear names (`cleared-asks.svelte.ts`). */
+  const heldAsks = new Map<string, string>();
 
-  /** The window's own wait is what shows for it. */
+  const holdKey = (id: string) => `hold:${heldAsks.get(id)}`;
+
+  /**
+   * The window's own wait is what shows for it. One the user cleared is still asked, and answered where it always is, but
+   * the daemon's word shows again.
+   */
   function raised(id: string): boolean {
-    return id in held && !clearedHolds.has(id);
+    return id in held && !clearedAsks.has(holdKey(id));
   }
 
   function effective(id: string): ProcessActivity | undefined {
@@ -471,23 +477,37 @@ function createProcessActivityStore() {
     for (const l of listeners) l.activity?.(id, next);
   }
 
-  function hold(id: string, evidence: string) {
+  /** `ask` names the question: another one with the same words is held anew, and shows although the last was cleared. */
+  function hold(id: string, evidence: string, ask: string) {
     const next: ProcessActivity = { state: 'needs-input', evidence };
     const was = held[id];
-    if (was && was.evidence === evidence) return;
-    clearedHolds.delete(id);
+    if (was && was.evidence === evidence && heldAsks.get(id) === ask) return;
+    const showed = raised(id);
+    heldAsks.set(id, ask);
     held = { ...held, [id]: next };
+    if (!raised(id)) {
+      // Cleared before a reload, or on another terminal of the same host.
+      if (showed) showDaemons(id);
+      return;
+    }
     writeCells(id, next, Date.now());
     flushSync();
     for (const l of listeners) l.activity?.(id, next);
   }
 
+  /** Whether the user cleared the question `ask` (`hold`'s): another one its asker has open should show instead. */
+  function holdCleared(ask: string): boolean {
+    return clearedAsks.has(`hold:${ask}`);
+  }
+
   function release(id: string) {
     if (!(id in held)) return;
+    const showed = raised(id);
     const { [id]: _gone, ...rest } = held;
     held = rest;
+    heldAsks.delete(id);
     // A cleared one gave way when it was cleared.
-    if (!clearedHolds.delete(id)) showDaemons(id);
+    if (showed) showDaemons(id);
   }
 
   /** The window's wait no longer shows: the daemon's latest word does. */
@@ -502,9 +522,12 @@ function createProcessActivityStore() {
   /** The user cleared the window's own wait on this terminal. False when it holds none. */
   function clearHold(id: string): boolean {
     if (!raised(id)) return false;
-    clearedHolds.add(id);
+    const key = holdKey(id);
+    // One question can hold every terminal of its host: cleared once, it gives way on all of them.
+    const shown = Object.keys(held).filter((other) => raised(other) && holdKey(other) === key);
+    clearedAsks.clear(key);
     held = { ...held };
-    showDaemons(id);
+    for (const other of shown) showDaemons(other);
     return true;
   }
 
@@ -541,7 +564,7 @@ function createProcessActivityStore() {
     if (id in held) {
       const { [id]: _gone, ...rest } = held;
       held = rest;
-      clearedHolds.delete(id);
+      heldAsks.delete(id);
     }
     forget(id);
     names.delete(id);
@@ -614,6 +637,7 @@ function createProcessActivityStore() {
     hold,
     release,
     clearHold,
+    holdCleared,
     /** The processes currently held. */
     heldIds(): string[] {
       return Object.keys(held);

@@ -664,6 +664,44 @@ public sealed class CrashRecoveryTests : IAsyncLifetime
         finally { await server.DisposeAsync(); }
     }
 
+    /// <summary>What the user put away is in the terminal's note when the press is answered: a crash right after does not undo it.</summary>
+    [SkippableFact]
+    public async Task WhatTheUserPutAway_IsInTheNoteWhenThePressIsAnswered()
+    {
+        SkipUnlessShell();
+        UseHost();
+        var server = await StartAsync(Daemon.CreateIsolatedForTests());
+        try
+        {
+            var (processId, _, _) = await StartTickingTerminalAsync(server);
+            await server.WriteCrashNotesAsync();
+            await using var client = await DaemonWireClient.ConnectAsync(server);
+            foreach (var ignored in new[] { true, false })
+            {
+                LiveUpgradeTests.Result(await client.RequestAsync("process.setAttention", new { processId, ignored, window = true }), "process.setAttention");
+                using var limit = new CancellationTokenSource(TestTimeouts.Hang);
+                var note = (await ListedAsync(processId, limit.Token))?.Note;
+                Assert.Equal(ignored, note?.Process?.Turn?.Wait?.Ignored ?? false);
+            }
+        }
+        finally { await server.DisposeAsync(); }
+    }
+
+    /// <summary>Presses made together share the pass that starts after them; one made after it started gets the next.</summary>
+    [Fact]
+    public async Task PressesMadeTogether_ShareOnePass()
+    {
+        await using var server = Daemon.CreateIsolatedForTests();
+        await server.CrashNoteGateForTests.WaitAsync(TestTimeouts.Hang); // a pass is running
+        var first = server.WriteCrashNotesOnceMoreAsync();
+        Assert.Same(first, server.WriteCrashNotesOnceMoreAsync());
+        server.CrashNoteGateForTests.Release();
+        await first.WaitAsync(TestTimeouts.Hang);
+        var later = server.WriteCrashNotesOnceMoreAsync();
+        Assert.NotSame(first, later);
+        await later.WaitAsync(TestTimeouts.Hang);
+    }
+
     /// <summary>Attaches the one terminal in the host to another connection, which is what the host sees of a dead server until it reads the end of its pipe.</summary>
     private async Task<PtyHostClient> HoldElsewhereAsync()
     {

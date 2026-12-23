@@ -81,9 +81,9 @@ internal sealed class WaitAttention
             var ask = entry.Now;
             if (ask is null || !Continues(ask, words, reported, screen, answers, now))
                 ask = entry.Now = new Episode { Ask = entry.LastAsk = Math.Max(entry.LastAsk + 1, ActivityPublisher.WireMs(now)), Answers = answers };
-            ask.Words = words;
+            ask.Words = Fuller(words, ask.Words);
             ask.Reported = reported ?? ask.Reported;
-            ask.Screen = screen ?? ask.Screen;
+            ask.Screen = screen is null ? ask.Screen : Fuller(screen, ask.Screen);
             ask.LeftAt = null;
             return ViewOf(entry);
         }
@@ -97,9 +97,20 @@ internal sealed class WaitAttention
         return ask.LeftAt is not { } left || (now - left <= Gap && SameWords(words, ask.Words));
     }
 
-    /// <summary>The same question drawn again: equal, or one is the start of the other (a redraw half done).</summary>
-    private static bool SameWords(string a, string b) =>
-        a.StartsWith(b, StringComparison.Ordinal) || b.StartsWith(a, StringComparison.Ordinal);
+    /// <summary>
+    /// The same question read again: equal, or one is the start of the other (a redraw half done). One known by no words
+    /// at all is the start of every question, and is none that has some.
+    /// </summary>
+    private static bool SameWords(string read, string known) =>
+        known.Length == 0 ? read.Length == 0
+            : read.StartsWith(known, StringComparison.Ordinal) || known.StartsWith(read, StringComparison.Ordinal);
+
+    /// <summary>
+    /// What to remember of an ask read again. A redraw half done reads as the question's first words, or as none, and every
+    /// question starts with those: kept, they would make the next question pass for this one.
+    /// </summary>
+    private static string Fuller(string read, string? known) =>
+        known is not null && known.StartsWith(read, StringComparison.Ordinal) ? known : read;
 
     private static string Squeeze(string? words) =>
         words is null ? "" : string.Concat(words.Where(c => !char.IsWhiteSpace(c)));

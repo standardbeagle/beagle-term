@@ -82,11 +82,11 @@ public sealed class PushNotifierTests : IDisposable
     private void Frame(string type, object payload) =>
         _push.Notifier.Observe(type, JsonSerializer.Serialize(new { type, payload }));
 
-    private void Activity(string pid, string state, object? outcome = null, string? host = null, string? title = null, object? attention = null) =>
+    private void Activity(string pid, string state, object? outcome = null, string? host = null, string? title = null, object? attention = null, string? evidence = null) =>
         Frame("process:activity", new Dictionary<string, object?>
         {
             ["processId"] = pid, ["state"] = state, ["outcome"] = outcome, ["title"] = title, ["agent"] = "claude",
-            ["sessionId"] = host, ["attention"] = attention,
+            ["sessionId"] = host, ["attention"] = attention, ["evidence"] = evidence,
         });
 
     private async Task Advance(TimeSpan by)
@@ -236,6 +236,22 @@ public sealed class PushNotifierTests : IDisposable
     }
 
     [Fact]
+    public async Task TypingAtAPrompt_IsNotAnotherPush_ButAnotherQuestionIs()
+    {
+        Subscribe(DeviceId('a'));
+        await Settled();
+        Activity("p1", "needs-input", attention: new { ask = 7, cleared = false, ignored = false }, evidence: "Name?");
+        await Advance(TimeSpan.FromSeconds(11));
+        Activity("p1", "needs-input", attention: new { ask = 8, cleared = false, ignored = false }, evidence: "Name?");
+        await Advance(TimeSpan.FromSeconds(20));
+        Assert.Single(_service.Requests);
+
+        Activity("p1", "needs-input", attention: new { ask = 9, cleared = false, ignored = false }, evidence: "Overwrite it?");
+        await Advance(TimeSpan.FromSeconds(11));
+        Assert.Equal(2, _service.Requests.Count);
+    }
+
+    [Fact]
     public async Task AnIgnoredTerminal_IsNeverPushed()
     {
         Subscribe(DeviceId('a'));
@@ -344,6 +360,74 @@ public sealed class PushNotifierTests : IDisposable
         var payload = phone.DecryptJson(_service.Requests[1].Body);
         Assert.Equal("catch-up", payload.GetProperty("kind").GetString());
         Assert.Equal(3, payload.GetProperty("count").GetInt32());
+    }
+
+    [Fact]
+    public async Task ClearingOneOfTwoThings_DoesNotPushTheOtherAgain()
+    {
+        Subscribe(DeviceId('a'));
+        await Settled();
+        Frame("post:changed", new { post = Post("q1", "p1", open: true) });
+        Activity("p1", "needs-input", attention: new { ask = 7, cleared = false, ignored = false }, evidence: "Name?");
+        await Advance(TimeSpan.FromSeconds(11));
+        Assert.Single(_service.Requests);
+
+        Frame("post:changed", new { post = Post("q1", "p1", open: false) });
+        await Advance(TimeSpan.FromSeconds(20));
+        Assert.Single(_service.Requests);
+
+        // Asked again, it is news.
+        Frame("post:changed", new { post = Post("q1", "p1", open: true) });
+        await Advance(TimeSpan.FromSeconds(11));
+        Assert.Equal(2, _service.Requests.Count);
+    }
+
+    [Fact]
+    public async Task APromptTypedAt_StaysTheSameNews_AcrossAHostDrop_AndWhenItsWordsChange()
+    {
+        Subscribe(DeviceId('a'));
+        await Settled();
+        const string Box = "host:me@box:22";
+        void Link(string state) => Frame("hosts:changed", new { hosts = new[] { new { sessionManagerId = Box, state } } });
+        void Ask(long ask, string words) =>
+            Activity("p1", "needs-input", host: Box, attention: new { ask, cleared = false, ignored = false }, evidence: words);
+        Link("online");
+        await Advance(TimeSpan.FromSeconds(11));
+        Ask(7, "Name?");
+        await Advance(TimeSpan.FromSeconds(11));
+        Ask(8, "Name?");
+        Link("offline");
+        Link("online");
+        Ask(8, "Name? · 1 shell running");
+        await Advance(TimeSpan.FromSeconds(20));
+        Link("offline");
+        Link("online");
+        Ask(9, "Name? · 1 shell running");
+        await Advance(TimeSpan.FromSeconds(20));
+        Assert.Single(_service.Requests);
+
+        Ask(10, "Overwrite it?");
+        await Advance(TimeSpan.FromSeconds(11));
+        Assert.Equal(2, _service.Requests.Count);
+    }
+
+    [Fact]
+    public async Task AWaitThatEndedWhileItsHostWasAway_IsTakenOffThePhone()
+    {
+        var phone = Subscribe(DeviceId('a'));
+        await Settled();
+        const string Box = "host:me@box:22";
+        void Link(string state) => Frame("hosts:changed", new { hosts = new[] { new { sessionManagerId = Box, state } } });
+        Link("online");
+        await Advance(TimeSpan.FromSeconds(11));
+        Activity("p1", "needs-input", host: Box);
+        await Advance(TimeSpan.FromSeconds(11));
+        Link("offline");
+        Link("online");
+        Activity("p1", "ready", host: Box);
+        await Advance(TimeSpan.FromSeconds(20));
+        Assert.Equal(2, _service.Requests.Count);
+        Assert.Equal(PushNotifier.ClearKind, phone.DecryptJson(_service.Requests[1].Body).GetProperty("kind").GetString());
     }
 
     [Fact]

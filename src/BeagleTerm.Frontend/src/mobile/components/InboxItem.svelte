@@ -24,7 +24,7 @@
   import type { ActivityState } from '$lib/utils/activity-state';
   import { noStatusWord } from '$lib/utils/activity-why';
   import { type Post } from '$lib/stores/post-model';
-  import { ago, dismissible, postHeadline, questionWaits, type InboxRow } from '../inbox-model';
+  import { ago, clearsByReading, dismissible, postHeadline, type InboxRow } from '../inbox-model';
   import type { MobileInboxStore } from '../mobile-inbox.svelte';
   import { swipeToDismiss } from '../swipe-dismiss';
   import { swipePanel, type SwipeDirection } from '$lib/utils/swipe-gesture';
@@ -87,7 +87,7 @@
       : []
   );
   /** It takes an answer in this row: it needs the user, or it was cleared unanswered and stands in its project's messages. */
-  const toAnswer = $derived(row.section === 'needs' || (row.kind === 'post' && row.section === 'notice' && questionWaits(row.post)));
+  const toAnswer = $derived(row.section === 'needs' || (row.kind === 'post' && row.section === 'notice' && clearsByReading(row)));
   /** It asks in a way the phone cannot answer yet (a protocol round, an interview, a form with fields). */
   const answerElsewhere = $derived(
     !!post && toAnswer && !!(post.round || (post.surface && actions.length === 0))

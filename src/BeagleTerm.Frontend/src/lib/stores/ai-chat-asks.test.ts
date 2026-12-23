@@ -36,6 +36,17 @@ describe('clearing what a chat asks', () => {
     expect(chat.asksUser).toBe(true);
   });
 
+  it('a question pending beside a cleared permission still shows', () => {
+    const chat = createAiChatSession();
+    chat.isConnected = true;
+    chat.pendingPermission = { requestId: 'perm-1' } as never;
+    chat.pendingQuestion = { requestId: 'q-1' } as never;
+    clearedAsks.clear(chat.askKey!);
+    expect([chat.askKey, chat.asksUser]).toEqual(['chat:q-1', true]);
+    clearedAsks.clear(chat.askKey!);
+    expect([chat.asksUser, chat.blockedOnUser]).toEqual([false, true]);
+  });
+
   it('names an ask by its own id where it has one, so a reload that replays it keeps it cleared', () => {
     const ask = () => {
       const chat = createAiChatSession();

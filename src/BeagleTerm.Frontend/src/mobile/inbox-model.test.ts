@@ -11,6 +11,7 @@ import {
   postNeedsYou,
   postIsNotice,
   questionWaits,
+  waitOf,
   projectMessageRows,
   splitMessageRows,
   unreadNotices,
@@ -101,6 +102,22 @@ describe('buildMobileInbox', () => {
   it('lists a question once: the asking terminal’s own needs-input is the same fact', () => {
     const inbox = build([asked()], [act({ processId: 'p-claude', state: 'needs-input', evidence: 'waiting on a surface' })]);
     expect(inbox.needs.map((r) => r.key)).toEqual(['post:n-1']);
+  });
+
+  it('a cleared question hides nothing its terminal asks later', () => {
+    const waiting = act({ processId: 'p-claude', state: 'needs-input', evidence: 'Overwrite it?', attention: { ask: 6, cleared: false, ignored: false } });
+    expect(build([asked({ readAt: iso(1) })], [waiting]).needs.map((r) => r.key)).toEqual(['term:p-claude']);
+  });
+
+  it('knows its terminal\'s wait for a question from another one', () => {
+    const wait = (evidence: string, over: Partial<TerminalActivity> = {}) =>
+      waitOf(asked(), act({ processId: 'p-claude', state: 'needs-input', evidence, attention: { ask: 5, cleared: false, ignored: false }, ...over }));
+    expect(wait('Waiting for your answer: Ship the migration?')).toBe(5);
+    expect(wait('Waiting for your answer: Ship the migration? · 2 shells running')).toBe(5);
+    expect(wait('Waiting for your answer: Ship the migration? Really?')).toBeNull();
+    expect(wait('Overwrite it?')).toBeNull();
+    expect(wait('Waiting for your answer: Ship the migration?', { processId: 'p-other' })).toBeNull();
+    expect(wait('Waiting for your answer: Ship the migration?', { attention: undefined })).toBeNull();
   });
 
   it('lists a terminal waiting at a prompt that nobody posted about', () => {
@@ -196,6 +213,11 @@ describe('postNeedsYou / postIsDone', () => {
     };
     expect(postNeedsYou(post(prompt))).toBe(true);
     expect(postNeedsYou(post({ ...prompt, resolved: { reason: 'answered', at: iso(1) } }))).toBe(false);
+    // Cleared here or in a window: read, not dismissed, so it stays answerable in its project's messages.
+    const [row] = build([post(prompt)]).needs;
+    expect([dismissible(row), clearsByReading(row)]).toEqual([true, true]);
+    const cleared = post({ ...prompt, readAt: iso(1) });
+    expect([postNeedsYou(cleared), postIsNotice(cleared)]).toEqual([false, true]);
     expect(postNeedsYou(post({ ...prompt, dismissedAt: iso(1), state: 'dismissed' }))).toBe(false);
   });
 

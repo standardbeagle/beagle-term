@@ -46,6 +46,7 @@ import {
   projectMessageRows,
   consentKey,
   clearsByReading,
+  waitOf,
   dismissible,
   type InboxRow,
   parseConsent,
@@ -804,6 +805,12 @@ export function createMobileInbox(transport: MobileTransport, options: MobileInb
     await Promise.all([
       ...[...byHost.values()].map(async ({ sessionManagerId, method, group }) => {
         const ids = group.map((r) => r.post.id);
+        // The ask as it is now: one that comes up while the host answers is not the one these rows showed.
+        const waits = group.flatMap((r) => {
+          const a = r.post.from.processId ? activity[r.post.from.processId] : undefined;
+          const ask = method === 'post:read' ? waitOf(r.post, a) : null;
+          return a && ask !== null ? [{ a, ask }] : [];
+        });
         if (isOffline(group[0].post.hostKey)) return settleRows(group, notSentAway(hostLabelOf(group[0].post.hostKey)));
         const outcome = await transport.request<{ ids?: unknown }>(method, {
           ...(sessionManagerId ? { sessionManagerId } : {}),
@@ -813,6 +820,8 @@ export function createMobileInbox(transport: MobileTransport, options: MobileInb
         if (!outcome.ok) return settleRows(group, outcome.error.message);
         if (method === 'post:read') markReadHere(ids);
         else dropDismissed(ids);
+        // Refused, the terminal's wait stays, and gets its own row to clear.
+        await Promise.all(waits.map(({ a, ask }) => setAttention(a, { clear: ask })));
         settleRows(group, null);
       }),
       ...outcomes.map(async (r) => {

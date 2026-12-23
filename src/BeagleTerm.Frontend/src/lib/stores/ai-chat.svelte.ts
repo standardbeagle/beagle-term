@@ -460,8 +460,14 @@ export function createAiChatSession(
 
   function askKey(): string | null {
     if (!isBlocked()) return null;
-    const id = _pendingPermission?.requestId ?? _pendingQuestion?.requestId ?? _providerAskId;
-    return `chat:${id ?? `${_askScope}:${_askCount}`}`;
+    // Several can be pending at once: the first not cleared yet, so clearing one never hides another.
+    const ids = [
+      _pendingPermission?.requestId,
+      _pendingQuestion?.requestId,
+      _providerNeedsInput ? _providerAskId : null,
+      _pendingInputRequest || (_providerNeedsInput && !_providerAskId) ? `${_askScope}:${_askCount}` : null
+    ].flatMap((id) => (id ? [`chat:${id}`] : []));
+    return ids.find((key) => !clearedAsks.has(key)) ?? ids[0] ?? null;
   }
 
   function reset() {

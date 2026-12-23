@@ -20,6 +20,12 @@ internal sealed partial class ProcessRpcHandler
     /// <summary>Ignores a terminal's asks, or stops (<see cref="WaitAttention.Ignore"/>), once wired.</summary>
     internal Action<string, bool>? IgnoreWaits { get; set; }
 
+    /// <summary>The user put something away or took it back: done when it is written down, so a crash after the answer does not undo it.</summary>
+    internal Func<Task>? AttentionChanged { get; set; }
+
+    /// <summary>How long the answer waits for that. A terminal host that hangs must not keep the user's press open.</summary>
+    internal static readonly TimeSpan WriteDownWait = TimeSpan.FromSeconds(2);
+
     /// <summary>
     /// What to SHOW for a terminal whose wait the user put away: an idle one, as every window draws it
     /// (<c>ask-attention.ts</c>). For counts and labels only. What acts on a wait (the backlog's slot rule, auto-continue,
@@ -64,6 +70,8 @@ internal sealed partial class ProcessRpcHandler
         }
         var cleared = clear is { } id && (ClearAsk?.Invoke(processId, id) ?? false);
         if (ignored is { } on) IgnoreWaits?.Invoke(processId, on);
+        if ((cleared || ignored is not null) && AttentionChanged?.Invoke() is { } written)
+            await Task.WhenAny(written, Task.Delay(WriteDownWait, cancellationToken));
         // `attention` is what holds now: a clear that named an ask already over leaves the next one showing, and says so.
         await client.ReplyAsync(request, new { processId, cleared, attention = AttentionOf?.Invoke(processId)?.Wire() }, cancellationToken);
     }

@@ -206,14 +206,21 @@ export function questionWaits(p: Post): boolean {
 }
 
 /**
+ * A PowerShell console command blocked on a prompt that is still open: its host notice is the prompt, answered in the
+ * row (ConsolePromptCard).
+ */
+function promptWaits(p: Post): boolean {
+  return promptIdOf(p) !== null && p.dismissedAt === null && p.state === 'open' && !p.resolved;
+}
+
+/**
  * A post that is waiting on the user now: a question it can still take an answer to, or a call to act, that the user has
  * not read. `readAt` is "seen or cleared" on every surface (the window's Inbox, the dock, this list, the push): a question
  * cleared in one leaves them all, and stays answerable in its project's messages ({@link postIsNotice}).
  */
 export function postNeedsYou(p: Post): boolean {
   if (p.dismissedAt !== null || p.state !== 'open' || p.resolved) return false;
-  // A console command blocked on a prompt: its host notice is the prompt, answered in the row (ConsolePromptCard).
-  if (promptIdOf(p) !== null) return true;
+  if (promptWaits(p)) return p.readAt === null;
   if (asks(p)) return p.answerable && p.readAt === null;
   return p.kind === 'action' && p.readAt === null;
 }
@@ -294,8 +301,9 @@ export function buildMobileInbox(input: InboxInput): MobileInbox {
   }
   for (const p of input.posts) {
     if (postNeedsYou(p)) {
-      needs.push({ kind: 'post', key: `post:${p.id}`, section: 'needs', at: postAt(p, 'needs'), post: p });
+      // Its terminal's own wait is the same ask: one row, and clearing it puts both away (`waitOf`).
       if (p.from.processId) asking.add(p.from.processId);
+      needs.push({ kind: 'post', key: `post:${p.id}`, section: 'needs', at: postAt(p, 'needs'), post: p });
     } else if (postIsDone(p)) {
       const at = postAt(p, 'done');
       if (now - at <= DONE_WINDOW_MS) done.push({ kind: 'post', key: `post:${p.id}`, section: 'done', at, post: p });
@@ -349,16 +357,32 @@ export function buildMobileInbox(input: InboxInput): MobileInbox {
  * waits for Allow or Deny. A waiting question already read has nothing left to clear.
  */
 export function dismissible(row: InboxRow): boolean {
-  if (row.kind === 'post') return !questionWaits(row.post) || row.post.readAt === null;
+  if (row.kind === 'post') return !clearsByReading(row) || row.post.readAt === null;
   return row.kind === 'outcome' || (row.kind === 'terminal' && row.section === 'needs');
 }
 
 /**
- * Whether clearing a row marks its post read instead of dismissing it: a question still waiting on an answer. Dismissing
- * one tells its agent "dismissed", which is an answer; clearing never answers, so the question stays open and findable.
+ * Whether clearing a row marks its post read instead of dismissing it: a question or a console prompt still waiting on
+ * an answer. Dismissing a question tells its agent "dismissed", which is an answer; clearing never answers, so it stays
+ * open and findable.
  */
 export function clearsByReading(row: InboxRow): boolean {
-  return row.kind === 'post' && questionWaits(row.post);
+  return row.kind === 'post' && (questionWaits(row.post) || promptWaits(row.post));
+}
+
+/** How a session server words the wait of a terminal for one of its own posts (`PostRpcHandler`, `SurfaceRpcHandler`). */
+const waitWords = (p: Post): string => `Waiting for your answer: ${p.title ?? p.surface?.id ?? p.summary ?? 'a notice'}`;
+
+/**
+ * The ask of a post's terminal that is the post's own question, or null: the row stood for both, so clearing it clears
+ * both. A terminal that waits on something else keeps that: the question did not say it, and it gets its own row.
+ */
+export function waitOf(p: Post, activity: TerminalActivity | undefined): number | null {
+  if (!activity || activity.processId !== p.from.processId || activity.state !== 'needs-input') return null;
+  const said = activity.evidence ?? '';
+  const words = waitWords(p);
+  // "· 2 shells running" may follow.
+  return said === words || said.startsWith(`${words} · `) ? activity.attention?.ask ?? null : null;
 }
 
 const KNOWN = new Set<DaemonState>(['needs-input', 'working', 'idle']);

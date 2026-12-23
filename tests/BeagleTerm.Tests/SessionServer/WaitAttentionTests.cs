@@ -96,6 +96,29 @@ public class WaitAttentionTests
     }
 
     [Fact]
+    public void AnAskKnownByNoWords_IsNotTheQuestionThatFollows()
+    {
+        var (waits, ask) = Cleared("> ");
+        Assert.True(waits.Observe(Id, Waits("> "), 0, T0.AddSeconds(1))!.Cleared);
+        var next = waits.Observe(Id, Waits("Allow network access?"), 0, T0.AddSeconds(2))!;
+        Assert.False(next.Cleared);
+        Assert.True(next.Ask > ask);
+    }
+
+    [Theory]
+    [InlineData("")]
+    [InlineData("> ")]
+    [InlineData("Allow")]
+    public void AHalfDrawnReading_DoesNotLetTheNextQuestionPassForTheClearedOne(string half)
+    {
+        var (waits, ask) = Cleared("Allow this edit?");
+        Assert.True(waits.Observe(Id, Waits(half), 0, T0.AddSeconds(1))!.Cleared);
+        var next = waits.Observe(Id, Waits("Allow network access?"), 0, T0.AddSeconds(2))!;
+        Assert.False(next.Cleared);
+        Assert.True(next.Ask > ask);
+    }
+
+    [Fact]
     public void TheProgramsWords_AndTheScreens_AreNotComparedWithEachOther()
     {
         var (waits, ask) = Cleared("Allow this edit?");
@@ -257,6 +280,21 @@ public class WaitAttentionTests
             return push is not null;
         }, TestTimeouts.Hang, "the push that says it was cleared", TimeSpan.FromMilliseconds(10));
         Assert.Equal(ActivityClassifier.NeedsInput, push!.Value.GetProperty("state").GetString());
+    }
+
+    [Fact]
+    public async Task WhatTheUserPutAway_IsWrittenDownAtOnce_AndAPressThatChangedNothingIsNot()
+    {
+        using var rig = new Rig();
+        rig.Ask(T0);
+        var ask = rig.Handler.AttentionOf!(Id)!.Ask!.Value;
+        var written = 0;
+        rig.Handler.AttentionChanged = () => { written++; return Task.CompletedTask; };
+        await rig.CallAsync(rig.Window, "process.setAttention", new { processId = Id, clear = ask - 1, window = true });
+        Assert.Equal(0, written);
+        await rig.CallAsync(rig.Window, "process.setAttention", new { processId = Id, clear = ask, window = true });
+        await rig.CallAsync(rig.Window, "process.setAttention", new { processId = Id, ignored = true, window = true });
+        Assert.Equal(2, written);
     }
 
     [Fact]
