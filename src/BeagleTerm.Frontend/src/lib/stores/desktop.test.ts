@@ -1353,7 +1353,7 @@ describe("a pane header's Split right / Split down", () => {
       const place = { beside: 'd1-p1', split: { dir: 'h' as const } };
       const late = desktopStore.createPtyProcess('d1', undefined, undefined, 'sm-new', { ...place, submittedAt: Date.now() - 5_000 });
       expect(desktopStore.visiblePaneLayout('d1')!.root).toMatchObject({
-        children: [{ id: 'd1-p0' }, { children: [{ id: 'd1-p1' }, { id: late }] }]
+        children: [{ id: 'd1-p0' }, { id: 'd1-p1' }, { id: late }]
       });
       expect(desktopStore.desktops[0].foregroundProcessId).toBe('d1-p1');
       // Also when the later command was typed in another shell than the pane opens beside.

@@ -58,7 +58,7 @@ import { sendLayoutCommand } from './layout-commands';
 import { createInlinePtyInterruption, type ProcessInterruptedPayload } from './inline-pty-interruption';
 import { interruptions } from './interruptions.svelte';
 import { createHeldElsewhereWatch, type HolderFact } from './held-elsewhere-watch';
-import { DAEMON_RESTARTED_CODE } from '$lib/utils/pty-attach';
+import { DAEMON_RESTARTED_CODE, UNMEASURED_SPAWN } from '$lib/utils/pty-attach';
 import { createInlineAttachFailure } from './inline-attach-failure';
 import { ptyReattach } from './pty-reattach';
 import { exitResumeHint } from './exit-resume-hints.svelte';
@@ -1321,19 +1321,12 @@ function createDesktopStore() {
       failInlineSpawn(executionId, 'The terminal did not start — the backend stopped answering the spawn.')));
   }
 
-  /**
-   * The size a spawn sent before its terminal has a box gets (spawnInlineNow). The terminal tells the PTY its real
-   * size when it is first shown (its show/resize fit), as for any terminal on a desktop switched to.
-   */
-  const UNMEASURED_SPAWN_COLS = 120;
-  const UNMEASURED_SPAWN_ROWS = 32;
-
   /** See DesktopContext.spawnInlineNow. A block that already has a spawn pending or a process bound is left alone. */
   function spawnInlineNow(executionId: string,
     request: { sessionManagerId: string; command: string; args: string[]; cwd?: string; continueOf: string }) {
     if (pendingInlineSpawns.has(executionId) || runtime.liveSession(executionId) !== undefined) return;
     const spawn: InlineSpawnRequest = {
-      command: request.command, args: request.args, cols: UNMEASURED_SPAWN_COLS, rows: UNMEASURED_SPAWN_ROWS,
+      command: request.command, args: request.args, cols: UNMEASURED_SPAWN.cols, rows: UNMEASURED_SPAWN.rows,
       ...(request.cwd ? { cwd: request.cwd } : {}), continueOf: request.continueOf
     };
     const correlationId = processStore.spawnProcess(request.sessionManagerId, spawn.command, spawn.cols, spawn.rows,
