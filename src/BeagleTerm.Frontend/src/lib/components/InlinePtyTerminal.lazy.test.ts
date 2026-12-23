@@ -290,6 +290,22 @@ describe('InlinePtyTerminal with a lazily loaded emulator', () => {
     expect(onSessionExited).toHaveBeenCalledWith('proc-over', 2);
   });
 
+  it('draws the last screen of a program that ended while the window was away, and ends once', async () => {
+    const onSessionExited = vi.fn();
+    mountBlock({ executionId: 'exec-away', attachSessionId: 'proc-away', onSessionExited });
+    await vi.waitFor(() => expect(sent('process:attach')).toHaveLength(1));
+
+    deliver('process:attached', { processId: 'proc-away', state: 'Exited' });
+    deliver('process:output', { processId: 'proc-away', data: btoa('last line') });
+    deliver('process:exited', { processId: 'proc-away', exitCode: 3 });
+    // A second attach (a reconnect right after) is answered with the end again.
+    deliver('process:exited', { processId: 'proc-away', exitCode: 3 });
+
+    expect(FakeTerminal.instances[0].written.join('')).toContain('last line');
+    await vi.waitFor(() => expect(onSessionExited).toHaveBeenCalledWith('proc-away', 3));
+    expect(onSessionExited).toHaveBeenCalledTimes(1);
+  });
+
   /**
    * Escape reached no program: the key handler this block gives xterm returned false for it and
    * blurred the terminal, so Claude Code could not be interrupted and vim never left insert mode

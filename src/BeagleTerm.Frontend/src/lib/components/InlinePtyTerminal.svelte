@@ -1542,7 +1542,8 @@
       });
 
       unsubProcessExited = on<{ processId: string } & ExitReport>('process:exited', (payload) => {
-        if (payload.processId === processId && pty) {
+        // Once: a window that comes back after the end is told again, with the last screen (EndedScreens in the daemon).
+        if (payload.processId === processId && pty && !exited) {
           handleExit(reportedExitCode(payload));
         }
       });

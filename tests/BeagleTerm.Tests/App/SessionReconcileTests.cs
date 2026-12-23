@@ -178,12 +178,13 @@ public sealed class SessionReconcileTests
 
     // ---- SessionReconcileHandler -----------------------------------------------------------
 
-    private static async Task<List<(string Type, JsonElement Payload)>> Reconcile(Func<JsonRpcResponse> answer)
+    /// <param name="lastScreen">The daemon still has the last screen of what ended, and hands it over on an attach.</param>
+    private static async Task<List<(string Type, JsonElement Payload)>> Reconcile(Func<JsonRpcResponse> answer, bool lastScreen = false)
     {
         var transport = new RecordingTransport();
         var sender = new MessageSender(transport,
             new JsonSerializerOptions { PropertyNamingPolicy = JsonNamingPolicy.CamelCase });
-        var handler = new SessionReconcileHandler(sender, new StubBridgeManager(new AnsweringBridge(answer)));
+        var handler = new SessionReconcileHandler(sender, new StubBridgeManager(new AnsweringBridge(answer, lastScreen)));
         var routes = new Dictionary<string, Func<JsonElement, Task>>();
         handler.Register((t, h) => routes[t] = h);
 
@@ -224,6 +225,16 @@ public sealed class SessionReconcileTests
     }
 
     [Fact]
+    public async Task Handler_ProvenExit_WhoseLastScreenTheDaemonHands_IsNotAnnouncedTwice()
+    {
+        var sent = await Reconcile(() => Ok(
+            """{ "known": true, "daemonInstanceId": "d1", "alive": [ { "id": "p1" } ], "exited": [ { "id": "p2", "exitCode": 0 } ], "lost": [] }"""),
+            lastScreen: true);
+
+        Assert.Empty(sent); // the screen and the exit after it come over the daemon's own notifications
+    }
+
+    [Fact]
     public async Task Handler_FailedRpc_EndsNothing()
     {
         var sent = await Reconcile(() => throw new TimeoutException("bridge timed out"));
@@ -244,7 +255,7 @@ public sealed class SessionReconcileTests
         public event EventHandler<SessionBridgeReconnectFailedEventArgs>? BridgeReconnectFailed { add { } remove { } }
     }
 
-    private sealed class AnsweringBridge(Func<JsonRpcResponse> answer) : ISessionBridge
+    private sealed class AnsweringBridge(Func<JsonRpcResponse> answer, bool lastScreen) : ISessionBridge
     {
         public string Host => "stub";
         public event EventHandler<WorkspaceNotificationEventArgs>? NotificationReceived { add { } remove { } }
@@ -253,6 +264,8 @@ public sealed class SessionReconcileTests
         public Task<JsonRpcResponse> SendRequestAsync(string method, object? @params = null,
             CancellationToken ct = default)
         {
+            if (method == "process.attach" && !lastScreen)
+                return Task.FromResult(new JsonRpcResponse(1, null, new JsonRpcError(-32602, "not found")));
             try { return Task.FromResult(answer()); }
             catch (Exception ex) { return Task.FromException<JsonRpcResponse>(ex); }
         }
