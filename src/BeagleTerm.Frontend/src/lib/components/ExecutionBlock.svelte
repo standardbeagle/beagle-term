@@ -1115,11 +1115,12 @@
     font-weight: bold;
   }
 
-  /* Asks for a readable start of the command (or all of a short one), then takes the free room before anything else. */
+  /* Asks for a readable start of the command (or all of a short one), then takes most of the free room: a long command
+     leaves a part to the last line or the place beside it. */
   .command {
     color: var(--fg-primary);
     position: relative; /* anchors the help card */
-    flex: 1000 1 8em;
+    flex: 3 1 8em;
     min-width: 0;
     max-width: max-content;
     display: flex;

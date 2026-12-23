@@ -9,8 +9,10 @@
 <div class="empty-tip" data-testid="empty-tip">
   <span class="label">Tip</span>
   <span class="text">{tipAt(index)}</span>
-  <button type="button" class="more" title="Another tip" onclick={() => (index += 1)}>Next</button>
-  <button type="button" class="more" title="Switch tips off" onclick={() => settingsDialog.open({ query: 'Help & assist' })}>Hide tips…</button>
+  <span class="actions">
+    <button type="button" class="more" title="Another tip" onclick={() => (index += 1)}>Next</button>
+    <button type="button" class="more" title="Switch tips off" onclick={() => settingsDialog.open({ query: 'Help & assist' })}>Hide tips…</button>
+  </span>
 </div>
 
 <style>
@@ -19,5 +21,6 @@
   .label { font-weight: 600; color: var(--accent, #6af); }
   /* Its two buttons go below it before the sentence is squeezed into a column of single words. */
   .text { flex: 1 1 16em; min-width: 0; }
+  .actions { display: flex; gap: 8px; }
   .more { background: none; border: none; color: inherit; opacity: 0.7; cursor: pointer; font: inherit; text-decoration: underline; padding: 0; }
 </style>

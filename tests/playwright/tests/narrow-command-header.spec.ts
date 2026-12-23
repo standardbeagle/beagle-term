@@ -59,6 +59,16 @@ test('in a narrow window the command stays readable and its buttons go below it'
     await shoot(page, `window-${width}`);
   }
 
+  // Collapsed, the last line of the output stands beside the command: a long command leaves room for it.
+  await page.setViewportSize({ width: 390, height: 820 });
+  await header.locator('.collapse-toggle').click();
+  const lastLine = header.locator('.last-line');
+  await expect(lastLine).toBeVisible();
+  expect((await lastLine.boundingBox())!.width, 'the last line of the output shows').toBeGreaterThan(40);
+  expect((await measure(header)).text, 'and so does the command').toBeGreaterThan(120);
+  await shoot(page, 'collapsed-390');
+  await header.locator('.collapse-toggle').click();
+
   await page.setViewportSize({ width: 1400, height: 820 });
   await expect.poll(async () => (await measure(header)).height).toBe(wide.height);
 });
