@@ -226,7 +226,7 @@ public sealed class ConsolePromptDaemonTests : IAsyncLifetime
         var execId = await Exec("Read-Host 'name'; 'after'");
         await Wait("sm.promptOpened", execId).Task.WaitAsync(TestTimeouts.Hang);
         var other = await _server.ConnectAnotherAsync();
-        _bridge.Dispose();
+        await _server.FirstClientLeavesAsync();
         await Until(async () => (await Result(other, "health", new { })).GetProperty("detachedSessionManagers").GetInt32() == 1);
         Assert.Single((await Result(other, "sm.prompts", new { sessionId = _smId })).GetProperty("prompts").EnumerateArray());
 
