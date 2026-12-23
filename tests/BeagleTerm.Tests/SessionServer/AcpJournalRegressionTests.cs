@@ -639,7 +639,7 @@ public sealed class AcpJournalRegressionTests : IAsyncLifetime
         var otherLines = await WaitForLinesAsync(otherOutput, _ => true);
         Assert.Equal(["acp.created", "first", "second", "acp.attached"], otherLines.Skip(1).Select(NoticeName));
 
-        var back = StartAttach(first, force: other.Id);
+        var back = StartAttach(first, takeover: other.Id);
         Assert.False(back.IsCompleted);
         release.SetResult();
         await back.WaitAsync(TestTimeouts.Hang);
@@ -663,9 +663,9 @@ public sealed class AcpJournalRegressionTests : IAsyncLifetime
         return client;
     }
 
-    private Task StartAttach(ServerClient client, string? force = null) =>
+    private Task StartAttach(ServerClient client, string? takeover = null) =>
         _handler.HandleAsync("acp.attach", client, JsonRpcProtocol.TryParseRequest(
-            JsonRpcProtocol.SerializeRequest(9, "acp.attach", new { sessionId = "s", correlationId = "c", force }))!,
+            JsonRpcProtocol.SerializeRequest(9, "acp.attach", new { sessionId = "s", correlationId = "c", takeover }))!,
             CancellationToken.None);
 
     /// <summary>
