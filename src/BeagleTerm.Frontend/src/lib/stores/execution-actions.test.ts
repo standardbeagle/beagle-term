@@ -55,6 +55,8 @@ function emit(type: string, payload: unknown) {
   if (set) set.forEach((h) => h(payload));
 }
 
+import { paneTabs } from './pane-tabs.svelte';
+import { CLI_TAB, widgetTabKey } from '$lib/utils/pane-tabs';
 import { send } from '$lib/stores/messages';
 import { setPerfEnabled, perfReset, perfEvents } from '$lib/perf/perf';
 import { launchConfirms } from './launch-confirm.svelte';
@@ -1253,7 +1255,7 @@ describe('widget panel spawning', () => {
     widgetPanelStore.reset();
   });
 
-  function emitGitStatus(repoPath: string, branch: string, sessionId = 'sm-1'): void {
+  function emitGitStatus(repoPath: string, branch: string, sessionId = 'sm-1', enhanced?: Execution['enhanced']): void {
     const executionId = `exec-${repoPath}-${branch}`;
     ctx.executionProcessMap.set(executionId, processId);
     const state = ctx.processStates.get(processId)!;
@@ -1262,7 +1264,8 @@ describe('widget panel spawning', () => {
       command: 'git status',
       sessionId,
       startTime: new Date(),
-      outputs: []
+      outputs: [],
+      ...(enhanced ? { enhanced } : {})
     } as Execution);
 
     emit('sm:object', {
@@ -1307,6 +1310,19 @@ describe('widget panel spawning', () => {
     const panels = widgetPanelStore.panelsFor(desktopId);
     expect(panels).toHaveLength(1);
     expect(panels[0].data.Branch).toBe('feature');
+  });
+
+  it('a typed line that opened the view brings it to the front again; the same object from any other line does not', () => {
+    emitGitStatus('/home/jdoe/api', 'main');
+    const key = widgetTabKey(widgetPanelStore.panelsFor(desktopId)[0].id);
+    const front = () => paneTabs.see(desktopId, processId, [CLI_TAB, key]);
+    expect(front()).toBe(key);
+    paneTabs.select(desktopId, processId, CLI_TAB);
+
+    emitGitStatus('/home/jdoe/api', 'plain');
+    expect(front()).toBe(CLI_TAB);
+    emitGitStatus('/home/jdoe/api', 'typed', 'sm-1', { title: 'Git status view' });
+    expect(front()).toBe(key);
   });
 
   it('does not spawn for objects with no widget kind', () => {
@@ -1688,6 +1704,23 @@ describe('explicit execution targets', () => {
     expect(block.sessionId).toBe('sess-p-local');
     expect(ctx.processStates.get('p-remote')!.executions).toHaveLength(0);
     expect(ctx.executionProcessMap.get(id!)).toBe('p-local');
+  });
+
+  it('a PTY block opened after its host answered keeps when its line was submitted', () => {
+    const { ctx, actions } = setup();
+    const target = { ...actions.captureTarget()!, submittedAt: Date.now() - 5_000 };
+
+    actions.createPtyExecutionOn(target, '/x bash', { command: 'bash', args: [], sessionManagerId: 'sm-local' });
+
+    expect(ctx.processStates.get('p-local')!.executions[0].submittedAt?.getTime()).toBe(target.submittedAt);
+    expect(ctx.processStates.get('p-local')!.executions[0].untyped).toBeUndefined();
+  });
+
+  it('a PTY block or command no typed line started says so', () => {
+    const { ctx, actions } = setup();
+    actions.createPtyExecutionForProcess('p-local', 'claude', { command: 'claude', args: [], respawnOf: 'r-1' });
+    actions.executeOn(actions.captureTarget()!, 'htop', false);
+    expect(ctx.processStates.get('p-local')!.executions.map((e) => e.untyped)).toEqual([true, true]);
   });
 
   it('does not open a routed PTY block anywhere when the captured tab is gone', () => {
@@ -2586,6 +2619,30 @@ describe('sm:exec with PTY routing', () => {
     expect(ctx.executionProcessMap.get(s.executions[0].id)).toBe(processId);
     expect(actions.pendingExecRequestCountForTest()).toBe(0);
     expect(actions.ptyRouteHandlerCountForTest()).toBe(0);
+  });
+
+  it.each([false, true])('the terminal keeps when its command was submitted, however long the route took (cleared: %s)', (cleared) => {
+    vi.useFakeTimers();
+    try {
+      const { ctx, actions, routeFor } = setup();
+      const submitted = Date.now();
+      actions.executeOn(target, 'htop', false, undefined, routeFor('htop'));
+      const pendingId = sentExec()[0].executionId;
+      if (cleared) actions.clear();
+      vi.advanceTimersByTime(5_000);
+      emit('sm:exec:routed', { route: 'pty', resolvedCommand: null, clientExecutionId: pendingId });
+      expect(state(ctx).executions[0].submittedAt?.getTime()).toBe(submitted);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('the terminal keeps the submit time its target carries, not when the line was sent', () => {
+    const { ctx, actions, routeFor } = setup();
+    const submittedAt = Date.now() - 5_000;
+    actions.executeOn({ ...target, submittedAt }, 'htop', false, undefined, routeFor('htop'));
+    emit('sm:exec:routed', { route: 'pty', resolvedCommand: null, clientExecutionId: sentExec()[0].executionId });
+    expect(state(ctx).executions[0].submittedAt?.getTime()).toBe(submittedAt);
   });
 
   it('spawns what an alias resolves to, labelled with what was typed', () => {

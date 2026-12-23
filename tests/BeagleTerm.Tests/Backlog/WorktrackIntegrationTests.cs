@@ -17,7 +17,8 @@ namespace BeagleTerm.Tests.Backlog;
 public sealed class WorktrackIntegrationTests : IAsyncLifetime
 {
     private static readonly TimeSpan Bound = TestTimeouts.Hang;
-    private readonly string _root = Path.Combine(Path.GetTempPath(), "bt-worktrack-it-" + Guid.NewGuid().ToString("N")[..10]);
+    private readonly TestTempDir _rootTemp = TestTempDir.Create("worktrack-it");
+    private string _root => _rootTemp.Path;
     private McpStdioClient? _setup;
     private WorktrackSource? _source;
     private McpStdioClient? _rival;
@@ -61,7 +62,7 @@ public sealed class WorktrackIntegrationTests : IAsyncLifetime
             }
         }
         catch (Exception) { /* already gone */ }
-        try { Directory.Delete(_root, recursive: true); } catch (IOException) { } catch (UnauthorizedAccessException) { }
+        _rootTemp.Dispose();
     }
 
     private async Task<JsonElement> Must(McpStdioClient c, string tool, object args)

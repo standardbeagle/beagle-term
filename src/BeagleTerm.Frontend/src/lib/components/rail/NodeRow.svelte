@@ -19,7 +19,7 @@
    * the roving tab stop, this row only renders `tabindex` from `tabStop`.
    */
   import type { RailNode } from '$lib/utils/rail-nodes';
-  import type { Snippet } from 'svelte';
+  import { untrack, type Snippet } from 'svelte';
   import {
     IN_BACKGROUND_WORD,
     LEAF_TONE,
@@ -41,13 +41,15 @@
   import { badgeText, type OwnedBadge } from '$lib/terminal/activity-badges';
   import { branchWorthSaying, lineDetail, stateText, type ProcessLine, type StateLine } from '$lib/utils/process-line';
   import { projectFace } from '$lib/utils/project-face';
+  import RailName from './RailName.svelte';
+  import { hasWide, type RailRoom } from '$lib/utils/rail-fit';
   import HostTag from './HostTag.svelte';
   import RailIcon, { type RailIconName } from './rail-icons.svelte';
   import type { DesktopProcess } from '$lib/types/desktop';
   import type { AgentChatSlot } from '$lib/stores/desktop-overlay.svelte';
   import { daemonTerminalName } from '$lib/stores/process-title';
   import { processActivity } from '$lib/stores/process-activity.svelte';
-  import { daemonProjectName, processCwdDisplay, processHoverRows, processIdentity, processRingState, processRowName } from '$lib/stores/process-identity';
+  import { daemonProjectName, processCwdDisplay, processHoverRows, processIdentity, processRingState, processRowName, rowFolder } from '$lib/stores/process-identity';
   import { createHoverCard } from '$lib/utils/hover-card.svelte';
   import DockHoverCard from '../DockHoverCard.svelte';
   import ActivityAge from '../ActivityAge.svelte';
@@ -74,7 +76,7 @@
     posinset: number;
     setsize: number;
     onActivate: (node: RailNode) => void;
-    /** Tree depth: 2 under a desktop (Sessions); 2 or 3 under a project/checkout (Projects). */
+    /** Tree depth: 2 under a desktop (Desktops); 2 or 3 under a project/checkout (Projects). */
     level?: number;
     /** A trailing breadcrumb (Projects: the desktop's name, §6.3), shown whole or not at all. */
     crumb?: string;
@@ -118,7 +120,7 @@
     /** Status badges this terminal's program set (activity-badges.ts). Never attention. */
     badges?: OwnedBadge[];
     /**
-     * How the Sessions tree says a program (process-line.ts): its project, what it is about, and what it is doing. One
+     * How the Desktops tree says a program (process-line.ts): its project, what it is about, and what it is doing. One
      * line, so a dozen fit; two for the one that needs the user, whose words are never cut, and for a row with more to
      * say (another machine, a failure). Absent (the Projects lens, a task): the row's older two lines.
      */
@@ -127,19 +129,25 @@
     stateSaid?: StateLine | null;
     /** The title sits beside the project instead of on its own line: the list is out of height (rail-fit.ts). */
     oneLine?: boolean;
+    /** Whether a second line is held for a place that is no title: the tree counts it when it fits the rows. */
+    onHoldsLine?: (holds: boolean) => void;
+    /** It held that line when it was last drawn, before its desktop was folded: it holds it again. */
+    heldLine?: boolean;
     /** Say which agent works there: it is not the one most of the desktop's programs run. */
     sayAgent?: boolean;
     /** What tells it from another row that reads the same. */
     twin?: string;
     /** Buttons at the row's end — an ended process's Resume and Dismiss (EndedTileActions). */
     actions?: Snippet;
+    /** What the list's width has room for in a `line` row (rail-fit.ts). */
+    room?: RailRoom;
   }
 
   let {
     node, now, tabStop, posinset, setsize, onActivate, level = 2, crumb,
     processId, processType, foreground = false, onContextMenu, onClose, renaming = false, onRename, onRenameDone,
     onPressDrag, dragOffset = null, settling = false, process, chat, executing = false, desktopName, badges = [], actions,
-    line = null, stateSaid = null, oneLine = false, twin, sayAgent = false
+    line = null, stateSaid = null, oneLine = false, twin, sayAgent = false, room = 'all', onHoldsLine, heldLine = false
   }: Props = $props();
 
   // ── Who it is (the dock card's derivation, process-identity.ts) ────────────────────────────
@@ -234,9 +242,9 @@
   // Stalled is drawn, not stored (§2.4): the daemon decides it for a terminal (ActivityQuiet), the chat for itself.
   const quiet = $derived(quietOf(node, now));
   const stalled = $derived(isStalled(node.status, quiet));
-  // Its turn is over and it waits on work it started: the calm orb, as the Inbox draws it.
+  // Its turn is over and it waits on work it started: the background orb, as the Inbox draws it.
   const inBackground = $derived(inBackgroundOf(node));
-  const orb = $derived(inBackground ? 'running' : liveLeafOrb(node.status, quiet));
+  const orb = $derived(inBackground ? 'background' : liveLeafOrb(node.status, quiet));
   const glyph = $derived<RailIconName>(
     node.kind === 'agent' ? 'agent'
       : node.kind === 'task' ? 'task'
@@ -256,7 +264,8 @@
   const where = $derived(notRunning && process ? processCwdDisplay(process, chat) : null);
 
   const awaitsPlace = $derived.by(() => {
-    if (!placeGrace || notRunning || whoLine) return false;
+    // Nothing to wait for once the row says where it works: its project, or an older row's who-line.
+    if (!placeGrace || notRunning || (line ? line.leadIsProject : whoLine)) return false;
     // Only where a place is still on its way: a PTY the daemon lists (an inline terminal, a terminal tile) while a
     // host's listing is still to come; a PowerShell tab until its session connects, whose reply carries the shell's
     // place (terminal-places noteShell). Nothing for a terminal started after either: no place is coming then.
@@ -308,14 +317,32 @@
   /** A title that is cut is whole in its tooltip; the command is in the details card. */
   const wholeDetail = $derived([detail?.text, detail?.beside ?? sideBranch].filter(Boolean).join(' · '));
   const hasDetail = $derived(!!(detail?.text || detail?.beside));
-  /** The second line of a `line` row: only what the first does not say. */
-  const more = $derived(phrases.filter((p) => p.key === 'why' || p.key === 'cwd' || p.key.startsWith('fail')));
+  /** The name has the row to itself, and the rest what it leaves. The row's height comes from `room` and `oneLine`, never from a state. */
+  const narrow = $derived(!!line && room !== 'all');
+  const folded = $derived(oneLine && !narrow);
+  /** The project is still to come: it takes the first line, and what is there now the second, which is kept for it. */
+  const awaitsProject = $derived(!!line && !line.leadIsProject && !hasDetail && awaitsPlace);
+  let keptLine = $state(untrack(() => heldLine));
+  $effect(() => { if (awaitsProject) keptLine = true; });
+  /** It leads with no project after all (the home folder is none, or its own name says it): the line that was kept says its folder, rather than going again. */
+  const noProject = $derived(keptLine && !!line && !line.leadIsProject && !hasDetail && !notRunning
+    && 'activityId' in node && !!node.activityId && processActivity.placeOf(node.activityId) !== undefined);
+  const holdsLine = $derived(awaitsProject || noProject);
+  $effect(() => { const holds = holdsLine; untrack(() => onHoldsLine?.(holds)); });
+  const reserved = $derived(holdsLine && !narrow && !folded);
+  const folder = $derived(noProject && 'activityId' in node && node.activityId ? rowFolder(node.activityId, process) : null);
+  /** The last line of a `line` row: only what the others do not say. */
+  const extra = $derived(phrases.filter((p) => p.key === 'why' || p.key === 'cwd' || p.key.startsWith('fail')));
+  const more = $derived(narrow ? [] : extra);
+  /** The state in full, for the hover: a long name can leave its words no room at any width. With what a narrow row leaves out. */
+  const wholeState = $derived([stateSaid ? stateText(stateSaid) : null, stateSaid?.estimate,
+    ...(narrow ? [...extra.map((p) => p.text), ...badges.map(badgeText)] : [])].filter(Boolean).join(' · '));
   /** The words of a `line` row as drawn: the state is beside the project, and the title under both unless it has no line of its own. */
   const shownWords = $derived.by(() => {
     if (!line) return [];
     const state = stateSaid ? stateText(stateSaid) : null;
     const title = [detail?.text, detail?.beside];
-    return [line.lead, ...(oneLine ? [...title, state] : [state, ...title, sideBranch]), node.hostLabel, ...more.map((p) => p.text)];
+    return [line.lead, ...(folded ? [...title, state] : [state, ...title, sideBranch]), node.hostLabel, ...extra.map((p) => p.text)];
   });
   // An ended row always says so: "ended" is the whole difference from a quiet one.
   const isEnded = $derived(node.status === 'exited' || node.status === 'lost');
@@ -325,8 +352,10 @@
 <!-- svelte-ignore a11y_click_events_have_key_events (the tree owns the keys) -->
 <div
   class="node"
-  class:two={line ? (hasDetail && !oneLine) || more.length > 0 || !!node.hostLabel : twoLines}
+  class:two={line ? (hasDetail && !folded) || reserved || more.length > 0 || !!node.hostLabel : twoLines}
   class:line={!!line}
+  class:narrow
+  class:tall={narrow && room === 'tall'}
   class:needs-you={!!line && needsYou}
   class:ended={isEnded}
   role="treeitem"
@@ -368,17 +397,17 @@
   oncontextmenu={onContextMenu ? (e) => { e.preventDefault(); hover.cancel(); onContextMenu(e); } : undefined}
   onauxclick={onClose ? (e) => { if (e.button === 1) { e.preventDefault(); onClose(); } } : undefined}
 >
-  <span class="lead" class:marked={!!who || !!line}>
+  <span class="lead" class:marked={!!who || !!line} title={line ? wholeState || undefined : undefined}>
     {#if line}
       <!-- Whose work it is: the project's letters in its colour; its state a badge on it. The agent is in the details card. -->
-      <span class="mark tile" class:plain={!face} data-testid="rail-mark" data-mark={face?.mark ?? identity?.mark ?? '›_'} aria-hidden="true"></span>
+      <span class="mark tile" class:plain={!face} class:wide={hasWide(face?.mark ?? '')} data-testid="rail-mark" data-mark={face?.mark ?? identity?.mark ?? '›_'} aria-hidden="true"></span>
       {#if orb || !notRunning}<span class="badge"><StateOrb state={orb ?? (identity?.agent ? 'idle' : 'shell')} halo={orb === 'needs'} size={10} /></span>{/if}
     {:else if who}
       <!-- Who runs: the agent's mark in its colour (the dock card's), its state a badge on it. -->
       <span class="mark" data-testid="rail-mark" data-mark={who.mark} aria-hidden="true"></span>
-      {#if orb}<span class="badge"><StateOrb state={orb} halo={orb === 'needs'} size={9} /></span>{/if}
+      {#if orb}<span class="badge"><StateOrb state={orb} flow={orb === 'working'} halo={orb === 'needs'} size={9} /></span>{/if}
     {:else if orb}
-      <StateOrb state={orb} halo={orb === 'needs'} />
+      <StateOrb state={orb} flow={orb === 'working'} halo={orb === 'needs'} />
     {:else}
       <span class="glyph"><RailIcon name={glyph} /></span>
     {/if}
@@ -387,6 +416,7 @@
        (settle-height.ts), instead of stepping the rows below it once per detail. -->
   <span class="tx" use:settleHeight>
     <span class="txi">
+    <span class="pair">
     <span class="l1">
       {#if renaming}
         <!-- The one focusable descendant, and only while editing: the tree's keys stand aside for
@@ -406,9 +436,9 @@
           onblur={() => endRename(true)}
         />
       {:else if line}
-        <span class="p" data-testid="rail-lead" title={line.lead}>{line.lead}</span>
-        {#if who && sayAgent && !(hasDetail && oneLine)}<span class="ag" data-testid="rail-agent" data-mark={who.mark} title={who.who} aria-hidden="true"></span>{/if}
-        {#if detail && hasDetail && oneLine}
+        <span class="p" data-testid="rail-lead" title={wholeState ? `${line.lead} — ${wholeState}` : line.lead}><RailName name={line.lead} wrap={narrow} /></span>
+        {#if who && sayAgent && !narrow && !(hasDetail && folded)}<span class="ag" data-testid="rail-agent" data-mark={who.mark} title={who.who} aria-hidden="true"></span>{/if}
+        {#if detail && hasDetail && folded}
           <span class="a" class:branch={detail.isBranch} data-testid="rail-about" title={wholeDetail}>{detail.text ?? ''}{#if detail.beside}<span class="tw">{detail.text ? ' · ' : ''}{detail.beside}</span>{/if}</span>
         {/if}
       {:else}
@@ -420,23 +450,23 @@
           onopen={(el) => { hover.cancel(); openMessages([id], title, el); }} />
       {/if}
       {#if line}
-        {#if stateSaid}
-          <span class="s" data-testid="rail-state" data-tone={stateSaid.tone}
-            title={[stateText(stateSaid), stateSaid.estimate].filter(Boolean).join(' · ')}
-          >{stateText(stateSaid)}</span>
-        {/if}
+        {#if !narrow}{@render stateWords()}{/if}
       {:else if (why?.ageFrom !== undefined || why?.ageStyle === 'active') && !notRunning}
         <!-- Since its last sign of life (the daemon's), amber past its "may be stuck" threshold. -->
         <ActivityAge {why} />
       {:else if age}<span class="age">{age}</span>{/if}
     </span>
     {#if line}
-      {#if detail && hasDetail && !oneLine}<span class="d2"><span class="d2t" class:branch={detail.isBranch} data-testid="rail-about" title={wholeDetail}>{detail.text ?? ''}{#if detail.beside}<span class="tw">{detail.text ? ' · ' : ''}{detail.beside}</span>{/if}</span>{#if sideBranch}<span class="d2b branch">{sideBranch}</span>{/if}</span>{/if}
+      {#if (narrow && stateSaid) || (detail && hasDetail)}{#if !folded}<span class="d2">{#if narrow}{@render stateWords()}{/if}{#if detail && hasDetail}<span class="d2t" class:branch={detail.isBranch} data-testid="rail-about" title={wholeDetail}>{detail.text ?? ''}{#if detail.beside}<span class="tw">{detail.text ? ' · ' : ''}{detail.beside}</span>{/if}</span>{#if sideBranch}<span class="d2b branch">{sideBranch}</span>{/if}{/if}</span>{/if}
+      {:else if reserved}<span class="d2">{#if noProject}<span class="d2t" data-testid="rail-about" title={folder}>{folder ?? '\u00a0'}</span>{:else}<span class="wait" aria-hidden="true" data-testid="meta-skeleton"></span>{/if}</span>{/if}
+    {/if}
+    </span>
+    {#if line}
       {#if more.length > 0 || node.hostLabel}<MetaLine phrases={more} lead={node.hostLabel ? hostLead : undefined} />{/if}
     {:else if twoLines}
       <MetaLine phrases={orb === null && !isEnded ? phrases.filter((p) => p.key !== 'state') : phrases} lead={node.hostLabel ? hostLead : undefined} />
     {/if}
-    {#if badges.length > 0}
+    {#if badges.length > 0 && !narrow}
       <ActivityBadges {badges} inert />
     {/if}
     </span>
@@ -459,6 +489,10 @@
     onLeave={() => hover.leave('card')}
   />
 {/if}
+
+{#snippet stateWords()}
+  {#if stateSaid}<span class="s" data-testid="rail-state" data-tone={stateSaid.tone} title={wholeState}>{stateText(stateSaid)}</span>{/if}
+{/snippet}
 
 {#snippet hostLead()}
   {#if node.hostLabel}
@@ -565,14 +599,15 @@
   /* An agent's row: the dock card's mark tile, a touch larger than a glyph, its state a corner badge. */
   .lead.marked {
     position: relative;
-    width: 16px;
-    height: 16px;
+    width: calc(16 * var(--px));
+    height: calc(16 * var(--px));
     margin-top: 1px;
   }
 
+  /* The tiles grow with their letters. */
   .mark {
-    width: 16px;
-    height: 16px;
+    width: calc(16 * var(--px));
+    height: calc(16 * var(--px));
     border-radius: 4px;
     display: grid;
     place-items: center;
@@ -583,7 +618,7 @@
 
   .mark::before {
     content: attr(data-mark);
-    font-size: 8.5px;
+    font-size: calc(8.5 * var(--px));
     font-weight: 700;
     letter-spacing: -0.02em;
     line-height: 1;
@@ -591,25 +626,25 @@
 
   /* ── A program's row (`line`): the project first, one line ─────────────────────────────────── */
   .node.line { gap: 11px; padding: 4px 8px 4px 6px; font-size: var(--fs-title); }
-  .node.line .lead.marked { width: 22px; height: 22px; margin-top: -1px; }
+  .node.line .lead.marked { width: calc(22 * var(--px)); height: calc(22 * var(--px)); margin-top: -1px; }
   /* Clear of the letters: it sits on the tile's corner, not on it. */
   .node.line .badge { right: -6px; bottom: -6px; }
+  .node.line .badge :global(.orb) { width: calc(10 * var(--px)); height: calc(10 * var(--px)); }
   .mark.tile {
-    width: 22px;
-    height: 22px;
+    width: calc(22 * var(--px));
+    height: calc(22 * var(--px));
     border-radius: 5px;
     color: var(--text-primary);
     background: color-mix(in srgb, var(--project-color, var(--text-muted)) 28%, var(--rail-bg));
     box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--project-color, var(--text-muted)) 60%, transparent);
-  }  .mark.tile::before { font-size: 9.5px; }
+  }
+  .mark.tile::before { font-size: calc(9.5 * var(--px)); }
   .mark.tile.plain { color: var(--text-muted); }
   .node.line.two .txi { min-height: 0; }
+  /* The name gives way last: what is beside it is cut first. */
   .p {
-    flex: 0 0 auto;
-    max-width: 62%;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
+    flex: 0 1 auto;
+    min-width: 0;
     font-weight: 650;
   }
   .a {
@@ -623,7 +658,10 @@
   }
   .tw { color: var(--text-subtle); }
   .s {
-    flex: none;
+    flex: 0 100 auto;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
     margin-left: auto;
     font-size: var(--fs-label);
     font-variant-numeric: tabular-nums;
@@ -631,10 +669,11 @@
     color: var(--text-muted);
   }
   .s[data-tone='needs'] { color: var(--tx-needs); font-weight: 600; }
-  /* The whole title, on its own line. With its gap it is SECOND_LINE_PX tall (rail-fit.ts). */
+  /* The whole title, on its own line. With its gap it is `secondLinePx` tall (rail-fit.ts). */
   .d2 {
-    height: 16px;
-    line-height: 16px;
+    flex: none;
+    height: calc(16 * var(--px));
+    line-height: calc(16 * var(--px));
     font-size: var(--fs-meta);
     color: var(--text-muted);
     display: flex;
@@ -644,6 +683,7 @@
     white-space: nowrap;
   }
   .d2b { color: var(--text-subtle); }
+  .wait { align-self: center; width: 7.5em; max-width: 100%; height: 0.7em; border-radius: 3px; background: color-mix(in srgb, var(--text-subtle) 22%, transparent); }
   .d2t { flex: 0 1 auto; max-width: 100%; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
   .branch::before { content: '⎇ '; opacity: 0.8; }
   /* Who works there, as on the dock's tile: small and neutral. */
@@ -653,8 +693,8 @@
     padding: 0 3px;
     border: 1px solid var(--border);
     border-radius: 4px;
-    font-size: 9px;
-    line-height: 12px;
+    font-size: calc(9 * var(--px));
+    line-height: calc(12 * var(--px));
     font-weight: 600;
     color: var(--text-subtle);
   }
@@ -667,6 +707,35 @@
     background: color-mix(in srgb, var(--st-needs) 12%, var(--rail-bg));
     box-shadow: inset 3px 0 0 var(--st-needs);
   }
+
+  /* ── A narrow list (rail-fit.ts): every row has two lines, whatever its state ───────────────── */
+  .node.narrow .pair {
+    height: calc(2.7 * var(--fs-title)); /* two lines of the name */
+    overflow: hidden;
+  }
+  /* A name too long for one line takes the second, and what was there is out of the box. */
+  .node.narrow .l1 { flex: none; }
+  .node.narrow .s { flex: 0 1 auto; margin-left: 0; }
+  /* Beside the state when there is room for some words of it, else not at all. */
+  .node.narrow .d2t { flex: 1 1 10ch; }
+  .node.narrow .d2b { display: none; }
+  /* An ended row's buttons take no room from its name. */
+  .node.narrow .row-actions {
+    position: absolute;
+    right: 4px;
+    bottom: 4px;
+    border-radius: 4px;
+    background: var(--rail-bg);
+    opacity: 0;
+    pointer-events: none;
+  }
+  .node.narrow:hover .row-actions, .node.narrow:focus-visible .row-actions, .node.narrow .row-actions:focus-within { opacity: 1; pointer-events: auto; }
+  .node.tall { gap: 7px; margin-right: 0; padding: 4px 3px 4px 4px; }
+  .node.tall .lead.marked, .node.tall .mark.tile { width: max(22px, calc(13 * var(--px))); height: max(22px, calc(13 * var(--px))); }
+  .node.tall .mark.tile::before { font-size: min(calc(9.5 * var(--px)), max(12px, calc(6 * var(--px)))); }
+  .node.tall .mark.tile.wide::before { font-size: min(calc(9.5 * var(--px)), max(10px, calc(6 * var(--px)))); }
+  .node.tall .badge :global(.orb) { width: min(calc(10 * var(--px)), 16px); height: min(calc(10 * var(--px)), 16px); }
+  .node.tall .l1 :global(.count-mark) { position: absolute; left: 2px; bottom: 2px; gap: 1px; padding: 0 2px; font-size: min(calc(11 * var(--px)), 14px); }
 
   .badge {
     position: absolute;
@@ -689,7 +758,7 @@
     display: block;
   }
 
-  .txi {
+  .txi, .pair {
     min-width: 0;
     display: flex;
     flex-direction: column;

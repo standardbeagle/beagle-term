@@ -57,53 +57,43 @@ public class SmModuleScriptsTests
     [Fact]
     public void UserModuleDirectory_AcceptsOnlyTheModulesOwnDirectoryUnderTheUserRoot()
     {
-        var root = Path.Combine(Path.GetTempPath(), $"beagle-usermods-{Guid.NewGuid():N}");
-        try
-        {
-            var versioned = Directory.CreateDirectory(Path.Combine(root, "Pester", "5.7.1")).FullName;
-            var flat = Directory.CreateDirectory(Path.Combine(root, "Flat")).FullName;
-            Directory.CreateDirectory(Path.Combine(root, "Pester2", "5.7.1"));
-            var elsewhere = Directory.CreateDirectory(Path.Combine(root + "-system", "Pester", "5.7.1")).FullName;
+        using var temp = TestTempDir.Create("usermods");
+        var root = temp.File("user"); // and its sibling root + "-system", both inside temp
+        var versioned = Directory.CreateDirectory(Path.Combine(root, "Pester", "5.7.1")).FullName;
+        var flat = Directory.CreateDirectory(Path.Combine(root, "Flat")).FullName;
+        Directory.CreateDirectory(Path.Combine(root, "Pester2", "5.7.1"));
+        var elsewhere = Directory.CreateDirectory(Path.Combine(root + "-system", "Pester", "5.7.1")).FullName;
 
-            Assert.Equal(versioned, SmModuleScripts.UserModuleDirectory(versioned, root, "Pester", "5.7.1"));
-            Assert.Equal(flat, SmModuleScripts.UserModuleDirectory(flat, root, "Flat", "1.0"));
+        Assert.Equal(versioned, SmModuleScripts.UserModuleDirectory(versioned, root, "Pester", "5.7.1"));
+        Assert.Equal(flat, SmModuleScripts.UserModuleDirectory(flat, root, "Flat", "1.0"));
 
-            Assert.Null(SmModuleScripts.UserModuleDirectory(elsewhere, root, "Pester", "5.7.1"));
-            Assert.Null(SmModuleScripts.UserModuleDirectory(root, root, "Pester", "5.7.1"));
-            Assert.Null(SmModuleScripts.UserModuleDirectory(
-                Path.Combine(root, "Pester2", "5.7.1"), root, "Pester", "5.7.1"));
-            Assert.Null(SmModuleScripts.UserModuleDirectory(
-                Path.Combine(root, "Pester", "9.9.9"), root, "Pester", "9.9.9")); // not on disk
-            Assert.Null(SmModuleScripts.UserModuleDirectory(versioned, root, "Pester", ".."));
-        }
-        finally
-        {
-            foreach (var dir in new[] { root, root + "-system" })
-                if (Directory.Exists(dir)) Directory.Delete(dir, true);
-        }
+        Assert.Null(SmModuleScripts.UserModuleDirectory(elsewhere, root, "Pester", "5.7.1"));
+        Assert.Null(SmModuleScripts.UserModuleDirectory(root, root, "Pester", "5.7.1"));
+        Assert.Null(SmModuleScripts.UserModuleDirectory(
+            Path.Combine(root, "Pester2", "5.7.1"), root, "Pester", "5.7.1"));
+        Assert.Null(SmModuleScripts.UserModuleDirectory(
+            Path.Combine(root, "Pester", "9.9.9"), root, "Pester", "9.9.9")); // not on disk
+        Assert.Null(SmModuleScripts.UserModuleDirectory(versioned, root, "Pester", ".."));
     }
 
     [Fact]
     public void RemoveModuleDirectory_RemovesOneVersion_AndTheModuleDirectoryOnlyWhenItWasTheLast()
     {
-        var root = Path.Combine(Path.GetTempPath(), $"beagle-rmmod-{Guid.NewGuid():N}");
-        try
-        {
-            var v1 = Directory.CreateDirectory(Path.Combine(root, "Pester", "1.0.0")).FullName;
-            var v2 = Directory.CreateDirectory(Path.Combine(root, "Pester", "2.0.0")).FullName;
-            File.WriteAllText(Path.Combine(v1, "Pester.psd1"), "@{}");
-            File.WriteAllText(Path.Combine(v2, "Pester.psd1"), "@{}");
+        using var temp = TestTempDir.Create("usermods");
+        var root = temp.Path;
+        var v1 = Directory.CreateDirectory(Path.Combine(root, "Pester", "1.0.0")).FullName;
+        var v2 = Directory.CreateDirectory(Path.Combine(root, "Pester", "2.0.0")).FullName;
+        File.WriteAllText(Path.Combine(v1, "Pester.psd1"), "@{}");
+        File.WriteAllText(Path.Combine(v2, "Pester.psd1"), "@{}");
 
-            SmModuleScripts.RemoveModuleDirectory(v1);
-            Assert.False(Directory.Exists(v1));
-            Assert.True(File.Exists(Path.Combine(v2, "Pester.psd1")));
-            Assert.Equal([v2], Directory.GetFileSystemEntries(Path.Combine(root, "Pester")));
+        SmModuleScripts.RemoveModuleDirectory(v1);
+        Assert.False(Directory.Exists(v1));
+        Assert.True(File.Exists(Path.Combine(v2, "Pester.psd1")));
+        Assert.Equal([v2], Directory.GetFileSystemEntries(Path.Combine(root, "Pester")));
 
-            SmModuleScripts.RemoveModuleDirectory(v2);
-            Assert.False(Directory.Exists(Path.Combine(root, "Pester")));
-            Assert.True(Directory.Exists(root));
-        }
-        finally { if (Directory.Exists(root)) Directory.Delete(root, true); }
+        SmModuleScripts.RemoveModuleDirectory(v2);
+        Assert.False(Directory.Exists(Path.Combine(root, "Pester")));
+        Assert.True(Directory.Exists(root));
     }
 }
 
@@ -204,6 +194,52 @@ public class SmRuntimeRpcTests : IAsyncLifetime
         Assert.Equal(0, after.Result!.Value.GetProperty("jobs").GetArrayLength());
 
         var missing = await _bridge.SendRequestAsync("sm.jobs.stop",
+            new { sessionManagerId = smId, instanceId = Guid.NewGuid().ToString() });
+        Assert.True(missing.IsError);
+    }
+
+    /// <summary>
+    /// The dock keeps a failed job until the user has seen it, and a window that reloads learns from the list
+    /// whether they had: seen is the job's own, told to every client.
+    /// </summary>
+    [Fact]
+    public async Task Jobs_SeenIsKeptWithTheEndedJob_AndAnnounced()
+    {
+        var smId = await ConnectAsync("rt-jobs-seen");
+        await ExecAndWaitAsync(smId, "Start-Job { Start-Sleep 60 } | Out-Null");
+        async Task<JsonElement> JobWhen(Func<JsonElement, bool> ready)
+        {
+            for (var i = 0; i < 100; i++)
+            {
+                var list = await _bridge.SendRequestAsync("sm.jobs.list", new { sessionManagerId = smId });
+                Assert.False(list.IsError, list.Error?.Message);
+                var jobs = list.Result!.Value.GetProperty("jobs");
+                if (jobs.GetArrayLength() > 0 && ready(jobs[0])) return jobs[0].Clone();
+                await Task.Delay(100);
+            }
+            throw new Xunit.Sdk.XunitException("the job never got there");
+        }
+        var instanceId = (await JobWhen(_ => true)).GetProperty("instanceId").GetString()!;
+        var announced = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
+        _bridge.NotificationReceived += (_, e) =>
+        {
+            if (e.Method == "job.seen" && e.Params is { } p) announced.TrySetResult(p.GetProperty("instanceId").GetString()!);
+        };
+
+        // Nothing has ended yet: there is no end to have seen.
+        var early = await _bridge.SendRequestAsync("sm.jobs.seen", new { sessionManagerId = smId, instanceId });
+        Assert.False(early.IsError, early.Error?.Message);
+        Assert.False(early.Result!.Value.GetProperty("success").GetBoolean());
+
+        await _bridge.SendRequestAsync("sm.jobs.stop", new { sessionManagerId = smId, instanceId });
+        Assert.False((await JobWhen(j => j.GetProperty("state").GetString() != "Running")).GetProperty("seen").GetBoolean());
+
+        var seen = await _bridge.SendRequestAsync("sm.jobs.seen", new { sessionManagerId = smId, instanceId });
+        Assert.True(seen.Result!.Value.GetProperty("success").GetBoolean());
+        Assert.Equal(instanceId, await announced.Task.WaitAsync(TestTimeouts.Hang));
+        Assert.True((await JobWhen(_ => true)).GetProperty("seen").GetBoolean());
+
+        var missing = await _bridge.SendRequestAsync("sm.jobs.seen",
             new { sessionManagerId = smId, instanceId = Guid.NewGuid().ToString() });
         Assert.True(missing.IsError);
     }

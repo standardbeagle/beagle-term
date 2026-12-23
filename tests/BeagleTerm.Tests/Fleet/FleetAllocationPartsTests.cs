@@ -74,7 +74,8 @@ public sealed class FleetAllocationPartsTests
     [Fact]
     public void NoInventory_IsThisHostAlone()
     {
-        var (machines, problem) = FleetInventory.Load(Path.Combine(Path.GetTempPath(), "no-such-" + Guid.NewGuid().ToString("N"), "machines.kdl"), "here", "linux");
+        using var dir = TestTempDir.Create("fleet-noinv");
+        var (machines, problem) = FleetInventory.Load(dir.File("no-such", "machines.kdl"), "here", "linux");
         Assert.Null(problem);
         Assert.Equal("local", Assert.Single(machines).Reach);
     }

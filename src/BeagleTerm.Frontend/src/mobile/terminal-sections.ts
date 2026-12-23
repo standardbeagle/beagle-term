@@ -4,6 +4,7 @@
  *
  * - Needs you: `needs-input`.
  * - Working: `working` and `stalled` (a stalled card keeps its own pill, so the badge says which).
+ * - No status: an agent the daemon has no state for (`TerminalCard.noStatus`). The desktop Inbox has the same section.
  * - Idle: `ready`.
  * - Ended: `disconnected` (its host is gone or it ended), collapsed unless the user opened it.
  *
@@ -16,21 +17,27 @@
  * comes or goes, or {@link RESORT_INTERVAL_MS} has passed, and keeps it entirely while a finger is on the list.
  */
 import type { ActivityState } from '$lib/utils/activity-state';
+import { NO_STATUS_WORD } from '$lib/utils/activity-why';
 import type { TerminalCard } from './terminals-model';
 
-export type SectionId = 'needs-you' | 'working' | 'idle' | 'ended';
+export type SectionId = 'needs-you' | 'working' | 'no-status' | 'idle' | 'ended';
 
-export const SECTION_ORDER: readonly SectionId[] = ['needs-you', 'working', 'idle', 'ended'];
+export const SECTION_ORDER: readonly SectionId[] = ['needs-you', 'working', 'no-status', 'idle', 'ended'];
 
 export const SECTION_TITLE: Record<SectionId, string> = {
   'needs-you': 'Needs you',
   working: 'Working',
+  'no-status': NO_STATUS_WORD,
   idle: 'Idle',
   ended: 'Ended'
 };
 
 /** The least time between two re-sorts that no section change asked for. */
 export const RESORT_INTERVAL_MS = 5_000;
+
+export function sectionOfCard(card: Pick<TerminalCard, 'state' | 'noStatus'>): SectionId {
+  return card.noStatus ? 'no-status' : sectionOf(card.state);
+}
 
 export function sectionOf(state: ActivityState): SectionId {
   switch (state) {
@@ -77,7 +84,7 @@ export interface OrderOptions {
 
 function sorted(cards: readonly TerminalCard[], now: number): SectionOrder {
   const sections = new Map<string, SectionId>();
-  for (const c of cards) sections.set(c.processId, sectionOf(c.state));
+  for (const c of cards) sections.set(c.processId, sectionOfCard(c));
   const rank = (c: TerminalCard) => SECTION_ORDER.indexOf(sections.get(c.processId)!);
   const order = [...cards].sort((x, y) => rank(x) - rank(y) || byRecent(x, y)).map((c) => c.processId);
   return { at: now, sectionOf: sections, order };
@@ -97,7 +104,7 @@ export function nextOrder(prev: SectionOrder | null, cards: readonly TerminalCar
     for (const id of kept) sections.set(id, prev.sectionOf.get(id)!);
     const order = [...kept];
     for (const c of [...cards].filter((c) => !prev.sectionOf.has(c.processId)).sort(byRecent)) {
-      const s = sectionOf(c.state);
+      const s = sectionOfCard(c);
       sections.set(c.processId, s);
       const rank = SECTION_ORDER.indexOf(s);
       let at = order.length;
@@ -108,7 +115,7 @@ export function nextOrder(prev: SectionOrder | null, cards: readonly TerminalCar
   }
   const changed =
     cards.length !== prev.order.length ||
-    cards.some((c) => prev.sectionOf.get(c.processId) !== sectionOf(c.state));
+    cards.some((c) => prev.sectionOf.get(c.processId) !== sectionOfCard(c));
   if (changed || now - prev.at >= (options.intervalMs ?? RESORT_INTERVAL_MS)) return sorted(cards, now);
   return prev;
 }
@@ -152,7 +159,7 @@ function storage(): KV | null {
 }
 
 /** Collapsed unless this device opened it: Ended starts collapsed, the others open. */
-export const DEFAULT_COLLAPSED: Readonly<Record<SectionId, boolean>> = { 'needs-you': false, working: false, idle: false, ended: true };
+export const DEFAULT_COLLAPSED: Readonly<Record<SectionId, boolean>> = { 'needs-you': false, working: false, 'no-status': false, idle: false, ended: true };
 
 export function loadCollapsed(store: KV | null = storage()): Record<SectionId, boolean> {
   const out = { ...DEFAULT_COLLAPSED };

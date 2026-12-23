@@ -1,6 +1,6 @@
 /**
  * Who a process is, what it is on, and what its details card says — gathered from the stores, once,
- * for every surface that names a process that way: the dock card and the Sessions rail row. The
+ * for every surface that names a process that way: the dock card and the Desktops rail row. The
  * rules themselves are pure (`dock-identity.ts`, `dock-hover.ts`); this file only collects their
  * facts, so the two surfaces cannot disagree about which agent or which project a process is.
  *
@@ -17,7 +17,6 @@ import type { AgentChatSlot } from '$lib/stores/desktop-overlay.svelte';
 import type { ActivityState } from '$lib/utils/activity-state';
 import { daemonTerminalName, processTitle } from '$lib/stores/process-title';
 import { processActivity } from '$lib/stores/process-activity.svelte';
-import { activityFlow } from '$lib/stores/activity-flow.svelte';
 import { processSuspension } from '$lib/stores/process-suspension.svelte';
 import { processPreview } from '$lib/stores/process-preview.svelte';
 import { interruptions } from '$lib/stores/interruptions.svelte';
@@ -35,6 +34,8 @@ import { agentFace, chatLabelText, chosenName, dockIdentity, isKnownAgent, progr
 import { terminalLabel, type TerminalLabel } from '$lib/utils/terminal-label';
 import { processLine, stateLine, type ProcessLine, type StateLine } from '$lib/utils/process-line';
 import { dockHoverRows, lastNonBlank, type HoverRow } from '$lib/utils/dock-hover';
+import { ringMotionWords } from '$lib/utils/ring-motion';
+import { motion } from '$lib/stores/motion.svelte';
 import { collapseHome, isCaseInsensitivePlatform } from '$lib/utils/path-display';
 import { chatPlaces } from '$lib/stores/chat-places.svelte';
 import { terminalPlaces, type CwdSource } from '$lib/stores/terminal-places.svelte';
@@ -232,7 +233,7 @@ export function daemonProjectName(activityId: string | undefined | null): string
 }
 
 /**
- * The name a Sessions row shows for a process that is not a known agent: the name it has (and that
+ * The name a Desktops row shows for a process that is not a known agent: the name it has (and that
  * Rename edits) when someone chose it, else — a terminal named only after the command line that
  * started it (`cdsp -c`) — the project its pane title shows (`processProjectName`), else that name.
  * One derivation for the row and the pane header, so they cannot name a terminal differently.
@@ -246,7 +247,7 @@ export function processRowName(process: DesktopProcess, chat?: AgentChatSlot): s
 }
 
 /**
- * A process's name where it is listed by name alone (the dock's compact icon): the Sessions row's
+ * A process's name where it is listed by name alone (the dock's compact icon): the Desktops row's
  * rule (`processRowName`) — a terminal named only by its launch line goes by its project — else its
  * title.
  */
@@ -334,6 +335,16 @@ export function terminalLineOf(activityId: string, command: string): ProcessLine
   return { ...processLine({ ...label, branch: place?.branch }), untitled: isAgentLabel(label.title, agent) };
 }
 
+/** The folder a listed program works in, its host's home as `~`: what says where it is when no project does. */
+export function rowFolder(activityId: string, process?: DesktopProcess): string | null {
+  const own = process ? processCwdDisplay(process)?.text : null;
+  if (own) return own;
+  const view = terminalPlaceOf(activityId, { sessionManagerId: processActivity.sessionManagerOf(activityId) });
+  if (view.cwd) return collapseHome(view.cwd, view.home, isCaseInsensitivePlatform(view.platform)) || view.cwd;
+  const place = processActivity.placeOf(activityId);
+  return place?.folder ?? place?.project?.name ?? null;
+}
+
 /** What it is doing and for how long, in the words every list uses; `state` is the one its ring shows. */
 export function processStateLine(process: DesktopProcess, state: ActivityState, now: number): StateLine {
   const id = activityIdOf(process);
@@ -391,16 +402,17 @@ export function processRingState(process: DesktopProcess, f: { chat?: AgentChatS
 }
 
 /**
- * Whether a working ring turns (`StateRing`'s `flow`): the daemon's flow for a terminal it says is working
- * (`activity-flow.svelte.ts` — turning while output or tool calls arrive, still 4 s after the last), or undefined where
- * the daemon's flow does not speak for the ring — a chat, a console command, an older daemon — which keeps the old ring
- * (turning, under the animation budget).
+ * Whether a working ring turns (`StateRing`'s `flow`): true for a terminal the daemon says is working, for as long as its
+ * turn is open — output recency does not stop it; silence past its threshold makes the state `stalled`, which has its
+ * own look. Undefined where the daemon does not speak for the ring (a chat, a console command), which keeps the ring
+ * turning too. How much the window may move at all is the motion tier's (motion.svelte.ts), never this.
+ *
+ * It used to follow the daemon's flow (activity-flow.svelte.ts: still 4 s after the last output), so an agent thinking
+ * between outputs — most of a turn — read as stopped, and a window on AC with a quiet CPU looked dead.
  */
 export function processRingFlow(process: DesktopProcess, state: ActivityState): boolean | undefined {
-  if (state !== 'working' || !activityFlow.heard) return undefined;
-  const id = activityIdOf(process);
-  if (processActivity.get(id)?.state !== 'working') return undefined;
-  return activityFlow.has(id);
+  if (state !== 'working') return undefined;
+  return processActivity.get(activityIdOf(process))?.state === 'working' ? true : undefined;
 }
 
 /**
@@ -465,7 +477,8 @@ export function processHoverRows(
     exited: process.state === 'exited',
     exitCode: process.exitCode,
     desktopName: f.desktopName,
-    reviews: reviews.map((r) => ({ title: r.surface.title ?? '', since: r.since }))
+    reviews: reviews.map((r) => ({ title: r.surface.title ?? '', since: r.since })),
+    motion: ringMotionWords({ state: f.state, background: processInBackground(process), tier: motion.tier, reasons: motion.reasons })
   });
   // What the program's shell integration published (OSC 1337 SetUserVar, kept by the daemon):
   // plain text, bounded, never a link or an action.

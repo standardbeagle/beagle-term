@@ -270,7 +270,7 @@ func TestClaudeHookNeverWritesToStdout(t *testing.T) {
 		t.Fatal(err)
 	}
 	inR, inW, _ := os.Pipe()
-	inW.WriteString(`{"session_id":"` + hookSession + `","cwd":"/tmp"}`)
+	inW.WriteString(`{"session_id":"` + hookSession + `","cwd":"/work"}`)
 	inW.Close()
 	oldOut, oldIn := os.Stdout, os.Stdin
 	os.Stdout, os.Stdin = w, inR
@@ -318,7 +318,7 @@ func TestOwnerTerminalIsClaudesOwnPtyNeverDevTty(t *testing.T) {
 // the terminal claude runs on, or no PTY claude is ever resumable.
 func TestClaudeHookFallsBackToClaudesTerminalWithoutAControllingTerminal(t *testing.T) {
 	inR, inW, _ := os.Pipe()
-	inW.WriteString(`{"session_id":"` + hookSession + `","cwd":"/tmp"}`)
+	inW.WriteString(`{"session_id":"` + hookSession + `","cwd":"/work"}`)
 	inW.Close()
 	oldIn := os.Stdin
 	os.Stdin = inR

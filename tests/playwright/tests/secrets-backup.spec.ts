@@ -1,3 +1,4 @@
+// e2e: windows: branches on win32
 /**
  * Settings › Secrets › Recovery and backups, end to end against the E2E instance's own vault
  * (docs/design/secrets/SPEC.md §4.4, §4.5): set up a recovery key, back up to a folder, run the

@@ -31,6 +31,8 @@ export type InboxNoticeKind = 'daemon-stopped' | 'older-server' | 'daemon-restar
 
 export type InboxItem =
   | { kind: 'thread'; key: string; node: RailNode }
+  /** A terminal on no desktop that waits on the user: a backlog agent stopped at a question, a `bctl` start. */
+  | { kind: 'unplaced'; key: string; daemonProcessId: string; ask: string | null }
   | { kind: 'request'; key: string; request: InboxRequestKind; requestId: string; hostKey: string | null; deadline?: number }
   | { kind: 'host'; key: string; hostKey: string }
   | { kind: 'return'; key: string; interruptionId: string; reason: 'daemon-restarted' | 'unverified' | 'held-elsewhere' }
@@ -40,12 +42,14 @@ export type InboxItem =
   /** An unread notice an agent posted to a project's queue (`posts.svelte.ts`). */
   | { kind: 'project-notice'; key: string; noticeId: string; windowKey: string; action: boolean };
 
-export type InboxSection = 'needs' | 'review' | 'working';
+export type InboxSection = 'needs' | 'review' | 'working' | 'no-status';
 
 /** What a card's or row's one button does. Answering is never one of them in 2a (§3.6). */
 export type InboxAct =
   | { act: 'open'; ref: ActivateRef; /** An ended turn's row, which opening it reads (`turn-outcomes`). */ settles?: string }
   | { act: 'go-terminal'; ref: ActivateRef }
+  /** A terminal on no desktop: put it on the one in front, with the keyboard in it. */
+  | { act: 'show-terminal'; daemonProcessId: string }
   /** A review panel: bring its terminal forward (when it is on a desktop) and its card into view. */
   | { act: 'open-review'; ref: ActivateRef | null; ownerProcessId: string; surfaceId: string }
   /** An interview's questions: open the interview popup over the window, wherever its terminal is. */
@@ -66,7 +70,7 @@ export type InboxAct =
   /** Put a return record away (the pane marker's Dismiss). */
   | { act: 'dismiss'; interruptionId: string };
 
-export type InboxOrb = 'needs' | 'working' | 'running' | 'off' | 'unv' | 'fail' | 'exit' | 'done';
+export type InboxOrb = 'needs' | 'working' | 'background' | 'running' | 'pending' | 'off' | 'unv' | 'fail' | 'exit' | 'done';
 
 export interface InboxEntry {
   key: string;
@@ -110,6 +114,8 @@ export interface InboxLists {
   needs: InboxEntry[];
   review: InboxEntry[];
   working: InboxEntry[];
+  /** Agents whose state the daemon does not know: neither working nor idle, and never counted as either. */
+  noStatus: InboxEntry[];
 }
 
 // --- Inputs -------------------------------------------------------------------------------------
@@ -192,6 +198,18 @@ export interface InboxOutcome {
   at: number;
 }
 
+/** A terminal shown nowhere that waits on the user, as the Inbox lists it. */
+export interface InboxUnplaced {
+  daemonProcessId: string;
+  /** What the dock's Unplaced section calls it; the daemon's card name wins once it is known. */
+  title: string;
+  hostKey: string;
+  hostLabel: string | null;
+  /** What it asks, in the daemon's words. */
+  ask: string | null;
+  since?: number;
+}
+
 /** A review panel, as the Inbox lists it: what asks, who asks, since when, and where it is. */
 export interface InboxReview {
   ownerProcessId: string;
@@ -234,6 +252,8 @@ export interface InboxSources {
   /** Open desktops, in the user's order. */
   desktops: readonly InboxDesktop[];
   nodesOf(desktopId: string): readonly RailNode[];
+  /** Terminals on no desktop that wait on the user (`unplaced.svelte.ts`): no desktop has a row for them. */
+  unplaced?: readonly InboxUnplaced[];
   credentials: readonly InboxCredential[];
   /** The head credential has its modal dialog up (it always does while one is queued). */
   credentialDialogOpen: boolean;
@@ -258,6 +278,8 @@ export interface InboxSources {
    * turn is over, and the work it started will wake it. Listed under Working as such, never as finished.
    */
   inBackground?(activityId: string): boolean;
+  /** The daemon's word for a terminal whose agent's state it does not know ({@link noStatusWord}); null otherwise. */
+  noStatusOf?(activityId: string): string | null;
   /**
    * What the daemon says about a terminal, by daemon id: its resolved name, command line, agent, project, its own
    * words and when its turn began. Absent → the row is named as before (the rail's title).
@@ -359,6 +381,7 @@ function needsRank(e: InboxEntry): number {
     if (it.node.facts.interruption === 'held-elsewhere' || it.node.interruption === 'held-elsewhere') return 3;
     return 1;
   }
+  if (it.kind === 'unplaced') return 0;
   if (it.kind === 'request') return it.request === 'credential' ? 2 : 3;
   if (it.kind === 'host') return 2;
   return 4;
@@ -370,6 +393,9 @@ export function buildInbox(src: InboxSources): InboxLists {
   const needs: InboxEntry[] = [];
   const review: InboxEntry[] = [];
   const working: InboxEntry[] = [];
+  const noStatus: InboxEntry[] = [];
+  /** Ended turns with a row of their own below: the terminal is not listed a second time. */
+  const ended = new Set((src.outcomes ?? []).map((o) => o.daemonProcessId));
 
   const hostByKey = new Map(src.hosts.map((h) => [h.key, h]));
   // `local` is a key, never a label (docs/design/terminal-names.md, Decision 3): a label that says it names this computer.
@@ -437,7 +463,9 @@ export function buildInbox(src: InboxSources): InboxLists {
       }
       const host = n.hostKey && n.hostKey !== 'local' ? labelOf(n.hostKey, n.hostLabel) : null;
       const where = [d.name, ...(host ? [host] : [])];
-      const firstPhrase = threadPhrases(n)[0] ?? STATUS_WORD[n.status];
+      const activityId = activityIdOf(n);
+      const unknown = n.status === 'quiet' && activityId ? src.noStatusOf?.(activityId) ?? null : null;
+      const firstPhrase = unknown ?? threadPhrases(n)[0] ?? STATUS_WORD[n.status];
       const base = {
         key: `thread:${n.key}`,
         item: { kind: 'thread' as const, key: n.key, node: n },
@@ -465,20 +493,31 @@ export function buildInbox(src: InboxSources): InboxLists {
           since: src.returnedAt(key, src.now),
           act: { act: 'open', ref: n.activate }
         });
+      } else if (unknown) {
+        // One that just started has had no time to say anything: not news for its first seconds.
+        if (ended.has(activityId!) || (n.startedAt !== undefined && src.now - n.startedAt < MIN_TURN_MS)) continue;
+        noStatus.push({
+          ...base,
+          section: 'no-status',
+          orb: 'pending',
+          phrases: [unknown, ...detailOf(n), ...backgroundOfNode(n)],
+          since: n.startedAt,
+          act: null,
+          ...subagentsOf(activityId)
+        });
       } else if (n.status === 'working' || isRunningPty(n)) {
         // A shell is working because a turn runs in it, and the turn is its own row.
         if (n.kind === 'process' && !n.tile) continue;
         if (n.kind === 'terminal' && (!n.pty || n.status !== 'working') && n.startedAt !== undefined && src.now - n.startedAt < MIN_TURN_MS) continue;
-        const activityId = activityIdOf(n);
-        // Its turn is over and it waits on work it started: said as such, with the calm orb, and never
-        // with the live turn's spinning one — the user can tell "paused on its own work" from "busy".
+        // Its turn is over and it waits on work it started: said as such, with the background orb (the arc,
+        // dimmed and slow), never the live turn's — the user can tell "waiting on its own work" from "busy".
         const waiting = n.status === 'working' && !!activityId && !!src.inBackground?.(activityId);
         if (waiting) {
           const what = backgroundPhrase(src.backgroundOf?.(activityId));
           working.push({
             ...base,
             section: 'working',
-            orb: 'running',
+            orb: 'background',
             phrases: [IN_BACKGROUND_WORD, ...(what ? [`waiting on ${what}`] : []), ...detailOf(n)],
             since: n.startedAt,
             act: null,
@@ -493,7 +532,7 @@ export function buildInbox(src: InboxSources): InboxLists {
           phrases: [...(n.status === 'working' ? threadPhrases(n) : ['running', ...detailOf(n)]), ...backgroundOfNode(n)],
           since: n.startedAt,
           act: null,
-          ...subagentsOf(activityIdOf(n))
+          ...subagentsOf(activityId)
         });
       }
     }
@@ -535,6 +574,8 @@ export function buildInbox(src: InboxSources): InboxLists {
   }
 
   // --- Review panels: a surface its program is waiting on the user to answer --------------------
+
+  for (const u of src.unplaced ?? []) needs.push(unplacedEntry(u));
 
   for (const r of src.reviews ?? []) {
     const key = `surface:${r.ownerProcessId}:${r.surfaceId}`;
@@ -824,6 +865,35 @@ export function buildInbox(src: InboxSources): InboxLists {
     });
   }
 
+  /** A waiting terminal no desktop shows. It had no row anywhere but the dock, so nobody heard its question. */
+  function unplacedEntry(u: InboxUnplaced): InboxEntry {
+    const key = `unplaced:${u.daemonProcessId}`;
+    const act: InboxAct = { act: 'show-terminal', daemonProcessId: u.daemonProcessId };
+    const host = labelOf(u.hostKey, u.hostLabel) ?? u.hostKey;
+    const base = {
+      key,
+      item: { kind: 'unplaced' as const, key, daemonProcessId: u.daemonProcessId, ask: u.ask },
+      section: 'needs' as const,
+      orb: 'needs' as const,
+      phrases: ['waiting on you', 'not on a desktop'],
+      since: u.since,
+      act,
+      open: act
+    };
+    const facts = src.describe?.(u.daemonProcessId);
+    if (!facts) return { ...base, title: u.title, where: u.hostKey !== 'local' ? [host] : [] };
+    const card = inboxCardModel(terminalDescriptor({
+      ...facts,
+      host,
+      hostTitle: hostTitleOf(u.hostKey, u.hostLabel),
+      stateLabel: 'waiting on you',
+      stateSince: u.since ?? null,
+      background: src.backgroundOf?.(u.daemonProcessId) ?? null
+    }, src.now));
+    cardHosts.set(card, u.hostKey);
+    return { ...base, title: card.headline, card, where: [] };
+  }
+
   /**
    * A terminal another window holds: named as every terminal card is (the shared descriptor, from what the daemon
    * says about THAT terminal), with Take over here (when the holder is known), Open (when this page shows it) and
@@ -876,9 +946,11 @@ export function buildInbox(src: InboxSources): InboxLists {
 
   needs.sort((a, b) => needsRank(a) - needsRank(b) || (a.since ?? Infinity) - (b.since ?? Infinity) || cmp(a.key, b.key));
   review.sort((a, b) => (b.since ?? 0) - (a.since ?? 0) || cmp(a.key, b.key));
-  working.sort((a, b) => (a.since ?? Infinity) - (b.since ?? Infinity) || cmp(a.key, b.key));
+  const oldestFirst = (a: InboxEntry, b: InboxEntry) => (a.since ?? Infinity) - (b.since ?? Infinity) || cmp(a.key, b.key);
+  working.sort(oldestFirst);
+  noStatus.sort(oldestFirst);
 
-  return { needs, review, working };
+  return { needs, review, working, noStatus };
 
   function hostLineOf(key: string): string[] | undefined {
     const h = hostByKey.get(key);
@@ -909,6 +981,7 @@ export function isBlocked(item: InboxItem): boolean {
     case 'thread':
       return isBlockedNode(item.node);
     case 'request':
+    case 'unplaced':
       return true;
     case 'return':
       return item.reason === 'held-elsewhere';

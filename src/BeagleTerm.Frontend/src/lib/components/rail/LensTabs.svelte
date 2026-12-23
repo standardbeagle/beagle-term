@@ -12,11 +12,21 @@
   }
 
   /**
-   * Labels or icons, decided by measurement (spec v11 §7.7): icons as soon as ANY label plus its
-   * padding is wider than its segment. Pure, so the rule is tested without a layout engine.
+   * Labels or icons, decided by measurement (spec v11 §7.7): icons as soon as the labels, with their counts and
+   * padding, are together wider than the bar. Each tab is as wide as its own word needs, so a long word takes the
+   * room a short one leaves. Pure, so the rule is tested without a layout engine.
    */
-  export function lensesNeedIcons(segments: { labelWidth: number; segmentWidth: number }[], padding = 16): boolean {
-    return segments.some((s) => s.labelWidth + padding > s.segmentWidth);
+  export function lensesNeedIcons(tabs: { labelWidth: number; countWidth: number }[], barWidth: number, padding = 16, gap = 4): boolean {
+    return tabs.reduce((sum, t) => sum + t.labelWidth + (t.countWidth ? gap + t.countWidth : 0) + padding, 0) > barWidth;
+  }
+
+  /**
+   * A count beside its icon, or a dot on the icon's corner: a dot only where the number does not fit beside the other
+   * icons (16 px each and 2 px between them). The number is taken at its largest, 7 px a digit in 8 px of padding, and
+   * never measured: a dot shown would measure as room for the number.
+   */
+  export function countIsDot(count: number, tabs: number, barWidth: number): boolean {
+    return barWidth < tabs * (16 + 2) + 8 + 7 * String(count).length;
   }
 
   /**
@@ -33,7 +43,7 @@
 <script lang="ts">
   /**
    * The rail's lens switcher: `role=tablist aria-label="Sidebar view"`, which holds lens tabs and
-   * never a desktop row (§5.3). Phase 1b ships one lens, Sessions; Inbox (2a) and Projects (3) join
+   * never a desktop row (§5.3). Phase 1b ships one lens, Desktops (id `sessions`); Inbox (2a) and Projects (3) join
    * this list. The tabs never carry the class `tab` — `.tab-bar .tab` means desktops to the E2E suite.
    *
    * The header switches to icon tabs by MEASURING its labels with a ResizeObserver, not by a
@@ -43,6 +53,7 @@
    */
   import { onMount } from 'svelte';
   import RailIcon from './rail-icons.svelte';
+  import { needsYouCountText } from '$lib/utils/needs-you';
 
   interface Props {
     lenses: RailLens[];
@@ -56,17 +67,21 @@
 
   let { lenses, selected, iconsOnly = false, onSelect, idPrefix = 'rail' }: Props = $props();
 
+  /** The bar's own left and right padding (`.lens`). */
+  const BAR_PADDING = 4;
   let listEl = $state<HTMLDivElement | undefined>();
   let measuredIcons = $state(false);
+  let barWidth = $state(Infinity);
   const icons = $derived(iconsOnly || measuredIcons);
 
   function measure() {
     if (!listEl) return;
-    const segments = [...listEl.querySelectorAll<HTMLButtonElement>('button[role="tab"]')].map((b) => ({
+    const tabs = [...listEl.querySelectorAll<HTMLButtonElement>('button[role="tab"]')].map((b) => ({
       labelWidth: labelWidth(b.querySelector<HTMLElement>('.lbl')),
-      segmentWidth: b.clientWidth
+      countWidth: b.querySelector<HTMLElement>('.cnt')?.offsetWidth ?? 0
     }));
-    measuredIcons = lensesNeedIcons(segments);
+    barWidth = listEl.clientWidth - BAR_PADDING;
+    measuredIcons = lensesNeedIcons(tabs, barWidth);
   }
 
   onMount(() => {
@@ -90,6 +105,12 @@
     };
   });
 
+  // A count that comes, goes or gets another digit changes what fits, and resizes neither the bar nor a label.
+  $effect(() => {
+    void lenses.map((l) => l.count);
+    measure();
+  });
+
   function handleKeydown(e: KeyboardEvent) {
     if (lenses.length < 2) return;
     const at = lenses.findIndex((l) => l.id === selected);
@@ -107,7 +128,7 @@
   role="tablist"
   aria-label="Sidebar view"
   tabindex="-1"
-  style:grid-template-columns="repeat({lenses.length}, 1fr)"
+  style:grid-template-columns={lenses.map((l) => !icons ? 'auto' : l.count ? 'minmax(min-content, 1fr)' : '1fr').join(' ')}
   onkeydown={handleKeydown}
   data-testid="rail-lenses"
 >
@@ -119,15 +140,15 @@
       id="{idPrefix}-tab-{lens.id}"
       aria-selected={lens.id === selected}
       aria-controls="{idPrefix}-panel-{lens.id}"
-      aria-label={icons || lens.count ? `${lens.label}${lens.count ? `, ${lens.count} need you` : ''}` : undefined}
+      aria-label={icons || lens.count ? `${lens.label}${lens.count ? `, ${needsYouCountText(lens.count)}` : ''}` : undefined}
       tabindex={lens.id === selected ? 0 : -1}
       data-lens={lens.id}
-      title={lens.tip}
+      title={lens.count ? `${lens.tip} (${needsYouCountText(lens.count)})` : lens.tip}
       onclick={() => onSelect(lens.id)}
     >
       <RailIcon name={lens.icon} class="lens-ic" />
       <span class="lbl">{lens.label}</span>
-      {#if lens.count}<span class="cnt" data-testid="lens-count">{lens.count}</span>{/if}
+      {#if lens.count}<span class="cnt" class:dot={icons && countIsDot(lens.count, lenses.length, barWidth)} data-testid="lens-count">{lens.count}</span>{/if}
     </button>
   {/each}
 </div>
@@ -199,10 +220,25 @@
     border-radius: 7px;
     background: var(--st-needs);
     color: var(--text-on-accent);
-    font-size: 0.85em;
+    /* The tab and its icon keep their size at a larger interface text, so the count stops growing with it. With words
+       too: measure() reads this width in both modes, and one that changed with the mode would flip it back and forth. */
+    font-size: min(0.85em, 12px);
     font-weight: 600;
     line-height: 14px;
     font-variant-numeric: tabular-nums;
+  }
+
+  /* Above the icon's lines, not over them; the number is in the hover. */
+  .cnt.dot {
+    position: absolute;
+    top: 0;
+    right: 1px;
+    width: 6px;
+    height: 6px;
+    min-width: 0;
+    padding: 0;
+    border-radius: 50%;
+    font-size: 0;
   }
 
   /* Kept measurable while hidden: out of flow, invisible and ZERO-WIDTH with its overflow clipped,

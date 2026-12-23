@@ -10,7 +10,8 @@ namespace BeagleTerm.Tests.Layout;
 /// </summary>
 public sealed class AttachmentTests : IDisposable
 {
-    private readonly string _dbPath = Path.Combine(Path.GetTempPath(), $"beagle-attach-{Guid.NewGuid():N}.db");
+    private readonly TestTempDir _temp = TestTempDir.Create("attach");
+    private string _dbPath => _temp.File("attach.db");
     private readonly SessionStore _store;
 
     public AttachmentTests() => _store = new SessionStore(TempStore.Migrated(_dbPath));
@@ -18,7 +19,7 @@ public sealed class AttachmentTests : IDisposable
     public void Dispose()
     {
         _store.Dispose();
-        try { File.Delete(_dbPath); } catch { /* best effort */ }
+        _temp.Dispose();
     }
 
     private (LayoutService Svc, string DesktopId) NewLayout()
@@ -233,13 +234,13 @@ public sealed class AttachmentTests : IDisposable
         var svc = new LayoutService(_store);
         var doomed = svc.CreateDesktop("Doomed");
         svc.RecordAttachment(doomed, "editor-1", DesktopAttachmentKinds.Editor,
-            payload: """{"path":"/tmp/a.txt","draft":"hello"}""");
+            payload: """{"path":"/work/a.txt","draft":"hello"}""");
 
         var expected = svc.GetLayout().Desktops.Single(d => d.Id == doomed);
 
         // The user keeps typing; the draft in the payload changes after `expected` was captured.
         svc.RecordAttachment(doomed, "editor-1", DesktopAttachmentKinds.Editor,
-            payload: """{"path":"/tmp/a.txt","draft":"hello world"}""");
+            payload: """{"path":"/work/a.txt","draft":"hello world"}""");
 
         svc.ShutdownDesktop(doomed, expected);
 

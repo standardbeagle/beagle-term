@@ -17,7 +17,7 @@ vi.mock('svelte', async () => {
 });
 
 import { flushSync } from 'svelte';
-import { createCenterFocus, serveCenterFocus, type CenterFocus } from './center-focus.svelte';
+import { CENTER_FOCUS_WAIT_MS, createCenterFocus, serveCenterFocus, type CenterFocus, type SpawnClaim } from './center-focus.svelte';
 import { focusIsLost, isTypingTarget, type CenterFocusSpec } from '$lib/utils/center-focus';
 import { HANG_MS } from '../../test-setup/test-timeouts';
 
@@ -294,6 +294,226 @@ describe('rule b: a terminal the user started', () => {
     b.helper.focus();
     expect(typed.join('')).toBe('early');
     expect(d1.input.value).toBe('');
+  });
+
+  it('a line typed after leaving the new program stays in the input when the keyboard goes back to the program', () => {
+    const store = createCenterFocus();
+    install(store);
+    const d1 = desktop('d1');
+    d1.input.focus();
+    store.noteSubmit('d1');
+    const b = block(d1.out, 'e1');
+    const typed: string[] = [];
+    disposers.push(store.registerTypeSink(b.container, (data) => typed.push(data)));
+    const claim = store.claimSpawn(b.container, { spawned: true });
+    b.helper.focus();
+    // The user goes back to the input for the next command, then looks at the program again.
+    d1.input.focus();
+    d1.input.value = 'git push';
+    b.helper.focus();
+    expect(typed.join('')).toBe('');
+    expect(claim.takeTypeahead()).toBe('');
+    expect(d1.input.value).toBe('git push');
+  });
+
+  it('text typed while the program\'s block remounts still follows it: the user never left the program', () => {
+    const store = createCenterFocus();
+    install(store);
+    const d1 = desktop('d1');
+    d1.input.focus();
+    store.noteSubmit('d1');
+    const first = block(d1.out, 'pending-1');
+    first.helper.focus();
+    first.container.remove();
+    d1.input.focus();
+    d1.input.value = 'early';
+    const b = block(d1.out, 'e1');
+    const typed: string[] = [];
+    disposers.push(store.registerTypeSink(b.container, (data) => typed.push(data)));
+    b.helper.focus();
+    expect(typed.join('')).toBe('early');
+    expect(d1.input.value).toBe('');
+  });
+
+  /** A program just started on d1 whose block unmounts, then a line typed into the command input. */
+  function blockTakenAway(): { store: ReturnType<typeof createCenterFocus>; d1: ReturnType<typeof desktop>; claim: SpawnClaim; later(ms: number): void } {
+    let now = 1_000;
+    const store = createCenterFocus({ now: () => now, doc: () => document });
+    install(store);
+    const d1 = desktop('d1');
+    d1.input.focus();
+    store.noteSubmit('d1');
+    const b = block(d1.out, 'e1');
+    const claim = store.claimSpawn(b.container, { spawned: true });
+    b.helper.focus();
+    b.container.remove();
+    store.handOverSpawn('d1', 'proc-1', { claim, pending: '', hadFocus: true });
+    d1.input.focus();
+    d1.input.value = 'git push';
+    return { store, d1, claim, later: (ms) => { now += ms; } };
+  }
+
+  /** The program's block mounts again, as InlinePtyTerminal does it, and gets the keyboard. */
+  function mountAgain(store: ReturnType<typeof createCenterFocus>, d1: ReturnType<typeof desktop>): string {
+    const back = block(d1.out, 'e2');
+    const typed: string[] = [];
+    disposers.push(store.registerTypeSink(back.container, (data) => typed.push(data)));
+    const adopted = store.adoptSpawn('d1', 'proc-1', back.container);
+    if (!adopted) store.noteAttached(back.container);
+    back.helper.focus();
+    return typed.join('') + (adopted?.claim.takeTypeahead() ?? '');
+  }
+
+  // Docked, moved, another tab opened over it: the block is gone, and back once the user asks for it.
+  it.each([1_500, 4_000, 8_000])('a line typed while the program was away %i ms stays in the input when it comes back', (ms) => {
+    const { store, d1, later } = blockTakenAway();
+    later(ms);
+    expect(mountAgain(store, d1)).toBe('');
+    expect(d1.input.value).toBe('git push');
+  });
+
+  it('a block back within moments of a redraw still gets what was typed for it, and leaving it again ends that', () => {
+    const { store, d1, later } = blockTakenAway();
+    later(200);
+    expect(mountAgain(store, d1)).toBe('git push');
+    d1.input.focus();
+    d1.input.value = 'next';
+    d1.out.querySelector<HTMLElement>('[data-execution-id="e2"] textarea')!.focus();
+    expect(d1.input.value).toBe('next');
+  });
+
+  it('a redrawn block gets nothing typed after a later submit: that is for the program it starts', () => {
+    const { store, d1, later } = blockTakenAway();
+    d1.input.value = '';
+    later(100);
+    store.noteSubmit('d1');
+    d1.input.value = 'early';
+    later(100);
+    expect(mountAgain(store, d1)).toBe('');
+    expect(d1.input.value).toBe('early');
+    // The new program still gets it.
+    const b = block(d1.out, 'e3');
+    const typed: string[] = [];
+    disposers.push(store.registerTypeSink(b.container, (data) => typed.push(data)));
+    b.helper.focus();
+    expect(typed.join('')).toBe('early');
+  });
+
+  it('a program put away and back after a later command gets nothing typed after that one', () => {
+    const { store, d1, claim, later } = blockTakenAway();
+    mountAgain(store, d1);
+    d1.input.focus();
+    store.noteSubmit('d1'); // a plain command: it starts no terminal
+    d1.input.value = 'echo next';
+    later(500);
+    // Docked and brought back at once: the tile hands its own claim on, as when a block is redrawn.
+    store.handOverSpawn('d1', 'proc-1', { claim, pending: '', hadFocus: false });
+    d1.out.querySelector('[data-execution-id="e2"]')!.remove();
+    later(200);
+    expect(mountAgain(store, d1)).toBe('');
+    expect(d1.input.value).toBe('echo next');
+  });
+
+  it('a terminal a shell command started, redrawn after a later command, gets nothing typed after that one', () => {
+    const store = createCenterFocus();
+    install(store);
+    const d1 = desktop('d1');
+    d1.input.focus();
+    store.noteSubmit('d1');
+    const first = block(d1.out, 'e1');
+    expect(store.claimSpawn(first.container, { key: 'proc-1' }).granted).toBe(true);
+    first.helper.focus();
+    d1.input.focus();
+    store.noteSubmit('d1'); // a plain command: it starts no terminal
+    d1.input.value = 'echo next';
+    first.container.remove(); // the desktop is split: the block mounts again
+    const again = block(d1.out, 'e2');
+    const typed: string[] = [];
+    disposers.push(store.registerTypeSink(again.container, (data) => typed.push(data)));
+    expect(store.claimSpawn(again.container, { key: 'proc-1' })).toMatchObject({ granted: false, typeahead: '' });
+    again.helper.focus();
+    expect(typed.join('')).toBe('');
+    expect(d1.input.value).toBe('echo next');
+  });
+
+  it('a program that waited in the queue gets nothing typed after a later command', () => {
+    let clock = 1_000;
+    const store = createCenterFocus({ now: () => clock, doc: () => document });
+    install(store);
+    const d1 = desktop('d1');
+    d1.input.focus();
+    store.noteSubmit('d1'); // Start-Sleep 5; bash
+    clock += 1_000;
+    store.noteSubmit('d1'); // a plain command, submitted while it sleeps
+    d1.input.value = 'echo next';
+    clock += 4_000;
+    const bash = block(d1.out, 'e1');
+    expect(store.claimSpawn(bash.container, { key: 'proc-1', submittedAt: 1_000 })).toMatchObject({ granted: false, typeahead: '' });
+    expect(d1.input.value).toBe('echo next');
+    // The later one, if it is a program, still gets it.
+    const later = block(d1.out, 'e2');
+    expect(store.claimSpawn(later.container, { key: 'proc-2', submittedAt: 2_000 })).toMatchObject({ granted: true, typeahead: 'echo next' });
+  });
+
+  it('a shell opened with Split right while a program starts leaves the typing ahead to that program', () => {
+    let clock = 1_000;
+    const store = createCenterFocus({ now: () => clock, doc: () => document });
+    install(store);
+    const d1 = desktop('d1');
+    d1.input.focus();
+    store.noteSubmit('d1');
+    d1.input.value = 'for the program';
+    clock += 1_000;
+    const shell = block(d1.out, 'e1');
+    expect(store.claimSpawn(shell.container, { spawned: true, submittedAt: 2_000, untyped: true })).toMatchObject({ granted: false, typeahead: '' });
+    expect(d1.input.value).toBe('for the program');
+    const program = block(d1.out, 'e2');
+    expect(store.claimSpawn(program.container, { spawned: true, submittedAt: 1_000 })).toMatchObject({ granted: true, typeahead: 'for the program' });
+  });
+
+  it('a new program is not taken for one put away just before it: it gets what is typed ahead', () => {
+    const { store, d1, later } = blockTakenAway();
+    d1.input.value = '';
+    later(500);
+    store.noteSubmit('d1');
+    d1.input.value = 'hello';
+    const b = block(d1.out, 'e3');
+    expect(store.adoptSpawn('d1', null, b.container)).toBeNull();
+    expect(store.claimSpawn(b.container, { spawned: true })).toMatchObject({ granted: true, typeahead: 'hello' });
+  });
+
+  it('a terminal attached while another program starts leaves the typing ahead to that one', () => {
+    const store = createCenterFocus();
+    install(store);
+    const d1 = desktop('d1');
+    d1.input.focus();
+    store.noteSubmit('d1');
+    d1.input.value = 'early';
+    const old = block(d1.out, 'e-old');
+    store.noteAttached(old.container);
+    old.helper.focus();
+    expect(d1.input.value).toBe('early');
+    const b = block(d1.out, 'e1');
+    const typed: string[] = [];
+    disposers.push(store.registerTypeSink(b.container, (data) => typed.push(data)));
+    b.helper.focus();
+    expect(typed.join('')).toBe('early');
+  });
+
+  it('a docked terminal put back while another program starts does not get the text typed for that one', () => {
+    const store = createCenterFocus();
+    install(store);
+    const d1 = desktop('d1');
+    d1.input.focus();
+    store.noteSubmit('d1');
+    d1.input.value = 'early';
+    store.giveToAttach('d1', 'process:old');
+    const b = block(d1.out, 'e-old');
+    const typed: string[] = [];
+    disposers.push(store.registerTypeSink(b.container, (data) => typed.push(data)));
+    b.helper.focus();
+    expect(typed.join('')).toBe('');
+    expect(d1.input.value).toBe('early');
   });
 
   it('reads the text from the submitting process, not the field (which shows the new foreground)', () => {
@@ -672,5 +892,93 @@ describe('rule h: what was typed first reaches the program first', () => {
     const b = t.mount();
     b.header.focus();
     expect(t.got).toEqual([]);
+  });
+});
+
+describe('rule i: going to one terminal among several', () => {
+  /** One console with two live terminals: the front's own spec is the newer one. */
+  function twoAgents() {
+    const store = createCenterFocus();
+    install(store);
+    const d = desktop('d1');
+    const typed: Record<string, string> = { asking: '', other: '' };
+    const add = (id: string) => {
+      const b = block(d.out, id);
+      disposers.push(store.registerTypeSink(b.container, (data) => { typed[id] += data; }));
+      b.helper.addEventListener('keydown', (e) => { typed[id] += (e as KeyboardEvent).key; });
+      return b;
+    };
+    serve(store, 'd1', () => ({ kind: 'xterm', executionId: 'other' }), () => true);
+    return { store, d, typed, add };
+  }
+
+  it('the asking terminal takes the keyboard, not the newest one', () => {
+    const { store, typed, add } = twoAgents();
+    const asking = add('asking');
+    const other = add('other');
+    other.helper.focus();
+    store.request('d1', { executionId: 'asking' });
+    expect(document.activeElement).toBe(asking.helper);
+    key('y');
+    expect(typed).toEqual({ asking: 'y', other: '' });
+  });
+
+  it('until it is on screen no terminal is typed into; what was typed is its input', async () => {
+    const { store, typed, add } = twoAgents();
+    const other = add('other');
+    other.helper.focus();
+    store.request('d1', { executionId: 'asking' });
+    key('y');
+    expect(typed.other).toBe('');
+    // Another terminal coming up meanwhile takes focus, not the keys.
+    other.helper.focus();
+    key('e');
+    expect(typed.other).toBe('');
+    const asking = add('asking');
+    await until(() => document.activeElement === asking.helper);
+    expect(typed).toEqual({ asking: 'ye', other: '' });
+  });
+
+  it('if it never comes, what was typed goes nowhere', () => {
+    let now = 1_000;
+    const store = createCenterFocus({ now: () => now, doc: () => document });
+    install(store);
+    const d = desktop('d1');
+    const other = block(d.out, 'other');
+    let typed = '';
+    disposers.push(store.registerTypeSink(other.container, (data) => { typed += data; }));
+    other.helper.focus();
+    const req = store.request('d1', { executionId: 'asking' })!;
+    key('y');
+    now += CENTER_FOCUS_WAIT_MS + 1;
+    expect(store.attempt(req, d.root, { kind: 'xterm', executionId: 'other' })).toBe('dropped');
+    other.helper.focus();
+    expect(typed).toBe('');
+  });
+
+  it('the desktop switch it caused does not take the keyboard back to where it last was there', () => {
+    const { store, d, add } = twoAgents();
+    const other = add('other');
+    other.helper.focus();
+    const from = desktop('d0');
+    store.noteActiveDesktop('d0');
+    from.input.focus();
+    hide(from.content, true);
+    store.request('d1', { executionId: 'asking' });
+    store.noteActiveDesktop('d1');
+    expect(document.activeElement).not.toBe(other.helper);
+    expect(store.current?.spec).toEqual({ kind: 'xterm', executionId: 'asking' });
+    expect(d.root.contains(document.activeElement)).toBe(false);
+  });
+
+  it('a click into another terminal is the user going there instead', () => {
+    const { store, typed, add } = twoAgents();
+    const other = add('other');
+    store.request('d1', { executionId: 'asking' });
+    other.helper.dispatchEvent(new Event('pointerdown', { bubbles: true }));
+    other.helper.focus();
+    expect(store.current).toBeNull();
+    key('l');
+    expect(typed.other).toBe('l');
   });
 });

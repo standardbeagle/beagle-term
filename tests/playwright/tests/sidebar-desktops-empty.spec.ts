@@ -1,3 +1,4 @@
+// e2e: linux
 /**
  * The rail before it has desktops (spec v11 §4.4, phase 1b): "Loading desktops…" while the layout
  * request is out, "Could not load your desktops." with a Retry when every attempt failed, and the
@@ -80,7 +81,7 @@ test('the rail says it is loading, then that it failed, and Retry brings the des
     await expect
       .poll(() => control.requests, { message: 'desktop:restore was never seen: the route did not match the app socket', timeout: 15_000 })
       .toBeGreaterThan(0);
-    // The header is there while the list is empty: the Sessions lens, selected, and New.
+    // The header is there while the list is empty: the Desktops lens, selected, and New.
     await expect(sessionsLens(page)).toHaveAttribute('aria-selected', 'true');
     await expect(rail.locator('.tab-new')).toBeVisible();
 

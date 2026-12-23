@@ -1,3 +1,4 @@
+// e2e: linux
 /**
  * The problem-report form opens from Settings > General, shows a redacted preview, and closes.
  * Nothing is sent anywhere: the form only previews and saves locally.

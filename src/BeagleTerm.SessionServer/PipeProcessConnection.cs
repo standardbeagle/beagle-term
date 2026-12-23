@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using System.Reflection;
+using BeagleTerm.Utilities;
 using Porta.Pty;
 
 namespace BeagleTerm.SessionServer;
@@ -94,7 +95,7 @@ internal sealed class PipeProcessConnection : IPtyConnection
             try { return await host.SpawnStdioAsync(command, args ?? [], cwd, environment, ct).ConfigureAwait(false); }
             catch (Exception ex) when (ex is PtyHost.PtyHostRequestException or IOException or TimeoutException)
             {
-                ServerLog.Log($"ptyhost: pipes spawn of {Path.GetFileName(command)} not taken by the host ({ex.GetType().Name}); spawning directly");
+                ServerLog.Log($"ptyhost: pipes spawn of {CommandLog.Program(command)} not taken by the host ({ex.GetType().Name}); spawning directly");
             }
         }
         return Spawn(command, args, cwd, environment);
@@ -125,8 +126,12 @@ internal sealed class PipeProcessConnection : IPtyConnection
                 psi.Environment[key] = value;
 
         var process = new Process { StartInfo = psi };
-        if (!process.Start())
-            throw new InvalidOperationException($"Failed to start '{command}'");
+        bool started;
+        try { started = process.Start(); }
+        // Its message quotes the file name it was given, which can be a whole command line, and callers log it.
+        catch (Exception ex) when (CommandLog.StartFault(command, args, ex) is { } fault) { throw fault; }
+        if (!started)
+            throw new InvalidOperationException($"Failed to start {CommandLog.Name(command, args)}");
 
         var connection = new PipeProcessConnection(process);
         connection.DrainStandardError();

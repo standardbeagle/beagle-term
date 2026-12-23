@@ -47,7 +47,7 @@ internal sealed class StdioChild : IPtyConnection
         if (!inheritEnvironment) psi.Environment.Clear();
         foreach (var (k, v) in environment) psi.Environment[k] = v;
         var process = new Process { StartInfo = psi };
-        if (!process.Start()) throw new InvalidOperationException($"failed to start '{app}'");
+        if (!process.Start()) throw new InvalidOperationException($"failed to start {BeagleTerm.Utilities.CommandLog.Program(app)}");
         return new StdioChild(process);
     }
 

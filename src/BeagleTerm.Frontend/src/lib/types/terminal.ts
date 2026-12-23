@@ -1,4 +1,5 @@
 import type { RunOutcome } from '../utils/run-outcome';
+import type { OtherMachine } from '../stores/console.svelte';
 // Core terminal types: output, objects, execution, widgets, history, environment
 
 // Message protocol types
@@ -249,9 +250,18 @@ export interface ExecutionRenderState {
   title?: string;
 }
 
+/** What ran instead of the typed command (docs/features/enhanced-commands.md): a BeagleTerm view, or another command. */
+export interface EnhancedRun {
+  title: string;
+  /** Absent for a block read back from history, which keeps the title only. */
+  view?: boolean;
+}
+
 export interface Execution {
   id: string;
   command: string;
+  /** Set when a rule ran an enhanced command for `command`, which stays as typed. */
+  enhanced?: EnhancedRun;
   sessionId: string;
   /**
    * The CLI's machine this ran on, when it ran in one of the CLI's machine shells (docs/features/cli.md); absent
@@ -270,6 +280,8 @@ export interface Execution {
   startTime: Date;
   /** When a command that waited in the queue was submitted: starting restarts `startTime` and renames the block. */
   submittedAt?: Date;
+  /** Opened from a button or menu (Split right, Resume, Start again), not by a typed line: what is typed ahead is not for it. */
+  untyped?: true;
   endTime?: Date;
   outputs: TerminalOutput[];
   exitCode?: number;
@@ -335,10 +347,17 @@ export interface TileStart {
   replaces?: string;
 }
 
+/** A console machine whose connect failed, as its entry in the output names it (stores/console-add.ts). */
+export interface ConnectFailed {
+  cliId: string;
+  hostKey: string;
+  other: OtherMachine;
+}
+
 export type TerminalOutput =
   | { type: 'text'; block: OutputBlock }
   | { type: 'object'; data: ObjectData }
-  | { type: 'error'; message: string }
+  | { type: 'error'; message: string; /** A machine that could not be connected: the entry offers Edit, Retry and Back. */ connectFailed?: ConnectFailed }
   | { type: 'info'; message: string;
       /**
        * On the note a block ends with when its agent-slot wait ended without starting: the id the

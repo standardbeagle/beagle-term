@@ -14,13 +14,14 @@ namespace BeagleTerm.Tests.Checks;
 /// </summary>
 public sealed class ConfigRecognizerTests : IDisposable
 {
-    private readonly string _root = Path.Combine(Path.GetTempPath(), "bt-cfgrec-" + Guid.NewGuid().ToString("N")[..12]);
+    private readonly TestTempDir _rootTemp = TestTempDir.Create("cfgrec");
+    private string _root => _rootTemp.Path;
 
     public ConfigRecognizerTests() => Directory.CreateDirectory(_root);
 
     public void Dispose()
     {
-        try { Directory.Delete(_root, recursive: true); } catch (IOException) { } catch (UnauthorizedAccessException) { }
+        _rootTemp.Dispose();
     }
 
     private static List<ConfiguredRecognizer> Recognizers(string source, string kdl, string baseDir = "/base")
@@ -511,5 +512,23 @@ public sealed class ConfigRecognizerTests : IDisposable
         Assert.Equal([view.Root, user], both.Select(r => r.BaseDirectory));
         Assert.Equal("kw-project", CheckRecognizer.Recognize("kw", ["check"], both)!.Tool);
         Assert.Equal("kw-user", CheckRecognizer.Recognize("kw", ["lint"], both)!.Tool);
+    }
+
+    /// <summary>The dock's lines: the user's first, a project's only once trusted, and never a question for a redraw.</summary>
+    [Fact]
+    public void The_users_dock_lines_come_before_a_trusted_projects()
+    {
+        var user = Path.Combine(_root, "user-config");
+        Directory.CreateDirectory(user);
+        File.WriteAllText(Path.Combine(user, "dock.kdl"), "dock \"kw\" \"watch\" view=\"icon\"\n");
+        var repo = Repo("kw", "dock \"kw\" \"watch\" kind=\"monitor\"\n");
+        var (config, trust) = Service(user);
+
+        Assert.Equal("icon", Assert.Single(config.DockLinesFor(repo)).View);
+        Assert.Empty(config.RecognizersFor(repo, ask: false));
+
+        var view = config.ForPath(repo, ask: false)!;
+        trust.Record(view.Root, view.Files.Hash!, ProjectTrustStore.Trusted);
+        Assert.Equal([null, "monitor"], config.DockLinesFor(repo).Select(l => l.Kind));
     }
 }

@@ -101,9 +101,9 @@ describe('environmentStore', () => {
     it('updating one session does not affect the other', () => {
       emit('environment:info', { ...baseEnv, cwd: '/home/desk1', sessionId: 'sess-1' });
       emit('environment:info', { ...baseEnv, cwd: '/home/desk2', sessionId: 'sess-2' });
-      emit('environment:info', { ...baseEnv, cwd: '/tmp/new-desk1', sessionId: 'sess-1' });
+      emit('environment:info', { ...baseEnv, cwd: '/work/new-desk1', sessionId: 'sess-1' });
 
-      expect(environmentStore.getInfo('sess-1')?.cwd).toBe('/tmp/new-desk1');
+      expect(environmentStore.getInfo('sess-1')?.cwd).toBe('/work/new-desk1');
       expect(environmentStore.getInfo('sess-2')?.cwd).toBe('/home/desk2');
     });
 
@@ -204,9 +204,9 @@ describe('environmentStore', () => {
 
     it('clears the identity when the next cwd arrives without one', () => {
       environmentStore.setCwd('r-2', '/w/app', { repo: app, repoSeq: 1 });
-      environmentStore.setCwd('r-2', '/tmp');
+      environmentStore.setCwd('r-2', '/work');
       const info = environmentStore.getSessionInfo('r-2');
-      expect(info?.cwd).toBe('/tmp');
+      expect(info?.cwd).toBe('/work');
       expect(info?.repo).toBeUndefined();
       expect(info?.gitBranch).toBeUndefined();
       expect(info?.gitRepo).toBeUndefined();
@@ -222,7 +222,7 @@ describe('environmentStore', () => {
     });
 
     it('a "none" identity is kept as known-not-a-repository, with no branch', () => {
-      environmentStore.setCwd('r-4', '/tmp', { repo: { state: 'none' }, repoSeq: 2 });
+      environmentStore.setCwd('r-4', '/work', { repo: { state: 'none' }, repoSeq: 2 });
       const info = environmentStore.getSessionInfo('r-4');
       expect(info?.repo).toEqual({ state: 'none' });
       expect(info?.gitBranch).toBeUndefined();
@@ -249,10 +249,59 @@ describe('environmentStore', () => {
       expect(environmentStore.getSessionInfo('r-7')?.cwd).toBe('/w/docs');
     });
 
+    it('a reply made without the daemon keeps the branch a command reported for the folder', () => {
+      environmentStore.setCwd('bare-1', '/w/app', { repo: app, repoSeq: 3 });
+      const guess = { ...baseEnv, cwd: '/w/app', home: '~', repoSeq: null, fallback: true, sessionId: 'bare-1' };
+      emit('environment:info', guess);
+      expect(environmentStore.getSessionInfo('bare-1')).toMatchObject({ gitBranch: 'main', gitRepo: '/w/app', repo: app });
+      // The daemon's own reply without a branch is its word, an older one's without a sequence too: none now.
+      emit('environment:info', { ...baseEnv, cwd: '/w/app', repoSeq: null, sessionId: 'bare-1' });
+      expect(environmentStore.getSessionInfo('bare-1')).toMatchObject({ gitBranch: null, home: '/home/testuser' });
+      // ...and what it said of the machine stays over a later guess.
+      emit('environment:info', guess);
+      expect(environmentStore.getSessionInfo('bare-1')?.home).toBe('/home/testuser');
+    });
+
     it('a session-scoped environment:info keeps the identity it does not carry', () => {
       environmentStore.setCwd('r-8', '/w/app', { repo: app, repoSeq: 2 });
       emit('environment:info', { ...baseEnv, cwd: '/w/app', sessionId: 'r-8' });
       expect(environmentStore.getSessionInfo('r-8')).toMatchObject({ repo: app, repoSeq: 2 });
+    });
+
+    it('a reply asked for before the last cd keeps the newer folder and its branch', () => {
+      environmentStore.setCwd('late-1', '/w/app', { repo: app, repoSeq: 3 });
+      emit('environment:info', { ...baseEnv, cwd: '/home/testuser', repoSeq: 2, sessionId: 'late-1' });
+      expect(environmentStore.getSessionInfo('late-1')).toMatchObject({
+        cwd: '/w/app', gitBranch: 'main', gitRepo: '/w/app', repo: app, repoSeq: 3,
+        // What it says of the machine still counts.
+        user: 'testuser', powerShellVersion: '7.4.0'
+      });
+    });
+
+    it('a reply asked for before a git switch in the same folder keeps the newer branch', () => {
+      environmentStore.setCwd('late-2', '/w/app', { repo: app, repoSeq: 3 });
+      emit('environment:info', { ...baseEnv, cwd: '/w/app', gitBranch: 'old', repoSeq: 2, sessionId: 'late-2' });
+      expect(environmentStore.getSessionInfo('late-2')?.gitBranch).toBe('main');
+    });
+
+    it('an older daemon numbers no reply: one for another folder is the late one', () => {
+      environmentStore.setCwd('late-3', '/w/app', { repo: app, repoSeq: 3 });
+      emit('environment:info', { ...baseEnv, repoSeq: null, sessionId: 'late-3' });
+      expect(environmentStore.getSessionInfo('late-3')).toMatchObject({ cwd: '/w/app', gitBranch: 'main', repoSeq: 3 });
+    });
+
+    it('a current reply for the same folder brings a branch switched elsewhere', () => {
+      environmentStore.setCwd('now-1', '/w/app', { repo: app, repoSeq: 3 });
+      emit('environment:info', { ...baseEnv, cwd: '/w/app', gitBranch: 'switched', repoSeq: 3, sessionId: 'now-1' });
+      expect(environmentStore.getSessionInfo('now-1')).toMatchObject({ gitBranch: 'switched', repo: app, repoSeq: 3 });
+    });
+
+    it('a newer reply for another folder drops the identity of the folder left', () => {
+      environmentStore.setCwd('now-2', '/w/app', { repo: app, repoSeq: 3 });
+      emit('environment:info', { ...baseEnv, cwd: '/w/elsewhere', repoSeq: 4, sessionId: 'now-2' });
+      const info = environmentStore.getSessionInfo('now-2');
+      expect(info).toMatchObject({ cwd: '/w/elsewhere', repoSeq: 4 });
+      expect(info?.repo).toBeUndefined();
     });
 
     it('identities are per session', () => {

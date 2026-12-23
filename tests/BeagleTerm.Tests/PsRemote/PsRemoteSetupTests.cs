@@ -45,34 +45,31 @@ public class PsRemoteSetupTests
         Skip.If(OperatingSystem.IsWindows(), "runs sh");
         var command = PsRemoteSshProbe.Judge(Answer(pwsh: "", release: "ubuntu"), subsystemRefused: true)!.Command!;
         Assert.DoesNotContain('\n', command);
-        var dir = Directory.CreateTempSubdirectory("bt-install-").FullName;
-        try
+        using var dirTemp = TestTempDir.Create("install");
+        var dir = dirTemp.Path;
+        void Program(string name, string body)
         {
-            void Program(string name, string body)
-            {
-                File.WriteAllText(Path.Combine(dir, name), "#!/bin/sh\n" + body + "\n");
-                File.SetUnixFileMode(Path.Combine(dir, name), UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
-            }
-            Program("sudo", "exec \"$@\"");
-            Program("sleep", "");
-            Program("apt-get", $"echo \"$*\" >> {dir}/apt");
-            Program("curl", $"""
-                for a in "$@"; do case "$a" in -fsSL|-o|/tmp/*|https://*) ;; *) echo "curl: option $a: is unknown" >&2; exit 2;; esac; done
-                echo try >> {dir}/tries
-                [ "$(wc -l < {dir}/tries)" -gt {failures} ] || exit 56
-                """);
-            var psi = new ProcessStartInfo("sh") { RedirectStandardError = true, RedirectStandardOutput = true };
-            psi.ArgumentList.Add("-c");
-            psi.ArgumentList.Add(command);
-            psi.Environment["PATH"] = dir + ":" + Environment.GetEnvironmentVariable("PATH");
-            using var sh = Process.Start(psi)!;
-            await sh.WaitForExitAsync().WaitAsync(TestTimeouts.Hang);
-
-            Assert.Equal(installed ? 0 : 56, sh.ExitCode);
-            Assert.Equal(tries, File.ReadAllLines(Path.Combine(dir, "tries")).Length);
-            Assert.Equal(installed, File.ReadAllText(Path.Combine(dir, "apt")).Contains("install -y /tmp/powershell.deb"));
+            File.WriteAllText(Path.Combine(dir, name), "#!/bin/sh\n" + body + "\n");
+            File.SetUnixFileMode(Path.Combine(dir, name), UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
         }
-        finally { Directory.Delete(dir, recursive: true); }
+        Program("sudo", "exec \"$@\"");
+        Program("sleep", "");
+        Program("apt-get", $"echo \"$*\" >> {dir}/apt");
+        Program("curl", $"""
+            for a in "$@"; do case "$a" in -fsSL|-o|/tmp/*|https://*) ;; *) echo "curl: option $a: is unknown" >&2; exit 2;; esac; done
+            echo try >> {dir}/tries
+            [ "$(wc -l < {dir}/tries)" -gt {failures} ] || exit 56
+            """);
+        var psi = new ProcessStartInfo("sh") { RedirectStandardError = true, RedirectStandardOutput = true };
+        psi.ArgumentList.Add("-c");
+        psi.ArgumentList.Add(command);
+        psi.Environment["PATH"] = dir + ":" + Environment.GetEnvironmentVariable("PATH");
+        using var sh = Process.Start(psi)!;
+        await sh.WaitForExitAsync().WaitAsync(TestTimeouts.Hang);
+
+        Assert.Equal(installed ? 0 : 56, sh.ExitCode);
+        Assert.Equal(tries, File.ReadAllLines(Path.Combine(dir, "tries")).Length);
+        Assert.Equal(installed, File.ReadAllText(Path.Combine(dir, "apt")).Contains("install -y /tmp/powershell.deb"));
     }
 
     [Fact]
@@ -137,7 +134,7 @@ public class PsRemoteSetupTests
     [Fact]
     public void AHostilePath_IsNotPutInTheCommand()
     {
-        var problem = PsRemoteSshProbe.Judge(Answer(pwsh: "/tmp/$(reboot)/pwsh"), subsystemRefused: true)!;
+        var problem = PsRemoteSshProbe.Judge(Answer(pwsh: "/work/$(reboot)/pwsh"), subsystemRefused: true)!;
         Assert.Null(problem.Command);
         Assert.DoesNotContain("reboot", problem.Advice);
     }

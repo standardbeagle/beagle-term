@@ -37,16 +37,16 @@ describe('buildProjects (spec v11 §6)', () => {
   });
 
   it('no identity yet is Unknown repository, never a guess; a terminal in no repository is not a project', () => {
-    const v = buildProjects([m('a', undefined, 'devbox', '/w/x'), m('b', { state: 'error' }), m('c', { state: 'none' }, null, '/tmp/notes')]);
+    const v = buildProjects([m('a', undefined, 'devbox', '/w/x'), m('b', { state: 'error' }), m('c', { state: 'none' }, null, '/work/notes')]);
     expect(v.unknown.map((g) => g.members.map((x) => x.node.key))).toEqual([['b'], ['a']]);
     expect(v.projects).toEqual([]);
     expect(v.other.map((x) => x.node.key)).toEqual(['c']);
   });
 
-  it('raw terminals (home, /tmp, no path) all land in the one Other terminals list, never as project rows', () => {
+  it('raw terminals (home, /work, no path) all land in the one Other terminals list, never as project rows', () => {
     const v = buildProjects([
       m('home', { state: 'none' }, null, '/home/u'),
-      m('tmp', { state: 'none' }, 'devbox', '/tmp'),
+      m('tmp', { state: 'none' }, 'devbox', '/work'),
       m('nopath', { state: 'none' }, null, null),
       m('app', repo({ originUrl: 'x.com/o/app', root: '/w/app' }))
     ]);
@@ -182,7 +182,7 @@ describe('buildProjects (spec v11 §6)', () => {
     });
 
     it('a raw terminal\'s run (a folder that is not pinned) has no project row to go under', () => {
-      const v = buildProjects([m('a', { state: 'none' }, null, '/tmp')], [], [], [run('c1', { projectKey: folderKeyOf(null, '/tmp') })], now);
+      const v = buildProjects([m('a', { state: 'none' }, null, '/work')], [], [], [run('c1', { projectKey: folderKeyOf(null, '/work') })], now);
       expect(v.projects).toEqual([]);
     });
 

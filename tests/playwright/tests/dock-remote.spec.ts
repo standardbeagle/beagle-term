@@ -1,7 +1,8 @@
+// e2e: windows: an SSH session never binds its foreground process on a Linux backend (see ssh-output-routing)
 import { test, expect, type Page } from '@playwright/test';
 import { addDesktop, checkSshFixture, closeAllSessions, tabs, textarea, waitForSession } from '../fixtures';
 import { installBackendSocketSeam, waitForLayoutPersisted, waitForRestoreSettled } from '../fixtures/layout-signals';
-import { DockBench } from '../fixtures/dock-acts';
+import { DockBench, dockFromHeader } from '../fixtures/dock-acts';
 
 /**
  * The dock over an SSH host, beside a desktop on this computer: two terminals typed at a remote prompt are docked,
@@ -33,7 +34,7 @@ test('two remote terminals docked: one comes back into its shell, the rest stay,
     await textarea(page).fill('/x bash --norc --noprofile');
     await textarea(page).press('Enter');
     const term = await bench.watchFocusedTerminal();
-    const id = (await bench.act(`remote terminal ${i + 1} docked from its block`, () => block.getByTestId('pane-dock').click(),
+    const id = (await bench.act(`remote terminal ${i + 1} docked from its block`, () => dockFromHeader(block),
       { added: 'drawer', keyboard: { prompt: true } }))!;
     docked.push({ id, term });
   }

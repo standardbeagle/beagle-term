@@ -45,6 +45,8 @@ public class WindowAuthorityInvariantTests
             (Needs.Local, "releasing another's lease as the user"),
         [Ss + "Fleet/FleetRpcHandler.Allocation.cs::if (client.IsLocalWindow && request.GetParam(\"onBehalfOf\") is null) return (null, true, null);"] =
             (Needs.Local, "reserving or cancelling allocations as the user"),
+        [Ss + "Fleet/FleetRpcHandler.cs::if (!client.IsLocalWindow) { await FailAsync(client, request, \"no-identity\", ct); return; }"] =
+            (Needs.Local, "fleet.hostRead: the desktop window reads this host's tman for its own daemon; a phone does not"),
         [Ss + "Fleet/FleetRpcHandler.Allocation.cs::: client.IsLocalWindow && request.GetParam(\"onBehalfOf\") is { ValueKind: JsonValueKind.Object } ob"] =
             (Needs.Local, "fleet.overuseReply: who answered, for a terminal on another host, is the desktop window's to say"),
         [Ss + "Fleet/FleetRpcHandler.Mirror.cs::if (!client.IsLocalWindow) { await FailAsync(client, request, \"no-identity\", ct); return; }"] =
@@ -70,6 +72,9 @@ public class WindowAuthorityInvariantTests
             (Needs.Local, "action.remove of an installed or bundled action as the user: the local window is the user; a terminal asks them (UserConsent), a phone may not"),
         [Ss + "SessionServer.cs::LocalWindows = () => _clients.Values.Where(c => c.IsLocalWindow),"] =
             (Needs.Local, "action.resulted for a terminal's run with no window showing that terminal: the desktop window opens its terminal"),
+        [Ss + "Capabilities/ClaudeAccounts/ClaudeAccountsRpcHandler.cs::if (client.IsLocalWindow) return true;"] =
+            (Needs.Local, "claudeacct.login/loginCancel/resume/announce: a sign-in replaces a folder's account and its page opens in a browser at the computer"),
+
         [Ss + "StatusItems/StatusRpcHandler.cs::if (!client.IsLocalWindow)"] =
             (Needs.Local, "status.configure: choosing commands a host runs on its own, on a timer, is the desktop window's (docs/features/status-items.md)"),
 
@@ -143,10 +148,14 @@ public class WindowAuthorityInvariantTests
             (Needs.Any, "action.resulted for a run a terminal started: told to the window showing that terminal; it grants nothing"),
         [Ss + "StatusItems/StatusRpcHandler.cs::if (!client.IsWindow)"] =
             (Needs.Any, "status.run: clicking a status-bar item re-runs a command the desktop window already configured; it adds nothing"),
+        [Ss + "ProcessRpcHandler.UnreadTyping.cs::client.IsWindow && request.GetStringParam(\"typist\") is { Length: > 0 and <= MaxTypistLength } typist ? typist : null;"] =
+            (Needs.Any, "process.input / process.takeUnread: gives a terminal block back what that same block typed and nothing read; a phone types too"),
         [Ss + "ProcessRpcHandler.Badges.cs::if (!client.IsWindow)"] =
             (Needs.Any, "pressing a terminal's badge is the user's, like a surface action"),
         [Ss + "Fleet/SpawnAdmission.cs::caller.IsWindow"] =
             (Needs.Any, "an agent terminal the user starts from a window starts at once: the phone's window is the user too, and it only skips the wait, its slot is still booked"),
+        [Ss + "ProcessRpcHandler.Prompts.cs::if (!client.IsWindow)"] =
+            (Needs.Any, "process.answerPrompt: the user's press on an answer button, in the window or on a paired phone; agents and bctl are refused"),
         [Ss + "ProcessRpcHandler.Why.cs::if (!client.IsWindow)"] =
             (Needs.Any, "process.reportWaits: facts for the why-line (a run queued for a terminal); display text under a TTL, it acts on nothing"),
         [Ss + "ProcessRpcHandler.Look.cs::if (!client.IsWindow)"] =

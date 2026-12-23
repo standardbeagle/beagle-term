@@ -1,3 +1,4 @@
+// e2e: windows: local shell or ConPTY terminal
 import { mkdirSync, writeFileSync, chmodSync } from 'node:fs';
 import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
@@ -7,7 +8,7 @@ import { resetAppState, runCommand, closeDockedProcesses, desktopSidebar, isWind
 import { e2eTmpdir } from '../fixtures/temp';
 
 /**
- * An agent whose turn is over while work it started still runs is "working in background" in the
+ * An agent whose turn is over while work it started still runs is "working, waiting on 1 subagent" in the
  * Inbox — never a "finished" row in To review — and becomes finished only when that work ends.
  *
  * The fake is a real program named `claude` (claude.cmd on Windows) that draws Claude Code's chrome:
@@ -70,7 +71,7 @@ async function openLens(page: Page, id: 'inbox' | 'sessions'): Promise<void> {
   await expect(tab).toHaveAttribute('aria-selected', 'true');
 }
 
-test('an agent waiting on its own background work is working in background, and finished only when the work ends', async ({ localPage: page }) => {
+test('an agent waiting on its own background work is working, with the calm orb, and finished only when the work ends', async ({ localPage: page }) => {
   test.setTimeout(180_000);
   const base = join(e2eTmpdir(), `beagle-inbox-bg-${randomUUID().slice(0, 8)}`);
   const { exe, release } = makeFake(base);
@@ -85,12 +86,12 @@ test('an agent waiting on its own background work is working in background, and 
   await openLens(page, 'inbox');
 
   const sidebar = desktopSidebar(page);
-  const working = sidebar.locator('[data-testid="inbox-working"] li.row').filter({ hasText: 'working in background' });
-  await expect(working, 'the paused turn never reached Working as "working in background"').toHaveCount(1, { timeout: 60_000 });
-  await expect(working).toContainText('waiting on 1 subagent');
+  const working = sidebar.locator('[data-testid="inbox-working"] li.row').filter({ hasText: 'waiting on 1 subagent' });
+  await expect(working, 'the paused turn never reached Working as waiting on its subagent').toHaveCount(1, { timeout: 60_000 });
+  await expect(working).toContainText('working');
   await expect(working.locator('[data-testid="inbox-subagents"]')).toContainText('Run the suites');
-  // The calm orb, not the live turn's.
-  await expect(working.locator('.lead')).toHaveAttribute('data-s', 'running');
+  // The background orb, not the live turn's.
+  await expect(working.locator('.lead')).toHaveAttribute('data-s', 'background');
 
   // The old reading called this finished within a second and a half of the footer appearing; hold on
   // long enough for that to have happened, and it must not have.

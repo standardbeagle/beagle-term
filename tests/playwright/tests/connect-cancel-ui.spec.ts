@@ -1,3 +1,4 @@
+// e2e: linux
 import { test, expect } from '../fixtures/shared';
 import type { Page } from '@playwright/test';
 import { resetAppState, textarea, runCommand, assertTextOutput, openConnectionPicker, closeAllSessions, tabs, removeConsoleMachines } from '../fixtures';
@@ -8,8 +9,8 @@ import { startSshTarpit, type SshTarpit } from '../fixtures/ssh-tarpit';
 // the console's target button and its row in the target dialog, and Cancel is on that row. Cancelled, the machine
 // stays in the console as `⊘ … cancelled` (its waiting commands fail, nothing runs elsewhere), nothing comes back
 // when the abandoned connect finally fails, and no "Connection failed" toast arrives for a connect the user ended.
-// A connect left to fail is surfaced the same way: `⊘` on the button, "couldn't connect" with Retry on the row, and
-// the toast.
+// A connect left to fail says so in a toast and on its row ("couldn't connect", with Retry), and the command line goes
+// back to the machine it was on (the entry in the output that says why is connect-failed.spec.ts's).
 //
 // The host is a local tarpit (fixtures/ssh-tarpit.ts): it accepts the TCP connect and never
 // speaks, so the connect sits in the SSH handshake for the backend's full handshake budget (15s,
@@ -96,16 +97,21 @@ test('a machine stuck connecting can be cancelled from its row in the target dia
   await assertTextOutput(page, 'after-connect-cancel');
 });
 
-test('a machine whose connect fails says so on the button, its row and a toast, and offers Retry', async ({ localPage: page }) => {
+test('a machine whose connect fails says so on its row and a toast, gives the line back, and offers Retry', async ({ localPage: page }) => {
   test.setTimeout(120_000);
+  const home = (await target(page).textContent())!.trim();
   await addTarpitFromPicker(page, tarpit.port);
   await expect(target(page)).toHaveAttribute('aria-label', /Runs on 127\.0\.0\.1,/, { timeout: 10_000 });
   await expect(target(page)).toHaveAttribute('data-status', 'connecting');
 
   // Left alone, the tarpit holds the connect for the handshake budget and the backend fails it.
-  await expect(target(page), 'a failed connect left the button connecting').toHaveAttribute('data-status', 'failed',
-    { timeout: HANDSHAKE_BUDGET_MS + 30_000 });
-  await expect(page.getByText('Connection failed').first()).toBeVisible({ timeout: 10_000 });
+  await expect(page.getByText('Connection failed').first()).toBeVisible({ timeout: HANDSHAKE_BUDGET_MS + 30_000 });
+  // Nothing is typed, so the line goes back to the machine it was on, and the output keeps the reason.
+  await expect(target(page), 'the command line stayed on the machine that failed').toHaveText(home, { timeout: 10_000 });
+  await expect(target(page)).toHaveAttribute('data-status', 'ready');
+  const entry = page.locator('.desktop-content:not(.hidden) .execution-block').filter({ has: page.getByTestId('connect-failed-acts') });
+  await expect(entry, 'the output does not say the connect failed').toHaveCount(1);
+  await expect(entry).toContainText('127.0.0.1');
   await target(page).click();
   const row = page.getByTestId('console-target-dialog').locator('[data-testid="console-machine-row"]', { hasText: '127.0.0.1' });
   await expect(row).toContainText("couldn't connect");

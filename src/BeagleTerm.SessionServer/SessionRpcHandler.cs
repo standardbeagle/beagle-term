@@ -173,7 +173,7 @@ internal sealed class SessionRpcHandler : RpcHandlerBase
         }
 
         var sessionId = Guid.NewGuid().ToString("N");
-        ServerLog.Log($"Creating session {sessionId}: command={command} args=[{string.Join(", ", args)}] cwd={cwd} cols={cols} rows={rows}");
+        ServerLog.Log($"Creating session {sessionId}: command={CommandLog.Name(command, args)} cwd={cwd} cols={cols} rows={rows}");
 
         // The same environment and command resolution a process.spawn PTY gets (PtyEnvironment):
         // server env + the owning PS session's overlay (so $env:XXX changes propagate) + terminal
@@ -188,13 +188,14 @@ internal sealed class SessionRpcHandler : RpcHandlerBase
         var (app, commandLine) = AiCliOverride.Resolve(program, programArgs);
         // Found the way the user's shell would find it, as process.spawn does (SpawnCommandResolver);
         // ptyEnv's PATH is the owning session's own, searched first.
-        var executable = SpawnCommandResolver.Resolve(app, ptyEnv, message => ServerLog.Log($"session.create: {message}"));
-        // E2E only, as process.spawn (MinimalShells): no profile or rc files in a test run's shells.
-        (executable, commandLine) = MinimalShellPolicy.Apply(executable, commandLine);
+        var executable = app;
 
         IPtyConnection ptyConnection;
         try
         {
+            executable = SpawnCommandResolver.Resolve(app, ptyEnv, message => ServerLog.Log($"session.create: {message}"));
+            // E2E only, as process.spawn (MinimalShells): no profile or rc files in a test run's shells.
+            (executable, commandLine) = MinimalShellPolicy.Apply(executable, commandLine);
             SpawnCommandResolver.ThrowIfUnresolvedForPty(executable);
             ptyConnection = await SpawnPtyAsync(new Porta.Pty.PtyOptions
             {
@@ -212,7 +213,7 @@ internal sealed class SessionRpcHandler : RpcHandlerBase
         {
             RpcErrorScrub.LogFault("session.create", ex);
             await client.ReplyErrorAsync(request, JsonRpcProtocol.InternalError, notFound.Message,
-                new { command = notFound.Command, reason = "not-found" }, cancellationToken);
+                new { command = notFound.Command, reason = notFound.Reason }, cancellationToken);
             return;
         }
         catch (Exception ex) when (ex is not OperationCanceledException)

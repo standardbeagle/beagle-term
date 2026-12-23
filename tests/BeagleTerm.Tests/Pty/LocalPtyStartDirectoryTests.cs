@@ -23,7 +23,8 @@ public class LocalPtyStartDirectoryTests
     public void RequestedDirectoryWins()
     {
         // The common case: the session said where it is, and that answer is used verbatim.
-        var requested = System.IO.Path.GetTempPath();
+        using var dir = TestTempDir.Create("pty-start");
+        var requested = dir.Path;
         Assert.Equal(requested, LocalPtyTransport.ResolveStartDirectory(requested));
     }
 

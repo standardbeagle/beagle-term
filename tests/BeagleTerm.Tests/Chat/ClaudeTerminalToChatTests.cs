@@ -108,7 +108,7 @@ public sealed class ClaudeTerminalToChatTests
     public void TheConfigDir_IsTheProcesssOwn_ElseHomeDotClaude()
     {
         // Absolute in this host's own terms: a rooted "/x" is not fully qualified on Windows.
-        var root = Path.GetFullPath(Path.Combine(Path.GetTempPath(), "bt-claude-cfg-paths"));
+        var root = Path.GetFullPath("/work/claude-cfg-paths");
         var cfg = Path.Combine(root, "cfg");
         var home = Path.Combine(root, "home");
         var fallback = Path.Combine(root, "fallback");
@@ -151,22 +151,16 @@ public sealed class ClaudeTerminalToChatTests
     [Fact]
     public void TheTranscript_IsFoundByItsSessionId_InWhicheverProjectFolder()
     {
-        var root = Path.Combine(Path.GetTempPath(), "bt-claude-cfg-" + Guid.NewGuid().ToString("N"));
-        try
-        {
-            Directory.CreateDirectory(Path.Combine(root, "projects", "-some-other-project"));
-            var dir = Path.Combine(root, "projects", "-tmp-scratch-work");
-            Directory.CreateDirectory(dir);
-            File.WriteAllText(Path.Combine(dir, Session + ".jsonl"), "{}\n");
-            Assert.Equal(Path.Combine(dir, Session + ".jsonl"), ClaudeTerminalToChat.FindTranscript(root, Session));
-            Assert.Null(ClaudeTerminalToChat.FindTranscript(root, "0f8fad5b-d9cb-469f-a165-70867728950e"));
-            Assert.Null(ClaudeTerminalToChat.FindTranscript(root, "../../etc/passwd"));
-            Assert.Null(ClaudeTerminalToChat.FindTranscript(Path.Combine(root, "missing"), Session));
-        }
-        finally
-        {
-            Directory.Delete(root, recursive: true);
-        }
+        using var temp = TestTempDir.Create("claude-cfg");
+        var root = temp.Path;
+        Directory.CreateDirectory(Path.Combine(root, "projects", "-some-other-project"));
+        var dir = Path.Combine(root, "projects", "-tmp-scratch-work");
+        Directory.CreateDirectory(dir);
+        File.WriteAllText(Path.Combine(dir, Session + ".jsonl"), "{}\n");
+        Assert.Equal(Path.Combine(dir, Session + ".jsonl"), ClaudeTerminalToChat.FindTranscript(root, Session));
+        Assert.Null(ClaudeTerminalToChat.FindTranscript(root, "0f8fad5b-d9cb-469f-a165-70867728950e"));
+        Assert.Null(ClaudeTerminalToChat.FindTranscript(root, "../../etc/passwd"));
+        Assert.Null(ClaudeTerminalToChat.FindTranscript(Path.Combine(root, "missing"), Session));
     }
 
     // ── What the chat opens on ───────────────────────────────────────────────────────────────
@@ -219,26 +213,20 @@ public sealed class ClaudeTerminalToChatTests
     [Fact]
     public void ALongTranscript_IsReadFromItsTail_InWholeLines()
     {
-        var path = Path.Combine(Path.GetTempPath(), "bt-claude-tail-" + Guid.NewGuid().ToString("N") + ".jsonl");
-        try
+        using var temp = TestTempDir.Create("claude-tail");
+        var path = temp.File("tail.jsonl");
+        var line = """{"type":"assistant","message":{"role":"assistant","content":[{"type":"text","text":"PAD"}]}}""";
+        var pad = line.Replace("PAD", new string('x', 1000));
+        using (var w = new StreamWriter(path))
         {
-            var line = """{"type":"assistant","message":{"role":"assistant","content":[{"type":"text","text":"PAD"}]}}""";
-            var pad = line.Replace("PAD", new string('x', 1000));
-            using (var w = new StreamWriter(path))
-            {
-                var count = (int)(ClaudeTerminalToChat.MaxSeedBytes / pad.Length) + 50;
-                for (var i = 0; i < count; i++) w.WriteLine(pad);
-                w.WriteLine(line.Replace("PAD", "LAST"));
-            }
-            var tail = ClaudeTerminalToChat.ReadTail(path).ToList();
-            Assert.Equal("LAST", JsonDocument.Parse(tail[^1]).RootElement.GetProperty("message").GetProperty("content")[0].GetProperty("text").GetString());
-            Assert.All(tail, l => JsonDocument.Parse(l).Dispose()); // no torn first line
-            Assert.True(tail.Sum(l => l.Length + 1) <= ClaudeTerminalToChat.MaxSeedBytes);
+            var count = (int)(ClaudeTerminalToChat.MaxSeedBytes / pad.Length) + 50;
+            for (var i = 0; i < count; i++) w.WriteLine(pad);
+            w.WriteLine(line.Replace("PAD", "LAST"));
         }
-        finally
-        {
-            File.Delete(path);
-        }
+        var tail = ClaudeTerminalToChat.ReadTail(path).ToList();
+        Assert.Equal("LAST", JsonDocument.Parse(tail[^1]).RootElement.GetProperty("message").GetProperty("content")[0].GetProperty("text").GetString());
+        Assert.All(tail, l => JsonDocument.Parse(l).Dispose()); // no torn first line
+        Assert.True(tail.Sum(l => l.Length + 1) <= ClaudeTerminalToChat.MaxSeedBytes);
     }
 
     private static string RepoRoot()

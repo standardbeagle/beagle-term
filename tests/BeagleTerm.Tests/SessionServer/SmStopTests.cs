@@ -246,75 +246,69 @@ public sealed class SmStopTests : IAsyncLifetime
         var child = new ManagedProcess(model, pty, onExited: null, hasScreen: false);
         Field<ConcurrentDictionary<string, ManagedProcess>>(manager, "_processes")[model.Id] = child;
 
-        var root = Path.Combine(Path.GetTempPath(), $"beagle-sm-stop-{Guid.NewGuid():N}");
+        using var temp = TestTempDir.Create("sm-stop");
+        var root = temp.File("root");
+        await using var store = new TranscriptStore(root, queueCapacity: 3);
+        store.Begin("console", indexKey, new TranscriptHeader());
+        await store.FlushAsync();
+        child.BindTranscriptPersistence(store, new TranscriptHeader());
+        await store.FlushAsync();
+        var handler = new SmRpcHandler(new SessionManagerRegistry(_managers, _clients, _index), store);
+        using var entered = new ManualResetEventSlim();
+        using var release = new ManualResetEventSlim();
+        var drained = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        store.UpdateHeader("console", indexKey, header =>
+        {
+            entered.Set();
+            if (!release.Wait(TestTimeouts.Hang * 2)) throw new TimeoutException();
+            return header;
+        });
+        var method = mode == "disconnect" ? "sm.disconnect" : "sm.stop";
+        object selector = mode switch
+        {
+            "stop-key" => new { sessionKey = key, processIds = new[] { model.Id, key } },
+            "stop-child" => new { processId = model.Id },
+            _ => new { sessionManagerId = id, processIds = new[] { model.Id, key } }
+        };
         try
         {
-            await using var store = new TranscriptStore(root, queueCapacity: 3);
-            store.Begin("console", indexKey, new TranscriptHeader());
-            await store.FlushAsync();
-            child.BindTranscriptPersistence(store, new TranscriptHeader());
-            await store.FlushAsync();
-            var handler = new SmRpcHandler(new SessionManagerRegistry(_managers, _clients, _index), store);
-            using var entered = new ManualResetEventSlim();
-            using var release = new ManualResetEventSlim();
-            var drained = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-            store.UpdateHeader("console", indexKey, header =>
-            {
-                entered.Set();
-                if (!release.Wait(TestTimeouts.Hang * 2)) throw new TimeoutException();
-                return header;
-            });
-            var method = mode == "disconnect" ? "sm.disconnect" : "sm.stop";
-            object selector = mode switch
-            {
-                "stop-key" => new { sessionKey = key, processIds = new[] { model.Id, key } },
-                "stop-child" => new { processId = model.Id },
-                _ => new { sessionManagerId = id, processIds = new[] { model.Id, key } }
-            };
-            try
-            {
-                Assert.True(entered.Wait(TestTimeouts.Hang));
-                store.Append("console", indexKey, "queued");
-                store.Append("console", indexKey, "queued-two");
-                store.UpdateHeader("console", indexKey, header => { drained.TrySetResult(); return header; });
-                var error = await Assert.ThrowsAsync<InvalidOperationException>(() => Call(method, selector, handler));
-                Assert.Contains("control operation was not accepted", error.Message);
-                Assert.Same(manager, _managers[id]);
-                Assert.Equal(id, _index[indexKey]);
-                Assert.Contains(id, _clients[_client.Id]);
-                Assert.Equal(0, Field<int>(manager, "_disposed"));
-                Assert.True(pty.Killed);
-                Assert.False(pty.Disposed);
-                Assert.Same(child, manager.GetProcess(model.Id));
-                if (mode != "stop-child")
-                {
-                    Assert.True(manager.IsStopping);
-                    Assert.True(manager.HasLiveWork);
-                    Assert.Throws<InvalidOperationException>(() => manager.Reattach("another-window"));
-                    Assert.Equal(_client.Id, manager.ClientId);
-                    var reattach = await Call("sm.connect", new { connectionKind = "local", sessionKey = key }, handler);
-                    Assert.True(reattach.TryGetProperty("error", out _));
-                }
-            }
-            finally { release.Set(); }
-
-            await drained.Task.WaitAsync(TestTimeouts.Hang);
-            var retry = await Call(method, selector, handler);
-            Assert.True(retry.GetProperty("result").GetProperty(mode == "disconnect" ? "disconnected" : "stopped").GetBoolean());
+            Assert.True(entered.Wait(TestTimeouts.Hang));
+            store.Append("console", indexKey, "queued");
+            store.Append("console", indexKey, "queued-two");
+            store.UpdateHeader("console", indexKey, header => { drained.TrySetResult(); return header; });
+            var error = await Assert.ThrowsAsync<InvalidOperationException>(() => Call(method, selector, handler));
+            Assert.Contains("control operation was not accepted", error.Message);
+            Assert.Same(manager, _managers[id]);
+            Assert.Equal(id, _index[indexKey]);
+            Assert.Contains(id, _clients[_client.Id]);
+            Assert.Equal(0, Field<int>(manager, "_disposed"));
             Assert.True(pty.Killed);
+            Assert.False(pty.Disposed);
+            Assert.Same(child, manager.GetProcess(model.Id));
             if (mode != "stop-child")
             {
-                Assert.False(_managers.ContainsKey(id));
-                Assert.False(_index.ContainsKey(indexKey));
-                Assert.DoesNotContain(id, _clients[_client.Id]);
+                Assert.True(manager.IsStopping);
+                Assert.True(manager.HasLiveWork);
+                Assert.Throws<InvalidOperationException>(() => manager.Reattach("another-window"));
+                Assert.Equal(_client.Id, manager.ClientId);
+                var reattach = await Call("sm.connect", new { connectionKind = "local", sessionKey = key }, handler);
+                Assert.True(reattach.TryGetProperty("error", out _));
             }
-            Assert.Null(await store.LoadAsync(mode == "stop-child" ? "pipes" : "console",
-                mode == "stop-child" ? model.Id : indexKey));
         }
-        finally
+        finally { release.Set(); }
+
+        await drained.Task.WaitAsync(TestTimeouts.Hang);
+        var retry = await Call(method, selector, handler);
+        Assert.True(retry.GetProperty("result").GetProperty(mode == "disconnect" ? "disconnected" : "stopped").GetBoolean());
+        Assert.True(pty.Killed);
+        if (mode != "stop-child")
         {
-            if (Directory.Exists(root)) Directory.Delete(root, recursive: true);
+            Assert.False(_managers.ContainsKey(id));
+            Assert.False(_index.ContainsKey(indexKey));
+            Assert.DoesNotContain(id, _clients[_client.Id]);
         }
+        Assert.Null(await store.LoadAsync(mode == "stop-child" ? "pipes" : "console",
+            mode == "stop-child" ? model.Id : indexKey));
     }
 
     [Fact]
@@ -444,33 +438,30 @@ public sealed class SmStopTests : IAsyncLifetime
             Command = "x", Name = "x", StartedAt = DateTime.UtcNow };
         var child = new ManagedProcess(model, pty, onExited: null, hasScreen: false);
         Field<ConcurrentDictionary<string, ManagedProcess>>(manager, "_processes")[model.Id] = child;
-        var root = Path.Combine(Path.GetTempPath(), $"beagle-stop-history-{Guid.NewGuid():N}");
-        try
+        using var temp = TestTempDir.Create("sm-stop");
+        var root = temp.File("root");
+        await using var store = new TranscriptStore(root);
+        store.Begin("console", "key:keep-history", new TranscriptHeader());
+        store.Append("console", "key:keep-history", "console history");
+        child.BindTranscriptPersistence(store, new TranscriptHeader());
+        store.Append("pipes", model.Id, "chat history");
+        var handler = new SmRpcHandler(new SessionManagerRegistry(_managers, _clients, _index), store);
+        var method = mode == "disconnect" ? "sm.disconnect" : "sm.stop";
+        object selector = mode switch
         {
-            await using var store = new TranscriptStore(root);
-            store.Begin("console", "key:keep-history", new TranscriptHeader());
-            store.Append("console", "key:keep-history", "console history");
-            child.BindTranscriptPersistence(store, new TranscriptHeader());
-            store.Append("pipes", model.Id, "chat history");
-            var handler = new SmRpcHandler(new SessionManagerRegistry(_managers, _clients, _index), store);
-            var method = mode == "disconnect" ? "sm.disconnect" : "sm.stop";
-            object selector = mode switch
-            {
-                "stop-child" => new { processId = model.Id },
-                "stop-key" => new { sessionKey = "keep-history", processIds = new[] { model.Id, "keep-history" } },
-                _ => new { sessionManagerId = id, processIds = new[] { model.Id, id } }
-            };
-            await Assert.ThrowsAsync<IOException>(() => Call(method, selector, handler));
-            Assert.Equal(new[] { "console history" }, (await store.LoadAsync("console", "key:keep-history"))!.Lines);
-            Assert.Equal(new[] { "chat history" }, (await store.LoadAsync("pipes", model.Id))!.Lines);
-            Assert.Same(manager, _managers[id]);
-            pty.FailKill = false;
-            pty.HasExited = true;
-            Assert.True((await Call(method, selector, handler)).TryGetProperty("result", out _));
-            Assert.Null(await store.LoadAsync("pipes", model.Id));
-            if (mode != "stop-child") Assert.Null(await store.LoadAsync("console", "key:keep-history"));
-        }
-        finally { if (Directory.Exists(root)) Directory.Delete(root, true); }
+            "stop-child" => new { processId = model.Id },
+            "stop-key" => new { sessionKey = "keep-history", processIds = new[] { model.Id, "keep-history" } },
+            _ => new { sessionManagerId = id, processIds = new[] { model.Id, id } }
+        };
+        await Assert.ThrowsAsync<IOException>(() => Call(method, selector, handler));
+        Assert.Equal(new[] { "console history" }, (await store.LoadAsync("console", "key:keep-history"))!.Lines);
+        Assert.Equal(new[] { "chat history" }, (await store.LoadAsync("pipes", model.Id))!.Lines);
+        Assert.Same(manager, _managers[id]);
+        pty.FailKill = false;
+        pty.HasExited = true;
+        Assert.True((await Call(method, selector, handler)).TryGetProperty("result", out _));
+        Assert.Null(await store.LoadAsync("pipes", model.Id));
+        if (mode != "stop-child") Assert.Null(await store.LoadAsync("console", "key:keep-history"));
     }
 
     [Theory]
@@ -529,41 +520,38 @@ public sealed class SmStopTests : IAsyncLifetime
     [Trait("Category", "Integration")]
     public async Task Connect_SucceedsUnpersisted_WhenTheTranscriptStoreRejects_AndMarksTheGap()
     {
-        var root = Path.Combine(Path.GetTempPath(), $"beagle-connect-persistence-{Guid.NewGuid():N}");
+        using var temp = TestTempDir.Create("sm-stop");
+        var root = temp.File("root");
+        await using var store = new TranscriptStore(root, queueCapacity: 2);
+        store.Begin("console", "block-writer", new TranscriptHeader());
+        await store.FlushAsync();
+        using var entered = new ManualResetEventSlim();
+        using var release = new ManualResetEventSlim();
+        store.UpdateHeader("console", "block-writer", header =>
+        {
+            entered.Set();
+            if (!release.Wait(TestTimeouts.Hang * 2)) throw new TimeoutException();
+            return header;
+        });
+        var handler = new SmRpcHandler(new SessionManagerRegistry(_managers, _clients, _index), store);
         try
         {
-            await using var store = new TranscriptStore(root, queueCapacity: 2);
-            store.Begin("console", "block-writer", new TranscriptHeader());
-            await store.FlushAsync();
-            using var entered = new ManualResetEventSlim();
-            using var release = new ManualResetEventSlim();
-            store.UpdateHeader("console", "block-writer", header =>
-            {
-                entered.Set();
-                if (!release.Wait(TestTimeouts.Hang * 2)) throw new TimeoutException();
-                return header;
-            });
-            var handler = new SmRpcHandler(new SessionManagerRegistry(_managers, _clients, _index), store);
-            try
-            {
-                Assert.True(entered.Wait(TestTimeouts.Hang));
-                // Fill the queue so the bind's load is rejected (the SaturatedQueue recipe:
-                // running op + queued ops).
-                store.Append("console", "block-writer", "queued");
-                store.UpdateHeader("console", "block-writer", header => header);
+            Assert.True(entered.Wait(TestTimeouts.Hang));
+            // Fill the queue so the bind's load is rejected (the SaturatedQueue recipe:
+            // running op + queued ops).
+            store.Append("console", "block-writer", "queued");
+            store.UpdateHeader("console", "block-writer", header => header);
 
-                var connected = await Call("sm.connect", new { connectionKind = "local", sessionKey = "persisted" }, handler);
-                Assert.False(connected.TryGetProperty("error", out _));
-                var id = connected.GetProperty("result").GetProperty("sessionManagerId").GetString()!;
-                Assert.True(_managers.ContainsKey(id));
-                Assert.Equal(id, _index["key:persisted"]);
-                Assert.Contains(_managers[id].Console.GetHistory(),
-                    e => e.Kind == HistoryEntryKind.System
-                        && JsonSerializer.Serialize(e.Data).Contains("history-unavailable"));
-            }
-            finally { release.Set(); }
+            var connected = await Call("sm.connect", new { connectionKind = "local", sessionKey = "persisted" }, handler);
+            Assert.False(connected.TryGetProperty("error", out _));
+            var id = connected.GetProperty("result").GetProperty("sessionManagerId").GetString()!;
+            Assert.True(_managers.ContainsKey(id));
+            Assert.Equal(id, _index["key:persisted"]);
+            Assert.Contains(_managers[id].Console.GetHistory(),
+                e => e.Kind == HistoryEntryKind.System
+                    && JsonSerializer.Serialize(e.Data).Contains("history-unavailable"));
         }
-        finally { if (Directory.Exists(root)) Directory.Delete(root, true); }
+        finally { release.Set(); }
     }
 
     [Fact]
@@ -944,26 +932,23 @@ public sealed class SmStopTests : IAsyncLifetime
     [Trait("Category", "Integration")]
     public async Task NoManagerKeyStop_KeepsTheHistoryUnlessTheShellIsNamed()
     {
-        var root = Path.Combine(Path.GetTempPath(), $"beagle-sm-nomgr-{Guid.NewGuid():N}");
-        try
-        {
-            await using var store = new TranscriptStore(root);
-            store.Begin("console", "key:cold-tab", new TranscriptHeader());
-            store.Append("console", "key:cold-tab", "history");
-            await store.FlushAsync();
-            var handler = new SmRpcHandler(new SessionManagerRegistry(_managers, _clients, _index), store);
+        using var temp = TestTempDir.Create("sm-stop");
+        var root = temp.File("root");
+        await using var store = new TranscriptStore(root);
+        store.Begin("console", "key:cold-tab", new TranscriptHeader());
+        store.Append("console", "key:cold-tab", "history");
+        await store.FlushAsync();
+        var handler = new SmRpcHandler(new SessionManagerRegistry(_managers, _clients, _index), store);
 
-            var unnamed = (await Call("sm.stop", new { sessionKey = "cold-tab", processIds = new[] { "some-pane" } }, handler))
-                .GetProperty("result");
-            Assert.False(unnamed.GetProperty("found").GetBoolean());
-            await store.FlushAsync();
-            Assert.Equal(new[] { "history" }, (await store.LoadAsync("console", "key:cold-tab"))!.Lines);
+        var unnamed = (await Call("sm.stop", new { sessionKey = "cold-tab", processIds = new[] { "some-pane" } }, handler))
+            .GetProperty("result");
+        Assert.False(unnamed.GetProperty("found").GetBoolean());
+        await store.FlushAsync();
+        Assert.Equal(new[] { "history" }, (await store.LoadAsync("console", "key:cold-tab"))!.Lines);
 
-            await Call("sm.stop", new { sessionKey = "cold-tab", processIds = new[] { "cold-tab" } }, handler);
-            await store.FlushAsync();
-            Assert.Null(await store.LoadAsync("console", "key:cold-tab"));
-        }
-        finally { if (Directory.Exists(root)) Directory.Delete(root, true); }
+        await Call("sm.stop", new { sessionKey = "cold-tab", processIds = new[] { "cold-tab" } }, handler);
+        await store.FlushAsync();
+        Assert.Null(await store.LoadAsync("console", "key:cold-tab"));
     }
 
     /// <summary>A whole-manager stop deletes the transcripts of exited processes it named, never others.</summary>
@@ -971,31 +956,28 @@ public sealed class SmStopTests : IAsyncLifetime
     [Trait("Category", "Integration")]
     public async Task WholeStop_DeletesOnlyTheNamedExitedTranscripts()
     {
-        var root = Path.Combine(Path.GetTempPath(), $"beagle-sm-exited-{Guid.NewGuid():N}");
-        try
+        using var temp = TestTempDir.Create("sm-stop");
+        var root = temp.File("root");
+        await using var store = new TranscriptStore(root);
+        var handler = new SmRpcHandler(new SessionManagerRegistry(_managers, _clients, _index), store);
+        var connected = await Call("sm.connect", new { connectionKind = "local", sessionKey = "tx-tab" }, handler);
+        var id = connected.GetProperty("result").GetProperty("sessionManagerId").GetString()!;
+        var manager = _managers[id];
+        foreach (var childId in new[] { "named-chat", "other-chat" })
         {
-            await using var store = new TranscriptStore(root);
-            var handler = new SmRpcHandler(new SessionManagerRegistry(_managers, _clients, _index), store);
-            var connected = await Call("sm.connect", new { connectionKind = "local", sessionKey = "tx-tab" }, handler);
-            var id = connected.GetProperty("result").GetProperty("sessionManagerId").GetString()!;
-            var manager = _managers[id];
-            foreach (var childId in new[] { "named-chat", "other-chat" })
-            {
-                var child = AddChild(manager, childId, new RecordingPty(), exited: true, pipes: true);
-                child.BindTranscriptPersistence(store, new TranscriptHeader());
-                store.Append("pipes", childId, "chat");
-            }
-            await store.FlushAsync();
-
-            var result = (await Call("sm.stop", new { sessionKey = "tx-tab", processIds = new[] { "tx-tab", "named-chat" } }, handler))
-                .GetProperty("result");
-            Assert.False(result.TryGetProperty("retained", out _));
-            Assert.False(_managers.ContainsKey(id));
-            await store.FlushAsync();
-            Assert.Null(await store.LoadAsync("pipes", "named-chat"));
-            Assert.Equal(new[] { "chat" }, (await store.LoadAsync("pipes", "other-chat"))!.Lines);
+            var child = AddChild(manager, childId, new RecordingPty(), exited: true, pipes: true);
+            child.BindTranscriptPersistence(store, new TranscriptHeader());
+            store.Append("pipes", childId, "chat");
         }
-        finally { if (Directory.Exists(root)) Directory.Delete(root, true); }
+        await store.FlushAsync();
+
+        var result = (await Call("sm.stop", new { sessionKey = "tx-tab", processIds = new[] { "tx-tab", "named-chat" } }, handler))
+            .GetProperty("result");
+        Assert.False(result.TryGetProperty("retained", out _));
+        Assert.False(_managers.ContainsKey(id));
+        await store.FlushAsync();
+        Assert.Null(await store.LoadAsync("pipes", "named-chat"));
+        Assert.Equal(new[] { "chat" }, (await store.LoadAsync("pipes", "other-chat"))!.Lines);
     }
 
     private sealed class RecordingPty : IPtyConnection

@@ -1,3 +1,4 @@
+// e2e: windows: local shell or ConPTY terminal
 /**
  * The console's live list (the console header's count opens it; the live strip that carried it once is gone — nothing
  * renders between the output and the command bar): a running block has a row whose Go brings it back into view, and
@@ -17,8 +18,14 @@ function encodedPwsh(script: string): string {
   return Buffer.from(script, 'utf16le').toString('base64');
 }
 
-test.beforeEach(async ({ localPage }) => {
-  await resetAppState(localPage);
+test.beforeEach(async ({ localPage: page }) => {
+  await resetAppState(page);
+  // A desktop of its own, with its console in front: the reset keeps whatever shells an earlier spec left on the first
+  // one, and with a plain shell in front there is no console header and no live list.
+  await addDesktop(page);
+  await tabs(page).nth(0).locator('.tab-close').click({ force: true });
+  await expect(tabs(page)).toHaveCount(1, { timeout: 10_000 });
+  await expect(textarea(page)).toHaveAttribute('placeholder', /Enter command/, { timeout: 30_000 });
 });
 
 // The program sleeps for five minutes; the next spec on this worker page must not inherit it.

@@ -1,3 +1,4 @@
+// e2e: linux
 /**
  * A desktop-level PTY tile, end to end: created from the UI, alive across a reload, and ended by
  * shutting its desktop down.

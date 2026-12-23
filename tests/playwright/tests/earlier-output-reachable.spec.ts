@@ -1,3 +1,4 @@
+// e2e: linux
 /**
  * What a pane printed before a terminal started stays reachable, whatever terminal is below it.
  *
@@ -297,6 +298,157 @@ test.describe('output above a terminal stays reachable', () => {
   }
   const slowly = (word: string, n: number) => `1..${n} | ForEach-Object { "${word}-$_"; Start-Sleep -Milliseconds 30 }`;
 
+  // ---- Opening a finished block: the end stays the end, whenever it is opened ----
+
+  const fromEnd = (page: Page) => scroller(page).evaluate((el) => Math.round(el.scrollHeight - el.clientHeight - el.scrollTop));
+  const caret = (page: Page, word: string) => page.locator(`${active} .execution-block`)
+    .filter({ hasText: `ForEach-Object { "${word}-` }).locator('.collapse-toggle').first();
+  /** Long after a command ended: any grace period for its last rows is over. */
+  const LONG_AFTER_MS = 2500;
+
+  // The short block's caret is in view at the end; the long one's is reached by scrolling up, and folding it brings
+  // everything into view, so the pane is at its end again.
+  for (const [name, lines] of [['short', 10], ['longer than the pane', 200]] as const) {
+    test(`a finished block (${name}) opened long after it ended leaves a pane that was at its end there`, async ({ page }) => {
+      await open(page);
+      if (lines < 100) await print(page, 'before', 200);
+      await print(page, 'early', lines);
+      await page.waitForTimeout(LONG_AFTER_MS);
+      await wheelOver(page, scroller(page), 20_000);
+      await expect.poll(() => fromEnd(page)).toBeLessThanOrEqual(1);
+      const toggle = caret(page, 'early');
+      if (lines < 100) await expect(toggle, 'the reader need not scroll to reach it').toBeInViewport();
+      await toggle.click();
+      await expect(toggle).toHaveAttribute('aria-expanded', 'false');
+      await expect.poll(() => fromEnd(page), { message: 'the folded block leaves the pane at its end' }).toBeLessThanOrEqual(1);
+      await toggle.click();
+      await expect(toggle).toHaveAttribute('aria-expanded', 'true');
+      await expect.poll(() => seen(page, `early-${lines}`), { message: 'the latest output went out of view' }).toBe(true);
+      await expect.poll(() => fromEnd(page)).toBeLessThanOrEqual(1);
+    });
+  }
+
+  const topOf = async (l: Locator) => (await l.boundingBox())!.y;
+  const isOpen = (toggle: Locator, open: boolean) => expect(toggle).toHaveAttribute('aria-expanded', String(open));
+  /** Presses a header's caret; how far the header moved on the screen, once everything has settled. */
+  async function press(page: Page, toggle: Locator, open: boolean): Promise<number> {
+    const before = await topOf(toggle);
+    await toggle.click();
+    await isOpen(toggle, open);
+    await page.waitForTimeout(400);
+    return Math.abs((await topOf(toggle)) - before);
+  }
+
+  test('at the end, an older block opened stays where it was pressed, and the next command is followed', async ({ page }) => {
+    await open(page);
+    await print(page, 'before', 200);
+    await print(page, 'early', 10);
+    await print(page, 'late', 5);
+    await page.waitForTimeout(LONG_AFTER_MS);
+    await wheelOver(page, scroller(page), 20_000);
+    await expect.poll(() => fromEnd(page)).toBeLessThanOrEqual(1);
+    const toggle = caret(page, 'early');
+    await expect(toggle).toBeInViewport();
+    // Folding takes the lines below it away: the output keeps touching the command bar, so the header comes down.
+    await toggle.click();
+    await isOpen(toggle, false);
+    await expect.poll(() => fromEnd(page)).toBeLessThanOrEqual(1);
+    await page.waitForTimeout(400);
+    expect(await press(page, toggle, true), 'opening the block moved its header').toBeLessThanOrEqual(2);
+    expect(await fromEnd(page), 'the reader is at the block they opened, not at the end').toBeGreaterThan(50);
+    await runCommand(page, slowly('next', 60));
+    await expect.poll(() => seen(page, 'next-60'), { timeout: 30_000, message: 'the next output ran on out of view' }).toBe(true);
+  });
+
+  test('at the end, an older block opened is not taken out of view by a command still printing below it', async ({ page }) => {
+    await open(page);
+    await print(page, 'before', 200);
+    await print(page, 'early', 10);
+    await runCommand(page, '1..14 | ForEach-Object { "late-$_"; Start-Sleep -Milliseconds 500 }');
+    await expect(scroller(page)).toContainText('late-2', { timeout: 30_000 });
+    const toggle = caret(page, 'early');
+    await toggle.click();
+    await isOpen(toggle, false);
+    await expect.poll(() => fromEnd(page)).toBeLessThanOrEqual(1);
+    const before = await topOf(toggle);
+    await toggle.click();
+    await isOpen(toggle, true);
+    await expect(scroller(page)).toContainText('late-14', { timeout: 30_000 });
+    await page.waitForTimeout(400);
+    // A line can land between the look and the press; the ten lines opened and those printed since cannot.
+    expect(Math.abs((await topOf(toggle)) - before), 'the output below took the opened block away').toBeLessThan(45);
+  });
+
+  test('a reader who scrolled up stays where they are when they fold and open a finished block', async ({ page }) => {
+    await open(page);
+    for (const word of ['early', 'middle', 'late']) await print(page, word, 200);
+    await page.waitForTimeout(LONG_AFTER_MS);
+    for (const word of ['early', 'middle']) {
+      const toggle = caret(page, word);
+      await toggle.scrollIntoViewIfNeeded();
+      await scroller(page).evaluate((el, y) => { el.scrollTop += y - el.getBoundingClientRect().top - 200; }, await topOf(toggle));
+      await page.waitForTimeout(200);
+      await expect.poll(() => fromEnd(page), { message: 'the reader must be away from the end' }).toBeGreaterThan(500);
+      expect(await press(page, toggle, false), `folding ${word} moved its header`).toBeLessThanOrEqual(2);
+      expect(await press(page, toggle, true), `opening ${word} moved its header`).toBeLessThanOrEqual(2);
+    }
+  });
+
+  test('output that is drawn late moves only a reader who is at the end', async ({ page }) => {
+    await open(page);
+    for (const word of ['early', 'middle', 'late']) await print(page, word, 100);
+    await page.waitForTimeout(LONG_AFTER_MS);
+    // What a view that loads late does: the block grows, and nobody pressed anything.
+    const grow = (word: string) => page.locator(`${active} .execution-block`).filter({ hasText: `ForEach-Object { "${word}-` }).first()
+      .evaluate((el) => { const late = document.createElement('div'); late.style.height = '300px'; el.append(late); });
+    const toggle = caret(page, 'middle');
+    const settled = () => page.waitForTimeout(400);
+    await wheelOver(page, scroller(page), 20_000);
+    await expect.poll(() => fromEnd(page)).toBeLessThanOrEqual(1);
+    await grow('late');
+    await settled();
+    expect(await fromEnd(page), 'the end went out of view').toBeLessThanOrEqual(1);
+
+    // Up in the middle block: its header is above the view, and all of the early block with it.
+    // The last thing pressed is the late block's caret (print), and that block has grown since: neither may bring the
+    // reader back to it.
+    await toggle.scrollIntoViewIfNeeded();
+    await scroller(page).evaluate((el, y) => { el.scrollTop += y - el.getBoundingClientRect().top + 300; }, await topOf(toggle));
+    await settled();
+    const before = await topOf(toggle);
+    for (const [word, where] of [['late', 'below'], ['early', 'above']] as const) {
+      await grow(word);
+      await settled();
+      expect(Math.abs((await topOf(toggle)) - before), `growth ${where} the view moved the reader`).toBeLessThanOrEqual(2);
+    }
+  });
+
+  test('entry at the top: opening an older finished block does not take the reader to the bottom', async ({ page }) => {
+    await open(page);
+    const entry = (at: 'top' | 'bottom') => page.evaluate(async (v) => {
+      const m = (await import('/src/lib/stores/settings.svelte.ts' as string)) as
+        { settingsStore: { setInputPosition(v: 'top' | 'bottom'): void } };
+      m.settingsStore.setInputPosition(v);
+    }, at);
+    await entry('top');
+    try {
+      await print(page, 'early', 200);
+      await print(page, 'late', 60);
+      await page.waitForTimeout(LONG_AFTER_MS);
+      const toggle = caret(page, 'early');
+      await toggle.scrollIntoViewIfNeeded();
+      await toggle.click();
+      await expect(toggle).toHaveAttribute('aria-expanded', 'false');
+      const top = (await toggle.boundingBox())!.y;
+      await toggle.click();
+      await expect(toggle).toHaveAttribute('aria-expanded', 'true');
+      await page.waitForTimeout(500);
+      expect(Math.abs((await toggle.boundingBox())!.y - top), 'opening the block moved the reader').toBeLessThanOrEqual(2);
+    } finally {
+      await entry('bottom');
+    }
+  });
+
   test('scrolled up, a new command with long output is followed to its end; scrolling up again is kept', async ({ page }) => {
     await open(page);
     await print(page, 'early', 200);
@@ -459,16 +611,33 @@ test.describe('output above a terminal stays reachable', () => {
       // A program started after the agents: nothing is full size, and its own header stays in view.
       await start(page, launcher(mkdtempSync(join(e2eTmpdir(), 'beagle-earlier-output-')), 'viewer', `"${SCROLL_TUI}" ${randomUUID().slice(0, 8)} mouse`));
       const viewer = blockOf(page, 'viewer');
-      // It is the focused card: 60 % of the list's view, at least 12 rows (console-cards.ts focusCeilingPx), never a
-      // 3-line glance and never the full view. A fixed pixel floor (it was "> 400", from the 500 px standard terminal
-      // the cards replaced) cannot hold: 60 % of a 480 px window's view is ~230 px.
+      // It is the focused card, never a 3-line glance and never the full view. It is a full-screen program, so the card
+      // shows its whole screen and not 60 % of the list's view (console-cards.ts cardCeilingPx).
       const share = () => viewer.evaluate((el) => {
         const view = el.closest('.pane, .output-container')!.getBoundingClientRect().height;
         return { glance: !!el.querySelector('.inline-pty.card-glance'), share: el.getBoundingClientRect().height / view };
       });
       await expect.poll(async () => { const s = await share(); return !s.glance && s.share >= 0.5; }, { timeout: 30_000,
         message: 'the newest terminal is not the focused card' }).toBe(true);
-      expect((await share()).share, 'a terminal started after the agents is drawn full size').toBeLessThan(0.9);
+      /** Px of what the program drew that the card does not show (the blank rows under it are left out), and its height. */
+      const card = () => viewer.evaluate((el) => {
+        const shown = el.querySelector('.inline-pty')!.getBoundingClientRect();
+        const screen = el.querySelector('.inline-pty .xterm-screen')!.getBoundingClientRect();
+        const t = (el.querySelector('.inline-pty .xterm') as HTMLElement & { __beagleXterm: { rows: number; buffer: { active: {
+          viewportY: number; cursorY: number; getLine(i: number): { translateToString(trim: boolean): string } | undefined } } } }).__beagleXterm;
+        const b = t.buffer.active;
+        let last = b.cursorY;
+        for (let i = 0; i < t.rows; i++) if (b.getLine(b.viewportY + i)?.translateToString(true)) last = Math.max(last, i);
+        const drawnBottom = screen.top + (last + 1) * (screen.height / t.rows);
+        return { drawn: last + 1, cut: Math.max(shown.top - screen.top, drawnBottom - shown.bottom), height: shown.height };
+      });
+      await expect.poll(async () => (await card()).drawn, { message: 'the program has not drawn its lines' }).toBeGreaterThanOrEqual(20);
+      await expect.poll(async () => (await card()).cut, { message: "part of the program's screen is cut off" }).toBeLessThanOrEqual(1);
+      // The standard terminal is 500 px (InlinePtyTerminal's .inline-pty) whatever the window, so only the short window's
+      // view is smaller than it. Full size follows the view instead.
+      expect((await card()).height, 'a terminal started after the agents is taller than the standard one').toBeLessThanOrEqual(502);
+      if (shape !== 'short')
+        expect((await share()).share, 'a terminal started after the agents is drawn full size').toBeLessThan(0.9);
       await expect(agentBlock(page)).toHaveCount(0);
       await expectBlocksReachable(page);
       await expect.poll(() => headerInView(viewer), { message: 'the header of the terminal in use is out of view' }).toBe(true);

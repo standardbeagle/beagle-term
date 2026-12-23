@@ -17,17 +17,18 @@ namespace BeagleTerm.Tests.Capabilities;
 public sealed class ServeRpcHandlerTests : IDisposable
 {
     private readonly string _dir;
+    private readonly TestTempDir _dirTmp = TestTempDir.Create("serve-rpc");
     private readonly List<ServeLiveTerminal> _live = [];
 
     public ServeRpcHandlerTests()
     {
-        _dir = Directory.CreateTempSubdirectory("beagle-serve-rpc-").FullName;
+        _dir = _dirTmp.Path;
         File.WriteAllText(Path.Combine(_dir, "package.json"), """{ "scripts": { "dev": "vite", "build": "vite build" } }""");
         File.WriteAllText(Path.Combine(_dir, "pnpm-lock.yaml"), "");
         File.WriteAllText(Path.Combine(_dir, "index.html"), "<p/>");
     }
 
-    public void Dispose() => Directory.Delete(_dir, recursive: true);
+    public void Dispose() => _dirTmp.Dispose();
 
     private ServeRpcHandler Handler(Func<int, IReadOnlyList<int>>? ports = null, int staticPort = 8123) => new()
     {
@@ -40,7 +41,7 @@ public sealed class ServeRpcHandlerTests : IDisposable
     public void ACommandAlreadyRunningInTheFolder_IsReportedWithItsTerminalAndPorts()
     {
         _live.Add(new ServeLiveTerminal("p-1", "pnpm dev · x", _dir + Path.DirectorySeparatorChar, "/usr/bin/pnpm", ["dev"], 4242));
-        _live.Add(new ServeLiveTerminal("p-2", "elsewhere", Path.GetTempPath(), "pnpm", ["build"], 1));
+        _live.Add(new ServeLiveTerminal("p-2", "elsewhere", Path.GetFullPath("/work/elsewhere"), "pnpm", ["build"], 1));
 
         var r = Handler(pid => pid == 4242 ? [5173] : []).DetectWithRunning(_dir);
 

@@ -72,22 +72,24 @@
 
 <script lang="ts">
   /**
-   * The Projects lens (spec v11 §6, phase 3): the same work as Sessions, by repository. Four trees
+   * The Projects lens (spec v11 §6, phase 3): the same work as Desktops, by repository. Four trees
    * — Projects, Unknown repository, Recent, Other terminals — under one roving tab stop. A project's
    * builds, tests and CI runs are info lines under it (§6.6): one line each; Enter opens the run's
    * own view (each line says what that is; the lens never knows which source made it).
    *
    * Row contract (§6): a project, checkout or folder row EXPANDS on click/Enter (a repository is not
    * a place); its chevron leads the row, and it has no "open" affordance. A leaf goes to its work
-   * exactly as in Sessions. An empty pinned project's Enter starts "New session here".
+   * exactly as in Desktops. An empty pinned project's Enter starts "New session here".
    */
-  import { tick, untrack } from 'svelte';
+  import { onMount, tick, untrack } from 'svelte';
   import { projectsStore } from '$lib/stores/projects.svelte';
   import { railClock, railStore } from '$lib/stores/rail.svelte';
+  import { registerNavView } from '$lib/stores/view-nav';
   import { desktopStore } from '$lib/stores/desktop.svelte';
   import { sessionManagerStore } from '$lib/stores/session-manager.svelte';
   import { getOverlayManager } from '$lib/stores/overlay-manager.svelte';
   import { openNode } from '$lib/utils/rail-open';
+  import { workFocusOf } from '$lib/utils/rail-nodes';
   import { hostUriOf } from '$lib/utils/connection-summary';
   import { isEmptyPinned, pinOf, type ProjectPin } from '$lib/utils/rail-projects';
   import { projectRegistry, type RegistryProject } from '$lib/stores/project-registry.svelte';
@@ -106,7 +108,7 @@
   import { actionRoute, actionsWhenAsked } from '$lib/stores/ui-actions-wiring';
 
   interface Props {
-    onFocusWork?: () => void;
+    onFocusWork?: (opts?: { executionId?: string }) => void;
     onLeave?: () => void;
     onMenu?: (x: number, y: number, items: ContextMenuItem[]) => void;
   }
@@ -176,6 +178,21 @@
     return true;
   }
 
+  onMount(() => registerNavView('projects', {
+    open: () => {
+      if (focusFirst()) return;
+      // The empty list takes the keyboard itself, so Esc leaves it.
+      rootEl?.focus();
+      return 'No projects yet';
+    }
+  }));
+
+  function handleEmptyKeydown(e: KeyboardEvent) {
+    if (e.key !== 'Escape' || e.target !== e.currentTarget) return;
+    e.preventDefault();
+    onLeave?.();
+  }
+
   export function hasFocus(): boolean {
     return !!rootEl?.contains(document.activeElement);
   }
@@ -236,7 +253,7 @@
     }
     if (row.kind === 'leaf') {
       openNode(row.member.node.activate, overlayManager);
-      if (!stay) onFocusWork?.();
+      if (!stay) onFocusWork?.(workFocusOf(row.member.node.activate));
       return;
     }
     if (row.kind === 'project' && isEmptyPinned(row.group)) {
@@ -406,7 +423,7 @@
         if (e.ctrlKey && !e.shiftKey && !e.altKey) {
           e.preventDefault();
           e.stopPropagation();
-          railStore.noteConsumedKey('Ctrl+W', 'Ctrl+W closes a desktop. Focus a desktop row in Sessions to do that.');
+          railStore.noteConsumedKey('Ctrl+W', 'Ctrl+W closes a desktop. Focus a row in Desktops to do that.');
         }
         return;
       default:
@@ -517,7 +534,8 @@
   const summaryProjects = $derived(projectSummaryStore.projects);
 </script>
 
-<div class="projects" bind:this={rootEl} data-testid="projects-lens">
+<!-- svelte-ignore a11y_no_static_element_interactions (focusable only while empty, by a command, so Esc can leave it) -->
+<div class="projects" bind:this={rootEl} data-testid="projects-lens" tabindex="-1" onkeydown={handleEmptyKeydown}>
   <!-- The live per-project gauges (what used to sit at the foot of the dock): each host's
        project.summary, merged; a line opens the project's detail panel. -->
   {#if summaryProjects.length > 0}
@@ -616,7 +634,7 @@
               <span class="tx"><span class="l1"><span class="t">Other terminals</span>{#if !row.open}<span class="count" data-testid="projects-other-count">{row.count}</span>{/if}</span></span>
             </div>
           {:else if row.kind === 'leaf'}
-            <!-- The process it shows, so an agent's row is named as in Sessions (who runs, which project), not by
+            <!-- The process it shows, so an agent's row is named as in Desktops (who runs, which project), not by
                  its command line. -->
             {@const memberNode = row.member.node}
             {@const proc = memberNode.kind === 'process'
@@ -799,6 +817,7 @@
   }
 
   .projects {
+    outline: none;
     display: flex;
     flex-direction: column;
     padding-bottom: 8px;

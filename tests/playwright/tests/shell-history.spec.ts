@@ -1,3 +1,4 @@
+// e2e: windows: not yet tried on Linux
 /**
  * Shell-style history on the command bar, end to end against a real session (bash mode, the default):
  * Ctrl+R finds and runs, `!!` expands and shows what ran, Up with text typed searches by prefix, a block's Rerun runs

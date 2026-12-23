@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { baseName, collapseHome, formatPlacePath, isCaseInsensitivePlatform, middleElide } from './path-display';
+import { baseName, collapseHome, formatPlacePath, isCaseInsensitivePlatform, middleElide, splitPlacePath } from './path-display';
 
 describe('baseName', () => {
   it('handles both separators', () => {
@@ -36,12 +36,14 @@ describe('collapseHome', () => {
     expect(collapseHome('/home/jdoe', '/home/jdoe')).toBe('~');
     expect(collapseHome('/home/jdoe/src', '/home/jdoe')).toBe('~/src');
     expect(collapseHome('C:\\Users\\jdoe\\src', 'C:\\Users\\jdoe')).toBe('~\\src');
+    expect(collapseHome('/home/CORP\\jdoe/src/web', '/home/CORP\\jdoe')).toBe('~/src/web');
   });
 
   it('only collapses on a segment boundary', () => {
     // /home/jdoe2 is a different user. The previous prompt logic used a bare startsWith and
     // rendered this as "~2".
     expect(collapseHome('/home/jdoe2', '/home/jdoe')).toBe('/home/jdoe2');
+    expect(collapseHome('/home/jdoe\\old/src', '/home/jdoe')).toBe('/home/jdoe\\old/src');
   });
 
   it('respects the session platform for case, not the browser', () => {
@@ -81,6 +83,9 @@ describe('formatPlacePath — keep the head and the end', () => {
     ['~/work/a-very-long-experimental-component-name', null, 'linux', 22, '~/…/a-very…ent-name'],
     ['/srv/data/client-site', null, 'linux', 17, '/…/client-site'],
     ['/srv/data/a-very-long-experimental-component-name', null, 'linux', 12, '…ent-name'],
+    ['/srv/data/x/client\\api', null, 'linux', 14, '/…/client\\api'],
+    ['~/data/x/client\\api', null, undefined, 15, '~/…/client\\api'],
+    ['~/data\\x\\client\\api', null, 'windows', 14, '~/…/client/api'],
   ])('%s at %s ch', (path, home, platform, max, shown) => {
     expect(formatPlacePath(path, home, platform, max)).toBe(shown);
   });
@@ -94,6 +99,24 @@ describe('formatPlacePath — keep the head and the end', () => {
   it('keeps as many whole trailing segments as fit', () => {
     expect(formatPlacePath('/a/b/c/dd/ee', null, 'linux', 10)).toBe('/…/c/dd/ee');
     expect(formatPlacePath('/a/b/c/dd/ee', null, 'linux', 8)).toBe('/…/dd/ee');
+  });
+});
+
+describe('splitPlacePath', () => {
+  it.each([
+    ['~/work/web', '~/work', '/web'],
+    ['~/web', '~', '/web'],
+    ['~', '', '~'],
+    ['/', '', '/'],
+    ['/srv', '', '/srv'],
+    ['/srv/app/', '/srv', '/app/'],
+    ['C:\\', '', 'C:\\'],
+    ['C:\\repo', 'C:', '\\repo'],
+    ['~\\work\\web', '~\\work', '\\web'],
+    ['/srv/client\\api', '/srv', '/client\\api'],
+    ['', '', ''],
+  ])('%s', (shown, lead, name) => {
+    expect(splitPlacePath(shown)).toEqual({ lead, name });
   });
 });
 

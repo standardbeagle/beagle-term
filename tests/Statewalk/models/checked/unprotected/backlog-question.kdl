@@ -1,0 +1,73 @@
+// UNPROTECTED VARIANT of ../backlog-question.kdl, for evidence only: the tick reads the question and tells nobody
+// `statewalk check` on it must report the invariant violation; testwalk does not run it.
+// A backlog item says what its agent asks, and stops saying it (BacklogService.BroadcastWaits, BacklogLens, the Inbox).
+//
+// The backlog starts an agent in a terminal no desktop shows. When the agent stops at a question, nothing about the ITEM
+// changes: it is still running. So the daemon compares what each running item's terminal is doing and asking with what it
+// last told the windows, on every tick, and tells them when it differs. The user answers in the terminal; the agent can
+// also end with its question open.
+//
+// Safety: once a tick has run, the row shows the question exactly while the agent asks it (`asked-is-shown`,
+// `answered-is-gone`).
+// The unprotected variant (unprotected/backlog-question.kdl) tells the windows only when a QUEUED item's reason to wait
+// changes, as before: the agent waits on the user and the row says nothing.
+//
+// Check and TLC only: the agent's own prompt is not something the daemon's driver can host. BacklogServiceTests
+// (What_a_running_item_asks_is_announced_when_it_changes_and_only_then) and BacklogLens.mounted.test.ts drive the cases.
+model "unprotected-backlog-question"
+fixture "a-running-backlog-item"
+
+actor "user" role="user"
+actor "agent" role="agent"
+actor "daemon" role="daemon"
+
+machine "Agent" {
+    state "Working" initial=#true observe="the agent works"
+    state "Asking" observe="the agent waits at its own question"
+    state "Ended" terminal=#true observe="the agent's terminal has exited"
+    instance "a"
+
+    action "ask" environment=#true description="the agent stops at a question: trust this folder, allow this command" {
+        move from="Working" to="Asking"
+        roles "agent"
+        effect instance="t" from="Told" to="Due"
+    }
+    action "answer" description="the user answers in the terminal; no window answers for them" {
+        move from="Asking" to="Working"
+        roles "user"
+        effect instance="t" from="Told" to="Due"
+    }
+    action "exit" environment=#true description="the agent ends, with or without an open question" {
+        move from="Working" to="Ended"
+        move from="Asking" to="Ended"
+        roles "agent"
+        effect instance="t" from="Told" to="Due"
+    }
+}
+
+machine "Row" {
+    state "Silent" initial=#true terminal=#true observe="the row shows no question"
+    state "Asks" terminal=#true observe="the row shows the question and the button to its terminal"
+    instance "r"
+}
+
+machine "Tick" {
+    state "Told" initial=#true terminal=#true observe="the windows have what the daemon last read"
+    state "Due" observe="something changed since the last tick"
+    instance "t"
+
+    action "tell-question" description="the tick reads a question it has not told the windows" {
+        move from="Due" to="Told"
+        roles "daemon"
+        requires "a is Asking" bound=#true
+    }
+    action "tell-nothing" description="the tick reads that nothing is asked any more" {
+        move from="Due" to="Told"
+        roles "daemon"
+        requires "a is Working or a is Ended" bound=#true
+        effect instance="r" from="Asks" to="Silent"
+    }
+}
+
+invariant "asked-is-shown" "(t is Told and a is Asking) => r is Asks"
+invariant "answered-is-gone" "(t is Told and r is Asks) => a is Asking"

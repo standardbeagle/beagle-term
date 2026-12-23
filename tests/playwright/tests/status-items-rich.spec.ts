@@ -1,3 +1,4 @@
+// e2e: windows: needs bctl or the tmux shim beside the dev daemon, which only a Windows Debug build makes
 /**
  * Rich status items, end to end (docs/features/status-items.md, "Rich items"): a real `bctl status set --rich` from a
  * terminal reaches the status bar as segments with their own tone, meter and click, and its structured tooltip opens

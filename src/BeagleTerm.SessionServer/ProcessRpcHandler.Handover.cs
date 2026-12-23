@@ -70,6 +70,8 @@ internal sealed partial class ProcessRpcHandler
             ReportTo = reportTo.Parent,
             ReportToCommand = reportTo.Command,
             ProvenParent = _provenParent.TryGetValue(id, out var parent) ? parent : null,
+            StartedBy = _startedBy.TryGetValue(id, out var starter) ? starter : null,
+            StartersRecorded = true,
             EndWithParentLabel = _endWithParent.TryGetValue(id, out var label) ? label : null,
             RunOnce = managed.RunOnce,
             EndsWithParent = managed.EndsWithParent,
@@ -84,6 +86,7 @@ internal sealed partial class ProcessRpcHandler
             Activity = managed.DescribeActivity(),
             Turn = DescribeTurn?.Invoke(id) ?? new HandedTurn(),
             Attention = _attention.TryGetValue(id, out var noted) ? new HandedAttention(noted.Waiting, noted.Noted, noted.LastNoteAt) : null,
+            HeldResume = managed.HeldResume?.Hand(),
         };
     }
 
@@ -105,6 +108,7 @@ internal sealed partial class ProcessRpcHandler
         _tags.TryRemove(id, out _);
         _reportTo.TryRemove(id, out _);
         _provenParent.TryRemove(id, out _);
+        _startedBy.TryRemove(id, out _);
         _endWithParent.TryRemove(id, out _);
         _lastScreenSinks.TryRemove(id, out _);
         _feeders.TryRemove(id, out _);
@@ -126,6 +130,8 @@ internal sealed partial class ProcessRpcHandler
         managed.RestoreReportedCwd(handed.ReportedCwd, handed.ReportedCwdHost);
         if (handed.ReportTo is { } reportTo) _reportTo[id] = (reportTo, handed.ReportToCommand ?? "");
         if (handed.ProvenParent is { } parent) _provenParent[id] = parent;
+        // An older donor recorded no starters: a proven parent is the one it can name.
+        RecordStarter(id, handed.StartersRecorded ? handed.StartedBy : handed.ProvenParent);
         if (handed.Attention is { } noted) _attention[id] = (noted.Waiting, noted.Noted, noted.LastNoteAt);
         if (handed.EndWithParentLabel is { } label) _endWithParent[id] = label;
         // Before the index: a window that lists it is told the turn it is in, not that it has none.
@@ -140,6 +146,7 @@ internal sealed partial class ProcessRpcHandler
             _chatQueue.Post(q => q.ContinueAfterHandoverAsync(id));
         }
         _operations?.Begin("process", id, managed.Model.SessionManagerId, managed.Model.Command);
+        managed.HeldResume = HeldShellResume.From(handed.HeldResume); // typed only once this daemon serves (StartHeldResumes)
         managed.AttachAndStartReading(null);
         ServerLog.Log($"process.adopt: id={id} pid={handed.Pid} sm={managed.Model.SessionManagerId} (live upgrade)");
     }

@@ -438,7 +438,7 @@ internal sealed class WorkspaceMessageHandler : IMessageHandler, IDisposable
 
     private async Task HandleWorkspaceOpenTabAsync(JsonElement payload)
     {
-        DiagnosticLog.Log($"workspace:openTab received, payload: {payload}");
+        DiagnosticLog.Log($"workspace:openTab received, payload: {PayloadLog.Shape(payload)}");
 
         // Every failure below names the tab that asked: `processId` is what the frontend matches
         // a failed connect on, and it comes back through these ids with the rest of them.

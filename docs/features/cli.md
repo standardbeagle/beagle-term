@@ -45,7 +45,7 @@ a tab. The CLI's home machine (where it was opened) is number 1 and is the CLI's
 | `ensureConsole {consoleId, homeHostKey, shell?}` | Makes the CLI's settings on first use, seeding the shell from the window's old per-desktop choice. |
 | `addMachineShell {consoleId, homeHostKey, hostKey, process, target?}` | Adds the machine with the next sticky number and its shell row, and targets it. Idempotent per machine: two quick adds answer one shell. |
 | `closeMachineShell {consoleId, hostKey}` | The user's own act. Retires the number (it leaves a gap), forgets the shell row, cancels the machine's waiting commands, and answers the row so the window ends its session. The home machine cannot be closed. |
-| `setConsoleTarget {consoleId, homeHostKey, hostKey?, shell?}` | Sets the sticky target and the shell (`pwsh` or `ps-bash`). |
+| `setConsoleTarget {consoleId, homeHostKey, hostKey?, shell?, ifTarget?}` | Sets the sticky target and the shell (`pwsh` or `ps-bash`). With `ifTarget` it is refused (`target-moved`) unless the target is still that machine. |
 | `foldIntoCli {processId, homeHostKey, hostKey}` | Makes an extra shell the CLI's shell for its machine (same session, nothing restarts). Refused (`machine-taken`) when the CLI already has a shell there. |
 
 Refusals are fixed text with a `reason` word (`not-cli`, `unknown-console`, `unknown-machine`, `home-machine`,
@@ -137,6 +137,10 @@ machine.
 - Past 12 finished rows on the far side of the oldest live one, the oldest fold under `▸ N earlier commands`.
 - Nothing live is ever collapsed or folded. Commands waiting for a machine that is still connecting show as
   `◌ cargo test · waiting for build-a` in the pane's corner, over the list and never in it, until they start.
+- **Opening and folding** keep the reader's place. At the end, opening or folding the last row leaves them at the end.
+  Any other row stays where it was pressed, also at the end; the next command typed takes them to the end again, as
+  after a scroll up. (Folding an older row at the very end can leave too little below it: the list then comes down to
+  the entry.) Output drawn late moves only a reader who is at the end.
 - **Entry at the top** mirrors the list: newest first, anchored at the top. A new row appears directly under the entry;
   a reader scrolled away keeps their place (the browser's scroll anchoring compensates for rows inserted above).
 
@@ -154,10 +158,11 @@ about a moved, waiting or ended command does not. `output-meets-command-bar.spec
   corner with the entry at the bottom, the bottom corner with it at the top — always away from the newest output. It
   is a zero-height sticky anchor in the scroller, always mounted (the scroller's stick-to-bottom reads a child coming
   and going as new output), so it takes no room in the list, and it fades while the output under it scrolls (not
-  while the pointer or the keyboard is on it, nor while something in it needs you). It carries the console's needs-you
-  items (amber; at most three, then `+N need you`), each going to its item wherever it moved, the undo offer for the
-  last move, the commands waiting for a machine, and the full live list. `Ctrl+Alt+L` focuses it (the live list opens when nothing else is showing), `←` / `→` move, `Esc` goes back
-  to the entry.
+  while the pointer or the keyboard is on it, nor while a command in it asks before it runs). It carries the undo offer
+  for the last move, the commands waiting for a machine, and the full live list. What needs you is not there: those
+  buttons stand for as long as the question does, and over a list too short to scroll they covered the first blocks'
+  own buttons. They are in the console's header. `Ctrl+Alt+L` (a focused terminal keeps that key) focuses the first of them, or the corner when nothing
+  needs you (the live list opens when nothing else is showing); `←` / `→` move, `Esc` goes back to the entry.
 - An error that needs attention tints the bar itself: a failed command or folder change (its line inside the bar), a
   connect that failed. A host that needs setup shows its setup card at the top of the output area.
 - With the entry at the top, the pane's headers (title, console header, notices) stay above the entry.
@@ -178,7 +183,8 @@ trail:
   tab's close) and **Shut down desktop…** (the existing confirmed shutdown). It can still be split beside, zoomed and
   resized.
 - **New process** (`Shift+Alt+N`, prefix `C`) opens a terminal pane to the right of the CLI running `pwsh` on the
-  CLI's target machine — never a second console. With no CLI yet it opens the Connection picker, as before.
+  CLI's target machine, in the folder the CLI's shell there is in — never a second console. With no CLI yet it opens
+  the Connection picker, as before.
 - `/wsl [distro]` and `/workspace user@host` add the machine to the CLI and target it, instead of opening a shell tab.
   Against a daemon without console ops they open a tab, as before.
 - Extra shells from before the migration stay as panes with their own minimal entry (see above).
@@ -228,7 +234,8 @@ The states are in [console-clear](../states/console-clear.md).
   straight in; several insert what they share and open the list. Command names, flags and variables still complete
   through the runspace, as in PowerShell mode.
 - **`Ctrl+Enter`** runs the line as a terminal in a new pane to the right, on the effective target, accepted in the
-  CLI's order (`place: pane-right`).
+  CLI's order (`place: pane-right`). On a line an [enhanced command](enhanced-commands.md) covers, it runs the standard
+  command in place instead.
 - **PsBash check.** With `ps-bash` and another machine as the target, Enter first asks that machine's session whether
   PsBash loaded (`bashMode:status`); if it did not: `PsBash didn't load on buildhost1. Run this as pwsh · Cancel`.
 - **The home shell** is the CLI's own runspace; `exit` does not end it (the host ignores `SetShouldExit`), and a shell
@@ -237,10 +244,14 @@ The states are in [console-clear](../states/console-clear.md).
 ## The console header, the full live list, and the running box
 
 - A 28 px header sits above the CLI's list: `›_ Console · buildhost2 · buildhost3 · 4 live · 1 needs you · ⋯`. Up to three
-  machine labels, the target first, then `+N machines`. The count opens the full live list. With `Live` on it says
-  `Live · 9 finished hidden · Show all`. Its `⋯` holds: the filter, `Undo last move` while it stands, `Stop all…` (asks first), and — against a daemon without console ops — the
+  machine labels, the target first, then `+N machines`. The count opens the full live list. After it
+  comes a button for each item that needs you (amber; up to three as the row has room, the rest `+N`), going to
+  its item wherever it moved. With `Live` on it says
+  `Live · 9 finished hidden · Show all`. Under 760 px wide the count says only `4 live` and the filter only `Show all` (`All` under 340 px),
+  so the ⋯ stays in the pane. Its `⋯` holds: the filter, `Undo last move` while it stands, `Stop all…` (asks first), and — against a daemon without console ops — the
   notice `This machine's BeagleTerm is older: commands to other machines open as tabs.`
-- **The full live list** (the header's count, `Ctrl+Alt+L`, or the leader menu's pane group, *Running from console*; it
+- **The full live list** (the header's count, the leader menu's pane group, *Running from console*, or `Ctrl+Alt+L` when
+  nothing needs you and the corner shows no button; it
   opens in the pane's corner and takes the keyboard): everything the console started that is running, grouped by where
   it is — *In this console*, *Docked*, *In another pane or desktop*. Each row has the project, the session's title or
   its agent (never the line that started it: that is the tooltip), its state and last sign of life, `Go to`, `Bring back`
@@ -297,7 +308,10 @@ The states are in [console-clear](../states/console-clear.md).
   `⊘ cancelled · Retry`, `⊘ couldn't connect · Retry · Test connection` (the error is the row's tooltip). Cancel asks
   the transport to stop (`workspace:cancel`) and settles the row at once, so its waiting commands fail and nothing runs
   later or elsewhere; a connect that lands after a Cancel is ended, not kept. A connect that fails on its own also
-  raises the `Connection failed` toast (and, for a typed host, opens the connection test, as the tab did). Cancel on
+  raises the `Connection failed` toast (and, for a typed host, opens the connection test, as the tab did). It also
+  writes one entry in the output with the reason and Edit, Retry and Back to a connected machine, and the line goes
+  back to the machine it was on (`setConsoleTarget` with `ifTarget`), unless something is typed on it or another
+  machine was chosen since: what is typed for one machine never runs on another by itself. Cancel on
   a profile in the picker cancels the console machine connecting there too. Re-adding a failed machine connects it
   again. Programmatic paths that name a desktop on a host — `?auto-session=wsl://…`, `bctl desktop new --host`,
   a host row's `New desktop on …` — still make that desktop.

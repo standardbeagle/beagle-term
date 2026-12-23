@@ -451,7 +451,8 @@ public sealed class FleetRunHistoryTests
 /// <summary>The run history on disk (<see cref="FleetRunHistoryFile"/>): staged, verified, bounded, and never lost to a bad read.</summary>
 public sealed class FleetRunHistoryFileTests : IDisposable
 {
-    private readonly string _dir = Path.Combine(Path.GetTempPath(), "bt-fleet-history-" + Guid.NewGuid().ToString("N"));
+    private readonly TestTempDir _dirTemp = TestTempDir.Create("fleet-history");
+    private string _dir => _dirTemp.Path;
     private string PathOf => Path.Combine(_dir, "fleet-run-history.json");
 
     private static List<FleetRunHour> SomeHours()
@@ -528,14 +529,15 @@ public sealed class FleetRunHistoryFileTests : IDisposable
 
     public void Dispose()
     {
-        try { Directory.Delete(_dir, recursive: true); } catch (IOException) { } catch (UnauthorizedAccessException) { }
+        _dirTemp.Dispose();
     }
 }
 
 /// <summary>Reading a machine's records (<see cref="FleetRunCollector"/>): counted once, saved, a failure said and not counted.</summary>
 public sealed class FleetRunCollectorTests : IDisposable
 {
-    private readonly string _dir = Path.Combine(Path.GetTempPath(), "bt-fleet-collect-" + Guid.NewGuid().ToString("N"));
+    private readonly TestTempDir _dirTemp = TestTempDir.Create("fleet-collect");
+    private string _dir => _dirTemp.Path;
 
     private sealed class Transport(string machine) : ITmanTransport
     {
@@ -637,6 +639,21 @@ public sealed class FleetRunCollectorTests : IDisposable
         Assert.Equal((true, (string?)null), (late.Behind, late.Error));
     }
 
+    /// <summary>A run that ends hours from now is a wrong clock's. It is not counted, and the machine says so: its day was empty without a word.</summary>
+    [Fact]
+    public async Task RunsThatEndInTheFuture_AreSaid()
+    {
+        using var c = new FleetRunCollector(null, new FakeTimeProvider(FleetRunHistoryTests.T0));
+        Answers(c, new TmanResult(0, FleetRunHistoryTests.Listing(
+            FleetRunHistoryTests.Run("ok", FleetRunHistoryTests.T0.AddMinutes(-5)),
+            FleetRunHistoryTests.Run("f1", FleetRunHistoryTests.T0.AddHours(3)),
+            FleetRunHistoryTests.Run("f2", FleetRunHistoryTests.T0.AddHours(3))), "", false, false));
+        Assert.Equal(1, await c.CollectAsync("buildhost3", "buildhost3", new Transport("buildhost3"), 32, CancellationToken.None));
+        var col = Assert.Single(c.Collection());
+        Assert.Equal("its clock is ahead: 2 runs that end in the future are not counted", col.Error);
+        Assert.NotNull(col.CollectedAt);
+    }
+
     /// <summary>A stream that gives a few bytes at a time, so a run, a name and a character each fall across two reads.</summary>
     private sealed class Dribble(byte[] bytes, int step) : MemoryStream(bytes)
     {
@@ -667,6 +684,6 @@ public sealed class FleetRunCollectorTests : IDisposable
 
     public void Dispose()
     {
-        try { Directory.Delete(_dir, recursive: true); } catch (IOException) { } catch (UnauthorizedAccessException) { }
+        _dirTemp.Dispose();
     }
 }

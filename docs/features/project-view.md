@@ -14,8 +14,9 @@ Each host's session server answers `project.summary` (capability `projectsummary
 
 | Section | Shows | Source on the host |
 | --- | --- | --- |
-| Timing | time the project has had terminals; agents' time working / waiting on the user / idle; when an agent last waited, or since when one waits | `ActivityLedger`, fed by `ActivityPublisher`'s 1s classification tick (in memory; a gap over 30s is not charged) |
-| Agents | terminals and agents by state, each with its branch, state duration and time split; a button to show the terminal | live `ManagedProcess`es, `ActivityClassifier`, `RepoIdentityCache` |
+| Waiting on you | first, and only while something waits: each question as the daemon read it, longest wait first, who asks it, and one button that opens the terminal at the question | `ActivityWhy`, the one why-line `process.listActivity` also sends (`terminals[].why`) |
+| Timing | time the project has had terminals; agents' time working / waiting on the user / idle; when an agent last waited | `ActivityLedger`, fed by `ActivityPublisher`'s 1s classification tick (in memory; a gap over 30s is not charged) |
+| Agents ("Also here" while something waits) | the terminals and agents that do not wait on the user, by state, each with its branch, state duration and time split; a button to show the terminal | live `ManagedProcess`es, `ActivityClassifier`, `RepoIdentityCache` |
 | Resources | CPU (% of one core), resident memory and process count of each terminal's process tree, listening ports, totals | `/proc` (`ProcessTreeProbe`; Linux and WSL — other hosts show a dash) |
 | Tests & Builds | per check (kind + tool): last 12 outcomes, pass count, median duration, direction; flaky suspects (a test that failed and whose check later passed); recent runs | `CheckStore` (bounded: 100 finished runs, persisted in `checks.json`) |
 | Features | each working tree (branch or linked worktree) with terminals in it, agent count, last commit | `RepoIdentityCache`; `git log -1` in detail mode only (cached 60s, 3s budget) |
@@ -81,8 +82,34 @@ key}` it asks one host for one project in detail. The page merges hosts by the w
 `lib/utils/project-summary.ts`. States use the shared activity vocabulary (`activity-state.ts`,
 `StateRing`).
 
+**What waits on the user is said once, first.** The panel used to say "needs you" five times and never what was asked.
+The question is `why.detail`, decided by the daemon and never worked out by a view; the dock's project line carries the
+same text in its tooltip (`waitingReason`).
+
+**A question can be answered where it is shown, when the daemon read all of it.** `ProjectTerminal.prompt` holds the
+question, the text it is about and every choice in the program's own words (`PromptReader`: Claude Code's folder trust
+question and its "Do you want to …?" / "Would you like to …?" menus). Anything it is not certain of has no `prompt`, and
+the terminal is the only place to answer. `PromptChoices.svelte` (panel and phone) draws the choices alike and selects none.
+A press sends `project:answerPrompt {hostKey, processId, promptId, choice, label}`; the backend passes it to that host's
+`process.answerPrompt`, which takes it only from a window, reads the screen again, moves the pointer to the choice, checks
+that it stands there, and presses Enter. When the question changed, another device answered it, or the terminal ended,
+nothing is sent and the reason stands beside the choices. A reply that never comes says to look at the terminal, never
+that nothing was sent. States and races: `docs/states/prompt-answer-race.md`.
+
+An answered question has no buttons while it stays on the screen, also when the screen is empty for a moment as the program
+draws it anew. The daemon watches it from the answer on, whether or not a window looks. Once it has been away for a second,
+the same words are a new question with buttons of its own; asked again sooner, it is answered in its terminal
+(`docs/states/prompt-asked-again.md`).
+
+While something waits, the tests, prompts and figures are behind one "Details" line, which still says when a check failed;
+with nothing waiting they are shown. Once they were on screen, a question that arrives does not fold them away.
+
+**Opening a terminal has one owner**, `lib/stores/show-terminal.ts`, used by the panel and the dock's Unplaced section:
+the pane that shows it, else its closed desktop brought back, else put on the desktop in front (an agent started from
+the backlog is on none). When the window cannot, `whyNotShown` says why beside the button (`ShowTerminalButton`).
+
 Components (`lib/components/project/`): `ProjectDockLines`, `ProjectRunSparkline`, `ProjectPanel`,
-and one component per section (`ProjectTimingSection`, `ProjectAgentsSection`,
+and one component per section (`ProjectWaitingSection`, `ProjectTimingSection`, `ProjectAgentsSection`,
 `ProjectResourcesSection`, `ProjectChecksSection`, `ProjectFeaturesSection`,
 `ProjectPromptsSection`), each taking a merged `ProjectView` so another client can reuse them.
 
@@ -92,7 +119,8 @@ A project sheet's **Summary** tab (`src/mobile/components/ProjectSummary.svelte`
 sections as one column of cards. A phone's project is one host's project, so it asks that host for
 that project in detail, `project:summary {hostKey, key}` (in the device gate's Observe scope), and
 reads the answer with `parseSummaryHosts` + `mergeProjects` (`src/mobile/project-summary-model.ts`).
-It asks only while the tab shows and the page is visible, every 5s. Whole rows are the tap targets: an
+It asks only while the tab shows and the page is visible, every 5s. A question's choices stand under
+its row for a device that may respond (`project:answerPrompt` is in the Respond scope). Whole rows are the tap targets: an
 agent opens its terminal, a prompt expands to what its turn did and opens its terminal. Bars are SVG,
 since the phone's CSP allows no style attributes.
 

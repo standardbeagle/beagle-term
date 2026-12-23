@@ -7,6 +7,8 @@
  * suspects, a turn's links); the page merges hosts and draws. The mobile client reads the same shapes.
  */
 
+import type { ActivityWhy } from '$lib/utils/activity-why';
+
 /** The daemon's activity vocabulary; the page maps it onto the shared ring states (activity-state.ts). */
 export type DaemonProjectState = 'needs-input' | 'working' | 'idle' | 'unknown';
 
@@ -43,6 +45,23 @@ export interface ProjectResources {
   ports: number[];
 }
 
+/** One choice of an agent's own menu: `label` is the program's exact words, `title`/`effect` ours for the ones we know. */
+export interface PromptChoice {
+  index: number;
+  label: string;
+  note: string | null;
+  title: string | null;
+  effect: string | null;
+}
+
+/** The question on a terminal's screen with every choice it offers (daemon `PromptReader`); answered by `project:answerPrompt`. */
+export interface ProjectPrompt {
+  id: string;
+  question: string;
+  detail: string[];
+  choices: PromptChoice[];
+}
+
 export interface ProjectTerminal {
   processId: string;
   name: string;
@@ -60,6 +79,10 @@ export interface ProjectTerminal {
   needsInputMs: number;
   idleMs: number;
   lastNeedsInputAtMs: number | null;
+  /** The daemon's why-line: what it waits on (activity-why.ts formats it). Absent from an older daemon. */
+  why?: ActivityWhy;
+  /** Only when the daemon read the whole question with certainty; without it, the terminal is the place to answer. */
+  prompt?: ProjectPrompt;
 }
 
 export type CheckState = 'running' | 'passed' | 'failed' | 'cancelled';

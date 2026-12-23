@@ -1,3 +1,4 @@
+// e2e: windows: local shell or ConPTY terminal
 /**
  * A file dropped or pasted into a terminal goes to the terminal's host and its path is put at the prompt — any file,
  * not only an image (docs/design/web-client/DESIGN.md, "Files"; one mechanism with the phone's attach button). And a

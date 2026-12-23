@@ -128,6 +128,10 @@ internal sealed record HandedProcess
     public string? ReportTo { get; init; }
     public string? ReportToCommand { get; init; }
     public string? ProvenParent { get; init; }
+    /// <summary>The terminal whose program started this one, or null when none did (see <see cref="StartersRecorded"/>).</summary>
+    public string? StartedBy { get; init; }
+    /// <summary>The donor recorded who started what, so a null <see cref="StartedBy"/> means nobody; an older one did not.</summary>
+    public bool StartersRecorded { get; init; }
     public string? EndWithParentLabel { get; init; }
     public bool RunOnce { get; init; }
     public bool EndsWithParent { get; init; }
@@ -156,8 +160,54 @@ internal sealed record HandedProcess
     public HandedTurn? Turn { get; init; }
     /// <summary>Whether its parent was told it needs input (the note is sent once per wait); absent when it never waited.</summary>
     public HandedAttention? Attention { get; init; }
+    /// <summary>The line that resumes its agent, while it is held (<see cref="HeldShellResume"/>); absent when none is, and from an older donor.</summary>
+    public HandedShellResume? HeldResume { get; init; }
     /// <summary>A pipes process: its line-protocol state.</summary>
     public HandedPipeState? PipeState { get; init; }
+}
+
+/// <summary>An agent's resume line not yet typed into its restarted shell: the ledger decision it came from, and the command.</summary>
+internal sealed record HandedShellResume
+{
+    public required string ProcessId { get; init; }
+    public string? Agent { get; init; }
+    public bool Continue { get; init; }
+    public string Why { get; init; } = "";
+    public string Cut { get; init; } = "";
+    public string Action { get; init; } = "";
+    public string? Cwd { get; init; }
+    public bool ByHandOnly { get; init; }
+    /// <summary>It may have been typed already: the successor offers it, and does not type it by itself.</summary>
+    public bool MayBeTyped { get; init; }
+    /// <summary>The user closed its note: the successor does not put it back.</summary>
+    public bool NoteClosed { get; init; }
+    public List<string> Argv { get; init; } = [];
+    /// <summary>The conversation this shell held before another agent was started in it by hand: offered once this one is resumed.</summary>
+    public HandedShellResume? Then { get; init; }
+
+    /// <summary>How many conversations one shell keeps waiting behind each other.</summary>
+    internal const int MaxWaiting = 8;
+
+    /// <summary>
+    /// For a daemon that can't know whether it was typed already: only the user's press types it. A note closed while the
+    /// line would still have been typed by itself comes back, for now it takes a press.
+    /// </summary>
+    internal HandedShellResume LeftToUser() => this with { MayBeTyped = true, NoteClosed = NoteClosed && (MayBeTyped || ByHandOnly) };
+
+    /// <summary>For the time another agent runs in the shell: the user's to resume, with a note of its own.</summary>
+    internal HandedShellResume Waiting() => this with { ByHandOnly = true, NoteClosed = false, Then = Shorten(Then, MaxWaiting - 1) };
+
+    /// <summary>The user turned auto-continue off: resumed when they press, and told nothing then. Those behind it too.</summary>
+    internal HandedShellResume NotContinued() => this with { Continue = false, Then = Then?.NotContinued() };
+
+    private static HandedShellResume? Shorten(HandedShellResume? then, int left)
+    {
+        if (then is null) return null;
+        if (left > 0) return then with { Then = Shorten(then.Then, left - 1) };
+        for (var gone = then; gone is not null; gone = gone.Then)
+            ServerLog.Log($"shellResume: more than {MaxWaiting} conversations wait for one shell: {gone.Agent} {Shutdown.ShellAgentResume.ConversationId(gone.Argv) ?? "-"} is not kept");
+        return null;
+    }
 }
 
 /// <summary>
@@ -172,6 +222,17 @@ internal sealed record HandedActivity
     public HandedReport? Reported { get; init; }
     public bool HasReportedBackground { get; init; }
     public ActivityClassifier.BackgroundWork? ReportedBackground { get; init; }
+    /// <summary>The rest of the agent's Stop account; null from a build that did not keep it: "not told".</summary>
+    public HandedStop? Stop { get; init; }
+    /// <summary>When the newest report that says where the turn is fired, and the background report in force; null from an
+    /// older build. A hook that fired before the upgrade and lands after it is ordered against these.</summary>
+    public DateTime? TurnFloor { get; init; }
+    public DateTime? BackgroundFired { get; init; }
+    /// <summary>When a subagent that stopped last saw work still running: the account of a Stop older than that says too little.</summary>
+    public DateTime? SubagentSawWorkAt { get; init; }
+    /// <summary>The Claude session whose hooks speak for the terminal, and since when.</summary>
+    public string? AgentSession { get; init; }
+    public DateTime? AgentSessionSince { get; init; }
     public bool TurnOverSinceReport { get; init; }
     public ActivityClassifier.BackgroundWork? HeldFor { get; init; }
     public DateTime? HeldAt { get; init; }
@@ -196,6 +257,8 @@ internal sealed record HandedActivity
     /// own turn after the upgrade.
     /// </summary>
     public List<string>? Announced { get; init; }
+    /// <summary>The subagents said to have ended, with when: a start of one that lands late starts nothing.</summary>
+    public List<HandedEnd>? EndedSubagents { get; init; }
     /// <summary>
     /// What the screen was last read as. A prompt or an idle footer holds through its own repaints only against the reading
     /// before it: without that an idle agent that had just drawn read "working" after the upgrade, which began a turn and
@@ -212,7 +275,7 @@ internal sealed record HandedActivity
     [JsonIgnore]
     internal bool IsEmpty => Lifecycle is null && Reported is null && !HasReportedBackground && HeldFor is null
         && UserWaits is null && LapsedWait is null && LastOutputAt is null && Tools is null && Subagents is null
-        && LastHookAt is null && SessionEndedAt is null && Announced is null && Screen is null && Steps is null
+        && LastHookAt is null && SessionEndedAt is null && Announced is null && EndedSubagents is null && SubagentSawWorkAt is null && Screen is null && Steps is null
         && RunningTasks is null && Draft is null;
 }
 
@@ -245,13 +308,24 @@ internal sealed record HandedOutcome(DateTime At, string? Said);
 /// <summary>A linked child's needs-input note: whether it waits, whether this wait was told, and when the last note went.</summary>
 internal sealed record HandedAttention(bool Waiting, bool Noted, DateTime? LastNoteAt);
 
+/// <summary>A subagent that ended, and when the hook that said so fired.</summary>
+internal sealed record HandedEnd(string Id, DateTime At);
+
 /// <summary>One tool call or subagent the agent's hooks said is running: its id, what it is, and since when.</summary>
 internal sealed record HandedWork(string Id, string What, DateTime Since);
 
-/// <summary>A lifecycle report; <see cref="InputSinceMark"/> is how many writes reached the terminal after it.</summary>
-internal sealed record HandedLifecycle(string State, string Source, string? Evidence, DateTime At, long InputSinceMark, DateTime? Fired = null);
+/// <summary>
+/// A lifecycle report; <see cref="InputSinceMark"/> is how many writes reached the terminal after it, and
+/// <see cref="AnswersSinceMark"/> how many keys that can answer a question (null from a donor that did not count them:
+/// any write then counts as an answer, as it did there).
+/// </summary>
+internal sealed record HandedLifecycle(string State, string Source, string? Evidence, DateTime At, long InputSinceMark, DateTime? Fired = null, long? AnswersSinceMark = null);
 
-internal sealed record HandedReport(string State, string? Evidence, DateTime At);
+/// <summary>What the agent's Stop said beside its background tasks (<c>ManagedProcess.StopAccount</c>).</summary>
+internal sealed record HandedStop(int? WakeUps, bool? Asked, DateTime At);
+
+/// <summary>An RPC report; <see cref="MovedAt"/> is the last key that moved about its question without answering it.</summary>
+internal sealed record HandedReport(string State, string? Evidence, DateTime At, DateTime? MovedAt = null);
 
 internal sealed record HandedUserWait(string Thread, string Evidence, DateTime? At = null);
 

@@ -1,3 +1,4 @@
+// e2e: windows: local shell or ConPTY terminal
 import { test, expect } from '../fixtures/shared';
 import type { Page } from '@playwright/test';
 import fs from 'node:fs';
@@ -51,7 +52,7 @@ async function startWaitingAgent(page: Page) {
   await expect(page.locator('[data-testid="dock-fleet-host"][data-host="e2e-box"]'))
     .toHaveAttribute('aria-label', /agents 1 of 1/, { timeout: POLL_BUDGET });
   const before = await page.locator(`${ACTIVE} [data-testid="pty-slot-wait"]`).count();
-  // --version: if the box has a real claude, what starts ends at once.
+  // `claude` is the mock here (BEAGLE_CLAUDE_PATH, AiCliOverride); the box's own is never started.
   await textarea(page).fill('/x claude --version');
   await textarea(page).press('Enter');
   await expect(page.locator(`${ACTIVE} [data-testid="pty-slot-wait"]`)).toHaveCount(before + 1, { timeout: 30_000 });
@@ -256,7 +257,7 @@ test.describe('fleet allocation (fake tman)', () => {
     await expect(startAgain).toBeVisible();
 
     // The note lives on the execution in the store: away and back, it is still there. The desktops are
-    // listed under the rail's Sessions lens (the wait was read from its Fleet lens).
+    // listed under the rail's Desktops lens (the wait was read from its Fleet lens).
     await selectSessionsLens(page);
     const activeIndex = await tabs(page).evaluateAll((els) => els.findIndex((e) => e.classList.contains('active')));
     expect(activeIndex).toBeGreaterThanOrEqual(0);

@@ -13,13 +13,14 @@ namespace BeagleTerm.Tests.Templates;
 /// </summary>
 public sealed class AgentTemplateTests : IDisposable
 {
-    private readonly string _dir = Path.Combine(Path.GetTempPath(), "beagle-templates-" + Guid.NewGuid().ToString("N")[..8]);
+    private readonly TestTempDir _dirTemp = TestTempDir.Create("templates");
+    private string _dir => _dirTemp.Path;
 
     public AgentTemplateTests() => Directory.CreateDirectory(_dir);
 
     public void Dispose()
     {
-        try { Directory.Delete(_dir, recursive: true); } catch (IOException) { }
+        _dirTemp.Dispose();
     }
 
     private AgentTemplateStore Store() => new(() => _dir);

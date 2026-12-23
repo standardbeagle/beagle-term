@@ -1,3 +1,4 @@
+// e2e: linux
 /**
  * The desktop's link menu and "Save to computer" (link-actions.ts, the model the phone's link sheet shares;
  * files:saveLocal), on the computer's own session server.
@@ -142,7 +143,8 @@ test.describe('desktop link menu and save to computer', () => {
       // mouseup, which opened the viewer under the menu and took the terminal's focus).
       await expect(page.locator('.viewer-overlay')).toHaveCount(0);
       await expect(menu(page).locator('.context-menu-item')).toHaveText([
-        'Open in viewer', 'Open in editor', 'Save to this computer', 'Copy path', 'Insert path at prompt', 'Reveal in file tree'
+        'Open in viewer', 'Open in panel beside', 'Open in editor', 'Open its folder in panel',
+        'Save to this computer', 'Copy path', 'Insert path at prompt', 'Reveal in file tree'
       ]);
       await page.screenshot({ path: testInfo.outputPath('desktop-path-menu.png') });
       await page.getByTestId('link-menu-save-local').click({ timeout: 15_000 });

@@ -79,6 +79,8 @@ export function createPaneTabs(deps: PaneTabsDeps = { change: sendChange }) {
   /** What each pane holds right now, as its group last reported it (desktopId → host → keys). Not recorded. */
   // Reactive: what a pane holds decides how its terminal is drawn (hasTabs), also when no record changes.
   const present = new SvelteMap<string, readonly string[]>();
+  /** How often the user picked a tab here. Not reactive: only compared with an earlier reading. */
+  let picks = 0;
   const at = (desktopId: string, host: string) => `${desktopId}\n${host}`;
 
   const recordOf = (desktopId: string, host: string): PaneTabsRecord => byDesktop[desktopId]?.[host] ?? EMPTY_RECORD;
@@ -185,16 +187,21 @@ export function createPaneTabs(deps: PaneTabsDeps = { change: sendChange }) {
       if (!desktopId || !host) return CLI_TAB;
       return activeTab(recordOf(desktopId, host), keys);
     },
-    /** Brings a tab to the front of its pane. */
-    select(desktopId: string, host: string, key: string) {
-      if (change(desktopId, { type: 'select', host, key })) flushSync();
+    /** Brings a tab to the front of its pane. `byUser` false: a script or a program did, which is no pick of the user's. */
+    select(desktopId: string, host: string, key: string, byUser = true) {
+      if (!change(desktopId, { type: 'select', host, key })) return;
+      if (byUser) picks++;
+      flushSync();
     },
+    /** Grows with every tab the user picks in this window, so going to another tab and back is seen too. */
+    picks: (): number => picks,
     /** The next (or previous) tab of a pane to the front. False when the pane has no tabs to move between. */
     cycle(desktopId: string, host: string, step: 1 | -1 = 1): boolean {
       const keys = present.get(at(desktopId, host)) ?? [];
       if (keys.length < 2) return false;
       const to = nextTab(keys, activeTab(recordOf(desktopId, host), keys), step);
       change(desktopId, { type: 'select', host, key: to });
+      picks++;
       flushSync();
       return true;
     },

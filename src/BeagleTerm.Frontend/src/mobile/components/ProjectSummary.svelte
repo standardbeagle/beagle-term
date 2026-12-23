@@ -11,14 +11,16 @@
    */
   import { cardAgent } from '$lib/utils/card-identity';
   import { onDestroy, untrack } from 'svelte';
-  import type { ProjectView } from '$lib/types/project-summary';
+  import type { ProjectView, PromptChoice } from '$lib/types/project-summary';
+  import type { PromptAnswerResult } from '$lib/utils/prompt-answer';
   import { hostLabelOf } from '$lib/utils/host-name';
   import { formatBytes } from '$lib/utils/format-bytes';
   import { ACTIVITY_STATE_LABEL } from '$lib/utils/activity-state';
   import {
-    agoText, durationText, promptHeadline, runText, terminalActivityState, TREND_WORD, TURN_OUTCOME_WORD
+    agoText, durationText, promptHeadline, runText, terminalActivityState, TREND_WORD, TURN_OUTCOME_WORD, waitingTerminals
   } from '$lib/utils/project-summary';
   import StateRing from '$lib/components/StateRing.svelte';
+  import PromptChoices from '$lib/components/project/PromptChoices.svelte';
   import ProjectRunSparkline from '$lib/components/project/ProjectRunSparkline.svelte';
   import { SUMMARY_POLL_MS, timeSegments, type MobileSummary } from '../project-summary-model';
 
@@ -30,11 +32,13 @@
     active: boolean;
     /** Opens a terminal this phone lists; false when it lists no such terminal. */
     onjump: (processId: string) => boolean;
+    /** Sends a pressed choice of a question; absent when this phone may only look. */
+    onanswer?: (at: { hostKey: string; processId: string }, promptId: string, choice: PromptChoice) => Promise<PromptAnswerResult>;
     /** The ask cadence (tests shorten it). */
     pollMs?: number;
   }
 
-  let { load, project, active, onjump, pollMs = SUMMARY_POLL_MS }: Props = $props();
+  let { load, project, active, onjump, onanswer, pollMs = SUMMARY_POLL_MS }: Props = $props();
 
   let view = $state<ProjectView | null>(null);
   let error = $state<string | null>(null);
@@ -85,6 +89,13 @@
     notListed = onjump(processId) ? null : rowKey;
   }
 
+  /** Whatever came of the press, the question on the screen is another one now or still this one: ask again at once. */
+  async function answer(at: { hostKey: string; processId: string }, promptId: string, choice: PromptChoice): Promise<PromptAnswerResult> {
+    const result = await onanswer!(at, promptId, choice);
+    void ask();
+    return result;
+  }
+
   function toggle(id: string): void {
     open = { ...open, [id]: !open[id] };
   }
@@ -93,6 +104,8 @@
   const mem = (v: number | null) => (v === null ? '–' : formatBytes(v));
   const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? '' : 's'}`;
   const segments = $derived(view ? timeSegments(view.timing) : []);
+  /** What waits on the user, longest first: the question comes before every figure, as in the window's panel. */
+  const waiting = $derived(view ? waitingTerminals(view) : []);
   const runsById = $derived(new Map((view?.checks.recent ?? []).map((r) => [r.id, r])));
 </script>
 
@@ -110,6 +123,32 @@
   {:else}
     {@const t = view.timing}
     {@const c = view.counts}
+    {#if waiting.length > 0}
+      <section class="card" aria-labelledby="ms-waiting" data-testid="mobile-summary-waiting">
+        <h3 id="ms-waiting" class="attention">Waiting on you{waiting.length > 1 ? ` · ${waiting.length}` : ''}</h3>
+        {#each waiting as term (term.hostKey + '/' + term.processId)}
+          {@const rowKey = `waiting:${term.hostKey}/${term.processId}`}
+          {@const prompt = onanswer ? (term.prompt ?? null) : null}
+          <button type="button" class="row" onclick={() => jump(term.processId, rowKey)}
+            data-testid="mobile-summary-ask" data-process-id={term.processId}>
+            <span class="ring" aria-hidden="true"><StateRing state="needs-input" announce={false} /></span>
+            <span class="who">
+              <span class="ask">{prompt?.question ?? term.why?.detail ?? 'It asks something in its terminal.'}</span>
+              <span class="muted small">
+                {term.name}{term.agent ? ` · ${cardAgent(term.agent).label}` : ''}{term.stateSinceMs !== null ? ` · waiting ${durationText(now - term.stateSinceMs)}` : ''}
+                {#if term.hostKey !== 'local'} · {hostLabelOf(term.hostKey, term.hostLabel)}{/if}
+              </span>
+              <span class="answer" class:quiet={prompt !== null}>{prompt ? 'Open its terminal' : 'Answer in its terminal'}</span>
+            </span>
+            <span class="go" aria-hidden="true">›</span>
+          </button>
+          {#if notListed === rowKey}<p class="muted small" role="status">This phone does not list that terminal right now.</p>{/if}
+          {#if onanswer}
+            <PromptChoices {prompt} agent={term.agent} onAnswer={(promptId, choice) => answer(term, promptId, choice)} />
+          {/if}
+        {/each}
+      </section>
+    {/if}
     <section class="card" aria-labelledby="ms-timing" data-testid="mobile-summary-timing">
       <h3 id="ms-timing">Timing</h3>
       <dl class="facts">
@@ -462,9 +501,12 @@
     background: var(--surface-overlay);
   }
 
+  /* StateRing draws over its nearest positioned ancestor: without this one it framed the whole sheet. */
   .ring {
+    position: relative;
     flex: none;
     display: inline-flex;
+    border-radius: 50%;
     width: 22px;
     height: 22px;
   }
@@ -480,6 +522,22 @@
   .name {
     font-weight: 600;
     overflow-wrap: anywhere;
+  }
+
+  .ask {
+    font-size: 1.1em;
+    font-weight: 700;
+    overflow-wrap: anywhere;
+  }
+
+  .answer {
+    font-weight: 600;
+    color: var(--accent-orange, var(--intent-warning));
+  }
+
+  .answer.quiet {
+    font-weight: 500;
+    color: var(--text-muted);
   }
 
   .prompt {

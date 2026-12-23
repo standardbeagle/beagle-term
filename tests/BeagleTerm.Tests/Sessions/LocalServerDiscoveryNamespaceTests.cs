@@ -175,7 +175,7 @@ public class LocalServerDiscoveryNamespaceTests : IDisposable
     [Fact]
     public void Write_RecordsThisProcessesStartTime()
     {
-        LocalServerDiscovery.Write("/tmp/whatever.sock");
+        LocalServerDiscovery.Write("/work/whatever.sock");
 
         var lines = File.ReadAllText(LocalServerDiscovery.FilePath).Split('\n');
         Assert.Equal(3, lines.Length);
@@ -184,7 +184,7 @@ public class LocalServerDiscoveryNamespaceTests : IDisposable
 
         var live = LocalServerDiscovery.ReadLive();
         Assert.NotNull(live);
-        Assert.Equal("/tmp/whatever.sock", live!.SocketPath);
+        Assert.Equal("/work/whatever.sock", live!.SocketPath);
     }
 
     [Fact]

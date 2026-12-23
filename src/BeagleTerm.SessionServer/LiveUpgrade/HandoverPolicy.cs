@@ -113,7 +113,7 @@ internal static class HandoverPolicy
         "health", "auth", "server.shutdown", SessionServer.UpgradeMethod, SessionServer.ClientSupersedeMethod, ServerCapabilities.Method,
         Shutdown.ShutdownRpcHandler.Announce, Shutdown.ShutdownRpcHandler.Cancel, Shutdown.ShutdownRpcHandler.Status, Shutdown.ShutdownRpcHandler.PreviewMethod,
         // Terminals as streams: what is typed, resized or attached acts on the program or on this connection.
-        "process.input", "process.resize", "process.ackOutput", "process.attach", "process.detach", "process.foreground", "process.background",
+        "process.input", "process.answerPrompt", "process.takeUnread", "process.resize", "process.ackOutput", "process.attach", "process.detach", "process.foreground", "process.background",
         "process.resume", "process.watch", "process.unwatch", "process.createReadonly", "process.feed", "process.openUrl",
         "session.attach", "session.detach", "session.resize", "session.input",
         // Sessions, conversations and database connections: rebuilt, resumed or ended with this daemon, never handed over.
@@ -136,7 +136,7 @@ internal static class HandoverPolicy
         // Files and repositories of the host, which are on disk once written.
         "file.write", "http.send", "http.request", "secret.backup.now", "secret.backup.hook.test",
         // Reads.
-        "process.list", "process.listActivity", "process.preview", "process.transcript", "process.unplaced", "process.resolvePath",
+        "process.list", "process.listActivity", "process.preview", "process.transcript", "process.unplaced", "process.describeWork", "process.resolvePath",
         "pane.list", "pane.windows", "session.list", "operation.get", "operation.list", "template.list", "shell.list",
         "acp.list", "acp.agents", "acp.reviewRules", "acp.terminalRead", "ai.list", "copilot.transcript",
         "msg.directory", "msg.waiting", "msg.status", "events.query", "check.list", "check.get", "status.list",
@@ -158,7 +158,7 @@ internal static class HandoverPolicy
     /// Families served here throughout: <c>sm.*</c> and <c>ps.*</c> (a PowerShell session is rebuilt by the successor, which
     /// makes such requests wait until the old daemon has gone), and the capabilities that act on the host alone.
     /// </summary>
-    private static readonly string[] ServedFamilies = ["sm.", "ps.", "db.", "git.", "code.", "paste.", "procinfo.", "agentcmd.", "serve.", "capabilities."];
+    private static readonly string[] ServedFamilies = ["sm.", "ps.", "db.", "git.", "code.", "paste.", "procinfo.", "agentcmd.", "serve.", "claudeacct.", "capabilities."];
 
     /// <summary>
     /// The rule for <paramref name="request"/>. <paramref name="declared"/>: what the handler that serves it says

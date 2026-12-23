@@ -14,7 +14,7 @@ namespace BeagleTerm.Statewalk;
 /// <see cref="ClaudeHandoverDriver"/>: a /claude chat handed to a terminal and back;
 /// <see cref="DesktopsDriver"/>: DesktopRpcHandler over a temp desktops.db; <see cref="DaemonOverFiles"/>: messages,
 /// surfaces and posts over a temp posts.db; <see cref="HostConnectionDriver"/>: the window's connection manager over a
-/// fake host) and sends
+/// fake host; <see cref="BacklogSlotDriver"/>: a backlog's running cap over a claude terminal's hooks) and sends
 /// them the JSON-RPC requests <c>bctl</c> and the MCP tools send, each reset on a fresh test clock and a
 /// fresh temp directory. Nothing here opens a socket, reads the user's configuration or reaches a running daemon,
 /// so the user's own terminals and fleet are never touched. Which driver answers is chosen by the model's fixture.
@@ -67,7 +67,11 @@ static class Program
                                 MailboxDriver.Fixture => new MailboxDriver(),
                                 ProgramStatusDriver.Fixture => new ProgramStatusDriver(),
                                 ActivityQuietDriver.Fixture => new ActivityQuietDriver(),
+                                PromptAnswerDriver.Fixture => new PromptAnswerDriver(),
+                                PromptAskedAgainDriver.Fixture => new PromptAskedAgainDriver(),
+                                BacklogSlotDriver.Fixture => new BacklogSlotDriver(),
                                 HookOrderDriver.Fixture => new HookOrderDriver(),
+                                QuestionAskedDriver.Fixture => new QuestionAskedDriver(),
                                 OutcomeSettleDriver.Fixture => new OutcomeSettleDriver(),
                                 HandoverTurnTimesDriver.Fixture => new HandoverTurnTimesDriver(),
                                 ClaudeHandoverDriver.Fixture => new ClaudeHandoverDriver(Path.Combine(scratch, "ch" + Guid.NewGuid().ToString("N")[..8])),
@@ -129,6 +133,8 @@ static class Program
                     Console.Error.WriteLine($"driver: {request.Op} failed: {e}");
                     reply = Reply.Fault($"{request.Op}: {e.GetType().Name}: {e.Message}");
                 }
+                // What the step showed after an actor was held to the end of its park is not the product's doing.
+                if (request.Op is "perform" or "advance" or "observe" && SeamControl.Fault is { } neverLetGo) reply = Reply.Fault(neverLetGo);
                 await output.WriteLineAsync(JsonSerializer.Serialize(reply with { Id = request.Id }, Protocol.Json));
                 if (request.Op == "bye") break;
             }

@@ -34,12 +34,8 @@ const cliDir = resolve(__dirname, '../../../tools/bctl');
 const KNOWN: readonly [RegExp, string][] = [
   [/^contrast (.*inbox-card-context|span\[title="[^"]+ · )/, "an Inbox card's context line, drawn at 85 % opacity: several open changes are in InboxLens.svelte"],
   [/^contrast .*\.needs\.sg$/, "the needs-you mark on a light Inbox card, 4.45:1: with the line above"],
-  [/^contrast \.go-btn$/, "the shut-down dialog's red button, 4.1:1"],
-  [/^contrast \.md > p$/, "a question's text on its card, 3.8:1"],
-  [/^covered .*textarea\.input \| .*under focus-hint\b/, "the hint for leaving a terminal lies over the entry in a narrow window"],
   [/^small-target button(\[(pane|console|questions|dock|execution|filetree|focus|build|status)-[\w-]+\]|\.close-btn)$|^small-target (ports-panel > button\.x|dock-card > button\.dock-restore)$/, 'controls under 24 px on a tablet: they need one rule for touch, not one fix each'],
   [/^unreachable file-listing > button\.fl-sort$/, "the listing's Size and Modified heads, beside the work with the rail folded"],
-  [/^unreachable button\.action-btn$/, 'Import SSH at 20 px text'],
   [/^unreachable button\[pty-links-button\]$/, 'the links button in a terminal of one or two lines: 7 px of its foot is cut'],
 ];
 

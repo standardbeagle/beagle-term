@@ -11,11 +11,12 @@ namespace BeagleTerm.Tests.Messaging;
 /// <summary>Mailboxes kept in <c>posts.db</c>: what a daemon accepted is there, once and in order, for the next one.</summary>
 public sealed class MailboxStoreTests : IDisposable
 {
-    private readonly string _dir = Directory.CreateTempSubdirectory("bt-mailbox-").FullName;
+    private readonly TestTempDir _temp = TestTempDir.Create("mailbox");
+    private string _dir => _temp.Path;
     private readonly FakeTimeProvider _time = new(new DateTimeOffset(2030, 1, 1, 0, 0, 0, TimeSpan.Zero));
     private string DbPath => Path.Combine(_dir, "posts.db");
 
-    public void Dispose() => Directory.Delete(_dir, recursive: true);
+    public void Dispose() => _temp.Dispose();
 
     private static readonly Sender Lead = new("%1", "p1", "%1", "lead", "client-1", Verified: true);
 

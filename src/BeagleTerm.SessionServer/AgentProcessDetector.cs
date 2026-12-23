@@ -47,7 +47,8 @@ internal static class AgentProcessDetector
     private static readonly HashSet<string> Shells = new(StringComparer.OrdinalIgnoreCase)
         { "sh", "bash", "dash", "zsh", "fish", "ksh", "ash", "busybox", "cmd", "powershell", "pwsh" };
 
-    private static ProcInfo? FindProcess(int rootPid, IReadOnlyList<ProcInfo> processes)
+    /// <summary>The process <see cref="Find"/> names: the agent nearest the shell.</summary>
+    internal static ProcInfo? FindProcess(int rootPid, IReadOnlyList<ProcInfo> processes)
     {
         if (rootPid <= 0) return null;
         var byParent = processes.ToLookup(p => p.ParentPid);
@@ -139,12 +140,17 @@ internal static class AgentProcessDetector
     /// grew with the number of terminals times the number of processes; now it is one walk a second however many
     /// terminals ask. A caller compares snapshots by reference to tell a new one from the one it already read.
     /// </summary>
-    internal static IReadOnlyList<ProcInfo> SharedSnapshot()
+    internal static IReadOnlyList<ProcInfo> SharedSnapshot() => SharedSnapshot(SharedSnapshotAge);
+
+    /// <summary>The process table as it is now, for a question about what has just started; every later caller shares it.</summary>
+    internal static IReadOnlyList<ProcInfo> FreshSnapshot() => SharedSnapshot(TimeSpan.Zero);
+
+    private static IReadOnlyList<ProcInfo> SharedSnapshot(TimeSpan maxAge)
     {
         lock (s_sharedLock)
         {
             var now = SharedClock.GetUtcNow().UtcDateTime.Ticks / TimeSpan.TicksPerMillisecond;
-            if (now - s_sharedAtMs >= 0 && now - s_sharedAtMs < SharedSnapshotAge.TotalMilliseconds) return s_shared;
+            if (now - s_sharedAtMs >= 0 && now - s_sharedAtMs < maxAge.TotalMilliseconds) return s_shared;
             s_shared = SnapshotSource?.Invoke() ?? Snapshot();
             s_sharedAtMs = now;
             return s_shared;

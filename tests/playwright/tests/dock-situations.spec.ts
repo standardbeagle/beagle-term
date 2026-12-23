@@ -1,8 +1,9 @@
+// e2e: linux
 import { test, expect, type Page } from '@playwright/test';
 import { readFileSync } from 'node:fs';
 import { addDesktop, closeAllSessions, statusMenu, tabs, textarea, unfoldActiveDesktop } from '../fixtures';
 import { installBackendSocketSeam, waitForLayoutPersisted, waitForRestoreSettled } from '../fixtures/layout-signals';
-import { DockBench, type Term } from '../fixtures/dock-acts';
+import { DockBench, dockFromHeader, type Term } from '../fixtures/dock-acts';
 
 /**
  * The dock with several things on it: each way to dock, undock or move, done the way a user does it, with the
@@ -61,7 +62,8 @@ test.describe('the dock with several terminals on it', () => {
     await installBackendSocketSeam(page);
     await page.goto('/?auto-session');
     await expect(textarea(page)).toHaveAttribute('placeholder', /Enter command/, { timeout: 30_000 });
-    bench = new DockBench(page, { alive });
+    // Only where /proc says it (elsewhere it would call every terminal ended); each one answering with its pid is checked everywhere.
+    bench = new DockBench(page, process.platform === 'linux' ? { alive } : {});
     shell = await frontOf(page);
   });
   test.afterEach(async () => {
@@ -87,7 +89,7 @@ test.describe('the dock with several terminals on it', () => {
     const [a, b, c] = await tiles(3);
 
     // In: the header's Dock on the one in front, the rail's menu on one behind and on the one in front, a drag.
-    await bench.act('the header docks c, in front', () => page.locator(`${active} .exec-slot:not(.parked)`).getByTestId('pane-dock').click(),
+    await bench.act('the header docks c, in front', () => dockFromHeader(page.locator(`${active} .exec-slot:not(.parked)`)),
       { moved: { [c.id]: 'drawer' }, front: shell, keyboard: { prompt: true } });
     await bench.act('the rail docks a, behind', () => railMenu(page, a.id, /Dock to right rail/),
       { moved: { [a.id]: 'drawer' }, keyboard: { row: a.id } });
@@ -165,11 +167,11 @@ test.describe('the dock with several terminals on it', () => {
     const term = await bench.watchFocusedTerminal();
     const block = page.locator(`${active} .exec-slot:not(.parked) .execution-block`).last();
 
-    const tile = (await bench.act('the block\'s Dock', () => block.getByTestId('pane-dock').click(), { added: 'drawer', keyboard: { prompt: true } }))!;
+    const tile = (await bench.act('the block\'s Dock', () => dockFromHeader(block), { added: 'drawer', keyboard: { prompt: true } }))!;
     await bench.act('its card: back into the transcript', () => bench.card(tile).locator('.dock-name').click(),
       { moved: { [tile]: 'gone' }, keyboard: { term } });
 
-    const again = (await bench.act('docked again', () => block.getByTestId('pane-dock').click(), { added: 'drawer', keyboard: { prompt: true } }))!;
+    const again = (await bench.act('docked again', () => dockFromHeader(block), { added: 'drawer', keyboard: { prompt: true } }))!;
     await bench.act('its shell is docked as well', () => railMenu(page, shell, /Dock to right rail/),
       { moved: { [shell]: 'drawer' }, keyboard: { row: shell } });
     // The shell that could take it is on the dock, and stays there: the terminal comes out by itself.
@@ -187,9 +189,9 @@ test.describe('the dock with several terminals on it', () => {
     await start();
     // The dock comes out under the pointer, which stays where the button was; the card there must not open its
     // details over the next terminal's own button.
-    await bench.act('the first, onto an empty dock', () => block.getByTestId('pane-dock').click(), { added: 'drawer', keyboard: { prompt: true } });
+    await bench.act('the first, onto an empty dock', () => dockFromHeader(block), { added: 'drawer', keyboard: { prompt: true } });
     await start();
-    await bench.act('the second, the pointer still on the first card', () => block.getByTestId('pane-dock').click(), { added: 'drawer', keyboard: { prompt: true } });
+    await bench.act('the second, the pointer still on the first card', () => dockFromHeader(block), { added: 'drawer', keyboard: { prompt: true } });
   });
 
   test('from three panes and from fullscreen, with the dock put away and as a strip', async () => {
@@ -206,7 +208,7 @@ test.describe('the dock with several terminals on it', () => {
     // Hidden, the dock comes out for what the user docks; the two other panes stay on screen.
     await dock(page).getByTestId('dock-hide').click();
     await expect(dock(page)).toBeHidden();
-    await bench.act('a pane\'s Dock, the dock hidden', () => pane(page, a.id).getByTestId('pane-dock').click(),
+    await bench.act('a pane\'s Dock, the dock hidden', () => dockFromHeader(pane(page, a.id)),
       { moved: { [a.id]: 'drawer' }, front: shell, keyboard: { prompt: true } });
     await expect(dock(page)).toBeVisible();
     await expect(page.locator(`${active} [data-testid="layout-pane"]`)).toHaveCount(2);
@@ -219,7 +221,7 @@ test.describe('the dock with several terminals on it', () => {
     const fullscreen = page.locator(`${active} .exec-slot:not(.parked) .execution-block`).filter({ has: page.locator('[data-action="fullscreen"]') });
     if (!(await fullscreen.first().evaluate((el) => el.classList.contains('fullscreen')))) await fullscreen.first().locator('[data-action="fullscreen"]').click();
     await expect(fullscreen.first()).toHaveClass(/fullscreen/);
-    await bench.act('a fullscreen terminal\'s Dock', () => fullscreen.first().getByTestId('pane-dock').click(),
+    await bench.act('a fullscreen terminal\'s Dock', () => dockFromHeader(fullscreen.first()),
       { moved: { [c.id]: 'drawer' }, front: shell, keyboard: { prompt: true } });
   });
 
@@ -229,7 +231,7 @@ test.describe('the dock with several terminals on it', () => {
       await dock(page).getByTestId('dock-view-menu').click();
       await page.getByTestId(`dock-view-${v}`).click();
     };
-    const header = () => page.locator(`${active} .exec-slot:not(.parked)`).getByTestId('pane-dock').click();
+    const header = () => dockFromHeader(page.locator(`${active} .exec-slot:not(.parked)`));
     for (const t of [a, b]) await railMenu(page, t.id, /Dock to right rail/);
     await bench.card(b.id).getByTestId('dock-tile-menu').click();
     await page.getByTestId('dock-move-to-new-compact').click();
@@ -288,7 +290,12 @@ test.describe('the dock with several terminals on it', () => {
     }, { keyboard: { card: a.id } });
     await page.keyboard.press('Escape');
 
-    process.kill(b.term.pid, 'SIGKILL');
+    // Ended from outside. Off Linux the pid it printed is its shell's own numbering, so the daemon is asked instead.
+    if (process.platform === 'linux') process.kill(b.term.pid, 'SIGKILL');
+    else await page.evaluate(async (processId) => {
+      const { send } = (await import('/src/lib/stores/messages.ts' as string)) as { send: (t: string, p: unknown) => void };
+      send('process:kill', { processId });
+    }, b.term.daemonId);
     bench.terms.splice(bench.terms.indexOf(b.term), 1);
     await expect(bench.card(b.id).getByTestId('dock-clear')).toBeVisible({ timeout: 15_000 });
     // Escape went back to the rail's row, where the keyboard was before the dock.

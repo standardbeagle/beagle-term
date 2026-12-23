@@ -77,7 +77,8 @@ public sealed class ProcessRunnerSecurityTests
         Skip.If(OperatingSystem.IsWindows(),
             "The patch runner hard-codes 'git'; safely substituting an instrumented executable is POSIX-only");
 
-        var root = Directory.CreateTempSubdirectory("patch-stdin-cancel-").FullName;
+        using var rootTemp = TestTempDir.Create("patch-stdin-canc");
+        var root = rootTemp.Path;
         var fakeGit = Path.Combine(root, "git");
         var stdinConsumed = Path.Combine(root, "stdin-consumed.txt");
         var delayedMarker = Path.Combine(root, "escaped.txt");
@@ -126,7 +127,6 @@ public sealed class ProcessRunnerSecurityTests
             finally
             {
                 Environment.SetEnvironmentVariable("PATH", originalPath);
-                Directory.Delete(root, recursive: true);
             }
         }
     }
@@ -150,7 +150,8 @@ public sealed class ProcessRunnerSecurityTests
         [Fact]
         public async Task TokenizedRunner_CallerCancellationKillsProcessTreeBeforeDelayedSideEffect()
         {
-            var root = Directory.CreateTempSubdirectory("process-runner-cancel-").FullName;
+            using var rootTemp = TestTempDir.Create("process-runner-c");
+            var root = rootTemp.Path;
             var started = Path.Combine(root, "started.txt");
             var go = Path.Combine(root, "go.txt");
             var marker = Path.Combine(root, "escaped.txt");
@@ -168,25 +169,18 @@ public sealed class ProcessRunnerSecurityTests
                 """);
             using var cts = new CancellationTokenSource();
 
-            try
-            {
-                var run = ProcessRunner.RunAsync(shell, ["-NoProfile", "-NonInteractive", "-Command",
-                    $"& {shell} -NoProfile -NonInteractive -ExecutionPolicy Bypass -File {Quote(child)}; exit 0"], cts.Token);
-                var running = WaitForFileAsync(started, TestTimeouts.Hang);
-                if (await Task.WhenAny(run, running) == run)
-                    Assert.Fail($"The process ended before it was cancelled: {await run}");
-                await running;
-                cts.Cancel();
+            var run = ProcessRunner.RunAsync(shell, ["-NoProfile", "-NonInteractive", "-Command",
+                $"& {shell} -NoProfile -NonInteractive -ExecutionPolicy Bypass -File {Quote(child)}; exit 0"], cts.Token);
+            var running = WaitForFileAsync(started, TestTimeouts.Hang);
+            if (await Task.WhenAny(run, running) == run)
+                Assert.Fail($"The process ended before it was cancelled: {await run}");
+            await running;
+            cts.Cancel();
 
-                await Assert.ThrowsAnyAsync<OperationCanceledException>(() => run);
-                File.WriteAllText(go, "");
-                await Task.Delay(TimeSpan.FromSeconds(2));
-                Assert.False(File.Exists(marker), "The cancelled process's child survived and performed its delayed write");
-            }
-            finally
-            {
-                Directory.Delete(root, recursive: true);
-            }
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => run);
+            File.WriteAllText(go, "");
+            await Task.Delay(TimeSpan.FromSeconds(2));
+            Assert.False(File.Exists(marker), "The cancelled process's child survived and performed its delayed write");
         }
     }
 }

@@ -74,7 +74,7 @@ func TestProjectConfig_RepoFlagAskAgainAndJSON(t *testing.T) {
 
 func TestProjectConfig_NoRepositoryNoConfigAndRefusals(t *testing.T) {
 	c := &fakeCaller{answers: map[string][]string{"project.config": {
-		`{"path":"/tmp/x","repoRoot":null,"trust":"none","reason":"no-repo"}`,
+		`{"path":"/work/x","repoRoot":null,"trust":"none","reason":"no-repo"}`,
 		`{"path":"/work/kw","repoRoot":"/work/kw","trust":"none","config":{"configDir":"/work/kw/.beagleterm","exists":false,"files":[],"errors":[],"recognizers":[],"reserved":[]}}`,
 		`ERR:An absolute path in the repository is required|{"reason":"bad-request"}`,
 	}}}

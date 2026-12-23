@@ -20,18 +20,12 @@ public sealed class GitOutputBoundsTests
     [Fact]
     public async Task RunGitAsync_PinsNonInteractiveEditor()
     {
-        var dir = Directory.CreateTempSubdirectory("beagle-git-editor-").FullName;
-        try
-        {
-            var result = await new GitService().RunGitAsync(["var", "GIT_EDITOR"], dir);
+        using var dirTmp = TestTempDir.Create("git-editor");
+        var dir = dirTmp.Path;
+        var result = await new GitService().RunGitAsync(["var", "GIT_EDITOR"], dir);
 
-            Assert.Equal(0, result.ExitCode);
-            Assert.Equal("true", result.Stdout.Trim());
-        }
-        finally
-        {
-            Directory.Delete(dir, recursive: true);
-        }
+        Assert.Equal(0, result.ExitCode);
+        Assert.Equal("true", result.Stdout.Trim());
     }
 
     [Fact]

@@ -1,3 +1,4 @@
+// e2e: linux
 import { test, expect, type Page } from '@playwright/test';
 import {
   closeAllSessions,
@@ -15,6 +16,7 @@ import {
   assertRichObjectOutput,
   checkSshFixture,
   checkWorkspaceServer,
+  addDesktop,
   clickNewDesktop,
   statusMenu,
 } from '../fixtures';
@@ -122,22 +124,22 @@ test.describe('persistence across reload', () => {
       // Both executions come back: the command line the user typed AND what it printed,
       // in order — not a blank scrollback above a live prompt.
       const blocks = executionBlocks(page);
-      await expect(
-        blocks.filter({ has: page.locator(`.command:text-is('Write-Output "${marker}-one"')`) }),
-        'the first command and its block must be rebuilt from the daemon history'
-      ).toHaveCount(1, { timeout: 20_000 });
-      await expect(
-        blocks.filter({ has: page.locator(`.command:text-is('Write-Output "${marker}-two"')`) })
-      ).toHaveCount(1, { timeout: 10_000 });
-      await expect(page.locator(`${active}.execution-block`).last())
-        .toContainText(`${marker}-two`, { timeout: 10_000 });
+      const one = blocks.filter({ has: page.locator(`.command-text:text-is('Write-Output "${marker}-one"')`) });
+      const two = blocks.filter({ has: page.locator(`.command-text:text-is('Write-Output "${marker}-two"')`) });
+      await expect(one, 'the first command and its block must be rebuilt from the daemon history')
+        .toHaveCount(1, { timeout: 20_000 });
+      await expect(two).toHaveCount(1, { timeout: 10_000 });
+      // The output itself: the command line holds the marker too, so the block's whole text proves nothing.
+      await expect(one.locator('.output-block')).toContainText(`${marker}-one`, { timeout: 10_000 });
+      await expect(two.locator('.output-block')).toContainText(`${marker}-two`, { timeout: 10_000 });
+      await expect(blocks.last().locator('.command-text')).toHaveText(`Write-Output "${marker}-two"`);
 
       // The restored transcript is history, not a cage: new work appends after it, and the
       // rebuilt blocks stay (restore must never clobber, and new output must never be eaten).
       await runCommand(page, `Write-Output "${marker}-after-reload"`);
       await expect(executionBlocks(page).last()).toContainText(`${marker}-after-reload`);
       await expect(
-        blocks.filter({ has: page.locator(`.command:text-is('Write-Output "${marker}-one"')`) })
+        blocks.filter({ has: page.locator(`.command-text:text-is('Write-Output "${marker}-one"')`) })
       ).toHaveCount(1);
     } finally {
       await context.close();
@@ -161,7 +163,7 @@ test.describe('persistence across reload', () => {
       await waitForRestoredSession(page);
       await expect(
         executionBlocks(page).filter({
-          has: page.locator(`.command:text-is('Write-Output "${marker}"')`),
+          has: page.locator(`.command-text:text-is('Write-Output "${marker}"')`),
         })
       ).toHaveCount(1, { timeout: 20_000 });
 
@@ -169,7 +171,7 @@ test.describe('persistence across reload', () => {
       await waitForRestoredSession(page);
       await expect(
         executionBlocks(page).filter({
-          has: page.locator(`.command:text-is('Write-Output "${marker}"')`),
+          has: page.locator(`.command-text:text-is('Write-Output "${marker}"')`),
         }),
         'the transcript must come back once, not accumulate per reload'
       ).toHaveCount(1, { timeout: 20_000 });
@@ -196,7 +198,7 @@ test.describe('persistence across reload', () => {
       await waitForRestoredSession(page);
 
       await expect(
-        executionBlocks(page).filter({ has: page.locator(`.command:text-is('Get-Item .')`) })
+        executionBlocks(page).filter({ has: page.locator(`.command-text:text-is('Get-Item .')`) })
       ).toHaveCount(1, { timeout: 20_000 });
       await assertRichObjectOutput(page);
     } finally {
@@ -224,7 +226,7 @@ test.describe('persistence across reload', () => {
       await waitForRestoredSession(page);
 
       const block = executionBlocks(page).filter({
-        has: page.locator(`.command:text-is('${command}')`),
+        has: page.locator(`.command-text:text-is('${command}')`),
       });
       await expect(block).toHaveCount(1, { timeout: 20_000 });
       await expect(block.locator('.error-message')).toContainText('.nowhere', { timeout: 10_000 });
@@ -594,6 +596,8 @@ test.describe('user-started port forward survives a reload', () => {
   });
 
   test('a forward started by hand is re-established after reload without asking again', async ({ browser }) => {
+    // Two connects to the host (the desktop's, and the restore's) and two waits for its listeners.
+    test.setTimeout(300_000);
     const context = await browser.newContext();
     const page = await context.newPage();
     await installBackendSocketSeam(page);
@@ -605,16 +609,7 @@ test.describe('user-started port forward survives a reload', () => {
       await expect(textarea(page)).toHaveAttribute('placeholder', /Enter command/, { timeout: 30_000 });
 
       // Open an SSH desktop and start a listener on the host.
-      const before = await tabs(page).count();
-      await clickNewDesktop(page);
-      await expect(tabs(page)).toHaveCount(before + 1, { timeout: 10_000 });
-      await tabs(page).nth(before).click();
-      const picker = page.locator('.autocomplete-input');
-      if (await picker.isVisible({ timeout: 3_000 }).catch(() => false)) {
-        await picker.fill('workspace://testuser@beagle-test-ssh');
-        await picker.press('Enter');
-      }
-      await expect(textarea(page)).toHaveAttribute('placeholder', /Enter command/, { timeout: 60_000 });
+      await addDesktop(page, 'workspace://testuser@beagle-test-ssh', 90_000);
 
       // [Diagnostics.Process]::Start, not Start-Process: under a host terminal ps-bash's lookup hook
       // (HostTerminalLookup) swaps every program for an Invoke-BashNative stand-in, and Start-Process
@@ -638,10 +633,15 @@ test.describe('user-started port forward survives a reload', () => {
       ).toBeVisible({ timeout: 15_000 });
       await page.waitForTimeout(800);
 
+      const front = page.locator('.tab-bar .tab.active');
+      const inFront = await front.getAttribute('data-row-key');
       await page.goto('/');
       await expect(textarea(page)).toHaveAttribute('placeholder', /Enter command/, { timeout: 60_000 });
+      // On the host's own desktop, which was in front: the drawer shows the ports of the desktop in front.
+      await expect(front).toHaveAttribute('data-row-key', inFront!, { timeout: 30_000 });
 
-      // Back without asking: re-detection finds the listener, the started record re-forwards.
+      // Active again without asking. The forward is the backend's and outlives the page, so this is the page
+      // finding it again after a reload, not a backend starting it anew.
       await statusMenu(page, 'ports');
       await expect(
         page

@@ -1,4 +1,5 @@
 import type { TerminalOutput, ObjectData } from '$lib/types';
+import type { ConnectFailed } from '$lib/types/terminal';
 import { recordOf } from '$lib/utils/copy-on-write';
 
 /**
@@ -23,7 +24,7 @@ import { recordOf } from '$lib/utils/copy-on-write';
 export type OutputGroup = { key: string } & (
   | { type: 'text'; block: TerminalOutput & { type: 'text' } }
   | { type: 'objects'; objects: ObjectData[] }
-  | { type: 'error'; message: string }
+  | { type: 'error'; message: string; connectFailed?: ConnectFailed }
   | { type: 'info'; message: string; startAgain?: { respawnId?: string } }
   | { type: 'pty'; command?: string; args: string[]; psSessionId?: string; attachSessionId?: string; sessionManagerId?: string; cwd?: string; cwdOf?: string; respawnOf?: string; continueOf?: string; fromCommand?: boolean }
   | { type: 'ai-response'; output: TerminalOutput & { type: 'ai-response' } }
@@ -94,7 +95,8 @@ export function groupOutputs(outputs: readonly TerminalOutput[]): OutputGroup[] 
     } else {
       flushObjects();
       if (output.type === 'text') groups.push({ key: keyOf(output, 'text'), type: 'text', block: output });
-      else if (output.type === 'error') groups.push({ key: keyOf(output, 'error'), type: 'error', message: output.message });
+      else if (output.type === 'error') groups.push({ key: keyOf(output, 'error'), type: 'error', message: output.message,
+        ...(output.connectFailed ? { connectFailed: output.connectFailed } : {}) });
       else if (output.type === 'info') groups.push({ key: keyOf(output, 'info'), type: 'info', message: output.message,
         ...(output.startAgain ? { startAgain: output.startAgain } : {}) });
       else if (output.type === 'ai-response') groups.push({ key: keyOf(output, 'ai-response'), type: 'ai-response', output });

@@ -1,3 +1,4 @@
+// e2e: linux
 /**
  * One act puts the question panel away (model `question-panel-close`, NoticeColumn). It used to stay open on the
  * finished item and need a second click on ×.

@@ -6,6 +6,7 @@
     switch (act.act) {
       case 'open': return 'Open';
       case 'go-terminal': return 'Go to terminal';
+      case 'show-terminal': return 'Answer in its terminal';
       case 'open-review': return 'Review';
       case 'answer-interview': return 'Answer';
       case 'answer-in-chat': return 'Answer in chat';
@@ -22,12 +23,13 @@
     }
   }
 
-  /** Every focusable row in Inbox order: Needs you, To review, then Working when unfolded. */
+  /** Every focusable row in Inbox order: Needs you, To review, then Working and No status when unfolded. */
   export function inboxOrder(
-    lists: { needs: InboxEntry[]; review: InboxEntry[]; working: InboxEntry[] },
-    workingOpen: boolean
+    lists: { needs: InboxEntry[]; review: InboxEntry[]; working: InboxEntry[]; noStatus?: InboxEntry[] },
+    workingOpen: boolean,
+    noStatusOpen = true
   ): InboxEntry[] {
-    return [...lists.needs, ...lists.review, ...(workingOpen ? lists.working : [])];
+    return [...lists.needs, ...lists.review, ...(workingOpen ? lists.working : []), ...(noStatusOpen ? lists.noStatus ?? [] : [])];
   }
 </script>
 
@@ -38,7 +40,13 @@
    * roving tab stop over every item: ↑↓ Home End move, Enter opens (never approves), Ctrl+Enter
    * opens and stays. The card's button is its own Tab stop inside the item.
    */
-  import { tick } from 'svelte';
+  import { onMount, tick } from 'svelte';
+  import { openNode } from '$lib/utils/rail-open';
+  import type { ActivateRef } from '$lib/utils/rail-nodes';
+  import { locateOwner } from '$lib/utils/post-owner';
+  import { posts } from '$lib/stores/posts.svelte';
+  import { createListFocus } from '$lib/utils/list-focus.svelte';
+  import { registerNavView, stepIndex, type NavAnswer, type NavContext } from '$lib/stores/view-nav';
   import { slide } from 'svelte/transition';
   import { cubicOut } from 'svelte/easing';
   import { SETTLE_DELAY_MS, SETTLE_DURATION_MS } from '$lib/actions/settle-height';
@@ -58,6 +66,7 @@
   import { actGoes, performInboxAct } from '$lib/utils/inbox-open';
   import { isStalled, LEAF_TONE, shortAge, stalledWord, type LeafStatus, type Quiet } from '$lib/utils/rail-nodes';
   import { quietOf } from '$lib/stores/rail.svelte';
+  import { NO_STATUS_WORD } from '$lib/utils/activity-why';
   import type { OrbState } from './StateOrb.svelte';
   import StateOrb from './StateOrb.svelte';
   import CountMark from '../marks/CountMark.svelte';
@@ -71,7 +80,7 @@
   import { given } from '$lib/stores/given.svelte';
 
   interface Props {
-    onFocusWork?: () => void;
+    onFocusWork?: (opts?: { executionId?: string }) => void;
     onLeave?: () => void;
   }
 
@@ -81,7 +90,8 @@
   const lists = $derived(inbox.lists);
   // Open by default: what is running is the first thing worth a glance; the header still folds it.
   let workingOpen = $state(true);
-  const order = $derived(inboxOrder(lists, workingOpen));
+  let noStatusOpen = $state(true);
+  const order = $derived(inboxOrder(lists, workingOpen, noStatusOpen));
   const empty = $derived(lists.needs.length === 0 && lists.review.length === 0);
 
   // The clock runs only while the lens is mounted (ages, countdowns).
@@ -112,6 +122,13 @@
     rowEl(key)?.focus();
   }
 
+  const listFocus = createListFocus({
+    root: () => listEl,
+    keys: () => order.map((e) => e.key),
+    current: () => stopKey,
+    focus: (key) => void focusKey(key)
+  });
+
   /** Focus the lens's tab stop (the Inbox's own focusRail). */
   export function focusFirst(): boolean {
     if (!stop) return false;
@@ -119,9 +136,10 @@
     return true;
   }
 
-  /** Put focus on one entry, opening Working if it is folded there. */
+  /** Put focus on one entry, opening the section it is folded in. */
   export async function reveal(key: string): Promise<boolean> {
     if (lists.working.some((e) => e.key === key)) workingOpen = true;
+    if (lists.noStatus.some((e) => e.key === key)) noStatusOpen = true;
     await tick();
     if (!rowEl(key)) return false;
     await focusKey(key);
@@ -141,6 +159,88 @@
       say: (t) => railStore.say(t),
       notice: (t) => railStore.notice(t)
     });
+  }
+
+  // --- The leader's Inbox commands (leader-entry.ts) ---
+  /** The rows, with Working unfolded when it is all there is; an empty Inbox takes the focus itself, so Esc leaves it. */
+  async function rows(): Promise<InboxEntry[]> {
+    if (order.length === 0 && lists.working.length > 0) workingOpen = true;
+    await tick();
+    if (order.length === 0) listEl?.focus();
+    return order;
+  }
+
+  const NOTHING = 'Nothing in the Inbox';
+
+  async function step(by: 1 | -1): Promise<NavAnswer> {
+    const all = await rows();
+    if (all.length === 0) return NOTHING;
+    const to = stepIndex(all.findIndex((e) => e.key === stopKey), by, all.length);
+    await focusKey(to === null ? stop! : all[to].key);
+    if (to === null) return by === 1 ? 'This is the last item' : 'This is the first item';
+  }
+
+  /** Act on the selected item. One the user cannot see selected is selected first, never acted on. */
+  async function onSelected(ctx: NavContext, act: (entry: InboxEntry) => NavAnswer): Promise<NavAnswer> {
+    const all = await rows();
+    const entry = all.find((e) => e.key === stop);
+    if (!entry) return NOTHING;
+    if (!listFocus.holds(ctx.fromSearch)) {
+      await focusKey(entry.key);
+      return `Selected "${entry.title}". Give the command again to act on it.`;
+    }
+    return act(entry);
+  }
+
+  /** Where the terminal an item is about is: its asker's for a post or a review, else where opening the item goes. */
+  function placeOf(entry: InboxEntry): ActivateRef | null {
+    const it = entry.item;
+    if (it.kind === 'project-notice' || it.kind === 'surface') {
+      const post = it.kind === 'project-notice' ? posts.forProject(it.windowKey).find((p) => p.id === it.noticeId) : undefined;
+      const pane = it.kind === 'surface' ? desktopStore.locateDaemonProcessPane(it.ownerProcessId) : post && locateOwner(post);
+      return pane ? { to: 'process', desktopId: pane.desktopId, processId: pane.processId } : null;
+    }
+    const open = entry.open ?? entry.act;
+    return open && 'ref' in open ? open.ref : null;
+  }
+
+  function goToTerminal(entry: InboxEntry): NavAnswer {
+    const place = placeOf(entry);
+    if (!place) return `"${entry.title}" has no terminal on an open desktop`;
+    openNode(place, overlayManager);
+    onFocusWork?.();
+  }
+
+  onMount(() => registerNavView('inbox', {
+    open: async () => {
+      if ((await rows()).length === 0) return NOTHING;
+      focusFirst();
+    },
+    next: () => step(1),
+    prev: () => step(-1),
+    nextNeeding: async () => {
+      const entry = inbox.advance();
+      if (entry && (await reveal(entry.key))) return;
+      if ((await rows()).length > 0) focusFirst();
+      return 'Nothing needs you';
+    },
+    act: (ctx) => onSelected(ctx, (entry) => {
+      const act = entry.act ?? entry.open;
+      if (!act) return `"${entry.title}" needs nothing from you`;
+      run(act);
+    }),
+    terminal: (ctx) => onSelected(ctx, goToTerminal),
+    dismiss: (ctx) => onSelected(ctx, (entry) => {
+      if (!entry.dismiss) return `"${entry.title}" cannot be dismissed: it goes when it is dealt with`;
+      run(entry.dismiss, true);
+    })
+  }));
+
+  /** Esc on the empty list itself, which has no row to take it. */
+  function handleListKeydown(e: KeyboardEvent) {
+    if (e.key !== 'Escape' || e.target !== e.currentTarget) return;
+    e.preventDefault();
+    onLeave?.();
   }
 
   function handleKeydown(e: KeyboardEvent, entry: InboxEntry) {
@@ -167,7 +267,7 @@
         if (e.ctrlKey && !e.shiftKey && !e.altKey) {
           e.preventDefault();
           e.stopPropagation();
-          railStore.noteConsumedKey('Ctrl+W', 'Ctrl+W closes a desktop. Focus a desktop row in Sessions to do that.');
+          railStore.noteConsumedKey('Ctrl+W', 'Ctrl+W closes a desktop. Focus a row in Desktops to do that.');
         }
         return;
       default:
@@ -217,6 +317,8 @@
         if (n.kind === 'process') return n.tile ? 'tty' : 'shell';
         return 'folder';
       }
+      case 'unplaced':
+        return 'agent';
       case 'request':
         return it.request === 'credential' ? 'key' : 'server';
       case 'host':
@@ -258,7 +360,9 @@
     const stalled = stalledOf(entry);
     const [state, ...rest] = entry.phrases;
     if (state) out.push(stalled ? stalledPhrase(stalled) : { key: 'p0', text: state, tone: toneOf(entry) });
-    if (card.said && card.said !== state) out.push({ key: 'said', text: card.said, title: card.said, elide: true });
+    // The question has its own line below: a title that only repeats it is not said twice.
+    const asked = card.said ? askOf(entry)?.toLowerCase().includes(card.said.toLowerCase()) : false;
+    if (card.said && card.said !== state && !asked) out.push({ key: 'said', text: card.said, title: card.said, elide: true });
     if (card.onTask) out.push({ key: 'task', text: card.onTask });
     rest.forEach((text, i) => {
       if (text !== card.said) out.push({ key: `p${i + 1}`, text });
@@ -273,6 +377,7 @@
    * `bctl activity report --evidence`). "terminal waits for input" said that something waited, not what.
    */
   function askOf(entry: InboxEntry): string | null {
+    if (entry.item.kind === 'unplaced') return entry.item.ask;
     if (entry.section !== 'needs' || entry.item.kind !== 'thread') return null;
     const id = (entry.item.node as { activityId?: string | null }).activityId;
     const a = id ? processActivity.get(id) : undefined;
@@ -309,6 +414,7 @@
   /** The terminal a row is about, when it is about one. */
   function terminalOf(entry: InboxEntry): string | null {
     const it = entry.item;
+    if (it.kind === 'unplaced') return it.daemonProcessId;
     return (it.kind === 'thread' || it.kind === 'outcome') && 'activityId' in it.node ? it.node.activityId : null;
   }
   /** Messages that terminal's agent has not read (the daemon's count). */
@@ -343,7 +449,9 @@
   {/if}
 {/snippet}
 
-<div class="inbox" bind:this={listEl} data-testid="inbox-lens">
+<!-- svelte-ignore a11y_no_static_element_interactions (focusable only while empty, by a command, so Esc can leave it) -->
+<div class="inbox" bind:this={listEl} data-testid="inbox-lens" tabindex="-1"
+  onkeydown={handleListKeydown} onfocusin={listFocus.onfocusin} onfocusout={listFocus.onfocusout}>
   <GivenSection list={given} />
   {#if empty}
     <div class="zero" data-testid="inbox-zero">
@@ -419,6 +527,7 @@
                   <button
                     type="button"
                     class="act"
+                    class:answer={askOf(entry) !== null}
                     tabindex={entry.key === stop ? 0 : -1}
                     onclick={() => run(entry.act)}
                     data-testid="inbox-act"
@@ -461,6 +570,32 @@
       {#if workingOpen}
         <ul>
           {#each lists.working as entry (entry.key)}
+            {@render row(entry)}
+          {/each}
+        </ul>
+      {/if}
+    </section>
+  {/if}
+
+  {#if lists.noStatus.length > 0}
+    <section aria-labelledby="inbox-sec-no-status" data-testid="inbox-no-status">
+      <h3 class="sec">
+        <button
+          type="button"
+          class="fold"
+          id="inbox-sec-no-status"
+          title="Agents that have not said whether they are working or done"
+          aria-expanded={noStatusOpen}
+          onclick={() => { noStatusOpen = !noStatusOpen; }}
+        >
+          <span class="chev" class:open={noStatusOpen}><RailIcon name="chev" /></span>
+          <span>{NO_STATUS_WORD}</span><span class="n">{lists.noStatus.length}</span>
+        </button>
+        <span class="line"></span>
+      </h3>
+      {#if noStatusOpen}
+        <ul>
+          {#each lists.noStatus as entry (entry.key)}
             {@render row(entry)}
           {/each}
         </ul>
@@ -546,6 +681,7 @@
   .sub-doing { overflow: hidden; text-overflow: ellipsis; min-width: 0; }
 
   .inbox {
+    outline: none;
     display: flex;
     flex-direction: column;
     gap: 4px;
@@ -641,7 +777,7 @@
     display: flex;
     align-items: center;
     gap: 6px;
-    padding: 0 8px 6px 28px;
+    padding: 0 8px 6px 36px; /* the text column: the body's 8, the 22 px mark and its 6 px gap */
   }
 
   .status {
@@ -681,6 +817,13 @@
   .act.quiet {
     background: transparent;
     color: var(--text-muted);
+  }
+
+  /* The way to the question on the card: after the question itself, the first thing to see. */
+  .act.answer {
+    padding: 3px 12px;
+    border-color: var(--accent-orange);
+    font-weight: 600;
   }
 
   .act.small {
@@ -837,6 +980,7 @@
     overflow: hidden;
     margin-top: 2px;
     font-size: var(--fs-meta);
+    font-weight: 600;
     line-height: 1.4;
     color: var(--text-primary);
   }

@@ -1,5 +1,6 @@
 using System.ComponentModel;
 using BeagleTerm.Acp;
+using BeagleTerm.Utilities;
 
 namespace BeagleTerm.SessionServer;
 
@@ -27,13 +28,24 @@ internal static class SpawnCommandResolver
     /// shell / User+Machine PATH via <see cref="AgentExecutableResolver"/>.
     /// </summary>
     /// <remarks>
-    /// Never refuses: a name found nowhere is passed through, so whatever the OS loader can find
-    /// that this search cannot (on Windows: the application and system directories, app execution
-    /// aliases) still starts. A start that then fails is translated by
-    /// <see cref="TranslateStartFailure"/>.
+    /// A name found nowhere is passed through, so whatever the OS loader can find that this search
+    /// cannot (on Windows: the application and system directories, app execution aliases) still
+    /// starts. A start that then fails is translated by <see cref="TranslateStartFailure"/>. The one
+    /// refusal is E2E's: a real agent CLI (<see cref="AgentStandInMissingException"/>).
     /// </remarks>
     public static string Resolve(string command, IReadOnlyDictionary<string, string>? childEnvironment,
-        Action<string>? log = null)
+        Action<string>? log = null) => Resolve(command, childEnvironment, log, AgentStandIns.Current);
+
+    internal static string Resolve(string command, IReadOnlyDictionary<string, string>? childEnvironment,
+        Action<string>? log, AgentStandIns standIns)
+    {
+        var executable = Find(command, childEnvironment, log);
+        return standIns.Refuse(executable) is { } refusal
+            ? throw new AgentStandInMissingException(command, refusal)
+            : executable;
+    }
+
+    private static string Find(string command, IReadOnlyDictionary<string, string>? childEnvironment, Action<string>? log)
     {
         if (!IsBareName(command)) return command;
 
@@ -172,7 +184,7 @@ internal static class SpawnCommandResolver
 /// plus the command name the client itself sent (length-capped), so it is safe to return over
 /// the wire (security rule 3) — and it says what to do, which "Internal error" never did.
 /// </summary>
-internal class ExecutableNotFoundException : Exception
+internal class ExecutableNotFoundException : Exception, IQuotesCommand
 {
     public ExecutableNotFoundException(string command, Exception? inner = null)
         : base(BuildMessage(command), inner)
@@ -189,6 +201,9 @@ internal class ExecutableNotFoundException : Exception
 
     public string Command { get; }
 
+    public string LogMessage => $"{CommandLog.Program(Command)} cannot be started here ({Reason})";
+    public override string ToString() => CommandLog.Trace(this);
+
     /// <summary>The refusal's <c>data.reason</c>.</summary>
     public string Reason { get; } = "not-found";
 
@@ -200,3 +215,10 @@ internal class ExecutableNotFoundException : Exception
             "A shell alias or function is not a program a terminal can start.";
     }
 }
+
+/// <summary>
+/// E2E only: the spawn named an agent CLI the run has no stand-in for (<see cref="AgentStandIns"/>). The
+/// message is the guard's fixed text, so it is safe to return over the wire.
+/// </summary>
+internal sealed class AgentStandInMissingException(string command, string message)
+    : ExecutableNotFoundException(command, "no-stand-in", message);

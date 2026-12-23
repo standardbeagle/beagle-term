@@ -445,6 +445,24 @@ internal sealed class ManagedProcess : IExitedPtyHolder
         return ActivityClassifier.IsSecretPrompt(cursorLine);
     }
 
+    /// <summary>What the kernel says about this terminal's shell: this host's, unless a test gives another.</summary>
+    internal Func<int, ShellTty?> ShellTtyReader { get; set; } = ShellPromptProbe.Read;
+
+    /// <summary><see cref="UserDraft.LineSeq"/> at the shell's last prompt mark (<c>OSC 133;A</c>), or -1: a key that can answer ends it.</summary>
+    private long _promptMark = -1;
+
+    /// <summary>Whether the shell itself is at its prompt now (<see cref="ShellPromptProbe"/>).</summary>
+    internal ShellPromptState ShellPrompt()
+    {
+        if (!_pump.HasScreen || !IsRunning) return ShellPromptState.Busy;
+        var tty = ShellTtyReader(ProgramPid ?? 0);
+        var (line, textAfter) = _pump.TryInputLine();
+        return ShellPromptProbe.Judge(Model.Command, line, tty, marked: Volatile.Read(ref _promptMark) == Draft.LineSeq, textAfter);
+    }
+
+    /// <summary>The agent's command line this restarted shell has not been given yet, while it is held.</summary>
+    internal HeldShellResume? HeldResume { get; set; }
+
     /// <summary>Read loop: output arrived; if it may be an answer, ask for a tick now.</summary>
     private void NudgeIfAwaitingAnswer()
     {
@@ -535,7 +553,8 @@ internal sealed class ManagedProcess : IExitedPtyHolder
         // shell would be in any real one. Keep the last answer, or every window drops the agent's name and project
         // until the next lookup and shows the bare program instead.
         var readable = table.Count > 0;
-        var found = readable ? AgentProcessDetector.Find(pid, table) : null;
+        var agentProcess = readable ? AgentProcessDetector.FindProcess(pid, table) : null;
+        var found = agentProcess is null ? null : AgentProcessDetector.Match(agentProcess);
         lock (_activityLock)
         {
             if (readable)
@@ -552,6 +571,7 @@ internal sealed class ManagedProcess : IExitedPtyHolder
                     var heldBackground = _hasReportedBackground || _heldFor is not null;
                     _reportedBackground = null;
                     _hasReportedBackground = false;
+                    _stopAccount = null;
                     _heldFor = null;
                     // And what its hooks said was running: its tools and subagents went with it.
                     _work.Gone();
@@ -559,6 +579,13 @@ internal sealed class ManagedProcess : IExitedPtyHolder
                         ServerLog.Log($"activity: {Model.Id} {previous} is gone: its working/blocked/idle status records and background report dropped");
                 }
                 _foundAgent = found;
+                // Another process is another run of the agent: its session is not the one before it, however that one ended.
+                if (_foundAgentPid != 0 && _foundAgentPid != (agentProcess?.Pid ?? 0))
+                {
+                    _agentSession = null;
+                    _sessionNotHanded = false;
+                }
+                _foundAgentPid = agentProcess?.Pid ?? 0;
             }
             return _foundAgent ?? Model.Command;
         }
@@ -642,10 +669,18 @@ internal sealed class ManagedProcess : IExitedPtyHolder
     // Output within this long of a report is the program drawing the very prompt it reported.
     private static readonly TimeSpan ReportGrace = TimeSpan.FromSeconds(1);
     private (string State, string? Evidence, DateTime At)? _reported;
+    // The last input that answered nothing (an arrow, a focus event). What the program prints right after it is that
+    // key's effect — the choice redrawn one line down — not the program moving on from what it reported.
+    private DateTime? _movedAt;
+
+    /// <summary>Whether output at <paramref name="output"/> says the program went on after what it stated at <paramref name="said"/>. Under _activityLock.</summary>
+    private bool PrintedPastLocked(DateTime said, DateTime output) =>
+        output > said + ReportGrace && !(_movedAt is { } moved && moved > said && output <= moved + ReportGrace);
 
     /// <summary>
     /// An explicit statement from the program (via its hook) of what it is doing. Wins over the
-    /// screen classifier until the user types, or it prints something after the report.
+    /// screen classifier until someone presses a key that can answer it (<see cref="UserDraft.AnswerSeq"/>), or it
+    /// prints something after the report that is not the redraw of an arrow key.
     /// </summary>
     internal void ReportActivity(string state, string? evidence, DateTime now)
     {
@@ -665,29 +700,152 @@ internal sealed class ManagedProcess : IExitedPtyHolder
     /// before the one in force — or before the agent's session ended — is older news and is ignored: each hook is its own
     /// process on its own connection and process.reportActivity is unordered, so a PostToolUse whose bctl was slow
     /// to dial landed after the Stop it preceded and held the terminal "working" until the next turn's Stop.</param>
-    internal void ReportLifecycle(string state, string source, string? evidence, DateTime now, DateTime? fired = null)
+    /// <param name="wakeUps">With a Stop: how many wake-ups the agent scheduled for itself; null when it did not say.</param>
+    /// <param name="asked">With a Stop: whether its closing message ends on a question to the user; null when it did not say.</param>
+    internal void ReportLifecycle(string state, string source, string? evidence, DateTime now, DateTime? fired = null,
+        int? wakeUps = null, bool? asked = null)
     {
-        lock (_activityLock) ReportLifecycleLocked(state, source, evidence, now, fired);
+        lock (_activityLock) ReportLifecycleLocked(state, source, evidence, now, fired, wakeUps, asked);
+        SignalActivityChange();
+    }
+
+    /// <summary>
+    /// A hook that says both where the turn is and what still runs behind it (a Stop with its <c>background_tasks</c>): one
+    /// report, applied whole or not at all. Taken as two, a Stop landing late lost its lifecycle half to the ordering rule
+    /// while its background half stood, and a reader between the two saw "finished" before "a job still runs".
+    /// </summary>
+    internal void ReportTurnEnd(string state, string source, string? evidence, DateTime now, DateTime? fired,
+        IReadOnlyList<ActivityClassifier.ReportedTask> tasks, string? agent, int? wakeUps, bool? asked)
+    {
+        var closed = false;
+        lock (_activityLock)
+            if (ReportLifecycleLocked(state, source, evidence, now, fired, wakeUps, asked))
+            {
+                // A newer list landed first: it stands, and this account spoke for another one.
+                if (fired < _backgroundFired) _stopAccount = null;
+                else closed = ApplyBackgroundLocked(ActivityClassifier.FromReportedTasks(tasks), tasks, agent, fired);
+                if (fired <= _subagentSawWorkAt) _stopAccount = null; // the same moment: in doubt, there is work
+            }
+        if (closed) NudgeActivity();
         SignalActivityChange();
     }
 
     // When the agent's session ended (its SessionEnd hook), by the hook's clock: nothing it fired before then lands.
     private DateTime? _sessionEndedAt;
+    // When the newest report fired that says where the turn is: every one but the idle reminder, which only repeats that
+    // the turn is over. What fired before it is of an earlier turn, or an earlier moment of this one.
+    private DateTime? _turnFloor;
     private int _staleReportsLogged;
 
-    private void ReportLifecycleLocked(string state, string source, string? evidence, DateTime now, DateTime? fired = null)
+    /// <summary>
+    /// Whether a report that fired at <paramref name="fired"/> is older news than what is in force. The idle reminder fires a
+    /// minute after the Stop whose rest it repeats, and carries no account: a Stop that lands after it still counts, or an
+    /// agent with a job behind its turn read as merely idle. Under <c>_activityLock</c>.
+    /// </summary>
+    private bool IsStaleLocked(DateTime? fired, bool stop)
+    {
+        if (fired is not { } f) return false;
+        if (f < _sessionEndedAt || f < _turnFloor) return true;
+        return _lifecycle?.Fired is { } inForce && f < inForce && !(stop && IsIdleReminder(_lifecycle));
+    }
+
+    private static bool IsIdleReminder(LifecycleReport report) =>
+        report is { State: ActivityClassifier.Idle, Source: NotificationHookSource };
+
+    /// <summary>False when the report is older news and nothing of it was applied.</summary>
+    private bool ReportLifecycleLocked(string state, string source, string? evidence, DateTime now, DateTime? fired = null,
+        int? wakeUps = null, bool? asked = null)
     {
         var had = _lifecycle;
-        if (fired is { } f && ((had?.Fired is { } inForce && f < inForce) || (_sessionEndedAt is { } ended && f < ended)))
+        var stop = state == ActivityClassifier.Idle && source == StopHookSource;
+        if (IsStaleLocked(fired, stop))
         {
             if (_staleReportsLogged++ < 16)
                 ServerLog.Log($"activity: {Model.Id} ignored {state} ({source}): it fired before the report in force ({had?.Source ?? "session end"})");
-            return;
+            return false;
         }
-        _lifecycle = new LifecycleReport(state, source, evidence, now, InputCount, fired);
+        // A Stop landing after the idle reminder is the same rest, which began no later than the reminder. It is ordered by
+        // its own time from here on: were it the Stop of the turn before, the hooks of the turn between the two still land.
+        _lifecycle = had is not null && fired is { } f && f < had.Fired
+            ? had with { Source = source, Evidence = evidence, Fired = f }
+            : new LifecycleReport(state, source, evidence, now, InputCount, fired, Draft.AnswerSeq);
+        if (fired is { } at && (_turnFloor is not { } floor || at > floor)
+            && !(state == ActivityClassifier.Idle && source == NotificationHookSource)) _turnFloor = at;
+        // A Stop's account speaks for the rest it began, and only a Stop gives one: every Stop replaces it, with "did not
+        // say" where it carries nothing. A new turn, a turn that was cut off (Interrupt, StopFailure) or a session started
+        // anew ends it. Claude Code's idle reminder (Notification) is that same rest.
+        if (stop) _stopAccount = new StopAccount(wakeUps, asked, _lifecycle.At);
+        else if (state != ActivityClassifier.Idle || source != NotificationHookSource) _stopAccount = null;
         if (had?.State != state || had.Source != source)
-            ServerLog.Log($"activity: {Model.Id} reported {state} ({source}{(evidence is null ? "" : ": " + Trim(evidence))})");
+            ServerLog.Log($"activity: {Model.Id} reported {state} ({source})");
+        return true;
     }
+
+    // The Claude session whose hooks speak for this terminal, since when (by its hooks' clock), and the process the agent
+    // was found as. Under _activityLock.
+    private string? _agentSession;
+    private DateTime _agentSessionSince;
+    private int _foundAgentPid;
+    private bool _otherSessionLogged;
+    // A live upgrade handed over an agent whose session the donor did not name (an older build): until one is bound, a
+    // session that starts while the agent works is one it started (_strangerSessions), not the terminal's.
+    private bool _sessionNotHanded;
+    private const int MaxStrangerSessions = 1024;
+    private readonly List<string> _strangerSessions = [];
+
+    /// <summary>
+    /// Whether a hook of Claude session <paramref name="session"/> is the terminal's own agent speaking. The first session
+    /// heard is the terminal's, until it ends, its process goes, or it rests with nothing running and another one speaks
+    /// (its end was lost). While it works, or has work behind its turn, another session is one it started — a
+    /// <c>claude -p</c> in a tool call inherits the terminal's identity and this plugin — and its Stop is not the
+    /// terminal's: taken for it, a nested run's "nothing left to do" ended the turn of the agent that waited for it.
+    /// </summary>
+    /// <param name="startedBy">With a SessionStart: what started it (<c>startup</c>, <c>resume</c>, <c>clear</c>,
+    /// <c>compact</c>); null when the sender does not say. Only the user's own hand at the prompt clears a session, or
+    /// resumes one while no tool call runs: such a session is the terminal's though the one before it never said it ended.</param>
+    internal bool SpeaksForSession(string session, string hookEvent, DateTime fired, string? startedBy = null)
+    {
+        lock (_activityLock)
+        {
+            var byTheUser = hookEvent == "SessionStart" && (startedBy == "clear" || (startedBy == "resume" && _work.ToolCount == 0));
+            if (_agentSession is null && _sessionNotHanded && AgentHasWorkLocked())
+            {
+                var started = hookEvent == "SessionStart" && !byTheUser && startedBy != "compact";
+                if (started && !_strangerSessions.Contains(session))
+                {
+                    // Full, the oldest goes: a tool call that starts them one after another has long ended that one.
+                    if (_strangerSessions.Count >= MaxStrangerSessions) _strangerSessions.RemoveAt(0);
+                    _strangerSessions.Add(session);
+                }
+                if (_strangerSessions.Contains(session)) return false;
+            }
+            if (_agentSession == session)
+            {
+                if (hookEvent == "SessionEnd") _agentSession = null;
+                return true;
+            }
+            if (_agentSession is not null
+                && (hookEvent == "SessionEnd" || fired < _agentSessionSince || (!byTheUser && AgentHasWorkLocked())))
+            {
+                if (!_otherSessionLogged)
+                    ServerLog.Log($"activity: {Model.Id} ignores the hooks of a Claude session its agent started (first: {hookEvent})");
+                _otherSessionLogged = true;
+                return false;
+            }
+            // A straggler of the session that ended binds nothing; what it says is older news already.
+            if (hookEvent == "SessionEnd" || fired < _sessionEndedAt) return true;
+            if (_agentSession is not null) _stopAccount = null; // the account was the other session's
+            _agentSession = session;
+            _agentSessionSince = fired;
+            _sessionNotHanded = false;
+            _strangerSessions.Clear();
+            return true;
+        }
+    }
+
+    private bool AgentHasWorkLocked() =>
+        _lifecycle is { State: not ActivityClassifier.Idle } || _work.ToolCount > 0 || _work.SubagentCount > 0
+        || (_hasReportedBackground && _reportedBackground is { Any: true });
 
     // What the agent's hooks say is running (tools, subagents) and when one was last heard: the evidence that its
     // silence is expected (ActivityQuiet). Under _activityLock.
@@ -762,6 +920,7 @@ internal sealed class ManagedProcess : IExitedPtyHolder
         _lifecycle = null;
         _reportedBackground = null;
         _hasReportedBackground = false;
+        _stopAccount = null;
         _heldFor = null;
         _runningTaskIds = null;
         _programStatus.DropTransient();
@@ -902,8 +1061,6 @@ internal sealed class ManagedProcess : IExitedPtyHolder
         ServerLog.Log($"activity: {Model.Id} {(was is null ? "-" : was.Split('|')[0])} -> {verdict.State} ({source})");
     }
 
-    private static string Trim(string s) => s.Length > 60 ? s[..60] + "…" : s;
-
     // Screen reads made for the activity verdict, daemon-wide: the tick's costly step, counted for the scale test.
     private static long s_screenReads;
     internal static long ScreenReadsForTest => Interlocked.Read(ref s_screenReads);
@@ -921,9 +1078,28 @@ internal sealed class ManagedProcess : IExitedPtyHolder
     private ActivityClassifier.BackgroundWork? _reportedBackground;
     private bool _hasReportedBackground;
     private bool _turnOverSinceReport;
+    // When the hook of that report fired: one that fired before it is older news (the late Stop of the turn before).
+    private DateTime? _backgroundFired;
+    // When a subagent that stopped last saw work still running: a Stop older than that did not know of it.
+    private DateTime? _subagentSawWorkAt;
+    // What the Stop in force said (see StopAccount): gone with the next turn, or with the agent.
+    private StopAccount? _stopAccount;
     // The last background work this process was held working for, and when: the grace after it ends.
     private ActivityClassifier.BackgroundWork? _heldFor;
     private DateTime _heldAt = DateTime.MinValue;
+
+    /// <summary>
+    /// What the agent's Stop said about the turn it ended, beside the tasks still running: how many wake-ups it scheduled
+    /// for itself, whether its closing message ends on a question to the user, and when. Null members: it did not say.
+    /// Only its <c>hook:Stop</c> lifecycle report makes one (<see cref="ReportLifecycle"/>), never a background report alone.
+    /// </summary>
+    internal sealed record StopAccount(int? WakeUps, bool? Asked, DateTime At);
+
+    /// <summary>The agent's Stop account in force and what its hooks say still runs (<see cref="Backlog.BacklogSlotRule"/>).</summary>
+    internal (StopAccount? Stop, int Subtasks) RestAccount
+    {
+        get { lock (_activityLock) return (_stopAccount, _work.ToolCount + _work.SubagentCount); }
+    }
 
     /// <summary>
     /// The agent's own account of the work still running behind its turn — the authoritative one, which the
@@ -934,28 +1110,45 @@ internal sealed class ManagedProcess : IExitedPtyHolder
     /// <param name="tasks">The tasks the report listed, with their ids: what closes the child status records the agent
     /// opened for tasks that have since ended (<see cref="ProgramStatusSet.CloseEndedTasks"/>); null when not known.</param>
     /// <param name="agent">Whose hook reported (<c>claude</c>): whose records those are (<see cref="AgentStatusApps"/>).</param>
+    /// <param name="fired">When the hook fired, or null when the sender does not say. A report that fired before the one in
+    /// force, or before the agent's session ended, is ignored, as a lifecycle report is (<see cref="ReportLifecycle"/>).</param>
     internal void ReportBackground(ActivityClassifier.BackgroundWork? work,
-        IReadOnlyList<ActivityClassifier.ReportedTask>? tasks = null, string? agent = null)
+        IReadOnlyList<ActivityClassifier.ReportedTask>? tasks = null, string? agent = null, DateTime? fired = null)
     {
         var closed = false;
         lock (_activityLock)
         {
-            _reportedBackground = work is { Any: true } ? work : null;
-            _hasReportedBackground = true;
-            _turnOverSinceReport = false;
-            if (tasks is not null)
+            if (fired is { } f && (f < _backgroundFired || f < _sessionEndedAt || f < _turnFloor))
             {
-                AnnounceReportedSubagentsLocked(tasks);
-                var states = tasks.Select(t => new ProgramStatusSet.ReportedTaskState(t.Id, !ActivityClassifier.IsEndedStatus(t.Status))).ToList();
-                _runningTaskIds = states.Where(t => t.Running && t.Id is not null).Select(t => t.Id!).ToHashSet(StringComparer.Ordinal);
-                if (AgentStatusApps.For(agent) is { } apps && _programStatus.CloseEndedTasks(states, apps))
-                {
-                    closed = true;
-                    ServerLog.Log($"activity: {Model.Id} closed status records of background tasks that ended ({agent} hook)");
-                }
+                ServerLog.Log($"activity: {Model.Id} ignored a background report: it fired before the one in force");
+                return;
             }
+            // It says what runs, not how the turn ended: the account of an earlier Stop spoke for another list.
+            _stopAccount = null;
+            closed = ApplyBackgroundLocked(work, tasks, agent, fired);
         }
         if (closed) NudgeActivity();
+    }
+
+    /// <summary>Puts a background report in force; true when it closed status records. Under <c>_activityLock</c>.</summary>
+    private bool ApplyBackgroundLocked(ActivityClassifier.BackgroundWork? work, IReadOnlyList<ActivityClassifier.ReportedTask>? tasks,
+        string? agent, DateTime? fired)
+    {
+        _backgroundFired = fired;
+        _reportedBackground = work is { Any: true } ? work : null;
+        _hasReportedBackground = true;
+        _turnOverSinceReport = false;
+        if (tasks is null) return false;
+        AnnounceReportedSubagentsLocked(tasks);
+        // A subagent the agent lists as ended has ended, though its SubagentStop never arrived.
+        foreach (var t in tasks)
+            if (t.Id is { Length: > 0 } && ActivityClassifier.IsSubagentTask(t.Type) && ActivityClassifier.IsEndedStatus(t.Status))
+                _work.SubagentEnded(t.Id, fired ?? StatusClock.GetUtcNow().UtcDateTime);
+        var states = tasks.Select(t => new ProgramStatusSet.ReportedTaskState(t.Id, !ActivityClassifier.IsEndedStatus(t.Status))).ToList();
+        _runningTaskIds = states.Where(t => t.Running && t.Id is not null).Select(t => t.Id!).ToHashSet(StringComparer.Ordinal);
+        if (AgentStatusApps.For(agent) is not { } apps || !_programStatus.CloseEndedTasks(states, apps)) return false;
+        ServerLog.Log($"activity: {Model.Id} closed status records of background tasks that ended ({agent} hook)");
+        return true;
     }
 
     /// <summary>
@@ -963,12 +1156,19 @@ internal sealed class ManagedProcess : IExitedPtyHolder
     /// turn — that is the main Stop's (<see cref="ReportBackground"/>) — so it never replaces that account. A subagent's
     /// empty list used to overwrite "2 shells still running" from the Stop before it, and the terminal read as finished
     /// while its shells ran. It may only close the status records of tasks it names as ended, and stop vouching for them.
+    /// Work it saw running is news to a Stop that fired before it, or in the same millisecond: that Stop's account no longer says all there is.
     /// </summary>
-    internal void ReportSubagentBackground(IReadOnlyList<ActivityClassifier.ReportedTask> tasks, string? agent = null)
+    internal void ReportSubagentBackground(IReadOnlyList<ActivityClassifier.ReportedTask> tasks, string? agent = null, DateTime? fired = null)
     {
         var closed = false;
         lock (_activityLock)
         {
+            if (fired is { } at && !(at <= _subagentSawWorkAt) && tasks.Any(t => !ActivityClassifier.IsEndedStatus(t.Status)))
+            {
+                _subagentSawWorkAt = at;
+                // The Stop's own time, never the lifecycle's: that is the idle reminder's once it has come.
+                if (!(at < _backgroundFired)) _stopAccount = null;
+            }
             AnnounceReportedSubagentsLocked(tasks);
             var ended = tasks.Where(t => t.Id is not null && ActivityClassifier.IsEndedStatus(t.Status))
                 .Select(t => new ProgramStatusSet.ReportedTaskState(t.Id, false)).ToList();
@@ -1013,6 +1213,9 @@ internal sealed class ManagedProcess : IExitedPtyHolder
     /// <summary>The lifecycle source of Claude Code's Stop hook (<c>bctl activity hook stop</c>).</summary>
     internal const string StopHookSource = "hook:Stop";
 
+    /// <summary>The lifecycle source of Claude Code's Notification hook (its reminder that it sits idle, among others).</summary>
+    internal const string NotificationHookSource = "hook:Notification";
+
     /// <summary>Applies <see cref="ActivityClassifier.HoldForBackground"/> with this process's report and grace. Under <c>_activityLock</c>.</summary>
     private ActivityClassifier.Verdict WithBackground(ActivityClassifier.Verdict verdict, DateTime utcNow)
     {
@@ -1023,6 +1226,7 @@ internal sealed class ManagedProcess : IExitedPtyHolder
             {
                 _hasReportedBackground = false;
                 _reportedBackground = null;
+                _stopAccount = null;
             }
         }
         var reported = _hasReportedBackground
@@ -1107,7 +1311,7 @@ internal sealed class ManagedProcess : IExitedPtyHolder
             }
             if (_reported is { } r)
             {
-                if (last is { } l && l > r.At + ReportGrace) _reported = null;
+                if (last is { } l && PrintedPastLocked(r.At, l)) _reported = null;
                 else if (spoken is null || r.At >= spoken.Value.At) { spoken = (new ActivityClassifier.Verdict(r.State, r.Evidence), r.At); source = "report"; turnAtRest = false; }
             }
             // The agent's lifecycle report, newer than any other statement, decides with the screen below.
@@ -1131,7 +1335,7 @@ internal sealed class ManagedProcess : IExitedPtyHolder
             lock (_activityLock)
             {
                 var (v, src) = AgentLifecycle.Decide(lifecycle, ActivityClassifier.Verdict.UnknownVerdict,
-                    last is null ? null : utcNow - last.Value, InputCount != lifecycle.InputMark, utcNow);
+                    last is null ? null : utcNow - last.Value, InputCount != lifecycle.InputMark, Draft.AnswerSeq != lifecycle.AnswerMark, utcNow);
                 v = OverUserWait(WithBackground(v, utcNow));
                 LogTransitionLocked(v, src);
                 return Handed(v);
@@ -1183,7 +1387,7 @@ internal sealed class ManagedProcess : IExitedPtyHolder
             _lastClassified = verdict;
             var source = "screen";
             if (lifecycle is not null)
-                (verdict, source) = AgentLifecycle.Decide(lifecycle, verdict, sinceOutput, InputCount != lifecycle.InputMark, utcNow);
+                (verdict, source) = AgentLifecycle.Decide(lifecycle, verdict, sinceOutput, InputCount != lifecycle.InputMark, Draft.AnswerSeq != lifecycle.AnswerMark, utcNow);
             verdict = OverUserWait(WithBackground(verdict, utcNow));
             LogTransitionLocked(verdict, source);
             return Handed(verdict);
@@ -1227,6 +1431,7 @@ internal sealed class ManagedProcess : IExitedPtyHolder
         // A read-only terminal has no environment, so it holds no secret.
         SecretNames = hasScreen && connection is not FeedConnection ? Secrets.SecretUsage.AutoNamesNow() : [];
         Secrets.SecretUsage.Process.Track(id, SecretNames, new DateTimeOffset(DateTime.SpecifyKind(model.StartedAt, DateTimeKind.Utc)));
+        if (hasScreen && connection is not FeedConnection) Unread = new UnreadTyping();
         if (hasScreen)
         {
             _pump.OscObserver = OnOsc;
@@ -1302,6 +1507,7 @@ internal sealed class ManagedProcess : IExitedPtyHolder
             throw;
         }
 
+        var said = ReportedNow();
         try
         {
             WriteBytes(bytes);
@@ -1313,6 +1519,8 @@ internal sealed class ManagedProcess : IExitedPtyHolder
         }
 
         _turns.CommitTurnStart(overlapped, _turnSink);
+        // A prompt is an answer to whatever the program had asked.
+        SettleReported(said.Reported, said.Records, answered: true);
     }
 
     /// <summary>
@@ -1499,6 +1707,7 @@ internal sealed class ManagedProcess : IExitedPtyHolder
                     break;
                 case OscSignals.PromptStart:
                     statusChanged = _programStatus.DropTransient();
+                    Volatile.Write(ref _promptMark, Draft.LineSeq);
                     break;
             }
         }
@@ -1533,11 +1742,7 @@ internal sealed class ManagedProcess : IExitedPtyHolder
             try
             {
                 var bytes = Encoding.ASCII.GetBytes(ProgramStatusProtocol.QueryReply);
-                lock (_inputWriteLock)
-                {
-                    _connection.WriterStream.Write(bytes);
-                    _connection.WriterStream.Flush();
-                }
+                lock (_inputWriteLock) WriteLocked(bytes, typist: null);
             }
             catch (Exception ex) { ServerLog.Log($"Process {Model.Id} program-status reply failed: {ex.GetType().Name}"); }
             finally { Interlocked.Decrement(ref _pendingStatusReplies); }
@@ -1554,7 +1759,7 @@ internal sealed class ManagedProcess : IExitedPtyHolder
 
     /// <summary>A BeagleState alias record holds until the program prints after it (that sequence's contract). Under _activityLock.</summary>
     private void ExpireLegacyStateLocked(DateTime lastOutputAt) =>
-        _programStatus.RemoveWhere(r => r.Source == ProgramStatusProtocol.SourceBeagleState && lastOutputAt > r.UpdatedAt + ReportGrace);
+        _programStatus.RemoveWhere(r => r.Source == ProgramStatusProtocol.SourceBeagleState && PrintedPastLocked(r.UpdatedAt, lastOutputAt));
 
     /// <summary>The program's status records, root first, with inherited apps; empty when none.</summary>
     internal IReadOnlyList<ProgramStatusView> ProgramStatus
@@ -1717,6 +1922,9 @@ internal sealed class ManagedProcess : IExitedPtyHolder
     /// <summary>A terminal (a PTY with a screen), as opposed to a pipes process speaking a line protocol.</summary>
     internal bool HasScreen => _pump.HasScreen;
 
+    /// <summary>A full-screen program is in front (<see cref="PtyOutputPump.IsFullScreen"/>).</summary>
+    internal bool IsFullScreen => _pump.IsFullScreen;
+
     /// <summary>The last few lines the terminal shows, for a card that is not showing the terminal.</summary>
     internal string? Preview() =>
         _pump.HasScreen ? _pump.TryScreenTail(PreviewLines, PreviewChars) : null;
@@ -1868,31 +2076,111 @@ internal sealed class ManagedProcess : IExitedPtyHolder
         _readCts = new CancellationTokenSource();
         // Indexed, with its pane and its owner: what its program asked meanwhile is answered now.
         ProcessTokens.Started(Model.Id);
+        SettleEarlierExit();
         _readTask = ReadOutputAsync(_readCts.Token);
+    }
 
-        if (PendingExitCode is not null)
-            _readCts.CancelAfter(TimeSpan.FromSeconds(2));
+    /// <summary>
+    /// The read is about to start: a program that ended before it gets the same time to hand over its last output as one
+    /// that ends later. The event may have come before there was a read to bound, or before anyone listened.
+    /// </summary>
+    private void SettleEarlierExit()
+    {
+        if (_exit.MissedExit(_connection) is { } missed) OnExited(missed);
+        else if (PendingExitCode is not null) _readCts?.CancelAfter(TimeSpan.FromSeconds(2));
     }
 
     /// <summary>
     /// Writes input. <paramref name="fromUser"/>: it came from the user's window, so it feeds the
     /// user's <see cref="Draft"/>; anything else (an agent, a typed message) can only end one.
+    /// <paramref name="typist"/>: the terminal block of the window that typed it, which gets back what the program never
+    /// read (<see cref="Unread"/>); null for anyone else.
     /// </summary>
-    public void WriteInput(string base64Data, bool fromUser = false)
+    public void WriteInput(string base64Data, bool fromUser = false, string? typist = null) => WriteInputUnless(null, base64Data, fromUser, typist);
+
+    /// <summary>Inputs between their first byte and the <see cref="Draft"/> knowing of them.</summary>
+    private int _inputsUnderWay;
+
+    private volatile bool _inputBroke;
+
+    /// <summary>
+    /// An input is under way, or one failed part of the way: the screen may show some of it, and <see cref="Draft"/> does
+    /// not know. Read before the draft's counters.
+    /// </summary>
+    internal bool MayShowUncountedInput => Volatile.Read(ref _inputsUnderWay) > 0 || _inputBroke;
+
+    /// <summary>
+    /// Writes the line unless <paramref name="refuse"/> says no. It is asked where nothing can be typed between its answer
+    /// and the write, and not while another input is under way: what that one leaves in the terminal is not known yet.
+    /// </summary>
+    internal InputOutcome? WriteInputUnless(Func<InputOutcome?> refuse, string base64Data) => WriteInputUnless(refuse, base64Data, false, null);
+
+    private InputOutcome? WriteInputUnless(Func<InputOutcome?>? refuse, string base64Data, bool fromUser, string? typist)
     {
-        var bytes = DecodeInput(base64Data);
-        WriteBytes(bytes);
-        if (!_pump.HasScreen) return;
+        Interlocked.Increment(ref _inputsUnderWay);
+        try { return WriteCounted(refuse, base64Data, fromUser, typist); }
+        catch
+        {
+            _inputBroke = true;
+            throw;
+        }
+        finally { Interlocked.Decrement(ref _inputsUnderWay); }
+    }
+
+    private InputOutcome? WriteCounted(Func<InputOutcome?>? refuse, string base64Data, bool fromUser, string? typist)
+    {
+        byte[] bytes;
+        try { bytes = DecodeInput(base64Data); }
+        catch (InvalidOperationException) when (typist is not null && Model.State == ProcessModelState.Exited)
+        {
+            RefuseTyping(typist, base64Data);
+            throw;
+        }
+        // What was in force before the key: a question the program asks in reply to it is a new one, and stays.
+        var (reported, records) = ReportedNow();
+        if (WriteBytes(bytes, typist, refuse) is { } refused) return refused;
+        if (!_pump.HasScreen)
+        {
+            // No screen, so no keys to tell apart: whatever is written answers.
+            SettleReported(reported, records, answered: true);
+            return null;
+        }
+        var answers = Draft.AnswerSeq;
         if (!fromUser)
         {
             Draft.ObserveOther(bytes);
-            return;
+            SettleReported(reported, records, Draft.AnswerSeq != answers);
+            return null;
         }
         var before = Draft.UserInputSeq;
         Draft.ObserveUser(bytes);
-        if (Draft.UserInputSeq == before || UserTyped is not { } typed) return;
+        SettleReported(reported, records, Draft.AnswerSeq != answers);
+        if (Draft.UserInputSeq == before || UserTyped is not { } typed) return null;
         try { typed(this); }
         catch (Exception ex) { ServerLog.Log($"Process {Model.Id} user-typed observer failed: {ex.GetType().Name}"); }
+        return null;
+    }
+
+    private ((string, string?, DateTime)? Reported, IReadOnlyList<ProgramStatusView> Records) ReportedNow()
+    {
+        lock (_activityLock) return (_reported, _programStatus.Snapshot);
+    }
+
+    /// <summary>
+    /// Input reached the program. A key that can answer (<see cref="UserDraft.AnswerSeq"/>) ends what it had reported
+    /// before that key: the RPC report, and a BeagleState alias record, which lives under that sequence's own contract.
+    /// An OSC 7501 record does not: the program that set it replaces it. Any other input — an arrow that moves the
+    /// choice, a focus event, a terminal's reply — leaves the question asked, and so does the redraw it causes.
+    /// </summary>
+    private void SettleReported((string, string?, DateTime)? reported, IReadOnlyList<ProgramStatusView> records, bool answered)
+    {
+        lock (_activityLock)
+        {
+            if (!answered) { _movedAt = StatusClock.GetUtcNow().UtcDateTime; return; }
+            if (_reported == reported) _reported = null;
+            _programStatus.RemoveWhere(rec => rec.Source == ProgramStatusProtocol.SourceBeagleState
+                && records.Any(had => ReferenceEquals(had.Record, rec)));
+        }
     }
 
     /// <summary>
@@ -1900,6 +2188,13 @@ internal sealed class ManagedProcess : IExitedPtyHolder
     /// (<see cref="UserDraft"/>). Meaningful only for a process with a screen.
     /// </summary>
     internal UserDraft Draft { get; private set; } = new();
+
+    /// <summary>
+    /// The last question on this terminal's screen that a press answered (<c>process.answerPrompt</c>). Kept so that the same
+    /// press from a second device is told so, and so that a question which stays up after its answer is not offered again.
+    /// </summary>
+    internal AnsweredPrompt? AnsweredPrompt { get => Volatile.Read(ref _answeredPrompt); set => Volatile.Write(ref _answeredPrompt, value); }
+    private AnsweredPrompt? _answeredPrompt;
 
     /// <summary>Test seam: a draft tracker on a fake clock.</summary>
     internal void UseDraftForTest(UserDraft draft) => Draft = draft;
@@ -1909,15 +2204,6 @@ internal sealed class ManagedProcess : IExitedPtyHolder
     {
         // A read-only terminal takes nothing, from anyone (TerminalInputWriter refuses it first).
         if (IsReadOnly) throw new ReadOnlyTerminalException();
-
-        // The user answered: whatever the program reported it was waiting for is over. A BeagleState alias
-        // record lives under that sequence's own contract (until the user types), an OSC 7501 record does not:
-        // the program that set it replaces it.
-        lock (_activityLock)
-        {
-            _reported = null;
-            _programStatus.RemoveWhere(rec => rec.Source == ProgramStatusProtocol.SourceBeagleState);
-        }
 
         if (Model.State == ProcessModelState.Exited)
             throw new InvalidOperationException("Process has exited");
@@ -1929,7 +2215,7 @@ internal sealed class ManagedProcess : IExitedPtyHolder
         }
     }
 
-    private void WriteBytes(byte[] bytes)
+    private InputOutcome? WriteBytes(byte[] bytes, string? typist = null, Func<InputOutcome?>? refuse = null)
     {
         if (UnderJobParent)
         {
@@ -1939,7 +2225,7 @@ internal sealed class ManagedProcess : IExitedPtyHolder
             if (kept.Length != bytes.Length && StoppedProbe(_connection.Pid))
             {
                 RefreshSuspended();
-                if (kept.Length == 0) return;
+                if (kept.Length == 0) return null;
                 bytes = kept;
             }
             if (bytes.AsSpan().IndexOf(CtrlZ) >= 0) _ = WatchForSuspendAsync();
@@ -1950,9 +2236,104 @@ internal sealed class ManagedProcess : IExitedPtyHolder
         }
         lock (_inputWriteLock)
         {
+            if (refuse is not null
+                && (Volatile.Read(ref _inputsUnderWay) > 1 ? InputOutcome.Refused(InputOutcome.DraftPresent) : refuse()) is { } refused) return refused;
+            WriteLocked(bytes, typist);
+            return null;
+        }
+    }
+
+    /// <summary>
+    /// What was typed here and never read (<see cref="UnreadTyping"/>); null for a pipe and a read-only terminal, which
+    /// nobody types into.
+    /// </summary>
+    internal UnreadTyping? Unread { get; }
+
+    /// <summary>Keys for a program that has ended. What is not base64 is nobody's typing.</summary>
+    private void RefuseTyping(string typist, string base64Data)
+    {
+        var keys = new byte[base64Data.Length];
+        if (Convert.TryFromBase64String(base64Data, keys, out var length)) Unread?.Refused(typist, keys[..length]);
+    }
+
+    /// <summary>The terminal has been read back (<see cref="CloseTyping"/>): a key written now would be lost.</summary>
+    private bool _typingClosed;
+
+    /// <summary>Largest write that a terminal takes whole or not at all, as far as a failure can tell.</summary>
+    private const int WholeWrite = 1024;
+
+    private void WriteLocked(byte[] bytes, string? typist)
+    {
+        if (_typingClosed)
+        {
+            if (typist is not null) Unread?.Refused(typist, bytes);
+            throw new InvalidOperationException("Process has exited");
+        }
+        if (Unread is not { } unread)
+        {
+            _connection.WriterStream.Write(bytes);
+            _connection.WriterStream.Flush();
+            return;
+        }
+
+        // Read on both sides of the write: a program that hides its input is caught whichever way the two fall.
+        var before = typist is null ? TypingMode.Unknown : UnreadTerminal.Mode(_connection);
+        var visible = before.Visible && !HidesTyping(1);
+        var write = unread.Writing(visible ? typist : null, bytes, before);
+        try
+        {
             _connection.WriterStream.Write(bytes);
             _connection.WriterStream.Flush();
         }
+        catch
+        {
+            // The program closed the terminal first (EIO): not taken, so it is refused like any later key.
+            if (bytes.Length > WholeWrite || typist is null) unread.Uncertain(typist, bytes, write);
+            else
+            {
+                unread.NotWritten(write);
+                unread.Refused(typist, bytes);
+            }
+            throw;
+        }
+        visible = visible && UnreadTerminal.Mode(_connection) == before && !HidesTyping(1);
+        unread.Written(typist, bytes, write, before, visible);
+    }
+
+    /// <summary>A full-screen program is on the screen, or one of its last rows asks for a secret.</summary>
+    private bool HidesTyping(int rows)
+    {
+        var (tail, cursorLine) = _pump.TryScreenTailAndCursor(rows, 400 * rows);
+        return cursorLine is null || ActivityClassifier.IsSecretPrompt(cursorLine)
+            || rows > 1 && tail is not null && tail.Split('\n').Any(ActivityClassifier.IsSecretPrompt);
+    }
+
+    /// <summary>
+    /// The program has ended: takes what its terminal still holds out of it. <paramref name="released"/>: the read ended
+    /// because nobody holds the terminal any more; otherwise a program may still read those keys, and none come back.
+    /// </summary>
+    private void CloseTyping(bool released)
+    {
+        if (Unread is not { } unread) return;
+        // A write to a terminal nobody holds fails at once, so the lock is free; never let the exit wait for it.
+        var locked = Monitor.TryEnter(_inputWriteLock, TimeSpan.FromSeconds(1));
+        try
+        {
+            _typingClosed = true;
+            // How the program left it. Where that cannot be read (Windows, macOS, a PTY host) nothing comes back: the
+            // screen alone cannot tell a password prompt from any other text.
+            var mode = UnreadTerminal.Mode(_connection);
+            var returnsRefused = mode.Visible && !HidesTyping(3);
+            var held = locked && released && Volatile.Read(ref _disposed) == 0 ? UnreadTerminal.Drain(_connection) : null;
+            if (held is { } h) unread.Output(h.Output);
+            unread.Close(held?.Unread, returnsRefused, !mode.Known || mode.Utf8);
+        }
+        catch (Exception ex)
+        {
+            ServerLog.Log($"Process {Id}: what was typed ahead could not be read back: {ex.GetType().Name}");
+            unread.Close(null, returnsRefused: false);
+        }
+        finally { if (locked) Monitor.Exit(_inputWriteLock); }
     }
 
     /// <summary>
@@ -2316,6 +2697,8 @@ internal sealed class ManagedProcess : IExitedPtyHolder
         // still gets its few bytes at once, while a flood arrives as an eighth as many chunks —
         // and as many notifications, each of which costs the page a dispatch whatever its size.
         var buffer = new byte[ReadBufferBytes];
+        // The stream itself ended: every program that held the terminal has closed it.
+        var released = false;
 
         try
         {
@@ -2342,9 +2725,10 @@ internal sealed class ManagedProcess : IExitedPtyHolder
                 }
                 catch (OperationCanceledException) { break; }
                 // A dispose that lands on a parked read (UseAsyncIo) is the end of the stream, like EOF.
-                catch (Exception ex) when (ex is IOException or ObjectDisposedException) { break; }
+                catch (ObjectDisposedException) { break; }
+                catch (IOException) { released = true; break; }
 
-                if (bytesRead == 0) break;
+                if (bytesRead == 0) { released = true; break; }
 
                 if (OpeningQuery is { } opening)
                 {
@@ -2359,6 +2743,7 @@ internal sealed class ManagedProcess : IExitedPtyHolder
                 // OSC 7577 frames from the raw bytes (a report split across reads still frames), and
                 // never the ring's copy: it is not shown, kept or sent anywhere.
                 _resume?.Feed(buffer.AsSpan(0, bytesRead));
+                Unread?.Output(buffer.AsSpan(0, bytesRead));
                 // A /claude pipes chat: its init line names the conversation the resume record resumes.
                 _claudeInit?.Feed(buffer.AsSpan(0, bytesRead));
                 // ...and its prompt queue's facts (a permission prompt, the init a resume is proven by).
@@ -2385,7 +2770,9 @@ internal sealed class ManagedProcess : IExitedPtyHolder
         // Waits for the exit (taking the connection's own code when the event was raised before
         // this class subscribed), then publishes "the read has ended" — see PtyExitTracker.
         var known = await _exit.OnReadEndedAsync(_connection, ExitWaitPolls,
-            waitForEvent: !cancellationToken.IsCancellationRequested);
+            waitForEvent: !cancellationToken.IsCancellationRequested,
+            // Before an exit event may report: it would take every key typed ahead for read.
+            beforeReport: () => CloseTyping(released));
 
         if (known is { } exitCode)
         {
@@ -2454,8 +2841,8 @@ internal sealed class ManagedProcess : IExitedPtyHolder
         var old = _readCts;
         _readCts = new CancellationTokenSource();
         old?.Dispose();
+        SettleEarlierExit();
         _readTask = ReadOutputAsync(_readCts.Token);
-        if (PendingExitCode is not null) _readCts.CancelAfter(TimeSpan.FromSeconds(2));
     }
 
     /// <summary>
@@ -2553,11 +2940,17 @@ internal sealed class ManagedProcess : IExitedPtyHolder
             var activity = new LiveUpgrade.HandedActivity
             {
                 Lifecycle = _lifecycle is { } lc
-                    ? new LiveUpgrade.HandedLifecycle(lc.State, lc.Source, lc.Evidence, lc.At, Math.Max(0, InputCount - lc.InputMark), lc.Fired)
+                    ? new LiveUpgrade.HandedLifecycle(lc.State, lc.Source, lc.Evidence, lc.At, Math.Max(0, InputCount - lc.InputMark), lc.Fired, Math.Max(0, Draft.AnswerSeq - lc.AnswerMark))
                     : null,
-                Reported = _reported is { } r ? new LiveUpgrade.HandedReport(r.State, r.Evidence, r.At) : null,
+                Reported = _reported is { } r ? new LiveUpgrade.HandedReport(r.State, r.Evidence, r.At, _movedAt) : null,
                 HasReportedBackground = _hasReportedBackground,
                 ReportedBackground = _reportedBackground,
+                TurnFloor = _turnFloor,
+                BackgroundFired = _backgroundFired,
+                SubagentSawWorkAt = _subagentSawWorkAt,
+                AgentSession = _agentSession,
+                AgentSessionSince = _agentSession is null ? null : _agentSessionSince,
+                Stop = _stopAccount is { } stop ? new LiveUpgrade.HandedStop(stop.WakeUps, stop.Asked, stop.At) : null,
                 TurnOverSinceReport = _turnOverSinceReport,
                 HeldFor = _heldFor,
                 HeldAt = _heldFor is null ? null : _heldAt,
@@ -2570,6 +2963,7 @@ internal sealed class ManagedProcess : IExitedPtyHolder
                 TurnEndedAt = _work.FloorsForHandover.TurnEndedAt == DateTime.MinValue ? null : _work.FloorsForHandover.TurnEndedAt,
                 SessionEndedAt = _sessionEndedAt,
                 Announced = _work.AnnouncedForHandover() is { Count: > 0 } announced ? announced.ToList() : null,
+                EndedSubagents = _work.EndedSubagentsForHandover() is { Count: > 0 } over ? over.Select(e => new LiveUpgrade.HandedEnd(e.Id, e.At)).ToList() : null,
                 Screen = _lastClassified is { } read ? new LiveUpgrade.HandedReading(read.State, read.Evidence) : null,
                 Steps = _steps is { } steps ? new LiveUpgrade.HandedSteps(steps.Done, steps.Total) : null,
                 RunningTasks = _runningTaskIds?.ToList(),
@@ -2591,14 +2985,23 @@ internal sealed class ManagedProcess : IExitedPtyHolder
         lock (_activityLock)
         {
             if (state.Lifecycle is { } lc && !string.IsNullOrEmpty(lc.State))
-                _lifecycle = new LifecycleReport(lc.State, lc.Source ?? "handover", Clip(lc.Evidence), lc.At, InputCount - Math.Max(0, lc.InputSinceMark), lc.Fired);
+                _lifecycle = new LifecycleReport(lc.State, lc.Source ?? "handover", Clip(lc.Evidence), lc.At, InputCount - Math.Max(0, lc.InputSinceMark), lc.Fired,
+                    Draft.AnswerSeq - Math.Max(0, lc.AnswersSinceMark ?? lc.InputSinceMark));
             _work.Restore(state.Tools?.Select(t => (t.Id, t.What, t.Since)), state.Subagents?.Select(t => (t.Id, t.What, t.Since)),
-                state.LastHookAt, state.TurnEndedAt, state.Announced);
+                state.LastHookAt, state.TurnEndedAt, state.Announced, state.EndedSubagents?.Select(e => (e.Id, e.At)));
             if (state.SessionEndedAt is { } ended) _sessionEndedAt = ended;
-            if (state.Reported is { } r && !string.IsNullOrEmpty(r.State)) _reported = (r.State, Clip(r.Evidence), r.At);
+            if (state.Reported is { } r && !string.IsNullOrEmpty(r.State)) (_reported, _movedAt) = ((r.State, Clip(r.Evidence), r.At), r.MovedAt);
             _hasReportedBackground = state.HasReportedBackground;
             _reportedBackground = state.ReportedBackground is { Any: true } work ? work : null;
             _turnOverSinceReport = state.TurnOverSinceReport;
+            _stopAccount = state.Stop is { } stop ? new StopAccount(stop.WakeUps, stop.Asked, stop.At) : null;
+            // An older donor names neither: its report in force is the only time known, and nothing older than that lands.
+            _turnFloor = state.TurnFloor ?? _lifecycle?.Fired;
+            _backgroundFired = state.BackgroundFired
+                ?? (state.HasReportedBackground && _lifecycle is { Source: StopHookSource } lastStop ? lastStop.Fired : null);
+            _subagentSawWorkAt = state.SubagentSawWorkAt;
+            if (AgentHook.Id(state.AgentSession) is { } session) (_agentSession, _agentSessionSince) = (session, state.AgentSessionSince ?? DateTime.MinValue);
+            else _sessionNotHanded = true;
             if (state.HeldFor is { } held && state.HeldAt is { } heldAt) { _heldFor = held; _heldAt = heldAt; }
             foreach (var w in state.UserWaits ?? [])
                 if (!string.IsNullOrEmpty(w.Thread) && !_handedWaits.Any(h => h.Wait.Thread == w.Thread))
@@ -2678,23 +3081,28 @@ internal sealed class ManagedProcess : IExitedPtyHolder
     /// <summary>The cell size the donor's window last reported, without a resize (the PTY already has it).</summary>
     internal void RestoreCellSize(CellPixelSize cell) => _cell = cell;
 
-    private void OnProcessExited(object? sender, PtyExitedEventArgs e)
+    private void OnProcessExited(object? sender, PtyExitedEventArgs e) => OnExited(e.ExitCode);
+
+    /// <summary>Its program has ended. Runs twice when the event comes as the missed exit is found; the second changes nothing.</summary>
+    private void OnExited(int exitCode)
     {
         Secrets.SecretUsage.Process.Forget(Model.Id);
-        var readEnded = _exit.OnExitEvent(e.ExitCode);
-        Model.ExitCode = e.ExitCode;
+        var readEnded = _exit.OnExitEvent(exitCode, out var first);
+        Model.ExitCode = exitCode;
         ProcessModelStateTransitions.TryTransition(Model, ProcessModelState.Exited);
         SignalActivityChange();
-        _readCts?.CancelAfter(TimeSpan.FromSeconds(2));
+        if (first) _readCts?.CancelAfter(TimeSpan.FromSeconds(2));
 
         // The read loop already ended without a code, so it reported nothing and never will.
         if (readEnded && Volatile.Read(ref _disposed) == 0)
-            ReportExitOnce(e.ExitCode);
+            ReportExitOnce(exitCode);
     }
 
     private void ReportExitOnce(int exitCode)
     {
         if (!_exit.TryClaimReport()) return;
+        // An exit the read loop did not see to its end: the keys the terminal took may have been read.
+        Unread?.Close(null, returnsRefused: false);
         // The attached process exited (OSC 7501 lifetime): working, blocked and idle records go, done and error
         // stay. Here, after the read loop has ended, so a report written just before the exit is already applied.
         lock (_activityLock) _programStatus.DropTransient();

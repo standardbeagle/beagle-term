@@ -11,10 +11,11 @@ public partial class MessageRpcTests
 {
     private sealed class MailDir : IDisposable
     {
-        private readonly string _dir = Directory.CreateTempSubdirectory("bt-mail-rpc-").FullName;
+        private readonly TestTempDir _temp = TestTempDir.Create("mail-rpc");
+        private string _dir => _temp.Path;
         public string Db => Path.Combine(_dir, "posts.db");
         public ProcessMailboxes Open() => new(new MailboxStore(Db));
-        public void Dispose() => Directory.Delete(_dir, recursive: true);
+        public void Dispose() => _temp.Dispose();
     }
 
     private static string[] Texts(JsonElement recv) =>

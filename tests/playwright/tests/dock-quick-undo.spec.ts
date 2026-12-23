@@ -1,3 +1,4 @@
+// e2e: linux
 /**
  * Docking and bringing back in quick succession ends where the user left it, in the window and in the daemon.
  *
@@ -28,7 +29,9 @@ for (const [title, first, last] of [['docked and brought back at once', 'dock', 
       const id = desktopStore.createAndConnectProcess(d, 'local', '', 'Quick') as string;
       for (let t = 0; t < 100 && !desktopStore.activeDesktop.processes.find((p: { id: string }) => p.id === id)?.sessionManagerId; t++) await wait(100);
       const heard: string[] = [];
+      let landed = '';
       const stop = on('desktop:changed', (c: any) => {
+        if (c.origin?.requestId?.startsWith('other-client-')) landed = c.origin.requestId;
         const row = c.desktops?.flatMap((x: any) => x.processes ?? []).find((p: any) => p.id === id);
         if (row) heard.push(`${Math.round(performance.now())} rev ${c.rev} ${c.op} self=${c.self} origin=${c.origin?.requestId?.slice(0, 6) ?? '-'} ${row.placement?.kind ?? 'none'}`);
       });
@@ -45,7 +48,11 @@ for (const [title, first, last] of [['docked and brought back at once', 'dock', 
         other(); a(); other();
         await wait(i % 20);
         other(); b(); other();
-        await wait(250);
+        // The daemon takes these writes in order, so once the last one is announced every one before it has landed.
+        // A fixed wait read a slower machine's daemon in the middle of them.
+        for (let t = 0; t < 400 && landed !== `other-client-${n}`; t++) await wait(25);
+        await wait(50);
+        if (landed !== `other-client-${n}`) { out.push(`round ${i}: the last write was never announced; last heard ${landed}`); continue; }
         const here = dockStore.isDocked(d, id) ? 'drawer' : 'pane';
         const listed = await tryRequest('desktop:list', { host: null }, { resultTypes: ['desktop:listed'] });
         const there = listed.value?.desktops?.flatMap((x: any) => x.processes ?? []).find((p: any) => p.id === id)?.placement?.kind;

@@ -1,3 +1,4 @@
+// e2e: windows: local shell or ConPTY terminal
 import { randomUUID } from 'node:crypto';
 import type { Locator, Page } from '@playwright/test';
 import { test, expect } from '../fixtures/shared';

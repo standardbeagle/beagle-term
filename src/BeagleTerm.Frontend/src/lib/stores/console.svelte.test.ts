@@ -2,6 +2,12 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 const tryRequest = vi.fn();
 vi.mock('./rpc', () => ({ tryRequest: (...args: unknown[]) => tryRequest(...args) }));
+let linkStatus = 'connected';
+let linkListener: ((c: { status: string; reconnected: boolean }) => void) | null = null;
+vi.mock('./messages', () => ({
+  getConnectionStatus: () => linkStatus,
+  onConnectionChange: (l: typeof linkListener) => { linkListener = l; return () => { linkListener = null; }; }
+}));
 const createSessionManager = vi.fn((..._args: unknown[]) => new Promise<{ sessionManagerId: string }>(() => {}));
 const disconnect = vi.fn(async (..._args: unknown[]) => ({ retained: false }));
 vi.mock('./session-manager.svelte', () => ({
@@ -21,7 +27,7 @@ const showToast = vi.fn();
 vi.mock('./notifications.svelte', () => ({ notificationStore: { showToast: (...args: unknown[]) => showToast(...args) } }));
 vi.mock('../utils/host-name', () => ({ hostLabelOf: (key: string) => (key === 'local' ? 'This PC' : key) }));
 
-import { cliOf, consoleStore } from './console.svelte';
+import { cliOf, consoleStore, LINK_DOWN, NO_ANSWER } from './console.svelte';
 import type { DesktopProcess } from '../types/desktop';
 
 const shell = (id: string, extra: Partial<DesktopProcess> = {}): DesktopProcess => ({
@@ -30,6 +36,7 @@ const shell = (id: string, extra: Partial<DesktopProcess> = {}): DesktopProcess 
 
 beforeEach(() => {
   consoleStore._reset();
+  linkStatus = 'connected';
   tryRequest.mockReset();
   createSessionManager.mockReset();
   createSessionManager.mockImplementation(() => new Promise(() => {}));
@@ -102,6 +109,54 @@ describe('consoleStore', () => {
   it('answers a refusal with the owner\'s text and reason', async () => {
     tryRequest.mockResolvedValueOnce({ ok: false, error: { message: 'x', payload: { error: 'That machine is not in this CLI', reason: 'unknown-machine' } } });
     expect(await consoleStore.setTarget(shell('cli'), 'nope', null)).toEqual({ message: 'That machine is not in this CLI', reason: 'unknown-machine' });
+  });
+});
+
+describe('a command while the link to the backend drops', () => {
+  const cli = shell('cli', { cliRole: 'cli' });
+  const notSent = { ok: false, error: { code: 'disconnected', message: 'desktop:consoleAccept: not sent', payload: { code: 'link-down' } } };
+  const noAnswer = { ok: false, error: { code: 'disconnected', message: 'desktop:consoleAccept: disconnected' } };
+  const setLink = (status: string) => { linkStatus = status; linkListener?.({ status, reconnected: status === 'connected' }); };
+
+  it('says it plainly, never as the name of a message', async () => {
+    tryRequest.mockResolvedValueOnce(notSent);
+    const refused = await consoleStore.accept(cli, 'local', 'ls');
+    expect(refused).toMatchObject({ reason: LINK_DOWN });
+    expect((refused as { message: string }).message).not.toMatch(/desktop:|consoleAccept/);
+    // Nothing reached the owner, so nothing is withdrawn.
+    setLink('connected');
+    await flush();
+    expect(tryRequest).toHaveBeenCalledTimes(1);
+  });
+
+  it('withdraws a command whose accept got no answer once the link is back, and only then', async () => {
+    linkStatus = 'disconnected';
+    tryRequest.mockResolvedValueOnce(noAnswer);
+    const refused = await consoleStore.accept(cli, 'local', 'ls');
+    expect(refused).toMatchObject({ reason: NO_ANSWER });
+    expect((refused as { message: string }).message).not.toMatch(/desktop:|consoleAccept/);
+    const acceptId = tryRequest.mock.calls[0][1].acceptId;
+    expect(tryRequest).toHaveBeenCalledTimes(1);
+
+    tryRequest.mockResolvedValue({ ok: true, value: { moved: true } });
+    setLink('connected');
+    await flush();
+    expect(tryRequest).toHaveBeenCalledTimes(2);
+    expect(tryRequest.mock.calls[1][0]).toBe('desktop:consoleClaim');
+    expect(tryRequest.mock.calls[1][1]).toMatchObject({ acceptId, from: 'waiting', to: 'cancelled' });
+    setLink('connected');
+    await flush();
+    expect(tryRequest).toHaveBeenCalledTimes(2);
+  });
+
+  it('claims to run: mine, another window\'s, or not known', async () => {
+    tryRequest.mockResolvedValueOnce({ ok: true, value: { moved: true } });
+    expect(await consoleStore.claimToRun(cli, 'a')).toBe('mine');
+    tryRequest.mockResolvedValueOnce({ ok: true, value: { moved: false } });
+    expect(await consoleStore.claimToRun(cli, 'b')).toBe('taken');
+    linkStatus = 'disconnected';
+    tryRequest.mockResolvedValueOnce(noAnswer);
+    expect(await consoleStore.claimToRun(cli, 'c')).toMatchObject({ reason: NO_ANSWER });
   });
 });
 

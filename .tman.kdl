@@ -232,7 +232,7 @@ alias "vitest" {
 
 alias "check" {
     command "pwsh"
-    args "-NoProfile" "-SettingsFile" "scripts/pwsh-tman.config.json" "-Command" "pnpm --dir src/BeagleTerm.Frontend check"
+    args "-NoProfile" "-SettingsFile" "scripts/pwsh-tman.config.json" "-File" "scripts/check-types.ps1"
     max-time "10m"
 }
 

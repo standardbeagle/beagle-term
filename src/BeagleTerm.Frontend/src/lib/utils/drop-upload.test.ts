@@ -119,7 +119,7 @@ describe('validateDropFiles', () => {
   });
 
   it('rejects files exceeding 100MB', () => {
-    const dt = makeDataTransfer([{ name: 'huge.bin', size: 101 * 1024 * 1024, path: '/tmp/huge.bin' }]);
+    const dt = makeDataTransfer([{ name: 'huge.bin', size: 101 * 1024 * 1024, path: '/work/huge.bin' }]);
     const result = validateDropFiles(dt);
     expect(result.ok).toBe(false);
     if (!result.ok) {
@@ -143,8 +143,8 @@ describe('validateDropFiles', () => {
 
   it('accepts multiple valid files', () => {
     const dt = makeDataTransfer([
-      { name: 'a.txt', size: 100, path: '/tmp/a.txt' },
-      { name: 'b.txt', size: 200, path: '/tmp/b.txt' },
+      { name: 'a.txt', size: 100, path: '/work/a.txt' },
+      { name: 'b.txt', size: 200, path: '/work/b.txt' },
     ]);
     const result = validateDropFiles(dt);
     expect(result.ok).toBe(true);
@@ -155,7 +155,7 @@ describe('validateDropFiles', () => {
 
   it('accepts files exactly at 100MB', () => {
     const dt = makeDataTransfer([
-      { name: 'exact.bin', size: 100 * 1024 * 1024, path: '/tmp/exact.bin' },
+      { name: 'exact.bin', size: 100 * 1024 * 1024, path: '/work/exact.bin' },
     ]);
     const result = validateDropFiles(dt);
     expect(result.ok).toBe(true);

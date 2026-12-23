@@ -1,3 +1,4 @@
+// e2e: windows: local shell or ConPTY terminal
 import { test, expect } from '../fixtures/shared';
 import { resetAppState, runCommand } from '../fixtures/index';
 

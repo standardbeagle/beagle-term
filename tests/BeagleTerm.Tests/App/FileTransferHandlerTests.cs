@@ -20,9 +20,10 @@ namespace BeagleTerm.Tests.App;
 /// </summary>
 public sealed class FileTransferHandlerTests : IDisposable
 {
-    private readonly string _root = Directory.CreateTempSubdirectory("beagle-files-relay-").FullName;
+    private readonly TestTempDir _tmp = TestTempDir.Create("files-relay");
+    private string _root => _tmp.Path;
 
-    public void Dispose() => Directory.Delete(_root, recursive: true);
+    public void Dispose() => _tmp.Dispose();
 
     private sealed class Rig
     {

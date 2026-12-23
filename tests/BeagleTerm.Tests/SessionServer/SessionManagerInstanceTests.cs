@@ -115,7 +115,9 @@ public class SessionManagerInstanceTests : IAsyncLifetime
         await ExecuteAndWait("'init'");
 
         // cd to a temp directory (cross-platform)
-        var tempDir = Path.GetTempPath().TrimEnd(Path.DirectorySeparatorChar);
+        // The run's own temp root, not a TestTempDir: it lives for the whole run, so the process directory
+        // PowerShell moves along with the runspace is never a folder deleted under a later test.
+        var tempDir = TestTemp.Root.TrimEnd(Path.DirectorySeparatorChar);
         var (errors, complete) = await ExecuteAndWait($"Set-Location '{tempDir}'");
 
         Assert.Empty(errors);
@@ -223,7 +225,7 @@ public class SessionManagerInstanceTests : IAsyncLifetime
         await ExecuteAndWait("'init'", sessionId: sessionB);
 
         // cd session A to a temp directory
-        var tempDir = Path.GetTempPath().TrimEnd(Path.DirectorySeparatorChar);
+        var tempDir = TestTemp.Root.TrimEnd(Path.DirectorySeparatorChar);
         var (_, completeA) = await ExecuteAndWait($"Set-Location '{tempDir}'", sessionId: sessionA);
         Assert.Equal(tempDir, completeA.GetProperty("cwd").GetString(), ignoreCase: OperatingSystem.IsWindows());
 

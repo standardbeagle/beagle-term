@@ -415,6 +415,13 @@ internal static class ActivityClassifier
         catch (RegexMatchTimeoutException) { return true; }
     }
 
+    /// <summary>
+    /// Whether the cursor's row waits for an answer: a secret, a [Y/n], "Press any key". Unlike a needs-input verdict it does
+    /// not wait for the program to go quiet: it is for input that must not be the answer (<see cref="ShellPromptProbe"/>).
+    /// </summary>
+    internal static bool IsQuestion(string? cursorLine) =>
+        IsSecretPrompt(cursorLine) || MatchGenericPrompt(cursorLine).State == NeedsInput;
+
     private static readonly IReadOnlyDictionary<string, Rule[]> Rules =
         new Dictionary<string, Rule[]>(StringComparer.OrdinalIgnoreCase)
         {

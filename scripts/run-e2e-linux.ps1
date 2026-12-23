@@ -1,5 +1,5 @@
-# The Linux tier of the Playwright suite: the specs tests/playwright/e2e-platforms.json puts on
-# `linux`, on a Linux machine (a fleet runner, or a developer's box).
+# The Linux tier of the Playwright suite: the specs whose first line is "// e2e: linux", on a Linux machine
+# (a fleet runner, or a developer's box).
 #
 #   tman e2e                                  # on Linux run-e2e.ps1 hands over to this script
 #   BEAGLE_E2E_SPECS='dock*,split-panes' tman e2e
@@ -7,8 +7,8 @@
 #   BEAGLE_E2E_ANY_TIER=1 tman e2e1 tests/x.spec.ts   # a windows-tier spec here anyway (diagnosis)
 #
 # The other tier (WSL, ConPTY, win32 branches, the local shell) runs only on Windows, where
-# `tman e2e` runs every spec. The manifest says why for each; scripts/check-e2e-platforms.mjs keeps it
-# complete. Which machine runs what is decided once, by the manifest, never by the caller's guess.
+# `tman e2e` runs every spec. Each spec's first line says why, and tests/playwright/scripts/check-e2e-platforms.mjs
+# fails one that does not. Which machine runs what is decided once, by that line, never by the caller's guess.
 #
 # What it does, in run-e2e.ps1's shape (fixtures once, a fresh backend for every batch of 8, one
 # journal), adapted to a SHARED machine rather than a dedicated box:
@@ -210,6 +210,10 @@ function Invoke-Run {
     if (-not (Wait-Url "http://127.0.0.1:$frontendPort/" 120)) { $run.reason = "frontend (:$frontendPort) did not come up in 2 min"; Say $run.reason Red; $script:result = 2; return }
     $run.setupMinutes = [math]::Round(((Get-Date) - $setupBegan).TotalMinutes, 1)
 
+    # This run's Vite is always a fresh one, and its first page load transforms the whole app: on a busy
+    # runner longer than a spec waits for a page. global-setup.ts loads it once, on its own budget.
+    $env:BEAGLE_E2E_COLD_FRONTEND = '1'
+
     # ── Batches ─────────────────────────────────────────────────────────────────────────
     $batchSize = if ($env:BEAGLE_E2E_BATCH) { [int]$env:BEAGLE_E2E_BATCH } else { 8 }
     $run.batchSize = $batchSize
@@ -225,8 +229,9 @@ function Invoke-Run {
         $json = Join-Path $runDir "batch-$n.json"
         $env:PLAYWRIGHT_JSON_OUTPUT_NAME = $json
         $b = Get-Date
-        & pnpm exec playwright test '--reporter=list,json' @batch @extra
+        & pnpm exec playwright test '--reporter=./fixtures/agent-refusals-reporter.ts,list,json' @batch @extra
         $code = $LASTEXITCODE
+        Remove-Item Env:BEAGLE_E2E_COLD_FRONTEND -ErrorAction SilentlyContinue # warm from here on
         $record = [ordered]@{ batch = $n; specs = $batch; exitCode = $code; minutes = [math]::Round(((Get-Date) - $b).TotalMinutes, 1)
                               passed = $null; failed = $null; skipped = $null; failures = @(); endedAt = (Get-Date).ToString('o') }
         if (Test-Path $json) {

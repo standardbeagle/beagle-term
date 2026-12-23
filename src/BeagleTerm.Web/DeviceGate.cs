@@ -224,6 +224,9 @@ internal static partial class DeviceGate
             "config:trace:subscribe",
             "desktop:list",
             "process:unplaced",
+            // What each background item is and how the dock draws it: a rule applied to facts
+            // the caller sends, nothing read from the host but its own project config.
+            "process:describe-work",
             "connections:list", "connections:resolve",
             "process:preview",
             "process:look",
@@ -243,6 +246,9 @@ internal static partial class DeviceGate
             "surface:action", "surface:dismiss",
             "notice:answer", "notice:action", "notice:dismiss", "notice:read",
             "post:answer", "post:action", "post:dismiss", "post:read",
+            // One choice of the question an agent's own screen shows (process.answerPrompt): less than screen:input, which can
+            // type it. The session server checks that the same question still stands there.
+            "project:answerPrompt",
             // The same answers, for a host that is away: kept by the user's computer until it is connected, or taken back. The daemon
             // refuses every other kind from a device (DeliveryKinds.ForDevices), and removing the device takes back what waits.
             "delivery:give", "delivery:takeBack",

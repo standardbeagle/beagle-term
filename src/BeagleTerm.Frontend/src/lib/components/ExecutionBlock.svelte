@@ -9,6 +9,7 @@
   import InlinePtyTerminal from './InlinePtyTerminal.svelte';
   import ConsolePrompt from './ConsolePrompt.svelte';
   import PaneInterruptionMarker from './PaneInterruptionMarker.svelte';
+  import ConnectFailedActs from './ConnectFailedActs.svelte';
   import SlotStartAgain from './SlotStartAgain.svelte';
   import type { SpawnedLaunch } from '$lib/stores/launch';
   import type { Execution } from '$lib/types';
@@ -36,10 +37,10 @@
   import { activityClock } from '$lib/stores/activity-clock.svelte';
   import { copyText } from '$lib/utils/terminal-copy';
   import { machineLabel, tileState } from '$lib/utils/tile-header';
-  import { formatTileTitle, programFirst, programOf, tileTitleLabel } from '$lib/utils/tile-title';
+  import { agentTitleFacts, formatTileTitle, programFirst, programOf, tileTitleLabel } from '$lib/utils/tile-title';
   import { settingsStore } from '$lib/stores/settings.svelte';
   import { processActivity } from '$lib/stores/process-activity.svelte';
-  import { activityFlow } from '$lib/stores/activity-flow.svelte';
+  import { unreadTyping } from '$lib/stores/unread-typing.svelte';
   import { FEED_ENDED_LABEL, READONLY_KEY_HINT, READONLY_LABEL } from '$lib/utils/readonly-terminal';
 
   let copyLabel = $state('Copy');
@@ -67,6 +68,8 @@
     onStop?: () => void;
     /** Run this finished block's line again, as if typed (Terminal.svelte owns how). Absent: no Rerun. */
     onRerun?: () => void;
+    /** On a block that ran an enhanced view (`execution.enhanced`): run the standard command as typed. */
+    onRunStandard?: () => void;
     /** Remove this finished block and its output for good (desktopStore.clearFinishedOutput). Absent: no Clear. */
     onClear?: () => void;
     /**
@@ -166,7 +169,7 @@
   let {
     execution, isFullscreen, refreshToken = 0,
     onToggleFullscreen, onPtyFocus, onPtyBlur,
-    onPtySessionCreated, onPtySessionExited, liveSessionId, onStop, onRerun, onClear, onDock, placementControls, closeControl, headerHost = null, besidePanels = false, endedControls, onHeaderDrag, fillsPane = false, hiddenAttention = 0,
+    onPtySessionCreated, onPtySessionExited, liveSessionId, onStop, onRerun, onRunStandard, onClear, onDock, placementControls, closeControl, headerHost = null, besidePanels = false, endedControls, onHeaderDrag, fillsPane = false, hiddenAttention = 0,
     stretched = false, onToggleStretch, onShowEarlier,
     focused = false, homeHost = null, headerTestId, mail, desktopId = null, ownerProcessId = null,
     inShell = false,
@@ -186,7 +189,8 @@
   let userToggled = $state(false);
   $effect(() => {
     const auto = autoCollapsed;
-    if (!userToggled) collapsed = auto && !needsYou;
+    // Typing its program never read is offered inside the block: a folded one would hide it.
+    if (!userToggled) collapsed = auto && !needsYou && !unreadTyping.lineOf(execution.id);
   });
 
   // Read off the execution, so it survives a desktop switch (no-dom-state rule).
@@ -281,9 +285,9 @@
   // The daemon's name when it says more than the command line (the rule the history header has always used), else the
   // command as typed: a block is found by what was run.
   const tileName = $derived(daemonName?.name ?? execution.command);
-  /** Whether a working orb turns: while the terminal's activity flows, as its daemon says (activity-flow.svelte.ts). */
+  /** Whether a working orb turns: for as long as its daemon says the terminal is working (processRingFlow's rule). */
   const tileFlow = $derived(
-    tileMode && activityFlow.heard && processActivity.get(ptyProcessId)?.state === 'working' ? activityFlow.has(ptyProcessId) : undefined
+    tileMode && processActivity.get(ptyProcessId)?.state === 'working' ? true : undefined
   );
   /** The pane's tab row this header is lent to, when its pane has tabs (pane-header-slots). */
   const headerSlot = $derived(tileMode && headerHost ? paneHeaderSlots.slotOf(headerHost) : null);
@@ -325,7 +329,8 @@
     const template = headerSlot || besidePanels
       ? programFirst(settingsStore.tileTitleTerminal) : settingsStore.tileTitleTerminal;
     const title = formatTileTitle(template, {
-      name: tileName, project: place?.project, branch: place?.branch, host: machine, place,
+      name: tileName, ...agentTitleFacts(activity?.agent, processActivity.nameOf(ptyProcessId)),
+      project: place?.project, branch: place?.branch, host: machine, place,
       process: programOf(pty?.command ?? execution.command), state
     });
     const label = tileTitleLabel(title, { name: tileName, state: state.label, cwd: place?.cwd });
@@ -365,6 +370,18 @@
   const showNoOutput = $derived(
     !!execution.endTime && execution.outputs.length === 0 && !execution.backgrounded && !execution.dismissed
   );
+  /**
+   * The room the header asks for beside its buttons before they go to a line of their own: a readable start of the
+   * command (all of a short one), its marks and its labels (the start of a long one). Never the last line of the output or the
+   * place, which change while a command runs: the header's height must not follow them.
+   */
+  // A Chinese, Japanese or Korean character is as wide as two others.
+  const commandChars = $derived(Math.min(tileName.length + (tileName.match(/[\u2e80-\uffff]/g)?.length ?? 0), 14));
+  const labelChars = $derived(
+    (showNoOutput ? 10 : 0) + (execution.endTime ? 5 + String(execution.exitCode ?? '').length : 0) + (execution.recovered ? 14 : 0)
+    + (execution.dismissed || execution.abandoned || execution.cancelled || execution.backgrounded ? 12 : 0));
+  const whatWidth = $derived(
+    `calc(${commandChars + 8 + labelChars + (execution.enhanced?.title.length ?? 0)}ch + ${rowMachine ? 84 : 0}px)`);
   // Header-only blocks (an `ls`-less `cd`, a silent command) sit tight against the next prompt.
   const hasContent = $derived(execution.outputs.length > 0 || !!execution.lostSessionId);
 
@@ -378,10 +395,10 @@
   const hasObjects = $derived(execution.outputs.some(o => o.type === 'object'));
 
   let hoveringCommand = $state(false);
-  function hoverCommand(on: boolean) {
-    hoveringCommand = on;
+  // The card is part of the header and opens under its buttons, so it stays while the pointer is anywhere on the header.
+  function leaveHeader() {
     clearTimeout(helpTimer);
-    if (!on) helpTimer = setTimeout(() => { showHelpCard = false; }, 250);
+    helpTimer = setTimeout(() => { showHelpCard = false; }, 400);
   }
   // The card is for a pointer resting on the command, including one that arrived while the block was still running:
   // the browser does not send another mouseenter when the block finishes, so the hover is remembered, not re-asked.
@@ -558,6 +575,8 @@
     data-process-id={tileMode && headerTestId ? ownerProcessId : undefined}
     data-state={tileFacts?.state.orb}
     onpointerdown={onHeaderDrag ? (e) => onHeaderDrag(e, e.currentTarget as HTMLElement) : undefined}
+    onmouseenter={() => clearTimeout(helpTimer)}
+    onmouseleave={leaveHeader}
     ondblclick={tileMode && !fillsPane && onToggleFullscreen ? (e) => {
       if (!(e.target as HTMLElement).closest('button, a, input, [role="button"], [role="dialog"]')) onToggleFullscreen();
     } : undefined}
@@ -585,6 +604,7 @@
         showWhere
         flow={tileFlow} />
     {:else}
+    <div class="what" style:flex-basis={whatWidth}>
     <button
       type="button"
       class="collapse-toggle"
@@ -596,8 +616,9 @@
       {collapsed ? '\u25B8' : '\u25BE'}
     </button>
     <span class="prompt">$</span>
+    <!-- A long preview of the output beside it takes no more than what is left of the line. -->
     <!-- svelte-ignore a11y_no_static_element_interactions -->
-    <span class="command" class:has-card={showHelpCard} onmouseenter={() => hoverCommand(true)} onmouseleave={() => hoverCommand(false)}>
+    <span class="command" class:has-card={showHelpCard} style:min-width="min({commandChars}ch, 100%)" onmouseenter={() => { hoveringCommand = true; }} onmouseleave={() => { hoveringCommand = false; }}>
       {#if daemonName}<span class="command-text" data-testid="pty-name" title={execution.command}>{daemonName.name}</span>{:else}<span class="command-text" title={execution.command}>{execution.command}</span>{/if}
       {#if showHelpCard}
         <HelpCard line={execution.command} sessionManagerId={execution.sessionManagerId} onClose={() => { showHelpCard = false; hoveringCommand = false; }} />
@@ -646,6 +667,11 @@
       <!-- Inline in the header: an empty command costs one line, not two. -->
       <span class="no-output">no output</span>
     {/if}
+    {#if execution.enhanced}
+      <span class="enhanced-as" data-testid="execution-enhanced"
+        title={execution.enhanced.view === false ? `Ran ${execution.enhanced.title} instead of the standard command` : `Opened as ${execution.enhanced.title} instead of the standard command's text`}>{execution.enhanced.title}</span>
+    {/if}
+    </div>
     <div class="controls">
       {#if stopControl}
         <button
@@ -690,6 +716,10 @@
       {#if onRerun && execution.endTime && execution.command.trim()}
         <button type="button" class="ctrl-btn" data-testid="execution-rerun" onclick={onRerun}
           title={`Run again: ${execution.command}`}>Rerun</button>
+      {/if}
+      {#if onRunStandard}
+        <button type="button" class="ctrl-btn" data-testid="execution-run-standard" onclick={onRunStandard}
+          title={`Run the standard command: ${execution.command}`}>Run standard</button>
       {/if}
       {#if !hasPty && execution.endTime && execution.command.trim()}
         <button type="button" class="ctrl-btn" data-testid="execution-form"
@@ -789,6 +819,7 @@
           <ObjectResult objects={group.objects} sessionManagerId={execution.sessionManagerId} viewKey={`${execution.id}:${group.key}`} {gridRequest} />
         {:else if group.type === 'error'}
           <div class="error-message">{group.message}</div>
+          {#if group.connectFailed}<ConnectFailedActs failed={group.connectFailed} />{/if}
         {:else if group.type === 'info'}
           <div class="info-message">{group.message}{#if group.startAgain}<SlotStartAgain executionId={execution.id} />{/if}</div>
         {:else if group.type === 'ai-response'}
@@ -820,7 +851,10 @@
             respawnOf={group.respawnOf}
             continueOf={group.continueOf}
             fromCommand={group.fromCommand}
+            submittedAt={(execution.submittedAt ?? execution.startTime).getTime()}
+            untyped={execution.untyped}
             executionId={execution.id}
+            {ownerProcessId}
             isFullscreen={filled}
             {refreshToken}
             completed={!!execution.endTime}
@@ -1026,9 +1060,10 @@
     margin: 0 0 0 24px;
     padding: 2px 8px;
     font-size: 12px;
-    color: var(--fg-faint, #6f7378);
+    color: var(--fg-muted, #9aa0a6);
     border-left: 1px solid var(--state-fail, #e06c75);
     white-space: pre-wrap;
+    overflow-wrap: anywhere; /* a long path breaks at the pane, it is never cut */
   }
 
   .content.collapsed {
@@ -1049,6 +1084,26 @@
     gap: var(--spacing-sm);
     border-radius: 3px;
     outline: none;
+  }
+
+  /* Anchors the help card: under the whole header, never over its buttons. `:where`, so a running terminal's header
+     stays sticky (above), which anchors it as well. */
+  .command-header:where(:not(.tile-row)) { position: relative; }
+
+  /* In a narrow pane the buttons go to a line of their own instead of squeezing the command to nothing: when `.what`
+     has less room beside them than it asks for (whatWidth). */
+  .command-header:not(.tile-row) {
+    flex-wrap: wrap;
+    row-gap: 2px;
+  }
+
+  /* Everything that says what ran and how it went. One line, always. */
+  .what {
+    display: flex;
+    align-items: center;
+    gap: var(--spacing-sm);
+    flex: 1 1 auto;
+    min-width: 0;
   }
 
   .command-header.has-content {
@@ -1072,7 +1127,7 @@
   .fullscreen .command-header.tile-row.focused { background: var(--bg-elevated); border-bottom-color: var(--border-focus); }
 
   /* The header's chrome is not the command: a selection shows, and copies, "$ command" and nothing else. */
-  .collapse-toggle, .badge, .pty-context, .no-output, .controls {
+  .collapse-toggle, .badge, .pty-context, .no-output, .enhanced-as, .controls {
     user-select: none;
   }
 
@@ -1095,9 +1150,14 @@
     font-weight: bold;
   }
 
+  /* The command, the last line and the place give way first (down to the command's own minimum), so a label is cut only
+     when nothing else is left to cut. */
+  .what > .command, .what > .last-line, .what > .pty-context {
+    flex-shrink: 1000;
+  }
+
   .command {
     color: var(--fg-primary);
-    position: relative; /* anchors the help card */
     min-width: 0;
     display: flex;
   }
@@ -1113,6 +1173,19 @@
 
   .badge {
     font-size: 0.9em;
+  }
+
+  /* A long label ("Ended — the server no longer has this command") is cut before it lies over the buttons. */
+  .what > .badge, .what > .no-output, .what > .readonly-hint {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  /* How it ended is a few characters, and always whole. */
+  .what > .badge:is(.success, .exit-code, .exit-finding, .exit-unknown) {
+    flex-shrink: 0;
   }
 
   /* Where the terminal is: shrinks (and ellipsizes) before the command or the controls do. */
@@ -1225,6 +1298,9 @@
   .controls {
     margin-left: auto;
     display: flex;
+    flex-wrap: wrap;
+    justify-content: flex-end;
+    min-width: 0;
     gap: var(--spacing-xs);
   }
 
@@ -1287,6 +1363,9 @@
 
   .info-message {
     color: var(--info);
+    /* Several lines are several lines (/help prints a list), as in an error. */
+    white-space: pre-wrap;
+    word-break: break-word;
     font-size: 0.9em;
     font-style: italic;
     padding: var(--spacing-xs) var(--spacing-sm);
@@ -1294,6 +1373,15 @@
     border-left: 2px solid var(--accent-blue);
     border-radius: 2px;
     margin: var(--spacing-xs) 0;
+  }
+
+  .enhanced-as {
+    color: var(--fg-muted);
+    font-size: 0.8em;
+    white-space: nowrap;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
   }
 
   .no-output {

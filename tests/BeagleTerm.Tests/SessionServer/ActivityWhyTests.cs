@@ -144,6 +144,28 @@ public class ActivityWhyTests
     [Fact]
     public void APlainShell_SaysNothing() => Assert.Null(ActivityWhy.Decide(new(null, null, T0)));
 
+    /// <summary>An agent nothing has reported on: every view used to fill the silence with its own word.</summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void AnAgentTheDaemonKnowsNothingOf_HasNoStatus(bool unknownVerdict)
+    {
+        var verdict = unknownVerdict ? new ActivityClassifier.Verdict(ActivityClassifier.Unknown, null) : null;
+        var why = ActivityWhy.Decide(new(verdict, null, T0, Agent: true))!;
+        Assert.Equal(ActivityWhy.Unknown, why.Level);
+        Assert.Equal("No status · last activity 3m ago", why.Text(T0.AddMinutes(3)));
+    }
+
+    [Fact]
+    public void AnAgentWithNoStatus_StillSaysWhatItWaitsOn()
+    {
+        var why = ActivityWhy.Decide(new(null, null, T0, Agent: true,
+            Waits: [new("fleet run", ActivityWhy.Queued, "build-a")]))!;
+        Assert.Equal(ActivityWhy.Waiting, why.Level);
+        Assert.Equal("No status", why.Headline);
+        Assert.Contains("fleet run", why.Detail);
+    }
+
     [Fact]
     public void LevelsSort_NeedsYouThenStuckThenWaiting()
     {
