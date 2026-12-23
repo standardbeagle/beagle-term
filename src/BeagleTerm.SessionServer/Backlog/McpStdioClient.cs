@@ -237,7 +237,7 @@ internal sealed class McpStdioClient : IMcpToolCaller, IDisposable
             }
             catch
             {
-                connection.DeathReason = $"{_serverName} did not start its MCP session";
+                connection.DeathReason = $"{_serverName} did not start its MCP session; the session server's log has what it said";
                 connection.Dispose();
                 throw;
             }

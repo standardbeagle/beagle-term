@@ -381,19 +381,29 @@ the login from its token file, of which BeagleTerm passes the path and never rea
 - A claim the server refuses because someone else has the task, or it is closed, is `Taken`. One refused for a reason
   that passes (an open blocker, open children) keeps the task out of the pulls for ten minutes.
 - The workspace says the cadence: `leaseTtl` (2 minutes) and `heartbeatInterval` (30 seconds), from `workspace_list`.
-- When the MCP session ends, worktrack releases **every lease that session holds** and leaves the tasks `doing`, free for
-  anyone. The adapter keeps **one long-lived session** per daemon. After a daemon restart, or when the session was lost,
-  the first renewal pass claims the task again, unless its status shows that it was closed or put back meanwhile.
+- The lease belongs to the MCP session, and the adapter keeps **one long-lived session** per daemon. When a session ends in
+  order, worktrack releases every lease it holds and leaves the tasks `doing`, free for anyone. When it is killed, worktrack
+  is not told: the task is refused as `leased` until that lease runs out. The renewal pass claims the task again, unless its
+  status shows that it was closed or put back meanwhile. Until the old lease has run out (its last known expiry plus 30
+  seconds for the clocks), `leased` means "ask again", and only after that "someone else has it".
+- A claim whose answer is lost may have been granted. The item stays queued and asks again: `task_heartbeat` shows whether
+  this session holds the lease.
 - A status change does not touch the lease: it is released by its own call, after the change.
-- Closing can be refused, for example while an attached workflow is unfinished.
+- A task is moved to `done` only when it has a workflow whose steps have all ended. One without a workflow is closed with
+  `task_close` and a reason.
+- Writes carry the version that was read before the lease was proved. Another worker's claim makes a new version, so a write
+  that comes after it is refused.
 
 | Step | Call | Notes |
 |---|---|---|
 | Pull | `task_search` (status `todo`, the source's tags) | At most 1,000 tasks read, the 50 most urgent imported. `critical` → urgent, `high` → high, `low` → low, else normal. The prompt is the title, the body, and the task's id, workspace and web link (`<server>/ui/t/<id>`, or under the `web` setting). |
 | Claim | `task_claim {workspace, id}` | Then a comment naming the host and item. |
 | Renew | `task_heartbeat` at min(heartbeatInterval, leaseTtl/3) | Lost → claimed again if the task is still `doing`; someone else has it → `Lost`. |
-| Complete (exit 0) | `task_update {status: done}`, then `task_release` | If the agent moved the task itself, its status is kept and only the lease goes. Refused → a comment saying why, `blocked`, and the lease goes. |
+| Complete (exit 0) | `task_close {reason}` without a workflow, else `task_update {status: done}`; then `task_release` | If the agent moved the task itself, its status is kept and only the lease goes. An unfinished workflow → a comment saying why, `blocked`, and the lease goes. |
 | Release | `task_update {status: todo}`, then `task_release` + a comment | The comment says why (the exit code, removal, an interrupted start). |
+
+A run's end that worktrack could not be told of, for whatever reason, is told again: after 30 seconds, then at doubling
+intervals up to ten minutes, for a day. The item says so, keeps its lease record, and "Clear finished" leaves it until then.
 
 The agent's first prompt ends with a note naming its task and saying that BeagleTerm keeps the lease, so it can comment
 on the task or change its status through its own worktrack connection, and does not claim it a second time.

@@ -8,7 +8,7 @@ namespace BeagleTerm.Tests.Backlog;
 /// <summary>
 /// The worktrack adapter against a real worktrack, through this host's own <c>worktrack mcp</c> and login. Opt-in:
 /// <c>BEAGLE_WORKTRACK_IT</c> names a workspace made for tests (one no worker drains), and the test skips without it. It
-/// creates its own two tasks and cancels them; it takes no other.
+/// creates its own two tasks and closes or cancels them; it takes no other.
 /// </summary>
 [Trait("Category", "Integration")]
 public sealed class WorktrackIntegrationTests : IAsyncLifetime
@@ -31,6 +31,7 @@ public sealed class WorktrackIntegrationTests : IAsyncLifetime
             foreach (var id in _made)
             {
                 var task = await Read(id);
+                if (task.GetProperty("status").GetString() is "done" or "cancelled") continue;
                 await Must("task_update", new { id, expectedVersion = task.GetProperty("version").GetInt64(), patch = new { status = "cancelled" } });
             }
         }
@@ -73,16 +74,22 @@ public sealed class WorktrackIntegrationTests : IAsyncLifetime
         Assert.Contains(pull.Items, i => i.Ref == second && i.Url == $"https://track.example/ui/t/{second}");
 
         // The second one, though the first is older: a claim takes the chosen task.
-        Assert.IsType<SourceClaim.Claimed>(await _source.ClaimAsync(config, second, holder, CancellationToken.None).WaitAsync(Bound));
+        var claim = Assert.IsType<SourceClaim.Claimed>(await _source.ClaimAsync(config, second, holder, CancellationToken.None).WaitAsync(Bound));
+        var lease = new BacklogLease(holder, null, claim.Lease.ExpiresAt, 30, DateTime.UtcNow, null, BacklogLease.Held);
         Assert.Equal("doing", (await Read(second)).GetProperty("status").GetString());
         Assert.Equal("todo", (await Read(first)).GetProperty("status").GetString());
 
         _rival = new WorktrackSource();
         Assert.IsType<SourceClaim.Taken>(await _rival.ClaimAsync(config, second, "someone@else/x", CancellationToken.None).WaitAsync(Bound));
-        Assert.IsType<SourceRenewal.Renewed>(await _source.RenewAsync(config, second, holder, CancellationToken.None).WaitAsync(Bound));
+        Assert.IsType<SourceRenewal.Renewed>(await _source.RenewAsync(config, second, lease, CancellationToken.None).WaitAsync(Bound));
         Assert.Equal("released, back to todo",
-            await _source.ReleaseAsync(config, second, holder, "the agent exited with 1", CancellationToken.None).WaitAsync(Bound));
+            await _source.ReleaseAsync(config, second, lease, "the agent exited with 1", CancellationToken.None).WaitAsync(Bound));
         Assert.Equal("todo", (await Read(second)).GetProperty("status").GetString());
         Assert.IsType<SourceClaim.Claimed>(await _rival.ClaimAsync(config, second, "someone@else/x", CancellationToken.None).WaitAsync(Bound));
+
+        // A task without a workflow, as most are, is closed when its run succeeds.
+        Assert.IsType<SourceClaim.Claimed>(await _source.ClaimAsync(config, first, holder, CancellationToken.None).WaitAsync(Bound));
+        Assert.Equal("done", await _source.CompleteAsync(config, first, lease, CancellationToken.None).WaitAsync(Bound));
+        Assert.Equal("done", (await Read(first)).GetProperty("status").GetString());
     }
 }

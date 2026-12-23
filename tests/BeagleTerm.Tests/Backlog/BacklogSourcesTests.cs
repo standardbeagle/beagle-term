@@ -78,7 +78,7 @@ public sealed class BacklogSourcesTests : IDisposable
             return Task.FromResult<SourceClaim>(new SourceClaim.Claimed(new SourceLease("grant-" + reference, null, RenewEvery)));
         }
 
-        public Task<SourceRenewal> RenewAsync(BacklogSourceConfig source, string reference, string holder, CancellationToken ct)
+        public Task<SourceRenewal> RenewAsync(BacklogSourceConfig source, string reference, BacklogLease lease, CancellationToken ct)
         {
             Note("renew " + reference);
             Renewing?.Invoke();
@@ -87,7 +87,7 @@ public sealed class BacklogSourcesTests : IDisposable
 
         public TimeSpan RenewEvery { get; set; } = TimeSpan.FromMinutes(2);
 
-        public Task<string> CompleteAsync(BacklogSourceConfig source, string reference, string holder, CancellationToken ct)
+        public Task<string> CompleteAsync(BacklogSourceConfig source, string reference, BacklogLease lease, CancellationToken ct)
         {
             Note("complete " + reference);
             Leases.Remove(reference);
@@ -96,7 +96,7 @@ public sealed class BacklogSourcesTests : IDisposable
             return Task.FromResult("done");
         }
 
-        public async Task<string> ReleaseAsync(BacklogSourceConfig source, string reference, string holder, string why, CancellationToken ct)
+        public async Task<string> ReleaseAsync(BacklogSourceConfig source, string reference, BacklogLease lease, string why, CancellationToken ct)
         {
             Note("release " + reference);
             await Releasing.WaitAsync(ct);
@@ -266,6 +266,77 @@ public sealed class BacklogSourcesTests : IDisposable
         Assert.Equal(BacklogLease.Completed, Only(service, "T-1").Lease!.State);
         Assert.Equal("done", Only(service, "T-1").Lease!.Note);
         Assert.Equal(BacklogLease.Released, Only(service, "T-2").Lease!.State);
+    }
+
+    /// <summary>A run's end its source could not be told of is told again, as what it was, and the item stays until then.</summary>
+    [Theory]
+    [InlineData(0, "complete")]
+    [InlineData(1, "release")]
+    public async Task AnEndTheSourceCouldNotBeTold_IsToldAgain(int exitCode, string told)
+    {
+        var (service, sources) = NewBacklog();
+        AddSource(sources);
+        _fake.Ready.Add(("T-1", "first", "normal"));
+        await sources.PullAsync(CancellationToken.None);
+        await service.TickAsync(CancellationToken.None);
+        _fake.Reachable = false;
+        service.OnExited(Only(service, "T-1").ProcessId!, exitCode);
+        await sources.EndingsSettled();
+
+        Assert.True(Only(service, "T-1").Lease!.IsHeld);
+        Assert.Contains("told again", Only(service, "T-1").Lease!.Note);
+        Assert.Equal(0, service.ClearEnded(null));
+
+        _fake.Reachable = true;
+        await sources.RenewAsync(CancellationToken.None); // before its time: not hammered
+        await sources.EndingsSettled();
+        Assert.Equal(1, _fake.Count(told));
+
+        _time.Advance(BacklogSources.EndRetryFirst);
+        await sources.RenewAsync(CancellationToken.None);
+        await sources.EndingsSettled();
+        Assert.Equal(2, _fake.Count(told));
+        Assert.Equal(exitCode == 0 ? BacklogLease.Completed : BacklogLease.Released, Only(service, "T-1").Lease!.State);
+        Assert.Equal(1, service.ClearEnded(null));
+    }
+
+    [Fact]
+    public async Task AnEndTheSourceIsNeverTold_IsGivenUpAfterADay_AndSaysSo()
+    {
+        var (service, sources) = NewBacklog();
+        AddSource(sources);
+        _fake.Ready.Add(("T-1", "first", "normal"));
+        await sources.PullAsync(CancellationToken.None);
+        await service.TickAsync(CancellationToken.None);
+        _fake.Reachable = false;
+        service.OnExited(Only(service, "T-1").ProcessId!, 0);
+        await sources.EndingsSettled();
+
+        _time.Advance(BacklogSources.EndRetryFor);
+        await sources.RenewAsync(CancellationToken.None);
+        await sources.EndingsSettled();
+        Assert.Equal(BacklogLease.Released, Only(service, "T-1").Lease!.State);
+        Assert.Contains("could not be given back", Only(service, "T-1").Lease!.Note);
+    }
+
+    [Fact]
+    public async Task RemovingAFinishedItemItsSourceWasNotToldOf_CompletesItsWork()
+    {
+        var (service, sources) = NewBacklog();
+        AddSource(sources);
+        _fake.Ready.Add(("T-1", "first", "normal"));
+        await sources.PullAsync(CancellationToken.None);
+        await service.TickAsync(CancellationToken.None);
+        _fake.Reachable = false;
+        var item = Only(service, "T-1");
+        service.OnExited(item.ProcessId!, 0);
+        await sources.EndingsSettled();
+
+        _fake.Reachable = true;
+        service.Remove(item.Id);
+        await sources.EndingsSettled();
+        Assert.Equal(new[] { "T-1" }, _fake.Completed);
+        Assert.Empty(_fake.Released);
     }
 
     /// <summary>The next lease has the same holder: taken before the last one is given back, it would be let go with it.</summary>

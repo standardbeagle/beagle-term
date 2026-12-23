@@ -14,13 +14,14 @@ namespace BeagleTerm.SessionServer.Backlog;
 /// <item><b>Ready</b> is <c>task_search {workspace, status: [todo]}</c>. The search does not say what blocks a task; a claim
 /// does, and a task refused for that is left out of the pulls for <see cref="NotReadyFor"/>.</item>
 /// <item><b>Claim</b> is <c>task_claim {workspace, id}</c>: that task or a refusal with the reason. It moves to <c>doing</c>
-/// under a lease of the workspace's <c>leaseTtl</c>, held by the MCP <b>session</b> that claimed it. worktrack releases a
-/// session's leases when it ends, so this adapter keeps ONE session open for the daemon's life
-/// (<see cref="McpStdioClient"/>).</item>
+/// under a lease of the workspace's <c>leaseTtl</c>, held by the MCP <b>session</b> that claimed it, so this adapter keeps ONE
+/// session open for the daemon's life (<see cref="McpStdioClient"/>). A session that ends in order gives its leases back; one
+/// that is killed does not, and worktrack then refuses the task as <c>leased</c> until that lease runs out.</item>
 /// <item><b>Renew</b> is <c>task_heartbeat {id}</c>, every <c>heartbeatInterval</c>. A session that does not hold the lease (a
 /// daemon restart, a lapse) is refused; claiming the task again takes it back when nobody else has it.</item>
-/// <item><b>Complete</b> moves the task to <c>done</c> and releases the lease. worktrack refuses that while the task's workflow
-/// is unfinished; such a task becomes <c>blocked</c> with a comment saying why, so that no run takes it again. A task the
+/// <item><b>Complete</b> closes the task and releases the lease: <c>task_close</c> for a task without a workflow, which worktrack
+/// closes no other way, and a move to <c>done</c> for one with. worktrack refuses that while the workflow is unfinished; such a
+/// task becomes <c>blocked</c> with a comment saying why, so that no run takes it again. A task the
 /// agent moved itself is left as the agent set it.</item>
 /// <item><b>Release</b> moves it back to <c>todo</c>, releases the lease and says why in a comment.</item>
 /// </list>
@@ -70,11 +71,22 @@ internal sealed class WorktrackSource : IBacklogSource, IDisposable
         "not_held", "lease_expired", "lease_released", "stale_epoch",
     };
 
+    /// <summary>The refusal of <c>done</c> while the task's workflow has steps to go (or when it has none at all).</summary>
+    private const string WorkflowNotEnded = "workflow_not_ended";
+
+    private const string VersionConflict = "version_conflict";
+
     private readonly IMcpToolCaller _mcp;
     private readonly Func<string?> _defaultWebBase;
     private readonly TimeProvider _time;
-    private readonly ConcurrentDictionary<string, (TimeSpan Renew, DateTime At)> _policy = new(StringComparer.Ordinal);
+    private readonly ConcurrentDictionary<string, (LeasePolicy Policy, DateTime At)> _policy = new(StringComparer.Ordinal);
     private readonly ConcurrentDictionary<string, DateTime> _notReadyUntil = new(StringComparer.Ordinal);
+
+    /// <summary>Tasks whose claim was never answered, and until when a lease from it could last.</summary>
+    private readonly ConcurrentDictionary<string, DateTime> _inDoubtUntil = new(StringComparer.Ordinal);
+
+    /// <summary>How much longer than that lease an unanswered claim keeps its item in the backlog: it is asked for again within this.</summary>
+    private static readonly TimeSpan InDoubtSpare = TimeSpan.FromMinutes(10);
 
     /// <param name="mcp">The worktrack MCP session; null: <c>worktrack mcp</c> on this host.</param>
     /// <param name="defaultWebBase">The worktrack web UI's base URL for links when a source names none.</param>
@@ -192,7 +204,9 @@ internal sealed class WorktrackSource : IBacklogSource, IDisposable
         }
         // worktrack answers in id order, which is age; the most urgent are the ones to import when there is not room for all.
         var items = ready.OrderByDescending(i => BacklogPriority.Weight(i.Priority)).Take(PullLimit).ToList();
-        return new SourcePull(items, Complete: after is null && ready.Count <= PullLimit);
+        // A task whose claim was not answered may show as doing because it is ours: its item must not be dropped for that.
+        var inDoubt = _inDoubtUntil.Values.Any(until => until + InDoubtSpare > Now);
+        return new SourcePull(items, Complete: after is null && ready.Count <= PullLimit && !inDoubt);
     }
 
     private static bool HasTags(JsonElement row, List<string> wanted)
@@ -240,26 +254,50 @@ internal sealed class WorktrackSource : IBacklogSource, IDisposable
 
     public async Task<SourceClaim> ClaimAsync(BacklogSourceConfig source, string reference, string holder, CancellationToken ct)
     {
-        var claim = await TakeAsync(source, reference, ct).ConfigureAwait(false);
+        var policy = await PolicyAsync(source, ct).ConfigureAwait(false); // before the claim: nothing after it may lose it
+        SourceClaim claim;
+        try
+        {
+            claim = await TakeAsync(source, reference, _inDoubtUntil.TryGetValue(reference, out var until) ? until : null, ct).ConfigureAwait(false);
+        }
+        catch (Exception ex) when (ex is SourceUnreachableException or OperationCanceledException)
+        {
+            // Asked and not answered: worktrack may have granted it, to a session that may be gone. Until that lease has run
+            // out, a refusal as leased is our own.
+            _inDoubtUntil[reference] = Now + policy.Ttl + ExpiryGrace;
+            if (ex is OperationCanceledException) throw;
+            return new SourceClaim.Unreachable(ex.Message);
+        }
+        if (claim is SourceClaim.Unreachable) return claim;
+        _inDoubtUntil.TryRemove(reference, out _);
         if (claim is SourceClaim.Claimed)
-            await CommentAsync(reference, $"BeagleTerm started this as an agent session ({holder}).", ct).ConfigureAwait(false);
+        {
+            try { await CommentAsync(reference, $"BeagleTerm started this as an agent session ({holder}).", ct).ConfigureAwait(false); }
+            catch (Exception ex) when (ex is SourceUnreachableException or OperationCanceledException) { /* the claim stands without the note */ }
+        }
         return claim;
     }
 
-    /// <summary>Takes the lease on exactly this task, or says why not.</summary>
-    private async Task<SourceClaim> TakeAsync(BacklogSourceConfig source, string reference, CancellationToken ct)
+    /// <summary>Takes the lease on exactly this task, or says why not; throws when worktrack did not answer.</summary>
+    /// <param name="oursUntil">Until when a lease on it may be this host's own, left by a session that ended without giving it
+    /// back (a kill, a crash): worktrack then answers <c>leased</c> until it runs out, which is a reason to ask again.</param>
+    private async Task<SourceClaim> TakeAsync(BacklogSourceConfig source, string reference, DateTime? oursUntil, CancellationToken ct)
     {
-        McpToolResult r;
-        try
-        {
-            r = await CallAsync("task_claim", new { workspace = Workspace(source), id = reference }, ct).ConfigureAwait(false);
-        }
-        catch (SourceUnreachableException ex) { return new SourceClaim.Unreachable(ex.Message); }
+        var policy = await PolicyAsync(source, ct).ConfigureAwait(false);
+        var r = await CallAsync("task_claim", new { workspace = Workspace(source), id = reference }, ct).ConfigureAwait(false);
         if (r.IsError)
         {
             var code = r.Code;
             if (TooOldCodes.Contains(code)) return TooOld;
             if (!TakenCodes.TryGetValue(code, out var why)) return new SourceClaim.Unreachable($"worktrack refused the claim: {Short(r.Reason)}");
+            if (code == "leased")
+            {
+                // By this very session, when the answer to an earlier claim was lost.
+                var beat = await CallAsync("task_heartbeat", new { id = reference }, ct).ConfigureAwait(false);
+                if (!beat.IsError) return new SourceClaim.Claimed(new SourceLease(null, beat.Body is { } b ? Date(b, "expiresAt") : null, policy.Renew));
+                if (oursUntil + ExpiryGrace > Now)
+                    return new SourceClaim.Unreachable("worktrack still keeps the lease of this host's last session on it");
+            }
             if (NotReadyCodes.Contains(code)) _notReadyUntil[reference] = Now + NotReadyFor;
             return new SourceClaim.Taken(why);
         }
@@ -271,45 +309,45 @@ internal sealed class WorktrackSource : IBacklogSource, IDisposable
             await ReleaseLeaseAsync(got, ct).ConfigureAwait(false);
             return TooOld;
         }
-        return new SourceClaim.Claimed(new SourceLease(null, Date(lease, "expiresAt"), await RenewEveryAsync(source, ct).ConfigureAwait(false)));
+        return new SourceClaim.Claimed(new SourceLease(null, Date(lease, "expiresAt"), policy.Renew));
     }
+
+    /// <summary>Added to a lease's expiry before it is taken for run out: worktrack's clock is another machine's.</summary>
+    internal static readonly TimeSpan ExpiryGrace = TimeSpan.FromSeconds(30);
 
     private static SourceClaim.Unreachable TooOld => new("this worktrack cannot claim a chosen task yet; update it");
 
-    public async Task<SourceRenewal> RenewAsync(BacklogSourceConfig source, string reference, string holder, CancellationToken ct)
+    public async Task<SourceRenewal> RenewAsync(BacklogSourceConfig source, string reference, BacklogLease lease, CancellationToken ct)
     {
-        McpToolResult r;
         try
         {
-            r = await CallAsync("task_heartbeat", new { id = reference }, ct).ConfigureAwait(false);
-        }
-        catch (SourceUnreachableException ex) { return new SourceRenewal.Unreachable(ex.Message); }
-        if (!r.IsError)
-            return new SourceRenewal.Renewed(new SourceLease(null, r.Body is { } b ? Date(b, "expiresAt") : null,
-                await RenewEveryAsync(source, ct).ConfigureAwait(false)));
-        if (!LostCodes.Contains(r.Code)) return new SourceRenewal.Unreachable($"worktrack refused the renewal: {Short(r.Reason)}");
-        // Lost with an earlier session (a restart) or lapsed. A task still being worked is taken back if nobody else has it; one
-        // the agent moved on (done, blocked, back to todo) is not, which a claim would undo.
-        try
-        {
+            var r = await CallAsync("task_heartbeat", new { id = reference }, ct).ConfigureAwait(false);
+            if (!r.IsError)
+                return new SourceRenewal.Renewed(new SourceLease(null, r.Body is { } b ? Date(b, "expiresAt") : null,
+                    (await PolicyAsync(source, ct).ConfigureAwait(false)).Renew));
+            if (!LostCodes.Contains(r.Code)) return new SourceRenewal.Unreachable($"worktrack refused the renewal: {Short(r.Reason)}");
+            // Lost with an earlier session (a restart) or lapsed. A task still being worked is taken back if nobody else has it;
+            // one the agent moved on (done, blocked, back to todo) is not, which a claim would undo.
             var task = await ReadAsync(reference, ct).ConfigureAwait(false);
             if (task.Status != "doing") return new SourceRenewal.Lost($"it is {task.Status}");
+            return await TakeAsync(source, reference, lease.ExpiresAt, ct).ConfigureAwait(false) switch
+            {
+                SourceClaim.Claimed c => new SourceRenewal.Renewed(c.Lease),
+                SourceClaim.Taken t => new SourceRenewal.Lost(t.Why),
+                SourceClaim.Unreachable u => new SourceRenewal.Unreachable(u.Why),
+                _ => new SourceRenewal.Unreachable("no answer"),
+            };
         }
         catch (SourceUnreachableException ex) { return new SourceRenewal.Unreachable(ex.Message); }
-        return await TakeAsync(source, reference, ct).ConfigureAwait(false) switch
-        {
-            SourceClaim.Claimed c => new SourceRenewal.Renewed(c.Lease),
-            SourceClaim.Taken t => new SourceRenewal.Lost(t.Why),
-            SourceClaim.Unreachable u => new SourceRenewal.Unreachable(u.Why),
-            _ => new SourceRenewal.Unreachable("no answer"),
-        };
     }
 
-    /// <summary>How often to renew: the workspace's heartbeat, never past a third of its lease (cached ten minutes).</summary>
-    private async Task<TimeSpan> RenewEveryAsync(BacklogSourceConfig source, CancellationToken ct)
+    private sealed record LeasePolicy(TimeSpan Renew, TimeSpan Ttl);
+
+    /// <summary>The workspace's lease: how long it lasts, and how often to renew it — its heartbeat, never past a third of the lease (cached ten minutes).</summary>
+    private async Task<LeasePolicy> PolicyAsync(BacklogSourceConfig source, CancellationToken ct)
     {
         var workspace = Workspace(source);
-        if (_policy.TryGetValue(workspace, out var cached) && Now - cached.At < TimeSpan.FromMinutes(10)) return cached.Renew;
+        if (_policy.TryGetValue(workspace, out var cached) && Now - cached.At < TimeSpan.FromMinutes(10)) return cached.Policy;
         try
         {
             var r = await CallAsync("workspace_list", new { }, ct).ConfigureAwait(false);
@@ -318,18 +356,18 @@ internal sealed class WorktrackSource : IBacklogSource, IDisposable
                 foreach (var w in all.EnumerateArray())
                 {
                     if (Str(w, "name") != workspace || Span(Str(w, "leaseTtl")) is not { } ttl) continue;
-                    var renew = Span(Str(w, "heartbeatInterval")) is { } beat && beat < ttl / 3 ? beat : ttl / 3;
-                    _policy[workspace] = (renew, Now);
-                    return renew;
+                    var policy = new LeasePolicy(Span(Str(w, "heartbeatInterval")) is { } beat && beat < ttl / 3 ? beat : ttl / 3, ttl);
+                    _policy[workspace] = (policy, Now);
+                    return policy;
                 }
             }
         }
         catch (SourceUnreachableException) { /* the default stands, and the next renewal asks again */ }
-        return DefaultRenew;
+        return DefaultPolicy;
     }
 
-    /// <summary>Until the workspace's own interval is known: short enough for the shortest lease worktrack is set up with (2 minutes).</summary>
-    private static readonly TimeSpan DefaultRenew = TimeSpan.FromSeconds(30);
+    /// <summary>Until the workspace's own is known: renewed often enough for the shortest lease worktrack is set up with (2 minutes).</summary>
+    private static readonly LeasePolicy DefaultPolicy = new(TimeSpan.FromSeconds(30), TimeSpan.FromMinutes(2));
 
     /// <summary>worktrack's durations: <c>2m</c>, <c>90s</c>, <c>1h</c>, <c>1d</c>, or <c>00:00:30</c>.</summary>
     internal static TimeSpan? Span(string? text)
@@ -363,73 +401,103 @@ internal sealed class WorktrackSource : IBacklogSource, IDisposable
     }
 
     /// <summary>
-    /// The task, read under this session's lease: held already, or taken back after a restart or a lapse; else why it cannot be
-    /// taken back. Only a task still <c>doing</c> is taken back; one the agent moved on is answered as it is.
+    /// The task under this session's lease: held already, or taken back after a restart or a lapse; else why it cannot be taken
+    /// back. Only a task still <c>doing</c> is taken back; one the agent moved on is answered as it is.
+    /// <para>
+    /// It is read BEFORE the heartbeat that proves the lease. A session lost after that carries no lease, and worktrack then
+    /// takes a write from anyone; but another worker's claim makes a new version, so a write at the version read here is
+    /// refused rather than made to their task.
+    /// </para>
     /// </summary>
-    private async Task<(TaskState? Task, string? Why)> HeldAsync(BacklogSourceConfig source, string reference, CancellationToken ct)
+    private async Task<(TaskState? Task, string? Why)> HeldAsync(BacklogSourceConfig source, string reference, BacklogLease lease, CancellationToken ct)
     {
-        var beat = await CallAsync("task_heartbeat", new { id = reference }, ct).ConfigureAwait(false);
-        if (beat.IsError && !LostCodes.Contains(beat.Code))
-            throw new SourceUnreachableException($"worktrack refused the renewal: {Short(beat.Reason)}");
-        var task = await ReadAsync(reference, ct).ConfigureAwait(false);
-        if (!beat.IsError || task.Status != "doing") return (task, null);
-        return await TakeAsync(source, reference, ct).ConfigureAwait(false) switch
+        for (var taken = false; ; taken = true)
         {
-            SourceClaim.Claimed => (await ReadAsync(reference, ct).ConfigureAwait(false), null),
-            SourceClaim.Taken t => (null, t.Why),
-            SourceClaim.Unreachable u => throw new SourceUnreachableException(u.Why),
-            _ => (null, "no answer"),
-        };
-    }
-
-    /// <summary>Moves the task, at the version it was read at; read and tried once more when someone wrote to it between.</summary>
-    private async Task<McpToolResult> MoveAsync(string reference, TaskState task, string status, CancellationToken ct)
-    {
-        var moved = await PatchAsync(task.Version).ConfigureAwait(false);
-        if (!moved.IsError) return moved;
-        var now = await ReadAsync(reference, ct).ConfigureAwait(false);
-        return now.Version != task.Version && now.Status == task.Status ? await PatchAsync(now.Version).ConfigureAwait(false) : moved;
-
-        Task<McpToolResult> PatchAsync(long version) =>
-            CallAsync("task_update", new { id = reference, expectedVersion = version, patch = new { status } }, ct);
-    }
-
-    public async Task<string> CompleteAsync(BacklogSourceConfig source, string reference, string holder, CancellationToken ct)
-    {
-        var (task, notHeld) = await HeldAsync(source, reference, ct).ConfigureAwait(false);
-        if (task is null) return $"left as it is: {notHeld}";
-        if (task.Status != "doing")
-        {
-            // The agent moved it itself (blocked, done, back to todo): its word stands; only the lease goes.
-            await ReleaseLeaseAsync(reference, ct).ConfigureAwait(false);
-            return $"left {task.Status}, as the agent set it";
+            var task = await ReadAsync(reference, ct).ConfigureAwait(false);
+            var beat = await CallAsync("task_heartbeat", new { id = reference }, ct).ConfigureAwait(false);
+            if (!beat.IsError) return (task, null);
+            if (taken || !LostCodes.Contains(beat.Code))
+                throw new SourceUnreachableException($"worktrack refused the renewal: {Short(beat.Reason)}");
+            if (task.Status != "doing") return (task, null);
+            switch (await TakeAsync(source, reference, lease.ExpiresAt, ct).ConfigureAwait(false))
+            {
+                case SourceClaim.Claimed: break;
+                case SourceClaim.Taken t: return (null, t.Why);
+                case SourceClaim.Unreachable u: throw new SourceUnreachableException(u.Why);
+            }
         }
-        var done = await MoveAsync(reference, task, "done", ct).ConfigureAwait(false);
-        if (!done.IsError)
-        {
-            await ReleaseLeaseAsync(reference, ct).ConfigureAwait(false);
-            return "done";
-        }
-        // worktrack would not close it (an unfinished workflow). Back in todo it would be run again from the start, so it waits.
-        var why = Short(done.Reason);
-        await CommentAsync(reference,
-            $"BeagleTerm: the agent session finished (exit 0), but worktrack would not close the task: {why}. It waits here so that it is not run again.",
-            ct).ConfigureAwait(false);
-        var waits = await MoveAsync(reference, await ReadAsync(reference, ct).ConfigureAwait(false), "blocked", ct).ConfigureAwait(false);
-        await ReleaseLeaseAsync(reference, ct).ConfigureAwait(false);
-        return $"{(waits.IsError ? "left doing" : "blocked")}: worktrack would not close it ({why})";
     }
 
-    public async Task<string> ReleaseAsync(BacklogSourceConfig source, string reference, string holder, string why, CancellationToken ct)
+    private Task<McpToolResult> MoveAsync(string reference, TaskState task, string status, CancellationToken ct) =>
+        CallAsync("task_update", new { id = reference, expectedVersion = task.Version, patch = new { status } }, ct);
+
+    /// <summary>Whether a workflow was ever attached to it. worktrack closes a task with one when its steps have ended, and one without only by hand.</summary>
+    private async Task<bool> HasWorkflowAsync(string reference, CancellationToken ct)
     {
-        var (task, notHeld) = await HeldAsync(source, reference, ct).ConfigureAwait(false);
-        if (task is null) return $"not held: {notHeld}";
-        // The status first: once the lease is gone, a task still doing would be anyone's to take as abandoned.
-        var back = task.Status == "doing" ? await MoveAsync(reference, task, "todo", ct).ConfigureAwait(false) : null;
-        await ReleaseLeaseAsync(reference, ct).ConfigureAwait(false);
-        if (back is { IsError: true }) throw new SourceUnreachableException($"worktrack refused the release: {Short(back.Reason)}");
-        await CommentAsync(reference, $"BeagleTerm gave the task back: {why}.", ct).ConfigureAwait(false);
-        return back is null ? $"released, left {task.Status}" : "released, back to todo";
+        var r = await CallAsync("workflow_get", new { id = reference }, ct).ConfigureAwait(false);
+        if (!r.IsError) return true;
+        return r.Code == "not_found" ? false : throw new SourceUnreachableException($"worktrack could not read the workflow of {reference}: {Short(r.Reason)}");
+    }
+
+    public async Task<string> CompleteAsync(BacklogSourceConfig source, string reference, BacklogLease lease, CancellationToken ct)
+    {
+        for (var again = false; ; again = true)
+        {
+            var (task, notHeld) = await HeldAsync(source, reference, lease, ct).ConfigureAwait(false);
+            if (task is null) return $"left as it is: {notHeld}";
+            if (task.Status != "doing")
+            {
+                // The agent moved it itself (blocked, done, back to todo), or an earlier try closed it and its answer was lost.
+                await ReleaseLeaseAsync(reference, ct).ConfigureAwait(false);
+                return task.Status == "done" ? "already done" : $"left {task.Status}, as the agent set it";
+            }
+            var end = await HasWorkflowAsync(reference, ct).ConfigureAwait(false)
+                ? await MoveAsync(reference, task, "done", ct).ConfigureAwait(false)
+                : await CallAsync("task_close", new
+                {
+                    id = reference, expectedVersion = task.Version, reason = "the BeagleTerm agent session that worked on it finished (exit 0)",
+                }, ct).ConfigureAwait(false);
+            string became = "done";
+            if (end is { IsError: true, Code: WorkflowNotEnded })
+            {
+                // Its workflow is unfinished. Back in todo it would be run again from the start, so it waits, and says why first.
+                var why = Short(end.Reason);
+                await CommentAsync(reference,
+                    $"BeagleTerm: the agent session finished (exit 0), but worktrack would not close the task: {why}. It waits here so that it is not run again.",
+                    ct).ConfigureAwait(false);
+                end = await MoveAsync(reference, task, "blocked", ct).ConfigureAwait(false);
+                became = $"blocked: worktrack would not close it ({why})";
+            }
+            if (!end.IsError)
+            {
+                await ReleaseLeaseAsync(reference, ct).ConfigureAwait(false);
+                return became;
+            }
+            if (again || end.Code != VersionConflict) throw new SourceUnreachableException($"worktrack refused to end it: {Short(end.Reason)}");
+        }
+    }
+
+    public async Task<string> ReleaseAsync(BacklogSourceConfig source, string reference, BacklogLease lease, string why, CancellationToken ct)
+    {
+        for (var again = false; ; again = true)
+        {
+            var (task, notHeld) = await HeldAsync(source, reference, lease, ct).ConfigureAwait(false);
+            if (task is null) return $"not held: {notHeld}";
+            if (task.Status == "doing")
+            {
+                // The status first: once the lease is gone, a task still doing would be anyone's to take as abandoned.
+                var back = await MoveAsync(reference, task, "todo", ct).ConfigureAwait(false);
+                if (back.IsError)
+                {
+                    if (!again && back.Code == VersionConflict) continue;
+                    throw new SourceUnreachableException($"worktrack refused the release: {Short(back.Reason)}");
+                }
+            }
+            await ReleaseLeaseAsync(reference, ct).ConfigureAwait(false);
+            try { await CommentAsync(reference, $"BeagleTerm gave the task back: {why}.", ct).ConfigureAwait(false); }
+            catch (SourceUnreachableException) { /* it is back; only the note is missing */ }
+            return task.Status == "doing" ? "released, back to todo" : $"released, left {task.Status}";
+        }
     }
 
     /// <summary>Lets this session's lease go, when it has one; at worst it lapses by its own expiry.</summary>
@@ -439,11 +507,11 @@ internal sealed class WorktrackSource : IBacklogSource, IDisposable
         catch (SourceUnreachableException) { }
     }
 
-    /// <summary>A note on the task; best effort, never fails the act it reports.</summary>
+    /// <summary>A note on the task; throws when it was not recorded.</summary>
     private async Task CommentAsync(string reference, string body, CancellationToken ct)
     {
-        try { await CallAsync("task_comment", new { id = reference, body }, ct).ConfigureAwait(false); }
-        catch (SourceUnreachableException) { }
+        var r = await CallAsync("task_comment", new { id = reference, body }, ct).ConfigureAwait(false);
+        if (r.IsError) throw new SourceUnreachableException($"worktrack did not take the comment: {Short(r.Reason)}");
     }
 
     public string? StartNote(BacklogSourceConfig source, string reference, BacklogLease lease) =>

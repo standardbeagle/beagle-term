@@ -99,13 +99,16 @@ internal interface IBacklogSource
     Task<SourceClaim> ClaimAsync(BacklogSourceConfig source, string reference, string holder, CancellationToken ct);
 
     /// <summary>Renews the lease while the item runs; may take it back when it lapsed and nobody else has it.</summary>
-    Task<SourceRenewal> RenewAsync(BacklogSourceConfig source, string reference, string holder, CancellationToken ct);
+    Task<SourceRenewal> RenewAsync(BacklogSourceConfig source, string reference, BacklogLease lease, CancellationToken ct);
 
-    /// <summary>The run succeeded: mark the work done (as far as the source allows) and let the lease go. Returns what became of it.</summary>
-    Task<string> CompleteAsync(BacklogSourceConfig source, string reference, string holder, CancellationToken ct);
+    /// <summary>
+    /// The run succeeded: mark the work done (as far as the source allows) and let the lease go. Returns what became of it. One
+    /// that throws is called again later, so it starts from what the source says now.
+    /// </summary>
+    Task<string> CompleteAsync(BacklogSourceConfig source, string reference, BacklogLease lease, CancellationToken ct);
 
-    /// <summary>The run failed or was cancelled: give the work back, ready for someone else. Returns what became of it.</summary>
-    Task<string> ReleaseAsync(BacklogSourceConfig source, string reference, string holder, string why, CancellationToken ct);
+    /// <summary>The run failed or was cancelled: give the work back, ready for someone else. Returns what became of it; one that throws is called again later.</summary>
+    Task<string> ReleaseAsync(BacklogSourceConfig source, string reference, BacklogLease lease, string why, CancellationToken ct);
 
     /// <summary>Appended to the agent's first prompt when its item starts: which item it is and how its lease is kept.</summary>
     string? StartNote(BacklogSourceConfig source, string reference, BacklogLease lease);

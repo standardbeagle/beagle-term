@@ -596,6 +596,9 @@ internal sealed class BacklogService : IDisposable
 
     private sealed class BacklogWorktreeException(string message) : Exception(message);
 
+    /// <summary>Its run is over and its source has not been told yet: kept until it has, or its tracker would show it as under way for good.</summary>
+    private static bool OwesItsSource(BacklogItem item) => item.Lease is { IsHeld: true };
+
     private void TrimEnded()
     {
         List<string> drop;
@@ -603,7 +606,7 @@ internal sealed class BacklogService : IDisposable
         {
             var ended = _store.List().Where(i => i.State is BacklogStates.Finished or BacklogStates.Failed)
                 .OrderByDescending(i => i.EndedAt ?? i.CreatedAt).ToList();
-            drop = ended.Skip(MaxEnded).Select(i => i.Id).ToList();
+            drop = ended.Skip(MaxEnded).Where(i => !OwesItsSource(i)).Select(i => i.Id).ToList();
             foreach (var id in drop) _store.Remove(id);
         }
         foreach (var id in drop)
@@ -722,14 +725,14 @@ internal sealed class BacklogService : IDisposable
         return true;
     }
 
-    /// <summary>"Clear finished": forgets every ended (finished or failed) item, of one project or all. Returns how many.</summary>
+    /// <summary>"Clear finished": forgets every ended (finished or failed) item its source has been told of, of one project or all. Returns how many.</summary>
     public int ClearEnded(string? project)
     {
         List<string> gone;
         lock (_gate)
         {
             gone = _store.List()
-                .Where(i => i.State is BacklogStates.Finished or BacklogStates.Failed && (project is null || i.Project == project))
+                .Where(i => i.State is BacklogStates.Finished or BacklogStates.Failed && (project is null || i.Project == project) && !OwesItsSource(i))
                 .Select(i => i.Id).ToList();
             foreach (var id in gone) _store.Remove(id);
         }

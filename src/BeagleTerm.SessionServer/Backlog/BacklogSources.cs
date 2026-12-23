@@ -40,6 +40,13 @@ internal sealed class BacklogSources : IDisposable
     internal static readonly TimeSpan DefaultPullInterval = TimeSpan.FromSeconds(60);
     internal static readonly TimeSpan RenewTick = TimeSpan.FromSeconds(15);
     internal static readonly TimeSpan CallTimeout = TimeSpan.FromSeconds(90);
+
+    /// <summary>The wait before a run's end is told to its source again after a failure; it doubles up to <see cref="EndRetryMax"/>.</summary>
+    internal static readonly TimeSpan EndRetryFirst = TimeSpan.FromSeconds(30);
+    internal static readonly TimeSpan EndRetryMax = TimeSpan.FromMinutes(10);
+
+    /// <summary>How long after the run's end that goes on; then the item says that its source was never told.</summary>
+    internal static readonly TimeSpan EndRetryFor = TimeSpan.FromDays(1);
     internal const int MaxSources = 50;
     internal const int MaxDismissed = 500;
     /// <summary>At most this many of one pull's items are imported; the rest wait for a later pull.</summary>
@@ -53,6 +60,8 @@ internal sealed class BacklogSources : IDisposable
     private readonly object _lock = new();
     private readonly Dictionary<string, BacklogSourceStatus> _status = new(StringComparer.Ordinal);
     private readonly HashSet<string> _ending = new(StringComparer.Ordinal);
+    /// <summary>Under <see cref="_lock"/>: items whose source could not be told of their end, and when it is told again.</summary>
+    private readonly Dictionary<string, (DateTime Next, TimeSpan Wait)> _endRetry = new(StringComparer.Ordinal);
     private readonly List<Task> _endings = [];
     private readonly SemaphoreSlim _pulling = new(1, 1);
     private readonly SemaphoreSlim _renewing = new(1, 1);
@@ -330,6 +339,8 @@ internal sealed class BacklogSources : IDisposable
     /// <summary><see cref="BacklogService.Claim"/>: takes the item's lease in its source, after capacity is booked.</summary>
     internal async Task<BacklogClaim> ClaimAsync(BacklogItem item, CancellationToken ct)
     {
+        // What an earlier run of it still owed is not waited for by this one.
+        lock (_lock) _endRetry.Remove(item.Id);
         if (item.SourceId is not { } id || item.Source?.Ref is not { } reference) return BacklogClaim.None;
         if (_service.Store.Source(id) is not { } source) return new BacklogClaim(null, Skip: "its source was removed");
         if (!_adapters.TryGetValue(source.Kind, out var adapter))
@@ -401,7 +412,8 @@ internal sealed class BacklogSources : IDisposable
                 lock (_lock) if (_ending.Contains(item.Id)) continue;
                 if (!item.IsActive)
                 {
-                    // A restart caught it starting, or its end was missed: nothing runs under this lease.
+                    // A restart caught it starting, its end was missed, or its source could not be told: nothing runs under it.
+                    lock (_lock) if (_endRetry.TryGetValue(item.Id, out var retry) && retry.Next > now) continue;
                     EndLease(item, false, "its run is not going on", ifNothingRuns: true);
                     continue;
                 }
@@ -424,7 +436,7 @@ internal sealed class BacklogSources : IDisposable
         {
             using var cts = CancellationTokenSource.CreateLinkedTokenSource(ct);
             cts.CancelAfter(CallTimeout);
-            renewal = await adapter.RenewAsync(source, reference, lease.Holder, cts.Token).ConfigureAwait(false);
+            renewal = await adapter.RenewAsync(source, reference, lease, cts.Token).ConfigureAwait(false);
         }
         catch (Exception ex) when (ex is not OperationCanceledException || !ct.IsCancellationRequested)
         {
@@ -471,7 +483,10 @@ internal sealed class BacklogSources : IDisposable
                 item = now;
                 // Its end is known here a moment before it is reported: work that succeeded is completed, not put back.
                 succeeded = now is { State: BacklogStates.Finished, ExitCode: 0 };
+                why = now.Reason is { Length: > 0 } reason ? reason : now.ExitCode is { } code and not 0 ? $"the agent exited with {code}" : why;
             }
+            // Taken out of the backlog after a good end its source was not told of yet: still work that is done.
+            succeeded |= item is { State: BacklogStates.Finished, ExitCode: 0 };
             if (!_ending.Add(item.Id)) return;
         }
         var task = Task.Run(async () =>
@@ -506,19 +521,43 @@ internal sealed class BacklogSources : IDisposable
             {
                 using var cts = new CancellationTokenSource(CallTimeout);
                 note = succeeded
-                    ? await adapter.CompleteAsync(source, reference, lease.Holder, cts.Token).ConfigureAwait(false)
-                    : await adapter.ReleaseAsync(source, reference, lease.Holder, why, cts.Token).ConfigureAwait(false);
+                    ? await adapter.CompleteAsync(source, reference, lease, cts.Token).ConfigureAwait(false)
+                    : await adapter.ReleaseAsync(source, reference, lease, why, cts.Token).ConfigureAwait(false);
                 ServerLog.Log($"backlog: {item.Id}'s {source.Kind} task {reference} {(succeeded ? "completed" : "released")}: {note}");
             }
             catch (Exception ex)
             {
+                var what = WhyOf(ex, source.Kind);
+                if (EndAgainLater(item.Id))
+                {
+                    // Still held: a renewal pass ends it again. Until then the source shows the work as under way.
+                    ServerLog.Log($"backlog: {item.Id}'s {source.Kind} task {reference} could not be {(succeeded ? "completed" : "released")} yet: {what}");
+                    _service.UpdateLease(item.Id, l => l is { IsHeld: true }
+                        ? l with { Note = $"the run is over; {source.Kind} is told again soon ({what})" } : l);
+                    return;
+                }
                 // Expiry is the backstop: the source lets the lease go on its own.
                 state = BacklogLease.Released;
-                note = $"could not be given back ({WhyOf(ex, source.Kind)}); the lease lapses on its own";
+                note = $"could not be given back ({what}); the lease lapses on its own";
                 ServerLog.Log($"backlog: {item.Id}'s {source.Kind} lease on {reference}: {note}");
             }
         }
+        lock (_lock) _endRetry.Remove(item.Id);
         _service.UpdateLease(item.Id, l => l is null ? null : l with { State = state, Note = note });
+    }
+
+    /// <summary>Plans the next try at ending the item's lease; false when there is none: the item was removed, or its run ended too long ago.</summary>
+    private bool EndAgainLater(string itemId)
+    {
+        var now = Now;
+        if (_service.Store.Get(itemId) is not { IsActive: false } item || now - (item.EndedAt ?? now) >= EndRetryFor) return false;
+        lock (_lock)
+        {
+            var wait = _endRetry.TryGetValue(itemId, out var before) ? before.Wait * 2 : EndRetryFirst;
+            if (wait > EndRetryMax) wait = EndRetryMax;
+            _endRetry[itemId] = (now + wait, wait);
+        }
+        return true;
     }
 
     /// <summary>Test seam: every complete/release started so far has finished.</summary>
