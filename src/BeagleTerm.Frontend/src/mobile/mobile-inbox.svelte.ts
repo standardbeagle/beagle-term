@@ -143,9 +143,11 @@ interface Revisioned { daemonInstanceId?: unknown; rev?: unknown }
 
 /**
  * Refusals that say a post was settled before this answer reached its host (another window, the desktop, another
- * phone, a double tap): the row is re-read and shows how it ended, with no error on it.
+ * phone, a double tap): the row is re-read and shows how it ended, with no error on it. `poster-gone` is re-read too,
+ * but it is a refusal: nobody got the answer, so what was typed is kept (`draft`) and the row says so.
  */
-const SETTLED_ELSEWHERE = new Set(['answered', 'dismissed', 'withdrawn', 'expired', 'poster-gone']);
+const SETTLED_ELSEWHERE = new Set(['answered', 'dismissed', 'withdrawn', 'expired']);
+const POSTER_GONE = 'poster-gone';
 
 interface ActivityListReply {
   processes?: unknown[];
@@ -210,6 +212,8 @@ export function createMobileInbox(transport: MobileTransport, options: MobileInb
   let listError = $state<string | null>(null);
   let listed = $state(false);
   let rowStatus = $state<Record<string, RowStatus>>({});
+  /** What is typed on a row and not sent yet. Held here, not in the row: a post that stops asking moves section. */
+  let drafts = $state<Record<string, string>>({});
   let now = $state(clock());
   /** Daemon process id → where it is shown (`desktop:list`: a read; no row is written). */
   let places = $state<Record<string, TerminalPlace>>({});
@@ -680,6 +684,14 @@ export function createMobileInbox(transport: MobileTransport, options: MobileInb
     }
   }
 
+  function setDraft(key: string, text: string): void {
+    if (text) drafts = { ...drafts, [key]: text };
+    else if (key in drafts) {
+      const { [key]: _gone, ...rest } = drafts;
+      drafts = rest;
+    }
+  }
+
   function settleInput(rowKey: string, error: string | null): string | null {
     if (stoppedStore) return null;
     setRow(rowKey, error ? { busy: false, error } : null);
@@ -715,7 +727,7 @@ export function createMobileInbox(transport: MobileTransport, options: MobileInb
       // Not its host's word: the host did not answer, or it went meanwhile and the computer's own daemon spoke for it.
       if (p.hostKey !== LOCAL && answer && (hostDidNotAnswer(outcome.error) || isOffline(p.hostKey))) return keep();
       const p2 = outcome.error.payload && typeof outcome.error.payload === 'object' ? (outcome.error.payload as Record<string, unknown>) : null;
-      if (typeof p2?.code === 'string' && SETTLED_ELSEWHERE.has(p2.code)) {
+      if (typeof p2?.code === 'string' && (SETTLED_ELSEWHERE.has(p2.code) || p2.code === POSTER_GONE)) {
         // First answer wins: it was settled elsewhere. Show the post as it now stands — no error on the row.
         const now = await transport.request<{ post?: unknown }>('post:get', {
           ...(p.sessionManagerId ? { sessionManagerId: p.sessionManagerId } : {}),
@@ -723,9 +735,11 @@ export function createMobileInbox(transport: MobileTransport, options: MobileInb
         });
         if (stoppedStore) return null;
         if (now.ok && now.value.post) put(now.value.post, p.sessionManagerId || null);
-        setRow(key, null);
+        const refused = p2.code === POSTER_GONE ? outcome.error.message : null;
+        // The closed post says it itself; an older host leaves it open, so the row has to.
+        setRow(key, refused && (posts[p.id] ?? p).answerable ? { busy: false, error: refused } : null);
         flushSync();
-        return null;
+        return refused;
       }
       setRow(key, { busy: false, error: outcome.error.message });
       flushSync();
@@ -744,6 +758,7 @@ export function createMobileInbox(transport: MobileTransport, options: MobileInb
     const at = new Date(clock()).toISOString();
     const next = { ...posts };
     for (const id of ids) {
+      setDraft(`post:${id}`, '');
       const p = next[id];
       if (!p) continue;
       if (asks(p)) next[id] = { ...p, dismissedAt: p.dismissedAt ?? at, state: p.state === 'open' ? 'dismissed' : p.state };
@@ -926,6 +941,10 @@ export function createMobileInbox(transport: MobileTransport, options: MobileInb
     preview(processId: string): string[] | undefined {
       return previews[processId];
     },
+    draft(key: string): string {
+      return drafts[key] ?? '';
+    },
+    setDraft,
     rowStatus(key: string): RowStatus | undefined {
       return rowStatus[key];
     },

@@ -13,13 +13,14 @@
    * (`store.dismiss`); a sideways swipe — on every message, a waiting question too — hides it with a few seconds of
    * Undo before it is cleared (`store.swipeClear`). Either way it is gone in the desktop window and after a reload.
    *
-   * What the user has picked or typed is this row's own state until it is sent; the store holds the rest.
+   * What the user has picked is this row's own state until it is sent; the store holds the rest, the typed text too
+   * (a post whose terminal ends moves section, and the words must not go with the old row).
    */
   import { askText } from '$lib/utils/ask-text';
   import StateRing from '$lib/components/StateRing.svelte';
   import RichBody from '$lib/components/rich/RichBody.svelte';
   import { hostLabelOf } from '$lib/utils/host-name';
-  import { answerSummary, awaitsWord, initialChoices, surfaceAnswerActions } from '$lib/utils/post-answer';
+  import { answerSummary, awaitsWord, closedWord, initialChoices, surfaceAnswerActions, unsentWord } from '$lib/utils/post-answer';
   import type { ActivityState } from '$lib/utils/activity-state';
   import { noStatusWord } from '$lib/utils/activity-why';
   import { asks, type Post } from '$lib/stores/post-model';
@@ -94,7 +95,9 @@
   const ended = $derived(post && row.section === 'needs' ? store.given?.find('answer', post.hostKey, post.id) : undefined);
 
   let picked = $state<string[]>([]);
-  let text = $state('');
+  const text = $derived(store.draft(row.key));
+  /** Typed here, but the post stopped taking a reply first (its terminal ended): kept to read and copy. */
+  const unsent = $derived(post && text.trim() ? unsentWord(post) : null);
   let seeded = $state<string | null>(null);
   $effect(() => {
     // Start from the poster's recommendation, once per question.
@@ -112,7 +115,7 @@
 
   async function send(p: Post): Promise<void> {
     const err = await store.answer(p, { choices: picked, text });
-    if (!err) text = '';
+    if (!err) store.setDraft(row.key, '');
   }
 
   const markdown = $derived.by(() => {
@@ -273,8 +276,8 @@
       {#if canWrite}
         <label class="reply">
           <span class="visually-hidden">Your answer</span>
-          <textarea rows="2" bind:value={text} placeholder={post.replyable && !question ? 'Reply…' : 'Add a note (optional)'} disabled={busy}></textarea>
-          <MicButton value={text} onvalue={(v) => (text = v)} disabled={busy} />
+          <textarea rows="2" bind:value={() => text, (v) => store.setDraft(row.key, v)} placeholder={post.replyable && !question ? 'Reply…' : 'Add a note (optional)'} disabled={busy}></textarea>
+          <MicButton value={text} onvalue={(v) => store.setDraft(row.key, v)} disabled={busy} />
         </label>
       {/if}
 
@@ -312,7 +315,13 @@
         </div>
       {/if}
     {:else}
-      <p class="outcome" data-testid="mobile-answered">{answerSummary(post) ?? 'Done.'}</p>
+      <p class="outcome" data-testid="mobile-answered">{answerSummary(post) ?? closedWord(post) ?? 'Done.'}</p>
+    {/if}
+    {#if unsent}
+      <div class="unsent" role="alert" data-testid="mobile-unsent">
+        <p class="note">{unsent}</p>
+        <blockquote>{text}</blockquote>
+      </div>
     {/if}
   {:else if activity}
     <div class="meta-id"><CardHeader {identity} disambiguator={tell} trailing={when} /></div>
@@ -576,6 +585,15 @@
     line-height: 1.35;
     white-space: pre-wrap;
     overflow-wrap: anywhere;
+  }
+
+  .unsent blockquote {
+    margin: 6px 0 0;
+    padding: 6px 10px;
+    border-left: 2px solid var(--border);
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+    user-select: text;
   }
 
   .outcome,

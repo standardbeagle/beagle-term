@@ -177,6 +177,44 @@ describe('mobile inbox store', () => {
     store.stop();
   });
 
+  describe('a reply to a notice whose terminal has ended', () => {
+    const notice = (over: Record<string, unknown> = {}) => askPost({ kind: 'action', surface: undefined, replyable: true, ...over });
+    const refusal = { ok: false as const, error: new RpcError('backend', 'post:answer', 'c', 'The terminal that asked has ended', { code: 'poster-gone' }) };
+
+    async function replyTo(reread: Record<string, unknown>) {
+      const t = fakeTransport({
+        'post:list': () => ok({ sessionManagerId: 'sm-1', posts: [notice()] }),
+        'post:answer': () => refusal,
+        'post:get': () => ok({ post: reread })
+      });
+      const store = createMobileInbox(t.transport, { now: () => NOW, visible: () => false });
+      store.start();
+      await settle();
+      const row = store.inbox.needs[0];
+      if (row.kind !== 'post') throw new Error('expected a post row');
+      store.setDraft(row.key, 'until six');
+      return { store, refused: await store.answer(row.post, { text: 'until six' }) };
+    }
+
+    it('is a refusal: the words are kept, and the row leaves Needs you', async () => {
+      const at = new Date(NOW).toISOString();
+      const { store, refused } = await replyTo(notice({ replyable: false, answerable: false, updatedAt: at, readAt: at, resolved: { reason: 'poster-gone', at } }));
+      expect(refused).toMatch(/has ended/);
+      expect(store.draft('post:n-ask')).toBe('until six');
+      expect(store.inbox.needs).toEqual([]);
+      expect(store.inbox.done.map((r) => r.key)).toEqual(['post:n-ask']);
+      await store.dismiss(store.inbox.done[0]);
+      expect(store.draft('post:n-ask')).toBe('');
+      store.stop();
+    });
+
+    it('stands on the row when the host still lists it as open (an older host)', async () => {
+      const { store } = await replyTo(notice());
+      expect(store.rowStatus('post:n-ask')).toMatchObject({ busy: false, error: 'The terminal that asked has ended' });
+      store.stop();
+    });
+  });
+
   it('keeps a refused answer on the row, and the question where it was', async () => {
     const t = fakeTransport({
       'post:list': () => ok({ sessionManagerId: 'sm-1', posts: [askPost()] }),

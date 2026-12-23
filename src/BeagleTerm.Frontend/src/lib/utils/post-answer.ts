@@ -57,6 +57,18 @@ export function closedWord(p: Post): string | null {
 }
 
 /**
+ * Why words typed for a post were not sent, once the post takes no answer: the card shows them with the words, so
+ * what the user wrote is never lost to a terminal that ended meanwhile. Null while it can be answered, and once it
+ * was answered, dismissed or withdrawn.
+ */
+export function unsentWord(p: Post): string | null {
+  if (p.answerable || p.answer || p.state !== 'open') return null;
+  return p.resolved && p.resolved.reason !== 'poster-gone'
+    ? 'Not sent: this no longer takes a reply.'
+    : 'Not sent: its terminal ended, so nobody is left to hear a reply.';
+}
+
+/**
  * A post's question as an interview question, so it is drawn by the interview's option cards
  * (`ChoiceKind`: recommendation, previews side by side, number keys) — the one renderer for a choice the
  * user makes. Free text stays the post's own reply box, so "something else" is not offered twice.

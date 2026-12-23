@@ -11,7 +11,7 @@ vi.mock('svelte', async () => {
 });
 
 import { mount, unmount, tick } from 'svelte';
-import type { RpcOutcome } from '$lib/stores/rpc';
+import { RpcError, type RpcOutcome } from '$lib/stores/rpc';
 import type { MobileTransport, SessionState } from './transport';
 import MobileApp from './MobileApp.svelte';
 import { pageIsIdle, type UpdateEnv } from './app-update';
@@ -142,6 +142,36 @@ describe('MobileApp', () => {
     });
     expect(sent.filter(([m]) => m === 'post:dismiss').map(([, p]) => p)).toEqual([{ sessionManagerId: 'sm-1', ids: ['n-ask'] }]);
     expect(done.querySelector('[data-testid="mobile-clear-all"]')).toBeNull();
+  });
+
+  it('shows the words of a reply its terminal ended before hearing, and how the notice closed', async () => {
+    const notice = { ...asked, kind: 'action', title: 'Over its booking', surface: undefined, replyable: true };
+    const at = new Date().toISOString();
+    const t = transport({ kind: 'ready' }, [], {
+      'post:list': () => ({ sessionManagerId: 'sm-1', posts: [notice] }),
+      'post:get': () => ({ post: { ...notice, replyable: false, answerable: false, updatedAt: at, readAt: at, resolved: { reason: 'poster-gone', at } } })
+    });
+    const request = t.request;
+    t.request = (async (method: string, payload?: Record<string, unknown>) => method === 'post:answer'
+      ? { ok: false, error: new RpcError('backend', method, 'c', 'The terminal that asked has ended', { code: 'poster-gone' }) }
+      : request(method, payload)) as MobileTransport['request'];
+    const host = await render(t);
+    const box = await vi.waitFor(async () => {
+      await tick();
+      const el = host.querySelector<HTMLTextAreaElement>('[data-testid="mobile-section-needs"] textarea');
+      if (!el) throw new Error('not yet');
+      return el;
+    });
+    box.value = 'until six';
+    box.dispatchEvent(new Event('input'));
+    await tick();
+    host.querySelector<HTMLButtonElement>('[data-testid="mobile-send"]')!.click();
+    await vi.waitFor(async () => {
+      await tick();
+      expect(host.querySelector('[data-testid="mobile-section-done"] [data-testid="mobile-unsent"]')?.textContent).toContain('until six');
+    });
+    expect(host.querySelector('[data-testid="mobile-answered"]')?.textContent).toContain('Its terminal ended');
+    expect(host.querySelector('[data-testid="mobile-section-needs"] [data-testid="mobile-row"]')).toBeNull();
   });
 
   it('says to pair the phone, and asks nothing of the host, when the session is not a paired device', async () => {

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { answerSummary, awaitsWord, choicesOfDraft, closedWord, draftOfChoices, initialChoices, interviewQuestionOf, surfaceAnswerActions } from './post-answer';
+import { answerSummary, awaitsWord, choicesOfDraft, closedWord, unsentWord, draftOfChoices, initialChoices, interviewQuestionOf, surfaceAnswerActions } from './post-answer';
 import { parsePost, type Post } from '$lib/stores/posts.svelte';
 
 const base = (extra: Record<string, unknown> = {}): Post =>
@@ -46,6 +46,10 @@ describe('post answers', () => {
     expect(closedWord(base({ question, state: 'dismissed' }))).toBe('Dismissed without an answer.');
     expect(closedWord(base({ question, state: 'withdrawn' }))).toBe('Withdrawn by the agent that asked.');
     expect(closedWord(base({ question, resolved: { reason: 'poster-gone', at: 'x' } }))).toMatch(/nobody is left/);
+    expect(unsentWord(base({ question, answerable: true }))).toBeNull();
+    expect(unsentWord(base({ question, answerable: false }))).toMatch(/^Not sent: its terminal ended/);
+    expect(unsentWord(base({ question, answerable: false, resolved: { reason: 'answered', at: 'x' } }))).toBe('Not sent: this no longer takes a reply.');
+    expect(unsentWord(base({ question, answerable: false, state: 'dismissed' }))).toBeNull();
     expect(closedWord(base())).toBeNull();
   });
 
