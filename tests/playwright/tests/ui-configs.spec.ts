@@ -152,12 +152,12 @@ const lens = (id: string): Screen => ({
 /** `heading` is the category's own: an id the dialog does not know draws an empty one over an empty body. */
 const settings = (category: string, heading: string, tight = false): Screen => ({
   id: `settings-${category}`, in: tight ? ['tight', 'all'] : ['all'],
-  shows: `.settings-card:has(.content-header h2:text-is("${heading}")):has(.content-body :text-matches("\\\\S"))`,
+  shows: `.settings-card:has(.content-header h2:text-is("${heading}")):has(.content-body :text-matches("\\\\S")):not(:has(.content-body :text-matches("^(Reading|Loading)")))`,
   open: (p) => withStore(p, '/src/lib/stores/settings-dialog.svelte.ts', (m, c) => m.settingsDialog.open({ category: c }), category),
   close: (p) => withStore(p, '/src/lib/stores/settings-dialog.svelte.ts', (m) => m.settingsDialog.close()),
 });
-/** A panel that has its answer: while it waits for one there is nothing to measure. */
-const loaded = (panel: string) => `${panel}:not(:has(.loading))`;
+/** A panel that shows its content: while it waits for the answer, or has none, there is nothing to measure. */
+const loaded = (panel: string, without = '.empty') => `${panel}:not(:has(.loading, .error, ${without}))`;
 const toggled = (id: string, group: string, action: string, shows: string, tight = false): Screen => ({
   id, in: tight ? ['tight', 'all'] : ['all'], shows,
   open: (p) => runLeader(p, group, action),
@@ -196,7 +196,7 @@ const SCREENS: readonly Screen[] = [
   toggled('ports', 'files', 'files:ports', '[data-testid="ports-panel"]'),
   toggled('environment', 'files', 'files:env', loaded('.env-panel'), true),
   toggled('modules', 'files', 'files:modules', loaded('.modules-panel')),
-  toggled('plugins', 'system', 'plugins:open', loaded('.plugins-panel')),
+  toggled('plugins', 'system', 'plugins:open', loaded('.plugins-panel', '[data-testid="plugins-load-error"]')),
   {
     id: 'password', in: ['tight', 'all'], shows: '[aria-label="Authentication required"]',
     open: (p) => deliver(p, 'auth:required', { requestId: 'ui-sweep-pw', prompt: `Password for ${LONG_HOST}`, connectionKey: `${LONG_HOST}:22`, hostLabel: LONG_HOST, offerRemember: true }),
@@ -303,10 +303,10 @@ async function contrast(page: Page, config: string, screen: string, found: Found
   }
 }
 
-/** The measured `WIDTHxHEIGHTpx` of a small target's `detail`; a pixel is what rounding makes of the same control. */
+/** The measured `WIDTHxHEIGHTpx` of a small target's `detail`. */
 const noSmaller = (detail: string, [width, height]: Size) => {
   const m = /" (\d+)x(\d+)px, next to /.exec(detail);
-  return m !== null && Number(m[1]) >= width - 1 && Number(m[2]) >= height - 1;
+  return m !== null && Number(m[1]) >= width && Number(m[2]) >= height;
 };
 const known = (f: Found) => KNOWN.some((k) => k.rule === f.rule && k.what.test(f.what) && (k.detail?.test(f.detail) ?? true) && (!k.least || noSmaller(f.detail, k.least))
   && (k.screens?.test(f.screen) ?? true) && (k.configs?.test(f.config) ?? true));
@@ -395,12 +395,16 @@ async function openWindow(browser: Browser, baseURL: string | undefined, look: B
   }
 }
 
-/** The restored window holds the work it is measured with: `desktops` desktops and every terminal started on them. */
-async function expectWork(page: Page, desktops: number, terminals: number): Promise<void> {
+/** The restored window holds the work it is measured with: `desktops` desktops and every terminal started on them, running, `docked` of them in docks. */
+async function expectWork(page: Page, desktops: number, terminals: number, docked = 0): Promise<void> {
   await expect(tabs(page), 'the desktops restored').toHaveCount(desktops, { timeout: 60_000 });
-  const blocks = page.locator('.execution-block[data-command*="/claude-"]');
+  const blocks = page.locator('.execution-block.running-terminal[data-command*="/claude-"]');
   await expect(blocks).toHaveCount(terminals, { timeout: 60_000 })
-    .catch(async () => { throw new Error(`${await blocks.count()} of ${terminals} terminals restored: ${(await blocks.evaluateAll((all) => all.map((x) => /claude-\w+-?\d*/.exec(x.getAttribute('data-command')!)?.[0]))).sort().join(' ')}`); });
+    .catch(async () => { throw new Error(`${await blocks.count()} of ${terminals} terminals restored and running: ${(await blocks.evaluateAll((all) => all.map((x) => /claude-\w+-?\d*/.exec(x.getAttribute('data-command')!)?.[0]))).sort().join(' ')}`); });
+  await expect.poll(() => page.evaluate(async ([d, k]) => {
+    const [{ desktopStore }, { dockStore }] = await Promise.all([import(d), import(k)]);
+    return desktopStore.desktops.reduce((n: number, x: { id: string }) => n + dockStore.dockedFor(x.id).length, 0);
+  }, [DESKTOP, DOCK] as const), { message: 'the terminals in docks', timeout: 60_000 }).toBe(docked);
 }
 
 // ---- the work on screen ---------------------------------------------------------------------------------------------
@@ -510,7 +514,7 @@ test.describe('ui configurations', () => {
       try {
         page = await openWindow(browser, baseURL, config.context);
         const p = page;
-        await expectWork(p, NAMES.length, 12); // nine in the consoles, three docked
+        await expectWork(p, NAMES.length, 12, 3); // the other nine in the consoles
         await tabs(p).first().click();
         await applyPrefs(p, config.prefs ?? {});
         for (const screen of SCREENS.filter((x) => x.in.includes(config.screens)
