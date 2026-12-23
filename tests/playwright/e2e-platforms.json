@@ -131,6 +131,7 @@
     "mobile-terminal-wrap.spec.ts": "linux",
     "mobile-terminal.spec.ts": "windows: local shell or ConPTY terminal",
     "multi-desktop.spec.ts": "linux",
+    "narrow-command-header.spec.ts": "linux",
     "narrow-window-rail.spec.ts": "linux",
     "needs-me-focus.spec.ts": "linux",
     "new-agent-here.spec.ts": "windows: needs bctl beside the dev daemon (the bundled actions run it), which only a Windows Debug build makes",

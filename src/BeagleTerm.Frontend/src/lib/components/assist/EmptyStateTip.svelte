@@ -14,9 +14,10 @@
 </div>
 
 <style>
-  .empty-tip { display: flex; gap: 8px; align-items: baseline; margin: 16px 12px; padding: 8px 10px; font-size: calc(12 * var(--px)); opacity: 0.75;
+  .empty-tip { display: flex; flex-wrap: wrap; gap: 4px 8px; align-items: baseline; margin: 16px 12px; padding: 8px 10px; font-size: calc(12 * var(--px)); opacity: 0.75;
     border: 1px dashed var(--border-color, #444); border-radius: 6px; }
   .label { font-weight: 600; color: var(--accent, #6af); }
-  .text { flex: 1; }
+  /* Its two buttons go below it before the sentence is squeezed into a column of single words. */
+  .text { flex: 1 1 16em; min-width: 0; }
   .more { background: none; border: none; color: inherit; opacity: 0.7; cursor: pointer; font: inherit; text-decoration: underline; padding: 0; }
 </style>

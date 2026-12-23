@@ -1014,7 +1014,7 @@
   }
 
   .last-line {
-    flex: 1 1 auto;
+    flex: 1 1 0;
     min-width: 0;
     overflow: hidden;
     text-overflow: ellipsis;
@@ -1063,6 +1063,14 @@
     outline: none;
   }
 
+  /* In a narrow pane the buttons go to a line of their own instead of squeezing the command to nothing. Whether they do
+     depends on the width and on which buttons there are, never on the last line or the place shown beside the command:
+     those two ask for no room of their own. */
+  .command-header:not(.tile-row) {
+    flex-wrap: wrap;
+    row-gap: 2px;
+  }
+
   .command-header.has-content {
     margin-bottom: 2px;
   }
@@ -1107,10 +1115,13 @@
     font-weight: bold;
   }
 
+  /* Asks for a readable start of the command (or all of a short one), then takes the free room before anything else. */
   .command {
     color: var(--fg-primary);
     position: relative; /* anchors the help card */
+    flex: 1000 1 8em;
     min-width: 0;
+    max-width: max-content;
     display: flex;
   }
 
@@ -1133,7 +1144,7 @@
     align-items: center;
     gap: var(--spacing-xs);
     min-width: 0;
-    flex: 1 1 auto;
+    flex: 1 1 0;
     overflow: hidden;
     font-size: 0.8em;
     color: var(--fg-muted);
@@ -1237,6 +1248,9 @@
   .controls {
     margin-left: auto;
     display: flex;
+    flex-wrap: wrap;
+    justify-content: flex-end;
+    min-width: 0;
     gap: var(--spacing-xs);
   }
 
