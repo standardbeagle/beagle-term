@@ -1,4 +1,6 @@
 using System.Text;
+using BeagleTerm.SessionServer.Capabilities.ProjectView;
+using BeagleTerm.SessionServer.Backlog;
 using System.Text.Json;
 using BeagleTerm.Capabilities;
 using BeagleTerm.SessionServer;
@@ -26,9 +28,9 @@ public sealed class GitHubReposTests
         """;
 
     private static string Work(string prs, int remaining = 4900, string errors = "") => $$$$"""
-        {"data":{"rateLimit":{"remaining":{{{{remaining}}}},"limit":5000,"resetAt":"2026-12-23T13:00:00Z"},"repository":{"nameWithOwner":"acme/web","url":"https://github.com/acme/web",
+        {"data":{"rateLimit":{"remaining":{{{{remaining}}}},"limit":5000,"resetAt":"2026-12-23T13:00:00Z"},"repository":{"nameWithOwner":"acme/web","url":"https://github.com/acme/web","defaultBranchRef":{"name":"main"},
          "open":{"totalCount":70,"nodes":[{{{{prs}}}}]},
-         "merged":{"nodes":[{"number":9,"title":"Old","headRefName":"old","createdAt":"2026-12-01T00:00:00Z","mergedAt":"2026-12-01T03:00:00Z",
+         "merged":{"nodes":[{"number":9,"title":"Old","headRefName":"old","isCrossRepository":true,"createdAt":"2026-12-01T00:00:00Z","mergedAt":"2026-12-01T03:00:00Z",
            "commits":{"nodes":[{"commit":{"committedDate":"2026-11-30T23:00:00Z"}}]}}]},
          "issues":{"totalCount":1,"nodes":[{"number":4,"title":"Login fails","url":"u","createdAt":"2026-12-01T00:00:00Z","updatedAt":"2026-12-01T00:00:00Z",
            "author":{"login":"ann"},"labels":{"nodes":[]},"assignees":{"nodes":[{"login":"bo"}]},"milestone":{"title":"1.0","dueOn":"2027-01-01T00:00:00Z"}}]}}}{{{{errors}}}}}
@@ -77,6 +79,8 @@ public sealed class GitHubReposTests
         Assert.Equal((12, null, "yes", "approved", "fix/login"), (pr.Number, pr.Author, pr.Mergeable, pr.Review, pr.Branch));
         Assert.Equal(("passed", 3, 1), (pr.Checks.State, pr.Checks.Passed, pr.Checks.Skipped));
         Assert.Equal(4, Assert.Single(pr.Closes).Number);
+        Assert.Equal("main", work.DefaultBranch);
+        Assert.True(work.Merged[0].FromFork);
         Assert.Equal(TimeSpan.FromHours(4).TotalMilliseconds, work.Merged[0].MergedAt - work.Merged[0].FirstCommitAt!.Value);
         Assert.Equal(("1.0", "bo"), (work.Issues[0].Milestone, work.Issues[0].Assignees[0]));
         Assert.Equal(_time.GetUtcNow().ToUnixTimeMilliseconds(), work.ReadAt);
@@ -331,7 +335,12 @@ public sealed class GitHubReposTests
         var handler = new ProjectWorkRpcHandler(_gh, _time, new WorktrackTasksTests.Worktrack { Installed = false })
         {
             Find = r => r switch { "web" => (web, []), "two" => (null, [web, web with { Key = "repo:/x" }]), _ => (null, []) },
+            Terminals = (key, _) => Task.FromResult<IReadOnlyList<PlacedTerminal>>(key != web.Key ? [] :
+                [new(new LiveTerminal("%1", "claude", "claude", "working", default, null, "/w/web"), new RepoIdentity(RepoIdentityStates.Repo, "/w/web", "/w/web", "fix/login"))]),
+            Items = () => [.. Enumerable.Range(0, WorkPieces.MaxPieces + 5).Select(i => Queued(web.Key, i)), Queued("another", 1000)],
         };
+        static BacklogItem Queued(string project, int i) => new()
+            { Id = $"bl_{i}", Project = project, ProjectName = "web", Agent = "claude", Prompt = "p", Title = "t" };
         var output = new MemoryStream();
         await using var client = new ServerClient(new StreamReader(new MemoryStream()), new StreamWriter(output, new UTF8Encoding(false)) { AutoFlush = true });
         async Task<JsonElement> Call(object args)
@@ -346,6 +355,11 @@ public sealed class GitHubReposTests
         Assert.Equal("origin:" + Origin, result.GetProperty("key").GetString());
         Assert.Equal(12, result.GetProperty("github").GetProperty("pullRequests")[0].GetProperty("number").GetInt32());
         Assert.Equal("not-installed", result.GetProperty("tasks").GetProperty("state").GetString());
+        // The branch joins the terminal and the pull request; a list cut short still says how many there are.
+        var pieces = result.GetProperty("pieces");
+        Assert.Equal("branch:fix/login", pieces[0].GetProperty("id").GetString());
+        Assert.Equal(12, pieces[0].GetProperty("pullRequests")[0].GetProperty("number").GetInt32());
+        Assert.Equal((WorkPieces.MaxPieces, WorkPieces.MaxPieces + 6), (pieces.GetArrayLength(), result.GetProperty("piecesTotal").GetInt32()));
         await Call(new { project = "web", refresh = true });
         Assert.Equal(2, _gh.Reads);
         foreach (var (args, reason) in new (object, string)[] { (new { project = "x" }, "not-found"), (new { project = "two" }, "ambiguous"), (new { project = "" }, "bad-request"), (new { }, "bad-request") })

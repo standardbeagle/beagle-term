@@ -29,7 +29,16 @@ public sealed record ProjectWorkResponse(
     [property: JsonPropertyName("key")] string Key,
     [property: JsonPropertyName("name")] string Name,
     [property: JsonPropertyName("github")] GitHubWork GitHub,
-    [property: JsonPropertyName("tasks")] TrackedTasks Tasks);
+    [property: JsonPropertyName("tasks")] TrackedTasks Tasks,
+    [property: JsonPropertyName("piecesTotal")] int PiecesTotal = 0)
+{
+    /// <summary>
+    /// The work itself: what belongs together out of the above, this host's terminals and its backlog. Those with a
+    /// terminal first, then open pull requests (the last changed first), then the backlog in its order. At most 200;
+    /// <see cref="PiecesTotal"/> counts them all.
+    /// </summary>
+    [JsonPropertyName("pieces")] public IReadOnlyList<WorkPiece> Pieces { get; init; } = [];
+}
 
 /// <summary>What the last attempt to read a repository came to (<see cref="GitHubWork.State"/>).</summary>
 public static class GitHubWorkStates
@@ -71,7 +80,8 @@ public sealed record GitHubWork(
     [property: JsonPropertyName("resumesAt"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] long? ResumesAt = null,
     [property: JsonPropertyName("partial")] bool Partial = false,
     [property: JsonPropertyName("pullRequestsTotal")] int PullRequestsTotal = 0,
-    [property: JsonPropertyName("issuesTotal")] int IssuesTotal = 0)
+    [property: JsonPropertyName("issuesTotal")] int IssuesTotal = 0,
+    [property: JsonPropertyName("defaultBranch"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? DefaultBranch = null)
 {
     [JsonPropertyName("pullRequests")] public IReadOnlyList<GitHubPullRequest> PullRequests { get; init; } = [];
     [JsonPropertyName("issues")] public IReadOnlyList<GitHubIssue> Issues { get; init; } = [];
@@ -152,7 +162,8 @@ public sealed record GitHubMergedPullRequest(
     [property: JsonPropertyName("branch")] string Branch,
     [property: JsonPropertyName("firstCommitAt"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] long? FirstCommitAt,
     [property: JsonPropertyName("createdAt")] long CreatedAt,
-    [property: JsonPropertyName("mergedAt")] long MergedAt);
+    [property: JsonPropertyName("mergedAt")] long MergedAt,
+    [property: JsonPropertyName("fromFork")] bool FromFork);
 
 /// <summary>What the last attempt to read a project's tasks came to (<see cref="TrackedTasks.State"/>).</summary>
 public static class TrackedTaskStates

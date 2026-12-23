@@ -116,23 +116,12 @@ internal sealed class ProjectSummaryRpcHandler : CapabilityHandler
             readings = Read(live, snapshot);
         }
 
-        var resolved = new Dictionary<string, (ProjectRef Project, RepoIdentity Repo)?>(StringComparer.Ordinal);
-        (ProjectRef Project, RepoIdentity Repo)? Resolve(string? dir)
-        {
-            if (string.IsNullOrEmpty(dir)) return null;
-            if (resolved.TryGetValue(dir, out var hit)) return hit;
-            (ProjectRef, RepoIdentity)? r;
-            try { r = ResolveProject(dir); }
-            catch (Exception) { r = null; }
-            return resolved[dir] = r;
-        }
-
+        var Resolve = Resolver();
         var terminals = new List<TerminalFact>();
         foreach (var t in live)
         {
             var reading = readings.GetValueOrDefault(t.ProcessId);
-            var cwd = t.Pid is > 0 ? SafeCwd(t.Pid.Value, snapshot) : null;
-            if (Resolve(cwd ?? t.LaunchCwd) is not { } where) continue;
+            if (Resolve(StandsIn(t, snapshot)) is not { } where) continue;
             var rate = reading is null ? null : _sampler.Rate(t.ProcessId, reading.CpuTime);
             terminals.Add(new TerminalFact(t.ProcessId, t.Name, t.Agent, t.State, t.StartedAt, where.Project,
                 where.Repo.Root, where.Repo.Branch, where.Repo.IsLinkedWorktree, reading is not null, rate,
@@ -163,6 +152,37 @@ internal sealed class ProjectSummaryRpcHandler : CapabilityHandler
         return new ProjectSummaryResponse(ProjectSummaryAggregator.Ms(Now), SessionServer.InstanceId,
             ProjectSummaryAggregator.Build(facts), window, key is not null);
     }
+
+    /// <summary>One project's live terminals and the working tree each stands in, placed as the summary places them.</summary>
+    internal async Task<IReadOnlyList<ProjectWork.PlacedTerminal>> TerminalsOfAsync(string key, CancellationToken ct)
+    {
+        var live = Live().ToList();
+        if (live.Count == 0) return [];
+        var snapshot = await Task.Run(Snapshot, ct).ConfigureAwait(false);
+        var resolve = Resolver();
+        return live.Select(t => (Terminal: t, Where: resolve(StandsIn(t, snapshot))))
+            .Where(x => x.Where?.Project.Key == key)
+            .Select(x => new ProjectWork.PlacedTerminal(x.Terminal, x.Where!.Value.Repo)).ToList();
+    }
+
+    /// <summary><see cref="ResolveProject"/> for one answer: each directory is looked up once, and one that fails is in no project.</summary>
+    private Func<string?, (ProjectRef Project, RepoIdentity Repo)?> Resolver()
+    {
+        var resolved = new Dictionary<string, (ProjectRef Project, RepoIdentity Repo)?>(StringComparer.Ordinal);
+        return dir =>
+        {
+            if (string.IsNullOrEmpty(dir)) return null;
+            if (resolved.TryGetValue(dir, out var hit)) return hit;
+            (ProjectRef, RepoIdentity)? r;
+            try { r = ResolveProject(dir); }
+            catch (Exception) { r = null; }
+            return resolved[dir] = r;
+        };
+    }
+
+    /// <summary>Where a terminal's deepest process is, else where it was started.</summary>
+    private string? StandsIn(LiveTerminal t, ProcessTreeProbe.HostSnapshot? snapshot) =>
+        (t.Pid is > 0 ? SafeCwd(t.Pid.Value, snapshot) : null) ?? t.LaunchCwd;
 
     private static Dictionary<string, ProcessTreeProbe.Reading?> Read(List<LiveTerminal> live, ProcessTreeProbe.HostSnapshot? snapshot)
     {
@@ -222,9 +242,9 @@ internal sealed class ProjectSummaryRpcHandler : CapabilityHandler
             case "prompt":
                 var prompt = request.GetStringParam("prompt");
                 if (prompt is { Length: > MaxReportPromptChars }) prompt = prompt[..MaxReportPromptChars];
-                var cwd = terminal.Pid is > 0 ? SafeCwd(terminal.Pid.Value, await Task.Run(Snapshot, ct).ConfigureAwait(false)) : null;
+                var cwd = StandsIn(terminal, terminal.Pid is > 0 ? await Task.Run(Snapshot, ct).ConfigureAwait(false) : null);
                 ProjectRef? project;
-                try { project = ResolveProject(cwd ?? terminal.LaunchCwd)?.Project; }
+                try { project = ResolveProject(cwd)?.Project; }
                 catch (Exception) { project = null; }
                 recorded = project is not null;
                 if (project is not null) Turns.Prompt(terminal.ProcessId, project.Key, terminal.Agent, prompt, Now);

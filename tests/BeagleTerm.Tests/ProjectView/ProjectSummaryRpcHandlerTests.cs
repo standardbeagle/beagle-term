@@ -127,4 +127,22 @@ public sealed class ProjectSummaryRpcHandlerTests : IAsyncDisposable
         var bad = await Call(handler, agentConn, "turn.report", new { @event = "explode", callerToken = token });
         Assert.Equal("bad-request", bad.GetProperty("error").GetProperty("data").GetProperty("reason").GetString());
     }
+
+    [Fact]
+    public async Task AProjectsTerminals_AreItsOwn_WithTheTreeEachStandsIn()
+    {
+        var handler = Handler();
+        handler.Live = () =>
+        [
+            new LiveTerminal("a", "claude", "claude", ActivityClassifier.Working, DateTime.UtcNow, null, "/w/web"),
+            new LiveTerminal("b", "sh", null, ActivityClassifier.Working, DateTime.UtcNow, null, "/home/me"),
+            new LiveTerminal("c", "sh", null, ActivityClassifier.Working, DateTime.UtcNow, 7, "/w/web"),
+            new LiveTerminal("d", "sh", null, ActivityClassifier.Working, DateTime.UtcNow, 8, "/home/me"),
+        ];
+        handler.DeepestCwd = (pid, _) => pid == 7 ? "/home/me" : "/w/web";
+        var placed = await handler.TerminalsOfAsync(Web.Key, CancellationToken.None).WaitAsync(Bound);
+        Assert.Equal(["a", "d"], placed.Select(p => p.Terminal.ProcessId));
+        Assert.All(placed, p => Assert.Equal(WebRepo, p.Repo));
+        Assert.Empty(await handler.TerminalsOfAsync("origin:other", CancellationToken.None).WaitAsync(Bound));
+    }
 }

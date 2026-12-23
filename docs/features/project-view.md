@@ -82,6 +82,25 @@ through the `worktrack` program with that host's own settings and login. BeagleT
 - A slow server holds nothing back: after 5 seconds the answer goes out with `reading` and the last tasks, if any, while
   the read goes on for the next ask.
 
+**Pieces of work.** `pieces` says which of these, the host's live terminals and its [backlog](../design/backlog/DESIGN.md)
+belong together. Only a fact joins them, and each part names it in `by`; nothing is matched by similar names or times.
+
+| `by` | The fact |
+|---|---|
+| `itself` | The piece is about this very thing |
+| `branch` | A pull request's head branch, or the branch checked out where the terminal stands |
+| `terminal` | The backlog started this terminal for the item |
+| `pull-request` | GitHub closes the issue when the pull request merges |
+| `backlog` | The backlog item was imported from the task |
+
+- The default branch joins nothing: three agents on `main` are three pieces. Without GitHub's answer, that goes for the
+  branch of the main checkout, unless a pull request is open from it.
+- A fork's pull request is a piece of its own, whatever its branch is called.
+- A plain shell joins the work of its branch, and is no work by itself.
+- `mergedBefore` names the last merged pull request from a branch of the same name, where none is open.
+- Terminals and backlog items are those of the host that answers, so a piece without a terminal may have one elsewhere.
+  At most 200 pieces are listed; `piecesTotal` counts them all.
+
 ## Prompts: `turn.report`
 
 **Installed on every host, with no setup.** The hooks ship inside the agent plugin that every package and every

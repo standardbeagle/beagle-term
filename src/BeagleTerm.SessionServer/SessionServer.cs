@@ -1275,7 +1275,7 @@ public sealed partial class SessionServer : IAsyncDisposable
     }
 
     /// <summary>
-    /// <c>project.work</c>: a project's pull requests and issues. A folder this host has not seen yet is identified and
+    /// <c>project.work</c>: a project's pull requests, issues, tasks and pieces of work. A folder this host has not seen yet is identified and
     /// recorded, as opening it would.
     /// </summary>
     private void WireProjectWork()
@@ -1291,6 +1291,8 @@ public sealed partial class SessionServer : IAsyncDisposable
                 repos.Get(reference); // its Observed hook records the repository
                 return registry.Find(reference);
             },
+            Terminals = _projectSummaryHandler.TerminalsOfAsync,
+            Items = () => _backlogHandler.Service.List(), // wired after this one
         };
         _capabilities.Catalog.Register(_projectWorkHandler);
     }

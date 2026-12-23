@@ -20,7 +20,7 @@ internal static class GitHubAnswer
         query($owner:String!,$name:String!){
           rateLimit{remaining limit resetAt}
           repository(owner:$owner,name:$name){
-            nameWithOwner url
+            nameWithOwner url defaultBranchRef{name}
             open:pullRequests(states:OPEN,first:50,orderBy:{field:UPDATED_AT,direction:DESC}){totalCount nodes{
               number title url isDraft createdAt updatedAt headRefName headRefOid isCrossRepository mergeable reviewDecision
               author{login} labels(first:10){nodes{name}}
@@ -32,7 +32,7 @@ internal static class GitHubAnswer
               }}}}}
             }}
             merged:pullRequests(states:MERGED,first:50,orderBy:{field:UPDATED_AT,direction:DESC}){nodes{
-              number title headRefName createdAt mergedAt commits(first:1){nodes{commit{committedDate}}}
+              number title headRefName isCrossRepository createdAt mergedAt commits(first:1){nodes{commit{committedDate}}}
             }}
             issues(states:OPEN,first:50,orderBy:{field:UPDATED_AT,direction:DESC}){totalCount nodes{
               number title url createdAt updatedAt author{login} labels(first:10){nodes{name}} assignees(first:5){nodes{login}}
@@ -79,7 +79,8 @@ internal static class GitHubAnswer
         var open = Get(repo, "open");
         var issues = Get(repo, "issues");
         return new GitHubWork(GitHubWorkStates.Ok, Host: host, Repo: Text(repo, "nameWithOwner"), Url: Text(repo, "url"),
-            Partial: partial, PullRequestsTotal: Total(open), IssuesTotal: Total(issues))
+            Partial: partial, PullRequestsTotal: Total(open), IssuesTotal: Total(issues),
+            DefaultBranch: Get(repo, "defaultBranchRef") is { } branch ? Text(branch, "name") : null)
         {
             PullRequests = Nodes(open).Select(PullRequest).ToList(),
             Issues = Nodes(issues).Select(Issue).ToList(),
@@ -112,7 +113,7 @@ internal static class GitHubAnswer
 
     private static GitHubMergedPullRequest? Merged(JsonElement p) => Time(p, "mergedAt") is not { } mergedAt ? null
         : new(Int(p, "number"), Text(p, "title") ?? "", Text(p, "headRefName") ?? "",
-            LastCommit(p) is { } c ? Time(c, "committedDate") : null, Time(p, "createdAt") ?? 0, mergedAt);
+            LastCommit(p) is { } c ? Time(c, "committedDate") : null, Time(p, "createdAt") ?? 0, mergedAt, Bool(p, "isCrossRepository"));
 
     private static GitHubMergeQueuePlace? QueuePlace(JsonElement p) =>
         Get(p, "mergeQueueEntry") is not { ValueKind: JsonValueKind.Object } q ? null

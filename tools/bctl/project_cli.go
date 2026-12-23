@@ -31,7 +31,9 @@ const projectUsage = `bctl project — this host's projects
                                     the merge queue) and open issues on GitHub, read with this host's own
                                     gh login and shared by everyone who asks: changes show within a
                                     minute, a finished check that is run again within five. Then its open
-                                    tasks in worktrack, where this host has it.
+                                    tasks in worktrack, where this host has it. "Work" comes first: which
+                                    of these, this host's terminals and its backlog belong together, by
+                                    branch, terminal or closing reference (--json names each proof).
                                     PROJECT is a project's name or key, or a folder; default the current
                                     directory. --refresh reads again now, for right after a push or merge.
                                     Exit 125 when this host has no such project.
