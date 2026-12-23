@@ -324,12 +324,12 @@ public sealed class WebDownloadsTests : IAsyncLifetime
         using var whole = await Resume(link, cookie, version switch { "same" => etag, "weak" => "W/" + etag, _ => version }, range);
         Assert.Equal(HttpStatusCode.OK, whole.StatusCode);
         Assert.Null(whole.Content.Headers.ContentRange);
-        Assert.NotEqual(etag, whole.Headers.ETag!.ToString());
+        // The file is the same one, so what the browser has of it stays good.
+        Assert.Equal(etag, whole.Headers.ETag!.ToString());
         Assert.Equal(Bytes(0, _length), await ReadAll(whole));
         await Ends(id, cookie, "sent");
-        // The version the browser had is over.
         using var old = await Resume(link, cookie, etag, "bytes=100-");
-        Assert.Equal(HttpStatusCode.OK, old.StatusCode);
+        Assert.Equal(HttpStatusCode.PartialContent, old.StatusCode);
     }
 
     [Theory]
@@ -337,6 +337,7 @@ public sealed class WebDownloadsTests : IAsyncLifetime
     [InlineData("shrunk")]
     [InlineData("replaced")]
     [InlineData("rewritten and longer")]
+    [InlineData("a copy that looks the same")]
     public async Task AFileThatChangedMeanwhile_IsSentWhole_NeverMixed(string how)
     {
         _length = 40 * Slice;
@@ -348,6 +349,7 @@ public sealed class WebDownloadsTests : IAsyncLifetime
             "shrunk" => ("v2", _length - 10, _identity),
             // As a log that grew: nothing the host says tells the two apart.
             "rewritten and longer" => ("v2", _length + 10, _identity),
+            "a copy that looks the same" => (_version, _length, "file-2"),
             _ => ("v2", _length + 10, "file-2"),
         };
         _salt = 7;
@@ -463,6 +465,74 @@ public sealed class WebDownloadsTests : IAsyncLifetime
         gate.SetResult(null);
         Assert.Equal(Bytes(4 * Slice, 40 * Slice), await Rest(first));
         await Ends(id, cookie, "sent");
+    }
+
+    /// <summary>A second look at the link (a preview, a proxy, a tab opened twice) costs the running download nothing.</summary>
+    [Theory]
+    [InlineData(null, null)]
+    [InlineData("bytes=100-", null)]
+    [InlineData("bytes=100-", "\"other\"")]
+    [InlineData("bytes=-100", "same")]
+    public async Task ASecondLookAtTheWholeFile_LeavesTheRunningDownloadAlone(string? range, string? version)
+    {
+        _length = 40 * Slice;
+        var cookie = SignIn();
+        var (id, link) = await Begin(cookie);
+        var gate = new TaskCompletionSource<HostFileSlice?>(TaskCreationOptions.RunContinuationsAsynchronously);
+        _answer = offset => offset >= 4 * Slice ? gate.Task : Task.FromResult<HostFileSlice?>(null);
+        using var first = await Start(link, cookie);
+        await Handed(id, first, 4 * Slice);
+        var etag = first.Headers.ETag!.ToString();
+        using (var second = range is null ? await Start(link, cookie) : await Resume(link, cookie, version == "same" ? etag : version, range))
+        {
+            Assert.Equal(HttpStatusCode.OK, second.StatusCode);
+            Assert.Equal(etag, second.Headers.ETag!.ToString());
+        }
+        gate.SetResult(null);
+        Assert.Equal(Bytes(4 * Slice, 40 * Slice), await Rest(first));
+        await Ends(id, cookie, "sent");
+    }
+
+    /// <summary>One connection too many ends another only once the host has said that it will be sent something.</summary>
+    [Fact]
+    public async Task AConnectionTooMany_ThatIsRefused_EndsNoOther()
+    {
+        _length = 10L << 40;
+        var cookie = SignIn();
+        var (id, link) = await Begin(cookie);
+        var rest = new List<HttpResponseMessage> { await Start(link, cookie) };
+        var etag = rest[0].Headers.ETag!.ToString();
+        for (var i = 1; i < WebDownloads.MaxConnections; i++) rest.Add(await Resume(link, cookie, etag, $"bytes={i}-"));
+        var question = new TaskCompletionSource<HostFileSlice?>(TaskCreationOptions.RunContinuationsAsynchronously);
+        _answer = offset => offset == 5L << 40 ? question.Task : Task.FromResult<HostFileSlice?>(null);
+        var asking = Resume(link, cookie, etag, $"bytes={5L << 40}-", "If-Match");
+        using (var hang = TestTimeouts.HangToken())
+            while (_auth.Downloads!.ConnectionsOf(id) <= WebDownloads.MaxConnections) await Task.Delay(10, hang.Token);
+        // And no more than one may ask.
+        using (var more = await Resume(link, cookie, etag, "bytes=9-", "If-Match")) Assert.Equal(HttpStatusCode.ServiceUnavailable, more.StatusCode);
+        question.SetResult(new HostFileSlice { Content = new byte[1], TotalSize = _length, Version = "v2", Identity = "file-2" });
+        using (var refused = await asking) Assert.Equal(HttpStatusCode.PreconditionFailed, refused.StatusCode);
+        Assert.Equal(WebDownloads.MaxConnections, _auth.Downloads!.ConnectionsOf(id));
+        foreach (var r in rest) r.Dispose();
+    }
+
+    /// <summary>The browser asked again for the end of what it was sent, so it lacks that also when the host cannot give it.</summary>
+    [Fact]
+    public async Task ASentFile_WhoseEndIsAskedForAgainInVain_IsNotSent()
+    {
+        _length = 40 * Slice;
+        var cookie = SignIn();
+        var (id, link) = await Begin(cookie);
+        string etag;
+        using (var first = await Start(link, cookie))
+        {
+            etag = first.Headers.ETag!.ToString();
+            await ReadAll(first);
+        }
+        await Ends(id, cookie, "sent");
+        _answer = _ => throw new IOException("the host is gone");
+        using (var again = await Resume(link, cookie, etag, $"bytes={20 * Slice}-")) Assert.Equal(HttpStatusCode.ServiceUnavailable, again.StatusCode);
+        Assert.Equal("interrupted", (await Status(id, cookie)).State);
     }
 
     [Fact]

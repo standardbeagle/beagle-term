@@ -129,11 +129,13 @@ internal sealed partial class HostFileStream
     {
         var bytes = slice.Content!.LongLength;
         var longer = slice.TotalSize > before.Length;
+        // Not left to the version: where a file's making is not in it (a Linux host), a copy that kept the time looks the same.
+        if (slice.Identity != _source.Identity) throw FileDownloadException.Changed();
         if (slice.TotalSize < before.Length || (!longer && slice.Version != before.Version) || (slice.Changed && !slice.Grew))
             throw FileDownloadException.Changed();
         if (longer || slice.Changed)
         {
-            if (_source.Identity is null || slice.Identity != _source.Identity) throw FileDownloadException.Changed();
+            if (_source.Identity is null) throw FileDownloadException.Changed();
             _source.Grew = true;
         }
         lock (_source)

@@ -145,6 +145,23 @@ public sealed class FileTransferHandlerTests : IDisposable
         Assert.Empty(rig.Bridge.Requests);
     }
 
+    /// <summary>A phone that named a file relative to a terminal is not told where on the host that is, also when it is refused.</summary>
+    [Fact]
+    public async Task ARefusedDownload_DoesNotSayWhereTheHostHasTheFile()
+    {
+        var rig = new Rig(_root);
+        var gone = Path.Combine(_root, "private-folder", "gone.txt");
+        rig.Bridge.On("process.resolvePath", JsonSerializer.Serialize(new { exists = true, path = gone }));
+        var source = new BeagleTerm.App.Transfers.HostFileSource(
+            new SessionManagerBridgeResolver(new StubManager(rig.Bridge), null, new SessionTransportRegistry()));
+
+        var ex = await Assert.ThrowsAsync<BeagleTerm.App.Transfers.FileDownloadException>(
+            () => source.OpenAsync(new("gone.txt", "p1", null), CancellationToken.None));
+
+        Assert.Contains("gone.txt", ex.Message);
+        Assert.DoesNotContain("private-folder", ex.Message);
+    }
+
     // -- files:saveLocal ---------------------------------------------------------
 
     [Fact]
@@ -324,7 +341,7 @@ public sealed class FileTransferHandlerTests : IDisposable
             if (_answers.TryGetValue(method, out var scripted)) return scripted;
             // The daemon's real handlers for what the phone's browser reaches; anything else unscripted is an older host.
             RpcHandlerBase? real = method.StartsWith("paste.", StringComparison.Ordinal) ? paste
-                : method is "file.read" or "file.write" ? _file : null;
+                : method is "file.read" or "file.write" or "file.serve" ? _file : null;
             if (real is not null)
             {
                 using var output = new MemoryStream();

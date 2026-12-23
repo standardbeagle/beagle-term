@@ -194,7 +194,6 @@ internal sealed class WebDownloads : IDisposable
         bool first;
         Connection connection;
         using var stop = CancellationTokenSource.CreateLinkedTokenSource(context.RequestAborted);
-        List<Connection> dropped = [];
         lock (_lock)
         {
             var now = _auth.Time.GetUtcNow();
@@ -209,16 +208,11 @@ internal sealed class WebDownloads : IDisposable
                 var active = _downloads.Values.Where(x => x.Running).ToList();
                 if (active.Count >= MaxInAll || active.Count(x => x.DeviceId == d.DeviceId) >= MaxPerDevice) return (503, "busy");
             }
+            // One more than allowed may ask its question; which one makes room is seen when it is answered.
+            if (d.Connections.Count > MaxConnections) return (503, "busy");
             if (first) d.Started = now;
             (d.State, d.Error, d.Message, d.AsOf, d.LastSessionId) = ("sending", null, null, null, session.SessionId);
             connection = new Connection(stop, now);
-            // A connection the phone lost without a word looks alive for minutes; the one that has stood still longest makes room.
-            while (d.Connections.Count >= MaxConnections)
-            {
-                var stillest = d.Connections.MinBy(c => c.Moved)!;
-                d.Remove(stillest, whole: false);
-                dropped.Add(stillest);
-            }
             d.Connections.Add(connection);
             (file, etag) = (d.File!, d.ETag);
         }
@@ -227,18 +221,27 @@ internal sealed class WebDownloads : IDisposable
         using var ended = d.Stop.Token.UnsafeRegister(static c => Cancel((CancellationTokenSource)c!), stop);
         try
         {
-            Drop(dropped);
             var wanted = first ? null : Wanted(context.Request.Headers, etag, file.Content.TotalSize);
             if (wanted is { Mismatch: true }) return (412, "changed");
             HostFileStream? content = first ? file.Content : null;
-            long from = 0;
-            if (wanted is { } part)
-                try
+            var size = file.Content.TotalSize;
+            var isPart = wanted is not null;
+            var (from, end) = wanted is { } part ? (part.From, part.End) : (0, size);
+            if (!first)
+            {
+                lock (_lock)
                 {
-                    content = await file.Content.ResumeAsync(part.From, part.End, stop.Token).ConfigureAwait(false);
-                    from = part.From;
+                    if (d.State != "sending") return Gone;
+                    if (!d.Connections.Contains(connection)) throw new OperationCanceledException();
+                    // What the browser asks for it does not have, whatever was handed over before, and whether or not it gets it now.
+                    // A whole file beside a running connection may be anybody's second look, and says nothing about what that one sent.
+                    if (isPart || d.Connections.Count == 1) d.Lack(from, end);
                 }
-                catch (FileDownloadException ex) when (ex.Reason == FileDownloadFailure.Changed) { }
+                // The whole file is read as the same version while it is one, so that asking for it ends no other connection.
+                if (file.Content.CanResume && from < end)
+                    try { content = await file.Content.ResumeAsync(from, end, stop.Token).ConfigureAwait(false); }
+                    catch (FileDownloadException ex) when (ex.Reason == FileDownloadFailure.Changed) { }
+            }
             // One of several connections to one version, which the others go on sending.
             if (content is null && Named(context.Request.Headers)) return (412, "changed");
             if (content is null)
@@ -246,9 +249,13 @@ internal sealed class WebDownloads : IDisposable
                 // The whole file, as it is now: another version, so what is being sent of the last one ends.
                 file = await _open(d.Target, stop.Token).ConfigureAwait(false);
                 content = file.Content;
+                size = content.TotalSize;
+                (isPart, from, end) = (false, 0, size);
+                List<Connection> dropped;
                 lock (_lock)
                 {
-                    if (d.State != "sending" || !d.Connections.Contains(connection)) return Gone;
+                    if (d.State != "sending") return Gone;
+                    if (!d.Connections.Contains(connection)) throw new OperationCanceledException();
                     dropped = d.Connections.Where(c => c != connection).ToList();
                     d.Connections.RemoveAll(dropped.Contains);
                     Take(d, file);
@@ -256,15 +263,19 @@ internal sealed class WebDownloads : IDisposable
                 }
                 Drop(dropped);
             }
-            var size = file.Content.TotalSize;
-            var isPart = content != file.Content;
-            var end = isPart ? wanted!.Value.End : size;
+            Connection? stillest = null;
             lock (_lock)
             {
-                (connection.At, connection.End) = (from, end);
-                // What the browser asks for it does not have, whatever was handed over before.
-                if (isPart) d.Lack(from, end);
+                if (!d.Connections.Contains(connection)) throw new OperationCanceledException();
+                (connection.At, connection.End, connection.Moved) = (from, end, _auth.Time.GetUtcNow());
+                // A connection the phone lost without a word looks alive for minutes; the one that has stood still longest makes room.
+                if (d.Connections.Count > MaxConnections)
+                {
+                    stillest = d.Connections.Where(c => c != connection).MinBy(c => c.Moved)!;
+                    d.Remove(stillest, whole: false);
+                }
             }
+            if (stillest is not null) Cancel(stillest.Stop);
 
             // The browser may be slow or paused; ReceiverPatience is the bound here.
             if (context.Features.Get<IHttpMinResponseDataRateFeature>() is { } rate) rate.MinDataRate = null;
