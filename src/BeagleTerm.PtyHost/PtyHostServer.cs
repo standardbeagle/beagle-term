@@ -313,10 +313,16 @@ internal sealed class HostClient : IDisposable
 {
     private readonly SemaphoreSlim _write = new(1, 1);
     private int _dead;
-    private int _queued;
+    private long _queued;
 
-    /// <summary>Far more than a session server has terminals: only one that no longer reads gets there.</summary>
-    internal const int MaxQueued = 4096;
+    /// <summary>
+    /// Bytes of replies that may wait for a session server. One frame's worth, so a reply of any size is sent when none
+    /// is waiting, and only one that no longer reads gets there.
+    /// </summary>
+    internal const long MaxQueuedBytes = PtyHostProtocol.MaxFrameBytes;
+
+    /// <summary>What a waiting reply costs beside its bytes, so that many small ones are bounded too.</summary>
+    private const int ReplyOverhead = 1024;
 
     public HostClient(Stream stream, HostLog log)
     {
@@ -350,14 +356,15 @@ internal sealed class HostClient : IDisposable
     }
 
     /// <summary>
-    /// Sends a reply without waiting for it, in its turn. A session server that asks for <see cref="MaxQueued"/> of them
-    /// without reading one is let go of; its terminals stay.
+    /// Sends a reply without waiting for it, in its turn. A session server that asks for more than
+    /// <see cref="MaxQueuedBytes"/> without reading is let go of; its terminals stay.
     /// </summary>
     public void Queue(byte[] frame)
     {
-        if (Interlocked.Increment(ref _queued) > MaxQueued)
+        var cost = frame.Length + ReplyOverhead;
+        if (Interlocked.Add(ref _queued, cost) - cost > MaxQueuedBytes)
         {
-            Log.Write($"client {Name} has not read {MaxQueued} replies; letting it go");
+            Log.Write($"client {Name} does not read its replies ({MaxQueuedBytes} bytes wait); letting it go");
             Dispose();
             return;
         }
@@ -366,7 +373,7 @@ internal sealed class HostClient : IDisposable
         async Task SendQueuedAsync()
         {
             await TrySendAsync(frame).ConfigureAwait(false);
-            Interlocked.Decrement(ref _queued);
+            Interlocked.Add(ref _queued, -cost);
         }
     }
 

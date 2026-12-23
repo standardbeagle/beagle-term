@@ -597,13 +597,15 @@ internal sealed class PtyOutputPump
         var text = Missing(NotKept(bytes));
         // A line protocol: a line of its own, which its readers skip, and which ends the one that was cut off.
         if (!_hasScreen) return System.Text.Encoding.UTF8.GetBytes($"\n{text}\n");
-        // CAN first: the output may have stopped inside an escape sequence, which would swallow the text.
-        if (!_screen.IsAlternateScreen) return System.Text.Encoding.UTF8.GetBytes($"\u0018\r\n\u001b[0;2m{text}\u001b[0m\r\n");
+        // First CAN, SI and the ASCII set: the output may have stopped inside an escape sequence, which would swallow the
+        // text, or in the line-drawing set, which would draw it as boxes.
+        const string plain = "\u0018\u000f\u001b(B";
+        if (!_screen.IsAlternateScreen) return System.Text.Encoding.UTF8.GetBytes($"{plain}\r\n\u001b[0;2m{text}\u001b[0m\r\n");
         // Over the last row of a full-screen program, whose next redraw takes its place. It must fit in the row: the rest
         // would go on in the next one, and move the whole picture up.
         if (text.Length > _screen.Cols) text = "[earlier output is missing]";
         if (text.Length > _screen.Cols) text = text[.._screen.Cols];
-        return System.Text.Encoding.UTF8.GetBytes("\u0018" + _screen.OverLastRow(text));
+        return System.Text.Encoding.UTF8.GetBytes(plain + _screen.OverLastRow(text));
     }
 
     /// <summary>

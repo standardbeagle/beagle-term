@@ -225,7 +225,8 @@ internal sealed class PtyScreen
     /// <summary>
     /// What writes <paramref name="text"/> over the last row of the screen and puts the cursor back. Without DECSC: the
     /// program has one saved cursor, and may still go back to it. The region and the origin mode it set stay as they are;
-    /// its colours are reset, as by a repaint.
+    /// its colours are reset, as by a repaint. A wrap that was due at the end of a full row is not kept: the program moved
+    /// the cursor in the output that is gone, so what follows starts at a place it does not know in any case.
     /// </summary>
     public string OverLastRow(string text)
     {

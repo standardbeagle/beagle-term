@@ -105,9 +105,9 @@ public sealed class CrashNoteTests
     {
         var pump = NewPump();
         long at = 0;
-        Feed(pump, "\x1b[?1049h\x1b[2J\x1b[20;1Hrow 20\x1b[24;1Hrow 24\x1b[2;4H\x1b7\x1b[1;20r\x1b[?6h\x1b[8;6H", ref at);
+        Feed(pump, "\x1b[?1049h\x1b[2J\x1b[20;1Hrow 20\x1b[24;1Hrow 24\x1b[2;4H\u001b7\x1b[1;20r\x1b[?6h\x1b[8;6H\x1b(0", ref at);
         pump.OutputMissing(5000);
-        Feed(pump, "here\x1b[20;8Hregion\x1b8saved", ref at);
+        Feed(pump, "here\x1b[20;8Hregion\u001b8saved", ref at);
 
         var rows = pump.TryScreenViewport()!.Lines.Select(l => l.TrimEnd()).ToArray();
         Assert.Equal("   saved", rows[1]);
