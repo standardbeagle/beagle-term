@@ -66,18 +66,26 @@ internal sealed class BacklogRpcHandler : RpcHandlerBase
         Service.Changed = i => Broadcast("backlog.changed", new { item = Wire(i) });
         Service.Removed = id => Broadcast("backlog.removed", new { id });
         Service.StateChanged = () => Broadcast("backlog.state", StateWire());
-        Register("backlog.add", RpcWork.Plumbing, HandleAdd);
-        Register("backlog.list", RpcWork.Plumbing, HandleList);
-        Register("backlog.remove", RpcWork.Plumbing, HandleRemove);
-        Register("backlog.reorder", RpcWork.Plumbing, HandleReorder);
-        Register("backlog.update", RpcWork.Plumbing, HandleUpdate);
-        Register("backlog.pause", RpcWork.Plumbing, (c, r, ct) => HandlePause(c, r, true, ct));
-        Register("backlog.resume", RpcWork.Plumbing, (c, r, ct) => HandlePause(c, r, false, ct));
-        Register("backlog.retry", RpcWork.Plumbing, HandleRetry);
-        Register("backlog.clear", RpcWork.Plumbing, HandleClear);
-        Register("backlog.sources", RpcWork.Plumbing, HandleSources);
-        Register("backlog.addSource", RpcWork.Plumbing, HandleAddSource);
-        Register("backlog.removeSource", RpcWork.Plumbing, HandleRemoveSource);
+        On("backlog.add", HandleAdd);
+        On("backlog.list", HandleList);
+        On("backlog.remove", HandleRemove);
+        On("backlog.reorder", HandleReorder);
+        On("backlog.update", HandleUpdate);
+        On("backlog.pause", (c, r, ct) => HandlePause(c, r, true, ct));
+        On("backlog.resume", (c, r, ct) => HandlePause(c, r, false, ct));
+        On("backlog.retry", HandleRetry);
+        On("backlog.clear", HandleClear);
+        On("backlog.sources", HandleSources);
+        On("backlog.addSource", HandleAddSource);
+        On("backlog.removeSource", HandleRemoveSource);
+
+        // A daemon taking another's terminals answers once it has them: until then it knows the queue only as it was.
+        void On(string method, Func<ServerClient, JsonRpcRequest, CancellationToken, Task> handle) =>
+            Register(method, RpcWork.Plumbing, async (c, r, ct) =>
+            {
+                await Service.ServingAsync(ct).ConfigureAwait(false);
+                await handle(c, r, ct).ConfigureAwait(false);
+            });
     }
 
     private string? _lastSourcesLine;

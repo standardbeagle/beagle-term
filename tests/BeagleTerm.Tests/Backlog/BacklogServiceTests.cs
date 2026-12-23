@@ -846,11 +846,14 @@ public sealed class BacklogServiceTests : IDisposable
         await s.TickAsync(CancellationToken.None); // started, and only this daemon knows
         s.Store.Remove(gone.Id);
         s.SetPaused("c", true);
-        Assert.False(await s.FreezeAsync(TestTimeouts.Hang));
+        Assert.True(await s.FreezeAsync(TestTimeouts.Hang));
+        Assert.False(s.Store.SaveAll());
+        s.ResumeAfterHandover();
         Assert.False(s.IsFrozen);
 
         Sql("ALTER TABLE away RENAME TO items");
         Assert.True(await s.FreezeAsync(TestTimeouts.Hang));
+        Assert.True(s.Store.SaveAll());
         var onDisk = new BacklogStore(Db);
         Assert.Equal((BacklogStates.Running, "p-" + item.Id), (onDisk.Get(item.Id)!.State, onDisk.Get(item.Id)!.ProcessId));
         Assert.Null(onDisk.Get(gone.Id));
@@ -896,6 +899,75 @@ public sealed class BacklogServiceTests : IDisposable
         donor.Store.LetGo();
         successor.ResumeAfterHandover();
         Assert.Equal(BacklogStates.Running, successor.Store.Get(item.Id)!.State);
+    }
+
+    [Fact]
+    public async Task What_ends_here_after_the_successor_may_write_does_not_replace_its_row()
+    {
+        var donor = NewService(Db);
+        var item = Add(donor, "a");
+        await donor.TickAsync(CancellationToken.None);
+        Assert.True(await donor.FreezeAsync(TestTimeouts.Hang));
+        donor.Store.HoldWrites();
+        donor.OnExited("p-" + item.Id, 1);
+        Assert.Equal(BacklogStates.Running, new BacklogStore(Db).Get(item.Id)!.State);
+
+        donor.ResumeAfterHandover(); // it failed after all: what ended here is not lost
+        Assert.Equal((BacklogStates.Finished, 1), (donor.Store.Get(item.Id)!.State, donor.Store.Get(item.Id)!.ExitCode));
+        Add(donor, "b");
+        Assert.Equal(BacklogStates.Finished, new BacklogStore(Db).Get(item.Id)!.State);
+    }
+
+    [Fact]
+    public async Task A_file_a_successor_could_not_open_at_its_start_is_read_when_it_has_the_terminals()
+    {
+        var donor = NewService(Db);
+        var item = Add(donor, "a");
+        Sql("PRAGMA user_version = 99");
+        var successor = NewService(Db, instance: "daemon-2");
+        successor.Hold();
+        Assert.False(successor.Store.IsPersistent);
+        Assert.True(successor.Store.SaveAll()); // it holds nothing
+        Sql($"PRAGMA user_version = {BacklogStore.SchemaVersion}");
+        var asked = successor.ServingAsync(CancellationToken.None);
+        Assert.False(asked.IsCompleted);
+
+        successor.ResumeAfterHandover();
+        await asked.WaitAsync(TestTimeouts.Hang);
+        Assert.True(successor.Store.IsPersistent);
+        Assert.NotNull(successor.Store.Get(item.Id));
+    }
+
+    [Fact]
+    public void A_backlog_whose_file_never_opened_is_not_handed_over_while_it_holds_something()
+    {
+        _ = new BacklogStore(Db);
+        Sql("PRAGMA user_version = 99");
+        var s = NewService(Db);
+        Assert.True(s.Store.SaveAll());
+        Add(s, "a");
+        Assert.False(s.Store.SaveAll());
+    }
+
+    [Fact]
+    public async Task An_item_queued_again_does_not_start_while_its_last_worktree_is_being_removed()
+    {
+        var worktrees = new SlowWorktrees(_root);
+        var s = NewService(Db, maxRunning: 3);
+        s.Worktrees = worktrees;
+        Add(s, "a");
+        var second = Add(s, "a");
+        await s.TickAsync(CancellationToken.None);
+        s.OnExited("p-" + second.Id, 1);
+        s.Store.Put(s.Store.Get(second.Id)! with { State = BacklogStates.Queued, NotBefore = null });
+        var before = _started.Count;
+        await s.TickAsync(CancellationToken.None);
+        Assert.Equal(before, _started.Count);
+
+        worktrees.Cleaned.SetResult("removed");
+        await s.CleanupsSettled().WaitAsync(TestTimeouts.Hang);
+        await s.TickAsync(CancellationToken.None);
+        Assert.Equal(before + 1, _started.Count);
     }
 
     private sealed class SlowWorktrees(string root) : IBacklogWorktrees

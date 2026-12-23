@@ -198,8 +198,8 @@ public sealed class LiveUpgradeRequestTests
 
             await StartedAsync(during!);
             // A tick of either daemon more: nothing is started again. Not during another tick, which would skip this one.
-            Assert.True(await donor.BacklogForTests.SettledAsync(TestTimeouts.Hang) || fault is null);
-            Assert.True(await successor.BacklogForTests.SettledAsync(TestTimeouts.Hang) || fault is not null);
+            Assert.True(fault is null || await donor.BacklogForTests.SettledAsync(TestTimeouts.Hang));
+            Assert.True(fault is not null || await successor.BacklogForTests.SettledAsync(TestTimeouts.Hang));
             await donor.BacklogForTests.TickAsync(CancellationToken.None);
             await successor.BacklogForTests.TickAsync(CancellationToken.None);
             Assert.Equal([("donor", before), (fault is null ? "successor" : "donor", during!)], starts);

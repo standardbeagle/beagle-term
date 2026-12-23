@@ -222,6 +222,15 @@ internal sealed class BacklogService : IDisposable
     private volatile bool _frozen;
     private volatile bool _held;
     private bool _holdsTick;
+    private TaskCompletionSource _serving = Served();
+
+    private static TaskCompletionSource Served()
+    {
+        var done = new TaskCompletionSource();
+        done.SetResult();
+        return done;
+    }
+
     private CancellationTokenSource _freeze = new();
 
     /// <summary>A hand-over is under way: nothing starts here, and nothing is cleaned up here.</summary>
@@ -232,7 +241,7 @@ internal sealed class BacklogService : IDisposable
     /// <summary>
     /// Stops the loop, so that what the file says is what the next daemon finds: a start under way is finished first
     /// (one that only waits for room gives up its place), and so is a cleanup. False when they did not end within
-    /// <paramref name="bound"/>, or the file does not take what is held here; the loop goes on then. An item that ends while
+    /// <paramref name="bound"/>; the loop goes on then. Whoever hands over saves the store after it. An item that ends while
     /// frozen is still recorded, and the rest of its end is done by whoever serves next (<see cref="ResumeAfterHandover"/>).
     /// </summary>
     internal async Task<bool> FreezeAsync(TimeSpan bound)
@@ -248,7 +257,7 @@ internal sealed class BacklogService : IDisposable
         if (await _tick.WaitAsync(bound).ConfigureAwait(false))
         {
             lock (_cleanups) _holdsTick = true;
-            if (await EndsWithinAsync(CleanupsSettled(), bound - waited.Elapsed).ConfigureAwait(false) && _store.SaveAll()) return true;
+            if (await EndsWithinAsync(CleanupsSettled(), bound - waited.Elapsed).ConfigureAwait(false)) return true;
         }
         Thaw();
         return false;
@@ -260,9 +269,22 @@ internal sealed class BacklogService : IDisposable
     /// </summary>
     internal void Hold()
     {
-        lock (_cleanups) _frozen = _held = true;
+        lock (_cleanups)
+        {
+            _frozen = _held = true;
+            _serving = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        }
         if (!_tick.Wait(0)) throw new InvalidOperationException("the backlog was running already");
         lock (_cleanups) _holdsTick = true;
+    }
+
+    /// <summary>
+    /// Completes when this daemon may answer for the queue: at once, except in one still taking another's terminals
+    /// (<see cref="Hold"/>). What it read at its start is old by then, and what is changed there would be done to the wrong item.
+    /// </summary>
+    internal Task ServingAsync(CancellationToken ct)
+    {
+        lock (_cleanups) return _serving.Task.WaitAsync(ct);
     }
 
     /// <summary>Waits, at most <paramref name="bound"/>, for the tick and the cleanups under way to end.</summary>
@@ -310,6 +332,7 @@ internal sealed class BacklogService : IDisposable
         foreach (var id in gone) Removed?.Invoke(id);
         foreach (var i in changed.Where(c => requeued.All(r => r.Id != c.Id)).Concat(requeued)) Changed?.Invoke(i);
         StateChanged?.Invoke();
+        lock (_cleanups) _serving.TrySetResult();
     }
 
     private void Reconcile()
@@ -367,7 +390,10 @@ internal sealed class BacklogService : IDisposable
                 SetBlocked(BacklogWaits.RunningCap, RunningCapText(running, items));
                 return false;
             }
-            var candidate = BacklogOrder.Next(items, _store.Pause, _lastStart, now);
+            // Not one whose last worktree is still being removed: the new one would go where that one is.
+            HashSet<string> cleaning;
+            lock (_cleanups) cleaning = [.. _cleaning];
+            var candidate = BacklogOrder.Next(cleaning.Count == 0 ? items : items.Where(i => !cleaning.Contains(i.Id)).ToList(), _store.Pause, _lastStart, now);
             if (candidate is null || start is null)
             {
                 SetBlocked(null, null);
@@ -672,6 +698,7 @@ internal sealed class BacklogService : IDisposable
                 }
                 lock (_cleanups) _cleaning.Remove(item.Id);
                 if (updated is not null) Changed?.Invoke(updated);
+                Nudge(); // it may be queued again and next
             });
             _cleanups.RemoveAll(t => t.IsCompleted);
             _cleanups.Add(task);

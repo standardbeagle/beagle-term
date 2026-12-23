@@ -467,10 +467,11 @@ public sealed partial class SessionServer
             // Nobody asks for what the backlog does, so no gate holds it: a start after the file is read here would be lost, or
             // made twice.
             var drainLeft = (RequestDrainTimeoutForTests ?? RequestDrainTimeout) - closing.Elapsed;
-            if (!await FreezeBacklogAsync(drainLeft > TimeSpan.Zero ? drainLeft : TimeSpan.Zero).ConfigureAwait(false))
+            if (await FreezeBacklogAsync(drainLeft > TimeSpan.Zero ? drainLeft : TimeSpan.Zero).ConfigureAwait(false) is { } stage)
             {
-                ServerLog.Log("live-upgrade: the backlog was still starting or ending an item, or could not be saved");
-                return new UpgradeOutcome(false, RequestsStage, "the backlog was still starting or ending an item, or could not be saved");
+                var problem = stage == SaveStage ? "the backlog could not be saved" : "the backlog was still starting or ending an item";
+                ServerLog.Log($"live-upgrade: {problem}");
+                return new UpgradeOutcome(false, stage, problem);
             }
             closedFor = closing;
             if (WhileRequestsWaitForTests is { } meanwhile) await meanwhile().ConfigureAwait(false);
@@ -595,6 +596,7 @@ public sealed partial class SessionServer
 
             try
             {
+                _backlogHandler.Service.Store.HoldWrites(); // the successor writes the file from here on, unless this fails
                 await channel.SendAsync("released", null, step.Token).ConfigureAwait(false);
                 using var serve = CancellationTokenSource.CreateLinkedTokenSource(ct);
                 serve.CancelAfter(AdopterServingTimeout);

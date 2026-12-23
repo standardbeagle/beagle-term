@@ -389,10 +389,10 @@ itself. A request waits for about as long as the terminals do.
 
 **The backlog acts without being asked**, so no gate holds it. The donor stops it right after the gate closes
 (`FreezeBacklogAsync`): a start, a worktree cleanup or a lease being given back is finished first, within the same 5 s, and
-everything it holds is put in `backlog.db`, also what an earlier write failed to; else the upgrade is called off at stage
-`requests` and tried again like any other. An item that only waits for room leaves the line and it is not a failed try. The adopter's own loop waits until it has the terminals, then reads `backlog.db` again
-(`BacklogService.ResumeAfterHandover`), and the donor writes nothing there any more. An item that ends in between is recorded
-by the donor; its worktree and its lease are dealt with by the daemon that serves. The order is a checked model,
+everything it holds is put in `backlog.db`, also what an earlier write failed to. What does not end in time calls the upgrade off at
+stage `requests`, tried again like any other; a file that does not take it calls it off at stage `save`, which is not tried again. An item that only waits for room leaves the line and it is not a failed try. The adopter's own loop waits until it has the terminals, then reads `backlog.db` again
+(`BacklogService.ResumeAfterHandover`); a `backlog.*` request to it waits until then. The donor writes nothing there from `released` on
+(`BacklogStore.HoldWrites`). An item that ends before that is recorded by the donor, one that ends later by the adopter; its worktree and its lease are dealt with by the daemon that serves. The order is a checked model,
 [backlog-handover](../states/backlog-handover.md).
 
 `HandoverPolicy` is the table of rules. A handler whose rules depend on more than the method states them itself

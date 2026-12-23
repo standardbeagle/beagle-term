@@ -31,6 +31,9 @@ internal sealed class BacklogStore
     private Dictionary<string, BacklogSourceConfig> _sources = new(StringComparer.Ordinal);
     private BacklogPause _pause = BacklogPause.None;
     private bool _persistent;
+    /// <summary>The file is, or may already be, another daemon's: what is recorded stays in memory until <see cref="Reload"/>.</summary>
+    private bool _writesHeld;
+    private bool _letGo;
     /// <summary>What the file does not have yet: ids put or removed since the last write that worked.</summary>
     private readonly HashSet<string> _unsavedItems = new(StringComparer.Ordinal);
     private readonly HashSet<string> _unsavedSources = new(StringComparer.Ordinal);
@@ -43,22 +46,8 @@ internal sealed class BacklogStore
         if (path is null) return;
         try
         {
-            Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+            Prepare();
             using var db = Open();
-            Exec(db, "PRAGMA journal_mode = WAL");
-            Exec(db, "PRAGMA synchronous = NORMAL");
-            using (var v = db.CreateCommand())
-            {
-                v.CommandText = "PRAGMA user_version";
-                var version = Convert.ToInt32(v.ExecuteScalar());
-                if (version > SchemaVersion)
-                    throw new InvalidOperationException($"backlog.db is schema {version}; this daemon reads {SchemaVersion}");
-            }
-            Exec(db, "CREATE TABLE IF NOT EXISTS items(id TEXT PRIMARY KEY, item_json TEXT NOT NULL)");
-            Exec(db, "CREATE TABLE IF NOT EXISTS meta(key TEXT PRIMARY KEY, value TEXT NOT NULL)");
-            // Configured sources (DESIGN.md §8): a table an older build never reads, so no version move.
-            Exec(db, "CREATE TABLE IF NOT EXISTS sources(id TEXT PRIMARY KEY, source_json TEXT NOT NULL)");
-            Exec(db, $"PRAGMA user_version = {SchemaVersion}");
             (_items, _sources, _pause) = ReadAll(db);
             _persistent = true;
         }
@@ -67,6 +56,27 @@ internal sealed class BacklogStore
             ServerLog.Log($"backlog: {path} could not be opened ({ex.GetType().Name}: {ex.Message}); " +
                 "keeping the backlog in memory for this daemon's life, the file is left as it is");
         }
+    }
+
+    /// <summary>Creates what the file lacks. Throws for a file a newer build has changed.</summary>
+    private void Prepare()
+    {
+        Directory.CreateDirectory(Path.GetDirectoryName(_path)!);
+        using var db = Open();
+        Exec(db, "PRAGMA journal_mode = WAL");
+        Exec(db, "PRAGMA synchronous = NORMAL");
+        using (var v = db.CreateCommand())
+        {
+            v.CommandText = "PRAGMA user_version";
+            var version = Convert.ToInt32(v.ExecuteScalar());
+            if (version > SchemaVersion)
+                throw new InvalidOperationException($"backlog.db is schema {version}; this daemon reads {SchemaVersion}");
+        }
+        Exec(db, "CREATE TABLE IF NOT EXISTS items(id TEXT PRIMARY KEY, item_json TEXT NOT NULL)");
+        Exec(db, "CREATE TABLE IF NOT EXISTS meta(key TEXT PRIMARY KEY, value TEXT NOT NULL)");
+        // Configured sources (DESIGN.md §8): a table an older build never reads, so no version move.
+        Exec(db, "CREATE TABLE IF NOT EXISTS sources(id TEXT PRIMARY KEY, source_json TEXT NOT NULL)");
+        Exec(db, $"PRAGMA user_version = {SchemaVersion}");
     }
 
     private static (Dictionary<string, BacklogItem> Items, Dictionary<string, BacklogSourceConfig> Sources, BacklogPause Pause) ReadAll(SqliteConnection db) =>
@@ -95,19 +105,23 @@ internal sealed class BacklogStore
     /// <summary>
     /// Takes the file's rows over what is in memory: another daemon wrote it last (a live upgrade, or one that failed after its
     /// successor had started). What a failed write left only in memory stays with <paramref name="keepUnsaved"/>; without it the
-    /// other daemon is right about everything. A file that cannot be read leaves the memory as it was. Returns the items that
+    /// other daemon is right about everything. A file that cannot be read leaves the memory as it was; one that could not be
+    /// opened at this daemon's start is tried again. What was held back since <see cref="HoldWrites"/> is written. Returns the items that
     /// differ now, and the ids that are gone.
     /// </summary>
     public (IReadOnlyList<BacklogItem> Changed, IReadOnlyList<string> Gone) Reload(bool keepUnsaved)
     {
         lock (_lock)
         {
-            if (!_persistent) return ([], []);
+            _writesHeld = false;
+            if (_path is null || _letGo) return ([], []);
             try
             {
+                if (!_persistent) Prepare();
                 using var db = Open();
                 var (before, sources, pause) = (_items, _sources, _pause);
                 (_items, _sources, _pause) = ReadAll(db);
+                _persistent = true;
                 if (!keepUnsaved)
                 {
                     _unsavedItems.Clear();
@@ -117,6 +131,7 @@ internal sealed class BacklogStore
                 Keep(_unsavedItems, before, _items);
                 Keep(_unsavedSources, sources, _sources);
                 if (_unsavedPause) _pause = pause;
+                if (_unsavedPause || _unsavedItems.Count + _unsavedSources.Count > 0) Save();
                 static string Text(BacklogItem i) => JsonSerializer.Serialize(i, Json);
                 return (_items.Values.Where(i => !before.TryGetValue(i.Id, out var was) || Text(was) != Text(i)).ToList(),
                     before.Keys.Where(id => !_items.ContainsKey(id)).ToList());
@@ -138,14 +153,15 @@ internal sealed class BacklogStore
 
     /// <summary>
     /// Writes everything this daemon holds, so that the next one reads what is true: a write that failed earlier, and whatever a
-    /// successor put there while it started. False when the file does not take it. A backlog that was never on disk has
-    /// nothing to write.
+    /// successor put there while it started. False when the file does not take it, or could not be opened
+    /// and there is something to lose. A backlog without a file has nothing to write.
     /// </summary>
     public bool SaveAll()
     {
         lock (_lock)
         {
-            if (!_persistent) return true;
+            if (_path is null) return true;
+            if (!_persistent) return _items.Count == 0 && _sources.Count == 0;
             _unsavedItems.UnionWith(_items.Keys);
             _unsavedSources.UnionWith(_sources.Keys);
             _unsavedPause = true;
@@ -154,7 +170,13 @@ internal sealed class BacklogStore
     }
 
     /// <summary>The file is another daemon's from here on: nothing this one still records reaches it.</summary>
-    public void LetGo() { lock (_lock) _persistent = false; }
+    public void LetGo() { lock (_lock) (_persistent, _letGo) = (false, true); }
+
+    /// <summary>
+    /// From when the other daemon may write until it is known who serves: what ends here meanwhile is kept in memory, so an old
+    /// row never replaces a newer one of the other daemon. <see cref="Reload"/> ends it.
+    /// </summary>
+    public void HoldWrites() { lock (_lock) _writesHeld = true; }
 
     public bool IsPersistent { get { lock (_lock) return _persistent; } }
 
@@ -261,7 +283,7 @@ internal sealed class BacklogStore
     /// </summary>
     private bool Save()
     {
-        if (!_persistent) return false;
+        if (!_persistent || _writesHeld) return false;
         try
         {
             using var db = Open();

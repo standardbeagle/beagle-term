@@ -28,6 +28,8 @@ public sealed partial class SessionServer
 
     internal const string UpgradingReason = "upgrading";
     private const string RequestsStage = "requests";
+    /// <summary>Not tried again: what a file refuses now it refuses in half a minute too.</summary>
+    private const string SaveStage = "save";
     private const string UpgradingMessage = "This host's session server is handing over to a newer one and did not do this; ask again in a few seconds";
 
     /// <summary>Test seam: the gate requests wait at during a hand-over.</summary>
@@ -81,16 +83,21 @@ public sealed partial class SessionServer
         _backlogHandler.Sources?.StartLoop();
     }
 
-    /// <summary>Stops the backlog's own work for a hand-over; false, and it goes on, when some of it did not end in time.</summary>
-    private async Task<bool> FreezeBacklogAsync(TimeSpan bound)
+    /// <summary>
+    /// Stops the backlog's own work for a hand-over and saves all of it, or says at which stage it did not: what was under way
+    /// did not end in time, or the file does not take it. The backlog goes on then.
+    /// </summary>
+    private async Task<string?> FreezeBacklogAsync(TimeSpan bound)
     {
         var waited = System.Diagnostics.Stopwatch.StartNew();
         // The service first: a start under way may still claim in, or give back to, its source.
-        if (!await _backlogHandler.Service.FreezeAsync(bound).ConfigureAwait(false)) return false;
+        if (!await _backlogHandler.Service.FreezeAsync(bound).ConfigureAwait(false)) return RequestsStage;
         var left = bound > waited.Elapsed ? bound - waited.Elapsed : TimeSpan.Zero;
-        if (_backlogHandler.Sources is not { } sources || await sources.FreezeAsync(left).ConfigureAwait(false)) return true;
+        var stopped = _backlogHandler.Sources is not { } sources || await sources.FreezeAsync(left).ConfigureAwait(false);
+        // Last: a lease given back just now is news to the file too.
+        if (stopped && _backlogHandler.Service.Store.SaveAll()) return null;
         ResumeBacklog();
-        return false;
+        return stopped ? SaveStage : RequestsStage;
     }
 
     /// <summary>This daemon has the terminals: its backlog goes on from what the file says. Does nothing when it was not stopped.</summary>
