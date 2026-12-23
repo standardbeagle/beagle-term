@@ -1126,6 +1126,24 @@ public sealed class GitRpcHandlerTests
         finally { DeleteTree(root); }
     }
 
+    [Theory]
+    [InlineData("rev-parse", "was not found")] // our own words, which name what to do
+    [InlineData("rebase", "Git command failed")] // git's words, which never reach a client
+    public async Task Rebase_SendsOurOwnRefusal_AndNeverGitsStderr(string failing, string expected)
+    {
+        using var rootTmp = TestTempDir.Create("git-rebase-refusal");
+        var handler = new GitRpcHandler(new GitService((_, args, _, _) => Task.FromResult(
+            args.Contains(failing) ? ("", "fatal: PRIVATE detail", 1)
+            : args.Contains("rev-parse") ? (rootTmp.Path, "", 0) : ("", "", 0))));
+
+        var result = await InvokeAsync(handler, GitCapabilityMethods.Rebase,
+            new { cwd = rootTmp.Path, onto = "main", interactive = false });
+
+        Assert.False(result.GetProperty("success").GetBoolean());
+        Assert.Contains(expected, result.GetProperty("error").GetString());
+        Assert.DoesNotContain("PRIVATE", result.GetRawText());
+    }
+
     [Fact]
     public async Task RebaseContinue_HasExactLegacyShapeAndCompletionFlag()
     {

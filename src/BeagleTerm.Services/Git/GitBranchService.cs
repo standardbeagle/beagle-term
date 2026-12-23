@@ -172,6 +172,18 @@ public sealed class GitBranchService : GitServiceBase
         CancellationToken ct = default)
     {
         ValidateRemote(remote);
+        if (rebase)
+        {
+            // What the rebase moves onto is known only once it has been fetched.
+            var fetch = new List<string> { "fetch" };
+            if (!string.IsNullOrEmpty(remote) || !string.IsNullOrEmpty(branch)) fetch.Add("--");
+            if (!string.IsNullOrEmpty(remote)) fetch.Add(remote);
+            if (!string.IsNullOrEmpty(branch)) fetch.Add(branch);
+            var fetched = await RunGitAsync(fetch, dir, ct).ConfigureAwait(false);
+            if (fetched.ExitCode != 0) return fetched;
+            if (await new GitOverwriteGuard(RunGitAsync).CheckRebaseAsync(dir, "FETCH_HEAD", ct).ConfigureAwait(false) is { } refused)
+                return refused;
+        }
         var args = new List<string> { "pull" };
         if (rebase)
             args.Add("--rebase");
@@ -403,12 +415,15 @@ public sealed class GitBranchService : GitServiceBase
     }
 
     /// <summary>
-    /// Starts a rebase.
+    /// Starts a rebase, unless it would overwrite a file git does not track (<see cref="GitOverwriteGuard"/>).
     /// </summary>
     public async Task<GitCommandResult> Rebase(
         string dir, string onto, bool interactive = false,
         CancellationToken ct = default)
     {
+        if (await new GitOverwriteGuard(RunGitAsync).CheckRebaseAsync(dir, onto, ct).ConfigureAwait(false) is { } refused)
+            return refused;
+
         var args = new List<string> { "rebase" };
         if (interactive) args.Add("--interactive");
         args.Add("--");
