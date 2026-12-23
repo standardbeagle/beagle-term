@@ -10,11 +10,11 @@
  * tailnet name on a machine on one, and the phone opens its code on loopback either way.
  */
 import { spawn, type ChildProcess } from 'node:child_process';
-import { closeSync, existsSync, mkdtempSync, openSync, readSync, rmSync, statSync, truncateSync, writeFileSync, appendFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { closeSync, existsSync, openSync, readSync, statSync, truncateSync, writeFileSync, appendFileSync } from 'node:fs';
 import path from 'node:path';
 import { devices, type Page } from '@playwright/test';
 import { test, expect } from '../fixtures/shared';
+import { testTempDir } from '../fixtures/temp';
 import { openSettings, runCommand } from '../fixtures';
 
 const repo = path.resolve(__dirname, '../../..');
@@ -106,9 +106,9 @@ test('a phone pairs with a code, is allowed on the desktop, and a revoked phone 
     expect(session.scopes).toEqual(['observe', 'respond']);
 
     // A file far above what a page could be sent before (50 MB), saved by the browser itself: sparse, with a mark at each end.
-    const dir = mkdtempSync(path.join(tmpdir(), 'beagle-save-'));
+    const dir = testTempDir('save');
     try {
-      const big = path.join(dir, 'big file.bin');
+      const big = dir.file('big file.bin');
       const size = 120 * 1024 * 1024;
       writeFileSync(big, 'first');
       truncateSync(big, size);
@@ -132,7 +132,7 @@ test('a phone pairs with a code, is allowed on the desktop, and a revoked phone 
       expect(end.toString()).toBe('last!');
       await expect(sheet.getByTestId('mobile-files-status')).toHaveAttribute('data-kind', 'done', { timeout: 15_000 });
     } finally {
-      rmSync(dir, { recursive: true, force: true });
+      dir.dispose();
     }
 
     // The cookie is HttpOnly: the page never sees it, the socket still carries it.
