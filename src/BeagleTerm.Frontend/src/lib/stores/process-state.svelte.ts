@@ -341,6 +341,8 @@ export function createProcessState(ctx: DesktopContext, deps: ProcessStateDeps) 
       // AND never disconnected on kill — one orphaned runspace leaks per PTY.
       const pid = processId ?? crypto.randomUUID();
       const src = options?.source;
+      // Asked for now, however long the connect takes: a command submitted meanwhile is a later one (claimSpawn).
+      const asked = { ...options, submittedAt: options?.submittedAt ?? Date.now() };
       sessionManagerStore.createSessionManager(src?.kind ?? 'local', src?.uri ?? null, undefined, pid,
         ...connectOptions(undefined, options?.byUser)).then((result) => {
         // The desktop was closed (detached) or shut down while the connect was out. The tile was
@@ -350,7 +352,7 @@ export function createProcessState(ctx: DesktopContext, deps: ProcessStateDeps) 
           void sessionManagerStore.disconnect(result.sessionManagerId, { desktopId, processId: pid, type: 'pty', sessionKey: pid });
           return;
         }
-        createPtyProcess(desktopId, command, args, result.sessionManagerId, options, pid, pid);
+        createPtyProcess(desktopId, command, args, result.sessionManagerId, asked, pid, pid);
       }).catch((err: Error) => {
         console.error('[process-state] createSessionManager failed (PTY):', err.message);
         notificationStore.showToast('Connection failed', err.message, 'error',

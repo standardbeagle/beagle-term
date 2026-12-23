@@ -760,6 +760,21 @@ describe('recording a desktop-level PTY', () => {
     expect(tileBlock().ptyExecutions).toHaveLength(1);
   });
 
+  it.each([[undefined, 1_000], [500, 500]])('a slow connect does not make its terminal newer than a command submitted meanwhile (%s)', async (submittedAt, expected) => {
+    let resolve!: (v: { sessionManagerId: string }) => void;
+    mockCreateSessionManager.mockReturnValueOnce(new Promise((r) => { resolve = r; }));
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(1_000);
+    try {
+      desktopStore.createPtyProcess('d1', undefined, undefined, undefined, { byUser: true, submittedAt });
+      clock.mockReturnValue(9_000);
+      resolve({ sessionManagerId: 'sm-slow' });
+      await settle();
+    } finally {
+      clock.mockRestore();
+    }
+    expect(tileBlock().first.submittedAt?.getTime()).toBe(expected);
+  });
+
   it('records nothing when the session key is unknown (a wrong session would read it as exited)', () => {
     desktopStore.createPtyProcess('d1', 'htop', [], 'sm-tile', undefined, 'tile');
     mountSpawns(tileBlock().first.id);
