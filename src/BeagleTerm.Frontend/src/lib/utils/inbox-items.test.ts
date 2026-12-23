@@ -597,7 +597,7 @@ describe('ended turns in To review', () => {
     expect(lists.working[0].phrases).toContain('2 subagents, 7 shells');
   });
 
-  it('lists an agent paused on its own background work as working in background, never as finished', () => {
+  it('lists an agent paused on its own background work as working, never as finished', () => {
     const subagents = [{ kind: 'general-purpose', doing: 'Run the suites' }];
     const lists = buildInbox(sources({
       nodes: { d1: [claude({ status: 'working', tile: true } as Partial<RailNode>)] },

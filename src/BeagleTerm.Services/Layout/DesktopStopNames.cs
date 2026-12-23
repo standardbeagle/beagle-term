@@ -52,10 +52,15 @@ public static class DesktopStopNames
 
     /// <summary>Every id a stop of <paramref name="desktop"/>'s managers names.</summary>
     public static string[] Named(DesktopSnapshot desktop)
+        => Processes(desktop)
+            .Concat(desktop.Processes.Where(OwnsItsShell).Select(ShellKey).OfType<string>().Where(id => id.Length > 0))
+            .Distinct(StringComparer.Ordinal).ToArray();
+
+    /// <summary>The daemon processes of <paramref name="desktop"/>, without the shells: a shell's key can be any text.</summary>
+    public static IEnumerable<string> Processes(DesktopSnapshot desktop)
         => desktop.Processes.Select(p => p.DaemonProcessId)
             .Concat((desktop.Attachments ?? []).Where(IsProcessAttachment).Select(a => a.Id))
-            .Concat(desktop.Processes.Where(OwnsItsShell).Select(ShellKey))
-            .OfType<string>().Where(id => id.Length > 0).Distinct(StringComparer.Ordinal).ToArray();
+            .OfType<string>().Where(id => id.Length > 0);
 
     /// <summary>
     /// Every id ending ONE process names: its daemon process, the inline terminals and
