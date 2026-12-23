@@ -59,6 +59,9 @@ public sealed partial class SessionServer
     /// <summary>The last note written for a terminal: its description without the screen (compared), and that screen with its offset.</summary>
     private sealed record WrittenNote(uint Session, string Facts, string? Screen, long Offset);
 
+    /// <summary>Notes are written only when a test asks for one; its first <see cref="WriteCrashNotesAsync"/> waits for a pass that runs.</summary>
+    internal void StopCrashNotesForTests() => _crashNoteTimer?.Dispose();
+
     private void StartCrashNotes()
     {
         if (!CrashRecovery || !CrashNotes.Enabled || !PtyHostRouting.Enabled) return;
@@ -497,7 +500,7 @@ public sealed partial class SessionServer
             if (!session.Exited) note = note with { Attempts = note.Attempts + 1 };
             await client.NoteAsync(session.Session, note.Write(), step.Token).ConfigureAwait(false);
 
-            // What the last server had been sent is replayed onto the screen here, silently, before anything observes the
+            // What the last server had put into its screen is replayed onto the screen here, silently, before anything observes the
             // terminal: its bells and notifications were raised once already. What came after it is read live.
             var replay = new List<ReplayPiece>();
             var output = new MemoryStream();
@@ -507,8 +510,8 @@ public sealed partial class SessionServer
             {
                 connection.SkipGap();
                 PassWhatIsMissing();
-                if (connection.Consumed >= kept.SentTo) break;
-                var want = (int)Math.Min(buffer.Length, kept.SentTo - connection.Consumed);
+                if (connection.Consumed >= kept.StoredTo) break;
+                var want = (int)Math.Min(buffer.Length, kept.StoredTo - connection.Consumed);
                 var n = await connection.ReaderStream.ReadAsync(buffer.AsMemory(0, want), step.Token).ConfigureAwait(false);
                 PassWhatIsMissing();
                 if (n == 0) break;
@@ -567,7 +570,7 @@ public sealed partial class SessionServer
     /// <summary>Test seam: this server stops as a killed process does. Nothing is closed, saved or said; the host keeps its terminals.</summary>
     internal async Task CrashForTestsAsync()
     {
-        _crashNoteTimer?.Dispose();
+        StopCrashNotesForTests();
         lock (_leftLock) _leftTimer?.Dispose();
         StopHostWatches();
         await ReleaseEndpointAsync().ConfigureAwait(false);

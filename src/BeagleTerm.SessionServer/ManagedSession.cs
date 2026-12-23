@@ -385,6 +385,7 @@ internal sealed class ManagedSession : IExitedPtyHolder
                 // Every chunk goes through the ring (and the screen), then is drained to the
                 // attached client, if any — see PtyOutputPump.
                 _pump.Append(buffer, bytesRead);
+                (_connection as PtyHost.HostPtyConnection)?.Stored();
                 await _pump.DeliverAsync();
             }
         }

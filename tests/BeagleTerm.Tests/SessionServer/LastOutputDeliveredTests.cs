@@ -45,6 +45,34 @@ public class LastOutputDeliveredTests
         Assert.EndsWith("THE LAST LINE", await atTheEnd.Task.WaitAsync(TestTimeouts.Hang));
     }
 
+    /// <summary>Whoever presses Ctrl+C wants out of the output; the rest of it need not be shown first.</summary>
+    [Theory]
+    [InlineData("\u0003", true)]
+    [InlineData("\u001b[99;5u", true)]
+    [InlineData("\u001b[67;46;3;1;8;1_", true)]
+    [InlineData("\u001b[200~a\u0003b\u001b[201~", false)]
+    [InlineData("q", false)]
+    public async Task CtrlC_EndsTheWaitForAWindowThatIsFarBehind(string input, bool ends)
+    {
+        foreach (var fromUser in new[] { true, false })
+        {
+            var pty = new EndedPty(Chunk('a'), Chunk('b'), Encoding.UTF8.GetBytes("THE LAST LINE"));
+            await using var client = ClientOn(new MemoryStream());
+            using var process = new ManagedProcess(Model(), pty, onExited: null, hasScreen: true);
+            process.Pump.OutputAckWindow = 1000;
+            process.Pump.StallClock = new FakeTimeProvider(); // the window is slow, not gone
+            process.AttachAndStartReading(client);
+            Assert.True(process.AckOutput(client, 0));
+            pty.Print();
+            await UntilAsync(() => process.Pump.ReaderAwaitingAck);
+
+            process.WriteInput(Convert.ToBase64String(Encoding.UTF8.GetBytes(input)), fromUser);
+
+            Assert.Equal(!ends, process.Pump.ReaderAwaitingAck);
+            if (ends) await UntilAsync(() => process.Pump.UnackedOutputBytes == 1213);
+        }
+    }
+
     [Fact]
     public async Task ATerminalWithOutputStillToDeliver_IsNotReaped_HoweverLongItTakes()
     {
