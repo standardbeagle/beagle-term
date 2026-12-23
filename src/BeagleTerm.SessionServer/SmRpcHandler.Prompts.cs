@@ -66,8 +66,8 @@ internal sealed partial class SmRpcHandler
     /// bound to this prompt. A cancel carries no value and needs no verification.</item>
     /// </list>
     /// The first answer wins, from whichever client. Refused (<c>data.reason</c>): <c>answered</c> — another client
-    /// answered first (<c>data.on</c> says which: <c>desktop</c> / <c>web</c>); <c>prompt-gone</c> — not open any
-    /// more (cancelled, timed out, stopped, or unknown); <c>not-owner</c>; <c>verification-required</c>;
+    /// answered or cancelled it first (the message says which it was, <c>data.on</c> where: <c>desktop</c> /
+    /// <c>web</c>); <c>prompt-gone</c> — not open any more (timed out, stopped, or unknown); <c>not-owner</c>; <c>verification-required</c>;
     /// <c>invalid</c>. The reply never carries a value, and neither does any log line.
     /// </summary>
     private async Task HandleSmPromptAnswer(ServerClient client, JsonRpcRequest request, CancellationToken cancellationToken)
