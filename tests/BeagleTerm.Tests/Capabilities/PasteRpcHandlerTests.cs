@@ -17,10 +17,11 @@ public sealed class PasteRpcHandlerTests : IDisposable
 {
     private static readonly byte[] Png = [137, 80, 78, 71, 13, 10, 26, 10, 1, 2, 3];
 
-    private readonly string _root = Directory.CreateTempSubdirectory("beagle-paste-").FullName;
+    private readonly TestTempDir _rootTmp = TestTempDir.Create("paste");
+    private string _root => _rootTmp.Path;
     private string Dir => Path.Combine(_root, "pasted-images");
 
-    public void Dispose() => Directory.Delete(_root, recursive: true);
+    public void Dispose() => _rootTmp.Dispose();
 
     [Fact]
     public async Task SaveImage_WritesTheBytesUnderAFreshName_AndAnswersWithItsAbsolutePath()

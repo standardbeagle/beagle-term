@@ -57,11 +57,12 @@ public class ObjectEditMapTests
     [Fact]
     public void A_file_rename_uses_the_full_path_from_the_object_and_refuses_a_path()
     {
-        var file = new PSObject(new FileInfo(Path.Combine(Path.GetTempPath(), "report.txt")));
+        var path = Path.GetFullPath(Path.Combine("/work", "report.txt"));
+        var file = new PSObject(new FileInfo(path));
 
         var plan = ObjectEditMap.Plan(file, "Name", "final.txt");
         Assert.True(plan.Editable);
-        Assert.Equal($"Rename-Item -LiteralPath '{Path.Combine(Path.GetTempPath(), "report.txt")}' -NewName 'final.txt'", plan.Command);
+        Assert.Equal($"Rename-Item -LiteralPath '{path}' -NewName 'final.txt'", plan.Command);
 
         Assert.False(ObjectEditMap.Plan(file, "Name", "../x.txt").Editable);
         Assert.False(ObjectEditMap.Plan(file, "Name", "  ").Editable);
@@ -70,7 +71,7 @@ public class ObjectEditMapTests
     [Fact]
     public void Booleans_and_dates_become_literals()
     {
-        var file = new PSObject(new FileInfo(Path.Combine(Path.GetTempPath(), "a.txt")));
+        var file = new PSObject(new FileInfo(Path.GetFullPath(Path.Combine("/work", "a.txt"))));
 
         Assert.EndsWith("-Name IsReadOnly -Value $true", ObjectEditMap.Plan(file, "IsReadOnly", "True").Command);
         Assert.False(ObjectEditMap.Plan(file, "IsReadOnly", "maybe").Editable);

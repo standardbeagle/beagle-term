@@ -1,0 +1,75 @@
+// UNPROTECTED VARIANT of ../needs-you-until-answered.kdl, for evidence only: any input ends the report, as the daemon did.
+// `statewalk check` on it must report the invariant violation; testwalk does not run it.
+// When "needs you" ends (UserDraft.AnswerSeq, ManagedProcess.SettleReported, AgentLifecycle.Decide). A program says it is
+// waiting for the user — an agent's Notification hook, or `bctl activity report needs-input` — and the terminal needs
+// them until the question is answered: Enter, a character, Esc or Ctrl-C, from any client. Moving the choice with an
+// arrow is not an answer, nor is what a terminal sends by itself (a focus event, a cursor report), nor the redraw the
+// arrow causes. A question the program asks after an answer is a new one.
+//
+// Fixture: the same question asked a minute ago in two terminals, one in each way. One arrow (and its redraw) may come at
+// any point; one answer, a second question, a second answer. Observed through process.listActivity: both terminals
+// needs-input, or neither.
+//
+// Safety: while a question stands the terminal needs the user, whatever was pressed (`asked-needs-you`), and once it is
+// answered it does not (`answered-is-quiet`).
+// The keys are marked environment: the daemon never refuses a key, so there is no refusal to probe.
+// The unprotected variant (unprotected/needs-you-until-answered.kdl) ends the report on any input, as the daemon did:
+// statewalk check finds arrow.
+model "unprotected-needs-you-until-answered"
+fixture "a-question-on-two-terminals"
+
+actor "user" role="user"
+actor "program" role="program"
+
+machine "Question" {
+    state "Asked" initial=#true observe="(asked, no answering key yet)"
+    state "Answered" observe="(answered)"
+    state "AskedAgain" observe="(the program asked its next question)"
+    state "AnsweredAgain" terminal=#true observe="(answered)"
+    instance "q"
+
+    action "answer" environment=#true description="the user presses y" {
+        move from="Asked" to="Answered"
+        roles "user"
+        effect instance="t" from="NeedsYou" to="Quiet"
+    }
+    action "askAgain" environment=#true description="the program asks something else" {
+        move from="Answered" to="AskedAgain"
+        roles "program"
+        effect instance="t" from="Quiet" to="NeedsYouAgain"
+    }
+    action "answerAgain" environment=#true description="the user presses y" {
+        move from="AskedAgain" to="AnsweredAgain"
+        roles "user"
+        effect instance="t" from="NeedsYouAgain" to="QuietAgain"
+    }
+}
+
+machine "Arrow" {
+    state "Unpressed" initial=#true observe="(no arrow yet)"
+    state "Pressed" observe="(Down, a focus-in and a cursor report were written)"
+    state "Redrawn" terminal=#true observe="(the program drew its choice one line down)"
+    instance "down"
+
+    action "arrow" environment=#true description="the user moves the choice; any input ends the report" {
+        move from="Unpressed" to="Pressed"
+        roles "user"
+        effect instance="t" from="NeedsYou" to="Quiet"
+        effect instance="t" from="NeedsYouAgain" to="QuietAgain"
+    }
+    action "redraw" environment=#true description="the program draws the choice where the arrow put it" {
+        move from="Pressed" to="Redrawn"
+        roles "program"
+    }
+}
+
+machine "Terminal" {
+    state "NeedsYou" initial=#true observe="process.listActivity state needs-input, on both terminals"
+    state "Quiet" observe="state is not needs-input, on both terminals"
+    state "NeedsYouAgain" observe-as="NeedsYou" observe="needs-input again, for the next question"
+    state "QuietAgain" terminal=#true observe-as="Quiet" observe="state is not needs-input, on both terminals"
+    instance "t"
+}
+
+invariant "asked-needs-you" "(q is Asked => t is NeedsYou) and (q is AskedAgain => t is NeedsYouAgain)"
+invariant "answered-is-quiet" "(q is Answered => t is Quiet) and (q is AnsweredAgain => t is QuietAgain)"

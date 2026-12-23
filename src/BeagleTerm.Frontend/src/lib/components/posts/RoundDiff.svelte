@@ -104,7 +104,7 @@
   .close, .link { background: transparent; border: none; color: inherit; cursor: pointer; }
   .close { font-size: 1.25rem; line-height: 1; }
   .link { text-decoration: underline; }
-  .body { margin: 0; padding: 0.5rem 0.75rem; overflow: auto; font-size: 13px; white-space: pre-wrap; word-break: break-all; }
+  .body { margin: 0; padding: 0.5rem 0.75rem; overflow: auto; font-size: calc(13 * var(--px)); white-space: pre-wrap; word-break: break-all; }
   .diff-disk { color: var(--accent-red); background-color: color-mix(in srgb, var(--accent-red) 10%, transparent); }
   .diff-draft { color: var(--accent-green); background-color: color-mix(in srgb, var(--accent-green) 10%, transparent); }
   .diff-same { color: var(--fg-muted); }

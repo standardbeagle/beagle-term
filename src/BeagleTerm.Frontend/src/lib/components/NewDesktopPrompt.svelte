@@ -88,7 +88,7 @@
     left: 50%;
     transform: translateX(-50%);
     z-index: 60;
-    width: 420px;
+    width: min(420px, 92vw);
     padding: 10px 12px;
     background: var(--bg-elevated, #202124);
     border: 1px solid var(--border, #3c4043);

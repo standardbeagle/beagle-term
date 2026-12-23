@@ -22,7 +22,7 @@ import { stopControlFor } from '$lib/utils/execution-stop';
 import { createExecutionStops } from './execution-stops.svelte';
 import type { DesktopProcess, OutputBlock as DesktopOutputBlock } from '$lib/types/desktop';
 import type { Execution, ExecutionRenderState, TerminalClearPayload, TerminalOutput, OutputBlock, ObjectData, RepoIdentity } from '$lib/types';
-import type { TileStart } from '$lib/types/terminal';
+import type { EnhancedRun, TileStart } from '$lib/types/terminal';
 import { jumpOf, requestSmartCdJump } from './smart-cd-jumps';
 import type { DesktopContext } from './desktop-shared';
 import { createEarlyExecutionEvents } from './early-execution-events';
@@ -40,6 +40,8 @@ import { terminalPlaces } from './terminal-places.svelte';
 import { parseRunOutcome, type RunOutcome } from '../utils/run-outcome';
 import { keepsThroughClear, withClearedCommands } from '$lib/utils/console-clear';
 import { launchConfirms, parseLaunchConfirm } from './launch-confirm.svelte';
+import { paneTabs } from './pane-tabs.svelte';
+import { widgetTabKey } from '$lib/utils/pane-tabs';
 
 interface SmOutputPayload {
   sessionId: string;
@@ -89,7 +91,18 @@ interface SmExecStartedPayload {
   clientExecutionId?: string;
   /** The line a bash history reference expanded to (`!!` → `git status`): what ran, shown as bash echoes it. */
   expandedCommand?: string | null;
+  /** The enhanced command the line's rule ran instead of it (docs/features/enhanced-commands.md). */
+  enhanced?: EnhancedReply | null;
 }
+
+/** `unavailable`: why the view cannot open here, so the standard command runs after all (its block says so). */
+type EnhancedReply = EnhancedRun & { ruleId: string; unavailable?: string | null };
+
+/**
+ * What asked for a typed line: the submit key, the other key (`command:alternate`), or running an enhanced block again.
+ * The session's host decides from it what runs. Absent, the line runs as written: every line nobody typed.
+ */
+export type EnhanceKey = 'enter' | 'other' | 'enhanced';
 
 /**
  * `sm:exec:routed` — the backend decided a `routePty` exec needs a terminal and did NOT run it.
@@ -106,6 +119,8 @@ interface SmExecRoutedPayload {
   argv?: string[] | null;
   /** The line a bash history reference expanded to: the terminal runs it, not the `!!` typed. */
   expandedCommand?: string | null;
+  /** The rule whose command the terminal runs instead of the typed one. */
+  enhanced?: EnhancedReply | null;
 }
 
 /**
@@ -474,7 +489,8 @@ export function createExecutionActions(ctx: DesktopContext, deps: ExecutionActio
     command: string,
     bashMode = true,
     submittedAtMs?: number,
-    onPtyRoute?: PtyRouteHandler
+    onPtyRoute?: PtyRouteHandler,
+    enhance?: EnhanceKey
   ): boolean {
     if (!command.trim()) return false;
     const proc = resolveTarget(target);
@@ -483,7 +499,7 @@ export function createExecutionActions(ctx: DesktopContext, deps: ExecutionActio
       return false;
     }
     return submit(proc, command, bashMode, submittedAtMs, onPtyRoute,
-      target.shell || target.consoleSeq ? { shell: target.shell, consoleSeq: target.consoleSeq, acceptId: target.acceptId } : undefined);
+      { shell: target.shell, consoleSeq: target.consoleSeq, acceptId: target.acceptId, enhance });
   }
 
   /**
@@ -511,7 +527,7 @@ export function createExecutionActions(ctx: DesktopContext, deps: ExecutionActio
     bashMode: boolean,
     submittedAtMs?: number,
     onPtyRoute?: PtyRouteHandler,
-    opts?: { rerunOf?: string; shell?: ExecutionTarget['shell']; consoleSeq?: number; acceptId?: string }
+    opts?: { rerunOf?: string; shell?: ExecutionTarget['shell']; consoleSeq?: number; acceptId?: string; enhance?: EnhanceKey }
   ): boolean {
     if (!proc.sessionId) return false;
     // Checked BEFORE the pending block exists. A process with a session but no session manager (a
@@ -572,8 +588,9 @@ export function createExecutionActions(ctx: DesktopContext, deps: ExecutionActio
     perfCommandSubmitted(submittedAtMs);
     const routePty = onPtyRoute !== undefined;
     const rerunOf = opts?.rerunOf;
+    const enhance = opts?.enhance;
     // A machine shell's manager is not this process's to rebind: a refusal there is reported, not retried here.
-    pendingExecRequests.set(pendingId, { command: trimmed, bashMode, retried: !!opts?.shell, routePty, ...(rerunOf ? { rerunOf } : {}) });
+    pendingExecRequests.set(pendingId, { command: trimmed, bashMode, retried: !!opts?.shell, routePty, ...(rerunOf ? { rerunOf } : {}), ...(enhance ? { enhance } : {}) });
     if (onPtyRoute) ptyRouteHandlers.set(pendingId, onPtyRoute);
     send('sm:exec', {
       sessionManagerId,
@@ -582,6 +599,7 @@ export function createExecutionActions(ctx: DesktopContext, deps: ExecutionActio
       executionId: pendingId,
       ...(routePty ? { routePty: true } : {}),
       ...(rerunOf ? { rerunOf } : {}),
+      ...(enhance ? { enhance } : {}),
       // The CLI's order: the machine's daemon keeps it on the command's history entry.
       ...(opts?.consoleSeq ? { consoleSeq: opts.consoleSeq } : {}),
       ...(opts?.acceptId ? { acceptId: opts.acceptId } : {}),
@@ -596,7 +614,7 @@ export function createExecutionActions(ctx: DesktopContext, deps: ExecutionActio
    * longer knows the session manager can be sent again after the rebind. Removed once the
    * execution starts or fails for good.
    */
-  const pendingExecRequests = new Map<string, { command: string; bashMode: boolean; retried: boolean; routePty: boolean; rerunOf?: string }>();
+  const pendingExecRequests = new Map<string, { command: string; bashMode: boolean; retried: boolean; routePty: boolean; rerunOf?: string; enhance?: EnhanceKey }>();
   /**
    * How each in-flight `routePty` exec is spawned if the backend routes it to a PTY. Kept apart
    * from `pendingExecRequests` because clearing the screen drops the retry request but not the
@@ -638,7 +656,8 @@ export function createExecutionActions(ctx: DesktopContext, deps: ExecutionActio
       executionId,
       routePty: true,
       launchConfirmed: true,
-      ...(request.rerunOf ? { rerunOf: request.rerunOf } : {})
+      ...(request.rerunOf ? { rerunOf: request.rerunOf } : {}),
+      ...(request.enhance ? { enhance: request.enhance } : {})
     });
     return true;
   }
@@ -694,7 +713,8 @@ export function createExecutionActions(ctx: DesktopContext, deps: ExecutionActio
         bashMode: request.bashMode,
         executionId,
         ...(request.routePty ? { routePty: true } : {}),
-        ...(request.rerunOf ? { rerunOf: request.rerunOf } : {})
+        ...(request.rerunOf ? { rerunOf: request.rerunOf } : {}),
+        ...(request.enhance ? { enhance: request.enhance } : {})
       });
     });
     return true;
@@ -1140,7 +1160,7 @@ export function createExecutionActions(ctx: DesktopContext, deps: ExecutionActio
     return { type: 'text', block: { content: `\u2192 ${jump.display}`, stream: 'stdout', timestamp: new Date().toISOString() } };
   }
 
-  function spawnWidgetPanel(sessionId: string, processId: string, object: ObjectData): void {
+  function spawnWidgetPanel(sessionId: string, processId: string, object: ObjectData, executionId?: string | null): void {
     const kind = object.widget;
     if (!kind) return;
 
@@ -1153,7 +1173,7 @@ export function createExecutionActions(ctx: DesktopContext, deps: ExecutionActio
     const owner = ctx.ownerOf(processId);
     if (!owner) return;
 
-    widgetPanelStore.spawnOrRefresh(
+    const panel = widgetPanelStore.spawnOrRefresh(
       owner.desktopId,
       kind,
       { sessionManagerId: sessionId, repoPath },
@@ -1162,6 +1182,9 @@ export function createExecutionActions(ctx: DesktopContext, deps: ExecutionActio
       // id is persisted by the layout, so restore re-derives the session from the process.
       processId
     );
+    // The view the user's own line opened: in front also when the pane has shown this panel before.
+    const asked = executionId && ctx.getProcessState(processId)?.executions.find((e) => e.id === executionId)?.enhanced;
+    if (asked) paneTabs.select(owner.desktopId, processId, widgetTabKey(panel.id));
   }
 
   /**
@@ -1376,6 +1399,9 @@ export function createExecutionActions(ctx: DesktopContext, deps: ExecutionActio
                   recordExpansion(state, pendingExec.command, payload.expandedCommand);
                   pendingExec.command = payload.expandedCommand;
                 }
+                if (payload.enhanced && !payload.enhanced.unavailable) {
+                  pendingExec.enhanced = { title: payload.enhanced.title, view: payload.enhanced.view };
+                }
                 pendingExec.id = executionId;
                 pendingExec.submittedAt = pendingExec.startTime;
                 pendingExec.startTime = new Date();
@@ -1457,6 +1483,13 @@ export function createExecutionActions(ctx: DesktopContext, deps: ExecutionActio
         // The same turn, now shown by the PTY block; a route with nothing spawned leaves no turn.
         if (ptyId) turnIndex.replaced(pendingId, ptyId);
         else if (!stopped) turnIndex.dropped(pendingId);
+        const instead = payload.enhanced;
+        if (ptyId && instead) {
+          ctx.updateProcessState(processId, (state) => {
+            const block = state.executions.find((e) => e.id === ptyId);
+            if (block) block.enhanced = { title: instead.title, view: instead.view };
+          });
+        }
         if (ptyId && index >= 0) {
           // Where the pending block stood, not after commands typed while the route was decided.
           ctx.updateProcessState(processId, (state) => {
@@ -1532,7 +1565,7 @@ export function createExecutionActions(ctx: DesktopContext, deps: ExecutionActio
         const processId = ctx.getExecutionProcess(payload.executionId);
         if (!processId) return void earlyEvents.hold(payload.executionId, () => onSmObject(payload));
         bufferOutput(processId, payload.executionId, [rowOrJump(processId, payload.data)]);
-        spawnWidgetPanel(payload.sessionId, processId, payload.data);
+        spawnWidgetPanel(payload.sessionId, processId, payload.data, payload.executionId);
       })
     );
 
@@ -1549,7 +1582,7 @@ export function createExecutionActions(ctx: DesktopContext, deps: ExecutionActio
         if (!processId) return void earlyEvents.hold(payload.executionId, () => onSmObjects(payload));
         const rows = expandObjectsBatch(payload);
         bufferOutput(processId, payload.executionId, rows.map((data) => rowOrJump(processId, data)));
-        for (const data of rows) spawnWidgetPanel(payload.sessionId, processId, data);
+        for (const data of rows) spawnWidgetPanel(payload.sessionId, processId, data, payload.executionId);
       })
     );
 

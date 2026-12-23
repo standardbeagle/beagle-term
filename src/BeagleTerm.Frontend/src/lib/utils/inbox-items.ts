@@ -66,7 +66,7 @@ export type InboxAct =
   /** Put a return record away (the pane marker's Dismiss). */
   | { act: 'dismiss'; interruptionId: string };
 
-export type InboxOrb = 'needs' | 'working' | 'running' | 'off' | 'unv' | 'fail' | 'exit' | 'done';
+export type InboxOrb = 'needs' | 'working' | 'background' | 'running' | 'off' | 'unv' | 'fail' | 'exit' | 'done';
 
 export interface InboxEntry {
   key: string;
@@ -220,6 +220,8 @@ export interface InboxProjectNotice {
   /** Where the poster's demand files it (`postSection`); null: not in the Inbox (ambient). Absent: from kind. */
   section?: 'needs' | 'review' | null;
   title: string;
+  /** How bad its poster says it is; an `error` is drawn as a failure, never with the done tick. */
+  severity?: 'info' | 'warning' | 'error';
   /** Who posted it: the terminal's name, else the agent's. */
   from: string | null;
   since: number;
@@ -468,15 +470,15 @@ export function buildInbox(src: InboxSources): InboxLists {
         if (n.kind === 'process' && !n.tile) continue;
         if (n.kind === 'terminal' && (!n.pty || n.status !== 'working') && n.startedAt !== undefined && src.now - n.startedAt < MIN_TURN_MS) continue;
         const activityId = activityIdOf(n);
-        // Its turn is over and it waits on work it started: said as such, with the calm orb, and never
-        // with the live turn's spinning one — the user can tell "paused on its own work" from "busy".
+        // Its turn is over and it waits on work it started: said as such, with the background orb (the arc,
+        // dimmed and slow), never the live turn's — the user can tell "waiting on its own work" from "busy".
         const waiting = n.status === 'working' && !!activityId && !!src.inBackground?.(activityId);
         if (waiting) {
           const what = backgroundPhrase(src.backgroundOf?.(activityId));
           working.push({
             ...base,
             section: 'working',
-            orb: 'running',
+            orb: 'background',
             phrases: [IN_BACKGROUND_WORD, ...(what ? [`waiting on ${what}`] : []), ...detailOf(n)],
             since: n.startedAt,
             act: null,
@@ -565,8 +567,8 @@ export function buildInbox(src: InboxSources): InboxLists {
       item: { kind: 'project-notice', key, noticeId: n.id, windowKey: n.windowKey, action: section === 'needs' },
       section,
       title: n.title,
-      orb: section === 'needs' ? 'needs' : 'done',
-      phrases: [section === 'needs' ? 'needs you' : n.kind === 'answer' ? 'answer' : 'update', ...(n.from ? [n.from] : [])],
+      orb: section === 'needs' ? 'needs' : n.severity === 'error' ? 'fail' : 'done',
+      phrases: [section === 'needs' ? 'needs you' : n.severity === 'error' ? 'failed' : n.kind === 'answer' ? 'answer' : 'update', ...(n.from ? [n.from] : [])],
       where: [n.projectName],
       since: n.since,
       act: open,

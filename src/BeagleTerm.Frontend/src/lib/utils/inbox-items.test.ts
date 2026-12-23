@@ -314,6 +314,12 @@ describe('project notices', () => {
     title: 'Build is green', from: 'claude · app', since: NOW - 30_000, ...over
   });
 
+  it('an error an agent posted is drawn as a failure, not with the done tick', () => {
+    const [failed, fine] = buildInbox(sources({ projectNotices: [notice({ severity: 'error', title: 'Deploy failed' }), notice({ id: 'n2', severity: 'info' })] })).review;
+    expect(failed).toMatchObject({ orb: 'fail', phrases: ['failed', 'claude · app'] });
+    expect(fine).toMatchObject({ orb: 'done', phrases: ['update', 'claude · app'] });
+  });
+
   it('lists an update or an answer under To review, filed under its project; opening reads the queue', () => {
     const lists = buildInbox(sources({ projectNotices: [notice(), notice({ id: 'n2', kind: 'answer', title: 'Why it failed' })] }));
     expect(lists.needs).toEqual([]);
@@ -586,8 +592,8 @@ describe('ended turns in To review', () => {
     expect(lists.needs).toEqual([]);
     const row = lists.working[0];
     expect(row.phrases).toEqual(['working', 'waiting on 2 subagents, 1 shell']);
-    // The calm orb: not the live turn's spinning one, and nothing for the pulse.
-    expect(row.orb).toBe('running');
+    // The background orb (slow, dimmed): not the live turn's, and nothing for the pulse.
+    expect(row.orb).toBe('background');
     expect(row.subagents).toEqual(subagents);
     expect(eligibleOf(lists)).toEqual([]);
   });

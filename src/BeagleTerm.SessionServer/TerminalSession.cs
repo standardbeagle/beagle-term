@@ -326,7 +326,6 @@ internal sealed class TerminalSession
 internal sealed class ProcSessionTable : ISessionTable
 {
     public static readonly ProcSessionTable Instance = new();
-    private const int MaxEnvironBytes = 256 * 1024;
 
     public SessionMember? Read(int pid)
     {
@@ -361,10 +360,7 @@ internal sealed class ProcSessionTable : ISessionTable
     {
         try
         {
-            using var fs = new FileStream($"/proc/{pid}/environ", FileMode.Open, FileAccess.Read, FileShare.ReadWrite, 1);
-            var block = new byte[MaxEnvironBytes];
-            var n = fs.ReadAtLeast(block, block.Length, throwOnEndOfStream: false);
-            return Leftovers.LinuxLeftoverHost.ParseEnv(block.AsSpan(0, n), [SessionManagerInstance.ProcessIdEnvVar])
+            return Leftovers.LinuxLeftoverHost.ReadEnv($"/proc/{pid}/environ", [SessionManagerInstance.ProcessIdEnvVar])
                 .GetValueOrDefault(SessionManagerInstance.ProcessIdEnvVar) is { Length: > 0 } id ? id : null;
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { return null; }

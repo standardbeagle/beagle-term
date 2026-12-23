@@ -20,6 +20,7 @@
   import type { ViewerKind } from './viewer-routing';
   import type { ViewerCache } from '$lib/stores/desktop-overlay.svelte';
   import { getDesktopLifecycle } from '$lib/utils/desktop-lifecycle';
+  import { notFoundLine, saysNotFound } from '$lib/stores/view-command';
   import { viewerHostLabel } from '$lib/stores/viewer-host-lookup';
   import type { SourceKind } from '$lib/types/desktop';
   // TreeViewer (and the yaml parser behind it) loads when a tree file is first viewed.
@@ -225,9 +226,9 @@
     error?: string;
   }
 
-  /** "Not found on <host>", or the host's own reason with where it was looked for. */
-  function notFoundText(reason: string | undefined, where: string): string {
-    return !reason || /^file not found\.?$/i.test(reason.trim()) ? `Not found on ${where}` : `${reason} (on ${where})`;
+  /** Which file was not found and on which host, or the host's own reason with where it was looked for. */
+  function notFoundText(path: string, reason: string | undefined, where: string): string {
+    return saysNotFound(reason) ? notFoundLine(path, where) : `${reason} (on ${where})`;
   }
 
   /** Shows `path` as a folder listing when the host says it is one. False when it is not, or the listing failed. */
@@ -272,7 +273,7 @@
           error = outcome.error.code === 'timeout'
             ? 'Timeout resolving file type'
             : said && typeof said === 'object' && said.exists === false
-              ? notFoundText(said.error ?? outcome.error.message, viewerHostLabel(owner, untrack(() => host)))
+              ? notFoundText(path, said.error ?? outcome.error.message, viewerHostLabel(owner, untrack(() => host)))
               : outcome.error.message;
           flushSync();
           return;
@@ -300,7 +301,7 @@
           if (lifetime.signal.aborted) return;
           // Says WHERE it looked: a remote file read on the wrong host is otherwise indistinguishable
           // from a missing one ("File not found" on a path the folder beside it lists).
-          error = notFoundText(payload.error, viewerHostLabel(owner, untrack(() => host)));
+          error = notFoundText(path, payload.error, viewerHostLabel(owner, untrack(() => host)));
           flushSync();
           return;
         }
@@ -729,7 +730,7 @@
     flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: center;
     gap: var(--spacing-sm); padding: var(--spacing-md); font-family: var(--font-mono); color: var(--fg-secondary);
   }
-  .binary-icon { font-size: 48px; color: var(--fg-muted); }
+  .binary-icon { font-size: calc(48 * var(--px)); color: var(--fg-muted); }
   .binary-title { color: var(--fg-primary); font-weight: 500; }
   .binary-facts { display: grid; grid-template-columns: auto 1fr; gap: 2px 12px; margin: 0; font-size: 0.85em; max-width: 100%; }
   .binary-facts dt { color: var(--fg-muted); text-align: right; }
