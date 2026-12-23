@@ -493,7 +493,7 @@
           // Restoring brings it forward too: back on the desktop but out of sight reads as nothing.
           openNode({ to: 'process', desktopId, processId });
         },
-        detach: () => { if (proc.sessionManagerId) void sessionManagerStore.disconnect(proc.sessionManagerId, endingOf(desktopId, proc)); },
+        detach: () => { if (proc.sessionManagerId) void sessionManagerStore.disconnect(proc.sessionManagerId, endingOf(desktopId, proc), { keepTerminal: true }); },
         clear: () => clear?.run(),
         close: () => { endProcess(desktopId, processId); }
       }

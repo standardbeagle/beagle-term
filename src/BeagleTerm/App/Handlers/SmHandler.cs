@@ -685,9 +685,13 @@ internal sealed class SmHandler : IMessageHandler, IDisposable
         {
             var desktop = await FindEndingDesktopAsync(ending.DesktopId).ConfigureAwait(false);
             if (NamedForEnding(ending, desktop) is { Count: > 0 } named) rpcParams["processIds"] = named;
-            if (ending.Type == "pty")
+            // Detach lets the session go; the terminal is not the user's to lose by it.
+            var detach = payload.TryGetProperty("keepTerminal", out var keep) && keep.ValueKind is JsonValueKind.True;
+            if (ending.Type == "pty" && !detach)
                 terminal = desktop?.Processes.FirstOrDefault(p => p.Id == ending.ProcessId)?.DaemonProcessId ?? ending.DaemonProcessId;
         }
+        // An id this backend does not know is asked on the local daemon, which cannot answer for another host's terminal.
+        var known = _pipeline.RouteFor(sessionManagerId).IsKnown;
         var bridge = await _pipeline.AcquireAsync(sessionManagerId, scope);
         if (bridge is null) return;
         var reply = await _pipeline.CallAsync(bridge, "sm.disconnect", rpcParams, scope);
@@ -698,7 +702,7 @@ internal sealed class SmHandler : IMessageHandler, IDisposable
             return;
         }
 
-        var terminalKept = terminal is null ? null : await StopTileTerminalAsync(bridge, terminal);
+        var terminalKept = terminal is null ? null : await StopTileTerminalAsync(bridge, terminal, known || FoundIn(reply));
 
         // The daemon kept the manager for processes this disconnect did not name — terminals other
         // tiles or windows still show (SessionManagerStopRule). Their routing goes through this
@@ -731,17 +735,24 @@ internal sealed class SmHandler : IMessageHandler, IDisposable
         scope.ResultAs("sm:disconnected", fields);
     }
 
+    private static bool FoundIn(BridgeReply reply) => reply.TryGetResult(out var result) && FoundIn(result);
+
+    private static bool FoundIn(JsonElement? result) =>
+        result is { ValueKind: JsonValueKind.Object } r && r.TryGetProperty("found", out var found) && found.ValueKind is JsonValueKind.True;
+
     /// <summary>
     /// Ends a closed tile's terminal by its id, whichever session runs it. A tile opened on a terminal started elsewhere
     /// (the backlog, a CLI) has a session of its own, and a disconnect ends nothing outside the session it names. Already
-    /// ended — every other tile's, by the disconnect — is <c>found: false</c>. Null when it is gone, else why it is not.
+    /// ended — every other tile's, by the disconnect — is <c>found: false</c>, which proves it only where
+    /// <paramref name="itsHost"/>: this daemon is known to be the one that ran it. Null when it is gone, else why it is not.
     /// </summary>
-    private static async Task<string?> StopTileTerminalAsync(ISessionBridge bridge, string processId)
+    private static async Task<string?> StopTileTerminalAsync(ISessionBridge bridge, string processId, bool itsHost)
     {
         try
         {
             var response = await bridge.SendRequestAsync("sm.stop", new { processId });
-            return response.IsError ? response.Error?.Message ?? "Its host refused to end it." : null;
+            if (response.IsError) return response.Error?.Message ?? "Its host refused to end it.";
+            return itsHost || FoundIn(response.Result) ? null : "The app no longer knows which computer runs it, so it could not be ended.";
         }
         catch (Exception ex)
         {

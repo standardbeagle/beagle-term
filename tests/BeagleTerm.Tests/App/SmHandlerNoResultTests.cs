@@ -780,6 +780,31 @@ public sealed class SmHandlerNoResultTests : IDisposable
         Assert.False(_registry.TryGet("sm-1", out _));
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Disconnect_OfATile_ThroughAnUnknownSession_TrustsTheLocalDaemonOnlyWhenItKnewIt(bool found)
+    {
+        // Not registered (the backend restarted): the request goes to the local daemon, whatever host the terminal is on.
+        _bridge.NextResult = found ? """{ "disconnected": true, "found": true }""" : """{ "disconnected": true, "found": false }""";
+
+        await Dispatch("sm:disconnect", TileEnding);
+
+        Assert.Equal(["sm.disconnect", "sm.stop"], _bridge.Sent);
+        Assert.Equal(!found, SingleMessage().Payload.TryGetProperty("terminalKept", out _));
+    }
+
+    [Fact]
+    public async Task Detach_OfATile_LeavesItsTerminalRunning()
+    {
+        _registry.Register("sm-1", new LocalTransportConfig());
+        _bridge.NextResult = """{ "disconnected": true }""";
+
+        await Dispatch("sm:disconnect", TileEnding.Replace("\"ending\"", "\"keepTerminal\": true, \"ending\""));
+
+        Assert.Equal(["sm.disconnect"], _bridge.Sent);
+    }
+
     [Fact]
     public async Task Disconnect_OfAConsole_StopsNoTerminalById()
     {

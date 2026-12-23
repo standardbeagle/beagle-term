@@ -61,6 +61,8 @@ export interface ProcessStateDeps {
    * `spawnsOnly` leaves live ones alone — a PTY tile's own process is killed by its tile.
    */
   endInlinePtys(processId: string, opts?: { spawnsOnly?: boolean }): void;
+  /** A restored tile's session is being connected; that connect ends the terminal of a tile closed meanwhile. */
+  tileConnecting?(processId: string): boolean;
   /**
    * Puts a process on the dock (dock.svelte). Backgrounding is docking: a process sent out of the
    * way lands on the rail, where its card shows what it is doing, rather than in a second panel.
@@ -79,6 +81,11 @@ export interface ProcessStateDeps {
    * so it gets no pane of its own. A plain pane answers false and the tile is a pane beside it, as always.
    */
   joinTabs?(desktopId: string, beside: string, processId: string): boolean;
+}
+
+/** A closed tile's terminal that did not end: the tile is gone, so nothing else would tell the user. */
+export function sayStillRunning(why: string): void {
+  notificationStore.showToast('The terminal is still running', why, 'warning');
 }
 
 export function createProcessState(ctx: DesktopContext, deps: ProcessStateDeps) {
@@ -526,11 +533,6 @@ export function createProcessState(ctx: DesktopContext, deps: ProcessStateDeps) 
     });
   }
 
-  /** A closed tile's terminal that did not end: the tile is gone, so nothing else would tell the user. */
-  function sayStillRunning(why: string): void {
-    notificationStore.showToast('The terminal is still running', why, 'warning');
-  }
-
   /** The daemon ids of the live inline terminals `processId`'s blocks hold (facts for `endingOf`). */
   function liveInlineDaemonIds(processId: string): string[] {
     // A block not yet on screen since a reload has no live binding but still runs its terminal.
@@ -592,8 +594,9 @@ export function createProcessState(ctx: DesktopContext, deps: ProcessStateDeps) 
       // a tile with no daemonProcessId yet names its session and the terminal its block shows, never "every
       // process the manager runs" — a docked or moved terminal's manager holds others' terminals.
       if (proc.sessionManagerId) endInSessionManager(desktopId, proc, shownInline);
-      else if (proc.daemonProcessId) {
-        // Its session never connected: asked through its host, never through another one's.
+      else if (proc.daemonProcessId && !deps.tileConnecting?.(processId)) {
+        // Its session never connected: asked through its host, never through another one's. One still connecting
+        // ends it, or says why not, when the connect settles (desktop-restore `releaseClosedTile`).
         const hostKey = proc.source?.uri ? connectionKeyFromUri(proc.source.uri) : 'local';
         const route = hostKey ? hostLinks.routeTo(hostKey) : undefined;
         if (!route) sayStillRunning('Its computer is not connected, so it could not be ended.');

@@ -948,6 +948,7 @@ function createDesktopStore() {
     },
     openSession: sessions.openSession,
     endInlinePtys: endProcessInlinePtys,
+    tileConnecting: (processId) => restore.tileConnecting(processId),
     dock: (desktopId, processId, opts) => dockStore.dock(desktopId, processId, opts),
     isDocked: (desktopId, processId) => dockStore.isDocked(desktopId, processId),
     undock: (desktopId, processId) => dockStore.undock(desktopId, processId),

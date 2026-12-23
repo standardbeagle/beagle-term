@@ -368,14 +368,18 @@ function createSessionManagerStore() {
    * (SessionManagerStopRule): it keeps whatever else lives in it — terminals other desktops or
    * windows show, a shell nobody named — and then answers `retained: true`. With no `ending` nothing
    * is named. Resolves `retained` false only when the daemon confirmed the manager is gone; an error
-   * or a lost reply is not proof, so it counts as retained. `terminalKept` says why the ending tile's
-   * own terminal still runs, when its host refused to end it or did not confirm it.
+   * or a lost reply is not proof, so it counts as retained. A closed tile's own terminal ends with it,
+   * whichever session runs it; `terminalKept` says why it may still run: its host refused, did not
+   * confirm it, or was never asked. `keepTerminal` is Detach: the session is let go and nothing more.
    */
-  async function disconnect(sessionManagerId: string, ending?: EndingProcess): Promise<{ retained: boolean; terminalKept?: string }> {
+  async function disconnect(
+    sessionManagerId: string, ending?: EndingProcess, opts: { keepTerminal?: boolean } = {}
+  ): Promise<{ retained: boolean; terminalKept?: string }> {
     const outcome = await tryRequest<{ retained?: boolean; terminalKept?: string }>('sm:disconnect',
-      ending ? { sessionManagerId, ending } : { sessionManagerId },
+      ending ? { sessionManagerId, ending, ...(opts.keepTerminal ? { keepTerminal: true } : {}) } : { sessionManagerId },
       { resultTypes: ['sm:disconnected'], errorTypes: ['sm:error'] });
-    const terminalKept = outcome.ok ? outcome.value?.terminalKept : undefined;
+    const endsTerminal = ending?.type === 'pty' && !!ending.daemonProcessId && !opts.keepTerminal;
+    const terminalKept = outcome.ok ? outcome.value?.terminalKept : endsTerminal ? outcome.error.message : undefined;
     return { retained: !outcome.ok || outcome.value?.retained === true, ...(terminalKept ? { terminalKept } : {}) };
   }
 

@@ -71,6 +71,7 @@ import { agentProcesses } from './agent-processes.svelte';
 import { consoleStore } from './console.svelte';
 import { noteDesktopsRestored } from './desktop-edits';
 import { dockStore } from './dock.svelte';
+import { sayStillRunning } from './process-state.svelte';
 import { paneTabs } from './pane-tabs.svelte';
 import {
   rebuildExecutionsFromHistory,
@@ -2515,6 +2516,16 @@ export function createDesktopRestore(deps: RestoreDeps) {
     void sessionManagerStore.disconnect(sessionManagerId, endingOf(desktopId, p));
   }
 
+  /** A tile the user closed while its session was being connected or asked: its terminal ends too, or the user is told. */
+  function releaseClosedTile(sessionManagerId: string, desktopId: string, p: DesktopProcess): void {
+    void sessionManagerStore.disconnect(sessionManagerId, endingOf(desktopId, p)).then(({ terminalKept }) => {
+      if (terminalKept) sayStillRunning(terminalKept);
+    });
+  }
+
+  /** Tiles whose session is being connected (`verifyDesktopPty`). */
+  const connectingTiles = new Set<string>();
+
   /** The session a desktop-level PTY tile lives on: its recorded host, else local. */
   function tileConnection(p: DesktopProcess): { kind: ConnectionKind; uri: string | null; key: string } {
     const src = p.source;
@@ -2635,7 +2646,9 @@ export function createDesktopRestore(deps: RestoreDeps) {
 
     restoreStatus.clearConnectFailure(processId);
 
+    connectingTiles.add(processId);
     return restoreSettled.track(sessionManagerStore.createSessionManager(conn.kind, conn.uri, undefined, conn.key, ...connectOptions(undefined, byUser)).then((result) => {
+      connectingTiles.delete(processId);
       const sessionManagerId = result.sessionManagerId;
       // The tile may have gone while the connect was out — the same check every other connect
       // path makes. Killed: the session connected for it belongs to nothing, so it is released.
@@ -2643,7 +2656,7 @@ export function createDesktopRestore(deps: RestoreDeps) {
       // again (rebindWarm), so nothing is decided or ended here.
       const presence = processPresence(ctx.getDesktops(), desktopId, processId);
       if (presence !== 'present') {
-        if (presence === 'killed') releaseFor(sessionManagerId, desktopId, p);
+        if (presence === 'killed') releaseClosedTile(sessionManagerId, desktopId, p);
         return;
       }
       ctx.updateProcess(desktopId, processId, (pr) => ({ ...pr, sessionManagerId, connectionStatus: undefined }));
@@ -2690,7 +2703,7 @@ export function createDesktopRestore(deps: RestoreDeps) {
           ?.processes.find((x) => x.id === processId);
         if (!current) {
           if (processPresence(ctx.getDesktops(), desktopId, processId) === 'killed') {
-            releaseFor(sessionManagerId, desktopId, p);
+            releaseClosedTile(sessionManagerId, desktopId, p);
           }
           return;
         }
@@ -2932,6 +2945,12 @@ export function createDesktopRestore(deps: RestoreDeps) {
         flushSync();
       });
     }).catch((err: Error) => {
+      const closedMeanwhile = connectingTiles.delete(processId)
+        && processPresence(ctx.getDesktops(), desktopId, processId) === 'killed';
+      if (closedMeanwhile) {
+        if (p.daemonProcessId) sayStillRunning(`Its computer could not be reached, so it could not be ended: ${err.message}`);
+        return;
+      }
       // Could not reach the session at all. Not a verdict: the tile stays, with a retry.
       ctx.updateProcess(desktopId, processId, (pr) => ({
         ...pr,
@@ -2959,6 +2978,7 @@ export function createDesktopRestore(deps: RestoreDeps) {
     shutdownBindings,
     rebindProcess,
     verifyDesktopPty,
+    tileConnecting: (processId: string) => connectingTiles.has(processId),
     noteInlinePty,
     recordedPty,
     dropInlinePty,

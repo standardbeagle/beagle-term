@@ -837,6 +837,21 @@ describe('sessionManagerStore', () => {
       await expect(failed).resolves.toEqual({ retained: true });
     });
 
+    it('a closed tile whose disconnect failed says its terminal was not ended; a detached one never claims it', async () => {
+      const ending = { processId: 'tile', type: 'pty' as const, daemonProcessId: 'dp-1' };
+      const fail = () => emit('sm:error', { sessionManagerId: 'sm-1', error: 'nope', correlationId: mockSend.mock.calls.at(-1)![1].correlationId });
+
+      const closed = sessionManagerStore.disconnect('sm-1', ending);
+      expect(mockSend.mock.calls.at(-1)![1]).not.toHaveProperty('keepTerminal');
+      fail();
+      await expect(closed).resolves.toEqual({ retained: true, terminalKept: 'nope' });
+
+      const detached = sessionManagerStore.disconnect('sm-1', ending, { keepTerminal: true });
+      expect(mockSend.mock.calls.at(-1)![1]).toMatchObject({ ending, keepTerminal: true });
+      fail();
+      await expect(detached).resolves.toEqual({ retained: true });
+    });
+
     it('a retained sm:disconnected keeps the manager listed; a plain one removes it', async () => {
       await setupSm('sm-r');
       emit('sm:disconnected', { sessionManagerId: 'sm-r', retained: true });
