@@ -1,0 +1,94 @@
+// e2e: linux
+/**
+ * A notification that waits for the user never lies over the command bar.
+ *
+ * "Connection failed" stays until it is closed. In the window's lower right corner it covered the right end of the
+ * command bar, so a press on Cancel in the bar's question ("Last cd failed. Start … anyway?") hit the notification
+ * and nothing happened.
+ */
+import { chmodSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import type { Page } from '@playwright/test';
+import { test, expect } from '../fixtures/shared';
+import { resetAppState, textarea, runCommand, closeDockedProcesses } from '../fixtures';
+
+const ACTIVE = '.desktop-content:not(.hidden)';
+const bar = (page: Page) => page.locator(`${ACTIVE} .command-input`);
+const toast = (page: Page) => page.locator('.toast-container .toast');
+
+/** The notification a failed connect leaves, as long as a real one. */
+async function connectionFailed(page: Page): Promise<void> {
+  await page.evaluate(async () => {
+    const m = (await import('/src/lib/stores/notifications.svelte.ts' as string)) as {
+      notificationStore: { showToast(title: string, message: string, severity: string, opts: object): void };
+    };
+    m.notificationStore.showToast('Connection failed',
+      'deploy@build-farm-eu-west-1.example.invalid: Connection to build-farm-eu-west-1.example.invalid failed: the name '
+      + 'could not be resolved. Check the host name, or add it to your SSH configuration.',
+      'error', { demand: 'Decide', groupKey: 'connection:failed' });
+  });
+  await expect(toast(page)).toBeVisible();
+}
+
+async function dismissAll(page: Page): Promise<void> {
+  await page.evaluate(async () => {
+    const m = (await import('/src/lib/stores/notifications.svelte.ts' as string)) as { notificationStore: { dismissAll(): void } };
+    m.notificationStore.dismissAll();
+  });
+}
+
+/** The notification and the bar share no pixel, once both have come to rest. */
+async function expectClear(page: Page, when: string): Promise<void> {
+  await expect.poll(async () => {
+    const b = await bar(page).boundingBox();
+    const t = await toast(page).boundingBox();
+    if (!b || !t) return 'not drawn';
+    const across = Math.min(b.x + b.width, t.x + t.width) - Math.max(b.x, t.x);
+    const down = Math.min(b.y + b.height, t.y + t.height) - Math.max(b.y, t.y);
+    return across > 0 && down > 0 ? `covers ${Math.round(down)}px` : 'clear';
+  }, { message: when, timeout: 5_000 }).toBe('clear');
+}
+
+test.describe('a notification that waits keeps clear of the command bar', () => {
+  test.beforeEach(async ({ localPage }) => {
+    await resetAppState(localPage);
+  });
+  test.afterEach(async ({ localPage: page }) => {
+    await dismissAll(page).catch(() => {});
+    await page.setViewportSize({ width: 1280, height: 720 });
+    await closeDockedProcesses(page).catch(() => {});
+  });
+
+  test('Cancel in the launch question can be pressed while it is open', async ({ localPage: page, tempDir }) => {
+    test.setTimeout(90_000);
+    const program = join(tempDir.path, 'fakeprog');
+    writeFileSync(program, '#!/bin/sh\nsleep 600\n');
+    chmodSync(program, 0o755);
+
+    await connectionFailed(page);
+    await expectClear(page, 'over the idle bar');
+
+    await runCommand(page, 'cd /bt-no-such-folder-toast');
+    await expect(bar(page).getByTestId('command-failed')).toBeVisible({ timeout: 10_000 });
+    await expectClear(page, "over the bar with a failed command's line");
+
+    await textarea(page).fill(program);
+    await textarea(page).press('Enter');
+    const question = bar(page).getByTestId('launch-confirm');
+    await expect(question).toBeVisible({ timeout: 30_000 });
+    await expectClear(page, 'over the bar with its question');
+
+    await question.getByTestId('launch-confirm-cancel').click({ timeout: 5_000 });
+    await expect(question).toHaveCount(0, { timeout: 10_000 });
+    await expect(toast(page), 'the notification still waits for the user').toBeVisible();
+  });
+
+  test('in a narrow and in a short window', async ({ localPage: page }) => {
+    await connectionFailed(page);
+    for (const [width, height] of [[1280, 720], [640, 900], [900, 420]]) {
+      await page.setViewportSize({ width, height });
+      await expectClear(page, `${width} x ${height}`);
+      await expect(toast(page).getByRole('button', { name: 'Dismiss notification' })).toBeInViewport();
+    }
+  });
+});
