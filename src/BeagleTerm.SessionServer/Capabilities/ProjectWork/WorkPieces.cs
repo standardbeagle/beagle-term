@@ -5,7 +5,8 @@ using BeagleTerm.SessionServer.Capabilities.ProjectView;
 namespace BeagleTerm.SessionServer.Capabilities.ProjectWork;
 
 /// <summary>A live terminal and the working tree it stands in.</summary>
-internal sealed record PlacedTerminal(LiveTerminal Terminal, RepoIdentity Repo);
+/// <param name="Elsewhere">It stands outside the project; only a backlog item of the project brings it in.</param>
+internal sealed record PlacedTerminal(LiveTerminal Terminal, RepoIdentity Repo, bool Elsewhere = false);
 
 /// <summary>
 /// Which of a project's pull requests, terminals, backlog items, issues and tasks are one piece of work. Pure, and the
@@ -31,7 +32,7 @@ internal static class WorkPieces
     }
 
     /// <param name="github">The last read; its lists may be old or empty.</param>
-    /// <param name="terminals">The project's live terminals on this host.</param>
+    /// <param name="terminals">The project's live terminals on this host, and those its active items started that stand elsewhere.</param>
     /// <param name="items">The project's backlog on this host.</param>
     internal static IReadOnlyList<WorkPiece> Build(GitHubWork github, TrackedTasks tasks, IReadOnlyList<PlacedTerminal> terminals,
         IReadOnlyList<BacklogItem> items)
@@ -41,24 +42,34 @@ internal static class WorkPieces
             drafts.TryGetValue(id, out var d) ? d : drafts[id] = new Draft(id, branch);
         Draft OnBranch(string branch) => Of("branch:" + branch, branch);
 
+        var active = items.Where(i => i.IsActive).ToList();
+        var opened = github.PullRequests.Where(p => !p.FromFork).Select(p => p.Branch).ToHashSet(StringComparer.Ordinal);
+        var worktrees = active.Select(i => i.Worktree).OfType<BacklogWorktree>().Select(w => (w.Path, w.Branch)).ToHashSet();
+
         foreach (var pr in github.PullRequests)
             (pr.FromFork || pr.Branch.Length == 0 || pr.Branch == github.DefaultBranch ? Of($"pr:{pr.Number}") : OnBranch(pr.Branch))
                 .PullRequests.Add(pr);
 
-        // Without a default branch from GitHub, the main checkout's branch may be the shared one: it joins nothing unless a
-        // pull request is open from it.
+        // Without a default branch from GitHub, any branch may be the shared one, in a linked worktree too: it joins nothing
+        // unless a pull request is open from it or the backlog made this worktree for it.
         string? Own(RepoIdentity repo) => repo.Detached || repo.Branch is not { Length: > 0 } branch ? null
             : github.DefaultBranch is { } shared ? branch == shared ? null : branch
-            : repo.IsLinkedWorktree || drafts.ContainsKey("branch:" + branch) ? branch : null;
+            : opened.Contains(branch) || (repo.Root is { } root && worktrees.Contains((root, branch))) ? branch : null;
 
-        var active = items.Where(i => i.IsActive).ToList();
         var started = active.Where(i => i.ProcessId is not null).Select(i => i.ProcessId!).ToHashSet(StringComparer.Ordinal);
         var pieceOf = new Dictionary<string, Draft>(StringComparer.Ordinal);
         List<(PlacedTerminal At, string Branch)> shells = [];
-        foreach (var at in terminals)
+        var away = new Dictionary<string, PlacedTerminal>(StringComparer.Ordinal);
+        // By start, so that the answer has the same order each time it is asked for.
+        foreach (var at in terminals.OrderBy(t => t.Terminal.StartedAt).ThenBy(t => t.Terminal.ProcessId, StringComparer.Ordinal))
         {
-            var branch = Own(at.Repo);
             var id = at.Terminal.ProcessId;
+            if (at.Elsewhere)
+            {
+                away[id] = at;
+                continue;
+            }
+            var branch = Own(at.Repo);
             if (at.Terminal.Agent is null && !started.Contains(id))
             {
                 if (branch is not null) shells.Add((at, branch));
@@ -74,6 +85,8 @@ internal static class WorkPieces
                 : item.Worktree is { } tree ? (OnBranch(tree.Branch), WorkLinkProofs.Branch)
                 : (Of("item:" + item.Id), WorkLinkProofs.Itself);
             piece.Items.Add((item, by));
+            // It stands in another repository, whose branches say nothing here: the item is what it belongs to.
+            if (item.ProcessId is { } starter && away.Remove(starter, out var gone)) piece.Terminals.Add((gone, WorkLinkProofs.Terminal));
         }
         foreach (var item in BacklogOrder.WithinProject(items.Where(i => i.State == BacklogStates.Queued)))
             Of("item:" + item.Id).Items.Add((item, WorkLinkProofs.Itself));
@@ -92,7 +105,8 @@ internal static class WorkPieces
 
     private static WorkPiece Piece(Draft d, GitHubWork github, Dictionary<string, TrackedTask> open)
     {
-        var tasks = d.Items.Where(i => i.Item.Source is { Kind: WorktrackSource.KindName, Ref: not null }).Select(i => i.Item.Source!.Ref!)
+        // Anyone may add an item and name a task in it; only an import, which carries its source's id, proves the link.
+        var tasks = d.Items.Where(i => i.Item.Source is { Kind: WorktrackSource.KindName, Ref: not null, SourceId: not null }).Select(i => i.Item.Source!.Ref!)
             .Distinct(StringComparer.Ordinal).Select(id => new WorkTask(id, open.GetValueOrDefault(id)?.Title, open.GetValueOrDefault(id)?.Status, WorkLinkProofs.Backlog))
             .ToList();
         var (title, from) = d.PullRequests.FirstOrDefault() is { } pr ? (pr.Title, "pull-request")
@@ -100,7 +114,8 @@ internal static class WorkPieces
             : d.Items.FirstOrDefault() is { Item: { } item } ? (item.Title, "backlog")
             : d.Branch is { } branch ? (branch, "branch")
             : (d.Terminals[0].At.Terminal.Name, "terminal");
-        var merged = d.Branch is null || d.PullRequests.Count > 0 ? null
+        // "None is open" cannot be said of a list that was cut short.
+        var merged = d.Branch is null || d.PullRequests.Count > 0 || github.Partial || github.PullRequestsTotal > github.PullRequests.Count ? null
             : github.Merged.Where(m => !m.FromFork && m.Branch == d.Branch).MaxBy(m => m.MergedAt);
         return new WorkPiece(d.Id, title, from, d.Branch,
             merged is null ? null : new WorkMerged(merged.Number, merged.Title, merged.MergedAt, WorkLinkProofs.Branch))
@@ -113,6 +128,7 @@ internal static class WorkPieces
             Backlog = d.Items.Select(i => new WorkBacklogItem(i.Item.Id, i.Item.Title, i.Item.State, i.Item.Priority, i.By)).ToList(),
             Issues = d.PullRequests.SelectMany(p => p.Closes).DistinctBy(i => (i.Number, i.Url))
                 .Select(i => new WorkIssue(i.Number, i.Title, i.Url, WorkLinkProofs.PullRequest)).ToList(),
+            IssuesMore = d.PullRequests.Any(p => p.ClosesTotal > p.Closes.Count),
             Tasks = tasks,
         };
     }

@@ -23,8 +23,8 @@ internal sealed class ProjectWorkRpcHandler : CapabilityHandler
 
     /// <summary>The project a reference names, or the ones it could mean; wired by the daemon.</summary>
     internal Func<string, (ProjectEntry? Entry, IReadOnlyList<ProjectEntry> Ambiguous)> Find { get; set; } = _ => (null, []);
-    /// <summary>A project's live terminals on this host, by its key; wired by the daemon.</summary>
-    internal Func<string, CancellationToken, Task<IReadOnlyList<PlacedTerminal>>> Terminals { get; set; } = (_, _) => Task.FromResult<IReadOnlyList<PlacedTerminal>>([]);
+    /// <summary>A project's live terminals on this host, by its key, and the named ones wherever they stand; wired by the daemon.</summary>
+    internal Func<string, IReadOnlySet<string>, CancellationToken, Task<IReadOnlyList<PlacedTerminal>>> Terminals { get; set; } = (_, _, _) => Task.FromResult<IReadOnlyList<PlacedTerminal>>([]);
     /// <summary>The backlog items on this host; wired by the daemon.</summary>
     internal Func<IReadOnlyList<BacklogItem>> Items { get; set; } = () => [];
 
@@ -61,8 +61,9 @@ internal sealed class ProjectWorkRpcHandler : CapabilityHandler
             var tasks = _tasks.GetAsync(entry.OriginUrl, refresh, ct);
             await Task.WhenAll(github, tasks);
             // Placed after the reads, which may take seconds: a terminal is where it is when the answer goes out.
-            var pieces = WorkPieces.Build(await github, await tasks, await Terminals(entry.Key, ct),
-                Items().Where(i => i.Project == entry.Key).ToList());
+            var items = Items().Where(i => i.Project == entry.Key).ToList();
+            var started = items.Where(i => i.IsActive).Select(i => i.ProcessId).OfType<string>().ToHashSet(StringComparer.Ordinal);
+            var pieces = WorkPieces.Build(await github, await tasks, await Terminals(entry.Key, started, ct), items);
             await client.WriteResponseAsync(request.Id, new ProjectWorkResponse(_time.GetUtcNow().ToUnixTimeMilliseconds(),
                 SessionServer.InstanceId, entry.Key, entry.Name, await github, await tasks, pieces.Count)
             {

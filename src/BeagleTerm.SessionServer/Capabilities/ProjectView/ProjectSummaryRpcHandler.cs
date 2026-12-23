@@ -52,8 +52,8 @@ internal sealed class ProjectSummaryRpcHandler : CapabilityHandler
     // ---- sources, wired by the daemon (SessionServer.WireProjectSummary); empty by default --------------------
 
     internal Func<IEnumerable<LiveTerminal>> Live { get; set; } = () => [];
-    /// <summary>The project a directory is in, or null when it is in none worth listing (the home directory, say).</summary>
-    internal Func<string?, (ProjectRef Project, RepoIdentity Repo)?> ResolveProject { get; set; } = _ => null;
+    /// <summary>The project a directory is in, or null when it is in none worth listing (the home directory, say). True re-reads its repository.</summary>
+    internal Func<string?, bool, (ProjectRef Project, RepoIdentity Repo)?> ResolveProject { get; set; } = (_, _) => null;
     internal Func<IReadOnlyList<CheckRun>> CheckRuns { get; set; } = () => [];
     internal Func<IReadOnlyList<OperationStore.Operation>> Operations { get; set; } = () => [];
     internal Func<string, int> UnreadNotices { get; set; } = _ => 0;
@@ -153,20 +153,32 @@ internal sealed class ProjectSummaryRpcHandler : CapabilityHandler
             ProjectSummaryAggregator.Build(facts), window, key is not null);
     }
 
-    /// <summary>One project's live terminals and the working tree each stands in, placed as the summary places them.</summary>
-    internal async Task<IReadOnlyList<ProjectWork.PlacedTerminal>> TerminalsOfAsync(string key, CancellationToken ct)
+    /// <summary>
+    /// One project's live terminals and the working tree each stands in, placed as the summary places them but with the
+    /// branch read now: joining by a branch that was left a minute ago would put a terminal on somebody else's work.
+    /// The terminals in <paramref name="wherever"/> come too when they stand outside the project.
+    /// </summary>
+    internal async Task<IReadOnlyList<ProjectWork.PlacedTerminal>> TerminalsOfAsync(string key, IReadOnlySet<string> wherever, CancellationToken ct)
     {
         var live = Live().ToList();
         if (live.Count == 0) return [];
-        var snapshot = await Task.Run(Snapshot, ct).ConfigureAwait(false);
-        var resolve = Resolver();
-        return live.Select(t => (Terminal: t, Where: resolve(StandsIn(t, snapshot))))
-            .Where(x => x.Where?.Project.Key == key)
-            .Select(x => new ProjectWork.PlacedTerminal(x.Terminal, x.Where!.Value.Repo)).ToList();
+        return await Task.Run(() =>
+        {
+            var snapshot = Snapshot();
+            var resolve = Resolver(fresh: true);
+            var placed = new List<ProjectWork.PlacedTerminal>();
+            foreach (var t in live)
+            {
+                var where = resolve(StandsIn(t, snapshot));
+                if (where?.Project.Key == key) placed.Add(new(t, where.Value.Repo));
+                else if (wherever.Contains(t.ProcessId)) placed.Add(new(t, where?.Repo ?? RepoIdentity.NoRepo, Elsewhere: true));
+            }
+            return placed;
+        }, ct).ConfigureAwait(false);
     }
 
     /// <summary><see cref="ResolveProject"/> for one answer: each directory is looked up once, and one that fails is in no project.</summary>
-    private Func<string?, (ProjectRef Project, RepoIdentity Repo)?> Resolver()
+    private Func<string?, (ProjectRef Project, RepoIdentity Repo)?> Resolver(bool fresh = false)
     {
         var resolved = new Dictionary<string, (ProjectRef Project, RepoIdentity Repo)?>(StringComparer.Ordinal);
         return dir =>
@@ -174,7 +186,7 @@ internal sealed class ProjectSummaryRpcHandler : CapabilityHandler
             if (string.IsNullOrEmpty(dir)) return null;
             if (resolved.TryGetValue(dir, out var hit)) return hit;
             (ProjectRef, RepoIdentity)? r;
-            try { r = ResolveProject(dir); }
+            try { r = ResolveProject(dir, fresh); }
             catch (Exception) { r = null; }
             return resolved[dir] = r;
         };
@@ -244,7 +256,7 @@ internal sealed class ProjectSummaryRpcHandler : CapabilityHandler
                 if (prompt is { Length: > MaxReportPromptChars }) prompt = prompt[..MaxReportPromptChars];
                 var cwd = StandsIn(terminal, terminal.Pid is > 0 ? await Task.Run(Snapshot, ct).ConfigureAwait(false) : null);
                 ProjectRef? project;
-                try { project = ResolveProject(cwd)?.Project; }
+                try { project = ResolveProject(cwd, false)?.Project; }
                 catch (Exception) { project = null; }
                 recorded = project is not null;
                 if (project is not null) Turns.Prompt(terminal.ProcessId, project.Key, terminal.Agent, prompt, Now);

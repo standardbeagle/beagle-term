@@ -59,10 +59,62 @@ public sealed class WorkPiecesTests
     }
 
     [Fact]
-    public void WithoutADefaultBranch_OnlyALinkedWorktreeOrAnOpenPullRequestMakesABranchItsOwn()
+    public void WithoutADefaultBranch_OnlyAnOpenPullRequestOrTheBacklogsWorktreeMakesABranchItsOwn()
     {
-        var pieces = Build(GitHub(null, Pr(1, "topic")), [At("%1", "develop"), At("%2", "develop"), At("%3", "topic"), At("%4", "other", linked: true)]);
-        Assert.Equal(["branch:topic", "terminal:%1", "terminal:%2", "branch:other"], pieces.Select(p => p.Id));
+        var pieces = Build(GitHub(null, Pr(1, "topic")),
+            [At("%1", "develop"), At("%2", "develop"), At("%3", "topic"), At("%4", "main", linked: true), At("%5", "main", linked: true), At("%6", "bl/a", linked: true, root: "/w/a")],
+            [Item("a", BacklogStates.Running, branch: "bl/a")]);
+        Assert.Equal(["branch:topic", "terminal:%1", "terminal:%2", "terminal:%4", "terminal:%5", "branch:bl/a"], pieces.Select(p => p.Id));
+        Assert.Equal("a", Assert.Single(pieces[5].Backlog).Id);
+    }
+
+    [Fact]
+    public void TheOrderTerminalsComeIn_ChangesNothing()
+    {
+        IReadOnlyList<PlacedTerminal> terminals =
+            [At("%1", "one"), At("%2", "topic", agent: null), At("%3", "one"), At("%4", "two"), At("%5", "topic")];
+        IReadOnlyList<BacklogItem> items = [Item("a", BacklogStates.Running, processId: "%4")];
+        foreach (var branch in new[] { null, "main" })
+        {
+            string Told(IReadOnlyList<PlacedTerminal> t) => string.Join(" ", Build(GitHub(branch, Pr(1, "topic")), t, items)
+                .Select(p => p.Id + "=" + string.Join(",", p.Terminals.Select(x => x.ProcessId)) + "/" + p.Backlog.Count));
+            Assert.Equal(Told(terminals), Told(terminals.Reverse().ToList()));
+        }
+    }
+
+    [Fact]
+    public void ATerminalThatWentToAnotherProject_StaysWithItsItem_NeverWithABranchOfThatName()
+    {
+        var pieces = Build(GitHub("main", Pr(1, "fix")),
+            [At("%1", "fix", root: "/w/api") with { Elsewhere = true }, At("%2", null, root: "/w/api") with { Elsewhere = true }],
+            [Item("a", BacklogStates.Running, processId: "%1"), Item("b", BacklogStates.Running, processId: "%2", branch: "bl/b")]);
+        Assert.Equal(["item:a", "branch:bl/b", "branch:fix"], pieces.Select(p => p.Id));
+        Assert.Equal([("%1", "terminal"), ("%2", "terminal")], pieces.SelectMany(p => p.Terminals).Select(t => (t.ProcessId, t.By)));
+    }
+
+    [Fact]
+    public void AFinishedItem_IsNotJoinedByTheTerminalItOnceHad()
+    {
+        var piece = Assert.Single(Build(GitHub("main"), [At("%1", "topic")], [Item("a", BacklogStates.Finished, processId: "%1", branch: "bl/a")]));
+        Assert.Equal(("branch:topic", 0), (piece.Id, piece.Backlog.Count));
+    }
+
+    [Fact]
+    public void ATaskNamedByWhoeverAddedTheItem_IsNoProof()
+    {
+        var item = Item("a", BacklogStates.Running, task: "t1");
+        item = item with { Source = item.Source! with { SourceId = null } };
+        Assert.Empty(Assert.Single(Build(GitHub("main"), items: [item])).Tasks);
+    }
+
+    [Fact]
+    public void WhatACutListCannotSay_IsNotSaid()
+    {
+        var cut = GitHub("main", Pr(1, "other")) with { PullRequestsTotal = 60, Merged = [new(9, "Newer", "fix", null, 1, 3, false)] };
+        Assert.Null(Build(cut, [At("%1", "fix")])[0].MergedBefore);
+        Assert.NotNull(Build(cut with { PullRequestsTotal = 1 }, [At("%1", "fix")])[0].MergedBefore);
+        Assert.False(Build(cut)[0].IssuesMore);
+        Assert.True(Build(GitHub("main", Pr(1, "other", closes: 4) with { ClosesTotal = 30 }))[0].IssuesMore);
     }
 
     [Fact]

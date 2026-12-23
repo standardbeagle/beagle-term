@@ -93,7 +93,8 @@ public sealed record GitHubWork(
 /// <param name="FromFork">The branch is in another repository, so a branch of that name here is not this one.</param>
 /// <param name="Mergeable"><c>yes</c>, <c>conflicts</c> or <c>unknown</c> (GitHub is still working it out).</param>
 /// <param name="Review"><c>approved</c>, <c>changes-requested</c>, <c>required</c>, or null where no review is asked for.</param>
-/// <param name="Closes">The issues GitHub closes when it merges.</param>
+/// <param name="Closes">The issues GitHub closes when it merges, some of them in other repositories; at most 20.</param>
+/// <param name="ClosesTotal">How many it closes in all.</param>
 public sealed record GitHubPullRequest(
     [property: JsonPropertyName("number")] int Number,
     [property: JsonPropertyName("title")] string Title,
@@ -110,7 +111,8 @@ public sealed record GitHubPullRequest(
     [property: JsonPropertyName("labels")] IReadOnlyList<string> Labels,
     [property: JsonPropertyName("checks")] GitHubChecks Checks,
     [property: JsonPropertyName("mergeQueue"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] GitHubMergeQueuePlace? MergeQueue,
-    [property: JsonPropertyName("closes")] IReadOnlyList<GitHubIssueRef> Closes);
+    [property: JsonPropertyName("closes")] IReadOnlyList<GitHubIssueRef> Closes,
+    [property: JsonPropertyName("closesTotal")] int ClosesTotal = 0);
 
 /// <summary>
 /// The checks of a pull request's last commit. <see cref="State"/>: <c>none</c>, <c>failed</c>, <c>running</c> (none failed,

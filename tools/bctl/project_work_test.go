@@ -6,7 +6,7 @@ import (
 	"testing"
 )
 
-const projectWorkOK = `{"at":1766500000000,"key":"origin:github.com/acme/web","name":"web","github":{"state":"ok","repo":"acme/web",
+const projectWorkOK = `{"at":1766500000000,"key":"origin:github.com/acme/web","name":"web","github":{"state":"ok","repo":"acme/web","url":"https://github.com/acme/web",
  "readAt":1766499700000,"checkedAt":1766499990000,"partial":false,"pullRequestsTotal":70,"issuesTotal":1,
  "pullRequests":[
   {"number":12,"title":"Fix \u001b]0;owned\u0007login","branch":"fix/login","draft":false,"createdAt":1766492800000,"mergeable":"conflicts","review":"required",
@@ -14,8 +14,8 @@ const projectWorkOK = `{"at":1766500000000,"key":"origin:github.com/acme/web","n
   {"number":13,"title":"Faster start","branch":"feat/start","draft":true,"createdAt":1766499700000,"mergeable":"yes",
    "checks":{"state":"passed"},"mergeQueue":{"position":2,"state":"queued","since":1}}],
  "issues":[{"number":4,"title":"Slow on Windows","createdAt":1766400000000,"assignees":["ann"],"milestone":"1.0"}]},
- "pieces":[{"id":"branch:fix/login","title":"Fix login","branch":"fix/login","pullRequests":[{"number":12}],"issues":[{"number":4}],
-   "terminals":[{"processId":"%7","agent":"claude","state":"working"},{"processId":"%8","state":"ready"}],"backlog":[{"state":"running"}],"tasks":[{"id":"01abc"}]},
+ "pieces":[{"id":"branch:fix/login","title":"Fix login","branch":"fix/login","pullRequests":[{"number":12}],"issues":[{"number":4,"url":"https://github.com/acme/web/issues/4"},{"number":5,"url":"https://github.com/acme/api/issues/5"}],"issuesMore":true,
+   "terminals":[{"processId":"%7","name":"fix the\u0007 login","agent":"claude","state":"working"},{"processId":"%8","state":"ready"}],"backlog":[{"state":"running"}],"tasks":[{"id":"01abc","title":"Passkeys"},{"id":"01gone"}]},
   {"id":"branch:old","title":"old\u0007","branch":"old","mergedBefore":{"number":9},"terminals":[{"processId":"%9","agent":"agy","state":"needs-input"}]}],
  "piecesTotal":3,
  "tasks":{"state":"ok","readAt":1766499990000,"total":3,"more":true,"workspaces":["web"],"tasks":[
@@ -39,8 +39,8 @@ func TestProjectWork_DefaultsToTheWorkingDirectoryAndPrintsWhatHoldsEachPullRequ
 		"GitHub   acme/web", "Checks   as of 5m ago", "Open pull requests (70, the 2 changed last)", "#12", "2h0m",
 		"1 check failed (unit), conflicts, review needed", "draft, 2 in the merge queue, checks passed",
 		"Open issues (1)", "Slow on Windows", "ann", "1.0",
-		"Work (3, the first 2)", "claude working (%7), shell ready (%8), backlog running, PR #12, closes #4, task 01abc",
-		"agy needs-input (%9), PR #9 from this branch name was merged",
+		"Work (3, the first 2)", `claude "fix the login" working (%7), shell ready (%8), started by the backlog, PR #12, closes #4, closes acme/api#5, closes more issues, task "Passkeys", task 01gone`,
+		"agy needs an answer (%9), PR #9 from this branch name was merged",
 		"Open tasks in worktrack (more than 3, the first 2)", "doing", "high", "with a passkey", "01abc",
 	} {
 		if !strings.Contains(out, want) {

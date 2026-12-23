@@ -25,7 +25,7 @@ internal static class GitHubAnswer
               number title url isDraft createdAt updatedAt headRefName headRefOid isCrossRepository mergeable reviewDecision
               author{login} labels(first:10){nodes{name}}
               mergeQueueEntry{position state enqueuedAt estimatedTimeToMerge}
-              closingIssuesReferences(first:5){nodes{number title url}}
+              closingIssuesReferences(first:20){totalCount nodes{number title url}}
               commits(last:1){nodes{commit{statusCheckRollup{contexts(first:100){
                 checkRunCountsByState{state count} statusContextCountsByState{state count}
                 nodes{__typename ... on CheckRun{name status conclusion} ... on StatusContext{context state}}
@@ -100,7 +100,8 @@ internal static class GitHubAnswer
         },
         Labels(p), Checks(p), QueuePlace(p),
         Nodes(Get(p, "closingIssuesReferences"))
-            .Select(i => new GitHubIssueRef(Int(i, "number"), Text(i, "title") ?? "", Text(i, "url") ?? "")).ToList());
+            .Select(i => new GitHubIssueRef(Int(i, "number"), Text(i, "title") ?? "", Text(i, "url") ?? "")).ToList(),
+        Total(Get(p, "closingIssuesReferences")));
 
     private static GitHubIssue Issue(JsonElement i)
     {

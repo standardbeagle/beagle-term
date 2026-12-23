@@ -38,7 +38,7 @@ public sealed class ProjectSummaryRpcHandlerTests : IAsyncDisposable
     private ProjectSummaryRpcHandler Handler() => new()
     {
         Live = () => [new LiveTerminal(_agentId, "claude", "claude", ActivityClassifier.Working, DateTime.UtcNow.AddMinutes(-5), null, "/w/web")],
-        ResolveProject = dir => dir == "/w/web" ? (Web, WebRepo) : null,
+        ResolveProject = (dir, _) => dir == "/w/web" ? (Web, WebRepo) : null,
         Snapshot = () => null,
         ReadCommit = (_, _) => Task.FromResult<ProjectCommit?>(new ProjectCommit("abc1234", "init", 0)),
         UnreadNotices = _ => 2,
@@ -140,9 +140,20 @@ public sealed class ProjectSummaryRpcHandlerTests : IAsyncDisposable
             new LiveTerminal("d", "sh", null, ActivityClassifier.Working, DateTime.UtcNow, 8, "/home/me"),
         ];
         handler.DeepestCwd = (pid, _) => pid == 7 ? "/home/me" : "/w/web";
-        var placed = await handler.TerminalsOfAsync(Web.Key, CancellationToken.None).WaitAsync(Bound);
+        var fresh = new List<bool>();
+        handler.ResolveProject = (dir, again) =>
+        {
+            fresh.Add(again);
+            return dir == "/w/web" ? (Web, WebRepo) : null;
+        };
+        var placed = await handler.TerminalsOfAsync(Web.Key, new HashSet<string>(), CancellationToken.None).WaitAsync(Bound);
         Assert.Equal(["a", "d"], placed.Select(p => p.Terminal.ProcessId));
         Assert.All(placed, p => Assert.Equal(WebRepo, p.Repo));
-        Assert.Empty(await handler.TerminalsOfAsync("origin:other", CancellationToken.None).WaitAsync(Bound));
+        Assert.All(fresh, Assert.True);
+
+        // One the backlog started for the project comes along from wherever it went.
+        placed = await handler.TerminalsOfAsync(Web.Key, new HashSet<string> { "a", "b" }, CancellationToken.None).WaitAsync(Bound);
+        Assert.Equal([("a", false), ("b", true), ("d", false)], placed.Select(p => (p.Terminal.ProcessId, p.Elsewhere)));
+        Assert.Empty(await handler.TerminalsOfAsync("origin:other", new HashSet<string>(), CancellationToken.None).WaitAsync(Bound));
     }
 }

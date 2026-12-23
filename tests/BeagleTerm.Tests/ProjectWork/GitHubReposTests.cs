@@ -23,7 +23,7 @@ public sealed class GitHubReposTests
         {"number":12,"title":"Fix login","url":"https://github.com/acme/web/pull/12","isDraft":false,"createdAt":"2026-12-01T10:00:00Z",
          "updatedAt":"2026-12-02T10:00:00Z","headRefName":"fix/login","headRefOid":"abc","isCrossRepository":false,"mergeable":"{{{{mergeable}}}}",
          "reviewDecision":"APPROVED","author":null,"labels":{"nodes":[{"name":"bug"}]},"mergeQueueEntry":null,
-         "closingIssuesReferences":{"nodes":[{"number":4,"title":"Login fails","url":"u"},null]},{{{{extra}}}}
+         "closingIssuesReferences":{"totalCount":30,"nodes":[{"number":4,"title":"Login fails","url":"u"},null]},{{{{extra}}}}
          "commits":{"nodes":[{"commit":{"statusCheckRollup":{"contexts":{{{{contexts}}}}}}}]}}
         """;
 
@@ -79,6 +79,7 @@ public sealed class GitHubReposTests
         Assert.Equal((12, null, "yes", "approved", "fix/login"), (pr.Number, pr.Author, pr.Mergeable, pr.Review, pr.Branch));
         Assert.Equal(("passed", 3, 1), (pr.Checks.State, pr.Checks.Passed, pr.Checks.Skipped));
         Assert.Equal(4, Assert.Single(pr.Closes).Number);
+        Assert.Equal(30, pr.ClosesTotal);
         Assert.Equal("main", work.DefaultBranch);
         Assert.True(work.Merged[0].FromFork);
         Assert.Equal(TimeSpan.FromHours(4).TotalMilliseconds, work.Merged[0].MergedAt - work.Merged[0].FirstCommitAt!.Value);

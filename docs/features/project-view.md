@@ -93,11 +93,14 @@ belong together. Only a fact joins them, and each part names it in `by`; nothing
 | `pull-request` | GitHub closes the issue when the pull request merges |
 | `backlog` | The backlog item was imported from the task |
 
-- The default branch joins nothing: three agents on `main` are three pieces. Without GitHub's answer, that goes for the
-  branch of the main checkout, unless a pull request is open from it.
+- The default branch joins nothing: three agents on `main` are three pieces. Without GitHub's answer any branch may be
+  the default one, so it joins only with a pull request open from it, or in the worktree the backlog made for it.
 - A fork's pull request is a piece of its own, whatever its branch is called.
 - A plain shell joins the work of its branch, and is no work by itself.
-- `mergedBefore` names the last merged pull request from a branch of the same name, where none is open.
+- `mergedBefore` names the last merged pull request from a branch of the same name, where none is open. It is left out
+  where more pull requests are open than were read.
+- A terminal the backlog started stays with its item after it moves to another repository.
+- `issuesMore` marks a piece whose pull request closes more issues than the 20 that are read.
 - Terminals and backlog items are those of the host that answers, so a piece without a terminal may have one elsewhere.
   At most 200 pieces are listed; `piecesTotal` counts them all.
 

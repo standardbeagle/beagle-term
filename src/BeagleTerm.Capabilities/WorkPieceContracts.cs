@@ -9,7 +9,7 @@ public static class WorkLinkProofs
     public const string Itself = "itself";
     /// <summary>Its branch is the piece's branch: a pull request's head, or the branch checked out where a terminal stands.</summary>
     public const string Branch = "branch";
-    /// <summary>The terminal the backlog started for it is one of the piece's.</summary>
+    /// <summary>The backlog started this terminal for this item.</summary>
     public const string Terminal = "terminal";
     /// <summary>GitHub closes it when one of the piece's pull requests merges.</summary>
     public const string PullRequest = "pull-request";
@@ -29,6 +29,7 @@ public static class WorkLinkProofs
 /// <param name="Branch">Null where the work is on the default branch, on none, or on a fork's.</param>
 /// <param name="MergedBefore">
 /// The last merged pull request from a branch of this name, where none is open. The name may have been used again since.
+/// Null too where not every open pull request was read, since one may be open.
 /// </param>
 public sealed record WorkPiece(
     [property: JsonPropertyName("id")] string Id,
@@ -37,13 +38,15 @@ public sealed record WorkPiece(
     [property: JsonPropertyName("branch"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? Branch = null,
     [property: JsonPropertyName("mergedBefore"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] WorkMerged? MergedBefore = null)
 {
-    /// <summary>The working trees on this host its terminals and running backlog items are in.</summary>
+    /// <summary>The working trees on this host its terminals and running backlog items are in, of another project too where a terminal went there.</summary>
     [JsonPropertyName("folders")] public IReadOnlyList<string> Folders { get; init; } = [];
     /// <summary>Its open pull requests, by number; <c>github.pullRequests</c> holds each one.</summary>
     [JsonPropertyName("pullRequests")] public IReadOnlyList<WorkPullRequest> PullRequests { get; init; } = [];
     [JsonPropertyName("terminals")] public IReadOnlyList<WorkTerminal> Terminals { get; init; } = [];
     [JsonPropertyName("backlog")] public IReadOnlyList<WorkBacklogItem> Backlog { get; init; } = [];
     [JsonPropertyName("issues")] public IReadOnlyList<WorkIssue> Issues { get; init; } = [];
+    /// <summary>One of its pull requests closes more issues than were read.</summary>
+    [JsonPropertyName("issuesMore"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] public bool IssuesMore { get; init; }
     [JsonPropertyName("tasks")] public IReadOnlyList<WorkTask> Tasks { get; init; } = [];
 }
 
