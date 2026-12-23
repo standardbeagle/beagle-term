@@ -49,9 +49,18 @@ internal static class OpenFileIdentity
     {
         var buf = new byte[52]; // BY_HANDLE_FILE_INFORMATION
         if (!GetFileInformationByHandle(file, buf)) return null;
+        // FAT numbers a file by its place in the folder, and Windows gives one made again under the same name the old creation time.
+        var system = new char[32];
+        if (!GetVolumeInformationByHandleW(file, null, 0, 0, 0, 0, system, system.Length)
+            || new string(system).TrimEnd('\0') is not ("NTFS" or "ReFS")) return null;
         // ftCreationTime, dwVolumeSerialNumber, nFileIndexHigh and nFileIndexLow.
         return BitConverter.ToInt64(buf, 44) == 0 ? null : [.. buf[4..12], .. buf[28..32], .. buf[44..52]];
     }
+
+    [DllImport("kernel32", SetLastError = true, CharSet = CharSet.Unicode, ExactSpelling = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool GetVolumeInformationByHandleW(SafeFileHandle file, char[]? name, int nameChars, nint serial, nint component,
+        nint flags, [Out] char[] system, int systemChars);
 
     [DllImport("libc", SetLastError = true)]
     private static extern int statx(SafeFileHandle fd, string path, int flags, uint mask, byte[] buf);

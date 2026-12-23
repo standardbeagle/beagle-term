@@ -69,12 +69,18 @@ internal sealed partial class HostFileStream
         Func<TimeSpan, CancellationToken, Task>? pause = null)
     {
         pause ??= Task.Delay;
+        // Of the attempt that was answered: a busy host may have been asked for minutes.
         var started = DateTimeOffset.UtcNow;
-        var first = await ReadAsync(read, 0, sliceBytes, pause, ct);
+        HostSliceReader timed = (offset, length, token) =>
+        {
+            started = DateTimeOffset.UtcNow;
+            return read(offset, length, token);
+        };
+        var first = await ReadAsync(timed, 0, sliceBytes, pause, ct);
         // A released host reads slices but does not say which state of the file each came from, so a change half-way would go
         // unseen. Its file is taken in one read instead, which that host does up to its own limit and refuses above it.
         if (first is { Version: null, WholeFile: false } && first.Content!.LongLength < first.TotalSize)
-            first = await ReadAsync(read, 0, HostFileSlice.WholeLength, pause, ct);
+            first = await ReadAsync(timed, 0, HostFileSlice.WholeLength, pause, ct);
         var stream = new HostFileStream(read, sliceBytes, pause, first.MimeType, new Source(first, started), 0, first.TotalSize);
         stream.Take(first, stream._source.Last);
         return stream;
