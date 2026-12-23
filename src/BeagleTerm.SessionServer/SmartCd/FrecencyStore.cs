@@ -1,4 +1,3 @@
-using BeagleTerm.SessionServer.Fleet;
 using System.Text.Json;
 
 namespace BeagleTerm.SessionServer.SmartCd;
@@ -311,7 +310,8 @@ internal sealed class FrecencyStore
     private void Save(Doc doc)
     {
         if (_path is null) return;
-        var tmp = FleetFiles.StagePath(_path); // this process's own: a live upgrade's other daemon stages beside it
+        // This process's own stage: in a live upgrade the other daemon may be writing its one beside it.
+        var tmp = string.Create(System.Globalization.CultureInfo.InvariantCulture, $"{_path}.{Environment.ProcessId}.tmp");
         try
         {
             Directory.CreateDirectory(Path.GetDirectoryName(_path)!);
