@@ -94,6 +94,7 @@ internal sealed class BacklogStore
                 using var r = read.ExecuteReader();
                 while (r.Read())
                     if (ReadRun(r.GetString(0)) is { } run) _runs.Add(run);
+                _runs.Reverse(); // oldest first, as they are added
             }
             _pause = ReadPause(db);
             _persistent = true;

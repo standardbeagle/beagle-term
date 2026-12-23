@@ -244,10 +244,13 @@ public sealed class BacklogRpcTests : IDisposable
         Assert.Equal("bad-request", Reason(await CallAsync(peer, "backlog.plan", new { move = new { id = a } })));
         Assert.Equal("bad-request", Reason(await CallAsync(peer, "backlog.plan", new { move = new { id = a, beforeId = b, priority = "low" } })));
         Assert.Equal("not-found", Reason(await CallAsync(peer, "backlog.plan", new { move = new { id = "bl_gone", position = "top" } })));
-        var plan = (await CallAsync(peer, "backlog.plan", new { move = new { id = a, position = "top" } })).GetProperty("result");
-        Assert.Equal([(a, "earlier"), (b, "later")], plan.GetProperty("items").EnumerateArray()
-            .Select(i => (i.GetProperty("id").GetString()!, i.GetProperty("effect").GetString()!)));
-        Assert.Equal([b, a], BacklogOrder.WithinProject(_handler.Service.List()).Select(i => i.Id));
+        var c = (await CallAsync(peer, "backlog.add", new { project = "beagle-term", prompt = "c" })).GetProperty("result").GetProperty("item").GetProperty("id").GetString()!;
+        var plan = (await CallAsync(peer, "backlog.plan", new { move = new { id = c, position = "top" } })).GetProperty("result");
+        // Two places are free: b still starts at once from the second place, so the move does nothing to it.
+        Assert.Equal([(c, "earlier"), (b, null), (a, "later")], plan.GetProperty("items").EnumerateArray()
+            .Select(i => (i.GetProperty("id").GetString()!, i.TryGetProperty("effect", out var e) ? e.GetString() : null)));
+        Assert.Equal([b, a, c], BacklogOrder.WithinProject(_handler.Service.List()).Select(i => i.Id));
+        await CallAsync(peer, "backlog.remove", new { id = c });
 
         // A move answers with the one that puts it back.
         var undo = (await CallAsync(peer, "backlog.reorder", new { id = a, position = "top", priority = "high" })).GetProperty("result").GetProperty("undo");
