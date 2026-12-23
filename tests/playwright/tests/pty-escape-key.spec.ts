@@ -254,23 +254,25 @@ test('a focused terminal keeps every key from the page, and Ctrl+Shift+Tab hands
       const left = 'echo a line that was left here';
       await textarea(page).fill(left);
       await focusPane(p);
-      let besideIt = 0;
+      let besideIt = 0; // How often the entry was neither short nor wide: where the keys stand alone.
       for (const width of [1366, 1100, 960, 880, 820, 760, 683]) {
         await page.setViewportSize({ width, height: 1040 });
-        const gap = await page.locator(`${ACTIVE} .input-wrapper`).evaluate((el, line) => {
-          const hint = el.querySelector('[data-testid="focus-hint"]')!.getBoundingClientRect();
-          if (hint.width === 0) return null;
+        const { room, gap } = await page.locator(`${ACTIVE} .input-wrapper`).evaluate((el, line) => {
+          const room = el.clientWidth / parseFloat(getComputedStyle(el).fontSize);
+          const hint = el.querySelector('[data-testid="focus-hint"] kbd')!.getBoundingClientRect();
+          if (hint.width === 0) return { room, gap: null };
           const entry = el.querySelector('textarea')!;
           const style = getComputedStyle(entry);
           const pen = document.createElement('canvas').getContext('2d')!;
           pen.font = `${style.fontSize} ${style.fontFamily}`;
-          return hint.left - entry.getBoundingClientRect().left - parseFloat(style.paddingLeft) - pen.measureText(line).width;
+          return { room, gap: hint.left - entry.getBoundingClientRect().left - parseFloat(style.paddingLeft) - pen.measureText(line).width };
         }, left);
-        if (gap === null) continue;
-        besideIt++;
+        if (room <= 28) continue;
+        if (room <= 44) besideIt++;
+        expect(gap, `the way out is not shown in a window ${width} px wide`).not.toBeNull();
         expect(gap, `the hint lies over the line left in the entry in a window ${width} px wide`).toBeGreaterThanOrEqual(0);
       }
-      expect(besideIt, 'the hint was never shown beside the line').toBeGreaterThan(0);
+      expect(besideIt, 'no window gave the entry the width in which the keys stand alone').toBeGreaterThan(0);
       const short = await page.locator(`${ACTIVE} .input-wrapper`)
         .evaluate((el) => el.clientWidth < 28 * parseFloat(getComputedStyle(el).fontSize));
       expect(short, 'the entry is not short in a window 683 px wide').toBe(true);
