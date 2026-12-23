@@ -989,7 +989,8 @@ public class PaneRpcTests
             asked.Add(cwd);
             return [new BeagleTerm.SessionServer.Projects.DockLine(["kw", "serve"], "server", null, "t.kdl", 1)];
         };
-        var here = Path.GetTempPath();
+        using var temp = TestTempDir.Create("describe-work");
+        var here = temp.Path;
         var kinds = (await CallAsync(rig, "process.describeWork", new
         {
             items = new object[]
