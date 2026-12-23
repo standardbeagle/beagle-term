@@ -69,7 +69,9 @@ internal sealed class WebDownloads : IDisposable
     {
         public readonly CancellationTokenSource Stop = stop;
         public DateTimeOffset Moved = now;
-        public long At, End;
+        public long From, At, End;
+        /// <summary>What it takes from here on reaches nobody: the browser went on from here over another connection.</summary>
+        public long Until;
         /// <summary>It handed over its last byte, and only its end, or another connection, tells whether that arrived.</summary>
         public bool LastInDoubt;
         /// <summary>The copy its bytes are for; null while it has asked for the whole file and is not answered.</summary>
@@ -91,6 +93,8 @@ internal sealed class WebDownloads : IDisposable
         /// </summary>
         private readonly List<(long From, long To)> _unsure = [];
 
+        /// <summary>The file was asked for as a whole again since, so this copy counts no more, unless the browser goes on with it.</summary>
+        public bool Doubted;
         public long Sent => _handed.Sum(r => r.To - r.From);
         public IEnumerable<Connection> Connections => connections.Where(c => c.Copy == this);
 
@@ -148,7 +152,13 @@ internal sealed class WebDownloads : IDisposable
                 if (from < c.End && c.End <= to) c.LastInDoubt = false;
         }
 
-        public void Give(long from, long to)
+        /// <summary>The next piece is given to a connection.</summary>
+        public void Give(Connection connection, long to)
+        {
+            if (to <= connection.Until) Give(connection.At, to);
+        }
+
+        private void Give(long from, long to)
         {
             if (_unsure.Count == 2 * MaxConnections) _unsure.RemoveAt(0);
             _unsure.Add((from, to));
@@ -158,6 +168,7 @@ internal sealed class WebDownloads : IDisposable
         {
             var from = connection.At;
             connection.At = to;
+            if (to > connection.Until) return;
             _unsure.Remove((from, to));
             var last = to == connection.End;
             // One that goes on has what it was handed. One that ends here may not, unless this byte is with the browser for sure.
@@ -174,6 +185,9 @@ internal sealed class WebDownloads : IDisposable
                 if (from < at && at <= to) Hand(from, at);
             _unsure.Clear();
             Settle(at - 1, at);
+            Doubted = false;
+            foreach (var c in Connections)
+                if (c.From <= at && at < c.Until) c.Until = at;
         }
     }
 
@@ -201,9 +215,9 @@ internal sealed class WebDownloads : IDisposable
         public bool Idle => State is "interrupted" or "sent" && LinkHash is not null;
         public bool Over => !Running && !Idle;
         /// <summary>Whether a browser was handed a whole copy.</summary>
-        public bool Whole => Copies.Any(c => c.Sent == Size);
+        public bool Whole => Copies.Any(c => !c.Doubted && c.Sent == Size);
         /// <summary>How far it is, for the page: of the copies being sent, the one that has most.</summary>
-        public long Progress => (Connections.Any(c => c.Copy is not null) ? Copies.Where(c => c.Connections.Any()) : Copies)
+        public long Progress => (Connections.Any(c => c.Copy is not null) ? Copies.Where(c => c.Connections.Any()) : Copies.Where(c => !c.Doubted))
             .Select(c => c.Sent).DefaultIfEmpty().Max();
 
         /// <summary>When another connection last took something; null when none is being sent. One still asking its host is not.</summary>
@@ -381,13 +395,14 @@ internal sealed class WebDownloads : IDisposable
             lock (_lock)
             {
                 if (!d.Connections.Contains(connection)) throw new OperationCanceledException();
-                (connection.At, connection.End, connection.Moved) = (from, end, _auth.Time.GetUtcNow());
+                (connection.From, connection.At, connection.End, connection.Until) = (from, from, end, end);
+                connection.Moved = _auth.Time.GetUtcNow();
                 if (!isPart && !first && !reopened)
                 {
                     // The whole file again counts only once the host gives it: until then it may be anybody's second look, which, like
                     // one beside a running connection, says nothing about a copy that was sent.
                     if (d.SentBeside(connection) is null)
-                        foreach (var sent in d.Copies.Where(c => c.Sent == size)) sent.Lack(0, size);
+                        foreach (var sent in d.Copies.Where(c => c.Sent == size)) sent.Doubted = true;
                     connection.Copy = d.Begin();
                 }
                 etag = connection.Copy!.ETag;
@@ -421,7 +436,7 @@ internal sealed class WebDownloads : IDisposable
                 {
                     var piece = slice.AsMemory(at, Math.Min(PieceBytes, slice.Length - at));
                     lock (_lock)
-                        if (d.Connections.Contains(connection)) connection.Copy.Give(connection.At, connection.At + piece.Length);
+                        if (d.Connections.Contains(connection)) connection.Copy.Give(connection, connection.At + piece.Length);
                     silence.CancelAfter(ReceiverPatience);
                     await response.Body.WriteAsync(piece, either.Token).ConfigureAwait(false);
                     silence.CancelAfter(Timeout.InfiniteTimeSpan);
