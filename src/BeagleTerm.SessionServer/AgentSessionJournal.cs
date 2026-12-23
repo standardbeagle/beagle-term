@@ -1,3 +1,4 @@
+using System.Runtime.CompilerServices;
 using System.Collections.Concurrent;
 
 namespace BeagleTerm.SessionServer;
@@ -743,6 +744,8 @@ internal sealed class AgentSessionJournal
             {
                 if (!_entries.TryGetValue(sessionId, out var current) || !ReferenceEquals(current, entry)) continue;
                 if (_reservedCreates.ContainsKey(sessionId)) continue;
+                // An attach is being answered from this entry, and what comes meanwhile is held in it: the next sweep.
+                if (entry.IsReplaying) continue;
                 var retired = _store is null
                     ? _entries.TryRemove(new KeyValuePair<string, AgentSessionEntry>(sessionId, entry))
                     : _entries.TryUpdate(sessionId, entry.ToRecovered(), entry);
@@ -867,7 +870,7 @@ internal sealed class AgentSessionEntry
             recovered._dropped += _dropped;
             recovered.LastActivity = LastActivity;
             recovered.OwnerClientId = OwnerClientId;
-            recovered._replayWindow = _replayWindow; // a line still queued for an earlier attach stays recognisable
+            recovered._attaches = _attaches;
             recovered.DetachedAt = DetachedAt;
             recovered.ExitedAt = ExitedAt;
             return recovered;
@@ -1031,7 +1034,7 @@ internal sealed class AgentSessionEntry
             DetachedAt = null;
             ForgetHeldLocked();
             _replayingFor = clientId;
-            return ++_replayWindow;
+            return Interlocked.Increment(ref _attaches.Value);
         }
     }
 
@@ -1049,11 +1052,18 @@ internal sealed class AgentSessionEntry
         }
     }
 
-    /// <summary>Id of the replay window most recently opened by <see cref="Attach"/>.</summary>
-    private long _replayWindow;
+    /// <summary>
+    /// How often the chat has been attached; the latest number is also the id of its replay window. One counter for the
+    /// entry and the recovered one the exited sweep leaves in its place: a line queued under either is recognised as
+    /// older than an attach of the other, whichever the journal still holds.
+    /// </summary>
+    private StrongBox<long> _attaches = new();
 
     /// <summary>The number of the latest attach, 0 before the first. A line queued under an earlier one is not sent any more.</summary>
-    public long LastAttach { get { lock (_lock) return _replayWindow; } }
+    public long LastAttach => Interlocked.Read(ref _attaches.Value);
+
+    /// <summary>An attach is still being answered: its replay window is open.</summary>
+    public bool IsReplaying { get { lock (_lock) return _replayingFor is not null; } }
 
     /// <summary>
     /// The next batch of the replay window <paramref name="window"/>, advancing
@@ -1068,7 +1078,7 @@ internal sealed class AgentSessionEntry
     {
         lock (_lock)
         {
-            if (_replayWindow != window || _replayingFor is null) return null;
+            if (LastAttach != window || _replayingFor is null) return null;
             List<string> batch = [];
             foreach (var (seq, json, _) in _transcript)
             {
@@ -1104,7 +1114,7 @@ internal sealed class AgentSessionEntry
     {
         lock (_lock)
         {
-            if (_replayWindow != window || _replayingFor is null) return true;
+            if (LastAttach != window || _replayingFor is null) return true;
             if (_seqCounter > cursor || _held.Count > 0) return false;
             CloseWindowLocked();
             return true;
@@ -1116,7 +1126,7 @@ internal sealed class AgentSessionEntry
     {
         lock (_lock)
         {
-            if (_replayWindow == window) CloseWindowLocked();
+            if (LastAttach == window) CloseWindowLocked();
         }
     }
 

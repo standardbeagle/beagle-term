@@ -174,8 +174,7 @@ internal sealed partial class AgentSurface
     {
         lock (_sendChainLock)
         {
-            // The exited sweep may have put a recovered entry in this one's place; it counts on from there.
-            if ((Journal.TryGet(sessionId, out var current) ? current : entry).LastAttach != attach) return Task.CompletedTask;
+            if (entry.LastAttach != attach) return Task.CompletedTask;
             var write = WriteQuietlyAsync(client, notification);
             _writing[sessionId] = (client.Id, write);
             return write;

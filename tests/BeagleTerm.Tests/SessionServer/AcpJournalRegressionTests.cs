@@ -651,8 +651,10 @@ public sealed class AcpJournalRegressionTests : IAsyncLifetime
     }
 
     /// <summary>The same when the exited sweep has put a recovered entry in the chat's place in between.</summary>
-    [Fact]
-    public async Task ALineQueuedBeforeTheExitedSweep_IsNotShownAgain_AfterTheNextAttach()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)] // and the chat closed after that: the journal has no entry left to ask
+    public async Task ALineQueuedBeforeTheExitedSweep_IsNotShownAgain_AfterTheNextAttach(bool closed)
     {
         var first = HolderWithTwoLinesOnTheirWay(new HookedStream(), out var release);
         _journal.DetachClient(first.Id);
@@ -664,12 +666,29 @@ public sealed class AcpJournalRegressionTests : IAsyncLifetime
         _journal.MarkExited("s");
         Assert.Equal(1, _journal.PruneExited(DateTime.UtcNow.AddMinutes(1)));
         await StartAttach(client).WaitAsync(TestTimeouts.Hang);
+        if (closed) await _journal.ForgetAsync("s").WaitAsync(TestTimeouts.Hang);
         release.SetResult();
         if (Chain() is { } tail) await tail.WaitAsync(TestTimeouts.Hang);
 
         var lines = await WaitForLinesAsync(output, _ => true);
         Assert.Equal(["acp.created", "first", "second", "acp.attached"], lines.Skip(1).Take(4).Select(NoticeName));
         Assert.Equal(["acp.created", "first", "second", "third", "acp.attached"], lines.Skip(6).Select(NoticeName));
+    }
+
+    /// <summary>The sweep leaves a chat alone while an attach is being answered from it: what comes then is held there.</summary>
+    [Fact]
+    public void TheExitedSweep_WaitsForAnAttachToBeAnswered()
+    {
+        _journal.Register("s", "first", null, null);
+        _journal.MarkExited("s");
+        var entry = _journal.Attach("s", "second")!;
+
+        Assert.Equal(0, _journal.PruneExited(DateTime.UtcNow.AddMinutes(1)));
+        Assert.Null(_journal.OwnerOrHold("s", "a queue notice"));
+
+        entry.CancelReplay(entry.LastAttach);
+        Assert.Equal(1, _journal.PruneExited(DateTime.UtcNow.AddMinutes(1)));
+        Assert.Equal("second", _journal.OwnerOrHold("s", "a queue notice"));
     }
 
     /// <summary>A watching phone hears a question before its answer, however fast the holder answers.</summary>
