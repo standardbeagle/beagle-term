@@ -158,7 +158,7 @@ test('two agents on different projects read differently in the dock, and hoverin
   // The card is described by its details AND by the dock's keyboard help (dock-keys-<desktop>):
   // aria-describedby is a list of ids, and the details must be one of them.
   const describedBy = async (el: typeof claude) => ((await el.getAttribute('aria-describedby')) ?? '').split(/\s+/);
-  expect(await describedBy(claude)).toContain(await tip.getAttribute('id'));
+  expect(await describedBy(dockOpen(claude))).toContain(await tip.getAttribute('id'));
   // The card keeps focus where it was: opening details moves nothing.
   expect(await page.evaluate(() => document.activeElement?.closest('[data-testid="dock-hover"]') ?? null)).toBeNull();
   await page.screenshot({ path: join(SHOTS, 'after-hover.png') });

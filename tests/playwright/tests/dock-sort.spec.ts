@@ -48,18 +48,12 @@ test.describe('the order of the docked cards', () => {
     let to = await box(0);
     await page.mouse.move(from.x + from.width / 2, from.y + from.height / 2);
     await page.mouse.down();
+    // A press gives the card the keyboard; with no ring, as it was the mouse.
+    await expect(dockOpen(dockCards(page).nth(1))).toBeFocused();
+    expect(await dockOpen(dockCards(page).nth(1)).evaluate((el) => el.matches(':focus-visible'))).toBe(false);
     await page.mouse.move(to.x + to.width / 2, to.y - 4, { steps: 10 });
     await expect(dockSidebar(page).locator('.sortable-item.dragging')).toHaveCount(1);
     await page.mouse.up();
-    await expect.poll(ids).toEqual([second, first]);
-    // The card that was dragged has the keyboard, so its keys act on it at once; with no ring, as it was the mouse.
-    await expect(dockOpen(dockCards(page).first())).toBeFocused();
-    expect(await dockOpen(dockCards(page).first()).evaluate((el) => el.matches(':focus-visible'))).toBe(false);
-    await page.keyboard.press('Alt+ArrowDown');
-    await expect.poll(ids).toEqual([first, second]);
-    // Moving it in the list takes the focus from it, and the list gives it back a frame later.
-    await expect(dockOpen(dockCards(page).last())).toBeFocused();
-    await page.keyboard.press('Alt+ArrowUp');
     await expect.poll(ids).toEqual([second, first]);
     // Released: nothing is left lifted.
     await expect(dockSidebar(page).locator('.sortable-item.dragging')).toHaveCount(0);

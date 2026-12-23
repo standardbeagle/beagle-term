@@ -581,7 +581,7 @@
 
   function onDockFocusIn(e: FocusEvent) {
     const target = e.target as HTMLElement | null;
-    // A press or a drag lands on the card, since its button takes no pointer: the button gets the keyboard.
+    // A press lands on the card, since its button takes no pointer: the button gets the keyboard.
     if (target?.classList?.contains('dock-card')) {
       target.querySelector<HTMLElement>(':scope > .dock-open')?.focus({ preventScroll: true });
       return;

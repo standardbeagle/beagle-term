@@ -106,7 +106,7 @@ describe('DockSidebar — the dock key context', () => {
     expect(card('c').getAttribute('aria-describedby')).toContain('dock-keys-d1');
   });
 
-  it('a press on a card gives its button the keyboard, as a drag of it does', async () => {
+  it('a press on a card gives its button the keyboard', async () => {
     render();
     await settle();
     // What the browser focuses for a press on the card's words: the nearest element that can take it.
