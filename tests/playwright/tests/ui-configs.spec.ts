@@ -35,23 +35,25 @@ const cliDir = resolve(__dirname, '../../../tools/bctl');
 /**
  * Faults that are accepted or wait for another change, each no wider than what was seen: a new control, a new screen
  * or a worse measurement is a fault again. `configs` and `screens` are tested against the ids, `detail` against the
- * measurement, and a control smaller than `least` (than every one of them) is a fault again.
+ * measurement, and a control smaller than `least` is a fault again.
  */
 type Size = readonly [width: number, height: number];
-interface KnownFault { rule: UiFault['rule'] | 'contrast'; what: RegExp; detail?: RegExp; least?: Size | readonly Size[]; screens?: RegExp; configs?: RegExp; why: string }
+interface KnownFault { rule: UiFault['rule'] | 'contrast'; what: RegExp; detail?: RegExp; least?: Size; screens?: RegExp; configs?: RegExp; why: string }
 const INBOX = /^(rail-inbox|forty-rail-inbox|forty-overview|older-servers)$/;
 const TABLETS = /^tablet-/;
+/** The least a button showing one 12 px character measures, whatever the font: smaller, its text or its padding was cut. */
+const CHARACTER: Size = [10, 12];
 /**
  * Each control under 24 px on a tablet, with its size as measured (a wide one: 24). They need one rule for touch, not one fix each.
- * A button that is only a character is as large as the machine's font draws it: it has one size for each of two runners.
+ * A button that is only a character is as large as the machine's font draws it, and three runners drew three sizes: `CHARACTER`.
  */
-const SMALL_ON_A_TABLET: Readonly<Record<string, Size | readonly Size[]>> = {
+const SMALL_ON_A_TABLET: Readonly<Record<string, Size>> = {
   'button[questions-queue-open]': [15, 20], 'button[questions-pill]': [24, 20], 'button[pane-title-split-right]': [20, 20],
   'button[pane-title-split-down]': [20, 20], 'button[pane-title-zoom]': [20, 20], 'button[pane-close]': [22, 18],
-  'button[focus-hint]': [24, 15], 'button[dock-tile-menu]': [[17, 15], [15, 19]], 'button[dock-hide]': [22, 22], 'button[dock-collapse]': [22, 22],
-  'button[dock-view-menu]': [22, 22], 'button[dock-shutdown]': [12, 15], 'button[console-more]': [[16, 18], [14, 18]], 'button[execution-form]': [24, 19],
+  'button[focus-hint]': [24, 15], 'button[dock-tile-menu]': CHARACTER, 'button[dock-hide]': [22, 22], 'button[dock-collapse]': [22, 22],
+  'button[dock-view-menu]': [22, 22], 'button[dock-shutdown]': CHARACTER, 'button[console-more]': CHARACTER, 'button[execution-form]': [24, 19],
   'button[execution-clear]': [24, 19], 'button[filetree-row]': [24, 18], 'button[build-chip]': [24, 17], 'button[status-more]': [24, 17],
-  'button[working-count]': [24, 17], 'dock-card > button.dock-restore': [[20, 15], [11, 19]],
+  'button[working-count]': [24, 17], 'dock-card > button.dock-restore': CHARACTER,
 };
 const exactly = (what: string) => new RegExp(`^${what.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`);
 const KNOWN: readonly KnownFault[] = [
@@ -387,10 +389,9 @@ async function contrast(page: Page, config: string, screen: string, found: Found
 }
 
 /** The measured `WIDTHxHEIGHTpx` of a small target's `detail`. */
-const noSmaller = (detail: string, least: Size | readonly Size[]) => {
+const noSmaller = (detail: string, [width, height]: Size) => {
   const m = /" (\d+)x(\d+)px, next to /.exec(detail);
-  const sizes = (typeof least[0] === 'number' ? [least] : least) as readonly Size[];
-  return m !== null && sizes.some(([width, height]) => Number(m[1]) >= width && Number(m[2]) >= height);
+  return m !== null && Number(m[1]) >= width && Number(m[2]) >= height;
 };
 const known = (f: Found) => KNOWN.some((k) => k.rule === f.rule && k.what.test(f.what) && (k.detail?.test(f.detail) ?? true) && (!k.least || noSmaller(f.detail, k.least))
   && (k.screens?.test(f.screen) ?? true) && (k.configs?.test(f.config) ?? true));
