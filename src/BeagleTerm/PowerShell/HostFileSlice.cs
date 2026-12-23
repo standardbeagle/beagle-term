@@ -23,6 +23,12 @@ public sealed record HostFileSlice
     /// <summary>The file changed while this slice was being read.</summary>
     public bool Changed { get; init; }
 
+    /// <summary><see cref="Changed"/>, and what changed is that the file got longer.</summary>
+    public bool Grew { get; init; }
+
+    /// <summary>Which file the slice was read from, whatever its length; null when the host does not say or cannot tell.</summary>
+    public string? Identity { get; init; }
+
     /// <summary>
     /// The host knows no ranges and <see cref="Content"/> is the whole file. Only an answer for offset 0 can be this: from
     /// any other offset it would put the file's start in its middle, so that is an <see cref="Error"/> instead.
@@ -71,6 +77,8 @@ public sealed record HostFileSlice
         {
             Content = bytes, MimeType = mime, TotalSize = total, Version = StringOf(result, "version"),
             Changed = result.TryGetProperty("changed", out var c) && c.ValueKind == JsonValueKind.True,
+            Grew = result.TryGetProperty("grew", out var g) && g.ValueKind == JsonValueKind.True,
+            Identity = StringOf(result, "identity"),
         };
     }
 

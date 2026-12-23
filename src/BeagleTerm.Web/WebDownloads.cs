@@ -15,7 +15,8 @@ namespace BeagleTerm.Web;
 internal sealed record BegunDownload(string? Id, string? Token, string? Name, long Size, string? Error = null, string? Message = null);
 
 /// <summary>Where a download is: <c>ready</c>, <c>sending</c>, <c>sent</c>, <c>failed</c>, <c>cancelled</c> or <c>expired</c>.</summary>
-internal sealed record DownloadStatus(string State, long Sent, long Size, string? Error, string? Message);
+/// <param name="AsOf">Of one that was sent: when the file was as long as that, if it has grown since.</param>
+internal sealed record DownloadStatus(string State, long Sent, long Size, string? Error, string? Message, DateTimeOffset? AsOf);
 
 /// <summary>
 /// Files a paired device saves, of any size (docs/design/web-client/DESIGN.md, "Files"). A page cannot write a file as it
@@ -59,6 +60,7 @@ internal sealed class WebDownloads : IDisposable
         public OpenHostFile? File;
         public long Size, Sent;
         public string? Error, Message;
+        public DateTimeOffset? AsOf;
         public bool Ended => State is not ("opening" or "ready" or "sending");
     }
 
@@ -160,7 +162,11 @@ internal sealed class WebDownloads : IDisposable
                     stop.Token.ThrowIfCancellationRequested();
                 }
             await response.CompleteAsync().ConfigureAwait(false);
-            End(d, "sent");
+            lock (_lock)
+            {
+                if (!d.Ended) d.AsOf = file.Content.AsOf;
+                EndLocked(d, "sent");
+            }
         }
         catch (Exception ex) when (ex is not OutOfMemoryException)
         {
@@ -184,7 +190,7 @@ internal sealed class WebDownloads : IDisposable
     {
         Sweep();
         lock (_lock)
-            return Of(deviceId, id) is { } d ? new DownloadStatus(d.State, Interlocked.Read(ref d.Sent), d.Size, d.Error, d.Message) : null;
+            return Of(deviceId, id) is { } d ? new DownloadStatus(d.State, Interlocked.Read(ref d.Sent), d.Size, d.Error, d.Message, d.AsOf) : null;
     }
 
     public void Cancel(string deviceId, string? id)

@@ -28,6 +28,7 @@ interface Status {
   size: number;
   error?: string | null;
   message?: string | null;
+  asOf?: string | null;
 }
 
 /** Posts the token into a hidden frame: a refusal then shows nowhere and the app stays; the page asks for the reason. */
@@ -68,13 +69,13 @@ const CODES: Record<string, string> = { scope: 'forbidden', 'not-found': 'too-ol
 export type SaveFile = (
   file: { path: string; processId?: string | null; sessionManagerId?: string | null },
   options?: { onProgress?: (sent: number, total: number, name: string) => void; signal?: AbortSignal }
-) => Promise<{ name: string; size: number }>;
+) => Promise<{ name: string; size: number; /** When it was the whole file, if it has grown since. */ asOf?: string }>;
 
 export async function downloadToDevice(
   file: Parameters<SaveFile>[0],
   options: NonNullable<Parameters<SaveFile>[1]> = {},
   env: DeviceDownloadEnv = browserEnv
-): Promise<{ name: string; size: number }> {
+): ReturnType<SaveFile> {
   const post = (verb: string, body: unknown, signal?: AbortSignal) =>
     env.fetch(API + verb, {
       signal,
@@ -167,7 +168,7 @@ export async function downloadToDevice(
         case 'sent':
           sent = true;
           options.onProgress?.(size, size, name);
-          return { name, size };
+          return { name, size, ...(status.asOf ? { asOf: status.asOf } : {}) };
         case 'sending':
           options.onProgress?.(status.sent, size, name);
           break;

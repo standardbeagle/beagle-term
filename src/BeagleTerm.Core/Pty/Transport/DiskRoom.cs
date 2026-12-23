@@ -1,3 +1,5 @@
+using System.Globalization;
+
 namespace BeagleTerm.Pty.Transport;
 
 /// <summary>
@@ -27,8 +29,19 @@ internal sealed class DiskRoom
 
     /// <summary>"3 GB and 1 GB is free (256 MB is always kept free)", the end of both refusals' sentence.</summary>
     internal static string Describe(long needed, long free)
-        => $"{TreeDownloadException.FormatBytes(needed)} and {TreeDownloadException.FormatBytes(Math.Max(0, free))} is free " +
-           $"({TreeDownloadException.FormatBytes(Reserve)} is always kept free)";
+        => $"{FormatBytes(needed)} and {FormatBytes(Math.Max(0, free))} is free " +
+           $"({FormatBytes(Reserve)} is always kept free)";
+
+    internal static string FormatBytes(long bytes)
+    {
+        string[] units = ["B", "KB", "MB", "GB", "TB"];
+        double value = Math.Max(0, bytes);
+        var unit = 0;
+        while (value >= 1024 && unit < units.Length - 1) { value /= 1024; unit++; }
+        return unit == 0
+            ? $"{bytes} B"
+            : value.ToString(value >= 100 ? "0" : "0.#", CultureInfo.InvariantCulture) + " " + units[unit];
+    }
 
     private static long FreeAt(string path)
     {
@@ -52,7 +65,7 @@ internal sealed class DiskRoom
     /// </summary>
     internal static bool IsDiskFull(Exception ex)
     {
-        if (ex is not IOException io || ex is TreeDownloadException) return false;
+        if (ex is not IOException io) return false;
         if (OperatingSystem.IsWindows()) return (io.HResult & 0xFFFF) is 0x70 or 0x27 or 1295;
         return io.HResult == 28 || io.HResult == (OperatingSystem.IsMacOS() ? 69 : 122);
     }

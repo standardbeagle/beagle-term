@@ -87,6 +87,8 @@ export function createTerminalView(transport: MobileTransport, initial: Terminal
   let scopes = $state<readonly string[]>(options.scopes ?? ['observe', 'respond']);
   let watchId: string | null = null;
   let watching = false;
+  /** Events that came before the watch's reply named its id (the web host orders them; the dev wire may not). */
+  let early: WatchEventPush[] = [];
   let stopped = false;
   let unsubs: Array<() => void> = [];
   /** The agent's slash commands (the `/` sheet), kept for this terminal and refreshed each time the sheet opens. */
@@ -102,6 +104,7 @@ export function createTerminalView(transport: MobileTransport, initial: Terminal
   async function watch(): Promise<void> {
     if (stopped || watching) return;
     watching = true;
+    early = [];
     const outcome = await transport.request<WatchReply>('screen:watch', { processId: target.processId, ...routing() });
     watching = false;
     if (stopped) {
@@ -116,6 +119,8 @@ export function createTerminalView(transport: MobileTransport, initial: Terminal
     }
     watchId = outcome.value.watchId;
     watchError = null;
+    for (const e of early) if (e.watchId === watchId) screen = applyWatchEvent(screen, e.event);
+    early = [];
     flushSync();
   }
 
@@ -303,6 +308,7 @@ export function createTerminalView(transport: MobileTransport, initial: Terminal
     start(): void {
       unsubs.push(
         transport.on<WatchEventPush>('screen:event', (p) => {
+          if (p && watching) early.push(p);
           if (!p || p.watchId !== watchId || watchId === null) return;
           const wasStopped = isStopped();
           screen = applyWatchEvent(screen, p.event);
