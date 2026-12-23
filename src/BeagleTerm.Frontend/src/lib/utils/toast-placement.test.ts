@@ -63,6 +63,13 @@ describe('placeToasts', () => {
     expect(placeToasts({ ...view, bars: [bar(40, 790)] }).maxHeight).toBe(TOAST_ROOM);
   });
 
+  it('keeps its × below the tabs when the only free place is a sliver under them', () => {
+    // A command of ten lines at the bottom of a short window: its bar starts 57px from the window's top.
+    const box = drawn({ ...view, viewportHeight: 300, height: 400, bars: [bar(57, 272)] });
+    expect(box.top).toBe(TOAST_TOP);
+    expect(box.bottom - box.top).toBe(TOAST_ROOM);
+  });
+
   it('ignores a bar that is not drawn', () => {
     expect(placeToasts({ ...view, bars: [{ left: 0, right: 2000, top: 0, bottom: 0 }] }).maxHeight).toBe(800 - TOAST_BOTTOM - TOAST_TOP);
   });

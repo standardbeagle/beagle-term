@@ -54,7 +54,10 @@ export function placeToasts(input: ToastPlacementInput): ToastPlacement {
     if (besideMenu.maxHeight >= enough) return besideMenu;
   }
   const free = lowestFree(input, bars);
-  return { ...free, maxHeight: Math.max(free.maxHeight, enough) };
+  if (free.maxHeight >= enough) return free;
+  // Over the bar, but its × still inside the window and below the tabs.
+  const highest = Math.max(0, input.viewportHeight - TOAST_TOP - enough);
+  return { bottom: Math.min(free.bottom, highest), maxHeight: enough };
 }
 
 function lowestFree({ viewportHeight, left, right, height }: ToastPlacementInput, bars: readonly Box[]): ToastPlacement {
