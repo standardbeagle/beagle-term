@@ -650,6 +650,11 @@ test with the real copilot, agy and opencode.
   `ClaudeChat.mounted.test.ts`; `tests/playwright/tests/claude-queue.spec.ts`. The mock CLI gained
   `/slow <ms>` and `/fail`.
 
+**Threads (`/claude`).** A waiting prompt can leave the queue for a thread of its own: the ops `thread`,
+`threadUndo`, `threadBack` and `threadHide`, the item state `moving`, and `threads` beside the items on the
+wire. A prompt marked `moving` was never sent, so a restart puts it back in its place. The contract is in
+[chat-threads.md](chat-threads.md) §4.
+
 ### 6.2 Upgrades: classify, defer, come back ready (D3 decided)
 
 **A. Classify each chat** (`LiveUpgradePolicy`, stamped on the preview). The first matching class applies:
