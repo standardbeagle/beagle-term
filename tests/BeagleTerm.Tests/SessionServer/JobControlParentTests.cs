@@ -3,6 +3,7 @@ using System.Text;
 using System.Text.Json;
 using BeagleTerm.SessionServer;
 using BeagleTerm.Sessions;
+using Microsoft.Extensions.Time.Testing;
 using Porta.Pty;
 using Xunit;
 using BeagleTerm.Tests.Helpers;
@@ -218,7 +219,7 @@ public class JobControlParentTests
         Assert.Equal([(byte)'a', 0x03], rig.Written);
     }
 
-    /// <summary>A key that is thrown away did nothing: what the program asks is still open, and nobody acted on it.</summary>
+    /// <summary>A key that is thrown away did nothing: what the program asks is still open, and so is what waits in the Inbox.</summary>
     [Theory]
     [InlineData(true)]
     [InlineData(false)]
@@ -259,11 +260,11 @@ public class JobControlParentTests
         Assert.True(rig.Proc.Draft.IsOpen(TestTimeouts.Hang));
     }
 
-    /// <summary>The other two keys a stopped program does not get: nobody acted on it with them either.</summary>
+    /// <summary>The other two keys a stopped program does not get settle nothing in the Inbox either.</summary>
     [Theory]
     [InlineData(0x1A)]
     [InlineData(0x1C)]
-    public void AnotherSignalKey_ThrownAwayAtAStoppedProgram_IsNotTheUserActing(byte key)
+    public void AnotherSignalKey_ThrownAwayAtAStoppedProgram_SettlesNothingInTheInbox(byte key)
     {
         var rig = new Rig();
         var acted = 0;
@@ -274,6 +275,31 @@ public class JobControlParentTests
 
         Assert.Empty(rig.Written);
         Assert.Equal(0, acted);
+    }
+
+    /// <summary>
+    /// The automatic "continue" after a restart is called off by what the user does, not by what the program receives: a key
+    /// that was thrown away calls it off as well, and so does one another client sent.
+    /// </summary>
+    [Theory]
+    [InlineData(0x03, true)]
+    [InlineData(0x1A, true)]
+    [InlineData(0x1C, true)]
+    [InlineData(0x03, false)]
+    public async Task ASignalKey_ThrownAwayAtAStoppedProgram_StillCallsOffTheAutomaticContinue(byte key, bool fromUser)
+    {
+        var rig = new Rig();
+        rig.Proc.ReportActivity(ActivityClassifier.Working, null, DateTime.UtcNow); // not at its prompt: nothing is typed yet
+        var time = new FakeTimeProvider(DateTimeOffset.UtcNow);
+        var run = new AutoContinue(time) { Enabled = true }.Arm(new ManagedProcessTarget(rig.Handler, rig.Proc),
+            new("continue", "cut-1"), new CutEvidence(TurnAtCut.Open, "claude:p1", "test"));
+        rig.Stopped = true;
+
+        Type(rig.Proc, [key], fromUser);
+        time.Advance(AutoContinue.ArmWait); // a key that was not noticed leaves it armed until its time is up
+
+        Assert.Equal(fromUser ? AutoContinue.Outcome.UserTyped : AutoContinue.Outcome.OtherInput, await run.WaitAsync(TestTimeouts.Hang));
+        Assert.Empty(rig.Written);
     }
 
     /// <summary>Text with a Ctrl+C behind it: the text is written, so it is the user's line; the key that would clear it is not.</summary>

@@ -2304,7 +2304,8 @@ internal sealed class ManagedProcess : IExitedPtyHolder
         // What was in force before the key: a question the program asks in reply to it is a new one, and stays.
         var (reported, records) = ReportedNow();
         if (WriteBytes(bytes, out var written, typist, refuse) is { } refused) return refused;
-        // A key a stopped program never got answered nothing and cleared no line.
+        // A key a stopped program never got answered nothing and cleared no line. Pressing it was still an act.
+        if (written.Length < bytes.Length && _pump.HasScreen) Draft.ObserveThrownAway(fromUser);
         if (written.Length == 0 && bytes.Length > 0) return null;
         bytes = written;
         if (!_pump.HasScreen)
