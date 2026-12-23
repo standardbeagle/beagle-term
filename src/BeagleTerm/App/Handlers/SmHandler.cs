@@ -684,11 +684,17 @@ internal sealed class SmHandler : IMessageHandler, IDisposable
         if (ReadEnding(payload) is { } ending)
         {
             var desktop = await FindEndingDesktopAsync(ending.DesktopId).ConfigureAwait(false);
-            if (NamedForEnding(ending, desktop) is { Count: > 0 } named) rpcParams["processIds"] = named;
-            // Detach lets the session go; the terminal is not the user's to lose by it.
-            var detach = payload.TryGetProperty("keepTerminal", out var keep) && keep.ValueKind is JsonValueKind.True;
-            if (ending.Type == "pty" && !detach)
-                terminal = desktop?.Processes.FirstOrDefault(p => p.Id == ending.ProcessId)?.DaemonProcessId ?? ending.DaemonProcessId;
+            var named = NamedForEnding(ending, desktop);
+            if (ending.Type == "pty")
+            {
+                var its = desktop?.Processes.FirstOrDefault(p => p.Id == ending.ProcessId)?.DaemonProcessId ?? ending.DaemonProcessId;
+                // Detach lets the session go; the terminal is not the user's to lose by it, so it is not named: a session
+                // that runs it is kept by the daemon.
+                if (payload.TryGetProperty("keepTerminal", out var keep) && keep.ValueKind is JsonValueKind.True)
+                    named.RemoveAll(id => id == its || (ending.ShownDaemonProcessIds ?? []).Contains(id));
+                else terminal = its;
+            }
+            if (named.Count > 0) rpcParams["processIds"] = named;
         }
         // An id this backend does not know is asked on the local daemon, which cannot answer for another host's terminal.
         var known = _pipeline.RouteFor(sessionManagerId).IsKnown;

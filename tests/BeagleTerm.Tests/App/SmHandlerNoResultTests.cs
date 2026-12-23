@@ -803,6 +803,8 @@ public sealed class SmHandlerNoResultTests : IDisposable
         await Dispatch("sm:disconnect", TileEnding.Replace("\"ending\"", "\"keepTerminal\": true, \"ending\""));
 
         Assert.Equal(["sm.disconnect"], _bridge.Sent);
+        // Nor named to the daemon, which ends whatever a disconnect names: only the tile's own shell is.
+        Assert.Equal(["tile"], _bridge.SentParams[0].GetProperty("processIds").EnumerateArray().Select(e => e.GetString()));
     }
 
     [Fact]

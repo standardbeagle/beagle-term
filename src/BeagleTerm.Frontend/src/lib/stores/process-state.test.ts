@@ -325,7 +325,7 @@ describe('killProcess names what it ends', () => {
     mockDisconnect.mockImplementationOnce(() => Promise.resolve({ retained: false, terminalKept: 'Another window holds it' }));
     desktopStore.killProcess('d1', procsOf('d1').find((p) => p.type === 'pty')!.id);
     await settle();
-    expect(toast).toHaveBeenCalledWith('The terminal is still running', 'Another window holds it', 'warning');
+    expect(toast).toHaveBeenCalledWith('The terminal may still be running', 'Another window holds it', 'warning');
     toast.mockRestore();
   });
 
@@ -341,7 +341,7 @@ describe('killProcess names what it ends', () => {
     await settle();
 
     expect(kill).toHaveBeenCalledWith('dp-far', { sessionManagerId: 'host:u@box:22' });
-    expect(toast).toHaveBeenCalledWith('The terminal is still running', 'No way there', 'warning');
+    expect(toast).toHaveBeenCalledWith('The terminal may still be running', 'No way there', 'warning');
     for (const m of [toast, kill, route]) m.mockRestore();
   });
 

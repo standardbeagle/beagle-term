@@ -71,7 +71,7 @@ import { agentProcesses } from './agent-processes.svelte';
 import { consoleStore } from './console.svelte';
 import { noteDesktopsRestored } from './desktop-edits';
 import { dockStore } from './dock.svelte';
-import { sayStillRunning } from './process-state.svelte';
+import { endThroughItsHost, sayStillRunning } from './process-state.svelte';
 import { paneTabs } from './pane-tabs.svelte';
 import {
   rebuildExecutionsFromHistory,
@@ -2516,7 +2516,7 @@ export function createDesktopRestore(deps: RestoreDeps) {
     void sessionManagerStore.disconnect(sessionManagerId, endingOf(desktopId, p));
   }
 
-  /** A tile the user closed while its session was being connected or asked: its terminal ends too, or the user is told. */
+  /** A tile the user closed while its session was being connected: its terminal ends too, or the user is told. */
   function releaseClosedTile(sessionManagerId: string, desktopId: string, p: DesktopProcess): void {
     void sessionManagerStore.disconnect(sessionManagerId, endingOf(desktopId, p)).then(({ terminalKept }) => {
       if (terminalKept) sayStillRunning(terminalKept);
@@ -2703,7 +2703,8 @@ export function createDesktopRestore(deps: RestoreDeps) {
           ?.processes.find((x) => x.id === processId);
         if (!current) {
           if (processPresence(ctx.getDesktops(), desktopId, processId) === 'killed') {
-            releaseClosedTile(sessionManagerId, desktopId, p);
+            // The tile was bound to this session by then, so closing it already ended the terminal and said if it could not.
+            releaseFor(sessionManagerId, desktopId, p);
           }
           return;
         }
@@ -2948,7 +2949,8 @@ export function createDesktopRestore(deps: RestoreDeps) {
       const closedMeanwhile = connectingTiles.delete(processId)
         && processPresence(ctx.getDesktops(), desktopId, processId) === 'killed';
       if (closedMeanwhile) {
-        if (p.daemonProcessId) sayStillRunning(`Its computer could not be reached, so it could not be ended: ${err.message}`);
+        // Only this connect failed; its host may still be reached another way.
+        endThroughItsHost(p, `Its session could not be connected, so it could not be ended: ${err.message}`);
         return;
       }
       // Could not reach the session at all. Not a verdict: the tile stays, with a retry.

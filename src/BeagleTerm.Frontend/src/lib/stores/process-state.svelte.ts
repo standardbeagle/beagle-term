@@ -83,9 +83,22 @@ export interface ProcessStateDeps {
   joinTabs?(desktopId: string, beside: string, processId: string): boolean;
 }
 
-/** A closed tile's terminal that did not end: the tile is gone, so nothing else would tell the user. */
+/**
+ * A closed tile's terminal nobody confirmed the end of: the tile is gone, so nothing else would tell the user. "May":
+ * a lost reply or an unreachable host does not say which.
+ */
 export function sayStillRunning(why: string): void {
-  notificationStore.showToast('The terminal is still running', why, 'warning');
+  notificationStore.showToast('The terminal may still be running', why, 'warning');
+}
+
+/** Ends a closed tile's terminal that has no session here: asked through its host, never through another one's. */
+export function endThroughItsHost(proc: Pick<DesktopProcess, 'daemonProcessId' | 'source'>, whyNoRoute: string): void {
+  if (!proc.daemonProcessId) return;
+  const hostKey = proc.source?.uri ? connectionKeyFromUri(proc.source.uri) : 'local';
+  const route = hostKey ? hostLinks.routeTo(hostKey) : undefined;
+  if (!route) { sayStillRunning(whyNoRoute); return; }
+  void processStore.killProcess(proc.daemonProcessId, { sessionManagerId: route })
+    .then((o) => { if (!o.ok) sayStillRunning(o.message); });
 }
 
 export function createProcessState(ctx: DesktopContext, deps: ProcessStateDeps) {
@@ -595,13 +608,9 @@ export function createProcessState(ctx: DesktopContext, deps: ProcessStateDeps) 
       // process the manager runs" — a docked or moved terminal's manager holds others' terminals.
       if (proc.sessionManagerId) endInSessionManager(desktopId, proc, shownInline);
       else if (proc.daemonProcessId && !deps.tileConnecting?.(processId)) {
-        // Its session never connected: asked through its host, never through another one's. One still connecting
-        // ends it, or says why not, when the connect settles (desktop-restore `releaseClosedTile`).
-        const hostKey = proc.source?.uri ? connectionKeyFromUri(proc.source.uri) : 'local';
-        const route = hostKey ? hostLinks.routeTo(hostKey) : undefined;
-        if (!route) sayStillRunning('Its computer is not connected, so it could not be ended.');
-        else void processStore.killProcess(proc.daemonProcessId, { sessionManagerId: route })
-          .then((o) => { if (!o.ok) sayStillRunning(o.message); });
+        // Its session never connected. One still connecting ends it, or says why not, when the connect settles
+        // (desktop-restore `releaseClosedTile`).
+        endThroughItsHost(proc, 'Its computer is not connected, so it could not be ended.');
       }
 
       if (proc.sessionId) send('pty:close', { sessionId: proc.sessionId });
