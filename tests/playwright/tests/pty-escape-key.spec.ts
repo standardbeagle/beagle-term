@@ -250,9 +250,18 @@ test('a focused terminal keeps every key from the page, and Ctrl+Shift+Tab hands
         expect(shown.keysCut, `the way out is cut in a window ${width} px wide`).toBeLessThanOrEqual(0);
         if (shown.short) expect(shown.text, `the entry's text lies under the hint in a window ${width} px wide`).toEqual(['hidden']);
       }
+      // Nor over a line left in it: where the entry is short, the hint makes way.
+      await textarea(page).fill('echo a line that was left here');
+      await focusPane(p);
+      const short = await page.locator(`${ACTIVE} .input-wrapper`)
+        .evaluate((el) => el.clientWidth < 28 * parseFloat(getComputedStyle(el).fontSize));
+      expect(short, 'the entry is not short in a window 683 px wide').toBe(true);
+      await expect(page.locator(`${ACTIVE} [data-testid="focus-hint"]`)).toBeHidden();
     } finally {
       await page.setViewportSize(wide);
     }
+    await expect(page.locator(`${ACTIVE} [data-testid="focus-hint"]`)).toBeVisible();
+    await textarea(page).fill('');
     await focusPane(p);
 
     for (const chord of ['Control+Equal', 'Control+Minus', 'Control+Shift+R', 'Control+Shift+I', 'Control+Shift+J']) {

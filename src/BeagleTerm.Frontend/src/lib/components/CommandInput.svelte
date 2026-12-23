@@ -1686,6 +1686,7 @@
       <button
         type="button"
         class="focus-hint"
+        class:beside-line={desktopStore.inputBuffer !== ''}
         data-testid="focus-hint"
         title={`${terminalHasKeyboard ? 'The terminal has the keyboard. Release it to the command input' : 'Focus command input'} (${hintCombo})`}
         onclick={() => inputElement?.focus()}
@@ -2220,6 +2221,13 @@
     transition: opacity 0.15s ease, color 0.15s ease;
   }
 
+  /* Beside a line already typed it keeps to the bottom: its middle would cover the middle of several lines. */
+  .focus-hint.beside-line {
+    top: auto;
+    bottom: 0;
+    transform: none;
+  }
+
   .focus-hint:hover {
     opacity: 1;
     color: var(--fg-primary);
@@ -2239,7 +2247,7 @@
     white-space: nowrap;
   }
   /* A short entry has room for one text: the way out is its keys alone (the tooltip says the rest) and stands where
-     "Enter command..." would, and what is only a tip goes. */
+     "Enter command..." would. Beside a line already typed there is none, and what is only a tip goes. */
   @container command-entry (max-width: 44em) {
     .idle-hint { display: none; }
   }
@@ -2247,7 +2255,7 @@
     .focus-hint-label { display: none; }
     .focus-hint { padding: 0; }
     .focus-hint kbd { padding: 0; border: 0; }
-    .param-hints, .enhanced-hint { display: none; }
+    .focus-hint.beside-line, .param-hints, .enhanced-hint { display: none; }
     .input-wrapper:has(> [data-testid='focus-hint']) > .entry-placeholder { visibility: hidden; }
   }
 
