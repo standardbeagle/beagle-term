@@ -793,8 +793,8 @@ public sealed partial class SessionServer
             if (connection is HostPtyConnection hosted)
             {
                 managed.Pump.StreamResumesAt(hosted.Consumed);
-                // What was replayed onto it is stored again. The host counts from where this server attached, and could be full
-                // of exactly that: its program would wait for a read that waits for the program.
+                // What was replayed onto it is stored again. The host counts from where this server attached. With a whole ring
+                // replayed it has no room for what it reads next, and this server would hear nothing to acknowledge.
                 hosted.Stored();
             }
             // After the screen: a snapshot can carry a reset, which clears what the program said.

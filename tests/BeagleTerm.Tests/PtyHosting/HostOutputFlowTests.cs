@@ -350,12 +350,12 @@ public sealed partial class HostOutputFlowTests : IAsyncLifetime
     }
 
     /// <summary>
-    /// The server goes after it has stored as much as the host lets a program write, and before it leaves the next note. The host
-    /// counts from the note again, where the next server attaches: what that one replays has to be acknowledged too, or the
-    /// program waits for a read and the read for the program.
+    /// The server goes after it has stored a whole ring of output, and before it leaves the next note. The host counts from the
+    /// note again, where the next server attaches: what that one replays has to be acknowledged too, or the host has no room for
+    /// the program's next output and the server hears nothing it could acknowledge.
     /// </summary>
     [SkippableFact]
-    public async Task AServerThatCrashes_WithAsMuchStoredAsTheHostReadsAhead_DoesNotLeaveTheProgramWaiting()
+    public async Task AServerThatCrashes_WithAWholeRingStoredSinceItsNote_DoesNotLeaveTheProgramWaiting()
     {
         Skip.If(OperatingSystem.IsWindows(), "how much a program's output is in the host is only known on Unix");
         UseHost("--longest-wait-ms", $"{4 * TestTimeouts.Hang.TotalMilliseconds:0}");
@@ -365,14 +365,15 @@ public sealed partial class HostOutputFlowTests : IAsyncLifetime
         {
             await using (var window = await Window.OpenAsync(first))
                 await window.SpawnAsync(("/bin/sh", ["-c", $"stty -opost -echo; while [ ! -e '{In("go")}' ]; do sleep 0.05; done; " +
-                    $"head -c {ReadAhead} /dev/zero | tr '\\0' x; while [ ! -e '{In("more")}' ]; do sleep 0.05; done; " +
+                    $"head -c {KeptByTheHost} /dev/zero | tr '\\0' x; while [ ! -e '{In("more")}' ]; do sleep 0.05; done; " +
                     $"head -c 200000 /dev/zero | tr '\\0' y; : > '{In("done")}'; while [ ! -e '{In("end")}' ]; do sleep 0.05; done"]), usePty: true);
+            first.StopCrashNotesForTests();
             await first.WriteCrashNotesAsync();
             await using (var looker = await ConnectAsync())
             {
                 var session = Assert.Single(await looker.ListAsync(CancellationToken.None)).Session;
                 Say("go");
-                await UntilAsync(async () => (await looker.ReadNoteAsync(session, CancellationToken.None))?.StoredTo == ReadAhead, "the server to store it all");
+                await UntilAsync(async () => (await looker.ReadNoteAsync(session, CancellationToken.None))?.StoredTo == KeptByTheHost, "the server to store it all");
             }
 
             await first.CrashForTestsAsync();
