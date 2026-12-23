@@ -12,8 +12,11 @@ import { mkdirSync, readdirSync, writeFileSync } from 'node:fs';
 import { basename, dirname, join } from 'node:path';
 import type { Page } from '@playwright/test';
 import { test, expect } from '../fixtures/shared';
-import { resetAppState, runCommand, textarea, claudeChat, chatHeader, chatMessages } from '../fixtures';
+import { resetAppState, runCommand, textarea, claudeChat } from '../fixtures';
 import type { TestTempDir } from '../fixtures/temp';
+
+/** The chat on screen. A thread's chat stays mounted behind it, hidden, and matches the same selectors. */
+const front = (p: Page) => claudeChat(p).filter({ visible: true });
 
 test.beforeEach(async ({ localPage }) => {
   await resetAppState(localPage);
@@ -36,12 +39,12 @@ async function openClaudeIn(p: Page, folder: string) {
   await runCommand(p, `cd '${folder}'`);
   await textarea(p).fill('/claude');
   await textarea(p).press('Enter');
-  await expect(claudeChat(p), 'Claude panel did not open').toBeVisible({ timeout: 8_000 });
-  await expect(chatHeader(p), 'the CLI never sent its init').not.toContainText('Starting...', { timeout: 20_000 });
+  await expect(front(p), 'Claude panel did not open').toBeVisible({ timeout: 8_000 });
+  await expect(front(p).locator('.chat-header'), 'the CLI never sent its init').not.toContainText('Starting...', { timeout: 20_000 });
 }
 
 async function say(p: Page, text: string, key = 'Enter') {
-  const input = claudeChat(p).locator('.input-area textarea');
+  const input = front(p).locator('.input-area textarea');
   await expect(input).toBeEnabled({ timeout: 10_000 });
   await input.fill(text);
   await input.press(key);
@@ -53,34 +56,34 @@ test('Alt+Enter answers a message in its own chat, in its own copy of the projec
   const repo = project(tempDir);
   await openClaudeIn(page, repo);
   await say(page, '/hang');
-  await expect(claudeChat(page).getByTestId('chat-stop')).toBeVisible({ timeout: 15_000 });
+  await expect(front(page).getByTestId('chat-stop')).toBeVisible({ timeout: 15_000 });
 
   await say(page, 'something else', 'Alt+Enter');
 
-  const thread = claudeChat(page).getByTestId('chat-thread');
+  const thread = front(page).getByTestId('chat-thread');
   await expect(thread, 'the chat in front lists its thread').toHaveCount(1, { timeout: 30_000 });
   await expect(thread).toContainText('something else');
   await expect(thread, 'the copy starts at the last commit').toContainText('without your 1 uncommitted file');
-  await expect(claudeChat(page).getByTestId('chat-stop'), 'this chat still runs its own turn').toBeVisible();
-  await expect(chatMessages(page)).not.toContainText('something else');
+  await expect(front(page).getByTestId('chat-stop'), 'this chat still runs its own turn').toBeVisible();
+  await expect(front(page).locator('.messages')).not.toContainText('something else');
   expect(copies(repo)).toHaveLength(1);
 
   await thread.getByRole('button', { name: /^Open: / }).click();
-  await expect(chatMessages(page), 'the message was answered in the thread').toContainText('Echo: something else', { timeout: 20_000 });
-  await expect(claudeChat(page).getByTestId('chat-thread'), 'this is the thread, not the chat').toHaveCount(0);
+  await expect(front(page).locator('.messages'), 'the message was answered in the thread').toContainText('Echo: something else', { timeout: 20_000 });
+  await expect(front(page).getByTestId('chat-thread'), 'this is the thread, not the chat').toHaveCount(0);
 });
 
 test('Stop and send here sends the message to this chat, and the copy stays', async ({ localPage: page, tempDir }) => {
   const repo = project(tempDir);
   await openClaudeIn(page, repo);
   await say(page, 'after all', 'Alt+Enter');
-  const thread = claudeChat(page).getByTestId('chat-thread');
+  const thread = front(page).getByTestId('chat-thread');
   await expect(thread).toHaveCount(1, { timeout: 30_000 });
-  await expect(chatMessages(page)).not.toContainText('after all');
+  await expect(front(page).locator('.messages')).not.toContainText('after all');
 
   await thread.getByRole('button', { name: /^Stop and send here: / }).click();
 
-  await expect(chatMessages(page), 'answered here now').toContainText('Echo: after all', { timeout: 20_000 });
+  await expect(front(page).locator('.messages'), 'answered here now').toContainText('Echo: after all', { timeout: 20_000 });
   await expect(thread).toHaveCount(0);
   expect(copies(repo)).toHaveLength(1);
 });
