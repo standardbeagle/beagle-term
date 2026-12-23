@@ -36,6 +36,7 @@
   const title = $derived(questions.items.map((q) => needsYouLine(q, activityClock.now)).join('\n'));
   const card = $derived(questions.items.find(isCard));
   const newest = $derived(questions.items.length ? questions.items[questions.items.length - 1] : undefined);
+  const HOW = 'Click: go to the next one waiting (oldest first)';
   const announcement = $derived(newest ? `${newest.asker ?? newest.where ?? 'Something'}: ${newest.title} needs you` : '');
 
   /** The question the last press went to, and its age: where the round goes on from. */
@@ -66,12 +67,12 @@
       class="needs-count"
       data-testid="questions-pill"
       aria-label={`${needsYouCountText(count)}. Go to the next one waiting`}
-      title={`${title}\n\nClick: go to the next one waiting (oldest first)`}
+      title={`${title}\n\n${HOW}`}
       onclick={cycle}
     >
       <StateOrb state="needs" size={12} />
       <span class="count">{needsYouCountText(count)}</span>
-      {#if card}<span class="words" data-testid="questions-pill-words">{card.title}</span>{/if}
+      {#if card}<span class="words" data-testid="questions-pill-words" title={`${card.title}\n\n${HOW}`}>{card.title}</span>{/if}
     </button>
     <button
       type="button"
