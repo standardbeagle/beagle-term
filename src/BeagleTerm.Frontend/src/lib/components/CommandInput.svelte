@@ -316,8 +316,11 @@
     desktopStore.addSystemError(typed, refusal.message);
   }
 
-  /** Where a line submitted now runs, with the submit on record. Called at the keypress: a later submit is later. */
-  function submitTarget(): ExecutionTarget | null {
+  /**
+   * Where a line submitted now runs, with the submit on record. Called at the keypress: a later submit is later.
+   * `draft`: a line was already in the entry (a Rerun), so what is there is not typed ahead for this one.
+   */
+  function submitTarget(draft = false): ExecutionTarget | null {
     const target = desktopStore.captureExecutionTarget();
     // If this turns into a terminal (vim, htop, ssh), that terminal takes the keyboard when it
     // binds — unless the user has moved on by then (center-focus claimSpawn).
@@ -327,7 +330,7 @@
       ? { processId: submitter, desktopId: target.desktopId, at: Date.now(), asked: centerFocus.userAskedSeq }
       : null;
     centerFocus.noteSubmit(target?.desktopId, submitter ? {
-      read: () => desktopStore.inputOf(submitter),
+      read: () => draft ? '' : desktopStore.inputOf(submitter),
       clear: () => desktopStore.setInputOf(submitter, '')
     } : null);
     return target ? { ...target, submittedAt: Date.now() } : null;
@@ -1460,13 +1463,10 @@
 
   /** Runs `line` as if typed and submitted here: a block's Rerun goes the same way as Enter (`enhance`: handleExecute). */
   export function runLine(line: string, enhance: EnhanceKey | null) {
-    if (!line.trim()) return;
+    if (!line.trim() || holdWhileLinkDown(line)) return;
     inputElement?.focus();
-    // A line being typed is not the user's to lose to a Rerun: it is back once the rerun is sent.
-    const draft = desktopStore.inputBuffer;
-    void handleExecute(line, enhance).then(() => {
-      if (draft && !desktopStore.inputBuffer) desktopStore.setInput(draft);
-    });
+    // A line being typed is not the user's to lose to a Rerun, nor the rerun's program's to get.
+    void handleExecute(line, enhance, desktopStore.inputBuffer ? submitTarget(true) : null);
   }
 
   /**

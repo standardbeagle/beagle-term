@@ -387,6 +387,30 @@ test.describe('b. processes the user starts', () => {
     await clearInputs(page);
   });
 
+  test('a half-typed line stays in the input when a finished program is run again', async ({ localPage: page }) => {
+    test.setTimeout(90_000); // a reload and the program twice
+    const d1 = await activeDesktopId(page);
+    const sent = captureTerminalInput(page);
+    await page.reload();
+    await expect(textarea(page)).toHaveAttribute('placeholder', /Enter command/, { timeout: 60_000 });
+    await textarea(page).fill(`/x node "${MOCK_TUI}"`);
+    await textarea(page).press('Enter');
+    await expect.poll(() => focusedWhere(page), { timeout: 15_000 }).toBe(`xterm:${d1}`);
+    await expect.poll(() => readXtermContent(page), { timeout: 30_000 }).toContain('TTY:');
+    await page.keyboard.type('exit\n');
+    await expect.poll(() => focusedWhere(page), { timeout: 15_000 }).toBe(`input:${d1}`);
+
+    await page.keyboard.type('next-command');
+    await page.locator('.desktop-content:not(.hidden) .execution-block').last().locator('[data-testid="execution-rerun"]').click();
+    await expect.poll(() => focusedWhere(page), { timeout: 15_000 }).toBe(`xterm:${d1}`);
+    await page.waitForTimeout(1_500); // the time a terminal has to take what was typed ahead
+    await expect(textarea(page)).toHaveValue('next-command');
+    await page.keyboard.type('exit\n');
+    await expect.poll(() => sent().split('exit').length, { timeout: 15_000 }).toBe(3);
+    expect(sent(), 'the half-typed line went to the program').not.toContain('next-command');
+    await clearInputs(page);
+  });
+
   test('a program that waited behind a running command leaves a line typed after a later command alone', async ({ localPage: page }) => {
     const sent = captureTerminalInput(page);
     await page.reload();
