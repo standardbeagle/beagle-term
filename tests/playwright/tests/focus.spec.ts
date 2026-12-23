@@ -438,6 +438,56 @@ test.describe('b. processes the user starts', () => {
     await clearInputs(page);
   });
 
+  // Ctrl+Enter is a submit of its own, at the keypress: neither an earlier program nor its own later start may read
+  // a line typed after the last submit as typed ahead for it.
+  for (const { name, first, then, waitsFor, staysOpen } of [
+    { name: 'an earlier program leaves a line typed after Ctrl+Enter alone',
+      first: { key: 'Enter', line: `/x node "${MOCK_TUI}"` }, then: { key: 'Control+Enter', line: `node "${MOCK_TUI}"` },
+      waitsFor: ['"pty:resolveLaunch"', '"pane-right"'], staysOpen: true },
+    { name: 'a Ctrl+Enter line whose host is slow to say what it runs leaves a line typed after a later command alone',
+      first: { key: 'Control+Enter', line: 'git status' }, then: { key: 'Enter', line: 'Write-Output queued' },
+      waitsFor: ['"sm:enhance-preview"', '(nothing)'], staysOpen: false }
+  ]) test(name, async ({ localPage: page }) => {
+    const sent = captureTerminalInput(page);
+    const held: (() => void)[][] = [[], []];
+    let holding = true;
+    await page.routeWebSocket(/\/ws$/, (ws) => {
+      const server = ws.connectToServer();
+      server.onMessage((m) => ws.send(m));
+      ws.onMessage((m) => {
+        const which = holding ? waitsFor.findIndex((w) => String(m).includes(w)) : -1;
+        if (which >= 0) held[which].push(() => server.send(m));
+        else server.send(m);
+      });
+    });
+    await page.reload();
+    await expect(textarea(page)).toHaveAttribute('placeholder', /Enter command/, { timeout: 60_000 });
+    const before = await page.locator('.xterm').count();
+    await textarea(page).fill(first.line);
+    await textarea(page).press(first.key);
+    await expect.poll(() => held[0].length, { timeout: 15_000 }).toBeGreaterThan(0);
+    await textarea(page).fill(then.line);
+    await textarea(page).press(then.key);
+    await page.keyboard.type('next-command');
+    for (const send of held[0]) send();
+    if (staysOpen) await expect(page.locator('.xterm')).toHaveCount(before + 1, { timeout: 30_000 });
+    else await expect(page.locator('.desktop-content:not(.hidden) .execution-block', { hasText: /On branch|HEAD detached|not a git repository/ }))
+      .not.toHaveCount(0, { timeout: 30_000 });
+    await page.waitForTimeout(1_500); // the time a terminal has to take what was typed ahead
+    expect(sent(), 'the line typed after a later submit went to the earlier program').not.toContain('next-command');
+    await expect(textarea(page)).toHaveValue('next-command');
+    await clearInputs(page);
+    if (staysOpen) {
+      await page.locator('.xterm').last().click();
+      await page.keyboard.type('exit\n');
+      await expect.poll(sent, { timeout: 15_000 }).toContain('exit');
+    }
+    // What is still held never ran; a fresh page forgets it.
+    holding = false;
+    await page.reload();
+    await expect(textarea(page)).toHaveAttribute('placeholder', /Enter command/, { timeout: 60_000 });
+  });
+
   test('the same beside another tab whose terminal is still running, after a reload', async ({ localPage: page }) => {
     const processes = (): Promise<string[]> => page.evaluate(async () => {
       const m = (await import('/src/lib/stores/desktop.svelte.ts' as string)) as {
