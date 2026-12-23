@@ -479,8 +479,9 @@ public sealed class WebDownloadsTests : IAsyncLifetime
         using (var stale = await Resume(link, cookie, "\"other\"", "bytes=1-", "If-Match"))
             Assert.Equal(HttpStatusCode.PreconditionFailed, stale.StatusCode);
         Assert.Equal(before, _auth.Downloads.ConnectionsOf(id));
-        foreach (var r in rest) r.Dispose();
+        // Before the browser lets go: the first connection may be one of those that were ended.
         Assert.Equal("sending", (await Status(id, cookie)).State);
+        foreach (var r in rest) r.Dispose();
     }
 
     /// <summary>Chrome on Android fetches one file over several connections, and names the version with If-Match.</summary>
