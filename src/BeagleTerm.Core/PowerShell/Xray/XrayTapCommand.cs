@@ -9,7 +9,7 @@ namespace BeagleTerm.PowerShell.Xray;
 /// <c>$null</c>. With no recorder in the session (someone typed it) it is a plain pass-through.
 /// </summary>
 [Cmdlet(VerbsLifecycle.Invoke, "BeagleXrayTap")]
-public sealed class XrayTapCommand : PSCmdlet
+public sealed class XrayTapCommand : PSCmdlet, IDisposable
 {
     /// <summary>The session variable the engine sets to the running command's recorder.</summary>
     public const string RecorderVariable = "__BeagleXray";
@@ -32,7 +32,17 @@ public sealed class XrayTapCommand : PSCmdlet
     protected override void ProcessRecord()
     {
         _recorder?.Record(Stage, InputObject);
-        WriteObject(InputObject, enumerateCollection: false);
+        try
+        {
+            WriteObject(InputObject, enumerateCollection: false);
+        }
+        catch
+        {
+            // The next stage runs inside this call: whatever breaks out of it (-First, an error, break) began there.
+            // A cancel looks the same from here (PowerShell makes a PipelineStoppedException of them all): see below.
+            _recorder?.BrokenByNext(Stage);
+            throw;
+        }
     }
 
     /// <summary>
@@ -41,4 +51,14 @@ public sealed class XrayTapCommand : PSCmdlet
     /// tells "cut off by the stop" from "dropped".
     /// </summary>
     protected override void EndProcessing() => _recorder?.Completed(Stage);
+
+    /// <summary>
+    /// PowerShell disposes a pipeline's commands as soon as it is over: if the run is being cancelled then, the cancel
+    /// came while this pipeline ran. <c>StopProcessing</c> cannot tell: past a <c>-First</c> it is never called, and
+    /// otherwise it can come after the pipeline has broken off. A cancel in a later statement comes after this.
+    /// </summary>
+    public void Dispose()
+    {
+        if (Stopping) _recorder?.Cancelled();
+    }
 }
