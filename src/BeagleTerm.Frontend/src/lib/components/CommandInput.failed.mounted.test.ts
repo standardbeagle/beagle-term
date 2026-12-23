@@ -88,7 +88,7 @@ afterEach(() => {
 
 describe("clearing the last command's error from the bar", () => {
   it('one press of its X clears it and gives the line the keyboard; the next error shows', async () => {
-    expect(message()?.textContent).toContain('make failed');
+    expect(message()?.textContent).toContain('failed (exit 2)');
     const clear = host.querySelector<HTMLButtonElement>('[data-testid="command-failed-clear"]')!;
     expect(clear.getAttribute('aria-label')).toBe('Clear this error');
     expect(clear.title).toContain('Esc');
@@ -141,14 +141,14 @@ describe("clearing the last command's error from the bar", () => {
   });
 
   it('Escape closes an open completion list first, then the typed line, then the error', async () => {
-    line = '/c';
+    line = '/s';
     press(' ', { ctrlKey: true });
     await tick();
     expect(host.querySelector('[role="listbox"]')).not.toBeNull();
     press('Escape');
     await tick();
     expect(host.querySelector('[role="listbox"]')).toBeNull();
-    expect(line).toBe('/c');
+    expect(line).toBe('/s');
     press('Escape');
     await tick();
     expect(line).toBe('');

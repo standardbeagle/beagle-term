@@ -2085,7 +2085,7 @@
     border: 0;
     border-radius: 4px;
     background: none;
-    color: var(--text-secondary);
+    color: var(--fg-secondary);
     cursor: pointer;
   }
   .failed-clear:hover { background: var(--bg-hover); color: var(--text-primary); }
