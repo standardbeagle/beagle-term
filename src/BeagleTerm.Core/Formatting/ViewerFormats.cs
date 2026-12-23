@@ -57,7 +57,8 @@ public sealed partial record ViewerFormats(string Locale, string TimeZone, strin
         In(at).Date == In(now).Date ? Say(at, TimePattern) : DayClock(at, now);
 
     /// <summary>The time to the second with its zone, "1:55:30 PM UTC-6": for a deadline, which someone in another zone may read too.</summary>
-    public string ExactClock(DateTimeOffset at) => Say(at, Minutes().Replace(TimePattern, "$1mm$1ss")) + " " + ZoneLabel(at);
+    public string ExactClock(DateTimeOffset at) =>
+        Say(at, Minutes().Replace(TimePattern, "$1mm$1ss")) + (Zone is null ? "" : " " + ZoneLabel(at));
 
     /// <summary>The viewer's calendar day, in their short date form.</summary>
     public string Day(DateTimeOffset at) =>
