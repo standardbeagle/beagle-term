@@ -84,6 +84,11 @@ export interface SessionManagerModel {
    * session's next command starts (`sm:exec:started` / `sm:exec:routed`), so it always belongs to the latest command.
    */
   lastFailure?: CommandFailure;
+  /**
+   * The user cleared {@link lastFailure} from the bar. It hides the message only: the failure stays the session's last
+   * verdict, so a program started after a failed `cd` still asks first. Goes with the failure it was cleared from.
+   */
+  lastFailureCleared?: boolean;
 }
 
 /** `sm:complete`'s `commandFailure`, with the execution it belongs to. */

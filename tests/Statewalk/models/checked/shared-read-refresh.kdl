@@ -1,0 +1,87 @@
+// One slow read shared by everyone who asks (SharedRead.cs; a GitHub repository's work is read this way). Somebody pushes, or merges,
+// and asks for the work again. A read may already be running for somebody else, and it may have looked before the push: its answer would
+// show the refresher the state they have just changed, and it would then be kept as fresh.
+//
+// Safety: a refresh is answered by a read that started after it was asked (`refreshed-from-after-the-ask`). It waits for the running read
+// and takes the turn after it, so there is still one read at a time (`one-read-at-a-time`). Unprotected, the refresh joins the read that
+// runs, and statewalk check finds: the read looks, the push is made, the refresh is asked and answered with what was before the push.
+//
+// Check and TLC only: this is one object's own state. SharedReadTests hold each read open and ask in the order they choose.
+model "shared-read-refresh"
+
+actor "someone" role="someone"
+actor "daemon" role="daemon"
+
+machine "Repository" {
+    state "Before" initial=#true terminal=#true observe="the push is not made yet"
+    state "After" terminal=#true observe="the push is made"
+    instance "repository"
+
+    action "push" environment=#true description="somebody changes what the read looks at" {
+        move from="Before" to="After"
+        roles "someone"
+    }
+}
+
+machine "RunningRead" {
+    state "NotStarted" initial=#true terminal=#true observe="nobody has asked"
+    state "Looking" observe="it runs, and has not looked at the repository yet"
+    state "SawBefore" terminal=#true observe="it holds what was before the push"
+    state "SawAfter" terminal=#true observe="it holds what is after the push"
+    instance "running"
+
+    action "startForAnother" environment=#true description="somebody else asks, and nothing fresh is held" {
+        move from="NotStarted" to="Looking"
+        roles "daemon"
+        requires "next is NotStarted" bound=#true
+    }
+    action "lookBefore" environment=#true description="it looks before the push" {
+        move from="Looking" to="SawBefore"
+        roles "daemon"
+        requires "repository is Before" bound=#true
+    }
+    action "lookAfter" environment=#true description="it looks after the push" {
+        move from="Looking" to="SawAfter"
+        roles "daemon"
+        requires "repository is After" bound=#true
+    }
+}
+
+machine "NextRead" {
+    state "NotStarted" initial=#true terminal=#true observe="no refresh needed it"
+    state "Reading" observe="it started after the refresh was asked"
+    state "Read" terminal=#true observe="it holds what is after the push"
+    instance "next"
+
+    action "startForRefresh" environment=#true description="a refresh waits and no other read runs" {
+        move from="NotStarted" to="Reading"
+        roles "daemon"
+        requires "refresh is Asked" bound=#true
+        requires "running in (NotStarted, SawBefore, SawAfter)" bound=#true
+    }
+    action "finish" environment=#true description="it has read the repository" {
+        move from="Reading" to="Read"
+        roles "daemon"
+    }
+}
+
+machine "Refresh" {
+    state "NotAsked" initial=#true terminal=#true observe="nobody asked for a refresh"
+    state "Asked" observe="whoever pushed asked for the work again"
+    state "Answered" terminal=#true observe="they have an answer"
+    instance "refresh"
+
+    action "ask" environment=#true description="whoever pushed asks for the work again" {
+        move from="NotAsked" to="Asked"
+        roles "someone"
+        requires "repository is After" bound=#true
+    }
+    action "answer" environment=#true description="the read that started after the ask has finished" {
+        move from="Asked" to="Answered"
+        roles "daemon"
+        requires "next is Read" bound=#true
+    }
+}
+
+invariant "refreshed-from-after-the-ask" "not (refresh is Answered and running is SawBefore and next in (NotStarted, Reading))"
+invariant "one-read-at-a-time" "not (running is Looking and next is Reading)"

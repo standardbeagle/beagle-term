@@ -42,7 +42,11 @@ internal sealed partial class ProcessRpcHandler
         _claudeQueue = new ClaudeChatQueueAgent(new ClaudeChatProcesses(this));
         _chatQueue = new ChatQueueService(_claudeQueue,
             _transcripts is null ? null : new ChatQueueStore(_transcripts, ChatQueueStore.ClaudeSurface), PublishQueue,
-            log: msg => ServerLog.Log(msg));
+            log: msg => ServerLog.Log(msg))
+        {
+            ThreadHost = new ClaudeThreadHost(this),
+            ThreadStore = _transcripts is null ? null : new ChatThreadStore(_transcripts),
+        };
         _claudeQueue.Queue = _chatQueue;
         // A chat continuing in a terminal (D8) sends nothing until it is back.
         _chatQueue.ChatHold = id => _terminalHandovers.Holds(id) ? ChatQueuePauses.InTerminal : null;
@@ -85,7 +89,7 @@ internal sealed partial class ProcessRpcHandler
     private void ExpectQueueAdoption(ManagedProcess managed, string? adoptQueueOf, string command, string[]? args)
     {
         if (adoptQueueOf is not { Length: > 0 and <= 64 } donor || donor == managed.Id) return;
-        if (TryGetLiveProcess(donor, out _) || !_chatQueue.Has(donor)) return;
+        if (TryGetLiveProcess(donor, out _) || (!_chatQueue.Has(donor) && !_chatQueue.IsThread(donor))) return;
         var argv = new List<string> { command };
         if (args is not null) argv.AddRange(args);
         _claudeQueue.ExpectAdoption(managed.Id, donor, ClaudeTurnTail.FromArgv(argv)?.SessionId);
@@ -149,7 +153,8 @@ internal sealed partial class ProcessRpcHandler
     /// <summary>
     /// <c>process.queue {processId, op, text?, itemId?}</c>: the user's op on a <c>/claude</c> chat's prompt queue —
     /// <c>add</c> (Enter while a turn runs), <c>interrupt</c> (Ctrl+Enter), <c>sendNow</c>, <c>remove</c>, <c>edit</c>,
-    /// <c>resume</c>, <c>resend</c>, <c>discard</c>, as <c>acp.queue</c>. The window passes the fact; the daemon decides
+    /// <c>resume</c>, <c>resend</c>, <c>discard</c>, as <c>acp.queue</c>, and the thread ops (<c>thread</c>, <c>threadUndo</c>,
+    /// <c>threadBack</c>, <c>threadHide</c>). The window passes the fact; the daemon decides
     /// what is sent and when. Answers with the queue. A chat whose CLI is gone keeps its queue to be edited, discarded or
     /// adopted by a restart.
     /// </summary>
@@ -184,7 +189,7 @@ internal sealed partial class ProcessRpcHandler
         }
 
         // In a terminal (D8) the conversation is the terminal's: the queue takes prompts for later, and acts on nothing.
-        if (_terminalHandovers.Holds(processId) && op is "interrupt" or "sendNow" or "resend")
+        if (_terminalHandovers.Holds(processId) && op is "interrupt" or "sendNow" or "resend" or "threadBack")
         {
             await client.ReplyErrorAsync(request, JsonRpcProtocol.InvalidParams,
                 "The chat is continuing in a terminal. Come back to the chat to send.", ct);

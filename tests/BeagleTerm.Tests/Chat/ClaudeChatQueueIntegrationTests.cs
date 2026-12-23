@@ -1,6 +1,7 @@
 using System.Text;
 using System.Text.Json;
 using BeagleTerm.Tests.Helpers;
+using BeagleTerm.Utilities;
 using Xunit;
 using Daemon = BeagleTerm.SessionServer.SessionServer;
 
@@ -227,6 +228,84 @@ public sealed class ClaudeChatQueueIntegrationTests : IDisposable
             await UntilAsync(() => Output(second, pid).Contains("Echo: still queued"), "the queue to have drained with nobody attached");
             Assert.Contains("Echo: while away", Output(second, pid));
             Assert.Equal(0, attached.GetProperty("queue").GetProperty("items").GetArrayLength());
+        }
+        finally { await server.DisposeAsync(); }
+    }
+
+    private static async Task GitAsync(string dir, params string[] args)
+    {
+        List<string> all = ["-C", dir, "-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false", .. args];
+        var r = await ProcessRunner.RunCappedAsync("git", all, CancellationToken.None,
+            new ProcessRunner.Options { Timeout = TestTimeouts.Hang, NullStandardInput = true });
+        Assert.True(r.ExitCode == 0, $"git {string.Join(' ', args)}: {r.Stderr}");
+    }
+
+    /// <summary>The chat's queue as the daemon last announced it.</summary>
+    private static JsonElement? LastQueue(DaemonWireClient client, string pid) => client.Notifications()
+        .Where(e => Method(e) == "process.queue" && Params(e).GetProperty("processId").GetString() == pid)
+        .Select(e => (JsonElement?)Params(e).GetProperty("queue")).LastOrDefault();
+
+    [SkippableFact]
+    public async Task AWaitingPrompt_StartsAThreadInItsOwnFolder_AndComesBackWhenTheThreadIsStopped()
+    {
+        var claude = FakeClaude();
+        Skip.If(claude is null, "node, a Unix shell or mock-claude.js is unavailable");
+        var repo = Path.Combine(_bin, "app");
+        Directory.CreateDirectory(Path.Combine(repo, "src"));
+        await File.WriteAllTextAsync(Path.Combine(repo, "src", "a.txt"), "a\n");
+        await GitAsync(repo, "init", "-q", "-b", "main");
+        await GitAsync(repo, "add", "src");
+        await GitAsync(repo, "commit", "-q", "-m", "first");
+        await File.WriteAllTextAsync(Path.Combine(repo, "src", "b.txt"), "not committed\n");
+
+        var server = Daemon.CreateIsolatedForTests();
+        try
+        {
+            await using var client = await DaemonWireClient.ConnectAsync(server);
+            var sm = await ConnectAsync(client);
+            var chat = Ok(await client.RequestAsync("process.spawn", new
+            {
+                sessionManagerId = sm, command = claude, args = StreamArgs, usePty = false, cols = 80, rows = 24, cwd = Path.Combine(repo, "src"),
+            }), "process.spawn").GetProperty("processId").GetString()!;
+            await client.WaitForNotificationAsync("process.output",
+                match: e => Params(e).GetProperty("processId").GetString() == chat && Decode(Params(e)).Contains("\"init\""));
+            await SendPromptAsync(client, chat, "/hang");
+            var added = await QueueAsync(client, chat, "add", "something else");
+            var itemId = added.GetProperty("queue").GetProperty("items")[0].GetProperty("id").GetString()!;
+            await QueueAsync(client, chat, "thread", itemId: itemId);
+            await UntilAsync(() => LastQueue(client, chat) is { } q && q.GetProperty("items").GetArrayLength() == 1
+                && q.GetProperty("items")[0].TryGetProperty("thread", out var t) && t.ValueKind == JsonValueKind.Object, "the thread's folder");
+
+            var spawn = new
+            {
+                sessionManagerId = sm, command = claude, args = StreamArgs, usePty = false, cols = 80, rows = 24,
+                cwd = repo, threadOf = chat, threadItem = itemId,
+            };
+            var thread = Ok(await client.RequestAsync("process.spawn", spawn), "process.spawn thread").GetProperty("processId").GetString()!;
+            await UntilAsync(() => Output(client, thread).Contains("Echo: something else"), "the thread's first answer");
+            Assert.Equal(["something else"], Sent(client, thread));
+            Assert.Empty(Sent(client, chat));
+
+            // The daemon, not the window, chose the folder: the chat's own place in the copy.
+            var queue = LastQueue(client, chat)!.Value;
+            Assert.Equal(0, queue.GetProperty("items").GetArrayLength());
+            var row = Assert.Single(queue.GetProperty("threads").EnumerateArray());
+            Assert.Equal(thread, row.GetProperty("chatId").GetString());
+            var folder = row.GetProperty("cwd").GetString()!;
+            Assert.StartsWith(Path.Combine(_bin, "app-thread-"), folder);
+            Assert.Equal("src", Path.GetFileName(folder));
+            Assert.True(File.Exists(Path.Combine(folder, "a.txt")));
+            Assert.False(File.Exists(Path.Combine(folder, "b.txt")));
+            Assert.Equal(1, row.GetProperty("uncommitted").GetInt32());
+
+            // The same message cannot start a second agent.
+            var again = await client.RequestAsync("process.spawn", spawn);
+            Assert.Equal("thread-gone", again.GetProperty("error").GetProperty("data").GetProperty("reason").GetString());
+
+            var back = await QueueAsync(client, chat, "threadBack", itemId: itemId);
+            Assert.Equal("something else", back.GetProperty("queue").GetProperty("items")[0].GetProperty("text").GetString());
+            Assert.Equal(0, back.GetProperty("queue").GetProperty("threads").GetArrayLength());
+            Assert.True(Directory.Exists(folder));
         }
         finally { await server.DisposeAsync(); }
     }

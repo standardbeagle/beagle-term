@@ -1499,6 +1499,24 @@ describe('clearing a gone process off the desktop', () => {
     expect(sent('desktop:removeProcess')).toEqual([expect.objectContaining({ processId: 'tile-1' })]);
   });
 
+  it('clearing an exited tile warns of nothing, even when its host does not answer', async () => {
+    const { notificationStore } = await import('./notifications.svelte');
+    const toast = vi.spyOn(notificationStore, 'showToast').mockImplementation(() => undefined);
+    restoreTwoDesktops();
+    spawnTile('tile-1');
+    emit('process:exited', { processId: 'process:tile-1', exitCode: 0 });
+    mockDisconnect.mockClear();
+    mockDisconnect.mockImplementationOnce(() => Promise.resolve({ retained: true, terminalKept: 'No route to host' }));
+
+    expect(desktopStore.dismissProcess('d1', 'tile-1')).toBe(true);
+    await Promise.resolve();
+    await Promise.resolve();
+
+    expect(mockDisconnect).toHaveBeenCalledOnce();
+    expect(toast).not.toHaveBeenCalled();
+    toast.mockRestore();
+  });
+
   it('removes a tile whose session a daemon restart took, retiring its record through the reporter', () => {
     restoreTwoDesktops();
     spawnTile('tile-1');

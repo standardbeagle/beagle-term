@@ -368,13 +368,22 @@ function createSessionManagerStore() {
    * (SessionManagerStopRule): it keeps whatever else lives in it — terminals other desktops or
    * windows show, a shell nobody named — and then answers `retained: true`. With no `ending` nothing
    * is named. Resolves `retained` false only when the daemon confirmed the manager is gone; an error
-   * or a lost reply is not proof, so it counts as retained.
+   * or a lost reply is not proof, so it counts as retained. A closed tile's own terminal ends with it,
+   * whichever session runs it; `terminalKept` says why it may still run: its host refused, did not
+   * confirm it, or was never asked. `terminalUnasked`: the terminal's id, when nothing here knows this session
+   * any more, so the caller asks the terminal's own host. `keepTerminal` is Detach: the session is let go and nothing more.
    */
-  async function disconnect(sessionManagerId: string, ending?: EndingProcess): Promise<{ retained: boolean }> {
-    const outcome = await tryRequest<{ retained?: boolean }>('sm:disconnect',
-      ending ? { sessionManagerId, ending } : { sessionManagerId },
+  async function disconnect(
+    sessionManagerId: string, ending?: EndingProcess, opts: { keepTerminal?: boolean } = {}
+  ): Promise<{ retained: boolean; terminalKept?: string; terminalUnasked?: string }> {
+    const outcome = await tryRequest<{ retained?: boolean; terminalKept?: string; terminalUnasked?: string }>('sm:disconnect',
+      ending ? { sessionManagerId, ending, ...(opts.keepTerminal ? { keepTerminal: true } : {}) } : { sessionManagerId },
       { resultTypes: ['sm:disconnected'], errorTypes: ['sm:error'] });
-    return { retained: !outcome.ok || outcome.value?.retained === true };
+    const endsTerminal = ending?.type === 'pty' && !opts.keepTerminal
+      && !!(ending.daemonProcessId || ending.shownDaemonProcessIds?.length);
+    const terminalKept = outcome.ok ? outcome.value?.terminalKept : endsTerminal ? outcome.error.message : undefined;
+    return { retained: !outcome.ok || outcome.value?.retained === true, ...(terminalKept ? { terminalKept } : {}),
+      ...(outcome.ok && outcome.value?.terminalUnasked ? { terminalUnasked: outcome.value.terminalUnasked } : {}) };
   }
 
   function initialize(): void {
@@ -505,11 +514,23 @@ function createSessionManagerStore() {
   function setLastFailure(sessionManagerId: string, failure: CommandFailure | undefined) {
     const existing = managers.get(sessionManagerId);
     if (!existing || existing.lastFailure === failure) return;
-    const { lastFailure: _old, ...rest } = existing;
+    // The same command reported again is not a new error: one the user cleared stays cleared.
+    if (failure && existing.lastFailure?.executionId === failure.executionId && existing.lastFailureCleared) return;
+    const { lastFailure: _old, lastFailureCleared: _cleared, ...rest } = existing;
     const next = new Map(managers);
     next.set(sessionManagerId, failure ? { ...rest, lastFailure: failure } : rest);
     managers = next;
     flushSync();
+  }
+
+  /** The user cleared the bar's error. False when there is none showing. */
+  function clearFailureMessage(sessionManagerId: string): boolean {
+    const existing = managers.get(sessionManagerId);
+    if (!existing?.lastFailure || existing.lastFailureCleared) return false;
+    const next = new Map(managers);
+    next.set(sessionManagerId, { ...existing, lastFailureCleared: true });
+    managers = next;
+    return true;
   }
 
   function remember(sessionManagerId: string, executionId: string) {
@@ -698,6 +719,7 @@ function createSessionManagerStore() {
     managersOn,
     /** A launch that is not a command line (`/claude`, `/x`) started: it ends the failed state as any start does. */
     noteLaunched: (sessionManagerId: string) => noteStarted(sessionManagerId, null),
+    clearFailureMessage,
     initialize,
     cleanup
   };

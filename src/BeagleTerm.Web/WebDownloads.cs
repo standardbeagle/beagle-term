@@ -131,6 +131,38 @@ internal sealed class WebDownloads : IDisposable
             if (!whole && connection.End > 0 && connection.At == connection.End) Lack(connection.End - 1, connection.End);
             return true;
         }
+
+        /// <summary>
+        /// Pieces given to a connection that has not said it took them, or broke first: only the browser knows. The latest ones; a
+        /// forgotten one counts as not handed over.
+        /// </summary>
+        private readonly List<(long From, long To)> _unsure = [];
+
+        public void Give(long from, long to)
+        {
+            if (_unsure.Count == 2 * MaxConnections) _unsure.RemoveAt(0);
+            _unsure.Add((from, to));
+        }
+
+        public void Took(long from, long to)
+        {
+            _unsure.Remove((from, to));
+            Hand(from, to);
+        }
+
+        /// <summary>The browser goes on from here with the copy it has: what a lost connection gave it up to here did arrive.</summary>
+        public void GoesOnFrom(long at)
+        {
+            foreach (var (from, to) in _unsure)
+                if (from < at && at <= to) Hand(from, at);
+            _unsure.Clear();
+        }
+
+        public void Forget()
+        {
+            Handed.Clear();
+            _unsure.Clear();
+        }
     }
 
     private readonly WebAuth _auth;
@@ -224,6 +256,8 @@ internal sealed class WebDownloads : IDisposable
 
         var response = context.Response;
         using var ended = d.Stop.Token.UnsafeRegister(static c => Cancel((CancellationTokenSource)c!), stop);
+        using var silence = new CancellationTokenSource(Timeout.InfiniteTimeSpan, _auth.Time);
+        var written = false;
         try
         {
             var wanted = first ? null : Wanted(context.Request.Headers, etag, file.Content.TotalSize);
@@ -239,7 +273,12 @@ internal sealed class WebDownloads : IDisposable
                     if (d.State != "sending") return Gone;
                     if (!d.Connections.Contains(connection)) throw new OperationCanceledException();
                     // A part the browser asks for it does not have, whatever was handed over before, and whether or not it gets it now.
-                    if (isPart) d.Lack(from, end);
+                    if (isPart)
+                    {
+                        // One of several connections (If-Match) starts anywhere, and says nothing about what comes before it.
+                        if (!Named(context.Request.Headers)) d.GoesOnFrom(from);
+                        d.Lack(from, end);
+                    }
                 }
                 // The whole file is read as the same version while it is one, so that asking for it ends no other connection.
                 if (file.Content.CanResume && from < end)
@@ -307,13 +346,14 @@ internal sealed class WebDownloads : IDisposable
             response.Headers.AcceptRanges = file.Content.CanResume ? "bytes" : "none";
             if (file.Content.CanResume) response.Headers.ETag = etag;
 
-            using var silence = new CancellationTokenSource(Timeout.InfiniteTimeSpan, _auth.Time);
             using var either = CancellationTokenSource.CreateLinkedTokenSource(stop.Token, silence.Token);
             await response.StartAsync(either.Token).ConfigureAwait(false);
             while (await content.NextAsync(either.Token).ConfigureAwait(false) is { } slice)
                 for (var at = 0; at < slice.Length; at += PieceBytes)
                 {
                     var piece = slice.AsMemory(at, Math.Min(PieceBytes, slice.Length - at));
+                    lock (_lock)
+                        if (d.Connections.Contains(connection)) d.Give(connection.At, connection.At + piece.Length);
                     silence.CancelAfter(ReceiverPatience);
                     await response.Body.WriteAsync(piece, either.Token).ConfigureAwait(false);
                     silence.CancelAfter(Timeout.InfiniteTimeSpan);
@@ -323,10 +363,12 @@ internal sealed class WebDownloads : IDisposable
                     {
                         // Dropped for another connection, or for another version.
                         if (!d.Connections.Contains(connection)) throw new OperationCanceledException();
-                        d.Hand(connection.At, connection.At + piece.Length);
+                        d.Took(connection.At, connection.At + piece.Length);
                         (connection.At, connection.Moved) = (connection.At + piece.Length, _auth.Time.GetUtcNow());
                     }
                 }
+            // Every byte went to a connection that was up. The browser may leave with the last one, before the answer is done.
+            written = true;
             silence.CancelAfter(ReceiverPatience);
             await response.CompleteAsync().WaitAsync(either.Token).ConfigureAwait(false);
             Leave(d, connection, whole: true);
@@ -339,7 +381,8 @@ internal sealed class WebDownloads : IDisposable
             if (started) context.Abort();
             if (started && ex is FileDownloadException { Reason: FileDownloadFailure.Changed } changed) EndVersion(d, file, changed);
             else if (ex is FileDownloadException f) Leave(d, connection, whole: false, f.Code, f.Message);
-            else if (ex is OperationCanceledException or IOException) Leave(d, connection, whole: false);
+            // One that takes nothing for too long loses here what it had yet to take.
+            else if (ex is OperationCanceledException or IOException) Leave(d, connection, whole: written && !silence.IsCancellationRequested);
             else
             {
                 LogFailure("failed", ex);
@@ -418,7 +461,7 @@ internal sealed class WebDownloads : IDisposable
     private void Take(Download d, OpenHostFile file)
     {
         (d.File, d.Size, d.ETag) = (file, file.Content.TotalSize, $"\"{Random(16)}\"");
-        d.Handed.Clear();
+        d.Forget();
     }
 
     private static void Drop(List<Connection> connections)
