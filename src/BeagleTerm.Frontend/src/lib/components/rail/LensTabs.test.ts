@@ -12,8 +12,16 @@ describe('LensTabs measurement', () => {
 
   it('keeps icons while the hidden label still does not fit', () => {
     // Decided at the label's real width, so icon mode does not flip back to labels on its own.
-    const hidden = { offsetWidth: 0, scrollWidth: 53 };
-    expect(lensesNeedIcons([{ labelWidth: labelWidth(hidden), segmentWidth: 41 }])).toBe(true);
-    expect(lensesNeedIcons([{ labelWidth: labelWidth(hidden), segmentWidth: 80 }])).toBe(false);
+    const hidden = { labelWidth: labelWidth({ offsetWidth: 0, scrollWidth: 53 }), countWidth: 0 };
+    expect(lensesNeedIcons([hidden], 41)).toBe(true);
+    expect(lensesNeedIcons([hidden], 80)).toBe(false);
+  });
+
+  it('lets a long word take the room a short one leaves', () => {
+    // Inbox with its count, Desktops, Projects, Backlog, Fleet: 312 px with their padding, in the 316 px of the widest rail.
+    const words = [[34, 14], [54, 0], [48, 0], [49, 0], [29, 0]].map(([labelWidth, countWidth]) => ({ labelWidth, countWidth }));
+    expect(lensesNeedIcons(words, 316)).toBe(false);
+    // An equal share would be 63 px, which "Desktops" and its padding is not. All five together need 312.
+    expect(lensesNeedIcons(words, 311)).toBe(true);
   });
 });

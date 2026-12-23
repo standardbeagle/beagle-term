@@ -95,6 +95,69 @@ describe('a desktop row carries one badge on its monogram (spec §2.4, §7.5)', 
     expect(row.querySelector('.card-initials')?.getAttribute('data-initials')).toBe('D1');
   });
 
+  it('in a narrow list keeps its whole name, and the hover says what is under it', async () => {
+    const badges = [{ key: 'mode', value: 'split', processId: 'd2' }];
+    for (const room of ['name', 'tall']) {
+      const row = await rowFor({ room, badges, host: { label: 'devbox', title: 'ssh devbox', state: 'connected' } });
+      const name = row.querySelector<HTMLElement>('.tab-name')!;
+      expect(name.textContent).toBe('Desktop 1');
+      expect(name.closest<HTMLElement>('.lead')!.title).toBe('Desktop 1 — idle · ssh devbox · mode=split');
+      expect(row.querySelector('[data-testid="activity-badges"]')).toBeNull();
+      expect(row.getAttribute('aria-label')).toContain('mode=split');
+    }
+    expect((await rowFor({})).querySelector<HTMLElement>('.lead')!.hasAttribute('title')).toBe(false);
+  });
+
+  it('in a narrow list says the project first and whole, its own name after it, and every project in the hover', async () => {
+    const project = { text: 'standardbeagle-tools +1', title: 'standardbeagle-tools, agnt', kind: 'project', name: 'standardbeagle-tools', more: 1 };
+    const row = await rowFor({ room: 'tall', project });
+    expect(row.classList).toContain('two-names');
+    expect(row.querySelector('[data-testid="desktop-project"]')!.textContent).toBe('standardbeagle-tools +1');
+    expect(row.querySelector('.tab-name')!.textContent).toBe('Desktop 1');
+    expect(row.querySelector<HTMLElement>('.lead')!.title).toBe('standardbeagle-tools, agnt · Desktop 1 — idle');
+    // The row's height comes from its names, never from what the state says.
+    expect((await rowFor({ room: 'tall' })).classList).not.toContain('two-names');
+    expect((await rowFor({ room: 'tall', project, ownLines: 2 })).classList).toContain('own-two');
+  });
+
+  it('at the largest text says "needs you" on the line of its own name\'s second part, and keeps its height', async () => {
+    const project = { text: 'standardbeagle-tools', title: 'standardbeagle-tools', kind: 'project', name: 'standardbeagle-tools', more: 0 };
+    const ownName = (row: HTMLElement) => row.querySelector('.tab-name .rn')!.classList;
+    const [quiet, waits] = [agg({ total: 2, quiet: 2 }), agg({ total: 2, disconnected: 1, needs: 1 })];
+    for (const [aggregate, expanded, wraps] of [[quiet, false, true], [waits, false, false], [waits, true, true]] as const) {
+      const row = await rowFor({ room: 'tall', project, ownLines: 2, aggregate, expanded });
+      expect(ownName(row).contains('wrap'), `needs ${aggregate.needs}, expanded ${expanded}`).toBe(wraps);
+      expect(row.classList).toContain('own-two');
+      // The words come before the count, which the hover has.
+      if (aggregate.needs) {
+        // The line has room for one: it comes before a lost connection, as on the badge.
+        expect([...row.querySelectorAll('.sg')].map((e) => e.textContent)[0]).toBe('needs you');
+        expect(row.querySelector('.lead')!.getAttribute('title')).toContain('1 needs you');
+      }
+      unmount(mounted!);
+      mounted = null;
+      host?.remove();
+    }
+  });
+
+  it('in a narrow list cuts a name that says the project after it, and still counts the others', async () => {
+    const named = (name: string) => ({ id: 'd1', name, processes: [{ id: 'p1' }] });
+    const project = { text: 'standardbeagle-tools +2', title: 'standardbeagle-tools, agnt, track', kind: 'project', name: 'standardbeagle-tools', more: 2 };
+    const row = await rowFor({ room: 'tall', project, desktop: named('standardbeagle-tools releases') });
+    expect(row.querySelector('[data-testid="desktop-project"]')!.textContent).toBe('standardbeagle-tools +2');
+    expect(row.querySelector('.tab-name')!.textContent).toBe('releases');
+    expect(row.classList).toContain('two-names');
+    expect(row.getAttribute('aria-label')).toBe('standardbeagle-tools +2, releases, idle, Enter to open, Delete to close');
+    unmount(mounted!);
+    mounted = null;
+    host?.remove();
+    // Named exactly for it: one name, and the count.
+    const same = await rowFor({ room: 'tall', project, desktop: named('standardbeagle-tools') });
+    expect(same.querySelector('[data-testid="desktop-project"]')).toBeNull();
+    expect(same.querySelector('.tab-name')!.textContent).toBe('standardbeagle-tools +2');
+    expect(same.classList).not.toContain('two-names');
+  });
+
   it('marks unseen activity on a background desktop, never on the open one', async () => {
     const away = await rowFor({ unreadCount: 3 });
     expect(orb(away)).toBe('unseen');
@@ -173,29 +236,58 @@ describe('a desktop row says where it runs', () => {
   });
 });
 
-// The user's rule: "the summary text should never bury the project name in sessions". It leads; counts and the host follow.
+// The user's rule: "The summary text should never bury the project name". It is the row's first and strongest text; the
+// desktop's own name comes after it, the counts and the host on the line below.
 describe('a desktop row leads with the project its terminals work in', () => {
   const desktop = { id: 'd1', name: 'buildhost2', processes: [{ id: 'p1' }, { id: 'p2' }, { id: 'p3' }] };
   const line = (row: HTMLElement) => [...row.querySelectorAll('.m .sg')].map((p) => p.textContent?.trim());
+  const title = (row: HTMLElement) => [...row.querySelectorAll('.l1 .p, .l1 .t, .l1 .more')].map((p) => p.textContent?.trim());
 
-  it('puts the project first, then the counts, then the host', async () => {
+  it('puts the project first, then the name; the counts and the host are the line below', async () => {
     const row = await rowFor({
       desktop,
-      project: { text: 'agnt +1', title: 'agnt, beagle-term', kind: 'project' },
+      project: { text: 'agnt +1', title: 'agnt, beagle-term', kind: 'project', name: 'agnt', more: 1 },
       aggregate: agg({ total: 3, working: 3 }),
       host: { label: 'devbox', title: 'ssh devbox', state: 'connected' }
     });
-    expect(line(row)).toEqual(['agnt +1', '3 working', 'devbox']);
-    expect(row.querySelector('.m .sg')!.getAttribute('title')).toBe('agnt, beagle-term');
-    expect(row.getAttribute('aria-label')).toBe('buildhost2, agnt +1, 3 working, devbox, Enter to open, Delete to close');
+    expect(title(row)).toEqual(['agnt +1', 'buildhost2']);
+    expect(line(row)).toEqual(['3 working', 'devbox']);
+    expect(row.querySelector('[data-testid="desktop-project"]')!.getAttribute('title')).toBe('agnt, beagle-term');
+    expect(row.querySelector('.tab-name')!.classList).toContain('beside');
+    expect(row.getAttribute('aria-label')).toBe('agnt +1, buildhost2, 3 working, devbox, Enter to open, Delete to close');
   });
 
-  it('keeps the project ahead of a home machine and a one-terminal desktop\'s branch, and drops the path it already names', async () => {
+  it('keeps a one-terminal desktop\'s branch, and drops the path the project already names', async () => {
     const row = await rowFor({
-      project: { text: 'beagle-term', title: 'beagle-term', kind: 'project' },
+      project: { text: 'beagle-term', title: 'beagle-term', kind: 'project', name: 'beagle-term', more: 0 },
       home: { label: 'buildhost2', title: 'buildhost2 · this computer' }, gitBranch: 'main', cwd: '~/work/beagle-term'
     });
-    expect(line(row)).toEqual(['beagle-term', 'idle', 'buildhost2', 'main']);
+    expect(title(row)).toEqual(['beagle-term', 'Desktop 1']);
+    expect(line(row)).toEqual(['idle', 'buildhost2', 'main']);
+  });
+
+  it('says the project once when the name starts with it, and keeps the count of the others', async () => {
+    const row = await rowFor({
+      desktop: { ...desktop, name: 'Beagle Term releases' },
+      project: { text: 'beagle-term +2', title: 'beagle-term, agnt, track', kind: 'project', name: 'beagle-term', more: 2 }
+    });
+    expect(title(row)).toEqual(['Beagle Term releases', '+2']);
+    expect(row.querySelector('.tab-name')!.classList).not.toContain('beside');
+    expect(row.getAttribute('aria-label')).toBe('Beagle Term releases, +2, idle, Enter to open, Delete to close');
+  });
+
+  it('a folder is no project: the name leads, the folder is on the line below', async () => {
+    const row = await rowFor({ desktop, project: { text: 'scratch', title: 'scratch', kind: 'folder', name: 'scratch', more: 0 } });
+    expect(title(row)).toEqual(['buildhost2']);
+    expect(line(row)).toEqual(['scratch', 'idle']);
+  });
+
+  it('renaming edits the desktop\'s name alone', async () => {
+    const row = await rowFor({ desktop, project: { text: 'agnt', title: 'agnt', kind: 'project', name: 'agnt', more: 0 } });
+    row.dispatchEvent(new MouseEvent('dblclick', { bubbles: true }));
+    await tick();
+    expect(row.querySelector<HTMLInputElement>('.tab-rename-input')!.value).toBe('buildhost2');
+    expect(title(row)).toEqual([]);
   });
 
   it('says a lost terminal as lost, in the error tone', async () => {
@@ -340,6 +432,21 @@ describe('a host whose session server is upgraded live shows it on its tag, and 
     tag.querySelector<HTMLElement>('[data-testid="upgrade-now"]')!.dispatchEvent(new MouseEvent('mousedown', { bubbles: true }));
     expect(rpcCalls).toEqual([{ method: 'connection:replaceServer', payload: { connectionKey: 'me@devbox:22', when: 'now' } }]);
     liveUpgradeStore.reset();
+  });
+
+  it('offers Upgrade now once in a narrow list, with the buttons', async () => {
+    const upgrade = { phase: 'pending', connectionKey: 'me@devbox:22', since: Date.now() };
+    for (const props of [{ host: { ...remote, state: 'connected', upgrade } }, { localUpgrade: upgrade }]) {
+      const row = await rowFor({ room: 'tall', ...props });
+      expect([...row.querySelectorAll('[data-testid="upgrade-now"]')].map((el) => !!el.closest('.acts'))).toEqual([true]);
+    }
+  });
+
+  it('at the largest text "needs you" comes before this computer\'s own upgrade, and a screen reader hears how many', async () => {
+    const localUpgrade = { phase: 'pending', connectionKey: 'local', since: Date.now() };
+    const row = await rowFor({ room: 'tall', ownLines: 2, localUpgrade, aggregate: agg({ total: 2, needs: 2 }) });
+    expect([...row.querySelectorAll('.sg')].map((e) => e.textContent?.trim())).toEqual(['needs you', 'upgrade pending']);
+    expect(row.getAttribute('aria-label')).toContain('2 need you');
   });
 
   it('offers no Upgrade now on an upgrade that is already running', async () => {

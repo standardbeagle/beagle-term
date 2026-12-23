@@ -198,7 +198,7 @@ public sealed partial class LayoutService
     /// Sets where the CLI's next command runs and in which shell; null keeps either. The machine must be one of the
     /// CLI's open machines.
     /// </summary>
-    public (string DesktopId, ConsoleSettings Settings) SetConsoleTarget(string consoleId, string homeHostKey, string? hostKey, string? shell)
+    public (string DesktopId, ConsoleSettings Settings) SetConsoleTarget(string consoleId, string homeHostKey, string? hostKey, string? shell, string? ifTarget = null)
     {
         lock (_lock)
         {
@@ -207,6 +207,8 @@ public sealed partial class LayoutService
             var settings = EnsureSettings(d.Processes[i], homeHostKey, shell);
             if (hostKey is not null && settings.Open(hostKey) is null)
                 throw new ConsoleOpException("That machine is not in this CLI", "unknown-machine");
+            if (ifTarget is not null && settings.Target != ifTarget)
+                throw new ConsoleOpException("The next command already runs on another machine", "target-moved");
             if (shell is not null && !ConsoleSettings.IsShell(shell))
                 throw new ConsoleOpException("Unknown shell", "unknown-shell");
             var next = settings with { Target = hostKey ?? settings.Target, Shell = shell ?? settings.Shell };

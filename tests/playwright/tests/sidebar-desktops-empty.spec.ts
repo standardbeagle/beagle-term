@@ -81,7 +81,7 @@ test('the rail says it is loading, then that it failed, and Retry brings the des
     await expect
       .poll(() => control.requests, { message: 'desktop:restore was never seen: the route did not match the app socket', timeout: 15_000 })
       .toBeGreaterThan(0);
-    // The header is there while the list is empty: the Sessions lens, selected, and New.
+    // The header is there while the list is empty: the Desktops lens, selected, and New.
     await expect(sessionsLens(page)).toHaveAttribute('aria-selected', 'true');
     await expect(rail.locator('.tab-new')).toBeVisible();
 

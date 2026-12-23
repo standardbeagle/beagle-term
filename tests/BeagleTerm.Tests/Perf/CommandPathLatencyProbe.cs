@@ -82,34 +82,28 @@ public class CommandPathLatencyProbe
             completion.Add(sw.Elapsed.TotalMilliseconds);
         }
 
-        var historyFile = Path.Combine(Path.GetTempPath(), $"beagle-probe-history-{Guid.NewGuid():N}.txt");
-        try
+        using var dir = TestTempDir.Create("probe-history");
+        var historyFile = dir.File("history.txt");
+        WriteLargeHistory(historyFile);
+        var history = new List<double>();
+        for (var i = 0; i < HistoryRuns; i++)
         {
-            WriteLargeHistory(historyFile);
-            var history = new List<double>();
-            for (var i = 0; i < HistoryRuns; i++)
-            {
-                var sw = Stopwatch.StartNew();
-                var entries = PowerShellHost.ReadHistoryFile(maxEntries: 500, historyFilePath: historyFile);
-                history.Add(sw.Elapsed.TotalMilliseconds);
-                Assert.Equal(500, entries.Count);
-            }
-
-            // Uncached: what the first call after any append pays.
-            var tail = new List<double>();
-            for (var i = 0; i < HistoryRuns; i++)
-            {
-                var sw = Stopwatch.StartNew();
-                HistoryFileReader.ReadTail(historyFile, 500, HistoryFileReader.DefaultChunkBytes, out _);
-                tail.Add(sw.Elapsed.TotalMilliseconds);
-            }
-
-            Report(exec, completion, history, tail, new FileInfo(historyFile).Length);
+            var sw = Stopwatch.StartNew();
+            var entries = PowerShellHost.ReadHistoryFile(maxEntries: 500, historyFilePath: historyFile);
+            history.Add(sw.Elapsed.TotalMilliseconds);
+            Assert.Equal(500, entries.Count);
         }
-        finally
+
+        // Uncached: what the first call after any append pays.
+        var tail = new List<double>();
+        for (var i = 0; i < HistoryRuns; i++)
         {
-            try { File.Delete(historyFile); } catch { }
+            var sw = Stopwatch.StartNew();
+            HistoryFileReader.ReadTail(historyFile, 500, HistoryFileReader.DefaultChunkBytes, out _);
+            tail.Add(sw.Elapsed.TotalMilliseconds);
         }
+
+        Report(exec, completion, history, tail, new FileInfo(historyFile).Length);
     }
 
     /// <summary>

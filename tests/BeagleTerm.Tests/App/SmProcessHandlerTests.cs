@@ -378,7 +378,7 @@ public class SmProcessHandlerTests : IAsyncLifetime
             correlationId = "corr-4",
             input = "Get-Ch",
             cursorPosition = 6,
-            path = "/tmp",
+            path = "/work",
         });
         await routes[method](JsonDocument.Parse(json).RootElement);
 
@@ -719,6 +719,7 @@ public class SmProcessHandlerTests : IAsyncLifetime
     {
         Assert.Contains("process:spawn", _routes.Keys);
         Assert.Contains("process:input", _routes.Keys);
+        Assert.Contains("process:take-unread", _routes.Keys);
         Assert.Contains("process:resize", _routes.Keys);
         Assert.Contains("process:kill", _routes.Keys);
         Assert.Contains("process:background", _routes.Keys);

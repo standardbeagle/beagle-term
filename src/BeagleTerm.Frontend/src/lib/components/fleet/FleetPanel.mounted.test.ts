@@ -41,7 +41,7 @@ import FleetStats from './FleetStats.svelte';
 import { fixtureSnapshot, NOW } from './fleet-fixtures';
 import { fleetAllocationStore } from '$lib/stores/fleet-allocation.svelte';
 import { fleetLeaseStore } from '$lib/stores/fleet-leases.svelte';
-import { groupHosts, machineRunCounts } from '$lib/utils/fleet-view';
+import { clockText, groupHosts, machineRunCounts } from '$lib/utils/fleet-view';
 import { createFleetCommandSource } from '$lib/utils/fleet-search-source';
 import { humanClock } from '$lib/stores/human-clock.svelte';
 import type { SearchHit } from '$lib/utils/search-sources';
@@ -416,7 +416,9 @@ describe('FleetDockLines (the dock\'s fleet section)', () => {
     expect(headCols).toEqual(['cpu', 'mem', 'work', 'runs']);
     expect(new Set(headCols).size).toBe(headCols.length);
     for (const line of host!.querySelectorAll<HTMLElement>('[data-testid="dock-fleet-host"]')) {
-      expect([...line.querySelectorAll<HTMLElement>(':scope > [data-col]')].map((c) => c.dataset.col)).toEqual(headCols);
+      // A machine that does not answer has no use: its name takes those two columns.
+      expect([...line.querySelectorAll<HTMLElement>(':scope > [data-col]')].map((c) => c.dataset.col))
+        .toEqual(line.classList.contains('gone') ? ['work', 'runs'] : headCols);
     }
     // The percentages are text in their own cell, independent of the sparkline beside them.
     // Agents are a chip in the work cell like the run-kind chips: a count, no budget, since they run
@@ -504,7 +506,7 @@ describe('FleetStats (the efficiency view)', () => {
   // cancelled: ended while queued; its own column. The fleet's faults apart from verdicts (failing tests, the work's
   // result), with failures from before runs were classified shown as "+N?", never as fleet faults.
   const total = { ...day('', 30, 600), date: '', failures: 3, cancelled: 4, fleetFaults: 1, infraFailureRate: 0.05,
-    infraCauses: { 'queue-timeout': 1 }, verdicts: 6, unclassifiedFailures: 2, bookedOverUsedCores: 2.04, unmeasuredCoreHours: 9.5, unmeasuredRuns: 3 };
+    infraCauses: { 'queue-timeout': 1 }, verdicts: 6, unclassifiedFailures: 2, bookedOverUsedCores: 2.04, unknown: 7, unmeasuredCoreHours: 9.5, unmeasuredRuns: 3 };
 
   it("asks the daemon for its days and draws its answer: the trend, the chart and a row per host", async () => {
     answers['fleet:stats'] = async () => ({ ok: true, value: {
@@ -527,6 +529,7 @@ describe('FleetStats (the efficiency view)', () => {
       ['buildhost3', '15', '30', '0s', '10m', '25%', '2x', '1+2? (5%)', '6', '4'],
       ['All hosts', '15', '30', '0s', '10m', '25%', '2x', '1+2? (5%)', '6', '4']
     ]);
+    expect(q('[data-testid="fleet-stats-unknown"]').textContent!.trim()).toBe('7 runs ended without an exit status anybody saw: neither passed nor failed.');
     expect(q('[data-testid="fleet-stats-unmeasured"]').textContent!.replace(/\s+/g, ' ').trim())
       .toBe('9.5 of the 60 booked core-hours are 3 runs whose CPU tman cannot see (Windows jobs booked from WSL): not in Used or Booked.');
     const faults = q('[data-testid="fleet-stats-faults"]');
@@ -543,6 +546,67 @@ describe('FleetStats (the efficiency view)', () => {
     render(FleetStats, {});
     await settle();
     expect(host!.textContent).toContain('Could not read the run history: the daemon sent no run history');
+  });
+});
+
+describe('what the snapshot leaves out', () => {
+  it('says how many bookings were not sent, and whose clock is wrong', async () => {
+    const snap = fixtureSnapshot({ allocationsOmitted: 400 });
+    snap.machines[0].clockAheadSeconds = 3 * 3600;
+    snap.machines[2].noCoresWhy = "basebox has 11 of the machine's 16 cores";
+    answers['fleet:allocation'] = async () => ({ ok: true, value: snap });
+    render(FleetPanel, { onClose: vi.fn() });
+    await settle();
+    expect(q('[data-testid="fleet-allocations"] .count').textContent).toBe(`${snap.allocations.length} of ${snap.allocations.length}, and 400 more not listed here`);
+    expect(q('[data-machine="hub"] [data-testid="fleet-surface-clock"]').textContent).toBe('its clock is 3h 0m ahead; the times here are corrected');
+    expect(q('[data-machine="basebox-win"] [data-testid="fleet-surface-no-cores"]').textContent).toBe("no cores to give now: basebox has 11 of the machine's 16 cores");
+  });
+});
+
+describe('a machine that does not answer', () => {
+  const MIN = 60_000;
+  const down = (over: Record<string, unknown>) => fixtureSnapshot({
+    machines: fixtureSnapshot().machines.map((m) => (m.name === 'buildhost3' ? { ...m, polledAt: NOW - 5_000, ...over } : m))
+  });
+  const show = async (over: Record<string, unknown>) => {
+    vi.setSystemTime(NOW);
+    const snap = down(over);
+    answers['fleet:allocation'] = async () => ({ ok: true, value: snap });
+    render(FleetPanel, { onClose: vi.fn() });
+    await settle();
+    return [...host!.querySelectorAll<HTMLElement>('[data-testid="fleet-surface"]')].find((x) => x.dataset.machine === 'buildhost3')!;
+  };
+
+  it('says since when it is offline, and never that it was read a moment ago', async () => {
+    const el = await show({ downSince: NOW - 62 * MIN, answeredAt: NOW - 63 * MIN });
+    expect(el.querySelector('[data-testid="fleet-surface-state"]')!.textContent).toBe(`offline since ${clockText(NOW - 62 * MIN, NOW)} (1h 2m)`);
+    expect(el.textContent).toContain('last tried 5s ago');
+    expect(q('[data-testid="fleet-panel-summary"]').textContent).toContain('buildhost3 offline 1h 2m');
+  });
+
+  it('gives its dock line the room its use would take, so the name is not cut to a letter', async () => {
+    render(FleetDockLines, { snapshot: down({ downSince: NOW - 62 * MIN, answeredAt: NOW - 63 * MIN }), onOpen: vi.fn() });
+    await settle();
+    const line = (h: string) => q(`[data-testid="dock-fleet-host"][data-host="${h}"]`);
+    expect(line('buildhost3').classList.contains('gone')).toBe(true);
+    expect(line('buildhost3').querySelector('[data-col="cpu"]')).toBeNull();
+    expect(line('basebox').classList.contains('gone')).toBe(false);
+    expect(line('basebox').querySelector('[data-col="cpu"]')).not.toBeNull();
+  });
+
+  it('says so of one that never answered', async () => {
+    const el = await show({ downSince: NOW - 10 * MIN });
+    expect(el.querySelector('[data-testid="fleet-surface-state"]')!.textContent).toBe('offline, no answer yet in 10m');
+  });
+
+  it('says how old the figures of a stale one are', async () => {
+    const el = await show({ state: 'stale', polledAt: NOW - 40_000, downSince: NOW - 20_000, answeredAt: NOW - 40_000 });
+    expect(el.querySelector('[data-testid="fleet-surface-state"]')!.textContent).toBe('not answering, shown as of 40s ago');
+  });
+
+  it('keeps the plain word for a daemon that does not say since when', async () => {
+    const el = await show({});
+    expect(el.querySelector('[data-testid="fleet-surface-state"]')!.textContent).toBe('unreachable');
   });
 });
 

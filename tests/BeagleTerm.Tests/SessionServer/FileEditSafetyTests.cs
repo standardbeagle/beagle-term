@@ -26,13 +26,14 @@ namespace BeagleTerm.Tests.RpcValidation;
 public sealed class FileEditSafetyTests : IDisposable
 {
     private static readonly TimeSpan Bound = TestTimeouts.Hang;
-    private readonly string _root = Path.Combine(Path.GetTempPath(), $"beagle-file-edit-{Guid.NewGuid():N}");
+    private readonly TestTempDir _temp = TestTempDir.Create("file-edit");
+    private string _root => _temp.File("root");
 
     public FileEditSafetyTests() => Directory.CreateDirectory(_root);
 
     public void Dispose()
     {
-        try { Directory.Delete(_root, recursive: true); } catch { }
+        _temp.Dispose();
     }
 
     // --- B03: identity is resolved once ------------------------------------------------------

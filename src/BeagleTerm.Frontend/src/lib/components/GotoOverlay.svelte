@@ -17,6 +17,7 @@
     type SearchActivate, type SearchHit, type SearchProject, type SearchSection
   } from '$lib/utils/search-sources';
   import type { Desktop } from '$lib/types/desktop';
+  import type { ActivateRef } from '$lib/utils/rail-nodes';
   import { gotoLookups } from '$lib/utils/goto-lookups';
   import {
     GOTO_STATE_LABEL,
@@ -24,13 +25,14 @@
     buildGotoEntries,
     countByState,
     filterGotoEntries,
+    gotoWhere,
     type GotoState
   } from '$lib/utils/goto-entries';
 
   interface Props {
     desktops: Desktop[];
     activeDesktopId: string | null;
-    onGoto: (desktopId: string, processId: string) => void;
+    onGoto: (activate: ActivateRef) => void;
     onClose: () => void;
     /** States to start filtered to; empty or absent shows every terminal. */
     initialStates?: GotoState[];
@@ -56,9 +58,8 @@
   let inputRef: HTMLInputElement;
   let listRef: HTMLDivElement;
 
-  const entries = $derived(
-    buildGotoEntries(desktops, activeDesktopId, gotoLookups)
-  );
+  const lookups = gotoLookups();
+  const entries = $derived(buildGotoEntries(desktops, activeDesktopId, lookups));
   const counts = $derived(countByState(entries));
   const visible = $derived(filterGotoEntries(entries, query, states));
 
@@ -118,7 +119,7 @@
   function go(index: number) {
     if (index < visible.length) {
       const e = visible[index];
-      if (e) onGoto(e.desktopId, e.processId);
+      if (e) onGoto(e.activate);
       return;
     }
     const hit = hitRows[index - visible.length];
@@ -196,7 +197,7 @@
       {/each}
     </div>
     <div class="list" bind:this={listRef} role="listbox" aria-label="Terminals">
-      {#each visible as e, i (e.processId)}
+      {#each visible as e, i (e.key)}
         <button
           type="button"
           class="row"
@@ -208,7 +209,7 @@
         >
           <span class="dot {e.state}" title={GOTO_STATE_LABEL[e.state]}></span>
           <span class="name">{e.name}</span>
-          <span class="where">{e.desktopName}{e.host ? ` · ${e.host}` : ''}{e.branch ? ` · ${e.branch}` : ''}</span>
+          <span class="where">{[gotoWhere(e), e.desktopName].filter(Boolean).join(' · ')}</span>
           {#if e.detail}<span class="detail">{e.detail}</span>{/if}
         </button>
       {:else}
@@ -274,7 +275,7 @@
   }
   .search {
     font: inherit;
-    font-size: 14px;
+    font-size: calc(14 * var(--px));
     padding: 12px 16px;
     border: none;
     border-bottom: 1px solid var(--border-color);
@@ -285,7 +286,7 @@
   .chips { display: flex; flex-wrap: wrap; gap: 6px; padding: 8px 12px; border-bottom: 1px solid var(--border-color); }
   .chip {
     font: inherit;
-    font-size: 12px;
+    font-size: calc(12 * var(--px));
     padding: 2px 10px;
     border: 1px solid var(--border-color);
     border-radius: 999px;
@@ -305,7 +306,7 @@
     border: none;
     background: none;
     font: inherit;
-    font-size: 13px;
+    font-size: calc(13 * var(--px));
     color: var(--text-muted);
     text-align: left;
     cursor: pointer;
@@ -332,7 +333,7 @@
   .empty { padding: 16px; text-align: center; color: var(--text-subtle); }
   .section-label {
     padding: 8px 16px 2px;
-    font-size: 11px;
+    font-size: calc(11 * var(--px));
     text-transform: uppercase;
     letter-spacing: 0.04em;
     color: var(--text-subtle);
@@ -342,18 +343,18 @@
   .section-label .where { text-transform: none; letter-spacing: 0; }
   .badge {
     flex: none;
-    font-size: 10px;
+    font-size: calc(10 * var(--px));
     padding: 0 6px;
     border-radius: 3px;
     background-color: var(--bg-tertiary);
     color: var(--text-muted);
   }
-  .row.hit .name { font-family: var(--font-mono); font-size: 12px; }
+  .row.hit .name { font-family: var(--font-mono); font-size: calc(12 * var(--px)); }
   .row.info { cursor: default; color: var(--text-subtle); flex-wrap: wrap; }
-  .row.info .hint { font-size: 11px; color: var(--text-muted); }
+  .row.info .hint { font-size: calc(11 * var(--px)); color: var(--text-muted); }
   .footer {
     padding: 8px 16px;
-    font-size: 11px;
+    font-size: calc(11 * var(--px));
     color: var(--text-subtle);
     border-top: 1px solid var(--border-color);
     text-align: center;

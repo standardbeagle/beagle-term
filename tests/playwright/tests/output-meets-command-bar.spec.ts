@@ -14,11 +14,11 @@
  */
 
 import { test, expect, type Page } from '@playwright/test';
-import { chmodSync, mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
+import { chmodSync, mkdirSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
-import { hostname, tmpdir, userInfo } from 'node:os';
+import { hostname, userInfo } from 'node:os';
 import { closeAllSessions, isWindows, runCommand, textarea, waitForSession } from '../fixtures';
-import { e2eTmpdir } from '../fixtures/temp';
+import { e2eTmpdir, testTempDir, type TestTempDir } from '../fixtures/temp';
 
 const active = '.desktop-content:not(.hidden)';
 const SHOTS = resolve(__dirname, '../../../test-results/output-meets-command-bar');
@@ -29,7 +29,8 @@ const SHOTS = resolve(__dirname, '../../../test-results/output-meets-command-bar
  */
 async function shoot(page: Page, name: string): Promise<void> {
   mkdirSync(SHOTS, { recursive: true });
-  const words: [string, string][] = [[e2eTmpdir(), '/tmp/e2e'], [tmpdir(), '/tmp']];
+  // Every file a case makes is under the run's temp root (testTempDir), so that one path is all there is to hide.
+  const words: [string, string][] = [[e2eTmpdir(), '<temp>']];
   const names: [string, string][] = [[hostname().split('.')[0], 'devbox'], [userInfo().username, 'user']];
   await page.evaluate(({ pairs, names }) => {
     const esc = (t: string) => t.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
@@ -54,9 +55,14 @@ async function shoot(page: Page, name: string): Promise<void> {
   }
 }
 
+/** The directories the cases' programs live in, removed after each case once its sessions are closed. */
+const programDirs: TestTempDir[] = [];
+
 /** A program that prints a few lines and then stays running, ticking: an inline terminal that is live for the whole case. */
 function longProgram(): string {
-  const dir = mkdtempSync(join(e2eTmpdir(), 'beagle-cmdbar-'));
+  const tmp = testTempDir('cmdbar');
+  programDirs.push(tmp);
+  const dir = tmp.path;
   const js = join(dir, 'longrun.js');
   // It keeps drawing (a tick a second), so a terminal attached late still gets output to show.
   writeFileSync(js, `for (let i = 1; i <= 5; i++) process.stdout.write('pty-row-' + i + '\\r\\n');
@@ -278,7 +284,12 @@ async function startLongPty(page: Page): Promise<void> {
 
 test.describe('the output meets the command bar', () => {
   test.setTimeout(240_000);
-  test.afterEach(async () => { await closeAllSessions().catch(() => {}); });
+  test.afterEach(async () => {
+    await closeAllSessions().catch(() => {});
+    for (const d of programDirs.splice(0)) {
+      try { d.dispose(); } catch { /* a program still exiting holds it on Windows; the run's root goes with the run */ }
+    }
+  });
 
   test('idle, after a command finished', async ({ page }) => {
     await open(page);
@@ -346,6 +357,40 @@ test.describe('the output meets the command bar', () => {
     });
   }
 
+  test('going to a terminal that moved twice, to desktops closed since, opens the one it is on', async ({ page }) => {
+    await open(page);
+    await startLongPty(page);
+    await moveLastToNewDesktop(page);
+    // Moved again from there, as dragging its row in the sidebar does; then both desktops are closed.
+    const [first, last] = await page.evaluate(async () => {
+      const { desktopStore } = (await import('/src/lib/stores/desktop.svelte.ts' as string)) as { desktopStore: {
+        activeDesktopId: string; desktops: { id: string; processes: { id: string }[] }[]; createDesktop(): string;
+        setActiveDesktop(id: string): void; moveProcess(processId: string, to: string): boolean;
+      } };
+      const here = desktopStore.activeDesktopId;
+      const from = desktopStore.desktops.find((d) => d.id !== here)!;
+      const to = desktopStore.createDesktop();
+      desktopStore.setActiveDesktop(here);
+      if (!desktopStore.moveProcess(from.processes.at(-1)!.id, to)) throw new Error('not moved');
+      return [from.id, to];
+    });
+    await page.evaluate(async (ids) => {
+      const { desktopStore } = (await import('/src/lib/stores/desktop.svelte.ts' as string)) as { desktopStore: { closeDesktop(id: string): void } };
+      for (const id of ids) desktopStore.closeDesktop(id);
+    }, [first, last]);
+    const at = () => page.evaluate(async () => {
+      const { desktopStore } = (await import('/src/lib/stores/desktop.svelte.ts' as string)) as { desktopStore: {
+        activeDesktopId: string; desktops: { id: string }[]; detachedDesktops: { id: string }[];
+      } };
+      return { active: desktopStore.activeDesktopId, open: desktopStore.desktops.length, closed: desktopStore.detachedDesktops.map((d) => d.id).sort() };
+    });
+    await expect.poll(at).toMatchObject({ open: 1, closed: [first, last].sort() });
+    await page.locator(`${active} [data-testid="console-header-count"]`).click();
+    await page.locator(`${active} [data-testid="live-list"] [data-group="moved"] [data-testid="live-go"]`).click();
+    await expect.poll(at, { timeout: 20_000 }).toEqual({ active: last, open: 2, closed: [first] });
+    await expect(page.locator(`${active} .xterm`).filter({ visible: true }).first()).toContainText(/pty-(row-5|tick)/, { timeout: 20_000 });
+  });
+
   test('a failed folder change tints the bar instead of adding a row', async ({ page }) => {
     await open(page);
     await runCommand(page, 'cd /no/such/folder-for-cmdbar-spec');
@@ -381,6 +426,90 @@ test.describe('the output meets the command bar', () => {
     await expectMeets(page, 'phone-running');
     await page.locator(`${active} [data-testid="queue-stop"]`).click();
     await expect(textarea(page)).toHaveAttribute('placeholder', /Enter command/, { timeout: 20_000 });
+  });
+
+  test('the console header keeps every control inside a narrow pane, with terminals asking and the filter on', async ({ page }) => {
+    await open(page);
+    const terminals = page.locator(`${active} .exec-slot:not(.parked) .execution-block`).filter({ has: page.locator('.xterm') });
+    for (let i = 0; i < 3; i++) {
+      await startLongPty(page);
+      // Its own terminal, not the one before it, which already shows the same output.
+      await expect(terminals).toHaveCount(i + 1, { timeout: 30_000 });
+      await expect(terminals.nth(i)).toContainText(/pty-(row-5|tick)/, { timeout: 30_000 });
+    }
+    // Held by the page, as an open question about a terminal's host is: each of the three needs you.
+    await page.evaluate(async (sel) => {
+      const { desktopStore } = (await import('/src/lib/stores/desktop.svelte.ts' as string)) as { desktopStore: { getLiveInlinePtySession(id: string): string } };
+      const { processActivity } = (await import('/src/lib/stores/process-activity.svelte.ts' as string)) as { processActivity: { hold(id: string, evidence: string): void } };
+      for (const block of document.querySelectorAll(`${sel} .exec-slot:not(.parked) .execution-block:has(.xterm)`)) {
+        processActivity.hold(desktopStore.getLiveInlinePtySession(block.getAttribute('data-execution-id')!), 'Allow it?');
+      }
+    }, active);
+    const header = page.locator(`${active} [data-testid="console-header"]`);
+    await expect(header.locator('[data-testid="console-needs-you"]')).toHaveCount(3);
+    await header.getByTestId('console-more').click();
+    await page.getByTestId('console-filter').click();
+    await expect(header.getByRole('button', { name: 'Show all', exact: true })).toBeVisible();
+    for (const width of [1280, 900, 700, 390, 260]) {
+      await page.setViewportSize({ width, height: 820 });
+      await shoot(page, `console-header-${width}`);
+      // Every control is there and whole where the pane is seen, not only inside a row that itself runs past the
+      // pane's edge; polled, because the row is measured after the resize.
+      await expect.poll(() => header.evaluate((row) => {
+        let left = 0;
+        let right = window.innerWidth;
+        for (let el: Element | null = row; el; el = el.parentElement) {
+          if (el !== row && getComputedStyle(el).overflowX === 'visible') continue;
+          const r = el.getBoundingClientRect();
+          left = Math.max(left, r.left);
+          right = Math.min(right, r.right);
+        }
+        const buttons = [...row.querySelectorAll('button')];
+        const cut = buttons.filter((b) => {
+          const q = b.getBoundingClientRect();
+          return q.width < 8 || q.left < left - 0.5 || q.right > right + 0.5;
+        }).map((b) => b.dataset.testid ?? b.textContent?.trim());
+        const asking = row.querySelectorAll('[data-testid="console-needs-you"]').length
+          + Number(row.querySelector('.more-needs')?.textContent?.trim().slice(1) ?? 0);
+        const has = (sel: string) => !!row.querySelector(sel);
+        return { cut, asking, count: has('[data-testid="console-header-count"]'), filter: has('[aria-label="Show all"]'), more: has('[data-testid="console-more"]') };
+      }), { message: `the header's controls at ${width}px` }).toEqual({ cut: [], asking: 3, count: true, filter: true, more: true });
+    }
+  });
+
+  test('a needs-you button that goes away over a full-screen terminal gives the keyboard to that terminal', async ({ page }) => {
+    await open(page);
+    await startLongPty(page);
+    const block = page.locator(`${active} .exec-slot:not(.parked) .execution-block`).filter({ has: page.locator('.xterm') }).last();
+    await block.locator('[data-action="fullscreen"]').click();
+    await expect(block).toHaveClass(/fullscreen/);
+    const executionId = (await block.getAttribute('data-execution-id'))!;
+    const ask = (asking: boolean) => page.evaluate(async ([id, on]) => {
+      const { desktopStore } = (await import('/src/lib/stores/desktop.svelte.ts' as string)) as { desktopStore: { getLiveInlinePtySession(id: string): string } };
+      const { processActivity } = (await import('/src/lib/stores/process-activity.svelte.ts' as string)) as { processActivity: { hold(id: string, evidence: string): void; release(id: string): void } };
+      const session = desktopStore.getLiveInlinePtySession(id);
+      if (on) processActivity.hold(session, 'Allow it?');
+      else processActivity.release(session);
+    }, [executionId, asking] as const);
+    await ask(true);
+    const chip = page.locator(`${active} [data-testid="console-header"] [data-testid="console-needs-you"]`);
+    await chip.focus();
+    await expect(chip).toBeFocused();
+    await ask(false);
+    await expect(chip).toHaveCount(0);
+    await expect.poll(() => page.evaluate(() => !!document.activeElement?.closest('.xterm'))).toBe(true);
+
+    // The shortcut leaves full screen: the button, and the block it goes to, lie under it. A terminal that has the
+    // keyboard keeps the key, so the way out of the terminal comes first.
+    await ask(true);
+    await expect(chip).toHaveCount(1);
+    await page.keyboard.press('Control+Shift+Tab');
+    await expect.poll(() => page.evaluate(() => !!document.activeElement?.closest('.xterm'))).toBe(false);
+    await expect(block).toHaveClass(/fullscreen/);
+    await page.keyboard.press('Control+Alt+l');
+    await expect(block).not.toHaveClass(/fullscreen/);
+    await expect(chip).toBeFocused();
+    await ask(false);
   });
 
   test('entry at the top: nothing between the entry and the list either', async ({ page }) => {

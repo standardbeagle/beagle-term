@@ -40,7 +40,7 @@ describe('parseTransferCommand', () => {
     });
 
     it('passes undefined sessionId when none provided', () => {
-      const result = parseTransferCommand('/download /tmp/file.txt', undefined);
+      const result = parseTransferCommand('/download /work/file.txt', undefined);
       expect(result?.ok).toBe(true);
       if (result?.ok) {
         expect(result.payload.sessionId).toBeUndefined();
@@ -198,21 +198,21 @@ describe('parseTransferCommand', () => {
 
   describe('edge cases', () => {
     it('handles extra whitespace', () => {
-      const result = parseTransferCommand('  /download   /tmp/file.txt  ', 'sess-1');
+      const result = parseTransferCommand('  /download   /work/file.txt  ', 'sess-1');
       expect(result?.ok).toBe(true);
       if (result?.ok) {
         expect(result.payload.type).toBe('transfer:download');
-        expect((result.payload as any).path).toBe('/tmp/file.txt');
+        expect((result.payload as any).path).toBe('/work/file.txt');
       }
     });
 
     it('is case-insensitive for the command', () => {
-      const result = parseTransferCommand('/DOWNLOAD /tmp/file.txt', 'sess-1');
+      const result = parseTransferCommand('/DOWNLOAD /work/file.txt', 'sess-1');
       expect(result?.ok).toBe(true);
     });
 
     it('is case-insensitive for sync direction', () => {
-      const result = parseTransferCommand('/sync UP /tmp/dir /srv', 'sess-1');
+      const result = parseTransferCommand('/sync UP /work/dir /srv', 'sess-1');
       expect(result?.ok).toBe(true);
       if (result?.ok) {
         expect(result.payload.type).toBe('transfer:uploadTree');
@@ -224,13 +224,13 @@ describe('parseTransferCommand', () => {
 
   describe('quoted paths', () => {
     it('keeps a double-quoted Windows path with spaces whole', () => {
-      const result = parseTransferCommand('/upload "C:\\My Files\\a.txt" /tmp/a.txt', 'sess-1');
+      const result = parseTransferCommand('/upload "C:\\My Files\\a.txt" /work/a.txt', 'sess-1');
       expect(result).toEqual({
         ok: true,
         payload: {
           type: 'transfer:upload',
           localPath: 'C:\\My Files\\a.txt',
-          remotePath: '/tmp/a.txt',
+          remotePath: '/work/a.txt',
           sessionId: 'sess-1',
         },
       });
@@ -255,7 +255,7 @@ describe('parseTransferCommand', () => {
     });
 
     it('reports an unterminated quote instead of guessing', () => {
-      const result = parseTransferCommand('/upload "C:\\My Files\\a.txt /tmp/a.txt', 's');
+      const result = parseTransferCommand('/upload "C:\\My Files\\a.txt /work/a.txt', 's');
       expect(result?.ok).toBe(false);
     });
 
@@ -270,8 +270,8 @@ describe('parseTransferCommand', () => {
     });
 
     it('treats a backslash before a space as an escaped space', () => {
-      expect(tokenizeTransferCommand('/download /tmp/my\\ file.txt out')).toEqual(
-        ['/download', '/tmp/my file.txt', 'out']);
+      expect(tokenizeTransferCommand('/download /work/my\\ file.txt out')).toEqual(
+        ['/download', '/work/my file.txt', 'out']);
     });
 
     it('joins a quoted run to the word it sits in', () => {

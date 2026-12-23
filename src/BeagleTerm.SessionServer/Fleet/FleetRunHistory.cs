@@ -192,7 +192,7 @@ internal sealed class FleetRunHistory
     private readonly Dictionary<string, FleetRunHour> _rows = new(StringComparer.Ordinal);
 
     /// <summary>What one <see cref="Ingest"/> did.</summary>
-    internal readonly record struct IngestResult(int Added, int AlreadyCounted, int TooOld, int Skipped, int Cancelled = 0, int Wrapped = 0, int Split = 0)
+    internal readonly record struct IngestResult(int Added, int AlreadyCounted, int TooOld, int Skipped, int Cancelled = 0, int Wrapped = 0, int Split = 0, int Future = 0)
     {
         public bool Changed => Added > 0 || Cancelled > 0 || Wrapped > 0 || Split > 0;
     }
@@ -263,7 +263,7 @@ internal sealed class FleetRunHistory
     {
         var horizon = now - AcceptWindow;
         var wrapped = WrappersOf(records);
-        int added = 0, already = 0, old = 0, skipped = 0, cancelled = 0, wrappers = 0, split = 0;
+        int added = 0, already = 0, old = 0, skipped = 0, cancelled = 0, wrappers = 0, split = 0, future = 0;
         lock (_gate)
         {
             var touched = new HashSet<FleetRunHour>();
@@ -271,7 +271,8 @@ internal sealed class FleetRunHistory
             foreach (var r in records)
             {
                 if (!Counts(r)) continue;
-                if (r.EndedAt <= horizon || r.EndedAt > now + ClockSkew) { old++; continue; }
+                if (r.EndedAt > now + ClockSkew) { future++; continue; }
+                if (r.EndedAt <= horizon) { old++; continue; }
                 var hour = HourOf(r.EndedAt);
                 var key = Key(machine, hour);
                 if (!_rows.TryGetValue(key, out var row))
@@ -358,7 +359,7 @@ internal sealed class FleetRunHistory
                 _rows.Remove(key);
             MaintainLocked(now);
         }
-        return new IngestResult(added, already, old, skipped, cancelled, wrappers, split);
+        return new IngestResult(added, already, old, skipped, cancelled, wrappers, split, future);
     }
 
     private static double BookedSeconds(TmanRunRecord r) => (r.AdmittedCores is { } c && c > 0 ? c : 0) * r.Wall;

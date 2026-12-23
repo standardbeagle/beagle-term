@@ -140,7 +140,7 @@ async function findQuestion(p: Page, text: string): Promise<Locator | null> {
  * it with the terminal (a marker opening its card), not in the questions queue.
  */
 async function showHeld(p: Page): Promise<void> {
-  const desk = p.getByRole('treeitem', { name: /^Desktop 1/ });
+  const desk = p.getByRole('treeitem', { name: /(^|, )Desktop 1,/ });
   if ((await desk.getAttribute('aria-expanded')) === 'false') {
     await desk.focus();
     await p.keyboard.press('ArrowRight');

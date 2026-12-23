@@ -22,7 +22,7 @@ import { hostNames } from '$lib/stores/host-names.svelte';
  * A plugin component that prints the machine names of its own registry (not connection addresses)
  * says so with a `host-display: names its own machines` comment and is not scanned.
  *
- * The scan alone let the Sessions rail print a system name (`uname -n`) on every row: each chip already went through
+ * The scan alone let the Desktops rail print a system name (`uname -n`) on every row: each chip already went through
  * `hostLabelOf`, so every expression it saw was clean. Two things were wrong that no markup expression shows — the
  * rule had no alias for a host connected at an address (so it fell through to the computer's own name), and whether
  * a row carries a chip at all was decided in a producer (`rail-nodes`: every row of a desktop that spanned two keys).
@@ -53,8 +53,6 @@ const ALLOWED: Record<string, string> = {
     'configuration: the address a saved profile is set up with',
   'lib/components/ConnectionPicker.svelte::h.uri':
     'configuration: the URI a suggested host (ssh config, known_hosts, WSL) connects with, in its tooltip',
-  'lib/components/GotoOverlay.svelte::e.host ? ` · ${e.host}` : \'\'':
-    'already the rule: goto entries take `host` from getHostname (goto-lookups.ts)',
   'lib/components/GotoOverlay.svelte::project.hostLabel ? ` · ${project.hostLabel}` : \'\'':
     'already the rule: resolveCodeProject is handed getHostname (code-project.ts)',
   'lib/components/SecretConsentDialog.svelte::hostOf(q.connectionKey)':
@@ -77,7 +75,6 @@ const ALLOWED: Record<string, string> = {
  */
 const PRODUCERS: Record<string, { file: string; uses: RegExp[] }> = {
   // Not chips: a line of text a person asked for (a goto result, a consent question) names its host every time.
-  "lib/components/GotoOverlay.svelte::e.host ? ` · ${e.host}` : ''": { file: 'lib/utils/goto-lookups.ts', uses: [/\bgetHostname\b/] },
   "lib/components/GotoOverlay.svelte::project.hostLabel ? ` · ${project.hostLabel}` : ''": { file: 'lib/utils/code-project.ts', uses: [/\bgetHostname\(/] },
   'lib/components/SecretConsentDialog.svelte::hostOf(q.connectionKey)': { file: 'lib/components/SecretConsentDialog.svelte', uses: [/\bhostLabelOf\(/] },
   'lib/components/rail/NodeRow.svelte::node.hostLabel': { file: 'lib/utils/rail-nodes.ts', uses: [/\bhostLabelOf\(/, /\bsameComputer\(/] },

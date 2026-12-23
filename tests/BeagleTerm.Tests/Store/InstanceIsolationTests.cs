@@ -15,13 +15,34 @@ public sealed class InstanceIsolationTests
     [Fact]
     public void DefaultInstance_KeepsTheHistoricalLocation_SoAnUpgradeOrphansNobody()
     {
-        Assert.Equal(BeagleTermPaths.ConfigRoot, BeagleTermPaths.DataDirectoryFor(null));
-        Assert.Equal(BeagleTermPaths.ConfigRoot, BeagleTermPaths.DataDirectoryFor(""));
-        Assert.Equal(BeagleTermPaths.ConfigRoot, BeagleTermPaths.DataDirectoryFor("default"));
+        // A machine that configures nothing (this test host points BEAGLE_DATA_DIR at its own root).
+        var unconfigured = TestPathSettingsIsolation.Unconfigured();
+        Assert.Equal(BeagleTermPaths.ConfigRoot, BeagleTermPaths.DataDirectoryFor(null, unconfigured));
+        Assert.Equal(BeagleTermPaths.ConfigRoot, BeagleTermPaths.DataDirectoryFor("", unconfigured));
+        Assert.Equal(BeagleTermPaths.ConfigRoot, BeagleTermPaths.DataDirectoryFor("default", unconfigured));
         Assert.Equal(
             Path.Combine(BeagleTermPaths.ConfigRoot, "sessions.db"),
-            BeagleTermPaths.SessionDatabasePathFor(null));
+            BeagleTermPaths.SessionDatabasePathFor(null, unconfigured));
     }
+
+    /// <summary>What a test instance allows ends every terminal of it, so no instance a person works in may be one.</summary>
+    [Theory]
+    [InlineData("e2e", true)]
+    [InlineData("e2e-w1", true)]
+    [InlineData("e2e-w12", true)]
+    [InlineData("ci", true)]
+    [InlineData(null, false)]
+    [InlineData("", false)]
+    [InlineData("default", false)]
+    [InlineData("dev", false)]
+    [InlineData("demo", false)]
+    [InlineData("e2e-w", false)]
+    [InlineData("e2e-work", false)]
+    [InlineData("e2e-w1x", false)]
+    [InlineData("my-e2e", false)]
+    [InlineData("cid", false)]
+    public void IsTestInstance_NamesOnlyTheInstancesTheBrowserTestsRunOn(string? instance, bool expected) =>
+        Assert.Equal(expected, BeagleTermPaths.IsTestInstance(instance));
 
     [Fact]
     public void NamedInstance_GetsItsOwnDatabase()

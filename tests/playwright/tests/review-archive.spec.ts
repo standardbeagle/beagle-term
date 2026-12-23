@@ -106,7 +106,7 @@ test.describe('review panels', () => {
 
     // ---- opened from the list, from another desktop: in THAT desktop's column, which stays in front -----
     // (post-open.ts: a post opens on the desktop the user is looking at; the card's owner link brings the tile
-    // forward when they want it. The desktop tabs are the Sessions lens's panel, so each switch goes through it.)
+    // forward when they want it. The desktop tabs are the Desktops lens's panel, so each switch goes through it.)
     await lens(page, 'sessions');
     await tabs(page).nth(otherTab).click();
     await expect(tabs(page).nth(otherTab)).toHaveClass(/active/, { timeout: 10_000 });

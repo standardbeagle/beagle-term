@@ -401,7 +401,7 @@ internal sealed class HostSession
     public void Start()
     {
         _pty.ProcessExited += OnExited;
-        if (_pty.HasExited) OnExited(this, null);
+        if (UnheardExit.Of(_pty) is not null) OnExited(this, null);
         _ = Task.Run(ReadLoopAsync);
         _ = Task.Run(SendLoopAsync);
         _ = Task.Run(InputLoopAsync);

@@ -167,7 +167,7 @@
   .emitter {
     color: var(--fg-muted);
     font-family: var(--font-mono);
-    font-size: 11px;
+    font-size: calc(11 * var(--px));
   }
   .spacer {
     flex: 1;
@@ -185,7 +185,7 @@
     border-radius: 4px;
     padding: 3px 10px;
     font: inherit;
-    font-size: 12px;
+    font-size: calc(12 * var(--px));
     cursor: pointer;
   }
   button:hover {
@@ -196,11 +196,11 @@
     background: none;
     padding: 2px 6px;
     color: var(--fg-muted);
-    font-size: 14px;
+    font-size: calc(14 * var(--px));
   }
   .error {
     padding: 4px 14px 8px;
     color: var(--accent-red, #d66);
-    font-size: 12px;
+    font-size: calc(12 * var(--px));
   }
 </style>

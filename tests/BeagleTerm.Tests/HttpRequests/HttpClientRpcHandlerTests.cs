@@ -14,7 +14,8 @@ namespace BeagleTerm.Tests.HttpRequests;
 public sealed class HttpClientRpcHandlerTests : IDisposable
 {
     private const string SecretValue = "wire-secret-987";
-    private readonly string _root = Directory.CreateTempSubdirectory("beagle-http-rpc-").FullName;
+    private readonly TestTempDir _rootTemp = TestTempDir.Create("http-rpc");
+    private string _root => _rootTemp.Path;
     private readonly HttpClientRpcHandler _handler;
 
     public HttpClientRpcHandlerTests()
@@ -28,7 +29,7 @@ public sealed class HttpClientRpcHandlerTests : IDisposable
     public void Dispose()
     {
         _handler.Dispose();
-        Directory.Delete(_root, recursive: true);
+        _rootTemp.Dispose();
     }
 
     [Fact]

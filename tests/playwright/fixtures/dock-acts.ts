@@ -49,6 +49,18 @@ export interface Expected {
   keyboard: Keyboard;
 }
 
+/**
+ * Docks a terminal from its own header, as a user does: the Dock button, or in a tile too narrow for it (TileHeader.svelte:
+ * under 440 px its buttons are in ⋯) the same act in the header's ⋯ menu.
+ */
+export async function dockFromHeader(tile: Locator): Promise<void> {
+  await expect(tile.getByTestId('pane-more')).toBeVisible();
+  const button = tile.getByTestId('pane-dock');
+  if (await button.isVisible()) return button.click();
+  await tile.getByTestId('pane-more').click();
+  await tile.page().getByTestId('pane-menu-dock').click();
+}
+
 const stores = '/src/lib/stores';
 
 async function windowPicture(page: Page): Promise<Picture> {

@@ -12,7 +12,8 @@ namespace BeagleTerm.Tests.Capabilities;
 
 public sealed class DbRpcHandlerConnectTests : IDisposable
 {
-    private readonly string _directory = Directory.CreateTempSubdirectory("beagle-db-").FullName;
+    private readonly TestTempDir _directoryTmp = TestTempDir.Create("db");
+    private string _directory => _directoryTmp.Path;
 
     [Fact]
     public async Task Connect_OpensExistingSqliteReadOnlyAndReturnsOpaqueClientHandle()
@@ -140,7 +141,7 @@ public sealed class DbRpcHandlerConnectTests : IDisposable
         Assert.Equal([DbAccessModes.ReadOnly], driver.AccessModes);
     }
 
-    public void Dispose() => Directory.Delete(_directory, recursive: true);
+    public void Dispose() => _directoryTmp.Dispose();
 
     private string CreateDatabase()
     {

@@ -2,6 +2,7 @@ using System.Collections.Concurrent;
 using System.Text.Json;
 using BeagleTerm.Capabilities;
 using BeagleTerm.PowerShell;
+using BeagleTerm.PowerShell.Types;
 using BeagleTerm.SessionServer.Capabilities;
 using BeagleTerm.SessionServer.RunspaceHost;
 using BeagleTerm.Sessions;
@@ -105,7 +106,8 @@ internal sealed partial class SmRpcHandler : RpcHandlerBase
     public SmRpcHandler(
         SessionManagerRegistry registry,
         TranscriptStore? transcripts = null,
-        ConcurrentDictionary<string, ServerClient>? clients = null)
+        ConcurrentDictionary<string, ServerClient>? clients = null,
+        string? instance = null)
     {
         _registry = registry;
         _transcripts = transcripts;
@@ -132,6 +134,8 @@ internal sealed partial class SmRpcHandler : RpcHandlerBase
         Register(LaunchCheckMethod, RpcWork.Plumbing, HandleSmLaunchCheck);
         Register("sm.remoteSessions", RpcWork.Plumbing, HandleSmRemoteSessions);
         RegisterPrompts();
+        RegisterEnhanced();
+        RegisterResetForTests(instance);
     }
 
     private async Task HandleSmConnect(ServerClient client, JsonRpcRequest request,
@@ -783,19 +787,25 @@ internal sealed partial class SmRpcHandler : RpcHandlerBase
             }
         }
 
+        // A line the user typed may be one a rule opens a view for, or runs another command for (EnhancedCommands). Only
+        // the window's command bar sends `enhance`, so scripts, agents and the CLI always get the command they wrote.
+        var enhanced = await EnhanceAsync(sm, request, command, bashMode, cwd, cancellationToken);
+        var startLine = enhanced?.Run ?? command;
+        var enhancedReply = EnhancedReply(sm, enhanced, cwd);
+
         // Routing first, before ownership, exactly where the separate ps.resolveCommand used to
         // run: a command that becomes a PTY never claims the manager, as it never did.
-        if (routePty)
+        if (routePty && enhanced?.View is null)
         {
             CommandAliasResolver.PtyRoutingDecision decision;
             try
             {
-                var fast = CommandAliasResolver.TryResolveWithoutRunspace(command);
+                var fast = CommandAliasResolver.TryResolveWithoutRunspace(startLine);
                 decision = fast.HasValue
                     ? new CommandAliasResolver.PtyRoutingDecision(fast.Value, null)
                     // Under the runspace gate, as ps.resolveCommand: a Get-Command against a
                     // runspace mid-command is the concurrency error.
-                    : await Task.Run(() => sm.ResolveCommandForPty(command, cancellationToken), cancellationToken);
+                    : await Task.Run(() => sm.ResolveCommandForPty(startLine, cancellationToken), cancellationToken);
             }
             catch (RunspaceBusyException)
             {
@@ -818,7 +828,7 @@ internal sealed partial class SmRpcHandler : RpcHandlerBase
                 // The launch is the session's latest command now: the folder change before it is no longer "last".
                 sm.LaunchGuard.Started(null);
                 sm.CommandHistory.Add(command);
-                await client.ReplyAsync(request, new { sessionId, route = "pty", resolvedCommand = decision.ExpandedCommand, argv = decision.Argv, expandedCommand },
+                await client.ReplyAsync(request, new { sessionId, route = "pty", resolvedCommand = decision.ExpandedCommand ?? enhanced?.Run, argv = decision.Argv, expandedCommand, enhanced = enhancedReply },
                     cancellationToken);
                 return;
             }
@@ -856,6 +866,7 @@ internal sealed partial class SmRpcHandler : RpcHandlerBase
         var record = new SmExecutionRecord(sessionId, execCts)
         {
             Command = command,
+            Enhanced = enhanced,
             // The CLI order this command was accepted under (desktop.consoleAccept), kept on its Command entry so a
             // reload sorts the CLI's list by it. Opaque and bounded; a positive number or nothing.
             ConsoleSeq = request.GetParam("consoleSeq") is { ValueKind: JsonValueKind.Number } cs && cs.TryGetInt64(out var seqValue) && seqValue > 0 ? seqValue : null,
@@ -910,7 +921,7 @@ internal sealed partial class SmRpcHandler : RpcHandlerBase
         sm.CommandHistory.Add(command);
         try
         {
-            await client.ReplyAsync(request, routePty ? new { sessionId, executionId, route = "ps", expandedCommand } : (object)new { sessionId, executionId, expandedCommand },
+            await client.ReplyAsync(request, routePty ? new { sessionId, executionId, route = "ps", expandedCommand, enhanced = enhancedReply } : (object)new { sessionId, executionId, expandedCommand, enhanced = enhancedReply },
                 cancellationToken);
             acked.TrySetResult(true);
         }
@@ -1260,6 +1271,15 @@ internal sealed partial class SmRpcHandler : RpcHandlerBase
         };
     }
 
+    /// <summary>
+    /// Whether a command is queued or running, as clients were told. Its record outlives the "finished" they got: that
+    /// goes out inside <see cref="SmExecutionRecord.TrySettle"/>, and the record leaves <see cref="_runningExecutions"/>
+    /// only when the pipeline has returned (never, for one given up as stuck). A clear sent on that "finished" must find
+    /// the command finished.
+    /// </summary>
+    private bool IsUnfinished(string executionId) =>
+        _runningExecutions.TryGetValue(executionId, out var record) && !record.IsSettled;
+
     private void Forget(string executionId, SmExecutionRecord record)
     {
         _runningExecutions.TryRemove(new KeyValuePair<string, SmExecutionRecord>(executionId, record));
@@ -1299,9 +1319,12 @@ internal sealed partial class SmRpcHandler : RpcHandlerBase
             var execCts = record.Cts;
             try
             {
-                var effectiveCommand = bashMode
-                    ? sm.TranspileBash(command) ?? command
-                    : command;
+                // What runs may differ from what was typed (EnhancedCommands). Whether a view can open is asked here, in
+                // the command's own turn, because the command before this one may have changed the folder.
+                var (line, lineIsBash, instead, note) = RunInstead(record.Enhanced, command, bashMode, string.IsNullOrEmpty(cwd) ? sm.Cwd : cwd);
+                var effectiveCommand = lineIsBash
+                    ? sm.TranspileBash(line) ?? line
+                    : line;
 
                 // Only the running execution is recorded in _runningExecutionBySession, so an
                 // untargeted sm.cancel knows which one to stop.
@@ -1311,7 +1334,8 @@ internal sealed partial class SmRpcHandler : RpcHandlerBase
                     // The boundary the transcript is rebuilt from: without this the history is a
                     // flat stream of output nobody can attribute to a command. Recorded as TYPED
                     // (the original), not as transpiled — the transcript shows what the user did.
-                    console.AppendCommand(Secrets.SecretText.Redact(command), executionId, record.ConsoleSeq, record.AcceptId);
+                    console.AppendCommand(Secrets.SecretText.Redact(command), executionId, record.ConsoleSeq, record.AcceptId, instead is null ? null : Secrets.SecretText.Redact(instead));
+                    if (note is not null) ReportOutput(sm, sessionId, executionId, record, note);
 
                     // A program of this command that needs a terminal gets one, shown inline in the command's block
                     // (sm.terminal); the command's end closes it.
@@ -1401,7 +1425,7 @@ internal sealed partial class SmRpcHandler : RpcHandlerBase
                         executionId: executionId,
                         prompts: prompts ? PromptsFor(sm, sessionId, executionId, record) : null,
                         // Bash mode is judged by bash's status, not PowerShell's $? (BashExitStatus).
-                        bashMode: bashMode,
+                        bashMode: lineIsBash,
                         historyLine: command);
                 }
                 finally
@@ -1608,6 +1632,8 @@ internal sealed partial class SmRpcHandler : RpcHandlerBase
             // The CLI order (docs/features/cli.md): absent on every entry not run for a CLI.
             consoleSeq = e.ConsoleSeq,
             acceptId = e.AcceptId,
+            // The view or command that ran instead of the typed line; absent when the line ran as typed.
+            enhanced = e.Enhanced,
         }).ToArray();
 
         // `recovered` names the cut: entries up to throughSeq came from a transcript a previous
@@ -1701,7 +1727,7 @@ internal sealed partial class SmRpcHandler : RpcHandlerBase
         var rows = new List<Shutdown.LedgerTerminal>();
         foreach (var (executionId, record) in _runningExecutions)
         {
-            if (record.Command is not { Length: > 0 } command) continue;
+            if (record.IsSettled || record.Command is not { Length: > 0 } command) continue;
             bool interactive;
             try { interactive = record.TerminalProcessId is { } pid && TerminalIsInteractive?.Invoke(pid) == true; }
             catch (Exception) { interactive = true; }
@@ -1741,7 +1767,7 @@ internal sealed partial class SmRpcHandler : RpcHandlerBase
         ConsoleProcess.ClearedOutput cleared;
         try
         {
-            cleared = sm.Console.ClearOutput(ids, clearing, id => _runningExecutions.ContainsKey(id));
+            cleared = sm.Console.ClearOutput(ids, clearing, IsUnfinished);
             await cleared.Persisted.WaitAsync(cancellationToken);
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidOperationException)
@@ -2450,7 +2476,7 @@ internal sealed partial class SmRpcHandler : RpcHandlerBase
     /// How <c>sm.getChildren</c> reads a folder: the session's own read. Tests replace it to make the read fail as a
     /// runspace host can (busy, an answer too large to send) without building a runspace and a folder of that size.
     /// </summary>
-    internal Func<SessionManagerInstance, string, object> ReadChildren { get; set; } = static (sm, path) => sm.GetChildren(path);
+    internal Func<SessionManagerInstance, string, string?, object> ReadChildren { get; set; } = static (sm, path, rows) => sm.GetChildren(path, rows);
 
     private async Task HandleSmGetChildren(ServerClient client, JsonRpcRequest request,
         CancellationToken cancellationToken)
@@ -2459,6 +2485,8 @@ internal sealed partial class SmRpcHandler : RpcHandlerBase
 
         var sessionManagerId = request.GetStringParam("sessionManagerId") ?? client.Id;
         var path = request.GetStringParam("path");
+        // A file tree's expansion asks for trimmed rows (ListingRows); any other value is a full row.
+        var rows = request.GetStringParam("rows") == ListingRows.Listing ? ListingRows.Listing : null;
 
         if (string.IsNullOrEmpty(path))
         {
@@ -2477,7 +2505,7 @@ internal sealed partial class SmRpcHandler : RpcHandlerBase
         object children;
         try
         {
-            children = await Task.Run(() => ReadChildren(sm, path), cancellationToken);
+            children = await Task.Run(() => ReadChildren(sm, path, rows), cancellationToken);
         }
         catch (RunspaceBusyException)
         {

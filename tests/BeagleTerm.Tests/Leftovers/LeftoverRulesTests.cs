@@ -50,7 +50,7 @@ public class LeftoverRulesTests
     {
         // claude (pid 50) ran in terminal t1 and exited; its Monitor's tail and ugrep were reparented to init.
         var shell = P(10, 1, "/bin/bash", start: 10);
-        var tail = P(70, 1, "tail", start: 60, args: ["-n", "+1", "-F", "/tmp/claude-1000/p/s/tasks/x.output"],
+        var tail = P(70, 1, "tail", start: 60, args: ["-n", "+1", "-F", "/work/claude-1000/p/s/tasks/x.output"],
             env: [Term("t1"), Inst("default"), Agent(50), Session("s1")]);
         var ugrep = P(71, 1, "ugrep", start: 60, args: ["-G", "--line-buffered", "ready"],
             env: [Term("t1"), Inst("default"), Agent(50), Session("s1")]);
@@ -296,5 +296,38 @@ public class LeftoverRulesTests
         Assert.Equal("50", env["CLAUDE_PID"]);
         Assert.False(env.ContainsKey("BEAGLE_PROCESS_TOKEN"));
         Assert.False(env.ContainsKey("PATH"));
+    }
+
+    [Theory]
+    [InlineData("A=1\0CLAUDE_PID=5=6\0CLAUDE_PID=7", "7")]          // the last one counts, and one with no NUL after it
+    [InlineData("CLAUDE_PID\0XCLAUDE_PID=1\0CLAUDE_PIDX=2\0=3\0\0", null)]
+    [InlineData("CLAUDE_PID=\0", "")]
+    [InlineData("", null)]
+    public void ParseEnv_TakesWholeKeysOnly(string block, string? value) =>
+        Assert.Equal(value, LinuxLeftoverHost.ParseEnv(System.Text.Encoding.UTF8.GetBytes(block), LeftoverRules.Keys).GetValueOrDefault("CLAUDE_PID"));
+
+    [Theory]
+    [InlineData(100, true)]
+    [InlineData(16 * 1024, true)]       // the marker is past the first buffer
+    [InlineData(200 * 1024, true)]
+    [InlineData(256 * 1024, false)]     // past what is read at all
+    public void ReadEnv_ReadsAnEnvironmentOfAnySizeUpToItsLimit(int before, bool found)
+    {
+        using var temp = TestTempDir.Create("leftover-env");
+        var path = temp.File("environ");
+        File.WriteAllText(path, "PAD=" + new string('x', before) + "\0CLAUDE_PID=50\0");
+        Assert.Equal(found ? "50" : null, LinuxLeftoverHost.ReadEnv(path, LeftoverRules.Keys).GetValueOrDefault("CLAUDE_PID"));
+    }
+
+    [Fact]
+    public void ReadEnv_MakesNoLargeArrayPerProcess()
+    {
+        using var temp = TestTempDir.Create("leftover-env");
+        var path = temp.File("environ");
+        File.WriteAllText(path, "PATH=/bin\0CLAUDE_PID=50\0");
+        LinuxLeftoverHost.ReadEnv(path, LeftoverRules.Keys);
+        var before = GC.GetAllocatedBytesForCurrentThread();
+        for (var i = 0; i < 50; i++) LinuxLeftoverHost.ReadEnv(path, LeftoverRules.Keys);
+        Assert.InRange(GC.GetAllocatedBytesForCurrentThread() - before, 0, 50 * 8 * 1024);
     }
 }

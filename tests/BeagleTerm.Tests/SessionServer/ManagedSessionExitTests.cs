@@ -33,6 +33,38 @@ public class ManagedSessionExitTests
         Assert.NotNull(session.ExitedAt);
     }
 
+    /// <summary>The same on Windows, where the output does not end with the program: the exit was never reported.</summary>
+    [Fact]
+    public async Task AnExitRaisedBeforeSubscribing_IsReported_WhenTheOutputNeverEnds()
+    {
+        var pty = new FakePty { Exited = true, Code = 4, ReaderStream = new NeverEndingStream() };
+        using var session = new ManagedSession("s-early-open", "cmd", "cmd", "/", pty);
+        var reported = new TaskCompletionSource<int>(TaskCreationOptions.RunContinuationsAsynchronously);
+        session.Exited += (_, code) => reported.TrySetResult(code);
+
+        session.StartReading();
+
+        Assert.Equal(4, await reported.Task.WaitAsync(TestTimeouts.Hang));
+        Assert.NotNull(session.ExitedAt);
+    }
+
+    /// <summary>A live upgrade that is called off reads on: an end nobody told of meanwhile is asked for again.</summary>
+    [Fact]
+    public async Task AnExitMissedWhileFrozen_IsReportedAfterTheThaw()
+    {
+        var pty = new FakePty { Code = 4, ReaderStream = new NeverEndingStream(), SupportsCancellableRead = true };
+        using var session = new ManagedSession("s-frozen", "cmd", "cmd", "/", pty);
+        var reported = new TaskCompletionSource<int>(TaskCreationOptions.RunContinuationsAsynchronously);
+        session.Exited += (_, code) => reported.TrySetResult(code);
+        session.StartReading();
+        Assert.True(await session.FreezeAsync(TestTimeouts.Hang), "the read did not stop");
+
+        pty.Exited = true;
+        await session.ThawAsync();
+
+        Assert.Equal(4, await reported.Task.WaitAsync(TestTimeouts.Hang));
+    }
+
     /// <summary>
     /// Output reached EOF while the child lived on, and the child exited later. Only the read loop
     /// ever reported, and it had ended with nothing to report — so no <c>session.exited</c>, no
@@ -71,13 +103,14 @@ public class ManagedSessionExitTests
         Assert.Equal(1, Volatile.Read(ref reports));
     }
 
-    /// <summary>Output at EOF at once; the child has exited (or not) as the test says.</summary>
+    /// <summary>Output at EOF at once, unless the test gives another; the child has exited (or not) as the test says.</summary>
     private sealed class FakePty : IPtyConnection
     {
         public volatile bool Exited;
         public int Code;
 
-        public Stream ReaderStream => Stream.Null;
+        public Stream ReaderStream { get; init; } = Stream.Null;
+        public bool SupportsCancellableRead { get; init; }
         public Stream WriterStream { get; } = new MemoryStream();
         public int Pid => 4245;
         public int ExitCode => Code;

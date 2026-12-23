@@ -3,6 +3,7 @@ import {
   attemptsText,
   backlogActivityState,
   backlogDetail,
+  backlogAsk,
   backlogItemLabel,
   backlogOrb,
   backlogStateWord,
@@ -75,7 +76,7 @@ describe('worktrees', () => {
 describe('parseBacklogHostState', () => {
   it('reads paused, counts and capacity, and keeps what a partial push leaves out', () => {
     const first = parseBacklogHostState({ paused: { global: true, projects: ['a', 3] }, maxRunning: 3, running: 1, capacity: { provider: 'p', state: 'ok', text: '4 cores free' } });
-    expect(first).toEqual({ paused: { global: true, projects: ['a'] }, maxRunning: 3, running: 1, capacity: { provider: 'p', state: 'ok', text: '4 cores free' } });
+    expect(first).toEqual({ paused: { global: true, projects: ['a'] }, maxRunning: 3, running: 1, finishedWaiting: 0, capacity: { provider: 'p', state: 'ok', text: '4 cores free' } });
     const next = parseBacklogHostState({ running: 2 }, first);
     expect(next).toEqual({ ...first, running: 2 });
   });
@@ -186,7 +187,20 @@ describe('labels', () => {
     expect(backlogDetail(item('q', { reason: 'interrupted' }))).toBe('last try: interrupted');
     expect(backlogDetail(item('f', { state: 'failed', reason: 'spawn-failed: no claude' }))).toBe('spawn-failed: no claude');
     expect(backlogDetail(item('d', { state: 'finished', exitCode: 0 }))).toBe('exit 0');
-    expect(backlogDetail(item('r', { state: 'running', activity: 'needs-input' }))).toBe('Needs you');
+    expect(backlogDetail(item('i', { state: 'running', activity: 'ready' }))).toBe('Idle');
+  });
+
+  it('says what a running agent asks, never the state a second time', () => {
+    const why = { level: 'needs-you' as const, rank: 0, headline: 'Waiting on you', detail: 'Trust this folder?' };
+    const asks = item('r', { state: 'running', activity: 'needs-input', why });
+    expect(backlogAsk(asks)).toBe('Trust this folder?');
+    expect(backlogDetail(asks)).toBe('Trust this folder?');
+    expect(backlogItemLabel(asks)).toContain('needs you');
+    // An older daemon says only that it waits: the state word stands alone.
+    expect(backlogDetail(item('o', { state: 'running', activity: 'needs-input' }))).toBeNull();
+    // Answered, or ended, with a reason left over from before: nothing is asked.
+    expect(backlogAsk(item('w', { state: 'running', activity: 'working', why }))).toBeNull();
+    expect(backlogAsk(item('f', { state: 'finished', activity: 'needs-input', why }))).toBeNull();
   });
 
   it('counts attempts only past the first', () => {
@@ -203,6 +217,29 @@ describe('labels', () => {
   it('says running N of M', () => {
     expect(runningText({ running: 1, maxRunning: 3 })).toBe('running 1 of 3');
     expect(runningText({ running: 2, maxRunning: 0 })).toBe('running 2');
+    expect(runningText({ running: 1, maxRunning: 2, finishedWaiting: 1 })).toBe('running 1 of 2 · 1 waiting for you');
+  });
+
+  it('says that a finished agent waits for the user, and which idle one keeps its slot', () => {
+    const running = (slot: unknown) => parseBacklogItem({ id: 'a', project: 'p', state: 'running', activity: 'ready', slot })!;
+    const done = running({ held: false, idleSince: '2026-12-21T14:05:00Z', text: 'finished, waiting for you' });
+    expect(backlogDetail(done)).toMatch(/^finished, waiting for you since .*21/);
+    expect(backlogOrb(done)).toBe('done');
+    const kept = running({ held: true, idleSince: '2026-12-21T14:05:00Z', text: 'idle, keeps its slot: a terminal it started still runs' });
+    expect(backlogDetail(kept)).toMatch(/^idle, keeps its slot: a terminal it started still runs \(idle since .*21/);
+    expect(backlogOrb(kept)).toBe('running');
+    // An older daemon sends no slot: as before.
+    expect(running(undefined).slot).toBeNull();
+    expect(groupByProject('local', [done, { ...kept, id: 'b' }])[0].running).toBe(1);
+  });
+
+  it('says the question before the slot, and the slot where the question is not known', () => {
+    const asking = (why: unknown) => parseBacklogItem({
+      id: 'a', project: 'p', state: 'running', activity: 'needs-input', why,
+      slot: { held: true, idleSince: null, text: 'idle, keeps its slot: it asked you a question' }
+    })!;
+    expect(backlogDetail(asking({ level: 'needs-you', rank: 0, headline: 'Waiting on you', detail: 'Trust this folder?' }))).toBe('Trust this folder?');
+    expect(backlogDetail(asking(undefined))).toBe('idle, keeps its slot: it asked you a question');
   });
 
   it('offers retry and the terminal only where they apply', () => {

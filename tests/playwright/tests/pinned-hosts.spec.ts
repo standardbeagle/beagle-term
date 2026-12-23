@@ -1,7 +1,7 @@
 // e2e: linux
 /**
  * A configured host is listed whether or not anything is open on it (pinned-hosts.svelte.ts): a
- * connection profile marked "Always show" appears in the rail's Sessions lens (a line with Connect,
+ * connection profile marked "Always show" appears in the rail's Desktops lens (a line with Connect,
  * under "Hosts not connected") and in the connections popover — with no desktop on it,
  * no session to it, and nothing connecting it. Unpinning takes it away again.
  *
@@ -64,7 +64,7 @@ async function removeOurProfiles(page: Page): Promise<void> {
 test.beforeEach(async ({ localPage }) => {
   await resetAppState(localPage);
   await removeOurProfiles(localPage);
-  // The Sessions lens holds the "On <host>" groups.
+  // The Desktops lens holds the "On <host>" groups.
   await localPage.locator('[data-testid="rail-lenses"] [data-lens="sessions"]').click();
 });
 
@@ -90,7 +90,7 @@ test('a configured host with no desktop still shows, and nothing connects it', a
   expect(created.profile.uri).toContain(HOST);
   const key = created.profile.connectionKey;
 
-  // The Sessions lens: one line under "Hosts not connected", with the act that connects it.
+  // The Desktops lens: one line under "Hosts not connected", with the act that connects it.
   await openAway(page);
   const group = page.locator(`[data-testid="host-away"][data-connection-key="${key}"]`);
   await expect(group).toBeVisible({ timeout: 10_000 });

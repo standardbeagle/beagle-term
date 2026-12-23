@@ -1,6 +1,6 @@
 // e2e: windows: failed on the Linux tier (run 2026-12-13), cause not yet known; investigate before moving
 import { test, expect } from '../fixtures/shared';
-import { runCommand, showDock, textarea } from '../fixtures';
+import { resetAppState, runCommand, showTasks, textarea } from '../fixtures';
 import { seedGitRepository, cleanupGitRepository } from '../fixtures/git-capability';
 
 /**
@@ -14,6 +14,10 @@ test.describe('tasks', () => {
   let repo = '';
 
   test.beforeAll(async ({ localPage }) => {
+    test.setTimeout(120_000);
+    // A spec before this one may have reset the backend (stalled-requests' SSH test does), which
+    // ends this page's session without the page knowing: the seed command then never ran.
+    await resetAppState(localPage);
     repo = await seedGitRepository(localPage, 'local');
   });
 
@@ -29,7 +33,7 @@ test.describe('tasks', () => {
     const card = page.locator('[data-testid="task-card"]').first();
     await expect(card).toContainText('Fix login', { timeout: 30_000 });
     // A task does not bring a put-away dock back (dock.svelte.ts): open it as a user would.
-    await showDock(page);
+    await showTasks(page);
 
     // The worker's own working directory is the task worktree, not the checkout it was typed in.
     await expect(page.locator('.desktop-content:not(.hidden)')).toContainText('.task-', { timeout: 30_000 });
@@ -61,7 +65,7 @@ test.describe('tasks', () => {
       await ta.fill(`/task ${title} -- pwsh -NoProfile -Command "Start-Sleep 1"`);
       await ta.press('Enter');
       await expect(cards.filter({ hasText: title })).toHaveCount(1, { timeout: 30_000 });
-      await showDock(page);
+      await showTasks(page);
     }
     await expect.poll(titles).toEqual(['Sort one', 'Sort two']);
 

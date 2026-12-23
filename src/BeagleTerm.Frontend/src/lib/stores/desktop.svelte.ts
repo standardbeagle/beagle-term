@@ -73,7 +73,8 @@ import { settingsStore } from './settings.svelte';
 import { dockStore } from './dock.svelte';
 import { consoleStore } from '$lib/stores/console.svelte';
 import { paneTabs } from './pane-tabs.svelte';
-import { processTabKey } from '$lib/utils/pane-tabs';
+import { agentProcesses } from './agent-processes.svelte';
+import { CLI_TAB, processTabKey } from '$lib/utils/pane-tabs';
 import { taskOrderStore } from './task-order.svelte';
 import { taskStore } from './tasks.svelte';
 import { appendCappedOutputs } from './execution-output-cap';
@@ -378,6 +379,7 @@ function createDesktopStore() {
   function focusSplitPane(desktopId: string, processId: string) {
     const d = desktops.find((x) => x.id === desktopId);
     if (!d || !d.foregroundProcessId || d.foregroundProcessId === processId) return;
+    if (desktopId === activeDesktopId) core.stay();
     setForeground(desktopId, processId);
   }
 
@@ -743,6 +745,13 @@ function createDesktopStore() {
     return { desktopId: found.desktopId, processId: found.processId, executionId: found.executionId };
   }
 
+  /** The DETACHED desktop holding a daemon process, when one does: reattaching it is how to see the process. */
+  function detachedDesktopShowing(daemonProcessId: string): { desktopId: string; name: string } | undefined {
+    const found = findDaemonProcessOwner(daemonProcessId);
+    const entry = found?.detached ? detachedDesktops.find((d) => d.id === found.desktopId) : undefined;
+    return entry ? { desktopId: entry.id, name: entry.name } : undefined;
+  }
+
   /**
    * The open desktop showing a daemon process — as a tile, or as the live terminal of a block (a
    * program run from the command bar). Activity is reported by daemon process id; only this store
@@ -805,7 +814,26 @@ function createDesktopStore() {
   function focusNotificationTarget(target: Extract<NotificationTarget, { kind: 'focus' }>): void {
     if (!desktops.some((d) => d.id === target.desktopId)) return;
     core.setActiveDesktop(target.desktopId);
-    if (target.processId) proc.foregroundProcess(target.desktopId, target.processId);
+    if (target.processId) goToProcess(target.desktopId, target.processId);
+  }
+
+  /** The user goes to a process. A pane behind another one's zoom shows again, as in tmux, or they would see nothing. */
+  function goToProcess(desktopId: string, processId: string): void {
+    if (desktopId === activeDesktopId) core.stay();
+    agentProcesses.dropRestoredFront(desktopId);
+    // The stored layout, also while a process outside it is in front: its zoom comes back with it.
+    const desktop = desktops.find((d) => d.id === desktopId);
+    const layout = desktop ? panes.layoutOf(desktop) : null;
+    const pane = foldHost(desktopId, processId) ?? processId;
+    if (layout?.zoomed && layout.zoomed !== pane && hasPane(layout, pane)) panes.zoom(desktopId, layout.zoomed);
+    proc.foregroundProcess(desktopId, processId);
+  }
+
+  /** The user goes to a terminal itself: its desktop, its process, and its own tab when its pane shows another one. */
+  function goToTerminal(desktopId: string, processId: string): void {
+    core.setActiveDesktop(desktopId);
+    if (!foldHost(desktopId, processId)) paneTabs.select(desktopId, processId, CLI_TAB);
+    goToProcess(desktopId, processId);
   }
 
   // --- Build shared context for sub-stores ---
@@ -924,7 +952,8 @@ function createDesktopStore() {
     isDocked: (desktopId, processId) => dockStore.isDocked(desktopId, processId),
     undock: (desktopId, processId) => dockStore.undock(desktopId, processId),
     foldedHostOf: (desktopId, processId) => foldHost(desktopId, processId),
-    showFolded: (desktopId, host, processId) => paneTabs.select(desktopId, host, processTabKey(processId)),
+    // Not a pick: a script's focus comes this way too, and the user's own way here (goToProcess) says so itself.
+    showFolded: (desktopId, host, processId) => paneTabs.select(desktopId, host, processTabKey(processId), false),
     joinTabs: (desktopId, beside, processId) => joinTabGroup(desktopId, beside, processId)
   });
   const hist = createHistoryStore(ctx);
@@ -2602,6 +2631,12 @@ function createDesktopStore() {
     setInputOf(processId: string, value: string): void {
       updateProcessStateFn(processId, (s) => { s.inputBuffer = value; });
     },
+    /** A pane's command box: its text and its desktop. Null where there is none (a terminal tile, a chat, a page). */
+    commandBoxOf(processId: string): { desktopId: string; text: string } | null {
+      const owner = membership.ownerOf(processId);
+      if (!owner || frontKindOf(owner.process) !== 'session') return null;
+      return { desktopId: owner.desktopId, text: processStates.get(processId)?.inputBuffer ?? '' };
+    },
     get connectionStatus() { return connectionStatus; },
 
     initialize,
@@ -2750,7 +2785,8 @@ function createDesktopStore() {
     createAndConnectProcess: proc.createAndConnectProcess,
     createPtyProcess: proc.createPtyProcess,
     dockProcess: proc.dockProcess,
-    foregroundProcess: proc.foregroundProcess,
+    foregroundProcess: goToProcess,
+    goToTerminal,
     killProcess: proc.killProcess,
     addAgentProcess: proc.addAgentProcess,
     /** A file or folder viewer as a pane beside the terminal (viewer-panels.ts). */
@@ -2834,6 +2870,7 @@ function createDesktopStore() {
     setInput: exec.setInput,
     markBackgrounded: exec.markBackgrounded,
     addSystemInfo: exec.addSystemInfo,
+    addConnectFailed: exec.addConnectFailed,
     addSystemError: exec.addSystemError,
     updateExecutionRenderState: exec.updateExecutionRenderState,
     getExecutionRenderState: exec.getExecutionRenderState,
@@ -2930,6 +2967,7 @@ function createDesktopStore() {
     adoptAttachedPty: adoptCreatedPty,
     locateDaemonProcess,
     locateDaemonProcessPane,
+    detachedDesktopShowing,
     sessionManagerOfSource,
     daemonProcessesInPane,
     resolveNotificationTarget,

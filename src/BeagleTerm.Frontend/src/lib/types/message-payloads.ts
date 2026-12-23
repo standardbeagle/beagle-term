@@ -75,6 +75,8 @@ export interface BackgroundProcess {
   wasCancelled: boolean;
   /** How it ended, as classified where it ran (run-outcome.ts); absent while running or from an older build. */
   outcome?: unknown;
+  /** The user has seen how it ended; kept with the record by who holds it. Absent from an older host: not seen. */
+  seen?: boolean;
   outputCount: number;
   /** Oldest outputs discarded to stay within the retention cap. >0 means the view is a tail. */
   droppedOutputCount?: number;

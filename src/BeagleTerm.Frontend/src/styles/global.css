@@ -74,7 +74,7 @@
   --term-fg: #d4d4d4;
   --term-cursor: #d4d4d4;
   --term-cursor-accent: #1e1e1e;
-  --term-selection-bg: #569cd6;
+  --term-selection-bg: #264f78;
   --term-selection-fg: #d4d4d4;
   --ansi-black: #1e1e1e;
   --ansi-red: #f44747;
@@ -158,9 +158,14 @@
      whatever the interface font is. Code inside them stays --font-mono. */
   --font-doc: system-ui, -apple-system, 'Segoe UI', 'Helvetica Neue', Arial, sans-serif;
   --font-size: 14px;
+  /* One interface pixel: 1px at the shipped 14 px, and in step with the Interface size setting. A size that is not one
+     of the --fs-* steps is written `calc(12 * var(--px))`, never `12px`, which no setting reaches (text-size.test.ts). */
+  --px: calc(var(--font-size) / 14);
   /* The rail's three sizes (§7.3), as multiples of the UI size typographyStore sets on :root. */
   --fs-title: calc(var(--font-size) * 0.9);
   --fs-meta: calc(var(--font-size) * 0.8);
+  /* A space's width between words laid out as separate boxes; the text setting makes it 0.6em for a fixed-width font. */
+  --word-gap: 0.3em;
   --fs-label: calc(var(--font-size) * 0.72);
   --line-height: 1.5;
   --spacing-xs: 4px;
@@ -242,7 +247,8 @@ body {
 /* Selection */
 ::selection {
   background-color: var(--accent-blue);
-  color: var(--fg-primary);
+  /* The background's own colour: body text on the accent is 1.1:1 in the dark theme, so what you selected vanished. */
+  color: var(--on-accent);
 }
 
 /* Focus outline */
@@ -320,23 +326,22 @@ body {
 /* The last input decides, not the hardware (input-mode.svelte.ts): after a touch, the controls are drawn. */
 [data-input-mode='touch'] .pane-reveal-host .pane-reveal { opacity: 1; }
 
-/* One header row per tile (TileHeader.svelte draws its inside): 28 px, two lines under 440 px (a container query on
-   this row). Focus is not state: a focused row is one step lighter with a neutral rule under it; needs-you owns the
-   amber bar on its left, and nothing else does. */
+/* One header row per tile (TileHeader.svelte draws its inside): 28 px, one line at every width: under 440 px
+   its buttons are in ⋯ (a container query on this row). Focus is not state: a focused row is one step lighter with a
+   neutral rule under it; needs-you owns the amber bar on its left, and nothing else does. */
 .tile-row {
   container-type: inline-size;
   display: flex;
-  flex-wrap: wrap;
   align-items: center;
   column-gap: 8px;
-  min-height: 28px;
+  min-height: calc(28 * var(--px));
   padding: 0 6px 0 5px;
   box-sizing: border-box;
   background: var(--bg-secondary);
   border-bottom: 1px solid var(--border-color);
   border-left: 3px solid transparent;
-  font-size: 13px;
-  line-height: 18px;
+  font-size: calc(13 * var(--px));
+  line-height: calc(18 * var(--px));
   -webkit-user-select: none;
   user-select: none;
   outline: none;
@@ -348,15 +353,15 @@ body {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  min-width: 24px;
-  height: 24px;
+  min-width: calc(24 * var(--px));
+  height: calc(24 * var(--px));
   padding: 0 4px;
   background: none;
   border: none;
   border-radius: 3px;
   color: var(--fg-secondary);
   font: inherit;
-  font-size: 13px;
+  font-size: calc(13 * var(--px));
   cursor: pointer;
 }
 .tile-row .header-icon:hover { background: var(--surface-hover-scrim); color: var(--fg-primary); }

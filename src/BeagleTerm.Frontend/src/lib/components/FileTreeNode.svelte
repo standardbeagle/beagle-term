@@ -5,10 +5,12 @@
   import Self from './FileTreeNode.svelte';
   import ContextMenu, { type ContextMenuItem } from './ContextMenu.svelte';
   import { transferStore } from '$lib/stores/transfer.svelte';
+  import { portal } from '$lib/actions/portal';
   import ServeMenu from './ServeMenu.svelte';
   import { hasServeEntries, serveStore } from '$lib/stores/serve.svelte';
   import { uiActionsStore } from '$lib/stores/ui-actions.svelte';
   import { actionContextItems } from '$lib/stores/ui-actions-wiring';
+  import { desktopStore } from '$lib/stores/desktop.svelte';
 
   interface Props {
     sessionManagerId: string;
@@ -64,7 +66,10 @@
 
   async function listThenWatch() {
     loading = true;
-    const result = await fileTreeStore.list(sessionManagerId, entry.path, 1);
+    let result;
+    // Cancelled by someone else's leaving, not by this row's own collapse: ask again.
+    do result = await fileTreeStore.list(sessionManagerId, entry.path, 1);
+    while (result.error === 'cancelled' && !destroyed && expanded && !watched);
     loading = false;
     // The node may have been torn down OR collapsed during the await above. In either case the
     // teardown path already released/abandoned this node's interest in the directory, so starting
@@ -110,6 +115,14 @@
   // host decides, the tree keeps no list of extensions) and opens the Serve submenu where this one was.
   let menu = $state<{ x: number; y: number } | null>(null);
   let serveAt = $state<{ x: number; y: number } | null>(null);
+  // Drawn outside its desktop, a menu would stay up over the next one and start its server there: it closes with a switch.
+  let openedOn: string | null = null;
+  $effect(() => {
+    if (!menu && !serveAt) { openedOn = null; return; }
+    const active = desktopStore.activeDesktopId;
+    openedOn ??= active;
+    if (active !== openedOn) { menu = null; serveAt = null; }
+  });
   const serveState = $derived(serveStore.get(sessionManagerId, entry.path));
   const actionPlace = $derived({ sessionManagerId, target: 'folder' as const, path: entry.path });
   const menuItems = $derived<ContextMenuItem[]>([
@@ -179,7 +192,7 @@
       <span class="twisty placeholder"></span>
     {/if}
     <span class="icon">{isDir ? '📁' : '📄'}</span>
-    <span class="name" class:broken={entry.broken}>{entry.name}</span>
+    <span class="name" class:broken={entry.broken} title={entry.name}>{entry.name}</span>
     {#if entry.link}<span class="link-mark" data-testid="filetree-link"
         title={entry.broken ? `Broken link → ${entry.linkTarget ?? ''}` : `Link → ${entry.linkTarget ?? ''}`}>↪</span>{/if}
     {#if loading}<span class="hint">…</span>{/if}
@@ -187,11 +200,16 @@
 </div>
 
 {#if menu}
-  <ContextMenu items={menuItems} x={menu.x} y={menu.y} label={isDir ? 'Folder actions' : 'File actions'} onClose={() => (menu = null)} />
+  <!-- Out of the tree: over the work, the tree is a layer of its own that a panel in front would cover. -->
+  <div use:portal>
+    <ContextMenu items={menuItems} x={menu.x} y={menu.y} label={isDir ? 'Folder actions' : 'File actions'} onClose={() => (menu = null)} />
+  </div>
 {/if}
 {#if serveAt}
   <!-- The tree is the window's, not a desktop's: the terminal goes on the active desktop, beside what is in front. -->
-  <ServeMenu {sessionManagerId} path={entry.path} x={serveAt.x} y={serveAt.y} onClose={() => (serveAt = null)} />
+  <div use:portal>
+    <ServeMenu {sessionManagerId} path={entry.path} x={serveAt.x} y={serveAt.y} onClose={() => (serveAt = null)} />
+  </div>
 {/if}
 
 {#if isDir && expanded}
@@ -231,7 +249,7 @@
     background: transparent;
     border: none;
     color: var(--text-primary);
-    font-size: 13px;
+    font-size: calc(13 * var(--px));
     font-family: inherit;
     text-align: left;
     cursor: pointer;
@@ -244,7 +262,7 @@
   .twisty {
     display: inline-block;
     width: 10px;
-    font-size: 9px;
+    font-size: calc(9 * var(--px));
     color: var(--text-muted);
     transition: transform 0.1s ease;
   }
@@ -258,7 +276,7 @@
   }
 
   .icon {
-    font-size: 12px;
+    font-size: calc(12 * var(--px));
   }
 
   .name {
@@ -269,12 +287,12 @@
 
   .hint {
     color: var(--text-muted);
-    font-size: 11px;
+    font-size: calc(11 * var(--px));
   }
 
   .link-mark {
     color: var(--text-muted);
-    font-size: 10px;
+    font-size: calc(10 * var(--px));
   }
 
   .name.broken {
@@ -284,7 +302,7 @@
 
   .empty {
     color: var(--text-muted);
-    font-size: 12px;
+    font-size: calc(12 * var(--px));
     font-style: italic;
     padding: 2px 6px;
   }
@@ -294,7 +312,7 @@
     align-items: center;
     gap: 6px;
     color: var(--intent-error);
-    font-size: 12px;
+    font-size: calc(12 * var(--px));
     padding: 2px 6px;
   }
 
@@ -315,6 +333,6 @@
     border-radius: 3px;
     color: var(--text-muted);
     cursor: pointer;
-    font-size: 11px;
+    font-size: calc(11 * var(--px));
   }
 </style>

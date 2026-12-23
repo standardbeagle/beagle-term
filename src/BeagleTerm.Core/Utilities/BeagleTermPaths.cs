@@ -39,6 +39,21 @@ public static class BeagleTermPaths
         string.Equals(InstanceName, DefaultInstance, StringComparison.Ordinal);
 
     /// <summary>
+    /// Whether <paramref name="instance"/> is one the browser tests run on: <c>e2e</c>, a lane beside it
+    /// (<c>e2e-w1</c>, <c>e2e-w2</c>, ...) or CI's <c>ci</c>. A list of names and not a pattern anybody can fall into:
+    /// what this allows ends every terminal of the instance, so <c>default</c>, <c>dev</c> and any name a user picks
+    /// are never one.
+    /// </summary>
+    public static bool IsTestInstance(string? instance)
+    {
+        const string lane = "e2e-w";
+        var name = Normalize(instance);
+        return name is "e2e" or "ci"
+            || (name.Length > lane.Length && name.StartsWith(lane, StringComparison.Ordinal)
+                && name.AsSpan(lane.Length).IndexOfAnyExceptInRange('0', '9') < 0);
+    }
+
+    /// <summary>
     /// Reduces a caller-supplied instance name to something safe to put in a path. Anything outside
     /// <c>[A-Za-z0-9._-]</c> becomes a hyphen, the result is lower-cased and length-capped, and an
     /// empty result falls back to the default rather than producing a nameless directory.
@@ -166,6 +181,12 @@ public static class BeagleTermPaths
 
     /// <summary>The deploy status file's name (<see cref="DeployStatusPath"/>).</summary>
     public const string DeployStatusFileName = "deploy-status.json";
+
+    /// <summary>
+    /// The mode a two-mode fleet host is in, on that host and relative to its home: written by its mode switch and read by fleet-run
+    /// too. Beside the inventory, so it is named here with it.
+    /// </summary>
+    public const string FleetHostModeFile = ".config/fleet/host-mode";
 
     /// <summary>
     /// The fleet's machine inventory (docs/features/fleet-allocation.md): <c>~/.config/fleet/machines.kdl</c>,
@@ -445,7 +466,10 @@ public static class BeagleTermPaths
     public static string SessionDatabasePath => Path.Combine(DataDirectory, "sessions.db");
 
     public static string SessionDatabasePathFor(string? instance)
-        => Path.Combine(DataDirectoryFor(instance), "sessions.db");
+        => SessionDatabasePathFor(instance, PathSettings.Current);
+
+    public static string SessionDatabasePathFor(string? instance, PathSettings settings)
+        => Path.Combine(DataDirectoryFor(instance, settings), "sessions.db");
 
     /// <summary>
     /// The session server's own directory under the home of the account it runs as:

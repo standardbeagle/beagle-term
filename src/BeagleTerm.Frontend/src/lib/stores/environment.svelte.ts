@@ -16,6 +16,26 @@ export interface RepoDelivery {
  */
 export const MAX_ENVIRONMENT_SESSIONS = 128;
 
+/**
+ * An `environment:info` reply over the entry a completion or a connect already delivered.
+ *
+ * It describes the folder the session was in when the daemon was asked. A command that completed since then has
+ * reported a newer folder, so that report's folder, branch and repository stay: taken from the reply, the branch
+ * would go missing or be the old folder's until the next command. An older daemon sends no sequence; there, a reply
+ * for another folder is the late one.
+ */
+function overHeld(held: EnvironmentInfo, info: EnvironmentInfo): EnvironmentInfo {
+  const seq = typeof info.repoSeq === 'number' ? info.repoSeq : undefined;
+  const sameFolder = info.cwd === held.cwd;
+  const late = seq !== undefined && held.repoSeq !== undefined ? seq < held.repoSeq : !sameFolder;
+  if (late) {
+    const { cwd, gitBranch, gitRepo, repo, repoSeq } = held;
+    return { ...info, cwd, gitBranch, gitRepo, repo, repoSeq };
+  }
+  // The identity is the daemon's own message, which this one never carries: kept for the folder it was read for.
+  return { ...info, repo: info.repo ?? (sameFolder ? held.repo : undefined), repoSeq: seq ?? held.repoSeq };
+}
+
 function createEnvironmentStore() {
   // Per-session environment info keyed by PS sessionId.
   // Multiple desktops can have independent sessions — each gets its own env state.
@@ -40,18 +60,17 @@ function createEnvironmentStore() {
   function initialize() {
     cleanup();
 
-    unsubs.push(on<EnvironmentInfo & { sessionId?: string }>('environment:info', (payload) => {
-      const { sessionId, ...info } = payload;
+    unsubs.push(on<EnvironmentInfo & { sessionId?: string; fallback?: boolean }>('environment:info', (payload) => {
+      const { sessionId, fallback, ...info } = payload;
       if (sessionId) {
         // Session-specific update: only update per-session map, never latestInfo.
         // latestInfo is global fallback — polluting it with session-specific data
         // causes all desktops to share the CWD of whichever ran a command last.
-        // The repository identity is the daemon's (sm:complete / sm:connected), which this
-        // message never carries: keep what is held rather than forget it.
         const held = infoBySession.get(sessionId);
-        put(sessionId, held?.repo !== undefined || held?.repoSeq !== undefined
-          ? { ...info, repo: info.repo ?? held.repo, repoSeq: info.repoSeq ?? held.repoSeq }
-          : info);
+        // The backend could not ask the daemon: what it filled in is a guess, and never beats what a command or an
+        // earlier reply reported. The branch, which it cannot know, went missing from the bar this way.
+        if (held && fallback) put(sessionId, { ...info, ...held });
+        else put(sessionId, held?.repo !== undefined || held?.repoSeq !== undefined ? overHeld(held, info) : info);
       } else {
         latestInfo = info;
       }

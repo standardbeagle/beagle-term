@@ -14,7 +14,7 @@ import { e2eTmpdir } from '../fixtures/temp';
  * The fake is a real program named `claude` (claude.cmd on Windows) started in a git repository. It titles its
  * terminal the way Claude Code does (`OSC 0 ; ✳ <topic>`) and draws a busy turn, so the daemon detects the agent,
  * resolves the terminal's name from its session title and holds it working. The name must then read the same on the
- * pane header, the Inbox card, the Sessions rail and the phone's card — with the project and the host beside it, and
+ * pane header, the Inbox card, the Desktops rail and the phone's card — with the project and the host beside it, and
  * the command line only as detail — and still after the window reloads.
  */
 test.describe.configure({ mode: 'serial' });
@@ -79,12 +79,14 @@ async function systemName(page: Page): Promise<string> {
 
 /** What the window shows for the terminal, surface by surface. */
 async function windowNames(page: Page, project: string): Promise<void> {
-  // The header's title is its template (project, branch, machine by default); the name is in its accessible name
-  // and its tooltip.
+  // The header's title is its template: project, then what the agent is on and which agent it is.
   const header = page.locator(`.desktop-content:not(.hidden) [data-block-header][aria-label*="${TOPIC}"]`);
   await expect(header, 'the pane header never named the terminal').toHaveCount(1, { timeout: 60_000 });
   // The command line is the title's tooltip, never its text.
   await expect(header.getByTestId('tile-title')).toHaveAttribute('title', /claude/);
+
+  await expect(header.getByTestId('pane-title')).toHaveText(TOPIC);
+  await expect(header.getByTestId('pane-agent')).toHaveText('Claude Code');
 
   await openLens(page, 'inbox');
   const card = desktopSidebar(page).locator('[data-testid="inbox-working"] li.row').filter({ hasText: TOPIC });
@@ -104,9 +106,9 @@ async function windowNames(page: Page, project: string): Promise<void> {
   // A desktop's terminals are listed under it once it is expanded (its chevron, on mousedown).
   const closed = desktopSidebar(page).locator('.chev[title="Show what runs here"]');
   for (let i = await closed.count(); i > 0; i--) await closed.first().dispatchEvent('mousedown');
-  // The terminal's tree item leads with the name; its command line is the detail under it.
-  const row = desktopSidebar(page).getByRole('treeitem', { name: new RegExp(`^${TOPIC}, terminal`) });
-  await expect(row.first(), 'the Sessions rail never named the terminal').toBeVisible({ timeout: 30_000 });
+  // The terminal's tree item leads with its project, then its state and its name.
+  const row = desktopSidebar(page).getByRole('treeitem', { name: new RegExp(`^${project}, (.+, )?${TOPIC}, terminal`) });
+  await expect(row.first(), 'the Desktops rail never named the terminal').toBeVisible({ timeout: 30_000 });
 }
 
 test('an agent that titles itself is called the same on the pane, the Inbox, the rail and the phone, and after a reload', async ({ localPage: page, browser, baseURL }, testInfo) => {
@@ -150,4 +152,16 @@ test('an agent that titles itself is called the same on the pane, the Inbox, the
   // A reload keeps it: the name is the daemon's, not the page's.
   await waitForSession(page, page.url());
   await windowNames(page, project);
+
+  // Shutting the desktop down says which work ends, not only how much.
+  await page.evaluate(async () => {
+    const at = '/src/lib/stores/';
+    const { desktopStore } = (await import(`${at}desktop.svelte.ts`)) as { desktopStore: { activeDesktop: { id: string; name: string } } };
+    const { desktopShutdowns } = (await import(`${at}desktop-shutdowns.svelte.ts`)) as { desktopShutdowns: { one(t: { id: string; name: string }): Promise<boolean> } };
+    void desktopShutdowns.one({ id: desktopStore.activeDesktop.id, name: desktopStore.activeDesktop.name });
+  });
+  const rows = page.getByTestId('shutdown-work-row');
+  await expect(rows.filter({ hasText: `${TOPIC} · Claude Code` })).toHaveCount(1, { timeout: 30_000 });
+  await page.screenshot({ path: testInfo.outputPath('terminal-names-shutdown.png') });
+  await page.getByTestId('shutdown-desktop-keep').click();
 });

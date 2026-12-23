@@ -19,12 +19,12 @@ describe('resolveHostPath', () => {
 
   it('strips one pair of surrounding quotes', () => {
     expect(resolveHostPath('"C:\\my data\\app.db"', null)).toBe('C:\\my data\\app.db');
-    expect(resolveHostPath("'my app.sqlite'", '/tmp')).toBe('/tmp/my app.sqlite');
+    expect(resolveHostPath("'my app.sqlite'", '/work')).toBe('/work/my app.sqlite');
   });
 
   it('returns null for a relative path with no cwd, or nothing at all', () => {
     expect(resolveHostPath('app.sqlite', undefined)).toBeNull();
-    expect(resolveHostPath('   ', '/tmp')).toBeNull();
+    expect(resolveHostPath('   ', '/work')).toBeNull();
   });
 
   it('agrees with DbConnectRequest on what is absolute', () => {

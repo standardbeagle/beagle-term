@@ -10,12 +10,13 @@ namespace BeagleTerm.Tests.Backlog;
 /// </summary>
 public sealed class GitBacklogWorktreesTests : IDisposable
 {
-    private readonly string _root = Path.Combine(Path.GetTempPath(), "bt-backlog-git-" + Guid.NewGuid().ToString("N")[..10]);
+    private readonly TestTempDir _rootTemp = TestTempDir.Create("backlog-git");
+    private string _root => _rootTemp.Path;
     private readonly GitBacklogWorktrees _worktrees = new();
 
     public void Dispose()
     {
-        try { Directory.Delete(_root, recursive: true); } catch (IOException) { } catch (UnauthorizedAccessException) { }
+        _rootTemp.Dispose();
     }
 
     private static async Task<string> Git(string dir, params string[] args)
@@ -79,5 +80,14 @@ public sealed class GitBacklogWorktreesTests : IDisposable
         var folder = Path.Combine(_root, "plain");
         Directory.CreateDirectory(folder);
         Assert.Null(await _worktrees.CreateAsync(folder, "bl_cccccccccc", CancellationToken.None));
+    }
+
+    /// <summary>"Not a repository" lets an item share the folder with the agent already in it; "git cannot read it" must not.</summary>
+    [Fact]
+    public async Task A_repository_git_cannot_read_is_a_failure_and_not_a_plain_folder()
+    {
+        var broken = Path.Combine(_root, "broken");
+        Directory.CreateDirectory(Path.Combine(broken, ".git"));
+        await Assert.ThrowsAsync<InvalidOperationException>(() => _worktrees.CreateAsync(broken, "bl_dddddddddd", CancellationToken.None));
     }
 }

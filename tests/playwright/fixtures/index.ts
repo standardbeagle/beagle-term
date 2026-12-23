@@ -56,70 +56,81 @@ export const xtermContainer = (page: Page): Locator =>
 export const statusBar = (page: Page): Locator => page.locator(".status-bar");
 
 /**
- * The DOCK — the right rail that holds docked processes, background commands, PowerShell
- * jobs and backgrounded chats (it absorbed the old "Background Tasks" panel, `aside.sidebar`).
- * Not the desktop switcher `<nav class="sidebar">` ({@link desktopSidebar}). `resetAppState`
- * puts it away, and put away it stays away (dock.svelte.ts) until the user asks: DOCK in the status
- * bar ({@link showDock}), Ctrl+Shift+F, or docking something from the UI. A job, a task or a
- * background command arriving does not bring it back.
+ * The DOCK — the right rail that holds docked processes and, among them, the work running in the
+ * background: commands, PowerShell jobs, terminals no desktop shows ({@link workItems}); tasks have
+ * a column of their own. Not the desktop switcher `<nav class="sidebar">` ({@link desktopSidebar}).
+ * `resetAppState` puts it away, and put away it stays away (dock.svelte.ts) until the user asks:
+ * the status bar's ⋯ ({@link showDock}), Ctrl+Shift+F, or docking something from the UI. A job, a
+ * task or a background command arriving does not bring it back.
  */
 export const sidebar = (page: Page): Locator => page.locator("aside.dock-sidebar");
 
-/**
- * Brings the dock out the way a user does — the status bar's ⋯ > Show the dock — unless it is already
- * showing, and opens its Background column, which takes no room while it holds nothing.
- */
+/** Background work as the dock draws it: a miniature or an icon each. A clean finish is not drawn; the dock's ⋯ menu lists it. */
+export const workItems = (page: Page): Locator => sidebar(page).getByTestId("dock-work-item");
+
+/** Brings the dock out the way a user does — the status bar's ⋯ > Show the dock — unless it is already showing. */
 export async function showDock(page: Page): Promise<void> {
   const rail = sidebar(page);
-  if (!(await rail.isVisible().catch(() => false))) {
-    await statusMenu(page, "dock");
-    await expect(rail).toBeVisible({ timeout: 5_000 });
-  }
-  await showBackgroundColumn(page);
+  if (await rail.isVisible().catch(() => false)) return;
+  await statusMenu(page, "dock");
+  await expect(rail).toBeVisible({ timeout: 5_000 });
 }
 
-/** Opens the dock's Background column in full: its strip's ‹, or the ⋯ menu's item when it is not drawn (empty or hidden). */
-export async function showBackgroundColumn(page: Page): Promise<void> {
-  const column = sidebar(page).getByTestId("dock-background");
-  const strip = column.getByTestId("dock-background-expand");
+/** The dock with its Tasks column in full, which starts as a strip. The desktop must have a task. */
+export async function showTasks(page: Page): Promise<void> {
+  await showDock(page);
+  const tasks = sidebar(page).getByTestId("dock-tasks");
+  await expect(tasks).toBeVisible({ timeout: 10_000 });
+  const strip = tasks.getByTestId("dock-tasks-expand");
   if (await strip.isVisible().catch(() => false)) await strip.click();
-  else if (!(await column.isVisible().catch(() => false))) await statusMenu(page, "background");
-  await expect(column).toHaveAttribute("data-mode", "shown", { timeout: 5_000 });
-  await expect(column).toBeVisible({ timeout: 5_000 });
+  await expect(tasks).toHaveAttribute("data-mode", "shown", { timeout: 5_000 });
 }
 
-/**
- * Clears the background work earlier tests left (the page is the worker's) and puts the Background column back to its
- * default, which takes no room while it is empty. The dock must be showing.
- */
+/** Opens the ⋯ menu of one item of background work and presses one of its lines (`stop`, `remove`, `show`, `open`, `view`). */
+export async function workMenu(page: Page, item: Locator, line: "open" | "show" | "view" | "stop" | "remove"): Promise<void> {
+  await item.getByTestId("dock-tile-menu").click();
+  await page.getByTestId(`dock-work-${line}`).click();
+}
+
+/** Ends the background work earlier tests left running, and drops what finished (the page is the worker's). The dock must be showing. */
 export async function clearBackgroundWork(page: Page): Promise<void> {
-  await showBackgroundColumn(page);
-  const column = sidebar(page).getByTestId("dock-background");
-  const clear = column.getByRole("button", { name: "Clear", exact: true });
-  if (await clear.isVisible().catch(() => false)) await clear.click();
-  await expect(column).toHaveAttribute("aria-label", "Background work, 0 items", { timeout: 15_000 });
-  await column.getByTestId("dock-background-collapse").click();
-  await expect(column).toBeHidden({ timeout: 10_000 });
+  const accept = (d: import("@playwright/test").Dialog) => void d.accept();
+  page.on("dialog", accept);
+  try {
+    for (let n = await workItems(page).count(); n > 0; n = await workItems(page).count()) {
+      const id = await workItems(page).first().getAttribute("data-process-id");
+      const item = workItems(page).and(page.locator(`[data-process-id="${id}"]`));
+      await workMenu(page, item, (await item.getAttribute("data-state")) === "running" ? "stop" : "remove");
+      await expect(item).toHaveCount(0, { timeout: 15_000 });
+    }
+  } finally {
+    page.off("dialog", accept);
+  }
+  await sidebar(page).getByTestId("dock-view-menu").click();
+  const finished = page.getByTestId("dock-menu-clear-finished");
+  if (await finished.isVisible().catch(() => false)) await finished.click();
+  else await page.keyboard.press("Escape");
+  await expect(page.getByTestId("dock-menu-clear-finished")).toHaveCount(0);
 }
 
 /** The desktop switcher — `<nav class="sidebar">`, the thing the prefix key then b (Ctrl+B b) collapses. */
 export const desktopSidebar = (page: Page): Locator => page.locator("nav.sidebar");
 
 /**
- * The rail's lens tab for Sessions (`role=tablist aria-label="Sidebar view"`). Absent on a
- * collapsed rail, which shows the Sessions list alone.
+ * The rail's lens tab for Desktops (`role=tablist aria-label="Sidebar view"`). Absent on a
+ * collapsed rail, which shows the Desktops list alone.
  */
 export const sessionsLens = (page: Page): Locator =>
   desktopSidebar(page).locator('[data-testid="rail-lenses"] [data-lens="sessions"]');
 
 /**
- * The desktops list — the Sessions lens's panel. Every desktop-row query goes through here, so
+ * The desktops list — the Desktops lens's panel. Every desktop-row query goes through here, so
  * when other lenses exist (Inbox, Projects) a row is never matched in a panel that is not showing.
  */
 export const sessionsList = (page: Page): Locator =>
   desktopSidebar(page).locator("#rail-panel-sessions .tab-bar");
 
-/** Shows the Sessions lens if the rail is expanded on another one. A no-op today: it is the only lens. */
+/** Shows the Desktops lens if the rail is expanded on another one. A no-op today: it is the only lens. */
 export async function selectSessionsLens(page: Page): Promise<void> {
   const lens = sessionsLens(page);
   if ((await lens.count()) === 0) return;
@@ -466,7 +477,8 @@ export async function appMenu(page: Page, item: AppMenuItem): Promise<void> {
 /** Opens Settings the way a user does, from the app menu, and waits for the dialog. */
 export async function openSettings(page: Page): Promise<void> {
   await appMenu(page, "settings");
-  await expect(page.getByRole("dialog", { name: /Settings/i })).toBeVisible({ timeout: 5_000 });
+  // The first open loads the settings code, over 50 files from the dev server: 7s measured on a busy machine.
+  await expect(page.getByRole("dialog", { name: /Settings/i })).toBeVisible({ timeout: 30_000 });
 }
 
 /** A ⋯ menu item as a button: `click()` opens the menu and picks it. */
@@ -1079,6 +1091,22 @@ export function e2eWslDistro(): string | null {
   return process.env.BEAGLE_E2E_WSL_DISTRO?.trim() || null;
 }
 
+/**
+ * Whether this run may drive the machine's own `agent` CLI, signed in as its owner. Only by name:
+ * `BEAGLE_E2E_REAL_AGENTS=opencode tman e2e1 …`, which the backend reads too (AgentStandIns).
+ */
+export function realAgentAllowed(agent: string): boolean {
+  return (process.env.BEAGLE_E2E_REAL_AGENTS ?? "").split(",").some((a) => a.trim().toLowerCase() === agent);
+}
+
+/**
+ * The same for a CLI inside WSL, whose daemon the guard does not reach: the dedicated E2E distro holds
+ * stand-ins (scripts/setup-e2e-wsl-distro.ps1), any other distro is somebody's own.
+ */
+function wslAgentAllowed(agent: string): boolean {
+  return e2eWslDistro() !== null || realAgentAllowed(agent);
+}
+
 /** `wsl` plus the `-d <distro>` that targets the distro under test. For probes run via execSync. */
 export function wslCommand(): string {
   const distro = e2eWslDistro();
@@ -1283,7 +1311,8 @@ async function shutdownDetachedDesktops(page: Page): Promise<void> {
  */
 export async function closeDockedProcesses(page: Page): Promise<void> {
   const rail = page.locator("aside.dock-sidebar");
-  const cards = rail.locator(".dock-card");
+  // Not the background's items: those are docked nowhere, and have a menu instead of a × to click.
+  const cards = rail.locator(".dock-card:not(.dock-work)");
   for (let i = 0; i < 10; i++) {
     const count = await cards.count();
     if (count === 0) return;
@@ -1330,6 +1359,18 @@ export async function resetAppState(page: Page): Promise<void> {
     await authOverlay.locator(".cancel-btn").first().click({ timeout: 2_000 }).catch(() => {});
     await page.waitForTimeout(150);
   }
+
+  // ── Step 0b: close a dialog an earlier spec left open ───────────────────────
+  // It covers the window, so the click on the desktop tab below waited out this hook's whole 30s and the
+  // NEXT spec failed: `history` whenever `fleet-queue`, which ends with its fleet panel open, ran before it.
+  const openDialog = page.locator('[role="dialog"][aria-modal="true"]:visible');
+  for (let i = 0; i < 3 && (await openDialog.count()) > 0; i++) {
+    const before = await openDialog.count();
+    await page.keyboard.press("Escape");
+    await expect.poll(() => openDialog.count(), { timeout: 2_000 }).toBeLessThan(before).catch(() => {});
+  }
+  if ((await openDialog.count()) > 0)
+    console.log(`[resetAppState] still open after Escape: ${await openDialog.first().getAttribute("data-testid")}`);
 
   // ── Step 1: Close extra tabs and switch to Desktop 1 FIRST ──────────────────
   // Do this before any other UI cleanup so we always operate on the correct
@@ -1606,7 +1647,7 @@ export async function resetAppState(page: Page): Promise<void> {
  * check, the only thing a skip may be based on — never a failed assertion.
  */
 export async function checkWslClaudeCli(): Promise<boolean> {
-  if (process.platform !== "win32") return false;
+  if (process.platform !== "win32" || !wslAgentAllowed("claude")) return false;
   try {
     const { execSync } = await import("child_process");
     // An interactive shell, as checkWslAcpAgent does: the CLI's installer puts ~/.local/bin on PATH
@@ -1633,7 +1674,7 @@ export async function checkWslClaudeCli(): Promise<boolean> {
  * would skip the exact case this exists to cover.
  */
 export async function checkWslAcpAgent(agent: string): Promise<boolean> {
-  if (process.platform !== "win32") return false;
+  if (process.platform !== "win32" || !wslAgentAllowed(agent)) return false;
   try {
     const { execSync } = await import("child_process");
     const out = execSync(`${wslCommand()} bash -ic "command -v ${agent}"`, {
@@ -1657,6 +1698,7 @@ export async function checkWslAcpAgent(agent: string): Promise<boolean> {
  * case under test.
  */
 export function localAcpAgentInstalled(agent: string): boolean {
+  if (!realAgentAllowed(agent)) return false;
   const { execSync } = require("node:child_process") as typeof import("node:child_process");
   try {
     if (process.platform === "win32") {

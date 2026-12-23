@@ -79,6 +79,16 @@ describe('status items store', () => {
     expect(statusItemsStore.items).toEqual([]);
   });
 
+  it('drops the items of a daemon that was replaced while the link stayed up', () => {
+    const changed = handlers.get('status:changed')!;
+    changed({ sessionManagerId: 'sm-wsl', daemonInstanceId: 'd-wsl', items: [item('w', 'wsl')] });
+    changed({ sessionManagerId: 'sm-local', daemonInstanceId: 'd-old', items: [item('ai', '20% used')] });
+    changed({ sessionManagerId: 'sm-local-2', daemonInstanceId: 'd-old', items: [item('ai', '20% used')] });
+    // An upgrade: the new daemon is heard on one of the host's routes, and nothing said the old one went.
+    changed({ sessionManagerId: 'sm-local', daemonInstanceId: 'd-new', items: [item('ai', '36% used')] });
+    expect(statusItemsStore.items.map((i) => i.text)).toEqual(['36% used', 'wsl']);
+  });
+
   it('on connect, lists the host and tells it the commands configured for it', async () => {
     configured = [
       { id: 'cmd-a', label: 'AI', command: 'ai-usage', host: 'local', intervalSeconds: 30 },

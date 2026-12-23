@@ -413,6 +413,19 @@ describe('the tile title (Settings → Tile titles)', () => {
     expect(label).toContain('/home/dev/work/core/beagle-term/src');
   });
 
+  it('names what the agent is on and which agent it is, after the project', async () => {
+    placed();
+    const got = vi.spyOn(processActivity, 'get').mockReturnValue({ state: 'working', agent: 'claude' } as never);
+    const named = vi.spyOn(processActivity, 'nameOf').mockReturnValue({ name: 'Fix the login flow', nameSource: 'title' });
+    onTestFinished(() => { got.mockRestore(); named.mockRestore(); });
+    render({ homeHost: 'This PC' }, { command: 'claude --resume' });
+    await tick();
+    expect(q('[data-testid="pane-title"]')?.textContent).toBe('Fix the login flow');
+    expect(q('[data-testid="pane-agent"]')?.textContent).toBe('Claude Code');
+    const pieces = [...(host?.querySelectorAll<HTMLElement>('[data-testid="tile-title"] [data-piece]') ?? [])];
+    expect(pieces.map((p) => p.dataset.piece)).toEqual(['project', 'title', 'agent', 'branch', 'host']);
+  });
+
   it('a custom template: its order, its separators, its marked primary — and it follows the setting live', async () => {
     placed();
     settingsStore.setTileTitle('terminal', '{name} · {*branch} · {dir}');
@@ -427,7 +440,7 @@ describe('the tile title (Settings → Tile titles)', () => {
   });
 
   it('no repository: the project slot shows the folder', async () => {
-    terminalPlaces.note('p-1', { folder: 'scratch', cwd: '/tmp/scratch', cwdSource: 'foreground' });
+    terminalPlaces.note('p-1', { folder: 'scratch', cwd: '/work/scratch', cwdSource: 'foreground' });
     render({});
     await tick();
     expect(q('[data-testid="pane-project"]')?.textContent?.trim()).toBe('scratch');

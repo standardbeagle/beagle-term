@@ -1,14 +1,16 @@
 /**
- * The go-to overlay's data: one row per terminal across every desktop, with the state a person
- * decides on ("does this need me?"), a state filter and a text filter.
+ * The go-to overlay's data: one row per terminal and agent across every desktop, with the state a
+ * person decides on ("does this need me?"), a state filter and a text filter.
  *
- * Pure on purpose. The overlay supplies what the stores know through small lookups, so this is
- * testable without a component tree and the cross-host agent list (G3) reuses it unchanged.
+ * The rows are the rail's own nodes (`rail-nodes.ts`), so an agent started at a shell's prompt has
+ * a row here as it has one there. This listed the desktops' processes, and such an agent is not one:
+ * a desktop with three agents running read "PowerShell", and searching for one found nothing.
+ *
+ * Pure on purpose. The caller supplies what the stores know through small lookups, so this is
+ * testable without a component tree.
  */
-import type { Desktop, DesktopProcess } from '$lib/types/desktop';
-import type { ProcessActivity } from '$lib/stores/process-activity.svelte';
-import type { InterruptionReason } from '$lib/stores/interruptions.svelte';
-import { isBlockedBy } from './rail-nodes';
+import type { Desktop } from '$lib/types/desktop';
+import { nodeProcessId, type ActivateRef, type LeafStatus, type RailNode } from './rail-nodes';
 
 /**
  * `unverified` is its own state (spec v11 §2.3): the session is very likely still running and the
@@ -37,31 +39,45 @@ export const GOTO_STATE_LABEL: Record<GotoState, string> = {
 };
 
 export interface GotoEntry {
+  /** The rail's node key: unique across desktops. */
+  key: string;
   desktopId: string;
   desktopName: string;
-  processId: string;
+  /** The desktop process this row IS; absent for an agent or program running inside a shell. */
+  processId?: string;
+  /** What it is called on every surface: the agent's title, the user's name for it, the shell. */
   name: string;
+  /** The agent running in it ("Claude Code"); absent for a plain shell or program. */
+  agent?: string;
+  /** The project it works in. */
+  project?: string;
   command: string;
-  /** The host a remote terminal runs on; absent for a local one. */
+  /** The computer it runs on, this one included. */
   host?: string;
-  /** The task branch the terminal's directory sits in, when it is inside a task worktree. */
+  /** The branch it works on, when that is known. */
   branch?: string;
   state: GotoState;
   /** The program's own one-line status, else the screen line that justified the state. */
   detail?: string;
+  /** Where opening it goes, down to the one terminal of a console that holds several. */
+  activate: ActivateRef;
   isForeground: boolean;
   isActiveDesktop: boolean;
 }
 
+/** What the stores know of a row beyond its node. */
+export interface GotoFacts {
+  agent?: string;
+  project?: string;
+  host?: string;
+  branch?: string;
+  detail?: string;
+}
+
 export interface GotoLookups {
-  /** The daemon's latest word on a process (keyed as `daemonProcessId ?? id`). */
-  activity: (key: string) => ProcessActivity | undefined;
-  /** An interruption recorded against a process, if any. */
-  interruption: (processId: string) => InterruptionReason | undefined;
-  /** The remote host name for a process, or undefined when it is local. */
-  host: (process: DesktopProcess) => string | undefined;
-  /** The task branch for a process on a desktop, when its directory is inside a task worktree. */
-  branch?: (process: DesktopProcess, desktopId: string) => string | undefined;
+  /** The rail's nodes of a desktop, in its order. */
+  nodesOf: (desktopId: string) => readonly RailNode[];
+  factsOf: (node: RailNode, desktop: Desktop) => GotoFacts;
 }
 
 function normPath(p: string): string {
@@ -88,51 +104,68 @@ export function branchForCwd(
   return best?.branch;
 }
 
-/** What a terminal is doing, in the user's terms. Mirrors `DockCard`'s reading of the same facts. */
-export function gotoStateOf(
-  process: DesktopProcess,
-  activity: ProcessActivity | undefined,
-  interruption: InterruptionReason | undefined
-): GotoState {
-  if (process.state === 'exited') return 'exited';
-  if (interruption === 'daemon-restarted') return 'disconnected';
-  if (interruption === 'unverified') return 'unverified';
-  // The rail's predicate, over the same primary facts, so the two lists cannot disagree (§2.3).
-  if (isBlockedBy({ activity: activity?.state, interruption })) return 'needs-input';
-  if (activity?.state === 'working') return 'working';
-  return 'idle';
+/** The rail's status in this list's words: one decision (`leafStatus`), so the two cannot disagree. */
+const GOTO_STATE_OF: Record<LeafStatus, GotoState> = {
+  needs: 'needs-input',
+  working: 'working',
+  quiet: 'idle',
+  done: 'idle',
+  failed: 'idle',
+  disconnected: 'disconnected',
+  lost: 'disconnected',
+  unverified: 'unverified',
+  exited: 'exited'
+};
+
+/** Something to go to: a shell, a terminal, an agent. A shell's running command is that shell's row, not its own. */
+function isPlace(node: RailNode): boolean {
+  switch (node.kind) {
+    case 'process':
+    case 'agent':
+      return true;
+    case 'terminal':
+      return node.pty;
+    case 'task':
+      // A task's row stands in for its worker's terminal, which has none of its own.
+      return node.worker === 'live';
+    default:
+      return false;
+  }
 }
 
+/** One desktop's rows, in the desktop's own order (the desktop overview's cards). */
+export function desktopEntries(desktop: Desktop, activeDesktopId: string | null, lookups: GotoLookups): GotoEntry[] {
+  return lookups.nodesOf(desktop.id).filter(isPlace).map((node) => {
+    const processId = nodeProcessId(node);
+    return {
+      key: node.key,
+      desktopId: desktop.id,
+      desktopName: desktop.name,
+      ...(processId ? { processId } : {}),
+      name: node.title,
+      command: node.kind === 'process' || node.kind === 'terminal' ? node.detail ?? '' : '',
+      state: GOTO_STATE_OF[node.status],
+      activate: node.activate,
+      ...lookups.factsOf(node, desktop),
+      isForeground: processId !== undefined && desktop.foregroundProcessId === processId,
+      isActiveDesktop: desktop.id === activeDesktopId
+    };
+  });
+}
+
+/** Every desktop's rows: what needs you first, what is finished last, else in the desktops' order. */
 export function buildGotoEntries(
   desktops: readonly Desktop[],
   activeDesktopId: string | null,
   lookups: GotoLookups
 ): GotoEntry[] {
-  const rows: Array<GotoEntry & { order: number }> = [];
-  let order = 0;
-  for (const d of desktops) {
-    for (const p of d.processes) {
-      const activity = lookups.activity(p.daemonProcessId ?? p.id);
-      const state = gotoStateOf(p, activity, lookups.interruption(p.id));
-      rows.push({
-        desktopId: d.id,
-        desktopName: d.name,
-        processId: p.id,
-        name: p.name,
-        command: p.command,
-        host: lookups.host(p),
-        branch: lookups.branch?.(p, d.id),
-        state,
-        detail: activity?.status || activity?.evidence || undefined,
-        isForeground: d.foregroundProcessId === p.id,
-        isActiveDesktop: d.id === activeDesktopId,
-        order: order++
-      });
-    }
-  }
-  const rank = (s: GotoState) => GOTO_STATE_ORDER.indexOf(s);
-  rows.sort((a, b) => rank(a.state) - rank(b.state) || a.order - b.order);
-  return rows.map(({ order: _order, ...entry }) => entry);
+  const rank = (e: GotoEntry) => GOTO_STATE_ORDER.indexOf(e.state);
+  return desktops.flatMap((d) => desktopEntries(d, activeDesktopId, lookups)).sort((a, b) => rank(a) - rank(b));
+}
+
+/** Who and where, as one line: `Claude Code · beagle-term · devbox · task/a`. Never repeats the row's name. */
+export function gotoWhere(e: GotoEntry): string {
+  return [e.agent, e.project, e.host, e.branch].filter((part) => !!part && part !== e.name).join(' · ');
 }
 
 /** How many rows are in each state, for the filter chips. Every state is present, zero included. */
@@ -151,7 +184,8 @@ export function countByState(entries: readonly GotoEntry[]): Record<GotoState, n
 
 /**
  * Keep rows in `states` (empty means every state) whose text contains every whitespace-separated
- * word of `query`, case-insensitively, in the desktop name, terminal name, command, host or detail.
+ * word of `query`, case-insensitively, in what the row says: its name, agent, project, host, branch,
+ * desktop, command or detail.
  */
 export function filterGotoEntries(
   entries: readonly GotoEntry[],
@@ -162,7 +196,8 @@ export function filterGotoEntries(
   return entries.filter((e) => {
     if (states.size > 0 && !states.has(e.state)) return false;
     if (words.length === 0) return true;
-    const haystack = [e.desktopName, e.name, e.command, e.host ?? '', e.branch ?? '', e.detail ?? '']
+    const haystack = [e.desktopName, e.name, e.agent, e.project, e.command, e.host, e.branch, e.detail]
+      .filter(Boolean)
       .join('\n')
       .toLowerCase();
     return words.every((w) => haystack.includes(w));

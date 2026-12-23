@@ -203,6 +203,30 @@ describe('closing a desktop detaches it', () => {
       expect(sent('desktop:reattach')).toHaveLength(1);
     });
 
+    it.each([['the user waited', false, ['second']], ['the user went to another desktop', true, []]])(
+      'brings the terminal asked for last to the front: %s', async (_, leaves, shown) => {
+        restore([
+          attachedDesktop(),
+          attachedDesktop({ id: 'd-other', name: 'Other', isActive: false, processes: [], foregroundProcessId: null }),
+          attachedDesktop({ id: 'd-old', name: 'Old', isActive: false, detachedAt: new Date().toISOString() })
+        ]);
+        mockSend.mockClear();
+        const ran: string[] = [];
+        desktopStore.reattachDesktop('d-old', () => ran.push('first'));
+        desktopStore.reattachDesktop('d-old', () => ran.push('second'));
+        if (leaves) desktopStore.setActiveDesktop('d-other');
+        const [req] = sent('desktop:reattach');
+        emit('desktop:reattached', {
+          id: 'd-old', correlationId: req.correlationId,
+          desktops: [attachedDesktop({ id: 'd-old', name: 'Old', isActive: true, foregroundProcessId: null, processes: [] })]
+        });
+        await Promise.resolve();
+        await Promise.resolve();
+
+        expect(ran).toEqual(shown);
+        expect(desktopStore.activeDesktopId).toBe(leaves ? 'd-other' : 'd-old');
+      });
+
     it('on a backend error, keeps the entry, clears pending and shows the failure', async () => {
       detachedOld();
       desktopStore.reattachDesktop('d-old');
@@ -223,7 +247,8 @@ describe('closing a desktop detaches it', () => {
 
     it('a reply the backend still reports detached leaves the entry, no longer pending', async () => {
       detachedOld();
-      desktopStore.reattachDesktop('d-old');
+      const onShown = vi.fn();
+      desktopStore.reattachDesktop('d-old', onShown);
       const [req] = sent('desktop:reattach');
 
       emit('desktop:reattached', {
@@ -232,6 +257,7 @@ describe('closing a desktop detaches it', () => {
       });
       await Promise.resolve();
       await Promise.resolve();
+      expect(onShown).not.toHaveBeenCalled();
 
       expect(desktopStore.desktops.map((d) => d.id)).not.toContain('d-old');
       expect(desktopStore.detachedDesktops).toEqual([

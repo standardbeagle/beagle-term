@@ -13,7 +13,10 @@
   import { startInputMode } from '$lib/stores/input-mode.svelte';
   import type { ExecutionTarget } from '$lib/stores/execution-actions.svelte';
   import { setFocusTrapFallback } from '$lib/utils/focus-trap';
+  import { menuKeys } from '$lib/utils/menu-keys';
   import { centerFocus } from '$lib/stores/center-focus.svelte';
+  import { openNode } from '$lib/utils/rail-open';
+  import { workFocusOf, type ActivateRef } from '$lib/utils/rail-nodes';
   import { paneTabs } from '$lib/stores/pane-tabs.svelte';
   import { isTerminalEscapeChord, isTerminalFocused, shouldYieldToTerminal } from '$lib/utils/terminal-focus';
   import { attentionStore } from '$lib/stores/attention.svelte';
@@ -34,6 +37,7 @@
   import ModulesPanel from '$lib/components/ModulesPanel.svelte';
   import PluginsPanel from '$lib/components/PluginsPanel.svelte';
   import NotificationToast from '$lib/components/NotificationToast.svelte';
+  import ClaudeAccountCard from '$lib/components/ClaudeAccountCard.svelte';
   import LinkMenu from '$lib/components/LinkMenu.svelte';
   import { fileTreeReveal } from '$lib/stores/file-tree-reveal.svelte';
   import { installLinkHandling } from '$lib/stores/link-open.svelte';
@@ -54,6 +58,7 @@
   import { assistTourControl } from '$lib/components/assist/assist-tour.svelte';
   import { xrayEnabled } from '$lib/stores/object-preferences.svelte';
   import { processTitle } from '$lib/stores/process-title';
+  import { daemonFolderOf } from '$lib/stores/process-identity';
   import { slotWaitStore } from '$lib/stores/slot-waits.svelte';
   import { replaceFlows } from '$lib/stores/replace-flows.svelte';
   import { taskOrderStore } from '$lib/stores/task-order.svelte';
@@ -79,6 +84,7 @@
   import ShutdownDesktopDialog from '$lib/components/ShutdownDesktopDialog.svelte';
   import ReplaceServerChoiceDialog from '$lib/components/ReplaceServerChoiceDialog.svelte';
   import { replaceChoice } from '$lib/stores/replace-choice.svelte';
+  import { claudeAccounts } from '$lib/stores/claude-accounts.svelte';
   import { localHolder } from '$lib/stores/local-holder.svelte';
   import { localServer } from '$lib/stores/local-server.svelte';
   import { liveUpgradeStore } from '$lib/stores/live-upgrade.svelte';
@@ -100,6 +106,8 @@
   import FleetPanel from '$lib/components/fleet/FleetPanel.svelte';
   import { fleetPanel } from '$lib/stores/fleet-allocation.svelte';
   import { projectPanel } from '$lib/stores/project-summary.svelte';
+  import { showTerminal } from '$lib/stores/show-terminal';
+  import { unplacedStore } from '$lib/stores/unplaced.svelte';
   import type { FleetAgent } from '$lib/types/fleet';
   import ReportProblem from '$lib/components/ReportProblem.svelte';
   import ClipboardPrompt from '$lib/components/ClipboardPrompt.svelte';
@@ -138,7 +146,7 @@
   import NewDesktopPrompt from '$lib/components/NewDesktopPrompt.svelte';
   import { newDesktop } from '$lib/stores/new-desktop.svelte';
   import { consoleStore, cliOf } from '$lib/stores/console.svelte';
-  import { splitOptionsFor } from '$lib/stores/pane-actions';
+  import { newTerminalPlaceFor, splitOptionsFor } from '$lib/stores/pane-actions';
   import { consoleMoves } from '$lib/stores/console-moves.svelte';
   import { restoreStatus } from '$lib/stores/restore-status.svelte';
   import { modelHistoryStore } from '$lib/stores/model-history.svelte';
@@ -169,13 +177,24 @@
 
   // --- Panel toggles (the right rail's visibility is dockStore's) ---
   let showEnvVars = $state(false);
+  /** The side panels in the order they were opened: in a narrow window they lie over each other, the last one in front. */
+  type SidePanel = 'files' | 'env' | 'modules' | 'plugins' | 'ports';
+  let panelOrder = $state<SidePanel[]>([]);
+  const raisePanel = (p: SidePanel) => { panelOrder = [...untrack(() => panelOrder).filter((x) => x !== p), p]; };
+  const panelLayer = (p: SidePanel) => Math.max(0, panelOrder.indexOf(p));
+  $effect(() => { if (showFileTree) raisePanel('files'); });
+  $effect(() => { if (showEnvVars) raisePanel('env'); });
+  $effect(() => { if (showModules) raisePanel('modules'); });
+  $effect(() => { if (showPlugins) raisePanel('plugins'); });
+  $effect(() => { if (showPorts) raisePanel('ports'); });
   let showModules = $state(false);
   let showPlugins = $state(false);
   let showFileTree = $state(false);
   let showPorts = $state(false);
   // "Reveal in file tree" (a terminal link's menu) shows the tree; the tree then opens its way to the file.
   $effect(() => {
-    if (fileTreeReveal.current) showFileTree = true;
+    // Raised also when it is open already: another panel may lie over it.
+    if (fileTreeReveal.current) { showFileTree = true; raisePanel('files'); }
   });
 
   // The Modules panel is app-level chrome but its contents are one session's: the active
@@ -242,11 +261,13 @@
 
   // --- Sidebar collapse (exposed for the leader's sidebar command) ---
   let sidebarRef: DesktopSidebar | undefined = $state();
+  let appMenuRef: AppMenu | undefined = $state();
 
   // --- Modal overlays (not per-desktop --- they are transient popups, not persistent overlay state) ---
   let showKeybindingsHelp = $state(false);
   /** The status bar's ⋯ menu: what the bar carried before it was pared down to state and the main entries. */
   let showMoreMenu = $state(false);
+  let moreButton: HTMLButtonElement | undefined = $state();
   /** The foreground process's PowerShell, for the ⋯ menu's version line. */
   const foregroundEnv = $derived(environmentStore.getInfo(desktopStore.activeForegroundProcess?.sessionId));
 
@@ -303,22 +324,23 @@
     if (!pane) return false;
     desktopStore.setActiveDesktop(pane.desktopId);
     desktopStore.foregroundProcess(pane.desktopId, pane.processId);
-    centerFocus.request(pane.desktopId);
+    centerFocus.request(pane.desktopId, { executionId: pane.executionId });
     fleetPanel.close();
     return true;
   }
 
-  /** The project panel's terminal and prompt rows: the terminal, wherever this window shows it. */
+  /** The project panel's terminal and prompt rows: the terminal, put on this desktop when it is on none. */
   function focusProjectTerminal(processId: string): boolean {
-    const pane = desktopStore.locateDaemonProcessPane(processId);
-    if (!pane) return false;
-    desktopStore.setActiveDesktop(pane.desktopId);
-    desktopStore.foregroundProcess(pane.desktopId, pane.processId);
-    centerFocus.request(pane.desktopId);
+    if (!showTerminal(processId)) return false;
     projectPanel.close();
     return true;
   }
 
+  /** Go to and the desktop overview: the terminal or chat a row names, with the keyboard in it. */
+  function openPlace(activate: ActivateRef) {
+    openNode(activate, overlayManager);
+    centerFocus.request(activate.desktopId, workFocusOf(activate));
+  }
   function openGoto(states: GotoState[], query = '') { gotoStates = states; gotoQuery = query; showGoto = true; }
   /**
    * Ctrl+Alt+J: the next item that needs you, in Inbox order (spec v11 §3.8) — the same walk the
@@ -468,9 +490,9 @@
   consoleUi.setConnectOther(() => { showConnectionPopup = true; });
 
   /**
-   * New process (Shift+Alt+N, the leader's New terminal) with one CLI per desktop (docs/features/cli.md, Decision 7): a terminal pane
-   * beside the CLI, running pwsh on the CLI's target machine — never a second console. False when the desktop has no
-   * CLI yet (the Connection picker opens, as before).
+   * New process (Shift+Alt+N, the leader's New terminal) with one CLI per desktop (docs/features/cli.md,
+   * Decision 7): a terminal pane beside the CLI, running pwsh on the CLI's target machine in the folder its shell
+   * there is in — never a second console. False when the desktop has no CLI yet (the Connection picker opens, as before).
    */
   function openTerminalPane(command = 'pwsh'): boolean {
     const desktop = desktopStore.activeDesktop;
@@ -479,9 +501,11 @@
     const target = consoleStore.targetOf(cli);
     const smId = consoleStore.sessionManagerOf(target, cli);
     const sm = smId ? sessionManagerStore.getSessionManager(smId) : undefined;
-    const source = sm && sm.connectionKind !== 'local' && sm.connectionUri ? { kind: sm.connectionKind, uri: sm.connectionUri } : undefined;
+    const place = newTerminalPlaceFor(
+      { sessionManagerId: smId, startCwd: target?.home ? cli.startCwd : undefined }, sm, (id) => sessionManagerStore.getCwd(id)
+    );
     desktopStore.createPtyProcess(desktop.id, command, [], undefined, {
-      name: command, byUser: true, ...(source ? { source } : {}), beside: cli.id, split: splitOptionsFor('right')
+      name: command, byUser: true, ...place, beside: cli.id, split: splitOptionsFor('right')
     });
     return true;
   }
@@ -619,6 +643,7 @@
       case 'code:modules': void openCodePanel('codeModules'); break;
       case 'assist:tour': assistTourControl.start(); break;
       case 'assist:xray': xrayEnabled.set(!xrayEnabled.value); break;
+      case 'app:menu': appMenuRef?.openFromKeyboard(); break;
       case 'leader:cheatsheet': leaderStore.openCheatSheet(); break;
       case 'leader:reoptimize': leaderStore.proposeReoptimize(); break;
       case 'app:report': reportDialog.show(); break;
@@ -717,12 +742,13 @@
    * next. A desktop with no command input yet (the connection picker) still takes focus OUT of
    * the rail, so the global keys (Ctrl+Up/Down, Ctrl+W) mean what they did before a click.
    */
-  function focusWork(opts: { restore?: boolean } = {}) {
+  function focusWork(opts: { restore?: boolean; executionId?: string } = {}) {
     railStore.rememberReturn(null);
     // The center takes it once the opened desktop's front is mounted (a chat moved into its pane,
     // a docked terminal's block re-attached) — whatever kind of process is in front. A desktop
-    // row (rather than one of its processes) goes back to where focus last was on it.
-    centerFocus.request(desktopStore.activeDesktopId, { restore: opts.restore === true });
+    // row (rather than one of its processes) goes back to where focus last was on it. A terminal
+    // named by its block gets it itself, not the newest one beside it.
+    centerFocus.request(desktopStore.activeDesktopId, { restore: opts.restore === true, executionId: opts.executionId });
     void tick().then(() => {
       if (sidebarRef?.hasRailFocus()) (document.activeElement as HTMLElement | null)?.blur();
     });
@@ -850,6 +876,9 @@
     });
   }
 
+  // What a console started and moved away is followed here, not in the console: its own desktop may be closed by then.
+  $effect(() => consoleMoves.followTerminals(desktopStore.desktops, desktopStore.locateDaemonProcessPane));
+
   // Auto-watch remote listeners for every connected non-local session manager. Covers both
   // freshly connected sessions and restored/adopted ones (sm:connected doesn't fire for the
   // latter). ensureWatching is idempotent; the backend ignores non-SSH connections.
@@ -931,6 +960,8 @@
     const stopReplaceFlows = replaceFlows.initialize();
     // This computer's session socket held by a daemon the window will not use (elevated / another session): say so.
     const stopLocalHolder = localHolder.initialize();
+    // A Claude account running out: the card that offers the next one.
+    const stopClaudeAccounts = claudeAccounts.initialize();
     const stopLocalServer = localServer.initialize();
     // A host's session server upgraded live with nothing cut off: a status on its badge, never a message.
     const stopLiveUpgrades = liveUpgradeStore.initialize();
@@ -1114,10 +1145,12 @@
       // dock (`window:call`, window-call-wiring.ts).
       startWindowCalls(overlayManager),
       // Usage statistics: the backend's answer, and the first-run card while it says "ask".
-      telemetryStore.start()
+      telemetryStore.start(),
+      // Terminals on no desktop: the Inbox lists the ones waiting on you, dock open or not.
+      unplacedStore.start()
     ];
 
-    // Jobs are listed per manager as each connects (BackgroundJobList); the `job:list` replies
+    // Jobs are listed per manager as each connects (background-jobs.svelte.ts); the `job:list` replies
     // reach the handler above.
     authPromptStore.resync();
 
@@ -1146,6 +1179,7 @@
       stopSlotWaits();
       stopReplaceFlows();
       stopLocalHolder();
+      stopClaudeAccounts();
       stopLocalServer();
       stopLiveUpgrades();
       stopProcessLook();
@@ -1179,7 +1213,7 @@
       onGoto={(q) => openGoto([], q)}
     >
       {#snippet menuButton()}
-        <AppMenu desktopName={desktopStore.activeDesktop?.name} onAct={runAppMenuAct} />
+        <AppMenu bind:this={appMenuRef} desktopName={desktopStore.activeDesktop?.name} onAct={runAppMenuAct} />
       {/snippet}
     </DesktopSidebar>
     </IsolatedRegion>
@@ -1202,11 +1236,18 @@
         {@const ftSmId = fgProc?.sessionManagerId}
         <!-- Session-scoped cwd ONLY (no latestInfo fallback): a fallback would root a real tree on
              another session's cwd — the wrong path, possibly the wrong host — and issue list/watch
-             RPCs there. Until this session's own env arrives, show the placeholder instead. -->
-        {@const ftRoot = environmentStore.getSessionInfo(fgProc?.sessionId)?.cwd}
+             RPCs there. Until this session's own env arrives, show the placeholder instead. A terminal has no
+             PowerShell session to report one: its folder is where its own daemon saw it (daemonFolderOf:
+             none for a terminal that went on to another host over ssh). -->
+        {@const ftWaits = !!fgProc && fgProc.type === 'powershell'}
+        {@const ftRoot = ftWaits ? environmentStore.getSessionInfo(fgProc?.sessionId)?.cwd
+          : fgProc?.type === 'pty' ? daemonFolderOf(fgProc) : undefined}
         <div class="desktop-content" class:hidden={!isActive} data-desktop-id={desktop.id}>
           {#if showFileTree}
-            <div class="filetree-panel">
+            <div class="filetree-panel" class:among-panels={showPorts || showEnvVars || showModules || showPlugins} style:--layer={panelLayer('files')}>
+              <!-- Over every state of the tree, waiting and unavailable ones too. -->
+              <button data-panel-close type="button" class="filetree-close" data-testid="filetree-close"
+                title="Close the file tree" aria-label="Close the file tree" onclick={() => (showFileTree = false)}>×</button>
               {#if ftSmId && ftRoot}
                 <!-- Keyed remount: FileTree treats (sessionManagerId, rootPath) as its identity;
                      a foreground switch or cd re-roots the tree via a clean unwatch/rewatch. -->
@@ -1217,11 +1258,11 @@
                 <!-- Same .filetree/.status shape as the real tree so E2E/openFileTree can wait on
                      one selector across the session-still-connecting window. -->
                 <div class="filetree">
-                  <div class="status">Waiting for session…</div>
+                  <div class="status">{ftWaits || !fgProc ? 'Waiting for session…' : 'What is in front has no folder to show. Bring the console or a terminal to the front.'}</div>
                   <!-- The session exists but its environment (the tree's root) never arrived: ask
                        for it again rather than wait on a report that may not come. A session that
                        is still connecting is governed by its tab's own connect deadline. -->
-                  {#if fgProc?.sessionId}
+                  {#if ftWaits && fgProc?.sessionId}
                     <button type="button" class="filetree-ask-again" data-testid="filetree-ask-again"
                       onclick={() => environmentStore.refresh(fgProc?.sessionId)}>Ask again</button>
                   {/if}
@@ -1252,7 +1293,7 @@
           {#if showPorts}
             <!-- Right-edge sibling of .filetree-panel: one drawer per desktop, scoped to that
                  desktop's foreground session, so a port always names a host you are attached to. -->
-            <div class="ports-panel">
+            <div class="ports-panel" style:--layer={panelLayer('ports')}>
               <PortsDrawer sessionManagerId={ftSmId} onClose={() => (showPorts = false)} />
             </div>
           {/if}
@@ -1271,18 +1312,18 @@
     </main>
     <ProcessDragGhost />
     {#if showEnvVars}
-      <div class="env-panel-container">
+      <div class="env-panel-container" style:--layer={panelLayer('env')}>
         <EnvVarsPanel onClose={() => (showEnvVars = false)} />
       </div>
     {/if}
     {#if showModules}
-      <div class="modules-panel-container">
+      <div class="modules-panel-container" style:--layer={panelLayer('modules')}>
         <!-- Scoped like the file tree and the ports drawer: the active desktop's foreground session. -->
         <ModulesPanel sessionManagerId={modulesSessionManagerId} onClose={() => (showModules = false)} />
       </div>
     {/if}
     {#if showPlugins}
-      <div class="plugins-panel-container">
+      <div class="plugins-panel-container" style:--layer={panelLayer('plugins')}>
         <PluginsPanel onClose={() => (showPlugins = false)} />
       </div>
     {/if}
@@ -1300,7 +1341,7 @@
         {@const first = portForwardStore.prompts[0]}
         <button type="button" class="status-btn port-prompt" data-testid="status-port-prompt"
           title="A program is listening on a port that is not forwarded yet. Click to answer."
-          onclick={() => (showPorts = true)}>
+          onclick={() => { showPorts = true; raisePanel('ports'); }}>
           <span class="port-dot" aria-hidden="true"></span>port {first.remotePort} wants forwarding{portForwardStore.prompts.length > 1 ? ` +${portForwardStore.prompts.length - 1}` : ''}
         </button>
       {/if}
@@ -1317,7 +1358,7 @@
         <!-- Docked terminals in a column that is closed: how many, whether one needs you, and the way back. -->
         <button type="button" class="status-btn dock-hidden-btn" class:needs={h.needsUser > 0} data-testid="status-dock-hidden"
           data-count={h.count} data-needs={h.needsUser || undefined}
-          title="Docked terminals and background work in dock columns you closed. Click to show them again."
+          title="Docked terminals, background work and tasks you hid in the dock. Click to show them again."
           onclick={() => { if (desktopStore.activeDesktopId) dockStore.showHidden(desktopStore.activeDesktopId); }}
         >{h.needsUser > 0 ? `${h.needsUser} in the dock ${h.needsUser === 1 ? 'needs' : 'need'} you` : `${h.count} hidden in the dock`}</button>
         <span class="status-separator">|</span>
@@ -1332,6 +1373,7 @@
           class="status-btn more-btn"
           class:active={showMoreMenu || showFileTree || showPlugins || showModules || showEnvVars}
           data-testid="status-more"
+          bind:this={moreButton}
           onclick={() => { showMoreMenu = !showMoreMenu; }}
           title="More: new session, switch process, ports, projects, file tree, dock, plugins, modules, environment"
           aria-label="More"
@@ -1344,7 +1386,8 @@
           {/if}
         </button>
         {#if showMoreMenu}
-          <div class="power-menu more-menu" role="menu" data-testid="status-more-menu">
+          <div class="power-menu more-menu" role="menu" tabindex="-1" aria-label="More" data-testid="status-more-menu"
+            use:menuKeys={{ close: () => { showMoreMenu = false; moreButton?.focus(); } }}>
             <button type="button" role="menuitem" class="new-session-btn" data-testid="status-menu-new"
               onclick={() => { showMoreMenu = false; showConnectionPopup = true; }}>
               New session… <small>a terminal on this computer, WSL or SSH</small>
@@ -1389,16 +1432,16 @@
                 Dock: {DOCK_VIEW_LABEL[v].toLowerCase()} {#if dockStore.view === v}<small>now</small>{/if}
               </button>
             {/each}
-            <!-- Empty, the Background column takes no room; this shows it anyway (dock.svelte.ts backgroundDrawn). -->
+            <!-- Commands, jobs and terminals with no tile, among the docked terminals (dock-work.svelte.ts). -->
             <button type="button" role="menuitemcheckbox" class="dock-background-toggle" data-testid="status-menu-background"
-              aria-checked={dockStore.visible && dockStore.backgroundDrawn}
+              aria-checked={dockStore.visible && !dockStore.workHidden}
               onclick={() => {
                 showMoreMenu = false;
-                if (dockStore.visible && dockStore.backgroundDrawn) dockStore.setBackgroundColumn('hidden');
-                else { dockStore.setBackgroundColumn('shown'); if (!dockStore.visible) dockStore.open(); }
+                if (dockStore.visible && !dockStore.workHidden) dockStore.setWorkHidden(true);
+                else { dockStore.setWorkHidden(false); if (!dockStore.visible) dockStore.open(); }
               }}>
-              {dockStore.visible && dockStore.backgroundDrawn ? 'Hide' : 'Show'} the Background column
-              <small>tasks, background work, unplaced terminals{dockStore.backgroundItems > 0 ? ` · ${dockStore.backgroundItems}` : ''}</small>
+              {dockStore.visible && !dockStore.workHidden ? 'Hide' : 'Show'} background work in the dock
+              <small>commands, jobs, terminals with no tile{dockStore.backgroundItems > 0 ? ` · ${dockStore.backgroundItems}` : ''}</small>
             </button>
             <button type="button" role="menuitemcheckbox" aria-checked={showPlugins} class="plg-btn" data-testid="status-menu-plugins"
               onclick={() => { showMoreMenu = false; showPlugins = !showPlugins; }}>
@@ -1421,6 +1464,7 @@
     {/snippet}
   </StatusBar>
   </IsolatedRegion>
+  <IsolatedRegion name="claude account"><ClaudeAccountCard /></IsolatedRegion>
   <IsolatedRegion name="notifications"><NotificationToast /></IsolatedRegion>
   <LinkMenu />
   {#if leaderStore.state.shown}
@@ -1463,7 +1507,7 @@
       activeDesktopId={desktopStore.activeDesktopId}
       initialStates={gotoStates}
       initialQuery={gotoQuery}
-      onGoto={(did, pid) => { desktopStore.setActiveDesktop(did); desktopStore.foregroundProcess(did, pid); centerFocus.request(did); showGoto = false; }}
+      onGoto={(activate) => { openPlace(activate); showGoto = false; }}
       onClose={() => { showGoto = false; }}
       resolveProject={() => { ensureBuiltinSearchSources(); return currentCodeProject(); }}
       onActivate={(activate, project) => activateSearchHit(activate, project, overlayManager)}
@@ -1474,7 +1518,7 @@
       desktops={desktopStore.desktops}
       activeDesktopId={desktopStore.activeDesktopId}
       onSelectDesktop={(did) => { desktopStore.setActiveDesktop(did); centerFocus.request(did); showDesktopOverview = false; }}
-      onSelectProcess={(did, pid) => { desktopStore.setActiveDesktop(did); desktopStore.foregroundProcess(did, pid); centerFocus.request(did); showDesktopOverview = false; }}
+      onOpen={(activate) => { openPlace(activate); showDesktopOverview = false; }}
       onNewDesktop={() => desktopStore.createDesktop()}
       onCloseDesktop={(did) => desktopStore.closeDesktop(did)}
       onKillProcess={(did, pid) => desktopStore.killProcess(did, pid)}
@@ -1651,7 +1695,29 @@
     flex-direction: column;
     border-right: 1px solid var(--border);
     background: var(--surface-base);
+    position: relative;
   }
+
+  .filetree-close {
+    position: absolute;
+    top: 3px;
+    right: 4px;
+    z-index: 1;
+    width: 26px;
+    height: 26px;
+    border: none;
+    border-radius: 4px;
+    background: transparent;
+    color: var(--text-muted);
+    font-size: calc(var(--font-size) * 1.15);
+    line-height: 1;
+    cursor: pointer;
+  }
+  .filetree-close:hover { background: var(--surface-hover); color: var(--text-primary); }
+  :global([data-input-mode='touch']) .filetree-close { width: 40px; height: 32px; top: 0; }
+  /* The path in the tree's own header ends before the ×. */
+  .filetree-panel :global(.filetree > .header) { padding-right: 34px; }
+  :global([data-input-mode='touch']) .filetree-panel :global(.filetree > .header) { padding-right: 48px; }
 
   .filetree-ask-again {
     margin: 0 12px;
@@ -1719,6 +1785,40 @@
     overflow: hidden;
   }
 
+  /* A window too narrow for the panel beside the work: it lies over the work's edge, as the opened rail does
+     (DesktopSidebar .overlaid), and the work keeps its width, so its terminals are not resized. Beside it, a 450 px
+     panel left a 960 px window under 250 px of work, and pushed half of itself out of a 683 px one. Its × puts it away. */
+  @media (max-width: 1400px) {
+    .desktop-content { position: relative; }
+    /* Beside the work, but in the panels' order: with a wide rail and the dock out, one of them reaches over it. */
+    .filetree-panel.among-panels { z-index: calc(35 + var(--layer)); }
+    .ports-panel, /* on the same edge as the others: beside the work, one of them would cover it whole */
+    .env-panel-container,
+    .modules-panel-container,
+    .plugins-panel-container {
+      position: absolute;
+      top: 0;
+      right: 0;
+      bottom: 0;
+      z-index: calc(35 + var(--layer)); /* five panels: under the opened rail (40) */
+      max-width: max(calc(100% - 48px), min(100%, 300px)); /* a strip of the work beside it, where there is room for one */
+      box-shadow: -8px 0 24px var(--scrim-overlay);
+    }
+  }
+  /* The file tree likewise, on the other edge, from the width where the rail, the tree and the dock leave the work
+     under about 200 px: beside it, half a 1920 px screen had a 76 px console. */
+  @media (max-width: 1100px) {
+    .filetree-panel {
+      position: absolute;
+      top: 0;
+      left: 0;
+      bottom: 0;
+      z-index: calc(35 + var(--layer)); /* five panels: under the opened rail (40) */
+      max-width: max(calc(100% - 48px), min(100%, 300px)); /* a strip of the work beside it, where there is room for one */
+      box-shadow: 0 0 24px var(--scrim-overlay);
+    }
+  }
+
   .power-wrap { position: relative; display: inline-block; }
   .power-menu {
     position: absolute;
@@ -1726,6 +1826,10 @@
     bottom: calc(100% + 6px);
     z-index: 50;
     min-width: 230px;
+    max-width: calc(100vw - 16px);
+    /* Its 15 rows are taller than a laptop's window at 200 % or a phone on its side: it scrolls, never leaves the top. */
+    max-height: calc(100vh - 56px);
+    overflow-y: auto;
     display: flex;
     flex-direction: column;
     background: var(--bg-secondary, #252526);
@@ -1735,6 +1839,7 @@
     padding: 4px;
   }
   .power-menu button {
+    flex: none;
     display: flex;
     flex-direction: column;
     align-items: flex-start;

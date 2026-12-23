@@ -261,14 +261,18 @@ const STATE_WORD: Record<ConnectionStateName, string> = {
 
 /**
  * One phrase with nothing wrong ("4 hosts connected": one fact, no separator); the worst host and
- * its state otherwise (["prod-db", "reconnecting"]).
+ * its state otherwise (["prod-db", "reconnecting"]). While the page has no link to the backend
+ * nothing it holds about a host is current, so it claims none of them: ["4 hosts", "reconnecting"].
  */
-export function stripSummary(hosts: readonly StripHost[]): {
+export function stripSummary(hosts: readonly StripHost[], linkDown = false): {
   phrases: string[];
   worst: StripHost | null;
   /** A connected host whose sessions are still coming back, when no host is worse off. */
   restoring: StripHost | null;
 } {
+  const counted = hosts.filter((h) => !h.idle).length;
+  const count = `${counted} ${counted === 1 ? 'host' : 'hosts'}`;
+  if (linkDown) return { phrases: [count, 'reconnecting'], worst: null, restoring: null };
   let worst: StripHost | null = null;
   let restoring: StripHost | null = null;
   for (const h of hosts) {
@@ -292,8 +296,7 @@ export function stripSummary(hosts: readonly StripHost[]): {
     };
   }
   if (restoring) return { phrases: [restoring.label, `restoring ${sessions(restoring.recovering!)}`], worst: null, restoring };
-  const n = hosts.filter((h) => !h.idle).length;
-  return { phrases: [`${n} ${n === 1 ? 'host' : 'hosts'} connected`], worst: null, restoring: null };
+  return { phrases: [`${count} connected`], worst: null, restoring: null };
 }
 
 // --- The reconnect act ---------------------------------------------------------------------------

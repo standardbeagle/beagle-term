@@ -9,6 +9,7 @@
   import { onDestroy, tick } from 'svelte';
   import { tryRequest } from '$lib/stores/rpc';
   import { consoleStore, type OtherMachine } from '$lib/stores/console.svelte';
+  import { addMachineTo } from '$lib/stores/console-add';
   import { consoleUi } from '$lib/stores/console-ui.svelte';
   import { connectionKindFromString } from '$lib/utils/connection';
   import {
@@ -19,6 +20,7 @@
     type ConsoleMachine,
     type ConsoleShell
   } from '$lib/utils/console-target';
+  import { inputMode } from '$lib/stores/input-mode.svelte';
   import type { DesktopProcess } from '$lib/types/desktop';
 
   interface Props {
@@ -33,7 +35,11 @@
     psBashError?: string | null;
     /** The entry is at the top: the dialog opens downward, toward the list. */
     entryAtTop?: boolean;
+    /** Finger-sized rows and button; by default while the last input was a touch (input-mode). */
     touch?: boolean;
+    /** In a narrow bar: what gives its room to the machine's name (`shell`: `once` too). The tooltip and the dialog
+        have the shell, and the dashed border says "once". */
+    leaveOut?: 'nothing' | 'once' | 'shell';
     /** Applied: the one-shot token (if any) is removed from the line, and the live region says what changed. */
     onApplied?: (announcement: string) => void;
     /** The old toggle, for an older daemon. */
@@ -45,9 +51,11 @@
 
   let {
     cli, oneShot = null, unknownOneShot = null, fallbackBash, psBashLoaded, psBashError = null,
-    entryAtTop = false, touch = false, onApplied, onToggleBash, onConnectOther, onClosed
+    entryAtTop = false, leaveOut = 'nothing', touch: touchAsked, onApplied, onToggleBash, onConnectOther, onClosed
   }: Props = $props();
 
+  // Derived, not a prop's default: a default is read once, and the user changes between mouse and finger.
+  const touch = $derived(touchAsked ?? inputMode.touch);
   const machines = $derived(consoleStore.machinesOf(cli));
   const labels = $derived(displayLabels(machines));
   const sticky = $derived(consoleStore.targetOf(cli));
@@ -133,7 +141,7 @@
     try {
       let target = hostKey;
       if (other) {
-        const added = await consoleStore.addMachine(cli, other);
+        const added = await addMachineTo(cli, other);
         if ('message' in added) { error = added.message; return; }
         target = added.hostKey;
       }
@@ -223,6 +231,7 @@
 
   const buttonTitle = $derived(
     (bashWarning ? `PsBash module failed to load: ${psBashError ?? 'unknown error'}. ` : '')
+    + (unknownOneShot ? `@${unknownOneShot} is not the name of a machine here. ` : '')
     + (effective ? `Runs on ${effective.label}, ${shell}${cli?.console || machines.length > 1 ? '' : ''}. Change machine or shell (Ctrl+Alt+H)${numberHint}` : 'Change machine or shell')
   );
 </script>
@@ -236,6 +245,8 @@
   class:unknown={!!unknownOneShot}
   class:touch
   class:flash
+  class:no-once={leaveOut !== 'nothing'}
+  class:no-shell={leaveOut === 'shell'}
   data-testid="console-target"
   data-status={unknownOneShot ? 'unknown' : status}
   aria-haspopup="dialog"
@@ -250,10 +261,10 @@
     {#if status === 'connecting'}<span class="arc" aria-hidden="true"></span>{/if}
     {#if status === 'failed'}<span class="off" aria-hidden="true">⊘</span>{/if}
     <span class="machine">{machineText}</span>
-    <span class="sep">·</span>
-    <span class="shell">{shell}</span>
+    <span class="sep of-shell">·</span>
+    <span class="shell of-shell">{shell}</span>
     {#if bashWarning}<span class="warn" aria-hidden="true">⚠</span>{/if}
-    {#if oneShot}<span class="sep">·</span><span class="shell">once</span>{/if}
+    {#if oneShot}<span class="sep of-once">·</span><span class="shell of-once">once</span>{/if}
   {/if}
   <span class="caret" aria-hidden="true">▾</span>
 </button>
@@ -324,7 +335,7 @@
               >
                 <span class="num">{m.number}</span>
                 {#if st === 'failed'}<span class="off">⊘</span>{/if}
-                <span class="label">{m.label}</span>
+                <span class="label" title={m.label}>{m.label}</span>
                 <span class="state">
                   {#if st === 'connecting'}connecting… · will start in ~{:else if cancelled}cancelled{:else if st === 'failed'}couldn't connect{:else if m.home}home{/if}
                 </span>
@@ -364,7 +375,7 @@
             <div class="row" role="row" class:pending={pendingOther === o}>
               <button type="button" class="cell main" role="gridcell" onclick={() => chooseOther(o)} data-testid="console-other-row">
                 <span class="num"></span>
-                <span class="label">{o.label}</span>
+                <span class="label" title={o.label}>{o.label}</span>
                 <span class="state">{o.detail}</span>
               </button>
             </div>
@@ -394,17 +405,37 @@
   .target-button {
     display: inline-flex;
     align-items: center;
-    gap: 4px;
-    height: 24px;
-    padding: 0 6px;
+    /* All of it by the text size: the bar decides by its characters what the button leaves out (leaveOut). */
+    gap: calc(4 * var(--px));
+    height: calc(24 * var(--px));
+    padding: 0 calc(6 * var(--px));
     border: 1px solid transparent;
     border-radius: 4px;
     background: transparent;
     color: var(--fg-muted, #9aa0a6);
-    font-size: 12px;
+    font-size: calc(12 * var(--px));
     white-space: nowrap;
     cursor: pointer;
+    /* In a pane narrower than the button the machine's name is cut (the tooltip has it whole): the shell and the arrow
+       stay inside the bar. */
     flex-shrink: 0;
+    max-width: 100%;
+  }
+  .target-button .machine {
+    min-width: 0;
+    /* A machine's name is 14 characters at most here; a name typed in the line can be any length. */
+    max-width: 18ch;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .target-button.no-once .of-once,
+  .target-button.no-shell .of-shell,
+  /* The bar's folder line says "connecting…" there; the ring would cut the machine's name. */
+  .target-button.no-shell .arc { display: none; }
+  /* The narrowest bar holds the longest name and the arrow, with nothing to spare. */
+  .target-button.no-shell {
+    gap: calc(2 * var(--px));
+    padding: 0 calc(3 * var(--px));
   }
   .target-button:hover,
   .target-button:focus-visible,
@@ -413,7 +444,7 @@
   }
   .target-button.touch {
     min-height: 44px;
-    margin: -10px 0;
+    margin: min(0px, calc((24 * var(--px) - 44px) / 2)) 0;
   }
   .target-button.other {
     border-color: var(--border-focus, #5f6368);
@@ -456,8 +487,10 @@
     left: 0;
     bottom: calc(100% + 6px);
     z-index: 50;
-    min-width: 560px;
-    max-width: 700px;
+    /* As wide as the entry it opens from, up to 700 px: at a fixed 560 px it ran past a half-width window or a split
+       pane, whose edge cut off the machine list and the button that applies the choice. */
+    width: min(700px, 100%);
+    container-type: inline-size;
     max-height: 60vh;
     display: flex;
     flex-direction: column;
@@ -484,6 +517,7 @@
   }
   .machine-col {
     flex: 1;
+    min-width: 0;
     display: flex;
     flex-direction: column;
     min-height: 0;
@@ -520,6 +554,8 @@
   }
   .touch .row,
   .touch .shell-row,
+  .touch .cell.main,
+  .touch .actions button,
   .touch .apply {
     min-height: 44px;
   }
@@ -528,6 +564,7 @@
   }
   .cell.main {
     flex: 1;
+    min-width: 0;
     display: flex;
     align-items: center;
     gap: 8px;
@@ -538,16 +575,25 @@
     padding: 4px 6px;
     cursor: pointer;
   }
+  .cell.main .label {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
   .num {
+    flex: none;
     width: 14px;
     color: var(--fg-faint, #6f7378);
   }
   .state {
     color: var(--fg-muted, #9aa0a6);
     margin-left: auto;
+    white-space: nowrap;
   }
   .actions {
     display: flex;
+    flex: none;
     gap: 4px;
     opacity: 0;
   }
@@ -594,6 +640,17 @@
   }
   .hint {
     color: var(--fg-faint, #6f7378);
+    white-space: nowrap;
+  }
+  /* A narrow pane: the shells in a row above the machines, not a column that leaves them no width. */
+  @container (max-width: 480px) {
+    /* Taller than a short pane allows, they scroll as one; the foot with its button stays. */
+    .columns { flex-direction: column; overflow-y: auto; }
+    .shell-col, .machine-col { flex: none; }
+    .grid { overflow: visible; }
+    .shell-col { width: auto; border-right: none; border-bottom: 1px solid var(--border, #3c4043); padding-bottom: 4px; }
+    .shell-col [role='radiogroup'] { display: flex; }
+    .grid { min-height: calc(3 * 32px); }
   }
   .apply {
     background: var(--bg-hover, rgba(255, 255, 255, 0.08));
@@ -602,5 +659,7 @@
     color: inherit;
     padding: 3px 10px;
     cursor: pointer;
+    min-width: 0;
+    overflow-wrap: anywhere;
   }
 </style>

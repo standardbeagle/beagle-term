@@ -16,9 +16,8 @@
 
   let { desktops, activeDesktopId, onOpen }: Props = $props();
 
-  const entries = $derived(
-    buildGotoEntries(desktops, activeDesktopId, gotoLookups)
-  );
+  const lookups = gotoLookups();
+  const entries = $derived(buildGotoEntries(desktops, activeDesktopId, lookups));
   const counts = $derived(countByState(entries));
 </script>
 

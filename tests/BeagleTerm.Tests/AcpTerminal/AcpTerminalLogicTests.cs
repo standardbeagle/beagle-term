@@ -200,8 +200,8 @@ public class AcpTerminalGrantsTests
     }
 
     [Theory]
-    [InlineData("PATH", "/tmp/evil:/usr/bin")]
-    [InlineData("LD_PRELOAD", "/tmp/evil.so")]
+    [InlineData("PATH", "/work/evil:/usr/bin")]
+    [InlineData("LD_PRELOAD", "/work/evil.so")]
     [InlineData("CI", "1")]
     public void A_terminal_that_sets_any_variable_is_not_covered(string name, string value)
         => Assert.False(AllowedLine("make").TryConsume(Spec("make", env: (name, value)), Chat, T0));
@@ -253,8 +253,8 @@ public class AcpTerminalGrantsTests
     public void The_question_names_the_command_and_every_difference_from_the_chat()
     {
         Assert.Equal("Run npm test", AcpTerminalCommandLine.Question(Spec("npm test"), Chat));
-        Assert.Equal("Run echo 'x; git push'\nFolder: /work/other\nSets PATH=/tmp/evil\nSets NOTE='a b'",
-            AcpTerminalCommandLine.Question(Spec("echo", ["x; git push"], "/work/other", ("PATH", "/tmp/evil"), ("NOTE", "a b")), Chat));
+        Assert.Equal("Run echo 'x; git push'\nFolder: /work/other\nSets PATH=/work/evil\nSets NOTE='a b'",
+            AcpTerminalCommandLine.Question(Spec("echo", ["x; git push"], "/work/other", ("PATH", "/work/evil"), ("NOTE", "a b")), Chat));
     }
 
     [Fact]
@@ -305,10 +305,13 @@ public class AcpTerminalCommandLineTests
     }
 }
 
-public class AcpTerminalSpecTests
+public sealed class AcpTerminalSpecTests : IDisposable
 {
+    private readonly TestTempDir _cwd = TestTempDir.Create("acp-term");
     private static JsonElement P(object o) => JsonSerializer.SerializeToElement(o);
-    private static string Cwd => Path.GetTempPath();
+    private string Cwd => _cwd.Path;
+
+    public void Dispose() => _cwd.Dispose();
 
     [Fact]
     public void A_full_request_is_read()
@@ -350,7 +353,7 @@ public class AcpTerminalSpecTests
     [Fact]
     public void A_cwd_that_does_not_exist_is_refused()
     {
-        var missing = Path.Combine(Path.GetTempPath(), "acp-term-missing-" + Guid.NewGuid().ToString("N"));
+        var missing = _cwd.File("missing");
         Assert.Throws<AcpUserFacingException>(() => AcpService.ReadTerminalSpec(Cwd, P(new { command = "ls", cwd = missing })));
     }
 

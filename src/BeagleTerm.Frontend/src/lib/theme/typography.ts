@@ -154,7 +154,9 @@ export function typographyTokens(t: Typography): Record<string, string> {
   return {
     '--font-ui': t.uiFamily,
     '--font-mono': t.monoFamily,
-    '--font-size': `${t.uiSize}px`
+    '--font-size': `${t.uiSize}px`,
+    // A space's width, for words laid out as separate boxes: 0.6em in a monospaced interface font.
+    '--word-gap': /\bmonospace\s*$/.test(t.uiFamily) ? '0.6em' : '0.3em'
   };
 }
 

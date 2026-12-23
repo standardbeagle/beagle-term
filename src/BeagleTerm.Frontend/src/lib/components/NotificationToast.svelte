@@ -4,6 +4,8 @@
   import NotificationMembers from './NotificationMembers.svelte';
   import type { FrontendNotification } from '$lib/types';
   import { openPage } from '$lib/stores/browser-open';
+  import { clearOfEntry } from '$lib/actions/clear-of-entry';
+  import { leaderStore } from '$lib/stores/leader.svelte';
 
   function severityColor(severity: FrontendNotification['severity']): string {
     switch (severity) {
@@ -48,7 +50,7 @@
 </script>
 
 {#if notificationStore.toasts.length > 0}
-  <div class="toast-container">
+  <div class="toast-container" use:clearOfEntry={leaderStore.state.shown}>
     {#each notificationStore.toasts as toast (toast.id)}
       {@const n = toast.notification}
       <div
@@ -62,7 +64,7 @@
         <div class="toast-content">
           <div class="toast-header">
             <span class="toast-icon">{severityIcon(n.severity)}</span>
-            <span class="toast-title">{n.title}</span>
+            <span class="toast-title" title={n.title}>{n.title}</span>
             <button
               type="button"
               class="toast-close"
@@ -73,7 +75,7 @@
               &times;
             </button>
           </div>
-          <div class="toast-message">{n.message}</div>
+          <div class="toast-message" title={n.message}>{n.message}</div>
           <NotificationMembers notification={n} />
           <div class="toast-actions">
             {#if n.payload?.$type === 'serverReady' && n.payload.url}
@@ -92,25 +94,23 @@
 <style>
   .toast-container {
     position: fixed;
-    bottom: 36px; /* above status bar */
+    /* Above the status bar, and clear of any command bar or menu in this column (clear-of-entry.ts). */
+    bottom: var(--toast-bottom, 36px);
     right: 16px;
     z-index: 9999;
     display: flex;
     flex-direction: column-reverse;
     gap: 8px;
-    max-width: 380px;
+    max-width: min(380px, calc(100vw - 32px));
+    /* Three long ones are taller than a short window: they scroll, and the oldest keeps its ×. */
+    max-height: var(--toast-max-height, calc(100vh - 84px));
+    overflow: hidden auto;
     pointer-events: none;
-  }
-
-  /* The leader's menu sits at the bottom while it is read: toasts stack at the top so neither covers the other. */
-  :global(body:has(.leader-menu)) .toast-container {
-    top: 48px;
-    bottom: auto;
-    flex-direction: column;
   }
 
   .toast {
     display: flex;
+    flex: none;
     background-color: var(--surface-raised);
     border: 1px solid var(--border);
     border-radius: 6px;
@@ -189,9 +189,12 @@
     color: var(--text-primary);
     flex: 1;
     min-width: 0;
+    display: -webkit-box;
+    -webkit-line-clamp: 2;
+    line-clamp: 2;
+    -webkit-box-orient: vertical;
     overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
+    overflow-wrap: anywhere;
   }
 
   .toast-close {
@@ -200,7 +203,10 @@
     color: var(--text-muted);
     font-size: 1.1em;
     cursor: pointer;
-    padding: 0 2px;
+    min-width: 24px;
+    min-height: 24px;
+    margin: -3px -6px -3px 0;
+    padding: 0;
     line-height: 1;
     flex-shrink: 0;
   }
@@ -209,11 +215,16 @@
     color: var(--text-primary);
   }
 
+  /* The reason is what the toast is for: on one line an error said "Connection failed: deploy@build-farm-eu…" and lost
+     why. Four lines hold a full sentence with a host and a path in it; the rest is in the tooltip and the Inbox. */
   .toast-message {
     font-size: 0.8em;
     color: var(--text-muted);
+    display: -webkit-box;
+    -webkit-line-clamp: 4;
+    line-clamp: 4;
+    -webkit-box-orient: vertical;
     overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
+    overflow-wrap: anywhere;
   }
 </style>

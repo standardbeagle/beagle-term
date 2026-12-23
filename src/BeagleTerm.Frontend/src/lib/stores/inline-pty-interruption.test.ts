@@ -45,14 +45,14 @@ describe('inline PTY daemon-restart interruption: OSC 7577 Resume', () => {
     const { deps, handler } = setup([['proc-a', { executions: [block('e1', 'p-1'), block('e2', 'p-2')] }]]);
     handler.handle({
       sessionManagerId: 'sm-1', processIds: ['p-1', 'p-2'], reason: 'daemon-restarted',
-      resumable: { 'p-1': { argv: ['nvim', '-S', '/tmp/s.vim'], cwd: '/src' } }
+      resumable: { 'p-1': { argv: ['nvim', '-S', '/work/s.vim'], cwd: '/src' } }
     });
     const entry = interruptions.interruptions[0];
-    expect(entry.resumeCommand?.('p-1')).toEqual({ argv: ['nvim', '-S', '/tmp/s.vim'], cwd: '/src' });
+    expect(entry.resumeCommand?.('p-1')).toEqual({ argv: ['nvim', '-S', '/work/s.vim'], cwd: '/src' });
     expect(entry.resumeCommand?.('p-2')).toBeUndefined();
 
     expect(entry.resume?.('p-1')).toMatchObject({ ok: true });
-    expect(deps.resumeInline).toHaveBeenCalledWith('proc-a', { argv: ['nvim', '-S', '/tmp/s.vim'], cwd: '/src' }, 'sm-1', 'p-1');
+    expect(deps.resumeInline).toHaveBeenCalledWith('proc-a', { argv: ['nvim', '-S', '/work/s.vim'], cwd: '/src' }, 'sm-1', 'p-1');
     expect(deps.spawnInline).not.toHaveBeenCalled();
     expect(deps.removeBlock).toHaveBeenCalledWith('proc-a', 'e1');
     expect(deps.removeBlock).not.toHaveBeenCalledWith('proc-a', 'e2');

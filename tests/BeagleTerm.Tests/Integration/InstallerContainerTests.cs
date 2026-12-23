@@ -163,14 +163,11 @@ public sealed class InstallerContainerTests(ITestOutputHelper output) : IDisposa
         Skip.If(run.Exit != 0, $"{image} could not be started: {run.Output}");
         _container = run.Output.Trim().Split('\n')[^1];
 
-        var tar = Path.Combine(Path.GetTempPath(), $"beagle-installer-test-{Guid.NewGuid():N}.tar.gz");
-        try
-        {
-            await ServerDeployment.CreateTarGzAsync(payload!, tar, CancellationToken.None);
-            var copied = Docker(null, "cp", tar, $"{_container}:/root/{_layout.UploadFileName(Token)}");
-            Assert.True(copied.Exit == 0, copied.Output);
-        }
-        finally { File.Delete(tar); }
+        using var temp = TestTempDir.Create("installer");
+        var tar = temp.File("payload.tar.gz");
+        await ServerDeployment.CreateTarGzAsync(payload!, tar, CancellationToken.None);
+        var copied = Docker(null, "cp", tar, $"{_container}:/root/{_layout.UploadFileName(Token)}");
+        Assert.True(copied.Exit == 0, copied.Output);
     }
 
     private static string? FindPayload()

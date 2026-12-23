@@ -12,14 +12,11 @@ public class AddressKnownAsTests
 {
     private static T WithConfig<T>(string config, Func<string, T> body)
     {
-        var dir = Directory.CreateTempSubdirectory("beagle-known-as-").FullName;
-        try
-        {
-            var cfg = Path.Combine(dir, "config");
-            File.WriteAllText(cfg, config);
-            return body(cfg);
-        }
-        finally { Directory.Delete(dir, true); }
+        using var dirTmp = TestTempDir.Create("known-as");
+        var dir = dirTmp.Path;
+        var cfg = Path.Combine(dir, "config");
+        File.WriteAllText(cfg, config);
+        return body(cfg);
     }
 
     [Fact]

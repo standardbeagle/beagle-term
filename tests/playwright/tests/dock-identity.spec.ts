@@ -172,7 +172,7 @@ test('two agents on different projects read differently in the dock, and hoverin
   await page.mouse.move(5, 5);
   await expect(tip).toHaveCount(0, { timeout: 2_000 });
 
-  // ── The Sessions rail: the same two processes, the same identity (process-identity.ts) ──────
+  // ── The Desktops rail: the same two processes, the same identity (process-identity.ts) ──────
   // `rail-before-*` when the rows predate it (the build under test has no rail mark), else `rail-after-*`.
   const sidebar = page.locator('nav.sidebar');
   const rows = sidebar.locator('.children[data-active] [data-testid="process-row"]');

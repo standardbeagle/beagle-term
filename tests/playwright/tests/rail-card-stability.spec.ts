@@ -1,6 +1,6 @@
 // e2e: windows: drives WSL
 /**
- * The Sessions rail's rows hold still while their details load.
+ * The Desktops rail's rows hold still while their details load.
  *
  * A terminal's row learns where it works (project · branch, else its folder) from the daemon's activity
  * listing, which a page asks for after it connects (processActivity.seed) and the daemon re-pushes as the
@@ -26,21 +26,24 @@ import { e2eTmpdir } from '../fixtures/temp';
 const SHELLS = 3;
 const ACTIVE = '.desktop-content:not(.hidden)';
 
-/** Starts a long inline terminal on the active desktop (live-shelf.spec's way: it holds no runspace, so several run). */
+/**
+ * Starts a long inline terminal on the active desktop (live-shelf.spec's way: it holds no runspace, so several run).
+ * It is up once it holds the keyboard. Its block and its Stop show while it is still launching, and a line typed
+ * then goes to the starting program (type-ahead), so the next terminal would never start.
+ */
 async function startInlineTerminal(page: Page, command: string): Promise<void> {
-  const stops = page.locator(`${ACTIVE} [data-testid="execution-stop"]`);
-  const before = await stops.count();
   await textarea(page).fill(command);
   await textarea(page).press('Enter');
-  await expect(stops).toHaveCount(before + 1, { timeout: 30_000 });
+  const block = page.locator(`${ACTIVE} .execution-block[data-command*="${command.replace(/^\/x /, '')}"]`);
+  await expect(block.locator('.xterm-helper-textarea')).toBeFocused({ timeout: 30_000 });
 }
 
 const railRowTexts = (page: Page) =>
   desktopSidebar(page).locator('[role="treeitem"]').evaluateAll((els) =>
     els.map((e) => {
       const text = (sel: string) => (e.querySelector(sel)?.textContent ?? '').replace(/\s+/g, ' ').trim();
-      // Title and meta line, never the age: two windows read the clock a moment apart.
-      return `${e.getAttribute('aria-level')}|${(e as HTMLElement).dataset.kind ?? ''}|${text('.t')}|${text('.m')}`;
+      // What the row leads with and the line below, never the age: two windows read the clock a moment apart.
+      return `${e.getAttribute('aria-level')}|${(e as HTMLElement).dataset.kind ?? ''}|${text('[data-testid="rail-lead"], .t')}|${text('[data-testid="rail-about"], .m')}`;
     }));
 
 async function expandAll(page: Page): Promise<void> {
@@ -187,10 +190,10 @@ test('rail rows do not move while their place, project and activity load', async
     // The final content: no slot left loading, and each row says what the first window's row says.
     const finalTexts = await railRowTexts(page);
     console.log(`[rail-stability] second window: ${JSON.stringify(finalTexts)}`);
-    // Every terminal row ends up saying where it works: the project the shells were started in, on its branch.
+    // Every terminal row ends up leading with where it works: the project the shells were started in.
     const terminalTexts = finalTexts.filter((x) => x.includes('|terminal|'));
     expect(terminalTexts.length).toBeGreaterThanOrEqual(SHELLS);
-    for (const t of terminalTexts) expect(t, `a terminal row without its place: ${t}`).toContain(`${project} ⎇ main`);
+    for (const t of terminalTexts) expect(t, `a terminal row without its place: ${t}`).toContain(`|${project}|`);
 
     // No row moved after first paint.
     const first = new Map(samples[0].rows.map((r) => [r.key, r]));

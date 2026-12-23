@@ -537,7 +537,7 @@ internal sealed class ProgramStatusSet
 /// <list type="number">
 /// <item>a question the daemon itself is holding open on the terminal (<c>BeginUserWait</c>) — needs-input;</item>
 /// <item>the program's own word — the newest of its program-status records (below) and an RPC report
-///   (<c>process.reportActivity</c>, fresh until it prints after it or the user types);</item>
+///   (<c>process.reportActivity</c>, fresh until it prints after it or someone presses a key that can answer it);</item>
 /// <item>the screen classifier.</item>
 /// </list>
 /// Among the records: any <c>blocked</c> record (root or child — a worker waiting on the user is the user's
@@ -582,7 +582,11 @@ internal static class ProgramStatusActivity
         return null;
     }
 
-    /// <summary>"Permission: Apply 3 to add?" — the kind, then what the program said; or "claude needs your input".</summary>
+    /// <summary>
+    /// What a blocked program waits for, in the words every view shows: the question itself where the record holds one
+    /// ("Apply 3 to add?", "Trust this folder?"), else the kind and what the program said ("Permission: npm test"), else
+    /// "claude needs your input".
+    /// </summary>
     internal static string? BlockedEvidence(ProgramStatusView v)
     {
         var r = v.Record;
@@ -594,7 +598,7 @@ internal static class ProgramStatusActivity
             ProgramStatusProtocol.Auth => "Sign-in",
             _ => null,
         };
-        if (said is not null) return Bound(label is null ? said : $"{label}: {said}");
+        if (said is not null) return AsQuestion(r.Kind, said) ?? Bound(label is null ? said : $"{label}: {said}");
         var who = v.EffectiveApp;
         return r.Kind switch
         {
@@ -603,6 +607,38 @@ internal static class ProgramStatusActivity
             ProgramStatusProtocol.Auth => who is null ? "Needs you to sign in" : $"{who} needs you to sign in",
             _ => who is null ? null : $"{who} needs your input",
         };
+    }
+
+    /// <summary>
+    /// First words of a permission message that name an act ("trust this folder"), so that it reads as a question once
+    /// asked. A word that also starts commands (make, install, find) is not one: "Make test?" would say something else.
+    /// </summary>
+    private static readonly HashSet<string> Acts = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "access", "allow", "apply", "approve", "connect", "create", "delete", "edit", "execute", "fetch", "modify",
+        "open", "overwrite", "read", "remove", "run", "send", "trust", "use", "write",
+    };
+
+    /// <summary>
+    /// The record's message as the question it asks; null when it is not one. Only words the program sent are used: a
+    /// question keeps its wording, and an act it asks permission for gets a question mark.
+    /// </summary>
+    private static string? AsQuestion(string? kind, string said)
+    {
+        if (kind is not (ProgramStatusProtocol.Permission or ProgramStatusProtocol.Question)) return null;
+        var text = said.Trim();
+        var asks = text.Length > 1 && text.EndsWith('?');
+        if (!asks && (kind != ProgramStatusProtocol.Permission || !IsAct(text))) return null;
+        var question = char.ToUpperInvariant(text[0]) + (asks ? text[1..^1] : text[1..]);
+        // A cut question still ends as one, and shows the cut: what is approved is on the program's own screen.
+        const int room = ManagedProcess.MaxReportedEvidenceChars - 1;
+        return (question.Length <= room ? question : question[..(room - 1)] + "…") + "?";
+    }
+
+    private static bool IsAct(string text)
+    {
+        var end = text.IndexOf(' ');
+        return end > 0 && Acts.Contains(text[..end]) && text[^1] is not ('.' or '!' or ':' or ';' or ',' or '…');
     }
 
     private static string? Line(ProgramStatusView v) => Bound(v.Record.Msg ?? v.Record.Title ?? v.EffectiveApp);

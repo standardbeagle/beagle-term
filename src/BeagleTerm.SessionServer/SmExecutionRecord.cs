@@ -31,6 +31,9 @@ internal sealed class SmExecutionRecord(string sessionId, CancellationTokenSourc
     /// <summary>The command as typed (what a re-run after a server replace runs again). Never logged.</summary>
     public string? Command { get; init; }
 
+    /// <summary>What a rule runs instead of <see cref="Command"/> (<see cref="Enhanced.EnhancedCommands"/>), or null.</summary>
+    public Enhanced.EnhancedMatch? Enhanced { get; init; }
+
     /// <summary>The CLI order and accept id this command was accepted under (docs/features/cli.md), if any.</summary>
     public long? ConsoleSeq { get; init; }
     public string? AcceptId { get; init; }

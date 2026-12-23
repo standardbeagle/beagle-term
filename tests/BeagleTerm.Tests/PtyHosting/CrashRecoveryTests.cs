@@ -21,7 +21,8 @@ namespace BeagleTerm.Tests.PtyHosting;
 [Collection("PtyHost")]
 public sealed class CrashRecoveryTests : IAsyncLifetime
 {
-    private readonly string _root = Path.Combine(Path.GetTempPath(), "bt-crash-" + Guid.NewGuid().ToString("N")[..8]);
+    private readonly TestTempDir _temp = TestTempDir.Create("crash");
+    private string _root => _temp.File("r");
     private PtyHostRouting.Options _options = null!;
 
     public Task InitializeAsync() => Task.CompletedTask;
@@ -57,7 +58,7 @@ public sealed class CrashRecoveryTests : IAsyncLifetime
         }
         catch (Exception) { /* the host is gone */ }
         await PtyHostRouting.ResetForTestsAsync();
-        try { Directory.Delete(_root, recursive: true); } catch (IOException) { } catch (UnauthorizedAccessException) { }
+        _temp.Dispose();
 
         var sw = Stopwatch.StartNew();
         while (programs.Any(Runs) && sw.Elapsed < TestTimeouts.Hang) await Task.Delay(100);
@@ -145,12 +146,37 @@ public sealed class CrashRecoveryTests : IAsyncLifetime
 
     private static async Task<int?> AttemptsOfAsync(string processId)
     {
-        using var cts = new CancellationTokenSource(TestTimeouts.Hang);
-        var host = await PtyHostRouting.ExistingAsync(cts.Token);
-        foreach (var s in await host!.ListAsync(cts.Token))
-            if (await host.ReadNoteAsync(s.Session, cts.Token) is { } kept && CrashNote.Read(kept.Note) is { } note && note.Process!.Id == processId)
-                return note.Attempts;
-        return null;
+        using var limit = new CancellationTokenSource(TestTimeouts.Hang);
+        return (await ListedAsync(processId, limit.Token))?.Note.Attempts;
+    }
+
+    /// <summary>
+    /// What the host lists for a terminal, found by the note its server left; null when it lists none. A host too busy to
+    /// answer within the client's own few seconds is asked again: that says nothing about the terminal.
+    /// </summary>
+    private static async Task<(HostSessionInfo Session, CrashNote Note)?> ListedAsync(string processId, CancellationToken limit)
+    {
+        while (true)
+        {
+            try
+            {
+                if (await PtyHostRouting.ExistingAsync(limit) is { } host)
+                {
+                    foreach (var s in await host.ListAsync(limit))
+                        if (await host.ReadNoteAsync(s.Session, limit) is { } kept && CrashNote.Read(kept.Note) is { } note && note.Process!.Id == processId)
+                            return (s, note);
+                    return null;
+                }
+            }
+            catch (TimeoutException) { }
+            await Task.Delay(50, limit);
+        }
+    }
+
+    private static async Task HostSaysItEndedAsync(string processId)
+    {
+        using var limit = new CancellationTokenSource(TestTimeouts.Hang);
+        while (await ListedAsync(processId, limit.Token) is not { Session.Exited: true }) await Task.Delay(50, limit.Token);
     }
 
     private static void SkipUnlessShell() =>
@@ -432,28 +458,48 @@ public sealed class CrashRecoveryTests : IAsyncLifetime
 
     /// <summary>
     /// A message for a terminal the server has yet to take over is saved and read once that is done. When the terminal ended
-    /// instead, its sender is told: it had been answered that the message was saved.
+    /// instead, its sender is told: it had been answered that the message was saved. So too when the program ends while it is
+    /// taken over: the host had listed it as running, so it is taken over like one that lives, and ends with the message unread.
     /// </summary>
     [SkippableTheory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public async Task AMessageForATerminalYetToBeTakenOver_IsReadThen_OrItsSenderHearsThatItEnded(bool ends)
+    [InlineData("lives")]
+    [InlineData("ended before")]
+    [InlineData("ends meanwhile")]
+    public async Task AMessageForATerminalYetToBeTakenOver_IsReadThen_OrItsSenderHearsThatItEnded(string program)
     {
+        var ends = program != "lives";
         SkipUnlessShell();
         UseHost();
         var first = await StartAsync(Daemon.CreateIsolatedForTests());
         Daemon? next = null;
         try
         {
-            var (to, pid, _) = await LiveUpgradeTests.StartTickingTerminalAsync(first);
-            var (from, _, _) = await LiveUpgradeTests.StartTickingTerminalAsync(first);
+            var (to, pid, _) = await StartTickingTerminalAsync(first);
+            var (from, _, _) = await StartTickingTerminalAsync(first);
             await first.WriteCrashNotesAsync();
             await CrashAsync(first);
 
             var silent = true;
+            var refusals = 0;
             next = Daemon.CreateSuccessorForTests(first);
             next.CrashRecoveryWait = TimeSpan.Zero;
-            next.UnansweredForTests = id => id == to && Volatile.Read(ref silent);
+            next.UnansweredForTests = id =>
+            {
+                if (id != to) return false;
+                if (Volatile.Read(ref silent)) { Interlocked.Increment(ref refusals); return true; }
+                if (program == "ends meanwhile") End(pid); // listed as running by now
+                return false;
+            };
+            static void End(int pid)
+            {
+                try
+                {
+                    using var p = System.Diagnostics.Process.GetProcessById(pid);
+                    p.Kill(entireProcessTree: true); // its ticking loop is a process of its own, which a killed shell leaves
+                    p.WaitForExit(TestTimeouts.Hang);
+                }
+                catch (ArgumentException) { /* a pass before this one ended it */ }
+            }
             await StartAsync(next);
             Assert.Equal([to], next.LeftRunning.StillRunning);
             await using var client = await DaemonWireClient.ConnectAsync(next);
@@ -465,14 +511,22 @@ public sealed class CrashRecoveryTests : IAsyncLifetime
             Assert.True(sent.GetProperty("results")[0].GetProperty("delivered").GetBoolean());
             Assert.Empty(await PeekAsync(from));
 
-            if (ends)
+            var until = DateTime.UtcNow + TestTimeouts.Hang;
+            if (program == "ended before")
             {
-                using var program = System.Diagnostics.Process.GetProcessById(pid);
-                program.Kill();
+                End(pid);
                 await AssertEndsAsync(pid, "the program was killed");
+                // The take-over goes by the host's word, which follows the pid's end: until then it lists the terminal as running.
+                await HostSaysItEndedAsync(to);
+                // A pass under way may hold the host's list from before that. Once it is refused, every later one asks anew.
+                var refused = Volatile.Read(ref refusals);
+                while (Volatile.Read(ref refusals) == refused)
+                {
+                    Assert.True(DateTime.UtcNow < until, "no pass tried it again");
+                    await next.RetryLeftAsync(CancellationToken.None);
+                }
             }
             Volatile.Write(ref silent, false);
-            var until = DateTime.UtcNow + TestTimeouts.Hang;
             while (next.LeftRunning.StillRunning.Count > 0)
             {
                 Assert.True(DateTime.UtcNow < until, "it was never taken over");
@@ -488,7 +542,8 @@ public sealed class CrashRecoveryTests : IAsyncLifetime
                     Assert.True(DateTime.UtcNow < until, "the sender was never told that the terminal ended");
                     await Task.Delay(50);
                 }
-                Assert.Contains("ended before this host's session server could take it over", Assert.Single(told));
+                // "Ended first" is said of one this server had: it was taken over, and ended here.
+                Assert.Contains($"your message to {to} was not read: that terminal " + (program == "ended before" ? "ended before" : "ended first"), Assert.Single(told));
             }
             else
             {

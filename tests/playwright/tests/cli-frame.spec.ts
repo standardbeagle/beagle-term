@@ -6,6 +6,7 @@
  */
 import { test, expect } from '../fixtures/shared';
 import { resetAppState, textarea, runCommand } from '../fixtures';
+import { crowdCommandBar } from '../fixtures/command-bar';
 
 test.describe.configure({ mode: 'serial' });
 
@@ -33,6 +34,105 @@ test('the entry shows one target button, and its dialog sets the shell for the n
   // pwsh runs the line as typed.
   await runCommand(page, 'Write-Output "cli-pwsh-ok"');
   await expect(page.locator('.execution-block').last()).toContainText('cli-pwsh-ok', { timeout: 15_000 });
+});
+
+test('at every pane width the command bar keeps its parts inside, and its height while a line is typed', async ({ localPage: page }) => {
+  test.setTimeout(120_000);
+  await expect(page.getByTestId('console-target')).toBeVisible({ timeout: 15_000 });
+  const place = await crowdCommandBar(page);
+  try {
+    const bar = page.locator('.desktop-content:not(.hidden) .command-input');
+    // A cut name is whole in the tooltip.
+    await expect(bar.getByTestId('console-target')).toHaveAttribute('title', new RegExp(`Runs on ${place.machine}, `));
+    await expect(bar.locator('.prompt-cwd')).toHaveAttribute('title', new RegExp(`${place.folder}$`));
+    await expect(bar.locator('.prompt-git')).toHaveAttribute('title', `git branch ${place.branch}`);
+
+    const single = await place.firstSingleLineWidth();
+    // Wide, both sides of the width where the bar goes to two lines, and down to the narrowest pane between the rail
+    // and an open dock (about 150 px).
+    for (const [width, above] of [[single + 200, 0], [single, 0], [single - 4, 1], [400, 1], [300, 2], [150, 2]]) {
+      await place.setPaneWidth(width);
+      expect(await place.linesAboveEntry(), `lines above the entry in a pane of ${width} px`).toBe(above);
+      const hint = bar.getByTestId('entry-placeholder');
+      await textarea(page).fill('');
+      await expect(hint).toHaveText('Enter command...');
+      expect(await hint.evaluate((el) => {
+        const own = (el.parentElement!.querySelector('textarea')!).getBoundingClientRect();
+        const box = el.getBoundingClientRect();
+        // Words that don't fit end in an ellipsis, inside the entry.
+        return box.width <= own.width + 1 && (el.scrollWidth <= el.clientWidth || getComputedStyle(el).textOverflow === 'ellipsis');
+      }), `the entry's hint in a pane of ${width} px`).toBe(true);
+      const heights: Record<string, number> = {};
+      const whole: Record<string, number> = {};
+      for (const line of ['', 'l', 'ls', `@${place.other.slice(0, 5)}`, `@${place.other}`, `@${place.other} ls`]) {
+        await textarea(page).fill(line);
+        // The machine button follows the line (`· once`, another name, another folder).
+        if (line.endsWith(' ls')) await expect(bar.getByTestId('console-target')).toContainText('once');
+        const seen = await bar.evaluate((el) => {
+          const box = el.getBoundingClientRect();
+          const button = el.querySelector<HTMLElement>('[data-testid="console-target"]')!;
+          const caret = button.querySelector('.caret')!.getBoundingClientRect();
+          const entry = el.querySelector('textarea')!.getBoundingClientRect();
+          const prompt = el.querySelector('.prompt')!.getBoundingClientRect();
+          const parts = [...el.querySelectorAll('.bar-context, .bar-context *, .bar-entry, .bar-entry > *, .focus-hint')];
+          return {
+            pastTheEdge: parts.filter((c) => {
+              const r = c.getBoundingClientRect();
+              return r.width > 0 && (r.right > box.right + 0.5 || r.left < box.left - 0.5);
+            }).map((c) => c.className),
+            caretInButton: caret.right <= button.getBoundingClientRect().right,
+            caretTakesTheClick: button.contains(document.elementFromPoint((caret.left + caret.right) / 2, (caret.top + caret.bottom) / 2)),
+            promptBesideEntry: Math.abs(prompt.top - entry.top) < 6 && prompt.right <= entry.left,
+            entryWidth: entry.width,
+            // A line longer than the entry grows it, as a second line does; nothing else may move the bar.
+            rest: Math.round(box.height - entry.height),
+            height: Math.round(box.height)
+          };
+        });
+        const at = `"${line}" in a pane of ${width} px`;
+        expect(seen, at).toMatchObject({ pastTheEdge: [], caretInButton: true, caretTakesTheClick: true, promptBesideEntry: true });
+        expect(seen.entryWidth, `no room to type: ${at}`).toBeGreaterThan(80);
+        // Two names are never given up: the machine's is as whole as in a wide bar, and the folder's own can be read.
+        const names = await bar.evaluate((el) => {
+          const [machine, folder] = [el.querySelector('.machine')!, el.querySelector('.cwd-name')];
+          const chars = (part: Element) => part.clientWidth / (parseFloat(getComputedStyle(part).fontSize) * 0.6);
+          return { machineCut: machine.scrollWidth - machine.clientWidth, folderChars: folder ? chars(folder) : null };
+        });
+        expect(names.machineCut, `the machine's name is cut: ${at}`).toBeLessThanOrEqual(1);
+        // The folder of a machine still connecting is not known.
+        if (names.folderChars !== null) expect(names.folderChars, `the folder's name: ${at}`).toBeGreaterThan(8);
+        heights[line] = seen.rest;
+        // These fit: the whole bar holds still, from the empty line on.
+        if (line.length < 7) whole[line] = seen.height;
+      }
+      expect(new Set(Object.values(heights)).size, `the bar moved while typing in a pane of ${width} px: ${JSON.stringify(heights)}`).toBe(1);
+      expect(new Set(Object.values(whole)).size, `the bar changed height at a short line in a pane of ${width} px: ${JSON.stringify(whole)}`).toBe(1);
+    }
+
+    // At each layout's narrowest: a history search and the match it found are both readable, and a name nobody has is
+    // whole in the tooltip and leaves the folder its room.
+    const entry = textarea(page);
+    for (const width of [single, 400, 150]) {
+      await place.setPaneWidth(width);
+      await entry.fill('');
+      await entry.press('Control+r');
+      await entry.pressSequentially('Set-Loc');
+      const query = bar.getByTestId('reverse-search-query');
+      await expect(query).toHaveText('Set-Loc');
+      const label = bar.getByTestId('reverse-search');
+      const at = `a history search in a pane of ${width} px`;
+      expect(await label.evaluate((el) => el.scrollWidth <= el.clientWidth), `${at}: the search is cut`).toBe(true);
+      const [search, match] = [(await label.boundingBox())!, (await entry.boundingBox())!];
+      expect(match.width, at).toBeGreaterThan(80);
+      if (width === 150) expect(match.y, at).toBeGreaterThanOrEqual(search.y + search.height - 1);
+      await entry.press('Escape');
+      await entry.fill('@nobody-has-a-machine-of-this-name-anywhere-in-this-network ls');
+      await expect(bar.getByTestId('console-target')).toHaveAttribute('title', /^@nobody-has-a-machine-of-this-name-anywhere-in-this-network is not the name of a machine here\. /);
+      if (width !== 150) expect((await bar.locator('.prompt-cwd').boundingBox())!.width, `the folder in a pane of ${width} px`).toBeGreaterThan(20);
+    }
+  } finally {
+    await place.leave();
+  }
 });
 
 test('Esc closes the dialog without changing anything', async ({ localPage: page }) => {
@@ -200,4 +300,15 @@ test('a terminal carried by its grip offers the drop bar; Pane below splits the 
   await page.keyboard.type('exit');
   await page.keyboard.press('Enter');
   await expect(card).toHaveCount(0, { timeout: 30_000 });
+});
+
+test('/help lists one command per line', async ({ localPage: page }) => {
+  await textarea(page).fill('/help');
+  await textarea(page).press('Enter');
+  const said = page.locator('.desktop-content:not(.hidden) .execution-block .info-message').last();
+  await expect(said).toContainText('Show this help', { timeout: 10_000 });
+  // innerText is the text as drawn: line breaks the page collapses are gone from it.
+  const lines = (await said.innerText()).split('\n').map((l) => l.trim());
+  expect(lines[0]).toBe('Commands:');
+  expect(lines.filter((l) => /^\/(help|view|edit)\b/.test(l))).toHaveLength(3);
 });

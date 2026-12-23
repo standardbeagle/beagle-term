@@ -4,7 +4,7 @@ import type { BrowserContext, Page } from '@playwright/test';
 import {
   leaveOneShell, resetAppState, textarea, runCommand, waitForSession, checkWslFixture, checkWslSessionServer,
   getDefaultWslDistro, xtermContainer, focusXterm, isWindows, statusMenu, closeDockedProcesses,
-  hostLabelPattern, foregroundHostLabel
+  hostLabelPattern, foregroundHostLabel, closeAllSessions,
 } from '../fixtures/index';
 import { runLeader } from '../fixtures/leader';
 import { addSecondProcess, contextMenuAction, dockCards, dockSidebar, emptyDock } from '../fixtures/dock';
@@ -296,7 +296,11 @@ test.describe('Process docking', () => {
     expect(processId).toBeTruthy();
     const cards = await dockCards(page).count();
 
-    const title = (await pane.getByTestId('pane-title').boundingBox())!;
+    // The split slides open, and the split buttons take a press for themselves: they cover the middle of a title that
+    // is still narrow. The mark at its left end does not move while the pane grows, and is never under them.
+    const handle = pane.getByTestId('pane-title').locator('.orb-slot');
+    await handle.hover();
+    const title = (await handle.boundingBox())!;
     await page.mouse.move(title.x + title.width / 2, title.y + title.height / 2);
     await page.mouse.down();
     await page.mouse.move(title.x + title.width / 2 + 30, title.y + title.height / 2 + 10, { steps: 5 });
@@ -368,6 +372,10 @@ test.describe('Docking an inline terminal on a WSL tab', () => {
 
   test.afterAll(async () => {
     await wslContext?.close();
+    // The layout is shared: this page's WSL tab is on the worker page's desktop too, in front. Left
+    // there, the specs that follow run on the distro (`/x cmd` was "not found on the host's PATH" in
+    // stalled-requests). Their reset re-establishes the local page after this.
+    if (wslContext) await closeAllSessions();
   });
 
   test('a running inline terminal docks to the rail and comes back attached to the same process', async () => {

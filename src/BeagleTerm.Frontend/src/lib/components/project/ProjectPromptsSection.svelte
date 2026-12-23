@@ -7,6 +7,7 @@
    */
   import type { ProjectView } from '$lib/types/project-summary';
   import { hostLabelOf } from '$lib/utils/host-name';
+  import ShowTerminalButton from './ShowTerminalButton.svelte';
   import { agoText, durationText, promptHeadline, runText, TURN_OUTCOME_WORD } from '$lib/utils/project-summary';
 
   interface Props {
@@ -18,15 +19,10 @@
   let { project, now, onFocusTerminal }: Props = $props();
 
   let open = $state<Record<string, boolean>>({});
-  let notShown = $state<string | null>(null);
   const runsById = $derived(new Map(project.checks.recent.map((r) => [r.id, r])));
 
   function toggle(id: string) {
     open = { ...open, [id]: !open[id] };
-  }
-
-  function focus(id: string, processId: string, hostKey: string) {
-    notShown = onFocusTerminal?.(processId, hostKey) === false ? id : null;
   }
 </script>
 
@@ -43,7 +39,7 @@
     <ol class="turns">
       {#each project.turns as t (t.hostKey + '/' + t.id)}
         {@const expanded = open[t.hostKey + '/' + t.id] === true}
-        <li class="turn outcome-{t.outcome}" data-testid="project-turn" data-turn-id={t.id}>
+        <li class="turn outcome-{t.outcome}" data-testid="project-turn" data-turn-id={t.id} data-process-id={t.processId}>
           <button type="button" class="head" aria-expanded={expanded} onclick={() => toggle(t.hostKey + '/' + t.id)}>
             <span class="caret" aria-hidden="true">{expanded ? '▾' : '▸'}</span>
             <span class="prompt">{promptHeadline(t.prompt)}</span>
@@ -80,9 +76,8 @@
                 <p class="muted">The turn wrote no files and started no checks or operations.</p>
               {/if}
               {#if onFocusTerminal && t.live}
-                <button type="button" class="act" onclick={() => focus(t.id, t.processId, t.hostKey)}>Show terminal</button>
+                <ShowTerminalButton processId={t.processId} label="Show terminal" onShow={() => onFocusTerminal(t.processId, t.hostKey)} />
               {/if}
-              {#if notShown === t.id}<span class="muted" role="status">not on a desktop in this window</span>{/if}
             </div>
           {/if}
         </li>
@@ -129,8 +124,7 @@
     background: var(--surface-hover);
   }
 
-  .head:focus-visible,
-  .act:focus-visible {
+  .head:focus-visible {
     outline: 2px solid var(--focus-ring);
     outline-offset: -2px;
   }
@@ -185,16 +179,5 @@
 
   .muted {
     color: var(--text-subtle);
-  }
-
-  .act {
-    margin-top: 4px;
-    background: none;
-    border: 1px solid var(--border-strong);
-    border-radius: 4px;
-    color: var(--text-primary);
-    cursor: pointer;
-    font: inherit;
-    padding: 0 8px;
   }
 </style>

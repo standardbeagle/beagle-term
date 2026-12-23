@@ -5,6 +5,7 @@ using BeagleTerm.Layout;
 using BeagleTerm.Pty.Transport;
 using BeagleTerm.Store;
 using BeagleTerm.Terminal;
+using BeagleTerm.Utilities;
 
 namespace BeagleTerm.App.Handlers;
 
@@ -68,6 +69,13 @@ internal interface IDesktopBackend
     Task SetHomeHostAsync(string id, string homeHostKey);
     Task ReorderAsync(int fromIndex, int toIndex);
     Task SetActiveAsync(string id);
+    /// <summary>
+    /// The active tab among <paramref name="attached"/>, the tabs of every host a restore listed (this computer's first):
+    /// the remembered one if it is there, else the first, which is remembered from then on. Asked once everything is
+    /// listed. Each listing used to decide it, and this computer's comes first, so a reload in front of an SSH or WSL
+    /// desktop came back on a local one.
+    /// </summary>
+    string? SettleActive(IReadOnlyList<string> attached);
     Task AddProcessAsync(string desktopId, DesktopProcess process);
     Task RemoveProcessAsync(string processId);
     Task SetForegroundAsync(string desktopId, string processId);
@@ -159,6 +167,7 @@ internal sealed class LocalDesktopBackend(LayoutService layout) : IDesktopBacken
     public Task SetHomeHostAsync(string id, string homeHostKey) { layout.SetHomeHost(id, homeHostKey); return Task.CompletedTask; }
     public Task ReorderAsync(int fromIndex, int toIndex) { layout.ReorderDesktop(fromIndex, toIndex); return Task.CompletedTask; }
     public Task SetActiveAsync(string id) { layout.SetActiveDesktop(id); return Task.CompletedTask; }
+    public string? SettleActive(IReadOnlyList<string> attached) => layout.GetLayout().ActiveDesktopId;
     public Task AddProcessAsync(string desktopId, DesktopProcess process) { layout.AddProcess(desktopId, process); return Task.CompletedTask; }
     public Task RemoveProcessAsync(string processId) { layout.RemoveProcess(processId); return Task.CompletedTask; }
     public Task SetForegroundAsync(string desktopId, string processId) { layout.SetForeground(desktopId, processId); return Task.CompletedTask; }
@@ -261,6 +270,9 @@ internal sealed partial class DaemonDesktopBackend : IDesktopBackend
     /// or wait on one: a host that misses the budget is greyed out and asked again later.
     /// </summary>
     private readonly TimeSpan _listBudget;
+
+    /// <summary>The instance this window is, which decides whether <see cref="ClearAsync"/> may end terminals.</summary>
+    internal string Instance { get; init; } = BeagleTermPaths.InstanceName;
 
     /// <summary>Told the host the user opened something on and the disconnects their window had heard of. Null: no host is ever held.</summary>
     public Action<string, IReadOnlyCollection<string>>? HostOpenedByUser { get; init; }
@@ -403,10 +415,16 @@ internal sealed partial class DaemonDesktopBackend : IDesktopBackend
         }
 
         var attached = desktops.Where(d => d.DetachedAt is null).ToList();
+        // One host's listing never decides which tab is active: the active one may be another host's (SettleActive).
         var active = attached.FirstOrDefault(d => d.Id == _activeId)?.Id ?? (host is null ? attached.FirstOrDefault()?.Id : null);
-        if (host is null) _activeId = active;
         var shaped = desktops.Select((d, i) => d with { SortOrder = i, IsActive = d.Id == active }).ToList();
         return new LayoutSnapshot(shaped, active);
+    }
+
+    public string? SettleActive(IReadOnlyList<string> attached)
+    {
+        if (_activeId is null || !attached.Contains(_activeId)) _activeId = attached.FirstOrDefault();
+        return _activeId;
     }
 
     public async Task<DesktopSnapshot?> FindDesktopAsync(string id, string? hostHint = null)
@@ -642,9 +660,10 @@ internal sealed partial class DaemonDesktopBackend : IDesktopBackend
     public async Task ClearAsync()
     {
         // Forget each host's daemon's desktops one by one, through the same RPC a user's
-        // shutdown ends in — there is deliberately no wholesale-wipe RPC on a daemon.
-        // Rows only (force): a test reset has already ended the sessions its own way, and must not
-        // be refused over a record on a host it cannot verify.
+        // shutdown ends in — there is deliberately no RPC that wipes a daemon's desktops, and the
+        // one that ends its terminals exists on a test instance only.
+        // Rows only (force): a test reset must not be refused over a record on a host it cannot verify.
+        await EndTerminalsForTestsAsync(null).ConfigureAwait(false);
         foreach (var d in await ListAsync(null).ConfigureAwait(false))
             await CallAsync(null, "desktop.shutdown", new { id = d.Id, force = true }).ConfigureAwait(false);
 
@@ -660,6 +679,7 @@ internal sealed partial class DaemonDesktopBackend : IDesktopBackend
         {
             try
             {
+                await EndTerminalsForTestsAsync(host).ConfigureAwait(false);
                 foreach (var d in await ListAsync(host).ConfigureAwait(false))
                     await CallAsync(host, "desktop.shutdown", new { id = d.Id, force = true }, _listBudget).ConfigureAwait(false);
             }
@@ -671,5 +691,22 @@ internal sealed partial class DaemonDesktopBackend : IDesktopBackend
         _desktopHost.Clear(); _processHost.Clear(); _attachmentHost.Clear();
         _processDesktop.Clear(); _attachmentDesktop.Clear(); _rows.Clear();
         _activeId = null;
+    }
+
+    /// <summary>
+    /// On a test instance, ends every terminal of <paramref name="host"/>'s daemon (<c>sm.resetForTests</c>), before its
+    /// rows are forgotten. The caller has ended the sessions this window has a context for, and a terminal tile has none:
+    /// its shell outlived every reset, and the dock lists a terminal no desktop shows. Any other instance is never asked,
+    /// and its daemon does not have the method.
+    /// </summary>
+    private async Task EndTerminalsForTestsAsync(string? host)
+    {
+        if (!BeagleTermPaths.IsTestInstance(Instance)) return;
+        try { await CallAsync(host, "sm.resetForTests", new { }, _listBudget).ConfigureAwait(false); }
+        // A remote host that does not answer (Away) is skipped whole by the caller, not asked again for its desktops.
+        catch (DesktopHostException ex) when (ex.Away is null)
+        {
+            DiagnosticLog.Log($"[DaemonDesktopBackend] reset: could not end the terminals on {host ?? "this computer"}: {ex.Message}");
+        }
     }
 }

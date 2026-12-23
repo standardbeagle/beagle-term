@@ -218,10 +218,10 @@ public class WindowsShellTests
         fake.AddPwsh("7-preview");
         var seven = fake.AddPwsh("7");
 
-        var launch = await fake.Host().ResolveAsync(WindowsShellCommand.Pwsh, ["-NoProfile"], "/tmp", CancellationToken.None);
+        var launch = await fake.Host().ResolveAsync(WindowsShellCommand.Pwsh, ["-NoProfile"], "/usr", CancellationToken.None);
         Assert.Equal(seven, launch.Executable);
         Assert.Equal(["-NoLogo", "-NoProfile"], launch.Args); // nothing about execution policy: Windows decides
-        Assert.Equal("/tmp", launch.Cwd);                      // interop gives it \\wsl.localhost\<distro>\tmp
+        Assert.Equal("/usr", launch.Cwd);                      // interop gives it \\wsl.localhost\<distro>\usr
 
         var cmd = await fake.Host().ResolveAsync(WindowsShellCommand.Cmd, null, "/", CancellationToken.None);
         Assert.Equal(Path.Combine(fake.System32, "cmd.exe"), cmd.Executable);
@@ -235,7 +235,7 @@ public class WindowsShellTests
         using var fake = new FakeHost();
         var onDrive = Directory.CreateDirectory(Path.Combine(fake.Mount, "src")).FullName;
         Task<WindowsShellLaunch> In(string cwd) => fake.Host().ResolveAsync(WindowsShellCommand.Cmd, null, cwd, CancellationToken.None);
-        Assert.Equal(Path.Combine(fake.Mount, "Users/dev"), (await In("/tmp")).Cwd);
+        Assert.Equal(Path.Combine(fake.Mount, "Users/dev"), (await In("/usr")).Cwd);
         Assert.Equal(onDrive, (await In(onDrive)).Cwd);
         Assert.Equal(Path.Combine(fake.Mount, "Users/dev"), (await In(onDrive + "/gone")).Cwd);
     }
@@ -248,9 +248,9 @@ public class WindowsShellTests
         using var fake = new FakeHost();
         fake.AddPwsh();
         Task<WindowsShellLaunch> In(string cwd) => fake.Host().ResolveAsync(WindowsShellCommand.Pwsh, null, cwd, CancellationToken.None);
-        Assert.Equal("/tmp", (await In("/tmp")).Cwd);
+        Assert.Equal("/usr", (await In("/usr")).Cwd);
         fake.Write("unreachable", "");
-        Assert.Equal(Path.Combine(fake.Mount, "Users/dev"), (await In("/tmp")).Cwd);
+        Assert.Equal(Path.Combine(fake.Mount, "Users/dev"), (await In("/usr")).Cwd);
         Assert.Equal(fake.Mount, (await In(fake.Mount)).Cwd); // a drive's folder is never asked about
     }
 
@@ -368,7 +368,7 @@ public class WindowsShellTests
         sm.SpawnPtyAsync = (o, ct) => { started = o; return spawn(o, ct); };
         var exited = new TaskCompletionSource<int>(TaskCreationOptions.RunContinuationsAsynchronously);
 
-        var managed = await sm.SpawnProcessAsync("windows:cmd", null, 80, 24, (_, _, code) => exited.TrySetResult(code), cwdOverride: "/tmp");
+        var managed = await sm.SpawnProcessAsync("windows:cmd", null, 80, 24, (_, _, code) => exited.TrySetResult(code), cwdOverride: "/usr");
 
         // Straight, not under the job-control bash, and recorded as asked so a restart resolves it again.
         Assert.Equal(Path.Combine(fake.System32, "cmd.exe"), started!.App);

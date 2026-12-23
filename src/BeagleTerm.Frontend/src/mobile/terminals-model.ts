@@ -7,6 +7,7 @@
  * is listed too, offering "New terminal here".
  */
 import { ACTIVITY_STATE_LABEL, type ActivityState } from '$lib/utils/activity-state';
+import { noStatusWord } from '$lib/utils/activity-why';
 import { isQuiet, LOCAL_HOST, terminalName, type TerminalActivity } from './inbox-model';
 
 /** A project a host's daemon knows (`project:list`), as the phone holds it. */
@@ -27,6 +28,8 @@ export interface TerminalCard {
   state: ActivityState;
   /** The state in words (the shared labels; an idle agent waits for its next prompt, an idle shell is just idle). */
   label: string;
+  /** An agent whose state the daemon does not know: its own section, never counted as idle. */
+  noStatus: boolean;
   /** What it is called: its title, else the agent, else "Terminal". */
   name: string;
   /** One short line of what it last said or is asking. */
@@ -91,12 +94,14 @@ function cardLabel(a: TerminalActivity, state: ActivityState): string {
 
 export function toCard(a: TerminalActivity, now: number, reachable = true, placeName?: string | null): TerminalCard {
   const state = cardState(a, now, reachable);
+  const unknown = reachable && !a.outcome ? noStatusWord(a.agent, a.state, a.why) : null;
   const line = (state === 'needs-input' ? a.evidence : null) ?? a.outcome?.said ?? a.evidence ?? null;
   return {
     processId: a.processId,
     activity: a,
     state,
-    label: cardLabel(a, state),
+    label: unknown ?? cardLabel(a, state),
+    noStatus: unknown !== null,
     // The daemon's name for it first (docs/design/terminal-names.md): the name the window shows too.
     name: a.name ?? a.title ?? placeName ?? (a.agent || !a.program ? terminalName(a) : a.program),
     line: line?.trim() ? line.trim() : null,

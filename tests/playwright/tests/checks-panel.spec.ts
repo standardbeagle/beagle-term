@@ -45,6 +45,11 @@ test.beforeEach(async ({ localPage }) => {
   await resetAppState(localPage);
 });
 
+// The page and its shell are shared with the specs after this one: leave the folder before it is deleted.
+test.afterEach(async ({ localPage }) => {
+  await runCommand(localPage, 'Set-Location ~');
+});
+
 const chip = (page: Page) => page.locator(`${active}[data-testid="execution-checks-chip"]`).last();
 const widget = (page: Page) => page.locator('[data-testid="checks-widget"]').last();
 const buildRow = (page: Page) => widget(page).locator('[data-testid="check-row"][data-kind="build"]');
@@ -64,7 +69,8 @@ test('a failing build is recognised, opened at its line, fixed and rerun to a pa
   await chip(page).click();
   await expect(widget(page)).toBeVisible({ timeout: 10_000 });
   await expect(buildRow(page)).toHaveAttribute('data-state', 'failed');
-  await expect(buildRow(page).locator('.state-ring')).toHaveAttribute('data-state', 'needs-input');
+  // Errors in the code are what the build is for: shown as failed, but nobody is called over (checks.ts, `outcome.alerts`).
+  await expect(buildRow(page).locator('.state-ring')).toHaveAttribute('data-state', 'ready');
   const location = buildRow(page).locator('[data-testid="check-diagnostic-location"]').first();
   await expect(location).toContainText('Program.cs:3');
 

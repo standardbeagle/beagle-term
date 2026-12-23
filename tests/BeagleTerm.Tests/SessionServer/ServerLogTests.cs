@@ -14,15 +14,31 @@ namespace BeagleTerm.Tests.Sessions;
 /// </summary>
 public class ServerLogTests
 {
-    private static readonly string Home = Path.Combine(Path.GetTempPath(), "beagle-home");
+    private static readonly string Home = Path.GetFullPath("/work/beagle-home"); // only a name: never created
+
+    /// <summary>
+    /// The daemon's rule on a machine that configures nothing. This test host points BEAGLE_LOG_DIR at its
+    /// own root, so the default rule is asked of unconfigured settings; <see cref="ServerLog.ResolveLogPath"/>
+    /// asks the same rule of the process's own (<c>TheDaemonAsksTheRuleOfItsOwnSettings</c>).
+    /// </summary>
+    private static string Resolve(string? overridePath, string? instance, string home) =>
+        BeagleTermPaths.ServerLogPathFor(overridePath, instance, home, TestPathSettingsIsolation.Unconfigured(home));
+
+    [Fact]
+    public void TheDaemonAsksTheRuleOfItsOwnSettings()
+    {
+        foreach (var instance in new[] { null, "default", "e2e" })
+            Assert.Equal(BeagleTermPaths.ServerLogPathFor(null, instance, Home, PathSettings.Current),
+                ServerLog.ResolveLogPath(null, instance, Home));
+    }
 
     [Fact]
     public void TheDefaultInstanceKeepsTheHistoricalPath()
     {
         var historical = Path.Combine(Home, ".beagle-term", "server.log");
-        Assert.Equal(historical, ServerLog.ResolveLogPath(null, null, Home));
-        Assert.Equal(historical, ServerLog.ResolveLogPath(null, "", Home));
-        Assert.Equal(historical, ServerLog.ResolveLogPath(null, BeagleTermPaths.DefaultInstance, Home));
+        Assert.Equal(historical, Resolve(null, null, Home));
+        Assert.Equal(historical, Resolve(null, "", Home));
+        Assert.Equal(historical, Resolve(null, BeagleTermPaths.DefaultInstance, Home));
     }
 
     /// <summary>
@@ -33,11 +49,11 @@ public class ServerLogTests
     [Fact]
     public void ANamedInstanceLogsInItsOwnServerDirectory_NotTheDefaultInstances()
     {
-        var e2e = ServerLog.ResolveLogPath(null, "e2e", Home);
+        var e2e = Resolve(null, "e2e", Home);
 
         Assert.Equal(Path.Combine(Home, ".beagle-term-e2e", "server.log"), e2e);
         Assert.NotEqual(Path.Combine(Home, ".beagle-term"), Path.GetDirectoryName(e2e));
-        Assert.NotEqual(e2e, ServerLog.ResolveLogPath(null, "work", Home));
+        Assert.NotEqual(e2e, Resolve(null, "work", Home));
     }
 
     [Fact]
@@ -50,7 +66,7 @@ public class ServerLogTests
             var layout = BeagleTerm.Pty.Transport.RemoteHostLayout.For(instance);
             Assert.Equal(
                 Path.Combine(Home, layout.ServerDirName, "server.log"),
-                ServerLog.ResolveLogPath(null, instance, Home));
+                Resolve(null, instance, Home));
             Assert.Equal($"$HOME/{layout.ServerDirName}/server.log", layout.ServerLogPath);
         }
     }
@@ -60,34 +76,26 @@ public class ServerLogTests
     {
         // The same normalisation BeagleTermPaths applies to the data directory and socket, so
         // a caller-supplied name cannot pick a path.
-        Assert.Equal(Path.Combine(Home, ".beagle-term-a-b", "server.log"), ServerLog.ResolveLogPath(null, "../A/B", Home));
+        Assert.Equal(Path.Combine(Home, ".beagle-term-a-b", "server.log"), Resolve(null, "../A/B", Home));
     }
 
     [Fact]
     public void ASmallFileIsNotRotated()
     {
-        var dir = Directory.CreateTempSubdirectory("beagle-serverlog-");
-        try
-        {
-            var path = Path.Combine(dir.FullName, "server.log");
-            File.WriteAllText(path, "short");
+        using var dir = TestTempDir.Create("serverlog");
+        var path = Path.Combine(dir.Path, "server.log");
+        File.WriteAllText(path, "short");
 
-            Assert.False(ServerLog.RotateIfOversized(path, maxBytes: 1024));
-            Assert.True(File.Exists(path));
-            Assert.False(File.Exists(path + ".1"));
-        }
-        finally { dir.Delete(recursive: true); }
+        Assert.False(ServerLog.RotateIfOversized(path, maxBytes: 1024));
+        Assert.True(File.Exists(path));
+        Assert.False(File.Exists(path + ".1"));
     }
 
     [Fact]
     public void AMissingFileIsNotRotated()
     {
-        var dir = Directory.CreateTempSubdirectory("beagle-serverlog-");
-        try
-        {
-            Assert.False(ServerLog.RotateIfOversized(Path.Combine(dir.FullName, "server.log"), maxBytes: 1));
-        }
-        finally { dir.Delete(recursive: true); }
+        using var dir = TestTempDir.Create("serverlog");
+        Assert.False(ServerLog.RotateIfOversized(Path.Combine(dir.Path, "server.log"), maxBytes: 1));
     }
 
     // ---- log path override --------------------------------------------------------------------
@@ -106,17 +114,17 @@ public class ServerLogTests
     [Fact]
     public void ResolveLogPath_UsesTheOverrideWhenSet_AndTheInstanceFileOtherwise()
     {
-        var home = Path.Combine(Path.GetTempPath(), "beagle-home");
+        var home = Home;
 
         Assert.Equal(
             Path.Combine(home, ".beagle-term", "server.log"),
-            ServerLog.ResolveLogPath(null, null, home));
+            Resolve(null, null, home));
         Assert.Equal(
             Path.Combine(home, ".beagle-term-e2e", "server.log"),
-            ServerLog.ResolveLogPath("  ", "e2e", home));
+            Resolve("  ", "e2e", home));
 
-        var overridePath = Path.Combine(Path.GetTempPath(), "elsewhere", "daemon.log");
-        Assert.Equal(Path.GetFullPath(overridePath), ServerLog.ResolveLogPath(overridePath, "e2e", home));
+        var overridePath = Path.GetFullPath("/work/elsewhere/daemon.log");
+        Assert.Equal(Path.GetFullPath(overridePath), Resolve(overridePath, "e2e", home));
     }
 
     // ---- rotation backoff ----------------------------------------------------------------------
@@ -171,19 +179,15 @@ public class ServerLogTests
     [Fact]
     public void AnOversizedFileBecomesTheBackup_ReplacingThePreviousOne()
     {
-        var dir = Directory.CreateTempSubdirectory("beagle-serverlog-");
-        try
-        {
-            var path = Path.Combine(dir.FullName, "server.log");
-            File.WriteAllText(path + ".1", "old backup");
-            File.WriteAllText(path, new string('x', 64));
+        using var dir = TestTempDir.Create("serverlog");
+        var path = Path.Combine(dir.Path, "server.log");
+        File.WriteAllText(path + ".1", "old backup");
+        File.WriteAllText(path, new string('x', 64));
 
-            Assert.True(ServerLog.RotateIfOversized(path, maxBytes: 64));
+        Assert.True(ServerLog.RotateIfOversized(path, maxBytes: 64));
 
-            Assert.False(File.Exists(path), "the current file moves aside so a fresh one starts");
-            Assert.Equal(new string('x', 64), File.ReadAllText(path + ".1"));
-        }
-        finally { dir.Delete(recursive: true); }
+        Assert.False(File.Exists(path), "the current file moves aside so a fresh one starts");
+        Assert.Equal(new string('x', 64), File.ReadAllText(path + ".1"));
     }
 
     // ---- the history bound ---------------------------------------------------------------
@@ -215,7 +219,7 @@ public class ServerLogTests
     [Fact]
     public void ARotationShiftsEveryBackup_AndDropsOnlyTheOldest()
     {
-        var dir = Directory.CreateTempSubdirectory("beagle-serverlog-");
+        var dir = TestTemp.CreateSubdirectory("serverlog-");
         try
         {
             var path = Path.Combine(dir.FullName, "server.log");
@@ -240,7 +244,7 @@ public class ServerLogTests
     [Fact]
     public void BackupsBeyondALoweredBoundAreRemovedAtTheNextRotation()
     {
-        var dir = Directory.CreateTempSubdirectory("beagle-serverlog-");
+        var dir = TestTemp.CreateSubdirectory("serverlog-");
         try
         {
             var path = Path.Combine(dir.FullName, "server.log");
@@ -262,7 +266,7 @@ public class ServerLogTests
     [Fact]
     public void ASmallFileIsNotRotatedByTheBoundedRotationEither()
     {
-        var dir = Directory.CreateTempSubdirectory("beagle-serverlog-");
+        var dir = TestTemp.CreateSubdirectory("serverlog-");
         try
         {
             var path = Path.Combine(dir.FullName, "server.log");
@@ -308,27 +312,23 @@ public class ServerLogTests
         // nulled LogPath and silenced the daemon for its whole life. On Windows the holder below
         // makes the move fail; elsewhere the rename succeeds under an open handle. Either way
         // the daemon must come out of startup with a writer and the failure only in the backoff.
-        var dir = Directory.CreateTempSubdirectory("beagle-serverlog-startup-");
-        try
-        {
-            var path = Path.Combine(dir.FullName, "server.log");
-            // Sized, not filled: SetLength gets an oversized file without allocating 5 MB.
-            using (var seed = new FileStream(path, FileMode.Create, FileAccess.Write))
-                seed.SetLength(ServerLog.MaxBytes + 1);
+        using var dir = TestTempDir.Create("serverlog");
+        var path = Path.Combine(dir.Path, "server.log");
+        // Sized, not filled: SetLength gets an oversized file without allocating 5 MB.
+        using (var seed = new FileStream(path, FileMode.Create, FileAccess.Write))
+            seed.SetLength(ServerLog.MaxBytes + 1);
 
-            using var holder = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
-            var backoff = new ServerLog.RotateBackoff(TimeSpan.FromSeconds(60), growth: 1000);
+        using var holder = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
+        var backoff = new ServerLog.RotateBackoff(TimeSpan.FromSeconds(60), growth: 1000);
 
-            using var writer = ServerLog.OpenForStartup(path, backoff, DateTime.UtcNow);
+        using var writer = ServerLog.OpenForStartup(path, backoff, DateTime.UtcNow);
 
-            Assert.NotNull(writer);
-            ServerLog.WriteLine(writer!, "after-startup\n");
-            writer.Dispose();
-            Assert.Contains("after-startup", File.ReadAllText(path));
-            if (OperatingSystem.IsWindows())
-                Assert.True(backoff.IsBackingOff, "the refused move is recorded, not fatal");
-        }
-        finally { dir.Delete(recursive: true); }
+        Assert.NotNull(writer);
+        ServerLog.WriteLine(writer!, "after-startup\n");
+        writer.Dispose();
+        Assert.Contains("after-startup", File.ReadAllText(path));
+        if (OperatingSystem.IsWindows())
+            Assert.True(backoff.IsBackingOff, "the refused move is recorded, not fatal");
     }
 
     [Fact]
@@ -337,22 +337,18 @@ public class ServerLogTests
         // FileMode.Append on Windows seeks once at open and then writes at a tracked position,
         // so two daemons of the same instance (the E2E restart overlap) clobbered each other's
         // lines. WriteLine re-seeks to the end before every write.
-        var dir = Directory.CreateTempSubdirectory("beagle-serverlog-shared-");
-        try
+        using var dir = TestTempDir.Create("serverlog");
+        var path = Path.Combine(dir.Path, "server.log");
+        using (var a = ServerLog.Open(path))
+        using (var b = ServerLog.Open(path))
         {
-            var path = Path.Combine(dir.FullName, "server.log");
-            using (var a = ServerLog.Open(path))
-            using (var b = ServerLog.Open(path))
-            {
-                ServerLog.WriteLine(a, "a-1\n");
-                ServerLog.WriteLine(b, "b-1\n");
-                ServerLog.WriteLine(a, "a-2\n");
-                ServerLog.WriteLine(b, "b-2\n");
-            }
-
-            var lines = File.ReadAllLines(path);
-            Assert.Equal(new[] { "a-1", "b-1", "a-2", "b-2" }, lines);
+            ServerLog.WriteLine(a, "a-1\n");
+            ServerLog.WriteLine(b, "b-1\n");
+            ServerLog.WriteLine(a, "a-2\n");
+            ServerLog.WriteLine(b, "b-2\n");
         }
-        finally { dir.Delete(recursive: true); }
+
+        var lines = File.ReadAllLines(path);
+        Assert.Equal(new[] { "a-1", "b-1", "a-2", "b-2" }, lines);
     }
 }

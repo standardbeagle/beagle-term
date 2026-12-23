@@ -28,13 +28,22 @@ vi.mock('$lib/stores/rpc', () => ({
   }
 }));
 
+// Where a terminal is, and putting it on a desktop, is show-terminal.test.ts's; here only what the panel asks and says.
+const { where } = vi.hoisted(() => ({ where: { place: null as string | null, on: null as string | null, reason: 'No desktop here shows it.' } }));
+vi.mock('$lib/stores/show-terminal', () => ({
+  pressShowTerminal: async (_id: string, show: () => boolean) => (show() ? null : where.reason),
+  wouldPlaceOn: () => where.place,
+  shownOn: () => where.on
+}));
+
 import { mount, unmount, tick, flushSync } from 'svelte';
 import ProjectPanel from './ProjectPanel.svelte';
+import { askNavView } from '$lib/stores/view-nav';
 import ProjectDockLines from './ProjectDockLines.svelte';
 import ProjectPromptsSection from './ProjectPromptsSection.svelte';
 import ProjectResourcesSection from './ProjectResourcesSection.svelte';
 import { fixtureReply, NOW } from './project-fixtures';
-import { projectSummaryStore, projectPanel } from '$lib/stores/project-summary.svelte';
+import { projectWithTerminal, projectPanel, projectSummaryStore } from '$lib/stores/project-summary.svelte';
 import { mergeProjects, parseSummaryHosts } from '$lib/utils/project-summary';
 import { uiActionsStore } from '$lib/stores/ui-actions.svelte';
 
@@ -63,8 +72,7 @@ function q<T extends Element = HTMLElement>(sel: string): T {
 }
 
 /** A detail ask answers with the asked host's part only, as the backend does. */
-function detailAnswer(payload: Record<string, unknown>) {
-  const reply = fixtureReply();
+function detailAnswer(payload: Record<string, unknown>, reply = fixtureReply()) {
   const hosts = payload.hostKey ? reply.hosts.filter((h) => h.hostKey === payload.hostKey) : reply.hosts;
   return Promise.resolve({ ok: true, value: { hosts } });
 }
@@ -76,6 +84,7 @@ beforeEach(() => {
   answers['project:summary'] = detailAnswer;
   projectSummaryStore.reset();
   projectPanel.close();
+  where.place = where.on = null;
 });
 
 afterEach(() => {
@@ -98,7 +107,7 @@ describe('ProjectDockLines', () => {
     expect([...lines[0].querySelectorAll<HTMLElement>('[data-badge]')].map((b) => b.dataset.badge))
       .toEqual(['waiting', 'notices', 'agents', 'running', 'failed']);
     expect(lines[0].querySelectorAll('[data-testid="project-run-sparkline"] rect')).toHaveLength(4);
-    expect(lines[0].getAttribute('aria-label')).toContain('Needs you');
+    expect(lines[0].getAttribute('aria-label')).toContain('Needs you, Trust this folder?');
     lines[0].click();
     expect(onOpen).toHaveBeenCalledWith('origin:github.com/acme/web');
   });
@@ -113,7 +122,7 @@ describe('ProjectDockLines', () => {
 });
 
 describe('ProjectPanel', () => {
-  it('asks each host the project lives on for it in detail, and draws all six sections from the merge', async () => {
+  it('asks each host the project lives on for it in detail, and draws every section from the merge', async () => {
     projectSummaryStore.apply(parseSummaryHosts(fixtureReply()));
     render(ProjectPanel, { projectKey: 'origin:github.com/acme/web', onClose: vi.fn() });
     await settle();
@@ -123,15 +132,98 @@ describe('ProjectPanel', () => {
       ['local', 'origin:github.com/acme/web'], ['wsl:Ubuntu', 'origin:github.com/acme/web']
     ]);
     expect(q('#project-panel-title').textContent).toBe('web');
-    expect(all('section h3').map((h) => h.textContent)).toEqual(['Timing', 'Agents', 'Resources', 'Tests & Builds', 'Features', 'Prompts']);
-    expect(q('[data-testid="project-needs-input"]').textContent).toContain('now, for 4m');
-    expect(all('[data-testid="project-terminal"]').map((t) => t.dataset.processId)).toEqual(['claude-1', 'sh-1', 'codex-1']);
+    expect(all('section h3').map((h) => h.textContent)).toEqual(
+      ['Waiting on you', 'Also here', 'Tests & Builds', 'Prompts', 'Features', 'Timing', 'Resources']);
+    expect(all('[data-testid="project-terminal"]').map((t) => t.dataset.processId)).toEqual(['claude-1', 'sh-1']);
     expect(all('[data-testid="project-resource-row"]')).toHaveLength(3);
     expect(q('[data-testid="project-trend"]').dataset.direction).toBe('improving');
     expect(q('[data-testid="project-flaky"]').textContent).toContain('Login.retries');
     expect(all('[data-testid="project-feature"]').map((f) => f.textContent)).toEqual(
       [expect.stringContaining('fix login'), expect.stringContaining('worktree')]);
     expect(all('[data-testid="project-turn"]').map((t) => t.dataset.turnId)).toEqual(['turn-2', 'turn-1']);
+  });
+
+  it('leads with the question, who asks it and one button; says the wait once', async () => {
+    where.place = 'Desktop 1';
+    const onFocusTerminal = vi.fn(() => true);
+    projectSummaryStore.apply(parseSummaryHosts(fixtureReply()));
+    render(ProjectPanel, { projectKey: 'origin:github.com/acme/web', onClose: vi.fn(), onFocusTerminal });
+    await settle();
+
+    const row = q('[data-testid="project-waiting-row"]');
+    expect(row.dataset.processId).toBe('codex-1');
+    expect(row.querySelector('[data-testid="project-ask"]')!.textContent).toBe('Trust this folder?');
+    expect(row.textContent).toContain('/home/u/web-wt');
+    expect(row.textContent).toContain('Opens on Desktop 1.');
+    // Said once in the whole panel, and never as a count beside the name.
+    expect(q('.project-panel').textContent!.match(/waiting on you|needs you/gi)).toHaveLength(1);
+    expect(q('[data-testid="project-panel-summary"]').textContent).not.toMatch(/need|agent/i);
+    // One filled button, and it is the question's.
+    expect(all('.act.primary').map((b) => b.textContent)).toEqual(['Answer in its terminal']);
+    row.querySelector<HTMLButtonElement>('[data-testid="show-terminal"]')!.click();
+    await settle();
+    expect(onFocusTerminal).toHaveBeenCalledWith('codex-1', 'wsl:Ubuntu');
+  });
+
+  it('keeps the tests, prompts and figures behind one line while something waits, and opens them on a press', async () => {
+    const reply = fixtureReply();
+    reply.hosts[0].summary!.projects[0].checks.trends[0].outcomes = ['passed', 'failed'];
+    answers['project:summary'] = (payload) => detailAnswer(payload, reply);
+    projectSummaryStore.apply(parseSummaryHosts(reply));
+    render(ProjectPanel, { projectKey: 'origin:github.com/acme/web', onClose: vi.fn(), pollMs: 20 });
+    await settle();
+    const line = q<HTMLButtonElement>('[data-testid="project-details-line"]');
+    const details = q<HTMLElement>('#project-panel-details');
+    expect([line.getAttribute('aria-expanded'), details.hidden]).toEqual(['false', true]);
+    expect(line.textContent).toContain('1 check failed');
+    expect(details.querySelectorAll('section')).toHaveLength(5);
+    expect(details.querySelector('[data-testid="project-waiting-row"], [data-testid="project-terminal"]')).toBeNull();
+    line.click();
+    flushSync();
+    expect([line.getAttribute('aria-expanded'), details.hidden]).toEqual(['true', false]);
+    // The hosts' next answers leave it as the user put it.
+    const before = asked.length;
+    await vi.waitFor(() => expect(asked.length).toBeGreaterThan(before + 2));
+    await settle();
+    expect(q<HTMLElement>('#project-panel-details').hidden).toBe(false);
+  });
+
+  it('a question that arrives while the figures are read does not fold them away', async () => {
+    const quiet = fixtureReply();
+    quiet.hosts[1].summary!.projects[0].terminals[0].state = 'working';
+    let reply = quiet;
+    answers['project:summary'] = (payload) => detailAnswer(payload, reply);
+    projectSummaryStore.apply(parseSummaryHosts(quiet));
+    render(ProjectPanel, { projectKey: 'origin:github.com/acme/web', onClose: vi.fn(), pollMs: 20 });
+    await settle();
+    expect(all('[data-testid="project-details-line"]')).toHaveLength(0);
+    expect(q<HTMLElement>('#project-panel-details').hidden).toBe(false);
+    reply = fixtureReply();
+    await vi.waitFor(() => expect(all('[data-testid="project-waiting-row"]')).toHaveLength(1));
+    flushSync();
+    expect(q<HTMLElement>('#project-panel-details').hidden).toBe(false);
+    q('[data-testid="project-details-line"]').click();
+    flushSync();
+    expect(q<HTMLElement>('#project-panel-details').hidden).toBe(true);
+  });
+
+  it('says why when the window cannot open the terminal', async () => {
+    projectSummaryStore.apply(parseSummaryHosts(fixtureReply()));
+    render(ProjectPanel, { projectKey: 'origin:github.com/acme/web', onClose: vi.fn(), onFocusTerminal: () => false });
+    await settle();
+    const row = q('[data-testid="project-waiting-row"]');
+    row.querySelector<HTMLButtonElement>('[data-testid="show-terminal"]')!.click();
+    await settle();
+    expect(row.querySelector('[role="status"]')!.textContent).toBe('No desktop here shows it.');
+  });
+
+  it('has no waiting section when nothing waits, and names the state beside the project', async () => {
+    projectSummaryStore.apply(parseSummaryHosts(fixtureReply()));
+    render(ProjectPanel, { projectKey: 'local:local|/w/api', onClose: vi.fn() });
+    await settle();
+    expect(all('[data-testid="project-waiting"]')).toHaveLength(0);
+    expect(all('section h3')[0].textContent).toBe('Agents');
+    expect(q('[data-testid="project-panel-summary"]').textContent).toContain('Idle');
   });
 
   it('offers the project\'s actions at its root and a linked worktree\'s on its row, as each host says, and runs one there', async () => {
@@ -186,7 +278,7 @@ describe('ProjectPanel', () => {
 describe('ProjectPromptsSection', () => {
   const web = () => mergeProjects(parseSummaryHosts(fixtureReply()))[0];
 
-  it('expands a prompt into its output summary and jumps to its terminal', () => {
+  it('expands a prompt into its output summary and jumps to its terminal', async () => {
     const onFocusTerminal = vi.fn(() => false);
     render(ProjectPromptsSection, { project: web(), now: NOW, onFocusTerminal });
     const turn1 = all('[data-testid="project-turn"]')[1];
@@ -199,10 +291,10 @@ describe('ProjectPromptsSection', () => {
     expect(detail.textContent).toContain('test (vitest) failed 38/40');
     expect(detail.textContent).toContain('op-9');
     expect(detail.textContent).toContain('took 6m');
-    detail.querySelector<HTMLButtonElement>('button.act')!.click();
-    flushSync();
+    detail.querySelector<HTMLButtonElement>('[data-testid="show-terminal"]')!.click();
+    await settle();
     expect(onFocusTerminal).toHaveBeenCalledWith('claude-1', 'local');
-    expect(detail.textContent).toContain('not on a desktop in this window');
+    expect(detail.textContent).toContain('No desktop here shows it.');
   });
 
   it('says a prompt was withheld rather than showing nothing', () => {
@@ -217,5 +309,76 @@ describe('ProjectResourcesSection', () => {
     const api = mergeProjects(parseSummaryHosts(fixtureReply()))[1];
     render(ProjectResourcesSection, { project: api });
     expect(host!.textContent).toContain('could not read');
+  });
+});
+
+describe('ProjectPanel from the keyboard', () => {
+  const heading = () => document.activeElement?.querySelector('h3')?.textContent ?? null;
+  const open = async (onFocusTerminal = vi.fn(() => true)) => {
+    projectSummaryStore.apply(parseSummaryHosts(fixtureReply()));
+    const onClose = vi.fn();
+    render(ProjectPanel, { projectKey: 'origin:github.com/acme/web', onClose, onFocusTerminal });
+    await settle();
+    return { onClose, onFocusTerminal };
+  };
+
+  it('moves between its sections, over the folded ones, and stops at the ends', async () => {
+    await open();
+    await askNavView('project', 'nextSection');
+    expect(heading()).toBe('Waiting on you');
+    expect(await askNavView('project', 'prevSection')).toBe('This is the first section');
+    await askNavView('project', 'nextSection');
+    expect(heading()).toBe('Also here');
+    await askNavView('project', 'nextSection');
+    const line = q<HTMLButtonElement>('[data-testid="project-details-line"]');
+    expect(document.activeElement).toBe(line);
+    expect(await askNavView('project', 'nextSection')).toBe('This is the last section');
+    line.click();
+    flushSync();
+    await askNavView('project', 'nextSection');
+    expect(heading()).toBe('Tests & Builds');
+    for (let i = 0; i < 4; i++) await askNavView('project', 'nextSection');
+    expect(heading()).toBe('Resources');
+    expect(await askNavView('project', 'nextSection')).toBe('This is the last section');
+  });
+
+  it('goes to the terminal of the row the keyboard is on, else to the one that waits on the user', async () => {
+    const { onFocusTerminal } = await open();
+    await askNavView('project', 'terminal');
+    expect(onFocusTerminal).toHaveBeenLastCalledWith('codex-1', expect.any(String));
+    q<HTMLButtonElement>('[data-testid="project-terminal"][data-process-id="claude-1"] button').focus();
+    await askNavView('project', 'terminal');
+    expect(onFocusTerminal).toHaveBeenLastCalledWith('claude-1', expect.any(String));
+  });
+
+  it('says when no desktop here shows its terminals', async () => {
+    await open(vi.fn(() => false));
+    expect(await askNavView('project', 'terminal')).toBe('Its terminal is not on a desktop in this window');
+  });
+
+  it('the Esc that put the leader menu away does not close it', async () => {
+    const { onClose } = await open();
+    const taken = new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true });
+    taken.preventDefault();
+    window.dispatchEvent(taken);
+    expect(onClose).not.toHaveBeenCalled();
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+    expect(onClose).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('stepping through projects', () => {
+  it('follows the lists\' order and stops at the ends', () => {
+    projectSummaryStore.apply(parseSummaryHosts(fixtureReply()));
+    const [first, last] = projectSummaryStore.projects.map((p) => p.key);
+    projectPanel.open(first);
+    expect(projectPanel.step(-1)).toBe(false);
+    expect(projectPanel.step(1)).toBe(true);
+    expect(projectPanel.key).toBe(last);
+    expect(projectPanel.step(1)).toBe(false);
+    projectPanel.close();
+    expect(projectPanel.last).toBe(last);
+    expect(projectWithTerminal((id) => id === 'claude-1')).toBe('origin:github.com/acme/web');
+    expect(projectWithTerminal((id) => id === 'nobody')).toBeNull();
   });
 });

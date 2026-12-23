@@ -271,7 +271,8 @@ test('a focused terminal keeps every key from the page, and Ctrl+Shift+Tab hands
 test('a terminal block header shows its directory (no host on this computer), and follows what the program reports', async ({ localPage: page }) => {
   test.setTimeout(120_000);
   const token = randomUUID().slice(0, 8);
-  const reportedDir = 'C:\\Windows\\System32';
+  // One that exists on the daemon's own system: a report of any other is not taken.
+  const reportedDir = process.platform === 'win32' ? 'C:\\Windows\\System32' : '/usr/bin';
   const script =
     `Write-Output ('esc-ready-' + '${token}');` +
     "[Console]::Out.Write([char]27 + ']9;9;\"" + reportedDir + "\"' + [char]7);" +
