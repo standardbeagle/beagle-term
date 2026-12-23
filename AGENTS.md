@@ -15,7 +15,7 @@ port-5280 collisions. Raw `dotnet test` / `pnpm dev` skip that sweep.
 tman gate                  # THE per-change gate: ~4000 tests, ~55-65s of test phase + build
 tman build                 # supervised solution build
 tman build-e2e             # only what E2E runs (backend + payloads; web host when a spec needs it)
-tman check                 # svelte-check          tman vitest   # frontend unit tests
+tman check                 # svelte-check, then the browser tests' types   tman vitest   # frontend unit tests
 tman models                # the daemon's state models (Linux/WSL, on a runner); part of a full test run, and in CI (models.yml)
 tman ls                    # what is running       tman clean    # reap orphans
 
@@ -1760,8 +1760,9 @@ Diagnose with `journalctl -t powershell`, and the `PowerShellLogging` line in th
 **A bash-mode command line is transpiled whenever it parses as bash, and the transpiler flattens
 to text in front of anything it does not implement.** `ls /tmp | Select-Object -First 3` came back
 from `BashTranspiler` as `Invoke-BashLs /tmp | ForEach-Object { Get-BashText $_ } | Select-Object
--First 3` — three plain lines — while `ls /tmp | Where-Object { $true }` (a script block is not
-valid bash, so it is never transpiled) kept the rich table. `PowerShellHost.TranspileBashStatic`
+-First 3` — three plain lines — while `ls /tmp | Where-Object { $true }` (BeagleTerm
+runs a pipe into a cmdlet with a script block as PowerShell, `PowerShellStage`, so it is not
+transpiled) kept the rich table. `PowerShellHost.TranspileBashStatic`
 is the one place a transpilation is accepted, and `KeepObjectsForObjectCmdlets` removes that
 flattening in front of cmdlets that shape objects (`*-Object`, `Format-*`, `ConvertTo-*`,
 `Export-*`, `Get-Member`, `Out-GridView`); text readers (`Select-String`, `Out-File`) keep it.
