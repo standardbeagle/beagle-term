@@ -1,3 +1,4 @@
+using BeagleTerm.PtyHost;
 using Porta.Pty;
 
 namespace BeagleTerm.SessionServer;
@@ -25,6 +26,13 @@ namespace BeagleTerm.SessionServer;
 /// <see cref="ManagedSession"/> neither — so a <c>session.*</c> terminal reported 0 for a quick
 /// non-zero exit (and 5s late), and one whose output ended before its child never reported its
 /// exit at all, never stamped <c>ExitedAt</c>, and so was never reaped.
+/// </para>
+/// <para>
+/// On Windows a missed event is worse: a pseudoconsole keeps its output open after the program has
+/// ended, until it is closed, so the read loop never ends either and nothing would ever report —
+/// <c>cmd /c echo ready</c> showed its output and then ran forever. So a holder that starts to read
+/// asks once whether it missed the exit (<see cref="MissedExit"/>, by the rule of <see cref="UnheardExit"/>).
+/// The states are modelled in tests/Statewalk/models/checked/program-end.kdl.
 /// </para>
 /// </summary>
 internal sealed class PtyExitTracker
@@ -54,6 +62,12 @@ internal sealed class PtyExitTracker
         lock (_lock) _code = code;
         return Volatile.Read(ref _readEnded) == 1;
     }
+
+    /// <summary>
+    /// The exit nobody heard of: the child's code when it has ended and no event has said so, else null.
+    /// The caller has subscribed to the event already, and does for this code what it does for the event's.
+    /// </summary>
+    public int? MissedExit(IPtyConnection connection) => Code is null ? UnheardExit.Of(connection) : null;
 
     /// <summary>
     /// Called once the read loop has ended. Unless <paramref name="waitForEvent"/> is false (the
@@ -94,16 +108,8 @@ internal sealed class PtyExitTracker
     /// </summary>
     private bool TryTakeFromConnection(IPtyConnection connection)
     {
-        try
-        {
-            if (!connection.WaitForExit(0)) return false;
-            lock (_lock) _code ??= connection.ExitCode;
-            return true;
-        }
-        catch (Exception)
-        {
-            // The connection may already be disposed; "not known" is the only safe reading.
-            return false;
-        }
+        if (UnheardExit.Of(connection) is not { } code) return false;
+        lock (_lock) _code ??= code;
+        return true;
     }
 }

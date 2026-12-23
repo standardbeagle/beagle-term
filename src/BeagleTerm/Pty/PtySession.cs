@@ -231,9 +231,17 @@ public sealed class PtySession : IDisposable
         await _transport.StartAsync(startOptions, cancellationToken);
         Volatile.Write(ref _isRunning, 1);
 
-        // Start reading output - use a new CTS that we control, not linked to the start cancellation token
+        StartReading();
+    }
+
+    private void StartReading()
+    {
+        // A CTS that we control, not linked to the start cancellation token
         _readCts = new CancellationTokenSource();
         _readTask = ReadOutputAsync(_readCts.Token);
+
+        // The program ended before there was a read to bound: the read gets its drain time now.
+        if (_exitCodeTcs.Task.IsCompleted) _readCts.CancelAfter(TimeSpan.FromSeconds(2));
     }
 
     /// <summary>
@@ -273,8 +281,7 @@ public sealed class PtySession : IDisposable
         Cwd = string.Empty;
         Volatile.Write(ref _isRunning, 1);
 
-        _readCts = new CancellationTokenSource();
-        _readTask = ReadOutputAsync(_readCts.Token);
+        StartReading();
     }
 
     /// <summary>

@@ -2060,9 +2060,17 @@ internal sealed class ManagedProcess : IExitedPtyHolder
         // Indexed, with its pane and its owner: what its program asked meanwhile is answered now.
         ProcessTokens.Started(Model.Id);
         _readTask = ReadOutputAsync(_readCts.Token);
+        SettleEarlierExit();
+    }
 
-        if (PendingExitCode is not null)
-            _readCts.CancelAfter(TimeSpan.FromSeconds(2));
+    /// <summary>
+    /// The read has just started: a program that ended before it gets the same time to hand over its last output as one
+    /// that ends later. The event may have come before there was a read to bound, or before anyone listened.
+    /// </summary>
+    private void SettleEarlierExit()
+    {
+        if (_exit.MissedExit(_connection) is { } missed) OnExited(missed);
+        else if (PendingExitCode is not null) _readCts?.CancelAfter(TimeSpan.FromSeconds(2));
     }
 
     /// <summary>
@@ -2772,7 +2780,7 @@ internal sealed class ManagedProcess : IExitedPtyHolder
         _readCts = new CancellationTokenSource();
         old?.Dispose();
         _readTask = ReadOutputAsync(_readCts.Token);
-        if (PendingExitCode is not null) _readCts.CancelAfter(TimeSpan.FromSeconds(2));
+        SettleEarlierExit();
     }
 
     /// <summary>
@@ -3011,18 +3019,21 @@ internal sealed class ManagedProcess : IExitedPtyHolder
     /// <summary>The cell size the donor's window last reported, without a resize (the PTY already has it).</summary>
     internal void RestoreCellSize(CellPixelSize cell) => _cell = cell;
 
-    private void OnProcessExited(object? sender, PtyExitedEventArgs e)
+    private void OnProcessExited(object? sender, PtyExitedEventArgs e) => OnExited(e.ExitCode);
+
+    /// <summary>Its program has ended. Runs twice when the event comes as the missed exit is found; the second changes nothing.</summary>
+    private void OnExited(int exitCode)
     {
         Secrets.SecretUsage.Process.Forget(Model.Id);
-        var readEnded = _exit.OnExitEvent(e.ExitCode);
-        Model.ExitCode = e.ExitCode;
+        var readEnded = _exit.OnExitEvent(exitCode);
+        Model.ExitCode = exitCode;
         ProcessModelStateTransitions.TryTransition(Model, ProcessModelState.Exited);
         SignalActivityChange();
         _readCts?.CancelAfter(TimeSpan.FromSeconds(2));
 
         // The read loop already ended without a code, so it reported nothing and never will.
         if (readEnded && Volatile.Read(ref _disposed) == 0)
-            ReportExitOnce(e.ExitCode);
+            ReportExitOnce(exitCode);
     }
 
     private void ReportExitOnce(int exitCode)

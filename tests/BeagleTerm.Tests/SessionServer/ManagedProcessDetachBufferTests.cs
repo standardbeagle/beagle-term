@@ -205,6 +205,7 @@ public class ManagedProcessDetachBufferTests
         private readonly ConcurrentQueue<byte[]> _pending = new();
         private readonly SemaphoreSlim _available = new(0);
         private volatile bool _eof;
+        public bool Ended => _eof;
 
         public void Emit(byte[] data)
         {
@@ -262,7 +263,7 @@ public class ManagedProcessDetachBufferTests
         public int Pid => 4242;
         public int ExitCode => 0;
         public event EventHandler<PtyExitedEventArgs>? ProcessExited;
-        public bool WaitForExit(int ms) => true;
+        public bool WaitForExit(int ms) => Reader.Ended;
         public void Kill() { }
         public void Resize(int cols, int rows) { }
         public void Dispose()

@@ -303,6 +303,7 @@ public class DispatchAdmissionTests
 
     private sealed class FakePty : IPtyConnection
     {
+        private volatile bool _ended;
         public Stream ReaderStream { get; } = new MemoryStream();
         public Stream WriterStream { get; } = new MemoryStream();
         public int Pid => 4242;
@@ -310,9 +311,9 @@ public class DispatchAdmissionTests
 #pragma warning disable CS0067 // Never raised: the session is ended by Dispose in these tests.
         public event EventHandler<PtyExitedEventArgs>? ProcessExited;
 #pragma warning restore CS0067
-        public bool WaitForExit(int ms) => true;
+        public bool WaitForExit(int ms) => _ended;
         public void Kill() { }
         public void Resize(int cols, int rows) { }
-        public void Dispose() { }
+        public void Dispose() => _ended = true;
     }
 }
