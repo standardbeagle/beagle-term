@@ -253,7 +253,7 @@ public sealed class HostHeldInputTests : IAsyncLifetime
         if (how == "kill") await client.KillAsync(taker.Session, tree: true, TimeSpan.FromSeconds(1), CancellationToken.None).WaitAsync(TestTimeouts.Hang);
         else Close(client, taker.Session);
 
-        await UntilAsync(() => Task.FromResult(!LiveUpgradeTests.IsAlive(taker.Pid)), () => "the program to end");
+        await UntilAsync(() => Task.FromResult(!PtyHostTests.IsAlive(taker.Pid)), () => "the program to end");
         if (how == "close") await UntilAsync(() => Task.FromResult(HostLog().Contains($"session {taker.Session} closed{Environment.NewLine}")), () => "the host to be done with closing the terminal");
         else
         {
@@ -275,7 +275,7 @@ public sealed class HostHeldInputTests : IAsyncLifetime
             $"stty -opost -echo; head -c {fill} /dev/zero | tr '\\0' x; while [ ! -e '{In("last")}' ]; do sleep 0.05; done; printf LAST; : > '{In("done")}'"), reserveUsed);
         File.WriteAllText(In("last"), "");
         await SaidAsync("done");
-        await UntilAsync(() => Task.FromResult(!LiveUpgradeTests.IsAlive(taker.Pid)), () => "the program to end");
+        await UntilAsync(() => Task.FromResult(!PtyHostTests.IsAlive(taker.Pid)), () => "the program to end");
         await Task.Delay(ExitDrain.Quiet + TimeSpan.FromSeconds(1));
         Assert.Equal(fill, taker.Read);
 
