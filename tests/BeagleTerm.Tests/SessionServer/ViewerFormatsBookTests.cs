@@ -16,12 +16,12 @@ public sealed class ViewerFormatsBookTests : IDisposable
     private static readonly ViewerFormats Berlin = new("de-DE", "Europe/Berlin", "h23", 1);
     private static readonly Func<bool> Here = () => false, Gone = () => true;
 
-    private readonly string _dir = Directory.CreateTempSubdirectory("viewer-formats-").FullName;
+    private readonly TestTempDir _dir = TestTempDir.Create("viewer-formats");
     private readonly FakeTimeProvider _time = new(new DateTimeOffset(2026, 12, 21, 12, 0, 0, TimeSpan.Zero));
-    private string File_ => Path.Combine(_dir, "viewer-formats.json");
+    private string File_ => _dir.File("viewer-formats.json");
     private ViewerFormatsBook Book() => new(File_, _time);
 
-    public void Dispose() => Directory.Delete(_dir, recursive: true);
+    public void Dispose() => _dir.Dispose();
 
     [Fact]
     public void NobodyEver_IsTheHostsOwn()

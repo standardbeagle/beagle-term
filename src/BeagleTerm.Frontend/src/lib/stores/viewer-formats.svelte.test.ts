@@ -52,7 +52,10 @@ describe('viewer formats', () => {
     formatTimeZone.set('Asia/Kolkata');
     formatLocale.set('en-GB');
     flushSync();
-    expect(reports().at(-1)).toMatchObject({ locale: 'en-GB', timeZone: 'Asia/Kolkata', hourCycle: 'h23', firstDay: 1 });
+    expect(reports().at(-1)).toMatchObject({
+      // Which of its two names a JavaScript engine gives the zone depends on its ICU; a host takes either.
+      locale: 'en-GB', timeZone: expect.stringMatching(/^Asia\/(Kolkata|Calcutta)$/), hourCycle: 'h23', firstDay: 1,
+    });
     expect(time(AT)).toBe('01:25');
     formatClock.set('h12');
     flushSync();
